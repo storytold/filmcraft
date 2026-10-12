@@ -850,6 +850,13 @@ pub fn linked_roll_pairs(seq: &filmcraft_project::Sequence, left: ClipId, right:
     pairs
 }
 
+/// Whether every clip in `clips` is on the active sequence and linked. The `clip.link` toggle's
+/// Unlink direction, shared with the Clip ▸ Link menu label so the label always matches the command.
+pub fn all_linked(s: &Session, clips: &[ClipId]) -> bool {
+    let Some(seq) = s.active_sequence() else { return false };
+    !clips.is_empty() && clips.iter().all(|c| seq.find_item(*c).is_some_and(|(_, i)| i.link.is_some()))
+}
+
 /// Keep each selected identity once, then expand linked partners when linked selection is on.
 pub fn with_links(s: &Session, clips: &[ClipId]) -> Vec<ClipId> {
     let mut out = Vec::new();
@@ -2555,6 +2562,10 @@ fn build() -> Vec<CommandSpec> {
             Ok(Value::Null)
         }),
         cmd!("clip.link", "Link", ["Clip"], Some("Cmd+L"), r#"{"clips":[id]?}"#, has_selection, |s, p| {
+            // an explicit `clips`/`clip` request works on those clips alone; the menus and
+            // shortcuts fall back to the selection, which Cmd+L narrows after an unlink so the
+            // break is visible and the next Link does not glue the pair back together
+            let explicit = p.get("clips").and_then(Value::as_array).is_some() || clip_p(p, "clip").is_some();
             let sel = clips_p(s, p);
             // Unlink when any selected clip is linked, as the Timeline's context menu says (#1103):
             // a title or a music clip among the selection must not turn Unlink into a re-link
@@ -2629,16 +2640,28 @@ fn build() -> Vec<CommandSpec> {
                             }
                         }
                     } else {
-                        let l = ctx.alloc();
-                        for c in &sel {
-                            if let Some((_, i)) = q.find_item_mut(*c) {
-                                i.link = Some(l);
+                        // two or more selected clips of one kind link to each other; a lone clip
+                        // stays unlinked: a one-member link would read as "linked" with no partner
+                        if sel.len() >= 2 {
+                            let l = ctx.alloc();
+                            for c in &sel {
+                                if let Some((_, i)) = q.find_item_mut(*c) {
+                                    i.link = Some(l);
+                                }
                             }
                         }
                     }
                 }
                 Ok(())
             })?;
+            if linked && !explicit {
+                // Unlink (#220): the clips were selected together because they were linked. Keep
+                // only the first one selected, so the break is visible in the timeline and the
+                // next Link does not link the just-unlinked group back together.
+                if let Some(&first) = sel.first() {
+                    s.state.selection = vec![first];
+                }
+            }
             Ok(json!({"linked": !linked}))
         }),
         cmd!("clip.group", "Group", ["Clip"], Some("Cmd+G"), "{}", has_selection, |s, _| {
