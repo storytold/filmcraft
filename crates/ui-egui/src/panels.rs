@@ -494,4 +494,5 @@ pub mod custom_colors;
 pub mod marker_properties;
 
 pub mod markers_panel;
+pub(crate) mod media_search;
 pub mod palette_manager;

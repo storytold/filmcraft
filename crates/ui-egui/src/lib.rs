@@ -411,6 +411,7 @@ pub struct FilmcraftApp {
     /// Keyboard Shortcuts dialog state.
     pub shortcut_editor: panels::shortcuts_dialog::EditorState,
     pub tl: panels::timeline::TlState,
+    pub(crate) media_search: panels::media_search::Search,
     pub(crate) transcript_cache: panels::transcript_cache::TranscriptCache,
     /// Commands from outside the UI (native menu bar), invoked on the UI thread.
     pub command_inbox: Option<Receiver<String>>,
