@@ -82,7 +82,20 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: Pa
     let n = (ui.available_width() / 2.0).max(8.0) as usize;
     let duration = it.duration.0.max(1) as f64;
     let rate = it.speed.abs().max(1e-6);
-    let media = |f: f64| it.source_in + Tick((f * duration * rate) as i64);
+    // A fraction of the clip's duration, in media order: a remapped clip's media runs along its speed curve, built once
+    // for the whole graph.
+    let map = it.time_map();
+    let media = |f: f64| match &map {
+        Some(map) => map.advance(it.source_in, Tick((f * duration) as i64)),
+        None => it.source_in + Tick((f * duration * rate) as i64),
+    };
+    let time = |f: f64| match &map {
+        Some(_) => {
+            let played = if it.reverse { 1.0 - f } else { f };
+            it.start + Tick((played * duration) as i64)
+        }
+        None => timeline_time_of(it, media(f)),
+    };
     let shown = craft::timeline::ui::time_axis(&Env::of(ui).view()).filter(|_| cell == Cell::DetailLane).map_or((0.0, 1.0), |axis| {
         let fraction = |x: f32| (axis.tick_at(x, 0.0) - it.start).0 as f64 / duration;
         let (from, to) = (fraction(0.0), fraction(ui.available_width()));
@@ -91,7 +104,14 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: Pa
     let frame = app.session.sequence_rate().frame_duration().0 as f64 / duration;
     let sampled = samples_at(if speed { speed_steps(n, frame) } else { n }, shown, frame);
     let vals: Vec<Vec<f64>> = sampled.iter().map(|f| components(&param.value_at(media(*f)))).collect();
-    let secs: Vec<f64> = sampled.iter().zip(sampled.iter().skip(1)).map(|(a, b)| (b - a) * duration * rate / TICKS_PER_SECOND as f64).collect();
+    let secs: Vec<f64> = sampled
+        .iter()
+        .zip(sampled.iter().skip(1))
+        .map(|(a, b)| {
+            let ticks = if map.is_some() { (media(*b) - media(*a)).0 as f64 } else { (b - a) * duration * rate };
+            ticks / TICKS_PER_SECOND as f64
+        })
+        .collect();
     let velocity = velocities(&vals, &secs, it.reverse);
     let vmax = velocity.iter().filter(|v| v.is_finite()).fold(1e-6_f64, |a, v| a.max(v.abs())) * 1.15;
     let mut range = app.ui.graph_ranges.get(&range_key).copied().unwrap_or_default();
@@ -126,10 +146,10 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: Pa
                 .iter()
                 .zip(sampled.iter().zip(sampled.iter().skip(1)))
                 .filter(|(v, _)| v.is_finite())
-                .map(|(v, (a, b))| (timeline_time_of(it, media((a + b) / 2.0)), *v))
+                .map(|(v, (a, b))| (time((a + b) / 2.0), *v))
                 .collect()
         } else {
-            vals.iter().zip(&sampled).filter_map(|(v, f)| v.get(dimension).filter(|v| v.is_finite()).map(|v| (timeline_time_of(it, media(*f)), *v))).collect()
+            vals.iter().zip(&sampled).filter_map(|(v, f)| v.get(dimension).filter(|v| v.is_finite()).map(|v| (time(*f), *v))).collect()
         };
         let graph_keys = if speed {
             Vec::new()

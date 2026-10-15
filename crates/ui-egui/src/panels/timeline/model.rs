@@ -628,6 +628,11 @@ fn media_span(it: &TrackItem, media: Tick, start: Tick) -> Option<TimeRange> {
     if !(speed.is_finite() && speed > 0.0) {
         return None;
     }
+    if it.is_remapped() {
+        // each part of the media takes the time its speeds play it in
+        let head = if it.reverse { it.timeline_span(it.source_out(), media) } else { it.timeline_span(Tick::ZERO, it.source_in) };
+        return Some(TimeRange::new(Tick(start.0.saturating_sub(head as i64)), Tick(it.timeline_span(Tick::ZERO, media) as i64)));
+    }
     let scale = |t: Tick| Tick((t.0 as f64 / speed) as i64);
     let head = if it.reverse { Tick(media.0.saturating_sub(it.source_out().0)) } else { it.source_in };
     Some(TimeRange::new(Tick(start.0.saturating_sub(scale(head).0)), scale(media)))
@@ -798,5 +803,32 @@ mod tests {
             assert!(span.start <= Tick(10_000) && span.start + span.duration >= Tick(14_000));
         }
         assert!(media_span(&clip(f64::NAN, true), media, Tick(10_000)).is_none());
+    }
+
+    /// A Time Remapped clip's media is as long as its speeds play it, not as its average speed would.
+    #[test]
+    fn media_span_of_a_ramp_follows_its_speeds() {
+        use filmcraft_project::{ParamValue, find_effect};
+        let media = Tick(20_000);
+        for reverse in [false, true] {
+            let mut it = clip(1.0, reverse);
+            let mut remap = find_effect("time_remap").unwrap().instance();
+            // 50 % up to media 2 000, then 200 % from 3 000 on
+            let speed = remap.param_mut("speed").unwrap();
+            speed.put_keyframe(Tick(2_000), ParamValue::Float(50.0));
+            speed.put_keyframe(Tick(3_000), ParamValue::Float(200.0));
+            it.effects.push(remap);
+            assert!(it.is_remapped());
+            it.speed = (it.source_out() - it.source_in).0 as f64 / it.duration.0 as f64;
+            let span = media_span(&it, media, it.start).unwrap();
+            // the clip's own media stays under it: its In and Out play at its ends
+            let (first, last) = if reverse { (it.source_out(), it.source_in) } else { (it.source_in, it.source_out()) };
+            let from_head = |m: Tick| if reverse { it.timeline_span(m, media) } else { it.timeline_span(Tick::ZERO, m) };
+            assert!((span.start.0 as f64 + from_head(first) - it.start.0 as f64).abs() <= 2.0, "reverse {reverse}: {span:?}");
+            assert!((span.start.0 as f64 + from_head(last) - it.end().0 as f64).abs() <= 2.0, "reverse {reverse}: {span:?}");
+            if !reverse {
+                assert!((span.start.0 - 8_000).abs() <= 2, "the 1 000 before its In play at 50 %: {span:?}");
+            }
+        }
     }
 }

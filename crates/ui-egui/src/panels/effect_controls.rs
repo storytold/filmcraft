@@ -40,6 +40,9 @@ pub(crate) fn list_width(requested: f32, width: f32) -> f32 {
 
 /// Timeline time at which the clip shows media time `m` (where a keyframe sits in the sequence).
 pub(crate) fn timeline_time_of(it: &TrackItem, m: Tick) -> Tick {
+    if it.is_remapped() {
+        return it.timeline_time_of(m);
+    }
     let offset = if it.reverse { it.source_out() - m - Tick(1) } else { m - it.source_in };
     it.start + Tick((offset.0 as f64 / it.speed.abs().max(1e-6)).round() as i64)
 }
@@ -68,6 +71,29 @@ mod timeline_time_tests {
     }
 }
 
+/// Where the playhead goes to stand on `it`'s keyframe at media time `key`. A remapped clip's keyframes sit between
+/// frames, and the playhead snaps to frames: it goes to the nearest one, within half a frame of the keyframe, so it is
+/// on it ([`TrackItem::keyframe_near`]).
+pub(crate) fn playhead_at_key(app: &FilmcraftApp, it: &TrackItem, key: Tick) -> Tick {
+    let at = timeline_time_of(it, key);
+    if !it.is_remapped() {
+        return at;
+    }
+    let snapped = app.session.sequence_rate().snap_nearest(at);
+    if it.range().contains(snapped) { snapped } else { at }
+}
+
+/// The media time of the keyframe of `param` the playhead is on at media time `mt`, else `mt` itself.
+pub(crate) fn key_or_now(app: &FilmcraftApp, it: &TrackItem, param: &filmcraft_project::Param, mt: Tick) -> Tick {
+    it.keyframe_near(param, mt, app.session.sequence_rate().frame_duration()).unwrap_or(mt)
+}
+
+/// Whether the panel leaves effect `e` of a clip on a `kind` track out: a sound's copy of its picture's Time Remapping
+/// follows the picture's and is edited there.
+pub(crate) fn follows_picture(kind: TrackKind, e: &EffectInstance) -> bool {
+    kind == TrackKind::Audio && e.def().is_some_and(|d| d.kind == filmcraft_project::EffectKind::Video)
+}
+
 /// The clip's media time the panel shows its values at: the playhead's, held inside the clip.
 pub(crate) fn effect_time_now(it: &TrackItem, ph: Tick) -> Tick {
     it.effect_time_at(ph.clamp(it.start, (it.end() - Tick(1)).max(it.start)))
@@ -82,9 +108,9 @@ pub(crate) fn select_all_keyframes(app: &mut FilmcraftApp) -> bool {
     let mut keys = Vec::new();
     let mut has_inactive_keys = false;
     let ph = app.session.playhead();
-    for (clip, it, _) in selected_clips(app) {
+    for (clip, it, kind) in selected_clips(app) {
         let mt = effect_time_now(&it, ph);
-        for (effect, e) in it.effects.iter().enumerate() {
+        for (effect, e) in it.effects.iter().enumerate().filter(|(_, e)| !follows_picture(kind, e)) {
             let key = |param: &str, mask, time| KeyframeRef { clip: clip.0, effect, param: param.to_string(), mask, time };
             for (param, p) in &e.params {
                 if p.keyframes.is_empty() {
@@ -266,9 +292,9 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
         ..Default::default()
     }];
     let mut builds = Vec::new();
-    for (clip, item, _) in clips {
+    for (clip, item, kind) in clips {
         let mut build = rows::RowsBuild::default();
-        rows::effect_rows(app, &mut build, *clip, item, effect_time_now(item, playhead));
+        rows::effect_rows(app, &mut build, *clip, item, *kind, effect_time_now(item, playhead));
         builds.push(build);
     }
     fn with_keys<'a>(row: &PropertyRowInfo<'static>, marks: &'a [craft::timeline::ui::KeyframeMark]) -> PropertyRowInfo<'a> {
@@ -424,7 +450,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                                     if mask.is_none() && e.effect == "warp_stabilizer" && pd.id == "stabilize" {
                                         stabilize_button(app, ui, *clip, *effect, e);
                                     } else {
-                                        let value = p.value_at(effect_time_now(item, playhead));
+                                        let value = p.value_at(key_or_now(app, item, p, effect_time_now(item, playhead)));
                                         values::show(app, ui, &values::ParamTarget::Effect { clip: *clip, idx: *effect, mask: *mask }, pd, &value);
                                     }
                                 } else if let rows::RowContent::Detail { speed, .. } = content {
