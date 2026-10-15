@@ -418,7 +418,7 @@ fn synchronize(s: &mut Session, p: &Value) -> Result<Value> {
     let move_unreliable = bool_p(p, "moveUnreliable").unwrap_or(false);
     let stays: Vec<bool> = anchors.iter().map(|a| !move_unreliable && a.audio.is_some_and(|r| !r.reliable())).collect();
     // timeline time of each unit's anchor must equal the reference's
-    let at = |u: &Unit, a: Tick| u.rep.start + Tick(((a - u.rep.source_in).0 as f64 / u.rep.speed.abs().max(1e-9)).round() as i64);
+    let at = |u: &Unit, a: Tick| u.rep.start + Tick(u.rep.timeline_span(u.rep.source_in, a).round() as i64);
     let t_ref = at(&units[reference], anchors[reference].anchor);
     let mut deltas: Vec<Tick> = units.iter().zip(&anchors).zip(&stays).map(|((u, a), stay)| if *stay { Tick::ZERO } else { t_ref - at(u, a.anchor) }).collect();
     // nothing may move before the sequence start: shift everything that moves (reference too) right
@@ -452,7 +452,7 @@ fn synchronize(s: &mut Session, p: &Value) -> Result<Value> {
             let mut it = it.clone();
             it.start += dd;
             if shift > Tick::ZERO {
-                it.source_in += Tick((shift.0 as f64 * it.speed.abs()).round() as i64);
+                it.source_in = it.media_after(it.source_in, shift);
                 it.duration = (it.duration - rate.frame_duration()).max(rate.frame_duration());
             }
             remove.push(*m);

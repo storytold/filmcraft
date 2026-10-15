@@ -291,8 +291,8 @@ fn media_ranges(s: &Session, item: ItemId, span: Span) -> Vec<TimeRange> {
             .into_iter()
             .filter(|(media, _, _)| *media == item)
             .filter_map(|(_, r, it)| {
-                let to_media = |t: Tick| it.source_in + Tick(((t - it.start).0 as f64 * it.speed).round() as i64);
-                TimeRange::from_bounds(to_media(r.start), to_media(r.end())).intersect(&whole)
+                let clock = it.source_clock();
+                TimeRange::from_bounds(clock.at(r.start), clock.at(r.end())).intersect(&whole)
             })
             .collect(),
     };

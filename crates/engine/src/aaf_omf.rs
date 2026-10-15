@@ -188,6 +188,8 @@ fn render_clip(s: &Session, seq: ItemId, need: &AudioNeed, sample_rate: u32, bit
     c.source_in = need.start;
     c.duration = dur;
     c.speed = 1.0;
+    // the AAF carries the clip's average speed: its media is rendered without its speed curve
+    c.effects.retain(|e| e.effect != "time_remap");
     c.reverse = false;
     c.link = None;
     let channels = match track.channels {

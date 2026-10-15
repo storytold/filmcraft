@@ -53,14 +53,17 @@ pub(crate) struct RowsBuild {
     pub lanes: Vec<LaneKeys>,
 }
 
-/// Adds the group row of every effect of `it` and the rows of its parameters to `b`.
-pub(crate) fn effect_rows(app: &mut FilmcraftApp, b: &mut RowsBuild, clip: ClipId, it: &TrackItem, mt: Tick) {
+/// Adds the group row of every effect of `it`, on a `kind` track, and the rows of its parameters to `b`.
+pub(crate) fn effect_rows(app: &mut FilmcraftApp, b: &mut RowsBuild, clip: ClipId, it: &TrackItem, kind: TrackKind, mt: Tick) {
     let mut order: Vec<usize> = (0..it.effects.len()).collect();
     order.sort_by_key(|i| !it.effects[*i].def().is_some_and(|d| d.intrinsic));
     let mut after_fixed = false;
     for idx in order {
         let e = &it.effects[idx];
         let Some(def) = e.def() else { continue };
+        if super::follows_picture(kind, e) {
+            continue;
+        }
         let separator = if def.intrinsic {
             after_fixed = true;
             false
@@ -145,8 +148,11 @@ pub(crate) fn param_row(app: &mut FilmcraftApp, b: &mut RowsBuild, at: ParamAt<'
     let enabled = mask.is_some() || !super::keys::param_disabled(it, e, pd.id, mt);
     let animated = param.is_animated();
     let open = app.ui.expanded_fx.contains(&graph);
-    let navigator = (pd.animatable && animated)
-        .then(|| NavigatorState::new(param.prev_keyframe(mt).is_some(), param.next_keyframe(mt).is_some(), param.keyframes.iter().any(|k| k.time == mt)));
+    let navigator = (pd.animatable && animated).then(|| {
+        // a remapped clip's playhead can sit a hair off the keyframe it is on
+        let from = super::key_or_now(app, it, param, mt);
+        NavigatorState::new(param.prev_keyframe(from).is_some(), param.next_keyframe(from).is_some(), param.keyframes.iter().any(|k| k.time == from))
+    });
     let content = RowContent::Param { effect: idx, mask, param: pd.id };
     let key = row_key(clip, &content);
     let row = PropertyRowInfo::new(
@@ -330,8 +336,11 @@ pub(crate) fn handle_events(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: Cli
                         None
                     }
                     RowEvent::Previous | RowEvent::Next => {
-                        let at = p.and_then(|p| if matches!(event, RowEvent::Previous) { p.prev_keyframe(mt) } else { p.next_keyframe(mt) });
-                        at.map(|at| ("playhead.set", json!({"time": super::timeline_time_of(it, at).0})))
+                        let at = p.and_then(|p| {
+                            let from = super::key_or_now(app, it, p, mt);
+                            if matches!(event, RowEvent::Previous) { p.prev_keyframe(from) } else { p.next_keyframe(from) }
+                        });
+                        at.map(|at| ("playhead.set", json!({"time": super::playhead_at_key(app, it, at).0})))
                     }
                     RowEvent::ToggleKey => Some(("effects.addKeyframe", args)),
                     RowEvent::Reset | RowEvent::LabelDoubleClicked if mask.is_none() => Some(("effects.resetParam", args)),
@@ -376,7 +385,7 @@ mod tests {
         let enabled = |app: &mut FilmcraftApp, id: &str| {
             let (_, item, _) = super::super::selected_clips(app).remove(0);
             let mut rows = RowsBuild::default();
-            effect_rows(app, &mut rows, clip, &item, Tick::ZERO);
+            effect_rows(app, &mut rows, clip, &item, TrackKind::Video, Tick::ZERO);
             let index = rows.content.iter().position(|row| matches!(row, RowContent::Param { param, .. } if *param == id)).unwrap();
             rows.infos[index].enabled
         };
@@ -425,7 +434,7 @@ mod tests {
             item.effects = vec![def.instance()];
             let build = |app: &mut FilmcraftApp| {
                 let mut rows = RowsBuild::default();
-                effect_rows(app, &mut rows, item.id, &item, Tick::ZERO);
+                effect_rows(app, &mut rows, item.id, &item, TrackKind::Video, Tick::ZERO);
                 rows
             };
             let open = build(&mut app);

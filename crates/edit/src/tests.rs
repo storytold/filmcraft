@@ -629,7 +629,7 @@ fn a_trim_to_the_media_end_keeps_a_frame_the_media_exactly_reaches() {
         let it = fx.seq.find_item_mut(a).unwrap().1;
         it.speed = 0.07;
         // leave exactly 7 frames of media past the Out point
-        it.source_in = f(993) - src_of(it.duration, 0.07);
+        it.source_in = f(993) - it.media_after(Tick::ZERO, it.duration);
     }
     let mut n = fx.next;
     let d = trim(&mut fx.seq, a, Edge::Out, TrimMode::Ripple, f(200), &mut Fx::ctx(&mut n)).unwrap();
@@ -657,7 +657,7 @@ fn a_trim_to_the_media_end_keeps_a_frame_the_media_exactly_reaches() {
 /// (the media is `f(1000)` long) past its source Out.
 fn media_tail_start(duration: Tick, speed: f64) -> Tick {
     let tail = Tick((f(1).0 as f64 * speed).floor() as i64);
-    f(1000) - tail - src_of(duration, speed)
+    f(1000) - tail - Tick((duration.0 as f64 * speed).round() as i64)
 }
 
 #[test]

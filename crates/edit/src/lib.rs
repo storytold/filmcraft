@@ -20,6 +20,7 @@
 pub mod captions;
 pub mod frame_size;
 pub mod multicam;
+pub mod remap;
 pub mod through;
 pub mod transcript;
 pub mod transitions;
@@ -123,15 +124,14 @@ fn split_track_item(track: &mut Track, t: Tick, ctx: &mut EditCtx, links: &mut H
     // on it is a still, and a graphic reads its layers relative to `source_in`: that stays.
     if !right.reverse {
         if !(right.frame_hold.is_some() && right.hold_filters) {
-            right.source_in += Tick((cut.0 as f64 * right.speed.abs()).round() as i64);
+            right.source_in = right.media_after(right.source_in, cut);
         }
     } else {
         // reversed: the left piece now shows the later media; keep content continuous
         let left_ref = &mut track.items[idx];
-        let consumed = Tick((cut.0 as f64 * left_ref.speed.abs()).round() as i64);
-        let total_src = Tick(((cut + right.duration).0 as f64 * left_ref.speed.abs()).round() as i64);
+        let out = right.media_after(right.source_in, cut + right.duration);
         right.source_in = left_ref.source_in;
-        left_ref.source_in += total_src - consumed;
+        left_ref.source_in = right.media_after(out, -cut);
     }
     if let Some(l) = right.link {
         let nl = *links.entry(l).or_insert_with(|| ctx.alloc());
@@ -757,27 +757,40 @@ fn head(ctx: &EditCtx, item: &TrackItem) -> Tick {
     (item.source_in - (ctx.media_start)(item.item)).max(Tick::ZERO)
 }
 
-fn src_of(dur: Tick, speed: f64) -> Tick {
-    Tick((dur.0 as f64 * speed.abs()).round() as i64)
+/// Timeline time (rounded down) `it` takes to play its media from `a` to `b`.
+fn span_floor(it: &TrackItem, a: Tick, b: Tick) -> Tick {
+    Tick(it.timeline_span(a, b).floor() as i64)
+}
+
+/// Timeline time (rounded down) `it` takes to play its head handle ([`head`]).
+fn head_span(ctx: &EditCtx, it: &TrackItem) -> Tick {
+    span_floor(it, it.source_in - head(ctx, it), it.source_in)
 }
 
 /// Whether a clip whose duration grows by `ext` from the end it plays towards (the Out edge, or a
 /// reversed clip's In edge) still stays inside `media`. The source Out is rounded from the whole
 /// duration, so an extension the media reaches can still land the source Out a tick past it (#4812).
-fn out_growth_fits(it: &TrackItem, ext: Tick, speed: f64, media: Tick) -> bool {
-    it.duration.0.checked_add(ext.0).and_then(|d| it.source_in.0.checked_add(src_of(Tick(d), speed).0)).is_some_and(|out| out <= media.0)
+fn out_growth_fits(it: &TrackItem, ext: Tick, media: Tick) -> bool {
+    it.duration.0.checked_add(ext.0).is_some_and(|d| it.media_after(it.source_in, Tick(d)) <= media)
 }
 
-/// Largest exact-tick extension near `ext` (from `avail / speed`) that satisfies `fits`.
-/// Keeps sample-accurate handles for audio trims while enforcing the rounded source-duration
-/// check and recovering a 1-tick float-division undershoot.
-fn exact_media_limit(ext: Tick, avail: Tick, speed: f64, fits: impl Fn(Tick) -> bool) -> Tick {
+/// Whether a clip that grows by `ext` from the end it plays its first media at (the In edge, or a
+/// reversed clip's Out edge) takes no more than `handle` from before its source In ([`head`]).
+fn head_growth_fits(it: &TrackItem, ext: Tick, handle: Tick) -> bool {
+    it.source_in - it.media_after(it.source_in, -ext) <= handle
+}
+
+/// Largest exact-tick extension of `it` near `ext` (the time it takes to play `avail`) that
+/// satisfies `fits`. Keeps sample-accurate handles for audio trims while enforcing the rounded
+/// source-duration check and, at a constant speed, recovering a 1-tick float-division undershoot.
+fn exact_media_limit(it: &TrackItem, ext: Tick, avail: Tick, fits: impl Fn(Tick) -> bool) -> Tick {
     if ext <= Tick::ZERO {
         return ext;
     }
     if fits(ext) {
         let next = Tick(ext.0.saturating_add(1));
-        if next > ext && (next.0 as f64 * speed) <= avail.0 as f64 && fits(next) { next } else { ext }
+        let undershot = !it.is_remapped() && (next.0 as f64 * it.speed.abs().max(1e-9)) <= avail.0 as f64;
+        if next > ext && undershot && fits(next) { next } else { ext }
     } else if !fits(Tick::ZERO) {
         Tick::ZERO
     } else {
@@ -839,7 +852,6 @@ fn trim_bounds(seq: &Sequence, clip: ClipId, edge: Edge, mode: TrimMode, ctx: &E
     let frame_grid = tr.kind == TrackKind::Video;
     let (prev_end, next_start) = neighbours(tr, clip);
     let media = media_len(ctx, it);
-    let speed = it.speed.abs().max(1e-9);
     match edge {
         Edge::In => {
             // extending left (d<0) needs media before source_in; shortening needs min duration
@@ -852,17 +864,17 @@ fn trim_bounds(seq: &Sequence, clip: ClipId, edge: Edge, mode: TrimMode, ctx: &E
             let max_ext = if handle == Tick::MAX {
                 Tick::MAX
             } else {
-                let ext = Tick((handle.0 as f64 / speed).floor() as i64);
+                let ext = if it.reverse { span_floor(it, it.source_out(), it.source_out() + handle) } else { head_span(ctx, it) };
                 // a reversed clip's In edge consumes media after its source Out, which is rounded
                 // from the whole duration rather than from the extension alone (#4812)
                 let fits_ext = |ext: Tick| match (it.reverse, media) {
-                    (true, Some(m)) => out_growth_fits(it, ext, speed, m),
-                    _ => src_of(ext, speed) <= handle,
+                    (true, Some(m)) => out_growth_fits(it, ext, m),
+                    _ => head_growth_fits(it, ext, handle),
                 };
                 if ext <= Tick::ZERO {
                     ext
                 } else if !frame_grid {
-                    exact_media_limit(ext, handle, speed, fits_ext)
+                    exact_media_limit(it, ext, handle, fits_ext)
                 } else if mode == TrimMode::Ripple {
                     frame_media_limit_from_end(seq.settings.frame_rate, it.end(), ext, fits_ext)
                 } else {
@@ -903,19 +915,19 @@ fn trim_bounds(seq: &Sequence, clip: ClipId, edge: Edge, mode: TrimMode, ctx: &E
                 media.map(|m| m - it.source_out())
             };
             if let Some(remain) = remain.filter(|r| *r != Tick::MAX) {
-                let ext = Tick((remain.0 as f64 / speed).floor() as i64);
+                let ext = if it.reverse { head_span(ctx, it) } else { span_floor(it, it.source_out(), it.source_out() + remain) };
                 // the source Out is rounded from the whole duration, so ask where the clip's
                 // source Out actually lands rather than how much the extension costs alone (#4812)
                 let fits_ext = |ext: Tick| match (it.reverse, media) {
                     // a reversed clip's Out edge consumes media before source_in, which `head` measures
-                    (true, _) => src_of(ext, speed) <= remain,
-                    (false, Some(m)) => out_growth_fits(it, ext, speed, m),
+                    (true, _) => head_growth_fits(it, ext, remain),
+                    (false, Some(m)) => out_growth_fits(it, ext, m),
                     (false, None) => true,
                 };
                 let limit = if ext <= Tick::ZERO {
                     ext
                 } else if !frame_grid {
-                    exact_media_limit(ext, remain, speed, fits_ext)
+                    exact_media_limit(it, ext, remain, fits_ext)
                 } else {
                     frame_media_limit_from_end(seq.settings.frame_rate, it.end(), ext, fits_ext)
                 };
@@ -1014,11 +1026,10 @@ pub fn clamp_trim_group(seq: &Sequence, clips: &[ClipId], edge: Edge, mode: Trim
 /// `move_start`, where it starts. The trims and the timeline's live trim preview share it, so the
 /// preview shows the media the edit will keep (#374).
 pub fn move_edge(it: &mut TrackItem, edge: Edge, d: Tick, move_start: bool) {
-    let speed = it.speed.abs();
     match edge {
         Edge::In => {
             if !it.reverse && !(it.frame_hold.is_some() && it.hold_filters) {
-                it.source_in += src_of(d, speed);
+                it.source_in = it.media_after(it.source_in, d);
             }
             it.duration -= d;
             if move_start {
@@ -1027,7 +1038,7 @@ pub fn move_edge(it: &mut TrackItem, edge: Edge, d: Tick, move_start: bool) {
         }
         Edge::Out => {
             if it.reverse {
-                it.source_in -= src_of(d, speed);
+                it.source_in = it.media_after(it.source_in, -d);
             }
             it.duration += d;
         }
@@ -1270,16 +1281,16 @@ pub fn roll_limit<'a>(l: &TrackItem, r: &TrackItem, on_cut: impl IntoIterator<It
     }
     // a reversed clip consumes media from the opposite end, so its media limit is the other one
     if l.reverse {
-        d = d.min(Tick((head(ctx, l).0 as f64 / l.speed.abs()).floor() as i64));
+        d = d.min(head_span(ctx, l));
     } else if let Some(m) = media_len(ctx, l) {
-        d = d.min(Tick(((m - l.source_out()).0 as f64 / l.speed.abs()).floor() as i64));
+        d = d.min(span_floor(l, l.source_out(), m));
     }
     if r.reverse {
         if let Some(m) = media_len(ctx, r) {
-            d = d.max(-Tick(((m - r.source_out()).0 as f64 / r.speed.abs()).floor() as i64));
+            d = d.max(-span_floor(r, r.source_out(), m));
         }
     } else {
-        d = d.max(-Tick((head(ctx, r).0 as f64 / r.speed.abs()).floor() as i64));
+        d = d.max(-head_span(ctx, r));
     }
     Ok(d)
 }
@@ -1295,12 +1306,13 @@ pub fn roll(seq: &mut Sequence, left: ClipId, right: ClipId, delta: Tick, ctx: &
     if d == Tick::ZERO {
         return Ok(d);
     }
-    let (ls, rs) = (l.speed.abs(), r.speed.abs());
+    let l_in = l.media_after(l.source_in, -d);
+    let r_in = r.media_after(r.source_in, d);
     let before = seq.clone();
     {
         let (_, l) = seq.find_item_mut(left).ok_or(EditError::NoItem(left))?;
         if l.reverse {
-            l.source_in -= src_of(d, ls);
+            l.source_in = l_in;
         }
         l.duration += d;
     }
@@ -1309,7 +1321,7 @@ pub fn roll(seq: &mut Sequence, left: ClipId, right: ClipId, delta: Tick, ctx: &
         r.start += d;
         r.duration -= d;
         if !r.reverse {
-            r.source_in += src_of(d, rs);
+            r.source_in = r_in;
         }
     }
     transitions_follow_cuts(&before, seq);
@@ -1320,8 +1332,8 @@ pub fn roll(seq: &mut Sequence, left: ClipId, right: ClipId, delta: Tick, ctx: &
 pub fn slip(seq: &mut Sequence, clip: ClipId, delta_media: Tick, ctx: &mut EditCtx) -> Result<Tick> {
     unlocked_track(seq, clip)?;
     let (_, it) = seq.find_item(clip).ok_or(EditError::NoItem(clip))?;
-    let used = src_of(it.duration, it.speed);
-    let max_in = media_len(ctx, it).map(|m| m - used).unwrap_or(Tick::MAX);
+    // the latest In whose clip still ends by the end of the media
+    let max_in = media_len(ctx, it).map(|m| it.media_after(m, -it.duration)).unwrap_or(Tick::MAX);
     let lo = if (ctx.media_duration)(it.item).is_none() || it.frame_hold.is_some() {
         // media with no length has no set time, therefore no floor either, and a frame hold
         // shows its held frame wherever it is slipped to.
@@ -1351,9 +1363,9 @@ pub fn slide(seq: &mut Sequence, clip: ClipId, delta: Tick, ctx: &mut EditCtx) -
         d = d.max(-(p.duration - ctx.min_duration));
         if p.reverse {
             // a reversed neighbour grows by pulling earlier media in front of its source In
-            d = d.min(Tick((head(ctx, p).0 as f64 / p.speed.abs()).floor() as i64));
+            d = d.min(head_span(ctx, p));
         } else if let Some(m) = media_len(ctx, p) {
-            d = d.min(Tick(((m - p.source_out()).0 as f64 / p.speed.abs()).floor() as i64));
+            d = d.min(span_floor(p, p.source_out(), m));
         }
     } else {
         d = d.max(-(it.start - neighbours(tr, clip).0));
@@ -1363,10 +1375,10 @@ pub fn slide(seq: &mut Sequence, clip: ClipId, delta: Tick, ctx: &mut EditCtx) -
         if n.reverse {
             // a reversed neighbour grows leftwards by pulling later media behind its source Out
             if let Some(m) = media_len(ctx, n) {
-                d = d.max(-Tick(((m - n.source_out()).0 as f64 / n.speed.abs()).floor() as i64));
+                d = d.max(-span_floor(n, n.source_out(), m));
             }
         } else {
-            d = d.max(-Tick((head(ctx, n).0 as f64 / n.speed.abs()).floor() as i64));
+            d = d.max(-head_span(ctx, n));
         }
     } else {
         d = d.min(neighbours(tr, clip).1 - it.end());
@@ -1380,7 +1392,7 @@ pub fn slide(seq: &mut Sequence, clip: ClipId, delta: Tick, ctx: &mut EditCtx) -
         let pi = t.item_mut(p.id).ok_or(EditError::NoItem(p.id))?;
         pi.duration += d;
         if p.reverse {
-            pi.source_in -= src_of(d, p.speed);
+            pi.source_in = p.media_after(p.source_in, -d);
         }
     }
     if let Some(n) = next {
@@ -1388,7 +1400,7 @@ pub fn slide(seq: &mut Sequence, clip: ClipId, delta: Tick, ctx: &mut EditCtx) -
         ni.start += d;
         ni.duration -= d;
         if !n.reverse {
-            ni.source_in += src_of(d, n.speed);
+            ni.source_in = n.media_after(n.source_in, d);
         }
     }
     let me = t.item_mut(clip).ok_or(EditError::NoItem(clip))?;
@@ -1452,6 +1464,9 @@ pub fn rate_stretch_items(seq: &mut Sequence, clips: &[ClipId], edge: Edge, delt
         return Err(EditError::Locked);
     };
     let clips = open.as_slice();
+    for c in clips {
+        refuse_remapped(seq, *c)?;
+    }
     let mut d = delta;
     for c in clips {
         let x = clamp_rate_stretch(seq, *c, edge, d, ctx)?;
@@ -1485,6 +1500,17 @@ pub fn rate_stretch_items(seq: &mut Sequence, clips: &[ClipId], edge: Edge, delt
     Ok(speed)
 }
 
+/// A clip whose Time Remapping speed is keyframed takes its speed from the keyframes alone: a
+/// constant speed (Speed/Duration, Rate Stretch) would fight them, so it is refused, as Premiere
+/// disables those for a remapped clip.
+fn refuse_remapped(seq: &Sequence, clip: ClipId) -> Result<()> {
+    let (_, it) = seq.find_item(clip).ok_or(EditError::NoItem(clip))?;
+    if it.is_remapped() {
+        return Err(EditError::Other(format!("\u{201c}{}\u{201d} has Time Remapping speed keyframes: remove them to set a constant speed", it.name)));
+    }
+    Ok(())
+}
+
 /// Set speed/duration (Clip ▸ Speed/Duration…). `ripple` shifts following material.
 pub fn set_speed(seq: &mut Sequence, clip: ClipId, speed: f64, reverse: bool, ripple: bool, ctx: &mut EditCtx) -> Result<()> {
     set_speed_group(seq, &[clip], speed, reverse, ripple, ctx)
@@ -1502,6 +1528,7 @@ pub fn set_speed_group(seq: &mut Sequence, clips: &[ClipId], speed: f64, reverse
     }
     for clip in clips {
         unlocked_track(seq, *clip)?;
+        refuse_remapped(seq, *clip)?;
     }
     let mut work = seq.clone();
     // per member track: where its later material starts, and by how much the member's length changed

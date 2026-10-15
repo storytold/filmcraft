@@ -115,6 +115,29 @@ fn speed_scales_word_times() {
     assert_eq!((w[3].start, w[3].end), (s(0.6), s(0.85)));
 }
 
+/// A sound that follows its picture's Time Remapping says each word when its speed curve plays it.
+#[test]
+fn words_follow_a_time_remapping_ramp() {
+    let mut q = seq();
+    let mut c = clip(100, 1.0, 4.0, 0.0);
+    let mut remap = filmcraft_project::find_effect("time_remap").unwrap().instance();
+    let speed = remap.param_mut("speed").unwrap();
+    speed.put_keyframe(s(1.0), filmcraft_project::ParamValue::Float(50.0));
+    speed.put_keyframe(s(3.0), filmcraft_project::ParamValue::Float(300.0));
+    c.effects.push(remap);
+    c.speed = c.source_out().0 as f64 / c.duration.0 as f64;
+    q.audio_tracks[0].items.push(c.clone());
+    let t = fixture();
+    let w = sequence_words(&q, &transcripts(), Some);
+    assert!(w.len() > 4, "{:?}", texts(&w));
+    for x in &w {
+        assert!((x.start - c.timeline_time_of(t.words[x.index].start)).0.abs() <= 1, "{} at {:?}", x.text, x.start);
+    }
+    // the first word plays at 50 %, twice as long as it was said
+    let said = t.words[w[0].index].end - t.words[w[0].index].start;
+    assert!(((w[0].end - w[0].start).0 - 2 * said.0).abs() <= 2, "{:?}", w[0]);
+}
+
 #[test]
 fn duplicate_tracks_read_once_and_disabled_or_reversed_clips_are_silent() {
     let mut q = whole();
