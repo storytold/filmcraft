@@ -711,6 +711,10 @@ pub struct UiState {
     /// Audio Track Mixer ▸ Meter Input(s) Only: record-armed track meters show the recording input.
     #[serde(default)]
     pub mixer_meter_input_only: bool,
+    /// Clip Speed / Duration: the last applied "Ripple Edit, Shifting Trailing Clips" choice, which
+    /// the dialog offers again next time (it is not a clip property; #2019).
+    #[serde(default)]
+    pub speed_ripple: bool,
     /// Audio Clip Mixer: the keyframe times (ticks) shown for the selected clip.
     #[serde(skip)]
     pub clip_mixer_keyframes: Vec<u64>,
@@ -879,6 +883,7 @@ impl Default for UiState {
             mixer_hidden: Vec::new(),
             mixer_show_hide_open: false,
             mixer_meter_input_only: false,
+            speed_ripple: false,
             clip_mixer_keyframes: Vec::new(),
             settings: None,
             caption_export_format: None,
