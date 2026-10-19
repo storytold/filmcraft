@@ -2,7 +2,13 @@
 # Build, sign and (optionally) notarize the macOS release artifacts:
 #
 #   $DIST/filmcraft-<version>-macos-<arch>.dmg          FilmCraft.app on a drag-to-Applications DMG
-#   $DIST/filmcraft-cli-<version>-macos-<arch>.zip      the headless CLI
+#   $DIST/filmcraft-cli-<version>-macos-<arch>.zip      the headless CLI (see NOTE below)
+#
+# The app bundle also carries filmcraft-cli at FilmCraft.app/Contents/MacOS/filmcraft-cli, so an
+# agent always has the CLI matching this app. It does NOT auto-launch the app: `filmcraft-cli mcp
+# --bridge 127.0.0.1:9876` talks to a FilmCraft already running with `filmcraft --control 9876`.
+# Auto-launch is not implemented. The CLI-in-bundle change and the FILMCRAFT_FEATURES build option
+# below are independent and could be split into separate changes.
 #
 # Usage: packaging/macos/package.sh [--arch universal|aarch64|x86_64] [--skip-build]
 #
@@ -118,8 +124,9 @@ echo "==> assembling $APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 # Executable and icon carry the display name (CFBundleExecutable / CFBundleIconFile).
 cp "$WORK/bin/filmcraft" "$APP/Contents/MacOS/FilmCraft"
-# The CLI and MCP server ride along, so an agent always has the one matching this app:
-# FilmCraft.app/Contents/MacOS/filmcraft-cli mcp --bridge 127.0.0.1:9876 (it starts the app itself).
+# The CLI rides along so an agent always has the one matching this app. It does NOT start the
+# app: `filmcraft-cli mcp --bridge 127.0.0.1:9876` talks to a FilmCraft already running with
+# `filmcraft --control 9876`. Auto-launch is not implemented; start the app separately first.
 cp "$WORK/bin/filmcraft-cli" "$APP/Contents/MacOS/filmcraft-cli"
 cp "$ROOT/assets/app-icon/filmcraft.icns" "$APP/Contents/Resources/FilmCraft.icns"
 cp "$ROOT/NOTICE" "$APP/Contents/Resources/"
@@ -133,6 +140,9 @@ copy_font_licences "$APP/Contents/Resources"
 
 # Sign inside-out: nested code first, then the bundle itself (no --deep on the final signature).
 # The nested code is the main executable and the CLI; frameworks/helpers would be signed here too.
+# The CLI is signed with the hardened runtime but NO entitlements: it records nothing (no
+# microphone, no camera). If it ever opens the microphone in this location the hardened runtime
+# kills it silently, so entitlements.plist is deliberately not applied here.
 sign --options runtime "$APP/Contents/MacOS/filmcraft-cli"
 sign --options runtime --entitlements "$HERE/entitlements.plist" "$APP/Contents/MacOS/FilmCraft"
 sign --options runtime --entitlements "$HERE/entitlements.plist" "$APP"
@@ -184,7 +194,12 @@ rm -f "$CLI_ZIP"
 ditto -c -k --keepParent "$CLI_DIR" "$CLI_ZIP"
 # A bare Mach-O can't carry a stapled ticket; Gatekeeper looks the notarization up online.
 if [[ "$NOTARIZE" = 1 ]]; then notarize "$CLI_ZIP"; fi
+# NOTE: the CLI ships twice — once bundled inside FilmCraft.app/Contents/MacOS/filmcraft-cli
+# (for agents that already have the app) and again here as a standalone zip. Whether both are
+# intended is a judgment call; this script produces both until someone decides otherwise.
 
-"$WORK/bin/filmcraft-cli" --version
+# Smoke-test both copies: the bundled one (signed inside the app) and the standalone one.
+"$APP/Contents/MacOS/filmcraft-cli" --version
+"$CLI_DIR/filmcraft-cli" --version
 echo "==> done"
 ls -lh "$DMG" "$CLI_ZIP"
