@@ -3800,3 +3800,9 @@
 	AV1 2160p 4K Ultra HD	AV1 2160p 4K Ultra HD
 	AV1 1920×1080, VBR 1 pass, 14 Mbps target, AAC 320 kbps	AV1 1920×1080、VBR 1パス、目標 14 Mbps、AAC 320 kbps
 	AV1 3840×2160, VBR 1 pass, 35 Mbps target, AAC 320 kbps	AV1 3840×2160、VBR 1パス、目標 35 Mbps、AAC 320 kbps
+# The speech model download dialog (G19).
+	Transcription runs on this computer with {model}. It needs a one-time download of {size}.	文字起こしはこのコンピューター上で {model} を使って行われます。初回のみ {size} のダウンロードが必要です。
+	The audio is not sent anywhere.	オーディオはどこにも送信されません。
+	Licence:	ライセンス:
+	Download and Transcribe	ダウンロードして文字起こし
+	Try Again	再試行

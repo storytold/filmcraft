@@ -3810,3 +3810,9 @@
 	AV1 2160p 4K Ultra HD	AV1 2160p 4K 超高清
 	AV1 1920×1080, VBR 1 pass, 14 Mbps target, AAC 320 kbps	AV1 1920×1080，VBR 1 次，目标 14 Mbps，AAC 320 kbps
 	AV1 3840×2160, VBR 1 pass, 35 Mbps target, AAC 320 kbps	AV1 3840×2160，VBR 1 次，目标 35 Mbps，AAC 320 kbps
+# The speech model download dialog (G19).
+	Transcription runs on this computer with {model}. It needs a one-time download of {size}.	转录在这台电脑上使用 {model} 进行，需要一次性下载 {size}。
+	The audio is not sent anywhere.	音频不会被发送到任何地方。
+	Licence:	许可证：
+	Download and Transcribe	下载并转录
+	Try Again	重试

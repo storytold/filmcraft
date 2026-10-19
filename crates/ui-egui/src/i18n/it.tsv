@@ -3750,3 +3750,9 @@
 	AV1 2160p 4K Ultra HD	AV1 2160p 4K Ultra HD
 	AV1 1920×1080, VBR 1 pass, 14 Mbps target, AAC 320 kbps	AV1 1920×1080, VBR 1 passaggio, target 14 Mbps, AAC 320 kbps
 	AV1 3840×2160, VBR 1 pass, 35 Mbps target, AAC 320 kbps	AV1 3840×2160, VBR 1 passaggio, target 35 Mbps, AAC 320 kbps
+# The speech model download dialog (G19).
+	Transcription runs on this computer with {model}. It needs a one-time download of {size}.	La trascrizione avviene su questo computer con {model}. Serve un download una tantum di {size}.
+	The audio is not sent anywhere.	L'audio non viene inviato da nessuna parte.
+	Licence:	Licenza:
+	Download and Transcribe	Scarica e trascrivi
+	Try Again	Riprova
