@@ -493,7 +493,7 @@ impl FilmcraftApp {
             ctx.request_repaint_of(egui::ViewportId::ROOT);
         }
         if let Some(error) = output.error {
-            self.ui.status = error.error.to_string();
+            self.ui.fail(error.error.to_string());
         }
         for event in output.events {
             match event {
@@ -513,7 +513,7 @@ impl FilmcraftApp {
         for (index, action) in output.actions.into_iter().chain(output.requested).enumerate() {
             for action in self.close_keeping_timeline(action) {
                 if let Err(error) = self.dock_command(&ctx, action) {
-                    self.ui.status = error;
+                    self.ui.fail(error);
                 }
             }
             if index + 1 == taken {
@@ -627,7 +627,7 @@ impl FilmcraftApp {
             _ => return vec![action],
         };
         if let Err(error) = self.session.execute("sequence.close", json!({})) {
-            self.ui.status = error.to_string();
+            self.ui.fail(error.to_string());
         }
         closed.into_iter().filter(|panel| *panel != PanelKind::Timeline).map(Action::close).collect()
     }
