@@ -708,6 +708,43 @@ fn marker_panel_search_selection_filters_and_palette_manager() {
     assert!(d.app().ui.marker_properties.is_some());
 }
 
+/// #4336: a marker row's tooltip shows what the marker has, one line per field, and a marker with
+/// nothing to show has no tooltip: an empty one covered the colour bar of the row below. A field of
+/// only spaces is nothing to show either.
+#[test]
+fn marker_row_tooltip_only_shows_what_the_marker_has() {
+    use egui_kittest::kittest::Queryable as _;
+
+    let mut d = Driver::demo();
+    d.exec("markers.clearAll", json!({}));
+    let mut add = |params: Value| d.exec("markers.add", params)["marker"].as_u64().unwrap();
+    let plain = add(json!({"frame": 10}));
+    let blank = add(json!({"frame": 20, "comment": "   "}));
+    let blank_author = add(json!({"frame": 25, "author": "  "}));
+    let noted = add(json!({"frame": 30, "comment": "Check the cut"}));
+    let authored = add(json!({"frame": 35, "author": "Ada"}));
+    let signed = add(json!({"frame": 40, "comment": "Trim this", "author": "Ada"}));
+    d.ok("ui.panel.show", json!({"panel": "Markers"}));
+    d.frames(3);
+    let hover = |d: &mut Driver, marker: u64| {
+        d.ok("ui.move", json!({"id": format!("markers.row.{marker}")}));
+        d.frames(60);
+        d.harness.ctx.memory(|m| m.areas().visible_layer_ids().iter().any(|l| l.order == egui::Order::Tooltip))
+    };
+    assert!(!hover(&mut d, plain), "no author or comment, no tooltip");
+    d.snapshot("marker-row-no-tooltip", "markers.");
+    assert!(!hover(&mut d, blank), "spaces in the comment are nothing to show");
+    assert!(!hover(&mut d, blank_author), "spaces in the author are nothing to show");
+    assert!(hover(&mut d, noted));
+    assert!(d.harness.query_by_label("Check the cut").is_some(), "no blank line for the missing author");
+    assert!(hover(&mut d, authored), "an author alone is something to show");
+    // the row's own line reads "timecode  · Ada", so the bare name can only be the tip
+    assert!(d.harness.query_by_label("Ada").is_some(), "no blank line for the missing comment");
+    assert!(hover(&mut d, signed));
+    // the author and the comment, one line each; the screen reader reads the lines joined by a space
+    assert!(d.harness.query_by_label("Ada Trim this").is_some(), "the author and the comment");
+}
+
 #[derive(Debug)]
 struct NativeProbeSession {
     state: std::rc::Rc<std::cell::Cell<craft::window::color_panel::SystemPanelState>>,
