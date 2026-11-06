@@ -229,6 +229,8 @@ fn panel_body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             subheading(ui, tl!("Correction"));
             param_slider(ui, app, (&e, mt), "hsl_temp", tl!("Temperature"), Some(Ramp::Temp), (clip, idx));
             param_slider(ui, app, (&e, mt), "hsl_tint", tl!("Tint"), Some(Ramp::Tint), (clip, idx));
+            param_slider(ui, app, (&e, mt), "hsl_contrast", tl!("Contrast"), None, (clip, idx));
+            param_slider(ui, app, (&e, mt), "hsl_sharpen", tl!("Sharpen"), None, (clip, idx));
             param_slider(ui, app, (&e, mt), "hsl_sat", tl!("Saturation"), None, (clip, idx));
             param_slider(ui, app, (&e, mt), "hsl_hue_shift", tl!("Hue Shift"), Some(Ramp::Hue), (clip, idx));
         });
