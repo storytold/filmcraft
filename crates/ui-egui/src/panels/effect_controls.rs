@@ -88,7 +88,7 @@ pub(crate) fn select_all_keyframes(app: &mut FilmcraftApp) -> bool {
                 keys.extend(p.keyframes.iter().map(|kf| key(param, None, kf.time)));
             }
             for (m, mask) in e.masks.iter().enumerate() {
-                for param in filmcraft_project::mask::MASK_PARAMS {
+                for param in filmcraft_project::mask::MASK_PARAMS.iter().chain(&filmcraft_project::mask::COLOR_PARAMS) {
                     keys.extend(mask.param(param).into_iter().flat_map(|p| &p.keyframes).map(|kf| key(param, Some(m), kf.time)));
                 }
             }
@@ -321,7 +321,9 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                                     rows::custom_setup_row(app, ui, *clip, *effect, &e.effect);
                                 }
                             }
-                            rows::RowContent::MaskTools { .. } | rows::RowContent::MaskInverted { .. } if matches!(cell, Cell::Content) => {
+                            rows::RowContent::MaskTools { .. } | rows::RowContent::MaskInverted { .. } | rows::RowContent::MaskColorRange { .. }
+                                if matches!(cell, Cell::Content) =>
+                            {
                                 crate::panels::masks::mask_cell(app, ui, *clip, content);
                             }
                             rows::RowContent::MaskGroup { .. } if matches!(cell, Cell::Trailing) => {
@@ -330,7 +332,10 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                             rows::RowContent::Param { effect, mask, param } | rows::RowContent::Detail { effect, mask, param, .. } => {
                                 let Some(e) = item.effects.get(*effect) else { continue };
                                 let pd = if mask.is_some() {
-                                    filmcraft_project::mask::mask_param_defs().iter().find(|p| p.id == *param)
+                                    filmcraft_project::mask::mask_param_defs()
+                                        .iter()
+                                        .chain(filmcraft_project::mask::color_param_defs())
+                                        .find(|p| p.id == *param)
                                 } else {
                                     e.def().and_then(|d| d.param(param))
                                 };
