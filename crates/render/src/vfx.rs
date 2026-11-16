@@ -35,8 +35,39 @@ use crate::effects::FxCtx;
 use crate::image::Image;
 use crate::{RenderOptions, SourceProvider};
 
-pub use temporal::{StabilizerPath, clear_stabilizer_cache, stabilizer_path};
+pub use temporal::{StabilizerPath, clear_stabilizer_cache, stabilizer_analyses_started, stabilizer_path};
 pub(crate) use text::film_time_format;
+
+/// Run the analyses that the clips of sequence `seq_id` showing between `from` and `to` need before
+/// their first frame (Warp Stabilizer), here and now, joining any already running elsewhere (a
+/// monitor's) instead of starting another. Each reports its progress to this thread's
+/// [`crate::analysis`] sink. False when cancelled ([`filmcraft_media::cancel`]).
+///
+/// An export calls this before it renders frames in parallel: a frame on a rayon worker never waits
+/// for another thread's analysis (see [`stabilizer_path`]), so without it every frame of the first
+/// batch would analyse the clip on its own.
+pub fn prepare_analyses(project: &Project, seq_id: filmcraft_project::ItemId, from: Tick, to: Tick, opts: RenderOptions, sources: &dyn SourceProvider) -> bool {
+    let Some(seq) = project.sequence(seq_id) else { return true };
+    if !opts.effects {
+        return true;
+    }
+    for track in seq.video_tracks.iter().filter(|t| t.enabled) {
+        for item in track.items.iter().filter(|i| i.enabled && i.start < to && i.end() > from) {
+            for e in item.effects.iter().filter(|e| e.enabled && e.effect == "warp_stabilizer") {
+                if filmcraft_media::cancel::cancelled() {
+                    return false;
+                }
+                let env =
+                    ItemEnv { project, seq, item, t: item.start, opts, sources, want: 1.0, layer_size: (1, 1), layer_to_output: Affine::IDENTITY, tc: "" };
+                let (method, detailed) = temporal::stabilizer_analysis(e);
+                if temporal::stabilizer_path_with(&env, 0.0, method, detailed, true).is_none() && filmcraft_media::cancel::cancelled() {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
 
 /// What an effect may know about the clip beyond its own pixels.
 pub trait FxEnv: Sync {
