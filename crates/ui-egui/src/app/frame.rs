@@ -104,14 +104,23 @@ impl FilmcraftApp {
                         .background_press(BarBackgroundPress::Click)
                         .trailing(|ui, _| {
                             let Some(job) = &job else { return };
-                            let fraction = job.progress.fraction().clamp(0.0, 1.0);
-                            let verb = if matches!(job.kind, filmcraft_engine::JobKind::Preview | filmcraft_engine::JobKind::AudioPreview) {
-                                I18N.t(lang(), &job.label).to_string()
+                            let cancelling = job.progress.cancel.load(std::sync::atomic::Ordering::Relaxed);
+                            let (label, fraction, remaining) = if cancelling {
+                                (tl!("Cancelling…").to_string(), None, None)
+                            } else if let Some(a) = job.progress.analysing() {
+                                let effect =
+                                    filmcraft_project::find_effect(a.effect).map_or_else(|| a.effect.to_string(), |d| I18N.t(lang(), d.name).to_string());
+                                (format!("{}…", tlf!("Analyzing {effect}", effect)), Some(a.fraction.clamp(0.0, 1.0)), None)
                             } else {
-                                tl!("Exporting").to_string()
+                                let verb = if matches!(job.kind, filmcraft_engine::JobKind::Preview | filmcraft_engine::JobKind::AudioPreview) {
+                                    I18N.t(lang(), &job.label).to_string()
+                                } else {
+                                    tl!("Exporting").to_string()
+                                };
+                                (format!("{verb}…"), Some(job.progress.fraction().clamp(0.0, 1.0)), eta)
                             };
-                            let progress = StatusProgress::new(format!("{verb}…"), Some(fraction))
-                                .remaining(eta)
+                            let progress = StatusProgress::new(label, fraction)
+                                .remaining(remaining)
                                 .cancel(tl!("Cancel").to_string())
                                 .automation_key("status.job");
                             cancel_job |= progress.show(ui).cancelled;
@@ -157,6 +166,7 @@ impl FilmcraftApp {
         if cancel_job && let Some(job) = &job {
             job.progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
             self.watched_render = None;
+            ctx.request_repaint();
         }
         if surface_clicked {
             self.ui.status.clear();
