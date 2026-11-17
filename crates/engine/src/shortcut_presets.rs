@@ -407,6 +407,44 @@ pub const FINAL_CUT: &[Entry] = &[
     ("sequence.renderInToOut", "Ctrl+Shift+R", ""),
 ];
 
+/// Edit page shortcuts for editors coming from DaVinci Resolve (#4957). T uses FilmCraft's
+/// ripple tool. Keep the default panel-specific deletion bindings until #6090 settles them.
+pub const RESOLVE: &[Entry] = &[
+    ("tool.selection", "A", ""),
+    ("tool.razor", "B", ""),
+    ("tool.ripple", "T", ""),
+    ("source.insert", "F9", ""),
+    ("source.overwrite", "F10", ""),
+    ("sequence.addEdit", "Cmd+B", ""),
+    ("markers.markIn", "I", ""),
+    ("markers.markOut", "O", ""),
+    ("markers.markClip", "X", ""),
+    ("markers.clearIn", "Alt+I", ""),
+    ("markers.clearOut", "Alt+O", ""),
+    ("markers.clearInOut", "Alt+X", ""),
+    ("markers.goToIn", "Shift+I", ""),
+    ("markers.goToOut", "Shift+O", ""),
+    ("markers.add", "M", ""),
+    ("playhead.nextEdit", "Down", ""),
+    ("playhead.prevEdit", "Up", ""),
+    ("playback.toggle", "Space", ""),
+    ("playback.reverse", "J", ""),
+    ("playback.stop", "K", ""),
+    ("playback.forward", "L", ""),
+    ("playback.loop", "Cmd+/", ""),
+    ("sequence.snap", "N", ""),
+    ("view.zoomIn", "Cmd+=", ""),
+    ("view.zoomOut", "Cmd+-", ""),
+    ("view.zoomToSequence", "Shift+Z", ""),
+    ("sequence.applyVideoTransition", "Cmd+T", ""),
+    ("clip.speedDuration", "Cmd+R", ""),
+    ("clip.enable", "D", ""),
+    ("sequence.matchFrame", "F", ""),
+    ("trim.backward", ",", ""),
+    ("trim.forward", ".", ""),
+    ("file.import", "Cmd+I", ""),
+];
+
 /// Avid Media Composer's default keys for the equivalent FilmCraft commands.
 pub const AVID: &[Entry] = &[
     ("playback.reverse", "J", ""),
