@@ -191,6 +191,9 @@ Ranked; detail and "done when" in [docs/roadmap.md](docs/roadmap.md) and [docs/g
 | Date | Change | Summary |
 |---|---|---|
 | 2026-11-08 | minor | Upcoming #2: Premiere import now covers bins and markers; remaining gaps restated. |
+| 2026-10-22 | minor | ProRes alpha: write the final singleton run code; 4444/XQ HD clips that failed native macOS decoding now decode, with syntax regression tests (EffectCraft #293) |
+| 2026-10-19 | minor | Language table: Czech (#1156, 100%) |
+| 2026-10-20 | trivial | Progress log: checkmarks on the Sequence and Markers menu toggles (#2623) |
 | 2026-10-17 | minor | Bounded Premiere import available; keep alpha stage and historical readiness estimates, with fidelity/bin/marker gaps explicit. |
 | 2026-10-13 | minor | Language table: German covers the whole interface (~100%) |
 | 2026-10-12 | trivial | Progress log: Transform shutter on adjustment layers (#1088) |
