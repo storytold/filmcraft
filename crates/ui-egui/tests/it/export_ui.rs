@@ -156,6 +156,28 @@ fn a_control_change_that_takes_constant_qp_away_leaves_a_mode_the_export_takes()
 }
 
 #[test]
+fn live_render_speed_is_available_to_accessibility() {
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+
+    let mut d = Driver::new("live-fps");
+    d.ok("ui.set", json!({"mode": "export"}));
+    let job = filmcraft_engine::Job { id: 901, label: "Exporting".into(), kind: filmcraft_engine::JobKind::Export, progress: Default::default(), result: Default::default() };
+    job.progress.track_video_frames(1000);
+    let start = web_time::Instant::now() + Duration::from_secs(60);
+    for i in 0..=50u64 {
+        job.progress.done.store(i * 5, Ordering::Relaxed);
+        job.progress.eta_at(start + Duration::from_millis(i * 100));
+    }
+    d.app().session.jobs.push(job);
+    d.frames(4);
+
+    let elements = d.ok("ui.elements", json!({"prefix": "status.job"}));
+    assert!(elements.as_array().unwrap().iter().any(|item| item["label"].as_str().is_some_and(|label| label.contains("50.0 fps"))),
+        "{elements}");
+}
+
+#[test]
 fn a_format_shows_its_own_video_and_audio_rows() {
     let mut d = Driver::new("format-rows");
     for (format, shown, hidden) in [
