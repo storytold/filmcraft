@@ -232,6 +232,9 @@ fn export_to(app: &mut FilmcraftApp, id: &str, mut params: serde_json::Map<Strin
     params.insert("path".into(), json!(path));
     let r = app.session.execute(id, Value::Object(params)).map_err(|e| e.to_string());
     app.ui.status = match &r {
+        Ok(result) if result.get("youtube_chapter_warning").and_then(Value::as_bool) == Some(true) => {
+            tlf!("Exported {path}. YouTube needs at least three chapters, starting at 00:00 and at least 10 seconds apart.", path)
+        }
         Ok(_) => tlf!("Exported {path}", path),
         Err(e) => e.clone(),
     };
