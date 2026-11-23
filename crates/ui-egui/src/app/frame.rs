@@ -84,6 +84,8 @@ impl FilmcraftApp {
         let job = self.running_job();
         // asked every frame though shown once a second: each call is also a reading of the job's speed
         let eta = job.as_ref().and_then(|job| job.progress.eta());
+        let speed = job.as_ref().and_then(|job| job.progress.render_fps())
+            .map(|fps| tlf!(" · {fps} fps", fps = format!("{fps:.1}"))).unwrap_or_default();
         let mut cancel_job = false;
         let mut surface_clicked = false;
         let screen = if self.ui.fullscreen_program { ScreenMode::FullScreen } else { ScreenMode::Standard };
@@ -113,7 +115,7 @@ impl FilmcraftApp {
                             } else {
                                 tl!("Exporting").to_string()
                             };
-                            let progress = StatusProgress::new(format!("{verb}…"), Some(fraction))
+                            let progress = StatusProgress::new(format!("{verb}…{speed}"), Some(fraction))
                                 .remaining(eta)
                                 .cancel(tl!("Cancel").to_string())
                                 .automation_key("status.job");
