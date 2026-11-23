@@ -93,7 +93,7 @@ fn hot_number_editor(ui: &mut Ui, label: &str, id: egui::Id, value: f64, range: 
     arrows_start_from_the_end(ui, edit_id, buf);
     // Up/Down step the typed value and commit it, leaving it selected (before the `TextEdit` sees the key)
     let stepped = step_typed_value(ui, edit_id, buf, value, range, suffix);
-    let r = accessible_name(ui.add(egui::TextEdit::singleline(buf).id(edit_id).desired_width(56.0).font(Tokens::ui(12.0))), label);
+    let r = accessible_name(ui.add(egui::TextEdit::singleline(buf).id(edit_id).desired_width(56.0).char_limit(32).font(Tokens::ui(12.0))), label);
     let mut out = stepped;
     if r.lost_focus() {
         // the field's own unit can be typed anywhere; calc ignores the common ones
@@ -714,6 +714,24 @@ mod tests {
         })
         .textures_delta
         .clear();
+    }
+
+    #[test]
+    fn hot_number_editor_limits_pasted_text_before_processing() {
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("bounded-hot-number");
+        let t = Tokens::for_kind(ThemeKind::Dark);
+        crate::theme::install(&ctx, &t);
+        let mut buf = String::new();
+        let mut draw = |events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                hot_number_editor(ui, "Value", id, 0.0, (0.0, 1000.0), "", &mut buf);
+            });
+            output.textures_delta.clear();
+        };
+        draw(Vec::new());
+        draw(vec![egui::Event::Paste("9".repeat(1000))]);
+        assert_eq!(buf.len(), 32, "the TextEdit cap applies before numeric input is processed");
     }
 
     /// The queue's progress line is painted digit by digit; a screen reader still reads it whole.
