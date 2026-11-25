@@ -143,6 +143,7 @@ impl FilmcraftApp {
             native_menu: None,
             intake: None,
             color_panel: Default::default(),
+            color_panel_slot: None,
             save_prompt: None,
             shortcuts_dialog: Default::default(),
             history_prompt: None,

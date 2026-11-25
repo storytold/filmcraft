@@ -764,6 +764,19 @@ impl Shortcuts {
         self.modified = s.modified;
     }
 
+    /// Tell the shortcut model that its bindings changed: bumps the revision and persists.
+    #[allow(dead_code)] // P3(shell-w13): sh.A14
+    pub fn notify_changed(&mut self) {
+        todo!("sh.A14")
+    }
+
+    /// Import a craft-keymap profiles text or a legacy FilmCraft preset file; returns the imported name.
+    #[allow(dead_code)] // P3(shell-w13): sh.A14
+    pub fn import_text(&mut self, text: &str) -> std::result::Result<String, String> {
+        let _ = text;
+        todo!("sh.A14")
+    }
+
     fn changed(&mut self, before: Snapshot) {
         self.undo.push(before);
         if self.undo.len() > 500 {

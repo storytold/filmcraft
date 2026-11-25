@@ -283,6 +283,24 @@ pub fn select_all_command(app: &FilmcraftApp) -> (String, Value) {
 
 // ------------------------------------------------------------------------------------ panel
 
+/// The key of an entry in the Project panel's `BinState`: a bin or an item.
+#[allow(dead_code)] // P3(project-w4): pj.A2 missing detail
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) enum ProjectKey {
+    /// A bin, by id.
+    Bin(u64),
+    /// An item, by id.
+    Item(u64),
+}
+
+/// The state of one bin panel docked beside the Project panel.
+#[allow(dead_code)] // P3(project-w4): pj.A2 missing detail
+#[derive(Clone, Debug, Default)]
+pub(crate) struct BinPanel {
+    /// The bin the panel shows.
+    pub bin: u64,
+}
+
 /// Which Project panel a body draws: the main one, or a bin window docked as a panel.
 #[allow(dead_code)] // P3(project-w4): pj.A2
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
