@@ -15,7 +15,14 @@ pub struct Draft {
     name: String,
     error: String,
 }
-pub fn open(app: &mut FilmcraftApp) {
+/// Every frame: take the dialog's answer.
+#[allow(dead_code)] // P3(dialogs-w8): dg.A4
+pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    let _ = (app, ctx);
+    todo!("dg.A4")
+}
+pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    let _ = ctx; // P3(dialogs-w8): dg.A4
     app.ui.palette_manager = Some(Draft {
         project: app.session.project_instance.clone(),
         editing: false,

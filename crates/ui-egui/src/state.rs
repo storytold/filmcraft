@@ -439,6 +439,17 @@ pub struct KeyframeRef {
     pub time: filmcraft_time::Tick,
 }
 
+/// The Color Grading panel's session state, never saved.
+#[derive(Clone, Debug, Default)]
+pub struct LumetriView {
+    /// The curve channel shown.
+    pub curve_channel: usize,
+    /// The reference the match compares against.
+    pub match_reference: filmcraft_time::Tick,
+    /// Whether face detection is on.
+    pub face_detection: bool,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct UiState {
     #[serde(default)]
@@ -532,6 +543,12 @@ pub struct UiState {
     /// `transcript.inspect` lists them).
     #[serde(default)]
     pub transcript_sel: Option<(usize, usize)>,
+    /// Effect Controls: the keyframe drag in progress, as a time offset.
+    #[serde(skip)]
+    pub key_drag: filmcraft_time::Tick,
+    /// Color Grading: the curve channel, the reference to match and the face detection toggle.
+    #[serde(skip)]
+    pub lumetri: LumetriView,
     /// Text panel ▸ Captions: the caption track the panel follows.
     #[serde(skip)]
     pub caption_track: Option<filmcraft_project::TrackId>,
@@ -1052,6 +1069,8 @@ impl Default for UiState {
             text_tab: captions_tab(),
             caption_search: String::new(),
             transcript_sel: None,
+            key_drag: filmcraft_time::Tick::ZERO,
+            lumetri: LumetriView::default(),
             caption_track: None,
             caption_followed: None,
             graphics_search: String::new(),

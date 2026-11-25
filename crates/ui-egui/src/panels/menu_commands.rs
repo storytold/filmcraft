@@ -1,0 +1,34 @@
+//! The File, Edit and Window menu commands that open dialogs or read menu state.
+
+#![allow(dead_code)] // P3(dialogs-w3): dg.A4, no reader yet
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::FilmcraftApp;
+
+/// Menu choices kept with the UI state.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Extras {
+    /// Whether waveforms follow the dynamic range of the clip.
+    pub dynamic_waveforms: bool,
+}
+
+/// Route a menu command that opens a dialog; with `dialogs` false no picker opens.
+pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Value, dialogs: bool) -> Option<Result<Value, String>> {
+    let _ = (app, ctx, id, params, dialogs);
+    todo!("dg.A4")
+}
+
+/// The check mark of a menu command, when it has one.
+pub(crate) fn checked(app: &FilmcraftApp, id: &str) -> Option<bool> {
+    let _ = (app, id);
+    todo!("dg.A4")
+}
+
+/// Whether the software renderer is in use.
+pub(crate) fn software_renderer(app: &FilmcraftApp) -> bool {
+    let _ = app;
+    todo!("dg.A4")
+}

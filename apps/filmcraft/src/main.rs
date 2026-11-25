@@ -307,7 +307,8 @@ fn native_options(agent: bool) -> eframe::NativeOptions {
 fn app_creator(launch: Launch, graphics: graphics::GraphicsStart, created: Arc<AtomicBool>) -> eframe::AppCreator<'static> {
     let Launch { control_port, control_input_only, files, demo, startup_flag, recover, data_dir, graphics: _ } = launch;
     Box::new(move |cc| {
-        filmcraft_ui_egui::framework::install(&cc.egui_ctx, APP_ID).map_err(|error| format!("the UI runtime could not be installed: {error}"))?;
+        filmcraft_ui_egui::framework::install(&cc.egui_ctx, APP_ID, filmcraft_ui_egui::framework::HostServices::headless()) /* P3(platform-w7): pf.A2 */
+            .map_err(|error| format!("the UI runtime could not be installed: {error}"))?;
         filmcraft_ui_egui::install_ime_reset_callbacks(&cc.egui_ctx);
         created.store(true, Ordering::Relaxed);
         // Start the control server before anything touches recovery state: `file.recover`
@@ -320,7 +321,7 @@ fn app_creator(launch: Launch, graphics: graphics::GraphicsStart, created: Arc<A
         // A fallback graphics mode says so in the window, with a button back to the default.
         let notice = graphics.degraded().then(|| {
             let start = graphics.clone();
-            filmcraft_ui_egui::graphics_notice::GraphicsNotice::new(graphics.mode().label(), Box::new(move || start.reset_to_default()))
+            filmcraft_ui_egui::graphics_notice::GraphicsNotice::new(graphics.mode().label().to_string(), std::sync::Arc::new(move || start.reset_to_default())) // P3(shell-w17): sh.A13
         });
         let confirmed = AtomicBool::new(false);
         cc.egui_ctx.on_end_pass(

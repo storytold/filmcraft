@@ -15,6 +15,20 @@ pub struct SourceDrag {
     pub audio: bool,
 }
 
+/// The payload a drag of the Source range carries, for the parts the pointer asked for.
+#[allow(dead_code)] // P3(monitors-w6): mn.A10
+pub(crate) fn payload(app: &FilmcraftApp, video: bool, audio: bool) -> Option<SourceDrag> {
+    let _ = (app, video, audio);
+    todo!("mn.A10")
+}
+
+/// The Drag Video, Drag Audio and Drag Both buttons.
+#[allow(dead_code)] // P3(monitors-w6): mn.A10
+pub(crate) fn buttons(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    let _ = (app, ui);
+    todo!("mn.A10")
+}
+
 pub fn begin(app: &mut FilmcraftApp, ui: &egui::Ui, video: bool, audio: bool) {
     let Some(item) = app.session.state.source_item else { return };
     let Some(view) = source_view(&app.session, item) else { return };

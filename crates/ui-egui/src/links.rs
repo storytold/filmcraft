@@ -80,6 +80,19 @@ pub fn open(app: &mut crate::FilmcraftApp, ctx: &egui::Context, url: &str) {
 /// field you can select from, with Copy. It stays until Close or Escape, so the address is still
 /// there after switching to another window. Automation ids: `failedLink.url`, `failedLink.copy`,
 /// `failedLink.close`.
+/// Once per frame from `framework::before_input`: run the requests the frame opened and route the
+/// failures (URL failures to the failed-link dialog, file and reveal failures to the status).
+#[allow(dead_code)] // P3(shell-w17): sh.A12
+pub(crate) fn drain_open_requests(
+    app: &mut crate::FilmcraftApp,
+    ctx: &egui::Context,
+    opened: Vec<craft_ui::runtime::open::OpenRequest>,
+    failures: Vec<(craft_ui::runtime::open::OpenRequest, String)>,
+) {
+    let _ = (app, ctx, opened, failures);
+    todo!("sh.A12")
+}
+
 pub fn show_failed(app: &mut crate::FilmcraftApp, ctx: &egui::Context) {
     let Some(link) = app.ui.failed_link.clone() else { return };
     let mut close = false;

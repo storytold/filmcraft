@@ -1,8 +1,8 @@
 //! The fallback graphics notice (#820): shown while the desktop app runs in a fallback graphics
 //! mode, its button saves the default mode for the next start, and it can be closed.
 
-use std::cell::Cell;
-use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, channel};
 
 use egui_kittest::Harness;
@@ -60,12 +60,13 @@ fn no_notice_in_the_default_graphics_mode() {
 
 #[test]
 fn the_reset_button_saves_the_default_mode_once_and_close_hides_the_notice() {
-    let resets = Rc::new(Cell::new(0));
-    let counter = Rc::clone(&resets);
+    // P3(shell-w17): sh.A13 (`ResetFn` is `Arc<dyn Fn + Send + Sync>`)
+    let resets = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&resets);
     let notice = GraphicsNotice::new(
-        "software rendering",
-        Box::new(move || {
-            counter.set(counter.get() + 1);
+        "software rendering".to_string(),
+        Arc::new(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }),
     );
@@ -76,7 +77,7 @@ fn the_reset_button_saves_the_default_mode_once_and_close_hides_the_notice() {
     }
     assert!(d.label("graphics.notice").contains("software rendering"));
     d.click("graphics.notice.reset");
-    assert_eq!(resets.get(), 1);
+    assert_eq!(resets.load(Ordering::SeqCst), 1);
     assert!(d.app().graphics_notice.as_ref().is_some_and(|n| n.reset_done));
     // done: the button is gone, the notice says when it takes effect
     let ids = d.ids();
@@ -84,12 +85,12 @@ fn the_reset_button_saves_the_default_mode_once_and_close_hides_the_notice() {
     assert!(ids.iter().any(|i| i == "graphics.notice"));
     d.click("graphics.notice.close");
     assert!(d.ids().is_empty());
-    assert_eq!(resets.get(), 1);
+    assert_eq!(resets.load(Ordering::SeqCst), 1);
 }
 
 #[test]
 fn a_reset_that_cannot_be_saved_says_why_and_keeps_the_button() {
-    let notice = GraphicsNotice::new("DirectX 12 only", Box::new(|| Err("can't write graphics-start.json: read-only".into())));
+    let notice = GraphicsNotice::new("DirectX 12 only".to_string(), Arc::new(|| Err("can't write graphics-start.json: read-only".into())));
     let mut d = Driver::new(Some(notice));
     d.click("graphics.notice.reset");
     assert!(d.app().ui.status.contains("read-only"), "{}", d.app().ui.status);
@@ -99,7 +100,7 @@ fn a_reset_that_cannot_be_saved_says_why_and_keeps_the_button() {
 
 #[test]
 fn the_notice_follows_the_interface_language() {
-    let notice = GraphicsNotice::new("software rendering", Box::new(|| Ok(())));
+    let notice = GraphicsNotice::new("software rendering".to_string(), Arc::new(|| Ok(())));
     let mut d = Driver::new(Some(notice));
     let es = filmcraft_ui_egui::i18n::Language::Es;
     d.app().ui.language = es;

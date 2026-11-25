@@ -113,7 +113,8 @@ fn rename_target(app: &FilmcraftApp) -> Option<Value> {
 }
 
 /// Menu / shortcut entry points without params open a dialog. Returns None for other ids.
-pub fn route(app: &mut FilmcraftApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
+pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
+    let _ = ctx; // P3(dialogs-w3): dg.A4
     // Open Recent, the Home screen and a dropped project file ask before replacing unsaved
     // changes; File ▸ Open without a path picks the file first (see `ask_before_open`)
     if id == "file.open" {
@@ -126,7 +127,7 @@ pub fn route(app: &mut FilmcraftApp, id: &str, params: &Value) -> Option<Result<
     // One project is open at a time, so Close All Projects is Close Project: it asks the same "save
     // changes?" question first instead of refusing because there are unsaved changes
     if id == "file.closeAllProjects" {
-        return route(app, "file.closeProject", params);
+        return route(app, ctx, "file.closeProject", params);
     }
     // Save All on a never-saved project asks where to save, like Save
     if id == "file.saveAll" && app.session.path.is_none() {

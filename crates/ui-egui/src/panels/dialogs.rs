@@ -11,6 +11,20 @@ pub(crate) fn host(ctx: &egui::Context) -> craft_ui::shell::WindowDialogs {
     todo!("dg.A1")
 }
 
+/// The dialogs that take a `Ui`: About, Shortcuts, Settings and the failed-link notice.
+#[allow(dead_code)] // P3(dialogs-w3): dg.A2
+pub(crate) fn windows(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    let _ = (app, ui);
+    todo!("dg.A2")
+}
+
+/// Open the Audio Gain dialog.
+#[allow(dead_code)] // P3(dialogs-w3): dg.A4
+pub(crate) fn open_audio_gain(app: &mut FilmcraftApp, ctx: &egui::Context) -> Result<serde_json::Value, String> {
+    let _ = (app, ctx);
+    todo!("dg.A4")
+}
+
 pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     crate::panels::marker_properties::show(app, ctx);
     crate::panels::custom_colors::show(app, ctx);

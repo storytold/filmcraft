@@ -14,6 +14,34 @@ fn push(app: &mut FilmcraftApp, id: &str, r: &egui::Response, label: &str) {
     app.auto.add(id, r.rect, label);
 }
 
+/// Open the Metadata Display dialog.
+#[allow(dead_code)] // P3(project-w6): pj.A3
+pub(crate) fn open_metadata_display(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    let _ = (app, ctx);
+    todo!("pj.A3")
+}
+
+/// Open the Save Preset dialog.
+#[allow(dead_code)] // P3(project-w6): pj.A3
+pub(crate) fn open_save_preset(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    let _ = (app, ctx);
+    todo!("pj.A3")
+}
+
+/// Open the Manage Presets dialog.
+#[allow(dead_code)] // P3(project-w6): pj.A3
+pub(crate) fn open_manage_presets(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    let _ = (app, ctx);
+    todo!("pj.A3")
+}
+
+/// Every frame: take the open dialogs' answers.
+#[allow(dead_code)] // P3(project-w6): pj.A3
+pub(crate) fn pump(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    let _ = (app, ctx);
+    todo!("pj.A3")
+}
+
 pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let Some(mut d) = app.ui.project_panel.dialog.clone() else { return };
     crate::widgets::revert_drag_on_escape(ctx, egui::Id::unique("project-dialog-before-drag"), &mut d);

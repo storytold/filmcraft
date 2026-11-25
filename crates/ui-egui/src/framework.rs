@@ -46,11 +46,27 @@ static OVERRIDES: LazyLock<Arc<Overrides>> = LazyLock::new(|| {
     Arc::new(overrides)
 });
 
+/// The file and clipboard services a window is handed: on the desktop, the web and in harnesses.
+pub struct HostServices {
+    /// The file service (pickers, reads and writes).
+    pub files: Arc<dyn craft_host::Files>,
+    /// The clipboard.
+    pub clipboard: craft::platform::clipboard::Clipboard,
+}
+
+impl HostServices {
+    /// No pickers and an in-memory clipboard, for harnesses.
+    pub fn headless() -> Self {
+        todo!("pf.A1")
+    }
+}
+
 /// Installs the runtime on the desktop app's context, with the platform's window services and the OS appearance
 /// reader, then the suite's interface fonts; the app's own theme replaces them through `craft_ui::fonts::load` on
 /// its first logic pass. Call it once from the app creator.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn install(ctx: &Context, app_id: &str) -> Result<(), craft_ui::InstallError> {
+pub fn install(ctx: &Context, app_id: &str, services: HostServices) -> Result<(), craft_ui::InstallError> {
+    let _ = services; // P3(shell-w7): pf.A2
     let wake = ctx.clone();
     let spec = InstallSpec::new(ShellInfo::default().backend(Backend::from_env()), Arc::new(SystemWindows))
         .system(SystemReader::start(move || wake.request_repaint()))
@@ -58,15 +74,23 @@ pub fn install(ctx: &Context, app_id: &str) -> Result<(), craft_ui::InstallError
     embed::install(ctx, spec, &UiFonts::new(&I18nScripts)).map(drop)
 }
 
+/// Installs the runtime on the web page's context, with the files and clipboard of the browser.
+#[cfg(target_arch = "wasm32")]
+pub fn install_web(ctx: &Context, services: HostServices) {
+    let _ = (ctx, services);
+    todo!("pf.A3")
+}
+
 /// Installs the runtime with no window services: the web shell, and every test harness that runs the app's UI.
 /// A context that has the runtime already keeps it.
 pub fn install_headless(ctx: &Context) {
-    install_headless_with(ctx, Arc::new(NoWindows));
+    install_headless_with(ctx, Arc::new(NoWindows), HostServices::headless()); // P3(shell-w7): pf.A4
 }
 
 /// [`install_headless`] with the window system `system`: a harness that scripts the OS (the desktop pointer of a drag
 /// that crosses into a panel's own OS window) installs a `craft_window::system::FakeSystem`.
-pub fn install_headless_with(ctx: &Context, system: Arc<dyn WindowSystem>) {
+pub fn install_headless_with(ctx: &Context, system: Arc<dyn WindowSystem>, services: HostServices) {
+    let _ = services; // P3(shell-w7): pf.A4
     match embed::install(ctx, InstallSpec::new(ShellInfo::default(), system), &UiFonts::new(&I18nScripts)) {
         Ok(_) | Err(craft_ui::InstallError::AlreadyInstalled) => {}
         Err(error) => log::warn!("the UI runtime could not be installed: {error}"),
@@ -78,7 +102,7 @@ pub fn install_headless_with(ctx: &Context, system: Arc<dyn WindowSystem>) {
 /// Scale, View ▸ Reset Interface Zoom, [`zoom_keys`]); the runtime writes it back unchanged. With
 /// `--control-input-only` the runtime drops the window system's input of the OS windows it hosts (a floated panel);
 /// the app's `raw_input_hook` drops the main window's.
-pub fn before_input(ctx: &Context, app: &FilmcraftApp) {
+pub fn before_input(ctx: &Context, app: &mut FilmcraftApp) {
     let mode = if app.ui.dark { Mode::Dark } else { Mode::Light };
     let root = RootEnv::new().mode(mode).scale(Scale::new(ctx.zoom_factor()));
     let window_input = if app.control_input_only { WindowInput::Dropped } else { WindowInput::Live };

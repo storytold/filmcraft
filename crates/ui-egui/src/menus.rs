@@ -225,7 +225,7 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
     }
     // Insert / Overwrite of a first clip that doesn't match the empty sequence: the Clip Mismatch
     // Warning asks first, from a menu (`engine.execute` keeps the sequence settings, #1540)
-    if !app.engine_call && matches!(id, "source.insert" | "source.overwrite") && crate::panels::clip_mismatch::ask(app, id, &params) {
+    if !app.engine_call && matches!(id, "source.insert" | "source.overwrite") && crate::panels::clip_mismatch::ask(app, ctx, id, &params) {
         return Ok(json!({"dialog": "clipMismatch"}));
     }
     // From a menu, a shortcut or `ui.menu.invoke`, a command without parameters opens the dialog
@@ -362,7 +362,7 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
     }
     // Close Project's and Quit's Save Project prompts are confirmations: `engine.execute` still gets them
     if (menu || matches!(id, "file.closeProject" | "file.closeAllProjects" | "app.quit"))
-        && let Some(r) = crate::panels::clip_dialogs::route(app, id, &params)
+        && let Some(r) = crate::panels::clip_dialogs::route(app, ctx, id, &params)
     {
         return r;
     }
@@ -390,7 +390,7 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
         }
         return r;
     }
-    if menu && let Some(r) = crate::panels::media_dialogs::route(app, id, &params) {
+    if menu && let Some(r) = crate::panels::media_dialogs::route(app, ctx, id, &params) {
         if let Err(e) = &r {
             app.ui.status = e.clone();
         }
@@ -572,8 +572,7 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
         // Colour dialogs from the menus; with params the engine command applies directly.
         "clip.interpretFootage" if menu && params.get("colorSpace").is_none() && params.get("pixelAspect").is_none() => {
             filmcraft_engine::find_command(id).map_or(Ok(()), |c| (c.enabled)(&app.session))?;
-            crate::panels::color_dialogs::open_interpret(app, &params);
-            return Ok(json!({"dialog": "interpretFootage"}));
+            return crate::panels::color_dialogs::open_interpret(app, ctx, &params); // P3(shell-w9): dg.A4
         }
         // Remix Properties… from the menu opens the dialog; with params it applies directly.
         "clip.remix.properties" if menu && params.as_object().is_none_or(|m| m.is_empty()) => {
@@ -605,19 +604,18 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
         // them directly.
         "sequence.settings" if menu && params.as_object().is_none_or(|m| m.is_empty()) => {
             filmcraft_engine::find_command(id).map_or(Ok(()), |c| (c.enabled)(&app.session))?;
-            crate::panels::sequence_settings::open(app);
+            crate::panels::sequence_settings::open(app, ctx); // P3(shell-w9): dg.A4
             return Ok(json!({"dialog": "sequenceSettings"}));
         }
         // File ▸ New ▸ Sequence… (Cmd+N) opens New Sequence; with params (a clip, an agent) it
         // makes the sequence directly
         "file.newSequence" if menu && (params.as_object().is_none_or(|m| m.is_empty()) || crate::panels::project::bin_only(&params).is_some()) => {
-            crate::panels::sequence_settings::open_new(app, crate::panels::project::bin_only(&params));
+            crate::panels::sequence_settings::open_new(app, ctx, crate::panels::project::bin_only(&params));
             return Ok(json!({"dialog": "newSequence"}));
         }
         "sequence.colorSettings" if menu && params.as_object().is_none_or(|m| m.is_empty()) => {
             filmcraft_engine::find_command(id).map_or(Ok(()), |c| (c.enabled)(&app.session))?;
-            crate::panels::color_dialogs::open_sequence(app);
-            return Ok(json!({"dialog": "sequenceColor"}));
+            return crate::panels::color_dialogs::open_sequence(app, ctx); // P3(shell-w9): dg.A4
         }
         // New Bin from menus, shortcuts and the Project panel asks for the name (inline rename);
         // agents pass `name` to name the bin directly
@@ -663,7 +661,7 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
     }
     if let Some(th) = id.strip_prefix("view.theme.") {
         let k = crate::theme::ThemeKind::from_name(th).ok_or("unknown theme")?;
-        crate::panels::settings::set_theme(app, ctx, k);
+        crate::panels::settings::set_theme(app, ctx, k.pref_name()); // P3(shell-w9): sh.A17
         return Ok(Value::Null);
     }
     // File ▸ Open Recent

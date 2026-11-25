@@ -52,8 +52,40 @@ fn generic_params(effect: &str) -> impl Iterator<Item = &'static filmcraft_proje
         .filter(|p| matches!(p.kind, ParamKind::Float { .. } | ParamKind::Bool | ParamKind::Choice(_)))
 }
 
+/// The editor dialog the host keeps open for a target.
+#[allow(dead_code)] // P3(audio-w9): au.A30
+pub(crate) struct FxEditorDialog {}
+
+impl craft_ui::dialog::StackDialog for FxEditorDialog {
+    type Result = ();
+
+    fn id(&self) -> craft_ui::dialog::DialogId {
+        todo!("au.A30")
+    }
+
+    fn show(&mut self, ui: &mut egui::Ui, stack: &craft_ui::dialog::DialogStack) -> Option<craft_ui::dialog::DialogResult<Self::Result>> {
+        let _ = (ui, stack);
+        todo!("au.A30")
+    }
+}
+
+/// Open the host's editors that the app holds and close the ones it dropped.
+#[allow(dead_code)] // P3(audio-w9): au.A30
+pub(crate) fn sync(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    let _ = (app, ctx);
+    todo!("au.A30")
+}
+
+/// Every frame: take the editors' reported edits.
+#[allow(dead_code)] // P3(audio-w9): au.A30
+pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    let _ = (app, ctx);
+    todo!("au.A30")
+}
+
 /// Open (or raise) the editor for a target.
-pub fn open(app: &mut FilmcraftApp, target: FxTarget) {
+pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context, target: FxTarget) {
+    let _ = ctx; // P3(audio-w9): au.A30
     if !app.ui.audio_fx_editors.contains(&target) {
         app.ui.audio_fx_editors.push(target);
     }

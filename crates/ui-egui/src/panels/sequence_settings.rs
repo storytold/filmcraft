@@ -68,7 +68,8 @@ fn mix_name(c: AudioChannels) -> &'static str {
 }
 
 /// Fill the draft from the active sequence and open the dialog on the General tab.
-pub fn open(app: &mut FilmcraftApp) {
+pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    let _ = ctx; // P3(dialogs-w4): dg.A4
     let Some(q) = app.session.active_sequence() else { return };
     let st = &q.settings;
     let name = app.session.state.active_sequence.and_then(|id| app.session.project.item(id)).map(|i| i.name.clone()).unwrap_or_default();
@@ -98,7 +99,8 @@ pub fn open(app: &mut FilmcraftApp) {
 
 /// File ▸ New ▸ Sequence…: the dialog as New Sequence, from the default settings, named like
 /// `file.newSequence` would name it, with three video and three audio tracks.
-pub fn open_new(app: &mut FilmcraftApp, bin: Option<Option<u64>>) {
+pub fn open_new(app: &mut FilmcraftApp, ctx: &egui::Context, bin: Option<Option<u64>>) {
+    let _ = ctx; // P3(dialogs-w4): dg.A4
     let st = SequenceSettings::default();
     let n = app.session.project.sequences().count() + 1;
     app.ui.sequence_settings = SequenceSettingsDraft {

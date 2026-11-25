@@ -36,11 +36,19 @@ use crate::icons::{self, Icon};
 use crate::theme::Tokens;
 use crate::widgets::HotNumberOptions;
 
+pub(crate) mod show_hide;
+
 // ------------------------------------------------------------------------------------- fader law
 
 /// Fader taper: (dB, position 0 … 1). Our own law: most of the travel around unity gain.
-const TAPER: [(f64, f32); 10] =
+const TAPER: [(f64, f64); 10] =
     [(-96.0, 0.0), (-60.0, 0.05), (-40.0, 0.14), (-30.0, 0.24), (-20.0, 0.38), (-12.0, 0.52), (-6.0, 0.64), (0.0, 0.76), (6.0, 0.88), (15.0, 1.0)];
+/// The fader law as the framework's slider scale (au.A28).
+#[allow(dead_code)] // P3(audio-w7): au.A28
+pub(crate) const FADER_SCALE: craft_ui::value_drag::SliderScale = craft_ui::value_drag::SliderScale::Table(&TAPER);
+/// The fader's range in dB (au.A28).
+#[allow(dead_code)] // P3(audio-w7): au.A28
+pub(crate) const FADER_RANGE: std::ops::RangeInclusive<f64> = std::ops::RangeInclusive::new(FADER_MIN_DB, FADER_MAX_DB);
 /// Labels on the fader scale.
 const SCALE: [f64; 10] = [15.0, 6.0, 0.0, -6.0, -12.0, -20.0, -30.0, -40.0, -60.0, -96.0];
 const STRIP_W: f32 = 98.0;
@@ -59,7 +67,7 @@ pub fn db_to_pos(db: f64) -> f32 {
     for w in TAPER.windows(2) {
         let ((d0, p0), (d1, p1)) = (w[0], w[1]);
         if db <= d1 {
-            return p0 + (p1 - p0) * ((db - d0) / (d1 - d0)) as f32;
+            return (p0 + (p1 - p0) * ((db - d0) / (d1 - d0))) as f32; // P3(audio-w7): au.A28
         }
     }
     1.0
@@ -67,11 +75,11 @@ pub fn db_to_pos(db: f64) -> f32 {
 
 /// dB value of a fader position.
 pub fn pos_to_db(p: f32) -> f64 {
-    let p = p.clamp(0.0, 1.0);
+    let p = f64::from(p.clamp(0.0, 1.0)); // P3(audio-w7): au.A28
     for w in TAPER.windows(2) {
         let ((d0, p0), (d1, p1)) = (w[0], w[1]);
         if p <= p1 {
-            let db = d0 + (d1 - d0) * ((p - p0) / (p1 - p0)) as f64;
+            let db = d0 + (d1 - d0) * ((p - p0) / (p1 - p0));
             return if db <= FADER_MIN_DB + 0.5 { FADER_MIN_DB } else { db };
         }
     }
@@ -526,7 +534,7 @@ fn mixer_slots(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx, id: Trac
             y += SLOT_H;
         }
         if let Some(target) = open_editor {
-            crate::panels::audio_fx_editor::open(app, target);
+            crate::panels::audio_fx_editor::open(app, &ui.ctx().clone(), target); // P3(audio-w7): au.A30
         }
         y += 4.0;
         for k in 0..filmcraft_project::mixer::MAX_SENDS {

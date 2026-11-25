@@ -8,7 +8,7 @@
 use crate::{FilmcraftApp, i18n};
 
 /// Puts the default graphics mode back for the next start; the error says what could not be saved.
-pub type ResetFn = Box<dyn FnMut() -> Result<(), String>>;
+pub type ResetFn = std::sync::Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
 
 /// A fallback graphics mode, as the host reports it.
 pub struct GraphicsNotice {
@@ -22,8 +22,8 @@ pub struct GraphicsNotice {
 }
 
 impl GraphicsNotice {
-    pub fn new(mode: &str, reset: ResetFn) -> Self {
-        Self { mode: mode.to_string(), reset, reset_done: false, closed: false }
+    pub fn new(label: String, reset: ResetFn) -> Self {
+        Self { mode: label, reset, reset_done: false, closed: false }
     }
 
     /// Use Default Graphics: save the default mode for the next start.

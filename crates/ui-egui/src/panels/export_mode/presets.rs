@@ -6,6 +6,37 @@ use super::{Align2, Color32, FileDialog, FilmcraftApp, Rect, Reg, Sense, Value, 
 // Preset Manager
 // ---------------------------------------------------------------------------------------------
 
+/// The Preset Manager dialog (key `presetManager`: `query`, `favoritesOnly`, `selected`, `saveName`).
+#[allow(dead_code)] // P3(export-w5): ex.A5
+pub struct PresetManagerDialog {}
+
+impl craft_ui::dialog::StackDialog for PresetManagerDialog {
+    type Result = ();
+
+    fn id(&self) -> craft_ui::dialog::DialogId {
+        todo!("ex.A5")
+    }
+
+    fn show(&mut self, ui: &mut egui::Ui, stack: &craft_ui::dialog::DialogStack) -> Option<craft_ui::dialog::DialogResult<Self::Result>> {
+        let _ = (ui, stack);
+        todo!("ex.A5")
+    }
+}
+
+/// Open the Preset Manager.
+#[allow(dead_code)] // P3(export-w5): ex.A5
+pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    let _ = (app, ctx);
+    todo!("ex.A5")
+}
+
+/// Every frame: take the dialog's answers.
+#[allow(dead_code)] // P3(export-w5): ex.A5
+pub fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    let _ = (app, ctx);
+    todo!("ex.A5")
+}
+
 pub(super) fn preset_manager(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let Some(mut m) = app.ui.export.manager.clone() else { return };
     let t = app.tokens;

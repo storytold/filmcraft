@@ -10,7 +10,8 @@ use serde_json::{Value, json};
 use crate::FilmcraftApp;
 use crate::state::ColorDialog;
 
-pub fn open_interpret(app: &mut FilmcraftApp, params: &Value) {
+pub fn open_interpret(app: &mut FilmcraftApp, ctx: &egui::Context, params: &Value) -> Result<Value, String> {
+    let _ = ctx; // P3(dialogs-w8): dg.A4
     let items: Vec<u64> = match params.get("items").and_then(Value::as_array) {
         Some(a) => a.iter().filter_map(Value::as_u64).collect(),
         None => {
@@ -31,11 +32,14 @@ pub fn open_interpret(app: &mut FilmcraftApp, params: &Value) {
         .and_then(|v| v["override"].as_str().map(str::to_string))
         .unwrap_or_else(|| "auto".into());
     app.ui.color_dialog = Some(ColorDialog::Interpret { items, color_space: current });
+    Ok(json!({"dialog": "interpretFootage"})) // P3(dialogs-w8): dg.A4
 }
 
-pub fn open_sequence(app: &mut FilmcraftApp) {
+pub fn open_sequence(app: &mut FilmcraftApp, ctx: &egui::Context) -> Result<Value, String> {
+    let _ = ctx; // P3(dialogs-w8): dg.A4
     let c = app.session.active_sequence().map(|q| q.settings.color).unwrap_or(filmcraft_color::ColorPipeline::REC709);
     app.ui.color_dialog = Some(ColorDialog::Sequence { working_space: c.working.id().into(), wide_gamut: c.wide_gamut, auto_tone_map: c.auto_tone_map });
+    Ok(json!({"dialog": "sequenceColor"})) // P3(dialogs-w8): dg.A4
 }
 
 fn radio(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: &str, selected: bool, label: &str) -> bool {

@@ -80,7 +80,8 @@ pub fn label_color(app: &FilmcraftApp, l: Label) -> Color32 {
 }
 
 /// Choose a theme from View ▸ Appearance or `ui.set`: stored as Settings ▸ Appearance ▸ Color Theme.
-pub fn set_theme(app: &mut FilmcraftApp, ctx: &egui::Context, k: crate::theme::ThemeKind) {
+pub fn set_theme(app: &mut FilmcraftApp, ctx: &egui::Context, saved: &str) {
+    let k = crate::theme::ThemeKind::from_pref(saved); // P3(shell-w15): sh.A17
     if let Err(e) = app.session.execute("prefs.set", json!({"key": "appearance.colorTheme", "value": k.pref_name()})) {
         app.ui.status = e.to_string();
     }
@@ -115,7 +116,7 @@ pub fn appearance_context_menu(app: &mut FilmcraftApp, ui: &mut Ui) {
         for (id, label) in group {
             let kind = crate::theme::ThemeKind::from_pref(id);
             if ui.selectable_label(app.tokens.kind == kind, crate::i18n::t(label)).clicked() {
-                set_theme(app, ui.ctx(), kind);
+                set_theme(app, ui.ctx(), kind.pref_name()); // P3(shell-w15): sh.A17
                 ui.close();
             }
         }
@@ -1049,9 +1050,9 @@ mod tests {
             assert_eq!((app.session.prefs.appearance.dark_theme.as_str(), app.session.prefs.appearance.light_theme.as_str()), ("dark", "light"));
         }
         // View ▸ Appearance picks a theme and fixes the mode to its family
-        set_theme(&mut app, &ctx, ThemeKind::Light);
+        set_theme(&mut app, &ctx, ThemeKind::Light.pref_name()); // P3(shell-w15): sh.A17
         assert_eq!((app.session.prefs.appearance.appearance_mode.as_str(), app.tokens.kind), ("light", ThemeKind::Light));
-        set_theme(&mut app, &ctx, ThemeKind::Dark);
+        set_theme(&mut app, &ctx, ThemeKind::Dark.pref_name()); // P3(shell-w15): sh.A17
         assert_eq!((app.session.prefs.appearance.appearance_mode.as_str(), app.tokens.kind), ("dark", ThemeKind::Dark));
         assert_eq!(app.session.prefs.appearance.dark_theme, "darkest");
     }

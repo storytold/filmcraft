@@ -77,7 +77,7 @@ pub fn menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, params: Value, prefix: &s
     let response = ui.button(tl!("Manage Colors…"));
     app.auto.add_response(&format!("{prefix}.manageColors"), &response, tl!("Manage Colors"));
     if response.clicked() {
-        super::palette_manager::open(app);
+        super::palette_manager::open(app, &ui.ctx().clone()); // P3(timeline-w15): dg.A4
         ui.close();
     }
     let response = ui.button(tl!("Add custom color…"));
@@ -126,6 +126,36 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
         }
     }
     app.ui.custom_label_color = Some(draft);
+}
+
+/// What the Add Custom Color dialog gives its colour to.
+#[allow(dead_code)] // P3(dialogs-w8): dg.A4
+pub(crate) enum ColorFor {
+    /// A label, with the label menu's params.
+    Label(serde_json::Value),
+    /// The open marker dialog.
+    Marker(egui::Id),
+}
+
+/// The menu items of the custom colours for the label menu under `prefix`.
+#[allow(dead_code)] // P3(dialogs-w8): dg.A4
+pub(crate) fn items(app: &FilmcraftApp, params: &serde_json::Value, prefix: &str) -> Vec<craft::menu::Node> {
+    let _ = (app, params, prefix);
+    todo!("dg.A4")
+}
+
+/// Open the Add Custom Color dialog for `for_`.
+#[allow(dead_code)] // P3(dialogs-w8): dg.A4
+pub(crate) fn open_add(app: &mut FilmcraftApp, ctx: &egui::Context, for_: ColorFor) -> Result<serde_json::Value, String> {
+    let _ = (app, ctx, for_);
+    todo!("dg.A4")
+}
+
+/// Every frame: take the dialog's answer.
+#[allow(dead_code)] // P3(dialogs-w8): dg.A4
+pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    let _ = (app, ctx);
+    todo!("dg.A4")
 }
 
 pub fn name(app: &FilmcraftApp, color: HexColor) -> String {

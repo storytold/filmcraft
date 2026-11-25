@@ -20,6 +20,32 @@ use crate::FilmcraftApp;
 use crate::icons::{self, Icon};
 use crate::theme::Tokens;
 
+/// The mask pen the Program canvas is drawing a mask with (`app.mask_pen`).
+#[derive(Clone, Debug, Default)]
+#[allow(dead_code)] // P3(effects-w12): ef.A7
+pub(crate) struct MaskPen {}
+
+/// The masks' controls on the Program canvas, after the picture and the graphics controls.
+#[allow(dead_code)] // P3(effects-w12): ef.A7
+pub(crate) fn canvas_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    let _ = (app, ui);
+    todo!("ef.A7")
+}
+
+/// Undo the last anchor of the pen in progress; false when there is none.
+#[allow(dead_code)] // P3(effects-w12): ef.A7
+pub(crate) fn pen_undo(app: &mut FilmcraftApp) -> bool {
+    let _ = app;
+    todo!("ef.A7")
+}
+
+/// Finish the pen in progress: Escape commits it with three or more anchors.
+#[allow(dead_code)] // P3(effects-w12): ef.A7
+pub(crate) fn end_pen(app: &mut FilmcraftApp) {
+    let _ = app;
+    todo!("ef.A7")
+}
+
 const ROW_H: f32 = 22.0;
 
 /// Whether an effect instance takes masks (video effects and Opacity; not Motion or graphic layers).

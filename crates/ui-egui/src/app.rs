@@ -136,6 +136,16 @@ impl FilmcraftApp {
             holds: Default::default(),
             pending_relink: None,
             offer_recovery: false,
+            control: None,
+            menu_bar: Default::default(),
+            native_menu: None,
+            shortcuts_dialog: Default::default(),
+            history_prompt: None,
+            forms: Default::default(),
+            mask_pen: None,
+            eyedropper: Default::default(),
+            graphics_tools: Default::default(),
+            theme: craft::theme_store::SuiteClient::memory(),
         }
     }
 

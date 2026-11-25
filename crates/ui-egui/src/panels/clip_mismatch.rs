@@ -25,7 +25,8 @@ fn clip_of(app: &FilmcraftApp, command: &str, params: &Value) -> Option<ItemId> 
 /// Opens the warning instead of running `command` when it would put a first clip in an empty
 /// sequence that doesn't match it; true when it did. Parameters that already answer it
 /// (`matchSequence`) and the setting turned off run the edit as it is.
-pub(crate) fn ask(app: &mut FilmcraftApp, command: &str, params: &Value) -> bool {
+pub(crate) fn ask(app: &mut FilmcraftApp, ctx: &egui::Context, command: &str, params: &Value) -> bool {
+    let _ = ctx; // P3(dialogs-w3): dg.A4
     if !app.session.prefs.timeline.clip_mismatch_warning || params.get("matchSequence").is_some() {
         return false;
     }
@@ -39,11 +40,18 @@ pub(crate) fn ask(app: &mut FilmcraftApp, command: &str, params: &Value) -> bool
 }
 
 /// Runs an edit dropped onto the Timeline, asking first when [`ask`] does.
-pub(crate) fn execute(app: &mut FilmcraftApp, command: &str, params: Value) -> Result<Value, String> {
-    if ask(app, command, &params) {
+pub(crate) fn execute(app: &mut FilmcraftApp, ctx: &egui::Context, command: &str, params: Value) -> Result<Value, String> {
+    if ask(app, ctx, command, &params) {
         return Ok(json!({"dialog": "clipMismatch"}));
     }
     app.session.execute(command, params).map_err(|e| e.to_string())
+}
+
+/// Every frame: take the warning's answer and run or drop the held edit.
+#[allow(dead_code)] // P3(dialogs-w3): dg.A4
+pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    let _ = (app, ctx);
+    todo!("dg.A4")
 }
 
 /// `1920 x 1080 · 120 fps`, with the pixel aspect ratio when it isn't square.

@@ -15,12 +15,11 @@ pub const UPDATE_APP: craft_update::app::App = craft_update::app::App {
     ..craft_update::suite::FILMCRAFT
 };
 
-/// Raises a deliberate fault for the crash-recovery tests. The lint handling waits for the lead's
-/// answer to q383 (sh.A18).
+/// Raises a deliberate fault for the crash-recovery tests.
 #[allow(dead_code)] // P3(shell-w7): sh.A18
+#[expect(clippy::panic, reason = "the fault the crash-recovery tests inject on purpose (R-q383)")]
 pub(crate) fn injected_fault(what: &str) -> ! {
-    let _ = what;
-    todo!("sh.A18")
+    panic!("{what}")
 }
 
 /// A literal UI string in the language the interface is drawn in (`i18n::t`). Only literals: the
@@ -46,6 +45,7 @@ macro_rules! tlf {
     };
 }
 
+pub mod appearance;
 pub mod automation;
 pub mod brand;
 pub mod calc;
@@ -234,6 +234,36 @@ pub struct FilmcraftApp {
     /// Whether the startup recovery offer is still to be shown.
     #[allow(dead_code)] // P3(shell-w7): sh.A21
     pub(crate) offer_recovery: bool,
+    /// The control channel the automation interface serves (`sh.A9`).
+    #[allow(dead_code)] // P3(shell-w6): sh.A9
+    pub(crate) control: Option<craft::automation::ControlChannel>,
+    /// The menu bar the framework draws, rebuilt when the commands change.
+    #[allow(dead_code)] // P3(shell-w9): sh.A21
+    pub(crate) menu_bar: craft_ui::contract::Tracked<craft::menu::MenuBar>,
+    /// The native menu on platforms that have one.
+    #[allow(dead_code)] // P3(shell-w9): sh.A21
+    pub(crate) native_menu: Option<craft::menu::NativeMenu>,
+    /// The Keyboard Shortcuts dialog's state.
+    #[allow(dead_code)] // P3(shell-w9): sh.A21
+    pub(crate) shortcuts_dialog: craft::menu::shortcuts::DialogState,
+    /// The open Delete Redoable prompt.
+    #[allow(dead_code)] // P3(panels-w9): sh.A21
+    pub(crate) history_prompt: Option<egui::Id>,
+    /// The open hosted forms.
+    #[allow(dead_code)] // P3(dialogs-w3): sh.A21
+    pub(crate) forms: panels::command_forms::OpenForms,
+    /// The mask pen in progress.
+    #[allow(dead_code)] // P3(effects-w12): sh.A21
+    pub(crate) mask_pen: Option<panels::masks::MaskPen>,
+    /// The armed eyedropper.
+    #[allow(dead_code)] // P3(monitors-w10): sh.A21
+    pub(crate) eyedropper: panels::eyedropper::EyedropperSession,
+    /// The graphics tools' state.
+    #[allow(dead_code)] // P3(graphics-w5): sh.A21
+    pub(crate) graphics_tools: panels::graphics::GraphicsTools,
+    /// The suite's theme store.
+    #[allow(dead_code)] // P3(shell-w16): sh.A21
+    pub(crate) theme: craft::theme_store::SuiteClient,
     pub ui: UiState,
     pub tokens: Tokens,
     pub frames: Arc<FrameServer>,

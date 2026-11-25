@@ -47,6 +47,57 @@ mod properties;
 mod text_edit;
 
 pub use canvas::visible_layers;
+
+/// The graphics controls of the Program canvas, drawn after the picture.
+#[allow(dead_code)] // P3(graphics-w4): gr.A10
+pub(crate) fn canvas_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    let _ = (app, ui);
+    todo!("gr.A10")
+}
+
+/// The text edit session of a graphic's text layer on the Program canvas.
+#[allow(dead_code)] // P3(graphics-w5): gr.A12
+pub(crate) mod session {
+    use serde_json::Value;
+
+    use crate::FilmcraftApp;
+
+    /// End the session and keep the text.
+    pub(crate) fn end(app: &mut FilmcraftApp) {
+        let _ = app;
+        todo!("gr.A12")
+    }
+
+    /// The selection as char offsets (anchor, end), while a session runs.
+    pub(crate) fn selection(app: &FilmcraftApp) -> Option<(usize, usize)> {
+        let _ = app;
+        todo!("gr.A12")
+    }
+
+    /// `ui.set {gfxEdit}`: set the session's text and selection from the control channel.
+    pub(crate) fn set_from_control(app: &mut FilmcraftApp, v: &Value) -> Result<(), String> {
+        let _ = (app, v);
+        todo!("gr.A12")
+    }
+
+    /// Draw the session's editor over the canvas.
+    pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+        let _ = (app, ui);
+        todo!("gr.A12")
+    }
+}
+
+/// The graphics tools' state on the Program canvas (`app.graphics_tools`).
+#[derive(Default)]
+#[allow(dead_code)] // P3(graphics-w5): gr.A11
+pub(crate) struct GraphicsTools {}
+
+/// The tool of the active graphics tool (Selection, Type, Vertical Type, Rectangle, Ellipse, Pen).
+#[allow(dead_code)] // P3(graphics-w5): gr.A11
+pub(crate) fn active_tool(app: &mut FilmcraftApp) -> Option<&mut dyn craft_ui::canvas::CanvasTool> {
+    let _ = app;
+    todo!("gr.A11")
+}
 pub(crate) use canvas::{frame_to_screen, unscale};
 use canvas::{screen_scale, sp};
 pub(crate) use handles::handle_points;

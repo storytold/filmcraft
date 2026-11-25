@@ -513,6 +513,34 @@ impl Default for Shortcuts {
     }
 }
 
+/// The craft-keymap model of the shortcuts (sh.A14); the bindings above stay until the writer
+/// moves every reader.
+#[allow(dead_code)] // P3(shell-w13): sh.A14
+impl Shortcuts {
+    /// The commands as keymap definitions, each with its bindings and scopes.
+    pub fn catalog(&self) -> Vec<craft::keymap::CommandDef> {
+        todo!("sh.A14")
+    }
+    /// The keymap overrides now in force, the registered fixed ones folded in. Named apart from
+    /// `overrides(p)`, which the old model keeps until the readers move.
+    pub fn overrides_for_current(&self) -> std::sync::Arc<craft::keymap::Overrides> {
+        todo!("sh.A14")
+    }
+    /// A counter that moves whenever the bindings change.
+    pub fn revision(&self) -> u64 {
+        todo!("sh.A14")
+    }
+    /// The keymap, the profiles and the built-in sets, for the shortcuts dialog to edit.
+    pub fn edit(&mut self) -> (&mut craft::keymap::Keymap, &mut craft::keymap::Profiles, &craft::keymap::Builtins<'static>) {
+        todo!("sh.A14")
+    }
+    /// Register overrides the app fixes (F6 and Shift+F6 left for the pane moves).
+    pub fn register_fixed(&mut self, fixed: craft::keymap::Overrides) {
+        let _ = fixed;
+        todo!("sh.A14")
+    }
+}
+
 impl Shortcuts {
     pub fn new() -> Self {
         let mut s = Shortcuts {

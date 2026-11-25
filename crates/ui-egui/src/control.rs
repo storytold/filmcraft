@@ -149,7 +149,7 @@ fn handle_ui_set(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Outc
     }
     if let Some(th) = s("theme") {
         match crate::theme::ThemeKind::from_name(th) {
-            Some(k) => crate::panels::settings::set_theme(app, ctx, k),
+            Some(k) => crate::panels::settings::set_theme(app, ctx, k.pref_name()), // P3(shell-w6): sh.A17
             None => return err("unknown theme (dark, medium, light)"),
         }
     }

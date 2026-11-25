@@ -36,7 +36,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         let response = ui.button(tl!("Manage Colors…"));
         app.auto.add_response("markers.manageColors", &response, tl!("Manage Colors"));
         if response.clicked() {
-            super::palette_manager::open(app);
+            super::palette_manager::open(app, &ui.ctx().clone()); // P3(timeline-w17): dg.A4
         }
     });
     let response = ui.add(egui::TextEdit::singleline(&mut state.search).hint_text(tl!("Search name, notes, author")).desired_width(f32::INFINITY));

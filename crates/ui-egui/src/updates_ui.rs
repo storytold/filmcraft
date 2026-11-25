@@ -312,7 +312,7 @@ mod tests {
         offer_and_wait(&mut app.updates_rt.updater, release);
 
         crate::framework::install_headless(&ctx);
-        crate::framework::before_input(&ctx, &app);
+        crate::framework::before_input(&ctx, &mut app); // P3(shell-w17): sh.A5
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             show(&mut app, ui);
         });

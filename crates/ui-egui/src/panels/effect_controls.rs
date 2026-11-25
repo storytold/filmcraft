@@ -481,7 +481,7 @@ fn custom_setup_row(app: &mut FilmcraftApp, ui: &mut egui::Ui, body: Rect, lane:
     ui.painter().text(br.center(), Align2::CENTER_CENTER, tl!("Edit…"), Tokens::ui(11.5), t.text);
     app.auto.add(&format!("effectControls.effect.{effect}.edit"), br, "Edit…");
     if resp.clicked() {
-        crate::panels::audio_fx_editor::open(app, crate::panels::audio_fx_editor::FxTarget::Clip { clip: clip.0, index: idx });
+        crate::panels::audio_fx_editor::open(app, &ui.ctx().clone(), crate::panels::audio_fx_editor::FxTarget::Clip { clip: clip.0, index: idx }); // P3(effects-w9): au.A30
     }
 }
 
