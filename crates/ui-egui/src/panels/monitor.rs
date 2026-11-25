@@ -213,6 +213,19 @@ fn shown_view(saved: &crate::state::MonitorView, cinema: bool) -> crate::state::
     mv
 }
 
+/// The Source panel's menu rows: `source.open {item}` per history entry, `source.close` and
+/// `source.closeAll`.
+pub fn source_panel_rows(app: &FilmcraftApp) -> Vec<craft_ui::menu::PanelRow> {
+    let _ = app;
+    todo!("mn.A3")
+}
+
+/// The In/Out draft in progress on a monitor.
+pub fn range_draft(app: &FilmcraftApp, which: Which) -> Option<filmcraft_time::TimeRange> {
+    let _ = (app, which);
+    todo!("mn.A4")
+}
+
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, which: Which) {
     let t = app.tokens;
     let ctx = ui.ctx().clone();

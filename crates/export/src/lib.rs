@@ -111,6 +111,8 @@ pub struct Progress {
     pub loudness: Mutex<Option<LoudnessReport>>,
     /// Readings of `done` over time, for [`Progress::eta`].
     pace: Mutex<pace::Pace>,
+    /// The time left that a capture holds in place of the measured one; `None` measures again.
+    held_eta: Mutex<Option<std::time::Duration>>,
 }
 
 impl Progress {
@@ -128,6 +130,9 @@ impl Progress {
 
     /// [`Progress::eta`] at a given time (tests, and hosts with a clock of their own).
     pub fn eta_at(&self, now: web_time::Instant) -> Option<std::time::Duration> {
+        if let Some(held) = *self.held_eta.lock().unwrap_or_else(PoisonError::into_inner) {
+            return Some(held);
+        }
         let (done, total) = (self.done.load(Ordering::Relaxed), self.total.load(Ordering::Relaxed));
         let mut pace = self.pace.lock().unwrap_or_else(PoisonError::into_inner);
         pace.observe(now, done);
@@ -136,6 +141,13 @@ impl Progress {
         }
         pace.eta(total - done)
     }
+    /// Holds the time left of a job that a capture sets (`ui.debug.job {etaSeconds}`), not for
+    /// production jobs. `None` measures again. The held value ends with the job.
+    pub fn hold_eta(&self, eta: Option<std::time::Duration>) {
+        let _ = eta;
+        todo!("pn.A7")
+    }
+
     fn set_status(&self, s: impl Into<String>) {
         *self.status.lock().unwrap_or_else(PoisonError::into_inner) = s.into();
     }

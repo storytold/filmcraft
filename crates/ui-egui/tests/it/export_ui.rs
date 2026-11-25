@@ -223,7 +223,7 @@ fn the_status_bar_and_the_queue_show_the_time_left() {
     );
     // a job at 25 %, doing 50 units a second: 750 left, 15 s (readings from the near future, because
     // the app reads the real clock, which is then behind them)
-    let job = Job { id: 900, label: "Exporting".into(), progress: Default::default(), result: Default::default() };
+    let job = Job { id: 900, label: "Exporting".into(), progress: Default::default(), result: Default::default(), kind: filmcraft_engine::JobKind::Other }; // P3(export-w3): ex.A3
     job.progress.total.store(1000, Ordering::Relaxed);
     let t0 = web_time::Instant::now() + Duration::from_secs(60);
     for i in 0..=50u64 {
@@ -582,7 +582,13 @@ fn export_button_locks_and_cancels_during_active_export() {
     d.frames(2);
     let prog = std::sync::Arc::new(filmcraft_export::Progress::default());
     let res = std::sync::Arc::new(std::sync::Mutex::new(None));
-    let job = filmcraft_engine::Job { id: 999, label: "Export lock_test.wav".into(), progress: prog.clone(), result: res.clone() };
+    let job = filmcraft_engine::Job {
+        id: 999,
+        label: "Export lock_test.wav".into(),
+        progress: prog.clone(),
+        result: res.clone(),
+        kind: filmcraft_engine::JobKind::Other,
+    }; // P3(export-w3): ex.A3
     d.app().session.jobs.push(job);
     d.frames(2);
 

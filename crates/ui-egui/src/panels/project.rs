@@ -283,7 +283,26 @@ pub fn select_all_command(app: &FilmcraftApp) -> (String, Value) {
 
 // ------------------------------------------------------------------------------------ panel
 
-pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
+/// Which Project panel a body draws: the main one, or a bin window docked as a panel.
+#[allow(dead_code)] // P3(project-w4): pj.A2
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Panel {
+    /// The Project panel.
+    Main,
+    /// A bin panel, by its number.
+    Bin(u32),
+}
+
+/// The rows of a Project panel's menu.
+#[allow(dead_code)] // P3(project-w4): pj.A2
+pub(crate) fn panel_rows(app: &FilmcraftApp, panel: Panel) -> Vec<craft_ui::menu::PanelRow> {
+    let _ = (app, panel);
+    todo!("pj.A2")
+}
+
+pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel) {
+    let _ = panel; // P3(project-w4): pj.A2
+    let rect: Rect = ui.max_rect(); // P3(project-w4): pj.A2
     let mut actions: Actions = Vec::new();
     let mut rect = rect;
     // bin tabs docked in the Project panel

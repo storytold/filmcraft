@@ -246,7 +246,15 @@ pub(crate) fn set_meter_input_only(app: &mut FilmcraftApp, params: &Value) -> Re
     Ok(json!({"meterInputOnly": on}))
 }
 
-pub fn track_mixer(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
+/// The mixer panel's menu rows.
+#[allow(dead_code)] // P3(audio-w7): au.A28
+pub(crate) fn panel_rows(app: &FilmcraftApp) -> Vec<craft_ui::menu::PanelRow> {
+    let _ = app;
+    todo!("au.A28")
+}
+
+pub(crate) fn track_mixer(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    let rect: Rect = ui.max_rect(); // P3(audio-w7): au.A28
     let t = app.tokens;
     // Keep the immutable project snapshot alive while UI commands mutate the session.
     // Cloning a sequence here copies every clip and effect on every redraw.
@@ -987,7 +995,8 @@ fn transport(app: &mut FilmcraftApp, ui: &mut egui::Ui, row: Rect, cx: &mut Ctx)
 
 /// Audio Clip Mixer: one strip per audio track, controlling the clip under the playhead (clip
 /// Volume and Panner). With the keyframe button on, changes add keyframes at the playhead.
-pub fn clip_mixer(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
+pub(crate) fn clip_mixer(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    let rect: Rect = ui.max_rect(); // P3(audio-w7): au.A28
     let t = app.tokens;
     // Keep the immutable project snapshot alive while UI commands mutate the session.
     // Cloning a sequence here copies every clip and effect on every redraw.

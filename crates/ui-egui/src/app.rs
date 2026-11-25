@@ -131,7 +131,18 @@ impl FilmcraftApp {
             engine_call: false,
             workspaces,
             menu_workspaces: Default::default(),
+            fired: Vec::new(),
+            edit_marks: Default::default(),
+            holds: Default::default(),
+            pending_relink: None,
+            offer_recovery: false,
         }
+    }
+
+    /// The relink command and params that a web Locate pick left, taken once.
+    #[allow(dead_code)] // P3(shell-w7): sh.A21
+    pub fn take_pending_relink(&mut self) -> Option<(String, serde_json::Value)> {
+        todo!("sh.A21")
     }
 
     pub fn with_control(mut self, rx: Receiver<ControlRequest>) -> Self {

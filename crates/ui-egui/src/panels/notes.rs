@@ -14,7 +14,8 @@ use crate::FilmcraftApp;
 /// Longest automation label (characters): the full notes are `project.notes`.
 const LABEL_CHARS: usize = 200;
 
-pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
+pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    let rect: Rect = ui.max_rect(); // P3(panels-w9): pn.A5
     let t = app.tokens;
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(8.0, 6.0))));
     let ui = &mut child;

@@ -16,6 +16,9 @@ use crate::FilmcraftApp;
 use crate::icons::{self, Icon};
 use crate::theme::Tokens;
 
+mod captions;
+pub(crate) mod transcript;
+
 const TABS: [&str; 3] = ["Transcript", "Captions", "Graphics"];
 
 /// The width a tab label needs: 7 px per character, which the strip was laid out with for Latin
@@ -682,7 +685,7 @@ fn transcript(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     run(app, ui, actions);
 }
 
-fn filmcraft_speech_available(app: &FilmcraftApp) -> bool {
+pub(crate) fn filmcraft_speech_available(app: &FilmcraftApp) -> bool {
     app.session.transcriber.is_some() || filmcraft_engine::transcript::speech_available()
 }
 

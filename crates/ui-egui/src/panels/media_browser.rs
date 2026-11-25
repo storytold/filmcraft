@@ -99,7 +99,15 @@ fn exec(app: &mut FilmcraftApp, ctx: &egui::Context, cmd: &str, p: Value) -> Opt
     }
 }
 
-pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
+/// The Media Browser panel's menu rows.
+#[allow(dead_code)] // P3(project-w7): pj.A5
+pub(crate) fn panel_rows(app: &FilmcraftApp) -> Vec<craft_ui::menu::PanelRow> {
+    let _ = app;
+    todo!("pj.A5")
+}
+
+pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    let rect: Rect = ui.max_rect(); // P3(project-w7): pj.A5
     let t = app.tokens;
     let ctx = ui.ctx().clone();
     finish_drag(app, ui);

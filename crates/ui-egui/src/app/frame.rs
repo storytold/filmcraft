@@ -68,7 +68,7 @@ impl FilmcraftApp {
         let body = egui::Rect::from_min_max(egui::pos2(full.min.x + 1.0, header.max.y + 1.0), egui::pos2(full.max.x - 1.0, full.max.y - status_h - 2.0));
         match self.ui.mode {
             state::Mode::Edit => self.dock_area(ui, body),
-            state::Mode::Import => panels::import_mode::show(self, ui, body),
+            state::Mode::Import => panels::import_mode::show(self, ui), // P3(shell-w8): pj.A8
             state::Mode::Export => panels::export_mode::show(self, ui, body),
         }
         // the Timeline has had its chance to place a file drop this frame; anything left stays a bin import
@@ -275,7 +275,13 @@ mod job_status_tests {
     #[test]
     fn the_job_text_changes_once_a_second_and_where_it_starts_stays_put() {
         let mut app = FilmcraftApp::new(filmcraft_engine::Session::default());
-        let job = filmcraft_engine::Job { id: 7, label: "Exporting".into(), progress: Default::default(), result: Default::default() };
+        let job = filmcraft_engine::Job {
+            id: 7,
+            label: "Exporting".into(),
+            progress: Default::default(),
+            result: Default::default(),
+            kind: filmcraft_engine::JobKind::Other,
+        }; // P3(export-w8): ex.A3
         let progress = job.progress.clone();
         progress.total.store(1_000_000, Ordering::Relaxed);
         progress.done.store(460_000, Ordering::Relaxed);

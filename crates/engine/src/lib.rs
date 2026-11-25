@@ -607,16 +607,42 @@ pub struct SteppedJob {
     pub result: Arc<std::sync::Mutex<Option<std::result::Result<filmcraft_export::Report, String>>>>,
 }
 
+/// What a background job is, so readers need not parse its label.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum JobKind {
+    /// A foreground export.
+    Export,
+    /// A Quick Export.
+    QuickExport,
+    /// A render-queue item.
+    Queue,
+    /// A preview video segment render.
+    Preview,
+    /// An audio preview render.
+    AudioPreview,
+    /// Any other job.
+    #[default]
+    Other,
+}
+
 /// A background job with shared progress.
 #[derive(Clone)]
 pub struct Job {
     pub id: u64,
     pub label: String,
+    /// What the job is; job records are not saved.
+    pub kind: JobKind,
     pub progress: Arc<filmcraft_export::Progress>,
     pub result: Arc<std::sync::Mutex<Option<std::result::Result<filmcraft_export::Report, String>>>>,
 }
 
 impl Job {
+    /// A job record of the given kind, with fresh progress and no result.
+    pub fn new(id: u64, label: String, kind: JobKind) -> Self {
+        let _ = (id, label, kind);
+        todo!("ex.A3")
+    }
+
     pub fn to_json(&self) -> Value {
         use std::sync::atomic::Ordering;
         let res = self.result.lock().unwrap_or_else(|e| e.into_inner()).clone();

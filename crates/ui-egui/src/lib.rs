@@ -15,6 +15,14 @@ pub const UPDATE_APP: craft_update::app::App = craft_update::app::App {
     ..craft_update::suite::FILMCRAFT
 };
 
+/// Raises a deliberate fault for the crash-recovery tests. The lint handling waits for the lead's
+/// answer to q383 (sh.A18).
+#[allow(dead_code)] // P3(shell-w7): sh.A18
+pub(crate) fn injected_fault(what: &str) -> ! {
+    let _ = what;
+    todo!("sh.A18")
+}
+
 /// A literal UI string in the language the interface is drawn in (`i18n::t`). Only literals: the
 /// i18n tests read every `tl!` literal in the crate and require a Spanish translation for it.
 macro_rules! tl {
@@ -44,10 +52,12 @@ pub mod calc;
 pub mod capture;
 mod cjk;
 pub mod control;
+pub mod control_holds;
 pub mod crash;
 pub mod credits;
 pub mod dock;
 mod dock_ui;
+mod drag;
 mod legacy_dropdown;
 /// Thumbnail textures kept before the least recently used are freed (each is up to 320 px wide).
 const MAX_THUMB_TEXTURES: usize = 512;
@@ -60,6 +70,7 @@ pub mod i18n;
 pub mod icons;
 pub mod ime_composer;
 mod ime_reset;
+pub mod jobs;
 pub mod links;
 pub mod menus;
 pub mod native_dialogs;
@@ -75,6 +86,7 @@ pub mod state;
 pub mod theme;
 mod theme_favorites;
 pub mod updates_ui;
+mod value_edit;
 pub mod widgets;
 
 use std::collections::{HashMap, VecDeque};
@@ -206,6 +218,22 @@ struct NativeTimelineDrop {
 
 pub struct FilmcraftApp {
     pub session: Session,
+    /// Commands the framework fired in the last frame, moved in by `framework::before_input` and
+    /// drained once per frame by `handle_shortcuts`.
+    #[allow(dead_code)] // P3(shell-w7): sh.A4
+    pub(crate) fired: Vec<craft_ui::runtime::commands::Fired>,
+    /// The undo mark of each running value gesture, forgotten when it ends.
+    #[allow(dead_code)] // P3(shell-w7): sh.A21
+    pub(crate) edit_marks: HashMap<craft_behavior::GestureId, filmcraft_engine::UndoMark>,
+    /// What a capture holds in place of the live values.
+    #[allow(dead_code)] // P3(shell-w7): sh.A21
+    pub holds: control_holds::CaptureHolds,
+    /// The relink command and its params of a web Locate pick; never saved.
+    #[allow(dead_code)] // P3(shell-w7): sh.A21
+    pub(crate) pending_relink: Option<(String, serde_json::Value)>,
+    /// Whether the startup recovery offer is still to be shown.
+    #[allow(dead_code)] // P3(shell-w7): sh.A21
+    pub(crate) offer_recovery: bool,
     pub ui: UiState,
     pub tokens: Tokens,
     pub frames: Arc<FrameServer>,

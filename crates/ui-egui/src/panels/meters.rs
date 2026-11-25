@@ -135,7 +135,8 @@ fn overlaps(a: Rect, b: Rect) -> bool {
     i.width() > 0.0 && i.height() > 0.0
 }
 
-pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
+pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    let rect: Rect = ui.max_rect(); // P3(audio-w8): au.A29
     let t = app.tokens;
     // levels of the Mix as it plays (fast attack, 20 dB/s release, peak hold)
     let st = super::mixer::poll_meters(app, ui).get(&filmcraft_render::mixer::MASTER.0).cloned().unwrap_or_else(|| vec![[-90.0; 2]; 2]);

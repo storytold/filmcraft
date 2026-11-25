@@ -217,7 +217,8 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
         .sum::<u64>()
         + 1;
     let id = s.jobs.iter().map(|j| j.id).max().unwrap_or(0) + 1;
-    let job = crate::Job { id, label: format!("Project Manager: {name}"), progress: Default::default(), result: Default::default() };
+    let job =
+        crate::Job { id, label: format!("Project Manager: {name}"), progress: Default::default(), result: Default::default(), kind: crate::JobKind::Other }; // P3(export-w8): ex.A3
     job.progress.total.store(total, Ordering::Relaxed);
     let (prog, res) = (job.progress.clone(), job.result.clone());
     let prev_dst = crate::previews::dir_for_project(&project_path);

@@ -548,6 +548,7 @@ fn events_and_progress_panels() {
         label: "Export demo.mp4".into(),
         progress: Arc::new(Default::default()),
         result: Arc::new(std::sync::Mutex::new(None)),
+        kind: filmcraft_engine::JobKind::Other, // P3(panels-w9): ex.A3
     };
     job.progress.total.store(10, std::sync::atomic::Ordering::Relaxed);
     job.progress.done.store(4, std::sync::atomic::Ordering::Relaxed);

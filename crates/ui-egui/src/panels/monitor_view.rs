@@ -85,7 +85,7 @@ fn toggled(cur: bool, params: &Value) -> bool {
 }
 
 /// Frame size of a monitor's picture (sequence or source item), if it shows video.
-fn frame_size(app: &FilmcraftApp, w: Which) -> Option<(u32, u32)> {
+pub(crate) fn frame_size(app: &FilmcraftApp, w: Which) -> Option<(u32, u32)> {
     match w {
         Which::Program => app.session.active_sequence().map(|q| (q.settings.width, q.settings.height)),
         Which::Source => {
@@ -111,7 +111,8 @@ pub fn pixel_aspect(app: &FilmcraftApp, w: Which) -> f64 {
 }
 
 /// Handle a `view.*` command (None for other ids).
-pub fn route(app: &mut FilmcraftApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
+pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
+    let _ = ctx; // P3(monitors-w11): mn.A7
     let rest = id.strip_prefix("view.")?;
     let w = which_of(app, params);
     let pfx = prefix(w);
@@ -839,7 +840,7 @@ pub fn wrench_items(app: &mut FilmcraftApp, ui: &mut egui::Ui, w: Which) {
     let pfx = prefix(w);
     for (key, r, label, clicked) in out {
         app.auto.add(&format!("{pfx}.settings.{key}"), r, &label);
-        if clicked && let Some(Err(e)) = route(app, &format!("view.{key}"), &json!({"monitor": pfx})) {
+        if clicked && let Some(Err(e)) = route(app, ui.ctx(), &format!("view.{key}"), &json!({"monitor": pfx})) {
             app.ui.status = e;
         }
         // the menu stays open for the toggles; a display mode, a resolution and Clear Guides are
@@ -866,7 +867,7 @@ pub fn zoom_menu(app: &mut FilmcraftApp, resp: &egui::Response, w: Which) {
     for (key, r, label, clicked) in out {
         app.auto.add(&format!("{pfx}.zoom.{key}"), r, &label);
         if clicked {
-            let _ = route(app, &format!("view.magnification.{key}"), &json!({"monitor": pfx}));
+            let _ = route(app, &resp.ctx.clone(), &format!("view.magnification.{key}"), &json!({"monitor": pfx}));
         }
     }
 }
@@ -991,7 +992,7 @@ pub fn dialogs(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let keep_open = matches!(d, GuideDialog::Manage { .. });
     app.ui.guide_dialog = Some(d);
     if let Some((id, p)) = act {
-        match route(app, &id, &p) {
+        match route(app, ctx, &id, &p) {
             Some(Err(e)) => app.ui.status = e,
             _ => close |= !keep_open || id == "view.guideTemplates.apply",
         }

@@ -155,7 +155,13 @@ fn events_log_failed_commands_jobs_and_messages() {
 fn events_report_background_jobs() {
     let mut s = demo();
     s.execute("events.clear", json!({})).unwrap();
-    let job = |id, label: &str| crate::Job { id, label: label.into(), progress: Arc::new(Default::default()), result: Arc::new(std::sync::Mutex::new(None)) };
+    let job = |id, label: &str| crate::Job {
+        id,
+        label: label.into(),
+        progress: Arc::new(Default::default()),
+        result: Arc::new(std::sync::Mutex::new(None)),
+        kind: crate::JobKind::Other,
+    }; // P3(export-w8): ex.A3
     let (a, b, c) = (job(901, "Export a.mp4"), job(902, "Create Proxies"), job(903, "Scene Edit Detection"));
     s.jobs.extend([a.clone(), b.clone(), c.clone()]);
     s.poll_persistence();
@@ -185,7 +191,13 @@ fn events_show_a_finished_exports_warnings() {
     for (name, warnings) in [("none", vec![]), ("fallback", vec![fell_back]), ("two", vec![fell_back, other])] {
         let mut s = demo();
         s.execute("events.clear", json!({})).unwrap();
-        let job = crate::Job { id: 911, label: "Export a.mp4".into(), progress: Arc::new(Default::default()), result: Arc::new(std::sync::Mutex::new(None)) };
+        let job = crate::Job {
+            id: 911,
+            label: "Export a.mp4".into(),
+            progress: Arc::new(Default::default()),
+            result: Arc::new(std::sync::Mutex::new(None)),
+            kind: crate::JobKind::Other,
+        }; // P3(export-w8): ex.A3
         s.jobs.push(job.clone());
         let warnings: Vec<String> = warnings.into_iter().map(String::from).collect();
         let report = filmcraft_export::Report { path: "a.mp4".into(), encoder: Some("software".into()), warnings: warnings.clone(), ..Default::default() };

@@ -288,7 +288,7 @@ fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, 
         tasks.push((item, clip, name, src, output, pr));
     }
     let id = s.jobs.iter().map(|j| j.id).max().unwrap_or(0) + 1;
-    let job = crate::Job { id, label, progress: Default::default(), result: Default::default() };
+    let job = crate::Job { id, label, progress: Default::default(), result: Default::default(), kind: crate::JobKind::Other }; // P3(export-w8): ex.A3
     job.progress.total.store(total, std::sync::atomic::Ordering::Relaxed);
     let outputs: Arc<Mutex<Vec<(ItemId, String)>>> = Arc::default();
     let source_durations: Arc<Mutex<Vec<(ItemId, Tick)>>> = Arc::default();

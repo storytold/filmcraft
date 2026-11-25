@@ -35,7 +35,7 @@ fn draft_id() -> egui::Id {
 
 /// Open the dialog with `captions.export`'s parameters (no `path`). A `format` among them is
 /// selected; otherwise the format chosen last, or SRT.
-pub fn open(app: &FilmcraftApp, ctx: &egui::Context, params: &Value) -> Result<Value, String> {
+pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context, params: &Value) -> Result<Value, String> {
     let given = params.get("format").and_then(Value::as_str).and_then(Format::from_name);
     let format = given.or_else(|| app.ui.caption_export_format.as_deref().and_then(Format::from_name)).unwrap_or(Format::Srt);
     let params = params.as_object().cloned().unwrap_or_default();

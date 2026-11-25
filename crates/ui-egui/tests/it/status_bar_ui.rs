@@ -158,7 +158,7 @@ fn a_click_beside_the_text_dismisses_the_message() {
 #[test]
 fn a_long_message_ends_before_the_job_progress() {
     let mut d = Driver::new();
-    let job = Job { id: 901, label: "Exporting".into(), progress: Default::default(), result: Default::default() };
+    let job = Job { id: 901, label: "Exporting".into(), progress: Default::default(), result: Default::default(), kind: filmcraft_engine::JobKind::Other }; // P3(shell-w8): ex.A3
     job.progress.total.store(1000, Ordering::Relaxed);
     job.progress.done.store(250, Ordering::Relaxed);
     d.app().session.jobs.push(job);

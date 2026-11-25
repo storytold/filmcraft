@@ -394,7 +394,7 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
         }
         return r;
     }
-    if let Some(r) = crate::panels::monitor_view::route(app, id, &params) {
+    if let Some(r) = crate::panels::monitor_view::route(app, ctx, id, &params) {
         if let Err(e) = &r {
             app.ui.status = e.clone();
         }

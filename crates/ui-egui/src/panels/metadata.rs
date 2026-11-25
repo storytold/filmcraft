@@ -43,7 +43,8 @@ pub fn field_id(name: &str) -> String {
     format!("metadata.field.{}", name.replace(' ', ""))
 }
 
-pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
+pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    let rect: Rect = ui.max_rect(); // P3(project-w8): pj.A7
     let t = app.tokens;
     let Some(item) = target(app) else {
         crate::dock::placeholder(ui, rect, &t, tl!("Select a clip to view its metadata."));

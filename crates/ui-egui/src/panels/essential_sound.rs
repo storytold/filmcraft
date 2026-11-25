@@ -46,7 +46,8 @@ impl Ctx<'_> {
     }
 }
 
-pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
+pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    let rect: Rect = ui.max_rect(); // P3(audio-w8): au.A36
     let t = app.tokens;
     let clip_ids = filmcraft_engine::essential_sound::targets(&app.session, &Value::Null);
     let items: Vec<TrackItem> =

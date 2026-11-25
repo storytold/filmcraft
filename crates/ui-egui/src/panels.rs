@@ -17,6 +17,7 @@ pub mod frame_export;
 pub mod graphics;
 pub mod graphics_templates;
 pub mod import_mode;
+pub mod info;
 pub mod interchange_export;
 pub mod keyboard;
 pub mod lumetri;
@@ -40,6 +41,7 @@ pub mod project_dialogs;
 pub mod project_views;
 pub mod reference;
 pub mod remix;
+pub(crate) mod save_prompts;
 pub mod scopes;
 pub mod sequence_settings;
 pub mod settings;
@@ -143,11 +145,11 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, p: PanelKind, rect: Rect)
         PanelKind::Program => monitor::show(app, ui, rect, monitor::Which::Program),
         PanelKind::Source => monitor::show(app, ui, rect, monitor::Which::Source),
         PanelKind::Timeline => timeline::show(app, ui, rect),
-        PanelKind::Project => project::show(app, ui, rect),
+        PanelKind::Project => project::show(app, ui, project::Panel::Main), // P3(shell-w11): pj.A2
         PanelKind::Tools => tools::show(app, ui, rect),
         PanelKind::Effects => effects::show(app, ui, rect),
         PanelKind::EffectControls => effect_controls::show(app, ui, rect),
-        PanelKind::AudioMeters => meters::show(app, ui, rect),
+        PanelKind::AudioMeters => meters::show(app, ui), // P3(shell-w11): au.A29
         PanelKind::LumetriColor => lumetri::show(app, ui, rect),
         PanelKind::Properties if graphics::graphic_selected(app) => graphics::properties(app, ui, rect),
         PanelKind::Properties if text::caption_selected(app) => text::caption_properties(app, ui, rect),
@@ -156,19 +158,19 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, p: PanelKind, rect: Rect)
         PanelKind::History => misc::history(app, ui, rect),
         PanelKind::Markers => misc::markers(app, ui, rect),
         PanelKind::Info => misc::info(app, ui, rect),
-        PanelKind::MediaBrowser => media_browser::show(app, ui, rect),
-        PanelKind::AudioTrackMixer => mixer::track_mixer(app, ui, rect),
-        PanelKind::AudioClipMixer => mixer::clip_mixer(app, ui, rect),
+        PanelKind::MediaBrowser => media_browser::show(app, ui),   // P3(shell-w11): pj.A5
+        PanelKind::AudioTrackMixer => mixer::track_mixer(app, ui), // P3(shell-w11): au.A28
+        PanelKind::AudioClipMixer => mixer::clip_mixer(app, ui),   // P3(shell-w11): au.A28
         PanelKind::LumetriScopes => scopes::show(app, ui, rect),
-        PanelKind::Metadata => metadata::show(app, ui, rect),
+        PanelKind::Metadata => metadata::show(app, ui), // P3(shell-w11): pj.A7
         PanelKind::Timecode => timecode::show(app, ui, rect),
         PanelKind::Events => events::events(app, ui, rect),
         PanelKind::Progress => events::progress(app, ui, rect),
         PanelKind::ReferenceMonitor => reference::show(app, ui, rect),
         PanelKind::Text => text::show(app, ui, rect),
-        PanelKind::EssentialSound => essential_sound::show(app, ui, rect),
+        PanelKind::EssentialSound => essential_sound::show(app, ui), // P3(shell-w11): au.A36
         PanelKind::TextToSpeech => tts::show(app, ui, rect),
-        PanelKind::ProjectNotes => notes::show(app, ui, rect),
+        PanelKind::ProjectNotes => notes::show(app, ui), // P3(shell-w11): pn.A5
         other => crate::dock::placeholder(ui, rect, &app.tokens, &tlf!("{panel} — coming in a later milestone", panel = crate::i18n::t(other.title()))),
     }
 }

@@ -29,6 +29,13 @@ fn selected(app: &FilmcraftApp) -> Option<(ClipId, filmcraft_project::TrackItem)
     })
 }
 
+/// The Lumetri panel's menu rows.
+#[allow(dead_code)] // P3(effects-w14): ef.A9
+pub(crate) fn panel_rows(app: &FilmcraftApp) -> Vec<craft_ui::menu::PanelRow> {
+    let _ = app;
+    todo!("ef.A9")
+}
+
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let t = app.tokens;
     let Some((clip, it)) = selected(app) else {
@@ -253,7 +260,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         if cmd == "view.display" {
             // Comparison View on / off (a Program monitor display mode)
             let d = p["display"].as_str().unwrap_or("composite").to_string();
-            if let Some(Err(err)) = crate::panels::monitor_view::route(app, &format!("view.display.{d}"), &json!({"monitor": "program"})) {
+            if let Some(Err(err)) = crate::panels::monitor_view::route(app, ui.ctx(), &format!("view.display.{d}"), &json!({"monitor": "program"})) {
                 app.ui.status = err;
             }
             continue;

@@ -391,7 +391,7 @@ fn inspect(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn new_job(s: &mut Session, label: String) -> crate::Job {
     let id = s.jobs.iter().map(|j| j.id).max().unwrap_or(0) + 1;
-    crate::Job { id, label, progress: Default::default(), result: Default::default() }
+    crate::Job { id, label, progress: Default::default(), result: Default::default(), kind: crate::JobKind::Other } // P3(export-w8): ex.A3
 }
 
 fn spawn(s: &mut Session, job: crate::Job, wait: bool, name: &str, run: impl FnOnce() + Send + 'static) -> Result<u64> {
