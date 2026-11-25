@@ -1,8 +1,8 @@
-use super::{Dialog, FilmcraftApp, PanelKind, dock, dock_ui, json, menus, panels};
+use super::{Dialog, FilmcraftApp, PanelKind, dock, json, menus, panels};
 
 impl FilmcraftApp {
     /// Per-pass shortcut handling: reset the pasted image, rebuild bindings only when the shortcut revision or workspace set changes, and leave unmodified keys
-    /// to a focused text field except dock dividers.
+    /// to a focused text field.
     pub(super) fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         panels::timeline::reconcile_controls_capture(self, ctx);
         // Controls capture owns the whole input pass. Record its input and remove it before any
@@ -20,7 +20,7 @@ impl FilmcraftApp {
             self.bindings_rev = self.session.shortcuts.revision;
         }
         // Esc exits cinema mode unconditionally, even when a dialog or text field has focus.
-        if self.ui.fullscreen_program && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        if self.ui.fullscreen_program && crate::framework::take_window_cancel(ctx) {
             self.ui.fullscreen_program = false;
             let restore = self.ui.cinema_was_fullscreen;
             if let Some(prev) = self.ui.cinema_prev_focus.take() {
@@ -29,10 +29,9 @@ impl FilmcraftApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(restore));
             return;
         }
-        // A focused dock divider or floating-window grip takes the arrow keys to nudge it, but no
-        // other key: Space and the other shortcuts keep working (#1482).
-        let divider_focused = self.divider_focused(ctx);
-        if (ctx.egui_wants_keyboard_input() && !divider_focused) || self.dialog == Some(Dialog::Shortcuts) || self.ui.clip_dialog.is_some() {
+        // The runtime keeps egui's focus on the framework stop or the hosted canvas a press reached,
+        // so egui's own `egui_wants_keyboard_input` would end every shortcut after a click on a panel.
+        if crate::framework::keyboard_taken(ctx) || self.dialog == Some(Dialog::Shortcuts) || self.ui.clip_dialog.is_some() {
             return;
         }
         // A focused text field takes every unmodified key, including the ones our shortest
@@ -45,10 +44,13 @@ impl FilmcraftApp {
         // read before `input_mut`: the plugin lock must not be taken inside the input lock
         let label_selected = ctx.with_plugin(|s: &mut egui::text_selection::LabelSelectionState| s.has_selection()).unwrap_or(false);
         // Esc cancels a dynamic trim in progress
-        if self.session.trim_play.dynamic.is_some() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        if self.session.trim_play.dynamic.is_some() && crate::framework::take_window_cancel(ctx) {
             let _ = self.session.execute("trim.cancelDynamic", json!({}));
         }
         panels::masks::pen_take_back(self, ctx, text_focused);
+        // A focused dock divider or floating-window grip takes the arrow keys to nudge it, but no
+        // other key: Space and the other shortcuts keep working (#1482).
+        let divider_focused = crate::dock_ui::divider_focused(ctx);
         let fire = ctx.input_mut(|i| self.match_shortcuts(i, text_focused, divider_focused, label_selected));
         self.fire_shortcuts(ctx, fire);
     }
