@@ -296,7 +296,8 @@ pub fn run(app: &mut FilmcraftApp, ctx: &egui::Context, cmd: &str, name: &str) {
 }
 
 /// Open the Save Preset dialog for effects of a clip.
-pub fn open_save(app: &mut FilmcraftApp, clip: u64, effects: Vec<usize>, name: &str) {
+pub fn open_save(app: &mut FilmcraftApp, ctx: &egui::Context, clip: u64, effects: Vec<usize>, name: &str) {
+    let _ = ctx; // P3(effects-w13): ef.A10
     app.ui.save_preset = Some(SavePresetDraft { clip, effects, name: name.to_string(), description: String::new(), keyframes: "scale".into() });
 }
 

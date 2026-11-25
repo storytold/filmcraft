@@ -194,7 +194,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                 }
             }
             if response.double_clicked() && ui.input(|i| !i.modifiers.command && !i.modifiers.shift) {
-                super::marker_properties::open_owned(app, m, owner);
+                super::marker_properties::open_owned(app, &ui.ctx().clone(), m, owner); // P3(timeline-w17): tl.A10
             }
             response.clone().on_hover_text(format!("{}\n{}", m.author, m.comment));
             response.context_menu(|ui| super::misc::marker_owned_menu(app, ui, m, "markers.menu", owner));

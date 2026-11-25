@@ -26,6 +26,8 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("window.dockPanel", "Dock Panel", [], None),
     uic!("window.floatPanel", "Undock Panel", [], None),
     uic!("window.closePanel", "Close Panel", [], None),
+    uic!("graphics.createNew", "Create New Graphic", [], None),      // P3(graphics-w5): gr.A14
+    uic!("file.removeRecent", "Remove from Recent Files", [], None), // P3(project-w7): pj.A10
     uic!("app.language.english", "English", ["Edit", "Language"], None),
     // Alphabetical by the language's own name after English; Cyrillic, then CJK names follow
     // the Latin ones. Settings ▸ General ▸ Interface Language lists them the same way.
@@ -349,7 +351,7 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
     {
         return r;
     }
-    if let Some(r) = crate::panels::multicam::route(app, id, &params) {
+    if let Some(r) = crate::panels::multicam::route(app, ctx, id, &params) {
         if let Err(e) = &r {
             app.ui.status = e.clone();
         }
@@ -668,6 +670,14 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
     if let Some(i) = id.strip_prefix("file.openRecent.") {
         let path = i.parse::<usize>().ok().and_then(|i| app.session.prefs.general.recent_projects.get(i).cloned()).ok_or("no such recent project")?;
         return invoke(app, ctx, "file.open", json!({"path": path}));
+    }
+    if id == "graphics.createNew" {
+        // P3(graphics-w5): gr.A14
+        return invoke(app, ctx, "graphics.newText", params);
+    }
+    if id == "file.removeRecent" {
+        // P3(project-w7): pj.A10
+        todo!("pj.A10")
     }
     if id == "file.clearRecent" {
         let mut next = app.session.prefs.clone();

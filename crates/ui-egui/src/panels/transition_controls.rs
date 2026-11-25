@@ -88,7 +88,8 @@ fn duration_field(ui: &mut egui::Ui, frames: &mut i64, max: i64, rate: FrameRate
 }
 
 /// Effect Controls for a selected transition. `rect` is the panel.
-pub fn effect_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, id: TransitionId) {
+pub fn effect_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId) {
+    let rect = ui.max_rect(); // P3(effects-w15): ef.A10
     let t = app.tokens;
     let Some((x, align, max_frames)) = lookup(app, id) else {
         crate::dock::placeholder(ui, rect, &t, tl!("(no clip selected)"));
@@ -563,7 +564,8 @@ fn param_widget(ui: &mut egui::Ui, elems: &mut Elems, pid: &str, label: &str, ki
 }
 
 /// Double-click a transition in the Timeline: Set Transition Duration.
-pub fn open_duration(app: &mut FilmcraftApp, id: TransitionId) {
+pub fn open_duration(app: &mut FilmcraftApp, ctx: &egui::Context, id: TransitionId) {
+    let _ = ctx; // P3(effects-w15): ef.A10
     let Some((x, ..)) = lookup(app, id) else { return };
     let rate = app.session.active_sequence().map(|q| q.settings.frame_rate.sane()).unwrap_or_default();
     app.ui.transition_duration = TransitionDurationDraft { transition: id.0, frames: rate.frame_at(x.duration).max(1) };

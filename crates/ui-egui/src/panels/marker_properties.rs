@@ -70,12 +70,13 @@ impl Owner {
         }
     }
 }
-pub fn open(app: &mut FilmcraftApp, marker: &Marker) {
+pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context, marker: &Marker) {
     if let Some(owner) = Owner::current(app, false) {
-        open_owned(app, marker, owner);
+        open_owned(app, ctx, marker, owner);
     }
 }
-pub fn open_owned(app: &mut FilmcraftApp, marker: &Marker, owner: Owner) {
+pub fn open_owned(app: &mut FilmcraftApp, ctx: &egui::Context, marker: &Marker, owner: Owner) {
+    let _ = ctx; // P3(timeline-w17): tl.A10
     let Some((_, rate, drop, _)) = owner.details(app) else { return };
     let format = |ticks| filmcraft_time::format_time(ticks, rate, drop, filmcraft_time::TimeDisplay::Timecode, 48000).replace(';', ":");
     let time = format(marker.start);
@@ -184,7 +185,7 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
         Some(Action::Done | Action::Navigate(_)) => match save(app, &draft) {
             Ok(()) => {
                 if let Some(Action::Navigate(marker)) = action {
-                    open_owned(app, &marker, draft.owner);
+                    open_owned(app, ctx, &marker, draft.owner); // P3(timeline-w17): tl.A10
                 }
                 return;
             }

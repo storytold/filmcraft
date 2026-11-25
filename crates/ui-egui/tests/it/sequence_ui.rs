@@ -165,7 +165,7 @@ fn marker_navigation_saves_one_edit_skips_noops_and_orders_coincident_markers() 
     let history = d.app().session.history.undo.len();
     let owner = filmcraft_ui_egui::panels::marker_properties::Owner::current(d.app(), false).unwrap();
     let marker = owner.details(d.app()).unwrap().3.into_iter().find(|m| m.id.0 == first).unwrap();
-    filmcraft_ui_egui::panels::marker_properties::open_owned(d.app(), &marker, owner);
+    filmcraft_ui_egui::panels::marker_properties::open_owned(d.app(), &egui::Context::default(), &marker, owner); // P3(timeline-w17): tl.A10
     d.frames(3);
     let previous = d.ok("ui.elements", json!({"prefix":"markerProperties.previous"}));
     assert_eq!(previous[0]["enabled"], false);
@@ -251,7 +251,7 @@ fn marker_navigation_keeps_the_original_source_owner_after_source_switch() {
     let second = d.exec("markers.add", json!({"target":"source","time":254016000000_i64}))["marker"].as_u64().unwrap();
     let owner = filmcraft_ui_egui::panels::marker_properties::Owner::Source(5);
     let marker = owner.details(d.app()).unwrap().3.into_iter().find(|m| m.id.0 == first).unwrap();
-    filmcraft_ui_egui::panels::marker_properties::open_owned(d.app(), &marker, owner);
+    filmcraft_ui_egui::panels::marker_properties::open_owned(d.app(), &egui::Context::default(), &marker, owner); // P3(timeline-w17): tl.A10
     d.frames(3);
     d.exec("source.open", json!({"item":6}));
     let unrelated = d.app().session.project.item(filmcraft_project::ItemId(6)).unwrap().clone();

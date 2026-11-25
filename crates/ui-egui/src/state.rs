@@ -532,6 +532,15 @@ pub struct UiState {
     /// `transcript.inspect` lists them).
     #[serde(default)]
     pub transcript_sel: Option<(usize, usize)>,
+    /// Text panel ▸ Captions: the caption track the panel follows.
+    #[serde(skip)]
+    pub caption_track: Option<filmcraft_project::TrackId>,
+    /// Text panel ▸ Captions: the caption clip the panel last followed.
+    #[serde(skip)]
+    pub caption_followed: Option<filmcraft_project::ClipId>,
+    /// Essential Graphics ▸ Browse: the search text.
+    #[serde(skip)]
+    pub graphics_search: String,
     /// Text panel ▸ Transcript: search text.
     #[serde(default)]
     pub transcript_search: String,
@@ -1043,6 +1052,9 @@ impl Default for UiState {
             text_tab: captions_tab(),
             caption_search: String::new(),
             transcript_sel: None,
+            caption_track: None,
+            caption_followed: None,
+            graphics_search: String::new(),
             transcript_search: String::new(),
             play_after_render: true,
             mixer_fx_open: false,

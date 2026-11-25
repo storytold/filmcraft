@@ -3,6 +3,7 @@
 
 pub mod audio_fx_editor;
 pub mod caption_export;
+pub(crate) mod chooser;
 pub mod clip_dialogs;
 pub mod clip_mismatch;
 pub mod color_dialogs;
@@ -20,6 +21,7 @@ pub mod import_mode;
 pub mod info;
 pub mod interchange_export;
 pub mod keyboard;
+pub(crate) mod labels;
 pub mod lumetri;
 pub mod masks;
 pub mod media_browser;
@@ -48,6 +50,7 @@ pub mod settings;
 pub mod shortcuts_dialog;
 pub mod slip_monitor;
 pub mod text;
+pub(crate) mod text_properties;
 pub mod timecode;
 pub mod timeline;
 pub mod timeline_automation;
@@ -94,6 +97,13 @@ impl JobText {
 pub struct SteadyTexts(std::collections::HashMap<String, (f64, String)>);
 
 impl SteadyTexts {
+    /// The value last shown under `key`, or `make`'s when that is [`JobText::EVERY`] old at `now`.
+    #[allow(dead_code)] // P3(export-w8): ex.A2
+    pub fn sample<V: Clone + Send + 'static>(&mut self, key: &str, now: f64, make: impl FnOnce() -> V) -> V {
+        let _ = (key, now, make);
+        todo!("ex.A2")
+    }
+
     /// The text last shown under `key`, or `make`'s when that is [`JobText::EVERY`] old at `now`.
     /// Texts no longer asked for (their job ended) are let go.
     pub fn get(&mut self, key: &str, now: f64, make: impl FnOnce() -> String) -> String {

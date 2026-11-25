@@ -1270,7 +1270,7 @@ pub(super) fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence
         && let Some(p) = resp.interact_pointer_pos()
         && let Some(marker) = marker_under_pointer(seq, layout, p)
     {
-        crate::panels::marker_properties::open(app, marker);
+        crate::panels::marker_properties::open(app, &ctx, marker); // P3(timeline-w17): tl.A10
         true
     } else {
         false
@@ -1297,7 +1297,7 @@ pub(super) fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence
         && let Some(p) = resp.interact_pointer_pos()
         && let Some(marker) = marker_under_pointer(seq, layout, p)
     {
-        super::super::marker_properties::open(app, marker);
+        super::super::marker_properties::open(app, &ctx, marker); // P3(timeline-w17): tl.A10
     }
 
     // ---- double-click a transition: Set Transition Duration (Premiere)
@@ -1306,7 +1306,7 @@ pub(super) fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence
         && let Some(p) = resp.interact_pointer_pos()
         && let Hit::Transition { id, .. } = hit(seq, layout, p)
     {
-        crate::panels::transition_controls::open_duration(app, id);
+        crate::panels::transition_controls::open_duration(app, &ctx, id); // P3(timeline-w8): ef.A10
     }
 
     // ---- double-click a nested sequence clip: open it in its own Timeline tab

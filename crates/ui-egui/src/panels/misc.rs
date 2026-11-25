@@ -284,7 +284,7 @@ pub(crate) fn marker_owned_menu(
         let response = ui.button(tl!("Custom Color…"));
         app.auto.add_response(&format!("{prefix}.customColor"), &response, tl!("Custom Color"));
         if response.clicked() {
-            super::marker_properties::open_owned(app, marker, owner);
+            super::marker_properties::open_owned(app, &ui.ctx().clone(), marker, owner); // P3(timeline-w17): tl.A10
             if let Some(draft) = &mut app.ui.marker_properties {
                 draft.color_editor = Some(crate::widgets::color_picker::ColorDraft::new(
                     marker.custom_color.map_or_else(|| app.session.prefs.labels.rgb(marker.color), |c| c.0),
@@ -297,7 +297,7 @@ pub(crate) fn marker_owned_menu(
     let response = ui.button(tl!("Edit Marker…"));
     app.auto.add_response(&format!("{prefix}.properties"), &response, tl!("Edit Marker"));
     if response.clicked() {
-        super::marker_properties::open_owned(app, marker, owner);
+        super::marker_properties::open_owned(app, &ui.ctx().clone(), marker, owner); // P3(timeline-w17): tl.A10
         ui.close();
     }
     let response = ui.button(tl!("Delete Marker"));

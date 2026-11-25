@@ -42,6 +42,9 @@ pub enum PanelKind {
     ReferenceMonitor,
     Timecode,
     ProjectNotes,
+    /// An extra bin panel opened from the Project panel, numbered by the panel's own counter; it
+    /// is not in `ALL`.
+    Bin(u32),
 }
 
 impl PanelKind {
@@ -105,12 +108,19 @@ impl PanelKind {
             PanelKind::ReferenceMonitor => "Reference Monitor",
             PanelKind::Timecode => "Timecode",
             PanelKind::ProjectNotes => "Project Notes",
+            PanelKind::Bin(_) => "Bin",
         }
     }
     pub fn id(self) -> String {
-        format!("{self:?}")
+        match self {
+            PanelKind::Bin(n) => format!("bin.{n}"),
+            _ => format!("{self:?}"),
+        }
     }
     pub fn from_name(s: &str) -> Option<PanelKind> {
+        if let Some(n) = s.strip_prefix("bin.").and_then(|n| n.parse().ok()) {
+            return Some(PanelKind::Bin(n));
+        }
         let n = s.to_ascii_lowercase().replace([' ', '_', '-'], "");
         if n == "colorgrade" || n == "lumetricolor" {
             return Some(PanelKind::LumetriColor);

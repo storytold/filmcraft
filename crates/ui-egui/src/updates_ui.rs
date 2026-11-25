@@ -26,6 +26,18 @@ pub(crate) struct Runtime {
     #[cfg(not(target_arch = "wasm32"))]
     repaint: Option<egui::Context>,
     pub(crate) manual_window_open: bool,
+    /// A status the control channel holds in place of the updater's.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[allow(dead_code)] // P3(shell-w17): sh.A11
+    pub(crate) status_override: Option<Status>,
+}
+
+/// Hold an update status for the control channel (`ui.set {updateStatus}`).
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(dead_code)] // P3(shell-w17): sh.A11
+pub(crate) fn set_status(app: &mut crate::FilmcraftApp, v: &serde_json::Value) -> Result<(), String> {
+    let _ = (app, v);
+    todo!("sh.A11")
 }
 
 impl Default for Runtime {
@@ -42,6 +54,8 @@ impl Default for Runtime {
             #[cfg(not(target_arch = "wasm32"))]
             repaint: None,
             manual_window_open: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            status_override: None,
         }
     }
 }

@@ -15,6 +15,7 @@ use crate::widgets::HotNumberOptions;
 
 #[path = "effect_controls_selection.rs"]
 mod selection;
+pub(crate) mod values;
 pub(crate) use selection::Interaction;
 
 const ROW_H: f32 = 22.0;
@@ -206,7 +207,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let Some((clip, it, _)) = clips.first().cloned() else {
         // a transition clicked in the Timeline (#430)
         if let Some(id) = crate::panels::transition_controls::selected(app) {
-            crate::panels::transition_controls::effect_controls(app, ui, rect, id);
+            crate::panels::transition_controls::effect_controls(app, ui, id); // P3(effects-w9): ef.A10
             return;
         }
         crate::dock::placeholder(ui, rect, &t, tl!("(no clip selected)"));
@@ -364,7 +365,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     }
                 });
                 if save_preset {
-                    crate::panels::presets::open_save(app, clip.0, vec![idx], def.name);
+                    crate::panels::presets::open_save(app, &ui.ctx().clone(), clip.0, vec![idx], def.name); // P3(effects-w9): ef.A10
                 }
                 if !open {
                     continue;

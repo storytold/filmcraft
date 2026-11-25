@@ -318,7 +318,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, which: Which)
         (None, video_area)
     };
     if let Some(g) = grid_area {
-        crate::panels::multicam::grid(app, ui, g);
+        let _ = g; // P3(monitors-w14): mn.A14
+        crate::panels::multicam::grid(app, ui);
     }
     ui.painter().rect_filled(video_area, 0.0, if cinema { egui::Color32::BLACK } else { t.panel_bg });
     let has_video = frame_size.0 > 0;
@@ -578,7 +579,7 @@ fn controls_row(
                 }
             });
             if ui.button(tl!("Edit Cameras…")).clicked() {
-                let _ = crate::panels::multicam::route(app, "multicam.editCamerasDialog", &json!({}));
+                let _ = crate::panels::multicam::route(app, &ui.ctx().clone(), "multicam.editCamerasDialog", &json!({}));
                 ui.close();
             }
         }
@@ -1048,7 +1049,7 @@ fn mini_timeline(
                     marker_seek = Some(marker.start);
                 }
                 if response.double_clicked() {
-                    super::marker_properties::open_owned(app, marker, owner);
+                    super::marker_properties::open_owned(app, &ui.ctx().clone(), marker, owner); // P3(timeline-w17): tl.A10
                 }
                 response.context_menu(|ui| super::misc::marker_owned_menu(app, ui, marker, "monitor.markerMenu", owner));
             }

@@ -33,7 +33,8 @@ use crate::theme::Tokens;
 type Elems = Vec<(String, Rect, String)>;
 
 /// Menu / shortcut entry points: the three dialogs (without params) and the view toggles.
-pub fn route(app: &mut FilmcraftApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
+pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
+    let _ = ctx; // P3(monitors-w14): mn.A14
     match id {
         "multicam.toggleView" => {
             app.ui.program.multicam = params.get("enabled").and_then(Value::as_bool).unwrap_or(!app.ui.program.multicam);
@@ -297,7 +298,8 @@ fn grid_revision(app: &FilmcraftApp, src: ItemId) -> u64 {
 }
 
 /// The angle grid of the Multi-Camera view in `area`.
-pub fn grid(app: &mut FilmcraftApp, ui: &mut egui::Ui, area: Rect) {
+pub(crate) fn grid(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    let area = ui.max_rect(); // P3(monitors-w14): mn.A14
     let t = app.tokens;
     let ctx = ui.ctx().clone();
     ui.painter().rect_filled(area, 0.0, t.panel_bg);

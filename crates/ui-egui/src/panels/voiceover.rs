@@ -72,8 +72,7 @@ pub fn run(app: &mut FilmcraftApp, ctx: &egui::Context, a: Action) {
     let r = match a {
         Action::Toggle(t) => toggle(app, Some(t.0)),
         Action::Settings => {
-            open_settings(app, ctx);
-            Ok(Value::Null)
+            open_settings(app, ctx).map(|_| Value::Null) // P3(audio-w12): au.A32
         }
     };
     if let Err(e) = r {
@@ -181,14 +180,14 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, p: &Value, d
         }
         "voiceover.settingsDialog" if !dialogs => Some(app.session.execute("audio.voiceover.settings", json!({})).map_err(|e| e.to_string())),
         "voiceover.settingsDialog" => {
-            open_settings(app, ctx);
-            Some(Ok(Value::Null))
+            Some(open_settings(app, ctx).map(|_| Value::Null)) // P3(audio-w12): au.A32
         }
         _ => None,
     }
 }
 
-fn open_settings(app: &mut FilmcraftApp, ctx: &egui::Context) {
+/// Open the Voice-Over settings dialog.
+pub(crate) fn open_settings(app: &mut FilmcraftApp, ctx: &egui::Context) -> Result<Value, String> {
     let v = app.session.execute("audio.voiceover.settings", json!({})).unwrap_or_default();
     let d = Draft {
         prefs: app.session.prefs.voice_over.clone(),
@@ -196,6 +195,28 @@ fn open_settings(app: &mut FilmcraftApp, ctx: &egui::Context) {
         channels: v["channels"].as_u64().unwrap_or(0) as u16,
     };
     ctx.data_mut(|m| m.insert_temp(draft_id(), Some(d)));
+    Ok(json!({})) // P3(audio-w12): au.A32
+}
+
+/// Every frame: drain the settings dialog's pending work.
+#[allow(dead_code)] // P3(audio-w12): au.A32
+pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    let _ = (app, ctx);
+    todo!("au.A32")
+}
+
+/// Every frame: the countdown and the punch-out stop.
+#[allow(dead_code)] // P3(audio-w12): au.A32
+pub(crate) fn step(app: &mut FilmcraftApp) {
+    let _ = app;
+    todo!("au.A32")
+}
+
+/// The countdown overlay over the Program monitor.
+#[allow(dead_code)] // P3(audio-w12): au.A32
+pub(crate) fn overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    let _ = (app, ui);
+    todo!("au.A32")
 }
 
 /// Every frame: the settings dialog, the countdown overlay, and the punch-out + post-roll stop.

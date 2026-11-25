@@ -13,7 +13,7 @@ pub(super) fn marker_menu(app: &mut FilmcraftApp, ctx: &egui::Context, ui: &mut 
     let r = ui.button(label);
     app.auto.add("timeline.markerMenu.markers.edit", r.rect, label);
     if r.clicked() {
-        super::super::marker_properties::open(app, &marker);
+        super::super::marker_properties::open(app, &ui.ctx().clone(), &marker); // P3(timeline-w15): tl.A10
         ui.close();
     }
     crate::panels::misc::marker_label_menu(app, ui, &marker, "timeline.markerMenu");
