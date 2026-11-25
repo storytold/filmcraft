@@ -502,6 +502,12 @@ fn ime_owner_is_stable_across_edits_and_resets_on_refocus() {
 
     d.ok("ui.key", json!({"key": "ArrowLeft"}));
     d.frames(2);
+    eprintln!(
+        "DIAG ime_owner_is_stable_across_edits_and_resets_on_refocus: after ArrowLeft editing={} ime={} focused={:?}",
+        d.harness.state().ui.gfx_edit.is_some(),
+        d.ime().is_some(),
+        d.harness.ctx.memory(|m| m.focused())
+    );
     let moved = d.ime().expect("caret movement keeps the context");
     assert_eq!(moved.owner, owner);
     assert_eq!(moved.context_generation, generation, "ordinary caret movement does not reset");
