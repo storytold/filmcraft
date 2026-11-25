@@ -547,6 +547,69 @@ fn export_preview_range_change_stops_at_the_new_start() {
     d.snapshot("export-preview-range-change");
 }
 
+/// #5220: coming back to Export mode after an export, the panel says whether it worked, and a
+/// finished file can be opened or shown in its folder from there.
+#[test]
+fn a_finished_export_says_so_and_offers_the_file() {
+    let mut d = Driver::new("outcome");
+    d.ok("ui.set", json!({"mode": "export"}));
+    let loc = d.dir.to_string_lossy().to_string();
+    d.ok("ui.set", json!({"export": {"preset": "Waveform Audio 48 kHz 24-bit", "location": loc, "fileName": "outcome", "range": "custom", "customStart": 0.0, "customEnd": 0.5}}));
+    d.frames(2);
+    assert!(!d.has("export.result"), "nothing to report before an export");
+    d.click("export.button");
+    let out = d.path("outcome.wav");
+    d.wait_until("the export to finish", |d| d.app().session.jobs.last().is_some_and(|j| j.result.lock().unwrap().is_some()));
+    d.frames(3);
+    let label = |d: &mut Driver, id: &str| {
+        let all = d.ok("ui.elements", json!({"prefix": id}));
+        all.as_array().into_iter().flatten().find(|e| e["id"] == id).and_then(|e| e["label"].as_str()).unwrap_or_default().to_string()
+    };
+    let done = label(&mut d, "export.result");
+    assert!(done.starts_with("Exported") && done.contains("outcome.wav"), "{done}");
+    d.snapshot("export-outcome-done");
+    // what a click hands to the system, read in the frame it happens
+    let press = |d: &mut Driver, id: &str| {
+        let rect = d.element(id).unwrap();
+        let pos = egui::pos2(rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
+        d.harness.input_mut().events.push(egui::Event::PointerMoved(pos));
+        d.frames(1);
+        for pressed in [true, false] {
+            d.harness.input_mut().events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+            d.frames(1);
+        }
+        craft::ui::runtime::frame::take_output(&d.harness.ctx).opened
+    };
+    use craft::ui::runtime::open::OpenRequest;
+    let revealed = press(&mut d, "export.result.reveal");
+    assert!(revealed.iter().any(|r| matches!(r, OpenRequest::Reveal(p) if p == std::path::Path::new(&out))), "{revealed:?}");
+    let opened = press(&mut d, "export.result.open");
+    assert!(opened.iter().any(|r| matches!(r, OpenRequest::File(p) if p == std::path::Path::new(&out))), "{opened:?}");
+    // the buttons stay inside the column however long the file name is
+    let long = "a".repeat(200);
+    d.ok("ui.set", json!({"export": {"fileName": long}}));
+    d.click("export.button");
+    d.wait_until("the long export", |d| d.app().session.jobs.last().is_some_and(|j| j.result.lock().unwrap().is_some()));
+    d.frames(3);
+    let column = crate::support::rect_of(&d.ok("ui.elements", json!({"prefix": "export.button"}))[0]);
+    for id in ["export.result.open", "export.result.reveal"] {
+        let r = crate::support::rect_of(&d.ok("ui.elements", json!({"prefix": id}))[0]);
+        assert!(r[0] + r[2] <= column[0] + column[2] + 0.5, "{id} stays inside: {r:?} vs the Export button {column:?}");
+    }
+    // an export that cannot write says so instead, with no file to open
+    let blocker = d.path("blocker");
+    std::fs::write(&blocker, b"a file where a folder is needed").unwrap();
+    d.ok("ui.set", json!({"export": {"location": blocker, "fileName": "never"}}));
+    d.frames(2);
+    d.click("export.button");
+    d.wait_until("the failure", |d| d.app().session.jobs.last().is_some_and(|j| j.result.lock().unwrap().as_ref().is_some_and(|r| r.is_err())));
+    d.frames(3);
+    let failed = label(&mut d, "export.result");
+    assert!(failed.starts_with("Export failed"), "{failed}");
+    assert!(!d.has("export.result.open") && !d.has("export.result.reveal"));
+    d.snapshot("export-outcome-failed");
+}
+
 #[test]
 fn export_button_locks_and_cancels_during_active_export() {
     let mut d = Driver::new("lock_test");
