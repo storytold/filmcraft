@@ -11,6 +11,18 @@ pub(crate) fn row(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which) {
     todo!("mn.A9")
 }
 
+/// The transport bar settings with the buttons in `hidden` hidden.
+pub(crate) fn settings(hidden: &[String], which: Which) -> craft::timeline::ui::TransportBarSettings {
+    let _ = (hidden, which);
+    todo!("mn.A9")
+}
+
+/// The ids of the hidden buttons in `settings`, unknown ids kept.
+pub(crate) fn hidden_ids(settings: &craft::timeline::ui::TransportBarSettings, which: Which) -> Vec<String> {
+    let _ = (settings, which);
+    todo!("mn.A9")
+}
+
 /// Whether looping is on for `which`.
 pub(crate) fn loop_on(app: &FilmcraftApp, which: Which) -> bool {
     let _ = (app, which);

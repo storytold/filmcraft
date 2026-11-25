@@ -205,6 +205,43 @@ pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
     todo!("au.A32")
 }
 
+/// The voice-over record button as an owned `TrackAction` (au.A35).
+#[allow(dead_code)] // P3(audio-w11): au.A35
+pub(crate) struct TrackActionData {
+    /// The action's id.
+    pub id: craft::timeline::ActionId,
+    /// The action's icon.
+    pub icon: &'static str,
+    /// The action's label.
+    pub label: &'static str,
+    /// Whether the action is on.
+    pub on: Option<bool>,
+    /// The one-item menu.
+    pub menu: [(craft::timeline::ActionId, &'static str); 1],
+}
+
+impl TrackActionData {
+    /// The borrowed action for `TrackInfo::actions`.
+    #[allow(dead_code)] // P3(audio-w11): au.A35
+    pub(crate) fn action(&self) -> craft::timeline::TrackAction<'_> {
+        todo!("au.A35")
+    }
+}
+
+/// The voice-over record action of `track`.
+#[allow(dead_code)] // P3(audio-w11): au.A35
+pub(crate) fn track_action(app: &FilmcraftApp, track: TrackId) -> Option<TrackActionData> {
+    let _ = (app, track);
+    todo!("au.A35")
+}
+
+/// Runs the reported action `action` of `track`.
+#[allow(dead_code)] // P3(audio-w11): au.A35
+pub(crate) fn on_action(app: &mut FilmcraftApp, ctx: &egui::Context, track: TrackId, action: craft::timeline::ActionId) {
+    let _ = (app, ctx, track, action);
+    todo!("au.A35")
+}
+
 /// Every frame: the countdown and the punch-out stop.
 #[allow(dead_code)] // P3(audio-w12): au.A32
 pub(crate) fn step(app: &mut FilmcraftApp) {

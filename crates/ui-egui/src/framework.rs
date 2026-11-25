@@ -87,6 +87,13 @@ pub fn install_headless(ctx: &Context) {
     install_headless_with(ctx, Arc::new(NoWindows), HostServices::headless()); // P3(shell-w7): pf.A4
 }
 
+/// The one start of the global font catalog, with `filmcraft_text`'s bundled faces added (pf.A4).
+#[allow(dead_code)] // P3(shell-w7): pf.A4
+pub fn start_font_catalog(fonts: craft::font_catalog::app::AppFonts) -> &'static Arc<craft::font_catalog::Catalog> {
+    let _ = fonts;
+    todo!("pf.A4")
+}
+
 /// [`install_headless`] with the window system `system`: a harness that scripts the OS (the desktop pointer of a drag
 /// that crosses into a panel's own OS window) installs a `craft_window::system::FakeSystem`.
 pub fn install_headless_with(ctx: &Context, system: Arc<dyn WindowSystem>, services: HostServices) {

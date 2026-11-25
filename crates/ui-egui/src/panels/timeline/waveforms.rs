@@ -215,6 +215,32 @@ pub(crate) fn request_peaks(app: &mut FilmcraftApp, item: ItemId, stream: usize)
     None
 }
 
+/// The cached waveform peaks of the Timeline's clips (tl.A5).
+#[derive(Default)]
+pub struct PeakCache {}
+
+impl PeakCache {
+    /// The cached peak list of `key`.
+    #[allow(dead_code)] // P3(timeline-w13): tl.A5
+    pub fn get(&self, key: super::PeakKey) -> Option<Arc<Vec<(f32, f32)>>> {
+        let _ = key;
+        todo!("tl.A5")
+    }
+
+    /// Drops one item's peaks.
+    #[allow(dead_code)] // P3(timeline-w13): tl.A5
+    pub fn forget(&mut self, item: ItemId) {
+        let _ = item;
+        todo!("tl.A5")
+    }
+
+    /// Drops every cached peak list.
+    #[allow(dead_code)] // P3(timeline-w13): tl.A5
+    pub fn clear(&mut self) {
+        todo!("tl.A5")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

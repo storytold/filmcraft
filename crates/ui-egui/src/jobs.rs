@@ -40,6 +40,12 @@ pub fn job_views(app: &mut FilmcraftApp) -> Vec<JobView> {
     todo!("ex.A1")
 }
 
+/// The views as the render queue's `Jobs` items; `detail` goes to `RenderStatus::working`.
+pub fn render_items(views: &[JobView]) -> Vec<craft::timeline::ui::RenderQueueItem> {
+    let _ = views;
+    todo!("ex.A1")
+}
+
 /// The running export job, if any.
 pub fn running_export(app: &FilmcraftApp) -> Option<&Job> {
     let _ = app;

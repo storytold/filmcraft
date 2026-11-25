@@ -10,6 +10,18 @@ pub(super) type DuplicatesKey = (u64, ItemId, usize);
 
 pub(super) type DuplicateMarkers = Arc<HashMap<ClipId, DuplicateFrames>>;
 
+/// The Duplicate Frame Markers worked out for the Timeline (tl.A5).
+#[derive(Default)]
+pub(crate) struct DuplicateCache {}
+
+impl DuplicateCache {
+    /// Drops the cached markers.
+    #[allow(dead_code)] // P3(timeline-w13): tl.A5
+    pub(crate) fn clear(&mut self) {
+        todo!("tl.A5")
+    }
+}
+
 /// The duplicate frame markers of sequence `seq_id`, worked out again on a background thread
 /// after the project changes: a long sequence takes too long for a frame. Until the new markers
 /// are ready, the last ones of the same sequence are shown.

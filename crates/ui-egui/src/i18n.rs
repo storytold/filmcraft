@@ -323,6 +323,30 @@ pub fn current() -> Language {
     CURRENT.with(Cell::get)
 }
 
+/// The app's translations on the framework's `I18n` (sh.A15).
+#[allow(dead_code)] // P3(shell-w16): sh.A15
+pub static I18N: std::sync::LazyLock<craft::i18n::I18n> = std::sync::LazyLock::new(|| todo!("sh.A15"));
+
+/// The language the UI is drawn in, as the framework's `Lang` (sh.A15).
+#[allow(dead_code)] // P3(shell-w16): sh.A15
+pub fn lang() -> craft::i18n::Lang {
+    todo!("sh.A15")
+}
+
+/// Sets the language for drawing (sh.A15).
+#[allow(dead_code)] // P3(shell-w16): sh.A15
+pub fn set_lang(lang: craft::i18n::Lang) {
+    let _ = lang;
+    todo!("sh.A15")
+}
+
+/// The language a saved preference names; `"system"` resolves `system` with `I18N.match_tags` (sh.A15).
+#[allow(dead_code)] // P3(shell-w16): sh.A15
+pub fn lang_for_pref(value: &str, system: &[String]) -> craft::i18n::Lang {
+    let _ = (value, system);
+    todo!("sh.A15")
+}
+
 /// Translate an English UI string into the current language (the `tl!` macro, for literals).
 pub fn t(text: &str) -> &str {
     current().tr(text)

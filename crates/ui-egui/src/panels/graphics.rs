@@ -62,6 +62,12 @@ pub(crate) mod session {
 
     use crate::FilmcraftApp;
 
+    /// Start a session on a layer's text with `sel` selected.
+    pub(crate) fn start(app: &mut FilmcraftApp, clip: u64, layer: usize, sel: craft::text::ui::editor::TextSelection) {
+        let _ = (app, clip, layer, sel);
+        todo!("gr.A12")
+    }
+
     /// End the session and keep the text.
     pub(crate) fn end(app: &mut FilmcraftApp) {
         let _ = app;

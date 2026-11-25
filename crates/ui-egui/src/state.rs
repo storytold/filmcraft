@@ -546,6 +546,12 @@ pub struct UiState {
     /// Effect Controls: the keyframe drag in progress, as a time offset.
     #[serde(skip)]
     pub key_drag: filmcraft_time::Tick,
+    /// Effect Controls: the graph editor's value range per panel (ef.A3).
+    #[serde(skip)]
+    pub graph_ranges: std::collections::HashMap<String, craft::timeline::ui::GraphRange>,
+    /// Effect Controls: the mask path's selected vertices (ef.A3).
+    #[serde(skip)]
+    pub mask_vertices: craft::draw::ui::pen::PathSelection,
     /// Color Grading: the curve channel, the reference to match and the face detection toggle.
     #[serde(skip)]
     pub lumetri: LumetriView,
@@ -1070,6 +1076,8 @@ impl Default for UiState {
             caption_search: String::new(),
             transcript_sel: None,
             key_drag: filmcraft_time::Tick::ZERO,
+            graph_ranges: Default::default(),
+            mask_vertices: Default::default(),
             lumetri: LumetriView::default(),
             caption_track: None,
             caption_followed: None,

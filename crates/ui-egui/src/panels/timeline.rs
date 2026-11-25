@@ -29,13 +29,17 @@ use super::timeline_hit::{
 pub use super::timeline_hit::{Hit, ROLL_PX, hit, selection_trim_kind};
 
 mod clips;
+mod empty;
 mod headers;
 mod interact;
 mod layout;
+mod lines;
 mod menus;
+mod preview;
 mod ruler;
 mod scrollbars;
 mod snap;
+mod toolbar;
 mod waveforms;
 
 #[cfg(test)]
@@ -87,6 +91,27 @@ const SNAP_PX: f32 = 9.0;
 /// Waveform peaks are kept per audio stream: (item, index into the media's `audio_streams`).
 pub type PeakKey = (ItemId, usize);
 
+/// One dispatch for every `TimelineEdit` (tl.A2).
+#[allow(dead_code)] // P3(timeline-w11): tl.A2
+pub(crate) fn apply(app: &mut FilmcraftApp, ctx: &egui::Context, edits: Vec<craft::timeline::ui::TimelineEdit>) {
+    let _ = (app, ctx, edits);
+    todo!("tl.A2")
+}
+
+/// The clip content painter inputs (tl.A5).
+#[allow(dead_code)] // P3(timeline-w13): tl.A5
+pub(crate) fn content(app: &FilmcraftApp) -> craft::timeline::ui::ClipContent<'_> {
+    let _ = app;
+    todo!("tl.A5")
+}
+
+/// Takes the finished peak and duplicate jobs once per frame (tl.A5).
+#[allow(dead_code)] // P3(timeline-w13): tl.A5
+pub(crate) fn pump(app: &mut FilmcraftApp) {
+    let _ = app;
+    todo!("tl.A5")
+}
+
 /// Transient interaction state.
 #[derive(Default)]
 pub struct TlState {
@@ -118,6 +143,14 @@ pub struct TlState {
     /// The markers being worked out on a background thread, and where the thread leaves them.
     duplicates_pending: Option<DuplicatesKey>,
     duplicates_done: Arc<Mutex<Option<(DuplicatesKey, DuplicateMarkers)>>>,
+    /// The live gesture preview (tl.A1, tl.A3).
+    pub preview: preview::Preview,
+    /// The open Timeline menu (tl.A1, tl.A8).
+    pub menus: menus::TimelineMenus,
+    /// Last frame's rows (tl.A1).
+    pub rows: Vec<craft::timeline::ui::TimelineRow>,
+    /// Last frame's time axis (tl.A1).
+    pub axis: Option<craft::timeline::ui::TimeAxis>,
 }
 
 impl TlState {

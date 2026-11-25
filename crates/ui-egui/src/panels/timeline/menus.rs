@@ -1,5 +1,35 @@
 use super::{ClipId, FilmcraftApp, MarkerId, Rect, Sense, Sequence, TrackId, TrackItem, Value, json};
 
+/// The Timeline's open context menu (tl.A8).
+#[derive(Default)]
+pub struct TimelineMenus {}
+
+/// What a Timeline menu request is about (tl.A8).
+#[allow(dead_code)] // P3(timeline-w15): tl.A8
+pub enum MenuTarget {
+    /// A track, or no track.
+    Track,
+    /// The keyframes lane of a track.
+    Keyframes {
+        /// The track.
+        track: TrackId,
+    },
+}
+
+/// Takes a `ContextMenu`, `RulerMenu` or `MarkerMenu` edit, or the `keyframes` track action, as the menu to draw.
+#[allow(dead_code)] // P3(timeline-w15): tl.A8
+pub fn request(app: &mut FilmcraftApp, edit: &craft::timeline::ui::TimelineEdit) {
+    let _ = (app, edit);
+    todo!("tl.A8")
+}
+
+/// Draws the requested menu on the Timeline's response.
+#[allow(dead_code)] // P3(timeline-w15): tl.A8
+pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, response: &egui::Response) {
+    let _ = (app, ui, response);
+    todo!("tl.A8")
+}
+
 /// The clip context menu: groups (separated by rules) of (label, command id). Entries marked `…`
 /// open their dialog through `menus::invoke`, like the same item in the Clip menu.
 /// The menu of a right-clicked Timeline marker (automation ids `timeline.markerMenu.<command>`);

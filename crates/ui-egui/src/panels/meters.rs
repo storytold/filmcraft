@@ -6,6 +6,24 @@ use egui::{Align2, Rect, pos2, vec2};
 use crate::FilmcraftApp;
 use crate::theme::Tokens;
 
+/// Meter key of the recording input (au.A29; the value of `mixer::INPUT_METER`, which goes with its readers).
+#[allow(dead_code)] // P3(audio-w8): au.A29
+pub(crate) const INPUT_METER: u64 = u64::MAX - 1;
+
+/// Sources, ballistics, the input meter, scrub-as-live and the meters hold, once per frame.
+#[allow(dead_code)] // P3(audio-w8): au.A29
+pub(crate) fn step(app: &mut FilmcraftApp, dt: f32) {
+    let _ = (app, dt);
+    todo!("au.A29")
+}
+
+/// The levels of strip `strip`; `INPUT_METER` is the voice-over input.
+#[allow(dead_code)] // P3(audio-w8): au.A29
+pub(crate) fn levels(app: &FilmcraftApp, strip: u64) -> &[craft::audio::ui::meter::ChannelLevel] {
+    let _ = (app, strip);
+    todo!("au.A29")
+}
+
 /// Feed the loudness meter with exactly the programme audio played since the last frame
 /// (consecutive, non-overlapping blocks, so gating and integration are correct). Seeks reset it.
 pub(crate) fn feed_loudness(app: &mut FilmcraftApp) {

@@ -81,6 +81,18 @@ pub struct ExportUi {
     /// Range follows them again (Source In/Out with marks set, else Entire Source; #2749). Part of
     /// the state, so a `ui.set` of other export fields keeps it (and a chosen Range stays).
     pub range_for: Option<(u64, Option<i64>, Option<i64>)>,
+    /// The Export page's render queue selection (ex.A4).
+    #[serde(skip)]
+    #[allow(dead_code)] // P3(export-w3): ex.A4
+    queue_selection: craft_behavior::Selection<craft::timeline::ui::RenderItemId>,
+    /// The open Preset Manager's dialog id (ex.A4, ex.A5).
+    #[serde(skip)]
+    #[allow(dead_code)] // P3(export-w3): ex.A4
+    pub(super) manager_dialog: Option<egui::Id>,
+    /// The preset picker's state (ex.A4).
+    #[serde(skip)]
+    #[allow(dead_code)] // P3(export-w3): ex.A4
+    pub(super) picker: craft::ui::patterns::presets::PresetState<String>,
 }
 
 impl Default for ExportUi {
@@ -101,6 +113,9 @@ impl Default for ExportUi {
             quick_path: String::new(),
             quick_preset: String::new(),
             range_for: None,
+            queue_selection: Default::default(),
+            manager_dialog: None,
+            picker: Default::default(),
         }
     }
 }

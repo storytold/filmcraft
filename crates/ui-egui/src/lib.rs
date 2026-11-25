@@ -80,6 +80,7 @@ pub mod perf;
 pub mod play_ahead;
 mod rtl;
 pub mod scrub;
+pub mod sequence_tabs;
 mod shuttle;
 pub mod source_playback;
 pub mod state;
@@ -447,6 +448,8 @@ pub struct FilmcraftApp {
     /// Keyboard Shortcuts dialog state.
     pub shortcut_editor: panels::shortcuts_dialog::EditorState,
     pub tl: panels::timeline::TlState,
+    /// The audio meters' levels per strip (au.A29).
+    pub meters: std::collections::HashMap<u64, Vec<craft::audio::ui::meter::ChannelLevel>>,
     pub(crate) transcript_cache: panels::transcript_cache::TranscriptCache,
     /// Commands from outside the UI (native menu bar), invoked on the UI thread.
     pub command_inbox: Option<Receiver<String>>,

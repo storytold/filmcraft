@@ -32,6 +32,13 @@ pub(crate) fn canvas_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     todo!("ef.A7")
 }
 
+/// The pen tool while `app.mask_pen` is `Some`: the `ToolHost::run` candidate between the eyedropper and the graphics tools.
+#[allow(dead_code)] // P3(effects-w12): ef.A7
+pub(crate) fn pen_tool(app: &mut FilmcraftApp) -> Option<&mut craft::draw::ui::pen::PenTool> {
+    let _ = app;
+    todo!("ef.A7")
+}
+
 /// Undo the last anchor of the pen in progress; false when there is none.
 #[allow(dead_code)] // P3(effects-w12): ef.A7
 pub(crate) fn pen_undo(app: &mut FilmcraftApp) -> bool {

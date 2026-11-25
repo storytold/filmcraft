@@ -117,6 +117,7 @@ impl FilmcraftApp {
             shortcut_editor: Default::default(),
             graphics_notice: None,
             tl: Default::default(),
+            meters: Default::default(),
             transcript_cache: Default::default(),
             command_inbox: None,
             v_down: false,
