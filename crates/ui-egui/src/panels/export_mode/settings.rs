@@ -317,8 +317,9 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             }
             let s = &mut ex.settings;
             if s.has_video() {
+                let link = &mut ex.size_link;
                 section(ui, &mut ex.open_sections, "video", tl!("Video"), |ui| {
-                    video_section(ui, s, seq_w, seq_h, seq_hdr);
+                    video_section(ui, s, link, (seq_w, seq_h), seq_hdr);
                 });
             }
             if (s.has_audio()
@@ -411,7 +412,54 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     }
 }
 
-fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u32, seq_hdr: bool) {
+/// The frame size after the width (`by_width`) or the height was set to `value`, with the sequence
+/// shape (`seq_w`×`seq_h`) kept: the other side follows, rounded to an even number as video
+/// encoders need. The edited side is first held to the range in which the other side also stays
+/// within the fields' 16 to 8192, so a bound never squashes the shape.
+pub(crate) fn linked_size(by_width: bool, value: u32, seq_w: u32, seq_h: u32) -> (u32, u32) {
+    const MIN: f64 = 16.0;
+    const MAX: f64 = 8192.0;
+    let (sw, sh) = (f64::from(seq_w.max(1)), f64::from(seq_h.max(1)));
+    // the edited side over the other side
+    let ratio = if by_width { sw / sh } else { sh / sw };
+    let lo = MIN.max(MIN * ratio);
+    let hi = MAX.min(MAX * ratio).max(lo);
+    let edited = f64::from(value).clamp(lo, hi);
+    let other = ((edited / ratio / 2.0).round() * 2.0).clamp(MIN, MAX) as u32;
+    let edited = edited.round() as u32;
+    if by_width { (edited, other) } else { (other, edited) }
+}
+
+/// Frame Size ▸ Keep aspect (#4631).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SizeLink {
+    /// Off: the width and the height are set independently.
+    pub unlinked: bool,
+    /// Both sides as they were before the edit in progress (a scrub) changed one and the other
+    /// followed. Escape puts the edited side back to its start; the other side goes back to this,
+    /// not to what the ratio would give.
+    #[serde(skip)]
+    pub before: Option<(u32, u32)>,
+}
+
+/// One edit of the width (`by_width`) or the height to `value`, with the other side following
+/// while the link is on.
+fn set_frame_side(link: &mut SizeLink, size: &mut (u32, u32), by_width: bool, value: u32, seq: (u32, u32)) {
+    if link.unlinked {
+        if by_width {
+            size.0 = value
+        } else {
+            size.1 = value
+        }
+        return;
+    }
+    let before = *link.before.get_or_insert(*size);
+    let start = if by_width { before.0 } else { before.1 };
+    *size = if value == start { before } else { linked_size(by_width, value, seq.0, seq.1) };
+}
+
+fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, link: &mut SizeLink, (seq_w, seq_h): (u32, u32), seq_hdr: bool) {
     // frame size
     Field::new(tl!("Frame Size")).show(ui, |ui, _| {
         Row::new().show(ui, |ui, _| {
@@ -422,23 +470,36 @@ fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u
             }
         });
     });
-    if let Some((w, h)) = s.frame_size.as_mut() {
+    if let Some(size) = s.frame_size.as_mut() {
         unlabelled(tl!("Frame Size")).show(ui, |ui, _| {
             Row::new().show(ui, |ui, _| {
-                let width = NumberField::new(tl!("Width"), Bind::given(Some(f64::from(*w))))
+                let mut changed = false;
+                let width = NumberField::new(tl!("Width"), Bind::given(Some(f64::from(size.0))))
                     .range(16.0..=8192.0)
                     .fixed_decimals(0)
                     .automation_key("export.video.width");
                 if let Some(value) = edited(ui, width) {
-                    *w = value.round() as u32;
+                    set_frame_side(link, size, true, value.round() as u32, (seq_w, seq_h));
+                    changed = true;
                 }
                 Text::new("×").show(ui);
-                let height = NumberField::new(tl!("Height"), Bind::given(Some(f64::from(*h))))
+                let height = NumberField::new(tl!("Height"), Bind::given(Some(f64::from(size.1))))
                     .range(16.0..=8192.0)
                     .fixed_decimals(0)
                     .automation_key("export.video.height");
                 if let Some(value) = edited(ui, height) {
-                    *h = value.round() as u32;
+                    set_frame_side(link, size, false, value.round() as u32, (seq_w, seq_h));
+                    changed = true;
+                }
+                // a scrub runs while the pointer is held; the next edit after it starts afresh
+                if !changed && !ui.input(|i| i.pointer.any_down()) {
+                    link.before = None;
+                }
+                if let Some(keep) =
+                    Checkbox::new(Bind::given(!link.unlinked)).label(tl!("Keep aspect")).automation_key("export.video.keepAspect").show(ui).value().copied()
+                {
+                    link.unlinked = !keep;
+                    link.before = None;
                 }
             });
         });
@@ -1055,5 +1116,39 @@ fn effects_section(ui: &mut egui::Ui, s: &mut ExportSettings) {
                 }
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod frame_size_tests {
+    use super::{SizeLink, linked_size, set_frame_side};
+
+    /// A linked side that reaches 8192 or 16 holds the edited side back instead of squashing the
+    /// shape.
+    #[test]
+    fn a_linked_size_at_a_bound_keeps_the_shape() {
+        let (w, h) = linked_size(false, 8192, 1920, 1080);
+        assert!(w <= 8192 && h < 8192, "the height gave way to the width's bound: {w}x{h}");
+        assert!((f64::from(w) / f64::from(h) - 1920.0 / 1080.0).abs() < 0.01, "still 16:9: {w}x{h}");
+        let (w, h) = linked_size(true, 16, 1920, 1080);
+        assert!(w > 16 && h >= 16, "the width gave way to the height's floor: {w}x{h}");
+        assert!((f64::from(w) / f64::from(h) - 1920.0 / 1080.0).abs() < 0.05, "still 16:9: {w}x{h}");
+        assert_eq!(linked_size(false, 720, 1920, 1080), (1280, 720), "an edit inside the range is as typed");
+    }
+
+    /// Escape puts the scrubbed side back to its start; the other side goes back to what it was,
+    /// not to what the ratio gives for the start.
+    #[test]
+    fn a_cancelled_linked_scrub_restores_both_sides() {
+        let mut link = SizeLink::default();
+        let mut size = (1000, 1000);
+        set_frame_side(&mut link, &mut size, true, 960, (1920, 1080));
+        assert_eq!(size, (960, 540));
+        set_frame_side(&mut link, &mut size, true, 1000, (1920, 1080));
+        assert_eq!(size, (1000, 1000));
+        // unlinked, the other side stays
+        link = SizeLink { unlinked: true, before: None };
+        set_frame_side(&mut link, &mut size, true, 1200, (1920, 1080));
+        assert_eq!(size, (1200, 1000));
     }
 }
