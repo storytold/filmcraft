@@ -539,6 +539,12 @@ impl Shortcuts {
         let _ = fixed;
         todo!("sh.A14")
     }
+    /// The text to show for the command's primary binding on this platform (no signature in the
+    /// row: chosen here; shell-w13 confirms).
+    pub fn display(&self, id: &str) -> Option<String> {
+        let _ = id;
+        todo!("sh.A14")
+    }
 }
 
 impl Shortcuts {

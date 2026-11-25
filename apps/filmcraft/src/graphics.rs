@@ -144,8 +144,24 @@ const MAX_ERROR_SHOWN: usize = 400;
 /// What to tell the user when the window could not start: `error` (the last one), each mode
 /// this process tried with the error it reported (`failed`), how to choose a mode by hand on this
 /// platform, the version, and where the log is (`log`).
-pub fn failure_message(error: &str, failed: &[(Mode, String)], log: Option<&Path>) -> String {
+// P3(platform-w7): pf.A7 (the base function over the app's own `Mode`; the new `failure_message` over the framework's replaces it)
+pub fn failure_message_local(error: &str, failed: &[(Mode, String)], log: Option<&Path>) -> String {
     failure_message_for(error, failed, log, LADDER)
+}
+
+/// The English name of a graphics mode as the notice words it (translated there).
+#[allow(dead_code)] // P3(platform-w7): pf.A7
+pub fn label(mode: craft::gpu::startup::Mode) -> String {
+    let _ = mode;
+    todo!("pf.A7")
+}
+
+/// What to tell the user when the window could not start, over the framework's modes: `error`,
+/// each mode that failed with its error, how to choose a mode by hand, and where the log is.
+#[allow(dead_code)] // P3(platform-w7): pf.A7
+pub fn failure_message(error: &str, failed: &[(craft::gpu::startup::Mode, String)], log: Option<&Path>) -> String {
+    let _ = (error, failed, log);
+    todo!("pf.A7")
 }
 
 fn failure_message_for(error: &str, failed: &[(Mode, String)], log: Option<&Path>, ladder: &[Mode]) -> String {

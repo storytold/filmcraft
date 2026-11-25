@@ -46,7 +46,9 @@ use presets::preset_manager;
 pub(crate) use preview::RANGES;
 use preview::preview_column;
 use queue::queue_column;
+#[allow(unused_imports)] // P3(export-w5): ex.A6
 pub use quick::quick_export;
+pub use quick::quick_export_at;
 #[cfg(test)]
 pub(crate) use settings::PARS;
 use settings::settings_column;

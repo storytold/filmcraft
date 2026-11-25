@@ -352,7 +352,7 @@ pub fn monitor_overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, pic: Rect, fra
     if let Some(r) = &marquee {
         app.auto.add("program.mask.marquee", pic, "Mask vertex marquee");
         if r.clicked() {
-            crate::panels::graphics::deselect_on_monitor(app, ui);
+            crate::panels::graphics::deselect_on_monitor_in(app, ui); // P3(effects-w12): gr.A10
         }
     }
     // ---- whole mask (drag inside)

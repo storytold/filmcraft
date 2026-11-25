@@ -227,7 +227,7 @@ fn main() -> eframe::Result {
             log::error!("{inner}");
             std::process::exit(1);
         }
-        let mut msg = graphics::failure_message(&e.to_string(), graphics.failed(), log_file.as_deref());
+        let mut msg = graphics::failure_message_local(&e.to_string(), graphics.failed(), log_file.as_deref()); // P3(platform-w7): pf.A7
         // A panic saved the next mode, and this start could not go on in it: the next one will.
         if next_saved {
             msg.push_str(&format!("\n\nThe next start uses {}.", graphics.mode().label()));

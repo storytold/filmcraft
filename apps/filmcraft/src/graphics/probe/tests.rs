@@ -166,7 +166,7 @@ fn no_mode_passing_ends_in_a_message_naming_each_mode() {
     });
     assert_eq!(result, Err(()));
     assert_eq!(start.failed().len(), modes.len());
-    let msg = crate::graphics::failure_message("no graphics mode started in a test", start.failed(), None);
+    let msg = crate::graphics::failure_message_local("no graphics mode started in a test", start.failed(), None);
     for mode in &modes {
         assert!(msg.contains(mode.label()), "{msg}");
     }

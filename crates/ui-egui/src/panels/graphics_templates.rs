@@ -68,6 +68,8 @@ pub struct ReplaceDraft {
 pub struct GfxTemplatesState {
     /// Essential Graphics tab: "browse", "edit", or "" (Edit when a graphic is selected).
     pub tab: String,
+    /// The template browser's state: view, zoom, filter and the open sections.
+    pub browser: craft::ui::patterns::presets::PresetState<String>,
     pub query: String,
     /// Category filter ("" = all).
     pub category: String,
@@ -334,9 +336,32 @@ fn row_label(ui: &mut egui::Ui, label: &str, t: &Tokens) -> egui::Ui {
     )
 }
 
+/// The "Template Properties" section of Essential Graphics ▸ Edit. Returns whether the graphic
+/// has a template.
+#[allow(dead_code)] // P3(graphics-w3): gr.A6
+pub(crate) fn template_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackItem, mt: Tick) -> bool {
+    let _ = (app, ui, clip, it, mt);
+    todo!("gr.A6")
+}
+
+/// The "Responsive Design - Time" section of Essential Graphics ▸ Edit.
+#[allow(dead_code)] // P3(graphics-w3): gr.A6
+pub(crate) fn responsive_time(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackItem) {
+    let _ = (app, ui, clip, it);
+    todo!("gr.A6")
+}
+
+/// The "Responsive Design - Position" section of Essential Graphics ▸ Edit.
+#[allow(dead_code)] // P3(graphics-w3): gr.A6
+pub(crate) fn responsive_position(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackItem, layer: usize) {
+    let _ = (app, ui, clip, it, layer);
+    todo!("gr.A6")
+}
+
 /// The template's editable properties (Essential Graphics ▸ Edit for a graphic made from a
 /// template). Returns false when the graphic has no template.
-pub fn template_controls(
+// P3(graphics-w3): gr.A6 (the base function, which still takes `autos` and `actions`; the new `template_controls` replaces it)
+pub fn template_controls_with(
     app: &FilmcraftApp,
     ui: &mut egui::Ui,
     clip: ClipId,
@@ -463,7 +488,8 @@ pub fn template_controls(
 }
 
 /// Responsive Design – Time (intro / outro and roll / crawl), shown with no layer selected.
-pub fn responsive_time(app: &FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackItem, autos: &mut Elems, actions: &mut Vec<(String, Value)>) {
+// P3(graphics-w3): gr.A6 (the base function; the new `responsive_time` replaces it)
+pub fn responsive_time_with(app: &FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackItem, autos: &mut Elems, actions: &mut Vec<(String, Value)>) {
     let t = app.tokens;
     let rate = app.session.sequence_rate();
     let m = it.graphic.as_deref().cloned().unwrap_or_default();
@@ -526,7 +552,8 @@ pub fn responsive_time(app: &FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: 
 }
 
 /// Responsive Design – Position for the selected layer: Pin To and the pinned edges.
-pub fn responsive_position(
+// P3(graphics-w3): gr.A6 (the base function; the new `responsive_position` replaces it)
+pub fn responsive_position_with(
     app: &FilmcraftApp,
     ui: &mut egui::Ui,
     clip: ClipId,

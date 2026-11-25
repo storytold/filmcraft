@@ -13,6 +13,8 @@ use crate::state::KeyframeRef;
 use crate::theme::Tokens;
 use crate::widgets::HotNumberOptions;
 
+pub(crate) mod keys;
+pub(crate) mod rows;
 #[path = "effect_controls_selection.rs"]
 mod selection;
 pub(crate) mod values;

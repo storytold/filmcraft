@@ -75,7 +75,15 @@ fn composing_live(app: &FilmcraftApp, ctx: &egui::Context, target: ImeTarget) ->
 
 /// A click on the Program monitor's empty space (the picture's, or around it): end the text edit
 /// and let go of the selected graphic layers and mask (#683).
-pub(crate) fn deselect_on_monitor(app: &mut FilmcraftApp, ui: &egui::Ui) {
+#[allow(dead_code)] // P3(graphics-w4): gr.A10
+pub(crate) fn deselect_on_monitor(app: &mut FilmcraftApp) {
+    let _ = app;
+    todo!("gr.A10")
+}
+
+/// The base body of `deselect_on_monitor`, which needs the `ui`.
+// P3(graphics-w4): gr.A10 (the new `deselect_on_monitor(app)` replaces it; its readers move with it)
+pub(crate) fn deselect_on_monitor_in(app: &mut FilmcraftApp, ui: &egui::Ui) {
     end_edit(app, ui);
     app.session.state.graphic_layers.clear();
     if app.session.state.selected_mask.is_some()
@@ -591,7 +599,7 @@ fn click(
                     };
                     actions.push(("graphics.selectLayer".into(), json!({"clip": v.clip.0, "layers": layers})));
                 } else {
-                    deselect_on_monitor(app, ui);
+                    deselect_on_monitor_in(app, ui); // P3(graphics-w4): gr.A10
                 }
             }
             Tool::Pen => {

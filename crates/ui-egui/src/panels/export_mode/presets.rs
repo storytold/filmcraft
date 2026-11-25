@@ -8,7 +8,17 @@ use super::{Align2, Color32, FileDialog, FilmcraftApp, Rect, Reg, Sense, Value, 
 
 /// The Preset Manager dialog (key `presetManager`: `query`, `favoritesOnly`, `selected`, `saveName`).
 #[allow(dead_code)] // P3(export-w5): ex.A5
-pub struct PresetManagerDialog {}
+#[derive(Default)]
+pub struct PresetManagerDialog {
+    /// The search text.
+    pub query: String,
+    /// Whether only favourite presets are listed.
+    pub favorites_only: bool,
+    /// The selected preset.
+    pub selected: Option<String>,
+    /// The name typed to save the current settings under.
+    pub save_name: String,
+}
 
 impl craft_ui::dialog::StackDialog for PresetManagerDialog {
     type Result = ();

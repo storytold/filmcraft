@@ -69,7 +69,7 @@ enum Grab {
 
 /// The selected effect's box on the monitor and the values it is drawn from.
 #[derive(Clone, Copy, Debug)]
-struct Placement {
+pub(crate) struct Placement {
     /// Where the effect's Position is measured → screen: the sequence frame for Motion, the clip
     /// (through Motion) for Transform.
     outer: Affine,
@@ -91,7 +91,7 @@ struct Placement {
 }
 
 /// A clip and the index of one of its effects.
-type Target = (ClipId, usize);
+pub(crate) type Target = (ClipId, usize);
 
 #[derive(Clone, Copy, Debug)]
 struct Drag {
@@ -212,10 +212,31 @@ fn selected_effect(app: &FilmcraftApp) -> Option<(Target, &TrackItem, &EffectIns
 
 /// The selected effect (its clip and index) and its box, while it is Motion or Transform of a
 /// selected clip under the playhead.
-fn selected_placement(app: &FilmcraftApp, pic: Rect, reach: Rect, frame: (u32, u32)) -> Option<(Target, &'static EffectDef, Placement)> {
+fn selected_placement_on(app: &FilmcraftApp, pic: Rect, reach: Rect, frame: (u32, u32)) -> Option<(Target, &'static EffectDef, Placement)> {
     let (sel, it, e, def) = selected_effect(app).filter(|s| s.3.id == "motion" || s.3.id == "transform")?;
     let pl = placement(app, it, e, it.effect_time_at(app.session.playhead()), pic, reach, frame)?;
     Some((sel, def, pl))
+}
+
+/// The selected effect's box in document units, without the screen rectangles.
+#[allow(dead_code)] // P3(monitors-w10): mn.A11
+pub(crate) fn selected_placement(app: &FilmcraftApp, frame: (u32, u32)) -> Option<(Target, &'static EffectDef, Placement)> {
+    let _ = (app, frame);
+    todo!("mn.A11")
+}
+
+/// The transform handles of the selected effect on the Program canvas, on a `TransformBox`.
+#[allow(dead_code)] // P3(monitors-w10): mn.A11
+pub(crate) fn canvas_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, frame: (u32, u32)) {
+    let _ = (app, ui, frame);
+    todo!("mn.A11")
+}
+
+/// Selects the topmost clip under the document point `doc`; false when there is none.
+#[allow(dead_code)] // P3(monitors-w10): mn.A11
+pub(crate) fn select_clip_at(app: &mut FilmcraftApp, doc: Vec2) -> bool {
+    let _ = (app, doc);
+    todo!("mn.A11")
 }
 
 /// Corner Pin's four corners on the monitor and the values they are drawn from.
@@ -536,7 +557,7 @@ pub fn monitor_overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, pic: Rect, fra
     let double = ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary));
     // the monitor around the picture as well as on it (its clip reaches past the picture area)
     let reach = ui.clip_rect().shrink(REACH_INSET);
-    if let Some((sel, def, pl)) = selected_placement(app, pic, reach, frame) {
+    if let Some((sel, def, pl)) = selected_placement_on(app, pic, reach, frame) {
         draw(app, ui, &pl, def.name);
         // (as far again beyond the rotate zone, where a click lets go of the box; and the handles
         // held at the monitor's edge)

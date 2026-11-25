@@ -213,6 +213,22 @@ pub fn invoke_with_paste(
     todo!("sh.A1")
 }
 
+/// The one command catalog: ids, labels, menu paths and kinds from the menu tables, bindings and
+/// scopes from the shortcuts catalog; its revision moves with the shortcuts and the language.
+#[allow(dead_code)] // P3(shell-w9): sh.A2
+pub(crate) fn catalog(app: &FilmcraftApp) -> Result<craft_ui::runtime::commands::AppCatalog, craft_ui::runtime::commands::CommandDefError> {
+    let _ = app;
+    todo!("sh.A2")
+}
+
+/// The enabled, checked and toggle state of every command, including `mixer.meterInputOnly` and
+/// the Media Browser's commands.
+#[allow(dead_code)] // P3(shell-w9): sh.A2
+pub(crate) fn command_states(app: &FilmcraftApp) -> craft_ui::runtime::commands::CommandStates {
+    let _ = app;
+    todo!("sh.A2")
+}
+
 pub(crate) fn menu_items_with_focus(app: &FilmcraftApp, ctx: &egui::Context) -> Vec<MenuItem> {
     let mut items = menu_items(app);
     if text_field_window(ctx).is_some() {

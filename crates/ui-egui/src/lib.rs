@@ -250,7 +250,7 @@ pub struct FilmcraftApp {
     pub(crate) intake: Option<craft::platform::open::IntakeSender>,
     /// Where the app colour editor gets its system panel from.
     #[allow(dead_code)] // P3(widgets-w6): sh.A21
-    pub(crate) color_panel: widgets::color_picker::ColorPanelSource,
+    pub color_panel: widgets::color_picker::ColorPanelSource,
     // `color_panel_slot: Option<craft::color_ui::SystemPanel>` is left out: `SystemPanel` is not
     // exported by craft-color-ui (plan error, wd.A25 / sh.A21).
     /// The open Save changes prompt.

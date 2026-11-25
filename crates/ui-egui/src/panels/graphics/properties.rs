@@ -592,11 +592,11 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         layers_section(app, ui, clip, &it, sel, &mut autos, &mut actions);
         // ---- template properties (a graphic made from a graphics template)
         if it.graphic.as_ref().is_some_and(|m| m.template.is_some()) && section(ui, app, "Template Properties", &t) {
-            crate::panels::graphics_templates::template_controls(app, ui, clip, &it, mt, &mut autos, &mut actions);
+            crate::panels::graphics_templates::template_controls_with(app, ui, clip, &it, mt, &mut autos, &mut actions); // P3(graphics-w3): gr.A6
         }
         let Some(l) = sel else {
             if section(ui, app, "Responsive Design - Time", &t) {
-                crate::panels::graphics_templates::responsive_time(app, ui, clip, &it, &mut autos, &mut actions);
+                crate::panels::graphics_templates::responsive_time_with(app, ui, clip, &it, &mut autos, &mut actions); // P3(graphics-w3): gr.A6
             }
             ui.add_space(12.0);
             ui.label(egui::RichText::new(tl!("Select a layer to edit its properties.")).color(t.text_faint));
@@ -614,7 +614,7 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         });
         let mut cx = Ctx { clip, layer: l, eidx: idx[l], e, mt, t, actions: Vec::new(), autos: Vec::new(), range };
         if section(ui, app, "Responsive Design - Position", &t) {
-            crate::panels::graphics_templates::responsive_position(app, ui, clip, &it, l, &mut cx.autos, &mut cx.actions);
+            crate::panels::graphics_templates::responsive_position_with(app, ui, clip, &it, l, &mut cx.autos, &mut cx.actions); // P3(graphics-w3): gr.A6
         }
         // ---- align and transform
         if section(ui, app, "Align and Transform", &t) {

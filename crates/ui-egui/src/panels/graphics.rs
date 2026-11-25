@@ -112,8 +112,10 @@ pub(crate) use handles::handle_points;
 use ime::graphics_ime_target;
 pub(crate) use ime::{DrawnImeEditor, current_reset_destination, finish_graphics_ime};
 pub(crate) use layer_identity::current_layer_identity;
+#[allow(unused_imports)] // P3(graphics-w4): gr.A10
+pub(crate) use overlay::deselect_on_monitor;
 pub use overlay::monitor_overlay;
-pub(crate) use overlay::{TEXT_EDIT_ID, deselect_on_monitor, select_all_edited_text};
+pub(crate) use overlay::{TEXT_EDIT_ID, deselect_on_monitor_in, select_all_edited_text};
 pub use properties::{dialogs, properties};
 #[cfg(test)]
 use text_edit::{

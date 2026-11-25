@@ -458,7 +458,7 @@ fn choose_with(
     let result = test_modes(exe, start, &modes, &dir, &drivers, test);
     result.map_err(|()| {
         let what = if forced { "the chosen graphics mode did not start in a test" } else { "no graphics mode started in a test" };
-        super::failure_message(what, start.failed(), log_file)
+        super::failure_message_local(what, start.failed(), log_file) // P3(platform-w7): pf.A7
     })
 }
 
