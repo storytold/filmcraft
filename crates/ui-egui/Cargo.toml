@@ -10,6 +10,8 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+# P3(shell-w6): the craft facade (R-q241, R-q339)
+craft = { workspace = true, features = ["ui", "automation", "platform", "theme-store", "font-manager", "color-ui", "keymap-egui", "menu"] }
 craft-ui = { workspace = true }
 craft-behavior = { workspace = true }
 craft-host = { workspace = true }

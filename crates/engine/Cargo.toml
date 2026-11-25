@@ -19,6 +19,8 @@ speech-download = ["filmcraft-speech/download"]
 neural-voices = ["filmcraft-tts/kokoro", "speech-download"]
 
 [dependencies]
+# P3(shell-w13): the craft facade (R-q241, R-q339)
+craft = { workspace = true, features = ["keymap"] }
 filmcraft-time = { workspace = true }
 filmcraft-geom = { workspace = true }
 filmcraft-color = { workspace = true }
