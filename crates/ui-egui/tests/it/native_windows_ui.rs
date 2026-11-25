@@ -34,8 +34,11 @@ fn native_host() {
     egui::Context::set_immediate_viewport_renderer(|ctx, mut viewport| {
         let id = viewport.ids.this;
         // A viewport builder is a delta after creation: omitted geometry keeps
-        // the OS window's last reported position and size.
-        let previous = ctx.input_for(egui::ViewportId::ROOT, |i| i.raw.viewports.get(&id).and_then(|info| info.inner_rect));
+        // the OS window's last position and size: the place it took in an earlier pass of this
+        // frame, before the root input reports it, else the place the root input reports.
+        let previous = WINDOW
+            .with(|w| w.borrow().viewport.filter(|(shown, _)| *shown == id).map(|(_, place)| place))
+            .or_else(|| ctx.input_for(egui::ViewportId::ROOT, |i| i.raw.viewports.get(&id).and_then(|info| info.inner_rect)));
         let size = viewport.builder.inner_size.or_else(|| previous.map(|rect| rect.size())).unwrap_or(egui::vec2(400.0, 300.0));
         let min = viewport.builder.position.or_else(|| previous.map(|rect| rect.min)).unwrap_or_default();
         let place = egui::Rect::from_min_size(min, size);
