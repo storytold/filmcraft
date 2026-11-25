@@ -55,9 +55,13 @@ pub struct HostServices {
 }
 
 impl HostServices {
-    /// No pickers and an in-memory clipboard, for harnesses.
+    /// No pickers (every pick answers cancelled; reads and writes go to the file system) and an in-memory
+    /// clipboard, for harnesses.
     pub fn headless() -> Self {
-        todo!("pf.A1")
+        Self {
+            files: Arc::new(craft_host::NoPickFiles::default()),
+            clipboard: craft::platform::clipboard::Clipboard::new(craft::platform::clipboard::MemoryClipboard::default()),
+        }
     }
 }
 
