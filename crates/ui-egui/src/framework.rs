@@ -303,13 +303,16 @@ pub fn take_window_cancel(ctx: &Context) -> bool {
 /// has egui's focus, or a framework stop that types (a text field, a shortcut recorder) has the runtime's. The runtime
 /// also keeps egui's focus on its other stops (a dock tab, a dialog button) and on the canvas registered with
 /// [`host_canvas`] once a press reached them; the app's shortcuts still run then, as they did before the runtime,
-/// when a click on a panel left no egui widget focused.
+/// when a click on a panel left no egui widget focused. The runtime gives each of the app's own focusable widgets a
+/// stop of its own too (`Stop::automatic`, with a pointer control's keys): such a widget reads its keys from egui, so
+/// it has the keyboard whatever keys that stop names (the Program monitor's text layer editor takes the arrows, Home
+/// and Enter; the Project search field its Undo).
 pub fn keyboard_taken(ctx: &Context) -> bool {
     if !ctx.memory(|memory| memory.focused().is_some()) {
         return false;
     }
     match craft_ui::runtime::focus::focused_rec(ctx) {
-        Some(rec) => craft_ui::runtime::focus::takes_letters(&rec.stop.keys),
+        Some(rec) => rec.stop.automatic() || craft_ui::runtime::focus::takes_letters(&rec.stop.keys),
         None => true,
     }
 }
