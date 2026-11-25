@@ -318,8 +318,9 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, which: Which)
         (None, video_area)
     };
     if let Some(g) = grid_area {
-        let _ = g; // P3(monitors-w14): mn.A14
-        crate::panels::multicam::grid(app, ui);
+        // the grid fills the room of the Ui it is given (mn.A14), so it gets a child Ui of the grid area
+        let mut grid_ui = ui.new_child(egui::UiBuilder::new().max_rect(g).id_salt((prefix, "multicam-grid")));
+        crate::panels::multicam::grid(app, &mut grid_ui);
     }
     ui.painter().rect_filled(video_area, 0.0, if cinema { egui::Color32::BLACK } else { t.panel_bg });
     let has_video = frame_size.0 > 0;
