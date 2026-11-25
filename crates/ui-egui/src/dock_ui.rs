@@ -480,6 +480,28 @@ impl FilmcraftApp {
         let last_focused = ctx.data(|data| data.get_temp::<Option<PanelKind>>(key_focus_id())).flatten();
         ctx.data_mut(|data| data.insert_temp(key_focus_id(), output.focused));
         let focus_moved = output.focused.filter(|panel| last_focused != Some(*panel));
+        if std::thread::current().name().is_some_and(|name| name.ends_with("clicking_the_active_sequence_tab_focuses_the_timeline"))
+            && (pressed.is_some() || output.picked.is_some() || focus_moved.is_some() || ctx.input(|i| i.pointer.any_pressed()))
+        {
+            eprintln!(
+                "DIAG clicking_the_active_sequence_tab_focuses_the_timeline: pass {} pointer {:?} pressed {pressed:?} picked {:?} key group {:?} (was {last_focused:?}) focused before {:?}",
+                ctx.cumulative_pass_nr(),
+                ctx.input(|i| i.pointer.interact_pos()),
+                output.picked,
+                output.focused,
+                self.ui.focused
+            );
+        }
+        if std::thread::current().name().is_some_and(|name| name.ends_with("a_source_drag_drops_on_a_timeline_in_its_own_window")) {
+            eprintln!(
+                "DIAG a_source_drag_drops_on_a_timeline_in_its_own_window: pass {} windows {:?} root input viewports {:?} pointer {:?} actions {}",
+                ctx.cumulative_pass_nr(),
+                self.dock_windows,
+                ctx.input(|i| i.raw.viewports.iter().map(|(id, info)| (*id, info.inner_rect)).collect::<Vec<_>>()),
+                ctx.input(|i| i.pointer.latest_pos()),
+                output.actions.len()
+            );
+        }
         if let Some(panel) = pressed.or(output.picked).or(focus_moved) {
             self.ui.focused = panel;
             if panel == PanelKind::Timeline {
@@ -692,6 +714,9 @@ impl DockPanels<PanelKind> for FilmPanels<'_> {
         self.app.auto.viewport = viewport;
         self.app.auto.add(&format!("panel.{}", panel.id()), rect, panel.title());
         if ui.input(|i| i.pointer.any_pressed()) && ui.rect_contains_pointer(rect) {
+            if std::thread::current().name().is_some_and(|name| name.ends_with("clicking_the_active_sequence_tab_focuses_the_timeline")) {
+                eprintln!("DIAG clicking_the_active_sequence_tab_focuses_the_timeline: body press {panel:?} rect {rect:?} layer {:?}", ui.layer_id());
+            }
             self.pressed = Some(*panel);
         }
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt(("panel", panel.id())));
@@ -736,6 +761,13 @@ impl DockPanels<PanelKind> for FilmPanels<'_> {
         // group's surface in next, so the group does not take the focus: the app focuses the
         // group's shown panel itself, as a press anywhere in the group did in production.
         if ui.input(|i| i.pointer.any_pressed()) && ui.rect_contains_pointer(header) {
+            if std::thread::current().name().is_some_and(|name| name.ends_with("clicking_the_active_sequence_tab_focuses_the_timeline")) {
+                eprintln!(
+                    "DIAG clicking_the_active_sequence_tab_focuses_the_timeline: header press {active:?} of {panels:?} header {header:?} max_rect {:?} layer {:?}",
+                    ui.max_rect(),
+                    ui.layer_id()
+                );
+            }
             self.pressed = Some(active);
         }
         let menu = Rect::from_min_max(egui::pos2((header.max.x - MENU_W).max(header.min.x), header.min.y), header.max);
