@@ -51,6 +51,7 @@ mod native_windows_ui;
 mod nest_editing_ui;
 mod nest_rendering_ui;
 mod nested_ui;
+mod notice_ui;
 mod open_project_prompt_ui;
 mod panels_ui;
 mod par_ui;
@@ -72,6 +73,7 @@ mod slip_monitor_ui;
 mod source_drag_ui;
 mod source_playback_ui;
 mod status_bar_ui;
+mod support;
 mod timecode_ui;
 mod timeline_drop_ui;
 mod timeline_escape_ui;
@@ -104,8 +106,3 @@ mod unlink_ui;
 mod view_ui;
 mod voiceover_ui;
 mod workspaces_ui;
-
-#[path = "../support/mod.rs"]
-mod support;
-
-mod reveal;
