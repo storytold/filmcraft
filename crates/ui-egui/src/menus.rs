@@ -198,6 +198,21 @@ pub fn invoke(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: Val
     invoke_command(app, ctx, id, params)
 }
 
+/// The one route chain for every command: `save_prompts::route`, `menu_commands::route`,
+/// `clip_dialogs::route`, `menu_dialogs::route`, `media_browser::route`, `graphics_templates::route`,
+/// then the area arms and the engine. `pasted` is the clipboard content a paste fired with.
+#[allow(dead_code)] // P3(shell-w9): sh.A1
+pub fn invoke_with_paste(
+    app: &mut FilmcraftApp,
+    ctx: &egui::Context,
+    id: &str,
+    params: Value,
+    pasted: Option<craft_ui::runtime::commands::ClipContent>,
+) -> Result<Value, String> {
+    let _ = (app, ctx, id, params, pasted);
+    todo!("sh.A1")
+}
+
 pub(crate) fn menu_items_with_focus(app: &FilmcraftApp, ctx: &egui::Context) -> Vec<MenuItem> {
     let mut items = menu_items(app);
     if text_field_window(ctx).is_some() {

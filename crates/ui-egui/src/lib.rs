@@ -72,6 +72,7 @@ pub mod ime_composer;
 mod ime_reset;
 pub mod jobs;
 pub mod links;
+mod menu_model;
 pub mod menus;
 pub mod native_dialogs;
 pub mod panels;
@@ -243,13 +244,24 @@ pub struct FilmcraftApp {
     pub(crate) menu_bar: craft_ui::contract::Tracked<craft::menu::MenuBar>,
     /// The native menu on platforms that have one.
     #[allow(dead_code)] // P3(shell-w9): sh.A21
-    pub(crate) native_menu: Option<craft::menu::NativeMenu>,
+    pub native_menu: Option<craft::menu::NativeMenu>,
+    /// The intake of OS open requests, set by the web `start` (`None` by default).
+    #[allow(dead_code)] // P3(shell-w10): sh.A21
+    pub(crate) intake: Option<craft::platform::open::IntakeSender>,
+    /// Where the app colour editor gets its system panel from.
+    #[allow(dead_code)] // P3(widgets-w6): sh.A21
+    pub(crate) color_panel: widgets::color_picker::ColorPanelSource,
+    // `color_panel_slot: Option<craft::color_ui::SystemPanel>` is left out: `SystemPanel` is not
+    // exported by craft-color-ui (plan error, wd.A25 / sh.A21).
+    /// The open Save changes prompt.
+    #[allow(dead_code)] // P3(dialogs-w10): sh.A21
+    pub(crate) save_prompt: Option<panels::save_prompts::SavePrompt>,
     /// The Keyboard Shortcuts dialog's state.
     #[allow(dead_code)] // P3(shell-w9): sh.A21
     pub(crate) shortcuts_dialog: craft::menu::shortcuts::DialogState,
     /// The open Delete Redoable prompt.
     #[allow(dead_code)] // P3(panels-w9): sh.A21
-    pub(crate) history_prompt: Option<egui::Id>,
+    pub(crate) history_prompt: Option<craft_ui::dialog::DialogId>,
     /// The open hosted forms.
     #[allow(dead_code)] // P3(dialogs-w3): sh.A21
     pub(crate) forms: panels::command_forms::OpenForms,
@@ -472,7 +484,9 @@ pub struct FilmcraftApp {
     applied_ui_scale: Option<(Option<f32>, f32)>,
     workspace_restored: bool,
     /// Window ▸ Workspaces: saved layouts ([`dock::WORKSPACES_FILE`] in the data directory).
-    pub workspaces: dock::WorkspacePrefs,
+    pub workspace_prefs: dock::WorkspacePrefs, // P3(shell-w12): sh.A8 (the old `workspaces`; its writer removes it with its readers)
+    /// The app's workspaces (sh.A8): built with `.edits(WorkspaceEdits::UntilSaved)`.
+    pub workspaces: craft_behavior::dock::WorkspaceSet<PanelKind>,
     /// Workspace names and the current one, as last handed to the native menu.
     menu_workspaces: (Vec<String>, String),
 }

@@ -13,17 +13,34 @@ use crate::FilmcraftApp;
 #[derive(Default)]
 pub struct Preview {}
 
+/// The track `delta` rows from `tid` in `seq`, if there is one: the one copy read by the Move
+/// preview and the Move commit.
+#[allow(dead_code)] // P3(timeline-w12): tl.A3
+pub(super) fn shift_track(seq: &filmcraft_project::Sequence, tid: TrackId, delta: i32) -> Option<TrackId> {
+    let _ = (seq, tid, delta);
+    todo!("tl.A3")
+}
+
 impl Preview {
-    /// Folds this frame's edits into the preview.
+    /// The preview after folding this frame's `edits` into it. The caller assigns
+    /// `app.tl.preview = app.tl.preview.next(app, &edits)`.
     #[allow(dead_code)] // P3(timeline-w12): tl.A3
-    fn update(&mut self, app: &FilmcraftApp, edits: &[TimelineEdit]) {
+    pub(crate) fn next(&self, app: &FilmcraftApp, edits: &[TimelineEdit]) -> Preview {
         let _ = (app, edits);
         todo!("tl.A3")
     }
 
-    /// The tip text of the running gesture.
+    /// The text `next` stored as the tip of the running gesture.
     #[allow(dead_code)] // P3(timeline-w12): tl.A3
-    fn tip(&self) -> Option<String> {
+    pub(crate) fn tip(&self) -> Option<String> {
+        todo!("tl.A3")
+    }
+
+    /// The dB tip and previewed level of the running value-line edit of `clip` (type chosen in the
+    /// app stub stage; timeline-w12 confirms).
+    #[allow(dead_code)] // P3(timeline-w12): tl.A3
+    pub(crate) fn lines(&self, clip: ClipId) -> Option<(String, f64)> {
+        let _ = clip;
         todo!("tl.A3")
     }
 

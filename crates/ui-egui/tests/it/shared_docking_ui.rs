@@ -634,7 +634,7 @@ fn narration_selection_reveals_covered_floating_tts_once_without_editing_the_pro
         workspace: serde_json::to_value(dock::Workspace::new(h.state().ui.dock.clone())).unwrap(),
         ..Default::default()
     };
-    h.state_mut().workspaces.saved.push(saved);
+    h.state_mut().workspace_prefs.saved.push(saved); // P3(shell-w12): sh.A8
     h.state_mut().show_panel(PanelKind::TextToSpeech);
     h.state_mut().set_workspace("Reveal cancellation");
     for _ in 0..4 {

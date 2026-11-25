@@ -20,7 +20,7 @@ use crate::state::{DisplayMode, PlaybackRes};
 use crate::theme::Tokens;
 use crate::widgets::ZoomThumbPart;
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Which {
     Source,
     Program,

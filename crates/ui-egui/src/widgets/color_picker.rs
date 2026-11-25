@@ -8,6 +8,42 @@ use filmcraft_project::HexColor;
 use serde::{Deserialize, Serialize};
 use std::rc::Rc;
 
+/// Where the app colour editor gets its system colour panel (wd.A25): the platform's, one the
+/// harness scripts, or none.
+#[derive(Clone, Default)]
+pub enum ColorPanelSource {
+    /// The platform's own colour panel.
+    #[default]
+    System,
+    // `Scripted(Rc<RefCell<dyn FnMut([u8; 3]) -> Result<Box<dyn PanelSession>, String>>>)` is left
+    // out: `PanelSession` is not exported by craft-color-ui (plan error, wd.A25).
+    /// No panel: the layout shows no "Choose Color…".
+    Off,
+}
+
+/// The value-based draft of the app colour editor (wd.A25).
+#[derive(Clone, Debug)]
+pub struct ColorDraft {
+    /// The colour being edited.
+    pub color: craft::color_ui::ui::PickedColor,
+}
+
+impl ColorDraft {
+    /// A draft of `rgb`.
+    pub fn new(rgb: [u8; 3]) -> ColorDraft {
+        let _ = rgb;
+        todo!("wd.A25")
+    }
+
+    /// The draft's colour as hex.
+    pub fn value(&self) -> HexColor {
+        todo!("wd.A25")
+    }
+}
+
+// `pub fn show(ui, prefix, value: &mut PickedColor, panel: Option<&mut SystemPanel>) -> ColorPickerOutput`
+// is left out: `SystemPanel` is not exported by craft-color-ui (plan error, wd.A25).
+
 /// A native picker edits only a draft. Callers still own Apply/Cancel and project commands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NativeColorState {
@@ -24,7 +60,7 @@ pub trait NativeColorSession: std::fmt::Debug {
 pub type NativeColorPicker = Box<dyn FnMut([u8; 3]) -> Result<Rc<dyn NativeColorSession>, String>>;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct ColorDraft {
+pub struct LegacyColorDraft {
     pub hex: String,
     #[serde(default = "default_rgb")]
     rgb: [u8; 3],
@@ -38,7 +74,7 @@ pub struct ColorDraft {
     native_error: Option<String>,
 }
 
-impl ColorDraft {
+impl LegacyColorDraft {
     pub fn new(rgb: [u8; 3]) -> Self {
         Self { hex: HexColor(rgb).hex().trim_start_matches('#').to_string(), rgb, native: None, native_requested: false, native_last: None, native_error: None }
     }
@@ -101,7 +137,7 @@ fn default_rgb() -> [u8; 3] {
     [128, 128, 128]
 }
 
-pub fn show(ui: &mut egui::Ui, auto: &mut Registry, hooks: &mut HostHooks, prefix: &str, draft: &mut ColorDraft) {
+pub fn show_legacy(ui: &mut egui::Ui, auto: &mut Registry, hooks: &mut HostHooks, prefix: &str, draft: &mut LegacyColorDraft) {
     if hooks.pick_color.is_some() && !draft.native_requested {
         draft.open_native(hooks);
     }
@@ -144,7 +180,7 @@ pub fn show(ui: &mut egui::Ui, auto: &mut Registry, hooks: &mut HostHooks, prefi
     }
 }
 
-fn preview_and_hex(ui: &mut egui::Ui, auto: &mut Registry, prefix: &str, draft: &mut ColorDraft) {
+fn preview_and_hex(ui: &mut egui::Ui, auto: &mut Registry, prefix: &str, draft: &mut LegacyColorDraft) {
     let [r, g, b] = draft.preview_rgb();
     let color = Color32::from_rgb(r, g, b);
     let (rect, _) = ui.allocate_exact_size(vec2(68.0, 48.0), Sense::hover());
@@ -153,7 +189,7 @@ fn preview_and_hex(ui: &mut egui::Ui, auto: &mut Registry, prefix: &str, draft: 
     hex_field(ui, auto, prefix, draft);
 }
 
-fn hex_field(ui: &mut egui::Ui, auto: &mut Registry, prefix: &str, draft: &mut ColorDraft) {
+fn hex_field(ui: &mut egui::Ui, auto: &mut Registry, prefix: &str, draft: &mut LegacyColorDraft) {
     ui.label(tl!("Hex"));
     let response = super::accessible_name(
         ui.add(egui::TextEdit::singleline(&mut draft.hex).font(egui::TextStyle::Monospace).desired_width(58.0).char_limit(7)),
@@ -184,7 +220,7 @@ mod tests {
 
     #[test]
     fn legacy_drafts_keep_exact_srgb_bytes_without_hsv_conversion() {
-        let draft: ColorDraft = serde_json::from_value(serde_json::json!({"hex":"12ABCD","hue":0.2,"saturation":1.0,"brightness":0.8})).unwrap();
+        let draft: LegacyColorDraft = serde_json::from_value(serde_json::json!({"hex":"12ABCD","hue":0.2,"saturation":1.0,"brightness":0.8})).unwrap();
         assert_eq!(draft.value(), Some(HexColor([18, 171, 205])));
         assert!(draft.native.is_none());
     }

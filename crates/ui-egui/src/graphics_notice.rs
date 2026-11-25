@@ -34,6 +34,15 @@ impl GraphicsNotice {
     }
 }
 
+/// Acts on the ends the one `NoticeCenter` reported this pass, for the notice's own `ToastId`
+/// only: `Action` resets and posts again, `Closed`, `Expired` and `Dropped` close it. A failed
+/// reset shows its reason in the status line and keeps the action.
+#[allow(dead_code)] // P3(shell-w17): sh.A13
+pub(crate) fn ends(app: &mut FilmcraftApp, ctx: &egui::Context, ends: &[craft_ui::notices::NoticeEnd]) {
+    let _ = (app, ctx, ends);
+    todo!("sh.A13")
+}
+
 /// Draw the notice (bottom right, above the status bar) until it is closed.
 pub(crate) fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let Some(mut notice) = app.graphics_notice.take() else { return };

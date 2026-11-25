@@ -1,7 +1,7 @@
 //! A separate project palette manager, shared by marker and clip menus.
 use crate::{
     FilmcraftApp,
-    widgets::color_picker::{self, ColorDraft},
+    widgets::color_picker::{self, LegacyColorDraft as ColorDraft}, // P3(dialogs-w8): wd.A25
 };
 use filmcraft_project::HexColor;
 use serde_json::json;
@@ -45,7 +45,7 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
             ui.label(tl!("Name"));
             let r = ui.text_edit_singleline(&mut draft.name);
             app.auto.add_response("palette.name", &r, tl!("Name"));
-            color_picker::show(ui, &mut app.auto, &mut app.hooks, "paletteColor", &mut draft.color);
+            color_picker::show_legacy(ui, &mut app.auto, &mut app.hooks, "paletteColor", &mut draft.color); // P3(dialogs-w8): wd.A25
             ui.horizontal(|ui| {
                 let r = ui.add_enabled(draft.color.value().is_some(), egui::Button::new(tl!("Save")));
                 app.auto.add_response("palette.save", &r, tl!("Save color"));

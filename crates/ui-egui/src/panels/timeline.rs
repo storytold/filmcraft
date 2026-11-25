@@ -124,7 +124,10 @@ pub struct TlState {
     pub layout: Option<Layout>,
     /// Snap indicator x (screen) this frame.
     snap_x: Option<f32>,
-    pub peaks: Arc<Mutex<HashMap<PeakKey, Arc<Vec<(f32, f32)>>>>>,
+    /// The old peak map; the writer removes it with its readers (tl.A1: `peaks` is now the `PeakCache`).
+    pub peak_maps: Arc<Mutex<HashMap<PeakKey, Arc<Vec<(f32, f32)>>>>>, // P3(timeline-w13): tl.A1
+    /// The cached waveform peaks (tl.A1, tl.A5).
+    pub peaks: waveforms::PeakCache,
     peaks_pending: Arc<Mutex<Vec<PeakKey>>>,
     /// Nested sequences have waveforms too, of their mix. Unlike media a sequence changes: this is
     /// the content key (see [`sequence_audio_key`]) the cached peaks of each sequence were made
@@ -139,7 +142,9 @@ pub struct TlState {
     thumb_pps: Option<f64>,
     /// Show Duplicate Frame Markers: the markers of a sequence, with the session revision, the
     /// sequence and the project they were worked out for.
-    duplicates: Option<(DuplicatesKey, DuplicateMarkers)>,
+    duplicates_shown: Option<(DuplicatesKey, DuplicateMarkers)>, // P3(timeline-w13): tl.A1 (the old `duplicates`; the field is now the `DuplicateCache`)
+    /// The Duplicate Frame Markers (tl.A1, tl.A5).
+    pub duplicates: clips::DuplicateCache,
     /// The markers being worked out on a background thread, and where the thread leaves them.
     duplicates_pending: Option<DuplicatesKey>,
     duplicates_done: Arc<Mutex<Option<(DuplicatesKey, DuplicateMarkers)>>>,
@@ -151,6 +156,8 @@ pub struct TlState {
     pub rows: Vec<craft::timeline::ui::TimelineRow>,
     /// Last frame's time axis (tl.A1).
     pub axis: Option<craft::timeline::ui::TimeAxis>,
+    /// Last frame's edge zones, `None` before the first shown pass (tl.A1).
+    pub zones: Option<craft::timeline::EdgeZones>,
 }
 
 impl TlState {
@@ -158,12 +165,12 @@ impl TlState {
     /// (opening another project would otherwise show the old project's waveforms). Peak jobs
     /// still running finish into the old maps and are dropped.
     pub fn reset_media_caches(&mut self) {
-        self.peaks = Default::default();
+        self.peak_maps = Default::default(); // P3(timeline-w13): tl.A1
         self.peaks_pending = Default::default();
         self.seq_peak_keys = Default::default();
         self.seq_keys_seen.clear();
         self.peak_max.clear();
-        self.duplicates = None;
+        self.duplicates_shown = None; // P3(timeline-w13): tl.A1
         self.duplicates_pending = None;
         self.duplicates_done = Default::default();
     }

@@ -135,7 +135,8 @@ fn handle_ui_set(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Outc
         }
     }
     if let Some(w) = s("workspace") {
-        match crate::dock::find(&app.workspaces, w) {
+        match crate::dock::find(&app.workspace_prefs, w) {
+            // P3(shell-w6): sh.A8
             Some(w) => app.set_workspace(&w),
             None => return err(format!("unknown workspace `{w}`")),
         }

@@ -100,7 +100,13 @@ fn request_sequence_peaks(app: &mut FilmcraftApp, item: ItemId) -> Option<Arc<Ve
         }
     };
     let pkey = (item, 0);
-    let have = app.tl.peaks.lock().unwrap_or_else(|e| e.into_inner()).get(&pkey).cloned();
+    let have = app
+        .tl
+        .peak_maps
+        .lock() // P3(timeline-w13): tl.A1
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&pkey)
+        .cloned();
     let current = app.tl.seq_peak_keys.lock().unwrap_or_else(|e| e.into_inner()).get(&item) == Some(&key);
     if current && have.is_some() {
         return have;
@@ -112,7 +118,7 @@ fn request_sequence_peaks(app: &mut FilmcraftApp, item: ItemId) -> Option<Arc<Ve
         }
         pend.push(pkey);
     }
-    let (peaks, keys, pending) = (app.tl.peaks.clone(), app.tl.seq_peak_keys.clone(), app.tl.peaks_pending.clone());
+    let (peaks, keys, pending) = (app.tl.peak_maps.clone() /* P3(timeline-w13): tl.A1 */, app.tl.seq_peak_keys.clone(), app.tl.peaks_pending.clone());
     let project = app.session.project.clone();
     let provider = app.session.media.provider(project.clone(), app.session.services.clone());
     let run = move || {
@@ -188,7 +194,13 @@ pub(crate) fn request_peaks(app: &mut FilmcraftApp, item: ItemId, stream: usize)
         return request_sequence_peaks(app, item);
     }
     let pkey = (item, stream);
-    if let Some(p) = app.tl.peaks.lock().unwrap_or_else(|e| e.into_inner()).get(&pkey) {
+    if let Some(p) = app
+        .tl
+        .peak_maps
+        .lock() // P3(timeline-w13): tl.A1
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&pkey)
+    {
         return Some(p.clone());
     }
     // No source: try again on a later frame instead of leaving the item pending forever.
@@ -200,7 +212,7 @@ pub(crate) fn request_peaks(app: &mut FilmcraftApp, item: ItemId, stream: usize)
         }
         pend.push(pkey);
     }
-    let peaks = app.tl.peaks.clone();
+    let peaks = app.tl.peak_maps.clone(); // P3(timeline-w13): tl.A1
     let pending = app.tl.peaks_pending.clone();
     let dur = src.info().duration;
     let run = move || {

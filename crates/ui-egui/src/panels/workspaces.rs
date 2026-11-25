@@ -40,11 +40,11 @@ pub fn route(app: &mut FilmcraftApp, id: &str, params: &Value) -> Option<Result<
         },
         "edit" => {
             app.ui.workspace_dialog = Some(WorkspaceDialog::Edit { selected: None, name: String::new() });
-            Ok(json!({"dialog": "editWorkspaces", "workspaces": dock::names(&app.workspaces)}))
+            Ok(json!({"dialog": "editWorkspaces", "workspaces": dock::names(&app.workspace_prefs)}))
         }
         "rename" => rename(app, &arg("from").unwrap_or_default(), &arg("to").unwrap_or_default()),
         "delete" => delete(app, &arg("name").unwrap_or_default()),
-        key => match dock::names(&app.workspaces).into_iter().find(|n| slug(n) == key) {
+        key => match dock::names(&app.workspace_prefs).into_iter().find(|n| slug(n) == key) {
             Some(n) => {
                 app.set_workspace(&n);
                 Ok(json!({"workspace": n}))
@@ -58,7 +58,7 @@ pub fn route(app: &mut FilmcraftApp, id: &str, params: &Value) -> Option<Result<
 /// Save the current layout as the saved layout of `name`.
 fn save(app: &mut FilmcraftApp, name: &str) -> Result<(), String> {
     let entry = dock::SavedWorkspace::new(name, &app.ui.dock)?;
-    let mut next = app.workspaces.clone();
+    let mut next = app.workspace_prefs.clone();
     let saved = &mut next.saved;
     match saved.iter_mut().find(|s| s.name == name) {
         Some(s) => *s = entry,
@@ -81,7 +81,7 @@ fn new_name(app: &FilmcraftApp, name: &str) -> Result<String, String> {
     if ACTIONS.iter().any(|a| a.eq_ignore_ascii_case(&slug(name))) {
         return Err(format!("`{name}` can't be used as a workspace name"));
     }
-    if let Some(n) = dock::find(&app.workspaces, name) {
+    if let Some(n) = dock::find(&app.workspace_prefs, name) {
         return Err(format!("a workspace named `{n}` already exists"));
     }
     Ok(name.to_string())
@@ -98,11 +98,11 @@ fn rename(app: &mut FilmcraftApp, from: &str, to: &str) -> Result<Value, String>
     if is_builtin(from) {
         return Err(format!("`{from}` is a built-in workspace and keeps its name"));
     }
-    if !app.workspaces.saved.iter().any(|s| s.name == from) {
+    if !app.workspace_prefs.saved.iter().any(|s| s.name == from) {
         return Err(format!("unknown workspace `{from}`"));
     }
     let to = new_name(app, to)?;
-    let mut next = app.workspaces.clone();
+    let mut next = app.workspace_prefs.clone();
     for s in next.saved.iter_mut().filter(|s| s.name == from) {
         s.name = to.clone();
     }
@@ -121,7 +121,7 @@ fn rename(app: &mut FilmcraftApp, from: &str, to: &str) -> Result<Value, String>
 
 /// Delete a user workspace; on a built-in, drop its saved changes (back to the original).
 fn delete(app: &mut FilmcraftApp, name: &str) -> Result<Value, String> {
-    let mut next = app.workspaces.clone();
+    let mut next = app.workspace_prefs.clone();
     let before = next.saved.len();
     next.saved.retain(|s| s.name != name);
     // a deleted workspace, or a built-in back to its original, has no remembered layout either
@@ -141,7 +141,14 @@ fn delete(app: &mut FilmcraftApp, name: &str) -> Result<Value, String> {
 /// Rebuild the Window ▸ Workspaces submenu: every workspace (the current one checked), then the
 /// layout commands in table order.
 pub fn menu(app: &FilmcraftApp, items: &mut Vec<MenuItem>) {
-    splice(items, &app.workspaces, &app.session, Some(&app.ui.workspace), |n| app.ui.language.tr(n).to_string());
+    splice(items, &app.workspace_prefs, &app.session, Some(&app.ui.workspace), |n| app.ui.language.tr(n).to_string());
+}
+
+/// The Window ▸ Workspaces rows of the framework menu bar (sh.A8).
+#[allow(dead_code)] // P3(shell-w12): sh.A8
+pub(crate) fn workspace_rows(app: &FilmcraftApp) -> Vec<craft::menu::Row> {
+    let _ = app;
+    todo!("sh.A8")
 }
 
 /// The same submenu without a running app: the built-in workspaces in English, none checked
@@ -181,8 +188,8 @@ pub fn dialogs(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let mut push = |id: &str, r: &egui::Response, label: &str| elems.push((id.to_string(), r.rect, label.to_string()));
     let mut close = crate::widgets::escape_closes(ctx);
     let mut act: Option<(&str, Value)> = None;
-    let names = dock::names(&app.workspaces);
-    let changed: Vec<String> = app.workspaces.saved.iter().map(|s| s.name.clone()).collect();
+    let names = dock::names(&app.workspace_prefs);
+    let changed: Vec<String> = app.workspace_prefs.saved.iter().map(|s| s.name.clone()).collect();
     let (title, shown) = match &d {
         WorkspaceDialog::SaveAs { .. } => ("New Workspace", tl!("New Workspace")),
         WorkspaceDialog::Edit { .. } => ("Edit Workspaces", tl!("Edit Workspaces")),

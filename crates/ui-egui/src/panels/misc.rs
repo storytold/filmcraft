@@ -286,7 +286,8 @@ pub(crate) fn marker_owned_menu(
         if response.clicked() {
             super::marker_properties::open_owned(app, &ui.ctx().clone(), marker, owner); // P3(timeline-w17): tl.A10
             if let Some(draft) = &mut app.ui.marker_properties {
-                draft.color_editor = Some(crate::widgets::color_picker::ColorDraft::new(
+                draft.color_editor = Some(crate::widgets::color_picker::LegacyColorDraft::new(
+                    // P3(panels-w9): wd.A25
                     marker.custom_color.map_or_else(|| app.session.prefs.labels.rgb(marker.color), |c| c.0),
                 ));
             }

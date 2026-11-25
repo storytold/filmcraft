@@ -544,7 +544,7 @@ fn waveform_peaks_do_not_survive_opening_another_project() {
     let mut d = Driver::demo();
     let mut first = None;
     d.wait_until("the demo timeline's waveform peaks", |d| {
-        first = d.harness.state().tl.peaks.lock().unwrap().iter().map(|(k, v)| (*k, v.clone())).next();
+        first = d.harness.state().tl.peak_maps.lock().unwrap().iter().map(|(k, v)| (*k, v.clone())).next(); // P3(shell-w6): tl.A1
         first.is_some()
     });
     let (item, old) = first.expect("the demo timeline computes waveform peaks");
@@ -555,7 +555,7 @@ fn waveform_peaks_do_not_survive_opening_another_project() {
     d.exec("file.open", json!({"path": path}));
     d.frames(2);
     let _ = std::fs::remove_file(&path);
-    let now = d.harness.state().tl.peaks.lock().unwrap().get(&item).cloned();
+    let now = d.harness.state().tl.peak_maps.lock().unwrap().get(&item).cloned(); // P3(shell-w6): tl.A1
     assert!(now.is_none_or(|p| !std::sync::Arc::ptr_eq(&p, &old)), "peaks from the previous project were reused");
 }
 

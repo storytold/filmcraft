@@ -367,7 +367,7 @@ fn save_rename_and_delete_through_the_dialogs() {
     // Edit Workspaces…: a built-in can't be renamed or deleted; the user's own can
     d.menu("window.workspace.edit", json!({}));
     d.frames(2);
-    let names = d.app().workspaces.saved.iter().map(|s| s.name.clone()).collect::<Vec<_>>();
+    let names = d.app().workspace_prefs.saved.iter().map(|s| s.name.clone()).collect::<Vec<_>>();
     assert_eq!(names, ["Mountain"]);
     let row = |n: &str| {
         let all = filmcraft_ui_egui::dock::names(&Default::default());

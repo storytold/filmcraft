@@ -1386,6 +1386,7 @@ dependencies = [
  "craft-draw",
  "craft-font-catalog",
  "craft-font-manager",
+ "craft-gpu",
  "craft-host",
  "craft-i18n",
  "craft-imaging",
@@ -1723,6 +1724,14 @@ dependencies = [
  "craft-time",
  "rayon",
  "serde",
+]
+
+[[package]]
+name = "craft-gpu"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -3255,6 +3264,7 @@ dependencies = [
  "arboard",
  "chrono",
  "cpal",
+ "craft",
  "craft-control-protocol",
  "craft-update",
  "eframe",

@@ -14,10 +14,10 @@ impl FilmcraftApp {
             return;
         }
         let Ok(last) = dock::SavedWorkspace::new(&self.ui.workspace, &self.ui.dock) else { return };
-        if self.workspaces.last.as_ref() == Some(&last) && self.workspaces.current == self.ui.workspace {
+        if self.workspace_prefs.last.as_ref() == Some(&last) && self.workspace_prefs.current == self.ui.workspace {
             return;
         }
-        let mut next = self.workspaces.clone();
+        let mut next = self.workspace_prefs.clone();
         // the workspace in use too: it is only recorded on a switch, and a launch that never
         // switched would otherwise not know which workspace the layout belongs to
         next.current = self.ui.workspace.clone();
@@ -30,10 +30,10 @@ impl FilmcraftApp {
     /// Drop the layout remembered for `workspace` (Reset to Saved Layout): the saved layout is the
     /// one to reopen with until the app closes again.
     pub fn forget_remembered_layout(&mut self, workspace: &str) -> Result<(), String> {
-        if !self.workspaces.last.as_ref().is_some_and(|l| l.name == workspace) {
+        if !self.workspace_prefs.last.as_ref().is_some_and(|l| l.name == workspace) {
             return Ok(());
         }
-        let mut next = self.workspaces.clone();
+        let mut next = self.workspace_prefs.clone();
         next.last = None;
         self.set_workspaces(next)
     }
@@ -42,27 +42,27 @@ impl FilmcraftApp {
     /// remembered belongs to it (a layout of another workspace, or one that does not read back,
     /// leaves the saved layout in place).
     pub(crate) fn restore_remembered_layout(&mut self, workspace: &str) {
-        if let Some(saved) = self.workspaces.last.as_ref().filter(|l| l.name == workspace).and_then(dock::read_saved) {
+        if let Some(saved) = self.workspace_prefs.last.as_ref().filter(|l| l.name == workspace).and_then(dock::read_saved) {
             self.ui.dock = saved.layout().clone();
         }
     }
 
     /// Replace the saved workspaces and write them to the data directory.
     pub fn set_workspaces(&mut self, w: dock::WorkspacePrefs) -> Result<(), String> {
-        self.workspaces = w;
+        self.workspace_prefs = w;
         match self.workspaces_path() {
-            Some(p) => self.workspaces.save(&p).map_err(|e| format!("saving workspaces: {e}")),
+            Some(p) => self.workspace_prefs.save(&p).map_err(|e| format!("saving workspaces: {e}")),
             None => Ok(()),
         }
     }
 
     pub fn set_workspace(&mut self, name: &str) {
         self.ui.workspace = name.to_string();
-        self.ui.dock = dock::saved_docking(&self.workspaces, name);
+        self.ui.dock = dock::saved_docking(&self.workspace_prefs, name);
         self.dock_focus = None;
         self.ui.keys.maximized = None;
-        if self.workspaces.current != name {
-            let mut next = self.workspaces.clone();
+        if self.workspace_prefs.current != name {
+            let mut next = self.workspace_prefs.clone();
             next.current = name.to_string();
             if let Err(e) = self.set_workspaces(next) {
                 self.ui.status = e;

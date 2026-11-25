@@ -188,7 +188,7 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
             }
             None => {
                 let mid = frame_size(app, w).map_or(960.0, |f| (f.0 / 2) as f64);
-                app.ui.guide_dialog = Some(GuideDialog::Add { vertical: true, position: mid, source: w == Which::Source });
+                app.ui.guide_forms = Some(GuideDialog::Add { vertical: true, position: mid, source: w == Which::Source });
                 Ok(json!({"dialog": "addGuide"}))
             }
         },
@@ -198,12 +198,12 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
                 if view(app, w).guides.is_empty() {
                     return Some(Err("there are no guides to save".into()));
                 }
-                app.ui.guide_dialog = Some(GuideDialog::SaveTemplate { name: tl!("Guides").into(), source: w == Which::Source });
+                app.ui.guide_forms = Some(GuideDialog::SaveTemplate { name: tl!("Guides").into(), source: w == Which::Source });
                 Ok(json!({"dialog": "saveGuides"}))
             }
         },
         "guideTemplates.manage" => {
-            app.ui.guide_dialog = Some(GuideDialog::Manage { selected: None, source: w == Which::Source });
+            app.ui.guide_forms = Some(GuideDialog::Manage { selected: None, source: w == Which::Source });
             Ok(json!({"dialog": "manageGuides", "templates": app.session.prefs.guides.templates.iter().map(|t| t.name.clone()).collect::<Vec<_>>()}))
         }
         "guideTemplates.apply" => {
@@ -880,7 +880,8 @@ fn push(e: &mut Elems, id: &str, r: &egui::Response, label: &str) {
 
 /// Add Guide… / Save Guides as Template… / Manage Guides… dialogs.
 pub fn dialogs(app: &mut FilmcraftApp, ctx: &egui::Context) {
-    let Some(mut d) = app.ui.guide_dialog.clone() else { return };
+    // P3(monitors-w11): mn.A5 (`UiState::guide_dialog` is now the monitor; the old data is `guide_forms`, here and in `route`)
+    let Some(mut d) = app.ui.guide_forms.clone() else { return };
     crate::widgets::revert_drag_on_escape(ctx, egui::Id::unique("guide-dialog-before-drag"), &mut d);
     let mut elems: Elems = Vec::new();
     let mut close = crate::widgets::escape_closes(ctx);
@@ -990,7 +991,7 @@ pub fn dialogs(app: &mut FilmcraftApp, ctx: &egui::Context) {
         app.auto.add(&id, r, &l);
     }
     let keep_open = matches!(d, GuideDialog::Manage { .. });
-    app.ui.guide_dialog = Some(d);
+    app.ui.guide_forms = Some(d);
     if let Some((id, p)) = act {
         match route(app, ctx, &id, &p) {
             Some(Err(e)) => app.ui.status = e,
@@ -998,7 +999,7 @@ pub fn dialogs(app: &mut FilmcraftApp, ctx: &egui::Context) {
         }
     }
     if close {
-        app.ui.guide_dialog = None;
+        app.ui.guide_forms = None;
     }
 }
 

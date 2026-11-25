@@ -417,6 +417,33 @@ pub enum GuideDialog {
     },
 }
 
+/// A monitor's transient view state: the zoom and pan of its picture, the In/Out drag in
+/// progress and the Source drag tool. Never saved (`MonitorView` keeps the saved fields).
+#[derive(Clone, Debug, Default)]
+pub struct MonitorRuntime {
+    /// The picture's zoom and pan.
+    pub view: craft_ui::dialog::FullWindowView,
+    /// The In/Out range drag in progress.
+    pub range: Option<RangeDraft>,
+    /// The Source monitor's drag tool.
+    pub drag_tool: crate::panels::source_drag::SourceDragTool,
+}
+
+/// An In/Out range drag in progress on a monitor's ruler.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RangeDraft {
+    /// The item whose range is dragged.
+    pub item: u64,
+    /// What the drag grabbed.
+    pub grab: craft::timeline::ui::RangeGrab,
+    /// The range when the drag began.
+    pub original: filmcraft_time::TimeRange,
+    /// The range the drag previews now.
+    pub preview: filmcraft_time::TimeRange,
+    /// Bumped on each change of `preview`.
+    pub revision: u64,
+}
+
 /// The colour parameter an armed eyedropper fills (`effects.setParam` arguments).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Eyedropper {
@@ -640,9 +667,15 @@ pub struct UiState {
     /// Edit Cameras dialog (open when Some).
     #[serde(default)]
     pub edit_cameras: Option<EditCamerasDraft>,
-    /// Open guide dialog (Add Guide / Save Guides as Template / Manage Guides).
+    /// The monitors' transient view state, Source then Program (mn.A5).
+    #[serde(skip)]
+    pub monitors: [MonitorRuntime; 2],
+    /// Which monitor the open New Guide or Manage Guides dialog acts on (mn.A5).
+    #[serde(skip)]
+    pub guide_dialog: Option<crate::panels::monitor::Which>,
+    /// The old guide dialog's data; its writer removes it with `GuideDialog`.
     #[serde(default)]
-    pub guide_dialog: Option<GuideDialog>,
+    pub guide_forms: Option<GuideDialog>, // P3(monitors-w11): mn.A5
     /// Open Text Properties dialog (the wrench in the Properties panel's Text section).
     #[serde(default)]
     pub text_props_dialog: Option<TextPropsDialog>,
@@ -1022,6 +1055,10 @@ pub struct GfxEdit {
     /// numeric index.
     #[serde(default)]
     pub fingerprint: u64,
+    /// The panel last accepted while the session runs (gr.A15; offsets above count chars once the
+    /// writer converts them).
+    #[serde(skip)]
+    pub panel: Option<crate::dock::PanelKind>,
 }
 
 fn shown() -> bool {
@@ -1107,7 +1144,9 @@ impl Default for UiState {
             sync_dialog: None,
             multicam_record: true,
             edit_cameras: None,
+            monitors: Default::default(),
             guide_dialog: None,
+            guide_forms: None, // P3(monitors-w11): mn.A5
             text_props_dialog: None,
             workspace_dialog: None,
             clip_dialog: None,

@@ -62,10 +62,24 @@ impl DisabledWhy {
     }
 }
 
-/// Start the server for `--control`. Returns the request queue, a flag the app sets once it can
+/// Starts `craft_automation::server::listen` with FilmCraft's token policy (no valid token, no
+/// server) through `ControlOptions::given_server_token`; an error gives `DisabledWhy::Token`
+/// and nothing is generated or written. There is no ready gate: the wait for a UI reply is the
+/// framework's `REPLY_DEADLINE`.
+#[allow(dead_code)] // P3(platform-w7): pf.A6
+pub fn start(
+    options: &craft::automation::args::ControlOptions,
+    ctx: &egui::Context,
+) -> (Receiver<ControlRequest>, Option<craft::automation::server::Listening>, Option<DisabledWhy>) {
+    let _ = (options, ctx);
+    todo!("pf.A6")
+}
+
+/// Start the server for `--control` (the base's own loop and ready gate, which pf.A6 removes).
+/// Returns the request queue, a flag the app sets once it can
 /// answer requests (until then they are rejected with a retryable error), and — when the server
 /// is *not* running — why (#3436), for the log and (for a bad token) the status bar.
-pub fn start(port: u16, ctx: egui::Context) -> (Receiver<ControlRequest>, Arc<AtomicBool>, Option<DisabledWhy>) {
+pub fn start_legacy(port: u16, ctx: egui::Context) -> (Receiver<ControlRequest>, Arc<AtomicBool>, Option<DisabledWhy>) {
     start_with_token(port, ctx, std::env::var("FILMCRAFT_CONTROL_TOKEN").ok())
 }
 

@@ -17,9 +17,11 @@ pub(crate) fn settings(hidden: &[String], which: Which) -> craft::timeline::ui::
     todo!("mn.A9")
 }
 
-/// The ids of the hidden buttons in `settings`, unknown ids kept.
-pub(crate) fn hidden_ids(settings: &craft::timeline::ui::TransportBarSettings, which: Which) -> Vec<String> {
-    let _ = (settings, which);
+/// The ids of the hidden buttons after an edit: walks `saved` in order, drops the known ids
+/// `edited` no longer hides and appends the newly hidden ones in bar order; unknown saved ids
+/// keep their place.
+pub(crate) fn hidden_ids(saved: &[String], edited: &craft::timeline::ui::TransportBarSettings, which: Which) -> Vec<String> {
+    let _ = (saved, edited, which);
     todo!("mn.A9")
 }
 

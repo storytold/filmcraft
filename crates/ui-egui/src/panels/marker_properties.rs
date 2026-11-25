@@ -1,7 +1,7 @@
 //! Marker editing and project palette creation are separate, undoable operations.
 use crate::{
     FilmcraftApp,
-    widgets::color_picker::{self, ColorDraft},
+    widgets::color_picker::{self, LegacyColorDraft as ColorDraft}, // P3(timeline-w17): wd.A25
 };
 use egui::{Color32, Sense, Stroke, vec2};
 use filmcraft_project::{HexColor, Label, Marker, MarkerKind};
@@ -552,7 +552,7 @@ fn color_dialog(app: &mut FilmcraftApp, ctx: &egui::Context, draft: &mut Draft) 
     let modal = egui::Modal::new(egui::Id::unique("marker-custom-color")).show(ctx, |ui| {
         ui.set_width(360.0);
         ui.heading(tl!("Add Custom Color"));
-        color_picker::show(ui, &mut app.auto, &mut app.hooks, "markerColor", editor);
+        color_picker::show_legacy(ui, &mut app.auto, &mut app.hooks, "markerColor", editor); // P3(timeline-w17): wd.A25
         if !draft.error.is_empty() {
             ui.colored_label(ui.visuals().error_fg_color, &draft.error);
         }

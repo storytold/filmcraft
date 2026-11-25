@@ -86,7 +86,7 @@ fn assign_reassigns_conflicts_and_undoes() {
     assert!(s.shortcuts.modified);
     // add a second shortcut, keep a conflict on purpose
     s.execute("shortcuts.set", json!({"command": "edit.undo", "keys": "Cmd+Z", "add": true})).unwrap();
-    assert_eq!(s.shortcuts.for_command("edit.undo").iter().filter(|b| b.panel.is_none()).count(), 2);
+    assert_eq!(s.shortcuts.for_command("edit.undo").iter().filter(|b| b.1.is_none()).count(), 2); // P3(shell-w13): sh.A14
     let r = s.execute("shortcuts.set", json!({"command": "edit.redo", "keys": "M", "keepConflicts": true})).unwrap();
     assert_eq!(r["conflicts"].as_array().unwrap().len(), baseline.as_array().unwrap().len() + 1, "{r}");
     let c = s.execute("shortcuts.conflicts", json!({"platform": "mac"})).unwrap();
@@ -121,7 +121,7 @@ fn clear_close_sequence_also_clears_file_close() {
     let mut s = Session::default();
     assert_eq!(s.shortcuts.primary("file.close").as_deref(), Some("Cmd+W"));
     assert_eq!(s.shortcuts.primary("sequence.close").as_deref(), Some("Cmd+W"));
-    assert!(s.shortcuts.for_command("sequence.close").iter().any(|b| b.keys == "Cmd+W"));
+    assert!(s.shortcuts.for_command("sequence.close").iter().any(|b| b.0 == "Cmd+W")); // P3(shell-w13): sh.A14
     let r = s.execute("shortcuts.clear", json!({"command": "sequence.close", "panel": "Application"})).unwrap();
     assert!(r["removed"].as_u64().unwrap() >= 1, "{r}");
     assert!(s.shortcuts.for_command("sequence.close").is_empty(), "{:?}", s.shortcuts.for_command("sequence.close"));
@@ -161,12 +161,13 @@ fn reassigning_new_bin_moves_its_project_panel_key_too() {
     // #1333: assigning New Bin another key replaced Cmd+B application-wide only.
     let mut s = Session::default();
     s.execute("shortcuts.set", json!({"command": "file.newBin", "keys": "Cmd+Alt+B"})).unwrap();
-    let keys: Vec<(&str, Option<&str>)> = s.shortcuts.for_command("file.newBin").iter().map(|b| (b.keys.as_str(), b.panel.as_deref())).collect();
+    let bound = s.shortcuts.for_command("file.newBin"); // P3(shell-w13): sh.A14
+    let keys: Vec<(&str, Option<&str>)> = bound.iter().map(|b| (b.0.as_str(), b.1.as_deref())).collect();
     assert_eq!(keys, [("Cmd+Alt+B", None)]);
     assert!(s.shortcuts.resolve(&Chord::parse("Cmd+B").unwrap(), Some("Project"), Platform::Mac).is_none());
     // a panel key of its own (History ▸ Left for Undo) is not a copy of the application one: it stays
     s.execute("shortcuts.set", json!({"command": "edit.undo", "keys": "Cmd+Alt+Z"})).unwrap();
-    assert!(s.shortcuts.for_command("edit.undo").iter().any(|b| b.panel.as_deref() == Some("History") && b.keys == "Left"));
+    assert!(s.shortcuts.for_command("edit.undo").iter().any(|b| b.1.as_deref() == Some("History") && b.0 == "Left")); // P3(shell-w13): sh.A14
 }
 
 #[test]
@@ -211,7 +212,7 @@ fn compat_presets_map_other_editors() {
     s.execute("shortcuts.loadPreset", json!({"name": "Premiere Pro Compatible"})).unwrap();
     assert_eq!(s.shortcuts.primary("markers.clearIn").as_deref(), Some("Alt+I"));
     assert_eq!(s.shortcuts.primary("edit.clear").as_deref(), Some("Delete"));
-    assert!(s.shortcuts.for_command("edit.clear").iter().any(|b| b.panel.as_deref() == Some("Timeline") && b.keys == "Backspace"));
+    assert!(s.shortcuts.for_command("edit.clear").iter().any(|b| b.1.as_deref() == Some("Timeline") && b.0 == "Backspace")); // P3(shell-w13): sh.A14
     s.execute("shortcuts.loadPreset", json!({"name": "Final Cut Pro Compatible"})).unwrap();
     assert_eq!(s.shortcuts.primary("source.insert").as_deref(), Some("W"));
     assert_eq!(s.shortcuts.primary("tool.razor").as_deref(), Some("B"));

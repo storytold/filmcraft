@@ -6,7 +6,7 @@ impl FilmcraftApp {
     pub(crate) fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         // A paste image payload belongs to the paste event in this pass only.
         self.pasted_image = None;
-        let workspaces = (dock::names(&self.workspaces), self.ui.workspace.clone());
+        let workspaces = (dock::names(&self.workspace_prefs), self.ui.workspace.clone()); // P3(shell-w14): sh.A8
         if self.bindings_rev != self.session.shortcuts.revision || workspaces != self.menu_workspaces {
             self.menu_workspaces = workspaces;
             self.bindings = menus::bindings(self);

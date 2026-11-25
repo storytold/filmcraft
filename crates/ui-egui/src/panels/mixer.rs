@@ -229,8 +229,9 @@ const SHOW_HIDE_TRACKS_OPEN: &str = "mixer-show-hide-open";
 /// application-wide one; empty when it has neither.
 fn panel_key(app: &FilmcraftApp, id: &str) -> String {
     let bindings = app.session.shortcuts.for_command(id);
-    let b = bindings.iter().find(|b| b.panel.as_deref() == Some("Audio Track Mixer")).or_else(|| bindings.iter().find(|b| b.panel.is_none()));
-    b.map(|b| crate::menus::shortcut_text(&b.keys)).unwrap_or_default()
+    // P3(audio-w7): sh.A14 (`for_command` returns (keys, panel))
+    let b = bindings.iter().find(|b| b.1.as_deref() == Some("Audio Track Mixer")).or_else(|| bindings.iter().find(|b| b.1.is_none()));
+    b.map(|b| crate::menus::shortcut_text(&b.0)).unwrap_or_default()
 }
 
 /// Show/Hide Tracks… (`mixer.showHideTracks`): shows the Audio Track Mixer and opens its dialog.

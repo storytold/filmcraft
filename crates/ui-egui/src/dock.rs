@@ -222,6 +222,21 @@ impl SavedWorkspace {
 impl WorkspacePrefs {
     const MAX_BYTES: u64 = 4 * 1024 * 1024;
 
+    /// The saved file as a `WorkspaceSet` over `builtin`: saved entries named like a built-in
+    /// become `overrides`, `last` becomes the current edit (sh.A8).
+    #[allow(dead_code)] // P3(shell-w12): sh.A8
+    pub fn into_set(self, builtin: &[craft_behavior::dock::NamedWorkspace<PanelKind>]) -> craft_behavior::dock::WorkspaceSet<PanelKind> {
+        let _ = (self, builtin);
+        todo!("sh.A8")
+    }
+
+    /// The set as the saved file; `Bin(_)` panels are dropped (sh.A8).
+    #[allow(dead_code)] // P3(shell-w12): sh.A8
+    pub fn from_set(set: &craft_behavior::dock::WorkspaceSet<PanelKind>) -> WorkspacePrefs {
+        let _ = set;
+        todo!("sh.A8")
+    }
+
     pub fn load(path: &std::path::Path) -> Self {
         use std::io::Read as _;
         // Preferences are untrusted; bound reading before JSON can allocate from it.

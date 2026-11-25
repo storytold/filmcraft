@@ -74,9 +74,10 @@ pub(crate) mod session {
         todo!("gr.A12")
     }
 
-    /// The selection as char offsets (anchor, end), while a session runs.
-    pub(crate) fn selection(app: &FilmcraftApp) -> Option<(usize, usize)> {
-        let _ = app;
+    /// The selection as char offsets (start before end), `Some` only while the session is on that
+    /// clip and layer with a non-empty selection.
+    pub(crate) fn selection(app: &FilmcraftApp, clip: u64, layer: usize) -> Option<(usize, usize)> {
+        let _ = (app, clip, layer);
         todo!("gr.A12")
     }
 

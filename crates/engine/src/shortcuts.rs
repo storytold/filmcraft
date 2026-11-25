@@ -969,8 +969,14 @@ impl Shortcuts {
 
     // ---------------------------------------------------------------- queries
 
-    pub fn for_command(&self, id: &str) -> Vec<&Binding> {
-        self.bindings.iter().filter(|b| same_shortcut_command(&b.command, id)).collect()
+    /// The bindings of `id` (the old `for_command`, for the readers that need the `Binding`).
+    fn bindings_of(&self, id: &str) -> Vec<&Binding> {
+        self.bindings.iter().filter(|b| same_shortcut_command(&b.command, id)).collect() // P3(shell-w13): sh.A14
+    }
+
+    /// Each binding of `id` as (keys text, panel name); `None` is application-wide.
+    pub fn for_command(&self, id: &str) -> Vec<(String, Option<String>)> {
+        self.bindings.iter().filter(|b| same_shortcut_command(&b.command, id)).map(|b| (b.keys.clone(), b.panel.clone())).collect()
     }
 
     /// The shortcut menus show: the first application-wide one.
@@ -1181,7 +1187,7 @@ fn list(s: &Session, p: &Value) -> Value {
         .commands()
         .into_iter()
         .filter_map(|c| {
-            let bs: Vec<&Binding> = sc.for_command(&c.id).into_iter().filter(|b| panel.is_none() || b.panel.as_deref() == panel).collect();
+            let bs: Vec<&Binding> = sc.bindings_of(&c.id).into_iter() /* P3(shell-w13): sh.A14 */.filter(|b| panel.is_none() || b.panel.as_deref() == panel).collect();
             if assigned_only && bs.is_empty() {
                 return None;
             }
@@ -1223,7 +1229,12 @@ pub fn commands() -> Vec<CommandSpec> {
             let id = str_p(p, "command").ok_or_else(|| bad("shortcuts.get", "need `command`"))?;
             let c = s.shortcuts.command(id).ok_or_else(|| bad("shortcuts.get", format!("unknown command `{id}`")))?;
             let plat = platform_p(p);
-            let bs: Vec<Value> = s.shortcuts.for_command(id).into_iter().map(|b| s.shortcuts.binding_json(b, plat)).collect();
+            let bs: Vec<Value> = s
+                .shortcuts
+                .bindings_of(id)
+                .into_iter() /* P3(shell-w13): sh.A14 */
+                .map(|b| s.shortcuts.binding_json(b, plat))
+                .collect();
             Ok(json!({"id": c.id, "label": c.label, "category": c.category, "shortcuts": bs}))
         }),
         sc!("shortcuts.set", "Assign Shortcut", r#"{"command":id,"keys":"Cmd+Shift+K","panel":str?,"add":bool?,"keepConflicts":bool?}"#, true, |s, p| {

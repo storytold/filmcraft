@@ -1,7 +1,7 @@
 //! Project-local custom palette and clip label application using the shared sRGB editor.
 use crate::{
     FilmcraftApp,
-    widgets::color_picker::{self, ColorDraft},
+    widgets::color_picker::{self, LegacyColorDraft as ColorDraft}, // P3(dialogs-w8): wd.A25
 };
 use egui::{Color32, Sense, Stroke, vec2};
 use filmcraft_project::HexColor;
@@ -99,7 +99,7 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let modal = egui::Modal::new(egui::Id::unique("custom-clip-color")).show(ctx, |ui| {
         ui.set_width(360.0);
         ui.heading(tl!("Add Custom Color"));
-        color_picker::show(ui, &mut app.auto, &mut app.hooks, "labelColor", &mut draft.color);
+        color_picker::show_legacy(ui, &mut app.auto, &mut app.hooks, "labelColor", &mut draft.color); // P3(dialogs-w8): wd.A25
         if !draft.error.is_empty() {
             ui.colored_label(ui.visuals().error_fg_color, &draft.error);
         }

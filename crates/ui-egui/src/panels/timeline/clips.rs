@@ -12,12 +12,12 @@ pub(super) type DuplicateMarkers = Arc<HashMap<ClipId, DuplicateFrames>>;
 
 /// The Duplicate Frame Markers worked out for the Timeline (tl.A5).
 #[derive(Default)]
-pub(crate) struct DuplicateCache {}
+pub struct DuplicateCache {}
 
 impl DuplicateCache {
     /// Drops the cached markers.
     #[allow(dead_code)] // P3(timeline-w13): tl.A5
-    pub(crate) fn clear(&mut self) {
+    pub fn clear(&mut self) {
         todo!("tl.A5")
     }
 }
@@ -30,11 +30,12 @@ pub(super) fn duplicate_markers(app: &mut FilmcraftApp, ctx: &egui::Context, seq
     let done = app.tl.duplicates_done.lock().unwrap_or_else(|e| e.into_inner()).take();
     // a job that finishes after a newer one leaves the newer markers in place
     if let Some((k, d)) = done
-        && app.tl.duplicates.as_ref().is_none_or(|(have, _)| *have != key)
+        && app.tl.duplicates_shown.as_ref().is_none_or(|(have, _)| *have != key)
+    // P3(timeline-w13): tl.A1
     {
-        app.tl.duplicates = Some((k, d));
+        app.tl.duplicates_shown = Some((k, d)); // P3(timeline-w13): tl.A1
     }
-    match &app.tl.duplicates {
+    match &app.tl.duplicates_shown {
         Some((k, d)) if *k == key => return d.clone(),
         _ => {}
     }
@@ -52,7 +53,8 @@ pub(super) fn duplicate_markers(app: &mut FilmcraftApp, ctx: &egui::Context, seq
         #[cfg(target_arch = "wasm32")]
         run();
     }
-    match &app.tl.duplicates {
+    match &app.tl.duplicates_shown {
+        // P3(timeline-w13): tl.A1
         Some(((_, s, _), d)) if *s == seq_id => d.clone(),
         _ => Arc::default(),
     }

@@ -20,15 +20,30 @@ pub(crate) enum Accepted {
     Confirm(StandardPrompt),
 }
 
+/// What a form's owner answers to an action button.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ActionDone {
+    /// Keep the form open.
+    #[default]
+    Stay,
+    /// Close the form.
+    Close,
+}
+
 /// What an area does with the form it opened.
 pub(crate) trait FormOwner: Send + 'static {
     /// The fields `keys` changed.
     fn edited(&mut self, app: &mut FilmcraftApp, form: &mut HostedParamDialog, keys: &[String]) {
         let _ = (app, form, keys);
     }
-    /// The action `id` was clicked.
-    fn action(&mut self, app: &mut FilmcraftApp, form: &mut HostedParamDialog, id: &str) {
+    /// The action `id` was clicked: `Close` closes the form, `Stay` keeps it.
+    fn action(&mut self, app: &mut FilmcraftApp, form: &mut HostedParamDialog, id: &str) -> ActionDone {
         let _ = (app, form, id);
+        ActionDone::Stay
+    }
+    /// Once per pass, before the edits are taken, for an owner that feeds per-pass data to its rows.
+    fn each_pass(&mut self, app: &mut FilmcraftApp, form: &mut HostedParamDialog) {
+        let _ = (app, form);
     }
     /// The OK was pressed with `fields`.
     fn accept(&mut self, app: &mut FilmcraftApp, fields: &DialogFields) -> Accepted;

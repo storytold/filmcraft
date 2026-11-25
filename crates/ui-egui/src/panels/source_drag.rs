@@ -15,6 +15,10 @@ pub struct SourceDrag {
     pub audio: bool,
 }
 
+/// The Source monitor's canvas drag tool (`UiState::monitors[..].drag_tool`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SourceDragTool {}
+
 /// The payload a drag of the Source range carries, for the parts the pointer asked for.
 #[allow(dead_code)] // P3(monitors-w6): mn.A10
 pub(crate) fn payload(app: &FilmcraftApp, video: bool, audio: bool) -> Option<SourceDrag> {

@@ -662,7 +662,7 @@ fn run_actions(app: &mut FilmcraftApp, actions: Vec<(String, Value)>) {
                 if then_edit && let (Some(c), Some(l)) = (r["clip"].as_u64(), r["layer"].as_u64()) {
                     app.restart_ime_target();
                     let uid = current_layer_uid(&app.session, c, l as usize).unwrap_or(0);
-                    app.ui.gfx_edit = Some(GfxEdit { clip: c, layer: l as usize, caret: 0, anchor: 0, uid, fingerprint: 0 });
+                    app.ui.gfx_edit = Some(GfxEdit { clip: c, layer: l as usize, caret: 0, anchor: 0, uid, fingerprint: 0, panel: None }); // P3(graphics-w5): gr.A15
                     app.ui.focused = crate::dock::PanelKind::Program;
                 }
             }
@@ -741,7 +741,7 @@ fn start_edit_at(app: &mut FilmcraftApp, ui: &egui::Ui, v: &LayerView, p: Pos2, 
     // the marked text still being composed goes into the layer it was typed into
     commit_marked_text(app, ui.ctx());
     app.restart_ime_target();
-    app.ui.gfx_edit = Some(GfxEdit { clip: v.clip.0, layer: v.layer, caret, anchor: caret, uid: v.spec.uid, fingerprint: 0 });
+    app.ui.gfx_edit = Some(GfxEdit { clip: v.clip.0, layer: v.layer, caret, anchor: caret, uid: v.spec.uid, fingerprint: 0, panel: None }); // P3(graphics-w5): gr.A15
     app.ui.focused = crate::dock::PanelKind::Program;
     actions.push(("graphics.selectLayer".into(), json!({"clip": v.clip.0, "layers": [v.layer]})));
 }

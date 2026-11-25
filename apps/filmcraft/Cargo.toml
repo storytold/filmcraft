@@ -19,6 +19,8 @@ neural-voices = ["filmcraft-engine/neural-voices"]
 
 [dependencies]
 craft-control-protocol = { workspace = true }
+# P3(platform-w7): pf.A6 (R-q241); the control server starts through craft-automation
+craft = { workspace = true, features = ["automation", "gpu"] }
 filmcraft-engine = { workspace = true }
 filmcraft-export = { workspace = true }
 filmcraft-project = { workspace = true }
