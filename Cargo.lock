@@ -1384,6 +1384,7 @@ dependencies = [
  "craft-color-ui",
  "craft-dialogs",
  "craft-draw",
+ "craft-font-catalog",
  "craft-font-manager",
  "craft-host",
  "craft-i18n",
