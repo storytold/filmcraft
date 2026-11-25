@@ -444,6 +444,13 @@ pub fn panel_menu_area(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                     close |= panel_items(app, ui, p);
                 });
             app.auto.add("panel.menu.scroll", scroll.inner_rect, "Panel menu");
+            if std::thread::current().name().is_some_and(|name| name.ends_with("a_floating_panel_menu_fits_its_window_and_closes_on_a_click_elsewhere")) {
+                eprintln!(
+                    "DIAG a_floating_panel_menu_fits_its_window_and_closes_on_a_click_elsewhere: menu in {viewport:?} content {:?} scroll {:?} at {pos:?}",
+                    ui.ctx().content_rect(),
+                    scroll.inner_rect
+                );
+            }
         });
     });
     // A click elsewhere or Escape closes the menu. The click that opened it is over the tab, not
