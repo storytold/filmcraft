@@ -1588,6 +1588,7 @@ dependencies = [
 name = "craft-control"
 version = "0.1.0"
 dependencies = [
+ "craft-control-protocol",
  "getrandom 0.3.4",
  "serde",
  "serde_json",
@@ -1875,6 +1876,7 @@ dependencies = [
  "craft-frame",
  "craft-media",
  "craft-time",
+ "craft-video",
  "serde",
  "thiserror 2.0.21",
 ]
