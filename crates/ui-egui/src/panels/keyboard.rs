@@ -17,7 +17,7 @@
 //! | `timeline.expandAllTracks` / `timeline.minimizeAllTracks` | Expand / Minimize All Tracks | Shift+= / Shift+- |
 //! | `timeline.increaseVideoHeight` … `timeline.decreaseAudioHeight` | Increase / Decrease Video / Audio Tracks Height | Cmd+= / Cmd+- / Alt+= / Alt+- (Timeline) |
 //! | `timeline.nextScreen` / `timeline.prevScreen` | Show Next / Previous Screen | PageDown / PageUp (Timeline) |
-//! | `projectPanel.*` | Project panel: List / Icon / Toggle View, Hover Scrub, thumbnail size, Move / Extend Selection | (Project) |
+//! | `projectPanel.*` | Project panel: List / Icon / Toggle View, Hover Scrub, Mark In / Out, Rename, bins | (Project) |
 //! | `textPanel.*` | Text panel transcript: word / line / segment navigation and selection, Delete, Ripple Delete, Show Program Transcript | (Text) |
 //! | `mixer.showHideTracks` / `mixer.meterInputOnly` | Audio Track Mixer: Show/Hide Tracks / Meter Input(s) Only | Cmd+Alt+T / Ctrl+Shift+I (Audio Track Mixer) |
 //! | `graphics.beginTextEditing` | Begin Text Editing for a Graphic Layer | Cmd+Alt+' |
@@ -30,24 +30,20 @@ use serde_json::{Value, json};
 use crate::FilmcraftApp;
 use crate::dock::PanelKind;
 use crate::menus::UiCommand;
-use filmcraft_engine::project_panel::ViewMode;
+use craft_behavior::doc_key::DocKey;
+use craft::text::ui::editor::TextSelection;
+use craft_ui::docking::DockTargets;
+use craft_ui::runtime::focus::{FocusTarget, request as request_focus};
 
 /// Keyboard-only view state.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct KeysState {
-    /// The maximized frame (Maximize or Restore Frame); None = the normal layout.
+    /// The maximized frame (Maximize or Restore Frame); None = the normal layout. The dock shows it as the
+    /// `DockArea` prop `maximized`.
     pub maximized: Option<PanelKind>,
     /// Track heights before Expand / Minimize All Tracks (pressing again restores them).
     pub saved_heights: Option<[f32; 2]>,
-    /// Icon view columns in the last frame (Move Selection Up / Down step).
-    pub icon_columns: usize,
-}
-
-impl Default for KeysState {
-    fn default() -> Self {
-        Self { maximized: None, saved_heights: None, icon_columns: 1 }
-    }
 }
 
 macro_rules! uic {
@@ -88,20 +84,7 @@ pub const COMMANDS: &[UiCommand] = &[
     uic!("projectPanel.viewIcon", "Icon", [], None),
     uic!("projectPanel.toggleView", "Toggle View", [], None),
     uic!("projectPanel.hoverScrub", "Hover Scrub", [], None),
-    uic!("projectPanel.thumbnailLarger", "Thumbnail Size Next", [], None),
-    uic!("projectPanel.thumbnailSmaller", "Thumbnail Size Previous", [], None),
-    uic!("projectPanel.moveUp", "Move Selection Up", [], None),
-    uic!("projectPanel.moveDown", "Move Selection Down", [], None),
-    uic!("projectPanel.moveLeft", "Move Selection Left", [], None),
-    uic!("projectPanel.moveRight", "Move Selection Right", [], None),
-    uic!("projectPanel.moveHome", "Move Selection Home", [], None),
-    uic!("projectPanel.moveEnd", "Move Selection End", [], None),
-    uic!("projectPanel.movePageUp", "Move Selection Page Up", [], None),
-    uic!("projectPanel.movePageDown", "Move Selection Page Down", [], None),
-    uic!("projectPanel.extendUp", "Extend Selection Up", [], None),
-    uic!("projectPanel.extendDown", "Extend Selection Down", [], None),
-    uic!("projectPanel.extendLeft", "Extend Selection Left", [], None),
-    uic!("projectPanel.extendRight", "Extend Selection Right", [], None),
+
     uic!("projectPanel.markIn", "Mark In (Hover Scrub)", [], None),
     uic!("projectPanel.markOut", "Mark Out (Hover Scrub)", [], None),
     uic!("projectPanel.rename", "Rename", [], None),
@@ -186,9 +169,9 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
         }
         "window.openSearch" => {
             app.show_panel(PanelKind::Project);
-            Ok(focus_find_box(app, ctx))
+            Ok(focus_find_box(ctx, app.ui.mode, PanelKind::Project))
         }
-        "panel.selectFindBox" => Ok(focus_find_box(app, ctx)),
+        "panel.selectFindBox" => Ok(focus_find_box(ctx, app.ui.mode, app.ui.focused)),
         "window.workspace.learning" | "window.workspace.review" => {
             let name = if id.ends_with("learning") { "Learning" } else { "Review" };
             app.set_workspace(name);
@@ -222,15 +205,8 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
             *h = (*h + d).clamp(MIN_TRACK_H, MAX_TRACK_H);
             Ok(json!({"videoTrackHeight": tv.video_track_h, "audioTrackHeight": tv.audio_track_h}))
         }
-        "timeline.nextScreen" | "timeline.prevScreen" => {
-            let tv = &mut app.ui.timeline;
-            let w = (app.last_timeline_width.max(200.0) - tv.header_w) as f64;
-            let page = w / tv.pps.max(1e-6);
-            let d = if id == "timeline.nextScreen" { page } else { -page };
-            tv.target_scroll = (tv.target_scroll + d).max(0.0);
-            Ok(json!({"scroll": tv.target_scroll}))
-        }
-        "mixer.showHideTracks" => Ok(crate::panels::mixer::open_show_hide_tracks(app, ctx)),
+        "timeline.nextScreen" | "timeline.prevScreen" => screen_page(app, id == "timeline.nextScreen"),
+        "mixer.showHideTracks" => Ok(crate::panels::mixer::show_hide::open(app, ctx)),
         "mixer.meterInputOnly" => crate::panels::mixer::set_meter_input_only(app, params),
         "graphics.beginTextEditing" => begin_text_editing(app),
         "help.filmcraftHelp" => {
@@ -241,9 +217,11 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             Ok(Value::Null)
         }
+        // PLAN: project-w4 routes `viewList`, `viewIcon`, `toggleView` and `hoverScrub` in `project::route`: the
+        // fallback of this file for them goes with `project_panel`.
         _ if id.starts_with("projectPanel.") => match crate::panels::project::route(app, ctx, &id["projectPanel.".len()..], params) {
             Some(r) => r,
-            None => project_panel(app, &id["projectPanel.".len()..]),
+            None => return None,
         },
         _ if id.starts_with("textPanel.") => text_panel(app, &id["textPanel.".len()..]),
         _ => return None,
@@ -270,18 +248,14 @@ pub(crate) fn toggle_maximize(app: &mut FilmcraftApp, p: PanelKind) -> Value {
     json!({"maximized": app.ui.keys.maximized.map(|p| p.title())})
 }
 
-/// The visible panel under the pointer (from last frame's automation rects). Each native
-/// floating window has its own coordinates, so only rects of the window holding the pointer
-/// count.
+/// The visible panel under the pointer, from the dock's own hit query: the window holding the pointer answers with
+/// the panel of the group on its top layer there.
 fn panel_under_pointer(app: &FilmcraftApp, ctx: &egui::Context) -> Option<PanelKind> {
-    let panels = app.auto.query("panel.");
-    let pointer = |viewport| ctx.input_for(viewport, |i| i.pointer.latest_pos()).map(|pos| (viewport, pos));
-    let (viewport, pos) =
-        pointer(egui::ViewportId::ROOT).or_else(|| panels.iter().map(|e| e.viewport).filter(|v| *v != egui::ViewportId::ROOT).find_map(pointer))?;
-    panels.into_iter().rev().filter(|e| e.viewport == viewport).find_map(|e| {
-        let r = egui::Rect::from_min_size(egui::pos2(e.rect[0], e.rect[1]), egui::vec2(e.rect[2], e.rect[3]));
-        r.contains(pos).then(|| PanelKind::from_name(&e.id["panel.".len()..])).flatten()
-    })
+    // PLAN: assumed `crate::dock_ui::DOCK_KEY: &str`, the key `DockArea::new` takes (shell-w11 exposes it).
+    let dock = egui::Id::new(crate::dock_ui::DOCK_KEY);
+    let viewports = std::iter::once(egui::ViewportId::ROOT).chain(app.dock_windows.iter().map(|(_, viewport)| *viewport));
+    let at = viewports.into_iter().find_map(|viewport| ctx.input_for(viewport, |i| i.pointer.latest_pos()))?;
+    DockTargets::<PanelKind>::panel_at(ctx, dock, at)
 }
 
 /// Visible panels in layout order (the active tab of each frame), without the narrow Tools and
@@ -304,26 +278,41 @@ fn cycle_panel(app: &mut FilmcraftApp, next: bool) -> Value {
     json!({"focused": v[j].title()})
 }
 
-/// Ask the focused panel's search field for keyboard focus (`widgets::search_field` takes it).
-fn focus_find_box(app: &mut FilmcraftApp, ctx: &egui::Context) -> Value {
-    let p = app.ui.focused;
-    let rect =
-        app.auto.find(&format!("panel.{}", p.id())).map(|e| egui::Rect::from_min_size(egui::pos2(e.rect[0], e.rect[1]), egui::vec2(e.rect[2], e.rect[3])));
-    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(FOCUS_SEARCH), rect.unwrap_or(egui::Rect::EVERYTHING)));
-    json!({"panel": p.title()})
+/// The document key of `panel`'s search field, for the panels that have one. The field sets it with
+/// `Props::doc_key`, and Select Find Box focuses the field by it. The Export mode's preset search has its own key.
+pub(crate) fn find_key(panel: PanelKind) -> Option<DocKey> {
+    match panel {
+        PanelKind::Project => Some(DocKey::new("filmcraft.find-project")),
+        PanelKind::Effects => Some(DocKey::new("filmcraft.find-effects")),
+        PanelKind::Text => Some(DocKey::new("filmcraft.find-text")),
+        _ => None,
+    }
 }
 
-/// egui temp-data key: the panel rect whose search field should take focus.
-pub const FOCUS_SEARCH: &str = "fc-focus-search";
+/// The document key of the Export mode's preset search field.
+pub(crate) fn export_presets_find_key() -> DocKey {
+    DocKey::new("filmcraft.find-export-presets")
+}
 
-/// Called by search fields: take focus when Select Find Box targets the panel they sit in.
-pub fn take_search_focus(ui: &egui::Ui, field: egui::Rect, resp: &egui::Response) {
-    let id = egui::Id::unique(FOCUS_SEARCH);
-    let Some(panel) = ui.ctx().data(|d| d.get_temp::<egui::Rect>(id)) else { return };
-    if panel.contains(field.center()) {
-        resp.request_focus();
-        ui.ctx().data_mut(|d| d.remove::<egui::Rect>(id));
-    }
+/// Moves key focus to the search field of `panel`, or of the Export presets in Export mode; the reply says whether
+/// one is showing.
+fn focus_find_box(ctx: &egui::Context, mode: crate::state::Mode, panel: PanelKind) -> Value {
+    let key = if mode == crate::state::Mode::Export { Some(export_presets_find_key()) } else { find_key(panel) };
+    let focused = key.is_some_and(|key| request_focus(ctx, FocusTarget::Doc(key)));
+    json!({"panel": panel.title(), "focused": focused})
+}
+
+/// Scrolls the timeline by one screen of its time area, forward or back. With no timeline row shown there is no
+/// screen to page by: nothing changes and the result says so.
+fn screen_page(app: &mut FilmcraftApp, forward: bool) -> Result<Value, String> {
+    // PLAN: assumed `app.tl.rows` rows carry `rect` and `lane_left` (tl.A1, timeline-w9), and `TimeView` (tl.A11,
+    // shell-w12) has `start` (seconds) and `points_per_second`.
+    let Some(row) = app.tl.rows.first() else { return Err("the timeline is not shown".into()) };
+    let width = f64::from(row.rect.right() - row.lane_left);
+    let tv = &mut app.ui.timeline;
+    let page = width / tv.time.points_per_second.max(1e-6);
+    tv.time.start = (tv.time.start + if forward { page } else { -page }).max(0.0);
+    Ok(json!({"scroll": tv.time.start}))
 }
 
 // ------------------------------------------------------------------ playback and timeline
@@ -383,118 +372,14 @@ fn begin_text_editing(app: &mut FilmcraftApp) -> Result<Value, String> {
         .or_else(|| layers.iter().rev().find(|l| is_text(l)))
         .ok_or("the graphic has no text layer")?;
     let (clip, layer) = (list["clip"].as_u64().unwrap_or(0), pick["layer"].as_u64().unwrap_or(0) as usize);
-    let len = pick["text"].as_str().map_or(0, str::len);
+    let len = pick["text"].as_str().map_or(0, |text| text.chars().count());
     app.session.execute("graphics.selectLayer", json!({"clip": clip, "layers": [layer]})).map_err(|e| e.to_string())?;
     // like Premiere, the whole text is selected so typing replaces it
-    app.restart_ime_target();
-    app.ui.gfx_edit = Some(crate::state::GfxEdit { clip, layer, caret: len, anchor: 0, ..Default::default() });
+    crate::panels::graphics::session::start(app, clip, layer, TextSelection::new(0, len));
     app.show_panel(PanelKind::Program);
     Ok(json!({"clip": clip, "layer": layer}))
 }
 
-// ------------------------------------------------------------------ Project panel
-
-/// Items as the Project panel lists them (its shown tab, in display order).
-fn panel_items(app: &FilmcraftApp) -> Vec<filmcraft_project::ItemId> {
-    crate::panels::project::visible_items(app, crate::panels::project::shown_inst(app))
-}
-
-fn project_panel(app: &mut FilmcraftApp, op: &str) -> Result<Value, String> {
-    match op {
-        "viewList" | "viewIcon" | "toggleView" => {
-            let inst = crate::panels::project::shown_inst(app);
-            let cur = crate::panels::project::view_of(app, inst).mode;
-            let mode = match op {
-                "viewList" => ViewMode::List,
-                "viewIcon" => ViewMode::Icon,
-                _ if cur == ViewMode::List => ViewMode::Icon,
-                _ => ViewMode::List,
-            };
-            let mut acts = Vec::new();
-            crate::panels::project::set_mode(app, inst, mode, &mut acts);
-            for (c, p) in acts {
-                app.session.execute(&c, p).map_err(|e| e.to_string())?;
-            }
-            return Ok(json!({"view": mode}));
-        }
-        "hoverScrub" => {
-            let on = !app.session.prefs.project_panel.hover_scrub;
-            app.session.execute("project.view.set", json!({"hoverScrub": on})).map_err(|e| e.to_string())?;
-            return Ok(json!({"hoverScrub": on}));
-        }
-        "thumbnailLarger" | "thumbnailSmaller" => {
-            let f = if op == "thumbnailLarger" { 1.25 } else { 0.8 };
-            let inst = crate::panels::project::shown_inst(app);
-            let v = crate::panels::project::view_of(app, inst);
-            let size = (v.icon_size * f).clamp(48.0, 400.0);
-            match inst {
-                crate::panels::project::Inst::Main => {
-                    app.session.execute("project.view.set", json!({"iconSize": size})).map_err(|e| e.to_string())?;
-                }
-                crate::panels::project::Inst::Tab(k) => app.ui.project_panel.tabs[k].icon_size = size,
-            }
-            return Ok(json!({"iconSize": size}));
-        }
-        _ => {}
-    }
-    let items = panel_items(app);
-    if items.is_empty() {
-        return Ok(json!({"items": []}));
-    }
-    let sel = app.session.state.project_selection.clone();
-    let last = sel.last().and_then(|s| items.iter().position(|i| i == s));
-    let icon = crate::panels::project::view_of(app, crate::panels::project::shown_inst(app)).mode != ViewMode::List;
-    let cols = if icon { app.ui.keys.icon_columns.max(1) as i64 } else { 1 };
-    let page = 10i64;
-    let n = items.len() as i64;
-    let (step, extend): (Option<i64>, bool) = match op {
-        "moveUp" => (Some(-cols), false),
-        "moveDown" => (Some(cols), false),
-        "moveLeft" => (Some(if icon { -1 } else { 0 }), false),
-        "moveRight" => (Some(if icon { 1 } else { 0 }), false),
-        "movePageUp" => (Some(-page * cols), false),
-        "movePageDown" => (Some(page * cols), false),
-        "extendUp" => (Some(-cols), true),
-        "extendDown" => (Some(cols), true),
-        "extendLeft" => (Some(if icon { -1 } else { 0 }), true),
-        "extendRight" => (Some(if icon { 1 } else { 0 }), true),
-        "moveHome" | "moveEnd" => (None, false),
-        _ => return Err(format!("unknown Project panel command `{op}`")),
-    };
-    let target = match (step, last) {
-        (None, _) => {
-            if op == "moveHome" {
-                0
-            } else {
-                n - 1
-            }
-        }
-        (Some(d), Some(i)) => (i as i64 + d).clamp(0, n - 1),
-        (Some(d), None) => {
-            if d < 0 {
-                n - 1
-            } else {
-                0
-            }
-        }
-    } as usize;
-    let mut new_sel: Vec<filmcraft_project::ItemId> = if extend {
-        let anchor = sel.first().and_then(|s| items.iter().position(|i| i == s)).unwrap_or(target);
-        let (a, b) = (anchor.min(target), anchor.max(target));
-        let mut v: Vec<_> = items[a..=b].to_vec();
-        // keep the anchor first and the moving end last
-        if target < anchor {
-            v.reverse();
-        }
-        v
-    } else {
-        vec![items[target]]
-    };
-    new_sel.dedup();
-    let ids: Vec<u64> = new_sel.iter().map(|i| i.0).collect();
-    app.session.execute("project.select", json!({"items": ids})).map_err(|e| e.to_string())?;
-    Ok(json!({"items": ids}))
-}
 
 // ------------------------------------------------------------------ Text panel (transcript)
 
@@ -512,16 +397,16 @@ fn text_panel(app: &mut FilmcraftApp, op: &str) -> Result<Value, String> {
             _ => Ok(Value::Null),
         };
     }
-    let words = filmcraft_engine::transcript::sequence_words(&app.session);
+    let content = app.transcript_cache.content(&app.session);
+    let (words, paras) = (&content.words, &content.paragraphs);
     if words.is_empty() {
         return Err("the sequence has no transcript".into());
     }
     let n = words.len();
-    let paras = filmcraft_edit::transcript::paragraphs(&words, filmcraft_time::Tick::from_seconds_f64(1.5));
     let para_of = |i: usize| paras.iter().position(|p| p.contains(&i)).unwrap_or(0);
     // a selection left over from a longer transcript (e.g. after `transcript.extract` over the control channel) counts as none, as when drawing
     let (anchor, cur) = app.ui.transcript_sel.filter(|(a, b)| *a < n && *b < n).unwrap_or_else(|| {
-        let i = filmcraft_edit::transcript::word_at(&words, app.session.playhead()).unwrap_or(0);
+        let i = filmcraft_edit::transcript::word_at(words, app.session.playhead()).unwrap_or(0);
         (i, i)
     });
     let line = |i: usize, d: i64| -> usize {
