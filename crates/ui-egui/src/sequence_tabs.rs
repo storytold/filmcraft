@@ -54,12 +54,6 @@ fn move_tabs(app: &mut FilmcraftApp, documents: &[u64], before: Option<u64>) -> 
 /// Applies the events the sequence tabs reported.
 pub fn apply(app: &mut FilmcraftApp, ctx: &egui::Context, events: Vec<DocumentTabsEvent<u64>>) {
     for event in events {
-        eprintln!("DIAG a_tab_dragged_past_its_neighbours_changes_places_with_them: {event:?}");
-        eprintln!(
-            "DIAG each_sequence_tab_keeps_its_own_zoom_scroll_and_track_heights: {event:?} active={:?} open={:?}",
-            app.session.state.active_sequence,
-            app.session.state.open_sequences
-        );
         let result = match event {
             DocumentTabsEvent::Selected(id) | DocumentTabsEvent::Picked(id) => show_sequence(app, id),
             DocumentTabsEvent::CloseRequested(id) => app.session.execute("sequence.close", json!({"item": id})).map_err(|error| error.to_string()),
