@@ -55,7 +55,7 @@ fn move_tabs(app: &mut FilmcraftApp, documents: &[u64], before: Option<u64>) -> 
 pub fn apply(app: &mut FilmcraftApp, ctx: &egui::Context, events: Vec<DocumentTabsEvent<u64>>) {
     for event in events {
         let result = match event {
-            DocumentTabsEvent::Selected(id) | DocumentTabsEvent::Picked(id) => show_sequence(app, id),
+            DocumentTabsEvent::Selected(id) | DocumentTabsEvent::Picked(id) | DocumentTabsEvent::DragStarted(id) => show_sequence(app, id),
             DocumentTabsEvent::CloseRequested(id) => app.session.execute("sequence.close", json!({"item": id})).map_err(|error| error.to_string()),
             DocumentTabsEvent::Reordered { documents, before, .. } => move_tabs(app, &documents, before),
             DocumentTabsEvent::ContextMenu(request) => {

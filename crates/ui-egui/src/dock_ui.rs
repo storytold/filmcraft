@@ -352,9 +352,6 @@ impl FilmcraftApp {
         }
         let output = area.show(&mut child);
         let FilmPanels { seq_events, .. } = panels;
-        if std::thread::current().name().is_some_and(|n| n.contains("a_tab_dragged_past_its_neighbours_changes_places_with_them")) {
-            eprintln!("DIAG a_tab_dragged_past_its_neighbours_changes_places_with_them: events={seq_events:?}");
-        }
         self.dock_specs = specs;
         self.dock_windows = output.windows;
         if output.float_space.is_some() {
