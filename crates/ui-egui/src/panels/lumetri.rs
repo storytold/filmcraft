@@ -31,9 +31,10 @@ fn selected(app: &FilmcraftApp) -> Option<(ClipId, filmcraft_project::TrackItem)
 
 /// The Lumetri panel's menu rows.
 #[allow(dead_code)] // P3(effects-w14): ef.A9
+// owed by effects-w14: ef.A9 (the pilot app batch reaches it; effects-w14 writes the behaviour)
 pub(crate) fn panel_rows(app: &FilmcraftApp) -> Vec<craft_ui::menu::PanelRow> {
     let _ = app;
-    todo!("ef.A9")
+    Vec::new()
 }
 
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
