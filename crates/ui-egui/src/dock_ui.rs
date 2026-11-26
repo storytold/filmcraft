@@ -467,23 +467,25 @@ impl FilmPanels<'_> {
         self.app.ui.dock.floating.iter().position(|window| window.contains(panel))
     }
 
-    /// The Timeline's rows: what the sequence and the track display offer.
+    /// The Timeline's rows: what the sequence and the track display offer, each keyed
+    /// `panel.menu.Timeline.<part>`.
     fn timeline_rows(&self) -> Vec<PanelRow> {
+        let row = |part: &str, command: &str| PanelRow::keyed(part, PanelRow::Command(command.into()));
         let mut rows = vec![
             PanelRow::Separator,
-            PanelRow::Command("sequence.revealInProject".into()),
-            PanelRow::Command("timeline.videoThumbnails".into()),
-            PanelRow::Command("timeline.audioWaveforms".into()),
-            PanelRow::Command("timeline.videoNames".into()),
-            PanelRow::Command("timeline.audioNames".into()),
-            PanelRow::Command("sequence.workAreaBar".into()),
+            row("revealSequence", "sequence.revealInProject"),
+            row("videoThumbnails", "timeline.videoThumbnails"),
+            row("audioWaveforms", "timeline.audioWaveforms"),
+            row("videoNames", "timeline.videoNames"),
+            row("audioNames", "timeline.audioNames"),
+            row("workAreaBar", "sequence.workAreaBar"),
         ];
         // The Timeline's tabs are its open sequences: Close Panel closes the active one and keeps the
         // panel (Premiere's wording and behaviour).
         if self.app.session.state.active_sequence.is_some() {
             rows.push(PanelRow::Separator);
-            rows.push(PanelRow::Command("sequence.close".into()));
-            rows.push(PanelRow::Command("sequence.closeOthers".into()));
+            rows.push(row("close", "sequence.close"));
+            rows.push(row("closeOthers", "sequence.closeOthers"));
         }
         rows
     }
