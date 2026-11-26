@@ -1,11 +1,14 @@
 # Spanish (es) catalog. Columns, separated by a TAB:  context <TAB> source <TAB> translation
 #
 #   context  empty          a plain UI string; `source` is the English text in the code (`tl!("…")`,
-#                           a menu label, or a name the UI translates with `i18n::t`)
-#            anything else  a disambiguating context passed to `tr_ctx` (one English word that
-#                           needs two Spanish translations)
-#   escapes  \n  \t  \\  inside a column. `{name}` placeholders must appear in both columns;
-#            translators may reorder them. A trailing "…" (dialog commands) is kept.
+#                           a menu label, or a name the UI translates with `I18N.t`)
+#            anything else  a disambiguating context passed to `I18N.tc` (one English word that
+#                           needs two Spanish translations); a context starting with @ is
+#                           reserved by craft-i18n (@id, @msg, @plural, @msgplural)
+#   escapes  \n  \t  \\  inside a column; any other backslash is refused. `{name}` placeholders
+#            must appear in both columns; translators may reorder them. A trailing "…" (dialog
+#            commands) is kept. A row breaking a rule, or repeating a context and source, is
+#            skipped and shows in English; `catalogs_are_well_formed` lists them.
 #   lines starting with # and blank lines are ignored.
 #
 # Clean-room: every entry was written from the plain meaning of the English text using ordinary

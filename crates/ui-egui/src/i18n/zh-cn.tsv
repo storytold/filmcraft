@@ -1,8 +1,8 @@
 # Chinese (zh-CN) catalog. Columns, separated by a TAB:  context <TAB> source <TAB> translation
 #
-#   context  空          普通界面字符串；`source` 是代码中的英文文本（`tl!("…")`、`i18n::t` 翻译的
+#   context  空          普通界面字符串；`source` 是代码中的英文文本（`tl!("…")`、`I18N.t` 翻译的
 #                         菜单标签或名称）。译文为简体中文。
-#           其它        传给 `tr_ctx` 的消歧上下文（一个需要两种译法的英文词）。
+#           其它        传给 `I18N.tc` 的消歧上下文（一个需要两种译法的英文词）；以 @ 开头的上下文由 craft-i18n 保留。
 #   转义    列内使用 \n \t \\。`{name}` 等占位符须同时出现在原文与译文中，可按需调整顺序。
 #            以 # 开头的行和空行会被忽略。
 #

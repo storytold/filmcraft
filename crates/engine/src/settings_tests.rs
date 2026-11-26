@@ -1255,3 +1255,29 @@ fn selection_follows_playhead_is_in_the_settings_registry() {
     assert!(matches!(f.kind, Kind::Bool));
     assert_eq!(settings::field("timeline.selectionFollowsPlayhead").map(|f| f.key), Some("timeline.selectionFollowsPlayhead"));
 }
+
+/// The saved suite theme selection rides the preferences file whole: a file from before it loads
+/// with none (and keeps the old appearance values that seed the store), a written selection comes
+/// back as written, and a later write the way the interface makes it (assign, then save) replaces it.
+#[test]
+fn a_saved_suite_selection_round_trips_and_older_files_load() {
+    let dir = tmp_dir("prefs-last-suite");
+    let path = dir.join("preferences.json");
+    std::fs::write(&path, json!({"version": 2, "appearance": {"colorTheme": "dark"}}).to_string()).unwrap();
+    let older = Preferences::load(&path);
+    assert_eq!(older.appearance.last_suite, Value::Null, "a file without the key has no saved selection");
+    assert_eq!(older.appearance.dark_theme, "dark", "and keeps the values that seed the store");
+
+    let mut prefs = Preferences::default();
+    let first = json!({"theme": "studio", "mode": "dark", "accent": [47, 107, 223, 255]});
+    prefs.appearance.last_suite = first.clone();
+    prefs.save(&path).unwrap();
+    let mut loaded = Preferences::load(&path);
+    assert_eq!(loaded.appearance.last_suite, first, "a written selection loads as written");
+
+    let second = json!({"theme": "pro", "mode": "light", "contrast": "high"});
+    loaded.appearance.last_suite = second.clone();
+    loaded.save(&path).unwrap();
+    assert_eq!(Preferences::load(&path).appearance.last_suite, second, "a later write replaces the first");
+    let _ = std::fs::remove_dir_all(&dir);
+}
