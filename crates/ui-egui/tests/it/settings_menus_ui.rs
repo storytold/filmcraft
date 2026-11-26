@@ -28,7 +28,12 @@ fn the_timeline_settings_menu_stays_open_while_options_are_toggled() {
     d.frames(2);
     assert!(d.has("timeline.settings.showThumbnails"), "still open after a second toggle");
     // a click outside closes it
-    d.ok("ui.click", json!({"id": "timeline.ruler", "fx": 0.9, "fy": 0.5}));
+    let elements = d.ok("ui.elements", json!({"prefix": "timeline.ruler"}));
+    let ruler = elements.as_array().unwrap().iter().find(|element| element["id"] == "timeline.ruler").expect("ruler is visible");
+    let rect = ruler["rect"].as_array().unwrap();
+    let x = rect[0].as_f64().unwrap() + 0.9 * rect[2].as_f64().unwrap();
+    let y = rect[1].as_f64().unwrap() + 0.5 * rect[3].as_f64().unwrap();
+    d.ok("ui.click", json!({"x": x, "y": y}));
     d.frames(3);
     assert!(!d.has("timeline.settings.showThumbnails"), "a click away closes it");
 }

@@ -366,6 +366,7 @@ pub struct FilmcraftApp {
     pub(crate) dock_specs: craft::ui::contract::Tracked<dock_ui::FilmSpecs>,
     /// The OS windows the floating windows showed in last pass, by a panel of each.
     pub(crate) dock_windows: Vec<(PanelKind, egui::ViewportId)>,
+    pub(crate) dock_id: Option<egui::Id>,
     /// Where the dock area floated panels last pass, for docking commands run outside it.
     pub(crate) dock_float_space: Option<craft::ui::docking::FloatSpace<PanelKind>>,
     /// The panel the app brought forward since the last dock pass (the last applied Activate): the

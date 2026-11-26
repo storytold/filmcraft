@@ -353,6 +353,7 @@ impl FilmcraftApp {
         let output = area.show(&mut child);
         let FilmPanels { seq_events, .. } = panels;
         self.dock_specs = specs;
+        self.dock_id = Some(output.response.id);
         self.dock_windows = output.windows;
         if output.float_space.is_some() {
             self.dock_float_space = output.float_space;

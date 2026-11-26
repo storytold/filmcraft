@@ -31,43 +31,6 @@ pub fn demo_session() -> Session {
     session
 }
 
-thread_local! {
-    /// DIAG: the test whose thread prints the rerun log, and how many backtraces it printed.
-    static DIAG_RERUN: std::cell::Cell<(Option<&'static str>, usize)> = const { std::cell::Cell::new((None, 0)) };
-}
-
-/// DIAG: prints the framework's rerun log (`craft_ui::rerun`) of this thread as `DIAG <test>:` lines, with a
-/// backtrace of the first two kept-transcript changes.
-pub fn diag_rerun_log(test: &'static str) {
-    struct RerunLog;
-    impl log::Log for RerunLog {
-        fn enabled(&self, metadata: &log::Metadata) -> bool {
-            metadata.target() == "craft_ui::rerun" && DIAG_RERUN.with(|d| d.get().0.is_some())
-        }
-        fn log(&self, record: &log::Record) {
-            let (Some(test), traced) = DIAG_RERUN.with(std::cell::Cell::get) else { return };
-            if record.metadata().target() != "craft_ui::rerun" {
-                return;
-            }
-            let text = record.args().to_string();
-            let tail: String = text.chars().rev().take(420).collect::<Vec<_>>().into_iter().rev().collect();
-            eprintln!("DIAG {test}: rerun log tail: {tail}");
-            if text.starts_with("a kept transcript changed") && traced < 2 {
-                DIAG_RERUN.with(|d| d.set((Some(test), traced + 1)));
-                let trace = std::backtrace::Backtrace::force_capture().to_string();
-                for line in trace.lines().filter(|line| line.contains("filmcraft") || line.contains("craft_")).take(30) {
-                    eprintln!("DIAG {test}: trace: {}", line.trim());
-                }
-            }
-        }
-        fn flush(&self) {}
-    }
-    static RERUN_LOG: RerunLog = RerunLog;
-    DIAG_RERUN.with(|d| d.set((Some(test), 0)));
-    let _ = log::set_logger(&RERUN_LOG);
-    log::set_max_level(log::LevelFilter::Debug);
-}
-
 /// The usual harness: a 1600×980 window that may take up to 10 000 steps to settle.
 pub fn builder() -> HarnessBuilder<FilmcraftApp> {
     Harness::builder().with_size(egui::vec2(1600.0, 980.0)).with_max_steps(10_000)

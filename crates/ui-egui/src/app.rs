@@ -95,6 +95,7 @@ impl FilmcraftApp {
             dock_live: Arc::new(dock::Workspace::new(dock::Layout::default())),
             dock_specs: craft::ui::contract::Tracked::new(dock_ui::FilmSpecs::default()),
             dock_windows: Vec::new(),
+            dock_id: None,
             dock_float_space: None,
             dock_focus: None,
             dock_focus_pass: None,
