@@ -57,8 +57,7 @@ pub fn apply(app: &mut FilmcraftApp, ctx: &egui::Context, events: Vec<DocumentTa
         if std::thread::current().name().is_some_and(|n| n.contains("each_sequence_tab")) {
             eprintln!(
                 "DIAG each_sequence_tab_keeps_its_own_zoom_scroll_and_track_heights: {event:?} active={:?} open={:?}",
-                app.session.state.active_sequence,
-                app.session.state.open_sequences
+                app.session.state.active_sequence, app.session.state.open_sequences
             );
         }
         let result = match event {
