@@ -99,7 +99,8 @@ pub(crate) fn hit_json(app: &FilmcraftApp, ctx: &egui::Context, pos: Pos2, mods:
 /// Screen point of a clip (centre, or its in/out edge).
 pub(crate) fn locate(app: &FilmcraftApp, clip: u64, edge: Option<&str>) -> Option<(f32, f32)> {
     let axis = app.tl.axis.as_ref()?;
-    let inset = app.tl.zones.as_ref()?.edge / 2.0;
+    // 2 points inside the edge, as production answered
+    let inset = 2.0;
     let seq = app.session.active_sequence()?;
     let (tid, it) = seq.find_item(ClipId(clip))?;
     let row = app.tl.rows.iter().find(|r| r.track.0 == tid.0)?;
