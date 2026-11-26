@@ -29,6 +29,12 @@ craft = { workspace = true, features = [
     "text",
     "audio",
 ] }
+# owed by audio-w7, audio-w9, audio-w12, dialogs-w3, effects-w14, export-w5, graphics-w4, monitors-w10, panels-w9, project-w4, project-w6, project-w7 (and the restored theme.rs, rtl.rs): direct `craft_ui::` paths; remove when its readers migrate
+craft-ui = { workspace = true }
+# owed by effects-w9, export-w3, audio-w13, dialogs-w11, project-w9: direct `craft_behavior::` paths; remove when its readers migrate
+craft-behavior = { workspace = true }
+# owed by project-w4: direct `craft_theme::` paths (panels/labels.rs); remove when its readers migrate
+craft-theme = { workspace = true }
 filmcraft-time = { workspace = true }
 filmcraft-geom = { workspace = true }
 filmcraft-color = { workspace = true }
@@ -52,6 +58,10 @@ serde_json = { workspace = true }
 log = { workspace = true }
 rayon = { workspace = true }
 web-time = "1"
+# owed by dialogs-w3: crate::credits (egui_extras tables); remove when its readers migrate
+egui_extras = { workspace = true }
+# owed by panels-w7: crate::rtl (Unicode Bidirectional Algorithm for Arabic and Hebrew captions in reading order, MIT OR Apache-2.0); remove when its readers migrate
+unicode-bidi = "0.3.18"
 image ={ version = "0.25", default-features = false, features = ["png"] }
 
 # Thread/process CPU clocks for frame-job profiling (safe wrappers; see frames.rs).
