@@ -1,4 +1,7 @@
 {
+  "all": {
+    "size.hit.slop": 6
+  },
   "compact": {
     "typography.caption.size": 11,
     "typography.label.size": 12,
