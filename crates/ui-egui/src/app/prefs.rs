@@ -158,12 +158,10 @@ impl FilmcraftApp {
             v.fit_requested = false;
         };
         if self.timeline_view_of != Some(active) {
-            if std::thread::current().name().is_some_and(|n| n.contains("each_sequence_tab")) {
-                eprintln!(
-                    "DIAG each_sequence_tab_keeps_its_own_zoom_scroll_and_track_heights: switch {:?} -> {active:?} stored={stored:?} shown={shown:?}",
-                    self.timeline_view_of
-                );
-            }
+            eprintln!(
+                "DIAG each_sequence_tab_keeps_its_own_zoom_scroll_and_track_heights: switch {:?} -> {active:?} stored={stored:?} shown={shown:?}",
+                self.timeline_view_of
+            );
             self.timeline_view_of = Some(active);
             match stored.and_then(|s| s.checked()) {
                 Some(s) => {
