@@ -59,6 +59,7 @@ fn a_track_header_menu_adds_and_deletes_tracks() {
     let lock = d.expect_rect("timeline.track.V1.locked");
     let tracks = d.expect_rect("timeline.tracks");
     d.ok("ui.click", json!({"x": tracks[0] - 5.0, "y": lock[1] + lock[3] / 2.0, "button": "right"}));
+    eprintln!("DIAG a_track_header_menu_adds_and_deletes_tracks: tracks {tracks:?} lock {lock:?} v1 {:?} menu ids {:?}", d.element("timeline.track.V1"), d.ids("timeline.track.V1.menu"));
     assert!(d.has("timeline.track.V1.menu.deleteTracks"));
     d.ok("ui.key", json!({"key": "Escape"}));
     d.frames(2);
@@ -80,6 +81,7 @@ fn the_empty_part_of_the_header_column_offers_the_dialogs() {
     let top = d.expect_rect(&format!("timeline.track.V{n}.sourcePatch"));
     let (x, y) = (top[0] + 30.0, top[1] - 25.0);
     d.ok("ui.click", json!({"x": x, "y": y, "button": "right"}));
+    eprintln!("DIAG the_empty_part_of_the_header_column_offers_the_dialogs: click {x},{y} top {top:?} tracks {:?} v_n {:?} menu ids {:?}", d.element("timeline.tracks"), d.element(&format!("timeline.track.V{n}")), d.ids("timeline.track").into_iter().filter(|i| i.contains(".menu.")).collect::<Vec<_>>());
     assert!(d.has("timeline.tracks.menu.addTracks"), "Add Tracks… is offered");
     assert!(d.has("timeline.tracks.menu.deleteTracks"));
     assert!(!d.has(&format!("timeline.track.V{n}.menu.addTrack")), "not a track's menu");
