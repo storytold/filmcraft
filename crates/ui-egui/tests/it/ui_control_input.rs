@@ -159,8 +159,17 @@ fn valid_drag_steps_preserve_defaults_endpoints_and_release() {
             metadata.target() == "craft_ui::rerun" && std::thread::current().name().is_some_and(|name| name.contains("valid_drag_steps"))
         }
         fn log(&self, record: &log::Record) {
+            static TRACED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
             if self.enabled(record.metadata()) {
-                eprintln!("DIAG valid_drag_steps_preserve_defaults_endpoints_and_release: rerun log: {}", record.args());
+                let text = record.args().to_string();
+                let tail: String = text.chars().rev().take(240).collect::<Vec<_>>().into_iter().rev().collect();
+                eprintln!("DIAG valid_drag_steps_preserve_defaults_endpoints_and_release: rerun log tail: {tail}");
+                if text.starts_with("a kept transcript changed") && TRACED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 2 {
+                    let trace = std::backtrace::Backtrace::force_capture().to_string();
+                    for line in trace.lines().filter(|line| line.contains("filmcraft") || line.contains("craft_")).take(60) {
+                        eprintln!("DIAG valid_drag_steps_preserve_defaults_endpoints_and_release: trace: {}", line.trim());
+                    }
+                }
             }
         }
         fn flush(&self) {}
