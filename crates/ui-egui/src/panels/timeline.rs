@@ -151,6 +151,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         (split.video_in, split.video_out) = (seq.split.video_in, seq.split.video_out);
         (split.audio_in, split.audio_out) = (seq.split.audio_in, seq.split.audio_out);
         let nest_on = !shared.session.state.sequences_as_clips;
+        // A sequence with no saved view is fitted when it is first shown.
+        let fit = tv.fit_requested;
         // PLAN: assumed `craft::ui::runtime::env::with_env` is the public path of the framework's env scope
         let output = craft::ui::runtime::env::with_env(
             ui,
@@ -160,6 +162,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             |ui| {
                 let timeline = Timeline::new(tl!("Timeline"), &mut model)
                     .automation_key("timeline")
+                    .fit(fit)
                     .tool(timeline_tool(shared.ui.tool))
                     .snap(shared.session.state.snapping)
                     .linked_selection(shared.session.state.linked_selection)
@@ -191,6 +194,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
 
     let response = output.response;
     if output.axis.is_some() {
+        app.ui.timeline.fit_requested = false;
         app.tl.rows = output.rows;
         app.tl.axis = output.axis;
         app.tl.zones = Some(output.zones);
