@@ -5,13 +5,13 @@
 use crate::FilmcraftApp;
 
 /// Open the Add Tracks dialog.
+// owed by dialogs-w4: dg.A4 (the pilot app batch reaches it; dialogs-w4 writes the behaviour)
 pub(crate) fn open_add(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let _ = (app, ctx);
-    todo!("dg.A4")
 }
 
 /// Open the Delete Tracks dialog.
+// owed by dialogs-w4: dg.A4 (the pilot app batch reaches it; dialogs-w4 writes the behaviour)
 pub(crate) fn open_delete(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let _ = (app, ctx);
-    todo!("dg.A4")
 }
