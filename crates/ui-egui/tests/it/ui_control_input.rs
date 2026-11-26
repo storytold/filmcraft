@@ -151,35 +151,7 @@ fn drag_steps_above_limit_are_rejected() {
 /// the two-step least a smaller count is raised to.
 #[test]
 fn valid_drag_steps_preserve_defaults_endpoints_and_release() {
-    // DIAG: the framework's rerun log (`craft_ui::rerun`) names each pass that asks for a discard and the
-    // site that asked, for this test's thread only.
-    struct RerunLog;
-    impl log::Log for RerunLog {
-        fn enabled(&self, metadata: &log::Metadata) -> bool {
-            metadata.target() == "craft_ui::rerun" && std::thread::current().name().is_some_and(|name| name.contains("valid_drag_steps"))
-        }
-        fn log(&self, record: &log::Record) {
-            static TRACED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-            if self.enabled(record.metadata()) {
-                let text = record.args().to_string();
-                let tail: String = text.chars().rev().take(240).collect::<Vec<_>>().into_iter().rev().collect();
-                eprintln!("DIAG valid_drag_steps_preserve_defaults_endpoints_and_release: rerun log tail: {tail}");
-                if text.starts_with("a kept transcript changed") && TRACED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 2 {
-                    let trace = std::backtrace::Backtrace::force_capture().to_string();
-                    for line in trace.lines().filter(|line| line.contains("filmcraft") || line.contains("craft_")).take(60) {
-                        eprintln!("DIAG valid_drag_steps_preserve_defaults_endpoints_and_release: trace: {}", line.trim());
-                    }
-                }
-            }
-        }
-        fn flush(&self) {}
-    }
-    static RERUN_LOG: RerunLog = RerunLog;
-    if log::set_logger(&RERUN_LOG).is_ok() {
-        log::set_max_level(log::LevelFilter::Debug);
-    } else {
-        eprintln!("DIAG valid_drag_steps_preserve_defaults_endpoints_and_release: another logger is installed");
-    }
+    crate::support::diag_rerun_log("valid_drag_steps_preserve_defaults_endpoints_and_release");
     let (from, to) = (pos2(300.0, 200.0), pos2(380.0, 240.0));
     let mut moved_through = Vec::new();
     for (steps, at_most) in [(None, 12), (Some(Value::Null), 12), (Some(json!(1)), 2)] {
