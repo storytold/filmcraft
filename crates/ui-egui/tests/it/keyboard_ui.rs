@@ -153,6 +153,12 @@ fn maximize_under_cursor_ignores_native_window_rects() {
     d.frames(4);
     let elements = d.ok("ui.elements", json!({"prefix": "panel."}));
     let elements = elements.as_array().unwrap();
+    eprintln!(
+        "DIAG maximize_under_cursor_ignores_native_window_rects: ids {:?} in dock {} status {:?}",
+        elements.iter().map(|e| e["id"].as_str().unwrap_or("?")).collect::<Vec<_>>(),
+        d.app().ui.dock.contains(&PanelKind::Info),
+        d.app().ui.status
+    );
     let rect = |e: &Value| {
         let r: Vec<f32> = e["rect"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap() as f32).collect();
         egui::Rect::from_min_size(egui::pos2(r[0], r[1]), egui::vec2(r[2], r[3]))
@@ -305,6 +311,12 @@ fn alt_click_isolates_already_selected_linked_clip_before_delete() {
         assert_eq!(d.app().session.state.selection, vec![selected], "Alt-click isolates the already-selected side");
         assert!(d.app().session.state.linked_selection, "the global Linked Selection toggle stays on");
         d.key("Delete");
+        eprintln!(
+            "DIAG alt_click_isolates_already_selected_linked_clip_before_delete: audio {audio} status {:?} focused {:?} selection {:?}",
+            d.app().ui.status,
+            d.app().ui.focused,
+            d.app().session.state.selection
+        );
         let q = d.app().session.active_sequence().unwrap();
         assert!(q.find_item(selected).is_none());
         assert!(q.find_item(partner).is_some(), "Delete keeps the unselected linked partner");
