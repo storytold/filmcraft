@@ -466,10 +466,16 @@ fn assert_restart_keeps(app: &App, code: &str) {
 /// The language rows of the built menu bar: (command id, label, checked).
 fn language_rows(app: &App) -> Vec<(String, String, Option<bool>)> {
     let bar = crate::menu_model::build(app);
+    // The framework's Language submenu runs `app.language` with `{lang: code}`; the rows are named by the
+    // command id each language has kept for scripts and saved shortcuts. The Automatic row is not a language.
     bar.items()
         .into_iter()
-        .filter(|it| it.command.id.starts_with("app.language."))
-        .map(|it| (it.command.id.to_string(), it.label.clone(), it.kind.checked()))
+        .filter(|it| it.command.id == "app.language")
+        .filter_map(|it| {
+            let code = it.command.params["lang"].as_str()?;
+            let (id, _) = crate::menus::LANGUAGE_IDS.iter().find(|(_, c)| *c == code)?;
+            Some((id.to_string(), it.label.clone(), it.kind.checked()))
+        })
         .collect()
 }
 

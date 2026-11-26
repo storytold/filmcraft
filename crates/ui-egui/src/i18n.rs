@@ -216,7 +216,7 @@ pub enum Language {
     It,
     /// Bosnian, Latin script (Ijekavian); `bs-Cyrl` locales use it too.
     Bs,
-    /// Korean; Hangul needs an installed system font ([`korean_font_available`]).
+    /// Korean; Hangul needs an installed system font (`appearance::covers_language`).
     Ko,
     /// Czech; Latin with háčky and čárky, covered by the bundled fonts.
     Cs,
