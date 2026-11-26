@@ -53,7 +53,7 @@ impl Driver {
         let (tx, rx) = channel();
         let fill = Arc::new(Mutex::new(None));
         let starts = Arc::new(AtomicUsize::new(0));
-        let mut app = FilmcraftApp::new(session).with_control(rx);
+        let mut app = FilmcraftApp::new(session, &egui::Context::default()).with_control(rx);
         app.audio = Some(Box::new(Out { fill: fill.clone(), starts: starts.clone() }));
         let harness = build(builder(), app);
         start(Driver { harness, tx, fill, starts })

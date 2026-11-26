@@ -11,7 +11,7 @@ use serde_json::json;
 fn app(item: u64) -> FilmcraftApp {
     let mut session = demo_session();
     session.execute("source.open", json!({"item":item})).unwrap();
-    FilmcraftApp::new(session)
+    FilmcraftApp::new(session, &egui::Context::default())
 }
 
 #[test]
@@ -82,7 +82,7 @@ fn space_targets_the_focused_monitor_and_output_is_exclusive() {
 
 #[test]
 fn empty_source_returns_a_useful_error() {
-    let mut app = FilmcraftApp::new(Session::default());
+    let mut app = FilmcraftApp::new(Session::default(), &egui::Context::default());
     assert!(app.play_source().unwrap_err().contains("Source monitor"));
     assert!(!app.source_playback.clock.playing);
 }
@@ -268,7 +268,7 @@ fn sequence_in_source(prepare: impl FnOnce(&mut Session)) -> (FilmcraftApp, Arc<
     let seq = session.state.active_sequence.expect("a sequence").0;
     session.execute("source.open", json!({"item": seq})).unwrap();
     let fill = Arc::new(Mutex::new(None));
-    let mut app = FilmcraftApp::new(session);
+    let mut app = FilmcraftApp::new(session, &egui::Context::default());
     app.audio = Some(Box::new(Out { frames: Arc::new(AtomicU64::new(0)), fill: fill.clone(), stalled: false }));
     (app, fill)
 }

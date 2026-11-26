@@ -21,7 +21,7 @@ impl Driver {
     fn demo_with_step_dt(step_dt: Option<f32>) -> Self {
         let session = demo_session();
         let (tx, rx) = channel();
-        let app = FilmcraftApp::new(session).with_control(rx);
+        let app = FilmcraftApp::new(session, &egui::Context::default()).with_control(rx);
         let mut b = builder();
         if let Some(dt) = step_dt {
             b = b.with_step_dt(dt);

@@ -19,7 +19,7 @@ impl Driver {
     fn new() -> Self {
         let s = demo_session();
         let (tx, rx) = channel();
-        let mut app = FilmcraftApp::new(s).with_control(rx);
+        let mut app = FilmcraftApp::new(s, &egui::Context::default()).with_control(rx);
         // never hand paths to the real OS opener from a test
         app.hooks.open_path = Some(Box::new(|_, _| Ok(())));
         let harness = build(builder(), app);

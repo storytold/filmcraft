@@ -510,7 +510,7 @@ mod tests {
 
     #[test]
     fn a_build_without_the_feature_does_not_offer_the_natural_voice_download() {
-        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default());
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default());
         let ctx = egui::Context::default();
         crate::theme::install(&ctx, &app.tokens);
         // A natural voice in the draft must not surface a download the build cannot perform (#2318).

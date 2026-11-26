@@ -295,7 +295,7 @@ fn link_media_large_lists_and_long_paths_keep_actions_on_screen() {
             s.offline.missing.push(id);
         }
         s.project = Arc::new(p);
-        let mut app = FilmcraftApp::new(s);
+        let mut app = FilmcraftApp::new(s, &egui::Context::default());
         app.ui.link_media = Some(Default::default());
         let mut builder = Harness::builder().with_size(egui::vec2(width, height)).with_max_steps(10_000);
         let snapshots = std::env::var_os("FILMCRAFT_UI_SNAPSHOT_DIR").map(PathBuf::from);

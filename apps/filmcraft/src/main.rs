@@ -554,7 +554,7 @@ fn app_creator(
                 Err(e) => log::error!("recovery failed: {e}"),
             }
         }
-        let mut app = FilmcraftApp::new(session);
+        let mut app = FilmcraftApp::new(session, &cc.egui_ctx);
         app.set_startup_update_check(session_notice.is_none());
         if let Some(health) = session_notice {
             // Updated by ArtCraft Launcher, never by the stable updater.

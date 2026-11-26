@@ -24,7 +24,7 @@ impl Driver {
         let (menu, inbox) = channel();
         let sent: Rc<RefCell<Vec<MenuItem>>> = Rc::default();
         let sink = sent.clone();
-        let mut app = FilmcraftApp::new(s).with_control(rx);
+        let mut app = FilmcraftApp::new(s, &egui::Context::default()).with_control(rx);
         app.command_inbox = Some(inbox);
         app.hooks.menu_changed = Some(Box::new(move |items: &[MenuItem]| *sink.borrow_mut() = items.to_vec()));
         let harness = build(builder(), app);

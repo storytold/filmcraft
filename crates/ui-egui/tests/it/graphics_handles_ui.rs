@@ -34,7 +34,7 @@ impl Driver {
     fn new_with(configure: impl FnOnce(&mut FilmcraftApp)) -> Self {
         let s = demo_session();
         let (tx, rx) = channel();
-        let mut app = FilmcraftApp::new(s).with_control(rx);
+        let mut app = FilmcraftApp::new(s, &egui::Context::default()).with_control(rx);
         configure(&mut app);
         let harness = with_shots(builder().with_step_dt(1.0 / 60.0)).build_eframe(move |cc| {
             filmcraft_ui_egui::framework::install_headless(&cc.egui_ctx);

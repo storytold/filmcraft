@@ -244,7 +244,7 @@ mod tests {
     /// changes prompt, instead of the predefined Quit item's `terminate:`.
     #[test]
     fn quit_item_runs_the_app_quit_command_on_cmd_q() {
-        let app = FilmcraftApp::new(Session::default());
+        let app = FilmcraftApp::new(Session::default(), &egui::Context::default());
         let (id, accelerator) = quit_item(&app);
         assert_eq!(id, "app.quit");
         assert_eq!(accelerator, accel("Cmd+Q"));
