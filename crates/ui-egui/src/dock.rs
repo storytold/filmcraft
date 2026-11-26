@@ -5,9 +5,9 @@
 use egui::{Rect, pos2, vec2};
 use serde::{Deserialize, Serialize};
 
-use craft_behavior::dock::SplitSize;
-use craft_behavior::dock::{Action, Floating, NamedWorkspace, Node, WorkspaceEdits, WorkspaceSet};
-use craft_behavior::flow::Axis;
+use craft::behavior::dock::SplitSize;
+use craft::behavior::dock::{Action, Floating, NamedWorkspace, Node, WorkspaceEdits, WorkspaceSet};
+use craft::behavior::flow::Axis;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum PanelKind {
@@ -145,9 +145,9 @@ impl PanelKind {
 }
 
 /// A FilmCraft panel arrangement: craft-ui's frame tree and floating windows.
-pub type Layout = craft_behavior::dock::Layout<PanelKind>;
+pub type Layout = craft::behavior::dock::Layout<PanelKind>;
 /// What a saved workspace stores: its layout, closed panels and lock.
-pub type Workspace = craft_behavior::dock::Workspace<PanelKind>;
+pub type Workspace = craft::behavior::dock::Workspace<PanelKind>;
 
 /// The rect saved as `[x, y, width, height]`.
 pub fn rect_of([x, y, width, height]: [f32; 4]) -> Rect {
@@ -801,7 +801,7 @@ pub trait LayoutExt {
 
 impl LayoutExt for Layout {
     fn is_visible(&self, panel: PanelKind) -> bool {
-        self.panel_state(&panel) == craft_behavior::dock::PanelState::Front
+        self.panel_state(&panel) == craft::behavior::dock::PanelState::Front
     }
 
     fn is_docked(&self, panel: PanelKind) -> bool {

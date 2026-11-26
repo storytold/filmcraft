@@ -5,11 +5,11 @@ use serde_json::Value;
 use crate::FilmcraftApp;
 
 #[cfg(not(target_arch = "wasm32"))]
-use craft_ui::dialog::DialogHost;
+use craft::ui::dialog::DialogHost;
 #[cfg(not(target_arch = "wasm32"))]
-use craft_update::stack_dialogs::{CheckChoice, UpdateCheckDialog};
+use craft::update::stack_dialogs::{CheckChoice, UpdateCheckDialog};
 #[cfg(not(target_arch = "wasm32"))]
-use craft_update::updater::{Action, Status, Updater};
+use craft::update::updater::{Action, Status, Updater};
 
 pub(crate) struct Runtime {
     #[cfg(not(target_arch = "wasm32"))]
@@ -51,9 +51,9 @@ pub(crate) fn set_status(app: &mut crate::FilmcraftApp, v: &Value) -> Result<(),
         let text = |value: &Value, key: &str| value.get(key).and_then(Value::as_str).map(str::to_string);
         if let Some(available) = v.get("available") {
             let version = text(available, "version").ok_or("`updater.available` needs `version`")?;
-            let release = craft_update::Release {
+            let release = craft::update::Release {
                 tag: text(available, "tag").unwrap_or_else(|| format!("v{version}")),
-                version: craft_update::parse_version(&version),
+                version: craft::update::parse_version(&version),
                 name: text(available, "name").unwrap_or_else(|| format!("FilmCraft {version}")),
                 html_url: text(available, "url").unwrap_or_default(),
                 ..Default::default()
@@ -239,7 +239,7 @@ fn result_window_open(open: bool, status: &Status, check_requested: bool) -> boo
 /// status, or closes it once it should not.
 #[cfg(not(target_arch = "wasm32"))]
 fn sync_check_dialog(rt: &mut Runtime) {
-    use craft_ui::dialog::StackDialog;
+    use craft::ui::dialog::StackDialog;
     if !rt.manual_window_open {
         if let Some(id) = rt.dialogs.get::<UpdateCheckDialog>().map(StackDialog::id) {
             rt.dialogs.close_by_id(id);
@@ -275,7 +275,7 @@ mod tests {
     /// waits forever if the answer never comes. A copy the launcher manages ignores the offer and
     /// fails the test.
     #[cfg(not(target_arch = "wasm32"))]
-    fn offer_and_wait(updater: &mut Updater, release: craft_update::Release) {
+    fn offer_and_wait(updater: &mut Updater, release: craft::update::Release) {
         let ctx = egui::Context::default();
         updater.offer(release);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
@@ -297,7 +297,7 @@ mod tests {
         let url = "https://github.com/storytold/filmcraft/releases/tag/v99.0.0";
         offer_and_wait(
             &mut app.updates_rt.updater,
-            craft_update::Release { tag: "v99.0.0".into(), version: craft_update::parse_version("99.0.0"), html_url: url.into(), ..Default::default() },
+            craft::update::Release { tag: "v99.0.0".into(), version: craft::update::parse_version("99.0.0"), html_url: url.into(), ..Default::default() },
         );
         let ctx = egui::Context::default();
         crate::framework::install_headless(&ctx);
@@ -313,7 +313,7 @@ mod tests {
         };
         frame(&mut app, vec![]);
         let output = frame(&mut app, vec![]);
-        let link = craft_update::stack_dialogs::UpdateWords::default().whats_new.as_str().to_owned();
+        let link = craft::update::stack_dialogs::UpdateWords::default().whats_new.as_str().to_owned();
         fn position(shape: &egui::Shape, link: &str) -> Option<egui::Pos2> {
             match shape {
                 egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| position(shape, link)),

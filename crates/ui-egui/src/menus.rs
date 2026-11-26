@@ -8,7 +8,6 @@ use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
 use crate::dock::PanelKind;
-use crate::i18n::Language;
 use crate::state::{Mode, Tool};
 
 pub struct UiCommand {
@@ -192,24 +191,24 @@ pub const UI_COMMANDS: &[UiCommand] = &[
 ];
 
 /// The interface languages by their command ids, which scripts and saved shortcuts keep using.
-const LANGUAGE_IDS: [(&str, Language); 17] = [
-    ("app.language.english", Language::En),
-    ("app.language.japanese", Language::Ja),
-    ("app.language.spanish", Language::Es),
-    ("app.language.portuguese", Language::PtBr),
-    ("app.language.ukrainian", Language::Uk),
-    ("app.language.chinese", Language::ZhCn),
-    ("app.language.german", Language::De),
-    ("app.language.russian", Language::Ru),
-    ("app.language.french", Language::Fr),
-    ("app.language.indonesian", Language::Id),
-    ("app.language.italian", Language::It),
-    ("app.language.bosnian", Language::Bs),
-    ("app.language.korean", Language::Ko),
-    ("app.language.czech", Language::Cs),
-    ("app.language.polish", Language::Pl),
-    ("app.language.swedish", Language::Sv),
-    ("app.language.turkish", Language::Tr),
+const LANGUAGE_IDS: [(&str, &str); 17] = [
+    ("app.language.english", "en"),
+    ("app.language.japanese", "ja"),
+    ("app.language.spanish", "es"),
+    ("app.language.portuguese", "pt-br"),
+    ("app.language.ukrainian", "uk"),
+    ("app.language.chinese", "zh-cn"),
+    ("app.language.german", "de"),
+    ("app.language.russian", "ru"),
+    ("app.language.french", "fr"),
+    ("app.language.indonesian", "id"),
+    ("app.language.italian", "it"),
+    ("app.language.bosnian", "bs"),
+    ("app.language.korean", "ko"),
+    ("app.language.czech", "cs"),
+    ("app.language.polish", "pl"),
+    ("app.language.swedish", "sv"),
+    ("app.language.turkish", "tr"),
 ];
 
 
@@ -240,7 +239,7 @@ pub fn invoke_with_paste(
     ctx: &egui::Context,
     id: &str,
     params: Value,
-    pasted: Option<craft_ui::runtime::commands::ClipContent>,
+    pasted: Option<craft::ui::runtime::commands::ClipContent>,
 ) -> Result<Value, String> {
     route(app, ctx, id, params, pasted)
 }
@@ -258,9 +257,9 @@ pub(crate) fn catalog_generation(app: &FilmcraftApp) -> u64 {
 
 /// The one command catalog: ids, labels, menu paths and kinds from the menu tables, bindings and
 /// scopes from the shortcuts catalog; its revision moves with the shortcuts and the language.
-pub(crate) fn catalog(app: &FilmcraftApp) -> Result<craft_ui::runtime::commands::AppCatalog, craft_ui::runtime::commands::CommandDefError> {
+pub(crate) fn catalog(app: &FilmcraftApp) -> Result<craft::ui::runtime::commands::AppCatalog, craft::ui::runtime::commands::CommandDefError> {
     use craft::keymap::{CommandDef, CommandRef, Scope};
-    use craft_ui::runtime::commands::{AppCatalog, TypingRule};
+    use craft::ui::runtime::commands::{AppCatalog, TypingRule};
     let mut defs = app.session.shortcuts.catalog();
     let mut known: std::collections::HashSet<String> = defs.iter().map(|d| d.command.id.clone()).collect();
     let tables = || {
@@ -277,9 +276,9 @@ pub(crate) fn catalog(app: &FilmcraftApp) -> Result<craft_ui::runtime::commands:
     }
     for tool in Tool::ALL {
         // PLAN: assumed `Tool::command_id() -> Option<&'static str>` and `Tool::icon() -> IconId` that converts into the icon name (wd.A24, shell-w12)
-        let Some(id) = tool.command_id() else { continue };
+        let id = tool.command_id();
         if known.insert(id.to_string()) {
-            defs.push(CommandDef::new(CommandRef::new(id), tool.label(), Scope::app()).with_icon(tool.icon()));
+            defs.push(CommandDef::new(CommandRef::new(id), tool.label(), Scope::app()).with_icon(tool.icon().name().to_owned()));
         }
     }
     for c in crate::panels::media_browser::COMMANDS.iter() {
@@ -336,9 +335,9 @@ pub(crate) fn state_of(app: &FilmcraftApp, id: &str) -> (bool, Option<bool>) {
 
 /// The enabled, checked and toggle state of every command, including `mixer.meterInputOnly` and
 /// the Media Browser's commands.
-pub(crate) fn command_states(app: &FilmcraftApp) -> craft_ui::runtime::commands::CommandStates {
+pub(crate) fn command_states(app: &FilmcraftApp) -> craft::ui::runtime::commands::CommandStates {
     use craft::keymap::CommandRef;
-    use craft_ui::runtime::commands::{CommandState, CommandStates};
+    use craft::ui::runtime::commands::{CommandState, CommandStates};
     let mut states = CommandStates::new();
     let ids = filmcraft_engine::command_specs()
         .iter()
@@ -359,15 +358,15 @@ pub(crate) fn command_states(app: &FilmcraftApp) -> craft_ui::runtime::commands:
 }
 
 /// The interface language `language`, saved as `pref` (`"system"` for Automatic).
-fn set_language(app: &mut FilmcraftApp, ctx: &egui::Context, language: Language, pref: &str) -> Result<Value, String> {
-    if !crate::appearance::covers_language(ctx, language.code()) {
-        return Err(format!("no installed font covers the language `{}`; the interface stays in English", language.code()));
+fn set_language(app: &mut FilmcraftApp, ctx: &egui::Context, code: &str, pref: &str) -> Result<Value, String> {
+    if !crate::appearance::covers_language(ctx, code) {
+        return Err(format!("no installed font covers the language `{code}`; the interface stays in English"));
     }
     // The preference is updated in memory before it is written, so a failed write (read-only
     // or full disk) still switches the interface; it only can't be remembered for next time.
     let saved = app.session.execute("prefs.set", json!({"key": "general.interfaceLanguage", "value": pref}));
     // PLAN: assumed `i18n::apply_language(app, ctx, code: &str)` (shell-w16): fonts, the coverage fallback and `set_lang`
-    crate::i18n::apply_language(app, ctx, language.code());
+    crate::i18n::apply_language(app, ctx, code);
     if let Err(e) = saved {
         app.ui.status = tlf!("The language changed but could not be saved: {e}", e);
     }
@@ -376,12 +375,12 @@ fn set_language(app: &mut FilmcraftApp, ctx: &egui::Context, language: Language,
 }
 
 /// The saved theme name whose theme and mode are `id` in `dark`.
-fn saved_theme(id: &craft_theme::ThemeId, dark: bool) -> Option<&'static str> {
-    let mode = if dark { craft_theme::Mode::Dark } else { craft_theme::Mode::Light };
+fn saved_theme(id: &craft::theme::ThemeId, dark: bool) -> Option<&'static str> {
+    let mode = if dark { craft::theme::Mode::Dark } else { craft::theme::Mode::Light };
     crate::appearance::COLOR_THEMES.iter().map(|(_, saved, _)| *saved).find(|saved| crate::appearance::theme_for(saved) == (id.clone(), mode))
 }
 
-fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut params: Value, pasted: Option<craft_ui::runtime::commands::ClipContent>) -> Result<Value, String> {
+fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut params: Value, pasted: Option<craft::ui::runtime::commands::ClipContent>) -> Result<Value, String> {
     // Select All / Deselect All act on the Project panel's items when it has focus (#168), only
     // what the shown bin lists (#456). Here and not in the key handling: on macOS the native menu
     // takes Cmd+A once Select All is enabled (a sequence is open) and sends the id here (#1752).
@@ -432,19 +431,18 @@ fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut params: Valu
     if let Some(choice) = LanguageChoice::from_command(&as_command) {
         return match choice {
             LanguageChoice::Automatic => {
-                let system = crate::i18n::I18N.system_lang();
-                let language = Language::parse(crate::i18n::I18N.code(system)).unwrap_or_default();
-                set_language(app, ctx, language, "system")
+                let code = crate::i18n::code(crate::i18n::I18N.system_lang());
+                set_language(app, ctx, code, "system")
             }
             LanguageChoice::Code(code) => {
-                let language = Language::parse(&code).ok_or_else(|| format!("unknown language `{code}`"))?;
-                set_language(app, ctx, language, language.code())
+                let code = crate::i18n::code_lang(&code).map(crate::i18n::code).ok_or_else(|| format!("unknown language `{code}`"))?;
+                set_language(app, ctx, code, code)
             }
             _ => Err("unknown language choice".into()),
         };
     }
-    if let Some((_, language)) = LANGUAGE_IDS.iter().find(|(known, _)| *known == id) {
-        return set_language(app, ctx, *language, language.code());
+    if let Some((_, code)) = LANGUAGE_IDS.iter().find(|(known, _)| *known == id) {
+        return set_language(app, ctx, code, code);
     }
     if let Some(choice) = ThemeChoice::from_command(&as_command) {
         return match choice {
@@ -518,7 +516,7 @@ fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut params: Valu
         app.set_workspace(&current);
         return Ok(json!({"restored": current}));
     }
-    if let Some(r) = crate::panels::workspaces::route(app, id, &params) {
+    if let Some(r) = crate::panels::workspaces::route(app, ctx, id, &params) {
         return r;
     }
     if let Some(t) = id.strip_prefix("tool.") {
@@ -660,13 +658,13 @@ fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut params: Valu
         }
         "view.zoomIn" | "view.zoomOut" | "view.zoomToSequence" => {
             // PLAN: assumed `craft::timeline::ui::TimeCommand` converts into a `CommandRef` (timeline `view.rs:171`)
-            use craft::timeline::ui::TimeCommand;
+            use craft::timeline::ui::view::TimeCommand;
             let command = match id {
                 "view.zoomIn" => TimeCommand::ZoomIn,
                 "view.zoomOut" => TimeCommand::ZoomOut,
                 _ => TimeCommand::Fit,
             };
-            if !craft_ui::runtime::commands::fire(ctx, command, craft_ui::runtime::commands::FireSource::Menu) {
+            if !craft::ui::runtime::commands::fire(ctx, command, craft::ui::runtime::commands::FireSource::Menu) {
                 return Err("there is no Timeline to zoom".into());
             }
             return Ok(Value::Null);
@@ -863,7 +861,7 @@ fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut params: Valu
             || (id == "graphics.newFromFile" && params.get("path").is_none())
             || (crate::EXPORT_SAVE_DIALOGS.iter().any(|(c, ..)| *c == id) && params.get("path").is_none()))
     {
-        return app.file_dialog(id, &params);
+        return app.file_dialog(ctx, id, &params);
     }
     let save_path = params.get("path").and_then(Value::as_str).map(str::to_string);
     let r = app.session.execute(id, params).map_err(|e| e.to_string());
@@ -917,7 +915,7 @@ fn put_clip_names_on_system_clipboard(app: &FilmcraftApp, ctx: &egui::Context) {
     }
     let text = names.join("\n");
     let text = if text.trim().is_empty() { format!("{} clips", names.len()) } else { text };
-    craft_ui::runtime::commands::ClipboardHandle::of(ctx).put(&[craft_ui::runtime::commands::ClipItem::Text(text.into())]);
+    craft::ui::runtime::commands::ClipboardHandle::of(ctx).put(&[craft::ui::runtime::commands::ClipItem::Text(text.into())]);
 }
 
 /// Paste the files or the image on the clipboard: placed on the Timeline when it has focus,
@@ -928,9 +926,9 @@ fn paste_clipboard_media(
     app: &mut FilmcraftApp,
     ctx: &egui::Context,
     insert: bool,
-    pasted: Option<craft_ui::runtime::commands::ClipContent>,
+    pasted: Option<craft::ui::runtime::commands::ClipContent>,
 ) -> Option<Result<Value, String>> {
-    let clipboard = craft_ui::runtime::commands::ClipboardHandle::of(ctx);
+    let clipboard = craft::ui::runtime::commands::ClipboardHandle::of(ctx);
     let media = if let Some(image) = pasted.as_ref().and_then(|p| p.image.as_ref()) {
         match paste_image_media(image) {
             Ok(media) => media,
@@ -1017,7 +1015,7 @@ pub fn recent_name(path: &str) -> String {
 
 /// Shortcut text for menus in this OS's notation (`⇧⌘K` on macOS, `Ctrl+Shift+K` elsewhere).
 pub fn shortcut_text(s: &str) -> String {
-    use filmcraft_engine::shortcuts::{Chord, Platform};
+    use craft::keymap::{Chord, Platform};
     Chord::parse(s).map(|c| c.display(Platform::current())).unwrap_or_else(|_| s.to_string())
 }
 

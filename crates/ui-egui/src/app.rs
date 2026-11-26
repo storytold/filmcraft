@@ -33,7 +33,7 @@ impl FilmcraftApp {
             .map(|d| dock::WorkspacePrefs::load(&d.join(dock::WORKSPACES_FILE)))
             .unwrap_or_default()
             .into_set(&dock::builtin_set())
-            .edits(craft_behavior::dock::WorkspaceEdits::UntilSaved);
+            .edits(craft::behavior::dock::WorkspaceEdits::UntilSaved);
         // The saved code; `i18n::apply_language` resolves it (and its fallback) on the first logic pass.
         let language = session.prefs.general.interface_language.clone();
         // PLAN: assumed appearance::open_store(saved: &Value, ctx: &egui::Context) -> SuiteClient (shell-w16 finding 2: the wake repaints `ctx`)
@@ -59,7 +59,7 @@ impl FilmcraftApp {
             eyedropper: Default::default(),
             graphics_tools: Default::default(),
             theme,
-            command_states: craft_ui::contract::Tracked::new(Default::default()),
+            command_states: craft::ui::contract::Tracked::new(Default::default()),
             ui: UiState { language, ..UiState::default() },
             // owed by the readers listed at these fields in `FilmcraftApp`; remove when its readers migrate
             tokens: crate::theme::Tokens::for_kind(crate::theme::ThemeKind::Dark),
@@ -92,7 +92,7 @@ impl FilmcraftApp {
             thumb_used: HashMap::new(),
             control_notice: None,
             dock_live: Arc::new(dock::Workspace::new(dock::Layout::default())),
-            dock_specs: craft_ui::contract::Tracked::new(dock_ui::FilmSpecs::default()),
+            dock_specs: craft::ui::contract::Tracked::new(dock_ui::FilmSpecs::default()),
             dock_windows: Vec::new(),
             dock_float_space: None,
             dock_focus: None,
@@ -271,7 +271,7 @@ impl FilmcraftApp {
                     // show the sequence with its own view (or fitted, the first time)
                     self.timeline_view_of = None;
                     self.ui.dock.restore_timeline();
-                    let _ = self.apply_dock(craft_behavior::dock::Action::activate(PanelKind::Timeline));
+                    let _ = self.apply_dock(craft::behavior::dock::Action::activate(PanelKind::Timeline));
                 }
                 filmcraft_engine::Event::OpenSource(_) => {
                     // a closed Source panel reopens, and another panel's maximize would hide it

@@ -9,10 +9,10 @@
 /// FilmCraft as craft-update knows it, with its 128 px icon and accent colour: the update
 /// prompt shows both, and an AppImage's menu entry gets the icon.
 #[cfg(not(target_arch = "wasm32"))]
-pub const UPDATE_APP: craft_update::app::App = craft_update::app::App {
+pub const UPDATE_APP: craft::update::app::App = craft::update::app::App {
     icon_png: Some(include_bytes!("../../../assets/app-icon/hicolor/128x128/apps/ai.storyteller.filmcraft.png")),
     accent: Some([0x8b, 0x5c, 0xf6]),
-    ..craft_update::suite::FILMCRAFT
+    ..craft::update::suite::FILMCRAFT
 };
 
 /// Raises a deliberate fault for the crash-recovery tests.
@@ -21,11 +21,11 @@ pub(crate) fn injected_fault(what: &str) -> ! {
     panic!("{what}")
 }
 
-/// A literal UI string in the language the interface is drawn in (`i18n::t`). Only literals: the
+/// A literal UI string in the language the interface is drawn in (`i18n::I18N`). Only literals: the
 /// i18n tests read every `tl!` literal in the crate and require a Spanish translation for it.
 macro_rules! tl {
     ($s:literal) => {
-        $crate::i18n::t($s)
+        $crate::i18n::I18N.t($crate::i18n::lang(), $s)
     };
 }
 
@@ -40,7 +40,7 @@ macro_rules! tlf {
         $k
     };
     ($s:literal $(, $k:ident $(= $v:expr)?)* $(,)?) => {
-        $crate::i18n::fmt($crate::i18n::t($s), &[$((stringify!($k), ToString::to_string(&tlf!(@v $k $(= $v)?)).as_str())),*])
+        craft::i18n::fmt(tl!($s), &[$((stringify!($k), ToString::to_string(&tlf!(@v $k $(= $v)?)).as_str())),*])
     };
 }
 
@@ -104,7 +104,6 @@ pub mod widgets;
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::mpsc::Receiver;
 
 use egui::{TextureHandle, TextureOptions};
 use filmcraft_engine::{Services, Session};
@@ -114,7 +113,6 @@ use serde_json::{Value, json};
 pub use craft::automation::ControlRequest;
 use dock::{LayoutExt as _, PanelKind};
 use frames::{FrameKey, FrameServer, Target};
-use native_dialogs::FileDialog;
 use state::UiState;
 
 mod app;
@@ -237,9 +235,9 @@ pub struct FilmcraftApp {
     pub session: Session,
     /// Commands the framework fired in the last frame, moved in by `framework::before_input` and
     /// drained once per frame by `handle_shortcuts`.
-    pub(crate) fired: Vec<craft_ui::runtime::commands::Fired>,
+    pub(crate) fired: Vec<craft::ui::runtime::commands::Fired>,
     /// The undo mark of each running value gesture, forgotten when it ends.
-    pub(crate) edit_marks: HashMap<craft_behavior::GestureId, filmcraft_engine::UndoMark>,
+    pub(crate) edit_marks: HashMap<craft::behavior::GestureId, filmcraft_engine::UndoMark>,
     /// What a capture holds in place of the live values.
     pub holds: control_holds::CaptureHolds,
     /// The relink command and its params of a web Locate pick; never saved.
@@ -250,7 +248,7 @@ pub struct FilmcraftApp {
     pub(crate) control: Option<craft::automation::ControlChannel>,
     /// The menu bar the framework draws, rebuilt when the commands change.
     #[allow(dead_code)] // P3(shell-w9): sh.A21
-    pub(crate) menu_bar: craft_ui::contract::Tracked<craft::menu::MenuBar>,
+    pub(crate) menu_bar: craft::ui::contract::Tracked<craft::menu::MenuBar>,
     /// The native menu on platforms that have one.
     #[allow(dead_code)] // P3(shell-w9): sh.A21
     pub native_menu: Option<craft::menu::NativeMenu>,
@@ -271,7 +269,7 @@ pub struct FilmcraftApp {
     pub(crate) shortcuts_dialog: craft::menu::shortcuts::DialogState,
     /// The open Delete Redoable prompt.
     #[allow(dead_code)] // P3(panels-w9): sh.A21
-    pub(crate) history_prompt: Option<craft_ui::dialog::DialogId>,
+    pub(crate) history_prompt: Option<craft::ui::dialog::DialogId>,
     /// The open hosted forms.
     #[allow(dead_code)] // P3(dialogs-w3): sh.A21
     pub(crate) forms: panels::command_forms::OpenForms,
@@ -288,7 +286,7 @@ pub struct FilmcraftApp {
     pub(crate) theme: craft::theme_store::SuiteClient,
     /// The app-scope command states handed to the runtime; rewritten only when they differ, so the
     /// runtime sees one revision while nothing changes.
-    pub(crate) command_states: craft_ui::contract::Tracked<craft_ui::runtime::commands::CommandStates>,
+    pub(crate) command_states: craft::ui::contract::Tracked<craft::ui::runtime::commands::CommandStates>,
     pub ui: UiState,
     // owed by audio-w7, audio-w8, audio-w9, audio-w10, audio-w11, dialogs-w3, dialogs-w5, dialogs-w7, dialogs-w9, effects-w9, effects-w12, effects-w13, effects-w14, effects-w15, export-w3, export-w4, export-w5, export-w6, graphics-w2, graphics-w3, graphics-w4, monitors-w10, monitors-w11, monitors-w12, monitors-w13, monitors-w14, monitors-w15, monitors-w16, panels-w7, panels-w9, project-w4, project-w7, project-w8: app.tokens; remove when its readers migrate
     pub tokens: crate::theme::Tokens,
@@ -365,11 +363,11 @@ pub struct FilmcraftApp {
     /// follows it (`dock_ui::sync_live`). One `Arc` across frames, so an idle pass reads no spec.
     pub(crate) dock_live: Arc<dock::Workspace>,
     /// The panels' specs the dock area reads (titles, window kinds).
-    pub(crate) dock_specs: craft_ui::contract::Tracked<dock_ui::FilmSpecs>,
+    pub(crate) dock_specs: craft::ui::contract::Tracked<dock_ui::FilmSpecs>,
     /// The OS windows the floating windows showed in last pass, by a panel of each.
     pub(crate) dock_windows: Vec<(PanelKind, egui::ViewportId)>,
     /// Where the dock area floated panels last pass, for docking commands run outside it.
-    pub(crate) dock_float_space: Option<craft_ui::docking::FloatSpace<PanelKind>>,
+    pub(crate) dock_float_space: Option<craft::ui::docking::FloatSpace<PanelKind>>,
     /// The panel the app brought forward since the last dock pass (the last applied Activate): the
     /// next pass asks the dock area to focus it once, which raises its floating window.
     pub(crate) dock_focus: Option<PanelKind>,
@@ -428,7 +426,7 @@ pub struct FilmcraftApp {
     timeline_view_of: Option<filmcraft_engine::project::ItemId>,
     /// Files dropped on the dock's floating windows last frame; the dock area reports them after
     /// the panels have drawn, so they are imported next frame.
-    window_files: Vec<craft_ui::runtime::drag::OsFile>,
+    window_files: Vec<craft::ui::runtime::drag::OsFile>,
     timeline_view_last: Option<filmcraft_engine::project::SequenceView>,
     pub fps: f32,
     last_time: f64,
@@ -448,7 +446,7 @@ pub struct FilmcraftApp {
     applied_ui_scale: Option<(Option<f32>, f32)>,
     workspace_restored: bool,
     /// The app's workspaces (sh.A8): built with `.edits(WorkspaceEdits::UntilSaved)`.
-    pub workspaces: craft_behavior::dock::WorkspaceSet<PanelKind>,
+    pub workspaces: craft::behavior::dock::WorkspaceSet<PanelKind>,
 }
 
 pub struct GpuState {

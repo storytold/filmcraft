@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::dock::PanelKind;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, craft_ui::contract::MemoProps, craft_ui::contract::PlainData)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, craft::ui::contract::MemoProps, craft::ui::contract::PlainData)]
 pub enum Tool {
     #[default]
     Selection,
@@ -94,8 +94,8 @@ impl Tool {
     }
     /// The tool's glyph in the icon catalog.
     // PLAN: the catalog keys are widgets-w5's; assumed one `tool.<name>` glyph per tool
-    pub fn icon(self) -> craft_behavior::cursor::IconId {
-        use craft_behavior::cursor::IconId;
+    pub fn icon(self) -> craft::behavior::cursor::IconId {
+        use craft::behavior::cursor::IconId;
         match self {
             Tool::Selection => IconId::new("tool.selection"),
             Tool::TrackSelectForward => IconId::new("tool.trackSelectForward"),
@@ -353,7 +353,7 @@ impl MonitorView {
 #[derive(Clone, Debug, Default)]
 pub struct MonitorRuntime {
     /// The picture's zoom and pan.
-    pub view: craft_ui::dialog::FullWindowView,
+    pub view: craft::ui::dialog::FullWindowView,
     /// The In/Out range drag in progress.
     pub range: Option<RangeDraft>,
     /// The Source monitor's drag tool.
@@ -422,8 +422,9 @@ pub struct UiState {
     // PLAN: assumed `marker_properties::Held` (timeline-w17, tl.A10)
     #[serde(skip)]
     pub marker_properties: Option<crate::panels::marker_properties::Held>,
+    /// The saved code of the interface language (`i18n::LANGUAGES`).
     #[serde(default)]
-    pub language: crate::i18n::Language,
+    pub language: String,
     /// Add Tracks dialog draft.
     // owed by dialogs-w3: UiState::add_tracks; remove when its readers migrate
     #[serde(default)]
@@ -716,7 +717,7 @@ impl Default for UiState {
         Self {
             marker_properties: None,
             markers_panel: Default::default(),
-            language: crate::i18n::Language::default(),
+            language: "en".to_owned(),
             // owed by the readers listed at these fields; remove when its readers migrate
             add_tracks: AddTracksDraft::default(),
             audio_fx_editors: Vec::new(),

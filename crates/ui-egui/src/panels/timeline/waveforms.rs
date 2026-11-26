@@ -7,7 +7,10 @@ use craft::timeline::ui::ClipFace;
 use craft::ui::primitives::ContentPainterCx;
 use egui::{Align2, Color32, FontId, Rect, Shape, pos2, vec2};
 
-use super::{FilmcraftApp, ItemId, PeakKey, Tick, TrackItem};
+use filmcraft_project::TrackItem;
+use filmcraft_time::Tick;
+
+use super::{FilmcraftApp, ItemId, PeakKey};
 
 /// A job queue on the context host's job runner, built by the pump (`ready`) because the painter, which only submits
 /// through `&self`, has no `&mut` to build it with. A job repaints through its own [`Repaint`], so no context is kept.

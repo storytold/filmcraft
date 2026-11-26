@@ -5,9 +5,9 @@
 //! deleting its saved changes brings back the original. The workspaces are the app's
 //! `WorkspaceSet`; its two dialogs run on the window's dialog host.
 
-use craft_behavior::dock::{WorkspaceChrome, WorkspaceError, WorkspaceKeeps};
-use craft_ui::dialog::{DialogResult, dialog_id};
-use craft_ui::patterns::dock::{EditWorkspacesAction, HostedEditWorkspaces, HostedNewWorkspace, NewWorkspace};
+use craft::behavior::dock::{WorkspaceChrome, WorkspaceError, WorkspaceKeeps};
+use craft::ui::dialog::{DialogResult, dialog_id};
+use craft::ui::patterns::dock::{EditWorkspacesAction, HostedEditWorkspaces, HostedNewWorkspace, NewWorkspace};
 use serde_json::{Value, json};
 
 use crate::FilmcraftApp;

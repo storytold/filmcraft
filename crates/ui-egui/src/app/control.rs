@@ -40,7 +40,7 @@ impl FilmcraftApp {
                 self.raise_for_control(ctx);
             }
             let reply = control::handle(self, ctx, &req);
-            channel.settle(req, reply, Some(self.control_document()), craft::automation::screenshot::settle_ms(ctx.style().animation_time));
+            channel.settle(req, reply, Some(self.control_document()), craft::automation::screenshot::settle_ms(ctx.global_style().animation_time));
         }
         channel.poll_access_trees(ctx);
         let document = Some(self.control_document());

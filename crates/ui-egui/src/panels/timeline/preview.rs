@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use craft::timeline::ui::{LineOwner, TimelineEdit, ValueLineEdit};
 use craft::timeline::{ClipEdge, ClipEdit, ClipId as FwClip, TrimKind};
-use craft_behavior::EditEvent;
+use craft::behavior::EditEvent;
 use filmcraft_project::{ClipId, Sequence, TrackId, TrackItem, TrackKind, TransitionId};
 use filmcraft_time::Tick;
 use serde_json::Value;
@@ -299,7 +299,7 @@ impl ClipGesture {
 
 #[cfg(test)]
 mod tests {
-    use craft_behavior::{GestureId, Mixed};
+    use craft::behavior::{GestureId, Mixed};
     use filmcraft_time::TICKS_PER_SECOND;
 
     use super::*;
@@ -413,7 +413,7 @@ mod tests {
         let commit = TimelineEdit::Clip(EditEvent::commit(id, Mixed::from(edit.clone()), edit.clone()));
         let ended = running.next(&app, &[commit]);
         assert!(!ended.is_running() && ended.span(music.id).is_none() && ended.item(music.id).is_none() && ended.tip().is_none());
-        let cancel = TimelineEdit::Clip(EditEvent::cancel(id, craft_behavior::CancelReason::Escape, Some(Mixed::from(edit))));
+        let cancel = TimelineEdit::Clip(EditEvent::cancel(id, craft::behavior::CancelReason::Escape, Some(Mixed::from(edit))));
         let ended = running.next(&app, &[cancel]);
         assert!(!ended.is_running() && ended.span(music.id).is_none());
     }

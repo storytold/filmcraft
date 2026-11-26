@@ -1,4 +1,4 @@
-//! FilmCraft hosts the craft runtime from its own eframe `App` through the `craft_ui::shell::embed` hooks
+//! FilmCraft hosts the craft runtime from its own eframe `App` through the `craft::ui::shell::embed` hooks
 //! (craft-libs docs/craft-framework.md, section 2.2): [`install`] once in the app creator, [`before_input`] in
 //! `raw_input_hook`, [`close_path`] last in `logic` and [`before_ui`] first in `ui`.
 //!
@@ -10,21 +10,21 @@
 use std::sync::{Arc, OnceLock};
 
 #[cfg(not(target_arch = "wasm32"))]
-use craft_host::target::Backend;
-use craft_host::target::ShellInfo;
-use craft_host::{AppInfo, Host};
-use craft_keymap::Overrides;
-use craft_ui::InstallSpec;
-use craft_ui::fonts::{I18nScripts, UiFonts};
-use craft_ui::runtime::commands::{CommandInput, CommandSet as _, NavCommand};
-use craft_ui::runtime::env::{Scale, SystemReader, system_appearance};
-use craft_ui::runtime::focus::{EditSet, KeepKeys, KeyUse};
-use craft_ui::runtime::frame::{FrameInput, WindowInput};
-use craft_ui::runtime::keys::{Intent, with_window_intents};
-use craft_ui::shell::embed::{self, CloseDecision};
+use craft::host::target::Backend;
+use craft::host::target::ShellInfo;
+use craft::host::{AppInfo, Host};
+use craft::keymap::Overrides;
+use craft::ui::InstallSpec;
+use craft::ui::fonts::{I18nScripts, UiFonts};
+use craft::ui::runtime::commands::{CommandInput, CommandSet as _, NavCommand};
+use craft::ui::runtime::env::{Scale, SystemReader, system_appearance};
+use craft::ui::runtime::focus::{EditSet, KeepKeys, KeyUse};
+use craft::ui::runtime::frame::{FrameInput, WindowInput};
+use craft::ui::runtime::keys::{Intent, with_window_intents};
+use craft::ui::shell::embed::{self, CloseDecision};
 #[cfg(not(target_arch = "wasm32"))]
-use craft_window::system::SystemWindows;
-use craft_window::system::{NoWindows, WindowSystem};
+use craft::window::system::SystemWindows;
+use craft::window::system::{NoWindows, WindowSystem};
 use egui::{Context, Id, Key, Modifiers, Ui};
 
 use crate::{FilmcraftApp, appearance, links, menus};
@@ -42,7 +42,7 @@ pub(crate) fn fixed_overrides() -> Overrides {
 /// Installs the app's host (its name and version for the runtime's dialogs and the dock's words, and `files`) on
 /// `ctx` unless the context has one. FilmCraft's own catalogs are not craft-i18n's, so the host carries none and the
 /// framework's words are English.
-fn install_host(ctx: &Context, files: Arc<dyn craft_host::Files>) {
+fn install_host(ctx: &Context, files: Arc<dyn craft::host::Files>) {
     if Host::try_of_ctx(ctx).is_none() {
         Host::builder(AppInfo { id: "filmcraft", name: "FilmCraft", version: env!("CARGO_PKG_VERSION") }).files(files).install(ctx);
     }
@@ -51,7 +51,7 @@ fn install_host(ctx: &Context, files: Arc<dyn craft_host::Files>) {
 /// Installs the runtime from `spec`; a context that has it already keeps it.
 fn install_runtime(ctx: &Context, spec: InstallSpec) {
     match embed::install(ctx, spec, &UiFonts::new(&I18nScripts)) {
-        Ok(_) | Err(craft_ui::InstallError::AlreadyInstalled) => {}
+        Ok(_) | Err(craft::ui::InstallError::AlreadyInstalled) => {}
         Err(error) => log::warn!("the UI runtime could not be installed: {error}"),
     }
 }
@@ -59,7 +59,7 @@ fn install_runtime(ctx: &Context, spec: InstallSpec) {
 /// The file and clipboard services a window is handed: on the desktop, the web and in harnesses.
 pub struct HostServices {
     /// The file service (pickers, reads and writes).
-    pub files: Arc<dyn craft_host::Files>,
+    pub files: Arc<dyn craft::host::Files>,
     /// The clipboard.
     pub clipboard: craft::platform::clipboard::Clipboard,
 }
@@ -69,17 +69,17 @@ impl HostServices {
     /// clipboard, for harnesses.
     pub fn headless() -> Self {
         Self {
-            files: Arc::new(craft_host::NoPickFiles::default()),
+            files: Arc::new(craft::host::NoPickFiles::default()),
             clipboard: craft::platform::clipboard::Clipboard::new(craft::platform::clipboard::MemoryClipboard::default()),
         }
     }
 }
 
 /// Installs the runtime on the desktop app's context, with the platform's window services and the OS appearance
-/// reader, then the suite's interface fonts; the app's own theme replaces them through `craft_ui::fonts::load` on
+/// reader, then the suite's interface fonts; the app's own theme replaces them through `craft::ui::fonts::load` on
 /// its first logic pass. Call it once from the app creator.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn install(ctx: &Context, app_id: &str, services: HostServices) -> Result<(), craft_ui::InstallError> {
+pub fn install(ctx: &Context, app_id: &str, services: HostServices) -> Result<(), craft::ui::InstallError> {
     let HostServices { files, clipboard } = services;
     install_host(ctx, files);
     let wake = ctx.clone();
@@ -134,7 +134,7 @@ pub fn start_font_catalog(fonts: craft::font_catalog::app::AppFonts) -> &'static
 }
 
 /// [`install_headless`] with the window system `system`: a harness that scripts the OS (the desktop pointer of a drag
-/// that crosses into a panel's own OS window) installs a `craft_window::system::FakeSystem`.
+/// that crosses into a panel's own OS window) installs a `craft::window::system::FakeSystem`.
 pub fn install_headless_with(ctx: &Context, system: Arc<dyn WindowSystem>, services: HostServices) {
     let HostServices { files, clipboard } = services;
     start_font_catalog(craft::font_catalog::app::AppFonts::default());
@@ -348,7 +348,7 @@ pub fn close_path(ctx: &Context, app: &mut FilmcraftApp) {
 /// Registers the app's own egui view `id`, drawn in this pass, as the window's document canvas. Tab and the edit
 /// chords stay in egui's input for it, as before the runtime. Call it each pass the view shows.
 pub fn host_canvas(ctx: &Context, id: Id) {
-    craft_ui::runtime::focus::host_canvas(ctx, id, KeyUse::CANVAS.with_keep(KeepKeys::Tab).with_edits(EditSet::ALL));
+    craft::ui::runtime::focus::host_canvas(ctx, id, KeyUse::CANVAS.with_keep(KeepKeys::Tab).with_edits(EditSet::ALL));
 }
 
 /// Whether Escape was pressed in this pass: in egui's input while one of the app's widgets has focus, else as the
@@ -414,8 +414,8 @@ fn keyboard_taken(ctx: &Context) -> bool {
     if !ctx.memory(|memory| memory.focused().is_some()) {
         return false;
     }
-    match craft_ui::runtime::focus::focused_rec(ctx) {
-        Some(rec) => rec.stop.automatic() || craft_ui::runtime::focus::takes_letters(&rec.stop.keys),
+    match craft::ui::runtime::focus::focused_rec(ctx) {
+        Some(rec) => rec.stop.automatic() || craft::ui::runtime::focus::takes_letters(&rec.stop.keys),
         None => true,
     }
 }

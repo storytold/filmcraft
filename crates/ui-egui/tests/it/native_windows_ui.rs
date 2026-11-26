@@ -77,7 +77,7 @@ struct Driver {
     tx: Sender<ControlRequest>,
     /// The OS stand-in's desktop pointer, which a panel's own OS window reads during a drag
     /// that started in the main window.
-    system: std::sync::Arc<craft_window::system::FakeSystem>,
+    system: std::sync::Arc<craft::window::system::FakeSystem>,
 }
 
 impl Driver {
@@ -90,7 +90,7 @@ impl Driver {
         s.execute("source.open", json!({"item": source})).unwrap();
         let (tx, rx) = channel();
         let app = FilmcraftApp::new(s).with_control(rx);
-        let system = std::sync::Arc::new(craft_window::system::FakeSystem::new());
+        let system = std::sync::Arc::new(craft::window::system::FakeSystem::new());
         let installed = system.clone();
         let harness = Harness::builder().with_size(egui::vec2(1600.0, 980.0)).with_max_steps(10_000).build_eframe(move |cc| {
             filmcraft_ui_egui::framework::install_headless_with(&cc.egui_ctx, installed, filmcraft_ui_egui::framework::HostServices::headless()); // P3(platform-w7): pf.A4

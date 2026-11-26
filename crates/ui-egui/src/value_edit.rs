@@ -1,6 +1,6 @@
 //! Value gestures as undo steps: one gesture is one undo step, however many updates it sends.
 
-use craft_behavior::EditEvent;
+use craft::behavior::EditEvent;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -57,7 +57,7 @@ pub(crate) fn track<V>(app: &mut FilmcraftApp, event: &EditEvent<V>) {
 
 #[cfg(test)]
 mod tests {
-    use craft_behavior::{CancelReason, GestureId, Mixed};
+    use craft::behavior::{CancelReason, GestureId, Mixed};
     use serde_json::json;
 
     use super::*;

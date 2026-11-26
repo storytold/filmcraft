@@ -2,7 +2,7 @@
 //!
 //! A pick is asked for with [`FilmcraftApp::pick`] (menu and control commands) or
 //! [`FilmcraftApp::pick_ui`] (a panel's Browse… / Import… / Export… button): what to show is a
-//! `craft_host::PickRequest`, what to do with the answer is a continuation that takes the
+//! `craft::host::PickRequest`, what to do with the answer is a continuation that takes the
 //! [`Picked`]. Both only record the request in the app's one pending slot; the frame's first
 //! step ([`FilmcraftApp::poll_native_dialog`]) submits it to the host's `Files`, which has the
 //! context, and takes the answer on a later poll. The continuation therefore always runs at the
@@ -18,7 +18,7 @@
 
 use std::time::Duration;
 
-use craft_host::{PickId, PickRequest, Picked};
+use craft::host::{PickId, PickRequest, Picked};
 use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
@@ -88,7 +88,7 @@ impl FilmcraftApp {
     /// there (called first thing every frame). While the pick is open the frame loop polls at a low rate.
     pub(crate) fn poll_native_dialog(&mut self, ctx: &egui::Context) {
         let Some(pending) = self.native_dialog.as_mut() else { return };
-        let Some(host) = craft_host::Host::try_of_ctx(ctx) else {
+        let Some(host) = craft::host::Host::try_of_ctx(ctx) else {
             return self.finish_pick(ctx, Picked::Unavailable(tl!("No file service is available").into()));
         };
         let files = host.files();

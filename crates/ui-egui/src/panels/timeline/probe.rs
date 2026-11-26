@@ -5,7 +5,7 @@ use craft::timeline::ui::clips::{CLIP, CLIP_END, CLIP_START};
 use craft::timeline::ui::edge_trim;
 use craft::timeline::ui::ruler::{SCRUB, WORK_BAR, WORK_END, WORK_START};
 use craft::timeline::{ClipEdge, TrimKind};
-use craft_ui::runtime::pointer::press_winner_at;
+use craft::ui::runtime::pointer::press_winner_at;
 use egui::Pos2;
 use filmcraft_project::ClipId;
 use serde_json::{Value, json};
@@ -102,7 +102,7 @@ pub(crate) fn locate(app: &FilmcraftApp, clip: u64, edge: Option<&str>) -> Optio
     let inset = app.tl.zones.as_ref()?.edge / 2.0;
     let seq = app.session.active_sequence()?;
     let (tid, it) = seq.find_item(ClipId(clip))?;
-    let row = app.tl.rows.iter().find(|r| r.track == tid)?;
+    let row = app.tl.rows.iter().find(|r| r.track.0 == tid.0)?;
     let left = row.lane_left;
     let x = match edge {
         Some("in") => axis.x_of(it.start, left) + inset,

@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use craft::timeline::ui::{DropBand, DropHover, DropPreview, TimelineDrop};
 use craft::timeline::{TrackId as LaneId, TrackKind as LaneKind};
-use craft_behavior::DropOperation;
-use craft_ui::runtime::drag::{DropMark, DropTarget, OsFiles};
+use craft::behavior::DropOperation;
+use craft::ui::runtime::drag::{DropMark, DropTarget, OsFiles};
 use egui::{Pos2, Rect};
 use filmcraft_project::{ClipId, ItemId, Sequence, TrackId, TrackKind};
 use filmcraft_time::{Tick, TimeRange};
@@ -209,7 +209,7 @@ fn transition_plan(app: &FilmcraftApp, seq: &Sequence, effect: &str, l: &Landing
     };
     params["align"] = json!(align.id());
     let (_, tr) = filmcraft_engine::commands::preview_transition(&app.session, &params, kind).ok()?;
-    let label = craft::i18n::I18N.t(crate::i18n::lang(), filmcraft_edit::transitions::alignment(&tr, cut, seq.settings.frame_rate.frame_duration()).label()).to_string();
+    let label = crate::i18n::I18N.t(crate::i18n::lang(), filmcraft_edit::transitions::alignment(&tr, cut, seq.settings.frame_rate.frame_duration()).label()).to_string();
     Some(TransitionPlan { params, range: TimeRange::new(tr.start, tr.duration), cut, label })
 }
 
@@ -335,7 +335,7 @@ fn apply_effect(app: &mut FilmcraftApp, spot: &Spot, effect: &str) {
     };
     let result = if let Some(name) = effect.strip_prefix("preset:") {
         app.session.execute("presets.apply", json!({"preset": name, "clips": [clip.0]}))
-    } else if let Some(name) = effect.strip_prefix(crate::panels::LUMETRI_PRESET_PREFIX) {
+    } else if let Some(name) = effect.strip_prefix(crate::drag::LUMETRI_PRESET_PREFIX) {
         app.session.execute("lumetri.applyPreset", json!({"name": name, "clips": [clip.0]}))
     } else if let Some(params) = transition {
         app.session.execute("effects.apply", params)

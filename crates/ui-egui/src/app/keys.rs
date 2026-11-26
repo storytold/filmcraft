@@ -2,7 +2,7 @@
 //! interface runs reaches `menus::invoke_with_paste` from here, once per frame. The rules a key press adds on top
 //! apply to `FireSource::Key` only.
 
-use craft_ui::runtime::commands::{FirePhase, FireSource, Fired};
+use craft::ui::runtime::commands::{FirePhase, FireSource, Fired};
 use serde_json::{Value, json};
 
 use super::{FilmcraftApp, PanelKind, menus};
@@ -107,7 +107,7 @@ fn is_transport(id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use craft::keymap::CommandRef;
-    use craft_ui::runtime::commands::{FirePhase, FireSource, Fired};
+    use craft::ui::runtime::commands::{FirePhase, FireSource, Fired};
     use serde_json::json;
 
     use crate::FilmcraftApp;

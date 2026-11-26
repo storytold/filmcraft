@@ -6,7 +6,7 @@ use craft::menu::{
     ThemeMenu, ThemeRow, apply_keymap, apply_state, from_items, mac_layout,
 };
 
-use craft_ui::contract::Tracked;
+use craft::ui::contract::Tracked;
 
 use crate::FilmcraftApp;
 use crate::dock::PanelKind;
@@ -118,8 +118,8 @@ fn rows(app: &FilmcraftApp) -> Vec<Row> {
 
 /// The Appearance choice the theme client shows: the system mode, or the theme of the shown mode's slot.
 fn current_theme(app: &FilmcraftApp) -> ThemeChoice {
-    // PLAN: assumed `craft_theme::ModeChoice` is reachable at this path (theme `selection.rs:15`)
-    use craft_theme::ModeChoice;
+    // PLAN: assumed `craft::theme::ModeChoice` is reachable at this path (theme `selection.rs:15`)
+    use craft::theme::ModeChoice;
     let shown = app.theme.shown();
     let dark = match shown.mode {
         Some(ModeChoice::Dark) => true,
@@ -160,7 +160,7 @@ fn theme_rows() -> Vec<ThemeRow> {
         .iter()
         .map(|(_, saved, name)| {
             let (id, mode) = crate::appearance::theme_for(saved);
-            ThemeRow::new(id, mode == craft_theme::Mode::Dark, translate(name))
+            ThemeRow::new(id, mode == craft::theme::Mode::Dark, translate(name))
         })
         .collect()
 }
@@ -283,7 +283,7 @@ mod tests {
         let default = build(&app).find(&id).and_then(|it| it.swatch).expect("a swatch");
         app.session.prefs.labels.colors.get_mut(&label_id(Label::Iris)).unwrap().color = "#12ab34".into();
         let custom = build(&app).find(&id).and_then(|it| it.swatch).expect("a swatch");
-        assert!(custom.same_rgb8(craft_theme::color::Srgba::from_hex("#12ab34").unwrap()));
+        assert!(custom.same_rgb8(craft::theme::color::Srgba::from_hex("#12ab34").unwrap()));
         assert!(!custom.same_rgb8(default), "the swatch follows the palette");
     }
 
@@ -298,7 +298,7 @@ mod tests {
         assert!(entries.iter().all(|e| MENUS.contains(&e.path[0].as_str())));
         let workspaces: Vec<&MenuEntry> = entries.iter().filter(|e| e.path == ["Window", "Workspaces"]).collect();
         let first_action = workspaces.iter().position(|e| e.id.strip_prefix("window.workspace.").is_some_and(|k| ["reset", "saveChanges", "saveAs", "edit"].contains(&k)));
-        let built_in = crate::dock::names(&crate::dock::WorkspacePrefs::default()).len();
+        let built_in = crate::dock::builtin_set().len();
         assert!(first_action.is_some_and(|at| at >= built_in), "built-ins come before the layout rows");
         assert!(workspaces.iter().all(|e| e.checked != Some(true)), "none is checked");
         let file = bar.menu(MenuRole::File).expect("a File menu");

@@ -120,7 +120,7 @@ impl FilmcraftApp {
                     match app.ui.mode {
                         state::Mode::Edit => app.dock_area(ui, rect),
                         state::Mode::Import => panels::import_mode::show(app, ui),
-                        state::Mode::Export => panels::export_mode::show(app, ui),
+                        state::Mode::Export => panels::export_mode::show(app, ui, rect),
                     }
                 });
                 app.window_files.extend(dropped);

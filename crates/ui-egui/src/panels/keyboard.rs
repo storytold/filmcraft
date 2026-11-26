@@ -30,10 +30,10 @@ use serde_json::{Value, json};
 use crate::FilmcraftApp;
 use crate::dock::PanelKind;
 use crate::menus::UiCommand;
-use craft_behavior::doc_key::DocKey;
+use craft::behavior::doc_key::DocKey;
 use craft::text::ui::editor::TextSelection;
-use craft_ui::docking::DockTargets;
-use craft_ui::runtime::focus::{FocusTarget, request as request_focus};
+use craft::ui::docking::DockTargets;
+use craft::ui::runtime::focus::{FocusTarget, request as request_focus};
 
 /// Keyboard-only view state.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -252,7 +252,7 @@ pub(crate) fn toggle_maximize(app: &mut FilmcraftApp, p: PanelKind) -> Value {
     let current = app.ui.keys.maximized.filter(|q| app.ui.dock.is_docked(*q));
     app.ui.keys.maximized = if current.is_some() || !app.ui.dock.is_docked(p) { None } else { Some(p) };
     if let Some(p) = app.ui.keys.maximized {
-        let _ = app.apply_dock(craft_behavior::dock::Action::activate(p));
+        let _ = app.apply_dock(craft::behavior::dock::Action::activate(p));
         app.ui.focused = p;
     }
     json!({"maximized": app.ui.keys.maximized.map(|p| p.title())})
@@ -320,9 +320,9 @@ fn screen_page(app: &mut FilmcraftApp, forward: bool) -> Result<Value, String> {
     let Some(row) = app.tl.rows.first() else { return Err("the timeline is not shown".into()) };
     let width = f64::from(row.rect.right() - row.lane_left);
     let tv = &mut app.ui.timeline;
-    let page = width / tv.time.points_per_second.max(1e-6);
-    tv.time.start = (tv.time.start + if forward { page } else { -page }).max(0.0);
-    Ok(json!({"scroll": tv.time.start}))
+    let page = craft::timeline::Tick::from_seconds_f64(width / tv.time.points_per_second.max(1e-6));
+    tv.time.start = if forward { tv.time.start.saturating_add(page) } else { tv.time.start.saturating_sub(page).max(craft::timeline::Tick::ZERO) };
+    Ok(json!({"scroll": tv.time.start.seconds()}))
 }
 
 // ------------------------------------------------------------------ playback and timeline

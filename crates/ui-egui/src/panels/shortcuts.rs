@@ -1,7 +1,7 @@
 //! The framework Keyboard Shortcuts dialog over the app's shortcut model.
 
 use craft::menu::shortcuts::{DialogState, Format, Layout, Options, Outcome, ShortcutsDialog};
-use craft_host::{PickRequest, Picked};
+use craft::host::{PickRequest, Picked};
 use serde_json::Value;
 
 use crate::{Dialog, FilmcraftApp};

@@ -6,7 +6,7 @@
 
 use craft::timeline::ui::{DragEvent, LineOwner, MarkerEdit, TimelineEdit, TrackSwitch, TransitionEdit, ValueLineEdit};
 use craft::timeline::{ClipEdge, ClipEdit, TrimKind};
-use craft_behavior::{ColumnWidth, EditEvent, SelectionChange};
+use craft::behavior::{ColumnWidth, EditEvent, SelectionChange};
 use filmcraft_project::mixer::LANE_VOLUME;
 use filmcraft_project::{ClipId, ItemKind, Sequence, TrackId, TrackKind, TransitionId};
 use filmcraft_time::Tick;
@@ -266,7 +266,7 @@ fn set_selection(app: &mut FilmcraftApp, ids: Vec<u64>, unlinked: bool) {
     exec(app, "captions.select", json!({"captions": captions, "add": false}));
 }
 
-fn select(app: &mut FilmcraftApp, change: &SelectionChange<ClipId>, unlinked: bool) {
+fn select(app: &mut FilmcraftApp, change: &SelectionChange<craft::timeline::ClipId>, unlinked: bool) {
     match change {
         SelectionChange::Set(ids) => set_selection(app, ids.iter().map(|c| c.0).collect(), unlinked),
         SelectionChange::Toggle(id) => {

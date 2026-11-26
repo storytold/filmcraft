@@ -26,7 +26,7 @@ pub fn owned_nodes(app: &FilmcraftApp, marker: &filmcraft_project::Marker, owner
         .into_iter()
         .map(|color| {
             Node::from(
-                Item::new(CommandRef::with_params("markers.edit", color_params(color.name())), crate::i18n::t(color.name()).to_string())
+                Item::new(CommandRef::with_params("markers.edit", color_params(color.name())), crate::i18n::I18N.t(crate::i18n::lang(), color.name()).to_string())
                     .radio(marker.custom_color.is_none() && color == marker.color)
                     .swatch(labels::rgba(prefs, color, None))
                     .key(format!("{prefix}.color.{}", color.name())),

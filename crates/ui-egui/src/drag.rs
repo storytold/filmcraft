@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use craft_ui::runtime::drag::DragPreview;
+use craft::ui::runtime::drag::DragPreview;
 use filmcraft_project::{BinId, ItemId};
 
 use crate::FilmcraftApp;
@@ -66,7 +66,7 @@ impl DragPayload {
                 .map_or_else(|| id.clone(), |entry| entry.template.name),
             DragPayload::Effect(effect) => match (effect.strip_prefix(PRESET_PREFIX), effect.strip_prefix(LUMETRI_PRESET_PREFIX)) {
                 (Some(name), _) => name.to_string(),
-                (_, Some(name)) => crate::i18n::t(name).to_string(),
+                (_, Some(name)) => crate::i18n::I18N.t(crate::i18n::lang(), name).to_string(),
                 _ => filmcraft_project::find_effect(effect).map(|def| def.name.to_string()).unwrap_or_default(),
             },
             DragPayload::Files(paths) => {

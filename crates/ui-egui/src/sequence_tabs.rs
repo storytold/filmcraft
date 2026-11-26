@@ -25,7 +25,7 @@ pub fn label(open: &[(u64, String)], active: Option<u64>) -> String {
 
 /// Shows sequence `id` in the Timeline: activates the panel, focuses it, and opens the sequence unless it is shown.
 fn show_sequence(app: &mut FilmcraftApp, id: u64) -> Result<Value, String> {
-    if let Err(error) = app.apply_dock(craft_behavior::dock::Action::activate(PanelKind::Timeline)) {
+    if let Err(error) = app.apply_dock(craft::behavior::dock::Action::activate(PanelKind::Timeline)) {
         app.ui.status = error;
     }
     app.ui.focused = PanelKind::Timeline;

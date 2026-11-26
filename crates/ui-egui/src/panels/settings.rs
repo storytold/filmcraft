@@ -155,7 +155,7 @@ pub fn appearance_context_menu(app: &mut FilmcraftApp, ui: &mut Ui) {
             let (theme, mode) = appearance::theme_for(id);
             let slot = if mode == Mode::Light { &shown.theme_light } else { &shown.theme_dark };
             let selected = slot.as_ref() == Some(&theme) && shown.mode == Some(mode_choice(mode));
-            if MenuItem::new(crate::i18n::t(label)).check(selected).show(ui).ran {
+            if MenuItem::new(crate::i18n::I18N.t(crate::i18n::lang(), label)).check(selected).show(ui).ran {
                 set_theme(app, ui.ctx(), id);
             }
         }
@@ -221,7 +221,7 @@ fn mb(bytes: u64) -> String {
 }
 
 fn t(text: &str) -> &str {
-    crate::i18n::t(text)
+    crate::i18n::I18N.t(crate::i18n::lang(), text)
 }
 
 fn text_line(ui: &mut Ui, text: &str) {

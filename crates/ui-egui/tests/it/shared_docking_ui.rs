@@ -1,8 +1,8 @@
 //! Shared docking preserves FilmCraft document state and legacy workspace files.
 
 use crate::support::demo_session;
-use craft_behavior::dock::{Action, DockPlacement, Node, SplitSize, Target};
-use craft_behavior::flow::Axis;
+use craft::behavior::dock::{Action, DockPlacement, Node, SplitSize, Target};
+use craft::behavior::flow::Axis;
 use egui::{Event, Modifiers, PointerButton, Rect, pos2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};

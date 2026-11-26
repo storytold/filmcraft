@@ -1,4 +1,4 @@
-use craft_host::{FileHandle, PickRequest, Picked};
+use craft::host::{FileHandle, PickRequest, Picked};
 
 use super::{EXPORT_SAVE_DIALOGS, FilmcraftApp, Value, json, panels};
 
@@ -141,7 +141,7 @@ impl FilmcraftApp {
     /// run the command with that `path` and the rest of `params`.
     fn export_save_dialog(&mut self, ctx: &egui::Context, id: &str, filter: &str, ext: &str, params: &Value) -> Result<Value, String> {
         filmcraft_engine::find_command(id).map_or(Ok(()), |c| (c.enabled)(&self.session))?;
-        let can_ask = craft_host::Host::try_of_ctx(ctx).is_some_and(|host| host.files().can_pick() || host.files().browser_saves());
+        let can_ask = craft::host::Host::try_of_ctx(ctx).is_some_and(|host| host.files().can_pick() || host.files().browser_saves());
         if !can_ask {
             return Err("no save dialog available: run the command with a `path`".into());
         }
@@ -156,7 +156,7 @@ impl FilmcraftApp {
         let stem = if stem.trim().is_empty() { "Untitled".to_string() } else { stem };
         // PLAN: assumed `filmcraft_engine::export_bytes(&Session, id: &str, params: &Value) -> Result<Vec<u8>, String>`, the content the path-taking export command writes (its owner adds it, shell-w10 ruling)
         let bytes = filmcraft_engine::export_bytes(&self.session, id, params)?;
-        let request = PickRequest::save("export").filter(crate::i18n::t(filter), &[ext]).file_name(format!("{stem}.{ext}")).suggested_extension(ext);
+        let request = PickRequest::save("export").filter(crate::i18n::I18N.t(crate::i18n::lang(), filter), &[ext]).file_name(format!("{stem}.{ext}")).suggested_extension(ext);
         self.save_bytes(request, bytes, move |app, picked| {
             let path = match picked {
                 Picked::Saved { path, .. } => path.to_string_lossy().into_owned(),

@@ -7,7 +7,9 @@ use craft::ui::contract::{Bind, Props as _, ShowContainer as _, Trigger};
 use craft::ui::menu::Menu;
 
 use super::model::{KEYFRAMES, track_label};
-use super::{ClipId, FilmcraftApp, MarkerId, Sequence, Tick, TrackId, TrackItem, json};
+use super::FilmcraftApp;
+use filmcraft_project::{ClipId, MarkerId, Sequence, TrackId, TrackItem};
+use filmcraft_time::Tick;
 use crate::i18n::{I18N, lang};
 use serde_json::json;
 

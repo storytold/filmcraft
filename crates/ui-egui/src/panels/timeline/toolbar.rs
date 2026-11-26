@@ -3,15 +3,15 @@
 
 use craft::timeline::ui::stack::TrackSizes;
 use craft::timeline::ui::{ThumbnailMode, TimelineToolbar};
-use craft_behavior::IconId;
-use craft_ui::buttons::{Button, ToggleButton};
-use craft_ui::choice::{Checkbox, Radio, RadioGroup};
-use craft_ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
-use craft_ui::display::Divider;
-use craft_ui::layout_components::Stack;
-use craft_ui::popover::Popover;
-use craft_ui::primitives::IconSpec;
-use craft_ui::runtime::env::Env;
+use craft::behavior::IconId;
+use craft::ui::buttons::{Button, ToggleButton};
+use craft::ui::choice::{Checkbox, Radio, RadioGroup};
+use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
+use craft::ui::display::Divider;
+use craft::ui::layout_components::Stack;
+use craft::ui::popover::Popover;
+use craft::ui::primitives::IconSpec;
+use craft::ui::runtime::env::Env;
 use egui::{Response, Ui};
 use serde_json::json;
 

@@ -27,7 +27,7 @@ fn tool_shortcuts_pick_tools_and_traversal_changes_nothing() {
         app
     });
     h.run_steps(4);
-    h.state_mut().ui.dock = craft_behavior::dock::Layout::new(Some(craft_behavior::dock::Node::tabs(vec![PanelKind::Tools], 0)), Vec::new());
+    h.state_mut().ui.dock = craft::behavior::dock::Layout::new(Some(craft::behavior::dock::Node::tabs(vec![PanelKind::Tools], 0)), Vec::new());
     h.run_steps(3);
     // The tool shortcuts choose a tool from the keyboard.
     key(&mut h, Key::B, Modifiers::NONE);

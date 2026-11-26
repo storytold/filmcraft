@@ -8,6 +8,7 @@ use crate::FilmcraftApp;
 use crate::state::Tool;
 
 /// What the Tools panel's rail keeps between passes: its slots and the tool each slot showed last.
+#[derive(Clone, Debug)]
 pub struct ToolRailState {
     /// The rail's slots, built once from `Tool::groups()`.
     pub slots: Tracked<Vec<ToolSlot<Tool>>>,

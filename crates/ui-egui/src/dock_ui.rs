@@ -9,17 +9,17 @@
 use std::sync::Arc;
 
 use craft::ui::tabs::DocumentTabsEvent;
-use craft_behavior::DockSide;
-use craft_behavior::dock::{Action, Layout, Node, Permissions, Workspace};
-use craft_host::target::WindowKind;
-use craft_ui::contract::{Bind, BodyCx, Tracked};
-use craft_ui::docking::{
+use craft::behavior::DockSide;
+use craft::behavior::dock::{Action, Layout, Node, Permissions};
+use craft::host::target::WindowKind;
+use craft::ui::contract::{Bind, BodyCx, Tracked};
+use craft::ui::docking::{
     DividerKind, DockCommands, DockConfig, DockEvent, DockPanels, DockScene, DockSizes, DockTo, DragUnit, FloatSpace, HeaderPlace, PanelSpec, PanelSpecs,
     SourceKind, actions, move_actions,
 };
-use craft_ui::menu::PanelRow;
-use craft_ui::patterns::dock::DockArea;
-use craft_ui::runtime::windows::ResizeEdge;
+use craft::ui::menu::PanelRow;
+use craft::ui::patterns::dock::DockArea;
+use craft::ui::runtime::windows::ResizeEdge;
 use egui::{Rect, Sense};
 use filmcraft_project::BinId;
 use serde_json::{Value, json};
@@ -47,7 +47,7 @@ const PANEL_COMMANDS: [&str; 9] = [
 
 /// The panels' specs the dock area reads: each panel's tab title and the kind of OS window it
 /// floats in. While no sequence is open the Timeline's tab says so.
-#[derive(Clone, Debug, Default, PartialEq, craft_ui::contract::PlainData)]
+#[derive(Clone, Debug, Default, PartialEq, craft::ui::contract::PlainData)]
 pub(crate) struct FilmSpecs {
     timeline_title: Option<String>,
 }
@@ -56,7 +56,7 @@ impl PanelSpecs<PanelKind> for FilmSpecs {
     fn spec(&self, panel: &PanelKind) -> PanelSpec {
         let title = match (panel, &self.timeline_title) {
             (PanelKind::Timeline, Some(title)) => title.clone(),
-            _ => crate::i18n::t(panel.title()).to_string(),
+            _ => crate::i18n::I18N.t(crate::i18n::lang(), panel.title()).to_string(),
         };
         // The video viewers float as document windows, say on a second display; the other panels
         // are tool windows.
@@ -283,14 +283,6 @@ impl FilmcraftApp {
         Ok(())
     }
 
-    /// The live workspace takes `ui.dock` where they differ: a workspace switch, a reset, or a
-    /// layout set by a control request.
-    fn sync_live(&mut self) {
-        if self.dock_live.layout() != &self.ui.dock {
-            Arc::make_mut(&mut self.dock_live).replace(Workspace::new(self.ui.dock.clone()));
-        }
-    }
-
     /// The open sequences in tab order, as `(project item id, name)`.
     fn open_sequences(&self) -> Vec<(u64, String)> {
         self.session
@@ -482,15 +474,11 @@ impl DockPanels<PanelKind> for FilmPanels<'_> {
             ui.allocate_rect(rect, Sense::hover());
             return;
         }
-        let viewport = ui.ctx().viewport_id();
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt(("panel", panel.id())));
         child.set_clip_rect(rect.intersect(ui.clip_rect()));
         // The Timeline is FilmCraft's document view: Tab and the edit chords stay in egui for it.
         if *panel == PanelKind::Timeline {
             crate::framework::host_canvas(ui.ctx(), child.scope_id());
-            if viewport != egui::ViewportId::ROOT {
-                self.app.native_timeline_file_drop(&child, rect);
-            }
         }
         panels::show(self.app, &mut child, *panel, rect);
         // The body fills its frame; allocating it lets a floated panel take its full size.
@@ -578,8 +566,8 @@ fn tab_group(layout: &Layout<PanelKind>, panel: PanelKind) -> Option<Vec<PanelKi
 
 #[cfg(test)]
 mod tests {
-    use craft_behavior::dock::{Action, DockEdge, Node, SplitSize, Target};
-    use craft_behavior::flow::Axis;
+    use craft::behavior::dock::{Action, DockEdge, Node, SplitSize, Target};
+    use craft::behavior::flow::Axis;
 
     use super::tab_group;
     use crate::dock::{Layout, PanelKind};

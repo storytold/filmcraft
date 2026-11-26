@@ -3,17 +3,17 @@ use super::labels;
 use super::marker_properties::Owner;
 use crate::FilmcraftApp;
 use craft::theme::variant::Tone;
-use craft_behavior::{DisplayOrder, ItemSource, Selection, SelectionChange};
-use craft_ui::buttons::Button;
-use craft_ui::choice::{Segmented, Swatch};
-use craft_ui::contract::overlay::Anchor;
-use craft_ui::contract::{Bind, CollectionEvent, Entry, LeadSource, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Trigger};
-use craft_ui::list::{List, ListRow};
-use craft_ui::menu::{Menu, MenuItem};
-use craft_ui::notices::{Notice, NoticeLayout};
-use craft_ui::primitives::StrokeWidth;
-use craft_ui::style::DataColor;
-use craft_ui::text::TextField;
+use craft::behavior::{DisplayOrder, ItemSource, Selection, SelectionChange};
+use craft::ui::buttons::Button;
+use craft::ui::choice::{Segmented, Swatch};
+use craft::ui::contract::overlay::Anchor;
+use craft::ui::contract::{Bind, CollectionEvent, Entry, LeadSource, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Trigger};
+use craft::ui::list::{List, ListRow};
+use craft::ui::menu::{Menu, MenuItem};
+use craft::ui::notices::{Notice, NoticeLayout};
+use craft::ui::primitives::StrokeWidth;
+use craft::ui::style::DataColor;
+use craft::ui::text::TextField;
 use egui::{Color32, Rect};
 use filmcraft_project::{Label, Marker};
 use serde::{Deserialize, Serialize};
@@ -110,7 +110,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     for color in Label::ALL {
         chips.push((
             color.name().to_string(),
-            crate::i18n::t(color.name()).to_string(),
+            crate::i18n::I18N.t(crate::i18n::lang(), color.name()).to_string(),
             labels::rgba(&app.session.prefs.labels, color, None),
             !hidden.contains(&color),
             json!(color.name()),
@@ -150,7 +150,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let selected: std::collections::BTreeSet<u64> = state.selection.items.iter().copied().collect();
     let bulk_colors: Vec<(String, String)> = Label::ALL
         .iter()
-        .map(|p| (p.name().to_string(), crate::i18n::t(p.name()).to_string()))
+        .map(|p| (p.name().to_string(), crate::i18n::I18N.t(crate::i18n::lang(), p.name()).to_string()))
         .chain(super::custom_colors::available(app).into_iter().map(|c| (c.hex(), super::custom_colors::name(app, c))))
         .collect();
     let mut bulk_pick = None;

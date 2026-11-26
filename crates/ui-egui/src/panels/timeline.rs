@@ -3,12 +3,14 @@
 //! The panel itself is the framework's `Timeline`; this module maps the app's sequence, saved view
 //! values and settings onto it each pass and applies the edits it reports, as engine commands.
 
+use std::sync::{Arc, Mutex};
+
 use craft::timeline::FollowMode;
 use craft::timeline::ui::LabelPalette;
 use craft::timeline::ui::ruler::SplitMarks as UiSplitMarks;
 use craft::timeline::ui::view::WheelScroll;
 use craft::timeline::ui::{Timeline, TimelineTool};
-use craft_behavior::columns::ColumnWidth;
+use craft::behavior::columns::ColumnWidth;
 use egui::Rect;
 use filmcraft_project::{ItemId, Label};
 
@@ -27,6 +29,8 @@ mod preview;
 mod probe;
 mod toolbar;
 mod waveforms;
+
+use clips::{DuplicateMarkers, DuplicatesKey};
 
 #[cfg(test)]
 pub(crate) use menus::{CLIP_MENU, EDIT_POINT_TYPES};
@@ -139,7 +143,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                 scope.values.set(palette);
             },
             |ui| {
-                Timeline::new(tl!("Timeline"), &mut model)
+                let timeline = Timeline::new(tl!("Timeline"), &mut model)
                     .automation_key("timeline")
                     .tool(timeline_tool(shared.ui.tool))
                     .snap(shared.session.state.snapping)
@@ -157,9 +161,12 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     .split_marks(split)
                     .work_area_tooltip(tl!("Work Area Bar"))
                     .drops::<crate::drag::DragPayload>(drops::rule(shared))
-                    .drops::<craft_ui::runtime::drag::OsFiles>(drops::files_rule(shared))
-                    .drag_tip(tip)
-                    .show_at(ui, rect)
+                    .drops::<craft::ui::runtime::drag::OsFiles>(drops::files_rule(shared));
+                match tip {
+                    Some(tip) => timeline.drag_tip(tip),
+                    None => timeline,
+                }
+                .show_at(ui, rect)
             },
         );
         (output, model.finish())

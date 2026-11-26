@@ -1,14 +1,14 @@
 //! The Timeline's empty state (tl.A7): shown while no sequence is open. It offers the demo project and
 //! takes project items and files to make the first sequence.
 
-use craft_theme::Variant;
-use craft_theme::variant::Tone;
-use craft_ui::buttons::Button;
-use craft_ui::contract::{Props as _, Show as _, ShowContainer as _};
-use craft_ui::display::{Shade, Text};
-use craft_ui::layout_components::Stack;
-use craft_ui::notices::{Notice, NoticeLayout};
-use craft_ui::runtime::drag::{DropZone, OsFiles, zone_target};
+use craft::theme::Variant;
+use craft::theme::variant::Tone;
+use craft::ui::buttons::Button;
+use craft::ui::contract::{Props as _, Show as _, ShowContainer as _};
+use craft::ui::display::{Shade, Text};
+use craft::ui::layout_components::Stack;
+use craft::ui::notices::{Notice, NoticeLayout};
+use craft::ui::runtime::drag::{DropZone, OsFiles, zone_target};
 use egui::Ui;
 use serde_json::json;
 

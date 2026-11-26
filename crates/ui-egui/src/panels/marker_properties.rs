@@ -4,8 +4,8 @@ use crate::FilmcraftApp;
 use craft::timeline::interchange::MarkerKind as DialogKind;
 use craft::timeline::ui::{MarkerDialog, MarkerDialogAction, MarkerDraft, MarkerFields};
 use craft::timeline::{MarkerId, TimeFormat};
-use craft_ui::dialog::{DialogId, DialogResult};
-use craft_ui::runtime::env::Label as UiLabel;
+use craft::ui::dialog::{DialogId, DialogResult};
+use craft::ui::runtime::env::Label as UiLabel;
 use filmcraft_project::{HexColor, Label, Marker, MarkerKind};
 use filmcraft_time::Tick;
 use serde_json::json;
@@ -207,6 +207,7 @@ pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let markers = held.owner.details(app).map(|d| sorted(d.3)).unwrap_or_default();
     let index = markers.iter().position(|m| m.id.0 == held.marker);
     let neighbour = |step: isize| index.and_then(|i| i.checked_add_signed(step)).and_then(|i| markers.get(i)).cloned();
+    let previous = matches!(result.action, MarkerDialogAction::SaveAndPrevious(_));
     match result.action {
         MarkerDialogAction::Delete => {
             let mut p = held.owner.params();
@@ -221,7 +222,7 @@ pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
             }
         }
         MarkerDialogAction::SaveAndPrevious(draft) | MarkerDialogAction::SaveAndNext(draft) => {
-            let step = if matches!(result.action, MarkerDialogAction::SaveAndPrevious(_)) { -1 } else { 1 };
+            let step = if previous { -1 } else { 1 };
             match save(app, &held, &draft) {
                 Ok(()) => {
                     if let Some(next) = neighbour(step) {

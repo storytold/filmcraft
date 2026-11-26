@@ -544,8 +544,7 @@ pub fn handle(app: &mut FilmcraftApp, ctx: &egui::Context, req: &ControlRequest)
         "ui.menu.list" => ok(menu_list(app)),
         "ui.inspect" => ok(inspect(app, ctx)),
         "ui.docking" => {
-            let hits = crate::dock_ui::hit_rects(ctx);
-            ok(json!({"layout": app.ui.dock, "focused": app.ui.focused, "maximized": app.ui.keys.maximized, "hitRects": hits}))
+            ok(json!({"layout": app.ui.dock, "focused": app.ui.focused, "maximized": app.ui.keys.maximized}))
         }
         "perf.stats" => ok(crate::perf::stats(app)),
         "ui.elements" => Reply::from_result(elements(ctx, s("prefix").unwrap_or(""))),
@@ -568,7 +567,7 @@ pub fn handle(app: &mut FilmcraftApp, ctx: &egui::Context, req: &ControlRequest)
             Err(e) => err(e),
         },
         "ui.timeline.hit" => match point(ctx, p) {
-            Ok(pos) => ok(crate::panels::timeline::hit_json(app, pos, modifiers(p))),
+            Ok(pos) => ok(crate::panels::timeline::hit_json(app, ctx, pos, modifiers(p))),
             Err(e) => err(e),
         },
         "ui.timeline.locate" => {
