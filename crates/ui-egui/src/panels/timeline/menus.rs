@@ -1,14 +1,43 @@
-use super::{ClipId, FilmcraftApp, MarkerId, Rect, Sense, Sequence, TrackId, TrackItem, Value, json};
+use craft::keymap::CommandRef;
+use craft::menu::{Item, Node};
+use craft::timeline::ui::{ContextTarget, TimelineEdit};
+use craft::timeline::{ClipEdge, TrimKind};
+use craft::ui::contract::overlay::Anchor;
+use craft::ui::contract::{Bind, Props as _, ShowContainer as _, Trigger};
+use craft::ui::menu::Menu;
 
-/// The Timeline's open context menu (tl.A8).
-#[derive(Default)]
-pub struct TimelineMenus {}
+use super::model::{KEYFRAMES, track_label};
+use super::{ClipId, FilmcraftApp, MarkerId, Sequence, Tick, TrackId, TrackItem, json};
+use crate::i18n::{I18N, lang};
+
+/// The Timeline's open context menu (tl.A8): one target per request, so no state of an earlier menu survives.
+pub struct TimelineMenus {
+    target: Option<MenuTarget>,
+    anchor: Anchor,
+    open: bool,
+}
+
+impl Default for TimelineMenus {
+    fn default() -> Self {
+        Self { target: None, anchor: Anchor::Pointer, open: false }
+    }
+}
 
 /// What a Timeline menu request is about (tl.A8).
-#[allow(dead_code)] // P3(timeline-w15): tl.A8
+#[derive(Clone, Debug, PartialEq)]
 pub enum MenuTarget {
-    /// A track, or no track.
-    Track,
+    /// A clip's body; the selection holds the clip.
+    Clip(ClipId),
+    /// A cut between two clips.
+    EditPoint(EditPointTarget),
+    /// A selected gap (`gap_selection` of the session).
+    Gap,
+    /// The ruler, away from a marker.
+    Ruler,
+    /// A marker of the ruler.
+    Marker(MarkerId),
+    /// A track header, or the header column away from any track.
+    Track(Option<TrackId>),
     /// The keyframes lane of a track.
     Keyframes {
         /// The track.
@@ -17,48 +46,133 @@ pub enum MenuTarget {
 }
 
 /// Takes a `ContextMenu`, `RulerMenu` or `MarkerMenu` edit, or the `keyframes` track action, as the menu to draw.
-#[allow(dead_code)] // P3(timeline-w15): tl.A8
-pub fn request(app: &mut FilmcraftApp, edit: &craft::timeline::ui::TimelineEdit) {
-    let _ = (app, edit);
-    todo!("tl.A8")
+pub fn request(app: &mut FilmcraftApp, edit: &TimelineEdit) {
+    let (target, anchor, pointer) = match edit {
+        TimelineEdit::ContextMenu { track, target, anchor, pointer, .. } => {
+            let track = track.map(|t| TrackId(t.0));
+            let Some(menu) = context_target(app, track, target.as_ref()) else { return };
+            (menu, *anchor, *pointer)
+        }
+        TimelineEdit::RulerMenu { anchor, pointer, .. } => (MenuTarget::Ruler, *anchor, *pointer),
+        TimelineEdit::MarkerMenu { marker, anchor, pointer, .. } => {
+            let marker = MarkerId(marker.0);
+            let Some(start) = app.session.active_sequence().and_then(|q| q.markers.iter().find(|m| m.id == marker)).map(|m| m.start) else { return };
+            // Clear Selected Marker looks for the marker under the playhead (#695).
+            app.session.set_playhead(start.max(Tick::ZERO));
+            (MenuTarget::Marker(marker), *anchor, *pointer)
+        }
+        TimelineEdit::TrackAction { track, action, anchor, .. } if *action == KEYFRAMES => (MenuTarget::Keyframes { track: TrackId(track.0) }, *anchor, None),
+        _ => return,
+    };
+    let anchor = match pointer {
+        Some(point) => Anchor::Point(point),
+        None => Anchor::Rect(anchor),
+    };
+    app.tl.menus = TimelineMenus { target: Some(target), anchor, open: true };
+}
+
+/// The menu a secondary click on `target` opens, after the selection steps the click implies; `None` when the click
+/// opens nothing here.
+fn context_target(app: &mut FilmcraftApp, track: Option<TrackId>, target: Option<&ContextTarget>) -> Option<MenuTarget> {
+    let Some(target) = target else { return Some(MenuTarget::Track(track)) };
+    match target {
+        ContextTarget::Clip(clip) => Some(clip_target(app, ClipId(clip.0))),
+        ContextTarget::Edge { clip, edge, kind, .. } => {
+            let clip = ClipId(clip.0);
+            let edge = match edge {
+                ClipEdge::In => filmcraft_edit::Edge::In,
+                ClipEdge::Out => filmcraft_edit::Edge::Out,
+            };
+            let Some(point) = edit_point_at(app, clip, edge) else { return Some(clip_target(app, clip)) };
+            let on_it = app.session.state.edit_points.iter().any(|ep| (ep.out && Some(ep.clip) == point.left) || (!ep.out && Some(ep.clip) == point.right));
+            if !on_it {
+                let kind = match kind {
+                    TrimKind::Ripple => "ripple",
+                    TrimKind::Roll => "roll",
+                    // The lane resolves Trim, Ripple or Roll for an edge (tl.T22).
+                    _ => "trim",
+                };
+                let edge = if edge == filmcraft_edit::Edge::In { "in" } else { "out" };
+                if let Err(e) = app.session.execute("trim.selectEditPoint", json!({"clip": clip.0, "edge": edge, "kind": kind})) {
+                    app.ui.status = e.to_string();
+                }
+            }
+            Some(MenuTarget::EditPoint(point))
+        }
+        ContextTarget::Gap { track, at, .. } => {
+            // A gap menu opens only on a bounded gap: past the last clip there is none (#648).
+            app.session.execute("timeline.selectGap", json!({"track": track.0, "time": at.0})).ok()?;
+            Some(MenuTarget::Gap)
+        }
+        _ => None,
+    }
+}
+
+/// A right click on a clip's body selects an unselected clip first, then opens the clip menu.
+fn clip_target(app: &mut FilmcraftApp, clip: ClipId) -> MenuTarget {
+    if !app.session.state.selection.contains(&clip) {
+        if let Err(e) = app.session.execute("timeline.select", json!({"clips": [clip.0]})) {
+            app.ui.status = e.to_string();
+        }
+    }
+    MenuTarget::Clip(clip)
+}
+
+/// The cut at `clip`'s `edge`.
+fn edit_point_at(app: &FilmcraftApp, clip: ClipId, edge: filmcraft_edit::Edge) -> Option<EditPointTarget> {
+    let seq = app.session.active_sequence()?;
+    let (track, _) = seq.find_item(clip)?;
+    EditPointTarget::at(seq, track, clip, edge)
 }
 
 /// Draws the requested menu on the Timeline's response.
-#[allow(dead_code)] // P3(timeline-w15): tl.A8
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, response: &egui::Response) {
-    let _ = (app, ui, response);
-    todo!("tl.A8")
+    let Some(target) = app.tl.menus.target.clone() else { return };
+    let anchor = app.tl.menus.anchor.clone();
+    let mut open = app.tl.menus.open;
+    let nodes = if open { nodes_for(app, &target) } else { Vec::new() };
+    let keyframes = match target {
+        MenuTarget::Keyframes { track } => Some(track),
+        _ => None,
+    };
+    let rect = match &anchor {
+        Anchor::Rect(rect) => *rect,
+        _ => response.rect,
+    };
+    Menu::new(tl!("Timeline")).opened_by(response, Trigger::Manual).anchor(anchor).open(Bind::bound(&mut open)).show(ui, |ui, _| match keyframes {
+        Some(track) => crate::panels::timeline_automation::header_menu(app, ui, track, rect),
+        None => craft::menu::context::rows(ui, &nodes),
+    });
+    app.tl.menus.open = open;
 }
 
-/// The clip context menu: groups (separated by rules) of (label, command id). Entries marked `…`
-/// open their dialog through `menus::invoke`, like the same item in the Clip menu.
-/// The menu of a right-clicked Timeline marker (automation ids `timeline.markerMenu.<command>`);
-/// the marker is under the playhead, where Clear Selected Marker looks for it (#695).
-pub(super) fn marker_menu(app: &mut FilmcraftApp, ctx: &egui::Context, ui: &mut egui::Ui, marker: MarkerId) {
-    let Some(marker) = app.session.active_sequence().and_then(|q| q.markers.iter().find(|m| m.id == marker)).cloned() else {
-        ui.close();
-        return;
-    };
-    let label = crate::i18n::t("Edit Marker…");
-    let r = ui.button(label);
-    app.auto.add("timeline.markerMenu.markers.edit", r.rect, label);
-    if r.clicked() {
-        super::super::marker_properties::open(app, &ui.ctx().clone(), &marker); // P3(timeline-w15): tl.A10
-        ui.close();
+fn nodes_for(app: &FilmcraftApp, target: &MenuTarget) -> Vec<Node> {
+    match target {
+        MenuTarget::Clip(clip) => clip_nodes(app, *clip),
+        MenuTarget::EditPoint(point) => edit_point_nodes(app, *point),
+        MenuTarget::Gap => gap_nodes(app),
+        MenuTarget::Ruler => ruler_nodes(app),
+        MenuTarget::Marker(marker) => marker_nodes(app, *marker),
+        MenuTarget::Track(track) => track_menu(app, *track),
+        MenuTarget::Keyframes { .. } => Vec::new(),
     }
-    crate::panels::misc::marker_label_menu(app, ui, &marker, "timeline.markerMenu");
-    ui.separator();
-    for (label, cmd) in [("Clear Selected Marker", "markers.clearCurrent"), ("Clear Markers", "markers.clearAll")] {
-        let label = crate::i18n::t(label);
-        let r = ui.button(label);
-        app.auto.add(&format!("timeline.markerMenu.{cmd}"), r.rect, label);
-        if r.clicked() {
-            if let Err(e) = crate::menus::invoke(app, ctx, cmd, json!({"target":"program"})) {
-                app.ui.status = e;
-            }
-            ui.close();
+}
+
+/// A row that runs `command` with no parameters.
+fn plain(command: &str, label: &str, key: String) -> Item {
+    Item::new(CommandRef::new(command), I18N.t(lang(), label).to_string()).key(key)
+}
+
+/// Groups of nodes with a separator between them.
+fn separated(groups: Vec<Vec<Node>>) -> Vec<Node> {
+    let mut out = Vec::new();
+    for (i, group) in groups.into_iter().enumerate() {
+        if i > 0 {
+            out.push(Node::Separator);
         }
+        out.extend(group);
     }
+    out
 }
 
 pub(crate) const CLIP_MENU: &[&[(&str, &str)]] = &[
@@ -98,13 +212,98 @@ pub(crate) const CLIP_MENU: &[&[(&str, &str)]] = &[
     &[("Reveal in Project", "clip.revealInProject"), ("Join Through Edits", "sequence.joinThroughEdits")],
 ];
 
+/// The clip menu for the right-clicked `clip`: every row of [`CLIP_MENU`] acts on the selection.
+fn clip_nodes(app: &FilmcraftApp, clip: ClipId) -> Vec<Node> {
+    let selection = &app.session.state.selection;
+    let picked: Vec<&TrackItem> =
+        app.session.active_sequence().map(|seq| selection.iter().filter_map(|c| seq.find_item(*c).map(|(_, it)| it)).collect()).unwrap_or_default();
+    let all_enabled = !picked.is_empty() && picked.iter().all(|it| it.enabled);
+    let linked = picked.iter().any(|it| it.link.is_some());
+    let any = !selection.is_empty();
+    let groups = CLIP_MENU
+        .iter()
+        .map(|group| {
+            group
+                .iter()
+                .map(|&(label, cmd)| match cmd {
+                    "edit.label" => label_node(app, label, any),
+                    "clip.multicam" => multicam_nodes(app, label, &picked),
+                    _ => {
+                        let key = format!("timeline.clipMenu.{cmd}");
+                        let enabled = any && app.session.is_enabled(cmd);
+                        let item = match cmd {
+                            "clip.enable" => plain(cmd, label, key).check(all_enabled),
+                            // One command links and unlinks, and leaves the right-clicked clip selected after an Unlink.
+                            "clip.link" => {
+                                let label = if linked { tl!("Unlink") } else { I18N.t(lang(), label) };
+                                Item::new(CommandRef::with_params("timeline.linkClip", json!({"clip": clip.0})), label.to_string()).key(key)
+                            }
+                            _ => plain(cmd, label, key),
+                        };
+                        Node::from(item.enabled(enabled))
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    separated(groups)
+}
+
+/// The Label submenu: the user's label names and colours, then the custom colours.
+fn label_node(app: &FilmcraftApp, label: &str, enabled: bool) -> Node {
+    let prefs = &app.session.prefs.labels;
+    let sel = &app.session.state.selection;
+    let mut children: Vec<Node> = filmcraft_project::Label::ALL
+        .into_iter()
+        .map(|l| {
+            let name = prefs.name(l);
+            Node::from(
+                Item::new(CommandRef::with_params("edit.label", json!({"label": l.name()})), I18N.t(lang(), &name).to_string())
+                    .swatch(crate::panels::labels::rgba(prefs, l, None))
+                    .key(format!("timeline.clipMenu.label.{}", l.name())),
+            )
+        })
+        .collect();
+    let params = json!({"clips": sel.iter().map(|id| id.0).collect::<Vec<_>>(), "items": [], "sequence": app.session.state.active_sequence.map(|id| id.0)});
+    children.extend(crate::panels::custom_colors::items(app, &params, "timeline.clipMenu.label"));
+    Node::submenu(I18N.t(lang(), label).to_string(), children).keyed("timeline.clipMenu.edit.label").enabled(enabled)
+}
+
+/// The Multi-Camera submenu: Enable, Flatten, and the cameras of the first selected nested sequence.
+fn multicam_nodes(app: &FilmcraftApp, label: &str, picked: &[&TrackItem]) -> Node {
+    let nests: Vec<&TrackItem> = picked.iter().copied().filter(|it| app.session.project.sequence(it.item).is_some()).collect();
+    let enabled = !nests.is_empty() && nests.iter().all(|it| it.multicam.is_some_and(|m| m.enabled));
+    let cameras: Vec<(usize, String)> = nests
+        .first()
+        .and_then(|it| app.session.project.sequence(it.item))
+        .map(|q| q.cameras().video_angles().map(|(i, c)| (i, c.name.clone())).collect())
+        .unwrap_or_default();
+    let shown = nests.first().and_then(|it| it.multicam).filter(|m| m.enabled).map(|m| m.angle as usize);
+    let row = |cmd: &str, text: &str| plain(cmd, text, format!("timeline.clipMenu.{cmd}")).enabled(app.session.is_enabled(cmd));
+    let mut children = vec![Node::from(row("clip.multicamEnable", "Enable").check(enabled)), Node::from(row("clip.multicamFlatten", "Flatten"))];
+    if enabled && !cameras.is_empty() {
+        children.push(Node::Separator);
+        let clips: Vec<u64> = nests.iter().map(|it| it.id.0).collect();
+        for (angle, name) in cameras {
+            children.push(Node::from(
+                Item::new(CommandRef::with_params("multicam.switchAngle", json!({"angle": angle, "clips": clips})), name)
+                    .radio(shown == Some(angle))
+                    .key(format!("timeline.clipMenu.multicam.camera.{angle}")),
+            ));
+        }
+    }
+    Node::submenu(I18N.t(lang(), label).to_string(), children).keyed("timeline.clipMenu.clip.multicam").enabled(!nests.is_empty())
+}
+
 /// The cut right-clicked on a track (#219): the clip ending there and the clip starting there,
 /// either missing at the ends of a gap. Its menu offers the edit point's trim types, Apply Default
 /// Transitions and Join Through Edits, like Premiere's edit point menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct EditPointTarget {
-    pub(super) left: Option<ClipId>,
-    pub(super) right: Option<ClipId>,
+pub struct EditPointTarget {
+    /// The clip ending at the cut.
+    pub left: Option<ClipId>,
+    /// The clip starting at the cut.
+    pub right: Option<ClipId>,
 }
 
 impl EditPointTarget {
@@ -129,68 +328,43 @@ pub(crate) const EDIT_POINT_TYPES: &[(&str, &str, &str, filmcraft_edit::Edge)] =
 ];
 
 /// The edit point context menu (#219).
-pub(super) fn edit_point_menu(app: &mut FilmcraftApp, ctx: &egui::Context, ui: &mut egui::Ui, seq: &Sequence, target: EditPointTarget) {
+fn edit_point_nodes(app: &FilmcraftApp, target: EditPointTarget) -> Vec<Node> {
     let selected = app.session.state.edit_points.first().copied();
-    for &(label, id, kind, edge) in EDIT_POINT_TYPES {
-        let clip = match edge {
-            filmcraft_edit::Edge::In => target.right,
-            filmcraft_edit::Edge::Out => target.left,
-        };
-        // a roll needs a clip on both sides of the cut
-        let clip = clip.filter(|_| kind != "roll" || (target.left.is_some() && target.right.is_some()));
-        let out = edge == filmcraft_edit::Edge::Out;
-        let current = selected.is_some_and(|ep| Some(ep.clip) == clip && ep.out == out && serde_json::to_value(ep.kind).ok() == Some(json!(kind)));
-        let label = crate::i18n::t(label);
-        let text = if current { format!("✓ {label}") } else { label.to_string() };
-        let r = ui.add_enabled(clip.is_some(), egui::Button::new(text));
-        app.auto.add(&format!("timeline.editPointMenu.{id}"), r.rect, label);
-        if r.clicked()
-            && let Some(c) = clip
-        {
-            let e = if out { "out" } else { "in" };
-            if let Err(e) = app.session.execute("trim.selectEditPoint", json!({"clip": c.0, "edge": e, "kind": kind})) {
-                app.ui.status = e.to_string();
-            }
-            ui.close();
-        }
-    }
-    ui.separator();
-    let label = tl!("Apply Default Transitions");
-    let r = ui.add_enabled(app.session.is_enabled("trim.applyDefaultTransition"), egui::Button::new(label));
-    app.auto.add("timeline.editPointMenu.applyDefaultTransitions", r.rect, label);
-    if r.clicked() {
-        if let Err(e) = crate::menus::invoke(app, ctx, "trim.applyDefaultTransition", json!({})) {
-            app.ui.status = e;
-        }
-        ui.close();
-    }
+    let types = EDIT_POINT_TYPES
+        .iter()
+        .map(|&(label, id, kind, edge)| {
+            let clip = match edge {
+                filmcraft_edit::Edge::In => target.right,
+                filmcraft_edit::Edge::Out => target.left,
+            };
+            // a roll needs a clip on both sides of the cut
+            let clip = clip.filter(|_| kind != "roll" || (target.left.is_some() && target.right.is_some()));
+            let out = edge == filmcraft_edit::Edge::Out;
+            let current = selected.is_some_and(|ep| Some(ep.clip) == clip && ep.out == out && serde_json::to_value(ep.kind).ok() == Some(json!(kind)));
+            let params = clip.map_or_else(|| json!({}), |c| json!({"clip": c.0, "edge": if out { "out" } else { "in" }, "kind": kind}));
+            Node::from(
+                Item::new(CommandRef::with_params("trim.selectEditPoint", params), I18N.t(lang(), label).to_string())
+                    .enabled(clip.is_some())
+                    .check(current)
+                    .key(format!("timeline.editPointMenu.{id}")),
+            )
+        })
+        .collect();
     // only this cut (and its linked partners), and only when it is a through edit
-    let through = filmcraft_edit::through::through_edits(seq).iter().any(|e| Some(e.left) == target.left && Some(e.right) == target.right);
-    let label = tl!("Join Through Edits");
-    let r = ui.add_enabled(through, egui::Button::new(label));
-    app.auto.add("timeline.editPointMenu.joinThroughEdits", r.rect, label);
-    if r.clicked()
-        && let (Some(left), Some(right)) = (target.left, target.right)
-    {
-        if let Err(e) = app.session.execute("sequence.joinThroughEdits", json!({"cut": [left.0, right.0]})) {
-            app.ui.status = e.to_string();
-        }
-        ui.close();
-    }
-}
-
-/// The menu of a right-click on the header column away from any track: the Add Tracks and Delete
-/// Tracks dialogs. Automation ids `timeline.tracks.menu.<item>`.
-pub(super) fn track_column_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, picked: &mut Option<(String, Value)>) {
-    for (key, text, command) in [("addTracks", tl!("Add Tracks…"), "sequence.addTracks"), ("deleteTracks", tl!("Delete Tracks…"), "sequence.deleteTracks")]
-    {
-        let button = ui.add_enabled(app.session.is_enabled(command), egui::Button::new(text));
-        app.auto.add(&format!("timeline.tracks.menu.{key}"), button.rect, text);
-        if button.clicked() {
-            *picked = Some((command.to_string(), json!({})));
-            ui.close();
-        }
-    }
+    let through = app
+        .session
+        .active_sequence()
+        .is_some_and(|seq| filmcraft_edit::through::through_edits(seq).iter().any(|e| Some(e.left) == target.left && Some(e.right) == target.right));
+    let cut = match (target.left, target.right) {
+        (Some(left), Some(right)) => json!({"cut": [left.0, right.0]}),
+        _ => json!({}),
+    };
+    let apply = plain("trim.applyDefaultTransition", "Apply Default Transitions", "timeline.editPointMenu.applyDefaultTransitions".into())
+        .enabled(app.session.is_enabled("trim.applyDefaultTransition"));
+    let join = Item::new(CommandRef::with_params("sequence.joinThroughEdits", cut), tl!("Join Through Edits").to_string())
+        .enabled(through)
+        .key("timeline.editPointMenu.joinThroughEdits");
+    separated(vec![types, vec![Node::from(apply), Node::from(join)]])
 }
 
 /// The menu of a right-clicked ruler (not on a marker): the In and Out points and the marker, at
@@ -202,133 +376,79 @@ const RULER_MENU: &[&[(&str, &str)]] = &[
     &[("Add Marker", "markers.add")],
 ];
 
-pub(super) fn ruler_menu(app: &mut FilmcraftApp, ctx: &egui::Context, ui: &mut egui::Ui) {
-    for (i, group) in RULER_MENU.iter().enumerate() {
-        if i > 0 {
-            ui.separator();
-        }
-        for &(label, cmd) in *group {
-            let label = crate::i18n::t(label);
-            let r = ui.add_enabled(app.session.is_enabled(cmd), egui::Button::new(label));
-            app.auto.add(&format!("timeline.rulerMenu.{cmd}"), r.rect, label);
-            if r.clicked() {
-                if let Err(e) = crate::menus::invoke(app, ctx, cmd, json!({})) {
-                    app.ui.status = e;
-                }
-                ui.close();
-            }
-        }
-    }
+fn ruler_nodes(app: &FilmcraftApp) -> Vec<Node> {
+    let groups = RULER_MENU
+        .iter()
+        .map(|group| {
+            group.iter().map(|&(label, cmd)| Node::from(plain(cmd, label, format!("timeline.rulerMenu.{cmd}")).enabled(app.session.is_enabled(cmd)))).collect()
+        })
+        .collect();
+    separated(groups)
+}
+
+/// The menu of a right-clicked Timeline marker (automation ids `timeline.markerMenu.<command>`);
+/// the marker is under the playhead, where Clear Selected Marker looks for it (#695).
+fn marker_nodes(app: &FilmcraftApp, marker: MarkerId) -> Vec<Node> {
+    let marker = app.session.active_sequence().and_then(|q| q.markers.iter().find(|m| m.id == marker));
+    let owned = match (marker, crate::panels::marker_properties::Owner::current(app, false)) {
+        (Some(marker), Some(owner)) => crate::panels::marker_menu::owned_nodes(app, marker, owner, "timeline.markerMenu"),
+        _ => Vec::new(),
+    };
+    let clear = [("Clear Selected Marker", "markers.clearCurrent"), ("Clear Markers", "markers.clearAll")]
+        .into_iter()
+        .map(|(label, cmd)| {
+            Node::from(
+                Item::new(CommandRef::with_params(cmd, json!({"target": "program"})), I18N.t(lang(), label).to_string())
+                    .key(format!("timeline.markerMenu.{cmd}")),
+            )
+        })
+        .collect();
+    if owned.is_empty() { clear } else { separated(vec![owned, clear]) }
 }
 
 /// The menu of a right-clicked track header: add or delete tracks here, or through the dialogs of
-/// Sequence ▸ Add Tracks… / Delete Tracks… (#1117). The command picked goes to `picked`; automation
-/// ids `timeline.track.<V1|A1…>.menu.<item>`.
-fn track_header_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, label: &str, track: TrackId, video: bool, picked: &mut Option<(String, Value)>) {
-    let mut item = |ui: &mut egui::Ui, key: &str, text: &str, command: &str, params: Value| {
-        let button = ui.add_enabled(app.session.is_enabled(command), egui::Button::new(text));
-        app.auto.add(&format!("timeline.track.{label}.menu.{key}"), button.rect, text);
-        if button.clicked() {
-            *picked = Some((command.to_string(), params));
-            ui.close();
-        }
-    };
-    let after = if video { json!({"video": 1, "audio": 0, "videoAfter": label}) } else { json!({"video": 0, "audio": 1, "audioAfter": label}) };
-    item(ui, "addTrack", tl!("Add Track"), "sequence.addTracks", after);
-    item(ui, "addTracks", tl!("Add Tracks…"), "sequence.addTracks", json!({}));
-    ui.separator();
-    item(ui, "deleteTrack", tl!("Delete Track"), "sequence.deleteTrack", json!({"track": track.0}));
-    item(ui, "deleteTracks", tl!("Delete Tracks…"), "sequence.deleteTracks", json!({}));
-}
-
-/// Opens the track header menu on a right-click anywhere on `visible`, a header, even over its
-/// buttons, which take only the click.
-pub(super) fn track_header_popup(
-    app: &mut FilmcraftApp,
-    ui: &mut egui::Ui,
-    visible: Rect,
-    label: &str,
-    track: TrackId,
-    video: bool,
-    picked: &mut Option<(String, Value)>,
-) {
-    let menu_resp = ui.interact(visible, egui::Id::unique(("hdr-menu", track.0)), Sense::click());
-    let mut menu = egui::Popup::context_menu(&menu_resp);
-    if ui.input(|i| i.pointer.secondary_clicked()) && ui.rect_contains_pointer(visible) {
-        menu = menu.open_memory(egui::SetOpenCommand::Bool(true));
-    }
-    menu.show(|ui| track_header_menu(app, ui, label, track, video, picked));
-}
-
-/// Runs the command picked in a track header's menu, if any.
-pub(super) fn run_track_menu(app: &mut FilmcraftApp, ui: &egui::Ui, picked: Option<(String, Value)>) {
-    if let Some((cmd, params)) = picked
-        && let Err(e) = crate::menus::invoke(app, &ui.ctx().clone(), &cmd, params)
-    {
-        app.ui.status = e;
-    }
-}
-
-/// The menu of a right-clicked gap: Ripple Delete closes it.
-pub(super) fn gap_menu(app: &mut FilmcraftApp, ctx: &egui::Context, ui: &mut egui::Ui) {
-    let label = tl!("Ripple Delete");
-    // greyed out, with the reason on hover, when the gap can't close (a sync-locked track has a
-    // clip in the way, #2960), as in Premiere Pro, instead of doing nothing when clicked
-    let why = filmcraft_engine::find_command("edit.rippleDelete").map_or(Ok(()), |c| (c.enabled)(&app.session)).err();
-    let r = ui.add_enabled(app.session.state.gap_selection.is_some() && why.is_none(), egui::Button::new(label));
-    let r = match why {
-        Some(why) => r.on_disabled_hover_text(why),
-        None => r,
-    };
-    app.auto.add("timeline.gapMenu.edit.rippleDelete", r.rect, label);
-    if r.clicked() {
-        if let Err(e) = crate::menus::invoke(app, ctx, "edit.rippleDelete", json!({})) {
-            app.ui.status = e;
-        }
-        ui.close();
-    }
-}
-
-/// The clip menu's Multi-Camera submenu: Enable, Flatten, and the cameras of the selected nested
-/// sequence clips (greyed out when none of the selected clips is a nested sequence).
-pub(super) fn multicam_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, picked: &[&TrackItem]) {
-    let nests: Vec<&TrackItem> = picked.iter().copied().filter(|it| app.session.project.sequence(it.item).is_some()).collect();
-    let enabled = !nests.is_empty() && nests.iter().all(|it| it.multicam.is_some_and(|m| m.enabled));
-    // camera names of the first selected nest, and the angle it shows
-    let cameras: Vec<(usize, String)> = nests
-        .first()
-        .and_then(|it| app.session.project.sequence(it.item))
-        .map(|q| q.cameras().video_angles().map(|(i, c)| (i, c.name.clone())).collect())
-        .unwrap_or_default();
-    let shown = nests.first().and_then(|it| it.multicam).filter(|m| m.enabled).map(|m| m.angle as usize);
-    let mut run: Option<(&str, Value)> = None;
-    ui.add_enabled_ui(!nests.is_empty(), |ui| {
-        let r = ui.menu_button(tl!("Multi-Camera"), |ui| {
-            for (label, cmd) in [(if enabled { tl!("✓ Enable") } else { tl!("Enable") }, "clip.multicamEnable"), (tl!("Flatten"), "clip.multicamFlatten")] {
-                let r = ui.add_enabled(app.session.is_enabled(cmd), egui::Button::new(label));
-                app.auto.add(&format!("timeline.clipMenu.{cmd}"), r.rect, label);
-                if r.clicked() {
-                    run = Some((cmd, json!({})));
-                }
-            }
-            if enabled && !cameras.is_empty() {
-                ui.separator();
-                for (angle, name) in &cameras {
-                    let label = if shown == Some(*angle) { format!("✓ {name}") } else { name.clone() };
-                    let r = ui.button(&label);
-                    app.auto.add(&format!("timeline.clipMenu.multicam.camera.{angle}"), r.rect, &label);
-                    if r.clicked() {
-                        run = Some(("multicam.switchAngle", json!({"angle": angle, "clips": nests.iter().map(|it| it.id.0).collect::<Vec<_>>()})));
-                    }
-                }
-            }
-        });
-        app.auto.add("timeline.clipMenu.clip.multicam", r.response.rect, "Multi-Camera");
+/// Sequence ▸ Add Tracks… / Delete Tracks… (#1117). With no track (the header column's room) only the dialogs.
+/// Automation ids `timeline.track.<V1|A1…>.menu.<item>`, or `timeline.tracks.menu.<item>` with no track.
+fn track_menu(app: &FilmcraftApp, track: Option<TrackId>) -> Vec<Node> {
+    let placed = track.and_then(|id| {
+        let seq = app.session.active_sequence()?;
+        let video = seq.video_tracks.iter().any(|t| t.id == id);
+        Some((id, video, track_label(seq, id)?))
     });
-    if let Some((cmd, params)) = run {
-        if let Err(e) = app.session.execute(cmd, params) {
-            app.ui.status = e.to_string();
-        }
-        ui.close();
-    }
+    let item = |key: &str, text: &str, command: &str, params: serde_json::Value| {
+        let key = match &placed {
+            Some((_, _, label)) => format!("timeline.track.{label}.menu.{key}"),
+            None => format!("timeline.tracks.menu.{key}"),
+        };
+        Node::from(Item::new(CommandRef::with_params(command, params), I18N.t(lang(), text).to_string()).enabled(app.session.is_enabled(command)).key(key))
+    };
+    let dialogs = |nodes: &mut Vec<Node>| {
+        nodes.push(item("addTracks", "Add Tracks…", "sequence.addTracks", json!({})));
+    };
+    let Some((id, video, label)) = &placed else {
+        let mut nodes = Vec::new();
+        dialogs(&mut nodes);
+        nodes.push(item("deleteTracks", "Delete Tracks…", "sequence.deleteTracks", json!({})));
+        return nodes;
+    };
+    let after = if *video { json!({"video": 1, "audio": 0, "videoAfter": label}) } else { json!({"video": 0, "audio": 1, "audioAfter": label}) };
+    let mut add = vec![item("addTrack", "Add Track", "sequence.addTracks", after)];
+    dialogs(&mut add);
+    let delete = vec![
+        item("deleteTrack", "Delete Track", "sequence.deleteTrack", json!({"track": id.0})),
+        item("deleteTracks", "Delete Tracks…", "sequence.deleteTracks", json!({})),
+    ];
+    separated(vec![add, delete])
+}
+
+/// The menu of a right-clicked gap: Ripple Delete closes it, greyed out with the reason as its tooltip when the gap
+/// can't close (a sync-locked track has a clip in the way, #2960).
+fn gap_nodes(app: &FilmcraftApp) -> Vec<Node> {
+    let why = filmcraft_engine::find_command("edit.rippleDelete").map_or(Ok(()), |c| (c.enabled)(&app.session)).err();
+    let item = plain("edit.rippleDelete", "Ripple Delete", "timeline.gapMenu.edit.rippleDelete".into())
+        .enabled(app.session.state.gap_selection.is_some() && why.is_none());
+    vec![Node::from(match why {
+        Some(why) => item.tooltip(why.to_string()),
+        None => item,
+    })]
 }

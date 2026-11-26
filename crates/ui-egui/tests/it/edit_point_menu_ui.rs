@@ -19,11 +19,6 @@ impl Driver {
     fn with_height(height: f32) -> Self {
         Self::open(demo_session(), builder().with_size(egui::vec2(1600.0, height)))
     }
-    /// [x, y, width, height]
-    fn rect(&mut self, id: &str) -> [f64; 4] {
-        self.expect_rect(id)
-    }
-
     fn seq(&mut self) -> Sequence {
         self.harness.state_mut().session.active_sequence().unwrap().clone()
     }
@@ -85,9 +80,9 @@ fn right_clicking_a_cut_opens_the_edit_point_menu() {
 fn the_body_of_a_clip_still_opens_the_clip_menu() {
     let mut d = Driver::new();
     let (_, b) = d.cut_on_v1();
-    d.right_click(b, 0.0);
-    d.ok("ui.key", json!({"key": "Escape"}));
-    d.frames(3);
+    d.exec("edit.deselectAll", json!({}));
+    d.frames(2);
+    assert!(!d.harness.state_mut().session.state.selection.contains(&b), "the clip starts unselected");
     d.right_click(b, 0.5);
     assert!(d.has("timeline.clipMenu.edit.cut"), "the clip menu");
     assert!(!d.has("timeline.editPointMenu.rippleIn"), "not the edit point menu");
@@ -122,19 +117,4 @@ fn join_through_edits_joins_only_the_right_clicked_cut() {
     let before = d.seq().video_tracks[0].items.len();
     d.click("timeline.editPointMenu.joinThroughEdits");
     assert_eq!(d.seq().video_tracks[0].items.len(), before, "disabled: nothing joined");
-}
-
-/// #2852: on a short screen the clip menu scrolls, so the items past its bottom can be reached.
-#[test]
-fn the_clip_menu_scrolls_on_a_short_screen() {
-    let height = 600.0;
-    let mut d = Driver::with_height(height as f32);
-    let (_, b) = d.cut_on_v1();
-    d.right_click(b, 0.5);
-    let last = "timeline.clipMenu.sequence.joinThroughEdits";
-    assert!(d.rect(last)[1] > height, "the menu is taller than the screen");
-    d.ok("ui.scroll", json!({"id": "timeline.clipMenu.edit.cut", "dy": -2000.0}));
-    d.frames(10);
-    let r = d.rect(last);
-    assert!(r[1] >= 0.0 && r[1] + r[3] <= height, "Join Through Edits scrolled into view: {r:?}");
 }

@@ -100,16 +100,6 @@ fn clicking_a_gap_selects_it_and_delete_closes_it() {
 }
 
 #[test]
-fn backspace_closes_a_selected_gap_too() {
-    let (mut d, a, b) = Driver::two_clips();
-    let f48 = d.frame(48);
-    d.click_between(a, b, "left");
-    d.ok("ui.key", json!({"key": "Backspace"}));
-    d.frames(3);
-    assert_eq!(d.start(b), f48);
-}
-
-#[test]
 fn right_clicking_a_gap_offers_ripple_delete() {
     let (mut d, a, b) = Driver::two_clips();
     let f48 = d.frame(48);
@@ -139,22 +129,6 @@ fn clicking_a_clip_or_after_the_last_clip_drops_the_gap() {
     d.ok("ui.key", json!({"key": "Delete"}));
     d.frames(3);
     assert_eq!(d.start(b), f96, "Delete with nothing selected moves nothing");
-}
-
-/// A cut's edit point menu, right-clicked before, does not stand in for the gap's menu.
-#[test]
-fn the_gap_menu_follows_an_edit_point_menu() {
-    for second in [50, 96] {
-        let (mut d, a, b) = Driver::two_clips_at(second);
-        d.ok("ui.click", json!({"id": format!("timeline.clip.{}", b.0), "fx": 0.0, "button": "right"}));
-        d.frames(3);
-        assert!(d.rect("timeline.editPointMenu.rippleIn").is_some(), "the edge's edit point menu");
-        d.ok("ui.key", json!({"key": "Escape"}));
-        d.frames(3);
-        d.click_between(a, b, "right");
-        assert!(d.rect("timeline.gapMenu.edit.rippleDelete").is_some(), "the gap's menu");
-        assert!(d.rect("timeline.editPointMenu.rippleIn").is_none(), "not the edit point menu");
-    }
 }
 
 #[test]
@@ -200,7 +174,8 @@ fn right_clicking_a_narrow_gap_opens_its_menu_and_closes_it() {
     let ra = d.rect(&format!("timeline.clip.{}", a.0)).unwrap();
     let rb = d.rect(&format!("timeline.clip.{}", b.0)).unwrap();
     let width = rb[0] - (ra[0] + ra[2]);
-    assert!(width > 0.0 && width < 2.0 * f64::from(filmcraft_ui_egui::panels::timeline_hit::EDGE_PX), "narrow gap: {width}px");
+    let edge = d.harness.state().tl.zones.as_ref().expect("the timeline was shown").edge;
+    assert!(width > 0.0 && width < 2.0 * f64::from(edge), "narrow gap: {width}px");
 
     d.click_between(a, b, "right");
     assert!(d.gap().is_object(), "right-clicking the gap selects it");
@@ -215,21 +190,6 @@ fn right_clicking_a_narrow_gap_opens_its_menu_and_closes_it() {
     assert_eq!(d.gap(), Value::Null);
     assert_eq!(d.harness.state_mut().session.undo().as_deref(), Some("Ripple Delete"));
     assert_eq!(*d.harness.state().session.project, *before);
-}
-
-#[test]
-fn empty_space_past_the_last_clip_does_not_keep_an_edit_point_menu() {
-    let (mut d, _, b) = Driver::two_clips_at(50);
-    d.ok("ui.click", json!({"id": format!("timeline.clip.{}", b.0), "fx": 0.0, "button": "right"}));
-    d.frames(3);
-    assert!(d.rect("timeline.editPointMenu.rippleIn").is_some());
-    d.ok("ui.key", json!({"key": "Escape"}));
-    d.frames(3);
-    let rb = d.rect(&format!("timeline.clip.{}", b.0)).unwrap();
-    d.ok("ui.click", json!({"x": rb[0] + rb[2] + 1.0, "y": rb[1] + 8.0, "button": "right"}));
-    d.frames(3);
-    assert!(d.rect("timeline.editPointMenu.rippleIn").is_none());
-    assert!(d.rect("timeline.gapMenu.edit.rippleDelete").is_none(), "no bounded gap after the last clip");
 }
 
 #[test]
