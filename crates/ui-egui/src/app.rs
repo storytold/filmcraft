@@ -349,6 +349,9 @@ impl FilmcraftApp {
             self.ui_error = Some(craft::platform::logs::crash::take_last().unwrap_or_else(|| "unknown error".into()));
             self.playback.playing = false;
         }
+        // Files the window took in this pass (no panel's own target did) import now, not a frame
+        // later: a drop is reported once and nothing may be waiting to wake the next frame.
+        self.handle_drops(&ctx);
         self.error_window(ui);
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| notices::show(self, ui.ctx()))).is_err() {
             log::warn!("the notice window panicked");
