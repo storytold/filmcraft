@@ -1,7 +1,7 @@
 //! The framework Keyboard Shortcuts dialog over the app's shortcut model.
 
-use craft::menu::shortcuts::{DialogState, Format, Layout, Options, Outcome, ShortcutsDialog};
 use craft::host::{PickRequest, Picked};
+use craft::menu::shortcuts::{DialogState, Format, Layout, Options, Outcome, ShortcutsDialog};
 use serde_json::Value;
 
 use crate::{Dialog, FilmcraftApp};
@@ -42,7 +42,11 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) -> bool {
             app.pick_ui(request, import);
         }
         Some(Outcome::Export { name, json, .. }) => {
-            let request = PickRequest::save("shortcuts").title(tl!("FilmCraft shortcuts")).file_name(format!("{name}.json")).suggested_extension("json").filter("JSON", &["json"]);
+            let request = PickRequest::save("shortcuts")
+                .title(tl!("FilmCraft shortcuts"))
+                .file_name(format!("{name}.json"))
+                .suggested_extension("json")
+                .filter("JSON", &["json"]);
             app.pick_ui(request, move |app: &mut FilmcraftApp, picked: Picked| {
                 if let Picked::Saved { path, .. } = picked
                     && let Err(e) = std::fs::write(path, &json)

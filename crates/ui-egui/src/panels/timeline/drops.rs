@@ -4,9 +4,9 @@
 use std::any::Any;
 use std::sync::Arc;
 
+use craft::behavior::DropOperation;
 use craft::timeline::ui::{DropBand, DropHover, DropPreview, TimelineDrop};
 use craft::timeline::{TrackId as LaneId, TrackKind as LaneKind};
-use craft::behavior::DropOperation;
 use craft::ui::runtime::drag::{DropMark, DropTarget, OsFiles};
 use egui::{Pos2, Rect};
 use filmcraft_project::{ClipId, ItemId, Sequence, TrackId, TrackKind};
@@ -110,9 +110,8 @@ fn bands(seq: &Sequence, dest: &Dest, (vlanes, alanes): (usize, usize), range: T
                     let at = i.saturating_add(lane);
                     seq.tracks(kind).get(at).map(|t| DropBand::new(range, format!("dropPreview.{letter}{}", at.saturating_add(1))).track(lane_id(t.id)))
                 }
-                None => (lane == 0 && matches!(dest, Dest::New(k) if *k == kind)).then(|| {
-                    DropBand::new(range, format!("dropPreview.{letter}{}", seq.tracks(kind).len().saturating_add(1))).new_track(lane_kind(kind))
-                }),
+                None => (lane == 0 && matches!(dest, Dest::New(k) if *k == kind))
+                    .then(|| DropBand::new(range, format!("dropPreview.{letter}{}", seq.tracks(kind).len().saturating_add(1))).new_track(lane_kind(kind))),
             };
             if let Some(band) = band {
                 bands.push(if bands.is_empty() && cmd { band.tag(tl!("Insert").to_string()) } else { band });
@@ -209,7 +208,9 @@ fn transition_plan(app: &FilmcraftApp, seq: &Sequence, effect: &str, l: &Landing
     };
     params["align"] = json!(align.id());
     let (_, tr) = filmcraft_engine::commands::preview_transition(&app.session, &params, kind).ok()?;
-    let label = crate::i18n::I18N.t(crate::i18n::lang(), filmcraft_edit::transitions::alignment(&tr, cut, seq.settings.frame_rate.frame_duration()).label()).to_string();
+    let label = crate::i18n::I18N
+        .t(crate::i18n::lang(), filmcraft_edit::transitions::alignment(&tr, cut, seq.settings.frame_rate.frame_duration()).label())
+        .to_string();
     Some(TransitionPlan { params, range: TimeRange::new(tr.start, tr.duration), cut, label })
 }
 

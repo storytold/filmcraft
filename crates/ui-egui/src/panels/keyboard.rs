@@ -94,7 +94,6 @@ pub const COMMANDS: &[UiCommand] = &[
     uic!("projectPanel.viewIcon", "Icon", [], None),
     uic!("projectPanel.toggleView", "Toggle View", [], None),
     uic!("projectPanel.hoverScrub", "Hover Scrub", [], None),
-
     uic!("projectPanel.markIn", "Mark In (Hover Scrub)", [], None),
     uic!("projectPanel.markOut", "Mark Out (Hover Scrub)", [], None),
     uic!("projectPanel.rename", "Rename", [], None),
@@ -390,7 +389,6 @@ fn begin_text_editing(app: &mut FilmcraftApp) -> Result<Value, String> {
     Ok(json!({"clip": clip, "layer": layer}))
 }
 
-
 // ------------------------------------------------------------------ Text panel (transcript)
 
 fn text_panel(app: &mut FilmcraftApp, op: &str) -> Result<Value, String> {
@@ -450,7 +448,6 @@ fn text_panel(app: &mut FilmcraftApp, op: &str) -> Result<Value, String> {
     app.session.set_playhead(words[to].start);
     Ok(json!({"selection": [anchor.min(to), anchor.max(to)], "word": to}))
 }
-
 
 /// egui temp-data key: the panel rect whose search field should take focus.
 // owed by widgets-w5: keyboard::take_search_focus; remove when its readers migrate

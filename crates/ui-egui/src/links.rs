@@ -162,9 +162,8 @@ mod tests {
     /// in-memory clipboard (`HostServices::headless`).
     fn dialog<'a>() -> Dialog<'a> {
         let app = crate::FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default());
-        let mut harness = egui_kittest::Harness::builder()
-            .with_size(egui::vec2(800.0, 600.0))
-            .build_ui_state(|ui, app: &mut crate::FilmcraftApp| show_failed(app, ui), app);
+        let mut harness =
+            egui_kittest::Harness::builder().with_size(egui::vec2(800.0, 600.0)).build_ui_state(|ui, app: &mut crate::FilmcraftApp| show_failed(app, ui), app);
         // PLAN: decisions.md asks the test to keep the memory clipboard it hands `install_headless_with`, but `Clipboard` owns its backend and is not `Clone`, so the test reads back the clipboard the runtime installed.
         crate::framework::install_headless(&harness.ctx);
         harness.ctx.global_style_mut(|style| style.animation_time = 0.0);

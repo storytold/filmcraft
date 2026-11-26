@@ -105,8 +105,7 @@ fn modified_control_click_adds_to_timeline_selection() {
 fn modified_control_drag_keeps_shift_until_release_and_clears_it_afterward() {
     let mut d = Driver::new(true);
     let from = d.first_clip_point();
-    let (request, reply) =
-        ControlRequest::new("ui.drag", json!({"from":{"x":from.x,"y":from.y},"to":{"x":from.x + 40.0,"y":from.y},"steps":4,"shift":true}));
+    let (request, reply) = ControlRequest::new("ui.drag", json!({"from":{"x":from.x,"y":from.y},"to":{"x":from.x + 40.0,"y":from.y},"steps":4,"shift":true}));
     d.tx.send(request).unwrap();
     let mut held_frames = 0;
     let mut answered = false;

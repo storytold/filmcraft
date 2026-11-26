@@ -2,8 +2,8 @@
 use super::labels;
 use super::marker_properties::Owner;
 use crate::FilmcraftApp;
-use craft::theme::variant::Tone;
 use craft::behavior::{DisplayOrder, ItemSource, Selection, SelectionChange};
+use craft::theme::variant::Tone;
 use craft::ui::buttons::Button;
 use craft::ui::choice::{Segmented, Swatch};
 use craft::ui::contract::overlay::Anchor;

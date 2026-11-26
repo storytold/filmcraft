@@ -75,9 +75,7 @@ pub(crate) fn ends(app: &mut FilmcraftApp, ctx: &egui::Context, ends: &[NoticeEn
                 notice.post(ctx);
                 return;
             }
-            NoticeEnd::Closed(ended) | NoticeEnd::Expired(ended) | NoticeEnd::Dropped(ended) | NoticeEnd::Silenced { id: ended, .. }
-                if *ended == id =>
-            {
+            NoticeEnd::Closed(ended) | NoticeEnd::Expired(ended) | NoticeEnd::Dropped(ended) | NoticeEnd::Silenced { id: ended, .. } if *ended == id => {
                 notice.posted = None;
                 notice.closed = true;
                 return;

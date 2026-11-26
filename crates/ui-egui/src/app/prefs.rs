@@ -1,6 +1,5 @@
 use super::{FilmcraftApp, dock, i18n, state};
 
-
 impl FilmcraftApp {
     fn apply_tooltips(&self, ctx: &egui::Context) {
         // Settings ▸ General ▸ Show Tool Tips

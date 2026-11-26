@@ -30,10 +30,7 @@ pub fn tool_slots() -> Vec<ToolSlot<Tool>> {
         .into_iter()
         .enumerate()
         .map(|(index, group)| {
-            let tools = group
-                .into_iter()
-                .map(|tool| RailTool::new(tool, craft::keymap::CommandRef::new(tool.command_id())).key(format!("{tool:?}")))
-                .collect();
+            let tools = group.into_iter().map(|tool| RailTool::new(tool, craft::keymap::CommandRef::new(tool.command_id())).key(format!("{tool:?}"))).collect();
             ToolSlot::new(index as u32, tools)
         })
         .collect()

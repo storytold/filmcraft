@@ -34,7 +34,6 @@ impl Driver {
     }
 }
 
-
 #[test]
 fn the_reset_button_saves_the_default_mode_once_and_close_hides_the_notice() {
     let resets = Arc::new(AtomicUsize::new(0));

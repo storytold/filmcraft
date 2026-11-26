@@ -1265,7 +1265,6 @@ mod tests {
         assert!(!running.load(Ordering::Relaxed), "a shared decode is left to finish");
     }
 
-
     #[test]
     fn the_straight_color_table_matches_the_formula() {
         use egui::ecolor::{gamma_u8_from_linear_f32, linear_f32_from_gamma_u8};

@@ -78,10 +78,14 @@ impl FilmcraftApp {
                         Some(("effects.remove", json!({"clip": e.clip.0, "index": idx})))
                     }
                 }),
-                (None, Some(m)) if shown.iter().any(|(c, _, _)| *c == m.clip) => Some(("masks.remove", json!({"clip": m.clip.0, "effect": m.effect, "mask": m.mask}))),
+                (None, Some(m)) if shown.iter().any(|(c, _, _)| *c == m.clip) => {
+                    Some(("masks.remove", json!({"clip": m.clip.0, "effect": m.effect, "mask": m.mask})))
+                }
                 _ => None,
             };
-            let remove = remove.or_else(|| (id == "edit.clear" && shown.is_empty() && crate::panels::transition_controls::selected(self).is_some()).then(|| ("edit.clear", json!({}))));
+            let remove = remove.or_else(|| {
+                (id == "edit.clear" && shown.is_empty() && crate::panels::transition_controls::selected(self).is_some()).then(|| ("edit.clear", json!({})))
+            });
             if let Some((cmd, params)) = remove
                 && let Err(e) = menus::invoke(self, ctx, cmd, params)
             {
@@ -91,7 +95,9 @@ impl FilmcraftApp {
         }
         // Mark In/Out and the split marks go to the Source monitor when it has focus.
         if self.ui.focused == PanelKind::Source
-            && (matches!(id, "markers.markIn" | "markers.markOut" | "markers.clearInOut") || id.starts_with("markers.markSplit") || id.starts_with("markers.goToSplit"))
+            && (matches!(id, "markers.markIn" | "markers.markOut" | "markers.clearInOut")
+                || id.starts_with("markers.markSplit")
+                || id.starts_with("markers.goToSplit"))
         {
             *params = json!({"target": "source"});
         }

@@ -6,11 +6,11 @@ use craft::ui::contract::overlay::Anchor;
 use craft::ui::contract::{Bind, Props as _, ShowContainer as _, Trigger};
 use craft::ui::menu::Menu;
 
-use super::model::{KEYFRAMES, track_label};
 use super::FilmcraftApp;
+use super::model::{KEYFRAMES, track_label};
+use crate::i18n::{I18N, lang};
 use filmcraft_project::{ClipId, MarkerId, Sequence, TrackId, TrackItem};
 use filmcraft_time::Tick;
-use crate::i18n::{I18N, lang};
 use serde_json::json;
 
 /// The Timeline's open context menu (tl.A8): one target per request, so no state of an earlier menu survives.

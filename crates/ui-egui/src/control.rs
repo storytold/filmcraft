@@ -543,9 +543,7 @@ pub fn handle(app: &mut FilmcraftApp, ctx: &egui::Context, req: &ControlRequest)
         "engine.commands" => Reply::from_result(app.session.execute("command.list", json!({})).map_err(|e| e.to_string())),
         "ui.menu.list" => ok(menu_list(app)),
         "ui.inspect" => ok(inspect(app, ctx)),
-        "ui.docking" => {
-            ok(json!({"layout": app.ui.dock, "focused": app.ui.focused, "maximized": app.ui.keys.maximized}))
-        }
+        "ui.docking" => ok(json!({"layout": app.ui.dock, "focused": app.ui.focused, "maximized": app.ui.keys.maximized})),
         "perf.stats" => ok(crate::perf::stats(app)),
         "ui.elements" => Reply::from_result(elements(ctx, s("prefix").unwrap_or(""))),
         "ui.set" => Reply::from_result(handle_ui_set(app, ctx, p).map(|()| Value::Null)),

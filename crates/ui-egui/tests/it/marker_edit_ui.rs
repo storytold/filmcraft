@@ -57,7 +57,6 @@ fn double_clicking_a_marker_opens_the_dialog_and_ok_applies_the_fields() {
     assert_eq!(d.harness.state().session.history.undo.len(), undo_before + 1, "one OK is one undo step");
 }
 
-
 /// Renaming a marker keeps a duration the dialog cannot show exactly: one that is not a whole number
 /// of frames, and one beyond the duration control's range.
 #[test]

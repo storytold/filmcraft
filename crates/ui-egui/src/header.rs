@@ -64,7 +64,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
         |ui, _| {
             let mut guard = app.borrow_mut();
             let app: &mut FilmcraftApp = &mut guard;
-            let home = IconButton::new(IconId::new("home")).label(tl!("Home").to_string()).tooltip(tl!("Home").to_string()).automation_key("header.home").show(ui);
+            let home =
+                IconButton::new(IconId::new("home")).label(tl!("Home").to_string()).tooltip(tl!("Home").to_string()).automation_key("header.home").show(ui);
             if clicked(&home) {
                 app.ui.mode = Mode::Import;
             }
@@ -127,19 +128,35 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
                 .automation_key("header.quickExport")
                 .show(ui);
             crate::panels::export_mode::quick_export(app, ui, &quick);
-            let progress = IconButton::new(IconId::new("bell")).label(tl!("Progress").to_string()).tooltip(tl!("Progress").to_string()).automation_key("header.notifications").show(ui);
+            let progress = IconButton::new(IconId::new("bell"))
+                .label(tl!("Progress").to_string())
+                .tooltip(tl!("Progress").to_string())
+                .automation_key("header.notifications")
+                .show(ui);
             if clicked(&progress) {
                 app.ui.mode = Mode::Export;
             }
-            let search = IconButton::new(IconId::new("search")).label(tl!("Search").to_string()).tooltip(tl!("Search").to_string()).automation_key("header.search").show(ui);
+            let search = IconButton::new(IconId::new("search"))
+                .label(tl!("Search").to_string())
+                .tooltip(tl!("Search").to_string())
+                .automation_key("header.search")
+                .show(ui);
             if clicked(&search) {
                 app.show_panel(crate::dock::PanelKind::Effects);
             }
-            let volume = IconButton::new(IconId::new("volume")).label(tl!("Volume").to_string()).tooltip(tl!("Volume").to_string()).automation_key("header.volume").show(ui);
+            let volume = IconButton::new(IconId::new("volume"))
+                .label(tl!("Volume").to_string())
+                .tooltip(tl!("Volume").to_string())
+                .automation_key("header.volume")
+                .show(ui);
             if clicked(&volume) {
                 app.ui.status = tl!("Master volume: use the Audio Track Mixer").into();
             }
-            let full = IconButton::new(IconId::new("maximize_2")).label(tl!("Full screen").to_string()).tooltip(tl!("Full screen").to_string()).automation_key("header.fullscreen").show(ui);
+            let full = IconButton::new(IconId::new("maximize_2"))
+                .label(tl!("Full screen").to_string())
+                .tooltip(tl!("Full screen").to_string())
+                .automation_key("header.fullscreen")
+                .show(ui);
             if clicked(&full) {
                 let fullscreen = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));

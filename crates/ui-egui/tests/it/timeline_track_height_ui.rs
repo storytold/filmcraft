@@ -76,4 +76,3 @@ fn the_bottom_edge_of_the_last_audio_track_resizes_the_audio_tracks_from_either_
     d.drag(&id, 0.1, -15.0);
     assert!(d.heights().1 < a1 - 5.0);
 }
-

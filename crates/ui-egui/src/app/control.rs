@@ -5,7 +5,6 @@ use craft::ui::runtime::windows::WindowHost;
 use super::FilmcraftApp;
 use crate::control;
 
-
 /// The reason every waiting reply gets when the app quits.
 const QUITTING: &str = "the app is quitting";
 

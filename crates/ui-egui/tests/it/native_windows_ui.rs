@@ -367,5 +367,3 @@ fn window_frame(d: &mut Driver, events: Vec<egui::Event>) {
     WINDOW.with(|w| w.borrow_mut().events.extend(events));
     d.frames(1);
 }
-
-

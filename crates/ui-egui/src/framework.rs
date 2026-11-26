@@ -96,9 +96,7 @@ pub fn install_web(ctx: &Context, services: HostServices) {
     let HostServices { files, clipboard } = services;
     install_host(ctx, files);
     let wake = ctx.clone();
-    let mut spec = InstallSpec::new(ShellInfo::default(), Arc::new(NoWindows))
-        .system(SystemReader::start(move || wake.request_repaint()))
-        .clipboard(clipboard);
+    let mut spec = InstallSpec::new(ShellInfo::default(), Arc::new(NoWindows)).system(SystemReader::start(move || wake.request_repaint())).clipboard(clipboard);
     // the page holds a dropped file by reference until import resolves it
     spec.drops_by_reference = true;
     install_runtime(ctx, spec);

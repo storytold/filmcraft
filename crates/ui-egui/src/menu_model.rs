@@ -2,8 +2,8 @@
 //! menu bar the framework draws and the native menu (sh.A3).
 
 use craft::menu::{
-    Gate, ItemRole, ItemState, LanguageChoice, LanguageLabels, LanguageMenu, LayoutOptions, MenuBar, MenuRole, Node, Row, ThemeChoice, ThemeLabels,
-    ThemeMenu, ThemeRow, apply_keymap, apply_state, from_items, mac_layout,
+    Gate, ItemRole, ItemState, LanguageChoice, LanguageLabels, LanguageMenu, LayoutOptions, MenuBar, MenuRole, Node, Row, ThemeChoice, ThemeLabels, ThemeMenu,
+    ThemeRow, apply_keymap, apply_state, from_items, mac_layout,
 };
 
 use craft::ui::contract::Tracked;
@@ -103,7 +103,8 @@ fn rows(app: &FilmcraftApp) -> Vec<Row> {
     if let Some(at) = rows.iter().position(|r| r.command.id == "file.open") {
         let path = ["File", "Open Recent"];
         let recent = &prefs.general.recent_projects;
-        let mut sub: Vec<Row> = recent.iter().enumerate().map(|(i, p)| Row::new(&path, format!("file.openRecent.{i}").as_str(), menus::recent_name(p))).collect();
+        let mut sub: Vec<Row> =
+            recent.iter().enumerate().map(|(i, p)| Row::new(&path, format!("file.openRecent.{i}").as_str(), menus::recent_name(p))).collect();
         sub.push(Row::new(&path, "file.clearRecent", translate("Clear Recent Files")).english("Clear Recent Files"));
         rows.splice(at + 1..at + 1, sub);
     }
@@ -133,7 +134,8 @@ fn current_theme(app: &FilmcraftApp) -> ThemeChoice {
 /// The menu bar of the app's current state.
 pub fn build(app: &FilmcraftApp) -> MenuBar {
     let mut bar = from_items(&MENUS, &rows(app));
-    for (title, role) in [("File", MenuRole::File), ("Edit", MenuRole::Edit), ("View", MenuRole::View), ("Window", MenuRole::Window), ("Help", MenuRole::Help)] {
+    for (title, role) in [("File", MenuRole::File), ("Edit", MenuRole::Edit), ("View", MenuRole::View), ("Window", MenuRole::Window), ("Help", MenuRole::Help)]
+    {
         bar.tag_menu(title, role);
     }
     bar.tag_item(&craft::menu::CommandRef::new("app.about"), ItemRole::About);
@@ -297,7 +299,8 @@ mod tests {
         let entries = list(&bar);
         assert!(entries.iter().all(|e| MENUS.contains(&e.path[0].as_str())));
         let workspaces: Vec<&MenuEntry> = entries.iter().filter(|e| e.path == ["Window", "Workspaces"]).collect();
-        let first_action = workspaces.iter().position(|e| e.id.strip_prefix("window.workspace.").is_some_and(|k| ["reset", "saveChanges", "saveAs", "edit"].contains(&k)));
+        let first_action =
+            workspaces.iter().position(|e| e.id.strip_prefix("window.workspace.").is_some_and(|k| ["reset", "saveChanges", "saveAs", "edit"].contains(&k)));
         let built_in = crate::dock::builtin_set().len();
         assert!(first_action.is_some_and(|at| at >= built_in), "built-ins come before the layout rows");
         assert!(workspaces.iter().all(|e| e.checked != Some(true)), "none is checked");

@@ -341,7 +341,6 @@ fn events_and_progress_panels() {
     d.click("events.clearAll");
     assert!(d.ids("events.row.").is_empty());
     assert!(d.app().session.log.entries.is_empty());
-
 }
 
 /// Cancelling a running job sets its flag, its row then reads Cancelled without a cancel button and

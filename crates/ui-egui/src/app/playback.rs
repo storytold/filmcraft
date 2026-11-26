@@ -466,5 +466,4 @@ mod smooth_playhead_tests {
             last = Some(drawn);
         }
     }
-
 }

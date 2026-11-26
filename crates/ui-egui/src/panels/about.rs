@@ -61,10 +61,8 @@ static CREDITS: LazyLock<Credits> = LazyLock::new(|| {
             contributor
         })
         .collect();
-    let models: Vec<ModelCredit> = MODELS
-        .iter()
-        .map(|row| ModelCredit::new(row.company, row.model, row.version).work(row.commits, row.lines_added, row.lines_deleted))
-        .collect();
+    let models: Vec<ModelCredit> =
+        MODELS.iter().map(|row| ModelCredit::new(row.company, row.model, row.version).work(row.commits, row.lines_added, row.lines_deleted)).collect();
     Credits::new(contributors, models, TOTAL_COMMITS)
 });
 
