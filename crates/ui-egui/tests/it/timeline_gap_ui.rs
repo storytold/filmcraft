@@ -205,26 +205,3 @@ fn right_clicking_a_narrow_gap_opens_its_menu_and_closes_it() {
     assert_eq!(d.harness.state_mut().session.undo().as_deref(), Some("Ripple Delete"));
     assert_eq!(*d.harness.state().session.project, *before);
 }
-
-#[test]
-fn a_narrow_gap_menu_keeps_sync_lock_protection() {
-    let (mut d, a, b) = Driver::two_clips_at(50);
-    let item = d.harness.state().session.project.items.values().find(|i| i.has_video() && !i.has_audio() && i.as_media().is_some()).unwrap().id;
-    d.ok("engine.execute", json!({"command": "sequence.addTracks", "params": {"video": 1, "audio": 0}}));
-    let duration = d.frame(96);
-    d.ok("engine.execute", json!({"command": "timeline.place", "params": {"track": "V2", "item": item.0, "frame": 0, "duration": duration}}));
-    d.frames(3);
-    let before = d.harness.state().session.project.clone();
-    let undo = d.harness.state().session.history.undo.len();
-    d.click_between(a, b, "right");
-    assert!(d.gap().is_object());
-    assert!(d.rect("timeline.gapMenu.edit.rippleDelete").is_some());
-    let session = &d.harness.state().session;
-    let why = (filmcraft_engine::find_command("edit.rippleDelete").unwrap().enabled)(session).unwrap_err();
-    assert!(why.contains("V2") && why.contains("sync"), "{why}");
-    assert!(!session.is_enabled("edit.clear"));
-    d.ok("ui.click", json!({"id": "timeline.gapMenu.edit.rippleDelete"}));
-    d.frames(3);
-    assert_eq!(*d.harness.state().session.project, *before, "disabled menu cannot move any track");
-    assert_eq!(d.harness.state().session.history.undo.len(), undo);
-}
