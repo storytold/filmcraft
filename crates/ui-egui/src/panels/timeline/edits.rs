@@ -149,10 +149,20 @@ fn split_captions(seq: Option<&Sequence>, ids: impl IntoIterator<Item = u64>) ->
 fn clip(app: &mut FilmcraftApp, event: &EditEvent<ClipEdit>) {
     match event {
         // a running drag is previewed, not applied
-        EditEvent::Begin { .. } | EditEvent::Update { .. } | EditEvent::Cancel { .. } => return,
+        EditEvent::Begin { .. } | EditEvent::Update { .. } | EditEvent::Cancel { .. } => {
+            if matches!(event, EditEvent::Begin { .. } | EditEvent::Cancel { .. }) {
+                eprintln!(
+                    "DIAG option_drag_preserves_an_already_selected_linked_group: clip event begin={} selection={:?}",
+                    matches!(event, EditEvent::Begin { .. }),
+                    app.session.state.selection.iter().map(|c| c.0).collect::<Vec<_>>()
+                );
+            }
+            return;
+        }
         _ => {}
     }
     let Some(edit) = committed(event) else { return };
+    eprintln!("DIAG option_drag_preserves_an_already_selected_linked_group: committed clip edit {edit:?}");
     match edit {
         // carried: timeline-w11 review-1 #7 (`ClipEdit::Move { insert: bool, .. }`, timeline-w1 tl.T1): Move commits as an overwrite until it lands
         ClipEdit::Move { clips, delta, track_delta, new_track, copy, .. } => {
