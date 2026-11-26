@@ -198,7 +198,7 @@ fn playhead_jumps_to_a_press_on_the_ruler() {
 }
 
 // PLAN: assumed automation ids of the Label Color Presets row's icon buttons, and `ui.pick {paths}` answering the
-// host `Files` pick (sh.A22); `filmcraft_ui_egui::framework::take_output` reads `FrameOutput` (pf.C11k).
+// host `Files` pick (sh.A22); `craft::ui::runtime::frame::take_output` reads `FrameOutput` (pf.C11k).
 const LOAD: &str = "settings.labelPresets.load";
 const SAVE: &str = "settings.labelPresets.save";
 const FOLDER: &str = "settings.labelPresets.folder";
@@ -255,7 +255,7 @@ fn label_color_presets() {
 
     // Show Folder queues the folder for the host to open
     d.click(FOLDER);
-    let opened = filmcraft_ui_egui::framework::take_output(&d.harness.ctx).opened;
+    let opened = craft::ui::runtime::frame::take_output(&d.harness.ctx).opened;
     assert!(opened.iter().any(|r| matches!(r, craft::ui::runtime::open::OpenRequest::File(p) if *p == folder)), "{opened:?}");
 
     // Cancel discards the choice

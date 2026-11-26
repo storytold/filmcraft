@@ -179,7 +179,7 @@ fn with_build_fonts() -> egui::Context {
 #[test]
 fn chinese_switches_and_persists_or_is_refused_without_a_font() {
     let _english = English::hold();
-    let mut app = App::new(filmcraft_engine::Session::default());
+    let mut app = App::new(filmcraft_engine::Session::default(), &egui::Context::default());
     let ctx = without_cjk();
     assert!(!crate::appearance::covers_language(&ctx, "zh-cn"), "the premise: no face draws Chinese");
     let r = crate::menus::invoke(&mut app, &ctx, "app.language.chinese", serde_json::json!({}));
@@ -195,7 +195,7 @@ fn chinese_switches_and_persists_or_is_refused_without_a_font() {
         eprintln!("skipped the switch: no craft or system face draws Chinese here");
         return;
     }
-    let mut app = App::new(filmcraft_engine::Session::default());
+    let mut app = App::new(filmcraft_engine::Session::default(), &egui::Context::default());
     assert_eq!(switch(&mut app, &ctx, "app.language.chinese"), serde_json::json!("zh-cn"));
     assert_eq!((app.ui.language.as_str(), lang()), ("zh-cn", code_lang("zh-cn").unwrap()));
     assert_eq!(app.session.prefs.general.interface_language, "zh-cn");
@@ -460,7 +460,7 @@ fn assert_restart_keeps(app: &App, code: &str) {
     let prefs = serde_json::to_string(&app.session.prefs).unwrap();
     let mut restarted = filmcraft_engine::Session::default();
     restarted.prefs = serde_json::from_str(&prefs).unwrap();
-    assert_eq!(App::new(restarted).ui.language, code);
+    assert_eq!(App::new(restarted, &egui::Context::default()).ui.language, code);
 }
 
 /// The language rows of the built menu bar: (command id, label, checked).
@@ -514,7 +514,7 @@ fn switch_and_check(app: &mut App, ctx: &egui::Context, name: &str, code: &str, 
 #[test]
 fn language_commands_switch_and_persist_without_a_document() {
     let _english = English::hold();
-    let mut app = App::new(filmcraft_engine::Session::default());
+    let mut app = App::new(filmcraft_engine::Session::default(), &egui::Context::default());
     let ctx = with_build_fonts();
     // Japanese needs a face that draws it (see `japanese_needs_an_installed_font`); skip that step without one
     if crate::appearance::covers_language(&ctx, "ja") {
@@ -601,7 +601,7 @@ fn system_language_preference_uses_the_host_languages() {
 #[test]
 fn japanese_needs_an_installed_font() {
     let _english = English::hold();
-    let mut app = App::new(filmcraft_engine::Session::default());
+    let mut app = App::new(filmcraft_engine::Session::default(), &egui::Context::default());
     let ctx = without_cjk();
     assert!(!crate::appearance::covers_language(&ctx, "ja"), "the premise: no face draws Japanese");
     let r = crate::menus::invoke(&mut app, &ctx, "app.language.japanese", serde_json::json!({}));
