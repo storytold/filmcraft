@@ -352,29 +352,6 @@ impl FilmcraftApp {
         }
         let output = area.show(&mut child);
         let FilmPanels { seq_events, .. } = panels;
-        if self.ui.workspace == "Reveal cancellation"
-            && std::thread::current()
-                .name()
-                .is_some_and(|name| name.ends_with("narration_selection_reveals_covered_floating_tts_once_without_editing_the_project"))
-        {
-            // Compact: each layer as `id@left,top:visible`, bottom first, and the top layer at the covered point.
-            let layers: Vec<String> = ctx.memory(|memory| {
-                memory
-                    .layer_ids()
-                    .filter(|layer| layer.order != egui::Order::Background)
-                    .map(|layer| {
-                        let at = memory.area_rect(layer.id).map_or((-1, -1), |rect| (rect.min.x as i32, rect.min.y as i32));
-                        format!("{}@{},{}:{}", layer.id.short_debug_format(), at.0, at.1, u8::from(memory.areas().visible_last_frame(&layer)))
-                    })
-                    .collect()
-            });
-            let top = ctx.layer_id_at(egui::pos2(625.0, 400.0)).map(|layer| layer.id.short_debug_format());
-            eprintln!(
-                "DIAG narration_selection_reveals_covered_floating_tts_once_without_editing_the_project: pass={} top={top:?} layers={}",
-                ctx.cumulative_pass_nr(),
-                layers.join(" ")
-            );
-        }
         self.dock_specs = specs;
         self.dock_windows = output.windows;
         if output.float_space.is_some() {
