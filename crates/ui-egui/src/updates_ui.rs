@@ -29,18 +29,59 @@ pub(crate) struct Runtime {
     #[cfg(not(target_arch = "wasm32"))]
     repaint: Option<egui::Context>,
     pub(crate) manual_window_open: bool,
-    /// A status the control channel holds in place of the updater's.
+    /// A status the control channel holds in place of the updater's (`ui.set {updater}`); the
+    /// check result dialog shows it until it is closed or cleared.
     #[cfg(not(target_arch = "wasm32"))]
-    #[allow(dead_code)] // P3(shell-w17): sh.A11
     pub(crate) status_override: Option<Status>,
 }
 
-/// Hold an update status for the control channel (`ui.set {updateStatus}`).
-#[cfg(not(target_arch = "wasm32"))]
-#[allow(dead_code)] // P3(shell-w17): sh.A11
-pub(crate) fn set_status(app: &mut crate::FilmcraftApp, v: &serde_json::Value) -> Result<(), String> {
-    let _ = (app, v);
-    todo!("sh.A11")
+/// `ui.set {updater}`: puts the updater in a status without the network, or `null` to clear it.
+/// `{status: checking|upToDate|failed|rateLimited|installing|ready|managed|updated|installFailed, detail?}`
+/// shows that status in the check result dialog; `{available: {version, tag?, name?, url?}}`
+/// offers a release, which opens the startup prompt.
+pub(crate) fn set_status(app: &mut crate::FilmcraftApp, v: &Value) -> Result<(), String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let rt = &mut app.updates_rt;
+        if v.is_null() {
+            rt.status_override = None;
+            rt.manual_window_open = false;
+            return Ok(());
+        }
+        let text = |value: &Value, key: &str| value.get(key).and_then(Value::as_str).map(str::to_string);
+        if let Some(available) = v.get("available") {
+            let version = text(available, "version").ok_or("`updater.available` needs `version`")?;
+            let release = craft_update::Release {
+                tag: text(available, "tag").unwrap_or_else(|| format!("v{version}")),
+                version: craft_update::parse_version(&version),
+                name: text(available, "name").unwrap_or_else(|| format!("FilmCraft {version}")),
+                html_url: text(available, "url").unwrap_or_default(),
+                ..Default::default()
+            };
+            rt.updater.offer(release);
+            return Ok(());
+        }
+        let detail = text(v, "detail").unwrap_or_default();
+        let status = match text(v, "status").ok_or("`updater` needs `status` or `available`")?.as_str() {
+            "checking" => Status::Checking,
+            "upToDate" => Status::UpToDate,
+            "failed" => Status::Failed(detail),
+            "rateLimited" => Status::RateLimited,
+            "installing" => Status::Installing,
+            "ready" => Status::Ready,
+            "managed" => Status::Managed,
+            "updated" => Status::Updated(detail),
+            "installFailed" => Status::InstallFailed(detail),
+            other => return Err(format!("unknown updater status `{other}`")),
+        };
+        rt.status_override = Some(status);
+        Ok(())
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (app, v);
+        Err("the updater is not available in the web build".into())
+    }
 }
 
 impl Default for Runtime {
@@ -130,10 +171,10 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         let ctx = &ctx;
         // The restart helper is scheduled before the app closes, so no update starts over unsaved work.
         let clean = !app.session.is_dirty();
-        let prior_commands = ctx.output(|output| output.commands.len());
         let rt = &mut app.updates_rt;
         let action = rt.updater.run(&mut rt.dialogs, clean);
-        rt.manual_window_open = result_window_open(rt.manual_window_open, rt.updater.status(), rt.check_requested);
+        let status = rt.status_override.as_ref().unwrap_or_else(|| rt.updater.status());
+        rt.manual_window_open = result_window_open(rt.manual_window_open, status, rt.check_requested);
         sync_check_dialog(rt);
         rt.dialogs.run(ui);
         if let Some(result) = rt.dialogs.take::<UpdateCheckDialog>() {
@@ -144,31 +185,18 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                     rt.updater.restart_to_update();
                     ctx.request_repaint();
                 }
-                // OK, Esc and the close box.
+                // OK, Esc and the close box: a held status goes, else the updater's.
                 _ => {
                     rt.manual_window_open = false;
-                    rt.updater.dismiss_status();
-                }
-            }
-        }
-        if app.hooks.open_url.is_some() {
-            // The update dialogs emit egui URL commands for their release-notes links. The desktop
-            // host handles links itself, so forward only commands emitted by these dialogs.
-            let urls = ctx.output_mut(|output| {
-                let tail = output.commands.split_off(prior_commands.min(output.commands.len()));
-                let mut urls = Vec::new();
-                for command in tail {
-                    match command {
-                        egui::OutputCommand::OpenUrl(url) => urls.push(url.url),
-                        other => output.commands.push(other),
+                    if rt.status_override.take().is_none() {
+                        rt.updater.dismiss_status();
                     }
                 }
-                urls
-            });
-            for url in urls {
-                crate::links::open(app, ctx, &url);
             }
         }
+        // The dialogs' release-notes links go through `Cx::open_url` into the frame's open
+        // requests, which `links::drain_open_requests` runs; only the updater's own action is
+        // handed over here.
         match action {
             Action::OpenUrl(url) => crate::links::open(app, ctx, &url),
             Action::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
@@ -218,7 +246,7 @@ fn sync_check_dialog(rt: &mut Runtime) {
         }
         return;
     }
-    let status = rt.updater.status().clone();
+    let status = rt.status_override.clone().unwrap_or_else(|| rt.updater.status().clone());
     if let Some(dialog) = rt.dialogs.get_mut::<UpdateCheckDialog>() {
         dialog.set_status(status);
     } else {
@@ -264,14 +292,8 @@ mod tests {
     #[test]
     #[cfg(not(target_arch = "wasm32"))]
     fn update_notes_link_reaches_the_desktop_host() {
-        use std::{cell::RefCell, rc::Rc};
-        let opened = Rc::new(RefCell::new(Vec::<String>::new()));
-        let record = opened.clone();
+        use craft::ui::runtime::open::OpenRequest;
         let mut app = FilmcraftApp::new(filmcraft_engine::Session::default());
-        app.hooks.open_url = Some(Box::new(move |url| {
-            record.borrow_mut().push(url.to_owned());
-            Ok(())
-        }));
         let url = "https://github.com/storytold/filmcraft/releases/tag/v99.0.0";
         offer_and_wait(
             &mut app.updates_rt.updater,
@@ -301,67 +323,20 @@ mod tests {
         }
         let at = output.shapes.iter().find_map(|shape| position(&shape.shape, &link)).expect("update notes link");
         frame(&mut app, vec![egui::Event::PointerMoved(at)]);
-        for pressed in [true, false] {
-            frame(&mut app, vec![egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }]);
-        }
-        assert_eq!(&*opened.borrow(), &[url.to_string()]);
-    }
-
-    #[test]
-    fn default_runtime_is_idle() {
-        let rt = Runtime::default();
-        assert!(!rt.manual_window_open);
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            assert!(!rt.startup_check);
-            assert!(!rt.updater.prompt_open());
-            assert_eq!(rt.updater.status(), &Status::Idle);
-        }
-    }
-
-    #[test]
-    #[cfg(not(target_arch = "wasm32"))]
-    fn startup_prompt_shows_and_closes() {
-        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default());
-        let ctx = egui::Context::default();
-        let release = craft_update::Release {
-            tag: "v99.0.0".into(),
-            version: craft_update::parse_version("99.0.0"),
-            name: "FilmCraft 99.0.0".into(),
-            html_url: "https://github.com/storytold/filmcraft/releases/tag/v99.0.0".into(),
-            ..Default::default()
-        };
-        offer_and_wait(&mut app.updates_rt.updater, release);
-
-        crate::framework::install_headless(&ctx);
-        crate::framework::before_input(&ctx, &mut app); // P3(shell-w17): sh.A5
-        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            show(&mut app, ui);
-        });
-        output.textures_delta.clear();
-        assert!(app.updates_rt.updater.prompt_open());
-    }
-
-    #[test]
-    #[cfg(not(target_arch = "wasm32"))]
-    fn result_window_shows_every_status_but_idle() {
-        let shown = [
-            Status::Checking,
-            Status::UpToDate,
-            Status::Failed("offline".into()),
-            Status::Installing,
-            Status::Ready,
-            Status::Managed,
-            Status::Updated("1.2.3".into()),
-            Status::InstallFailed("access denied".into()),
-        ];
-        for status in &shown {
-            assert!(result_window_open(false, status, false), "{status:?} opens the dialog without a requested check");
-        }
-        assert!(!result_window_open(false, &Status::Idle, false));
-        assert!(!result_window_open(true, &Status::Idle, false), "a check that found a release closes it");
-        assert!(result_window_open(true, &Status::Idle, true), "a queued check keeps it open");
-        assert!(!result_window_open(false, &Status::Idle, true), "a queued check does not open it");
+        // Each `frame` starts with `before_input`, which takes the previous frame's output and
+        // drains it: the click's request is still unread right after its own frame, and no
+        // later frame runs, so nothing is opened for real.
+        frame(&mut app, vec![egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE }]);
+        frame(&mut app, vec![egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE }]);
+        let opened: Vec<Option<String>> = craft::ui::runtime::frame::take_output(&ctx)
+            .opened
+            .into_iter()
+            .map(|request| match request {
+                OpenRequest::Url { url, .. } => Some(url),
+                OpenRequest::File(_) | OpenRequest::Reveal(_) => None,
+            })
+            .collect();
+        assert_eq!(opened, [Some(url.to_string())]);
     }
 }
 

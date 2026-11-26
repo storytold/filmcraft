@@ -501,7 +501,7 @@ fn app_creator(
         // A fallback graphics mode says so in the window, with a button back to the default.
         let notice = graphics.degraded().then(|| {
             let start = graphics.clone();
-            filmcraft_ui_egui::graphics_notice::GraphicsNotice::new(graphics.mode().label().to_string(), std::sync::Arc::new(move || start.reset_to_default())) // P3(shell-w17): sh.A13
+            filmcraft_ui_egui::graphics_notice::GraphicsNotice::new(graphics.mode().label().to_string(), std::sync::Arc::new(move || start.reset_to_default()))
         });
         let confirmed = AtomicBool::new(false);
         cc.egui_ctx.on_end_pass(
