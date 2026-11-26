@@ -1,4 +1,14 @@
-use super::{FilmcraftApp, Tick, Tokens, crash, header, i18n, panels, state, updates_ui, widgets};
+use craft::ui::bars::{Bar, BarKind, StatusMessage, StatusProgress};
+use craft::ui::contract::{Bind, BodyCx, ShowContainer as _};
+use craft::ui::dialog::Prompt;
+use craft::ui::notices::NoticeCenter;
+use craft::ui::popover::DropVeil;
+use craft::ui::runtime::env::WindowKey;
+use craft::ui::sections::{DialogRole, FooterButton};
+use craft::ui::shell::{AppShell, ScreenMode};
+
+use super::{FilmcraftApp, Tick, header, panels, state, updates_ui};
+use crate::i18n::{I18N, lang};
 
 impl FilmcraftApp {
     // ---------------------------------------------------------------- frame
@@ -37,11 +47,20 @@ impl FilmcraftApp {
         ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
     }
 
-    /// Top-level UI pass: set the language, honor the injected panic test hook, lay out header, body and status bar, and dispatch the active mode.
+    /// The document's title: the held title of a capture first, else the project name, marked
+    /// "Edited" while it has unsaved changes. The header and the window title show the same text.
+    pub(crate) fn document_title(&self) -> String {
+        if let Some(title) = &self.holds.title_override {
+            return title.clone();
+        }
+        if self.session.is_dirty() { tlf!("{name} - Edited", name = self.session.project.name) } else { self.session.project.name.clone() }
+    }
+
+    /// Top-level UI pass: honor the injected panic test hook, then lay out the window on one
+    /// `AppShell` (header, body by mode, status bar) and show what draws over it.
     pub(super) fn frame(&mut self, ui: &mut egui::Ui) {
-        i18n::set_current(self.ui.language);
         if std::mem::take(&mut self.panic_next_frame) {
-            crash::injected_fault("injected UI fault");
+            crate::injected_fault("injected UI fault");
         }
         let ctx = ui.ctx().clone();
         // Text to Speech panel selection and its repaint cadence are presentation state; they do
@@ -50,38 +69,84 @@ impl FilmcraftApp {
         if self.ui.tts.pending.is_some() || self.ui.tts.download_job.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
-        let t = self.tokens;
-        let full = ui.max_rect();
-        ui.painter().rect_filled(full, 0.0, t.app_bg);
-        if self.ui.fullscreen_program {
-            ui.painter().rect_filled(full, 0.0, egui::Color32::BLACK);
-            panels::monitor::show(self, ui, full, panels::monitor::Which::Program);
-            ui.ctx().set_cursor_icon(egui::CursorIcon::None);
-            return;
-        }
-        let header_h = if self.ui.show_header { header::HEIGHT } else { 0.0 };
-        let header = egui::Rect::from_min_size(full.min, egui::vec2(full.width(), header_h));
-        if self.ui.show_header {
-            header::show(self, ui, header);
-        }
-        let status_h = if self.ui.show_status_bar { 20.0 } else { 0.0 };
-        let body = egui::Rect::from_min_max(egui::pos2(full.min.x + 1.0, header.max.y + 1.0), egui::pos2(full.max.x - 1.0, full.max.y - status_h - 2.0));
-        match self.ui.mode {
-            state::Mode::Edit => self.dock_area(ui, body),
-            state::Mode::Import => panels::import_mode::show(self, ui), // P3(shell-w8): pj.A8
-            state::Mode::Export => panels::export_mode::show(self, ui, body),
-        }
-        // the Timeline has had its chance to place a file drop this frame; anything left stays a bin import
-        self.pending_timeline_drop = None;
+        let show_status_bar = self.ui.show_status_bar;
+        let hint = if show_status_bar { self.status_text(ui) } else { String::new() };
+        let job = self.running_job();
+        // asked every frame though shown once a second: each call is also a reading of the job's speed
+        let eta = job.as_ref().and_then(|job| job.progress.eta());
+        let mut cancel_job = false;
+        let mut surface_clicked = false;
+        let screen = if self.ui.fullscreen_program { ScreenMode::FullScreen } else { ScreenMode::Standard };
+        let title = self.document_title();
+        let show_header = self.ui.show_header;
+
+        let shown = AppShell::new(WindowKey::main())
+            .screen_mode(Bind::given(screen))
+            .window_title(title)
+            .title_bar_if(show_header, |ui, cx: &mut BodyCx<'_>, app: &mut FilmcraftApp| header::show(app, ui, cx))
+            .status(show_status_bar, |ui, _, _: &mut FilmcraftApp| {
+                let bar = Bar::new("", BarKind::Status)
+                    .trailing(|ui, _| {
+                        let Some(job) = &job else { return };
+                        let fraction = job.progress.fraction().clamp(0.0, 1.0);
+                        let verb = if matches!(job.kind, filmcraft_engine::JobKind::Preview | filmcraft_engine::JobKind::AudioPreview) {
+                            I18N.t(lang(), &job.label).to_string()
+                        } else {
+                            tl!("Exporting").to_string()
+                        };
+                        // PLAN: the cancel part's id `status.job.cancel` is assumed to derive from the progress key; the bar's cancel part has no key of its own.
+                        let progress =
+                            StatusProgress::new(format!("{verb}…"), Some(fraction)).remaining(eta).cancel(tl!("Cancel").to_string()).automation_key("status.job.progress");
+                        cancel_job |= progress.show(ui).cancelled;
+                    })
+                    .show(ui, |ui, _| {
+                        StatusMessage::new(hint.clone()).automation_key("status.text").show(ui);
+                    });
+                surface_clicked |= bar.output.surface_clicked;
+            })
+            .body(|ui, _, app: &mut FilmcraftApp| {
+                if app.ui.fullscreen_program {
+                    // PLAN: the backdrop and the hidden pointer of `ScreenMode::FullScreen` belong to the shell's full-screen mode (framework); the body draws the monitor only.
+                    let full = ui.max_rect();
+                    panels::monitor::show(app, ui, full, panels::monitor::Which::Program);
+                    return;
+                }
+                let rect = ui.max_rect();
+                // The files the OS dropped that no panel's own target took wait for the next
+                // input pass (`handle_drops`) with the files of the dock's windows.
+                let mut dropped = Vec::new();
+                let _ = DropVeil::new(tl!("Import").to_string()).positional().show_with_files(ui, |ui, files| {
+                    dropped = files.map(|files| files.files.clone()).unwrap_or_default();
+                    match app.ui.mode {
+                        state::Mode::Edit => app.dock_area(ui, rect),
+                        state::Mode::Import => panels::import_mode::show(app, ui),
+                        state::Mode::Export => panels::export_mode::show(app, ui),
+                    }
+                });
+                app.window_files.extend(dropped);
+            })
+            .show(ui, self);
+        self.ui.fullscreen_program = shown.screen_mode == ScreenMode::FullScreen;
+
+        let notices = NoticeCenter::new().show(ui);
+        crate::graphics_notice::ends(self, &ctx, &notices.ends);
         panels::dialogs::show(self, &ctx);
-        panels::file_dialogs::show_overwrite(self, &ctx);
+        panels::dialogs::windows(self, ui);
+        panels::voiceover::overlay(self, ui);
         updates_ui::show(self, ui);
-        if !self.ui.show_status_bar {
-            return;
+
+        if cancel_job && let Some(job) = &job {
+            job.progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            self.watched_render = None;
         }
-        // Status / hint bar
-        let sb = egui::Rect::from_min_max(egui::pos2(full.min.x, full.max.y - status_h), full.max);
-        ui.painter().rect_filled(sb, 0.0, t.header_bg);
+        if surface_clicked {
+            self.ui.status.clear();
+        }
+    }
+
+    /// The text of the status bar's message: the status the app set, which clears after eight
+    /// seconds, else the control server's startup notice, else the hint of the current tool.
+    fn status_text(&mut self, ui: &egui::Ui) -> String {
         let now = ui.input(|i| i.time);
         if self.ui.status != self.status_seen.0 {
             self.status_seen = (self.ui.status.clone(), now);
@@ -107,19 +172,7 @@ impl FilmcraftApp {
                 }
             }
         }
-        let hint = if !self.ui.status.is_empty() { self.ui.status.clone() } else { self.hint_text() };
-        // the bar goes under the text and the job's controls, so they get their own clicks
-        let resp = ui.interact(sb, egui::Id::unique("status-bar"), egui::Sense::click());
-        if resp.clicked() {
-            self.ui.status.clear();
-        }
-        let right = self.job_status(ui, sb, &t).unwrap_or(sb.max.x);
-        // A label, not painted text, so a path or an error can be selected and copied (#2295);
-        // too long a message ends in "…" before the job's progress and shows in full on hover.
-        let text = egui::Rect::from_min_max(egui::pos2(sb.min.x + 10.0, sb.min.y), egui::pos2((right - 10.0).max(sb.min.x + 10.0), sb.max.y));
-        let mut row = ui.new_child(egui::UiBuilder::new().max_rect(text).id_salt("status-text").layout(egui::Layout::left_to_right(egui::Align::Center)));
-        let shown = row.add(egui::Label::new(egui::RichText::new(&hint).font(Tokens::ui(11.0)).color(t.text_dim)).selectable(true).truncate());
-        self.auto.add("status.text", shown.rect, &hint);
+        if !self.ui.status.is_empty() { self.ui.status.clone() } else { self.hint_text() }
     }
 
     /// The running job (export / render previews), if any; plays the rendered range when a preview
@@ -140,7 +193,7 @@ impl FilmcraftApp {
             }
         }
         let job = running?;
-        if job.label.starts_with("Rendering ") && !job.label.contains("audio") && self.watched_render.is_none_or(|w| w.0 != job.id) {
+        if job.kind == filmcraft_engine::JobKind::Preview && self.watched_render.is_none_or(|w| w.0 != job.id) {
             let from = self.session.active_sequence().and_then(|q| q.mark_in).unwrap_or(Tick::ZERO);
             self.watched_render = Some((job.id, from));
         }
@@ -152,51 +205,6 @@ impl FilmcraftApp {
     fn running_job(&self) -> Option<filmcraft_engine::Job> {
         use std::sync::atomic::Ordering;
         self.session.jobs.iter().rev().find(|j| !j.progress.finished.load(Ordering::Relaxed)).cloned()
-    }
-
-    /// Right side of the status bar: the running job (export / render previews) with a progress
-    /// bar and a cancel button. Returns where it starts, if a job is running.
-    fn job_status(&mut self, ui: &mut egui::Ui, sb: egui::Rect, t: &Tokens) -> Option<f32> {
-        use std::sync::atomic::Ordering;
-        let job = self.running_job()?;
-        let f = job.progress.fraction().clamp(0.0, 1.0);
-        // asked every frame though shown once a second: each call is also a reading of the job's speed
-        let eta = job.progress.eta();
-        let cancel = egui::Rect::from_center_size(egui::pos2(sb.max.x - 14.0, sb.center().y), egui::vec2(14.0, 14.0));
-        let bar = egui::Rect::from_min_size(egui::pos2(cancel.min.x - 128.0, sb.center().y - 3.0), egui::vec2(120.0, 6.0));
-        let p = ui.painter();
-        p.rect_filled(bar, 3.0, t.separator);
-        p.rect_filled(egui::Rect::from_min_size(bar.min, egui::vec2(bar.width() * f, bar.height())), 3.0, t.accent);
-        let (now, font) = (self.now(), Tokens::ui(11.0));
-        let shown = match self.job_text.take().filter(|s| s.job == job.id) {
-            Some(s) if (s.at..s.at + panels::JobText::EVERY).contains(&now) => s,
-            old => {
-                let verb = if job.label.starts_with("Rendering") { crate::i18n::t(&job.label).to_string() } else { tl!("Exporting").to_string() };
-                let label = format!("{:.0}%{}", f * 100.0, eta.map(panels::left_text).unwrap_or_default());
-                let text = format!("{verb}… {label}");
-                // room from the start for 100 % and the longest time shown (99:59:59), so no estimate
-                // moves the start of the text
-                let room = format!("{verb}… 100%{}", panels::left_text(std::time::Duration::from_secs(100 * 3600 - 1)));
-                let width = [&text, &room].map(|s| widgets::tabular_text(p, s, &font, t.text_dim).1).into_iter().fold(old.map_or(0.0, |o| o.width), f32::max);
-                panels::JobText { job: job.id, at: now, text, label, width }
-            }
-        };
-        let start = bar.min.x - 8.0 - shown.width;
-        widgets::paint_tabular(p, egui::pos2(start, sb.center().y), widgets::tabular_text(p, &shown.text, &font, t.text_dim).0, t.text_dim);
-        let left = shown.label.clone();
-        self.job_text = Some(shown);
-        let resp = ui.interact(cancel, egui::Id::unique(("job-cancel", job.id)), egui::Sense::click());
-        let c = if resp.hovered() { t.hot_text } else { t.text_dim };
-        let k = 3.5;
-        p.line_segment([cancel.center() - egui::vec2(k, k), cancel.center() + egui::vec2(k, k)], egui::Stroke::new(1.4, c));
-        p.line_segment([cancel.center() + egui::vec2(-k, k), cancel.center() + egui::vec2(k, -k)], egui::Stroke::new(1.4, c));
-        self.auto.add("status.job.cancel", cancel, &format!("Cancel {}", job.label));
-        self.auto.add("status.job.progress", bar, &left);
-        if resp.on_hover_text(tl!("Cancel")).clicked() {
-            job.progress.cancel.store(true, Ordering::Relaxed);
-            self.watched_render = None;
-        }
-        Some(start)
     }
 
     /// Contextual hint for the status bar (Premiere shows tool/gesture hints here).
@@ -226,92 +234,32 @@ impl FilmcraftApp {
 }
 
 impl FilmcraftApp {
-    /// The "FilmCraft hit an error" window after a caught UI panic. Automation ids:
-    /// `error.dismiss`, `error.save`.
-    pub(super) fn error_window(&mut self, ctx: &egui::Context) {
+    /// The "FilmCraft hit an error" prompt after a caught UI panic, drawn every pass while the
+    /// error is open. Save Project runs `file.save` and leaves the prompt open; Continue, Escape
+    /// and the close action clear the error.
+    ///
+    /// Called by `ui_inner` after the panic guard, so a panel that panics on every pass cannot hide it.
+    pub(super) fn error_window(&mut self, ui: &mut egui::Ui) {
         let Some(msg) = self.ui_error.clone() else { return };
-        let mut close = false;
-        egui::Window::new(tl!("FilmCraft hit an error"))
-            .id(egui::Id::unique("FilmCraft hit an error"))
-            .collapsible(false)
-            .resizable(false)
-            .pivot(egui::Align2::CENTER_CENTER)
-            .default_pos(crate::widgets::dialog_center(ctx))
-            .show(ctx, |ui| {
-                ui.set_max_width(460.0);
-                ui.label(tl!("Something went wrong while drawing the window. Your project is still open; save it to be safe."));
-                ui.add_space(6.0);
-                ui.label(egui::RichText::new(&msg).monospace().small());
-                if let Some(p) = crash::log_path() {
-                    ui.label(egui::RichText::new(tlf!("Details: {path}", path = p.display())).small());
-                }
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    let s = ui.button(tl!("Save Project"));
-                    self.auto.add("error.save", s.rect, "Save Project");
-                    if s.clicked() {
-                        let _ = crate::menus::invoke(self, ctx, "file.save", serde_json::json!({}));
-                    }
-                    let d = ui.button(tl!("Continue"));
-                    self.auto.add("error.dismiss", d.rect, "Continue");
-                    close |= d.clicked();
-                });
-            });
-        if close {
+        let mut prompt = Prompt::new(
+            tl!("FilmCraft hit an error").to_string(),
+            tl!("Something went wrong while drawing the window. Your project is still open; save it to be safe.").to_string(),
+        )
+        .paragraph(msg)
+        .answers([
+            FooterButton::new(tl!("Save Project").to_string(), DialogRole::Accept).stays_open(true).automation_key("error.save"),
+            FooterButton::new(tl!("Continue").to_string(), DialogRole::Cancel).automation_key("error.dismiss"),
+        ]);
+        if let Some(path) = craft::platform::logs::crash::log_path() {
+            prompt = prompt.note(tlf!("Details: {path}", path = path.display()));
+        }
+        let out = prompt.show(ui);
+        if out.picked == Some(0) {
+            let ctx = ui.ctx().clone();
+            let _ = crate::menus::invoke(self, &ctx, "file.save", serde_json::json!({}));
+        }
+        if out.closed.is_some() {
             self.ui_error = None;
         }
-    }
-}
-
-#[cfg(test)]
-mod job_status_tests {
-    use std::sync::atomic::Ordering;
-    use std::time::Duration;
-
-    use super::*;
-
-    /// The status bar's export text changed on every frame, and right-aligned against the bar, so
-    /// "Exporting… 46%" jumped sideways whenever the time left gained or lost a digit or its hour.
-    #[test]
-    fn the_job_text_changes_once_a_second_and_where_it_starts_stays_put() {
-        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default());
-        let job = filmcraft_engine::Job {
-            id: 7,
-            label: "Exporting".into(),
-            progress: Default::default(),
-            result: Default::default(),
-            kind: filmcraft_engine::JobKind::Other,
-        }; // P3(export-w8): ex.A3
-        let progress = job.progress.clone();
-        progress.total.store(1_000_000, Ordering::Relaxed);
-        progress.done.store(460_000, Ordering::Relaxed);
-        app.session.jobs.push(job);
-        let (ctx, t) = (egui::Context::default(), Tokens::for_kind(crate::theme::ThemeKind::Dark));
-        let sb = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 24.0));
-        let draw = |app: &mut FilmcraftApp, now: f64| {
-            app.set_now_for_test(now);
-            let mut start = None;
-            ctx.run_ui(egui::RawInput::default(), |ui| start = app.job_status(ui, sb, &t)).textures_delta.clear();
-            (start, app.job_text.as_ref().map(|s| s.label.clone()))
-        };
-        // before any estimate
-        let (first, label) = draw(&mut app, 8.0);
-        assert_eq!(label.as_deref(), Some("46%"));
-        // 100 units a second (readings from the near future, which the real clock reading every frame
-        // does not disturb): 5395 s left, over an hour
-        let t0 = web_time::Instant::now() + Duration::from_secs(60);
-        for i in 0..=50u64 {
-            progress.done.store(460_000 + i * 10, Ordering::Relaxed);
-            progress.eta_at(t0 + Duration::from_millis(i * 100));
-        }
-        let (start, label) = draw(&mut app, 10.0);
-        assert_eq!(label.as_deref(), Some("46% · 1:29:55 left"));
-        assert_eq!(start, first, "the first estimate, over an hour, starts where the text without one did");
-        // a smaller total: under an hour, but not shown before a second has passed
-        progress.total.store(600_000, Ordering::Relaxed);
-        assert_eq!(draw(&mut app, 10.5), (start, label));
-        let (later, label) = draw(&mut app, 11.0);
-        assert_eq!(label.as_deref(), Some("77% · 23:15 left"));
-        assert_eq!(later, start, "the shorter text starts where the longer one did");
     }
 }
