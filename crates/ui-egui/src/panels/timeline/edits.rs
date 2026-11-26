@@ -164,6 +164,7 @@ fn clip(app: &mut FilmcraftApp, event: &EditEvent<ClipEdit>) {
         _ => {}
     }
     let Some(edit) = committed(event) else { return };
+    eprintln!("DIAG option_drag_preserves_an_already_selected_linked_group: committed clip edit {edit:?}");
     match edit {
         // carried: timeline-w11 review-1 #7 (`ClipEdit::Move { insert: bool, .. }`, timeline-w1 tl.T1): Move commits as an overwrite until it lands
         ClipEdit::Move { clips, delta, track_delta, new_track, copy, .. } => {
