@@ -176,7 +176,8 @@ pub fn show_overwrite(app: &mut FilmcraftApp, ctx: &egui::Context) {
 /// Draw the dialog if it is one of ours; returns Some(still open).
 pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context, d: Dialog) -> Option<bool> {
     match d {
-        Dialog::Preferences => Some(crate::panels::settings::show(app, ctx)),
+        // owed by dialogs-w3: Settings takes a Ui and is drawn by `dialogs::windows` (dg.A2); here it stays open
+        Dialog::Preferences => Some(true),
         Dialog::Recovery => Some(show_recovery(app, ctx)),
         Dialog::RevertConfirm => Some(show_revert(app, ctx)),
         _ => None,

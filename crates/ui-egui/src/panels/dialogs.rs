@@ -26,7 +26,7 @@ pub(crate) fn open_audio_gain(app: &mut FilmcraftApp, ctx: &egui::Context) -> Re
 }
 
 pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
-    crate::panels::marker_properties::show(app, ctx);
+    crate::panels::marker_properties::poll(app, ctx);
     crate::panels::custom_colors::show(app, ctx);
     crate::panels::palette_manager::show(app, ctx);
     crate::panels::media_dialogs::show(app, ctx);
@@ -43,7 +43,7 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     crate::panels::workspaces::dialogs(app, ctx);
     crate::panels::voiceover::show(app, ctx);
     crate::panels::remix::show(app, ctx);
-    crate::links::show_failed(app, ctx);
+    // owed by dialogs-w3: the failed-link notice takes a Ui and runs in `windows` (dg.A2)
     crate::panels::interchange_export::show(app, ctx);
     crate::panels::caption_export::show(app, ctx);
     crate::panels::frame_export::show(app, ctx);
@@ -72,12 +72,8 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
                 open = false;
             }
         }
-        Dialog::Shortcuts => {
-            if !crate::panels::shortcuts_dialog::show(app, ctx) && app.dialog == Some(d) {
-                app.dialog = None;
-            }
-            return;
-        }
+        // owed by dialogs-w3: rewritten when dialogs-w3 moves to shortcuts::show(app, ui) in `windows` (dg.A2)
+        Dialog::Shortcuts => return,
         Dialog::AudioGain => {
             if !audio_gain(app, ctx) {
                 app.dialog = None;

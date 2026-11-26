@@ -64,13 +64,35 @@ const HISTORY_COMMAND_PREFIXES: &[(&str, Icon)] = &[
     ("multicam.", Icon::Camera),
 ];
 
+// owed by panels-w9: the History glyph of a tool in the old icon set, until History draws IconId glyphs
+fn tool_icon(tool: Tool) -> Icon {
+    match tool {
+        Tool::Selection => Icon::Selection,
+        Tool::TrackSelectForward => Icon::TrackSelectFwd,
+        Tool::TrackSelectBackward => Icon::TrackSelectBack,
+        Tool::Ripple => Icon::Ripple,
+        Tool::Rolling => Icon::Rolling,
+        Tool::RateStretch => Icon::RateStretch,
+        Tool::Remix => Icon::Remix,
+        Tool::Razor => Icon::Razor,
+        Tool::Slip => Icon::Slip,
+        Tool::Slide => Icon::Slide,
+        Tool::Pen => Icon::Pen,
+        Tool::Rectangle => Icon::Rectangle,
+        Tool::Ellipse => Icon::Ellipse,
+        Tool::Hand => Icon::Hand,
+        Tool::Zoom => Icon::Zoom,
+        Tool::Type | Tool::VerticalType => Icon::Type,
+    }
+}
+
 /// The icon a History step shows for the command that made it: the tool's icon for a command a
 /// timeline tool runs, the command's own icon where FilmCraft has one, and a plain square for
 /// every other command and for a step made outside a command.
 pub(crate) fn history_icon(command: Option<&str>) -> Icon {
     let Some(id) = command else { return Icon::Square };
     if let Some((_, tool)) = HISTORY_TOOL_COMMANDS.iter().find(|(ids, _)| ids.contains(&id)) {
-        return tool.icon();
+        return tool_icon(*tool);
     }
     if let Some((_, icon)) = HISTORY_COMMANDS.iter().find(|(ids, _)| ids.contains(&id)) {
         return *icon;
@@ -285,12 +307,7 @@ pub(crate) fn marker_owned_menu(
         app.auto.add_response(&format!("{prefix}.customColor"), &response, tl!("Custom Color"));
         if response.clicked() {
             super::marker_properties::open_owned(app, &ui.ctx().clone(), marker, owner); // P3(timeline-w17): tl.A10
-            if let Some(draft) = &mut app.ui.marker_properties {
-                draft.color_editor = Some(crate::widgets::color_picker::LegacyColorDraft::new(
-                    // P3(panels-w9): wd.A25
-                    marker.custom_color.map_or_else(|| app.session.prefs.labels.rgb(marker.color), |c| c.0),
-                ));
-            }
+            // owed by panels-w9: rewritten when panels-w9 moves to the marker dialog's Add Color request (marker_properties::Held, wd.A25)
             ui.close();
         }
     });
@@ -372,19 +389,19 @@ mod tests {
 
     #[test]
     fn history_icons_follow_the_tool_or_command() {
-        assert_eq!(history_icon(Some("timeline.razor")), Tool::Razor.icon());
-        assert_eq!(history_icon(Some("timeline.move")), Tool::Selection.icon());
-        assert_eq!(history_icon(Some("graphics.newText")), Tool::Type.icon());
-        assert_eq!(history_icon(Some("timeline.slipLeft5")), Tool::Slip.icon());
+        assert_eq!(history_icon(Some("timeline.razor")), tool_icon(Tool::Razor));
+        assert_eq!(history_icon(Some("timeline.move")), tool_icon(Tool::Selection));
+        assert_eq!(history_icon(Some("graphics.newText")), tool_icon(Tool::Type));
+        assert_eq!(history_icon(Some("timeline.slipLeft5")), tool_icon(Tool::Slip));
         assert_eq!(history_icon(Some("source.insert")), Icon::Insert);
         assert_eq!(history_icon(Some("file.newBin")), Icon::Folder);
         assert_eq!(history_icon(Some("markers.add")), Icon::Marker);
         assert_eq!(history_icon(Some("markers.markIn")), Icon::MarkIn, "an exact entry comes before its family");
-        assert_eq!(history_icon(Some("trim.rippleNext")), Tool::Ripple.icon(), "an exact entry comes before its family");
-        assert_eq!(history_icon(Some(filmcraft_engine::trim::RIPPLE_TRIM_ORIGIN)), Tool::Ripple.icon(), "a ripple trim");
-        assert_eq!(history_icon(Some("timeline.trim")), Tool::Selection.icon(), "a regular trim");
-        assert_eq!(history_icon(Some("trim.next")), Tool::Selection.icon(), "a regular trim to the playhead");
-        assert_eq!(history_icon(Some("timeline.roll")), Tool::Rolling.icon());
+        assert_eq!(history_icon(Some("trim.rippleNext")), tool_icon(Tool::Ripple), "an exact entry comes before its family");
+        assert_eq!(history_icon(Some(filmcraft_engine::trim::RIPPLE_TRIM_ORIGIN)), tool_icon(Tool::Ripple), "a ripple trim");
+        assert_eq!(history_icon(Some("timeline.trim")), tool_icon(Tool::Selection), "a regular trim");
+        assert_eq!(history_icon(Some("trim.next")), tool_icon(Tool::Selection), "a regular trim to the playhead");
+        assert_eq!(history_icon(Some("timeline.roll")), tool_icon(Tool::Rolling));
         assert_eq!(
             history_icon(Some("trim.applyDefaultTransition")),
             history_icon(Some("sequence.applyDefaultTransitionsToSelection")),

@@ -29,7 +29,6 @@ use filmcraft_time::{Tick, TimeDisplay, format_time};
 use serde_json::Value;
 
 use crate::FilmcraftApp;
-use crate::panels::timeline::Drag;
 use crate::panels::trim_monitor::{RIPPLE_RED, ROLL_YELLOW, picture, shift_text};
 use crate::theme::Tokens;
 
@@ -48,10 +47,8 @@ pub fn preview(app: &FilmcraftApp, clip: ClipId, delta: Tick) -> Option<Arc<Valu
 
 /// The preview of the Slip drag in progress, if one is.
 fn current(app: &FilmcraftApp) -> Option<Arc<Value>> {
-    match &app.tl.drag {
-        Some(Drag::Slip { preview: Some(p), .. }) => Some(p.clone()),
-        _ => None,
-    }
+    // owed by monitors-w15: the Slip preview of the running gesture (tl.A3) in place of the deleted `Drag::Slip`
+    app.tl.preview.slip().cloned()
 }
 
 /// True while a Slip drag replaces the Program monitor with the Slip Monitor.
