@@ -201,8 +201,15 @@ impl ClipGesture {
                 }
                 g.deltas.push((*clip, *delta));
             }
-            ClipEdit::Trim { clip, edge, delta, linked, .. } => {
+            ClipEdit::Trim { clip, edge, kind, delta, linked } => {
                 let clip = &app_clip(*clip);
+                // a plain trim stops where the engine's trim does (the media's ends, linked partners), as the commit
+                let delta = if matches!(kind, TrimKind::Trim) {
+                    filmcraft_engine::commands::trim_delta(&app.session, *clip, engine_edge(*edge), filmcraft_edit::TrimMode::Regular, *delta).unwrap_or(*delta)
+                } else {
+                    *delta
+                };
+                let delta = &delta;
                 for c in Self::partners(app, *clip, *linked) {
                     if let Some((_, it)) = seq.find_item(c) {
                         g.edge_moved(it, engine_edge(*edge), *delta);
@@ -212,6 +219,8 @@ impl ClipGesture {
             }
             ClipEdit::Roll { left, right, delta } => {
                 let (left, right) = (&app_clip(*left), &app_clip(*right));
+                // a roll stops where the engine's roll does, as the commit
+                let delta = &filmcraft_engine::commands::roll_delta(&app.session, *left, *right, *delta).unwrap_or(*delta);
                 let pairs = filmcraft_engine::commands::linked_roll_pairs(seq, *left, *right, app.session.state.linked_selection);
                 for (pl, pr) in pairs {
                     if let Some((_, l)) = seq.find_item(pl) {
