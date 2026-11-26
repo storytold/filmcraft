@@ -158,10 +158,6 @@ impl FilmcraftApp {
             v.fit_requested = false;
         };
         if self.timeline_view_of != Some(active) {
-            eprintln!(
-                "DIAG each_sequence_tab_keeps_its_own_zoom_scroll_and_track_heights: switch {:?} -> {active:?} stored={stored:?} shown={shown:?}",
-                self.timeline_view_of
-            );
             self.timeline_view_of = Some(active);
             match stored.and_then(|s| s.checked()) {
                 Some(s) => {
