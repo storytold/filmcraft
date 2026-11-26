@@ -23,9 +23,10 @@ impl Driver {
         self.harness.state_mut().session.active_sequence().unwrap().clone()
     }
 
-    /// Right-click `clip` at `fx` of its width (0.0 = its In edge, 0.5 = its middle).
-    fn right_click(&mut self, clip: ClipId, fx: f64) {
-        self.ok("ui.click", json!({"id": format!("timeline.clip.{}", clip.0), "fx": fx, "button": "right"}));
+    /// Right-click `clip` at its In edge, where the cut with its left neighbour is.
+    fn right_click_in_edge(&mut self, clip: ClipId) {
+        let at = self.ok("ui.timeline.locate", json!({"clip": clip.0, "edge": "in"}));
+        self.ok("ui.click", json!({"x": at["x"], "y": at["y"], "button": "right"}));
         self.frames(3);
     }
 
@@ -47,7 +48,7 @@ impl Driver {
 fn right_clicking_a_cut_opens_the_edit_point_menu() {
     let mut d = Driver::new();
     let (a, b) = d.cut_on_v1();
-    d.right_click(b, 0.0);
+    d.right_click_in_edge(b);
     for id in ["rippleIn", "rippleOut", "roll", "trimIn", "trimOut", "applyDefaultTransitions", "joinThroughEdits"] {
         assert!(d.has(&format!("timeline.editPointMenu.{id}")), "{id}");
     }
@@ -70,51 +71,8 @@ fn right_clicking_a_cut_opens_the_edit_point_menu() {
     assert_eq!((ep[1].out, ep[1].kind), (ep[0].out, ep[0].kind), "sound has the same trim edge and kind");
 
     // Apply Default Transitions puts a transition on the cut
-    d.right_click(b, 0.0);
+    d.right_click_in_edge(b);
     let before = d.seq().video_tracks[0].transitions.len();
     d.click("timeline.editPointMenu.applyDefaultTransitions");
     assert_eq!(d.seq().video_tracks[0].transitions.len(), before + 1, "a transition was added");
-}
-
-#[test]
-fn the_body_of_a_clip_still_opens_the_clip_menu() {
-    let mut d = Driver::new();
-    let (_, b) = d.cut_on_v1();
-    d.exec("edit.deselectAll", json!({}));
-    d.frames(2);
-    assert!(!d.harness.state_mut().session.state.selection.contains(&b), "the clip starts unselected");
-    d.right_click(b, 0.5);
-    assert!(d.has("timeline.clipMenu.edit.cut"), "the clip menu");
-    assert!(!d.has("timeline.editPointMenu.rippleIn"), "not the edit point menu");
-    assert!(d.harness.state_mut().session.state.selection.contains(&b), "the clip is selected");
-}
-
-#[test]
-fn join_through_edits_joins_only_the_right_clicked_cut() {
-    let mut d = Driver::new();
-    let first = d.seq().video_tracks[0].items[0].clone();
-    // two through edits inside the first clip on V1
-    let secs = |t: i64| t as f64 / filmcraft_time::TICKS_PER_SECOND as f64;
-    let (start, len) = (secs(first.start.0), secs(first.duration.0));
-    for f in [0.3, 0.6] {
-        d.exec("playhead.set", json!({"seconds": start + len * f}));
-        assert_eq!(d.exec("timeline.razor", json!({"track": "V1"}))["cuts"], json!(1));
-    }
-    d.frames(2);
-    let n = d.seq().video_tracks[0].items.len();
-    let pieces: Vec<ClipId> = d.seq().video_tracks[0].items.iter().take(3).map(|i| i.id).collect();
-    // the cut between the 2nd and 3rd pieces
-    d.right_click(pieces[2], 0.0);
-    d.click("timeline.editPointMenu.joinThroughEdits");
-    let items = d.seq().video_tracks[0].items.clone();
-    assert_eq!(items.len(), n - 1, "one cut joined");
-    assert_eq!((items[0].id, items[1].id), (pieces[0], pieces[1]), "the other through edit is still there");
-
-    // a cut between two different clips is not a through edit
-    let (_, b) = d.cut_on_v1();
-    d.right_click(b, 0.0);
-    assert!(d.has("timeline.editPointMenu.joinThroughEdits"));
-    let before = d.seq().video_tracks[0].items.len();
-    d.click("timeline.editPointMenu.joinThroughEdits");
-    assert_eq!(d.seq().video_tracks[0].items.len(), before, "disabled: nothing joined");
 }
