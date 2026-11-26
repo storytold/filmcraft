@@ -85,13 +85,7 @@ fn apply_one(app: &mut FilmcraftApp, ctx: &egui::Context, edit: &TimelineEdit) {
                 app.ui.timeline.split = *share;
             }
         }
-        TimelineEdit::Select { change, unlinked, .. } => {
-            eprintln!(
-                "DIAG option_drag_preserves_an_already_selected_linked_group: select change={change:?} unlinked={unlinked} selection_before={:?}",
-                app.session.state.selection.iter().map(|c| c.0).collect::<Vec<_>>()
-            );
-            select(app, change, *unlinked)
-        }
+        TimelineEdit::Select { change, unlinked, .. } => select(app, change, *unlinked),
         TimelineEdit::ContextMenu { .. } | TimelineEdit::RulerMenu { .. } | TimelineEdit::MarkerMenu { .. } => super::menus::request(app, edit),
         TimelineEdit::OpenClip(clip) => open_clip(app, *clip),
         TimelineEdit::MasterVolume(event) => master_volume(app, event),
@@ -159,7 +153,6 @@ fn clip(app: &mut FilmcraftApp, event: &EditEvent<ClipEdit>) {
         _ => {}
     }
     let Some(edit) = committed(event) else { return };
-    eprintln!("DIAG option_drag_preserves_an_already_selected_linked_group: committed clip edit {edit:?}");
     match edit {
         // carried: timeline-w11 review-1 #7 (`ClipEdit::Move { insert: bool, .. }`, timeline-w1 tl.T1): Move commits as an overwrite until it lands
         ClipEdit::Move { clips, delta, track_delta, new_track, copy, .. } => {
@@ -198,17 +191,7 @@ fn clip(app: &mut FilmcraftApp, event: &EditEvent<ClipEdit>) {
                 return;
             }
             let captions = if copying || insert { Vec::new() } else { captions };
-            eprintln!(
-                "DIAG option_drag_preserves_an_already_selected_linked_group: move copy={copying} clips={:?} moves={} selection_before={:?}",
-                clips.iter().map(|c| c.0).collect::<Vec<_>>(),
-                moves.len(),
-                app.session.state.selection.iter().map(|c| c.0).collect::<Vec<_>>()
-            );
             exec(app, "timeline.move", json!({"moves": moves, "insert": insert, "linked": false, "copy": copying, "captions": captions}));
-            eprintln!(
-                "DIAG option_drag_preserves_an_already_selected_linked_group: after move selection={:?}",
-                app.session.state.selection.iter().map(|c| c.0).collect::<Vec<_>>()
-            );
         }
         ClipEdit::Trim { clip, edge, kind, delta, linked, .. } => {
             if *delta == Tick::ZERO {
@@ -258,11 +241,6 @@ fn clip(app: &mut FilmcraftApp, event: &EditEvent<ClipEdit>) {
             }
         }
         ClipEdit::Select { clips, add, .. } => {
-            eprintln!(
-                "DIAG option_drag_preserves_an_already_selected_linked_group: clip select clips={:?} add={add} selection_before={:?}",
-                clips.iter().map(|c| c.0).collect::<Vec<_>>(),
-                app.session.state.selection.iter().map(|c| c.0).collect::<Vec<_>>()
-            );
             let mut ids: Vec<u64> = clips.iter().map(|c| c.0).collect();
             if *add {
                 let state = &app.session.state;
