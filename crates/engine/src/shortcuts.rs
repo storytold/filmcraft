@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use craft::keymap::{
-    Active, Binding, Chord, CommandDef, CommandRef, EditSession, Keymap, Lookup, Overrides, Platform, Policy, Profiles, Scope, Scopes, Trigger,
+    Active, Binding, Chord, CommandDef, CommandRef, ConflictKind, EditSession, Keymap, Lookup, Overrides, Platform, Policy, Profiles, Scope, Scopes, Trigger,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -953,6 +953,8 @@ impl Shortcuts {
         self.keymap_for(p)
             .conflicts()
             .into_iter()
+            // A panel key over an application key works in both places: `panel_overrides_json` lists those.
+            .filter(|c| c.kind == ConflictKind::Clash)
             .map(|c| json!({"context": c.a.1.scope_or(&home).as_str(), "keys": c.chord.portable(), "commands": [c.a.0.id, c.b.0.id]}))
             .collect()
     }

@@ -201,7 +201,10 @@ fn custom_presets_persist_export_and_import() {
     assert!(s.shortcuts.for_command("edit.redo").is_empty(), "a command the file does not list has no key");
     s.execute("shortcuts.deletePreset", json!({"name": "My Keys"})).unwrap();
     assert!(s.execute("shortcuts.deletePreset", json!({"name": "FilmCraft Default"})).is_err());
-    assert_eq!(s.execute("shortcuts.presets", json!({})).unwrap()["custom"], json!(["From Windows"]));
+    // editing a built-in set kept the edits as a copy of it ("(Edited)"); only the deleted set is gone
+    let custom = s.execute("shortcuts.presets", json!({})).unwrap()["custom"].clone();
+    assert!(custom.as_array().unwrap().contains(&json!("From Windows")), "{custom}");
+    assert!(!custom.as_array().unwrap().contains(&json!("My Keys")), "{custom}");
     // #2489: a built-in set's file imported again is listed, under a name of its own
     let builtin = dir.join("FilmCraft Default.json");
     std::fs::write(

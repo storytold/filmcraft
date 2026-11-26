@@ -75,8 +75,13 @@ fn rows(app: &FilmcraftApp) -> Vec<Row> {
         Some(text) => row.tooltip(text),
         None => row,
     };
-    // The framework builds these submenus and the workspace rows itself.
-    let own = |menu: &[&str]| matches!(menu, ["Edit", "Language", ..] | ["View", "Appearance", ..] | ["Window", "Workspaces", ..]);
+    // The framework builds the language and appearance submenus itself, and the workspace rows come from the
+    // workspace set below; only the layout commands of Workspaces are table rows.
+    let own = |menu: &[&str], id: &str| match menu {
+        ["Edit", "Language", ..] | ["View", "Appearance", ..] => true,
+        ["Window", "Workspaces", ..] => !id.strip_prefix("window.workspace.").is_some_and(|k| ["reset", "saveChanges", "saveAs", "edit"].contains(&k)),
+        _ => false,
+    };
     let mut rows: Vec<Row> = Vec::new();
     for c in filmcraft_engine::command_specs() {
         if c.menu.is_empty() {
@@ -93,7 +98,7 @@ fn rows(app: &FilmcraftApp) -> Vec<Row> {
         rows.push(hint(row));
     }
     for c in UI_COMMANDS.iter().chain(crate::panels::keyboard::COMMANDS) {
-        if c.menu.is_empty() || own(c.menu) {
+        if c.menu.is_empty() || own(c.menu, c.id) {
             continue;
         }
         rows.push(hint(Row::new(c.menu, c.id, translate(c.label)).english(c.label)));
@@ -113,7 +118,10 @@ fn rows(app: &FilmcraftApp) -> Vec<Row> {
     for p in PanelKind::ALL {
         rows.push(Row::new(&["Window"], menus::panel_command_id(p).as_str(), translate(p.title())).english(p.title()));
     }
-    rows.extend(crate::panels::workspaces::workspace_rows(app));
+    // Window ▸ Workspaces: every workspace, then the layout commands the command table gave.
+    let workspaces = crate::panels::workspaces::workspace_rows(app);
+    let actions = rows.iter().position(|r| r.path == ["Window", "Workspaces"]).unwrap_or(rows.len());
+    rows.splice(actions..actions, workspaces);
     rows
 }
 

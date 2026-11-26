@@ -490,10 +490,39 @@ fn set_panel_views(app: &mut FilmcraftApp, p: &Value) -> Result<(), String> {
     Ok(())
 }
 
+/// `ui.key {key: "Cmd+Shift+K"}`: the chord text this protocol documents, as the framework's `key` and
+/// modifier flags. Off macOS a `Cmd` or `Ctrl` chord is the physical Ctrl key, which egui-winit reports as
+/// `ctrl` and `command` together. `None` for a plain key name or text the framework should judge itself.
+fn chord_request(p: &Value) -> Option<Value> {
+    let text = p.get("key")?.as_str()?;
+    let (mods, key) = match text.strip_suffix("++") {
+        Some(head) => (head, "+"),
+        None => text.rsplit_once('+')?,
+    };
+    let mut fields = p.as_object()?.clone();
+    for name in mods.split('+') {
+        let flags: &[&str] = match name.to_ascii_lowercase().as_str() {
+            "ctrl" | "control" if cfg!(target_os = "macos") => &["ctrl"],
+            "cmd" | "command" | "meta" | "super" if cfg!(target_os = "macos") => &["command"],
+            "cmd" | "command" | "meta" | "super" | "ctrl" | "control" => &["ctrl", "command"],
+            "alt" | "opt" | "option" => &["alt"],
+            "shift" => &["shift"],
+            _ => return None,
+        };
+        for flag in flags {
+            fields.insert((*flag).to_owned(), json!(true));
+        }
+    }
+    fields.insert("key".into(), json!(key));
+    Some(Value::Object(fields))
+}
+
 /// The framework's own methods: injected input, access-tree lookups, hosted dialogs and the
 /// window; `None` for a method none of them has.
 fn framework_method(ctx: &egui::Context, method: &str, p: &Value) -> Option<Reply> {
     let host = WindowHost::of(ctx);
+    let chord = if method == "ui.key" { chord_request(p) } else { None };
+    let p = chord.as_ref().unwrap_or(p);
     if let Some(queued) = craft::automation::synthetic::input_method(method, p, &host, ViewportId::ROOT, &no_document) {
         return Some(match queued {
             Ok(()) => Reply::AfterInput,
