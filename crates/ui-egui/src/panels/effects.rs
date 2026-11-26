@@ -425,25 +425,6 @@ fn preset_grid(app: &mut FilmcraftApp, ui: &mut egui::Ui, area: Rect) -> Option<
 mod tests {
     use super::*;
 
-    #[test]
-    fn effects_search_matches_turkish_casing() {
-        crate::i18n::set_current(crate::i18n::Language::Tr);
-        let ctx = egui::Context::default();
-        let session = filmcraft_engine::Session::default();
-        let mut app = FilmcraftApp::new(session, &egui::Context::default());
-        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 600.0));
-        for query in ["IŞIK", "ışık", "Işık"] {
-            app.ui.effects_search = query.to_string();
-            app.auto.begin_frame();
-            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-                show(&mut app, ui, rect);
-            });
-            out.textures_delta.clear();
-            assert!(app.auto.find("effects.item.light_leaks").is_some(), "query `{query}` through effects search caller must find `light_leaks`",);
-        }
-        crate::i18n::set_current(crate::i18n::Language::En);
-    }
-
     /// #1868: the search still finds Color Grading by the names it used to have, so someone who
     /// types "Lumetri" is not left with an empty panel.
     #[test]

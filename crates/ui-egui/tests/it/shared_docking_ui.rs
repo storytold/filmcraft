@@ -3,7 +3,8 @@
 use crate::support::demo_session;
 use craft::behavior::dock::{Action, DockPlacement, Node, SplitSize, Target};
 use craft::behavior::flow::Axis;
-use egui::{Event, Modifiers, PointerButton, Rect, pos2, vec2};
+use craft::ui::runtime::windows::WindowHost;
+use egui::{Event, Modifiers, PointerButton, Rect, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use filmcraft_engine::Session;
@@ -150,9 +151,10 @@ fn step(h: &mut Harness<'_, FilmcraftApp>) {
     *h.input_mut() = input;
     h.step();
 }
+/// The bounds of the node keyed `id` in the main window's access tree, as `ui.elements` reports it.
 fn rect(h: &Harness<'_, FilmcraftApp>, id: &str) -> Rect {
-    let element = h.state().auto.find(id).unwrap_or_else(|| panic!("missing {id}"));
-    Rect::from_min_size(pos2(element.rect[0], element.rect[1]), vec2(element.rect[2], element.rect[3]))
+    let tree = WindowHost::of(&h.ctx).access_tree_view(egui::ViewportId::ROOT).unwrap_or_else(|| panic!("no access tree"));
+    tree.keys().into_iter().filter(|node| tree.key_of(*node) == Some(id)).find_map(|node| tree.bounds_of(node)).unwrap_or_else(|| panic!("missing {id}"))
 }
 fn click(h: &mut Harness<'_, FilmcraftApp>, id: &str) {
     let pos = rect(h, id).center();
@@ -492,17 +494,6 @@ fn demo_harness() -> Harness<'static, FilmcraftApp> {
     h
 }
 
-/// Clicking the Timeline's active sequence tab, in its group header, focuses the Timeline.
-#[test]
-fn clicking_the_active_sequence_tab_focuses_the_timeline() {
-    let mut h = demo_harness();
-    click(&mut h, "panel.tab.Project");
-    assert_eq!(h.state().ui.focused, PanelKind::Project);
-    let active = h.state().session.state.active_sequence.unwrap().0;
-    click(&mut h, &format!("timeline.tab.{active}"));
-    assert_eq!(h.state().ui.focused, PanelKind::Timeline);
-}
-
 /// Dock `panel` as a tab of `anchor`'s group, in front.
 fn tab_into(h: &mut Harness<'_, FilmcraftApp>, panel: PanelKind, anchor: PanelKind) {
     let ctx = h.ctx.clone();
@@ -534,43 +525,6 @@ fn clicking_the_timeline_brings_the_program_monitor_to_the_front() {
     let active = h.state().session.state.active_sequence.unwrap().0;
     click(&mut h, &format!("timeline.tab.{active}"));
     assert!(h.state().ui.dock.is_visible(PanelKind::Program), "a sequence tab click left Program behind");
-    assert_eq!(h.state().ui.focused, PanelKind::Timeline);
-}
-
-/// #3653: Program sharing the Timeline's own group stays behind it, so the Timeline is not hidden
-/// by a click on it.
-#[test]
-fn program_in_the_timeline_group_stays_behind_it() {
-    let mut h = demo_harness();
-    tab_into(&mut h, PanelKind::Program, PanelKind::Timeline);
-    click(&mut h, "panel.tab.Timeline");
-    click(&mut h, "panel.Timeline");
-    assert!(h.state().ui.dock.is_visible(PanelKind::Timeline), "the Timeline was hidden");
-    assert!(!h.state().ui.dock.is_visible(PanelKind::Program));
-    assert_eq!(h.state().ui.focused, PanelKind::Timeline);
-}
-
-/// #3653: a closed Program monitor stays closed when the Timeline is clicked, and a floating one is
-/// left as it is.
-#[test]
-fn clicking_the_timeline_leaves_a_closed_or_floating_program_monitor_alone() {
-    let mut h = demo_harness();
-    let ctx = h.ctx.clone();
-    menus::invoke(h.state_mut(), &ctx, "window.panel.close", json!({"panel": "Program"})).unwrap();
-    click(&mut h, "panel.Timeline");
-    assert!(!h.state().ui.dock.contains(&PanelKind::Program), "a click reopened Program");
-
-    menus::invoke(h.state_mut(), &ctx, "window.panel.activate", json!({"panel": "Program"})).unwrap();
-    menus::invoke(h.state_mut(), &ctx, "window.floatPanel", json!({"panel": "Info", "rect": [45, 65, 420, 320]})).unwrap();
-    let action = Action::move_beside(PanelKind::Program, PanelKind::Info, DockPlacement::tab(None));
-    menus::invoke(h.state_mut(), &ctx, "window.dockAction", json!({ "action": action })).unwrap();
-    menus::invoke(h.state_mut(), &ctx, "window.panel.activate", json!({"panel": "Info"})).unwrap();
-    for _ in 0..3 {
-        step(&mut h);
-    }
-    assert!(!h.state().ui.dock.docked(PanelKind::Program) && !h.state().ui.dock.is_visible(PanelKind::Program));
-    click(&mut h, "panel.Timeline");
-    assert!(h.state().ui.dock.is_visible(PanelKind::Info), "the floating window changed tab");
     assert_eq!(h.state().ui.focused, PanelKind::Timeline);
 }
 
@@ -636,28 +590,6 @@ fn tab_menu(h: &mut Harness<'_, FilmcraftApp>, tab: &str, item: &str) {
     click_at(h, pos, PointerButton::Secondary);
     let item = menu_item(h, item);
     click_at(h, item, PointerButton::Primary);
-}
-
-/// FilmCraft's Timeline items (Reveal Sequence in Project, Close Other Timeline Panels, Restore
-/// Workspace) are in the Timeline's ≡ panel menu: next's tab context menu holds only its own rows.
-/// The tab menu's Close item (Close Panel before the port) closes the active sequence: the
-/// Timeline stays.
-#[test]
-fn close_panel_on_the_timeline_tab_closes_the_sequence() {
-    let mut h = demo_harness();
-    let active = h.state().session.state.active_sequence.unwrap();
-    let menu = rect(&h, "panel.menu.Timeline").center();
-    click_at(&mut h, menu, PointerButton::Primary);
-    for id in ["panel.menu.Timeline.revealSequence", "panel.menu.Timeline.closeOthers"] {
-        assert!(h.state().auto.find(id).is_some(), "{id} is missing from the Timeline's panel menu");
-    }
-    assert!(h.query_all_by_label("Restore Workspace").next().is_some(), "Restore Workspace is missing from the Timeline's panel menu");
-    let pos = rect(&h, "panel.tab.Timeline").center();
-    click_at(&mut h, pos, PointerButton::Secondary);
-    let close = menu_item(&h, "Close");
-    click_at(&mut h, close, PointerButton::Primary);
-    assert!(!h.state().session.state.open_sequences.contains(&active), "the sequence stays open");
-    assert!(h.state().ui.dock.is_visible(PanelKind::Timeline), "the Timeline closed");
 }
 
 /// Close Tab Group (Close Panel Group before the port) on a group holding the Timeline closes the

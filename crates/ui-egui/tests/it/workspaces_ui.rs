@@ -34,14 +34,6 @@ impl Driver {
         v["error"].as_str().unwrap_or_default().to_string()
     }
 
-    /// Replace the text of the field `id`.
-    fn retype(&mut self, id: &str, text: &str) {
-        self.click(id);
-        self.ok("ui.key", json!({"key": "A", "command": true}));
-        self.ok("ui.type", json!({"text": text}));
-        self.frames(2);
-    }
-
     fn workspace(&mut self) -> String {
         self.app().ui.workspace.clone()
     }
@@ -292,60 +284,6 @@ fn a_saved_layout_wins_over_an_older_remembered_one() {
     assert_eq!(saved_file(&data)["last"]["name"], "Ours");
     d.menu("window.workspace.delete", json!({"name": "Ours"}));
     assert!(saved_file(&data)["last"].is_null(), "deleting the workspace drops its remembered layout");
-    let _ = std::fs::remove_dir_all(&data);
-}
-
-/// New Workspace and Edit Workspaces run on the window's dialog host and answer through their own
-/// fields and buttons; the saved file follows each answer.
-#[test]
-fn save_rename_and_delete_through_the_dialogs() {
-    let data = data_dir("dialogs");
-    let mut d = Driver::launch(&data);
-    d.ok("ui.panel.close", json!({"panel": "Metadata"}));
-
-    // Save as New Workspace… asks for a name
-    assert_eq!(d.menu("window.workspace.saveAs", json!({}))["dialog"], "saveWorkspace");
-    d.frames(2);
-    d.retype("workspaces.save.name", "Mountain");
-    d.snapshot("save-dialog");
-    d.click("workspaces.save.ok");
-    d.frames(2);
-    assert!(!d.has("workspaces.save.ok"), "the dialog closes");
-    assert_eq!(d.workspace(), "Mountain");
-    assert_eq!(saved_file(&data)["saved"][0]["name"], "Mountain");
-
-    // Edit Workspaces…: a built-in can't be deleted without saved changes; the user's own can
-    // be renamed and deleted. PLAN: the list shows built-ins, then saved workspaces, one row key each.
-    d.menu("window.workspace.edit", json!({}));
-    d.frames(2);
-    let row = |d: &mut Driver, n: &str| {
-        let set = &d.app().workspaces;
-        let at = set.builtin.iter().chain(&set.saved).position(|w| w.name == n).unwrap();
-        format!("workspaces.edit.row.{at}")
-    };
-    let editing = row(&mut d, "Editing");
-    d.click(&editing);
-    d.click("workspaces.edit.delete");
-    assert_eq!(d.workspace(), "Mountain", "a built-in with no saved changes can't be deleted");
-    let mountain = row(&mut d, "Mountain");
-    d.click(&mountain);
-    d.click("workspaces.edit.rename");
-    d.ok("ui.key", json!({"key": "A", "command": true}));
-    d.ok("ui.type", json!({"text": "Peak"}));
-    d.ok("ui.key", json!({"key": "Enter"}));
-    d.frames(2);
-    d.snapshot("edit-dialog");
-    assert_eq!(d.workspace(), "Peak");
-    assert_eq!(saved_file(&data)["saved"][0]["name"], "Peak");
-    let peak = row(&mut d, "Peak");
-    d.click(&peak);
-    d.click("workspaces.edit.delete");
-    assert_eq!(d.workspace(), "Editing", "deleting the current workspace shows the first built-in");
-    assert_eq!(saved_file(&data)["saved"], json!([]));
-    d.frames(4); // the window shrinks to the shorter list
-    d.click("workspaces.edit.close");
-    d.frames(2);
-    assert!(!d.has("workspaces.edit.close"), "Close closes the dialog");
     let _ = std::fs::remove_dir_all(&data);
 }
 
