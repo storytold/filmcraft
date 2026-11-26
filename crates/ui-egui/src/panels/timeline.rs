@@ -175,6 +175,18 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         (output, model.finish())
     };
     let tv = &mut app.ui.timeline;
+    if tv.fit_requested || tv.time != view {
+        eprintln!(
+            "DIAG the_name_toggles_hide_the_clip_names_of_video_or_audio_tracks: fit={} pps {} -> {} start {:?} -> {:?} axis={} rect_w={}",
+            tv.fit_requested,
+            tv.time.points_per_second,
+            view.points_per_second,
+            tv.time.start,
+            view.start,
+            output.axis.is_some(),
+            rect.width()
+        );
+    }
     (tv.time, tv.v_scroll, tv.a_scroll) = (view, v_scroll, a_scroll);
 
     let response = output.response;

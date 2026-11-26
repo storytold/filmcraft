@@ -159,6 +159,9 @@ impl FilmcraftApp {
         };
         if self.timeline_view_of != Some(active) {
             self.timeline_view_of = Some(active);
+            for test in ["each_sequence_tab_keeps_its_own_zoom_scroll_and_track_heights", "a_reopened_project_shows_its_tabs_as_they_were_left"] {
+                eprintln!("DIAG {test}: switch to {active:?} stored={stored:?} shown={shown:?} last={:?}", self.timeline_view_last);
+            }
             match stored.and_then(|s| s.checked()) {
                 Some(s) => {
                     show(v, s);
@@ -174,6 +177,9 @@ impl FilmcraftApp {
         } else if v.fit_requested {
             // the panel has not fitted the sequence yet: nothing to keep
         } else if self.timeline_view_last != Some(shown) {
+            for test in ["each_sequence_tab_keeps_its_own_zoom_scroll_and_track_heights", "a_reopened_project_shows_its_tabs_as_they_were_left"] {
+                eprintln!("DIAG {test}: save {active:?} shown={shown:?} last={:?}", self.timeline_view_last);
+            }
             self.session.state.timeline_views.insert(active, shown);
             self.timeline_view_last = Some(shown);
         } else if let Some(s) = stored.filter(|s| *s != shown).and_then(|s| s.checked()) {

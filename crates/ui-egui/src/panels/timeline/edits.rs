@@ -113,7 +113,9 @@ fn apply_one(app: &mut FilmcraftApp, ctx: &egui::Context, edit: &TimelineEdit) {
         }
         // Empty time with no gap in it (past the last clip) picks nothing, and drops the gap picked before.
         TimelineEdit::Gap { track, at, .. } => {
-            if app.session.execute("timeline.selectGap", json!({"track": track.0, "time": at.0})).is_err() {
+            let picked = app.session.execute("timeline.selectGap", json!({"track": track.0, "time": at.0}));
+            eprintln!("DIAG clicking_a_clip_or_after_the_last_clip_drops_the_gap: gap edit track={} at={} -> {:?}", track.0, at.0, picked.as_ref().map(|_| ()));
+            if picked.is_err() {
                 exec(app, "edit.deselectAll", json!({}));
             }
         }
@@ -263,8 +265,14 @@ fn clip(app: &mut FilmcraftApp, event: &EditEvent<ClipEdit>) {
 /// Replaces the selection with `ids`; the caption ids go to the caption selection.
 fn set_selection(app: &mut FilmcraftApp, ids: Vec<u64>, unlinked: bool) {
     let (clips, captions) = split_captions(app.session.active_sequence(), ids);
-    exec(app, "timeline.select", json!({"clips": clips, "linked": !unlinked}));
-    exec(app, "captions.select", json!({"captions": captions, "add": false}));
+    // Each command replaces the other kind of selection (`captions.select` without `add` clears the clips), so the clips
+    // go first, and the captions join them.
+    if !clips.is_empty() || captions.is_empty() {
+        exec(app, "timeline.select", json!({"clips": clips, "linked": !unlinked}));
+    }
+    if !captions.is_empty() {
+        exec(app, "captions.select", json!({"captions": captions, "add": !clips.is_empty()}));
+    }
 }
 
 fn select(app: &mut FilmcraftApp, change: &SelectionChange<craft::timeline::ClipId>, unlinked: bool) {
