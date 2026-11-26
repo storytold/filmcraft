@@ -41,6 +41,9 @@ pub type PeakKey = (ItemId, usize);
 pub struct TlState {
     /// The cached waveform peaks.
     pub peaks: waveforms::PeakCache,
+    /// The old peak map; the writer removes it with its readers (tl.A1: `peaks` is now the `PeakCache`).
+    // owed by dialogs-w5: TlState::peak_maps (panels/menu_dialogs.rs); remove when its readers migrate
+    pub peak_maps: Arc<Mutex<std::collections::HashMap<PeakKey, Arc<Vec<(f32, f32)>>>>>,
     /// The Duplicate Frame Markers.
     pub duplicates: clips::DuplicateCache,
     /// The thumbnail tiles the clip painter wants and the textures `clips::pump` uploaded for them (tl.A1, tl.A5).

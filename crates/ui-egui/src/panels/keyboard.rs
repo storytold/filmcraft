@@ -36,7 +36,7 @@ use craft_ui::docking::DockTargets;
 use craft_ui::runtime::focus::{FocusTarget, request as request_focus};
 
 /// Keyboard-only view state.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct KeysState {
     /// The maximized frame (Maximize or Restore Frame); None = the normal layout. The dock shows it as the
@@ -44,6 +44,16 @@ pub struct KeysState {
     pub maximized: Option<PanelKind>,
     /// Track heights before Expand / Minimize All Tracks (pressing again restores them).
     pub saved_heights: Option<[f32; 2]>,
+    /// Icon view columns in the last frame (Move Selection Up / Down step).
+    // owed by project-w4: KeysState::icon_columns (panels/project_views.rs); remove when its readers migrate
+    pub icon_columns: usize,
+}
+
+// owed by project-w4: KeysState::icon_columns starts at one column; remove when its readers migrate
+impl Default for KeysState {
+    fn default() -> Self {
+        Self { maximized: None, saved_heights: None, icon_columns: 1 }
+    }
 }
 
 macro_rules! uic {

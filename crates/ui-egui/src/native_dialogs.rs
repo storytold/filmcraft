@@ -128,3 +128,62 @@ pub(crate) const EXPORT_SAVE_DIALOGS: [(&str, &str, &str); 7] = [
     ("file.exportAle", "Avid Log Exchange", "ale"),
     ("file.exportSelectionProject", "FilmCraft Project", "fcproj"),
 ];
+
+/// A native file dialog. Filters are a name and extensions without dots.
+// owed by dialogs-w4, dialogs-w5, dialogs-w7, effects-w9, effects-w13, effects-w14, export-w3, export-w6, graphics-w2, platform-w7: native_dialogs::FileDialog; remove when its readers migrate
+#[derive(Clone, Debug)]
+pub enum FileDialog {
+    /// Choose one or more files (File ▸ Import; one file where only the first is used).
+    OpenFiles { exts: Vec<String> },
+    /// Choose one file.
+    OpenFile { filter: String, exts: Vec<String> },
+    /// Choose a FilmCraft project to open.
+    OpenProject,
+    /// Save a FilmCraft project, suggesting `name`.
+    SaveProject { name: String },
+    /// Save a file, suggesting `name`.
+    SaveAs { filter: String, exts: Vec<String>, name: String, adds_ext: bool },
+    /// Choose a folder, starting at `at` when there is one.
+    Folder { at: Option<String> },
+    /// Choose one file to relink to (Link Media ▸ Locate…, Attach Proxies, Reconnect Full
+    /// Resolution): the host's relink picker, which may take over the command (the web).
+    Relink { exts: Vec<String>, hint: crate::RelinkHint },
+}
+
+// owed by dialogs-w4, dialogs-w5, dialogs-w7, effects-w9, effects-w13, effects-w14, export-w3, export-w6, graphics-w2, platform-w7: native_dialogs::FileDialog; remove when its readers migrate
+fn strings(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| (*s).to_string()).collect()
+}
+
+// owed by dialogs-w4, dialogs-w5, dialogs-w7, effects-w9, effects-w13, effects-w14, export-w3, export-w6, graphics-w2, platform-w7: native_dialogs::FileDialog; remove when its readers migrate
+impl FileDialog {
+    pub fn open_files(exts: &[&str]) -> Self {
+        Self::OpenFiles { exts: strings(exts) }
+    }
+    pub fn open_file(filter: &str, exts: &[&str]) -> Self {
+        Self::OpenFile { filter: filter.to_string(), exts: strings(exts) }
+    }
+    pub fn save_as(filter: &str, exts: &[&str], name: &str) -> Self {
+        Self::SaveAs { filter: filter.to_string(), exts: strings(exts), name: name.to_string(), adds_ext: true }
+    }
+
+    /// Like [`save_as`](Self::save_as), but the answer keeps the name as chosen: the caller picks
+    /// the format from the extension and asks before replacing a file itself.
+    pub fn save_as_named(filter: &str, exts: &[&str], name: &str) -> Self {
+        Self::SaveAs { filter: filter.to_string(), exts: strings(exts), name: name.to_string(), adds_ext: false }
+    }
+
+    /// Whether `hooks` can show this dialog at all (a host without the picker leaves it out).
+    pub fn available(&self, hooks: &crate::HostHooks) -> bool {
+        hooks.run_dialog.is_some()
+            || match self {
+                Self::OpenFiles { .. } => hooks.pick_files.is_some(),
+                Self::OpenFile { .. } => hooks.pick_open_file.is_some(),
+                Self::OpenProject => hooks.pick_open_project.is_some(),
+                Self::SaveProject { .. } => hooks.pick_save.is_some(),
+                Self::SaveAs { .. } => hooks.pick_save_as.is_some(),
+                Self::Folder { at } => hooks.pick_folder.is_some() || (at.is_some() && hooks.pick_folder_at.is_some()),
+                Self::Relink { .. } => hooks.pick_file_for_relink.is_some() || hooks.pick_files.is_some(),
+            }
+    }
+}

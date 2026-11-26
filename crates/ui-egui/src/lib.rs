@@ -143,6 +143,31 @@ pub enum Dialog {
     NewSequence,
     /// Settings (Preferences window; page in `UiState::settings`).
     Preferences,
+    /// "Recover unsaved changes from `<time>`?" (shown at startup when a dead session left some).
+    // owed by dialogs-w3: Dialog::Recovery; remove when its readers migrate
+    Recovery,
+    /// "Are you sure you want to discard your changes?" (File ▸ Revert).
+    // owed by dialogs-w3: Dialog::RevertConfirm; remove when its readers migrate
+    RevertConfirm,
+    /// Clip ▸ Audio Gain… (G).
+    // owed by dialogs-w3: Dialog::AudioGain; remove when its readers migrate
+    AudioGain,
+    /// Sequence ▸ Delete Tracks….
+    // owed by dialogs-w3: Dialog::DeleteTracks; remove when its readers migrate
+    DeleteTracks,
+    /// Sequence ▸ Add Tracks….
+    // owed by dialogs-w3: Dialog::AddTracks; remove when its readers migrate
+    AddTracks,
+    /// Sequence ▸ Sequence Settings….
+    // owed by dialogs-w3, dialogs-w9: Dialog::SequenceSettings; remove when its readers migrate
+    SequenceSettings,
+    /// Set Transition Duration (double-click a transition in the Timeline).
+    // owed by dialogs-w3, effects-w15: Dialog::TransitionDuration; remove when its readers migrate
+    TransitionDuration,
+    /// Clip Mismatch Warning: the first clip put in an empty sequence doesn't match its settings
+    /// (Settings ▸ Timeline ▸ Show Clip Mismatch Warning dialog; `panels::clip_mismatch`).
+    // owed by dialogs-w3: Dialog::ClipMismatch; remove when its readers migrate
+    ClipMismatch,
 }
 
 #[derive(Default)]
@@ -185,6 +210,17 @@ pub struct Playback {
     /// of jumping a frame at a time or by a device buffer. The session playhead stays on the
     /// frame shown.
     smooth_playhead: Option<(Tick, f64)>,
+}
+
+/// Incoming composition identity for the Program monitor. Interrupted compositions remain
+/// Stale until the matching opaque native reset fence; output or old terminal input is not
+/// acknowledgement. The retired origin and current destination live in the UI reset adapter.
+// owed by graphics-w4, graphics-w5: crate::ImeComposition (panels/graphics/overlay.rs, ime.rs, text_edit.rs); remove when its readers migrate
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ImeComposition {
+    Active(egui::ime_context::ImeTarget),
+    TerminalPending(egui::ime_context::ImeTarget),
+    Stale,
 }
 
 /// Why the control server is not serving although `--control` was given, for the status bar
@@ -254,6 +290,51 @@ pub struct FilmcraftApp {
     /// runtime sees one revision while nothing changes.
     pub(crate) command_states: craft_ui::contract::Tracked<craft_ui::runtime::commands::CommandStates>,
     pub ui: UiState,
+    // owed by audio-w7, audio-w8, audio-w9, audio-w10, audio-w11, dialogs-w3, dialogs-w5, dialogs-w7, dialogs-w9, effects-w9, effects-w12, effects-w13, effects-w14, effects-w15, export-w3, export-w4, export-w5, export-w6, graphics-w2, graphics-w3, graphics-w4, monitors-w10, monitors-w11, monitors-w12, monitors-w13, monitors-w14, monitors-w15, monitors-w16, panels-w7, panels-w9, project-w4, project-w7, project-w8: app.tokens; remove when its readers migrate
+    pub tokens: crate::theme::Tokens,
+    // owed by platform-w7, platform-w9, platform-w10, dialogs-w4, dialogs-w5, dialogs-w8, export-w5, export-w6, export-w7, effects-w14, dialogs-w9, dialogs-w10: app.hooks; remove when its readers migrate
+    pub hooks: HostHooks,
+    // owed by dialogs-w3: app.file_dialogs; remove when its readers migrate
+    pub file_dialogs: panels::file_dialogs::FileDialogState,
+    // owed by audio-w7, audio-w8, audio-w9, audio-w10, audio-w11, dialogs-w3, dialogs-w4, dialogs-w5, dialogs-w7, dialogs-w8, dialogs-w9, effects-w9, effects-w12, effects-w13, effects-w14, effects-w15, export-w3, export-w6, graphics-w2, graphics-w3, graphics-w4, monitors-w10, monitors-w11, monitors-w12, monitors-w13, monitors-w14, monitors-w15, monitors-w16, panels-w7, panels-w9, project-w4, project-w6, project-w7, project-w8 (and the unowned notices.rs): app.auto; remove when its readers migrate
+    pub auto: automation::Registry,
+    /// Bumped when the custom text edit target is (re)created, a sequence/document context
+    /// changes, or a control request replaces `gfxEdit`. It is the replacement epoch of the
+    /// otherwise stable sequence/clip/component owner.
+    // owed by graphics-w4, graphics-w5: app.ime_replacement_epoch; remove when its readers migrate
+    pub(crate) ime_replacement_epoch: u64,
+    /// The composition in flight (including an empty preedit awaiting its terminal event), or a
+    /// tombstone for a composition whose target was replaced or caret/focus was interrupted.
+    // owed by graphics-w4, graphics-w5: app.ime_composition; remove when its readers migrate
+    pub(crate) ime_composition: Option<ImeComposition>,
+    // owed by graphics-w5: app.ime_reset; remove when its readers migrate
+    ime_reset: ime_reset::State,
+    // owed by graphics-w4, graphics-w5: app.ime_composition_viewport; remove when its readers migrate
+    ime_composition_viewport: Option<egui::ViewportId>,
+    /// The input method at the Program monitor's text caret: event order, the keys it uses, the
+    /// marked text drawn on the video until it commits, and the published IME descriptor.
+    // owed by graphics-w4, graphics-w5: app.ime_composer; remove when its readers migrate
+    pub(crate) ime_composer: crate::ime_composer::Composer,
+    /// The edit target `ime_composer` was made for; another target gets a new composer, so a
+    /// new IME context.
+    // owed by graphics-w4, graphics-w5: app.ime_composer_target; remove when its readers migrate
+    pub(crate) ime_composer_target: Option<egui::ime_context::ImeTarget>,
+    /// The editor drawn in this pass; the end-of-pass check runs after control drain.
+    // owed by graphics-w5: app.ime_drawn_editor; remove when its readers migrate
+    pub(crate) ime_drawn_editor: Option<panels::graphics::DrawnImeEditor>,
+    /// The edit the Clip Mismatch Warning asks about (command, parameters); it runs with
+    /// `matchSequence` once answered.
+    // owed by dialogs-w3: app.clip_mismatch; remove when its readers migrate
+    clip_mismatch: Option<(String, serde_json::Value)>,
+    /// Project document generation last seen by the UI (the engine bumps it on replacement).
+    // owed by graphics-w4, graphics-w5: app/ime.rs; remove when its readers migrate
+    ime_document_epoch: u64,
+    /// Active sequence last seen by the UI; `sequence.close` need not emit `OpenSequence`.
+    // owed by graphics-w4, graphics-w5: app/ime.rs; remove when its readers migrate
+    ime_active_sequence: Option<filmcraft_project::ItemId>,
+    /// Viewports the Program monitor's editor published in, released when the app exits.
+    // owed by graphics-w4, graphics-w5: app/ime.rs; remove when its readers migrate
+    ime_viewports: Vec<egui::ViewportId>,
     pub frames: Arc<FrameServer>,
     pub playback: Playback,
     pub source_playback: source_playback::SourcePlayback,

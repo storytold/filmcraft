@@ -424,6 +424,97 @@ pub struct UiState {
     pub marker_properties: Option<crate::panels::marker_properties::Held>,
     #[serde(default)]
     pub language: crate::i18n::Language,
+    /// Add Tracks dialog draft.
+    // owed by dialogs-w3: UiState::add_tracks; remove when its readers migrate
+    #[serde(default)]
+    pub add_tracks: AddTracksDraft,
+    /// Open Clip / Track Fx Editor windows (graphical audio-effect editors).
+    // owed by audio-w9, effects-w9: UiState::audio_fx_editors; remove when its readers migrate
+    #[serde(default)]
+    pub audio_fx_editors: Vec<crate::panels::audio_fx_editor::FxTarget>,
+    /// Audio Gain dialog draft (mode, dB values).
+    // owed by dialogs-w3: UiState::audio_gain; remove when its readers migrate
+    #[serde(default)]
+    pub audio_gain: AudioGainDraft,
+    /// Edit / Clip / File menu dialog (Paste Attributes, Make Subclip, Frame Hold Options, …;
+    /// open when Some). See `panels::clip_dialogs`.
+    // owed by dialogs-w4, project-w8: UiState::clip_dialog; remove when its readers migrate
+    #[serde(default)]
+    pub clip_dialog: Option<ClipDialogDraft>,
+    /// Open colour dialog (Interpret Footage ▸ Color Management, Sequence ▸ Color Management).
+    // owed by dialogs-w8: UiState::color_dialog; remove when its readers migrate
+    #[serde(default)]
+    pub color_dialog: Option<ColorDialog>,
+    /// Create Proxies dialog (open when Some).
+    // owed by dialogs-w7: UiState::create_proxies; remove when its readers migrate
+    #[serde(default)]
+    pub create_proxies: Option<ProxyDraft>,
+    // owed by dialogs-w8: UiState::custom_label_color; remove when its readers migrate
+    #[serde(skip)]
+    pub custom_label_color: Option<crate::panels::custom_colors::Draft>,
+    /// Delete Tracks dialog draft.
+    // owed by dialogs-w3: UiState::delete_tracks; remove when its readers migrate
+    #[serde(default)]
+    pub delete_tracks: DeleteTracksDraft,
+    /// Edit Cameras dialog (open when Some).
+    // owed by monitors-w14: UiState::edit_cameras; remove when its readers migrate
+    #[serde(default)]
+    pub edit_cameras: Option<EditCamerasDraft>,
+    /// Expanded bins in the project list view.
+    // owed by dialogs-w5, project-w4: UiState::expanded_bins; remove when its readers migrate
+    pub expanded_bins: Vec<u64>,
+    /// The old guide dialog's data; its writer removes it with `GuideDialog`.
+    // owed by monitors-w11: UiState::guide_forms; remove when its readers migrate
+    #[serde(default)]
+    pub guide_forms: Option<GuideDialog>,
+    /// Link Media dialog (open when Some).
+    // owed by dialogs-w7: UiState::link_media; remove when its readers migrate
+    #[serde(default)]
+    pub link_media: Option<LinkMediaDraft>,
+    /// Make Offline dialog: Some(delete files?) while open.
+    // owed by dialogs-w7: UiState::make_offline; remove when its readers migrate
+    #[serde(default)]
+    pub make_offline: Option<bool>,
+    /// Free-draw (pen) mask being placed on the Program monitor (Effect Controls ▸ pen icon).
+    // owed by effects-w12, monitors-w13: UiState::mask_pen; remove when its readers migrate
+    #[serde(default)]
+    pub mask_pen: Option<MaskPenDraft>,
+    // owed by dialogs-w8: UiState::palette_manager; remove when its readers migrate
+    #[serde(skip)]
+    pub palette_manager: Option<crate::panels::palette_manager::Draft>,
+    /// Pen tool: path points placed so far (sequence pixels).
+    // owed by graphics-w4: UiState::pen_points; remove when its readers migrate
+    #[serde(default)]
+    pub pen_points: Vec<[f64; 2]>,
+    /// Project Manager dialog (open when Some).
+    // owed by dialogs-w7: UiState::project_manager; remove when its readers migrate
+    #[serde(default)]
+    pub project_manager: Option<ProjectManagerDraft>,
+    // owed by dialogs-w5, project-w4: UiState::project_search; remove when its readers migrate
+    pub project_search: String,
+    /// Effect presets: the preset being renamed / the Save Preset dialog (open when Some).
+    // owed by effects-w13: UiState::save_preset; remove when its readers migrate
+    #[serde(default)]
+    pub save_preset: Option<SavePresetDraft>,
+    /// Sequence Settings dialog draft.
+    // owed by dialogs-w9: UiState::sequence_settings; remove when its readers migrate
+    #[serde(default)]
+    pub sequence_settings: SequenceSettingsDraft,
+    /// Color Grading scopes visible in the Program monitor area.
+    // owed by monitors-w10: UiState::show_scopes; remove when its readers migrate
+    pub show_scopes: bool,
+    /// Synchronize / Merge Clips / Create Multi-Camera Source Sequence dialog (open when Some).
+    // owed by monitors-w14: UiState::sync_dialog; remove when its readers migrate
+    #[serde(default)]
+    pub sync_dialog: Option<SyncDraft>,
+    /// Open Text Properties dialog (the wrench in the Properties panel's Text section).
+    // owed by graphics-w3: UiState::text_props_dialog; remove when its readers migrate
+    #[serde(default)]
+    pub text_props_dialog: Option<TextPropsDialog>,
+    /// Set Transition Duration dialog draft (double-click a transition).
+    // owed by effects-w15: UiState::transition_duration; remove when its readers migrate
+    #[serde(default)]
+    pub transition_duration: TransitionDurationDraft,
     pub tool: Tool,
     /// The Tools rail's remembered state.
     // PLAN: assumed `panels::tools::ToolRailState` (timeline-w16)
@@ -626,6 +717,31 @@ impl Default for UiState {
             marker_properties: None,
             markers_panel: Default::default(),
             language: crate::i18n::Language::default(),
+            // owed by the readers listed at these fields; remove when its readers migrate
+            add_tracks: AddTracksDraft::default(),
+            audio_fx_editors: Vec::new(),
+            audio_gain: AudioGainDraft::default(),
+            clip_dialog: None,
+            color_dialog: None,
+            create_proxies: None,
+            custom_label_color: None,
+            delete_tracks: DeleteTracksDraft::default(),
+            edit_cameras: None,
+            expanded_bins: vec![],
+            guide_forms: None,
+            link_media: None,
+            make_offline: None,
+            mask_pen: None,
+            palette_manager: None,
+            pen_points: vec![],
+            project_manager: None,
+            project_search: String::new(),
+            save_preset: None,
+            sequence_settings: SequenceSettingsDraft::default(),
+            show_scopes: false,
+            sync_dialog: None,
+            text_props_dialog: None,
+            transition_duration: TransitionDurationDraft::default(),
             tool: Tool::Selection,
             tool_rail: Default::default(),
             mode: Mode::Edit,
@@ -684,5 +800,377 @@ impl Default for UiState {
             cinema_was_fullscreen: false,
             cinema_prev_focus: None,
         }
+    }
+}
+
+/// An open Edit / Clip / File menu dialog: the engine command it runs on OK and the parameters
+/// being edited (the same JSON the command takes, so agents can fill it with `ui.set`).
+// owed by dialogs-w4, dialogs-w5: state::ClipDialogDraft; remove when its readers migrate
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ClipDialogDraft {
+    pub command: String,
+    pub params: serde_json::Value,
+    /// Extra data shown by the dialog (effect names, channel count, …); not sent.
+    #[serde(default)]
+    pub info: serde_json::Value,
+    #[serde(default)]
+    pub error: String,
+}
+
+/// Colour dialogs: drafts are applied with one engine command on OK.
+// owed by dialogs-w8: state::ColorDialog; remove when its readers migrate
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum ColorDialog {
+    /// `clip.interpretFootage`: the media items and the chosen colour space id ("auto" = metadata).
+    Interpret { items: Vec<u64>, color_space: String },
+    /// `sequence.colorSettings`.
+    Sequence { working_space: String, wide_gamut: bool, auto_tone_map: bool },
+}
+
+/// Guide dialogs (View ▸ Add Guide…, Guide Templates ▸ Save Guides as Template… / Manage Guides…).
+// owed by monitors-w11: state::GuideDialog; remove when its readers migrate
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum GuideDialog {
+    /// `source`: the dialog acts on the Source Monitor (else the Program Monitor).
+    Add {
+        vertical: bool,
+        position: f64,
+        #[serde(default)]
+        source: bool,
+    },
+    SaveTemplate {
+        name: String,
+        #[serde(default)]
+        source: bool,
+    },
+    Manage {
+        selected: Option<usize>,
+        #[serde(default)]
+        source: bool,
+    },
+}
+
+/// Save Preset dialog (Effect Controls ▸ right-click an effect ▸ Save Preset…).
+// owed by effects-w13: state::SavePresetDraft; remove when its readers migrate
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SavePresetDraft {
+    pub clip: u64,
+    pub effects: Vec<usize>,
+    pub name: String,
+    pub description: String,
+    /// "scale" | "anchorIn" | "anchorOut" | "none"
+    pub keyframes: String,
+}
+
+/// The Sequence Settings dialog (Sequence ▸ Sequence Settings…), filled from the active sequence
+/// when it opens (`panels::sequence_settings::open`). `tab`: `general`, `color` or `vr`; the
+/// timebase is `fps_num`/`fps_den`; `mix`: `Stereo`, `Mono`, `5.1` or `Adaptive`; `working_space`:
+/// a [`filmcraft_color::WorkingSpace`] id. `scale_motion` is "Scale motion effects proportionally
+/// when changing frame size", on by default as in Premiere.
+// owed by dialogs-w9: state::SequenceSettingsDraft; remove when its readers migrate
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SequenceSettingsDraft {
+    pub tab: String,
+    /// The sequence's name (its Project panel item); a blank name keeps the current one.
+    pub name: String,
+    /// File ▸ New ▸ Sequence…: the dialog makes a new sequence (`file.newSequence`) with these
+    /// settings and `video_tracks` / `audio_tracks` tracks, instead of changing the active one.
+    pub new_sequence: bool,
+    /// New Sequence: the bin the Project panel was showing, which the new sequence lands in.
+    pub bin: Option<u64>,
+    pub video_tracks: u32,
+    pub audio_tracks: u32,
+    pub fps_num: i64,
+    pub fps_den: i64,
+    pub width: u32,
+    pub height: u32,
+    pub scale_motion: bool,
+    pub drop_frame: bool,
+    /// Video Display Format: Timecode, Feet + Frames 35mm / 16mm or Frames.
+    pub display: filmcraft_time::TimeDisplay,
+    pub mix: String,
+    pub sample_rate: u32,
+    pub max_render_quality: bool,
+    pub working_space: String,
+    pub wide_gamut: bool,
+    pub auto_tone_map: bool,
+}
+
+// owed by dialogs-w9: state::SequenceSettingsDraft; remove when its readers migrate
+impl Default for SequenceSettingsDraft {
+    fn default() -> Self {
+        Self {
+            tab: "general".into(),
+            name: String::new(),
+            new_sequence: false,
+            bin: None,
+            video_tracks: 3,
+            audio_tracks: 3,
+            fps_num: 24_000,
+            fps_den: 1001,
+            width: 1920,
+            height: 1080,
+            scale_motion: true,
+            drop_frame: false,
+            display: filmcraft_time::TimeDisplay::Timecode,
+            mix: "Stereo".into(),
+            sample_rate: 48_000,
+            max_render_quality: false,
+            working_space: "rec709".into(),
+            wide_gamut: false,
+            auto_tone_map: true,
+        }
+    }
+}
+
+/// Clip ▸ Synchronize…, Merge Clips… and Create Multi-Camera Source Sequence… share one draft;
+/// `kind` says which dialog it is (`synchronize`, `merge`, `multicam`).
+// owed by monitors-w14: state::SyncDraft; remove when its readers migrate
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SyncDraft {
+    pub kind: String,
+    /// Project items (Merge Clips, Create Multi-Camera).
+    pub items: Vec<u64>,
+    pub name: String,
+    /// `in` | `out` | `timecode` | `marker` | `audio`
+    pub method: String,
+    pub ignore_hours: bool,
+    /// Clip marker name to sync on (empty = the first marker).
+    pub marker: String,
+    /// Frames added to every clip but the reference.
+    pub offset: i64,
+    /// Synchronize: reference track (`V1`, `A2`…; empty = the lowest track).
+    pub track: String,
+    /// Create Multi-Camera: `camera1` | `all` | `switch`.
+    pub audio: String,
+    /// Create Multi-Camera: `clip` | `track` | `metadata`.
+    pub camera_names: String,
+    pub processed_bin: bool,
+    /// Merge Clips: drop the video clip's own audio.
+    pub remove_video_audio: bool,
+    pub message: String,
+}
+
+// owed by monitors-w14: state::SyncDraft; remove when its readers migrate
+impl Default for SyncDraft {
+    fn default() -> Self {
+        Self {
+            kind: "synchronize".into(),
+            items: vec![],
+            name: String::new(),
+            method: "audio".into(),
+            ignore_hours: false,
+            marker: String::new(),
+            offset: 0,
+            track: String::new(),
+            audio: "camera1".into(),
+            camera_names: "clip".into(),
+            processed_bin: true,
+            remove_video_audio: false,
+            message: String::new(),
+        }
+    }
+}
+
+/// Draft of the Text Properties dialog of a text layer: its type (point text, or paragraph text
+/// wrapped in a box) and text styling.
+// owed by graphics-w4: state::TextPropsDialog; remove when its readers migrate
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TextPropsDialog {
+    pub clip: u64,
+    pub layer: usize,
+    pub paragraph: bool,
+    /// Vertical text is always point text.
+    pub vertical: bool,
+    pub ligatures: bool,
+    /// Ligatures when the dialog opened.
+    pub ligatures_was: bool,
+}
+
+/// The Set Transition Duration dialog (double-click a transition in the Timeline): which
+/// transition, and its duration in frames.
+// owed by effects-w15: state::TransitionDurationDraft; remove when its readers migrate
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TransitionDurationDraft {
+    pub transition: u64,
+    pub frames: i64,
+}
+
+/// File ▸ Link Media… (shown automatically when a project opens with missing media).
+// owed by dialogs-w7: state::LinkMediaDraft; remove when its readers migrate
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LinkMediaDraft {
+    /// Selected row (index into the missing list).
+    pub row: usize,
+    pub file_name: bool,
+    pub extension: bool,
+    pub clip_id: bool,
+    pub duration: bool,
+    pub media_start: bool,
+    pub metadata: bool,
+    pub align_timecode: bool,
+    pub relink_others: bool,
+    /// Search: folder and "Display only exact name matches".
+    pub folder: String,
+    pub exact_name: bool,
+    /// Search results for the selected row: (path, ok, identity match, problems).
+    pub candidates: Vec<(String, bool, Option<bool>, String)>,
+    pub candidate: Option<usize>,
+    /// Rows the user set offline in this session of the dialog (item ids).
+    pub skipped: Vec<u64>,
+    pub message: String,
+}
+
+// owed by dialogs-w7: state::LinkMediaDraft; remove when its readers migrate
+impl Default for LinkMediaDraft {
+    fn default() -> Self {
+        Self {
+            row: 0,
+            file_name: true,
+            extension: true,
+            clip_id: true,
+            duration: true,
+            media_start: false,
+            metadata: true,
+            align_timecode: false,
+            relink_others: true,
+            folder: String::new(),
+            exact_name: true,
+            candidates: vec![],
+            candidate: None,
+            skipped: vec![],
+            message: String::new(),
+        }
+    }
+}
+
+/// File ▸ Project Manager….
+// owed by dialogs-w7: state::ProjectManagerDraft; remove when its readers migrate
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProjectManagerDraft {
+    pub sequences: Vec<u64>,
+    /// "collect" | "consolidate"
+    pub mode: String,
+    pub preset: String,
+    pub exclude_unused: bool,
+    pub handles: u32,
+    pub include_proxies: bool,
+    pub include_previews: bool,
+    pub destination: String,
+    /// Last dry-run estimate: (original bytes, resulting bytes, files).
+    pub estimate: Option<(u64, u64, usize)>,
+    pub message: String,
+}
+
+// owed by dialogs-w7: state::ProjectManagerDraft; remove when its readers migrate
+impl Default for ProjectManagerDraft {
+    fn default() -> Self {
+        Self {
+            sequences: vec![],
+            mode: "collect".into(),
+            preset: "prores_lt".into(),
+            exclude_unused: true,
+            handles: 30,
+            include_proxies: true,
+            include_previews: false,
+            destination: String::new(),
+            estimate: None,
+            message: String::new(),
+        }
+    }
+}
+
+/// Clip ▸ Proxy ▸ Create Proxies….
+// owed by dialogs-w7: state::ProxyDraft; remove when its readers migrate
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProxyDraft {
+    pub items: Vec<u64>,
+    pub preset: String,
+    /// Empty = a Proxies folder next to the original media.
+    pub destination: String,
+}
+
+/// A pen mask in progress: vertices placed so far, in clip pixels (`[x, y, tangent x, tangent y]`).
+// owed by effects-w12: state::MaskPenDraft; remove when its readers migrate
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MaskPenDraft {
+    pub clip: u64,
+    pub effect: usize,
+    pub points: Vec<[f64; 4]>,
+}
+
+/// The Edit Cameras dialog: camera names and on/off per angle of a multi-camera source.
+// owed by monitors-w14: state::EditCamerasDraft; remove when its readers migrate
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EditCamerasDraft {
+    pub sequence: u64,
+    pub names: Vec<String>,
+    pub enabled: Vec<bool>,
+}
+
+/// The Add Tracks dialog (Sequence ▸ Add Tracks…): for video, audio and audio submix tracks, how
+/// many to add and where (`*_after`: how many tracks of the kind come before the new ones; 0 is
+/// "Before First Track"), and the type of the audio and submix tracks (`standard` / `stereo`,
+/// `5.1`, `adaptive`, `mono`). Premiere's defaults: one video track and one audio track after the
+/// last ones, no submix track.
+// owed by dialogs-w3: state::AddTracksDraft; remove when its readers migrate
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AddTracksDraft {
+    pub video: u32,
+    pub video_after: usize,
+    pub audio: u32,
+    pub audio_after: usize,
+    pub audio_type: String,
+    pub submix: u32,
+    pub submix_after: usize,
+    pub submix_type: String,
+}
+
+// owed by dialogs-w3: state::AddTracksDraft; remove when its readers migrate
+impl Default for AddTracksDraft {
+    fn default() -> Self {
+        Self { video: 1, video_after: 0, audio: 1, audio_after: 0, audio_type: "standard".into(), submix: 0, submix_after: 0, submix_type: "stereo".into() }
+    }
+}
+
+/// The Audio Gain dialog (Clip ▸ Audio Gain…, G).
+// owed by dialogs-w3: state::AudioGainDraft; remove when its readers migrate
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AudioGainDraft {
+    /// "set" | "adjust" | "normalizeMax" | "normalizeAll"
+    pub mode: String,
+    pub set_db: f64,
+    pub adjust_db: f64,
+    pub max_peak_db: f64,
+    pub all_peaks_db: f64,
+}
+
+/// The Delete Tracks dialog (Sequence ▸ Delete Tracks…): per kind, whether to delete and which
+/// track (`"empty"` = All Empty Tracks, or a track name such as `"V2"` / `"C2"`).
+// owed by dialogs-w3: state::DeleteTracksDraft; remove when its readers migrate
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DeleteTracksDraft {
+    pub video: bool,
+    pub video_target: String,
+    pub audio: bool,
+    pub audio_target: String,
+    pub captions: bool,
+    pub captions_target: String,
+}
+
+// owed by dialogs-w3: state::DeleteTracksDraft; remove when its readers migrate
+impl Default for DeleteTracksDraft {
+    fn default() -> Self {
+        Self { video: false, video_target: "empty".into(), audio: false, audio_target: "empty".into(), captions: false, captions_target: "empty".into() }
     }
 }
