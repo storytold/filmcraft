@@ -1,11 +1,14 @@
 //! Menus and UI-level commands. The menu bar is generated from the engine registry plus the UI
 //! command table below (commands that only affect the frontend: tools, playback, zoom, panels).
-//! `invoke` is the single entry point used by menus, shortcuts and the control channel.
+//! `invoke` is the single entry point used by menus, shortcuts and the control channel; the menu
+//! model itself is `menu_model.rs`.
 
+use craft::menu::{LanguageChoice, ThemeChoice};
 use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
 use crate::dock::PanelKind;
+use crate::i18n::Language;
 use crate::state::{Mode, Tool};
 
 pub struct UiCommand {
@@ -26,8 +29,17 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("window.dockPanel", "Dock Panel", [], None),
     uic!("window.floatPanel", "Undock Panel", [], None),
     uic!("window.closePanel", "Close Panel", [], None),
-    uic!("graphics.createNew", "Create New Graphic", [], None),      // P3(graphics-w5): gr.A14
-    uic!("file.removeRecent", "Remove from Recent Files", [], None), // P3(project-w7): pj.A10
+    uic!("graphics.createNew", "Create New Graphic", [], None),
+    uic!("file.removeRecent", "Remove from Recent Files", [], None),
+    uic!("colors.addCustomColor", "Add Custom Color…", [], None),
+    uic!("colors.manageColors", "Manage Colors…", [], None),
+    uic!("markers.properties", "Marker Properties…", [], None),
+    uic!("timeline.linkClip", "Link Clip", [], None),
+    uic!("timeline.videoThumbnails", "Show Video Thumbnails", [], None),
+    uic!("timeline.audioWaveforms", "Show Audio Waveforms", [], None),
+    uic!("timeline.videoNames", "Show Video Names", [], None),
+    uic!("timeline.audioNames", "Show Audio Names", [], None),
+    uic!("window.workspace.restore", "Restore Workspace", [], None),
     uic!("app.language.english", "English", ["Edit", "Language"], None),
     // Alphabetical by the language's own name after English; Cyrillic, then CJK names follow
     // the Latin ones. Settings ▸ General ▸ Interface Language lists them the same way.
@@ -142,6 +154,8 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("tool.slip", "Slip Tool", [], Some("Y")),
     uic!("tool.slide", "Slide Tool", [], Some("U")),
     uic!("tool.pen", "Pen Tool", [], Some("P")),
+    uic!("tool.rectangle", "Rectangle Tool", [], None),
+    uic!("tool.ellipse", "Ellipse Tool", [], None),
     uic!("tool.hand", "Hand Tool", [], Some("H")),
     uic!("tool.zoom", "Zoom Tool", [], Some("Z")),
     uic!("tool.type", "Type Tool", [], Some("T")),
@@ -177,9 +191,32 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("app.settings.trim", "Trim…", ["Edit", "Preferences"], None),
 ];
 
+/// The interface languages by their command ids, which scripts and saved shortcuts keep using.
+const LANGUAGE_IDS: [(&str, Language); 17] = [
+    ("app.language.english", Language::En),
+    ("app.language.japanese", Language::Ja),
+    ("app.language.spanish", Language::Es),
+    ("app.language.portuguese", Language::PtBr),
+    ("app.language.ukrainian", Language::Uk),
+    ("app.language.chinese", Language::ZhCn),
+    ("app.language.german", Language::De),
+    ("app.language.russian", Language::Ru),
+    ("app.language.french", Language::Fr),
+    ("app.language.indonesian", Language::Id),
+    ("app.language.italian", Language::It),
+    ("app.language.bosnian", Language::Bs),
+    ("app.language.korean", Language::Ko),
+    ("app.language.czech", Language::Cs),
+    ("app.language.polish", Language::Pl),
+    ("app.language.swedish", Language::Sv),
+    ("app.language.turkish", Language::Tr),
+];
+
+
 pub fn panel_command_id(p: PanelKind) -> String {
     format!("window.panel.{}", p.id())
 }
+
 
 /// Explicit monitor parameters override keyboard focus.
 pub fn targets_source(app: &FilmcraftApp, params: &Value) -> bool {
@@ -190,18 +227,14 @@ pub fn targets_source(app: &FilmcraftApp, params: &Value) -> bool {
     }
 }
 
-/// Route menu editing to the focused text field; automation can explicitly invoke the engine.
+/// Run the command `id`: the one entry point of menus, shortcuts and the control channel.
 pub fn invoke(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: Value) -> Result<Value, String> {
-    if text_field_window(ctx).is_some() && edits_text(id) {
-        return activate_native(app, ctx, id);
-    }
-    invoke_command(app, ctx, id, params)
+    invoke_with_paste(app, ctx, id, params, None)
 }
 
 /// The one route chain for every command: `save_prompts::route`, `menu_commands::route`,
 /// `clip_dialogs::route`, `menu_dialogs::route`, `media_browser::route`, `graphics_templates::route`,
 /// then the area arms and the engine. `pasted` is the clipboard content a paste fired with.
-#[allow(dead_code)] // P3(shell-w9): sh.A1
 pub fn invoke_with_paste(
     app: &mut FilmcraftApp,
     ctx: &egui::Context,
@@ -209,38 +242,146 @@ pub fn invoke_with_paste(
     params: Value,
     pasted: Option<craft_ui::runtime::commands::ClipContent>,
 ) -> Result<Value, String> {
-    let _ = (app, ctx, id, params, pasted);
-    todo!("sh.A1")
+    route(app, ctx, id, params, pasted)
+}
+
+/// Execute a UI or engine command by id.
+pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: Value) -> Result<Value, String> {
+    route(app, ctx, id, params, None)
+}
+
+/// The generation of the command catalog: it moves with the shortcuts and the interface language.
+pub(crate) fn catalog_generation(app: &FilmcraftApp) -> u64 {
+    // PLAN: assumed `i18n::generation() -> u64` (shell-w16): it moves on every `set_lang`
+    (app.session.shortcuts.revision() << 16) | (crate::i18n::generation() & 0xffff)
 }
 
 /// The one command catalog: ids, labels, menu paths and kinds from the menu tables, bindings and
 /// scopes from the shortcuts catalog; its revision moves with the shortcuts and the language.
-#[allow(dead_code)] // P3(shell-w9): sh.A2
 pub(crate) fn catalog(app: &FilmcraftApp) -> Result<craft_ui::runtime::commands::AppCatalog, craft_ui::runtime::commands::CommandDefError> {
-    let _ = app;
-    todo!("sh.A2")
+    use craft::keymap::{CommandDef, CommandRef, Scope};
+    use craft_ui::runtime::commands::{AppCatalog, TypingRule};
+    let mut defs = app.session.shortcuts.catalog();
+    let mut known: std::collections::HashSet<String> = defs.iter().map(|d| d.command.id.clone()).collect();
+    let tables = || {
+        let engine = filmcraft_engine::command_specs().iter().map(|c| (c.id, c.menu));
+        engine.chain(UI_COMMANDS.iter().chain(crate::panels::keyboard::COMMANDS).map(|c| (c.id, c.menu)))
+    };
+    let paths: std::collections::HashMap<&str, &[&str]> = tables().filter(|(_, menu)| !menu.is_empty()).collect();
+    for def in &mut defs {
+        if def.paths.is_empty()
+            && let Some(menu) = paths.get(def.command.id.as_str())
+        {
+            def.paths = vec![menu.iter().map(|s| (*s).to_string()).collect()];
+        }
+    }
+    for tool in Tool::ALL {
+        // PLAN: assumed `Tool::command_id() -> Option<&'static str>` and `Tool::icon() -> IconId` that converts into the icon name (wd.A24, shell-w12)
+        let Some(id) = tool.command_id() else { continue };
+        if known.insert(id.to_string()) {
+            defs.push(CommandDef::new(CommandRef::new(id), tool.label(), Scope::app()).with_icon(tool.icon()));
+        }
+    }
+    for c in crate::panels::media_browser::COMMANDS.iter() {
+        let c: &UiCommand = c;
+        // PLAN: assumed `media_browser::COMMANDS` is a `&[UiCommand]` (project-w7)
+        if known.insert(c.id.to_string()) {
+            defs.push(CommandDef::new(CommandRef::new(c.id), c.label, Scope::app()));
+        }
+    }
+    Ok(AppCatalog::new(defs, catalog_generation(app))?.typing_rule(TypingRule::PlainKeysWait))
+}
+
+/// Whether a focused text field or the graphic text editor takes the Edit command `id` itself, so
+/// the native menu keeps it enabled whatever the project allows (#1953).
+pub(crate) fn text_keeps_enabled(id: &str, field: bool) -> bool {
+    if field {
+        matches!(id, "edit.clear" | "edit.copy" | "edit.cut" | "edit.paste" | "edit.undo" | "edit.redo" | "edit.selectAll")
+    } else {
+        matches!(id, "edit.copy" | "edit.cut" | "edit.paste" | "edit.selectAll")
+    }
+}
+
+/// Whether the command `id` can run now, and its check mark when it is a toggle or a choice.
+pub(crate) fn state_of(app: &FilmcraftApp, id: &str) -> (bool, Option<bool>) {
+    let st = &app.session.state;
+    let timeline = &app.ui.timeline;
+    let checked = match id {
+        "sequence.snap" => Some(st.snapping),
+        "sequence.linkedSelection" => Some(st.linked_selection),
+        "sequence.selectionFollowsPlayhead" => Some(st.selection_follows_playhead),
+        "sequence.showThroughEdits" => Some(st.show_through_edits),
+        "markers.rippleSequenceMarkers" => Some(st.ripple_sequence_markers),
+        "markers.copyPasteIncludesSequenceMarkers" => Some(st.copy_paste_sequence_markers),
+        "mixer.meterInputOnly" => Some(app.ui.mixer_meter_input_only),
+        "timeline.videoThumbnails" => Some(timeline.show_thumbnails),
+        "timeline.audioWaveforms" => Some(timeline.show_waveforms),
+        "timeline.videoNames" => Some(timeline.show_video_names),
+        "timeline.audioNames" => Some(timeline.show_audio_names),
+        _ if id.starts_with("view.") => crate::panels::monitor_view::checked(app, id).or(crate::panels::menu_commands::checked(app, id)),
+        _ => None,
+    };
+    let enabled = match id {
+        // the one source the Text panel's action, the menu and the control channel read (R-q286)
+        "transcript.generate" => crate::panels::text::transcript::filmcraft_speech_available(app),
+        // PLAN: assumed `lumetri::graded_clip(app) -> Option<_>` (effects-w14)
+        "lumetri.exportCube" => crate::panels::lumetri::graded_clip(app).is_some(),
+        "file.clearRecent" => !app.session.prefs.general.recent_projects.is_empty(),
+        _ if id.starts_with("view.") => crate::panels::monitor_view::enabled(app, id),
+        _ if filmcraft_engine::find_command(id).is_some() => app.session.is_enabled(id),
+        _ => true,
+    };
+    (enabled, checked)
 }
 
 /// The enabled, checked and toggle state of every command, including `mixer.meterInputOnly` and
 /// the Media Browser's commands.
-#[allow(dead_code)] // P3(shell-w9): sh.A2
 pub(crate) fn command_states(app: &FilmcraftApp) -> craft_ui::runtime::commands::CommandStates {
-    let _ = app;
-    todo!("sh.A2")
-}
-
-pub(crate) fn menu_items_with_focus(app: &FilmcraftApp, ctx: &egui::Context) -> Vec<MenuItem> {
-    let mut items = menu_items(app);
-    if text_field_window(ctx).is_some() {
-        for item in items.iter_mut().filter(|item| edits_text(&item.id)) {
-            item.enabled = true;
+    use craft::keymap::CommandRef;
+    use craft_ui::runtime::commands::{CommandState, CommandStates};
+    let mut states = CommandStates::new();
+    let ids = filmcraft_engine::command_specs()
+        .iter()
+        .map(|c| c.id)
+        .chain(UI_COMMANDS.iter().chain(crate::panels::keyboard::COMMANDS).map(|c| c.id))
+        .chain(["mixer.meterInputOnly"]);
+    for id in ids {
+        let (enabled, checked) = state_of(app, id);
+        let mut state = CommandState::new().enabled(enabled);
+        if let Some(on) = checked {
+            state = state.checked(on);
         }
+        states.set(CommandRef::new(id), state);
     }
-    items
+    // PLAN: assumed `media_browser::command_states(app, &mut CommandStates)` (project-w7)
+    crate::panels::media_browser::command_states(app, &mut states);
+    states
 }
 
-/// Execute a UI or engine command by id.
-pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut params: Value) -> Result<Value, String> {
+/// The interface language `language`, saved as `pref` (`"system"` for Automatic).
+fn set_language(app: &mut FilmcraftApp, ctx: &egui::Context, language: Language, pref: &str) -> Result<Value, String> {
+    if !crate::appearance::covers_language(ctx, language.code()) {
+        return Err(format!("no installed font covers the language `{}`; the interface stays in English", language.code()));
+    }
+    // The preference is updated in memory before it is written, so a failed write (read-only
+    // or full disk) still switches the interface; it only can't be remembered for next time.
+    let saved = app.session.execute("prefs.set", json!({"key": "general.interfaceLanguage", "value": pref}));
+    // PLAN: assumed `i18n::apply_language(app, ctx, code: &str)` (shell-w16): fonts, the coverage fallback and `set_lang`
+    crate::i18n::apply_language(app, ctx, language.code());
+    if let Err(e) = saved {
+        app.ui.status = tlf!("The language changed but could not be saved: {e}", e);
+    }
+    ctx.request_repaint();
+    Ok(json!(app.ui.language))
+}
+
+/// The saved theme name whose theme and mode are `id` in `dark`.
+fn saved_theme(id: &craft_theme::ThemeId, dark: bool) -> Option<&'static str> {
+    let mode = if dark { craft_theme::Mode::Dark } else { craft_theme::Mode::Light };
+    crate::appearance::COLOR_THEMES.iter().map(|(_, saved, _)| *saved).find(|saved| crate::appearance::theme_for(saved) == (id.clone(), mode))
+}
+
+fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut params: Value, pasted: Option<craft_ui::runtime::commands::ClipContent>) -> Result<Value, String> {
     // Select All / Deselect All act on the Project panel's items when it has focus (#168), only
     // what the shown bin lists (#456). Here and not in the key handling: on macOS the native menu
     // takes Cmd+A once Select All is enabled (a sequence is open) and sends the id here (#1752).
@@ -251,7 +392,10 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
     if app.ui.focused == PanelKind::Project && id == "edit.deselectAll" {
         return invoke(app, ctx, "project.deselectAll", params);
     }
-    if id == "edit.selectAll" && (crate::panels::graphics::select_all_edited_text(app) || crate::panels::effect_controls::select_all_keyframes(app)) {
+    if id == "edit.selectAll" && crate::panels::effect_controls::select_all_keyframes(app) {
+        return Ok(Value::Null);
+    }
+    if id == "edit.undo" && crate::panels::masks::pen_undo(app) {
         return Ok(Value::Null);
     }
     // Insert / Overwrite of a first clip that doesn't match the empty sequence: the Clip Mismatch
@@ -283,67 +427,38 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
         let object = params.as_object_mut().ok_or("command parameters must be an object")?;
         object.insert("target".into(), json!("source"));
     }
-    if matches!(
-        id,
-        "app.language.english"
-            | "app.language.japanese"
-            | "app.language.spanish"
-            | "app.language.portuguese"
-            | "app.language.ukrainian"
-            | "app.language.chinese"
-            | "app.language.german"
-            | "app.language.russian"
-            | "app.language.french"
-            | "app.language.indonesian"
-            | "app.language.italian"
-            | "app.language.bosnian"
-            | "app.language.korean"
-            | "app.language.czech"
-            | "app.language.polish"
-            | "app.language.swedish"
-            | "app.language.turkish"
-    ) {
-        // Japanese needs the craft-fonts (built with CRAFT_FONTS_DIR) or a font installed on the system
-        if id == "app.language.japanese" && !crate::i18n::install_japanese_font(ctx) {
-            return Err("no Japanese font is installed on this system (for example Noto Sans CJK JP); the interface stays in English".into());
-        }
-        // Chinese needs the Chinese fallback theme::install adds (craft-fonts or a system face)
-        if id == "app.language.chinese" && !crate::i18n::chinese_font_available() {
-            return Err("no Chinese font is installed on this system (for example Noto Sans CJK SC or Microsoft YaHei); the interface stays in English".into());
-        }
-        // Korean needs an installed Hangul font (none is bundled; see cjk.rs)
-        if id == "app.language.korean" && !crate::i18n::korean_font_available() {
-            return Err("no Korean font is installed on this system (for example Malgun Gothic or Noto Sans CJK KR); the interface stays in English".into());
-        }
-        let language = match id {
-            "app.language.japanese" => crate::i18n::Language::Ja,
-            "app.language.spanish" => crate::i18n::Language::Es,
-            "app.language.portuguese" => crate::i18n::Language::PtBr,
-            "app.language.ukrainian" => crate::i18n::Language::Uk,
-            "app.language.chinese" => crate::i18n::Language::ZhCn,
-            "app.language.german" => crate::i18n::Language::De,
-            "app.language.russian" => crate::i18n::Language::Ru,
-            "app.language.french" => crate::i18n::Language::Fr,
-            "app.language.indonesian" => crate::i18n::Language::Id,
-            "app.language.italian" => crate::i18n::Language::It,
-            "app.language.bosnian" => crate::i18n::Language::Bs,
-            "app.language.korean" => crate::i18n::Language::Ko,
-            "app.language.czech" => crate::i18n::Language::Cs,
-            "app.language.polish" => crate::i18n::Language::Pl,
-            "app.language.swedish" => crate::i18n::Language::Sv,
-            "app.language.turkish" => crate::i18n::Language::Tr,
-            _ => crate::i18n::Language::En,
+    // The language rows of the framework menu, and the ids scripts have always used
+    let as_command = craft::menu::CommandRef::with_params(id, params.clone());
+    if let Some(choice) = LanguageChoice::from_command(&as_command) {
+        return match choice {
+            LanguageChoice::Automatic => {
+                let system = crate::i18n::I18N.system_lang();
+                let language = Language::parse(crate::i18n::I18N.code(system)).unwrap_or_default();
+                set_language(app, ctx, language, "system")
+            }
+            LanguageChoice::Code(code) => {
+                let language = Language::parse(&code).ok_or_else(|| format!("unknown language `{code}`"))?;
+                set_language(app, ctx, language, language.code())
+            }
+            _ => Err("unknown language choice".into()),
         };
-        // The preference is updated in memory before it is written, so a failed write (read-only
-        // or full disk) still switches the interface; it only can't be remembered for next time.
-        let saved = app.session.execute("prefs.set", json!({"key": "general.interfaceLanguage", "value": language.code()}));
-        app.ui.language = language;
-        crate::i18n::set_current(language);
-        if let Err(e) = saved {
-            app.ui.status = tlf!("The language changed but could not be saved: {e}", e);
-        }
-        ctx.request_repaint();
-        return Ok(json!(app.ui.language));
+    }
+    if let Some((_, language)) = LANGUAGE_IDS.iter().find(|(known, _)| *known == id) {
+        return set_language(app, ctx, *language, language.code());
+    }
+    if let Some(choice) = ThemeChoice::from_command(&as_command) {
+        return match choice {
+            ThemeChoice::NextMode => {
+                crate::panels::settings::cycle_appearance(app, ctx);
+                Ok(json!({"appearanceMode": app.session.prefs.appearance.appearance_mode}))
+            }
+            ThemeChoice::Theme { id, dark, .. } => {
+                let saved = saved_theme(&id, dark).ok_or_else(|| format!("unknown theme `{}`", id.as_str()))?;
+                crate::panels::settings::set_theme(app, ctx, saved);
+                Ok(Value::Null)
+            }
+            _ => Err("following the system appearance is chosen in Preferences ▸ Appearance".into()),
+        };
     }
     if id == "file.exportFrame" {
         if params.get("target").is_none() {
@@ -358,6 +473,38 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
         // the engine's counters plus playback, frame workers and UI timings
         return Ok(crate::perf::stats(app));
     }
+    // Close Project's and Quit's Save Project prompts are confirmations: `engine.execute` still gets them
+    if let Some(r) = crate::panels::save_prompts::route(app, ctx, id, &params) {
+        return r;
+    }
+    if let Some(r) = crate::panels::menu_commands::route(app, ctx, id, &params, menu) {
+        if let Err(e) = &r {
+            app.ui.status = e.clone();
+        }
+        return r;
+    }
+    if menu && let Some(r) = crate::panels::clip_dialogs::route(app, ctx, id, &params) {
+        return r;
+    }
+    // The dialogs answer only the menu (#1540): from `engine.execute` the command goes on to the
+    // engine with the parameters given, and answers an error when it needs some. The UI commands
+    // the menu-dialog route also carries (dynamic waveforms, reveal, …) answer either way.
+    if let Some(r) = crate::panels::menu_dialogs::route(app, ctx, id, &params, menu) {
+        if let Err(e) = &r {
+            app.ui.status = e.clone();
+        }
+        return r;
+    }
+    // PLAN: assumed `media_browser::route(app, ctx, id, &params) -> Option<Result<Value, String>>` (project-w7)
+    if let Some(r) = crate::panels::media_browser::route(app, ctx, id, &params) {
+        return r;
+    }
+    if let Some(r) = crate::panels::graphics_templates::route(app, ctx, id, &params) {
+        if let Err(e) = &r {
+            app.ui.status = e.clone();
+        }
+        return r;
+    }
     if let Some(result) = crate::dock_ui::route(app, ctx, id, &params) {
         return result;
     }
@@ -365,6 +512,11 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
         let p = PanelKind::from_name(rest).ok_or_else(|| format!("unknown panel `{rest}`"))?;
         app.show_panel(p);
         return Ok(Value::Null);
+    }
+    if id == "window.workspace.restore" {
+        let current = app.ui.workspace.clone();
+        app.set_workspace(&current);
+        return Ok(json!({"restored": current}));
     }
     if let Some(r) = crate::panels::workspaces::route(app, id, &params) {
         return r;
@@ -391,12 +543,6 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
     if let Some(r) = crate::panels::voiceover::route(app, ctx, id, &params, menu) {
         return r;
     }
-    // Close Project's and Quit's Save Project prompts are confirmations: `engine.execute` still gets them
-    if (menu || matches!(id, "file.closeProject" | "file.closeAllProjects" | "app.quit"))
-        && let Some(r) = crate::panels::clip_dialogs::route(app, ctx, id, &params)
-    {
-        return r;
-    }
     if let Some(r) = crate::panels::misc::route_history(app, ctx, id, &params) {
         if let Err(e) = &r {
             app.ui.status = e.clone();
@@ -404,21 +550,6 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
         return r;
     }
     if let Some(r) = crate::panels::settings::route(app, id) {
-        return r;
-    }
-    if let Some(r) = crate::panels::graphics_templates::route(app, ctx, id, &params) {
-        if let Err(e) = &r {
-            app.ui.status = e.clone();
-        }
-        return r;
-    }
-    // The dialogs answer only the menu (#1540): from `engine.execute` the command goes on to the
-    // engine with the parameters given, and answers an error when it needs some. The UI commands
-    // the menu-dialog route also carries (dynamic waveforms, reveal, …) answer either way.
-    if let Some(r) = crate::panels::menu_dialogs::route(app, ctx, id, &params, menu) {
-        if let Err(e) = &r {
-            app.ui.status = e.clone();
-        }
         return r;
     }
     if menu && let Some(r) = crate::panels::media_dialogs::route(app, ctx, id, &params) {
@@ -527,15 +658,17 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
             app.playback.looping = !app.playback.looping;
             return Ok(json!({"loop": app.playback.looping}));
         }
-        "view.zoomIn" | "view.zoomOut" => {
-            let f = if id == "view.zoomIn" { 1.6 } else { 1.0 / 1.6 };
-            let ph = app.session.playhead().seconds();
-            let seconds = app.session.active_sequence().map_or(0.0, |s| s.duration().seconds());
-            crate::panels::timeline::zoom_about(&mut app.ui.timeline, f, ph, app.last_timeline_width, seconds);
-            return Ok(Value::Null);
-        }
-        "view.zoomToSequence" => {
-            app.ui.timeline.fit_pending = true;
+        "view.zoomIn" | "view.zoomOut" | "view.zoomToSequence" => {
+            // PLAN: assumed `craft::timeline::ui::TimeCommand` converts into a `CommandRef` (timeline `view.rs:171`)
+            use craft::timeline::ui::TimeCommand;
+            let command = match id {
+                "view.zoomIn" => TimeCommand::ZoomIn,
+                "view.zoomOut" => TimeCommand::ZoomOut,
+                _ => TimeCommand::Fit,
+            };
+            if !craft_ui::runtime::commands::fire(ctx, command, craft_ui::runtime::commands::FireSource::Menu) {
+                return Err("there is no Timeline to zoom".into());
+            }
             return Ok(Value::Null);
         }
         // the whole interface back to Settings ▸ Appearance ▸ UI Scale, after Ctrl+Plus or a mouse
@@ -543,6 +676,32 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
         "view.resetInterfaceZoom" => {
             let zoom = app.reset_ui_zoom(ctx);
             return Ok(json!({"zoom": zoom}));
+        }
+        "timeline.videoThumbnails" | "timeline.audioWaveforms" | "timeline.videoNames" | "timeline.audioNames" => {
+            let field = match id {
+                "timeline.videoThumbnails" => &mut app.ui.timeline.show_thumbnails,
+                "timeline.audioWaveforms" => &mut app.ui.timeline.show_waveforms,
+                "timeline.videoNames" => &mut app.ui.timeline.show_video_names,
+                _ => &mut app.ui.timeline.show_audio_names,
+            };
+            *field = params.get("on").and_then(Value::as_bool).unwrap_or(!*field);
+            return Ok(json!({"on": *field}));
+        }
+        "timeline.linkClip" => {
+            let clip = params.get("clip").cloned().ok_or("timeline.linkClip needs a `clip`")?;
+            let linked = app.session.execute("clip.link", json!({"clip": clip})).map_err(|e| e.to_string())?;
+            if linked["linked"] == json!(false) {
+                app.session.execute("timeline.select", json!({"clips": [clip]})).map_err(|e| e.to_string())?;
+            }
+            return Ok(linked);
+        }
+        "markers.properties" => {
+            use crate::panels::marker_properties::{Owner, open_owned};
+            let marker = params.get("marker").and_then(Value::as_u64).ok_or("markers.properties needs a `marker`")?;
+            let owner = Owner::current(app, targets_source(app, &params)).ok_or("there is no marker list to open it from")?;
+            let found = owner.details(app).and_then(|d| d.3.into_iter().find(|m| m.id.0 == marker)).ok_or("no such marker")?;
+            open_owned(app, ctx, &found, owner);
+            return Ok(json!({"dialog": "markerProperties"}));
         }
         "mode.import" => {
             app.ui.mode = Mode::Import;
@@ -570,10 +729,7 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
             app.ui.status = tlf!("Opened {url}", url);
             return Ok(json!({"url": url}));
         }
-        "help.shortcuts" | "app.keyboardShortcuts" => {
-            crate::panels::shortcuts_dialog::open(app);
-            return Ok(Value::Null);
-        }
+        "help.shortcuts" | "app.keyboardShortcuts" => return crate::panels::shortcuts::open(app),
         // File ▸ Export ▸ AAF… / OMF… open their settings dialogs; with a path they export directly.
         "file.exportAaf" | "file.exportOmf" if menu && params.get("path").is_none() => {
             filmcraft_engine::find_command(id).map_or(Ok(()), |c| (c.enabled)(&app.session))?;
@@ -594,16 +750,12 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
         // Audio Gain from the menu or G opens the dialog; with params it applies directly.
         "clip.audioGain" if menu && params.as_object().is_none_or(|m| m.is_empty()) => {
             filmcraft_engine::find_command("clip.audioGain").map_or(Ok(()), |c| (c.enabled)(&app.session))?;
-            if app.ui.audio_gain.mode.is_empty() {
-                app.ui.audio_gain.mode = "adjust".into();
-            }
-            app.dialog = Some(crate::Dialog::AudioGain);
-            return Ok(json!({"dialog": "audioGain"}));
+            return crate::panels::dialogs::open_audio_gain(app, ctx);
         }
         // Colour dialogs from the menus; with params the engine command applies directly.
         "clip.interpretFootage" if menu && params.get("colorSpace").is_none() && params.get("pixelAspect").is_none() => {
             filmcraft_engine::find_command(id).map_or(Ok(()), |c| (c.enabled)(&app.session))?;
-            return crate::panels::color_dialogs::open_interpret(app, ctx, &params); // P3(shell-w9): dg.A4
+            return crate::panels::color_dialogs::open_interpret(app, ctx, &params);
         }
         // Remix Properties… from the menu opens the dialog; with params it applies directly.
         "clip.remix.properties" if menu && params.as_object().is_none_or(|m| m.is_empty()) => {
@@ -614,28 +766,19 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
         // offers); with params it adds the tracks directly.
         "sequence.addTracks" if menu && params.as_object().is_none_or(|m| m.is_empty()) => {
             filmcraft_engine::find_command(id).map_or(Ok(()), |c| (c.enabled)(&app.session))?;
-            let seq = app.session.active_sequence();
-            let count = |f: fn(&filmcraft_engine::project::Sequence) -> usize| seq.map_or(0, f);
-            app.ui.add_tracks = crate::state::AddTracksDraft {
-                video_after: count(|q| q.video_tracks.len()),
-                audio_after: count(|q| q.audio_tracks.len()),
-                submix_after: count(|q| q.submix_tracks.len()),
-                ..Default::default()
-            };
-            app.dialog = Some(crate::Dialog::AddTracks);
+            crate::panels::track_dialogs::open_add(app, ctx);
             return Ok(json!({"dialog": "addTracks"}));
         }
         "sequence.deleteTracks" if menu && params.as_object().is_none_or(|m| m.is_empty()) => {
             filmcraft_engine::find_command(id).map_or(Ok(()), |c| (c.enabled)(&app.session))?;
-            app.ui.delete_tracks = Default::default();
-            app.dialog = Some(crate::Dialog::DeleteTracks);
+            crate::panels::track_dialogs::open_delete(app, ctx);
             return Ok(json!({"dialog": "deleteTracks"}));
         }
         // Sequence Settings… from the menu opens the dialog; with params the engine command applies
         // them directly.
         "sequence.settings" if menu && params.as_object().is_none_or(|m| m.is_empty()) => {
             filmcraft_engine::find_command(id).map_or(Ok(()), |c| (c.enabled)(&app.session))?;
-            crate::panels::sequence_settings::open(app, ctx); // P3(shell-w9): dg.A4
+            crate::panels::sequence_settings::open(app, ctx);
             return Ok(json!({"dialog": "sequenceSettings"}));
         }
         // File ▸ New ▸ Sequence… (Cmd+N) opens New Sequence; with params (a clip, an agent) it
@@ -646,7 +789,7 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
         }
         "sequence.colorSettings" if menu && params.as_object().is_none_or(|m| m.is_empty()) => {
             filmcraft_engine::find_command(id).map_or(Ok(()), |c| (c.enabled)(&app.session))?;
-            return crate::panels::color_dialogs::open_sequence(app, ctx); // P3(shell-w9): dg.A4
+            return crate::panels::color_dialogs::open_sequence(app, ctx);
         }
         // New Bin from menus, shortcuts and the Project panel asks for the name (inline rename);
         // agents pass `name` to name the bin directly
@@ -657,31 +800,23 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
             }
             return r;
         }
-        // From menus/shortcuts (no params) these ask first; agents pass params to act directly.
-        "file.revert" if params.as_object().is_none_or(|m| m.is_empty()) && app.session.is_dirty() => {
-            if app.session.path.is_none() {
-                return Err("the project has not been saved yet".into());
-            }
-            app.dialog = Some(crate::Dialog::RevertConfirm);
-            return Ok(json!({"dialog": "revert"}));
-        }
         // Files or an image on the system clipboard paste into the Timeline, or import into the
         // Project panel (#611). Copying clips puts their names there as text, so media copied
-        // *after* them still wins; media that was already there when Copy/Cut ran is ignored so
-        // Paste of cut/copied clips still works (#697).
+        // *after* them still wins; while the clipboard still holds those names, Paste of
+        // cut/copied clips works (#697).
         "edit.paste" | "edit.pasteInsert"
             if params.as_object().is_none_or(|m| m.is_empty()) && matches!(app.ui.focused, PanelKind::Timeline | PanelKind::Project) =>
         {
-            if let Some(r) = paste_clipboard_media(app, id == "edit.pasteInsert") {
+            if let Some(r) = paste_clipboard_media(app, ctx, id == "edit.pasteInsert", pasted) {
                 return r;
             }
         }
         "file.recover" if params.as_object().is_none_or(|m| m.is_empty()) => {
-            if app.session.recovery_candidates().is_empty() {
+            let remaining = app.session.recovery_candidates().len();
+            if remaining == 0 {
                 return Err("there are no unsaved changes to recover".into());
             }
-            app.file_dialogs.recovery_choice = 0;
-            app.dialog = Some(crate::Dialog::Recovery);
+            crate::panels::recovery::offer(app, ctx, remaining);
             return Ok(json!({"dialog": "recovery"}));
         }
         _ => {}
@@ -691,8 +826,8 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
         return Ok(json!({"appearanceMode": app.session.prefs.appearance.appearance_mode}));
     }
     if let Some(th) = id.strip_prefix("view.theme.") {
-        let k = crate::theme::ThemeKind::from_name(th).ok_or("unknown theme")?;
-        crate::panels::settings::set_theme(app, ctx, k.pref_name()); // P3(shell-w9): sh.A17
+        let (_, saved, _) = crate::appearance::COLOR_THEMES.iter().find(|(name, ..)| *name == th).ok_or("unknown theme")?;
+        crate::panels::settings::set_theme(app, ctx, saved);
         return Ok(Value::Null);
     }
     // File ▸ Open Recent
@@ -701,12 +836,14 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
         return invoke(app, ctx, "file.open", json!({"path": path}));
     }
     if id == "graphics.createNew" {
-        // P3(graphics-w5): gr.A14
         return invoke(app, ctx, "graphics.newText", params);
     }
     if id == "file.removeRecent" {
-        // P3(project-w7): pj.A10
-        todo!("pj.A10")
+        let path = params.get("path").and_then(Value::as_str).ok_or("file.removeRecent needs a `path`")?;
+        let mut next = app.session.prefs.clone();
+        next.general.recent_projects.retain(|p| p != path);
+        app.session.set_prefs(next).map_err(|e| e.to_string())?;
+        return Ok(Value::Null);
     }
     if id == "file.clearRecent" {
         let mut next = app.session.prefs.clone();
@@ -749,7 +886,6 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
         _ => false,
     };
     if filled_clipboard {
-        remember_stale_clipboard_media(app);
         put_clip_names_on_system_clipboard(app, ctx);
     }
     r
@@ -764,126 +900,10 @@ pub(crate) fn saved_status(app: &mut FilmcraftApp, id: &str, path: &str) {
     }
 }
 
-/// Run the command `id` chosen in the native menu bar, which takes the Edit menu's key
-/// equivalents (⌘C, ⌘X, ⌘V, ⌘A, ⌘Z, ⇧⌘Z) before any window sees them: while a text field has
-/// the keyboard, in the main window or a floating panel's own window, the field gets the key
-/// and the project command does not run.
-pub fn activate_native(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str) -> Result<Value, String> {
-    // Select All of a graphic's text is already handled in `invoke`
-    if text_field_window(ctx).is_none() && app.ui.gfx_edit.is_some() && matches!(id, "edit.copy" | "edit.cut" | "edit.paste") {
-        return Ok(graphic_text_command(app, ctx, id));
-    }
-    let (Some(window), Some(text)) = (text_field_window(ctx), text_command(id, ctx.os().is_mac())) else {
-        return invoke_command(app, ctx, id, json!({}));
-    };
-    // Retain main's immediate Select All for the root window, including Project search. Floating
-    // text fields keep the native event delivery that belongs to their own viewport.
-    if id == "edit.selectAll" && window == egui::ViewportId::ROOT && select_all_in_text_field(ctx) {
-        return Ok(Value::Null);
-    }
-    match text {
-        TextCommand::Paste => ctx.send_viewport_cmd_to(window, egui::ViewportCommand::RequestPaste),
-        TextCommand::Events(events) => {
-            app.synthetic.extend(events);
-            ctx.request_repaint();
-        }
-    }
-    Ok(Value::Null)
-}
-
-fn select_all_in_text_field(ctx: &egui::Context) -> bool {
-    use egui::text::{CCursor, CCursorRange};
-    let Some(id) = ctx.memory(|m| m.focused()) else { return false };
-    let Some(mut state) = egui::TextEdit::load_state(ctx, id) else { return false };
-    state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(0), CCursor::new(usize::MAX))));
-    state.store(ctx, id);
-    true
-}
-
-/// The window whose text field has the keyboard. next's dock tells no floating OS window's text
-/// focus, so only the main window's text fields take the Edit menu's text commands.
-pub fn text_field_window(ctx: &egui::Context) -> Option<egui::ViewportId> {
-    ctx.text_edit_focused().then_some(egui::ViewportId::ROOT)
-}
-
-/// Whether a focused text field takes the menu command `id` ([`activate_native`]): the native
-/// menu keeps such items enabled while one has the keyboard, whatever the project allows.
-pub fn edits_text(id: &str) -> bool {
-    text_command(id, false).is_some()
-}
-
-/// Whether the graphic text being edited takes the menu command `id` ([`activate_native`]): Copy,
-/// Cut and Paste go to its text instead of copying or pasting the graphic clip (#1953). Select All
-/// already selects its text in [`invoke`], and Undo stays the project's, as each text edit is one.
-/// The native menu keeps these enabled while a graphic's text is edited.
-pub fn edits_graphic_text(id: &str) -> bool {
-    matches!(id, "edit.copy" | "edit.cut" | "edit.paste" | "edit.selectAll")
-}
-
-/// Hand a native Edit command to the graphic text being edited (main window). The editor gives the
-/// keyboard to any other focused widget (a Text Properties button) and takes it back once nothing
-/// has it, so that widget lets go first and the text receives the event in the next frame.
-fn graphic_text_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str) -> Value {
-    let editor = egui::Id::unique(crate::panels::graphics::TEXT_EDIT_ID);
-    if let Some(other) = ctx.memory(|m| m.focused()).filter(|f| *f != editor) {
-        ctx.memory_mut(|m| m.surrender_focus(other));
-    }
-    match id {
-        "edit.paste" => ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::RequestPaste),
-        "edit.cut" => app.synthetic.push(egui::Event::Cut),
-        _ => app.synthetic.push(egui::Event::Copy),
-    }
-    ctx.request_repaint();
-    Value::Null
-}
-
-/// What a focused text field does for an Edit menu command.
-#[derive(Debug, PartialEq)]
-enum TextCommand {
-    /// The clipboard text, which the window asks for and receives as `Paste`.
-    Paste,
-    Events(Vec<egui::Event>),
-}
-
-fn text_command(id: &str, mac: bool) -> Option<TextCommand> {
-    let key = |key, shift| {
-        let modifiers = egui::Modifiers { mac_cmd: mac, ctrl: !mac, command: true, shift, alt: false };
-        TextCommand::Events([true, false].map(|pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }).into())
-    };
-    Some(match id {
-        "edit.clear" => TextCommand::Events(
-            [true, false]
-                .map(|pressed| egui::Event::Key { key: egui::Key::Delete, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE })
-                .into(),
-        ),
-        "edit.copy" => TextCommand::Events(vec![egui::Event::Copy]),
-        "edit.cut" => TextCommand::Events(vec![egui::Event::Cut]),
-        "edit.paste" => TextCommand::Paste,
-        "edit.undo" => key(egui::Key::Z, false),
-        "edit.redo" => key(egui::Key::Z, true),
-        "edit.selectAll" => key(egui::Key::A, false),
-        _ => return None,
-    })
-}
-
-/// Snapshot OS files/image present at Copy/Cut. Many platforms keep a previous file list after
-/// `copy_text`, so Paste would otherwise import those files instead of the clips (#697).
-fn remember_stale_clipboard_media(app: &mut FilmcraftApp) {
-    app.stale_clipboard_media = app.hooks.clipboard_media.as_mut().and_then(|f| f()).as_ref().map(clipboard_media_key);
-}
-
-fn clipboard_media_key(media: &crate::ClipboardMedia) -> String {
-    match media {
-        crate::ClipboardMedia::Files(paths) => format!("files:{}", paths.join("\0")),
-        crate::ClipboardMedia::Image { width, height, rgba } => {
-            let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-            for b in rgba {
-                h ^= u64::from(*b);
-                h = h.wrapping_mul(0x0100_0000_01b3);
-            }
-            format!("img:{width}x{height}:{h}")
-        }
-    }
+/// What a paste brings in: files to import, or an image to save and import.
+enum Media {
+    Files(Vec<String>),
+    Image { width: usize, height: usize, rgba: Vec<u8> },
 }
 
 /// Copied clips live in the session, but on Windows and Linux Ctrl+V only reaches the app when the
@@ -896,31 +916,47 @@ fn put_clip_names_on_system_clipboard(app: &FilmcraftApp, ctx: &egui::Context) {
         return;
     }
     let text = names.join("\n");
-    ctx.copy_text(if text.trim().is_empty() { format!("{} clips", names.len()) } else { text });
+    let text = if text.trim().is_empty() { format!("{} clips", names.len()) } else { text };
+    craft_ui::runtime::commands::ClipboardHandle::of(ctx).put(&[craft_ui::runtime::commands::ClipItem::Text(text.into())]);
 }
 
-/// Paste the files or the image on the system clipboard: placed on the Timeline when it has focus,
-/// imported into the shown bin in the Project panel. None when the clipboard holds neither.
-fn paste_clipboard_media(app: &mut FilmcraftApp, insert: bool) -> Option<Result<Value, String>> {
-    // The paste event already carries the image bytes. Prefer them: re-reading the OS clipboard
-    // is racy (it may have changed) and the web host installs no clipboard-media hook.
-    let event_media = match app.pasted_image.take() {
-        Some(image) => match paste_image_media(&image) {
-            Ok(media) => Some(media),
+/// Paste the files or the image on the clipboard: placed on the Timeline when it has focus,
+/// imported into the shown bin in the Project panel. None when the clipboard holds neither, or still
+/// holds the clip names Copy put there. `pasted` is the content the platform delivered with the
+/// paste event (the web); elsewhere the clipboard is read here.
+fn paste_clipboard_media(
+    app: &mut FilmcraftApp,
+    ctx: &egui::Context,
+    insert: bool,
+    pasted: Option<craft_ui::runtime::commands::ClipContent>,
+) -> Option<Result<Value, String>> {
+    let clipboard = craft_ui::runtime::commands::ClipboardHandle::of(ctx);
+    let media = if let Some(image) = pasted.as_ref().and_then(|p| p.image.as_ref()) {
+        match paste_image_media(image) {
+            Ok(media) => media,
             Err(error) => return Some(Err(error)),
-        },
-        None => None,
+        }
+    } else {
+        if clipboard.holds_ours() {
+            return None;
+        }
+        match clipboard.read_files() {
+            Ok(Some(files)) if !files.is_empty() => Media::Files(files.iter().map(|p| p.to_string_lossy().into_owned()).collect()),
+            _ => match clipboard.read_image() {
+                Ok(Some(image)) => {
+                    let (width, height) = (image.width as usize, image.height as usize);
+                    if let Err(error) = rgba_len(width, height) {
+                        return Some(Err(error));
+                    }
+                    Media::Image { width, height, rgba: image.rgba }
+                }
+                _ => return None,
+            },
+        }
     };
-    let (media, from_event) = match event_media {
-        Some(media) => (media, true),
-        None => ((app.hooks.clipboard_media.as_mut()?)()?, false),
-    };
-    if !from_event && app.stale_clipboard_media.as_ref() == Some(&clipboard_media_key(&media)) {
-        return None;
-    }
     let paths = match media {
-        crate::ClipboardMedia::Files(paths) => paths,
-        crate::ClipboardMedia::Image { width, height, rgba } => match encode_png(width, height, rgba)
+        Media::Files(paths) => paths,
+        Media::Image { width, height, rgba } => match encode_png(width, height, rgba)
             .and_then(|png| filmcraft_engine::paste_media::save_pasted_image(&mut app.session, &png).map_err(|e| e.to_string()))
         {
             Ok(path) => vec![path],
@@ -936,9 +972,8 @@ fn paste_clipboard_media(app: &mut FilmcraftApp, insert: bool) -> Option<Result<
 /// allocating it rather than only checking for integer overflow.
 const MAX_CLIPBOARD_IMAGE_BYTES: usize = 128 * 1024 * 1024;
 
-/// The RGBA bytes of an image delivered by `egui::Event::PasteImage`.
-fn paste_image_media(image: &egui::ColorImage) -> Result<crate::ClipboardMedia, String> {
-    let [width, height] = image.size;
+/// The RGBA byte count of a `width` × `height` clipboard image, refused over the cap.
+fn rgba_len(width: usize, height: usize) -> Result<usize, String> {
     let len =
         width.checked_mul(height).and_then(|pixels| pixels.checked_mul(4)).ok_or_else(|| "the pasted image size overflows the clipboard buffer".to_string())?;
     if len > MAX_CLIPBOARD_IMAGE_BYTES {
@@ -946,6 +981,13 @@ fn paste_image_media(image: &egui::ColorImage) -> Result<crate::ClipboardMedia, 
             "the pasted image is too large: {width}×{height} needs {len} RGBA bytes, over the {MAX_CLIPBOARD_IMAGE_BYTES}-byte clipboard image limit"
         ));
     }
+    Ok(len)
+}
+
+/// The RGBA bytes of an image delivered by a paste event.
+fn paste_image_media(image: &egui::ColorImage) -> Result<Media, String> {
+    let [width, height] = image.size;
+    let len = rgba_len(width, height)?;
     let mut rgba = Vec::with_capacity(len);
     for c in &image.pixels {
         // `Color32` is premultiplied internally; PNG/RgbaImage expect straight alpha. Round-trip
@@ -956,7 +998,7 @@ fn paste_image_media(image: &egui::ColorImage) -> Result<crate::ClipboardMedia, 
     if rgba.len() != len {
         return Err("the pasted image does not match its reported size".into());
     }
-    Ok(crate::ClipboardMedia::Image { width, height, rgba })
+    Ok(Media::Image { width, height, rgba })
 }
 
 /// A compressed PNG of a clipboard image; an error when its size and pixels disagree.
@@ -968,309 +1010,15 @@ fn encode_png(width: usize, height: usize, rgba: Vec<u8>) -> Result<Vec<u8>, Str
     Ok(png)
 }
 
-/// A menu tree entry for display / `ui.menu.list`.
-#[derive(Clone, Debug, PartialEq, serde::Serialize)]
-pub struct MenuItem {
-    pub id: String,
-    pub label: String,
-    pub path: Vec<String>,
-    pub shortcut: Option<String>,
-    pub enabled: bool,
-    /// Checkmark state of toggle / radio items (None = not checkable).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub checked: Option<bool>,
-}
-
-pub const MENUS: [&str; 9] = ["File", "Edit", "Clip", "Sequence", "Markers", "Graphics and Titles", "View", "Window", "Help"];
-
-/// Labels only the native macOS app menu shows, with no command in the menu tree behind them: the
-/// Settings submenu and the predefined Hide, Hide Others and Quit items. They are translated through
-/// the catalogs like menu labels (`apps/filmcraft/src/native_menu.rs`).
-pub const NATIVE_APP_MENU: [&str; 4] = ["Settings", "Hide FilmCraft", "Hide Others", "Quit FilmCraft"];
-
-pub fn menu_items(app: &FilmcraftApp) -> Vec<MenuItem> {
-    let mut v = menu_items_for(&app.session);
-    for it in &mut v {
-        it.label = app.ui.language.tr(&it.label).to_string();
-        match it.id.as_str() {
-            "app.language.english" => it.checked = Some(app.ui.language == crate::i18n::Language::En),
-            "app.language.japanese" => it.checked = Some(app.ui.language == crate::i18n::Language::Ja),
-            "app.language.spanish" => it.checked = Some(app.ui.language == crate::i18n::Language::Es),
-            "app.language.portuguese" => it.checked = Some(app.ui.language == crate::i18n::Language::PtBr),
-            "app.language.ukrainian" => it.checked = Some(app.ui.language == crate::i18n::Language::Uk),
-            "app.language.chinese" => it.checked = Some(app.ui.language == crate::i18n::Language::ZhCn),
-            "app.language.german" => it.checked = Some(app.ui.language == crate::i18n::Language::De),
-            "app.language.russian" => it.checked = Some(app.ui.language == crate::i18n::Language::Ru),
-            "app.language.french" => it.checked = Some(app.ui.language == crate::i18n::Language::Fr),
-            "app.language.indonesian" => it.checked = Some(app.ui.language == crate::i18n::Language::Id),
-            "app.language.italian" => it.checked = Some(app.ui.language == crate::i18n::Language::It),
-            "app.language.bosnian" => it.checked = Some(app.ui.language == crate::i18n::Language::Bs),
-            "app.language.korean" => it.checked = Some(app.ui.language == crate::i18n::Language::Ko),
-            "app.language.czech" => it.checked = Some(app.ui.language == crate::i18n::Language::Cs),
-            "app.language.polish" => it.checked = Some(app.ui.language == crate::i18n::Language::Pl),
-            "app.language.swedish" => it.checked = Some(app.ui.language == crate::i18n::Language::Sv),
-            "app.language.turkish" => it.checked = Some(app.ui.language == crate::i18n::Language::Tr),
-            _ => {}
-        }
-        if let Some(on) = engine_toggle(&app.session, &it.id) {
-            it.checked = Some(on);
-        }
-        if it.id.starts_with("view.") {
-            it.checked = crate::panels::monitor_view::checked(app, &it.id).or(crate::panels::menu_dialogs::checked(app, &it.id));
-            it.enabled &= crate::panels::monitor_view::enabled(app, &it.id);
-        }
-    }
-    crate::panels::workspaces::menu(app, &mut v);
-    open_recent(&mut v, &app.session, |n| app.ui.language.tr(n).to_string());
-    v
-}
-
-/// Checkmark state of the engine's on/off menu commands (`{"on":bool?}`, toggled when invoked from a
-/// menu without parameters). None = not one of them.
-fn engine_toggle(session: &filmcraft_engine::Session, id: &str) -> Option<bool> {
-    let st = &session.state;
-    Some(match id {
-        "sequence.snap" => st.snapping,
-        "sequence.linkedSelection" => st.linked_selection,
-        "sequence.selectionFollowsPlayhead" => st.selection_follows_playhead,
-        "sequence.showThroughEdits" => st.show_through_edits,
-        "markers.rippleSequenceMarkers" => st.ripple_sequence_markers,
-        "markers.copyPasteIncludesSequenceMarkers" => st.copy_paste_sequence_markers,
-        _ => return None,
-    })
-}
-
-/// File ▸ Open Recent, after Open Project…: the recent projects (General ▸ `recentProjects`),
-/// newest first, then Clear Recent Files. Clear is always there, so the submenu exists (in the
-/// native menu too, built once at launch) before the first project is saved.
-fn open_recent(items: &mut Vec<MenuItem>, session: &filmcraft_engine::Session, tr: impl Fn(&str) -> String) {
-    let Some(at) = items.iter().position(|it| it.id == "file.open") else { return };
-    let path: Vec<String> = vec!["File".into(), "Open Recent".into()];
-    let recent = &session.prefs.general.recent_projects;
-    let mut sub: Vec<MenuItem> = recent
-        .iter()
-        .enumerate()
-        .map(|(i, p)| MenuItem { id: format!("file.openRecent.{i}"), label: recent_name(p), path: path.clone(), shortcut: None, enabled: true, checked: None })
-        .collect();
-    sub.push(MenuItem { id: "file.clearRecent".into(), label: tr("Clear Recent Files"), path, shortcut: None, enabled: !recent.is_empty(), checked: None });
-    items.splice(at + 1..at + 1, sub);
-}
-
 /// A recent project as listed in File ▸ Open Recent and on Home: its file name.
 pub fn recent_name(path: &str) -> String {
     std::path::Path::new(path).file_name().map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned())
-}
-
-/// The menu bar as it ships, without a running app: English labels, default preferences, the
-/// built-in workspaces, nothing checked. Deterministic, so `cargo xtask parity` can measure it
-/// (`examples/menu_tree.rs` prints it as JSON).
-pub fn default_menu_items() -> Vec<MenuItem> {
-    let session = filmcraft_engine::Session::default();
-    let mut v = menu_items_for(&session);
-    crate::panels::workspaces::default_menu(&mut v, &session);
-    open_recent(&mut v, &session, str::to_string);
-    v
-}
-
-/// Menu entries with their live shortcuts and enablement.
-pub fn menu_items_for(session: &filmcraft_engine::Session) -> Vec<MenuItem> {
-    let mut out = Vec::new();
-    for c in filmcraft_engine::command_specs() {
-        if c.menu.is_empty() {
-            continue;
-        }
-        // Edit ▸ Label items carry the names from Settings ▸ Labels
-        let label = match c.id.strip_prefix("edit.label.").and_then(filmcraft_project::Label::from_name) {
-            Some(l) => session.prefs.labels.name(l),
-            None => c.label.into(),
-        };
-        out.push(MenuItem {
-            id: c.id.into(),
-            label,
-            path: c.menu.iter().map(|s| s.to_string()).collect(),
-            shortcut: session.shortcuts.primary(c.id),
-            enabled: session.is_enabled(c.id),
-            checked: None,
-        });
-    }
-    for c in UI_COMMANDS.iter().chain(crate::panels::keyboard::COMMANDS) {
-        if c.menu.is_empty() {
-            continue;
-        }
-        out.push(MenuItem {
-            id: c.id.into(),
-            label: c.label.into(),
-            path: c.menu.iter().map(|s| s.to_string()).collect(),
-            shortcut: session.shortcuts.primary(c.id),
-            enabled: true,
-            checked: None,
-        });
-    }
-    for p in PanelKind::ALL {
-        out.push(MenuItem {
-            id: panel_command_id(p),
-            label: p.title().into(),
-            path: vec!["Window".into()],
-            shortcut: session.shortcuts.primary(&panel_command_id(p)),
-            enabled: true,
-            checked: None,
-        });
-    }
-    out
 }
 
 /// Shortcut text for menus in this OS's notation (`⇧⌘K` on macOS, `Ctrl+Shift+K` elsewhere).
 pub fn shortcut_text(s: &str) -> String {
     use filmcraft_engine::shortcuts::{Chord, Platform};
     Chord::parse(s).map(|c| c.display(Platform::current())).unwrap_or_else(|_| s.to_string())
-}
-
-/// Parse "Cmd+Shift+K" into the modifiers a chord requires + its key. Off macOS the Control key
-/// is the primary modifier, so `Ctrl` and `Cmd` are one key and both mean `command` (the engine's
-/// `Chord::effective` says the same): a physical Ctrl press carries `command` there, and
-/// [`chord_held`] treats Ctrl and Cmd as one key, so a `Ctrl+…` chord matches a `Cmd+…` binding
-/// and the other way round (#245). On a Mac they stay two keys.
-pub fn parse_shortcut(s: &str) -> Option<(egui::Modifiers, egui::Key)> {
-    let mut m = egui::Modifiers::NONE;
-    let mut key = None;
-    let parts: Vec<&str> = if s == "+" { vec!["+"] } else { s.split('+').collect() };
-    let mac = cfg!(target_os = "macos");
-    for p in parts {
-        match p {
-            "Cmd" => m.command = true,
-            "Shift" => m.shift = true,
-            "Alt" => m.alt = true,
-            "Ctrl" if !mac => m.command = true,
-            "Ctrl" => m.ctrl = true,
-            k => {
-                key = match k {
-                    ";" => Some(egui::Key::Semicolon),
-                    "'" => Some(egui::Key::Quote),
-                    "," => Some(egui::Key::Comma),
-                    "." => Some(egui::Key::Period),
-                    "/" => Some(egui::Key::Slash),
-                    "\\" => Some(egui::Key::Backslash),
-                    "=" => Some(egui::Key::Equals),
-                    "-" => Some(egui::Key::Minus),
-                    "`" => Some(egui::Key::Backtick),
-                    _ => egui::Key::from_name(k),
-                }
-            }
-        }
-    }
-    key.map(|k| (m, k))
-}
-
-/// One active key binding for the input loop: (modifiers, key, command id, panel or None).
-pub type KeyBinding = (egui::Modifiers, egui::Key, String, Option<String>);
-
-/// The active key bindings (from the engine's shortcut set), most specific first so Shift+I
-/// doesn't also fire I.
-pub fn bindings(app: &FilmcraftApp) -> Vec<KeyBinding> {
-    let mut v: Vec<KeyBinding> =
-        app.session.shortcuts.bindings.iter().filter_map(|b| parse_shortcut(&b.keys).map(|(m, k)| (m, k, b.command.clone(), b.panel.clone()))).collect();
-    // With Shift held, a punctuation key arrives as its shifted glyph (Shift+; is `:` on US layouts).
-    let shifted: Vec<KeyBinding> =
-        v.iter().filter(|b| b.0.shift).filter_map(|(m, k, id, p)| shifted_key(*k).map(|k2| (*m, k2, id.clone(), p.clone()))).collect();
-    v.extend(shifted);
-    // `+` is the `=` key with Shift on US layouts and its own key on others and the keypad: a chord
-    // on `=` takes it too, unless something is bound to `+` itself. Otherwise Ctrl+Plus fell
-    // through to egui's interface zoom while Ctrl+- and Ctrl+0 were taken by FilmCraft
-    // shortcuts, so the interface grew and could not shrink back (#2253).
-    let plus: Vec<KeyBinding> = v
-        .iter()
-        .filter(|(m, k, _, p)| *k == egui::Key::Equals && !v.iter().any(|(m2, k2, _, p2)| *k2 == egui::Key::Plus && m2 == m && p2 == p))
-        .map(|(m, _, id, p)| (*m, egui::Key::Plus, id.clone(), p.clone()))
-        .collect();
-    v.extend(plus);
-    v.sort_by_key(|(m, ..)| std::cmp::Reverse(specificity(*m)));
-    v
-}
-
-/// How many modifiers a chord names: chords naming more are matched first, because a punctuation
-/// or digit key may arrive with an extra Shift or Alt the chord doesn't name (see [`chord_held`]).
-pub fn specificity(m: egui::Modifiers) -> u8 {
-    m.command as u8 + m.shift as u8 + m.alt as u8 + m.ctrl as u8
-}
-
-/// Whether a press of `key` with `held` down is the chord `pattern` (from [`parse_shortcut`]) on
-/// `key`. The held modifiers must be exactly the ones the chord names: Ctrl+Alt+Cmd+N is not
-/// Cmd+Alt+N (File ▸ New ▸ Project), and Cmd+Shift+N is not Cmd+N. egui's own matching
-/// (`Modifiers::matches_logically`, and `matches_exact` too) ignores an extra Ctrl on a Mac, and
-/// `matches_logically` any extra Shift and Alt as well, so a chord the user didn't bind ran a
-/// shorter one instead.
-///
-/// - Off macOS Ctrl and Cmd are one key (a physical Ctrl press carries both `ctrl` and `command`,
-///   and [`parse_shortcut`] reads either as `command`, #245); on a Mac they are two.
-/// - Shift and Alt must match exactly on letters and named keys (arrows, Space, Delete, F-keys…),
-///   where they never change which key arrives. A punctuation or digit key is reached with Shift
-///   or Alt on many layouts (`+` is Shift+= on US, `/` is Shift+7 on German, `[` is Option+5 on a
-///   German Mac, digits need Shift on AZERTY), so there an extra Shift or Alt is allowed, as egui
-///   allows it: Ctrl+Shift+= still arrives as Ctrl+Plus (#2253). [`bindings`] lists the most
-///   specific chords first, so a chord that names that Shift or Alt still wins.
-pub fn chord_held(held: egui::Modifiers, key: egui::Key, pattern: egui::Modifiers) -> bool {
-    chord_held_on(cfg!(target_os = "macos"), held, key, pattern)
-}
-
-/// [`chord_held`] for a Mac (`mac`) or another OS, so both are testable on either.
-fn chord_held_on(mac: bool, held: egui::Modifiers, key: egui::Key, pattern: egui::Modifiers) -> bool {
-    let cmd = |m: egui::Modifiers| m.command || m.mac_cmd;
-    let primary = if mac { cmd(held) == cmd(pattern) && held.ctrl == pattern.ctrl } else { (cmd(held) || held.ctrl) == (cmd(pattern) || pattern.ctrl) };
-    let glyph = layout_may_add_shift_or_alt(key);
-    let shift = held.shift == pattern.shift || (glyph && held.shift);
-    let alt = held.alt == pattern.alt || (glyph && held.alt);
-    primary && shift && alt
-}
-
-/// Punctuation and digit keys: some keyboard layouts only reach them with Shift or Alt held.
-fn layout_may_add_shift_or_alt(key: egui::Key) -> bool {
-    use egui::Key;
-    matches!(
-        key,
-        Key::Colon
-            | Key::Comma
-            | Key::Backslash
-            | Key::Slash
-            | Key::Pipe
-            | Key::Questionmark
-            | Key::Exclamationmark
-            | Key::OpenBracket
-            | Key::CloseBracket
-            | Key::OpenCurlyBracket
-            | Key::CloseCurlyBracket
-            | Key::Backtick
-            | Key::Minus
-            | Key::Period
-            | Key::Plus
-            | Key::Equals
-            | Key::Semicolon
-            | Key::Quote
-            | Key::Num0
-            | Key::Num1
-            | Key::Num2
-            | Key::Num3
-            | Key::Num4
-            | Key::Num5
-            | Key::Num6
-            | Key::Num7
-            | Key::Num8
-            | Key::Num9
-    )
-}
-
-/// The key a US layout reports for `k` with Shift held, when it differs.
-fn shifted_key(k: egui::Key) -> Option<egui::Key> {
-    use egui::Key;
-    Some(match k {
-        Key::Semicolon => Key::Colon,
-        Key::Slash => Key::Questionmark,
-        Key::Equals => Key::Plus,
-        Key::Backslash => Key::Pipe,
-        Key::Num1 => Key::Exclamationmark,
-        Key::OpenBracket => Key::OpenCurlyBracket,
-        Key::CloseBracket => Key::CloseCurlyBracket,
-        _ => return None,
-    })
 }
 
 /// Frontend-owned commands, registered with the engine's shortcut set so they can be listed,
@@ -1285,327 +1033,9 @@ pub fn external_commands() -> Vec<filmcraft_engine::shortcuts::CommandInfo> {
     v
 }
 
-/// Draw the in-window menu bar.
-pub fn menu_bar(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
-    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("interface-language"), app.ui.language));
-    let items = menu_items_with_focus(app, ui.ctx());
-    // Draw Edit ▸ Label with the user's live palette, not the baked-in label colours.
-    let labels = app.session.prefs.labels.clone();
-    let ctx = ui.ctx().clone();
-    let mut clicked: Option<String> = None;
-    // The bar's titles and their menus share one size and colour, as in a native menu bar.
-    egui::MenuBar::new().style(crate::theme::menu_style).config(egui::containers::menu::MenuConfig::new().style(crate::theme::menu_style)).ui(ui, |ui| {
-        let mut titles = Vec::with_capacity(MENUS.len());
-        for top in MENUS {
-            let mine: Vec<&MenuItem> = items.iter().filter(|i| i.path.first().map(String::as_str) == Some(top)).collect();
-            let r = ui.menu_button(app.ui.language.tr(top), |ui| {
-                ui.set_min_width(260.0);
-                if mine.is_empty() {
-                    ui.add_enabled(false, egui::Button::new(tl!("(empty)")));
-                }
-                menu_level(ui, &mine, 1, &mut clicked, &mut app.auto, &labels);
-            });
-            app.auto.add(&format!("menu.{top}"), r.response.rect, top);
-            titles.push(r.response);
-        }
-        switch_on_hover(ui.ctx(), &titles);
-    });
-    if let Some(id) = clicked {
-        let _ = invoke(app, &ctx, &id, json!({}));
-    }
-}
-
-/// Like a native menu bar (Windows, macOS): while one top-level menu is open, hovering another
-/// top-level title opens that menu instead (#1500). egui's `MenuBar` only switches on click.
-fn switch_on_hover(ctx: &egui::Context, titles: &[egui::Response]) {
-    let ids: Vec<egui::Id> = titles.iter().map(egui::Popup::default_response_id).collect();
-    let Some(open) = ids.iter().position(|id| egui::Popup::is_id_open(ctx, *id)) else { return };
-    // `hovered` is false where a popup covers the title (a tall submenu pushed up over the
-    // bar), so the pointer inside an open menu never switches it.
-    if let Some(i) = titles.iter().position(egui::Response::hovered)
-        && i != open
-    {
-        egui::Popup::open_id(ctx, ids[i]);
-        ctx.request_repaint();
-    }
-}
-
-/// One menu level: items whose path ends here, and a submenu (at its first item's position) for
-/// each deeper path segment, recursively (e.g. Clip ▸ Video Options ▸ Time Interpolation).
-fn menu_level(
-    ui: &mut egui::Ui,
-    items: &[&MenuItem],
-    depth: usize,
-    clicked: &mut Option<String>,
-    auto: &mut crate::automation::Registry,
-    labels: &filmcraft_engine::settings::LabelPrefs,
-) {
-    let mut subs: Vec<&str> = Vec::new();
-    for it in items {
-        if let Some(sub) = it.path.get(depth).map(String::as_str) {
-            if subs.contains(&sub) {
-                continue;
-            }
-            subs.push(sub);
-            let inner: Vec<&MenuItem> = items.iter().copied().filter(|x| x.path.get(depth).map(String::as_str) == Some(sub)).collect();
-            let language = ui.ctx().data(|d| d.get_temp::<crate::i18n::Language>(egui::Id::unique("interface-language"))).unwrap_or_default();
-            ui.menu_button(language.tr(sub), |ui| {
-                ui.set_min_width(220.0);
-                menu_level(ui, &inner, depth + 1, clicked, auto, labels);
-            });
-        } else if menu_entry(ui, it, auto, labels) {
-            *clicked = Some(it.id.clone());
-            ui.close();
-        }
-    }
-}
-
-/// Only Edit ▸ Label choices get a swatch. Other commands keep their usual menu layout.
-fn label_menu_swatch(id: &str, labels: &filmcraft_engine::settings::LabelPrefs) -> Option<egui::Color32> {
-    let label = id.strip_prefix("edit.label.").and_then(filmcraft_project::Label::from_name)?;
-    Some(label_color(labels, label))
-}
-
-/// The user's colour for label `l` (Preferences ▸ Labels), else the built-in one.
-pub fn label_color(labels: &filmcraft_engine::settings::LabelPrefs, l: filmcraft_project::Label) -> egui::Color32 {
-    let [r, g, b] = labels.rgb(l);
-    egui::Color32::from_rgb(r, g, b)
-}
-
-/// The left gutter of a menu row that can carry a checkmark or a label swatch: the label is pushed
-/// right by these spaces and the mark is painted in the room they leave, centred 10 points from the
-/// row's left edge. The two agree at the default font and size; one constant keeps every gutter
-/// (menu bar, right-click menus) the same width.
-const GUTTER: &str = "      ";
-
-/// A label choice in a right-click Label menu (Project panel items, Timeline clips; #786), drawn
-/// as Edit ▸ Label draws it: the user's name for the label with a swatch of its colour in the
-/// left gutter. Registered for automation as `<prefix>.<Label>` (the label's built-in name).
-pub fn label_choice(
-    ui: &mut egui::Ui,
-    auto: &mut crate::automation::Registry,
-    labels: &filmcraft_engine::settings::LabelPrefs,
-    l: filmcraft_project::Label,
-    prefix: &str,
-) -> egui::Response {
-    let name = labels.name(l);
-    let text = crate::i18n::t(&name);
-    let r = ui.button(format!("{GUTTER}{text}"));
-    auto.add(&format!("{prefix}.{}", l.name()), r.rect, text);
-    paint_swatch(ui, r.rect, label_color(labels, l));
-    r
-}
-
-/// A checkmark in the left gutter of the menu row `row`.
-fn paint_check(ui: &egui::Ui, row: egui::Rect) {
-    let c = row.left_center() + egui::vec2(10.0, 0.0);
-    let st = egui::Stroke::new(1.5, ui.visuals().text_color());
-    ui.painter().line_segment([c + egui::vec2(-4.0, 0.0), c + egui::vec2(-1.0, 3.0)], st);
-    ui.painter().line_segment([c + egui::vec2(-1.0, 3.0), c + egui::vec2(4.5, -3.5)], st);
-}
-
-/// A label swatch in the left gutter of the menu row `row`.
-fn paint_swatch(ui: &egui::Ui, row: egui::Rect, color: egui::Color32) {
-    let rect = egui::Rect::from_center_size(row.left_center() + egui::vec2(10.0, 0.0), egui::vec2(12.0, 12.0));
-    ui.painter().rect_filled(rect, 2.0, color);
-    ui.painter().rect_stroke(rect, 2.0, egui::Stroke::new(1.0, ui.visuals().widgets.inactive.bg_stroke.color), egui::StrokeKind::Inside);
-}
-
-/// Where a menu item's hover hint opens, from the point the pointer entered the item: +x right,
-/// +y down, in points. The hint's top-left corner goes there, so 0, 18 puts it just below the
-/// arrow cursor, lined up with its tip.
-const HINT_NUDGE: egui::Vec2 = egui::vec2(0.0, 18.0);
-
-/// A hover hint that opens like a menu: below the pointer, where the hover began, and stays put
-/// while the pointer moves within the same item.
-fn hint_at_pointer(ui: &egui::Ui, r: &egui::Response, hint: String) {
-    let key = r.id.with("hint-at");
-    let Some(pointer) = r.hover_pos().filter(|_| r.hovered()) else {
-        ui.data_mut(|d| d.remove::<egui::Pos2>(key));
-        return;
-    };
-    let at = ui.data_mut(|d| *d.get_temp_mut_or_insert_with(key, || pointer));
-    let mut tip = egui::Tooltip::for_enabled(r);
-    tip.popup = tip.popup.at_position(at + HINT_NUDGE).align(egui::RectAlign::BOTTOM_START).gap(0.0);
-    tip.show(|ui| {
-        ui.set_max_width(ui.spacing().tooltip_width);
-        ui.label(hint);
-    });
-}
-
-fn menu_entry(ui: &mut egui::Ui, it: &MenuItem, auto: &mut crate::automation::Registry, labels: &filmcraft_engine::settings::LabelPrefs) -> bool {
-    // Checkmarks and label swatches each occupy the same left gutter.
-    let swatch = label_menu_swatch(&it.id, labels);
-    let label = if it.checked.is_some() || swatch.is_some() { format!("{GUTTER}{}", it.label) } else { it.label.clone() };
-    let mut b = egui::Button::new(label);
-    if let Some(s) = &it.shortcut {
-        b = b.shortcut_text(shortcut_text(s));
-    }
-    let r = ui.add_enabled(it.enabled, b);
-    // Help items show the address they open, or say what they do inside FilmCraft
-    if let Some(hint) = crate::links::menu_hint(&it.id) {
-        hint_at_pointer(ui, &r, hint);
-    }
-    auto.add(&format!("menu.{}", it.id), r.rect, &it.label);
-    if let Some(color) = swatch {
-        paint_swatch(ui, r.rect, color);
-    }
-    if it.checked == Some(true) {
-        paint_check(ui, r.rect);
-    }
-    r.clicked()
-}
-
-/// A row of a right-click menu with the menu bar's checkmark gutter, so it lines up with the
-/// checkable rows around it. `checked` is as in [`MenuItem::checked`]: `None` is a command,
-/// reported to accessibility as a plain button; `Some` is a checkable row, reported with its state
-/// and showing the checkmark when true.
-pub fn checked_entry(ui: &mut egui::Ui, label: &str, enabled: bool, checked: Option<bool>) -> egui::Response {
-    let r = ui.add_enabled(enabled, egui::Button::new(format!("{GUTTER}{label}")));
-    r.widget_info(|| match checked {
-        Some(checked) => egui::WidgetInfo::selected(egui::Role::Button, enabled, checked, label),
-        None => egui::WidgetInfo::labeled(egui::Role::Button, enabled, label),
-    });
-    if checked == Some(true) {
-        paint_check(ui, r.rect);
-    }
-    r
-}
-
-#[cfg(test)]
-mod parse_shortcut_tests {
-    use super::{chord_held, label_menu_swatch, parse_shortcut};
-
-    #[test]
-    fn edit_label_menu_swatch_uses_current_custom_palette() {
-        use filmcraft_engine::settings::{LabelPrefs, label_id};
-        use filmcraft_project::Label;
-
-        let mut labels = LabelPrefs::default();
-        let label = Label::Iris;
-        let key = label_id(label);
-        labels.colors.get_mut(&key).unwrap().color = "#12ab34".into();
-
-        assert_eq!(label_menu_swatch("edit.label.Iris", &labels), Some(egui::Color32::from_rgb(0x12, 0xab, 0x34)));
-        assert_eq!(label_menu_swatch("edit.clear", &labels), None);
-        assert_eq!(label_menu_swatch("edit.label.invalid", &labels), None);
-    }
-
-    /// Off macOS `Ctrl` and `Cmd` are the same key, so either spelling parses to the modifiers a
-    /// physical Ctrl press carries and matches a binding written the other way (#245).
-    #[test]
-    fn ctrl_and_cmd_are_one_key_off_macos() {
-        let (ctrl, k) = parse_shortcut("Ctrl+Z").unwrap();
-        let (cmd, k2) = parse_shortcut("Cmd+Z").unwrap();
-        assert_eq!((k, k2), (egui::Key::Z, egui::Key::Z));
-        if cfg!(target_os = "macos") {
-            assert_eq!((ctrl.ctrl, ctrl.command), (true, false));
-            assert_eq!((cmd.ctrl, cmd.command), (false, true));
-            assert!(!chord_held(ctrl, k, cmd) && !chord_held(cmd, k, ctrl), "two different keys on a Mac");
-        } else {
-            assert_eq!((ctrl.ctrl, ctrl.command), (false, true));
-            assert_eq!(ctrl, cmd, "one key off a Mac");
-            // what egui-winit reports for the physical key, and a bare `command` as tests send it
-            let physical = egui::Modifiers { ctrl: true, command: true, ..Default::default() };
-            assert!(chord_held(physical, k, cmd) && chord_held(physical, k, ctrl));
-            assert!(chord_held(egui::Modifiers::COMMAND, k, ctrl));
-        }
-        assert!(!chord_held(parse_shortcut("Z").unwrap().0, k, cmd), "a bare key never stands in for the chord");
-        assert!(!chord_held(cmd, k, egui::Modifiers::NONE), "nor the chord for a bare key");
-        let (m, k) = parse_shortcut("Cmd+Shift+K").unwrap();
-        assert!(m.command && m.shift && !m.alt && k == egui::Key::K);
-        assert_eq!(parse_shortcut("+").map(|(_, k)| k), Some(egui::Key::Plus));
-    }
-}
-
-#[cfg(test)]
-mod chord_held_tests {
-    use super::chord_held_on;
-    use egui::{Key, Modifiers};
-
-    /// What egui-winit reports on a Mac for Cmd (`mac_cmd` and `command`) and Control (`ctrl`).
-    const MAC_CMD: Modifiers = Modifiers { mac_cmd: true, command: true, ..Modifiers::NONE };
-    /// What egui-winit reports off a Mac for Ctrl: one key, both flags.
-    const PC_CTRL: Modifiers = Modifiers { ctrl: true, command: true, ..Modifiers::NONE };
-
-    /// The bug: Ctrl+Opt+Cmd+N ran File ▸ New ▸ Project (Cmd+Opt+N), because egui ignores an extra
-    /// Control on a Mac even in `matches_exact`.
-    #[test]
-    fn an_extra_ctrl_on_a_mac_is_not_the_cmd_chord() {
-        let new_project = Modifiers::COMMAND | Modifiers::ALT;
-        assert!(chord_held_on(true, MAC_CMD | Modifiers::ALT, Key::N, new_project), "Cmd+Opt+N still runs it");
-        assert!(!chord_held_on(true, MAC_CMD | Modifiers::ALT | Modifiers::CTRL, Key::N, new_project));
-        assert!(!chord_held_on(true, MAC_CMD | Modifiers::CTRL, Key::N, Modifiers::COMMAND), "Ctrl+Cmd+N is not Cmd+N");
-        assert!(!chord_held_on(true, MAC_CMD, Key::K, Modifiers::CTRL), "Cmd is not Control on a Mac");
-        assert!(chord_held_on(true, Modifiers::CTRL, Key::K, Modifiers::CTRL));
-        assert!(chord_held_on(true, MAC_CMD | Modifiers::CTRL, Key::K, Modifiers::COMMAND | Modifiers::CTRL));
-    }
-
-    /// An extra Shift or Alt on a letter or named key is a different chord, on every OS.
-    #[test]
-    fn an_extra_shift_or_alt_on_a_letter_or_named_key_is_another_chord() {
-        for mac in [true, false] {
-            let cmd = if mac { MAC_CMD } else { PC_CTRL };
-            assert!(!chord_held_on(mac, cmd | Modifiers::SHIFT, Key::N, Modifiers::COMMAND), "Cmd+Shift+N is not Cmd+N");
-            assert!(!chord_held_on(mac, cmd | Modifiers::ALT | Modifiers::SHIFT, Key::N, Modifiers::COMMAND | Modifiers::ALT));
-            assert!(!chord_held_on(mac, Modifiers::ALT, Key::I, Modifiers::NONE), "Alt+I is not I");
-            assert!(!chord_held_on(mac, Modifiers::SHIFT, Key::Delete, Modifiers::NONE), "Shift+Delete is not Delete (#680)");
-            assert!(!chord_held_on(mac, Modifiers::ALT, Key::ArrowLeft, Modifiers::NONE));
-            assert!(!chord_held_on(mac, Modifiers::SHIFT, Key::L, Modifiers::NONE), "Shift+L is its own shuttle key");
-            assert!(chord_held_on(mac, Modifiers::SHIFT, Key::L, Modifiers::SHIFT));
-            assert!(!chord_held_on(mac, Modifiers::NONE, Key::L, Modifiers::SHIFT), "a chord's Shift is required");
-            assert!(chord_held_on(mac, Modifiers::NONE, Key::Space, Modifiers::NONE));
-        }
-    }
-
-    /// Off a Mac Ctrl and Cmd are one key: a Ctrl press (both flags), a bare `command` and a bare
-    /// `ctrl` all match a `Cmd+…`/`Ctrl+…` binding (#245).
-    #[test]
-    fn ctrl_and_cmd_stay_one_key_off_a_mac() {
-        for held in [PC_CTRL, Modifiers::COMMAND, Modifiers::CTRL] {
-            assert!(chord_held_on(false, held, Key::Z, Modifiers::COMMAND), "{held:?}");
-            assert!(chord_held_on(false, held, Key::Z, Modifiers::CTRL), "{held:?}");
-            assert!(!chord_held_on(false, held, Key::Z, Modifiers::NONE), "{held:?} is not a bare Z");
-        }
-        assert!(!chord_held_on(false, Modifiers::NONE, Key::Z, Modifiers::COMMAND));
-    }
-
-    /// Punctuation and digits keep egui's allowance for the Shift or Alt a layout needs to type
-    /// them: Ctrl+Shift+= arrives as Ctrl+Plus (#2253), Shift+; as `:`.
-    #[test]
-    fn punctuation_and_digits_allow_the_shift_or_alt_a_layout_needs() {
-        for mac in [true, false] {
-            let cmd = if mac { MAC_CMD } else { PC_CTRL };
-            assert!(chord_held_on(mac, cmd | Modifiers::SHIFT, Key::Plus, Modifiers::COMMAND), "Ctrl+Shift+= is Ctrl+Plus");
-            assert!(chord_held_on(mac, Modifiers::SHIFT, Key::Colon, Modifiers::SHIFT));
-            assert!(chord_held_on(mac, Modifiers::ALT, Key::OpenBracket, Modifiers::NONE), "`[` is Option+5 on a German Mac");
-            assert!(chord_held_on(mac, Modifiers::SHIFT, Key::Num1, Modifiers::NONE), "digits need Shift on AZERTY");
-            assert!(!chord_held_on(mac, Modifiers::NONE, Key::Colon, Modifiers::SHIFT), "a chord's Shift is still required");
-        }
-        // ...but never an extra Ctrl or Cmd
-        assert!(!chord_held_on(true, MAC_CMD | Modifiers::CTRL, Key::Plus, Modifiers::COMMAND));
-        assert!(!chord_held_on(false, PC_CTRL, Key::Plus, Modifiers::NONE));
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A clipboard image is premultiplied inside `Color32`. The PNG writer expects straight
-    /// alpha, so a semi-transparent pixel must come back with its colour, not darkened.
-    #[test]
-    fn pasted_images_keep_straight_alpha_colour() {
-        // Red at 50% opacity: premultiplied storage is about (128, 0, 0, 128).
-        let image = egui::ColorImage::from_rgba_unmultiplied([1, 1], &[255, 0, 0, 128]);
-        let media = paste_image_media(&image).expect("a 1×1 clipboard image");
-        let crate::ClipboardMedia::Image { width, height, rgba } = media else { panic!("not an image") };
-        assert_eq!((width, height), (1, 1));
-        assert_eq!(rgba, vec![255, 0, 0, 128], "straight RGBA, not the premultiplied bytes");
-        let png = encode_png(width, height, rgba).expect("a PNG");
-        let decoded = image::load_from_memory(&png).expect("decode the pasted PNG").to_rgba8();
-        assert_eq!(decoded.get_pixel(0, 0).0, [255, 0, 0, 128]);
-    }
 
     /// An image whose RGBA size exceeds the 128 MiB cap is rejected before any RGBA copy is allocated.
     #[test]
@@ -1614,45 +1044,5 @@ mod tests {
         let image = egui::ColorImage { size: [side, side], source_size: egui::vec2(100_000.0, 100_000.0), pixels: Vec::new() };
         let Err(error) = paste_image_media(&image) else { panic!("an oversized clipboard image was accepted") };
         assert!(error.contains("too large"), "{error}");
-    }
-
-    /// What `cargo xtask parity` measures: every item sits under a top-level menu, and Window ▸
-    /// Workspaces lists the built-in workspaces before the layout commands, none checked.
-    #[test]
-    fn default_menu_items_are_the_shipped_menu_bar() {
-        let items = default_menu_items();
-        assert!(items.len() > 300, "{} items", items.len());
-        assert!(items.iter().all(|it| it.path.first().is_some_and(|top| MENUS.contains(&top.as_str()))));
-        let ws: Vec<&MenuItem> = items.iter().filter(|it| it.path == ["Window", "Workspaces"]).collect();
-        for name in crate::dock::WORKSPACES {
-            assert!(ws.iter().any(|it| it.label == name && it.checked.is_none()), "no workspace {name}");
-        }
-        let editing = ws.iter().position(|it| it.label == "Editing");
-        let reset = ws.iter().position(|it| it.id == "window.workspace.reset");
-        assert!(matches!((editing, reset), (Some(e), Some(r)) if e < r), "workspaces come before the layout commands");
-        assert!(items.iter().any(|it| it.id == "file.save" && it.path == ["File"]));
-    }
-
-    /// #1500: like a native menu bar, while one menu is open hovering another title opens it.
-    #[test]
-    fn hovering_another_title_switches_the_open_menu() {
-        use egui_kittest::{Harness, kittest::Queryable};
-
-        let app = FilmcraftApp::new(filmcraft_engine::Session::default());
-        let mut harness = Harness::builder().with_size(egui::vec2(1200.0, 700.0)).build_ui_state(|ui, app| menu_bar(app, ui), app);
-        // the app's fonts, which draw the macOS shortcut symbols (⇧⌘S) egui's default fonts lack
-        crate::theme::install(&harness.ctx, &harness.state().tokens);
-        harness.run_steps(3);
-        // Nothing open: hovering a title does not open it.
-        harness.get_by_label("Edit").hover();
-        harness.run_steps(3);
-        assert!(harness.query_by_label_contains("Save All").is_none() && harness.query_by_label_contains("Undo").is_none());
-        harness.get_by_label("File").click();
-        harness.run_steps(3);
-        assert!(harness.query_by_label_contains("Save All").is_some(), "File menu did not open");
-        harness.get_by_label("Edit").hover();
-        harness.run_steps(4);
-        assert!(harness.query_by_label_contains("Save All").is_none(), "File menu should close");
-        assert!(harness.query_by_label_contains("Undo").is_some(), "Edit menu should open on hover");
     }
 }
