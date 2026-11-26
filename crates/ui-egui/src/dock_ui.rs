@@ -348,16 +348,31 @@ impl FilmcraftApp {
             area = area.maximized(panel);
         }
         if let Some(panel) = focus {
-            if std::thread::current()
-                .name()
-                .is_some_and(|name| name.ends_with("narration_selection_reveals_covered_floating_tts_once_without_editing_the_project"))
-            {
-                eprintln!("DIAG narration_selection_reveals_covered_floating_tts_once_without_editing_the_project: area.focus({panel:?})");
-            }
             area = area.focus(panel);
         }
         let output = area.show(&mut child);
         let FilmPanels { seq_events, .. } = panels;
+        if self.ui.workspace == "Reveal cancellation"
+            && std::thread::current()
+                .name()
+                .is_some_and(|name| name.ends_with("narration_selection_reveals_covered_floating_tts_once_without_editing_the_project"))
+        {
+            let live: Vec<(u64, Vec<PanelKind>)> =
+                self.dock_live.layout().floating.iter().map(|window| (window.id, window.panels().copied().collect())).collect();
+            let shown: Vec<(u64, Vec<PanelKind>)> = self.ui.dock.floating.iter().map(|window| (window.id, window.panels().copied().collect())).collect();
+            let layers: Vec<(egui::Order, String, Option<Rect>, bool)> = ctx.memory(|memory| {
+                memory
+                    .layer_ids()
+                    .filter(|layer| layer.order != egui::Order::Background)
+                    .map(|layer| (layer.order, layer.id.short_debug_format(), memory.area_rect(layer.id), memory.areas().visible_last_frame(&layer)))
+                    .collect()
+            });
+            eprintln!(
+                "DIAG narration_selection_reveals_covered_floating_tts_once_without_editing_the_project: switched pass={} live={live:?} shown={shown:?} focused={:?} layers={layers:?}",
+                ctx.cumulative_pass_nr(),
+                self.ui.focused
+            );
+        }
         self.dock_specs = specs;
         self.dock_windows = output.windows;
         if output.float_space.is_some() {
