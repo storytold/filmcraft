@@ -57,7 +57,6 @@ pub fn request(app: &mut FilmcraftApp, edit: &TimelineEdit) {
             (menu, *anchor, *pointer)
         }
         TimelineEdit::RulerMenu { anchor, pointer, .. } => {
-            eprintln!("DIAG mark_selection_in_the_ruler_menu_marks_the_selected_clips: ruler menu asked anchor={anchor:?} pointer={pointer:?}");
             (MenuTarget::Ruler, *anchor, *pointer)
         }
         TimelineEdit::MarkerMenu { marker, anchor, pointer, .. } => {
