@@ -105,10 +105,23 @@ impl Driver {
 fn frame_worker_survives_a_panicking_job_and_keeps_rendering() {
     let _serial = serial();
     let mut d = Driver::demo();
+    // The demo's footage is generated, never read from a file: the faults need a clip whose
+    // media is a file, so a still is imported and placed alone in a sequence of its own.
+    let dir = tempfile::tempdir().expect("a folder for the still");
+    let still = dir.path().join("still.png");
+    image::RgbaImage::from_pixel(32, 18, image::Rgba([200, 40, 40, 255])).save(&still).expect("the still is written");
+    let session = &mut d.harness.state_mut().session;
+    let imported = session.execute("file.import", json!({"paths": [still.to_string_lossy()]})).expect("the still imports");
+    let item = imported["items"][0].as_u64().expect("the imported item");
+    session.execute("file.newSequence", json!({"name": "Still", "video": 1, "audio": 0})).expect("a sequence for the still");
+    session.execute("timeline.place", json!({"item": item, "track": "V1", "seconds": 0.0})).expect("the still is placed");
+    let length = session.active_sequence().expect("the still's sequence").duration();
+    let length = length.0 as f64 / filmcraft_time::TICKS_PER_SECOND as f64;
+    assert!(length > 0.0, "the still covers some time");
     d.settle();
-    // a frame server of its own over a pool that has opened nothing, so the first reads of media
-    // are the decodes that panic; the session shares that pool, or the app would replace the
-    // server as it does after a project opens
+    // a frame server of its own over a pool that has opened nothing, so the first reads of the
+    // still are the decodes that panic; the session shares that pool, or the app would replace
+    // the server as it does after a project opens
     let workers = 2usize;
     let faults = workers + 2;
     let services = Arc::new(PanicsOnRead { faults: AtomicU32::new(faults as u32), files: FsServices });
@@ -140,7 +153,7 @@ fn frame_worker_survives_a_panicking_job_and_keeps_rendering() {
         // A nonempty queue can mean busy workers. Keep waiting for their results rather than
         // treating it as worker death. Once recovery is proven, stop adding work and drain it.
         if !recovered {
-            d.ok("engine.execute", json!({"command": "playhead.set", "params": {"seconds": f64::from(k) * 0.1}}));
+            d.ok("engine.execute", json!({"command": "playhead.set", "params": {"seconds": length * f64::from(k) / 101.0}}));
         }
         d.settle();
         st = d.frame_stats();
