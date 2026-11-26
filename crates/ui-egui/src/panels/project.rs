@@ -1110,11 +1110,10 @@ pub fn new_bin(app: &mut FilmcraftApp, params: &Value) -> Result<Value, String> 
     Ok(r)
 }
 
-// owed by project-w4: pj.A2 import_bin
+// owed by project-w4: pj.A2, neutral until project-w4 writes it (the project's root bin)
 /// Destination of imports started from the shown Project panel view.
 pub(crate) fn import_bin(app: &FilmcraftApp) -> BinId {
-    let _ = app;
-    todo!("pj.A2")
+    app.session.project.root.id
 }
 
 /// The bin the Project panel is showing, `None` at the project's root: where a New Item or File ▸ New

@@ -14,8 +14,8 @@ pub(crate) fn host(ctx: &egui::Context) -> craft_ui::shell::WindowDialogs {
 /// The dialogs that take a `Ui`: About, Shortcuts, Settings and the failed-link notice.
 #[allow(dead_code)] // P3(dialogs-w3): dg.A2
 pub(crate) fn windows(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    // owed by dialogs-w3: dg.A2, neutral until dialogs-w3 writes it (runs every frame)
     let _ = (app, ui);
-    todo!("dg.A2")
 }
 
 /// Open the Audio Gain dialog.
