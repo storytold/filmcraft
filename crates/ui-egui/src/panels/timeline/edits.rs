@@ -273,6 +273,7 @@ fn clip(app: &mut FilmcraftApp, event: &EditEvent<ClipEdit>) {
 /// Replaces the selection with `ids`; the caption ids go to the caption selection.
 fn set_selection(app: &mut FilmcraftApp, ids: Vec<u64>, unlinked: bool) {
     let (clips, captions) = split_captions(app.session.active_sequence(), ids);
+    eprintln!("DIAG the_box_selects_captions_it_touches: set_selection clips={clips:?} captions={captions:?}");
     // Each command replaces the other kind of selection (`captions.select` without `add` clears the clips), so the clips
     // go first, and the captions join them.
     if !clips.is_empty() || captions.is_empty() {
