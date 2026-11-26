@@ -416,9 +416,8 @@ pub fn timeline(o: &Opts) -> Vec<Value> {
                 let x = 300.0 + (i as f32 * 13.0) % 1500.0;
                 ui.harness.hover_at(egui::pos2(x, 820.0));
                 if scrolling {
-                    let tl = &mut ui.harness.state_mut().ui.timeline;
-                    tl.target_scroll += 0.2;
-                    tl.scroll = tl.target_scroll;
+                    let view = &mut ui.harness.state_mut().ui.timeline.time;
+                    view.start = Tick::from_seconds_f64(view.start.seconds() + 0.2);
                 }
                 let t0 = Instant::now();
                 ui.frame();
