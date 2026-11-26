@@ -105,7 +105,12 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
                 crate::links::open(app, &ctx, crate::links::DISCORD);
             }
             let rows: Vec<CommandRef> = WORKSPACE_ACTIONS.iter().map(|action| CommandRef::new(format!("window.workspace.{action}"))).collect();
-            let switched = WorkspaceSwitcher::new(&app.workspaces).kind(SwitcherKind::Caps).commands(rows).show(ui).switched;
+            let switched = WorkspaceSwitcher::new(&app.workspaces)
+                .kind(SwitcherKind::Caps)
+                .commands(rows)
+                .automation_keys("header.workspaceName", "header.workspaces")
+                .show(ui)
+                .switched;
             if let Some(name) = switched {
                 app.set_workspace(&name);
             }
