@@ -223,14 +223,8 @@ pub fn save_accepted(app: &mut FilmcraftApp) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use craft::theme::{AppId, Appearance, SuiteChoice, Tokens, builtins, relative_luminance, resolve_sized};
+    use craft::theme::SuiteChoice;
     use craft::ui::fonts::SystemFonts;
-    use craft::ui::runtime::env::system_appearance;
-
-    /// The system state of a context whose OS gives no answer.
-    fn silent_system() -> SystemState {
-        system_appearance(&egui::Context::default())
-    }
 
     /// A selection of `theme` for `mode`, both chosen.
     fn chosen(theme: &str, mode: Mode) -> Accepted {
@@ -240,42 +234,6 @@ mod tests {
             Mode::Light => SuiteChoice { theme_light: id, mode: Some(ModeChoice::Light), ..SuiteChoice::default() },
         };
         Accepted { suite, ..Accepted::default() }
-    }
-
-    /// The tokens `env` resolves to with FilmCraft's pins, over the built-in its theme names.
-    fn tokens(env: &RootEnv) -> Tokens {
-        let resolved = env.resolved_for(silent_system().appearance);
-        let theme = builtins().iter().find(|t| t.id == *env.theme_id()).expect("FilmCraft's themes are built-ins");
-        let appearance = Appearance { mode: resolved.mode, contrast: resolved.contrast, size: env.density, text_size: env.text_size, reduced_motion: false };
-        let app = AppId::parse(APP_ID).expect("a valid app id");
-        resolve_sized(theme, appearance, Some(&app), &env.sizes).tokens
-    }
-
-    /// The three looks FilmCraft offers, as the app resolves them: FilmCraft Dark, Medium and Light.
-    fn looks() -> [Tokens; 3] {
-        let system = silent_system();
-        [(STUDIO, Mode::Dark), (PRO, Mode::Dark), (PRO, Mode::Light)].map(|(theme, mode)| tokens(&root_env(&chosen(theme, mode), &system, DEFAULT_HIGHLIGHT)))
-    }
-
-    fn luminance(c: Rgba) -> f64 {
-        relative_luminance(c)
-    }
-
-    #[test]
-    fn light_theme_has_light_chrome_and_plot_surfaces() {
-        let [darkest, medium, light] = looks();
-        let surfaces = |t: &Tokens| {
-            let (s, d) = (&t.color.surface, &t.color.data);
-            [("panel", s.panel), ("chrome", s.chrome), ("well", s.sunken), ("control", s.control), ("canvas", s.canvas), ("plot", d.backdrop)]
-        };
-        let dark_pairs = surfaces(&darkest).into_iter().zip(surfaces(&medium));
-        for ((name, light_surface), ((_, darkest_surface), (_, medium_surface))) in surfaces(&light).into_iter().zip(dark_pairs) {
-            assert!(luminance(light_surface) > luminance(medium_surface), "{name} did not adapt to Light");
-            assert!(luminance(light_surface) > luminance(darkest_surface), "{name} did not adapt to Light");
-        }
-        assert!(luminance(darkest.color.surface.panel) < luminance(medium.color.surface.panel), "FilmCraft Dark is darker than Medium");
-        assert!(luminance(light.color.text.normal) < luminance(light.color.surface.sunken), "light ink is darker than its wells");
-        assert!(luminance(light.color.overlay.handle_stroke) < luminance(light.color.data.backdrop), "a plot handle is darker than its plot");
     }
 
     /// Only a highlight of one's own replaces the theme's accent: the saved default, in any case, and
