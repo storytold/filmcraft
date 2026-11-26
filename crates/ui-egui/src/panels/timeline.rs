@@ -110,6 +110,18 @@ fn label_palette(app: &FilmcraftApp) -> LabelPalette {
 /// sequence it shows the empty state.
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let ctx = ui.ctx().clone();
+    if std::thread::current().name().is_some_and(|n| n.contains("a_moved_clip_follows_the_pointer_from_where_it_was_grabbed")) {
+        let tv = &app.ui.timeline;
+        eprintln!(
+            "DIAG a_moved_clip_follows_the_pointer_from_where_it_was_grabbed: show rect {rect:?} clip_rect {:?} time {:?} vh {} ah {} hdr {} seq {:?}",
+            ui.clip_rect(),
+            tv.time,
+            tv.video_track_h,
+            tv.audio_track_h,
+            tv.header_w,
+            app.session.state.active_sequence
+        );
+    }
     clips::pump(app, &ctx);
     // The project snapshot is an `Arc` clone: the sequence stays readable while commands mutate the session.
     let project = app.session.project.clone();
@@ -175,6 +187,14 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     (tv.time, tv.v_scroll, tv.a_scroll) = (view, v_scroll, a_scroll);
 
     let response = output.response;
+    if std::thread::current().name().is_some_and(|n| n.contains("a_moved_clip_follows_the_pointer_from_where_it_was_grabbed")) {
+        eprintln!(
+            "DIAG a_moved_clip_follows_the_pointer_from_where_it_was_grabbed: out rect {:?} axis {} rows {}",
+            response.rect,
+            output.axis.is_some(),
+            output.rows.len()
+        );
+    }
     if output.axis.is_some() {
         app.tl.rows = output.rows;
         app.tl.axis = output.axis;
