@@ -157,12 +157,10 @@ fn maximize_under_cursor_ignores_native_window_rects() {
     let elements = d.ok("ui.elements", json!({"prefix": "panel."}));
     let elements = elements.as_array().unwrap();
     eprintln!(
-        "DIAG maximize_under_cursor_ignores_native_window_rects: {:?} status {:?}",
-        elements
-            .iter()
-            .filter(|e| !e["window"].is_null() || e["id"].as_str().is_some_and(|i| i.contains("Info")))
-            .map(|e| (e["id"].clone(), e["window"].clone()))
-            .collect::<Vec<_>>(),
+        "DIAG maximize_under_cursor_ignores_native_window_rects: {} elements {:?} in dock {} status {:?}",
+        elements.len(),
+        elements.iter().map(|e| e["id"].as_str().unwrap_or("?")).collect::<Vec<_>>(),
+        d.app().ui.dock.contains(&PanelKind::Info),
         d.app().ui.status
     );
     let rect = |e: &Value| {

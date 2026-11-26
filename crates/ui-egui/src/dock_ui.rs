@@ -479,7 +479,7 @@ impl DockPanels<PanelKind> for FilmPanels<'_> {
         }
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt(("panel", panel.id())));
         child.set_clip_rect(rect.intersect(ui.clip_rect()));
-        // The Timeline is FilmCraft's document view: Tab and the edit chords stay in egui for it.
+        // The Timeline is FilmCraft's document view: Tab stays in egui for it; the edit chords run as commands.
         if *panel == PanelKind::Timeline {
             crate::framework::host_canvas(ui.ctx(), child.scope_id());
         }
