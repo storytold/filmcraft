@@ -78,6 +78,67 @@ impl Drop for Driver {
     }
 }
 
+/// #4411: the Export and Send to Queue buttons are wide enough for their label in every language, and the Export
+/// button keeps one width whether it reads Export, Cancel (an export is running) or Exporting (the queue is encoding).
+#[test]
+fn export_buttons_fit_their_labels_and_keep_their_width_in_every_language() {
+    use std::sync::atomic::Ordering::Relaxed;
+
+    use filmcraft_engine::export_tools::QueueStatus;
+    use filmcraft_engine::{Job, JobKind};
+    use filmcraft_ui_egui::i18n::{I18N, LANGUAGES, code_lang, lang};
+    let mut d = Driver::new("button-labels");
+    d.ok("ui.set", json!({"mode": "export"}));
+    d.frames(3);
+    // an export job, running only while `running` is cleared: the Export button then reads Cancel
+    let export = Job::new(999, "Export".into(), JobKind::Export);
+    let running = export.progress.clone();
+    running.finished.store(true, Relaxed);
+    d.app().session.jobs.push(export);
+    // a queue item, encoding only while its status says so: the Export button then reads Exporting
+    d.exec(
+        "export.queue.add",
+        json!({"preset": "Waveform Audio 48 kHz 16-bit", "path": d.path("labels.wav"), "range": "custom", "startSeconds": 0.0, "endSeconds": 0.25}),
+    );
+    d.app().session.jobs.push(Job::new(900, "Exporting".into(), JobKind::Queue));
+    d.app().session.export_queue.items[0].job = Some(900);
+    for (code, _) in LANGUAGES {
+        d.exec("prefs.set", json!({"key": "general.interfaceLanguage", "value": code}));
+        d.frames(3);
+        let language = code_lang(code).unwrap_or_else(|| panic!("{code} is offered"));
+        if lang() != language {
+            continue; // the installed fonts cannot draw this language: the interface stays as it was
+        }
+        let mut widths = Vec::new();
+        for (state, label) in [(0, "Export"), (1, "Cancel"), (2, "Exporting")] {
+            running.finished.store(state != 1, Relaxed);
+            d.app().session.export_queue.items[0].status = if state == 2 { QueueStatus::Encoding } else { QueueStatus::Done };
+            d.frames(3);
+            let mut sized = [0.0; 2];
+            for (k, (id, text, size)) in [("export.sendToQueue", "Send to Queue", 12.5), ("export.button", label, 13.0)].into_iter().enumerate() {
+                sized[k] = d.element_rect(id).unwrap_or_else(|| panic!("no element {id}"))[2] as f32;
+                let font = egui::FontId::new(size, egui::FontFamily::Name("semibold".into()));
+                let shown = I18N.t(language, text).to_string();
+                let wide = d.harness.ctx.fonts_mut(|f| f.layout_no_wrap(shown, font, egui::Color32::WHITE).size().x);
+                assert!(wide <= sized[k], "{text} in {code} is {wide} px wide in a {} px button", sized[k]);
+            }
+            widths.push((label, sized));
+        }
+        for (label, sized) in &widths {
+            for k in 0..2 {
+                assert!(
+                    (sized[k] - widths[0].1[k]).abs() < 0.5,
+                    "{code}: a button is {} px wide at {label} and {} px at {}",
+                    sized[k],
+                    widths[0].1[k],
+                    widths[0].0
+                );
+            }
+        }
+    }
+    d.exec("prefs.set", json!({"key": "general.interfaceLanguage", "value": "en"}));
+}
+
 #[test]
 fn single_frame_in_out_warning_updates_with_range_and_marks() {
     let mut d = Driver::new("single-frame-warning");
