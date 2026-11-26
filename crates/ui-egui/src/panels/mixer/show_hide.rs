@@ -24,9 +24,11 @@ impl StackDialog for ShowHideTracksDialog {
 }
 
 /// Show the mixer and open the dialog unless it is open; answers `{"dialog": "showHideTracks"}`.
+// owed by audio-w7: au.A27 (the pilot app batch reaches it; audio-w7 writes the behaviour)
 pub(crate) fn open(app: &mut FilmcraftApp, ctx: &egui::Context) -> Value {
     let _ = (app, ctx);
-    todo!("au.A27")
+    // No dialog opens, so the reply names none.
+    Value::Null
 }
 
 /// Every frame: write each reported hidden list to `app.ui.mixer_hidden`.
