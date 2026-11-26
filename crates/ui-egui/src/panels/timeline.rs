@@ -9,6 +9,7 @@ use craft::behavior::columns::ColumnWidth;
 use craft::timeline::FollowMode;
 use craft::timeline::ui::LabelPalette;
 use craft::timeline::ui::ruler::SplitMarks as UiSplitMarks;
+use craft::timeline::ui::stack;
 use craft::timeline::ui::view::WheelScroll;
 use craft::timeline::ui::{Timeline, TimelineTool};
 use egui::Rect;
@@ -145,6 +146,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             |ui| {
                 let timeline = Timeline::new(tl!("Timeline"), &mut model)
                     .automation_key("timeline")
+                    // The ids scripts read a track's lock, output and mute switches by (timeline.track.V1.locked).
+                    .switch_parts([(stack::LOCK, "locked"), (stack::OUTPUT, "enabled"), (stack::MUTE, "muted")])
                     .tool(timeline_tool(shared.ui.tool))
                     .snap(shared.session.state.snapping)
                     .linked_selection(shared.session.state.linked_selection)
