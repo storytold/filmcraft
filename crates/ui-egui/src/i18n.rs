@@ -430,6 +430,8 @@ pub fn install_japanese_font(ctx: &egui::Context) -> bool {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::English;
 
 #[cfg(test)]
 mod feature_name_tests {

@@ -10,13 +10,14 @@ use super::*;
 /// labels in English, take turns.
 static SERIAL: Mutex<()> = Mutex::new(());
 
-/// Holds the language for one trial, back in English when it ends.
-struct English {
+/// Holds the language for one trial, back in English when it ends. Any trial that draws text
+/// takes it too: a trial switching languages beside it would hand it glyphs its fonts lack.
+pub(crate) struct English {
     _turn: MutexGuard<'static, ()>,
 }
 
 impl English {
-    fn hold() -> English {
+    pub(crate) fn hold() -> English {
         let turn = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
         set_lang(Lang::EN);
         English { _turn: turn }

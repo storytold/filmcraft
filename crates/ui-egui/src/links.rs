@@ -195,6 +195,7 @@ mod tests {
     /// The failed-link dialog shows the address until it is closed, and Copy copies it.
     #[test]
     fn failed_link_dialog_keeps_the_address_until_closed() {
+        let _english = crate::i18n::English::hold();
         let mut harness = dialog();
         assert!(node(&harness, "failedLink").is_none(), "no dialog without a failed link");
         fail(&mut harness, GITHUB);
