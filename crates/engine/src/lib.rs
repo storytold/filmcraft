@@ -827,10 +827,14 @@ impl Session {
     /// Replace preferences (persisting them and updating the worker).
     pub fn set_prefs(&mut self, p: autosave::Preferences) -> std::io::Result<()> {
         let cache_changed = self.prefs.media_cache != p.media_cache;
+        let decoding_changed = self.prefs.playback.hardware_decoding != p.playback.hardware_decoding;
         self.prefs = p;
         // the session mirrors the persisted Selection Follows Playhead toggle (#3089)
         self.state.selection_follows_playhead = self.prefs.timeline.selection_follows_playhead;
-        self.prefs.apply_hardware_decoding();
+        // The switch is process-wide: a change of another setting leaves it as it is.
+        if decoding_changed {
+            self.prefs.apply_hardware_decoding();
+        }
         if cache_changed {
             self.apply_media_cache();
         }

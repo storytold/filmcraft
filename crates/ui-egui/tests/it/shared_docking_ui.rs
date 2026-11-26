@@ -475,7 +475,8 @@ fn window_layer(h: &Harness<'_, FilmcraftApp>, panel: PanelKind) -> egui::LayerI
         .memory(|memory| {
             memory
                 .layer_ids()
-                .filter(|layer| layer.order != egui::Order::Background)
+                // A workspace switch shows its windows on new layers; the old ones linger in memory, hidden.
+                .filter(|layer| layer.order != egui::Order::Background && memory.areas().visible_last_frame(layer))
                 .filter_map(|layer| memory.area_rect(layer.id).map(|area| (layer, area)))
                 .filter(|(_, area)| area.contains_rect(body))
                 .min_by(|(_, a), (_, b)| a.area().total_cmp(&b.area()))

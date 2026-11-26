@@ -135,12 +135,20 @@ fn new_keys_work_in_the_app() {
 fn maximize_under_cursor_ignores_native_window_rects() {
     use filmcraft_ui_egui::dock::PanelKind;
     let mut d = Driver::new();
-    // A stand-in for OS windows: each native viewport runs its own frame, with no input.
-    egui::Context::set_immediate_viewport_renderer(|ctx, mut viewport| {
+    // A stand-in for OS windows: each native viewport runs its own frame, with no input. As under egui-winit, the
+    // main window's input then lists every open window (`opened`), which the framework keeps per-window records by.
+    let opened = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(egui::ViewportId, egui::ViewportInfo)>::new()));
+    let record = opened.clone();
+    egui::Context::set_immediate_viewport_renderer(move |ctx, mut viewport| {
         let size = viewport.builder.inner_size.unwrap_or(egui::vec2(400.0, 300.0));
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
         let info = egui::ViewportInfo { inner_rect: Some(screen), ..Default::default() };
         let id = viewport.ids.this;
+        if let Ok(mut opened) = record.lock()
+            && !opened.iter().any(|(open, _)| *open == id)
+        {
+            opened.push((id, info.clone()));
+        }
         let input = egui::RawInput { viewport_id: id, viewports: std::iter::once((id, info)).collect(), screen_rect: Some(screen), ..Default::default() };
         ctx.run_ui(input, |ui| (viewport.viewport_ui_cb)(ui)).textures_delta.clear();
     });
@@ -151,15 +159,12 @@ fn maximize_under_cursor_ignores_native_window_rects() {
         Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0)));
     d.ok("ui.menu.invoke", json!({"id": "window.floatPanel", "params": {"panel": "Info", "rect": [0, 0, 700, 500]}}));
     d.frames(4);
+    let windows = opened.lock().map(|opened| opened.clone()).unwrap_or_default();
+    assert!(!windows.is_empty(), "the floated panel opened its own OS window");
+    d.harness.input_mut().viewports.extend(windows);
+    d.frames(2);
     let elements = d.ok("ui.elements", json!({"prefix": "panel."}));
     let elements = elements.as_array().unwrap();
-    eprintln!(
-        "DIAG maximize_under_cursor_ignores_native_window_rects: Info ids {:?} windowed {:?} in dock {} status {:?}",
-        elements.iter().filter(|e| e["id"].as_str().is_some_and(|i| i.contains("Info"))).map(|e| e["id"].as_str().unwrap_or("?")).collect::<Vec<_>>(),
-        elements.iter().filter(|e| e["window"].is_u64()).map(|e| e["id"].as_str().unwrap_or("?")).collect::<Vec<_>>(),
-        d.app().ui.dock.contains(&PanelKind::Info),
-        d.app().ui.status
-    );
     let rect = |e: &Value| {
         let r: Vec<f32> = e["rect"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap() as f32).collect();
         egui::Rect::from_min_size(egui::pos2(r[0], r[1]), egui::vec2(r[2], r[3]))
@@ -311,23 +316,7 @@ fn alt_click_isolates_already_selected_linked_clip_before_delete() {
         d.frames(3);
         assert_eq!(d.app().session.state.selection, vec![selected], "Alt-click isolates the already-selected side");
         assert!(d.app().session.state.linked_selection, "the global Linked Selection toggle stays on");
-        {
-            let ctx = d.harness.ctx.clone();
-            let rec = craft::ui::runtime::focus::focused_rec(&ctx);
-            let id = format!("{:?}", ctx.memory(|m| m.focused()));
-            eprintln!(
-                "DIAG alt_click_isolates_already_selected_linked_clip_before_delete: after click stop (automatic, text, host, deletes, claims) {:?} focus tail {}",
-                rec.map(|r| (r.stop.automatic(), r.stop.text, r.stop.host, r.stop.keys.deletes, r.stop.keys.claims.len())),
-                &id[id.len().saturating_sub(80)..]
-            );
-        }
         d.key("Delete");
-        eprintln!(
-            "DIAG alt_click_isolates_already_selected_linked_clip_before_delete: audio {audio} status {:?} focused {:?} selection {:?}",
-            d.app().ui.status,
-            d.app().ui.focused,
-            d.app().session.state.selection
-        );
         let q = d.app().session.active_sequence().unwrap();
         assert!(q.find_item(selected).is_none());
         assert!(q.find_item(partner).is_some(), "Delete keeps the unselected linked partner");
