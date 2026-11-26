@@ -18,7 +18,7 @@ use craft::ui::InstallSpec;
 use craft::ui::fonts::{I18nScripts, UiFonts};
 use craft::ui::runtime::commands::{CommandInput, CommandSet as _, NavCommand};
 use craft::ui::runtime::env::{Scale, SystemReader, system_appearance};
-use craft::ui::runtime::focus::{EditSet, KeepKeys, KeyUse};
+use craft::ui::runtime::focus::{KeepKeys, KeyUse};
 use craft::ui::runtime::frame::{FrameInput, WindowInput};
 use craft::ui::runtime::keys::{Intent, with_window_intents};
 use craft::ui::shell::embed::{self, CloseDecision};
@@ -343,10 +343,11 @@ pub fn close_path(ctx: &Context, app: &mut FilmcraftApp) {
     embed::logic(ctx, || if crate::panels::save_prompts::intercept_quit(app, ctx) { CloseDecision::Hold } else { CloseDecision::Close });
 }
 
-/// Registers the app's own egui view `id`, drawn in this pass, as the window's document canvas. Tab and the edit
-/// chords stay in egui's input for it, as before the runtime. Call it each pass the view shows.
+/// Registers the app's own egui view `id`, drawn in this pass, as the window's document canvas. Tab stays in
+/// egui's input for it, as before the runtime. It lists no edit command: the app reads none of Undo, Select All or
+/// Delete from egui for its views, so those chords fire as commands. Call it each pass the view shows.
 pub fn host_canvas(ctx: &Context, id: Id) {
-    craft::ui::runtime::focus::host_canvas(ctx, id, KeyUse::CANVAS.with_keep(KeepKeys::Tab).with_edits(EditSet::ALL));
+    craft::ui::runtime::focus::host_canvas(ctx, id, KeyUse::CANVAS.with_keep(KeepKeys::Tab));
 }
 
 /// Whether Escape was pressed in this pass: in egui's input while one of the app's widgets has focus, else as the

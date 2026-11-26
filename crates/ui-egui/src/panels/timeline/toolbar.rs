@@ -63,7 +63,14 @@ fn mode_key(mode: ThumbnailMode) -> &'static str {
 /// and closes on a click outside or on a track-height action.
 pub(crate) fn settings(app: &mut FilmcraftApp, ui: &mut Ui, opener: &Response) {
     let sizes = TrackSizes::of(&Env::of(ui).tokens);
-    Popover::new(tl!("Timeline Display Settings"), Bind::kept()).opened_by(opener).show(ui, |ui, body| {
+    // `opened_by` hangs the popover from the button but never opens it: the button's click toggles the open flag the
+    // popover is bound to, and an outside press, Escape or a track-height action write it false.
+    let open_id = egui::Id::new("timeline.settings.open");
+    let mut open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
+    if opener.clicked() {
+        open = !open;
+    }
+    let _ = Popover::new(tl!("Timeline Display Settings"), Bind::bound(&mut open)).opened_by(opener).show(ui, |ui, body| {
         Stack::new().show(ui, |ui, _| {
             Checkbox::new(Bind::bound(&mut app.ui.timeline.show_thumbnails))
                 .label(tl!("Show Video Thumbnails"))
@@ -120,4 +127,8 @@ pub(crate) fn settings(app: &mut FilmcraftApp, ui: &mut Ui, opener: &Response) {
             }
         });
     });
+    if opener.clicked() {
+        eprintln!("DIAG the_timeline_settings_menu_stays_open_while_options_are_toggled: opener clicked, open now {open}");
+    }
+    ui.data_mut(|d| d.insert_temp(open_id, open));
 }

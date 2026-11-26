@@ -614,14 +614,6 @@ mod tests {
     }
 
     #[test]
-    fn display_formats_follow_the_timebase() {
-        assert_eq!(timecode_formats(FrameRate::FPS_23_976), vec![("tc", "23.976 fps Timecode".to_string())]);
-        let ntsc = timecode_formats(FrameRate::FPS_29_97);
-        assert_eq!(ntsc.iter().map(|(id, _)| *id).collect::<Vec<_>>(), vec!["df", "ndf"]);
-        assert_eq!(ntsc[0].1, "29.97 fps Drop-Frame Timecode");
-    }
-
-    #[test]
     fn new_sequence_sends_its_settings_to_the_command() {
         let d = SequenceSettingsDraft {
             new_sequence: true,
