@@ -341,8 +341,7 @@ impl FilmcraftApp {
             .wheel_selects_tabs(true);
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body).id_salt("filmcraft-dock-area"));
         child.set_clip_rect(body.intersect(ui.clip_rect()));
-        // One request per bring-forward: a later pass does not take the stacking back.
-        let focus = self.dock_focus.take();
+        let focus = self.dock_focus_pass;
         let mut panels = FilmPanels { app: self, open, active, seq_events: Vec::new() };
         let mut area = DockArea::new(DOCK_KEY, Bind::given(workspace), &specs, &mut panels, config);
         if let Some(panel) = maximized {

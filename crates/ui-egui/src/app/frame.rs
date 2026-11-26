@@ -66,6 +66,9 @@ impl FilmcraftApp {
         // Text to Speech panel selection and its repaint cadence are presentation state; they do
         // not poll a background queue.
         panels::tts::follow_selection(self);
+        // One request per bring-forward: this pass's dock runs all pass it, and a later pass does
+        // not take the stacking back.
+        self.dock_focus_pass = self.dock_focus.take();
         if self.ui.tts.pending.is_some() || self.ui.tts.download_job.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
