@@ -22,13 +22,7 @@ use crate::state::Tool;
 pub(crate) fn apply(app: &mut FilmcraftApp, ctx: &egui::Context, edits: Vec<TimelineEdit>) {
     app.tl.preview = app.tl.preview.next(app, &edits);
     for edit in &edits {
-        let before = app.session.state.selection.iter().map(|c| c.0).collect::<Vec<_>>();
         apply_one(app, ctx, edit);
-        let after = app.session.state.selection.iter().map(|c| c.0).collect::<Vec<_>>();
-        if before != after {
-            let text: String = format!("{edit:?}").chars().take(200).collect();
-            eprintln!("DIAG option_drag_preserves_an_already_selected_linked_group: selection {before:?} -> {after:?} by {text}");
-        }
     }
 }
 
@@ -161,19 +155,11 @@ fn clip(app: &mut FilmcraftApp, event: &EditEvent<ClipEdit>) {
     match event {
         // a running drag is previewed, not applied
         EditEvent::Begin { .. } | EditEvent::Update { .. } | EditEvent::Cancel { .. } => {
-            if matches!(event, EditEvent::Begin { .. } | EditEvent::Cancel { .. }) {
-                eprintln!(
-                    "DIAG option_drag_preserves_an_already_selected_linked_group: clip event begin={} selection={:?}",
-                    matches!(event, EditEvent::Begin { .. }),
-                    app.session.state.selection.iter().map(|c| c.0).collect::<Vec<_>>()
-                );
-            }
             return;
         }
         _ => {}
     }
     let Some(edit) = committed(event) else { return };
-    eprintln!("DIAG option_drag_preserves_an_already_selected_linked_group: committed clip edit {edit:?}");
     match edit {
         // carried: timeline-w11 review-1 #7 (`ClipEdit::Move { insert: bool, .. }`, timeline-w1 tl.T1): Move commits as an overwrite until it lands
         ClipEdit::Move { clips, delta, track_delta, new_track, copy, .. } => {
