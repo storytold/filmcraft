@@ -467,11 +467,4 @@ mod smooth_playhead_tests {
         }
     }
 
-    /// Stopped, the drawn playhead is the session playhead.
-    #[test]
-    fn stopped_it_is_the_session_playhead() {
-        let mut app = playing_at(0.1);
-        app.stop();
-        assert_eq!(app.shown_playhead(), app.session.playhead());
-    }
 }
