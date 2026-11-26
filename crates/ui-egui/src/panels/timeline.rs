@@ -160,6 +160,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     })
                     .split_marks(split)
                     .work_area_tooltip(tl!("Work Area Bar"))
+                    .gesture_bands(drops::move_bands(shared.tl.preview.new_tracks()))
                     .drops::<crate::drag::DragPayload>(drops::rule(shared))
                     .drops::<craft::ui::runtime::drag::OsFiles>(drops::files_rule(shared));
                 match tip {

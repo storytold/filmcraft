@@ -31,6 +31,8 @@ struct ClipGesture {
     deltas: Vec<(ClipId, Tick)>,
     slip: Option<Arc<Value>>,
     tip: Option<String>,
+    /// The clips of a move past the outer row, each as it would stand on the track it adds: kind, start, duration.
+    new_tracks: Vec<(ClipId, TrackKind, Tick, Tick)>,
 }
 
 /// What a running value-line drag shows.
@@ -99,6 +101,11 @@ impl Preview {
         next
     }
 
+    /// The clips of a running move past the outer row: each with the kind of track it adds, its start and duration.
+    pub(crate) fn new_tracks(&self) -> &[(ClipId, TrackKind, Tick, Tick)] {
+        &self.clip.new_tracks
+    }
+
     /// The text `next` stored as the tip of the running gesture.
     pub(crate) fn tip(&self) -> Option<String> {
         self.clip.tip.clone().or_else(|| self.line.as_ref().and_then(|l| l.tip.clone()))
@@ -162,8 +169,16 @@ impl ClipGesture {
         let mut g = ClipGesture { running: true, ..ClipGesture::default() };
         let Some(seq) = app.session.active_sequence() else { return g };
         match edit {
-            // a drop past the last track shows nothing here: the panel's drop band does
-            ClipEdit::Move { new_track: true, .. } => {}
+            // a drop past the last track shows the track it adds, in the panel's gesture bands
+            ClipEdit::Move { clips, delta, new_track: true, .. } => {
+                for c in clips.iter().map(|c| app_clip(*c)) {
+                    if let Some((tid, it)) = seq.find_item(c)
+                        && let Some(track) = seq.track(tid)
+                    {
+                        g.new_tracks.push((c, track.kind, (it.start + *delta).max(Tick::ZERO), it.duration));
+                    }
+                }
+            }
             ClipEdit::Move { clips, delta, track_delta, .. } => {
                 let clips: Vec<ClipId> = clips.iter().map(|c| app_clip(*c)).collect();
                 for c in &clips {
