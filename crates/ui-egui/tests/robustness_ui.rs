@@ -107,12 +107,14 @@ fn frame_worker_survives_a_panicking_job_and_keeps_rendering() {
     let mut d = Driver::demo();
     d.settle();
     // a frame server of its own over a pool that has opened nothing, so the first reads of media
-    // are the decodes that panic
+    // are the decodes that panic; the session shares that pool, or the app would replace the
+    // server as it does after a project opens
     let workers = 2usize;
     let faults = workers + 2;
     let services = Arc::new(PanicsOnRead { faults: AtomicU32::new(faults as u32), files: FsServices });
     let previews = d.harness.state().session.previews.clone();
     let pool = Arc::new(filmcraft_engine::media_pool::MediaPool::default());
+    d.harness.state_mut().session.media = pool.clone();
     d.harness.state_mut().frames = Arc::new(FrameServer::new(pool, services.clone(), previews, workers));
     let jobs = |st: &Value| st["jobs"].as_u64().unwrap_or(0);
     // Each new position needs a frame not rendered yet: the first jobs take the faults, later
@@ -149,6 +151,11 @@ fn frame_worker_survives_a_panicking_job_and_keeps_rendering() {
     assert_eq!(d.harness.state().frames.queue_len(), 0, "no job stuck in the queue");
 }
 
+/// The error `Prompt` is a dialog named by its title; its heading carries the same name.
+fn prompt_listed(d: &Driver) -> bool {
+    d.harness.query_all_by_label("FilmCraft hit an error").any(|node| node.accesskit_node().role() == egui::accesskit::Role::Dialog)
+}
+
 #[test]
 fn a_ui_panic_shows_an_error_window_and_the_app_keeps_running() {
     let _serial = serial();
@@ -158,12 +165,16 @@ fn a_ui_panic_shows_an_error_window_and_the_app_keeps_running() {
     assert!(d.harness.state().ui_error.is_some(), "the fault was recorded");
     // the session survived: commands still run and the error prompt is on screen
     d.ok("engine.execute", json!({"command": "playhead.set", "params": {"seconds": 2.0}}));
-    assert!(d.harness.query_by_label("FilmCraft hit an error").is_some(), "the prompt is listed");
-    // the prompt is drawn from `ui_error`, not listed on the window's dialog host: Continue is its keyed button
-    d.ok("ui.click", json!({"id": "error.dismiss"}));
+    assert!(prompt_listed(&d), "the prompt is listed");
+    // the prompt is drawn from `ui_error`, not listed on the window's dialog host: answer its Continue
+    d.harness
+        .query_all_by_label("Continue")
+        .find(|node| node.accesskit_node().role() == egui::accesskit::Role::Button)
+        .expect("the prompt's Continue")
+        .click();
     d.frames(3);
     assert!(d.harness.state().ui_error.is_none(), "Continue clears the error");
-    assert!(d.harness.query_by_label("FilmCraft hit an error").is_none(), "and the prompt is gone");
+    assert!(!prompt_listed(&d), "and the prompt is gone");
     // and the UI keeps drawing normally afterwards
     let els = d.ok("ui.elements", json!({"prefix": "timeline."}));
     assert!(els.as_array().is_some_and(|a| !a.is_empty()) || els.is_object(), "{els}");
