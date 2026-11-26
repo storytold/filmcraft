@@ -318,8 +318,9 @@ pub(crate) enum Panel {
 /// The rows of a Project panel's menu.
 #[allow(dead_code)] // P3(project-w4): pj.A2
 pub(crate) fn panel_rows(app: &FilmcraftApp, panel: Panel) -> Vec<craft_ui::menu::PanelRow> {
+    // owed by project-w4: pj.A2, neutral until project-w4 writes it
     let _ = (app, panel);
-    todo!("pj.A2")
+    Vec::new()
 }
 
 pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel) {

@@ -216,8 +216,9 @@ fn shown_view(saved: &crate::state::MonitorView, cinema: bool) -> crate::state::
 /// The Source panel's menu rows: `source.open {item}` per history entry, `source.close` and
 /// `source.closeAll`.
 pub fn source_panel_rows(app: &FilmcraftApp) -> Vec<craft_ui::menu::PanelRow> {
+    // owed by monitors-w10: mn.A3, neutral until monitors-w10 writes it
     let _ = app;
-    todo!("mn.A3")
+    Vec::new()
 }
 
 /// The In/Out draft in progress on a monitor.

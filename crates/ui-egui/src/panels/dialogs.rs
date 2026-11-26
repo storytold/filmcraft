@@ -7,8 +7,7 @@ use crate::{Dialog, FilmcraftApp};
 /// it inside a dialog the host runs.
 #[allow(dead_code)] // P3(dialogs-w3): dg.A1
 pub(crate) fn host(ctx: &egui::Context) -> craft_ui::shell::WindowDialogs {
-    let _ = ctx;
-    todo!("dg.A1")
+    craft_ui::shell::WindowDialogs::of(ctx, &craft::ui::runtime::env::WindowKey::main())
 }
 
 /// The dialogs that take a `Ui`: About, Shortcuts, Settings and the failed-link notice.

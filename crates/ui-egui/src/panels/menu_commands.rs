@@ -23,14 +23,16 @@ pub struct Extras {
 
 /// Route a menu command that opens a dialog; with `dialogs` false no picker opens.
 pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Value, dialogs: bool) -> Option<Result<Value, String>> {
+    // owed by dialogs-w5: dg.A4, neutral until dialogs-w5 writes it
     let _ = (app, ctx, id, params, dialogs);
-    todo!("dg.A4")
+    None
 }
 
 /// The check mark of a menu command, when it has one.
 pub(crate) fn checked(app: &FilmcraftApp, id: &str) -> Option<bool> {
+    // owed by dialogs-w5: dg.A4, neutral until dialogs-w5 writes it
     let _ = (app, id);
-    todo!("dg.A4")
+    None
 }
 
 /// Whether the software renderer is in use.

@@ -231,8 +231,9 @@ impl TrackActionData {
 /// The voice-over record action of `track`.
 #[allow(dead_code)] // P3(audio-w11): au.A35
 pub(crate) fn track_action(app: &FilmcraftApp, track: TrackId) -> Option<TrackActionData> {
+    // owed by audio-w11: au.A35, neutral until audio-w11 writes it
     let _ = (app, track);
-    todo!("au.A35")
+    None
 }
 
 /// Runs the reported action `action` of `track`.
@@ -245,15 +246,15 @@ pub(crate) fn on_action(app: &mut FilmcraftApp, ctx: &egui::Context, track: Trac
 /// Every frame: the countdown and the punch-out stop.
 #[allow(dead_code)] // P3(audio-w12): au.A32
 pub(crate) fn step(app: &mut FilmcraftApp) {
+    // owed by audio-w12: au.A32, neutral until audio-w12 writes it
     let _ = app;
-    todo!("au.A32")
 }
 
 /// The countdown overlay over the Program monitor.
 #[allow(dead_code)] // P3(audio-w12): au.A32
 pub(crate) fn overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    // owed by audio-w12: au.A32, neutral until audio-w12 writes it
     let _ = (app, ui);
-    todo!("au.A32")
 }
 
 /// Every frame: the settings dialog, the countdown overlay, and the punch-out + post-roll stop.

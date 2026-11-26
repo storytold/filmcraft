@@ -13,8 +13,8 @@ pub(crate) const INPUT_METER: u64 = u64::MAX - 1;
 /// Sources, ballistics, the input meter, scrub-as-live and the meters hold, once per frame.
 #[allow(dead_code)] // P3(audio-w8): au.A29
 pub(crate) fn step(app: &mut FilmcraftApp, dt: f32) {
+    // owed by audio-w8: au.A29, neutral until audio-w8 writes it
     let _ = (app, dt);
-    todo!("au.A29")
 }
 
 /// The levels of strip `strip`; `INPUT_METER` is the voice-over input.

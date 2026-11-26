@@ -46,8 +46,8 @@ fn quick_file(app: &FilmcraftApp, path: &str, seq_name: &str, ext: &str) -> Opti
 /// The Quick Export popover keyed `quickExport`, opened from `opener`.
 #[allow(dead_code)] // P3(export-w5): ex.A6
 pub fn quick_export(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui::Response) {
+    // owed by export-w5: ex.A6, neutral until export-w5 writes it
     let _ = (app, ui, opener);
-    todo!("ex.A6")
 }
 
 /// The Quick Export popup under the header button at `anchor`.

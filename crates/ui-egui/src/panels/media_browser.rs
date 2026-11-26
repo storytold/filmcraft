@@ -119,8 +119,9 @@ fn exec(app: &mut FilmcraftApp, ctx: &egui::Context, cmd: &str, p: Value) -> Opt
 /// The Media Browser panel's menu rows.
 #[allow(dead_code)] // P3(project-w7): pj.A5
 pub(crate) fn panel_rows(app: &FilmcraftApp) -> Vec<craft_ui::menu::PanelRow> {
+    // owed by project-w7: pj.A5, neutral until project-w7 writes it
     let _ = app;
-    todo!("pj.A5")
+    Vec::new()
 }
 
 pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {

@@ -108,7 +108,8 @@ fn history_icon_rect(row: Rect) -> Rect {
 /// The History panel's menu rows: `history.deleteRedoable` and `history.clear`.
 #[allow(dead_code)] // P3(panels-w9): pn.A4
 pub(crate) fn history_panel_rows() -> Vec<craft_ui::menu::PanelRow> {
-    todo!("pn.A4")
+    // owed by panels-w9: pn.A4, neutral until panels-w9 writes it
+    Vec::new()
 }
 
 pub fn history(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {

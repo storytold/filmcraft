@@ -36,8 +36,9 @@ pub(crate) struct SavePrompt {
 /// [`intercept_quit`]).
 #[allow(dead_code)] // P3(dialogs-w10): dg.A5
 pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
+    // owed by dialogs-w10: dg.A5, neutral until dialogs-w10 writes it
     let _ = (app, ctx, id, params);
-    todo!("dg.A5")
+    None
 }
 
 /// Asks to save before opening `path`; `None` when nothing needs saving.
@@ -50,8 +51,9 @@ pub(crate) fn ask_before_open(app: &mut FilmcraftApp, ctx: &egui::Context, path:
 /// Asks to save before quitting; true when the quit waits for the answer.
 #[allow(dead_code)] // P3(dialogs-w10): dg.A5
 pub(crate) fn intercept_quit(app: &mut FilmcraftApp, ctx: &egui::Context) -> bool {
+    // owed by dialogs-w10: dg.A5, neutral until dialogs-w10 writes it
     let _ = (app, ctx);
-    todo!("dg.A5")
+    false
 }
 
 /// Takes the prompt's answer once per pass.

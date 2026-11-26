@@ -258,8 +258,9 @@ pub(crate) fn set_meter_input_only(app: &mut FilmcraftApp, params: &Value) -> Re
 /// The mixer panel's menu rows.
 #[allow(dead_code)] // P3(audio-w7): au.A28
 pub(crate) fn panel_rows(app: &FilmcraftApp) -> Vec<craft_ui::menu::PanelRow> {
+    // owed by audio-w7: au.A28, neutral until audio-w7 writes it
     let _ = app;
-    todo!("au.A28")
+    Vec::new()
 }
 
 pub(crate) fn track_mixer(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
