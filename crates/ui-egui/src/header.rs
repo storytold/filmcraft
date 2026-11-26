@@ -8,7 +8,7 @@ use craft::behavior::{DisplayOrder, IconId, ItemSource, SelectionChange};
 use craft::menu::MenuBarUi;
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::contract::{BodyCx, CollectionEvent, Props as _, Show as _, ShowCollection as _, clicked};
-use craft::ui::patterns::dock::{SwitcherKind, WorkspaceSwitcher};
+use craft::ui::patterns::dock::{SwitcherActions, SwitcherKind, WorkspaceSwitcher};
 use craft::ui::runtime::commands::CommandRef;
 use craft::ui::shell::{Title, TitleBar};
 use craft::ui::style::Variant;
@@ -107,6 +107,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
             let rows: Vec<CommandRef> = WORKSPACE_ACTIONS.iter().map(|action| CommandRef::new(format!("window.workspace.{action}"))).collect();
             let switched = WorkspaceSwitcher::new(&app.workspaces)
                 .kind(SwitcherKind::Caps)
+                // The header's list shows Reset, Save Changes, Save as New and Edit under the names.
+                .actions(SwitcherActions::Inline)
                 .commands(rows)
                 .automation_keys("header.workspaceName", "header.workspaces")
                 .show(ui)
