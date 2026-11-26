@@ -163,6 +163,21 @@ fn binding(keys: &str, panel: Option<&str>) -> Option<Binding> {
     })
 }
 
+/// Off macOS the Control and Command keys are the same key. The built-in tables are written for
+/// macOS, so a default on the Mac Control key (`⌃9`) can land on the same key as a Command default
+/// (`⌘9`) in the same scope: the Command one wins and the Control one is left out there (that
+/// command has no default key on that platform). macOS keeps both.
+fn drop_control_collisions(defs: &mut [CommandDef], platform: Platform) {
+    if platform.is_mac() {
+        return;
+    }
+    let taken: Vec<(Option<String>, Trigger)> =
+        defs.iter().flat_map(|d| d.defaults.iter()).filter(|b| !b.trigger.chord.mods.ctrl).map(|b| (panel_of(b), b.trigger.effective(platform))).collect();
+    for d in defs.iter_mut() {
+        d.defaults.retain(|b| !(b.trigger.chord.mods.ctrl && taken.iter().any(|(sc, t)| *sc == panel_of(b) && *t == b.trigger.effective(platform))));
+    }
+}
+
 /// The panel a binding is for; `None` is application-wide.
 fn panel_of(b: &Binding) -> Option<String> {
     b.scope.as_ref().filter(|s| !s.is_app()).map(|s| s.as_str().to_string())
@@ -593,7 +608,8 @@ impl Shortcuts {
         for row in base.iter().chain(audit.iter()) {
             by_id.entry(row.0.as_str()).or_default().push(row);
         }
-        self.commands()
+        let mut defs: Vec<CommandDef> = self
+            .commands()
             .into_iter()
             .map(|c| {
                 let path = if c.menu.is_empty() { vec![c.category.clone()] } else { c.menu.clone() };
@@ -607,7 +623,9 @@ impl Shortcuts {
                 }
                 def
             })
-            .collect()
+            .collect();
+        drop_control_collisions(&mut defs, platform);
+        defs
     }
 
     // ---------------------------------------------------------------- files
