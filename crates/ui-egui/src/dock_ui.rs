@@ -67,7 +67,7 @@ impl PanelSpecs<PanelKind> for FilmSpecs {
             PanelKind::Program | PanelKind::Source | PanelKind::ReferenceMonitor | PanelKind::LumetriScopes => WindowKind::Document,
             _ => WindowKind::Tool,
         };
-        PanelSpec::new(title).window_kind(kind).allow_native(true)
+        PanelSpec::new(title).window_kind(kind).allow_native(true).host_body()
     }
 }
 
@@ -473,12 +473,6 @@ impl DockPanels<PanelKind> for FilmPanels<'_> {
     fn body(&mut self, panel: &PanelKind, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
         crate::framework::app_style(ui);
         let rect = ui.max_rect();
-        // The dock area also measures a group in an invisible sizing pass of the same frame. The
-        // body fills its frame either way; only the shown pass draws the panel and acts on input.
-        if ui.is_sizing_pass() {
-            ui.allocate_rect(rect, Sense::hover());
-            return;
-        }
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt(("panel", panel.id())));
         child.set_clip_rect(rect.intersect(ui.clip_rect()));
         // The Timeline is FilmCraft's document view: Tab stays in egui for it; the edit chords run as commands.
