@@ -349,7 +349,12 @@ impl FilmcraftApp {
             area = area.maximized(panel);
         }
         if let Some(panel) = focus {
-            eprintln!("DIAG narration_selection_reveals_covered_floating_tts_once_without_editing_the_project: area.focus({panel:?})");
+            if std::thread::current()
+                .name()
+                .is_some_and(|name| name.ends_with("narration_selection_reveals_covered_floating_tts_once_without_editing_the_project"))
+            {
+                eprintln!("DIAG narration_selection_reveals_covered_floating_tts_once_without_editing_the_project: area.focus({panel:?})");
+            }
             area = area.focus(panel);
         }
         let output = area.show(&mut child);
@@ -401,7 +406,9 @@ impl FilmcraftApp {
                 self.dock_focus = focus;
             }
         }
-        if !seq_events.is_empty() {
+        if !seq_events.is_empty()
+            && std::thread::current().name().is_some_and(|name| name.ends_with("clicking_the_timeline_brings_the_program_monitor_to_the_front"))
+        {
             eprintln!("DIAG clicking_the_timeline_brings_the_program_monitor_to_the_front: seq_events={seq_events:?}");
         }
         // A press on a sequence tab is no press on the group's body: the Timeline takes the focus.
