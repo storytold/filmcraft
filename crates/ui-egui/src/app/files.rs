@@ -1,14 +1,79 @@
-use super::{EXPORT_SAVE_DIALOGS, FileDialog, FilmcraftApp, Value, json, panels};
+use craft_host::{FileHandle, PickRequest, Picked};
+
+use super::{EXPORT_SAVE_DIALOGS, FilmcraftApp, Value, json, panels};
+
+/// The paths of an answer that names paths, as the engine's commands take them.
+fn picked_paths(picked: &Picked) -> Vec<String> {
+    match picked {
+        Picked::Paths(paths) => paths.iter().map(|p| p.to_string_lossy().into_owned()).collect(),
+        Picked::Saved { path, .. } => vec![path.to_string_lossy().into_owned()],
+        _ => Vec::new(),
+    }
+}
+
+/// A continuation's result: an error goes to the status line, a value is dropped.
+fn report(app: &mut FilmcraftApp, result: Result<Value, String>) {
+    if let Err(e) = result {
+        app.ui.status = e;
+    }
+}
+
+/// Forwards browser-held files through the window intake, so they reach import as dropped files do.
+fn forward_handles(app: &mut FilmcraftApp, handles: Vec<FileHandle>) {
+    let files = handles
+        .into_iter()
+        .map(|handle| craft::platform::open::DroppedFile { path: None, name: handle.name.clone(), bytes: None, handle: Some(handle) })
+        .collect();
+    match &app.intake {
+        Some(sender) => sender.dropped(files),
+        None => app.ui.status = tl!("Files can't be imported here").into(),
+    }
+}
+
+/// File ▸ Import: imports the picked files into `bin` (the shown Project bin without one).
+fn import_picked(app: &mut FilmcraftApp, picked: Picked, bin: Option<Value>) {
+    if let Picked::Handles(handles) = picked {
+        return forward_handles(app, handles);
+    }
+    let paths = picked_paths(&picked);
+    if paths.is_empty() {
+        return;
+    }
+    let bin = bin.unwrap_or_else(|| json!(app.import_bin().0));
+    let r = app.session.execute("file.import", json!({"paths": paths, "bin": bin})).map_err(|e| e.to_string());
+    if let Ok(v) = &r {
+        if let Some(errs) = v.get("errors").and_then(Value::as_array)
+            && !errs.is_empty()
+        {
+            app.ui.status = errs.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; ");
+        } else if let Some(presets) = v.get("presets").and_then(Value::as_array)
+            && !presets.is_empty()
+        {
+            if !app.ui.expanded_fx.contains(&"Presets".to_string()) {
+                app.ui.expanded_fx.push("Presets".to_string());
+            }
+            app.ui.status = tlf!("Imported {n} preset(s)", n = presets.len());
+        }
+    }
+    report(app, r);
+}
+
+/// Runs `command` with the first picked path as `path`, sending an error to the status line.
+fn run_on_first(app: &mut FilmcraftApp, picked: &Picked, command: &str) {
+    let Some(path) = picked_paths(picked).into_iter().next() else { return };
+    let r = app.session.execute(command, json!({"path": path})).map_err(|e| e.to_string());
+    report(app, r);
+}
 
 impl FilmcraftApp {
     // ---------------------------------------------------------------- files
 
     /// Destination of imports started from the currently shown Project panel view.
     pub fn import_bin(&self) -> filmcraft_project::BinId {
-        panels::project::view_of(self, panels::project::shown_inst(self)).bin
+        panels::project::import_bin(self)
     }
 
-    pub fn file_dialog(&mut self, id: &str, params: &Value) -> Result<Value, String> {
+    pub fn file_dialog(&mut self, ctx: &egui::Context, id: &str, params: &Value) -> Result<Value, String> {
         match id {
             "file.import" => {
                 let exts: Vec<&str> = filmcraft_media::VIDEO_EXTENSIONS
@@ -19,72 +84,54 @@ impl FilmcraftApp {
                     .copied()
                     .collect();
                 let bin = params.get("bin").cloned();
-                self.pick(FileDialog::open_files(&exts), move |app, paths| {
-                    if paths.is_empty() {
-                        return Ok(Value::Null);
-                    }
-                    let bin = bin.unwrap_or_else(|| json!(app.import_bin().0));
-                    let r = app.session.execute("file.import", json!({"paths": paths, "bin": bin})).map_err(|e| e.to_string());
-                    if let Ok(v) = &r {
-                        if let Some(errs) = v.get("errors").and_then(Value::as_array)
-                            && !errs.is_empty()
-                        {
-                            app.ui.status = errs.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; ");
-                        } else if let Some(presets) = v.get("presets").and_then(Value::as_array)
-                            && !presets.is_empty()
-                        {
-                            if !app.ui.expanded_fx.contains(&"Presets".to_string()) {
-                                app.ui.expanded_fx.push("Presets".to_string());
-                            }
-                            app.ui.status = tlf!("Imported {n} preset(s)", n = presets.len());
-                        }
-                    }
-                    r
-                })
+                let request = PickRequest::open_many("import").filter(tl!("Media"), &exts).by_reference();
+                self.pick(request, move |app, picked| import_picked(app, picked, bin))
             }
             // File ▸ Import with Image Sequence: choose the first numbered still
-            "file.importImageSequence" => self.pick(FileDialog::open_files(filmcraft_media::STILL_EXTENSIONS), |app, paths| {
-                let Some(path) = paths.into_iter().next() else { return Ok(Value::Null) };
-                let r = app.session.execute("file.importImageSequence", json!({"path": path})).map_err(|e| e.to_string());
-                if let Err(e) = &r {
-                    app.ui.status = e.clone();
-                }
-                r
-            }),
+            "file.importImageSequence" => {
+                let request = PickRequest::open("import").filter(tl!("Media"), filmcraft_media::STILL_EXTENSIONS);
+                self.pick(request, |app, picked| run_on_first(app, &picked, "file.importImageSequence"))
+            }
             "file.saveAs" | "file.save" | "file.saveCopy" => {
                 let suggested =
                     if id == "file.saveCopy" { format!("{} copy.fcproj", self.session.project.name) } else { format!("{}.fcproj", self.session.project.name) };
                 let cmd = if id == "file.saveCopy" { "file.saveCopy" } else { "file.saveAs" };
-                self.pick(FileDialog::SaveProject { name: suggested }, move |app, paths| {
-                    let Some(path) = paths.into_iter().next() else { return Ok(Value::Null) };
+                let request =
+                    PickRequest::save("project").filter(tl!("FilmCraft Project"), &["fcproj"]).file_name(suggested).suggested_extension("fcproj").save_as(true);
+                self.pick(request, move |app, picked| {
+                    let Some(path) = picked_paths(&picked).into_iter().next() else { return };
                     let r = app.session.execute(cmd, json!({"path": path})).map_err(|e| e.to_string());
                     match &r {
                         Ok(_) => crate::menus::saved_status(app, cmd, &path),
                         Err(e) => app.ui.status = e.clone(),
                     }
-                    r
+                    report(app, r);
                 })
             }
-            "file.open" => self.pick(FileDialog::OpenProject, |app, paths| {
-                let Some(path) = paths.into_iter().next() else { return Ok(Value::Null) };
-                if let Some(asked) = crate::panels::clip_dialogs::ask_before_open(app, &path) {
-                    return asked;
-                }
-                app.session.execute("file.open", json!({"path": path})).map_err(|e| e.to_string())
-            }),
+            "file.open" => {
+                // where the system's type database lacks `.fcproj`, "All files" keeps saved projects reachable
+                let request = PickRequest::open("project").filter(tl!("FilmCraft Project"), &["fcproj"]).filter(tl!("All files"), &["*"]);
+                let ctx = ctx.clone();
+                self.pick(request, move |app, picked| {
+                    let Some(path) = picked_paths(&picked).into_iter().next() else { return };
+                    let r = match panels::dialogs::ask_before_open(app, &ctx, &path, false) {
+                        Some(asked) => asked,
+                        None => app.session.execute("file.open", json!({"path": path})).map_err(|e| e.to_string()),
+                    };
+                    report(app, r);
+                })
+            }
             "graphics.newFromFile" => {
                 let exts: Vec<&str> = filmcraft_media::STILL_EXTENSIONS.iter().chain(filmcraft_media::VIDEO_EXTENSIONS).copied().collect();
-                self.pick(FileDialog::open_files(&exts), |app, paths| {
-                    let Some(path) = paths.into_iter().next() else { return Ok(Value::Null) };
-                    app.session.execute("graphics.newFromFile", json!({"path": path})).map_err(|e| e.to_string())
-                })
+                let request = PickRequest::open("import").filter(tl!("Media"), &exts);
+                self.pick(request, |app, picked| run_on_first(app, &picked, "graphics.newFromFile"))
             }
-            "captions.import" => self.pick(FileDialog::open_files(&["srt", "vtt", "scc", "mcc", "stl", "ttml", "dfxp", "xml"]), |app, paths| {
-                let Some(path) = paths.into_iter().next() else { return Ok(Value::Null) };
-                app.session.execute("captions.import", json!({"path": path})).map_err(|e| e.to_string())
-            }),
+            "captions.import" => {
+                let request = PickRequest::open("captions").filter(tl!("Captions"), &["srt", "vtt", "scc", "mcc", "stl", "ttml", "dfxp", "xml"]);
+                self.pick(request, |app, picked| run_on_first(app, &picked, "captions.import"))
+            }
             _ => match EXPORT_SAVE_DIALOGS.iter().find(|(c, ..)| *c == id) {
-                Some(&(_, filter, ext)) => self.export_save_dialog(id, filter, ext, params),
+                Some(&(_, filter, ext)) => self.export_save_dialog(ctx, id, filter, ext, params),
                 None => Err(format!("no dialog for {id}")),
             },
         }
@@ -92,9 +139,10 @@ impl FilmcraftApp {
 
     /// File ▸ Export ▸ EDL…, Final Cut Pro XML… etc. from the menus (#382): ask where to save, then
     /// run the command with that `path` and the rest of `params`.
-    fn export_save_dialog(&mut self, id: &str, filter: &str, ext: &str, params: &Value) -> Result<Value, String> {
+    fn export_save_dialog(&mut self, ctx: &egui::Context, id: &str, filter: &str, ext: &str, params: &Value) -> Result<Value, String> {
         filmcraft_engine::find_command(id).map_or(Ok(()), |c| (c.enabled)(&self.session))?;
-        if !FileDialog::save_as(filter, &[ext], "").available(&self.hooks) {
+        let can_ask = craft_host::Host::try_of_ctx(ctx).is_some_and(|host| host.files().can_pick() || host.files().browser_saves());
+        if !can_ask {
             return Err("no save dialog available: run the command with a `path`".into());
         }
         // Timelines are named after the sequence; a selection must not suggest the open project's file.
@@ -106,17 +154,16 @@ impl FilmcraftApp {
         };
         let stem: String = stem.chars().map(|c| if matches!(c, '/' | '\\') || c.is_control() { '-' } else { c }).collect();
         let stem = if stem.trim().is_empty() { "Untitled".to_string() } else { stem };
-        let mut p = params.as_object().cloned().unwrap_or_default();
-        let id = id.to_string();
-        self.pick(FileDialog::save_as(filter, &[ext], &format!("{stem}.{ext}")), move |app, paths| {
-            let Some(path) = paths.into_iter().next() else { return Ok(Value::Null) };
-            p.insert("path".into(), json!(path));
-            let r = app.session.execute(&id, Value::Object(p)).map_err(|e| e.to_string());
-            app.ui.status = match &r {
-                Ok(_) => tlf!("Exported {path}", path),
-                Err(e) => e.clone(),
+        // PLAN: assumed `filmcraft_engine::export_bytes(&Session, id: &str, params: &Value) -> Result<Vec<u8>, String>`, the content the path-taking export command writes (its owner adds it, shell-w10 ruling)
+        let bytes = filmcraft_engine::export_bytes(&self.session, id, params)?;
+        let request = PickRequest::save("export").filter(crate::i18n::t(filter), &[ext]).file_name(format!("{stem}.{ext}")).suggested_extension(ext);
+        self.save_bytes(request, bytes, move |app, picked| {
+            let path = match picked {
+                Picked::Saved { path, .. } => path.to_string_lossy().into_owned(),
+                Picked::Downloaded(name) => name,
+                _ => return,
             };
-            r
+            app.ui.status = tlf!("Exported {path}", path);
         })
     }
 }

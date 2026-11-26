@@ -53,9 +53,7 @@ Chinese, German, Russian, French, Indonesian, Korean, Italian, Czech, Polish, Sw
 the whole interface; Ukrainian covers the core menus). The language is stored in the engine's `general.interfaceLanguage` preference,
 restored on startup, and also available in Settings > General.
 Its default, System Language (`system`), follows the operating system: the first of the user's
-preferred languages that the interface has (the host supplies them through
-`HostHooks::system_languages`: `sys-locale` on the desktop, `navigator.languages` on the web),
-otherwise English.
+preferred languages that the interface has (`I18n::system_lang`), otherwise English.
 The `app.language.*` UI commands and `prefs.set` reach it through the control channel.
 Japanese requires a craft-fonts build or a suitable installed font.
 
@@ -136,10 +134,10 @@ separately. Focus and input-ownership regressions cover document/playhead preser
 
 Compact monitor layouts separate the current and duration timecodes from zoom, resolution and
 settings. Source video/audio drag choices retain their existing placement behavior. Transport
-buttons use `widgets::toolbar_fit::fit_toolbar`; commands beyond the available width remain available
-through More, including their selected state and Source/Program routing. A scrolling fallback
-retains all commands if even More cannot fit. `monitor_geometry` checks the painted readouts,
-control bounds, overflow actions and Source drag payloads across monitor widths and themes.
+buttons use the framework overflow (the bar's "More" item); commands beyond the available width
+remain available through More, including their selected state and Source/Program routing. The
+framework `TransportBar` trial `a_narrow_transport_moves_its_last_buttons_into_more_and_a_more_row_presses_them`
+covers the fold-out, and `source_drag_ui` covers Source drag payloads.
 
 ## Marker properties
 
@@ -171,11 +169,10 @@ Red/Rose, Orange/Mango, Cyan/Teal and Pink/Magenta resolve to the same presets. 
 (including white, black, pink, and gray) override a marker's preset. Preset color filters
 leave custom markers visible. Selecting a preset clears the override, preserving the author. The preset colors also follow Settings → Labels in both views.
 
-The opaque sRGB editor lives in `widgets::color_picker`, independently of marker models,
-dialogs and project commands. Callers provide a `ColorDraft`, automation registry and id
-prefix. Its HSV conversion operates on sRGB channels; using linear-light saturation would
-make the center too white. Color Grading's grading wheels remain separate: they edit grading
-offsets. Existing effect/graphics pickers retain their alpha/float/color-space semantics.
+The opaque sRGB editor is the framework `ColorPicker` with the `SystemPanel` row, independently
+of marker models, dialogs and project commands. Callers provide a `ColorDraft` built from
+`app.color_panel` and an id prefix. Color Grading's grading wheels remain separate: they edit
+grading offsets. Existing effect/graphics pickers retain their alpha/float/color-space semantics.
 
 The same author and hex values are available to Source marker commands. Existing markers
 have an empty author; FilmCraft never infers authorship from the operating-system account.
