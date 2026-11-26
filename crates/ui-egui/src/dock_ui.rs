@@ -356,6 +356,7 @@ impl FilmcraftApp {
             eprintln!("DIAG a_tab_dragged_past_its_neighbours_changes_places_with_them: events={seq_events:?}");
         }
         self.dock_specs = specs;
+        self.dock_id = Some(output.response.id);
         self.dock_windows = output.windows;
         if output.float_space.is_some() {
             self.dock_float_space = output.float_space;

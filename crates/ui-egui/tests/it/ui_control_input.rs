@@ -2,7 +2,7 @@
 //! the control-only modes.
 
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     mpsc::{Sender, channel},
 };
 
@@ -151,7 +151,6 @@ fn drag_steps_above_limit_are_rejected() {
 /// the two-step least a smaller count is raised to.
 #[test]
 fn valid_drag_steps_preserve_defaults_endpoints_and_release() {
-    crate::support::diag_rerun_log("valid_drag_steps_preserve_defaults_endpoints_and_release");
     let (from, to) = (pos2(300.0, 200.0), pos2(380.0, 240.0));
     let mut moved_through = Vec::new();
     for (steps, at_most) in [(None, 12), (Some(Value::Null), 12), (Some(json!(1)), 2)] {
@@ -162,21 +161,22 @@ fn valid_drag_steps_preserve_defaults_endpoints_and_release() {
         }
         let (request, reply) = ControlRequest::new("ui.drag", params);
         d.tx.send(request).unwrap();
-        // what each frame saw: pressed, released, where the pointer was
-        let mut seen = Vec::new();
+        // Observe the pass that receives each event, including a pass followed by a layout rerun.
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let observed = Arc::clone(&seen);
+        d.h.ctx.on_begin_pass(
+            "control drag input",
+            Arc::new(move |ui| {
+                ui.ctx().input(|input| {
+                    if input.events.iter().any(|event| matches!(event, egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. })) {
+                        observed.lock().unwrap().push((input.pointer.primary_pressed(), input.pointer.primary_released(), input.pointer.latest_pos()));
+                    }
+                });
+            }),
+        );
         let mut answered = false;
         for _ in 0..60 {
             d.frames(1, false);
-            seen.push(d.h.ctx.input(|input| (input.pointer.primary_pressed(), input.pointer.primary_released(), input.pointer.latest_pos())));
-            eprintln!(
-                "DIAG valid_drag_steps_preserve_defaults_endpoints_and_release: steps {steps:?} frame {} pass {} saw {:?} down {} idle {} passes {}",
-                d.h.ctx.cumulative_frame_nr(),
-                d.h.ctx.cumulative_pass_nr(),
-                seen.last(),
-                d.h.ctx.input(|input| input.pointer.primary_down()),
-                craft::ui::runtime::windows::WindowHost::of(&d.h.ctx).injected_idle(),
-                d.h.output().platform_output.num_completed_passes
-            );
             if let Ok(result) = reply.try_recv() {
                 assert_eq!(result["ok"], true, "{result}");
                 answered = true;
@@ -184,6 +184,7 @@ fn valid_drag_steps_preserve_defaults_endpoints_and_release() {
             }
         }
         assert!(answered, "the drag was answered (steps {steps:?})");
+        let seen = seen.lock().unwrap();
         let press = seen.iter().position(|s| s.0).expect("the drag pressed");
         let release = seen.iter().position(|s| s.1).expect("the drag released");
         assert!(press < release, "the press comes before the release (steps {steps:?})");

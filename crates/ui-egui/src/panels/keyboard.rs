@@ -260,8 +260,7 @@ pub(crate) fn toggle_maximize(app: &mut FilmcraftApp, p: PanelKind) -> Value {
 /// The visible panel under the pointer, from the dock's own hit query: the window holding the pointer answers with
 /// the panel of the group on its top layer there.
 fn panel_under_pointer(app: &FilmcraftApp, ctx: &egui::Context) -> Option<PanelKind> {
-    // PLAN: assumed `crate::dock_ui::DOCK_KEY: &str`, the key `DockArea::new` takes (shell-w11 exposes it).
-    let dock = egui::Id::new(crate::dock_ui::DOCK_KEY);
+    let dock = app.dock_id?;
     let viewports = std::iter::once(egui::ViewportId::ROOT).chain(app.dock_windows.iter().map(|(_, viewport)| *viewport));
     let at = viewports.into_iter().find_map(|viewport| ctx.input_for(viewport, |i| i.pointer.latest_pos()))?;
     DockTargets::<PanelKind>::panel_at(ctx, dock, at)
