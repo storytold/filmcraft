@@ -7,20 +7,17 @@
 //! registers its timeline and monitors as the window's canvas with [`host_canvas`], which keeps Tab and the edit
 //! chords in egui for it.
 
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, OnceLock};
 
 #[cfg(not(target_arch = "wasm32"))]
 use craft_host::target::Backend;
 use craft_host::target::ShellInfo;
 use craft_host::{AppInfo, Host};
 use craft_keymap::Overrides;
-use craft_theme::Mode;
 use craft_ui::InstallSpec;
 use craft_ui::fonts::{I18nScripts, UiFonts};
 use craft_ui::runtime::commands::{CommandInput, CommandSet as _, NavCommand};
-#[cfg(not(target_arch = "wasm32"))]
-use craft_ui::runtime::env::SystemReader;
-use craft_ui::runtime::env::{RootEnv, Scale};
+use craft_ui::runtime::env::{Scale, SystemReader, system_appearance};
 use craft_ui::runtime::focus::{EditSet, KeepKeys, KeyUse};
 use craft_ui::runtime::frame::{FrameInput, WindowInput};
 use craft_ui::runtime::keys::{Intent, with_window_intents};
@@ -30,21 +27,34 @@ use craft_window::system::SystemWindows;
 use craft_window::system::{NoWindows, WindowSystem};
 use egui::{Context, Id, Key, Modifiers, Ui};
 
-use crate::FilmcraftApp;
-
-/// The app's name and version for the runtime's dialogs and the dock's words. FilmCraft's own catalogs are not
-/// craft-i18n's, so the host carries none and the framework's words are English.
-static HOST: LazyLock<Arc<Host>> =
-    LazyLock::new(|| Arc::new(Host::builder(AppInfo { id: "filmcraft", name: "FilmCraft", version: env!("CARGO_PKG_VERSION") }).build()));
+use crate::{FilmcraftApp, appearance, links, menus};
 
 /// F6 and Shift+F6 stay keys of the app's own shortcut table (the keyboard editor offers them), so the runtime's
-/// pane moves are unbound. One `Arc` for the app's life: the runtime rebuilds its keymap when the `Arc` changes.
-static OVERRIDES: LazyLock<Arc<Overrides>> = LazyLock::new(|| {
+/// pane moves are unbound. The app registers them with its shortcuts, which fold them into the overrides they hand
+/// the runtime.
+pub(crate) fn fixed_overrides() -> Overrides {
     let mut overrides = Overrides::new();
     overrides.insert(NavCommand::NextPane.id(), Vec::new());
     overrides.insert(NavCommand::PreviousPane.id(), Vec::new());
-    Arc::new(overrides)
-});
+    overrides
+}
+
+/// Installs the app's host (its name and version for the runtime's dialogs and the dock's words, and `files`) on
+/// `ctx` unless the context has one. FilmCraft's own catalogs are not craft-i18n's, so the host carries none and the
+/// framework's words are English.
+fn install_host(ctx: &Context, files: Arc<dyn craft_host::Files>) {
+    if Host::try_of_ctx(ctx).is_none() {
+        Host::builder(AppInfo { id: "filmcraft", name: "FilmCraft", version: env!("CARGO_PKG_VERSION") }).files(files).install(ctx);
+    }
+}
+
+/// Installs the runtime from `spec`; a context that has it already keeps it.
+fn install_runtime(ctx: &Context, spec: InstallSpec) {
+    match embed::install(ctx, spec, &UiFonts::new(&I18nScripts)) {
+        Ok(_) | Err(craft_ui::InstallError::AlreadyInstalled) => {}
+        Err(error) => log::warn!("the UI runtime could not be installed: {error}"),
+    }
+}
 
 /// The file and clipboard services a window is handed: on the desktop, the web and in harnesses.
 pub struct HostServices {
@@ -70,10 +80,12 @@ impl HostServices {
 /// its first logic pass. Call it once from the app creator.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn install(ctx: &Context, app_id: &str, services: HostServices) -> Result<(), craft_ui::InstallError> {
-    let _ = services; // P3(shell-w7): pf.A2
+    let HostServices { files, clipboard } = services;
+    install_host(ctx, files);
     let wake = ctx.clone();
     let spec = InstallSpec::new(ShellInfo::default().backend(Backend::from_env()), Arc::new(SystemWindows))
         .system(SystemReader::start(move || wake.request_repaint()))
+        .clipboard(clipboard)
         .app_id(app_id);
     embed::install(ctx, spec, &UiFonts::new(&I18nScripts)).map(drop)
 }
@@ -81,31 +93,53 @@ pub fn install(ctx: &Context, app_id: &str, services: HostServices) -> Result<()
 /// Installs the runtime on the web page's context, with the files and clipboard of the browser.
 #[cfg(target_arch = "wasm32")]
 pub fn install_web(ctx: &Context, services: HostServices) {
-    let _ = (ctx, services);
-    todo!("pf.A3")
+    let HostServices { files, clipboard } = services;
+    install_host(ctx, files);
+    let wake = ctx.clone();
+    let mut spec = InstallSpec::new(ShellInfo::default(), Arc::new(NoWindows))
+        .system(SystemReader::start(move || wake.request_repaint()))
+        .clipboard(clipboard);
+    // the page holds a dropped file by reference until import resolves it
+    spec.drops_by_reference = true;
+    install_runtime(ctx, spec);
 }
 
 /// Installs the runtime with no window services: the web shell, and every test harness that runs the app's UI.
 /// A context that has the runtime already keeps it.
 pub fn install_headless(ctx: &Context) {
-    install_headless_with(ctx, Arc::new(NoWindows), HostServices::headless()); // P3(shell-w7): pf.A4
+    install_headless_with(ctx, Arc::new(NoWindows), HostServices::headless());
 }
 
 /// The one start of the global font catalog, with `filmcraft_text`'s bundled faces added (pf.A4).
-#[allow(dead_code)] // P3(shell-w7): pf.A4
 pub fn start_font_catalog(fonts: craft::font_catalog::app::AppFonts) -> &'static Arc<craft::font_catalog::Catalog> {
-    let _ = fonts;
-    todo!("pf.A4")
+    static STARTED: OnceLock<&'static Arc<craft::font_catalog::Catalog>> = OnceLock::new();
+    STARTED.get_or_init(|| {
+        let catalog = craft::font_catalog::app::start(fonts);
+        let limits = craft::font_catalog::Limits::default();
+        for face in [
+            filmcraft_text::fonts::INTER_REGULAR,
+            filmcraft_text::fonts::INTER_MEDIUM,
+            filmcraft_text::fonts::INTER_SEMIBOLD,
+            filmcraft_text::fonts::INTER_BOLD,
+            filmcraft_text::fonts::INTER_ITALIC,
+            filmcraft_text::fonts::JETBRAINS_MONO_REGULAR,
+            filmcraft_text::fonts::NOTO_SERIF_REGULAR,
+        ] {
+            if let Err(error) = catalog.add_bytes(face.to_vec(), craft::font_catalog::Source::Bundled, &limits) {
+                log::warn!("a bundled font face was not added to the catalog: {error}");
+            }
+        }
+        catalog
+    })
 }
 
 /// [`install_headless`] with the window system `system`: a harness that scripts the OS (the desktop pointer of a drag
 /// that crosses into a panel's own OS window) installs a `craft_window::system::FakeSystem`.
 pub fn install_headless_with(ctx: &Context, system: Arc<dyn WindowSystem>, services: HostServices) {
-    let _ = services; // P3(shell-w7): pf.A4
-    match embed::install(ctx, InstallSpec::new(ShellInfo::default(), system), &UiFonts::new(&I18nScripts)) {
-        Ok(_) | Err(craft_ui::InstallError::AlreadyInstalled) => {}
-        Err(error) => log::warn!("the UI runtime could not be installed: {error}"),
-    }
+    let HostServices { files, clipboard } = services;
+    start_font_catalog(craft::font_catalog::app::AppFonts::default());
+    install_host(ctx, files);
+    install_runtime(ctx, InstallSpec::new(ShellInfo::default(), system).clipboard(clipboard));
 }
 
 /// From `raw_input_hook`, before each frame: the app's theme mode and interface scale, its host and the bindings it
@@ -114,11 +148,31 @@ pub fn install_headless_with(ctx: &Context, system: Arc<dyn WindowSystem>, servi
 /// `--control-input-only` the runtime drops the window system's input of the OS windows it hosts (a floated panel);
 /// the app's `raw_input_hook` drops the main window's.
 pub fn before_input(ctx: &Context, app: &mut FilmcraftApp) {
-    let mode = if app.ui.dark { Mode::Dark } else { Mode::Light };
-    let root = RootEnv::new().mode(mode).scale(Scale::new(ctx.zoom_factor()));
-    let window_input = if app.control_input_only { WindowInput::Dropped } else { WindowInput::Live };
-    embed::before_input(ctx, |_output| {
-        FrameInput::new(root).commands(CommandInput::new().overrides(Arc::clone(&OVERRIDES))).host(Arc::clone(&HOST)).window_input(window_input)
+    let host = Host::try_of_ctx(ctx);
+    let system = system_appearance(ctx);
+    embed::before_input(ctx, |output| {
+        app.fired.extend(output.fired);
+        links::drain_open_requests(app, ctx, output.opened, output.open_failures);
+        let mut commands = CommandInput::new();
+        match menus::catalog(app) {
+            Ok(catalog) => commands = commands.catalog(catalog),
+            Err(error) => app.ui.status = error.to_string(),
+        }
+        let states = menus::command_states(app);
+        if *app.command_states != states {
+            app.command_states.edit(|held| *held = states);
+        }
+        let commands = commands.states(&app.command_states).overrides(app.session.shortcuts.overrides_for_current()).paste_reads_clipboard(true);
+        // PLAN: assumed appearance::root_env(selection, system, highlight: &str) chains the accent (shell-w16 finding 2)
+        let root = appearance::root_env(app.theme.accepted(), &system, &app.session.prefs.appearance.highlight_color).scale(Scale::new(ctx.zoom_factor()));
+        let mut input = FrameInput::new(root).commands(commands);
+        if let Some(host) = host {
+            input = input.host(host);
+        }
+        if app.control_input_only {
+            input = input.window_input(WindowInput::Dropped);
+        }
+        input
     });
 }
 
@@ -200,6 +254,55 @@ pub fn folded_ctrl_wheels(ctx: &Context, events: &[egui::Event]) -> Vec<egui::Ev
         .unwrap_or_default()
 }
 
+/// What the wheel and the trackpad did this frame.
+pub(crate) struct WheelInput {
+    /// Scroll in points (wheel lines and pages converted), positive = content moves right / down.
+    pub(crate) delta: egui::Vec2,
+    /// Pinch factor (1 = none).
+    pub(crate) pinch: f32,
+    /// A command or Ctrl modifier came with a wheel event.
+    pub(crate) command: bool,
+    /// An Alt modifier came with a wheel event.
+    pub(crate) alt: bool,
+    /// A Shift modifier came with a wheel event.
+    pub(crate) shift: bool,
+}
+
+// PLAN: callers of `wheel_input` move to `crate::framework::wheel_input` (timeline-w11 `interact.rs`, timeline-w9 `timeline.rs:50`, shell-w12 `dock.rs`, monitors-w11 `monitor_view.rs`)
+/// The wheel events of this frame, read from the events themselves: egui turns Cmd + wheel into a
+/// zoom and Shift + wheel into a sideways scroll before anyone asks, and the Timeline has its own
+/// meaning for both. The modifiers are those of the events (a script's wheel carries its own).
+pub(crate) fn wheel_input(ctx: &Context) -> WheelInput {
+    // Off macOS the runtime folds a smooth Ctrl+wheel into a zoom event; those zooms are read as the
+    // Ctrl+wheel they were ([`folded_ctrl_wheels`]).
+    let zoomed = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Zoom(_))).then(|| i.events.clone()));
+    let folded = zoomed.map(|events| folded_ctrl_wheels(ctx, &events)).unwrap_or_default();
+    ctx.input(|i| {
+        let mut w = WheelInput { delta: egui::Vec2::ZERO, pinch: 1.0, command: false, alt: false, shift: false };
+        for e in i.events.iter().chain(&folded) {
+            match e {
+                egui::Event::MouseWheel { unit, delta, modifiers, .. } => {
+                    let points = match unit {
+                        egui::MouseWheelUnit::Point => 1.0,
+                        egui::MouseWheelUnit::Line => 40.0,
+                        egui::MouseWheelUnit::Page => 400.0,
+                    };
+                    if delta.x.is_finite() && delta.y.is_finite() {
+                        w.delta += *delta * points;
+                    }
+                    w.command |= modifiers.command || modifiers.mac_cmd || modifiers.ctrl;
+                    w.alt |= modifiers.alt;
+                    w.shift |= modifiers.shift;
+                }
+                egui::Event::Zoom(_) if !folded.is_empty() => {}
+                egui::Event::Zoom(z) if z.is_finite() && *z > 0.0 => w.pinch *= *z,
+                _ => {}
+            }
+        }
+        w
+    })
+}
+
 fn raw_escape_id() -> Id {
     Id::unique("filmcraft-raw-escape")
 }
@@ -239,7 +342,7 @@ pub fn before_ui(ctx: &Context, frame: &eframe::Frame) {
 /// Last in `logic`: the root window's close path. Quitting with unsaved changes asks to save them first, and the
 /// window stays open while the question shows.
 pub fn close_path(ctx: &Context, app: &mut FilmcraftApp) {
-    embed::logic(ctx, || if crate::panels::clip_dialogs::intercept_quit(app) { CloseDecision::Hold } else { CloseDecision::Close });
+    embed::logic(ctx, || if crate::panels::save_prompts::intercept_quit(app, ctx) { CloseDecision::Hold } else { CloseDecision::Close });
 }
 
 /// Registers the app's own egui view `id`, drawn in this pass, as the window's document canvas. Tab and the edit
@@ -307,7 +410,7 @@ pub fn take_window_cancel(ctx: &Context) -> bool {
 /// stop of its own too (`Stop::automatic`, with a pointer control's keys): such a widget reads its keys from egui, so
 /// it has the keyboard whatever keys that stop names (the Program monitor's text layer editor takes the arrows, Home
 /// and Enter; the Project search field its Undo).
-pub fn keyboard_taken(ctx: &Context) -> bool {
+fn keyboard_taken(ctx: &Context) -> bool {
     if !ctx.memory(|memory| memory.focused().is_some()) {
         return false;
     }

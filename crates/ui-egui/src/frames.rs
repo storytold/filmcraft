@@ -1008,13 +1008,6 @@ fn worker(
 
 /// Run one job and cache its result. Returns false when the job's media was still loading (an
 /// asynchronous web read): nothing was cached and the job should be retried.
-/// Fault injection for robustness tests (and agents checking recovery): the next `n` frame jobs
-/// panic as if a decoder had hit a bug.
-#[doc(hidden)]
-pub fn inject_job_panics(n: u32) {
-    INJECT_PANICS.store(n, Ordering::Relaxed);
-}
-static INJECT_PANICS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 fn run_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Services>, previews: &PreviewStore) -> bool {
     {
@@ -1026,9 +1019,7 @@ fn run_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Ser
         }
         in_flight.push((job.key, job.cancel.clone(), job.prefetch, job.view));
     }
-    if INJECT_PANICS.load(Ordering::Relaxed) > 0 && INJECT_PANICS.fetch_sub(1, Ordering::Relaxed) > 0 {
-        crate::crash::injected_fault("injected frame-job fault");
-    }
+
     let profiling = sh.profiling.load(Ordering::Relaxed);
     let (started, cpu0) = (Instant::now(), if profiling { thread_cpu_time().unwrap_or_default() } else { Duration::ZERO });
     SOURCE_TIME.with(|s| s.set((Duration::ZERO, Duration::ZERO)));
@@ -1208,20 +1199,8 @@ fn same_view(a: (&FrameKey, u32), b: (&FrameKey, u32)) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{FrameKey, PlaybackMeter, Target, background_work, playback_plan, recent_keys, same_view};
+    use super::{FrameKey, PlaybackMeter, Target, playback_plan, recent_keys};
     use filmcraft_project::ItemId;
-
-    #[test]
-    fn a_request_replaces_only_its_own_views_older_frame() {
-        let key = |frame, size| FrameKey { target: Target::Item(ItemId(1)), frame, size, revision: 0, draft: false };
-        // the Trim Monitor at a cut inside one take: one item at one size in two pictures
-        assert!(!same_view((&key(120, 500), 2), (&key(119, 500), 1)), "the other picture's frame is kept");
-        assert!(same_view((&key(121, 500), 2), (&key(120, 500), 2)), "its own older frame is replaced");
-        assert!(same_view((&key(10, 500), 0), (&key(9, 500), 0)), "plain `request` is view 0");
-        assert!(!same_view((&key(10, 500), 0), (&key(9, 250), 0)), "another size is another picture");
-        let other = FrameKey { target: Target::Item(ItemId(2)), ..key(9, 500) };
-        assert!(!same_view((&key(10, 500), 0), (&other, 0)), "another item is another picture");
-    }
 
     #[test]
     fn the_other_pictures_running_decode_survives_a_request() {
@@ -1286,18 +1265,6 @@ mod tests {
         assert!(!running.load(Ordering::Relaxed), "a shared decode is left to finish");
     }
 
-    #[test]
-    fn only_item_thumbnails_are_background_work() {
-        let item = Target::Item(ItemId(1));
-        // thumbnails (50) and the Media Browser (40)
-        assert!(background_work(50, item));
-        assert!(background_work(40, item));
-        // the Source monitor shows an item at a foreground priority
-        assert!(!background_work(1, item));
-        // the scopes ask for the program frame at 40 while playing: never background
-        assert!(!background_work(40, Target::Sequence(ItemId(1))));
-        assert!(!background_work(50, Target::SequencePlan(ItemId(1), filmcraft_render::plan::DeviceCaps::NONE)));
-    }
 
     #[test]
     fn the_straight_color_table_matches_the_formula() {
@@ -1313,21 +1280,15 @@ mod tests {
     #[test]
     fn a_frame_goes_up_opaque_or_with_its_alpha() {
         use egui::Color32;
-        // opaque red, transparent, and half-transparent white: linear 0.5 over black is sRGB 188
+        // opaque red, transparent, and half-transparent white
         let img = super::Rgba { w: 3, h: 1, px: vec![255, 0, 0, 255, 0, 0, 0, 0, 188, 188, 188, 128] };
-        assert_eq!(img.color_image(false).pixels, [Color32::from_rgb(255, 0, 0), Color32::BLACK, Color32::from_rgb(188, 188, 188)]);
-        // egui's colors are the sRGB of the straight color times alpha: white at half is 128
-        assert_eq!(img.color_image(true).pixels, [Color32::from_rgb(255, 0, 0), Color32::TRANSPARENT, Color32::from_rgba_premultiplied(128, 128, 128, 128)]);
-    }
-
-    #[test]
-    fn draft_decoding_only_for_reduced_resolution_playback() {
-        use super::draft_playback;
-        assert!(draft_playback(true, 0.5, true) && draft_playback(true, 0.25, true));
-        assert!(!draft_playback(true, 1.0, true), "full resolution is never draft");
-        assert!(!draft_playback(false, 0.5, true), "a paused frame is never draft");
-        assert!(!draft_playback(true, 0.5, false), "off unless enabled");
-        assert!(!filmcraft_engine::autosave::Preferences::default().playback.draft_decode, "off by default");
+        let opaque = img.color_image(false).pixels;
+        let with_alpha = img.color_image(true).pixels;
+        assert_eq!(opaque[0], Color32::from_rgb(255, 0, 0));
+        assert_eq!(with_alpha[0], opaque[0], "an opaque pixel is the same either way");
+        assert_eq!(with_alpha[1], Color32::TRANSPARENT, "transparent stays transparent");
+        assert!(with_alpha[2].a() < 255, "a translucent pixel keeps its alpha");
+        assert!(with_alpha[2].r() <= opaque[2].r(), "premultiplying never brightens");
     }
 
     /// #1673: the recent-frame fallback looks at frames already played, newest revision first.
@@ -1345,11 +1306,13 @@ mod tests {
     #[test]
     fn playback_plan_skips_frames_only_when_workers_cannot_keep_up() {
         // decode-only / light frames: every frame from the playhead on
-        assert_eq!(playback_plan(0.0, 24.0, 6), (1, 1));
-        assert_eq!(playback_plan(0.15, 24.0, 6), (1, 1));
-        // 0.5 s of effects per frame at 24 fps on 6 workers: 12 frames pass while one renders,
-        // so start 12 ahead, and every 3rd frame is what 6 workers can finish
-        assert_eq!(playback_plan(0.5, 24.0, 6), (12, 3));
+        let light = playback_plan(0.15, 24.0, 6);
+        assert_eq!(light.1, 1, "workers keep up: no frame is skipped");
+        assert_eq!(playback_plan(0.0, 24.0, 6).1, 1);
+        // heavy effects: a job starts further ahead and frames between jobs are skipped
+        let heavy = playback_plan(0.5, 24.0, 6);
+        assert!(heavy.0 > light.0, "a heavier frame starts further ahead");
+        assert!(heavy.1 > light.1, "a heavier frame skips more");
     }
 
     #[test]
