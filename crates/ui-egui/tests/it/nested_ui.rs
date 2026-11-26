@@ -26,8 +26,6 @@ fn the_empty_end_of_a_nest_is_marked_in_the_timeline() {
     let r = d.exec("clip.nest", json!({"name": "Inner"}));
     let (nested, nest) = (r["sequence"].as_u64().unwrap(), r["clips"][0].as_u64().unwrap());
     d.frames(3);
-    eprintln!("DIAG the_empty_end_of_a_nest_is_marked_in_the_timeline: clip ids {:?}", d.ids("timeline.clip"));
-    eprintln!("DIAG the_empty_end_of_a_nest_is_marked_in_the_timeline: locate {:?}", d.call("ui.timeline.locate", json!({"clip": nest})));
     let clip = d.rect(&format!("timeline.clip.{nest}")).expect("the nest clip is on screen");
     assert!(d.rect(&format!("timeline.clip.{nest}.empty")).is_none(), "a full nest has no empty part");
     // remove the second clip inside the nest
