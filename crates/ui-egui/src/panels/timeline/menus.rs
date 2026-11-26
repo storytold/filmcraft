@@ -56,7 +56,10 @@ pub fn request(app: &mut FilmcraftApp, edit: &TimelineEdit) {
             let Some(menu) = context_target(app, track, target.as_ref()) else { return };
             (menu, *anchor, *pointer)
         }
-        TimelineEdit::RulerMenu { anchor, pointer, .. } => (MenuTarget::Ruler, *anchor, *pointer),
+        TimelineEdit::RulerMenu { anchor, pointer, .. } => {
+            eprintln!("DIAG mark_selection_in_the_ruler_menu_marks_the_selected_clips: ruler menu asked anchor={anchor:?} pointer={pointer:?}");
+            (MenuTarget::Ruler, *anchor, *pointer)
+        }
         TimelineEdit::MarkerMenu { marker, anchor, pointer, .. } => {
             let marker = MarkerId(marker.0);
             let Some(start) = app.session.active_sequence().and_then(|q| q.markers.iter().find(|m| m.id == marker)).map(|m| m.start) else { return };
