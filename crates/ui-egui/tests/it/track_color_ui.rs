@@ -25,6 +25,7 @@ fn the_track_header_strip_sets_a_colour_label() {
     let mut d = Driver::demo();
     assert_eq!(label(&mut d, "video", 0), json!(null));
     let ids = d.ids("timeline.track.");
+    eprintln!("DIAG the_track_header_strip_sets_a_colour_label: timeline ids {:?}", d.ids("timeline"));
     for id in ["timeline.track.V1.color", "timeline.track.A1.color"] {
         assert!(ids.iter().any(|i| i == id), "{id} missing from {ids:?}");
     }
