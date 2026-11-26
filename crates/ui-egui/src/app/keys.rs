@@ -34,9 +34,6 @@ impl FilmcraftApp {
         // The framework's Edit ▸ Delete (bound to Delete and Backspace) is the app's Clear; the engine has no
         // `edit.delete`.
         let id = if fired.command.id == "edit.delete" { "edit.clear".to_string() } else { fired.command.id.clone() };
-        if id.starts_with("edit.") {
-            eprintln!("DIAG new_keys_work_in_the_app: run_fired {id}");
-        }
         let pasted = fired.pasted.take();
         let mut params = if fired.command.params.is_null() { json!({}) } else { fired.command.params.clone() };
         if fired.source == FireSource::Key && self.apply_key_rules(ctx, &id, fired.phase, &mut params) {
