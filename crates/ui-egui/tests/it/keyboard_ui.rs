@@ -104,12 +104,6 @@ fn new_keys_work_in_the_app() {
     let rate = d.app().session.sequence_rate();
     assert_eq!(start_of(&mut d), start + rate.tick_of(1).0);
     d.key("Cmd+Z");
-    eprintln!(
-        "DIAG new_keys_work_in_the_app: status {:?} focused {:?} history {}",
-        d.app().ui.status,
-        d.app().ui.focused,
-        d.exec("history.list", json!({}))
-    );
     assert_eq!(start_of(&mut d), start, "undo puts the clip back");
 
     // Shift+` maximizes the focused frame, again restores it
@@ -159,14 +153,6 @@ fn maximize_under_cursor_ignores_native_window_rects() {
     d.frames(4);
     let elements = d.ok("ui.elements", json!({"prefix": "panel."}));
     let elements = elements.as_array().unwrap();
-    eprintln!(
-        "DIAG maximize_under_cursor_ignores_native_window_rects: {:?}",
-        elements
-            .iter()
-            .filter(|e| !e["window"].is_null() || e["id"].as_str().is_some_and(|i| i.contains("Info")))
-            .map(|e| (e["id"].clone(), e["window"].clone(), e["rect"].clone()))
-            .collect::<Vec<_>>()
-    );
     let rect = |e: &Value| {
         let r: Vec<f32> = e["rect"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap() as f32).collect();
         egui::Rect::from_min_size(egui::pos2(r[0], r[1]), egui::vec2(r[2], r[3]))
@@ -214,13 +200,8 @@ fn audio_track_mixer_keys_open_show_hide_and_toggle_meter_input_only() {
     d.focus("Timeline");
     let dialog = |d: &mut Driver| !d.ok("ui.elements", json!({"prefix": "mixer.showHide.A1"})).as_array().unwrap().is_empty();
     assert!(!dialog(&mut d));
-    let invoked = d.ok("ui.menu.invoke", json!({"id": "mixer.showHideTracks"}));
+    d.ok("ui.menu.invoke", json!({"id": "mixer.showHideTracks"}));
     d.frames(2);
-    eprintln!(
-        "DIAG audio_track_mixer_keys_open_show_hide_and_toggle_meter_input_only: invoked {invoked} ids {:?} focused {:?}",
-        d.ids("mixer.").into_iter().take(20).collect::<Vec<_>>(),
-        d.app().ui.focused
-    );
     assert!(dialog(&mut d), "mixer.showHideTracks opens the dialog");
     assert_eq!(d.app().ui.focused, filmcraft_ui_egui::dock::PanelKind::AudioTrackMixer);
     d.ok("ui.click", json!({"id": "mixer.showHide.ok"}));
@@ -301,12 +282,6 @@ fn delete_key_clears_the_selected_timeline_clip() {
     d.key("D");
     assert!(d.app().session.state.selection.iter().any(|c| c.0 == clip), "D selects the clip under the playhead");
     d.key("Delete");
-    eprintln!(
-        "DIAG delete_key_clears_the_selected_timeline_clip: focused {:?} selection {:?} status {:?}",
-        d.app().ui.focused,
-        d.app().session.state.selection,
-        d.app().ui.status
-    );
     assert!(!items(&mut d).iter().any(|i| i["clip"].as_u64() == Some(clip)), "Delete removed the selected clip");
     d.key("Cmd+Z");
     assert!(items(&mut d).iter().any(|i| i["clip"].as_u64() == Some(clip)), "and undo brings it back");
