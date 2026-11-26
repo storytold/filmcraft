@@ -127,8 +127,5 @@ pub(crate) fn settings(app: &mut FilmcraftApp, ui: &mut Ui, opener: &Response) {
             }
         });
     });
-    if opener.clicked() {
-        eprintln!("DIAG the_timeline_settings_menu_stays_open_while_options_are_toggled: opener clicked, open now {open}");
-    }
     ui.data_mut(|d| d.insert_temp(open_id, open));
 }
