@@ -16,6 +16,8 @@ pub mod essential_sound;
 pub mod events;
 pub mod export_mode;
 pub mod eyedropper;
+// owed by dialogs-w3: panels::file_dialogs (panels/dialogs.rs, clip_mismatch.rs); remove when its readers migrate
+pub mod file_dialogs;
 pub mod frame_export;
 pub mod graphics;
 pub mod graphics_templates;
@@ -184,6 +186,8 @@ pub mod custom_colors;
 pub mod marker_menu;
 pub mod marker_properties;
 pub mod source_drag;
+// owed by monitors-w10: panels::source_range (panels/monitor.rs); remove when its readers migrate
+pub mod source_range;
 
 pub mod markers_panel;
 pub mod palette_manager;

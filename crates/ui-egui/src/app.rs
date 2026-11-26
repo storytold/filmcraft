@@ -8,6 +8,8 @@ mod control;
 mod files;
 mod frame;
 mod gpu;
+// owed by graphics-w4, graphics-w5: the IME methods of FilmcraftApp (panels/graphics/overlay.rs, ime.rs, text_edit.rs); remove when its readers migrate
+mod ime;
 mod input;
 mod keys;
 mod playback;

@@ -45,8 +45,20 @@ macro_rules! tlf {
 }
 
 pub mod appearance;
+// owed by audio-w8, widgets-w6, dialogs-w3 (via crate::credits): automation::Registry; remove when its readers migrate
+pub mod automation;
+// owed by dialogs-w3, project-w8: crate::brand (the wordmark); remove when its readers migrate
+pub mod brand;
+// owed by widgets-w5, effects-w15: crate::calc; remove when its readers migrate
+pub mod calc;
+// owed by panels-w7 and the readers of crate::theme: crate::rtl and crate::theme install its fonts; remove when its readers migrate
+mod cjk;
 pub mod control;
 pub mod control_holds;
+// owed by platform-w7: filmcraft_ui_egui::crash (apps/filmcraft/src/main.rs); remove when its readers migrate
+pub mod crash;
+// owed by dialogs-w3: crate::credits (the Credits dialog); remove when its readers migrate
+pub mod credits;
 pub mod dock;
 mod dock_ui;
 mod drag;
@@ -60,6 +72,12 @@ pub mod framework;
 pub mod graphics_notice;
 pub mod header;
 pub mod i18n;
+// owed by audio-w7, audio-w8, audio-w10, audio-w11, dialogs-w3, dialogs-w5, effects-w9, effects-w12, effects-w13, effects-w14, export-w4, graphics-w4, monitors-w10, monitors-w12, monitors-w15, monitors-w16, panels-w7, panels-w9, project-w4, project-w7, project-w8, widgets-w5: crate::icons; remove when its readers migrate
+pub mod icons;
+// owed by graphics-w5: crate::ime_composer (panels/graphics/ime.rs, text_edit.rs); remove when its readers migrate
+pub mod ime_composer;
+// owed by graphics-w5, platform-w7, platform-w9, graphics-w6: crate::ime_reset and install_ime_reset_callbacks; remove when its readers migrate
+mod ime_reset;
 pub mod jobs;
 pub mod links;
 pub mod menu_model;
@@ -71,11 +89,15 @@ pub mod panels;
 pub mod perf;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod play_ahead;
+// owed by panels-w7: crate::rtl (panels/text.rs); remove when its readers migrate
+mod rtl;
 pub mod scrub;
 pub mod sequence_tabs;
 mod shuttle;
 pub mod source_playback;
 pub mod state;
+// owed by audio-w7, audio-w8, audio-w9, audio-w10, audio-w11, dialogs-w3, dialogs-w5, dialogs-w7, effects-w9, effects-w12, effects-w13, effects-w14, effects-w15, export-w3, graphics-w2, graphics-w3, graphics-w4, monitors-w10, monitors-w11, monitors-w14, monitors-w15, monitors-w16, panels-w7, panels-w9, project-w4, project-w7, project-w8, widgets-w5: crate::theme; remove when its readers migrate
+pub mod theme;
 pub mod updates_ui;
 mod value_edit;
 pub mod widgets;
@@ -103,7 +125,14 @@ mod hooks;
 use audio::shuttle_mix_rate;
 pub use audio::{AUDIO_RETRY_S, AUDIO_STALL_S, playback_mix};
 pub use gpu::gpu_compositor_unsupported;
+// owed by platform-w7: filmcraft_ui_egui::software_rasterizer (apps/filmcraft/src/graphics.rs); remove when its readers migrate
+pub use gpu::software_rasterizer;
 pub use hooks::{AudioDevices, AudioOut};
+// owed by platform-w7, platform-w9, platform-w10, widgets-w6, dialogs-w7: HostHooks, ClipboardMedia, RelinkHint, SystemThemeFn; remove when its readers migrate
+pub use hooks::{ClipboardMedia, HostHooks, RelinkHint, SystemThemeFn};
+
+// owed by platform-w7, platform-w9, graphics-w6: install_ime_reset_callbacks; remove when its readers migrate
+pub use ime_reset::install_ime_reset_callbacks;
 
 pub(crate) use native_dialogs::EXPORT_SAVE_DIALOGS;
 
