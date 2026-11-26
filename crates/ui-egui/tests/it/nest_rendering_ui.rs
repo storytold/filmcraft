@@ -14,8 +14,8 @@ impl Driver {
         let t0 = std::time::Instant::now();
         while t0.elapsed().as_secs() < 120 {
             self.frames(1);
-            let got = self.app().tl.peak_maps.lock().unwrap().get(&(ItemId(item), 0)).cloned(); // P3(timeline-w18): tl.A1
-            if let Some(p) = got.filter(|p| ready(p)) {
+            let got = self.app().tl.peaks.get((ItemId(item), 0));
+            if let Some(p) = got.filter(|p| ready(p.as_slice())) {
                 return p.to_vec();
             }
             std::thread::sleep(std::time::Duration::from_millis(10));

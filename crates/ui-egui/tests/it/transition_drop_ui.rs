@@ -78,7 +78,7 @@ fn transition_drag_snaps_to_start_center_and_end_at_cut_and_commits_that_span() 
                 (preview.rect[0] - expected_left).abs() < 1.0 && (preview.rect[2] - (expected_right - expected_left)).abs() < 1.0,
                 "{kind:?} {align}: preview {:?}, cut {clip_rect:?}, planned {planned:?}, pps {}",
                 preview.rect,
-                h.state().ui.timeline.pps
+                h.state().ui.timeline.time.points_per_second
             );
             assert_eq!(planned.duration, dur);
             // the plan honours the alignment: End at Cut ends on the cut, Start at Cut begins on it

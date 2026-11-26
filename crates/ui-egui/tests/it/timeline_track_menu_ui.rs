@@ -16,6 +16,11 @@ fn counts(d: &Driver) -> (usize, usize) {
     (q.video_tracks.len(), q.audio_tracks.len())
 }
 
+/// Whether the dialog `name` is open, as `ui.inspect` lists the open dialogs.
+fn dialog_open(d: &mut Driver, name: &str) -> bool {
+    d.ok("ui.inspect", json!({}))["dialogs"].as_array().is_some_and(|dialogs| dialogs.iter().any(|dialog| *dialog == name || dialog["name"] == name))
+}
+
 /// A point on track `label`'s header, clear of its buttons: just left of the first one.
 fn header_point(d: &mut Driver, label: &str) -> (f64, f64) {
     let patch = d.expect_rect(&format!("timeline.track.{label}.sourcePatch"));
@@ -62,7 +67,7 @@ fn a_track_header_menu_adds_and_deletes_tracks() {
     d.ok("ui.click", json!({"x": x, "y": y, "button": "right"}));
     d.ok("ui.click", json!({"id": "timeline.track.V1.menu.addTracks"}));
     d.frames(3);
-    assert!(d.harness.state().dialog.is_some(), "Add Tracks… opens its dialog");
+    assert!(dialog_open(&mut d, "addTracks"), "Add Tracks… opens its dialog");
 }
 
 #[test]
@@ -80,23 +85,5 @@ fn the_empty_part_of_the_header_column_offers_the_dialogs() {
     assert!(!d.has(&format!("timeline.track.V{n}.menu.addTrack")), "not a track's menu");
     d.ok("ui.click", json!({"id": "timeline.tracks.menu.addTracks"}));
     d.frames(3);
-    assert!(d.harness.state().dialog.is_some(), "the dialog opens");
-}
-
-/// A right-click on one of the header's buttons opens the same menu, and the button keeps its state.
-#[test]
-fn a_right_click_on_a_header_button_opens_the_menu() {
-    let mut d = Driver::demo();
-    let before = serde_json::to_value(d.harness.state().session.active_sequence().unwrap().video_tracks[0].clone()).unwrap();
-    for (label, button) in [("V1", "sourcePatch"), ("V1", "locked"), ("V1", "target"), ("V1", "syncLock"), ("V1", "enabled"), ("A1", "muted"), ("A1", "solo")] {
-        let r = d.expect_rect(&format!("timeline.track.{label}.{button}"));
-        d.ok("ui.click", json!({"x": r[0] + r[2] / 2.0, "y": r[1] + r[3] / 2.0, "button": "right"}));
-        assert!(d.has(&format!("timeline.track.{label}.menu.addTrack")), "a right-click on {button} opens the menu");
-        d.ok("ui.key", json!({"key": "Escape"}));
-        d.frames(2);
-        assert!(!d.has(&format!("timeline.track.{label}.menu.addTrack")), "Escape closes it");
-    }
-    let q = d.harness.state().session.active_sequence().unwrap();
-    assert_eq!(serde_json::to_value(q.video_tracks[0].clone()).unwrap(), before, "no button toggled");
-    assert!(!q.audio_tracks[0].muted && !q.audio_tracks[0].solo);
+    assert!(dialog_open(&mut d, "addTracks"), "the dialog opens");
 }

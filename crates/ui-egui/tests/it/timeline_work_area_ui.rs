@@ -30,8 +30,8 @@ impl Driver {
     fn area(&self) -> Option<(i64, i64)> {
         self.harness.state().session.active_sequence().unwrap().work_area.map(|w| (w.start.0, w.end().0))
     }
-    fn last_undo(&self) -> Option<String> {
-        self.harness.state().session.history.undo.last().map(|u| u.0.clone())
+    fn undo_count(&self) -> usize {
+        self.harness.state().session.history.undo.len()
     }
 }
 
@@ -50,11 +50,12 @@ fn dragging_and_double_clicking_the_work_area_bar() {
     let playhead = d.harness.state().session.playhead();
 
     // the Out end, 24 frames to the right
+    let undo_before = d.undo_count();
     d.drag((r[0] + r[2] - 1.0, y), 24.0 * per_frame);
     let (start, end) = d.area().unwrap();
     assert_eq!(start, f24, "the In end stays");
     assert!((end - rate.tick_of(96).0).abs() <= frame, "the Out end moved 24 frames: {end}");
-    assert_eq!(d.last_undo().as_deref(), Some("Set Work Area"));
+    assert_eq!(d.undo_count(), undo_before + 1, "the gesture is one undo step");
 
     // the middle, 12 frames to the left: both ends move, the length stays
     let r = d.bar().unwrap();

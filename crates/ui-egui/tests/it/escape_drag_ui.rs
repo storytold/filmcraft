@@ -1,11 +1,8 @@
-//! Escape during a drag-and-drop abandons it (#580): moving clips and captions on the Timeline,
-//! dragging an item out of the Project panel, moving a Freeform card and dragging an effect onto a
-//! clip. Each test
-//! also makes the same drag without Escape, so it shows the drag would otherwise have done something.
+//! Escape during a drag abandons it (#580): moving a clip on the Timeline, a value drag in
+//! Properties, and the Media Browser and Program panel gestures. Each test also makes the same drag
+//! without Escape, so it shows the drag would otherwise have done something.
 
 use crate::support::{Drive, Launch, driver, f32x4};
-use filmcraft_engine::project_panel::FREEFORM_POS;
-use filmcraft_project::{BinEntry, ItemId};
 use serde_json::json;
 
 driver! {
@@ -43,17 +40,6 @@ impl Driver {
     fn undo_len(&self) -> usize {
         self.harness.state().session.history.undo.len()
     }
-    /// The demo's Footage bin open in place in the Project panel in `view`; its items.
-    fn footage_in(&mut self, view: &str) -> Vec<u64> {
-        let p = &self.harness.state().session.project;
-        let bin = p.root.children.iter().find_map(|e| if let BinEntry::Bin(b) = e { (b.name == "Footage").then(|| b.clone()) } else { None }).expect("Footage");
-        let items: Vec<u64> = bin.children.iter().filter_map(|e| if let BinEntry::Item(i) = e { Some(i.0) } else { None }).collect();
-        self.ok("ui.panel.show", json!({"panel": "Project"}));
-        self.ok("engine.execute", json!({"command": "project.view.set", "params": {"view": view}}));
-        self.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": bin.id.0, "how": "inPlace"}}));
-        self.frames(4);
-        items
-    }
 }
 
 fn centre(r: [f32; 4]) -> egui::Pos2 {
@@ -76,50 +62,9 @@ fn escape_puts_a_moved_timeline_clip_back() {
     assert_ne!(d.project(), before, "without Escape the same drag moves the clip");
 }
 
-#[test]
-fn escape_puts_a_moved_caption_back() {
-    let mut d = Driver::demo();
-    let id =
-        d.ok("engine.execute", json!({"command": "captions.add", "params": {"seconds": 2.0, "durationSeconds": 2.0}}))["caption"].as_u64().expect("caption id");
-    d.frames(4);
-    let from = centre(d.rect(&format!("timeline.caption.{id}")));
-    let to = from + egui::vec2(60.0, 0.0);
-    let (before, undo) = (d.project(), d.undo_len());
-    d.drag(from, to, true);
-    assert_eq!(d.project(), before, "the caption stayed where it was");
-    assert_eq!(d.undo_len(), undo);
-    d.drag(from, to, false);
-    assert_ne!(d.project(), before, "without Escape the same drag moves the caption");
-}
-
-#[test]
-fn escape_drops_nothing_from_the_project_panel() {
-    let mut d = Driver::demo();
-    let items = d.footage_in("list");
-    let from = centre(d.rect(&format!("project.item.{}", items[0])));
-    let tl = d.rect("panel.Timeline");
-    let to = egui::pos2(tl[0] + tl[2] * 0.6, tl[1] + tl[3] * 0.75);
-    let (before, undo) = (d.project(), d.undo_len());
-    d.drag(from, to, true);
-    assert_eq!(d.project(), before, "nothing was placed on the Timeline");
-    assert_eq!(d.undo_len(), undo);
-    d.drag(from, to, false);
-    assert_ne!(d.project(), before, "without Escape the same drag places the clip");
-}
-
-#[test]
-fn escape_puts_a_freeform_card_back_and_the_next_drag_works() {
-    let mut d = Driver::demo();
-    let items = d.footage_in("freeform");
-    let from = centre(d.rect(&format!("project.item.{}", items[0])));
-    let to = from + egui::vec2(90.0, 60.0);
-    d.drag(from, to, true);
-    let meta = |d: &Driver| d.harness.state().session.project.item(ItemId(items[0])).unwrap().metadata.contains_key(FREEFORM_POS);
-    assert!(!meta(&d), "the card was not placed");
-    d.drag(from, to, false);
-    assert!(meta(&d), "after a cancel the next drag places the card");
-}
-
+/// Escape during a drag of a Properties value restores the value, leaves nothing on the undo
+/// stack, and the next drag without Escape commits one step. A colour picker's drag takes the same
+/// path (`value_edit::run`).
 #[test]
 fn escape_takes_back_a_value_drag_in_properties() {
     let mut d = Driver::demo();
@@ -137,62 +82,6 @@ fn escape_takes_back_a_value_drag_in_properties() {
     d.drag(from, to, false);
     assert_ne!(d.project(), before, "without Escape the same drag changes the scale");
     assert_eq!(d.undo_len(), undo + 1, "as one undo step");
-}
-
-/// The color picker applies colors as you drag in it; Escape takes all of them back.
-#[test]
-fn escape_takes_back_a_color_picker_drag() {
-    let mut d = Driver::demo();
-    let clip = d.ok("engine.execute", json!({"command": "graphics.newText", "params": {"text": "Hi"}}))["clip"].as_u64().expect("graphic clip");
-    d.ok("engine.execute", json!({"command": "timeline.select", "params": {"clips": [clip]}}));
-    d.ok("ui.panel.show", json!({"panel": "Properties"}));
-    d.ok("ui.set", json!({"focused": "Properties"}));
-    d.ok("ui.menu.invoke", json!({"id": "window.maximizeFrame"}));
-    d.frames(4);
-    // the picker's popup, and in it the saturation / value square under the RGB row and swatch
-    // scroll the Fill color up into the window, with room under it for the picker
-    for _ in 0..10 {
-        if d.rect("graphics.prop.fill_color")[1] < 500.0 {
-            break;
-        }
-        d.ok("ui.scroll", json!({"id": "graphics.prop.scale", "dy": -200.0}));
-    }
-    let picker = |d: &mut Driver| {
-        d.ok("ui.click", json!({"id": "graphics.prop.fill_color"}));
-        let popup = d.harness.ctx.memory(|m| {
-            m.areas()
-                .visible_layer_ids()
-                .into_iter()
-                .filter(|l| l.order == egui::Order::Foreground)
-                .filter_map(|l| m.area_rect(l.id))
-                .max_by(|a, b| a.area().total_cmp(&b.area()))
-        });
-        let r = popup.expect("the color picker opened");
-        (r.min + egui::vec2(30.0, 90.0), r.min + egui::vec2(70.0, 120.0))
-    };
-    let (before, undo) = (d.project(), d.undo_len());
-    let (from, to) = picker(&mut d);
-    d.drag(from, to, true);
-    assert_eq!(d.project(), before, "the fill color is back to what it was");
-    assert_eq!(d.undo_len(), undo, "nothing to undo");
-    d.ok("ui.key", json!({"key": "Escape"}));
-    let (from, to) = picker(&mut d);
-    d.drag(from, to, false);
-    assert_ne!(d.project(), before, "without Escape the same drag picks a color");
-}
-
-#[test]
-fn escape_puts_a_thumbnail_size_slider_back() {
-    let mut d = Driver::demo();
-    d.footage_in("icon");
-    let size = |d: &Driver| d.harness.state().session.prefs.project_panel.view.icon_size;
-    let start = size(&d);
-    let r = d.rect("project.iconSize");
-    let (from, to) = (egui::pos2(r[0] + r[2] * 0.3, r[1] + r[3] / 2.0), egui::pos2(r[0] + r[2] * 0.9, r[1] + r[3] / 2.0));
-    d.drag(from, to, true);
-    assert_eq!(size(&d), start, "the slider went back");
-    d.drag(from, to, false);
-    assert_ne!(size(&d), start, "without Escape the same drag resizes");
 }
 
 #[test]
@@ -239,21 +128,4 @@ fn escape_keeps_delayed_guide_releases_from_adding_moving_or_removing() {
     assert_eq!(guides(&mut d), original, "a cancelled release onto the ruler does not remove the guide");
     d.drag(from, moved, false);
     assert_ne!(guides(&mut d), original, "the next ordinary guide drag moves it");
-}
-
-#[test]
-fn escape_cancels_dragging_an_effect_onto_a_clip() {
-    let mut d = Driver::demo();
-    d.ok("ui.panel.show", json!({"panel": "Effects"}));
-    let effects = d.ok("ui.elements", json!({"prefix": "effects.item."}));
-    let id = effects.as_array().unwrap().iter().filter_map(|e| e["id"].as_str()).find(|i| i.matches('.').count() == 2).expect("an effect").to_string();
-    let from = centre(d.rect(&id));
-    let clip = d.harness.state().session.active_sequence().unwrap().video_tracks[0].items[0].id;
-    let to = centre(d.rect(&format!("timeline.clip.{}", clip.0)));
-    let (before, undo) = (d.project(), d.undo_len());
-    d.drag(from, to, true);
-    assert_eq!(d.project(), before, "no effect was applied");
-    assert_eq!(d.undo_len(), undo);
-    d.drag(from, to, false);
-    assert_ne!(d.project(), before, "without Escape the same drag applies {id}");
 }

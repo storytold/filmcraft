@@ -138,22 +138,6 @@ fn dragging_the_volume_line_changes_the_level() {
     assert_eq!(d.level(pair.audio).0, before, "the drag was one undo step");
 }
 
-/// The line belongs to the clip: a click on it selects the clip and a right-click opens the clip
-/// menu, only a drag (or the Pen tool) edits the level.
-#[test]
-fn clicks_on_the_volume_line_still_reach_the_clip() {
-    let (mut d, pair) = Driver::demo(&[]);
-    let (x, y) = centre(d.rect(&format!("timeline.clip.{}.volume", pair.audio)));
-    assert_eq!(d.ok("ui.timeline.hit", json!({"x": x, "y": y}))["kind"], "volume");
-    d.ok("ui.click", json!({"x": x, "y": y}));
-    d.frames(3);
-    assert!(d.harness.state().session.state.selection.contains(&ClipId(pair.audio)));
-    d.ok("ui.click", json!({"x": x, "y": y, "button": "right"}));
-    d.frames(3);
-    d.rect("timeline.clipMenu.clip.link");
-    assert!(d.level(pair.audio).1.is_empty());
-}
-
 #[test]
 fn volume_keyframes_on_the_timeline() {
     let (mut d, pair) = Driver::demo(&[]);

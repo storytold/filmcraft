@@ -32,10 +32,9 @@ pub(super) fn zoomed(app: FilmcraftApp) -> Harness<'static, FilmcraftApp> {
     for _ in 0..4 {
         step(&mut h);
     }
-    // Opening the new sequence restores its own view; set the test zoom after that initial fit.
-    h.state_mut().ui.timeline.pps = 60.0;
-    h.state_mut().ui.timeline.target_pps = 60.0;
-    h.state_mut().ui.timeline.fit_pending = false;
+    // The view fits a newly opened sequence in its first shown pass; set the test zoom after it.
+    step(&mut h);
+    h.state_mut().ui.timeline.time.points_per_second = 60.0;
     step(&mut h);
     h
 }
