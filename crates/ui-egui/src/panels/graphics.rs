@@ -63,9 +63,9 @@ pub(crate) mod session {
     use crate::FilmcraftApp;
 
     /// Start a session on a layer's text with `sel` selected.
+    // owed by graphics-w5: gr.A12 (the pilot app batch reaches it; graphics-w5 writes the behaviour)
     pub(crate) fn start(app: &mut FilmcraftApp, clip: u64, layer: usize, sel: craft::text::ui::editor::TextSelection) {
         let _ = (app, clip, layer, sel);
-        todo!("gr.A12")
     }
 
     /// End the session and keep the text.
@@ -82,9 +82,11 @@ pub(crate) mod session {
     }
 
     /// `ui.set {gfxEdit}`: set the session's text and selection from the control channel.
+    // owed by graphics-w5: gr.A12 (the pilot app batch reaches it; graphics-w5 writes the behaviour)
     pub(crate) fn set_from_control(app: &mut FilmcraftApp, v: &Value) -> Result<(), String> {
-        let _ = (app, v);
-        todo!("gr.A12")
+        let _ = app;
+        // No session runs yet, so clearing it (`null`) has nothing to do; setting one is refused.
+        if v.is_null() { Ok(()) } else { Err("the text edit session (`gfxEdit`) is not available yet".into()) }
     }
 
     /// Draw the session's editor over the canvas.
