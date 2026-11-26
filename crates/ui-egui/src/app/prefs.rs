@@ -158,10 +158,12 @@ impl FilmcraftApp {
             v.fit_requested = false;
         };
         if self.timeline_view_of != Some(active) {
-            eprintln!(
-                "DIAG each_sequence_tab_keeps_its_own_zoom_scroll_and_track_heights: switch {:?} -> {active:?} stored={stored:?} shown={shown:?}",
-                self.timeline_view_of
-            );
+            if std::thread::current().name().is_some_and(|n| n.contains("each_sequence_tab")) {
+                eprintln!(
+                    "DIAG each_sequence_tab_keeps_its_own_zoom_scroll_and_track_heights: switch {:?} -> {active:?} stored={stored:?} shown={shown:?}",
+                    self.timeline_view_of
+                );
+            }
             self.timeline_view_of = Some(active);
             match stored.and_then(|s| s.checked()) {
                 Some(s) => {
@@ -171,14 +173,17 @@ impl FilmcraftApp {
                 None => {
                     let d = state::TimelineView::default();
                     (v.v_scroll, v.a_scroll, v.video_track_h, v.audio_track_h) = (0.0, 0.0, d.video_track_h, d.audio_track_h);
-                    v.fit_requested = true;
+                    // the project's first view keeps the default zoom; a sequence shown later is fitted
+                    v.fit_requested = !self.session.state.timeline_views.is_empty();
                     self.timeline_view_last = None;
                 }
             }
         } else if v.fit_requested {
             // the panel has not fitted the sequence yet: nothing to keep
         } else if self.timeline_view_last != Some(shown) {
-            eprintln!("DIAG each_sequence_tab_keeps_its_own_zoom_scroll_and_track_heights: save {active:?} shown={shown:?} last={:?}", self.timeline_view_last);
+            if std::thread::current().name().is_some_and(|n| n.contains("each_sequence_tab")) {
+                eprintln!("DIAG each_sequence_tab_keeps_its_own_zoom_scroll_and_track_heights: save {active:?} shown={shown:?} last={:?}", self.timeline_view_last);
+            }
             self.session.state.timeline_views.insert(active, shown);
             self.timeline_view_last = Some(shown);
         } else if let Some(s) = stored.filter(|s| *s != shown).and_then(|s| s.checked()) {
