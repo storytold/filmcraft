@@ -218,11 +218,11 @@ fn elements(ctx: &egui::Context, prefix: &str) -> Result<Value, String> {
     Ok(Value::Array(rows))
 }
 
-/// `ui.menu.list`: every item of the app's menu bar, depth first, with the titles of the menu and
-/// submenus above it as `path`, and the hint the item shows on hover as `tooltip` (a Help link's
-/// address).
+/// `ui.menu.list`: every item of the menu bar the window shows (with its keymap and command
+/// states, as `menu_model::sync` left it), depth first, with the titles of the menu and submenus
+/// above it as `path`, and the hint the item shows on hover as `tooltip` (a Help link's address).
 fn menu_list(app: &FilmcraftApp) -> Value {
-    let bar = crate::menu_model::build(app);
+    let bar: &craft::menu::MenuBar = &app.menu_bar;
     let mut rows = Vec::new();
     for menu in &bar.menus {
         menu_rows(&menu.children, &mut vec![menu.title.clone()], &mut rows);
