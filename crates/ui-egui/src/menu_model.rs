@@ -75,8 +75,11 @@ fn rows(app: &FilmcraftApp) -> Vec<Row> {
         Some(text) => row.tooltip(text),
         None => row,
     };
-    // The framework builds these submenus and the workspace rows itself.
-    let own = |menu: &[&str]| matches!(menu, ["Edit", "Language", ..] | ["View", "Appearance", ..] | ["Window", "Workspaces", ..]);
+    // The framework builds these submenus itself.
+    let own = |menu: &[&str]| matches!(menu, ["Edit", "Language", ..] | ["View", "Appearance", ..]);
+    // Window ▸ Workspaces lists the workspaces first, then its layout commands.
+    let workspaces_menu = |menu: &[&str]| matches!(menu, ["Window", "Workspaces", ..]);
+    let mut layout_commands: Vec<Row> = Vec::new();
     let mut rows: Vec<Row> = Vec::new();
     for c in filmcraft_engine::command_specs() {
         if c.menu.is_empty() {
@@ -96,7 +99,8 @@ fn rows(app: &FilmcraftApp) -> Vec<Row> {
         if c.menu.is_empty() || own(c.menu) {
             continue;
         }
-        rows.push(hint(Row::new(c.menu, c.id, translate(c.label)).english(c.label)));
+        let row = hint(Row::new(c.menu, c.id, translate(c.label)).english(c.label));
+        if workspaces_menu(c.menu) { layout_commands.push(row) } else { rows.push(row) }
     }
     // File ▸ Open Recent after Open Project…: the recent projects, newest first, then Clear
     // Recent Files, which is always there so the submenu exists before the first save.
@@ -114,6 +118,7 @@ fn rows(app: &FilmcraftApp) -> Vec<Row> {
         rows.push(Row::new(&["Window"], menus::panel_command_id(p).as_str(), translate(p.title())).english(p.title()));
     }
     rows.extend(crate::panels::workspaces::workspace_rows(app));
+    rows.extend(layout_commands);
     rows
 }
 
