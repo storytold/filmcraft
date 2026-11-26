@@ -341,17 +341,6 @@ impl ct::TimelineModel for SequenceModel<'_> {
     fn clips(&self, track: ct::TrackId, visible: TimeRange) -> Vec<ClipInfo<'_>> {
         let pid = TrackId(track.0);
         let mut out = Vec::new();
-        if std::thread::current().name().is_some_and(|n| n.contains("right_of_a_cut_trims_the_right_clip")) {
-            static LAST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
-            let spans: Vec<_> = self.seq.track(pid).map(|t| t.items.iter().map(|i| (i.id.0, i.start.0, i.duration.0)).collect()).unwrap_or_default();
-            let line = format!("track {} visible {:?} items {:?}", track.0, visible, spans);
-            if let Ok(mut last) = LAST.lock()
-                && *last != line
-            {
-                eprintln!("DIAG right_of_a_cut_trims_the_right_clip: {line}");
-                *last = line;
-            }
-        }
         if let Some(tr) = self.seq.track(pid) {
             for it in &tr.items {
                 if self.shown(it).3.is_some_and(|m| m != pid) {

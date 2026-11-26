@@ -110,21 +110,6 @@ fn label_palette(app: &FilmcraftApp) -> LabelPalette {
 /// sequence it shows the empty state.
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let ctx = ui.ctx().clone();
-    if std::thread::current().name().is_some_and(|n| n.contains("a_moved_clip_follows_the_pointer_from_where_it_was_grabbed")) {
-        static LAST: std::sync::Mutex<i64> = std::sync::Mutex::new(-1);
-        let start = app.ui.timeline.time.start.0;
-        if let Ok(mut last) = LAST.lock()
-            && *last != start
-        {
-            *last = start;
-            let (pos, down) = ctx.input(|i| (i.pointer.latest_pos(), i.pointer.primary_down()));
-            eprintln!(
-                "DIAG a_moved_clip_follows_the_pointer_from_where_it_was_grabbed: start {start} pointer {pos:?} down {down} preview {} header_w {}",
-                app.tl.preview.is_running(),
-                app.ui.timeline.header_w
-            );
-        }
-    }
     clips::pump(app, &ctx);
     // The project snapshot is an `Arc` clone: the sequence stays readable while commands mutate the session.
     let project = app.session.project.clone();
