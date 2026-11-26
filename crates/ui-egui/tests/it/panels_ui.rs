@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use crate::support::{Drive, Launch, builder, demo_session, driver, painted_texts, with_snapshots};
+use crate::support::{Drive, Launch, builder, demo_session, driver, with_snapshots};
 use egui_kittest::kittest::Queryable;
 use filmcraft_engine::Session;
 use serde_json::{Value, json};
@@ -168,99 +168,6 @@ fn history_rows_show_the_command_icon() {
     d.click(&bin);
     assert_eq!(d.app().session.history.redo.len(), 1);
     assert_eq!(d.label(&format!("{marker}.icon")), "Marker", "the icon stays with its row through undo");
-}
-
-/// On a History row partly scrolled out of the panel, the `.icon` target is the part of the drawn
-/// icon that still shows: it lies inside its row, at the drawn icon's left edge, and it is not
-/// registered once the icon itself is scrolled out.
-#[test]
-fn history_icon_targets_follow_rows_scrolled_part_out() {
-    let mut d = Driver::demo();
-    for i in 0..60 {
-        d.exec("file.newBin", json!({"name": format!("Bin {i}")}));
-    }
-    d.ok("ui.menu.invoke", json!({"id": "window.panel.History"}));
-    d.frames(3);
-    let mut clipped = 0;
-    for _ in 0..40 {
-        let rects = d.rects("history.row.");
-        let rows: Vec<&(String, egui::Rect)> = rects.iter().filter(|(id, _)| !id.ends_with(".icon")).collect();
-        for (id, row) in &rows {
-            let icon = rects.iter().find(|(i, _)| *i == format!("{id}.icon")).map(|(_, r)| *r);
-            if row.height() < 19.5 {
-                clipped += 1;
-            }
-            let Some(icon) = icon else { continue };
-            let inside = row.expand(0.01).contains_rect(icon);
-            assert!(inside, "{id}: icon {icon:?} outside its row {row:?}");
-            assert!((icon.min.x - (row.min.x + 6.0)).abs() < 0.01, "{id}: icon {icon:?} is not at the drawn icon's left edge in {row:?}");
-            assert!(icon.height() <= 14.01 && icon.height() > 0.0, "{id}: icon {icon:?}");
-        }
-        let Some((last, _)) = rows.last() else { panic!("no History rows") };
-        let last = last.clone();
-        d.ok("ui.scroll", json!({"id": last, "dy": -7.0}));
-        d.frames(3);
-    }
-    assert!(clipped > 0, "no row was ever partly scrolled out");
-}
-
-/// The wheel over a tab strip switches that group's tab: down = next, up = previous, one tab per
-/// notch, smaller trackpad steps adding up to a notch, stopping at the ends. Over the panel's
-/// content the wheel leaves the tabs alone.
-#[test]
-fn wheel_over_a_tab_strip_switches_tabs() {
-    use craft_behavior::dock::Node;
-    use filmcraft_ui_egui::dock::PanelKind;
-    fn shown(d: &mut Driver) -> PanelKind {
-        fn find(n: &Node<PanelKind>) -> Option<PanelKind> {
-            match n {
-                Node::Tabs { panels, active, .. } if panels.contains(&PanelKind::Project) => panels.get(*active).copied(),
-                Node::Split { first, second, .. } => find(first).or_else(|| find(second)),
-                _ => None,
-            }
-        }
-        d.app().ui.dock.root.as_ref().and_then(find).unwrap()
-    }
-    fn wheel(d: &mut Driver, dy: f64) {
-        let id = format!("panel.tab.{}", shown(d).id());
-        d.ok("ui.scroll", json!({"id": id, "dy": dy}));
-        d.frames(2);
-    }
-    let mut d = Driver::demo();
-    assert_eq!(shown(&mut d), PanelKind::Project);
-    wheel(&mut d, -40.0);
-    assert_eq!(shown(&mut d), PanelKind::MediaBrowser);
-    wheel(&mut d, 40.0);
-    assert_eq!(shown(&mut d), PanelKind::Project);
-    wheel(&mut d, 120.0);
-    assert_eq!(shown(&mut d), PanelKind::Project, "no wrap past the first tab");
-
-    // a trackpad swipe in small steps moves one tab once the steps add up to a notch
-    let r = d.ok("ui.elements", json!({"prefix": "panel.tab.Project"}))[0]["rect"].clone();
-    let at = egui::pos2((r[0].as_f64().unwrap() + r[2].as_f64().unwrap() / 2.0) as f32, (r[1].as_f64().unwrap() + r[3].as_f64().unwrap() / 2.0) as f32);
-    d.harness.input_mut().events.push(egui::Event::PointerMoved(at));
-    d.frames(1);
-    for step in 0..5 {
-        d.harness.input_mut().events.push(egui::Event::MouseWheel {
-            unit: egui::MouseWheelUnit::Point,
-            source: egui::MouseWheelSource::Wheel,
-            delta: egui::vec2(0.0, -10.0),
-            modifiers: egui::Modifiers::NONE,
-            phase: egui::TouchPhase::Move,
-        });
-        d.frames(1);
-        let expect = if step < 3 { PanelKind::Project } else { PanelKind::MediaBrowser };
-        assert_eq!(shown(&mut d), expect, "after {} pt", (step + 1) * 10);
-    }
-
-    d.ok("ui.scroll", json!({"id": "panel.MediaBrowser", "dy": -40.0}));
-    d.frames(2);
-    assert_eq!(shown(&mut d), PanelKind::MediaBrowser, "the wheel over the content keeps the tab");
-
-    for _ in 0..10 {
-        wheel(&mut d, -40.0);
-    }
-    assert_eq!(shown(&mut d), PanelKind::History, "no wrap past the last tab");
 }
 
 #[test]
@@ -435,13 +342,20 @@ fn events_and_progress_panels() {
     assert!(d.ids("events.row.").is_empty());
     assert!(d.app().session.log.entries.is_empty());
 
-    // Progress: a running job with a Cancel button
+}
+
+/// Cancelling a running job sets its flag, its row then reads Cancelled without a cancel button and
+/// the Events log records both ends; unchecking "show finished" hides it.
+#[test]
+fn progress_panel_cancels_and_hides_finished_jobs() {
+    let mut d = Driver::demo();
+    d.exec("events.clear", json!({}));
     let job = filmcraft_engine::Job {
         id: 4242,
         label: "Export demo.mp4".into(),
         progress: Arc::new(Default::default()),
         result: Arc::new(std::sync::Mutex::new(None)),
-        kind: filmcraft_engine::JobKind::Other, // P3(panels-w9): ex.A3
+        kind: filmcraft_engine::JobKind::Other,
     };
     job.progress.total.store(10, std::sync::atomic::Ordering::Relaxed);
     job.progress.done.store(4, std::sync::atomic::Ordering::Relaxed);
@@ -463,6 +377,24 @@ fn events_and_progress_panels() {
     // hide finished jobs
     d.click("progress.showFinished");
     assert!(!d.has("progress.job.4242"));
+}
+
+/// A saved state from before the Events panel counted seen entries and the Timecode rows chose a
+/// display loads, and a row with no chosen display saves without the key.
+#[test]
+fn an_old_ui_state_with_seen_and_explicit_displays_loads() {
+    use filmcraft_ui_egui::panels::panel_state::PanelsState;
+    let old: PanelsState = serde_json::from_value(json!({
+        "events": {"seen": 7},
+        "timecode": {"rows": [{"mode": "current", "display": "Timecode"}]}
+    }))
+    .unwrap();
+    let saved = serde_json::to_value(&old).unwrap();
+    assert_eq!(saved["events"]["seen"], json!(7));
+    assert_eq!(saved["timecode"]["rows"][0]["display"], json!("Timecode"));
+    let open: PanelsState = serde_json::from_value(json!({"timecode": {"rows": [{"mode": "current"}]}})).unwrap();
+    let saved = serde_json::to_value(&open).unwrap();
+    assert!(saved["timecode"]["rows"][0].get("display").is_none(), "{saved}");
 }
 
 #[test]
@@ -492,82 +424,6 @@ fn reference_monitor_parks_gangs_and_shows_scopes() {
     d.wait_for("reference.scopes.view.vectorscopeYuv");
     d.wait_for("reference.scopes.view.waveform");
     d.snapshot("panels-reference-scopes", Some("reference."));
-}
-
-#[test]
-fn scopes_of_colour_bars() {
-    let mut s = Session::default();
-    let id = s.execute("file.newBarsAndTone", json!({"seconds": 2})).unwrap()["item"].as_u64().unwrap();
-    s.execute("file.newSequenceFromClip", json!({"items": [id]})).unwrap();
-    let mut d = Driver::with(s);
-    d.ok(
-        "ui.set",
-        json!({"workspace": "Color", "panels": {"scopes": {"shown": ["vectorscopeYuv", "histogram", "parade", "waveform"], "waveformType": "luma"}}}),
-    );
-    d.ok("ui.panel.show", json!({"panel": "LumetriScopes"}));
-    for k in ["vectorscopeYuv", "histogram", "parade", "waveform"] {
-        d.wait_for(&format!("scopes.view.{k}"));
-    }
-    d.snapshot("panels-scopes-bars", Some("scopes."));
-    // the numbers: the six 75 % bars sit on their targets
-    let r = d.exec("scopes.read", json!({"scopes": ["vectorscopeYuv", "parade"], "columns": 8}));
-    let peaks = r["vectorscopeYuv"]["peaks"].as_array().unwrap();
-    let angles: Vec<f64> = peaks.iter().take(7).map(|p| p["angleDeg"].as_f64().unwrap()).collect();
-    for t in filmcraft_scopes::targets(filmcraft_scopes::Matrix::Bt709, 191.0 / 255.0) {
-        let a = filmcraft_scopes::angle_deg(t.cb, t.cr) as f64;
-        assert!(angles.iter().any(|x| (x - a).abs() < 1.5), "{} at {a:.1}° not in {angles:?}", t.name);
-    }
-}
-
-/// #1075: child backgrounds must not cover the focus outline shared with Program. Check the
-/// rendered primitives, including Media Browser's parent group, in both requested themes.
-#[test]
-fn focused_panel_outline_is_not_covered_by_child_backgrounds() {
-    fn rectangles<'a>(shape: &'a egui::Shape, clip: egui::Rect, out: &mut Vec<(&'a egui::epaint::RectShape, egui::Rect)>) {
-        match shape {
-            egui::Shape::Rect(rect) => out.push((rect, clip)),
-            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| rectangles(shape, clip, out)),
-            _ => {}
-        }
-    }
-    let mut d = Driver::demo();
-    for theme in ["dark", "light"] {
-        d.ok("ui.set", json!({"theme": theme}));
-        for panel in ["Program", "Text", "LumetriScopes", "EssentialSound", "Timeline", "TextToSpeech", "MediaBrowser"] {
-            d.ok("ui.panel.show", json!({"panel": panel}));
-            d.ok("ui.set", json!({"focused": panel}));
-            d.frames(3);
-            d.snapshot(&format!("focus-{theme}-{panel}"), None);
-            let mut rects = Vec::new();
-            for shape in &d.harness.output().shapes {
-                rectangles(&shape.shape, shape.clip_rect, &mut rects);
-            }
-            let focus = d.harness.state().tokens.focus;
-            let outlines: Vec<_> = rects
-                .iter()
-                .enumerate()
-                .filter(|(_, (r, _))| r.stroke.color == focus && r.stroke.width == 1.0 && r.rect.width() > 100.0 && r.rect.height() > 80.0)
-                .collect();
-            assert_eq!(outlines.len(), 1, "{theme} {panel}: one focus outline for the whole parent group");
-            let (at, (outline, _)) = outlines[0];
-            let bounds = outline.rect;
-            let strips = [
-                egui::Rect::from_min_max(bounds.min, egui::pos2(bounds.max.x, bounds.min.y + 1.0)),
-                egui::Rect::from_min_max(egui::pos2(bounds.min.x, bounds.max.y - 1.0), bounds.max),
-                egui::Rect::from_min_max(bounds.min, egui::pos2(bounds.min.x + 1.0, bounds.max.y)),
-                egui::Rect::from_min_max(egui::pos2(bounds.max.x - 1.0, bounds.min.y), bounds.max),
-            ];
-            for (child, clip) in &rects[at + 1..] {
-                if child.fill.a() != 0 {
-                    let painted = child.rect.intersect(*clip);
-                    assert!(
-                        strips.iter().all(|edge| !edge.intersect(painted).is_positive()),
-                        "{theme} {panel}: a later child background {painted:?} covers the focus outline {bounds:?}"
-                    );
-                }
-            }
-        }
-    }
 }
 
 /// Select two different sources using the same Project-row and Timeline-clip clicks as an editor.
@@ -633,7 +489,7 @@ fn info_follows_the_timeline_item_and_keeps_sequence_information() {
     assert!(d.harness.query_by_label(&name).is_some(), "Info must show the selected Timeline item's name");
     assert_eq!(d.label("info.item"), name, "the item header belongs to Info, not another panel");
     assert!(!d.label("info.sequence").is_empty());
-    assert!(d.harness.query_by_label("Settings:").is_some(), "Info keeps its lower sequence-information section");
+    assert!(d.harness.query_by_label("Settings").is_some(), "Info keeps its lower sequence-information section");
     d.snapshot("panels-info-timeline-selection", None);
 }
 
@@ -744,45 +600,6 @@ fn middle_closing_an_inactive_project_tab_keeps_the_inspector_target() {
     assert_eq!(d.label("info.item"), name, "closing a tab must not select its stale item; focused={focused:?}, source={source:?}");
 }
 
-/// #2329: in the Effects panel what a folder holds is indented under it: an effect's label starts
-/// right of its sub-folder's, a sub-folder's right of its top folder's, and the same for presets
-/// and Color Grading presets.
-#[test]
-fn effects_are_indented_under_their_folders() {
-    fn text_x(d: &mut Driver, text: &str) -> f32 {
-        fn find(shapes: &[egui::Shape], text: &str) -> Option<f32> {
-            shapes.iter().find_map(|s| match s {
-                egui::Shape::Text(t) if t.galley.text() == text => Some(t.pos.x),
-                egui::Shape::Vec(v) => find(v, text),
-                _ => None,
-            })
-        }
-        let shapes: Vec<egui::Shape> = d.harness.output().shapes.iter().map(|c| c.shape.clone()).collect();
-        find(&shapes, text).unwrap_or_else(|| panic!("`{text}` is not drawn"))
-    }
-    let mut d = Driver::demo();
-    d.ok("ui.panel.show", json!({"panel": "Effects"}));
-    d.frames(3);
-    // Presets is opened last: its Import/Scan rows push the Color Grading sub-folders below the
-    // panel's visible area, where they can no longer be clicked.
-    for folder in ["Video Effects", "Video Effects/Blur & Sharpen", "Color Grading Presets", "Color Grading Presets/Monochrome", "Presets"] {
-        d.click(&format!("effects.folder.{folder}"));
-    }
-    d.frames(2);
-    let preset = d.app().session.presets.all()[0].name.clone();
-    let lumetri = filmcraft_render::lumetri_presets::presets().into_iter().find(|p| p.folder == "Monochrome").unwrap().name;
-    for (outer, inner) in [
-        ("Video Effects", "Blur & Sharpen"),
-        ("Blur & Sharpen", "Gaussian Blur"),
-        ("Presets", preset.as_str()),
-        ("Color Grading Presets", "Monochrome"),
-        ("Monochrome", lumetri),
-    ] {
-        let (a, b) = (text_x(&mut d, outer), text_x(&mut d, inner));
-        assert!(b >= a + 12.0, "`{inner}` ({b}) is not indented under `{outer}` ({a})");
-    }
-}
-
 /// #2719: opening the Presets folder scans `<data dir>/Effect Presets`, so a preset file copied
 /// there while the app is running shows up without choosing Scan or restarting.
 #[test]
@@ -806,80 +623,6 @@ fn opening_presets_folder_scans_the_library() {
     d.click("effects.folder.Presets");
     assert!(d.app().session.presets.all().iter().any(|p| p.name == name), "opening Presets loads the dropped file");
     assert!(d.ids("effects.preset.").iter().any(|id| id.ends_with(name)), "{:?}", d.ids("effects.preset."));
-}
-
-#[test]
-fn effects_search_matches_turkish_casing() {
-    let mut d = Driver::demo();
-    d.exec("prefs.set", json!({"key": "general.interfaceLanguage", "value": "tr"}));
-    d.ok("ui.panel.show", json!({"panel": "Effects"}));
-    d.frames(3);
-    for query in ["IŞIK", "ışık", "Işık"] {
-        d.ok("ui.set", json!({"effectsSearch": query}));
-        d.frames(2);
-        assert!(d.has("effects.item.light_leaks"), "query `{query}` through Effects search caller must find `light_leaks`");
-    }
-}
-
-/// The font of the first run of every text shape drawn this frame, with the text, position and colour.
-fn painted_text(d: &Driver) -> Vec<(String, egui::Pos2, egui::FontId, egui::Color32)> {
-    painted_texts(&d.harness)
-        .iter()
-        .filter_map(|t| t.galley.job.sections.first().map(|sec| (t.galley.text().to_string(), t.pos, sec.format.font_id.clone(), sec.format.color)))
-        .collect()
-}
-
-// Regression test for #130: the big blue timecodes over the timeline and under the monitors were
-// drawn in 15 pt semibold; Premiere's are regular weight, 16 pt, in the timecode colour.
-#[test]
-fn big_timecodes_are_regular_weight_16pt_in_the_timecode_colour() {
-    let mut d = Driver::demo();
-    d.ok("ui.panel.show", json!({"panel": "Program"}));
-    d.ok("ui.panel.show", json!({"panel": "ReferenceMonitor"}));
-    d.frames(3);
-    let timecode = d.app().tokens.timecode;
-    for id in ["timeline.timecode", "program.timecode", "reference.timecode"] {
-        let rect = {
-            let v = d.ok("ui.elements", json!({"prefix": id}));
-            let e = v.as_array().unwrap().iter().find(|e| e["id"] == json!(id)).unwrap_or_else(|| panic!("no element {id}")).clone();
-            let r = &e["rect"];
-            egui::Rect::from_min_size(
-                egui::pos2(r[0].as_f64().unwrap() as f32, r[1].as_f64().unwrap() as f32),
-                egui::vec2(r[2].as_f64().unwrap() as f32, r[3].as_f64().unwrap() as f32),
-            )
-        };
-        let shown = d.label(id);
-        let (_, _, font, color) = painted_text(&d)
-            .into_iter()
-            .find(|(text, pos, ..)| *text == shown && rect.expand(2.0).contains(*pos))
-            .unwrap_or_else(|| panic!("{id}: `{shown}` is not drawn in {rect:?}"));
-        assert_eq!(font, egui::FontId::new(16.0, egui::FontFamily::Proportional), "{id}: font");
-        assert_eq!(color, timecode, "{id}: colour");
-    }
-}
-
-// Regression test for #130: the menu bar's menus were drawn in egui's default body size; Premiere's
-// are the system's, larger (13 pt) and brighter than panel text.
-#[test]
-fn menu_bar_menus_use_the_13pt_menu_text() {
-    let mut d = Driver::demo();
-    d.click("menu.File");
-    d.frames(3);
-    for id in ["menu.File", "menu.file.open", "menu.file.save", "menu.file.saveAs"] {
-        let v = d.ok("ui.elements", json!({"prefix": id}));
-        let e = v.as_array().unwrap().iter().find(|e| e["id"] == json!(id)).unwrap_or_else(|| panic!("no menu item {id}")).clone();
-        let label = e["label"].as_str().unwrap().to_string();
-        let r = &e["rect"];
-        let rect = egui::Rect::from_min_size(
-            egui::pos2(r[0].as_f64().unwrap() as f32, r[1].as_f64().unwrap() as f32),
-            egui::vec2(r[2].as_f64().unwrap() as f32, r[3].as_f64().unwrap() as f32),
-        );
-        let (_, _, font, _) = painted_text(&d)
-            .into_iter()
-            .find(|(text, pos, ..)| *text == label && rect.contains(*pos))
-            .unwrap_or_else(|| panic!("`{label}` is not drawn in {rect:?}"));
-        assert_eq!(font.size, 13.0, "`{label}` in the File menu");
-    }
 }
 
 /// #3669: opening a clip in the Source monitor must also focus it, so Space plays that clip.

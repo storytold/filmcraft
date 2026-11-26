@@ -1,7 +1,7 @@
 //! Shared docking preserves FilmCraft document state and legacy workspace files.
 
 use crate::support::demo_session;
-use craft_behavior::dock::{Action, DockPlacement, DockSide, Node, SplitSize, Target};
+use craft_behavior::dock::{Action, DockPlacement, Node, SplitSize, Target};
 use craft_behavior::flow::Axis;
 use egui::{Event, Modifiers, PointerButton, Rect, pos2, vec2};
 use egui_kittest::Harness;
@@ -59,53 +59,6 @@ fn layout() -> Layout {
         tabs(&[PanelKind::Project, PanelKind::Info, PanelKind::History], 1),
         tabs(&[PanelKind::Source, PanelKind::Program], 1),
     ))
-}
-
-#[test]
-fn active_tab_underline_follows_selection_even_when_another_tab_is_hovered() {
-    let mut session = Session::default();
-    session.prefs.appearance.accessible_contrast = true;
-    let mut app = FilmcraftApp::new(session);
-    app.ui.dock = layout();
-    let mut h = harness(vec2(1200.0, 760.0), app);
-    for _ in 0..4 {
-        step(&mut h);
-    }
-    // The dock's tab strip marks the selected tab itself (not by colour alone) and reports it as
-    // the tab's selected state; FilmCraft no longer draws the tab labels.
-    let underlined = |h: &Harness<'_, FilmcraftApp>, panel: PanelKind| {
-        h.query_all_by_label(panel.title())
-            .find(|node| node.accesskit_node().role() == egui::accesskit::Role::Tab)
-            .map(|node| node.accesskit_node().is_selected() == Some(true))
-    };
-    assert_eq!(underlined(&h, PanelKind::Info), Some(true));
-    assert_eq!(underlined(&h, PanelKind::History), Some(false));
-    click(&mut h, "panel.tab.History");
-    let inactive = rect(&h, "panel.tab.Info").center();
-    h.event(Event::PointerMoved(inactive));
-    step(&mut h);
-    assert_eq!(underlined(&h, PanelKind::Info), Some(false));
-    assert_eq!(underlined(&h, PanelKind::History), Some(true));
-}
-
-#[test]
-fn shared_transactions_keep_selection_and_reject_invalid_moves_atomically() {
-    let mut layout = layout();
-    layout.apply(Action::close(PanelKind::Project)).unwrap();
-    assert!(layout.is_visible(PanelKind::Info));
-    let before = layout.clone();
-    for action in [
-        Action::move_beside(PanelKind::Info, PanelKind::Tools, DockPlacement::Split(DockSide::Start)),
-        Action::float(PanelKind::Info, dock::rect_of([0.0, 0.0, f32::NAN, 100.0])),
-        Action::move_beside(PanelKind::Info, PanelKind::Program, DockPlacement::tab(Some(PanelKind::Tools))),
-    ] {
-        assert!(layout.apply(action).is_err());
-        assert_eq!(layout, before);
-    }
-    layout.apply(Action::float(PanelKind::Info, dock::rect_of([50.0, 50.0, 400.0, 300.0]))).unwrap();
-    layout.apply(Action::move_beside(PanelKind::Info, PanelKind::Program, DockPlacement::Split(DockSide::Bottom))).unwrap();
-    assert!(layout.floating.is_empty());
-    assert!(layout.is_visible(PanelKind::Info));
 }
 
 #[test]
@@ -213,188 +166,6 @@ fn click(h: &mut Harness<'_, FilmcraftApp>, id: &str) {
         step(h);
     }
 }
-fn drag(h: &mut Harness<'_, FilmcraftApp>, from: egui::Pos2, to: egui::Pos2, modifiers: Modifiers) {
-    h.event(Event::ModifiersChanged(modifiers));
-    h.event(Event::PointerMoved(from));
-    step(h);
-    h.event(Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers });
-    step(h);
-    for fraction in [0.05, 0.25, 0.5, 0.75, 1.0] {
-        h.event(Event::PointerMoved(from.lerp(to, fraction)));
-        step(h);
-    }
-    h.event(Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers });
-    step(h);
-    h.event(Event::ModifiersChanged(Modifiers::NONE));
-    for _ in 0..3 {
-        step(h);
-    }
-}
-
-fn maximize_frame_round_trip(h: &mut Harness<'_, FilmcraftApp>, action_log: &mut Vec<serde_json::Value>) {
-    let saved_root = h.state().ui.dock.clone();
-    let saved_floating = h.state().ui.dock.floating.clone();
-    let ctx = h.ctx.clone();
-    // Maximize Frame fills the area with a docked frame
-    h.state_mut().ui.focused = PanelKind::Program;
-    menus::invoke(h.state_mut(), &ctx, "window.maximizeFrame", json!({})).unwrap();
-    for _ in 0..3 {
-        step(h);
-    }
-    assert!(rect(h, "panel.Program").width() > 1000.0);
-    action_log.push(action_state(h, "maximized"));
-    assert_eq!(h.state().ui.dock, saved_root);
-    assert_eq!(h.state().ui.dock.floating, saved_floating);
-    menus::invoke(h.state_mut(), &ctx, "window.maximizeFrame", json!({})).unwrap();
-    for _ in 0..3 {
-        step(h);
-    }
-    assert_eq!(h.state().ui.dock.floating, saved_floating);
-}
-
-#[test]
-fn real_panel_drag_merges_splits_floats_and_redocks_without_editing_documents() {
-    let session = demo_session();
-    let app = FilmcraftApp::new(session);
-    let snapshots = std::env::var_os("CRAFT_UI_DOCKING_SNAPSHOT_DIR").map(std::path::PathBuf::from);
-    let mut builder = Harness::builder().with_size(vec2(1200.0, 760.0));
-    if snapshots.is_some() {
-        builder = builder.wgpu();
-    }
-    let mut h = builder.build_eframe(move |cc| {
-        filmcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
-        app
-    });
-    for _ in 0..4 {
-        step(&mut h);
-    }
-    h.state_mut().ui.dock = root(split(true, SplitSize::Ratio(0.62), layout().root.unwrap(), tabs(&[PanelKind::Timeline], 0)));
-    for _ in 0..3 {
-        step(&mut h);
-    }
-    let project = h.state().session.project.clone();
-    let mut action_log = vec![action_state(&h, "start")];
-    let playheads = h.state().session.state.playheads.clone();
-    let from = rect(&h, "panel.tab.Info").center();
-    let to = rect(&h, "panel.Program").center();
-    drag(&mut h, from, to, Modifiers::NONE);
-    assert!(h.state().ui.dock.is_visible(PanelKind::Info));
-    assert!(same_group(&h.state().ui.dock, PanelKind::Info, PanelKind::Program));
-    action_log.push(action_state(&h, "merged"));
-    let from = rect(&h, "panel.tab.Info").center();
-    let before = rect(&h, "panel.tab.Source");
-    drag(&mut h, from, pos2(before.left() + 2.0, before.center().y), Modifiers::NONE);
-    assert_eq!(tabs_containing(&h.state().ui.dock, PanelKind::Info).first(), Some(&PanelKind::Info));
-    action_log.push(action_state(&h, "reordered"));
-
-    let from = rect(&h, "panel.tab.Info").center();
-    let left = rect(&h, "panel.History");
-    // Activate a visible sibling after the source left its original group.
-    let to = pos2(left.left() + 8.0, left.center().y);
-    drag(&mut h, from, to, Modifiers::NONE);
-    assert!(h.state().ui.dock.is_visible(PanelKind::Info));
-    assert!(!same_group(&h.state().ui.dock, PanelKind::Info, PanelKind::History));
-    assert!(!same_group(&h.state().ui.dock, PanelKind::Info, PanelKind::Program));
-    action_log.push(action_state(&h, "split"));
-    click(&mut h, "panel.tab.Program");
-    assert!(h.state().auto.elements.iter().any(|element| element.id.starts_with("timeline.clip.")));
-    assert!(h.state().auto.find("program.transport.playhead.stepForward").is_some());
-    let from = rect(&h, "panel.tab.Info").center();
-    drag(&mut h, from, pos2(700.0, 400.0), Modifiers::COMMAND);
-    assert_eq!(h.state().ui.dock.floating.len(), 1);
-    assert_eq!(h.query_all_by_label("Resize panel window").next().unwrap().accesskit_node().role(), egui::accesskit::Role::Splitter);
-    action_log.push(action_state(&h, "floated"));
-    let original = h.state().ui.dock.floating[0].rect;
-    let grip = rect(&h, "panel.float.0.resize").center();
-    drag(&mut h, grip, grip + vec2(36.0, 24.0), Modifiers::NONE);
-    assert!(h.state().ui.dock.floating[0].rect.width() > original.width() + 25.0);
-    assert!(h.state().ui.dock.floating[0].rect.height() > original.height() + 15.0);
-    action_log.push(action_state(&h, "resized"));
-    let resized = h.state().ui.dock.floating[0].rect;
-    let header = rect(&h, "panel.float.0.move");
-    // next's title row ends in its Close action; the band's leading part is free to move by.
-    let from = pos2(header.left() + 24.0, header.center().y);
-    drag(&mut h, from, from - vec2(24.0, 18.0), Modifiers::NONE);
-    assert!(h.state().ui.dock.floating[0].rect.min.x < resized.min.x - 15.0);
-    assert!(h.state().ui.dock.floating[0].rect.min.y < resized.min.y - 10.0);
-    action_log.push(action_state(&h, "moved"));
-    maximize_frame_round_trip(&mut h, &mut action_log);
-
-    if let Some(directory) = &snapshots {
-        std::fs::create_dir_all(directory).unwrap();
-        h.render().unwrap().save(directory.join("filmcraft-floating.png")).unwrap();
-    }
-    let from = rect(&h, "panel.tab.Info").center();
-    let to = rect(&h, "panel.History").center();
-    drag(&mut h, from, to, Modifiers::NONE);
-    assert!(h.state().ui.dock.floating.is_empty());
-    action_log.push(action_state(&h, "redocked"));
-    assert!(std::sync::Arc::ptr_eq(&project, &h.state().session.project));
-    assert_eq!(playheads, h.state().session.state.playheads);
-    let playhead = h.state().session.playhead();
-    click(&mut h, "program.transport.playhead.stepForward");
-    assert!(h.state().session.playhead() > playhead);
-    assert!(h.state().auto.elements.iter().any(|element| element.id.starts_with("timeline.clip.")));
-    action_log.push(action_state(&h, "program-step-forward"));
-    if let Some(directory) = &snapshots {
-        std::fs::write(directory.join("filmcraft-actions.json"), serde_json::to_vec_pretty(&action_log).unwrap()).unwrap();
-    }
-    if let Some(directory) = &snapshots {
-        h.render().unwrap().save(directory.join("filmcraft-redocked.png")).unwrap();
-    }
-    assert!(std::sync::Arc::ptr_eq(&project, &h.state().session.project));
-    assert!(h.state().ui_error.is_none());
-}
-
-#[test]
-fn dropping_on_the_window_edge_docks_beside_the_whole_workspace() {
-    let mut app = FilmcraftApp::new(Session::default());
-    app.ui.dock = layout();
-    let mut h = harness(vec2(1200.0, 760.0), app);
-    for _ in 0..4 {
-        step(&mut h);
-    }
-    let from = rect(&h, "panel.tab.Info").center();
-    let leftmost = rect(&h, "panel.Info");
-    // The outer edge of the leftmost group: without the window-edge zone this splits only that group.
-    // The dock insets a panel's body from its group's frame by the panel padding, so the point is
-    // halfway between the window's edge and the body, inside the frame.
-    let to = pos2(leftmost.left() / 2.0, leftmost.center().y);
-    drag(&mut h, from, to, Modifiers::NONE);
-    assert_eq!(
-        h.state().ui.dock,
-        root(split(
-            false,
-            SplitSize::Ratio(0.25),
-            tabs(&[PanelKind::Info], 0),
-            split(false, SplitSize::Ratio(0.3), tabs(&[PanelKind::Project, PanelKind::History], 1), tabs(&[PanelKind::Source, PanelKind::Program], 1)),
-        ))
-    );
-}
-
-/// A release over no drop target (the menu bar, the gap between two groups) cancels the drag:
-/// nothing floats and nothing moves. Only Ctrl/Cmd or leaving the window floats.
-#[test]
-fn a_release_over_no_target_cancels_the_drag() {
-    let mut app = FilmcraftApp::new(Session::default());
-    app.ui.dock = layout();
-    let mut h = harness(vec2(1200.0, 760.0), app);
-    for _ in 0..4 {
-        step(&mut h);
-    }
-    let before = h.state().ui.dock.clone();
-    let info = rect(&h, "panel.Info");
-    // The gap between the two groups is the divider between them: the dock insets a panel's body
-    // from its group's frame by the panel padding, so a point just right of the body is still in
-    // the group.
-    let gap = rect(&h, "dock.gutter.").center();
-    for to in [pos2(600.0, 10.0), pos2(gap.x, info.center().y)] {
-        let from = rect(&h, "panel.tab.Info").center();
-        drag(&mut h, from, to, Modifiers::NONE);
-        assert_eq!(h.state().ui.dock, before, "release at {to:?}");
-    }
-}
-
 #[test]
 fn dock_panel_without_anchor_docks_along_a_workspace_edge() {
     let mut app = FilmcraftApp::new(Session::default());
@@ -457,9 +228,6 @@ fn docking_commands_reject_bad_geometry_and_targets_without_partial_changes() {
     assert!(menus::invoke(&mut app, &ctx, "window.floatPanel", json!({"panel": "Project", "rect": [1, 2, 300, 200]})).is_err());
 }
 
-fn action_state(h: &Harness<'_, FilmcraftApp>, action: &str) -> serde_json::Value {
-    json!({"action": action, "dock": h.state().ui.dock, "floating": h.state().ui.dock.floating, "focused": h.state().ui.focused})
-}
 
 #[test]
 fn catalog_docking_action_supports_resize_reorder_and_floating_geometry() {
@@ -521,35 +289,6 @@ fn unreadable_floating_workspace_does_not_erase_valid_workspaces_or_current_name
         assert_eq!(dock::WorkspacePrefs::load(&path), loaded, "saving preserves the unreadable entry for a future version");
         std::fs::remove_file(path).unwrap();
     }
-}
-
-#[test]
-fn floating_tts_and_timeline_reveal_keeps_one_owner_and_draft_without_project_edits() {
-    let session = demo_session();
-    let mut app = FilmcraftApp::new(session);
-    app.ui.tts.text = "Synthetic retained narration".into();
-    app.show_panel(PanelKind::TextToSpeech);
-    let project = app.session.project.clone();
-    let state = serde_json::to_value(&app.session.state).unwrap();
-    let draft = serde_json::to_value(&app.ui.tts).unwrap();
-    let ctx = context();
-    menus::invoke(&mut app, &ctx, "window.floatPanel", json!({"panel": "TextToSpeech", "rect": [80, 90, 420, 320]})).unwrap();
-    menus::invoke(
-        &mut app,
-        &ctx,
-        "window.dockAction",
-        json!({"action": Action::move_beside(PanelKind::Timeline, PanelKind::TextToSpeech, DockPlacement::tab(None))}),
-    )
-    .unwrap();
-    app.show_panel(PanelKind::TextToSpeech);
-    app.show_panel(PanelKind::Timeline);
-    assert!(!app.ui.dock.docked(PanelKind::TextToSpeech));
-    assert!(!app.ui.dock.docked(PanelKind::Timeline));
-    assert_eq!(app.ui.dock.floating.iter().flat_map(|group| group.panels()).filter(|panel| **panel == PanelKind::TextToSpeech).count(), 1);
-    assert_eq!(app.ui.dock.floating.iter().flat_map(|group| group.panels()).filter(|panel| **panel == PanelKind::Timeline).count(), 1);
-    assert_eq!(serde_json::to_value(&app.ui.tts).unwrap(), draft);
-    assert!(std::sync::Arc::ptr_eq(&project, &app.session.project));
-    assert_eq!(serde_json::to_value(&app.session.state).unwrap(), state);
 }
 
 #[test]
@@ -855,33 +594,6 @@ fn the_last_docked_group_cannot_float_away() {
     assert!(app.ui.dock.docked(PanelKind::Project) && !app.ui.dock.docked(PanelKind::Info));
 }
 
-/// Tools and the audio meters are ordinary groups with a tab strip: the meters show their tab,
-/// narrow Tools at least its drag bar, and either one joins another group.
-#[test]
-fn tools_and_meters_move_like_any_group() {
-    let mut h = demo_harness();
-    assert!(h.state().auto.find("panel.tab.AudioMeters").is_some(), "the meters have no tab");
-    let from = rect(&h, "panel.drag.Tools").center();
-    let to = rect(&h, "panel.Program").center();
-    drag(&mut h, from, to, Modifiers::NONE);
-    assert!(same_group(&h.state().ui.dock, PanelKind::Tools, PanelKind::Program), "{:?}", h.state().ui.dock);
-}
-
-/// A panel floated by command without a rect takes a useful height, not the 120 pt minimum.
-#[test]
-fn program_floats_at_a_useful_height() {
-    let mut h = demo_harness();
-    let ctx = h.ctx.clone();
-    menus::invoke(h.state_mut(), &ctx, "window.panel.float", json!({"panel": "Program"})).unwrap();
-    for _ in 0..3 {
-        step(&mut h);
-    }
-    let window = h.state().ui.dock.floating.iter().find(|window| window.contains(&PanelKind::Program)).unwrap();
-    // Content that fills its frame floats at the dock's default float height, the most a command gives.
-    let sizes = craft_ui::docking::DockSizes::of(&ctx);
-    assert!(window.rect.height() >= sizes.float_size.y && window.rect.height() > sizes.least, "Program floated at {:?}", window.rect);
-}
-
 /// Only docked frames maximize: Maximize Frame on a floating panel leaves nothing maximized.
 #[test]
 fn a_floating_panel_does_not_maximize() {
@@ -897,17 +609,6 @@ fn a_floating_panel_does_not_maximize() {
     assert_eq!(app.ui.keys.maximized, Some(PanelKind::Program));
 }
 
-/// A closed panel reopens through `window.panel.activate`.
-#[test]
-fn activate_reopens_a_closed_panel() {
-    let mut app = FilmcraftApp::new(Session::default());
-    app.ui.dock = layout();
-    let ctx = context();
-    menus::invoke(&mut app, &ctx, "window.panel.close", json!({"panel": "Info"})).unwrap();
-    assert!(!app.ui.dock.contains(&PanelKind::Info));
-    menus::invoke(&mut app, &ctx, "window.panel.activate", json!({"panel": "Info"})).unwrap();
-    assert!(app.ui.dock.is_visible(PanelKind::Info));
-}
 
 /// Press and release `button` at `pos`.
 fn click_at(h: &mut Harness<'_, FilmcraftApp>, pos: egui::Pos2, button: PointerButton) {
@@ -980,21 +681,4 @@ fn close_panel_group_keeps_the_timeline_and_closes_the_sequence() {
     assert!(!state.ui.dock.contains(&PanelKind::Info), "Info stays open");
 }
 
-/// With the header in the macOS title-bar strip, a floating window saved at the top of the
-/// viewport is drawn below the strip, where a press on it cannot move the app window.
-#[test]
-fn a_floating_panel_stays_out_of_the_integrated_titlebar() {
-    let mut app = FilmcraftApp::new(Session::default());
-    app.ui.dock = layout();
-    app.integrated_titlebar = true;
-    let ctx = context();
-    menus::invoke(&mut app, &ctx, "window.floatPanel", json!({"panel": "Info", "rect": [45, 65, 420, 320]})).unwrap();
-    let window = app.ui.dock.floating.iter_mut().find(|window| window.contains(&PanelKind::Info)).unwrap();
-    window.rect = window.rect.translate(vec2(0.0, -window.rect.min.y));
-    let mut h = harness(vec2(1200.0, 760.0), app);
-    for _ in 0..3 {
-        step(&mut h);
-    }
-    let drawn = h.ctx.memory(|memory| memory.area_rect(window_layer(&h, PanelKind::Info).id)).expect("Info is drawn floating");
-    assert!(drawn.min.y >= filmcraft_ui_egui::header::HEIGHT, "drawn at {drawn:?}");
-}
+

@@ -1,85 +1,36 @@
-//! FilmCraft's panels in craft-ui's `DockArea`. craft-ui draws the frames, tab strips, floating
-//! windows and drag previews and owns the gestures; FilmCraft draws the panel bodies, the ≡ panel
-//! menu and the Timeline's sequence tabs in each group's header, and maps its control commands
-//! onto craft-ui's dock commands.
+//! FilmCraft's panels in craft-ui's `DockArea`. craft-ui draws the frames, tab strips, panel menus,
+//! floating windows and drag previews and owns the gestures; FilmCraft draws the panel bodies, the
+//! Timeline's sequence tabs in its group header and the rows of each panel's menu, and maps its
+//! control commands onto craft-ui's dock commands.
 //!
 //! `ui.dock` stays the saved source of truth: the area shows a live `Workspace` that follows it
 //! and writes nothing itself, and every change it reports runs through `window.dockAction`.
 
 use std::sync::Arc;
 
+use craft::ui::tabs::DocumentTabsEvent;
 use craft_behavior::DockSide;
 use craft_behavior::dock::{Action, Layout, Node, Permissions, Workspace};
 use craft_host::target::WindowKind;
 use craft_ui::contract::{Bind, BodyCx, Tracked};
 use craft_ui::docking::{
-    DividerKind, DockCommands, DockConfig, DockEvent, DockPanels, DockScene, DockSizes, DockSource, DockTo, DragUnit, FloatSpace, PanelSpec, PanelSpecs,
+    DividerKind, DockCommands, DockConfig, DockEvent, DockPanels, DockScene, DockSizes, DockTo, DragUnit, FloatSpace, HeaderPlace, PanelSpec, PanelSpecs,
     SourceKind, actions, move_actions,
 };
+use craft_ui::menu::PanelRow;
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::runtime::windows::ResizeEdge;
-use egui::{Rect, Sense, Stroke, StrokeKind, vec2};
+use egui::{Rect, Sense};
+use filmcraft_project::BinId;
 use serde_json::{Value, json};
 
-use crate::dock::{self, LayoutExt as _, PanelKind, SeqAction, SeqTabs};
-use crate::icons::{self, Icon};
-use crate::theme::Tokens;
+use crate::dock::{self, LayoutExt as _, PanelKind};
 use crate::{FilmcraftApp, panels};
-
-/// Where each panel body was drawn last frame, and on which layer.
-fn bodies_id() -> egui::Id {
-    egui::Id::unique("filmcraft-dock-bodies")
-}
-
-/// The dock area's gesture sources of the last pass, as automation elements.
-fn sources_id() -> egui::Id {
-    egui::Id::unique("filmcraft-dock-sources")
-}
-
-/// The app's focused panel at the end of the last dock pass.
-fn app_focus_id() -> egui::Id {
-    egui::Id::unique("filmcraft-dock-app-focus")
-}
-
-/// The panel of the group that held key focus in the last pass, as the dock area reported it.
-fn key_focus_id() -> egui::Id {
-    egui::Id::unique("filmcraft-dock-key-focus")
-}
-
-/// One gesture source of the dock area: its automation id, where it was drawn (in its own OS
-/// window's coordinates for a native floating window), the id of its node, and whether it is a
-/// divider or a resize grip, which take the arrow keys while focused.
-#[derive(Clone, Debug)]
-struct DockHit {
-    id: String,
-    rect: Rect,
-    widget: egui::Id,
-    viewport: egui::ViewportId,
-    grip: bool,
-}
 
 /// `a`/`b` per split level from the root, as in `dock.gutter.<path>`.
 fn path_id(path: &[bool]) -> String {
     path.iter().map(|second| if *second { 'b' } else { 'a' }).collect()
 }
-
-/// The dock area's gesture sources of the last pass, for `ui.docking`'s `hitRects`: each with its
-/// automation id and rect.
-pub(crate) fn hit_rects(ctx: &egui::Context) -> Vec<Value> {
-    let hits = ctx.data(|data| data.get_temp::<Vec<DockHit>>(sources_id())).unwrap_or_default();
-    hits.iter().map(|hit| json!({"hit": hit.id, "rect": [hit.rect.left(), hit.rect.top(), hit.rect.width(), hit.rect.height()]})).collect()
-}
-
-/// Whether key focus is on a dock divider or a floating window's resize grip, as drawn last pass:
-/// the arrow keys then nudge it and fire no shortcut (#1482).
-pub(crate) fn divider_focused(ctx: &egui::Context) -> bool {
-    let focused = [craft_ui::runtime::access::focused_node(ctx), ctx.memory(|memory| memory.focused())];
-    let hits = ctx.data(|data| data.get_temp::<Vec<DockHit>>(sources_id())).unwrap_or_default();
-    hits.iter().any(|hit| hit.grip && focused.contains(&Some(hit.widget)))
-}
-
-/// Width of the ≡ panel menu button in each group's header.
-const MENU_W: f32 = 26.0;
 
 /// FilmCraft's `window.panel.*` control commands: the docking vocabulary of its control channel.
 const PANEL_COMMANDS: [&str; 9] = [
@@ -267,14 +218,9 @@ impl FilmcraftApp {
         self.apply_dock_all(list)
     }
 
-    /// Where floating windows may go. With `integrated_titlebar` the header sits in the macOS
-    /// title-bar strip, where a press on a floating window would move the whole app window.
+    /// Where floating windows may go: the window's content below the shell's title slot.
     pub(crate) fn float_bounds(&self, ctx: &egui::Context) -> Rect {
-        let mut bounds = ctx.content_rect();
-        if self.integrated_titlebar {
-            bounds.min.y += crate::header::HEIGHT;
-        }
-        bounds
+        ctx.content_rect()
     }
 
     pub fn apply_dock(&mut self, action: Action<PanelKind>) -> Result<(), String> {
@@ -345,90 +291,47 @@ impl FilmcraftApp {
         }
     }
 
-    /// OS drag positions come from the host cursor hook, so egui pointer capture alone cannot
-    /// decide whether a Timeline is covered: the Timeline body drawn last frame must hold `pos`,
-    /// with no floating window above it there: neither another panel's body nor the window's
-    /// title bar and tab strip above that body.
-    pub(crate) fn timeline_drop_target(&self, ctx: &egui::Context, pos: egui::Pos2) -> bool {
-        if !ctx.content_rect().contains(pos) {
-            return false;
-        }
-        let Some(bodies) = ctx.data(|data| data.get_temp::<Vec<(PanelKind, Rect, egui::LayerId)>>(bodies_id())) else { return true };
-        let Some((_, _, timeline)) = bodies.iter().find(|(panel, rect, _)| *panel == PanelKind::Timeline && rect.contains(pos)) else { return false };
-        let layers = ctx.memory(|memory| memory.layer_ids().collect::<Vec<_>>());
-        let rank = |layer: &egui::LayerId| layers.iter().position(|other| other == layer);
-        let hits = ctx.data(|data| data.get_temp::<Vec<DockHit>>(sources_id())).unwrap_or_default();
-        // A body drawn last frame on a layer above the Timeline's, of a panel that still floats: its
-        // window covers `pos` from its grip down to the bottom of its body. A window closed or
-        // docked since covers nothing.
-        !bodies.iter().any(|(panel, rect, layer)| {
-            if *panel == PanelKind::Timeline || layer == timeline || rank(layer) <= rank(timeline) {
-                return false;
-            }
-            let Some(index) = self.ui.dock.floating.iter().position(|window| window.contains(panel)) else { return false };
-            let grip = format!("panel.float.{index}.move");
-            let window = hits.iter().filter(|hit| hit.id == grip && hit.viewport == egui::ViewportId::ROOT).fold(*rect, |area, hit| area.union(hit.rect));
-            window.contains(pos)
-        })
-    }
-
-    /// Whether a modal dialog is open: Settings, Recovery or Revert (egui `Modal`s), any other
-    /// egui `Modal` shown last frame, the Save Project prompt of Quit, Close Project or Open
-    /// Project, or a native file dialog. egui's `Modal` blocks input only in the main window, so
-    /// the panels in native windows are disabled meanwhile.
-    fn modal_open(&self, ctx: &egui::Context) -> bool {
-        matches!(self.dialog, Some(crate::Dialog::Preferences | crate::Dialog::Recovery | crate::Dialog::RevertConfirm))
-            || self.ui.clip_dialog.as_ref().is_some_and(|dialog| matches!(dialog.command.as_str(), "app.quit" | "file.closeProject" | "file.open"))
-            || self.native_dialog_open()
-            || ctx.memory(|memory| memory.top_modal_layer().is_some())
+    /// The open sequences in tab order, as `(project item id, name)`.
+    fn open_sequences(&self) -> Vec<(u64, String)> {
+        self.session
+            .state
+            .open_sequences
+            .iter()
+            .filter_map(|id| {
+                self.session
+                    .project
+                    .item(*id)
+                    .filter(|item| matches!(item.kind, filmcraft_project::ItemKind::Sequence(_)))
+                    .map(|item| (id.0, item.name.clone()))
+            })
+            .collect()
     }
 
     pub(crate) fn dock_area(&mut self, ui: &mut egui::Ui, body: Rect) {
-        let t = self.tokens;
         let ctx = ui.ctx().clone();
-        let blocked = self.modal_open(&ctx);
-        let seqs = SeqTabs {
-            open: self
-                .session
-                .state
-                .open_sequences
-                .iter()
-                .filter_map(|id| {
-                    self.session
-                        .project
-                        .item(*id)
-                        .filter(|item| matches!(item.kind, filmcraft_project::ItemKind::Sequence(_)))
-                        .map(|item| (id.0, item.name.clone()))
-                })
-                .collect(),
-            active: self.session.state.active_sequence.map(|id| id.0),
-        };
-        let timeline_title = seqs.open.is_empty().then(|| seqs.label());
+        let open = self.open_sequences();
+        let active = self.session.state.active_sequence.map(|id| id.0);
+        let timeline_title = open.is_empty().then(|| crate::sequence_tabs::label(&open, active));
         if self.dock_specs.timeline_title != timeline_title {
             self.dock_specs.edit(|specs| specs.timeline_title = timeline_title);
         }
-        self.sync_live();
-        // The app moved its panel focus itself since the last pass (Source after `source.open`, a
-        // panel a shortcut or menu focused) while key focus is in another panel's group: that key
-        // focus ends, as in production, where a click on a panel left no widget focused. A focused
-        // tab holds Space and the other keys it acts on, so they would not reach the panel now focused.
-        let app_focus = ctx.data(|data| data.get_temp::<PanelKind>(app_focus_id()));
-        let key_group = ctx.data(|data| data.get_temp::<Option<PanelKind>>(key_focus_id())).flatten();
-        if app_focus.is_some_and(|last| last != self.ui.focused)
-            && key_group.is_some_and(|group| group != self.ui.focused)
-            && let Some(id) = ctx.memory(|memory| memory.focused())
-        {
-            ctx.memory_mut(|memory| memory.surrender_focus(id));
-        }
-        // Known before anything draws, so header elements of a native window (the ≡ menu, the
-        // Timeline's sequence tabs), drawn before its bodies, carry that window too.
-        self.auto.windows = self
-            .dock_windows
-            .iter()
-            .filter_map(|(panel, viewport)| self.ui.dock.floating.iter().position(|window| window.contains(panel)).map(|index| (*viewport, index)))
+        // A bin panel whose bin is gone closes.
+
+        let gone: Vec<PanelKind> = self
+            .ui
+            .dock
+            .panels()
+            .into_iter()
+            .filter(|panel| matches!(panel, PanelKind::Bin(n) if self.session.project.root.find_bin(BinId(u64::from(*n))).is_none()))
+            .copied()
             .collect();
+        for panel in gone {
+            if let Err(error) = self.apply_dock(Action::close(panel)) {
+                log::warn!("could not close the panel of a bin that is gone: {error}");
+            }
+        }
+        self.sync_live();
         let maximized = self.ui.keys.maximized.filter(|panel| self.ui.dock.is_docked(*panel));
-        let seq_width = dock::sequence_tabs_width(ui, &seqs);
         let workspace = Arc::clone(&self.dock_live);
         let specs = std::mem::replace(&mut self.dock_specs, Tracked::new(FilmSpecs::default()));
         // FilmCraft's window is all groups: drops on all four window edges, Ctrl/Cmd-drag undocks,
@@ -445,19 +348,7 @@ impl FilmcraftApp {
         child.set_clip_rect(body.intersect(ui.clip_rect()));
         // One request per bring-forward: a later pass does not take the stacking back.
         let focus = self.dock_focus.take();
-        let mut panels = FilmPanels {
-            app: self,
-            seqs,
-            seq_width,
-            tokens: t,
-            seq_actions: Vec::new(),
-            menu: None,
-            seq_menu_viewport: egui::ViewportId::ROOT,
-            bodies: Vec::new(),
-            menu_windows: Vec::new(),
-            pressed: None,
-            blocked,
-        };
+        let mut panels = FilmPanels { app: self, open, active, seq_events: Vec::new() };
         let mut area = DockArea::new("Panels", Bind::given(workspace), &specs, &mut panels, config);
         if let Some(panel) = maximized {
             area = area.maximized(panel);
@@ -466,43 +357,15 @@ impl FilmcraftApp {
             area = area.focus(panel);
         }
         let output = area.show(&mut child);
-        let FilmPanels { seq_actions, mut menu, seq_menu_viewport, bodies, pressed, .. } = panels;
+        let FilmPanels { seq_events, .. } = panels;
         self.dock_specs = specs;
-        ctx.data_mut(|data| data.insert_temp(bodies_id(), bodies));
         self.dock_windows = output.windows;
-        self.register_dock_sources(&ctx, &output.sources);
         if output.float_space.is_some() {
             self.dock_float_space = output.float_space;
         }
-        // next reports the group holding key focus every pass; only a move of that focus to another
-        // group focuses its panel, so a panel the app focused itself (Source after `source.open`,
-        // a reopened panel) keeps the focus while key focus stays where it was.
-        let last_focused = ctx.data(|data| data.get_temp::<Option<PanelKind>>(key_focus_id())).flatten();
-        ctx.data_mut(|data| data.insert_temp(key_focus_id(), output.focused));
-        let focus_moved = output.focused.filter(|panel| last_focused != Some(*panel));
-        if std::thread::current().name().is_some_and(|name| name.ends_with("clicking_the_active_sequence_tab_focuses_the_timeline"))
-            && (pressed.is_some() || output.picked.is_some() || focus_moved.is_some() || ctx.input(|i| i.pointer.any_pressed()))
-        {
-            eprintln!(
-                "DIAG clicking_the_active_sequence_tab_focuses_the_timeline: pass {} pointer {:?} pressed {pressed:?} picked {:?} key group {:?} (was {last_focused:?}) focused before {:?}",
-                ctx.cumulative_pass_nr(),
-                ctx.input(|i| i.pointer.interact_pos()),
-                output.picked,
-                output.focused,
-                self.ui.focused
-            );
-        }
-        if std::thread::current().name().is_some_and(|name| name.ends_with("a_source_drag_drops_on_a_timeline_in_its_own_window")) {
-            eprintln!(
-                "DIAG a_source_drag_drops_on_a_timeline_in_its_own_window: pass {} windows {:?} root input viewports {:?} pointer {:?} actions {}",
-                ctx.cumulative_pass_nr(),
-                self.dock_windows,
-                ctx.input(|i| i.raw.viewports.iter().map(|(id, info)| (*id, info.inner_rect)).collect::<Vec<_>>()),
-                ctx.input(|i| i.pointer.latest_pos()),
-                output.actions.len()
-            );
-        }
-        if let Some(panel) = pressed.or(output.picked).or(focus_moved) {
+        // A press in a group's body or a click on its tab focuses its panel; a panel the app focused
+        // itself (Source after `source.open`) keeps the focus otherwise.
+        if let Some(panel) = output.pressed.or(output.picked) {
             self.ui.focused = panel;
             if panel == PanelKind::Timeline {
                 self.raise_program_for_timeline();
@@ -542,98 +405,13 @@ impl FilmcraftApp {
                 self.dock_focus = focus;
             }
         }
-        for action in seq_actions {
-            let result = match action {
-                SeqAction::Open(id) => {
-                    let _ = self.apply_dock(Action::activate(PanelKind::Timeline));
-                    self.ui.focused = PanelKind::Timeline;
-                    if self.session.state.active_sequence.map(|item| item.0) == Some(id) {
-                        Ok(Value::Null)
-                    } else {
-                        self.session.execute("sequence.open", json!({"item": id}))
-                    }
-                }
-                SeqAction::Close(id) => self.session.execute("sequence.close", json!({"item": id})),
-                SeqAction::Move(id, index) => self.session.execute("sequence.moveTab", json!({"item": id, "index": index})),
-                SeqAction::Menu(id, pos) => {
-                    menu = Some((PanelKind::Timeline, pos, seq_menu_viewport));
-                    self.ui.focused = PanelKind::Timeline;
-                    if self.session.state.active_sequence.map(|item| item.0) == Some(id) {
-                        Ok(Value::Null)
-                    } else {
-                        self.session.execute("sequence.open", json!({"item": id}))
-                    }
-                }
-            };
-            if let Err(error) = result {
-                self.ui.status = error.to_string();
-            }
+        // A press on a sequence tab is no press on the group's body: the Timeline takes the focus.
+        if seq_events.iter().any(|event| matches!(event, DocumentTabsEvent::Selected(_) | DocumentTabsEvent::Activated(_))) {
+            let _ = self.apply_dock(Action::activate(PanelKind::Timeline));
+            self.ui.focused = PanelKind::Timeline;
+            self.raise_program_for_timeline();
         }
-        if let Some((panel, pos, viewport)) = menu {
-            let frame = ctx.cumulative_frame_nr();
-            ctx.data_mut(|data| {
-                data.insert_temp(egui::Id::unique("panel-menu"), (panel, pos, viewport));
-                data.insert_temp(egui::Id::unique("panel-menu-opened"), frame);
-            });
-        }
-        // a menu left in a window that has since closed has nowhere to draw
-        ctx.data_mut(|data| {
-            let id = egui::Id::unique("panel-menu");
-            let gone = data
-                .get_temp::<(PanelKind, egui::Pos2, egui::ViewportId)>(id)
-                .is_some_and(|(_, _, owner)| owner != egui::ViewportId::ROOT && !self.dock_windows.iter().any(|(_, viewport)| *viewport == owner));
-            if gone {
-                data.remove::<(PanelKind, egui::Pos2, egui::ViewportId)>(id);
-            }
-            data.insert_temp(app_focus_id(), self.ui.focused);
-        });
-        panels::panel_menu_popup(self, ui);
-    }
-
-    /// Automation ids for the dock area's gesture sources: `panel.tab.<Panel>`, `panel.drag.<Panel>`
-    /// (the group's drag bar), `panel.float.<n>.move` and `.resize` (`.resize.<Edge>` for the other
-    /// grips), `dock.gutter.<path>` (`a`/`b` per split level), and next's column dividers as
-    /// `dock.groups.<Panel>` and `dock.columnEdge.<Panel>`. A source in a floating window's own OS
-    /// window is registered in that window. The source's node id is the element's widget id, so
-    /// key focus on a divider or grip maps to its element; [`divider_focused`] reads it.
-    fn register_dock_sources(&mut self, ctx: &egui::Context, sources: &[DockSource<PanelKind>]) {
-        // The floating windows the area just showed in their own OS windows.
-        self.auto.windows = self
-            .dock_windows
-            .iter()
-            .filter_map(|(panel, viewport)| self.ui.dock.floating.iter().position(|window| window.contains(panel)).map(|index| (*viewport, index)))
-            .collect();
-        let window = |panel: &PanelKind| self.ui.dock.floating.iter().position(|window| window.contains(panel));
-        let mut found = Vec::new();
-        for source in sources {
-            let (id, label, grip) = match &source.kind {
-                SourceKind::Tab(panel) => (format!("panel.tab.{}", panel.id()), panel.title(), false),
-                SourceKind::GroupBar(panel) => (format!("panel.drag.{}", panel.id()), "Move panel", false),
-                SourceKind::WindowGrip(panel) => match window(panel) {
-                    Some(index) => (format!("panel.float.{index}.move"), "Move floating panel", false),
-                    None => continue,
-                },
-                SourceKind::WindowResize(panel, edge) => match window(panel) {
-                    Some(index) if *edge == ResizeEdge::BottomRight => (format!("panel.float.{index}.resize"), "Resize floating panel", true),
-                    Some(index) => (format!("panel.float.{index}.resize.{edge:?}"), "Resize floating panel", true),
-                    None => continue,
-                },
-                SourceKind::Divider(DividerKind::Split(path)) => (format!("dock.gutter.{}", path_id(path)), "gutter", true),
-                SourceKind::Divider(DividerKind::Groups(panel)) => (format!("dock.groups.{}", panel.id()), "gutter", true),
-                SourceKind::Divider(DividerKind::ColumnEdge(panel)) => (format!("dock.columnEdge.{}", panel.id()), "gutter", true),
-                _ => continue,
-            };
-            found.push((DockHit { id, rect: source.rect, widget: source.id, viewport: source.viewport, grip }, label));
-        }
-        for (hit, label) in &found {
-            self.auto.add_in(hit.viewport, &hit.id, hit.rect, label);
-            if let Some(element) = self.auto.elements.last_mut() {
-                element.widget_id = Some(format!("{:016x}", hit.widget.value()));
-                element.response_id = Some(hit.widget);
-            }
-        }
-        let hits: Vec<DockHit> = found.into_iter().map(|(hit, _)| hit).collect();
-        ctx.data_mut(|data| data.insert_temp(sources_id(), hits));
+        crate::sequence_tabs::apply(self, &ctx, seq_events);
     }
 
     /// The Timeline's tabs stand for its open sequences: a close from the dock area (Close Panel,
@@ -658,67 +436,53 @@ impl FilmcraftApp {
 /// FilmCraft's side of the dock area for one pass.
 struct FilmPanels<'a> {
     app: &'a mut FilmcraftApp,
-    seqs: SeqTabs,
-    /// The width the sequence tabs take in the Timeline's group header.
-    seq_width: f32,
-    tokens: Tokens,
-    seq_actions: Vec<SeqAction>,
-    /// The ≡ button clicked: its panel and where its menu opens.
-    menu: Option<(PanelKind, egui::Pos2, egui::ViewportId)>,
-    /// The viewport of the Timeline header whose sequence tab menu was opened this pass.
-    seq_menu_viewport: egui::ViewportId,
-    bodies: Vec<(PanelKind, Rect, egui::LayerId)>,
-    /// The floating OS windows whose ≡ menu was drawn this pass.
-    menu_windows: Vec<egui::ViewportId>,
-    /// The panel whose body a pointer press landed in this pass.
-    pressed: Option<PanelKind>,
-    /// A modal dialog is open: the panels in native windows take no input.
-    blocked: bool,
+    /// The open sequences, `(project item id, name)`, in tab order.
+    open: Vec<(u64, String)>,
+    /// The active sequence's project item id.
+    active: Option<u64>,
+    /// What the sequence tabs reported this pass.
+    seq_events: Vec<DocumentTabsEvent<u64>>,
 }
 
 impl FilmPanels<'_> {
-    /// While a modal is open, `ui` in a native window is disabled: egui's `Modal` blocks only the
-    /// main window.
-    fn block_native(&self, ui: &mut egui::Ui) {
-        if self.blocked && ui.ctx().viewport_id() != egui::ViewportId::ROOT {
-            ui.disable();
+    /// The position of the floating window holding `panel` in `ui.dock.floating`.
+    fn window_of(&self, panel: &PanelKind) -> Option<usize> {
+        self.app.ui.dock.floating.iter().position(|window| window.contains(panel))
+    }
+
+    /// The Timeline's rows: what the sequence and the track display offer.
+    fn timeline_rows(&self) -> Vec<PanelRow> {
+        let mut rows = vec![
+            PanelRow::Separator,
+            PanelRow::Command("sequence.revealInProject".into()),
+            PanelRow::Command("timeline.videoThumbnails".into()),
+            PanelRow::Command("timeline.audioWaveforms".into()),
+            PanelRow::Command("timeline.videoNames".into()),
+            PanelRow::Command("timeline.audioNames".into()),
+            PanelRow::Command("sequence.workAreaBar".into()),
+        ];
+        // The Timeline's tabs are its open sequences: Close Panel closes the active one and keeps the
+        // panel (Premiere's wording and behaviour).
+        if self.app.session.state.active_sequence.is_some() {
+            rows.push(PanelRow::Separator);
+            rows.push(PanelRow::Command("sequence.close".into()));
+            rows.push(PanelRow::Command("sequence.closeOthers".into()));
         }
+        rows
     }
 }
 
 impl DockPanels<PanelKind> for FilmPanels<'_> {
-    fn body(&mut self, panel: &PanelKind, ui: &mut egui::Ui, cx: &mut BodyCx<'_>) {
+    fn body(&mut self, panel: &PanelKind, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
         crate::framework::app_style(ui);
-        let t = self.tokens;
         let rect = ui.max_rect();
         // The dock area also measures a group in an invisible sizing pass of the same frame. The
-        // body fills its frame either way; only the shown pass draws the panel, registers its
-        // automation elements and acts on input.
+        // body fills its frame either way; only the shown pass draws the panel and acts on input.
         if ui.is_sizing_pass() {
             ui.allocate_rect(rect, Sense::hover());
             return;
         }
-        // Every panel sits on FilmCraft's own panel background in each theme (`Tokens::panel_bg`,
-        // the dock background production gave its bodies), under the panel's content; the dock's
-        // frame, tabs and header around it stay the dock's.
-        ui.painter().rect_filled(rect.union(cx.rect), 0.0, t.panel_bg);
-        self.block_native(ui);
-        self.bodies.push((*panel, rect, ui.layer_id()));
-        // A panel in its own OS window draws in that window's coordinates: its automation
-        // elements carry the window so they are not matched against main-window points.
         let viewport = ui.ctx().viewport_id();
-        if viewport != egui::ViewportId::ROOT && !self.menu_windows.contains(&viewport) {
-            self.menu_windows.push(viewport);
-            panels::panel_menu_area(self.app, ui);
-        }
-        self.app.auto.viewport = viewport;
-        self.app.auto.add(&format!("panel.{}", panel.id()), rect, panel.title());
-        if ui.input(|i| i.pointer.any_pressed()) && ui.rect_contains_pointer(rect) {
-            if std::thread::current().name().is_some_and(|name| name.ends_with("clicking_the_active_sequence_tab_focuses_the_timeline")) {
-                eprintln!("DIAG clicking_the_active_sequence_tab_focuses_the_timeline: body press {panel:?} rect {rect:?} layer {:?}", ui.layer_id());
-            }
-            self.pressed = Some(*panel);
-        }
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt(("panel", panel.id())));
         child.set_clip_rect(rect.intersect(ui.clip_rect()));
         // The Timeline is FilmCraft's document view: Tab and the edit chords stay in egui for it.
@@ -729,67 +493,67 @@ impl DockPanels<PanelKind> for FilmPanels<'_> {
             }
         }
         panels::show(self.app, &mut child, *panel, rect);
-        // The end-of-pass IME check of the Program monitor's text editor in its own OS window.
-        if *panel == PanelKind::Program && viewport != egui::ViewportId::ROOT {
-            self.app.finish_ime_window(ui.ctx());
-        }
-        self.app.auto.viewport = egui::ViewportId::ROOT;
         // The body fills its frame; allocating it lets a floated panel take its full size.
         ui.allocate_rect(rect, Sense::hover());
-        // Painted after the body so child backgrounds cannot hide the focus outline (#1075).
-        if self.app.ui.focused == *panel {
-            ui.painter().rect_stroke(rect, 0.0, Stroke::new(1.0, t.focus), StrokeKind::Inside);
+    }
+
+    /// The Timeline's sequence tabs, while it shows any, after the group's own tabs.
+    fn group_header(&mut self, panels: &[PanelKind], active: usize, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
+        if panels.get(active) != Some(&PanelKind::Timeline) || self.open.is_empty() {
+            return;
+        }
+        let events = crate::sequence_tabs::show(ui, self.app, &self.open, self.active);
+        // A sizing pass only measures the header: the events are the shown pass's.
+        if !ui.is_sizing_pass() {
+            self.seq_events.extend(events);
         }
     }
 
-    /// The Timeline's sequence tabs while the Timeline is shown, then the ≡ panel menu of the
-    /// group's shown panel. The sequence tabs take at most two thirds of the room, so the group's
-    /// own tabs keep some; past that they scroll into their » list.
-    fn group_header(&mut self, panels: &[PanelKind], active: usize, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
-        let Some(active) = panels.get(active).copied() else { return };
-        crate::framework::app_style(ui);
-        let t = self.tokens;
-        let sequences = active == PanelKind::Timeline && !self.seqs.open.is_empty();
-        let width = if sequences { (self.seq_width + MENU_W).min(ui.available_width() * 2.0 / 3.0).max(MENU_W) } else { MENU_W };
-        let (header, _) = ui.allocate_exact_size(vec2(width, t.tab_h), Sense::hover());
-        // A sizing pass only measures the header: its widgets and their elements are the shown pass's.
-        if ui.is_sizing_pass() {
-            return;
+    /// The sequence tabs take at most two thirds of the line, so the group's own tabs keep some.
+    fn header_place(&self, panels: &[PanelKind], active: usize) -> HeaderPlace {
+        if panels.get(active) == Some(&PanelKind::Timeline) && !self.open.is_empty() {
+            HeaderPlace::End { share: 2.0 / 3.0 }
+        } else {
+            HeaderPlace::Start
         }
-        self.block_native(ui);
-        // A press on the header's own widgets (a sequence tab, the ≡ button) is no press on the
-        // group's surface in next, so the group does not take the focus: the app focuses the
-        // group's shown panel itself, as a press anywhere in the group did in production.
-        if ui.input(|i| i.pointer.any_pressed()) && ui.rect_contains_pointer(header) {
-            if std::thread::current().name().is_some_and(|name| name.ends_with("clicking_the_active_sequence_tab_focuses_the_timeline")) {
-                eprintln!(
-                    "DIAG clicking_the_active_sequence_tab_focuses_the_timeline: header press {active:?} of {panels:?} header {header:?} max_rect {:?} layer {:?}",
-                    ui.max_rect(),
-                    ui.layer_id()
-                );
+    }
+
+    fn source_key(&self, source: &SourceKind<PanelKind>) -> Option<Arc<str>> {
+        let key = match source {
+            SourceKind::Tab(panel) => format!("panel.tab.{}", panel.id()),
+            SourceKind::GroupBar(panel) => format!("panel.drag.{}", panel.id()),
+            SourceKind::WindowGrip(panel) => format!("panel.float.{}.move", self.window_of(panel)?),
+            SourceKind::WindowResize(panel, edge) => {
+                let index = self.window_of(panel)?;
+                if *edge == ResizeEdge::BottomRight { format!("panel.float.{index}.resize") } else { format!("panel.float.{index}.resize.{edge:?}") }
             }
-            self.pressed = Some(active);
+            SourceKind::Divider(DividerKind::Split(path)) => format!("dock.gutter.{}", path_id(path)),
+            SourceKind::Divider(DividerKind::Groups(panel)) => format!("dock.groups.{}", panel.id()),
+            SourceKind::Divider(DividerKind::ColumnEdge(panel)) => format!("dock.columnEdge.{}", panel.id()),
+            _ => return None,
+        };
+        Some(key.into())
+    }
+
+    fn menu_key(&self, panel: &PanelKind) -> Option<Arc<str>> {
+        Some(format!("panel.menu.{}", panel.id()).into())
+    }
+
+    fn panel_rows(&mut self, panel: &PanelKind) -> Vec<PanelRow> {
+        let app: &FilmcraftApp = self.app;
+        let mut rows = vec![PanelRow::Command("window.workspace.restore".into())];
+        match panel {
+            PanelKind::Timeline => rows.extend(self.timeline_rows()),
+            PanelKind::AudioTrackMixer => rows.extend(panels::mixer::panel_rows(app)),
+            PanelKind::History => rows.extend(panels::misc::history_panel_rows()),
+            PanelKind::Source => rows.extend(panels::monitor::source_panel_rows(app)),
+            PanelKind::LumetriColor => rows.extend(panels::lumetri::panel_rows(app)),
+            PanelKind::Project => rows.extend(panels::project::panel_rows(app, panels::project::Panel::Main)),
+            PanelKind::Bin(n) => rows.extend(panels::project::panel_rows(app, panels::project::Panel::Bin(*n))),
+            PanelKind::MediaBrowser => rows.extend(panels::media_browser::panel_rows(app)),
+            _ => {}
         }
-        let menu = Rect::from_min_max(egui::pos2((header.max.x - MENU_W).max(header.min.x), header.min.y), header.max);
-        if sequences {
-            let strip = Rect::from_min_max(header.min, egui::pos2(menu.min.x, header.max.y));
-            let actions = dock::sequence_tabs(ui, strip, &self.seqs, &t, &mut self.app.auto);
-            if actions.iter().any(|a| matches!(a, SeqAction::Menu(..))) {
-                self.seq_menu_viewport = ui.ctx().viewport_id();
-            }
-            self.seq_actions.extend(actions);
-        }
-        let rect = Rect::from_center_size(menu.center(), vec2(18.0, 18.0));
-        let response = ui.interact(rect, egui::Id::unique(("panel-menu-button", active.id())), Sense::click());
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, response.enabled(), "panel menu"));
-        self.app.auto.add_response(&format!("panel.menu.{}", active.id()), &response, "panel menu");
-        let color = if response.hovered() { t.tab_text_active } else { t.tab_text };
-        icons::paint(ui.painter(), Rect::from_center_size(rect.center(), vec2(16.0, 16.0)), Icon::Hamburger, color);
-        dock::paint_widget_focus(ui.painter(), &response, &t);
-        if response.clicked() {
-            self.app.ui.focused = active;
-            self.menu = Some((active, rect.left_bottom(), ui.ctx().viewport_id()));
-        }
+        rows
     }
 }
 

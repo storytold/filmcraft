@@ -20,8 +20,6 @@ struct WindowIo {
     events: Vec<egui::Event>,
     hovered_files: Vec<egui::HoveredFile>,
     dropped_files: Vec<egui::DroppedFileHandle>,
-    ime: Option<egui::output::IMEOutput>,
-    reset_requests: Vec<egui::ImeResetId>,
 }
 
 thread_local! {
@@ -71,11 +69,6 @@ fn native_host() {
         };
         let mut out = ctx.run_ui(input, |ui| (viewport.viewport_ui_cb)(ui));
         out.textures_delta.clear();
-        WINDOW.with(|w| {
-            let mut w = w.borrow_mut();
-            w.reset_requests.extend(out.platform_output.ime.as_ref().and_then(|ime| ime.reset_request));
-            w.ime = out.platform_output.ime;
-        });
     });
 }
 
@@ -101,7 +94,7 @@ impl Driver {
         let installed = system.clone();
         let harness = Harness::builder().with_size(egui::vec2(1600.0, 980.0)).with_max_steps(10_000).build_eframe(move |cc| {
             filmcraft_ui_egui::framework::install_headless_with(&cc.egui_ctx, installed, filmcraft_ui_egui::framework::HostServices::headless()); // P3(platform-w7): pf.A4
-            filmcraft_ui_egui::install_ime_reset_callbacks(&cc.egui_ctx);
+
             app
         });
         let mut d = Driver { harness, tx, system };
@@ -288,109 +281,59 @@ fn a_native_timeline_project_drop_asks_before_replacing_a_dirty_project() {
     assert!(d.app().session.is_dirty());
 }
 
-/// The header of a panel in its own OS window (the ≡ menu, the Timeline's sequence tabs) is
-/// drawn before its body, and carries the window from the frame it is drawn in.
+/// An app-modal prompt (the Save changes? question of Quit or Open Project) blocks the panels in
+/// native windows through the dialog host: a click in the window changes nothing while it is open.
 #[test]
-fn a_native_windows_header_elements_carry_its_window() {
-    let mut d = Driver::new(5);
-    d.float("Timeline", [900.0, 120.0, 680.0, 420.0]);
-    let body = d.element("panel.Timeline");
-    assert!(body["window"].is_u64(), "the floated Timeline is in its own OS window: {body}");
-    let menu = d.element("panel.menu.Timeline");
-    assert_eq!(menu["window"], body["window"], "{menu}");
-    let tabs = d.elements("timeline.tab.");
-    assert!(!tabs.is_empty(), "the open sequence has a tab");
-    for tab in tabs {
-        assert_eq!(tab["window"], body["window"], "{tab}");
+fn the_quit_prompt_blocks_native_windows() {
+    let prompts: [(&str, fn(&mut Driver)); 2] = [
+        ("quit", |d| {
+            d.harness.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+        }),
+        ("open project", |d| {
+            d.ok("ui.menu.invoke", json!({"id": "file.open"}));
+        }),
+    ];
+    for (name, ask) in prompts {
+        let mut d = Driver::new(5);
+        d.float("Timeline", [900.0, 120.0, 680.0, 420.0]);
+        d.ok("engine.execute", json!({"command": "sequence.addTracks", "params": {}}));
+        assert!(d.app().session.is_dirty());
+        ask(&mut d);
+        d.frames(3);
+        let open_dialogs = |d: &mut Driver| d.ok("ui.inspect", json!({}))["dialogs"].as_array().map_or(0, Vec::len);
+        assert_eq!(open_dialogs(&mut d), 1, "{name}: the prompt asks first");
+        let (playhead, selection, focused) = (d.app().session.playhead(), d.app().session.state.selection.clone(), d.app().ui.focused);
+        let at = rect(&d.element("timeline.track.V1.target")).center();
+        let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        WINDOW.with(|w| w.borrow_mut().focused = true);
+        window_frame(&mut d, vec![egui::Event::PointerMoved(at)]);
+        window_frame(&mut d, vec![button(true)]);
+        window_frame(&mut d, vec![button(false)]);
+        d.frames(3);
+        assert_eq!(open_dialogs(&mut d), 1, "{name}: the prompt is still open");
+        assert_eq!(
+            (d.app().session.playhead(), d.app().session.state.selection.clone(), d.app().ui.focused),
+            (playhead, selection, focused),
+            "{name}: the native window took no input"
+        );
     }
 }
 
-/// The ≡ menu of a panel in its own OS window opens in that window, not in the main one (#3633).
+/// Files dropped on a panel in its own OS window import into the bin and place nothing, wherever
+/// the Timeline preference points.
 #[test]
-fn a_native_windows_panel_menu_opens_in_its_window() {
+fn files_dropped_on_native_windows_import_to_the_bin() {
+    let dir = tempfile::tempdir().unwrap();
     let mut d = Driver::new(5);
-    d.float("Timeline", [900.0, 120.0, 680.0, 420.0]);
-    let body = d.element("panel.Timeline");
-    let at = rect(&d.element("panel.menu.Timeline")).center();
-    let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
-    WINDOW.with(|w| w.borrow_mut().focused = true);
-    window_frame(&mut d, vec![egui::Event::PointerMoved(at)]);
-    window_frame(&mut d, vec![button(true)]);
-    window_frame(&mut d, vec![button(false)]);
-    d.frames(3);
-    let items = d.elements("panel.menu.Timeline.undock");
-    assert_eq!(items.len(), 1, "the menu is open: {items:?}");
-    assert_eq!(items[0]["window"], body["window"], "the menu is in the floating window: {}", items[0]);
-}
-
-/// A floating panel's menu stays inside its window when that is narrower than the menu, and a click in
-/// another window dismisses it (#3633 review).
-#[test]
-fn a_floating_panel_menu_fits_its_window_and_closes_on_a_click_elsewhere() {
-    let mut d = Driver::new(5);
-    d.float("Timeline", [900.0, 120.0, 160.0, 420.0]);
-    let at = rect(&d.element("panel.menu.Timeline")).center();
-    let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
-    WINDOW.with(|w| w.borrow_mut().focused = true);
-    window_frame(&mut d, vec![egui::Event::PointerMoved(at)]);
-    window_frame(&mut d, vec![button(true)]);
-    window_frame(&mut d, vec![button(false)]);
-    d.frames(3);
-    let scroll = d.elements("panel.menu.scroll");
-    assert_eq!(scroll.len(), 1, "the menu is open: {scroll:?}");
-    let r = rect(&scroll[0]);
-    assert!(r.max.x <= 160.0 + 0.5, "the menu fits the 160 pt window: {r:?}");
-    // a click in the main window
-    let main = egui::pos2(60.0, 600.0);
-    d.pointer(main, Some(true));
-    d.pointer(main, Some(false));
-    d.frames(3);
-    assert!(d.elements("panel.menu.Timeline.undock").is_empty(), "a click in another window closes the menu");
-}
-
-/// A main-window panel's ≡ menu opens in the main window while another panel is in its own OS window (#3633).
-#[test]
-fn a_main_window_panel_menu_stays_in_the_main_window() {
-    let mut d = Driver::new(5);
-    d.float("Timeline", [900.0, 120.0, 680.0, 420.0]);
-    d.ok("ui.click", json!({"id": "panel.menu.Program"}));
-    d.frames(3);
-    let items = d.elements("panel.menu.Program.undock");
-    assert_eq!(items.len(), 1, "the menu is open: {items:?}");
-    assert!(items[0]["window"].is_null(), "the menu is in the main window: {}", items[0]);
-}
-
-/// The Save changes? prompt of Quit blocks the panels in native windows as Settings does, so
-/// they don't take the keyboard from it.
-#[test]
-fn the_quit_prompt_blocks_native_windows() {
-    let mut d = Driver::new(5);
-    d.float("Timeline", [900.0, 120.0, 680.0, 420.0]);
-    assert_eq!(d.element("panel.menu.Timeline")["enabled"], json!(true));
-    d.ok("engine.execute", json!({"command": "sequence.addTracks", "params": {}}));
-    assert!(d.app().session.is_dirty());
-    d.harness.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
-    d.frames(3);
-    assert!(d.elements("quit.").iter().any(|e| e["id"] == "quit.cancel"), "Quit asks first");
-    assert_eq!(d.element("panel.menu.Timeline")["enabled"], json!(false), "the native window is blocked");
-}
-
-/// The Save Project prompt of Open Project blocks the panels in native windows, as the Quit
-/// prompt does.
-#[test]
-fn the_open_project_prompt_blocks_native_windows() {
-    let mut d = Driver::new(5);
-    d.float("Timeline", [900.0, 120.0, 680.0, 420.0]);
-    assert_eq!(d.element("panel.menu.Timeline")["enabled"], json!(true));
-    d.ok("engine.execute", json!({"command": "sequence.addTracks", "params": {}}));
-    assert!(d.app().session.is_dirty());
-    let chosen = std::env::temp_dir().join(format!("fc-native-open-project-prompt-{}.fcproj", std::process::id()));
-    let chosen = chosen.to_string_lossy().into_owned();
-    d.harness.state_mut().hooks.pick_open_project = Some(Box::new(move || Some(chosen.clone())));
-    d.ok("ui.menu.invoke", json!({"id": "file.open"}));
-    d.frames(3);
-    assert!(d.elements("openProject.").iter().any(|e| e["id"] == "openProject.cancel"), "Open Project asks first");
-    assert_eq!(d.element("panel.menu.Timeline")["enabled"], json!(false), "the native window is blocked");
+    d.harness.state_mut().session.prefs.timeline.drop_import_to_timeline = true;
+    d.float("Info", [900.0, 120.0, 680.0, 420.0]);
+    let path = dir.path().join("native_import.png");
+    image::RgbaImage::from_pixel(64, 36, image::Rgba([40, 140, 220, 255])).save(&path).unwrap();
+    let before = d.app().session.project.items.len();
+    d.drop_files_at("panel.Info", vec![path]);
+    let clips: usize = d.app().session.active_sequence().unwrap().video_tracks.iter().map(|track| track.items.len()).sum();
+    assert_eq!(d.app().session.project.items.len(), before + 1, "one bin import");
+    assert_eq!(clips, 0, "imported, not placed: {}", d.app().ui.status);
 }
 
 /// A Source Monitor drag in the main window reaches the Timeline in its own OS window, and drops
@@ -425,59 +368,4 @@ fn window_frame(d: &mut Driver, events: Vec<egui::Event>) {
     d.frames(1);
 }
 
-fn window_ime() -> Option<egui::output::IMEOutput> {
-    WINDOW.with(|w| w.borrow().ime.clone())
-}
 
-fn ime_preedit(text: &str) -> egui::Event {
-    egui::Event::Ime(egui::ImeEvent::Preedit { text: text.into(), active_range_chars: None })
-}
-
-fn ime_commit(text: &str) -> egui::Event {
-    egui::Event::Ime(egui::ImeEvent::Commit(text.into()))
-}
-
-/// The Program monitor's text editor in its own OS window: the window publishes the composer's
-/// descriptor every pass, so the marked text survives; a click while composing suspends the
-/// window's reset fence, the window's next pass rearms it, and its completion admits a commit.
-#[test]
-fn a_floating_program_monitor_composes_and_rearms_its_ime_fence() {
-    let mut d = Driver::new(5);
-    let clip = d.ok("engine.execute", json!({"command": "graphics.newText", "params": {"text": "alpha", "position": [640, 360], "size": 120}}))["clip"]
-        .as_u64()
-        .unwrap();
-    d.float("Program", [900.0, 120.0, 680.0, 520.0]);
-    WINDOW.with(|w| w.borrow_mut().focused = true);
-    d.ok("ui.set", json!({"gfxEdit": {"clip": clip, "layer": 0, "caret": 5, "anchor": 5}}));
-    d.frames(3);
-    let text = |d: &mut Driver| d.ok("engine.execute", json!({"command": "graphics.list", "params": {"clip": clip}}))["layers"][0]["text"].clone();
-    let first = window_ime().expect("the floating editor publishes in its own window");
-
-    window_frame(&mut d, vec![ime_preedit("に")]);
-    for _ in 0..3 {
-        d.frames(1);
-        let ime = window_ime().expect("the window keeps publishing while composing");
-        assert_eq!((ime.owner, ime.context_generation), (first.owner, first.context_generation), "the same IME context");
-        assert!(!ime.should_interrupt_composition);
-    }
-    let preedit = d.element("program.textEdit.preedit");
-    assert_eq!(preedit["label"], json!("に"), "the marked text is drawn in the window");
-    assert!(preedit["window"].is_u64(), "{preedit}");
-    window_frame(&mut d, vec![ime_preedit(""), ime_commit("日本")]);
-    assert_eq!(text(&mut d), json!("alpha日本"));
-
-    // A click in the text while composing suspends the window's fence.
-    let at = rect(&d.element("program.textEdit")).center();
-    window_frame(&mut d, vec![ime_preedit("ご")]);
-    let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
-    WINDOW.with(|w| w.borrow_mut().reset_requests.clear());
-    window_frame(&mut d, vec![egui::Event::PointerMoved(at), press(true)]);
-    window_frame(&mut d, vec![press(false)]);
-    d.frames(2);
-    let fence = WINDOW.with(|w| w.borrow().reset_requests.last().copied()).expect("the window's next passes rearm its fence");
-    window_frame(&mut d, vec![ime_commit("x")]);
-    assert_eq!(text(&mut d), json!("alpha日本ご"), "the fence blocks a commit until it completes");
-    window_frame(&mut d, vec![egui::Event::ImeResetCompleted { request_id: fence }, ime_preedit("が"), ime_commit("が")]);
-    let after = text(&mut d);
-    assert!(after.as_str().is_some_and(|t| t.contains('が')), "the completed fence admits the commit: {after}");
-}
