@@ -4200,7 +4200,7 @@ fn build() -> Vec<CommandSpec> {
                 command_specs()
                     .iter()
                     .map(|c| {
-                        let bound = s.shortcuts.for_command(c.id); // P3(shell-w13): sh.A14
+                        let bound = s.shortcuts.for_command(c.id);
                         let all: Vec<&str> = bound.iter().map(|b| b.0.as_str()).collect();
                         json!({"id": c.id, "label": c.label, "menu": c.menu, "shortcut": s.shortcuts.primary(c.id), "shortcuts": all, "defaultShortcut": c.shortcut, "params": c.params, "enabled": (c.enabled)(s).is_ok()})
                     })

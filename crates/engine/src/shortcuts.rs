@@ -1,32 +1,31 @@
-//! Keyboard shortcuts as data: the active key bindings, presets, conflict detection and the
-//! `shortcuts.*` commands (Edit ▸ Keyboard Shortcuts…, and the same operations for agents over MCP).
+//! Keyboard shortcuts as data: the active key bindings, the saved sets and the `shortcuts.*`
+//! commands (Edit ▸ Keyboard Shortcuts…, and the same operations for agents over MCP).
 //!
-//! A [`Binding`] maps a key chord to a command id, either application-wide or for one panel
-//! (panel shortcuts apply while that panel has focus and override application shortcuts).
-//! Chords are stored in a canonical, platform-neutral notation:
+//! The model is `craft::keymap`: a [`Keymap`] over the command catalog, the user's changes as
+//! [`Overrides`], the saved sets as [`Profiles`] (one file, `Keyboard Shortcuts/profiles.json`), and
+//! one [`EditSession`] for undo and redo. A binding is a trigger in a scope: application-wide or for
+//! one panel (panel shortcuts apply while that panel has focus and override application ones).
 //!
-//! | token | macOS | Windows / Linux |
-//! |---|---|---|
-//! | `Cmd` | ⌘ Command | Ctrl |
-//! | `Ctrl` | ⌃ Control | Ctrl (folds into `Cmd`; conflicts are reported) |
-//! | `Alt` | ⌥ Option | Alt |
-//! | `Shift` | ⇧ Shift | Shift |
-//!
-//! so one preset works on every OS. Preset files written for Windows (`"platform": "windows"`)
-//! are converted on import: their `Ctrl` is the primary modifier (`Cmd`) and `Win`/`Meta` maps to
-//! the macOS Control key.
-//!
-//! Built-in presets: **FilmCraft Default** (each command's default plus the Premiere-default audit,
+//! Built-in sets: **FilmCraft Default** (each command's default plus the Premiere-default audit,
 //! see [`Shortcuts::audit`]), **Premiere Pro Compatible**, **Final Cut Pro Compatible** and
-//! **Avid Media Composer Compatible** ([`crate::shortcut_presets`]). Custom presets are JSON files in
-//! `<data dir>/Keyboard Shortcuts/`; the active set persists in `active.json` there.
+//! **Avid Media Composer Compatible** ([`crate::shortcut_presets`]); each is the overrides that
+//! apply its table to the defaults.
+//!
+//! Files written by earlier versions (`active.json` and one `PresetFile` per custom set) are read
+//! once, when `profiles.json` is absent, and left in place. Preset files written for Windows
+//! (`"platform": "windows"`) have their `Ctrl` read as the primary modifier (`Cmd`) and `Win`/`Meta`
+//! as the macOS Control key.
 //!
 //! Commands the frontend owns (tools, transport, panels, workspaces) are registered with
 //! [`Shortcuts::register_external`] so they can be listed, bound and resolved here too.
 
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use craft::keymap::{
+    Active, Binding, Chord, CommandDef, CommandRef, EditSession, Keymap, Lookup, Overrides, Platform, Policy, Profiles, Scope, Scopes, Trigger,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -62,334 +61,12 @@ pub const FCP_PRESET: &str = "Final Cut Pro Compatible";
 pub const AVID_PRESET: &str = "Avid Media Composer Compatible";
 pub const BUILTIN_PRESETS: [&str; 4] = [DEFAULT_PRESET, PREMIERE_PRESET, FCP_PRESET, AVID_PRESET];
 
+/// The `format` tag of the per-set files earlier versions wrote.
 const FILE_FORMAT: &str = "filmcraft-keyboard-shortcuts";
 const DIR_NAME: &str = "Keyboard Shortcuts";
+const PROFILES_FILE: &str = "profiles.json";
+/// The earlier versions' active-set file, read when migrating.
 const ACTIVE_FILE: &str = "active.json";
-
-/// Every key the editor's keyboard shows, in canonical spelling (row order).
-pub const KEYS: &[&str] = &[
-    "Escape",
-    "F1",
-    "F2",
-    "F3",
-    "F4",
-    "F5",
-    "F6",
-    "F7",
-    "F8",
-    "F9",
-    "F10",
-    "F11",
-    "F12", //
-    "`",
-    "1",
-    "2",
-    "3",
-    "4",
-    "5",
-    "6",
-    "7",
-    "8",
-    "9",
-    "0",
-    "-",
-    "=",
-    "Backspace", //
-    "Tab",
-    "Q",
-    "W",
-    "E",
-    "R",
-    "T",
-    "Y",
-    "U",
-    "I",
-    "O",
-    "P",
-    "[",
-    "]",
-    "\\", //
-    "A",
-    "S",
-    "D",
-    "F",
-    "G",
-    "H",
-    "J",
-    "K",
-    "L",
-    ";",
-    "'",
-    "Enter", //
-    "Z",
-    "X",
-    "C",
-    "V",
-    "B",
-    "N",
-    "M",
-    ",",
-    ".",
-    "/", //
-    "Space",
-    "Insert",
-    "Delete",
-    "Home",
-    "End",
-    "PageUp",
-    "PageDown",
-    "Up",
-    "Down",
-    "Left",
-    "Right",
-];
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Platform {
-    Mac,
-    Windows,
-    Linux,
-}
-
-impl Platform {
-    pub fn current() -> Self {
-        if cfg!(target_os = "macos") {
-            Platform::Mac
-        } else if cfg!(windows) {
-            Platform::Windows
-        } else {
-            Platform::Linux
-        }
-    }
-    pub fn from_name(s: &str) -> Option<Self> {
-        match s.to_ascii_lowercase().as_str() {
-            "mac" | "macos" | "osx" | "darwin" => Some(Platform::Mac),
-            "windows" | "win" => Some(Platform::Windows),
-            "linux" => Some(Platform::Linux),
-            _ => None,
-        }
-    }
-    pub fn is_mac(self) -> bool {
-        self == Platform::Mac
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct Mods {
-    pub cmd: bool,
-    pub ctrl: bool,
-    pub alt: bool,
-    pub shift: bool,
-}
-
-impl Mods {
-    pub fn count(self) -> u8 {
-        self.cmd as u8 + self.ctrl as u8 + self.alt as u8 + self.shift as u8
-    }
-    /// Canonical prefix, e.g. `Cmd+Alt+`.
-    pub fn prefix(self) -> String {
-        let mut s = String::new();
-        for (on, n) in [(self.cmd, "Cmd+"), (self.ctrl, "Ctrl+"), (self.alt, "Alt+"), (self.shift, "Shift+")] {
-            if on {
-                s.push_str(n);
-            }
-        }
-        s
-    }
-}
-
-/// A key plus modifiers.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Chord {
-    pub mods: Mods,
-    pub key: &'static str,
-}
-
-fn canon_key(tok: &str) -> Option<&'static str> {
-    if let Some(k) = KEYS.iter().find(|k| k.eq_ignore_ascii_case(tok)) {
-        return Some(k);
-    }
-    let t = tok.to_ascii_lowercase().replace([' ', '_'], "");
-    Some(match t.as_str() {
-        "return" | "⏎" | "↩" | "numpadenter" => "Enter",
-        "esc" | "⎋" => "Escape",
-        "del" | "forwarddelete" | "fwddelete" | "⌦" => "Delete",
-        "⌫" | "back" => "Backspace",
-        "arrowup" | "↑" => "Up",
-        "arrowdown" | "↓" => "Down",
-        "arrowleft" | "←" => "Left",
-        "arrowright" | "→" => "Right",
-        "pgup" | "pageup" => "PageUp",
-        "pgdn" | "pagedown" => "PageDown",
-        "spacebar" | "␣" => "Space",
-        "help" | "ins" => "Insert",
-        "⇥" => "Tab",
-        "grave" | "backtick" | "backquote" => "`",
-        "minus" => "-",
-        "equal" | "equals" => "=",
-        "semicolon" => ";",
-        "quote" | "apostrophe" => "'",
-        "comma" => ",",
-        "period" | "dot" => ".",
-        "slash" => "/",
-        "backslash" => "\\",
-        "openbracket" | "bracketleft" => "[",
-        "closebracket" | "bracketright" => "]",
-        _ => return None,
-    })
-}
-
-impl Chord {
-    /// Parse canonical (or macOS-style) text: `Cmd+Shift+K`, `⌥⌘K`, `opt+left`…
-    pub fn parse(s: &str) -> std::result::Result<Chord, String> {
-        Self::parse_for(s, Platform::Mac)
-    }
-
-    /// Parse text written for `platform` (on Windows/Linux `Ctrl` is the primary modifier).
-    pub fn parse_for(s: &str, platform: Platform) -> std::result::Result<Chord, String> {
-        let s = s.trim();
-        if s.is_empty() {
-            return Err("empty shortcut".into());
-        }
-        // glyph runs like "⌥⇧⌘K" → tokens
-        let mut text = String::new();
-        for ch in s.chars() {
-            match ch {
-                '⌘' => text.push_str("Cmd+"),
-                '⌃' => text.push_str("Ctrl+"),
-                '⌥' => text.push_str("Alt+"),
-                '⇧' => text.push_str("Shift+"),
-                c => text.push(c),
-            }
-        }
-        let text = text.replace("++", "+").trim_end_matches('+').to_string();
-        let mut mods = Mods::default();
-        let mut key = None;
-        let parts: Vec<&str> = text.split('+').map(str::trim).filter(|p| !p.is_empty()).collect();
-        for (i, p) in parts.iter().enumerate() {
-            let low = p.to_ascii_lowercase();
-            let is_last = i + 1 == parts.len();
-            match low.as_str() {
-                "cmd" | "command" | "super" => mods.cmd = true,
-                "meta" | "win" | "windows" if !platform.is_mac() => mods.ctrl = true,
-                "meta" => mods.cmd = true,
-                "ctrl" | "control" | "ctl" => {
-                    if platform.is_mac() {
-                        mods.ctrl = true
-                    } else {
-                        mods.cmd = true
-                    }
-                }
-                "alt" | "opt" | "option" => mods.alt = true,
-                "shift" => mods.shift = true,
-                _ if is_last => key = Some(canon_key(p).ok_or_else(|| format!("unknown key `{p}`"))?),
-                _ => return Err(format!("unknown modifier `{p}`")),
-            }
-        }
-        let key = key.ok_or_else(|| format!("`{s}` has no key"))?;
-        Ok(Chord { mods, key })
-    }
-
-    pub fn canonical(&self) -> String {
-        format!("{}{}", self.mods.prefix(), self.key)
-    }
-
-    /// The chord as this OS sees it: off macOS the Control key is the primary modifier, so `Ctrl`
-    /// and `Cmd` are the same key.
-    pub fn effective(&self, p: Platform) -> Chord {
-        let mut c = self.clone();
-        if !p.is_mac() && c.mods.ctrl {
-            c.mods.ctrl = false;
-            c.mods.cmd = true;
-        }
-        c
-    }
-
-    /// Human text: `⌥⇧⌘K` on macOS, `Ctrl+Alt+Shift+K` elsewhere.
-    pub fn display(&self, p: Platform) -> String {
-        if p.is_mac() {
-            let mut s = String::new();
-            for (on, g) in [(self.mods.ctrl, "⌃"), (self.mods.alt, "⌥"), (self.mods.shift, "⇧"), (self.mods.cmd, "⌘")] {
-                if on {
-                    s.push_str(g);
-                }
-            }
-            let k = match self.key {
-                "Backspace" => "⌫",
-                "Delete" => "⌦",
-                "Enter" => "↩",
-                "Escape" => "⎋",
-                "Tab" => "⇥",
-                "Left" => "←",
-                "Right" => "→",
-                "Up" => "↑",
-                "Down" => "↓",
-                "PageUp" => "Page Up",
-                "PageDown" => "Page Down",
-                k => k,
-            };
-            s.push_str(k);
-            s
-        } else {
-            let e = self.effective(p);
-            let mut s = String::new();
-            for (on, n) in [(e.mods.cmd, "Ctrl+"), (e.mods.alt, "Alt+"), (e.mods.shift, "Shift+")] {
-                if on {
-                    s.push_str(n);
-                }
-            }
-            s.push_str(match self.key {
-                "PageUp" => "Page Up",
-                "PageDown" => "Page Down",
-                k => k,
-            });
-            s
-        }
-    }
-}
-
-/// Canonical spelling of a chord (`opt+cmd+k` → `Cmd+Alt+K`).
-pub fn normalize(s: &str) -> std::result::Result<String, String> {
-    Chord::parse(s).map(|c| c.canonical())
-}
-
-/// One key binding. `panel: None` = application-wide.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Binding {
-    pub command: String,
-    pub keys: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub panel: Option<String>,
-}
-
-/// Off macOS the Control and Command keys are the same key. The built-in tables are written for
-/// macOS, so a binding on the Mac Control key (`⌃T`) can land on the same key as a Command binding
-/// (`⌘T`) in the same context: the Command binding wins and the Control one is left out there
-/// (that command has no default key on that platform). macOS keeps both.
-fn drop_control_collisions(b: &mut Vec<Binding>, p: Platform) {
-    if p.is_mac() {
-        return;
-    }
-    let primary: Vec<(String, Option<Chord>)> =
-        b.iter().filter(|x| x.chord().is_some_and(|c| !c.mods.ctrl)).map(|x| (x.context().to_string(), x.chord().map(|c| c.effective(p)))).collect();
-    b.retain(|x| {
-        let Some(c) = x.chord() else { return true };
-        !(c.mods.ctrl && primary.iter().any(|(ctx, k)| ctx == x.context() && *k == Some(c.effective(p))))
-    });
-}
-
-impl Binding {
-    fn new(command: &str, keys: &str, panel: Option<&str>) -> Self {
-        Binding { command: command.to_string(), keys: normalize(keys).unwrap_or_else(|_| keys.to_string()), panel: panel.map(str::to_string) }
-    }
-    fn chord(&self) -> Option<Chord> {
-        Chord::parse(&self.keys).ok()
-    }
-    fn context(&self) -> &str {
-        self.panel.as_deref().unwrap_or(APPLICATION)
-    }
-}
 
 /// A command that can be bound (engine command or one registered by the frontend).
 #[derive(Clone, Debug, Serialize)]
@@ -467,621 +144,33 @@ fn bindable(c: &CommandSpec) -> bool {
     fields.iter().all(|f| f.contains('?') || f.contains('='))
 }
 
-/// The preset file / `active.json` format.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct PresetFile {
-    pub format: String,
-    pub version: u32,
-    pub name: String,
-    /// The OS the key names were written for; None = canonical (FilmCraft) notation.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub platform: Option<Platform>,
-    /// `active.json` only: the active set differs from the preset it started from.
-    #[serde(default)]
-    pub modified: bool,
-    pub bindings: Vec<Binding>,
-}
-
-#[derive(Clone, Debug)]
-struct Snapshot {
-    bindings: Vec<Binding>,
-    preset: String,
-    modified: bool,
-}
-
-/// The active key bindings and their editing history.
-#[derive(Clone, Debug)]
-pub struct Shortcuts {
-    pub bindings: Vec<Binding>,
-    /// Preset the active set came from (or was saved as).
-    pub preset: String,
-    /// Edited since the preset was loaded.
-    pub modified: bool,
-    /// Bumped on every change (frontends rebuild key maps and menus).
-    pub revision: u64,
-    undo: Vec<Snapshot>,
-    redo: Vec<Snapshot>,
-    external: Vec<CommandInfo>,
-    dir: Option<PathBuf>,
-    /// The editor dialog's starting point (Cancel restores it).
-    session_start: Option<Snapshot>,
-}
-
-impl Default for Shortcuts {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// The craft-keymap model of the shortcuts (sh.A14); the bindings above stay until the writer
-/// moves every reader.
-#[allow(dead_code)] // P3(shell-w13): sh.A14
-impl Shortcuts {
-    /// The commands as keymap definitions, each with its bindings and scopes.
-    pub fn catalog(&self) -> Vec<craft::keymap::CommandDef> {
-        todo!("sh.A14")
-    }
-    /// The keymap overrides now in force, the registered fixed ones folded in. Named apart from
-    /// `overrides(p)`, which the old model keeps until the readers move.
-    pub fn overrides_for_current(&self) -> std::sync::Arc<craft::keymap::Overrides> {
-        todo!("sh.A14")
-    }
-    /// A counter that moves whenever the bindings change.
-    pub fn revision(&self) -> u64 {
-        todo!("sh.A14")
-    }
-    /// The keymap, the profiles and the built-in sets, for the shortcuts dialog to edit.
-    pub fn edit(&mut self) -> (&mut craft::keymap::Keymap, &mut craft::keymap::Profiles, &craft::keymap::Builtins<'static>) {
-        todo!("sh.A14")
-    }
-    /// Register overrides the app fixes (F6 and Shift+F6 left for the pane moves).
-    pub fn register_fixed(&mut self, fixed: craft::keymap::Overrides) {
-        let _ = fixed;
-        todo!("sh.A14")
-    }
-    /// The text to show for the command's primary binding on this platform (no signature in the
-    /// row: chosen here; shell-w13 confirms).
-    pub fn display(&self, id: &str) -> Option<String> {
-        let _ = id;
-        todo!("sh.A14")
-    }
-}
-
-impl Shortcuts {
-    pub fn new() -> Self {
-        let mut s = Shortcuts {
-            bindings: Vec::new(),
-            preset: DEFAULT_PRESET.into(),
-            modified: false,
-            revision: 1,
-            undo: Vec::new(),
-            redo: Vec::new(),
-            external: Vec::new(),
-            dir: None,
-            session_start: None,
-        };
-        s.bindings = s.builtin(DEFAULT_PRESET).unwrap_or_default();
-        s
-    }
-
-    // ---------------------------------------------------------------- commands
-
-    /// Every bindable command (engine + frontend), in registry order.
-    pub fn commands(&self) -> Vec<CommandInfo> {
-        let mut v: Vec<CommandInfo> =
-            crate::commands::command_specs().iter().filter(|c| bindable(c)).map(|c| CommandInfo::new(c.id, c.label, c.menu, c.shortcut)).collect();
-        for e in &self.external {
-            if !v.iter().any(|c| c.id == e.id) {
-                v.push(e.clone());
-            }
-        }
-        v
-    }
-
-    pub fn command(&self, id: &str) -> Option<CommandInfo> {
-        self.commands().into_iter().find(|c| c.id == id)
-    }
-
-    fn known(&self, id: &str) -> bool {
-        crate::commands::find(id).is_some() || self.external.iter().any(|c| c.id == id)
-    }
-
-    /// Commands owned by the frontend (tools, transport, panels…). Rebuilds the active set when it
-    /// is an unmodified built-in preset, so their defaults appear.
-    pub fn register_external(&mut self, cmds: Vec<CommandInfo>) {
-        self.external = cmds;
-        if !self.modified
-            && let Some(b) = self.builtin(&self.preset.clone())
-        {
-            self.bindings = b;
-            self.revision += 1;
-        }
-    }
-
-    // ---------------------------------------------------------------- presets
-
-    /// Default bindings of every known command, plus FilmCraft's panel shortcuts.
-    fn base_defaults(&self) -> Vec<Binding> {
-        let mut out = Vec::new();
-        for c in self.commands() {
-            for (k, p) in &c.defaults {
-                out.push(Binding::new(&c.id, k, p.as_deref()));
-            }
-        }
-        for (c, k, p) in presets::FILMCRAFT_PANEL.iter().chain(presets::PREMIERE_PANEL) {
-            if self.known(c) {
-                out.push(Binding::new(c, k, panel_opt(p)));
-            }
-        }
-        out
-    }
-
-    /// Premiere-default entries FilmCraft Default adopts: commands with no shortcut of their own
-    /// whose Premiere key is free in that context on this platform.
-    pub fn audit(&self) -> Vec<Binding> {
-        self.audit_for(Platform::current())
-    }
-
-    /// [`Self::audit`] for platform `p`. The Premiere table is Premiere's macOS keyboard: off macOS
-    /// the Control and Command keys are the same key, so an entry whose key would collide there
-    /// with one already taken (`⌃T` vs `⌘T`) is left out, and the command keeps no default key.
-    pub(crate) fn audit_for(&self, platform: Platform) -> Vec<Binding> {
-        let base = self.base_defaults();
-        let mut added: Vec<Binding> = Vec::new();
-        for (c, k, p) in presets::PREMIERE {
-            if !self.known(c) || base.iter().any(|b| b.command == *c) {
-                continue;
-            }
-            let b = Binding::new(c, k, panel_opt(p));
-            let key = b.chord().map(|c| c.effective(platform));
-            let taken = base.iter().chain(added.iter()).any(|o| o.context() == b.context() && o.chord().map(|c| c.effective(platform)) == key);
-            if !taken {
-                added.push(b);
-            }
-        }
-        added
-    }
-
-    /// The bindings of a built-in preset.
-    pub fn builtin(&self, name: &str) -> Option<Vec<Binding>> {
-        self.builtin_for(name, Platform::current())
-    }
-
-    /// [`Self::builtin`] as it is built on platform `p`.
-    pub(crate) fn builtin_for(&self, name: &str, p: Platform) -> Option<Vec<Binding>> {
-        let mut b = self.base_defaults();
-        b.extend(self.audit_for(p));
-        let table: Vec<Entry> = match name {
-            DEFAULT_PRESET => Vec::new(),
-            PREMIERE_PRESET => presets::premiere(),
-            FCP_PRESET => presets::FINAL_CUT.to_vec(),
-            AVID_PRESET => presets::AVID.to_vec(),
-            _ => return None,
-        };
-        self.apply_table(&mut b, &table);
-        drop_control_collisions(&mut b, p);
-        Some(b)
-    }
-
-    /// Apply a preset table: listed commands get exactly the listed keys, and a listed key is taken
-    /// away from whatever else had it in that context.
-    fn apply_table(&self, b: &mut Vec<Binding>, table: &[Entry]) {
-        let listed: Vec<&str> = table.iter().map(|e| e.0).filter(|c| self.known(c)).collect();
-        b.retain(|x| !listed.contains(&x.command.as_str()));
-        for (c, k, p) in table {
-            if !self.known(c) {
-                continue;
-            }
-            let nb = Binding::new(c, k, panel_opt(p));
-            b.retain(|o| !(o.context() == nb.context() && o.chord() == nb.chord()));
-            b.push(nb);
-        }
-    }
-
-    fn presets_dir(&self) -> Option<PathBuf> {
-        self.dir.as_ref().map(|d| d.join(DIR_NAME))
-    }
-
-    /// Custom preset names (files in the presets directory).
-    pub fn user_presets(&self) -> Vec<String> {
-        let Some(dir) = self.presets_dir() else { return Vec::new() };
-        let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
-        let mut v: Vec<String> = rd
-            .flatten()
-            .filter(|e| e.file_name() != ACTIVE_FILE)
-            .filter_map(|e| std::fs::read(e.path()).ok().and_then(|b| serde_json::from_slice::<PresetFile>(&b).ok()).map(|p| p.name))
-            .filter(|n| !BUILTIN_PRESETS.contains(&n.as_str()))
-            .collect();
-        v.sort();
-        v.dedup();
-        v
-    }
-
-    pub(crate) fn preset_path(&self, name: &str) -> Option<PathBuf> {
-        let safe: String = name.chars().map(|c| if c.is_alphanumeric() || " -_().".contains(c) { c } else { '_' }).collect();
-        let mut file = format!("{}.json", safe.trim());
-        let dir = self.presets_dir()?;
-        // A preset called "active" must not replace the active set restored at startup. It is saved as
-        // "active~.json": `~` is never kept in a sanitised name, so no other preset can share that path.
-        // A file that already has this exact (differently cased) name is a preset saved by an earlier
-        // version on a case-sensitive file system, and stays reachable; a case-insensitive one lists
-        // `active.json` instead, so it is not mistaken for one.
-        if file.eq_ignore_ascii_case(ACTIVE_FILE) {
-            let legacy = file != ACTIVE_FILE && std::fs::read_dir(&dir).is_ok_and(|rd| rd.flatten().any(|e| e.file_name() == file.as_str()));
-            if !legacy {
-                file = format!("{}~.json", safe.trim());
-            }
-        }
-        Some(dir.join(file))
-    }
-
-    /// Use the per-user data directory: loads the active set saved there (if any).
-    pub fn set_dir(&mut self, data_dir: &Path) {
-        self.dir = Some(data_dir.to_path_buf());
-        let Some(path) = self.presets_dir().map(|d| d.join(ACTIVE_FILE)) else { return };
-        let Ok(bytes) = std::fs::read(&path) else { return };
-        match serde_json::from_slice::<PresetFile>(&bytes) {
-            Ok(f) => {
-                self.preset = f.name.clone();
-                if !f.modified
-                    && let Some(b) = self.builtin(&f.name)
-                {
-                    self.bindings = b;
-                    self.modified = false;
-                } else {
-                    self.bindings = convert(f.bindings, f.platform);
-                    self.modified = f.modified;
-                }
-                self.revision += 1;
-            }
-            Err(e) => log::warn!("{}: {e}", path.display()),
-        }
-    }
-
-    fn file(&self, name: &str, modified: bool) -> PresetFile {
-        PresetFile { format: FILE_FORMAT.into(), version: 1, name: name.into(), platform: None, modified, bindings: self.bindings.clone() }
-    }
-
-    fn persist(&self) {
-        let Some(dir) = self.presets_dir() else { return };
-        let f = self.file(&self.preset, self.modified);
-        if let Err(e) = std::fs::create_dir_all(&dir)
-            .and_then(|_| filmcraft_format::atomic_write(&dir.join(ACTIVE_FILE), &serde_json::to_vec_pretty(&f).unwrap_or_default()))
-        {
-            log::warn!("saving keyboard shortcuts: {e}");
-        }
-    }
-
-    // ---------------------------------------------------------------- editing
-
-    fn snapshot(&self) -> Snapshot {
-        Snapshot { bindings: self.bindings.clone(), preset: self.preset.clone(), modified: self.modified }
-    }
-
-    fn restore(&mut self, s: Snapshot) {
-        self.bindings = s.bindings;
-        self.preset = s.preset;
-        self.modified = s.modified;
-    }
-
-    /// Tell the shortcut model that its bindings changed: bumps the revision and persists.
-    #[allow(dead_code)] // P3(shell-w13): sh.A14
-    pub fn notify_changed(&mut self) {
-        todo!("sh.A14")
-    }
-
-    /// Import a craft-keymap profiles text or a legacy FilmCraft preset file; returns the imported name.
-    #[allow(dead_code)] // P3(shell-w13): sh.A14
-    pub fn import_text(&mut self, text: &str) -> std::result::Result<String, String> {
-        let _ = text;
-        todo!("sh.A14")
-    }
-
-    fn changed(&mut self, before: Snapshot) {
-        self.undo.push(before);
-        if self.undo.len() > 500 {
-            self.undo.remove(0);
-        }
-        self.redo.clear();
-        self.revision += 1;
-        self.persist();
-    }
-
-    /// Assign `keys` to `command`. Unless `add`, the command's other shortcuts in that context are
-    /// replaced. Unless `keep_conflicts`, the key is taken away from any other command bound to it
-    /// in the same context (returned as `reassigned`).
-    pub fn set(&mut self, command: &str, keys: &str, panel: Option<&str>, add: bool, keep_conflicts: bool) -> std::result::Result<Vec<Binding>, String> {
-        if !self.known(command) {
-            return Err(format!("unknown command `{command}`"));
-        }
-        let panel = check_panel(panel)?;
-        let chord = Chord::parse(keys)?;
-        let nb = Binding { command: command.into(), keys: chord.canonical(), panel: panel.map(str::to_string) };
-        let before = self.snapshot();
-        if !add {
-            let copies = if nb.panel.is_none() { self.app_chords(command, None) } else { Vec::new() };
-            self.bindings.retain(|b| !(same_shortcut_command(&b.command, command) && (b.context() == nb.context() || is_copy(b, &copies))));
-        }
-        let mut reassigned = Vec::new();
-        if !keep_conflicts {
-            let p = Platform::current();
-            let eff = chord.effective(p);
-            self.bindings.retain(|b| {
-                let clash = b.command != command && b.context() == nb.context() && b.chord().is_some_and(|c| c.effective(p) == eff);
-                if clash {
-                    reassigned.push(b.clone());
-                }
-                !clash
-            });
-        }
-        if !self.bindings.contains(&nb) {
-            self.bindings.push(nb);
-        }
-        self.modified = true;
-        self.changed(before);
-        Ok(reassigned)
-    }
-
-    /// Remove shortcuts of `command` (one key, or all; in one context, or all).
-    pub fn clear(&mut self, command: &str, keys: Option<&str>, panel: Option<&str>) -> std::result::Result<usize, String> {
-        let chord = keys.map(Chord::parse).transpose()?;
-        let panel = match panel {
-            Some(p) => Some(check_panel(Some(p))?.map(str::to_string)),
-            None => None,
-        };
-        let before = self.snapshot();
-        let n0 = self.bindings.len();
-        let twins = shortcut_twins(command);
-        let copies = if panel == Some(None) { self.app_chords(command, chord.as_ref()) } else { Vec::new() };
-        self.bindings.retain(|b| {
-            let cmd = same_shortcut_command(&b.command, command);
-            let key_ok = chord.as_ref().is_none_or(|c| b.chord().as_ref() == Some(c));
-            // File ▸ Close and Close Sequence share Cmd+W (app + Timeline). The editor's Clear
-            // always sends panel Application; treating that as every context for this pair is
-            // what actually frees the chord (#773).
-            let panel_ok = match &panel {
-                None => true,
-                Some(p) if p.is_none() && twins => true,
-                Some(p) => &b.panel == p || is_copy(b, &copies),
-            };
-            !(cmd && key_ok && panel_ok)
-        });
-        let n = n0 - self.bindings.len();
-        if n > 0 {
-            self.modified = true;
-            self.changed(before);
-        }
-        Ok(n)
-    }
-
-    pub fn undo(&mut self) -> bool {
-        let Some(s) = self.undo.pop() else { return false };
-        let cur = self.snapshot();
-        self.redo.push(cur);
-        self.restore(s);
-        self.revision += 1;
-        self.persist();
-        true
-    }
-
-    pub fn redo(&mut self) -> bool {
-        let Some(s) = self.redo.pop() else { return false };
-        let cur = self.snapshot();
-        self.undo.push(cur);
-        self.restore(s);
-        self.revision += 1;
-        self.persist();
-        true
-    }
-
-    pub fn can_undo(&self) -> bool {
-        !self.undo.is_empty()
-    }
-    pub fn can_redo(&self) -> bool {
-        !self.redo.is_empty()
-    }
-
-    /// The shortcut editor opened: remember where Cancel goes back to.
-    pub fn begin_editing(&mut self) {
-        self.session_start = Some(self.snapshot());
-        self.undo.clear();
-        self.redo.clear();
-    }
-
-    /// OK: keep the edits.
-    pub fn end_editing(&mut self) {
-        self.session_start = None;
-    }
-
-    /// Cancel: restore the set the editor opened with.
-    pub fn cancel_editing(&mut self) {
-        if let Some(s) = self.session_start.take() {
-            self.restore(s);
-            self.undo.clear();
-            self.redo.clear();
-            self.revision += 1;
-            self.persist();
-        }
-    }
-
-    pub fn load_preset(&mut self, name: &str) -> std::result::Result<(), String> {
-        let bindings = match self.builtin(name) {
-            Some(b) => b,
-            None => {
-                let path = self.preset_path(name).ok_or("no data directory for custom presets")?;
-                let f = read_file(&path)?;
-                convert(f.bindings, f.platform)
-            }
-        };
-        let before = self.snapshot();
-        self.bindings = bindings;
-        self.preset = name.into();
-        self.modified = false;
-        self.changed(before);
-        Ok(())
-    }
-
-    pub fn save_preset(&mut self, name: &str) -> std::result::Result<PathBuf, String> {
-        let name = name.trim();
-        if name.is_empty() {
-            return Err("a preset needs a name".into());
-        }
-        if BUILTIN_PRESETS.iter().any(|b| b.eq_ignore_ascii_case(name)) {
-            return Err(format!("`{name}` is a built-in preset; choose another name"));
-        }
-        let path = self.preset_path(name).ok_or("no data directory for custom presets")?;
-        write_file(&path, &self.file(name, false))?;
-        let before = self.snapshot();
-        self.preset = name.into();
-        self.modified = false;
-        self.changed(before);
-        Ok(path)
-    }
-
-    pub fn delete_preset(&mut self, name: &str) -> std::result::Result<(), String> {
-        if BUILTIN_PRESETS.contains(&name) {
-            return Err("built-in presets cannot be deleted".into());
-        }
-        let path = self.preset_path(name).ok_or("no data directory for custom presets")?;
-        std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        if self.preset == name {
-            self.modified = true;
-            self.revision += 1;
-            self.persist();
-        }
-        Ok(())
-    }
-
-    pub fn export(&self, path: &Path) -> std::result::Result<(), String> {
-        write_file(path, &self.file(&self.preset, false))
-    }
-
-    /// Import a preset file: saved among the custom presets (when there is a data directory) and,
-    /// when `activate`, made the active set.
-    pub fn import(&mut self, path: &Path, activate: bool) -> std::result::Result<String, String> {
-        let f = read_file(path)?;
-        let name = import_name(&f.name, path);
-        let bindings: Vec<Binding> = convert(f.bindings, f.platform).into_iter().filter(|b| self.known(&b.command)).collect();
-        if let Some(p) = self.preset_path(&name) {
-            let file = PresetFile { format: FILE_FORMAT.into(), version: 1, name: name.clone(), platform: None, modified: false, bindings: bindings.clone() };
-            write_file(&p, &file)?;
-        }
-        if activate {
-            let before = self.snapshot();
-            self.bindings = bindings;
-            self.preset = name.clone();
-            self.modified = false;
-            self.changed(before);
-        }
-        Ok(name)
-    }
-
-    /// The application-wide keys of `command` (only `key`, when given).
-    fn app_chords(&self, command: &str, key: Option<&Chord>) -> Vec<Chord> {
-        self.bindings
-            .iter()
-            .filter(|b| same_shortcut_command(&b.command, command) && b.panel.is_none())
-            .filter_map(Binding::chord)
-            .filter(|c| key.is_none_or(|k| k == c))
-            .collect()
-    }
-
-    // ---------------------------------------------------------------- queries
-
-    /// The bindings of `id` (the old `for_command`, for the readers that need the `Binding`).
-    fn bindings_of(&self, id: &str) -> Vec<&Binding> {
-        self.bindings.iter().filter(|b| same_shortcut_command(&b.command, id)).collect() // P3(shell-w13): sh.A14
-    }
-
-    /// Each binding of `id` as (keys text, panel name); `None` is application-wide.
-    pub fn for_command(&self, id: &str) -> Vec<(String, Option<String>)> {
-        self.bindings.iter().filter(|b| same_shortcut_command(&b.command, id)).map(|b| (b.keys.clone(), b.panel.clone())).collect()
-    }
-
-    /// The shortcut menus show: the first application-wide one.
-    pub fn primary(&self, id: &str) -> Option<String> {
-        self.bindings.iter().find(|b| same_shortcut_command(&b.command, id) && b.panel.is_none()).map(|b| b.keys.clone())
-    }
-
-    /// The command a chord runs with `panel` focused (panel shortcuts first).
-    pub fn resolve(&self, chord: &Chord, panel: Option<&str>, p: Platform) -> Option<&Binding> {
-        let eff = chord.effective(p);
-        let m = |b: &&Binding| b.chord().is_some_and(|c| c.effective(p) == eff);
-        if let Some(pn) = panel
-            && let Some(b) = self.bindings.iter().filter(|b| b.panel.as_deref() == Some(pn)).find(m)
-        {
-            return Some(b);
-        }
-        self.bindings.iter().filter(|b| b.panel.is_none()).find(m)
-    }
-
-    /// Groups of bindings that share a key in one context on platform `p`.
-    pub fn conflicts(&self, p: Platform) -> Vec<(String, String, Vec<String>)> {
-        let mut map: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
-        for b in &self.bindings {
-            let Some(c) = b.chord() else { continue };
-            let e = map.entry((b.context().to_string(), c.effective(p).canonical())).or_default();
-            if !e.contains(&b.command) {
-                e.push(b.command.clone());
-            }
-        }
-        map.into_iter().filter(|(_, v)| v.len() > 1).map(|((ctx, k), v)| (ctx, k, v)).collect()
-    }
-
-    /// Panel shortcuts that shadow an application shortcut while their panel has focus.
-    pub fn overrides(&self, p: Platform) -> Vec<(String, String, String, String)> {
-        let mut out = Vec::new();
-        for b in self.bindings.iter().filter(|b| b.panel.is_some()) {
-            let Some(c) = b.chord() else { continue };
-            if let Some(a) = self.resolve(&c, None, p)
-                && a.command != b.command
-            {
-                out.push((b.panel.clone().unwrap_or_default(), b.keys.clone(), b.command.clone(), a.command.clone()));
-            }
-        }
-        out
-    }
-
-    /// Bindings on one key (any modifiers): the shortcut editor's "Key:" list.
-    pub fn for_key(&self, key: &str) -> Vec<&Binding> {
-        let Some(k) = canon_key(key) else { return Vec::new() };
-        let mut v: Vec<&Binding> = self.bindings.iter().filter(|b| b.chord().is_some_and(|c| c.key == k)).collect();
-        v.sort_by_key(|b| b.chord().map(|c| (c.mods.count(), c.mods)));
-        v
-    }
-
-    /// Commands assigned with exactly `mods` held, per key: (application command, panel command).
-    pub fn keyboard(&self, mods: Mods, panel: Option<&str>) -> BTreeMap<&'static str, (Option<String>, Option<String>)> {
-        let mut m: BTreeMap<&'static str, (Option<String>, Option<String>)> = BTreeMap::new();
-        for b in &self.bindings {
-            let Some(c) = b.chord() else { continue };
-            if c.mods != mods {
-                continue;
-            }
-            let e = m.entry(c.key).or_default();
-            match (&b.panel, panel) {
-                (None, _) => {
-                    e.0.get_or_insert(b.command.clone());
-                }
-                (Some(bp), Some(p)) if bp == p => {
-                    e.1.get_or_insert(b.command.clone());
-                }
-                (Some(_), None) => {
-                    e.1.get_or_insert(b.command.clone());
-                }
-                _ => {}
-            }
-        }
-        m
-    }
-
-    fn binding_json(&self, b: &Binding, p: Platform) -> Value {
-        json!({"keys": b.keys, "panel": b.panel, "display": b.chord().map(|c| c.display(p)).unwrap_or_else(|| b.keys.clone())})
-    }
+/// The scopes of the engine's shortcuts: the application and the panels. A panel's keys work only
+/// with that panel focused.
+fn scopes() -> Scopes {
+    PANELS.iter().fold(Scopes::new().with_panel_fallthrough(false), |s, p| s.with_panel(p))
 }
 
 fn panel_opt(p: &str) -> Option<&str> {
     if p.is_empty() { None } else { Some(p) }
+}
+
+/// The binding of table text `keys` in `panel` (`None` = application-wide).
+fn binding(keys: &str, panel: Option<&str>) -> Option<Binding> {
+    let trigger = Trigger::parse(keys).ok()?;
+    Some(match panel {
+        None => Binding::new(trigger),
+        Some(p) => Binding::in_scope(trigger, Scope::new(p)?),
+    })
+}
+
+/// The panel a binding is for; `None` is application-wide.
+fn panel_of(b: &Binding) -> Option<String> {
+    b.scope.as_ref().filter(|s| !s.is_app()).map(|s| s.as_str().to_string())
+}
+
+/// The canonical text of a table's key text.
+fn normal(keys: &str) -> String {
+    Trigger::parse(keys).map(|t| t.portable()).unwrap_or_else(|_| keys.to_string())
 }
 
 /// `file.close` is File ▸ Close: the same action as `sequence.close` (Close Sequence).
@@ -1089,14 +178,44 @@ fn shortcut_twins(id: &str) -> bool {
     id == "file.close" || id == "sequence.close"
 }
 
-fn same_shortcut_command(bound: &str, target: &str) -> bool {
-    bound == target || (shortcut_twins(bound) && shortcut_twins(target))
+/// The commands that count as `id` for queries, edits and clears (#773).
+fn family(id: &str) -> Vec<CommandRef> {
+    if shortcut_twins(id) { vec![CommandRef::new("file.close"), CommandRef::new("sequence.close")] } else { vec![CommandRef::new(id)] }
 }
 
-/// A panel binding on one of the command's application keys (New Bin's Cmd+B in the Project
-/// panel) is a copy of that shortcut, so editing the application shortcut edits it too (#1333).
-fn is_copy(b: &Binding, app_chords: &[Chord]) -> bool {
-    b.panel.is_some() && b.chord().is_some_and(|c| app_chords.contains(&c))
+/// The twin and copy rules after an edit of `command`, from its family's bindings `before` the edit.
+/// A panel binding on one of the family's application keys (New Bin's Cmd+B in the Project panel) is
+/// a copy of that shortcut, so an application key the edit took goes from the panels too (#1333).
+/// The twin (`file.close` for `sequence.close`) loses its bindings in every scope the edit took one
+/// from (#773). Returns the number of bindings removed.
+fn follow_twins(keymap: &mut Keymap, command: &CommandRef, before: &[Binding]) -> usize {
+    let home = Scope::app();
+    let family = family(&command.id);
+    let after: Vec<Binding> = family.iter().flat_map(|c| keymap.bindings(c)).collect();
+    let lost: Vec<&Binding> = before.iter().filter(|b| !after.iter().any(|a| a.trigger == b.trigger && a.scope_or(&home) == b.scope_or(&home))).collect();
+    let lost_keys: Vec<&Trigger> = lost.iter().filter(|b| b.scope_or(&home).is_app()).map(|b| &b.trigger).collect();
+    let lost_scopes: Vec<&Scope> = lost.iter().map(|b| b.scope_or(&home)).collect();
+    let mut n = 0usize;
+    for c in &family {
+        for b in keymap.bindings(c) {
+            let scope = b.scope_or(&home);
+            let copy = !scope.is_app() && lost_keys.contains(&&b.trigger);
+            let twin = c != command && lost_scopes.contains(&scope);
+            if (copy || twin) && keymap.remove(c, &b) {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+fn platform_from_name(s: &str) -> Option<Platform> {
+    match s.to_ascii_lowercase().as_str() {
+        "mac" | "macos" | "osx" | "darwin" => Some(Platform::Mac),
+        "windows" | "win" => Some(Platform::Windows),
+        "linux" => Some(Platform::Linux),
+        _ => None,
+    }
 }
 
 fn check_panel(panel: Option<&str>) -> std::result::Result<Option<&'static str>, String> {
@@ -1123,23 +242,94 @@ fn check_panel(panel: Option<&str>) -> std::result::Result<Option<&'static str>,
     }
 }
 
-/// Normalise bindings read from a file written for `platform`.
-fn convert(bindings: Vec<Binding>, platform: Option<Platform>) -> Vec<Binding> {
-    let p = platform.unwrap_or(Platform::Mac);
-    bindings
+/// The overrides of each built-in set: its table applied to the catalog's defaults, so listed
+/// commands get exactly the listed keys and a listed key is taken from whatever else had it.
+fn builtin_sets(catalog: &[CommandDef], platform: Platform) -> Vec<(&'static str, Overrides)> {
+    let tables: [(&'static str, Vec<Entry>); 3] =
+        [(PREMIERE_PRESET, presets::premiere()), (FCP_PRESET, presets::FINAL_CUT.to_vec()), (AVID_PRESET, presets::AVID.to_vec())];
+    let mut sets = vec![(DEFAULT_PRESET, Overrides::new())];
+    for (name, table) in tables {
+        let mut km = Keymap::new(catalog.to_vec(), scopes(), platform);
+        let mut grouped: Vec<(&str, Vec<Binding>)> = Vec::new();
+        for (id, keys, panel) in table {
+            if km.bindable(&CommandRef::new(id)).is_none() {
+                continue;
+            }
+            let Some(b) = binding(keys, panel_opt(panel)) else { continue };
+            match grouped.iter_mut().find(|g| g.0 == id) {
+                Some(g) => {
+                    if !g.1.contains(&b) {
+                        g.1.push(b);
+                    }
+                }
+                None => grouped.push((id, vec![b])),
+            }
+        }
+        for (id, bs) in grouped {
+            // Steal: a key a listed command takes leaves its earlier holder
+            let _ = km.set_bindings(&CommandRef::new(id), bs, Policy::Steal);
+        }
+        sets.push((name, km.overrides().clone()));
+    }
+    sets
+}
+
+/// A preset file an earlier version wrote: the whole set of bindings.
+#[derive(Clone, Debug, Deserialize)]
+struct PresetFile {
+    format: String,
+    name: String,
+    /// The OS the key names were written for; None = canonical (FilmCraft) notation.
+    #[serde(default)]
+    platform: Option<String>,
+    /// `active.json` only: the active set differs from the preset it started from.
+    #[serde(default)]
+    modified: bool,
+    bindings: Vec<LegacyBinding>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct LegacyBinding {
+    command: String,
+    keys: String,
+    #[serde(default)]
+    panel: Option<String>,
+}
+
+/// The id an earlier version's file names, today; `None` for ids that went with their commands.
+fn legacy_id(id: &str) -> Option<&str> {
+    match id {
+        "projectPanel.thumbnailLarger" => Some("mediaBin.zoomIn"),
+        "projectPanel.thumbnailSmaller" => Some("mediaBin.zoomOut"),
+        _ if id.starts_with("projectPanel.move") || id.starts_with("projectPanel.extend") => None,
+        _ => Some(id),
+    }
+}
+
+/// A file's key text in canonical notation: a Windows file's `Ctrl` is the primary modifier and
+/// `Win`/`Meta` the macOS Control key.
+fn legacy_trigger(keys: &str, windows: bool) -> Option<Trigger> {
+    if !windows || keys.ends_with('+') {
+        return Trigger::parse(keys).ok();
+    }
+    let mut parts: Vec<&str> = keys.split('+').map(str::trim).collect();
+    let key = parts.pop()?;
+    let mut text: Vec<&str> = parts
         .into_iter()
-        .filter_map(|b| {
-            let c = Chord::parse_for(&b.keys, p).ok()?;
-            let panel = check_panel(b.panel.as_deref()).ok()?.map(str::to_string);
-            Some(Binding { command: b.command, keys: c.canonical(), panel })
+        .map(|p| match p.to_ascii_lowercase().as_str() {
+            "ctrl" | "control" | "ctl" => "Cmd",
+            "win" | "windows" | "meta" | "super" => "Ctrl",
+            _ => p,
         })
-        .collect()
+        .collect();
+    text.push(key);
+    Trigger::parse(&text.join("+")).ok()
 }
 
 /// Largest keyboard shortcuts file read: a full set is a few hundred kilobytes.
 const MAX_FILE: u64 = 8 << 20;
 
-fn read_file(path: &Path) -> std::result::Result<PresetFile, String> {
+fn read_text(path: &Path) -> std::result::Result<String, String> {
     // at most one byte past the limit is read, whatever the file's size says now
     let mut bytes = Vec::new();
     std::fs::File::open(path)
@@ -1148,52 +338,682 @@ fn read_file(path: &Path) -> std::result::Result<PresetFile, String> {
     if bytes.len() as u64 > MAX_FILE {
         return Err(format!("{}: too large for a keyboard shortcuts file", path.display()));
     }
-    // FilmCraft's own format, whatever the file is called (an export may be named anything)
-    let parsed = serde_json::from_slice::<PresetFile>(&bytes)
-        .map_err(|e| e.to_string())
-        .and_then(|f| if f.format == FILE_FORMAT { Ok(f) } else { Err("not a FilmCraft keyboard shortcuts file".into()) });
-    parsed.map_err(|why| {
-        // Premiere Pro's own shortcut files (#2489): say so, instead of a JSON parse error
-        if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("kys")) {
-            format!(
-                "{}: Premiere Pro .kys files can't be imported yet; choose the \"Premiere Pro Compatible\" preset for Premiere's default keys",
-                path.display()
-            )
-        } else {
-            format!("{}: {why}", path.display())
-        }
-    })
+    String::from_utf8(bytes).map_err(|_| format!("{}: not a text file", path.display()))
 }
 
-/// The custom preset an imported file becomes: the set's own name, else the file's; never a
-/// built-in preset's, which would hide it from the preset list (an exported "FilmCraft Default"
-/// imported again, #2489): that one gets " (Imported)".
-fn import_name(name: &str, path: &Path) -> String {
-    let stem = path.file_stem().map(|s| s.to_string_lossy().trim().to_string()).filter(|s| !s.is_empty());
-    let name = Some(name.trim().to_string()).filter(|n| !n.is_empty()).or(stem).unwrap_or_else(|| "Imported".into());
-    if BUILTIN_PRESETS.contains(&name.as_str()) { format!("{name} (Imported)") } else { name }
+fn read_legacy(path: &Path) -> std::result::Result<PresetFile, String> {
+    let text = read_text(path)?;
+    let f = serde_json::from_str::<PresetFile>(&text).map_err(|e| e.to_string())?;
+    if f.format == FILE_FORMAT { Ok(f) } else { Err("not a FilmCraft keyboard shortcuts file".into()) }
 }
 
-fn write_file(path: &Path, f: &PresetFile) -> std::result::Result<(), String> {
+/// The custom set an imported file becomes: the set's own name, else "Imported"; never a built-in
+/// set's, which would hide it from the list (an exported "FilmCraft Default" imported again, #2489):
+/// that one gets " (Imported)".
+fn import_name(name: &str) -> String {
+    let name = name.trim();
+    let name = if name.is_empty() { "Imported" } else { name };
+    if BUILTIN_PRESETS.contains(&name) { format!("{name} (Imported)") } else { name.to_string() }
+}
+
+fn write_text(path: &Path, text: &str) -> std::result::Result<(), String> {
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
     }
-    filmcraft_format::atomic_write(path, &serde_json::to_vec_pretty(f).unwrap_or_default()).map_err(|e| format!("{}: {e}", path.display()))
+    filmcraft_format::atomic_write(path, text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The active key bindings, the saved sets and their editing history.
+pub struct Shortcuts {
+    keymap: Keymap,
+    profiles: Profiles,
+    session: EditSession,
+    /// Bumped on every change (frontends rebuild key maps and menus).
+    revision: u64,
+    external: Vec<CommandInfo>,
+    /// Overrides the app fixes for keys it owns itself; folded into [`Self::overrides_for_current`].
+    fixed: Overrides,
+    dir: Option<PathBuf>,
+    builtins: Vec<(&'static str, Overrides)>,
+    /// What [`Self::overrides_for_current`] hands out; one `Arc` until the bindings change, because the
+    /// runtime rebuilds its keymap when the `Arc` changes.
+    current: Arc<Overrides>,
+    /// The sets were migrated from earlier files before the frontend's commands were registered, so
+    /// the first registration migrates again with the full catalog.
+    legacy_pending: bool,
+}
+
+impl Default for Shortcuts {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Shortcuts {
+    pub fn new() -> Self {
+        let keymap = Keymap::new(Vec::new(), scopes(), Platform::current());
+        let session = EditSession::begin(&keymap);
+        let mut s = Shortcuts {
+            keymap,
+            profiles: Profiles::default(),
+            session,
+            revision: 0,
+            external: Vec::new(),
+            fixed: Overrides::new(),
+            dir: None,
+            builtins: Vec::new(),
+            current: Arc::new(Overrides::new()),
+            legacy_pending: false,
+        };
+        s.rebuild();
+        s
+    }
+
+    // ---------------------------------------------------------------- the model
+
+    /// The commands as keymap definitions, each with its default bindings.
+    pub fn catalog(&self) -> Vec<CommandDef> {
+        self.catalog_for(self.keymap.platform())
+    }
+
+    /// A counter that moves whenever the bindings change.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// The keymap overrides now in force with the registered fixed ones folded in: what the runtime's
+    /// keymap is built from.
+    pub fn overrides_for_current(&self) -> Arc<Overrides> {
+        Arc::clone(&self.current)
+    }
+
+    /// The keymap in force, for readers (menus show its bindings); edits go through [`Self::edit`].
+    pub fn keymap(&self) -> &Keymap {
+        &self.keymap
+    }
+
+    /// The keymap, the profiles and the built-in sets, for the shortcuts dialog to edit; it calls
+    /// [`Self::notify_changed`] when it changes them.
+    pub fn edit(&mut self) -> (&mut Keymap, &mut Profiles, &craft::keymap::Builtins<'static>) {
+        (&mut self.keymap, &mut self.profiles, &self.builtins)
+    }
+
+    /// Apply the twin and copy rules of `shortcuts.set` and `shortcuts.clear` to an edit of `command`
+    /// made through [`Self::edit`]. Call it before [`Self::notify_changed`]: the bindings before the
+    /// edit are the active set's, which that call updates.
+    pub fn follow_twins(&mut self, command: &CommandRef) {
+        let saved = self.keymap.clone().with_overrides(self.profiles.active_overrides(&self.builtins).clone());
+        let before: Vec<Binding> = family(&command.id).iter().flat_map(|c| saved.bindings(c)).collect();
+        follow_twins(&mut self.keymap, command, &before);
+    }
+
+    /// Register overrides the app fixes (F6 and Shift+F6 left for the pane moves).
+    pub fn register_fixed(&mut self, fixed: Overrides) {
+        self.fixed = fixed;
+        self.refresh();
+    }
+
+    /// Tell the shortcut model that its keymap or sets changed: keeps the keymap's overrides in the
+    /// active set (an edited built-in set is kept as a copy), saves the sets and bumps the revision.
+    pub fn notify_changed(&mut self) {
+        let overrides = self.keymap.overrides().clone();
+        if overrides != *self.profiles.active_overrides(&self.builtins) {
+            let copy = format!("{} (Edited)", self.profiles.active_name(&self.builtins));
+            if let Err(e) = self.profiles.store(overrides, &self.builtins, &copy) {
+                log::warn!("keeping the edited keyboard shortcuts: {e}");
+            }
+        }
+        self.persist();
+        self.refresh();
+    }
+
+    fn refresh(&mut self) {
+        self.revision += 1;
+        let mut merged = self.keymap.overrides().clone();
+        for (key, texts) in self.fixed.iter() {
+            merged.insert(key, texts.to_vec());
+        }
+        self.current = Arc::new(merged);
+    }
+
+    /// Rebuild the catalog, the built-in sets and the keymap after the commands changed.
+    fn rebuild(&mut self) {
+        let platform = self.keymap.platform();
+        let catalog = self.catalog_for(platform);
+        self.builtins = builtin_sets(&catalog, platform);
+        self.profiles.reconcile(&self.builtins);
+        let active = self.profiles.active_overrides(&self.builtins).clone();
+        self.keymap = Keymap::new(catalog, scopes(), platform).with_overrides(active);
+        self.session = EditSession::begin(&self.keymap);
+        self.refresh();
+    }
+
+    /// The keymap of the sets in force as it is on `platform`.
+    pub(crate) fn keymap_for(&self, platform: Platform) -> Keymap {
+        Keymap::new(self.catalog_for(platform), scopes(), platform).with_overrides(self.keymap.overrides().clone())
+    }
+
+    /// Make the keymap follow the active set; one undoable step when it differs.
+    fn follow_profile(&mut self) {
+        let overrides = self.profiles.active_overrides(&self.builtins).clone();
+        if overrides != *self.keymap.overrides() {
+            self.session.edit(&mut self.keymap, |k| k.set_overrides(overrides));
+        }
+        self.persist();
+        self.refresh();
+    }
+
+    // ---------------------------------------------------------------- commands
+
+    /// Every bindable command (engine + frontend), in registry order.
+    pub fn commands(&self) -> Vec<CommandInfo> {
+        let mut v: Vec<CommandInfo> =
+            crate::commands::command_specs().iter().filter(|c| bindable(c)).map(|c| CommandInfo::new(c.id, c.label, c.menu, c.shortcut)).collect();
+        for e in &self.external {
+            if !v.iter().any(|c| c.id == e.id) {
+                v.push(e.clone());
+            }
+        }
+        v
+    }
+
+    pub fn command(&self, id: &str) -> Option<CommandInfo> {
+        self.commands().into_iter().find(|c| c.id == id)
+    }
+
+    fn known(&self, id: &str) -> bool {
+        crate::commands::find(id).is_some() || self.external.iter().any(|c| c.id == id)
+    }
+
+    /// Commands owned by the frontend (tools, transport, panels…). The catalog and the built-in sets
+    /// are rebuilt so their defaults appear.
+    pub fn register_external(&mut self, cmds: Vec<CommandInfo>) {
+        self.external = cmds;
+        self.rebuild();
+        if std::mem::take(&mut self.legacy_pending)
+            && let Some(dir) = self.dir.clone()
+            && let Some(p) = self.load_legacy(&dir)
+        {
+            self.profiles = p;
+            self.profiles.reconcile(&self.builtins);
+            self.follow_profile();
+            self.session = EditSession::begin(&self.keymap);
+        }
+    }
+
+    /// Default bindings of every known command, plus FilmCraft's panel shortcuts: (command, keys, panel).
+    fn base_defaults(&self) -> Vec<(String, String, Option<String>)> {
+        let mut out = Vec::new();
+        for c in self.commands() {
+            for (k, p) in &c.defaults {
+                out.push((c.id.clone(), k.clone(), p.clone()));
+            }
+        }
+        for (c, k, p) in presets::FILMCRAFT_PANEL.iter().chain(presets::PREMIERE_PANEL) {
+            if self.known(c) {
+                out.push((c.to_string(), k.to_string(), panel_opt(p).map(str::to_string)));
+            }
+        }
+        out
+    }
+
+    /// Premiere-default entries FilmCraft Default adopts on this platform: commands with no shortcut
+    /// of their own whose Premiere key is free in that context.
+    pub fn audit(&self) -> Vec<(String, String, Option<String>)> {
+        self.audit_for(&self.base_defaults(), self.keymap.platform())
+    }
+
+    /// [`Self::audit`] on `platform`. The Premiere table is Premiere's macOS keyboard: off macOS the
+    /// Control and Command keys are the same key, so an entry whose key would collide there with one
+    /// already taken (`⌃T` vs `⌘T`) is left out, and the command keeps no default key.
+    fn audit_for(&self, base: &[(String, String, Option<String>)], platform: Platform) -> Vec<(String, String, Option<String>)> {
+        let effective = |keys: &str| Trigger::parse(keys).ok().map(|t| t.effective(platform));
+        let mut added: Vec<(String, String, Option<String>)> = Vec::new();
+        for (c, k, p) in presets::PREMIERE {
+            if !self.known(c) || base.iter().any(|b| b.0 == *c) {
+                continue;
+            }
+            let panel = panel_opt(p);
+            let key = effective(k);
+            let taken =
+                base.iter().chain(added.iter()).any(|o| o.2.as_deref().unwrap_or(APPLICATION) == panel.unwrap_or(APPLICATION) && effective(&o.1) == key);
+            if !taken {
+                added.push((c.to_string(), normal(k), panel.map(str::to_string)));
+            }
+        }
+        added
+    }
+
+    /// The catalog on `platform`: every command with its defaults (its own, FilmCraft's panel keys
+    /// and the audit's).
+    fn catalog_for(&self, platform: Platform) -> Vec<CommandDef> {
+        let base = self.base_defaults();
+        let audit = self.audit_for(&base, platform);
+        let mut by_id: HashMap<&str, Vec<&(String, String, Option<String>)>> = HashMap::new();
+        for row in base.iter().chain(audit.iter()) {
+            by_id.entry(row.0.as_str()).or_default().push(row);
+        }
+        self.commands()
+            .into_iter()
+            .map(|c| {
+                let path = if c.menu.is_empty() { vec![c.category.clone()] } else { c.menu.clone() };
+                let mut def = CommandDef::new(CommandRef::new(c.id.as_str()), c.label.as_str(), Scope::app()).with_path(path);
+                for row in by_id.get(c.id.as_str()).into_iter().flatten() {
+                    if let Some(b) = binding(&row.1, row.2.as_deref())
+                        && !def.defaults.contains(&b)
+                    {
+                        def = def.with_default(b);
+                    }
+                }
+                def
+            })
+            .collect()
+    }
+
+    // ---------------------------------------------------------------- files
+
+    fn profiles_path(&self) -> Option<PathBuf> {
+        self.dir.as_ref().map(|d| d.join(DIR_NAME).join(PROFILES_FILE))
+    }
+
+    fn persist(&self) {
+        let Some(path) = self.profiles_path() else { return };
+        let text = serde_json::to_string_pretty(&self.profiles).unwrap_or_default();
+        if let Err(e) = write_text(&path, &text) {
+            log::warn!("saving keyboard shortcuts: {e}");
+        }
+    }
+
+    /// Use the per-user data directory: loads the saved sets (or migrates the files of earlier
+    /// versions, which stay in place).
+    pub fn set_dir(&mut self, data_dir: &Path) {
+        self.dir = Some(data_dir.to_path_buf());
+        let Some(path) = self.profiles_path() else { return };
+        match std::fs::read(&path) {
+            Ok(bytes) => match serde_json::from_slice::<Profiles>(&bytes) {
+                Ok(p) => {
+                    self.profiles = p;
+                    self.profiles.reconcile(&self.builtins);
+                    self.follow_profile();
+                    self.session = EditSession::begin(&self.keymap);
+                }
+                Err(e) => log::warn!("{}: {e}", path.display()),
+            },
+            Err(_) => {
+                if let Some(p) = self.load_legacy(data_dir) {
+                    self.profiles = p;
+                    self.profiles.reconcile(&self.builtins);
+                    self.legacy_pending = true;
+                    self.follow_profile();
+                    self.session = EditSession::begin(&self.keymap);
+                }
+            }
+        }
+    }
+
+    // PLAN: a method, not `fn load_legacy(dir: &Path)`: the converter needs the catalog to tell a cleared key from a default.
+    /// The sets in the per-file layout of earlier versions: the user's preset files and the active
+    /// set. `None` when there are none.
+    fn load_legacy(&self, dir: &Path) -> Option<Profiles> {
+        let folder = dir.join(DIR_NAME);
+        let mut active = None;
+        let mut users = Vec::new();
+        for e in std::fs::read_dir(&folder).ok()?.flatten() {
+            let path = e.path();
+            if path.extension().is_none_or(|x| !x.eq_ignore_ascii_case("json")) {
+                continue;
+            }
+            let Ok(f) = read_legacy(&path) else { continue };
+            if e.file_name() == ACTIVE_FILE {
+                active = Some(f);
+            } else {
+                users.push(f);
+            }
+        }
+        if active.is_none() && users.is_empty() {
+            return None;
+        }
+        users.sort_by(|a, b| a.name.cmp(&b.name));
+        let mut profiles = Profiles::default();
+        profiles.reconcile(&self.builtins);
+        for f in &users {
+            let name = f.name.trim();
+            if name.is_empty() || BUILTIN_PRESETS.contains(&name) {
+                continue;
+            }
+            let _ = profiles.save_as(name, self.legacy_overrides(f), &self.builtins);
+        }
+        if let Some(a) = active {
+            let name = a.name.trim().to_string();
+            if !a.modified && profiles.get(&name, &self.builtins).is_some() {
+                let _ = profiles.select(&name, &self.builtins);
+            } else {
+                // the set was edited since its preset: it stays a set of its own
+                let _ = profiles.select(DEFAULT_PRESET, &self.builtins);
+                let copy = if profiles.taken(&name, &self.builtins) { format!("{name} (Edited)") } else { name };
+                if let Ok(n) = profiles.save_as(&copy, self.legacy_overrides(&a), &self.builtins) {
+                    let _ = profiles.select(&n, &self.builtins);
+                }
+            }
+        }
+        Some(profiles)
+    }
+
+    /// The overrides that make the catalog's defaults into the set a legacy file holds: a command the
+    /// file does not list has no key, one it lists has exactly the listed keys.
+    fn legacy_overrides(&self, f: &PresetFile) -> Overrides {
+        let windows = f.platform.as_deref().and_then(platform_from_name).is_some_and(|p| p != Platform::Mac);
+        let mut km = Keymap::new(self.catalog(), scopes(), self.keymap.platform());
+        let mut wanted: HashMap<String, Vec<Binding>> = HashMap::new();
+        for b in &f.bindings {
+            let Some(id) = legacy_id(&b.command) else { continue };
+            if km.bindable(&CommandRef::new(id)).is_none() {
+                continue;
+            }
+            let Ok(panel) = check_panel(b.panel.as_deref()) else { continue };
+            let Some(trigger) = legacy_trigger(&b.keys, windows) else { continue };
+            let bound = match panel {
+                None => Binding::new(trigger),
+                Some(p) => match Scope::new(p) {
+                    Some(s) => Binding::in_scope(trigger, s),
+                    None => continue,
+                },
+            };
+            let list = wanted.entry(id.to_string()).or_default();
+            if !list.contains(&bound) {
+                list.push(bound);
+            }
+        }
+        let commands: Vec<CommandRef> = km.catalog().iter().map(|d| d.command.clone()).collect();
+        for cmd in commands {
+            let desired = wanted.remove(&cmd.id).unwrap_or_default();
+            let defaults = km.default_bindings(&cmd);
+            let same = desired.len() == defaults.len() && desired.iter().all(|d| defaults.contains(d));
+            if !same {
+                let _ = km.set_bindings(&cmd, desired, Policy::Keep);
+            }
+        }
+        km.overrides().clone()
+    }
+
+    // ---------------------------------------------------------------- sets
+
+    /// Make the saved set `name` the active one.
+    pub fn load_preset(&mut self, name: &str) -> std::result::Result<(), String> {
+        self.profiles.select(name, &self.builtins).map_err(|e| e.to_string())?;
+        self.follow_profile();
+        Ok(())
+    }
+
+    /// Save the bindings in force as the set `name` (replacing a custom set of that name) and make it active.
+    pub fn save_preset(&mut self, name: &str) -> std::result::Result<PathBuf, String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("a preset needs a name".into());
+        }
+        if BUILTIN_PRESETS.iter().any(|b| b.eq_ignore_ascii_case(name)) {
+            return Err(format!("`{name}` is a built-in preset; choose another name"));
+        }
+        let path = self.profiles_path().ok_or("no data directory for custom presets")?;
+        let saved = self.put_set(name, self.keymap.overrides().clone())?;
+        self.profiles.select(&saved, &self.builtins).map_err(|e| e.to_string())?;
+        self.follow_profile();
+        Ok(path)
+    }
+
+    /// Store `overrides` as the custom set `name`, replacing one of that name.
+    fn put_set(&mut self, name: &str, overrides: Overrides) -> std::result::Result<String, String> {
+        if self.profiles.sets().contains_key(name) {
+            self.profiles.delete(name, &self.builtins).map_err(|e| e.to_string())?;
+        }
+        self.profiles.save_as(name, overrides, &self.builtins).map_err(|e| e.to_string())
+    }
+
+    pub fn delete_preset(&mut self, name: &str) -> std::result::Result<(), String> {
+        self.profiles.delete(name, &self.builtins).map_err(|e| e.to_string())?;
+        self.follow_profile();
+        Ok(())
+    }
+
+    /// The active set as export text.
+    pub fn export_text(&self) -> std::result::Result<String, String> {
+        self.profiles.export(self.profiles.active_name(&self.builtins), &self.builtins).map_err(|e| e.to_string())
+    }
+
+    /// Import a set from craft-keymap profiles text or from a preset file of an earlier version
+    /// (told by its `format` tag) and make it active; returns the set's name.
+    pub fn import_text(&mut self, text: &str) -> std::result::Result<String, String> {
+        self.import_as(text, true)
+    }
+
+    fn import_as(&mut self, text: &str, activate: bool) -> std::result::Result<String, String> {
+        let previous = self.profiles.active_name(&self.builtins).to_string();
+        let name = match serde_json::from_str::<PresetFile>(text) {
+            Ok(f) if f.format == FILE_FORMAT => {
+                let overrides = self.legacy_overrides(&f);
+                self.put_set(&import_name(&f.name), overrides)?
+            }
+            _ => self.profiles.import(text, &self.builtins).map_err(|e| e.to_string())?,
+        };
+        self.profiles.select(if activate { &name } else { &previous }, &self.builtins).map_err(|e| e.to_string())?;
+        self.follow_profile();
+        Ok(name)
+    }
+
+    // ---------------------------------------------------------------- editing
+
+    /// Assign `keys` to `command`. Unless `add`, the command's other shortcuts in that context are
+    /// replaced. Unless `keep_conflicts`, the key is taken away from any other command bound to it
+    /// in the same context (returned as `reassigned`: command, keys, panel).
+    pub fn set(
+        &mut self,
+        command: &str,
+        keys: &str,
+        panel: Option<&str>,
+        add: bool,
+        keep_conflicts: bool,
+    ) -> std::result::Result<Vec<(String, String, Option<String>)>, String> {
+        let cmd = CommandRef::new(command);
+        if self.keymap.bindable(&cmd).is_none() {
+            return Err(format!("unknown command `{command}`"));
+        }
+        let scope = match check_panel(panel)? {
+            None => None,
+            Some(p) => Some(Scope::new(p).ok_or_else(|| format!("bad panel `{p}`"))?),
+        };
+        let trigger = Trigger::parse(keys).map_err(|e| format!("{e}"))?;
+        let bound = match &scope {
+            None => Binding::new(trigger),
+            Some(s) => Binding::in_scope(trigger, s.clone()),
+        };
+        let policy = if keep_conflicts { Policy::Keep } else { Policy::Steal };
+        let family = family(command);
+        let home = Scope::app();
+        let ctx = scope.clone().unwrap_or_else(Scope::app);
+        let taken = self.session.edit(&mut self.keymap, |k| -> std::result::Result<Vec<craft::keymap::Holder>, String> {
+            let before: Vec<Binding> = family.iter().flat_map(|c| k.bindings(c)).collect();
+            let assigned = k.assign(&cmd, bound.clone(), policy).map_err(|e| format!("{e:?}"))?;
+            if !add {
+                for c in &family {
+                    for b in k.bindings(c) {
+                        let is_new = *c == cmd && b.trigger == bound.trigger;
+                        if b.scope_or(&home) == &ctx && !is_new {
+                            k.remove(c, &b);
+                        }
+                    }
+                }
+            }
+            follow_twins(k, &cmd, &before);
+            Ok(assigned.taken_from)
+        })?;
+        self.notify_changed();
+        Ok(taken.into_iter().map(|h| (h.command.id, h.binding.trigger.portable(), panel_of(&h.binding))).collect())
+    }
+
+    /// Remove shortcuts of `command` (one key, or all; in one context, or all).
+    pub fn clear(&mut self, command: &str, keys: Option<&str>, panel: Option<&str>) -> std::result::Result<usize, String> {
+        let trigger = keys.map(Trigger::parse).transpose().map_err(|e| format!("{e}"))?;
+        let selected: Option<Option<Scope>> = match panel {
+            None => None,
+            Some(p) => Some(match check_panel(Some(p))? {
+                None => None,
+                Some(n) => Some(Scope::new(n).ok_or_else(|| format!("bad panel `{n}`"))?),
+            }),
+        };
+        let cmd = CommandRef::new(command);
+        let family = family(command);
+        // File ▸ Close and Close Sequence share Cmd+W (app + Timeline). The editor's Clear always sends
+        // the application scope; for this pair that means every scope, which is what frees the chord (#773).
+        let twins = shortcut_twins(command);
+        let home = Scope::app();
+        let removed = self.session.edit(&mut self.keymap, |k| {
+            let before: Vec<Binding> = family.iter().flat_map(|c| k.bindings(c)).collect();
+            let key_ok = |b: &Binding| trigger.as_ref().is_none_or(|t| b.trigger == *t);
+            let mut n = 0usize;
+            for c in &family {
+                for b in k.bindings(c) {
+                    let hit = key_ok(&b)
+                        && match &selected {
+                            None => true,
+                            Some(None) if twins => true,
+                            Some(s) => b.scope_or(&home) == s.as_ref().unwrap_or(&home),
+                        };
+                    if hit && k.remove(c, &b) {
+                        n += 1;
+                    }
+                }
+            }
+            n + follow_twins(k, &cmd, &before)
+        });
+        if removed > 0 {
+            self.notify_changed();
+        }
+        Ok(removed)
+    }
+
+    pub fn undo(&mut self) -> bool {
+        let done = self.session.undo(&mut self.keymap);
+        if done {
+            self.notify_changed();
+        }
+        done
+    }
+
+    pub fn redo(&mut self) -> bool {
+        let done = self.session.redo(&mut self.keymap);
+        if done {
+            self.notify_changed();
+        }
+        done
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.session.can_undo()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.session.can_redo()
+    }
+
+    // ---------------------------------------------------------------- queries
+
+    fn bindings_of(&self, id: &str) -> Vec<Binding> {
+        family(id).iter().flat_map(|c| self.keymap.bindings(c)).collect()
+    }
+
+    /// Each binding of `id` as (keys text, panel name); `None` is application-wide.
+    pub fn for_command(&self, id: &str) -> Vec<(String, Option<String>)> {
+        self.bindings_of(id).iter().map(|b| (b.trigger.portable(), panel_of(b))).collect()
+    }
+
+    /// The shortcut menus show: the first application-wide one.
+    pub fn primary(&self, id: &str) -> Option<String> {
+        self.bindings_of(id).iter().find(|b| panel_of(b).is_none()).map(|b| b.trigger.portable())
+    }
+
+    /// [`Self::primary`] in this OS's notation (`⇧⌘K` on macOS, `Ctrl+Shift+K` elsewhere).
+    pub fn display(&self, id: &str) -> Option<String> {
+        self.bindings_of(id).iter().find(|b| panel_of(b).is_none()).map(|b| b.trigger.display(self.keymap.platform()))
+    }
+
+    /// The command a chord runs with `panel` focused, and the panel its binding is in.
+    fn resolve(&self, chord: &Chord, panel: Option<&str>, p: Platform) -> Option<(String, Option<String>)> {
+        let km = self.keymap_for(p);
+        let active = panel.map_or(Active::NONE, Active::panel);
+        let Lookup::Run(cmd) = km.lookup(chord, false, &active) else { return None };
+        let eff = chord.effective(p);
+        let found: Vec<Option<String>> = km.bindings(&cmd).iter().filter(|b| b.trigger.chord.effective(p) == eff).map(panel_of).collect();
+        let at = found.iter().find(|s| panel.is_some() && s.as_deref() == panel).or(found.first()).cloned().flatten();
+        Some((cmd.id, at))
+    }
+
+    /// Pairs of commands on one key in one context on `platform`.
+    fn conflicts_json(&self, p: Platform) -> Vec<Value> {
+        let home = Scope::app();
+        self.keymap_for(p)
+            .conflicts()
+            .into_iter()
+            .map(|c| json!({"context": c.a.1.scope_or(&home).as_str(), "keys": c.chord.portable(), "commands": [c.a.0.id, c.b.0.id]}))
+            .collect()
+    }
+
+    /// Panel shortcuts that shadow an application shortcut while their panel has focus.
+    fn panel_overrides_json(&self, p: Platform) -> Vec<Value> {
+        let km = self.keymap_for(p);
+        let mut app: Vec<(Trigger, String)> = Vec::new();
+        let mut panels: Vec<(String, Binding, String)> = Vec::new();
+        for def in km.catalog() {
+            for b in km.bindings(&def.command) {
+                match panel_of(&b) {
+                    None => app.push((b.trigger.effective(p), def.command.id.clone())),
+                    Some(panel) => panels.push((panel, b, def.command.id.clone())),
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for (panel, b, id) in panels {
+            let eff = b.trigger.effective(p);
+            if let Some((_, other)) = app.iter().find(|(t, c)| *t == eff && *c != id) {
+                out.push(json!({"panel": panel, "keys": b.trigger.portable(), "command": id, "overrides": other}));
+            }
+        }
+        out
+    }
+
+    /// Bindings on one key (any modifiers): the shortcut editor's "Key:" list.
+    fn for_key(&self, key: &str) -> std::result::Result<Vec<(Binding, String)>, String> {
+        let target = Chord::parse(key).map_err(|e| format!("{e}"))?.key;
+        let mut v: Vec<(Binding, String)> = Vec::new();
+        for def in self.keymap.catalog() {
+            for b in self.keymap.bindings(&def.command) {
+                if b.trigger.chord.key == target {
+                    v.push((b, def.command.id.clone()));
+                }
+            }
+        }
+        v.sort_by_key(|(b, _)| b.trigger.portable());
+        Ok(v)
+    }
 }
 
 // ------------------------------------------------------------------ commands
 
 fn platform_p(p: &Value) -> Platform {
-    str_p(p, "platform").and_then(Platform::from_name).unwrap_or_else(Platform::current)
+    str_p(p, "platform").and_then(platform_from_name).unwrap_or_else(Platform::current)
 }
 
 fn err(cmd: &str) -> impl Fn(String) -> EngineError + '_ {
     move |m| bad(cmd, m)
 }
 
+fn binding_json(b: &Binding, p: Platform) -> Value {
+    json!({"keys": b.trigger.portable(), "panel": panel_of(b), "display": b.trigger.display(p)})
+}
+
 fn presets_json(s: &Session) -> Value {
     let sc = &s.shortcuts;
-    json!({"active": sc.preset, "modified": sc.modified, "builtin": BUILTIN_PRESETS, "custom": sc.user_presets(), "canUndo": sc.can_undo(), "canRedo": sc.can_redo()})
+    let custom: Vec<&String> = sc.profiles.sets().keys().collect();
+    json!({"active": sc.profiles.active_name(&sc.builtins), "builtin": BUILTIN_PRESETS, "custom": custom, "canUndo": sc.can_undo(), "canRedo": sc.can_redo()})
 }
 
 fn list(s: &Session, p: &Value) -> Value {
@@ -1206,19 +1026,19 @@ fn list(s: &Session, p: &Value) -> Value {
         .commands()
         .into_iter()
         .filter_map(|c| {
-            let bs: Vec<&Binding> = sc.bindings_of(&c.id).into_iter() /* P3(shell-w13): sh.A14 */.filter(|b| panel.is_none() || b.panel.as_deref() == panel).collect();
+            let bs: Vec<Binding> = sc.bindings_of(&c.id).into_iter().filter(|b| panel.is_none() || panel_of(b).as_deref() == panel).collect();
             if assigned_only && bs.is_empty() {
                 return None;
             }
             if let Some(q) = &q {
                 let hit = c.label.to_ascii_lowercase().contains(q.as_str())
                     || c.id.to_ascii_lowercase().contains(q.as_str())
-                    || bs.iter().any(|b| b.keys.to_ascii_lowercase().contains(q.as_str()) || b.chord().is_some_and(|ch| ch.display(plat).to_ascii_lowercase().contains(q.as_str())));
+                    || bs.iter().any(|b| b.trigger.portable().to_ascii_lowercase().contains(q.as_str()) || b.trigger.display(plat).to_ascii_lowercase().contains(q.as_str()));
                 if !hit {
                     return None;
                 }
             }
-            Some(json!({"id": c.id, "label": c.label, "category": c.category, "menu": c.menu, "shortcuts": bs.iter().map(|b| sc.binding_json(b, plat)).collect::<Vec<_>>()}))
+            Some(json!({"id": c.id, "label": c.label, "category": c.category, "menu": c.menu, "shortcuts": bs.iter().map(|b| binding_json(b, plat)).collect::<Vec<_>>()}))
         })
         .collect();
     json!(rows)
@@ -1248,12 +1068,7 @@ pub fn commands() -> Vec<CommandSpec> {
             let id = str_p(p, "command").ok_or_else(|| bad("shortcuts.get", "need `command`"))?;
             let c = s.shortcuts.command(id).ok_or_else(|| bad("shortcuts.get", format!("unknown command `{id}`")))?;
             let plat = platform_p(p);
-            let bs: Vec<Value> = s
-                .shortcuts
-                .bindings_of(id)
-                .into_iter() /* P3(shell-w13): sh.A14 */
-                .map(|b| s.shortcuts.binding_json(b, plat))
-                .collect();
+            let bs: Vec<Value> = s.shortcuts.bindings_of(id).iter().map(|b| binding_json(b, plat)).collect();
             Ok(json!({"id": c.id, "label": c.label, "category": c.category, "shortcuts": bs}))
         }),
         sc!("shortcuts.set", "Assign Shortcut", r#"{"command":id,"keys":"Cmd+Shift+K","panel":str?,"add":bool?,"keepConflicts":bool?}"#, true, |s, p| {
@@ -1263,9 +1078,9 @@ pub fn commands() -> Vec<CommandSpec> {
                 .shortcuts
                 .set(id, keys, str_p(p, "panel"), bool_p(p, "add").unwrap_or(false), bool_p(p, "keepConflicts").unwrap_or(false))
                 .map_err(err("shortcuts.set"))?;
-            let plat = Platform::current();
-            let conflicts: Vec<Value> = s.shortcuts.conflicts(plat).into_iter().map(|(c, k, v)| json!({"context": c, "keys": k, "commands": v})).collect();
-            Ok(json!({"keys": normalize(keys).unwrap_or_default(), "reassigned": r, "conflicts": conflicts}))
+            let reassigned: Vec<Value> = r.into_iter().map(|(command, keys, panel)| json!({"command": command, "keys": keys, "panel": panel})).collect();
+            let conflicts = s.shortcuts.conflicts_json(Platform::current());
+            Ok(json!({"keys": normal(keys), "reassigned": reassigned, "conflicts": conflicts}))
         }),
         sc!("shortcuts.clear", "Clear Shortcut", r#"{"command":id,"keys":str?,"panel":str?}"#, true, |s, p| {
             let id = str_p(p, "command").ok_or_else(|| bad("shortcuts.clear", "need `command`"))?;
@@ -1276,27 +1091,23 @@ pub fn commands() -> Vec<CommandSpec> {
         sc!("shortcuts.redo", "Redo Shortcut Change", "{}", true, |s, _| Ok(json!({"redone": s.shortcuts.redo()}))),
         sc!("shortcuts.conflicts", "Shortcut Conflicts", r#"{"platform":"mac|windows|linux"?}"#, false, |s, p| {
             let plat = platform_p(p);
-            let c: Vec<Value> = s.shortcuts.conflicts(plat).into_iter().map(|(c, k, v)| json!({"context": c, "keys": k, "commands": v})).collect();
-            let o: Vec<Value> =
-                s.shortcuts.overrides(plat).into_iter().map(|(pn, k, cmd, app)| json!({"panel": pn, "keys": k, "command": cmd, "overrides": app})).collect();
-            Ok(json!({"conflicts": c, "panelOverrides": o}))
+            Ok(json!({"conflicts": s.shortcuts.conflicts_json(plat), "panelOverrides": s.shortcuts.panel_overrides_json(plat)}))
         }),
         sc!("shortcuts.forKey", "Shortcuts on a Key", r#"{"key":"K","platform":str?}"#, false, |s, p| {
             let k = str_p(p, "key").ok_or_else(|| bad("shortcuts.forKey", "need `key`"))?;
             let plat = platform_p(p);
+            let rows = s.shortcuts.for_key(k).map_err(err("shortcuts.forKey"))?;
             Ok(json!(
-                s.shortcuts
-                    .for_key(k)
-                    .into_iter()
-                    .map(|b| json!({"keys": b.keys, "display": b.chord().map(|c| c.display(plat)), "command": b.command, "panel": b.panel}))
+                rows.iter()
+                    .map(|(b, id)| json!({"keys": b.trigger.portable(), "display": b.trigger.display(plat), "command": id, "panel": panel_of(b)}))
                     .collect::<Vec<_>>()
             ))
         }),
         sc!("shortcuts.resolve", "Resolve Shortcut", r#"{"keys":str,"panel":str?,"platform":str?}"#, false, |s, p| {
             let keys = str_p(p, "keys").ok_or_else(|| bad("shortcuts.resolve", "need `keys`"))?;
-            let c = Chord::parse(keys).map_err(err("shortcuts.resolve"))?;
+            let c = Chord::parse(keys).map_err(|e| bad("shortcuts.resolve", format!("{e}")))?;
             let panel = check_panel(str_p(p, "panel")).map_err(err("shortcuts.resolve"))?;
-            Ok(s.shortcuts.resolve(&c, panel, platform_p(p)).map(|b| json!({"command": b.command, "panel": b.panel})).unwrap_or(Value::Null))
+            Ok(s.shortcuts.resolve(&c, panel, platform_p(p)).map(|(command, panel)| json!({"command": command, "panel": panel})).unwrap_or(Value::Null))
         }),
         sc!("shortcuts.presets", "Keyboard Shortcut Presets", "{}", false, |s, _| Ok(presets_json(s))),
         sc!("shortcuts.loadPreset", "Load Shortcut Preset", r#"{"name":str}"#, true, |s, p| {
@@ -1316,16 +1127,33 @@ pub fn commands() -> Vec<CommandSpec> {
         }),
         sc!("shortcuts.export", "Export Keyboard Shortcuts", r#"{"path":str}"#, true, |s, p| {
             let path = str_p(p, "path").ok_or_else(|| bad("shortcuts.export", "need `path`"))?;
-            s.shortcuts.export(Path::new(path)).map_err(err("shortcuts.export"))?;
-            Ok(json!({"path": path, "bindings": s.shortcuts.bindings.len()}))
+            let text = s.shortcuts.export_text().map_err(err("shortcuts.export"))?;
+            write_text(Path::new(path), &text).map_err(err("shortcuts.export"))?;
+            Ok(json!({"path": path, "set": s.shortcuts.profiles.active_name(&s.shortcuts.builtins)}))
         }),
         sc!("shortcuts.import", "Import Keyboard Shortcuts", r#"{"path":str,"activate":bool=true}"#, true, |s, p| {
             let path = str_p(p, "path").ok_or_else(|| bad("shortcuts.import", "need `path`"))?;
-            let name = s.shortcuts.import(Path::new(path), bool_p(p, "activate").unwrap_or(true)).map_err(err("shortcuts.import"))?;
+            let path = Path::new(path);
+            let activate = bool_p(p, "activate").unwrap_or(true);
+            let name = read_text(path).and_then(|text| s.shortcuts.import_as(&text, activate)).map_err(|why| {
+                // Premiere Pro's own shortcut files (#2489): say so, instead of a parse error
+                if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("kys")) {
+                    bad(
+                        "shortcuts.import",
+                        format!(
+                            "{}: Premiere Pro .kys files can't be imported yet; choose the \"Premiere Pro Compatible\" preset for Premiere's default keys",
+                            path.display()
+                        ),
+                    )
+                } else {
+                    bad("shortcuts.import", format!("{}: {why}", path.display()))
+                }
+            })?;
             Ok(json!({"name": name, "presets": presets_json(s)}))
         }),
         sc!("shortcuts.audit", "Shortcut Audit", "{}", false, |s, _| {
-            let a = s.shortcuts.audit();
+            let a: Vec<Value> =
+                s.shortcuts.audit().into_iter().map(|(command, keys, panel)| json!({"command": command, "keys": keys, "panel": panel})).collect();
             Ok(json!({"count": a.len(), "assigned": a}))
         }),
     ]
@@ -1333,7 +1161,9 @@ pub fn commands() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod naming_tests {
-    use super::{Binding, CommandInfo, Platform, check_panel, convert};
+    use craft::keymap::{CommandRef, Keymap, Platform, Scope};
+
+    use super::{CommandInfo, LegacyBinding, PresetFile, Shortcuts, check_panel, scopes};
 
     #[test]
     fn grading_shortcut_category_preserves_legacy_command_identity() {
@@ -1347,11 +1177,21 @@ mod naming_tests {
 
     #[test]
     fn grading_shortcuts_import_old_and_current_panel_names() {
+        let mut s = Shortcuts::new();
+        s.register_external(vec![CommandInfo::new("playback.toggle", "Play/Stop", &[], Some("Space"))]);
         for name in ["Lumetri Color", "Color Grade", "Color Grading"] {
             assert_eq!(check_panel(Some(name)).unwrap(), Some("Color Grading"));
-            let bindings = convert(vec![Binding::new("playback.toggle", "Cmd+1", Some(name))], Some(Platform::Mac));
-            assert_eq!(bindings.len(), 1);
-            assert_eq!(bindings[0].panel.as_deref(), Some("Color Grading"));
+            let file = PresetFile {
+                format: super::FILE_FORMAT.into(),
+                name: "Old".into(),
+                platform: Some("mac".into()),
+                modified: false,
+                bindings: vec![LegacyBinding { command: "playback.toggle".into(), keys: "Cmd+1".into(), panel: Some(name.into()) }],
+            };
+            let km = Keymap::new(s.catalog_for(Platform::Mac), scopes(), Platform::Mac).with_overrides(s.legacy_overrides(&file));
+            let bound = km.bindings(&CommandRef::new("playback.toggle"));
+            assert_eq!(bound.len(), 1);
+            assert_eq!(bound[0].scope.as_ref().map(Scope::as_str), Some("Color Grading"));
         }
     }
 }

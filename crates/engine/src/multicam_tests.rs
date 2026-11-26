@@ -669,14 +669,17 @@ fn camera_keys_cut_and_select() {
     s.execute("multicam.selectCamera2", json!({})).unwrap();
     assert_eq!(v1(&s), [(0, 1), (30, 2)]);
     // the keys are bound by default
-    let keys: Vec<(String, String)> =
-        s.shortcuts.bindings.iter().filter(|b| b.command.starts_with("multicam.")).map(|b| (b.command.clone(), b.keys.clone())).collect();
-    assert!(keys.contains(&("multicam.selectCamera1".into(), "1".into())), "{keys:?}");
-    assert!(keys.contains(&("multicam.cutToCamera2".into(), "Ctrl+2".into())), "{keys:?}");
+    let platform = craft::keymap::Platform::current();
+    let bound = |id: &str, keys: &str| {
+        let want = craft::keymap::Trigger::parse(keys).unwrap().effective(platform).portable();
+        s.shortcuts.for_command(id).iter().any(|b| craft::keymap::Trigger::parse(&b.0).is_ok_and(|t| t.effective(platform).portable() == want))
+    };
+    assert!(bound("multicam.selectCamera1", "1"));
+    assert!(bound("multicam.cutToCamera2", "Ctrl+2"));
     // ⌃9 is Premiere's macOS key; off macOS Ctrl+9 is Toggle All Audio Targets (⌘9 there), which
     // wins, so Cut to Camera 9 has no default key on Windows, Linux and FreeBSD
-    let nine = keys.contains(&("multicam.cutToCamera9".into(), "Ctrl+9".into()));
-    assert_eq!(nine, cfg!(target_os = "macos"), "{keys:?}");
+    assert_eq!(bound("multicam.cutToCamera9", "Ctrl+9") && s.shortcuts.primary("timeline.toggleAllAudioTargets").is_none(), cfg!(target_os = "macos"));
+    assert_eq!(s.shortcuts.for_command("multicam.cutToCamera9").is_empty(), !cfg!(target_os = "macos"));
 }
 
 /// Colour of camera `k` (0-based) in the many-angle tests: distinct reds and greens.

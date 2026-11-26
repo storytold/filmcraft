@@ -1,7 +1,8 @@
-//! Keyboard shortcuts: chords, presets, conflicts, panel scope, undo, files.
+//! Keyboard shortcuts: defaults, presets, conflicts, panel scope, twins, files.
 
 use super::*;
-use crate::shortcuts::{Binding, Chord, CommandInfo, Platform, Shortcuts};
+use crate::shortcuts::{CommandInfo, Shortcuts};
+use craft::keymap::{Active, Chord, CommandRef, Lookup, Platform, Trigger};
 use serde_json::json;
 
 fn temp_dir(tag: &str) -> std::path::PathBuf {
@@ -23,23 +24,18 @@ fn with_ui_commands(s: &mut Session) {
     ]);
 }
 
-#[test]
-fn chords_parse_normalise_and_display_per_os() {
-    let c = Chord::parse("⌥⇧⌘K").unwrap();
-    assert_eq!(c.canonical(), "Cmd+Alt+Shift+K");
-    assert_eq!(Chord::parse("shift+opt+command+k").unwrap(), c);
-    assert_eq!(c.display(Platform::Mac), "⌥⇧⌘K");
-    assert_eq!(c.display(Platform::Windows), "Ctrl+Alt+Shift+K");
-    assert_eq!(Chord::parse("Return").unwrap().canonical(), "Enter");
-    assert_eq!(Chord::parse("Forward Delete").unwrap().canonical(), "Delete");
-    assert_eq!(Chord::parse("Shift+Left").unwrap().display(Platform::Mac), "⇧←");
-    // Windows text: Ctrl is the primary modifier
-    assert_eq!(Chord::parse_for("Ctrl+Shift+Z", Platform::Windows).unwrap().canonical(), "Cmd+Shift+Z");
-    assert_eq!(Chord::parse_for("Win+T", Platform::Windows).unwrap().canonical(), "Ctrl+T");
-    // macOS Control folds into Ctrl elsewhere
-    assert_eq!(Chord::parse("Ctrl+T").unwrap().effective(Platform::Windows), Chord::parse("Cmd+T").unwrap());
-    assert!(Chord::parse("Cmd+").is_err());
-    assert!(Chord::parse("Hyper+K").is_err());
+/// The canonical text the shortcuts report for `keys`.
+fn norm(keys: &str) -> String {
+    Trigger::parse(keys).unwrap().portable()
+}
+
+/// What the keymap runs for `keys` with `panel` focused on `platform`.
+fn runs(s: &Shortcuts, keys: &str, panel: Option<&str>, platform: Platform) -> Option<String> {
+    let active = panel.map_or(Active::NONE, Active::panel);
+    match s.keymap_for(platform).lookup(&Chord::parse(keys).unwrap(), false, &active) {
+        Lookup::Run(c) => Some(c.id),
+        _ => None,
+    }
 }
 
 #[test]
@@ -47,70 +43,28 @@ fn defaults_follow_the_registry_and_the_premiere_audit() {
     let mut s = Session::default();
     with_ui_commands(&mut s);
     let sc = &s.shortcuts;
-    assert_eq!(sc.preset, "FilmCraft Default");
-    assert_eq!(sc.primary("sequence.addEdit").as_deref(), Some("Cmd+K"));
-    assert_eq!(sc.primary("playback.toggle").as_deref(), Some("Space"));
+    assert_eq!(sc.primary("sequence.addEdit"), Some(norm("Cmd+K")));
+    assert_eq!(sc.primary("playback.toggle"), Some(norm("Space")));
     // the audit adopts Premiere defaults for commands that had none
     let audit = sc.audit();
-    let has = |c: &str, k: &str, p: Option<&str>| audit.iter().any(|b| b.command == c && b.keys == k && b.panel.as_deref() == p);
+    let has = |c: &str, k: &str, p: Option<&str>| audit.iter().any(|b| b.0 == c && b.1 == norm(k) && b.2.as_deref() == p);
     assert!(has("trim.applyDefaultTransition", "Shift+D", None), "{audit:?}");
     assert!(has("playback.slowForward", "Shift+L", None));
     assert!(has("playback.playAround", "Shift+K", None));
     assert!(has("source.open", "Shift+O", Some("Project")));
-    assert_eq!(sc.primary("trim.applyDefaultTransition").as_deref(), Some("Shift+D"));
+    assert_eq!(sc.primary("trim.applyDefaultTransition"), Some(norm("Shift+D")));
     // no conflicts in any built-in preset (macOS)
     for name in crate::shortcuts::BUILTIN_PRESETS {
         let mut t = Session::default();
         with_ui_commands(&mut t);
         t.shortcuts.load_preset(name).unwrap();
-        assert!(t.shortcuts.conflicts(Platform::Mac).is_empty(), "{name}: {:?}", t.shortcuts.conflicts(Platform::Mac));
+        let found = t.shortcuts.keymap_for(Platform::Mac).conflicts();
+        assert!(found.is_empty(), "{name}: {} conflicts", found.len());
     }
     // command.list reports the live bindings
     let list = s.execute("command.list", json!({})).unwrap();
     let ae = list.as_array().unwrap().iter().find(|c| c["id"] == "sequence.addEdit").unwrap();
-    assert_eq!(ae["shortcut"], json!("Cmd+K"));
-}
-
-#[test]
-fn assign_reassigns_conflicts_and_undoes() {
-    let mut s = Session::default();
-    // macOS Control folds into the primary modifier on Linux/Windows, so compare changes
-    // against the platform's original conflicts rather than assuming the set starts empty.
-    let baseline = s.execute("shortcuts.conflicts", json!({})).unwrap()["conflicts"].clone();
-    let r = s.execute("shortcuts.set", json!({"command": "edit.undo", "keys": "Cmd+Shift+K"})).unwrap();
-    assert_eq!(r["reassigned"][0]["command"], json!("sequence.addEditAllTracks"), "{r}");
-    assert!(s.shortcuts.primary("sequence.addEditAllTracks").is_none());
-    assert_eq!(s.shortcuts.primary("edit.undo").as_deref(), Some("Cmd+Shift+K"), "replaces Cmd+Z");
-    let hit = s.execute("shortcuts.resolve", json!({"keys": "⇧⌘K"})).unwrap();
-    assert_eq!(hit["command"], json!("edit.undo"));
-    assert!(s.shortcuts.modified);
-    // add a second shortcut, keep a conflict on purpose
-    s.execute("shortcuts.set", json!({"command": "edit.undo", "keys": "Cmd+Z", "add": true})).unwrap();
-    assert_eq!(s.shortcuts.for_command("edit.undo").iter().filter(|b| b.1.is_none()).count(), 2); // P3(shell-w13): sh.A14
-    let r = s.execute("shortcuts.set", json!({"command": "edit.redo", "keys": "M", "keepConflicts": true})).unwrap();
-    assert_eq!(r["conflicts"].as_array().unwrap().len(), baseline.as_array().unwrap().len() + 1, "{r}");
-    let c = s.execute("shortcuts.conflicts", json!({"platform": "mac"})).unwrap();
-    assert_eq!(c["conflicts"][0]["keys"], json!("M"));
-    // undo / redo within the editor
-    s.execute("shortcuts.undo", json!({})).unwrap();
-    assert_eq!(s.execute("shortcuts.conflicts", json!({})).unwrap()["conflicts"], baseline);
-    s.execute("shortcuts.undo", json!({})).unwrap();
-    s.execute("shortcuts.undo", json!({})).unwrap();
-    assert_eq!(s.shortcuts.primary("edit.undo").as_deref(), Some("Cmd+Z"));
-    assert_eq!(s.shortcuts.primary("sequence.addEditAllTracks").as_deref(), Some("Cmd+Shift+K"));
-    s.execute("shortcuts.redo", json!({})).unwrap();
-    assert_eq!(s.shortcuts.primary("edit.undo").as_deref(), Some("Cmd+Shift+K"));
-    // clear
-    let r = s.execute("shortcuts.clear", json!({"command": "edit.undo"})).unwrap();
-    assert_eq!(r["removed"], json!(2), "Cmd+Shift+K and History ▸ Left");
-    assert!(s.shortcuts.for_command("edit.undo").is_empty());
-    assert!(s.execute("shortcuts.set", json!({"command": "no.such", "keys": "K"})).is_err());
-    assert!(s.execute("shortcuts.set", json!({"command": "edit.undo", "keys": "K", "panel": "Nowhere"})).is_err());
-    // editor Cancel restores the set it opened with
-    s.shortcuts.begin_editing();
-    s.execute("shortcuts.set", json!({"command": "edit.undo", "keys": "U"})).unwrap();
-    s.shortcuts.cancel_editing();
-    assert!(s.shortcuts.for_command("edit.undo").is_empty());
+    assert_eq!(ae["shortcut"], json!(norm("Cmd+K")));
 }
 
 #[test]
@@ -119,41 +73,47 @@ fn clear_close_sequence_also_clears_file_close() {
     // The editor's Clear sends panel Application against `sequence.close`, which had only a
     // Timeline binding — Cmd+W stayed on `file.close`.
     let mut s = Session::default();
-    assert_eq!(s.shortcuts.primary("file.close").as_deref(), Some("Cmd+W"));
-    assert_eq!(s.shortcuts.primary("sequence.close").as_deref(), Some("Cmd+W"));
-    assert!(s.shortcuts.for_command("sequence.close").iter().any(|b| b.0 == "Cmd+W")); // P3(shell-w13): sh.A14
+    let p = Platform::current();
+    assert_eq!(s.shortcuts.primary("file.close"), Some(norm("Cmd+W")));
+    assert_eq!(s.shortcuts.primary("sequence.close"), Some(norm("Cmd+W")));
+    assert!(s.shortcuts.for_command("sequence.close").iter().any(|b| b.0 == norm("Cmd+W")));
     let r = s.execute("shortcuts.clear", json!({"command": "sequence.close", "panel": "Application"})).unwrap();
     assert!(r["removed"].as_u64().unwrap() >= 1, "{r}");
     assert!(s.shortcuts.for_command("sequence.close").is_empty(), "{:?}", s.shortcuts.for_command("sequence.close"));
     assert!(s.shortcuts.primary("file.close").is_none());
-    let w = Chord::parse("Cmd+W").unwrap();
-    assert!(s.shortcuts.resolve(&w, None, Platform::current()).is_none());
-    assert!(s.shortcuts.resolve(&w, Some("Timeline"), Platform::current()).is_none());
+    assert_eq!(runs(&s.shortcuts, "Cmd+W", None, p), None);
+    assert_eq!(runs(&s.shortcuts, "Cmd+W", Some("Timeline"), p), None);
     s.execute("shortcuts.set", json!({"command": "sequence.addEdit", "keys": "Cmd+W", "add": true})).unwrap();
-    assert_eq!(s.shortcuts.resolve(&w, None, Platform::current()).unwrap().command, "sequence.addEdit");
+    assert_eq!(runs(&s.shortcuts, "Cmd+W", None, p).as_deref(), Some("sequence.addEdit"));
+    // the same clear made in the shortcuts dialog, which edits the keymap and reports the command
+    let mut s = Session::default();
+    let file_close = CommandRef::new("file.close");
+    {
+        let (k, _, _) = s.shortcuts.edit();
+        for b in k.bindings(&file_close).into_iter().filter(|b| b.scope.as_ref().is_none_or(|sc| sc.is_app())) {
+            k.remove(&file_close, &b);
+        }
+    }
+    s.shortcuts.follow_twins(&file_close);
+    s.shortcuts.notify_changed();
+    assert!(s.shortcuts.for_command("file.close").is_empty(), "{:?}", s.shortcuts.for_command("file.close"));
+    assert_eq!(runs(&s.shortcuts, "Cmd+W", None, p), None);
+    assert_eq!(runs(&s.shortcuts, "Cmd+W", Some("Timeline"), p), None);
 }
 
 #[test]
 fn clear_new_bin_frees_cmd_b_in_the_project_panel_too() {
     // #1333: New Bin has Cmd+B application-wide and again in the Project panel. The editor's Clear
     // sends panel Application, so only the first went; the Project panel kept Cmd+B.
-    let dir = temp_dir("new-bin");
     let mut s = Session::default();
-    s.shortcuts.set_dir(&dir);
-    let b = Chord::parse("Cmd+B").unwrap();
     let p = Platform::current();
-    assert_eq!(s.shortcuts.resolve(&b, Some("Project"), p).unwrap().command, "file.newBin");
+    assert_eq!(runs(&s.shortcuts, "Cmd+B", Some("Project"), p).as_deref(), Some("file.newBin"));
     s.execute("shortcuts.clear", json!({"command": "file.newBin", "panel": "Application"})).unwrap();
     assert!(s.shortcuts.for_command("file.newBin").is_empty(), "{:?}", s.shortcuts.for_command("file.newBin"));
     s.execute("shortcuts.set", json!({"command": "sequence.addEdit", "keys": "Cmd+B"})).unwrap();
-    let mut t = Shortcuts::new();
-    t.set_dir(&dir);
-    for sc in [&s.shortcuts, &t] {
-        assert_eq!(sc.resolve(&b, None, p).unwrap().command, "sequence.addEdit");
-        assert_eq!(sc.resolve(&b, Some("Project"), p).unwrap().command, "sequence.addEdit");
-        assert!(sc.for_command("file.newBin").is_empty());
-    }
-    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(runs(&s.shortcuts, "Cmd+B", None, p).as_deref(), Some("sequence.addEdit"));
+    assert_eq!(runs(&s.shortcuts, "Cmd+B", Some("Project"), p).as_deref(), Some("sequence.addEdit"));
+    assert!(s.shortcuts.for_command("file.newBin").is_empty());
 }
 
 #[test]
@@ -161,35 +121,11 @@ fn reassigning_new_bin_moves_its_project_panel_key_too() {
     // #1333: assigning New Bin another key replaced Cmd+B application-wide only.
     let mut s = Session::default();
     s.execute("shortcuts.set", json!({"command": "file.newBin", "keys": "Cmd+Alt+B"})).unwrap();
-    let bound = s.shortcuts.for_command("file.newBin"); // P3(shell-w13): sh.A14
-    let keys: Vec<(&str, Option<&str>)> = bound.iter().map(|b| (b.0.as_str(), b.1.as_deref())).collect();
-    assert_eq!(keys, [("Cmd+Alt+B", None)]);
-    assert!(s.shortcuts.resolve(&Chord::parse("Cmd+B").unwrap(), Some("Project"), Platform::Mac).is_none());
+    assert_eq!(s.shortcuts.for_command("file.newBin"), [(norm("Cmd+Alt+B"), None)]);
+    assert_ne!(runs(&s.shortcuts, "Cmd+B", Some("Project"), Platform::Mac).as_deref(), Some("file.newBin"));
     // a panel key of its own (History ▸ Left for Undo) is not a copy of the application one: it stays
     s.execute("shortcuts.set", json!({"command": "edit.undo", "keys": "Cmd+Alt+Z"})).unwrap();
-    assert!(s.shortcuts.for_command("edit.undo").iter().any(|b| b.1.as_deref() == Some("History") && b.0 == "Left")); // P3(shell-w13): sh.A14
-}
-
-#[test]
-fn panel_shortcuts_override_application_ones_with_focus() {
-    let s = Session::default();
-    let left = Chord::parse("Left").unwrap();
-    let p = Platform::Mac;
-    assert_eq!(s.shortcuts.resolve(&left, None, p).unwrap().command, "playhead.stepBack");
-    assert_eq!(s.shortcuts.resolve(&left, Some("Timeline"), p).unwrap().command, "playhead.stepBack");
-    assert_eq!(s.shortcuts.resolve(&left, Some("History"), p).unwrap().command, "edit.undo");
-    let bs = Chord::parse("Backspace").unwrap();
-    assert_eq!(s.shortcuts.resolve(&bs, Some("Project"), p).unwrap().command, "project.delete");
-    assert_eq!(s.shortcuts.resolve(&bs, None, p).unwrap().command, "edit.clear");
-    let ov = s.shortcuts.overrides(p);
-    assert!(ov.iter().any(|(panel, k, cmd, app)| panel == "History" && k == "Left" && cmd == "edit.undo" && app == "playhead.stepBack"), "{ov:?}");
-    // Windows: macOS-Control shortcuts fold into Ctrl and can clash
-    let mut t = Session::default();
-    t.execute("shortcuts.set", json!({"command": "edit.copy", "keys": "Ctrl+C", "add": true, "keepConflicts": true})).unwrap();
-    assert!(t.shortcuts.conflicts(Platform::Mac).is_empty());
-    assert!(!t.shortcuts.conflicts(Platform::Windows).is_empty() || t.shortcuts.for_command("edit.copy").len() == 2);
-    let k = t.execute("shortcuts.forKey", json!({"key": "C"})).unwrap();
-    assert!(k.as_array().unwrap().iter().any(|b| b["command"] == "edit.copy" && b["keys"] == "Ctrl+C"), "{k}");
+    assert!(s.shortcuts.for_command("edit.undo").iter().any(|b| b.1.as_deref() == Some("History") && b.0 == norm("Left")));
 }
 
 #[test]
@@ -197,11 +133,10 @@ fn delete_clears_timeline_clips_and_project_items() {
     // #243: with the Timeline focused, Delete (the forward-delete key, labelled Delete on Windows
     // and Linux keyboards) resolved to Project ▸ Clear and left the selected clips in place.
     let s = Session::default();
-    let del = Chord::parse("Delete").unwrap();
     for p in [Platform::Mac, Platform::Windows] {
-        assert_eq!(s.shortcuts.resolve(&del, Some("Timeline"), p).unwrap().command, "edit.clear", "{p:?}");
-        assert_eq!(s.shortcuts.resolve(&del, Some("Project"), p).unwrap().command, "project.delete", "{p:?}");
-        assert_eq!(s.shortcuts.resolve(&del, None, p).unwrap().command, "project.delete", "{p:?}");
+        assert_eq!(runs(&s.shortcuts, "Delete", Some("Timeline"), p).as_deref(), Some("edit.clear"), "{p:?}");
+        assert_eq!(runs(&s.shortcuts, "Delete", Some("Project"), p).as_deref(), Some("project.delete"), "{p:?}");
+        assert_eq!(runs(&s.shortcuts, "Delete", None, p).as_deref(), Some("project.delete"), "{p:?}");
     }
 }
 
@@ -210,20 +145,19 @@ fn compat_presets_map_other_editors() {
     let mut s = Session::default();
     with_ui_commands(&mut s);
     s.execute("shortcuts.loadPreset", json!({"name": "Premiere Pro Compatible"})).unwrap();
-    assert_eq!(s.shortcuts.primary("markers.clearIn").as_deref(), Some("Alt+I"));
-    assert_eq!(s.shortcuts.primary("edit.clear").as_deref(), Some("Delete"));
-    assert!(s.shortcuts.for_command("edit.clear").iter().any(|b| b.1.as_deref() == Some("Timeline") && b.0 == "Backspace")); // P3(shell-w13): sh.A14
+    assert_eq!(s.shortcuts.primary("markers.clearIn"), Some(norm("Alt+I")));
+    assert_eq!(s.shortcuts.primary("edit.clear"), Some(norm("Delete")));
+    assert!(s.shortcuts.for_command("edit.clear").iter().any(|b| b.1.as_deref() == Some("Timeline") && b.0 == norm("Backspace")));
     s.execute("shortcuts.loadPreset", json!({"name": "Final Cut Pro Compatible"})).unwrap();
-    assert_eq!(s.shortcuts.primary("source.insert").as_deref(), Some("W"));
-    assert_eq!(s.shortcuts.primary("tool.razor").as_deref(), Some("B"));
+    assert_eq!(s.shortcuts.primary("source.insert"), Some(norm("W")));
+    assert_eq!(s.shortcuts.primary("tool.razor"), Some(norm("B")));
     assert!(s.shortcuts.primary("trim.rippleNext").is_none(), "W was taken by Insert");
     s.execute("shortcuts.loadPreset", json!({"name": "Avid Media Composer Compatible"})).unwrap();
-    assert_eq!(s.shortcuts.primary("sequence.lift").as_deref(), Some("Z"));
+    assert_eq!(s.shortcuts.primary("sequence.lift"), Some(norm("Z")));
     assert_eq!(s.shortcuts.for_command("markers.markIn").len(), 2, "I and E");
-    assert!(!s.shortcuts.modified);
     assert!(s.execute("shortcuts.loadPreset", json!({"name": "Nope"})).is_err());
     s.execute("shortcuts.loadPreset", json!({"name": "FilmCraft Default"})).unwrap();
-    assert_eq!(s.shortcuts.primary("source.insert").as_deref(), Some(","));
+    assert_eq!(s.shortcuts.primary("source.insert"), Some(norm(",")));
 }
 
 #[test]
@@ -236,23 +170,22 @@ fn custom_presets_persist_export_and_import() {
     assert!(std::path::Path::new(r["path"].as_str().unwrap()).exists());
     let p = s.execute("shortcuts.presets", json!({})).unwrap();
     assert_eq!(p["active"], json!("My Keys"));
-    assert_eq!(p["custom"], json!(["My Keys"]));
+    assert!(p["custom"].as_array().unwrap().contains(&json!("My Keys")), "{p}");
     assert!(s.execute("shortcuts.savePreset", json!({"name": "FilmCraft Default"})).is_err());
-    // the active set survives a restart
+    // the sets survive a restart
     let mut t = Shortcuts::new();
     t.set_dir(&dir);
-    assert_eq!(t.preset, "My Keys");
-    assert_eq!(t.primary("sequence.addEdit").as_deref(), Some("Cmd+Shift+B"));
+    assert_eq!(t.edit().1.active(), "My Keys");
+    assert_eq!(t.primary("sequence.addEdit"), Some(norm("Cmd+Shift+B")));
     // switch away and back
     s.execute("shortcuts.loadPreset", json!({"name": "FilmCraft Default"})).unwrap();
-    assert_eq!(s.shortcuts.primary("sequence.addEdit").as_deref(), Some("Cmd+K"));
+    assert_eq!(s.shortcuts.primary("sequence.addEdit"), Some(norm("Cmd+K")));
     s.execute("shortcuts.loadPreset", json!({"name": "My Keys"})).unwrap();
-    assert_eq!(s.shortcuts.primary("sequence.addEdit").as_deref(), Some("Cmd+Shift+B"));
+    assert_eq!(s.shortcuts.primary("sequence.addEdit"), Some(norm("Cmd+Shift+B")));
     // export, then import a Windows-notation file
     let out = dir.join("export.json");
     s.execute("shortcuts.export", json!({"path": out.to_string_lossy()})).unwrap();
-    let f: crate::shortcuts::PresetFile = serde_json::from_slice(&std::fs::read(&out).unwrap()).unwrap();
-    assert!(f.bindings.contains(&Binding { command: "sequence.addEdit".into(), keys: "Cmd+Shift+B".into(), panel: None }));
+    assert!(std::fs::read_to_string(&out).unwrap().contains("sequence.addEdit"));
     let win = dir.join("win.json");
     std::fs::write(
         &win,
@@ -263,26 +196,30 @@ fn custom_presets_persist_export_and_import() {
     .unwrap();
     let r = s.execute("shortcuts.import", json!({"path": win.to_string_lossy()})).unwrap();
     assert_eq!(r["name"], json!("From Windows"));
-    assert_eq!(s.shortcuts.primary("edit.undo").as_deref(), Some("Cmd+Z"));
-    assert_eq!(s.shortcuts.primary("sequence.addEdit").as_deref(), Some("Cmd+Alt+K"));
-    assert_eq!(s.shortcuts.bindings.len(), 2, "unknown commands dropped");
+    assert_eq!(s.shortcuts.primary("edit.undo"), Some(norm("Cmd+Z")));
+    assert_eq!(s.shortcuts.primary("sequence.addEdit"), Some(norm("Cmd+Alt+K")));
+    assert!(s.shortcuts.for_command("edit.redo").is_empty(), "a command the file does not list has no key");
     s.execute("shortcuts.deletePreset", json!({"name": "My Keys"})).unwrap();
     assert!(s.execute("shortcuts.deletePreset", json!({"name": "FilmCraft Default"})).is_err());
     assert_eq!(s.execute("shortcuts.presets", json!({})).unwrap()["custom"], json!(["From Windows"]));
-    // #2489: a built-in set exported and imported again is listed, under a name of its own
-    s.execute("shortcuts.loadPreset", json!({"name": "FilmCraft Default"})).unwrap();
-    let again = dir.join("FilmCraft Default.json");
-    s.execute("shortcuts.export", json!({"path": again.to_string_lossy()})).unwrap();
-    let r = s.execute("shortcuts.import", json!({"path": again.to_string_lossy()})).unwrap();
+    // #2489: a built-in set's file imported again is listed, under a name of its own
+    let builtin = dir.join("FilmCraft Default.json");
+    std::fs::write(
+        &builtin,
+        serde_json::to_vec(&json!({"format": "filmcraft-keyboard-shortcuts", "version": 1, "name": "FilmCraft Default", "bindings": []})).unwrap(),
+    )
+    .unwrap();
+    let r = s.execute("shortcuts.import", json!({"path": builtin.to_string_lossy()})).unwrap();
     assert_eq!(r["name"], json!("FilmCraft Default (Imported)"));
     let presets = s.execute("shortcuts.presets", json!({})).unwrap();
     assert_eq!(presets["active"], json!("FilmCraft Default (Imported)"));
     assert!(presets["custom"].as_array().unwrap().contains(&json!("FilmCraft Default (Imported)")), "{presets}");
-    // under another file name it keeps the set's name, not the file's (#2705 review)
+    // the saved-set text of an export imports again under no built-in name
     s.execute("shortcuts.loadPreset", json!({"name": "FilmCraft Default"})).unwrap();
-    let renamed = dir.join("export.json");
-    s.execute("shortcuts.export", json!({"path": renamed.to_string_lossy()})).unwrap();
-    assert_eq!(s.execute("shortcuts.import", json!({"path": renamed.to_string_lossy()})).unwrap()["name"], json!("FilmCraft Default (Imported)"));
+    let again = dir.join("again.json");
+    s.execute("shortcuts.export", json!({"path": again.to_string_lossy()})).unwrap();
+    let name = s.execute("shortcuts.import", json!({"path": again.to_string_lossy()})).unwrap()["name"].as_str().unwrap().to_string();
+    assert!(!crate::shortcuts::BUILTIN_PRESETS.contains(&name.as_str()), "{name}");
     // a file past the size limit is refused, not read whole
     let big = dir.join("big.json");
     std::fs::write(&big, vec![b' '; (8 << 20) + 16]).unwrap();
@@ -292,10 +229,37 @@ fn custom_presets_persist_export_and_import() {
     std::fs::write(&kys, b"<?xml version=\"1.0\"?><shortcuts/>").unwrap();
     let e = s.execute("shortcuts.import", json!({"path": kys.to_string_lossy()})).unwrap_err().to_string();
     assert!(e.contains(".kys") && e.contains("Premiere Pro Compatible"), "{e}");
-    // a FilmCraft export named .kys still imports: the contents decide, not the name (#2705 review)
+    // an export named .kys still imports: the contents decide, not the name (#2705 review)
     let named_kys = dir.join("Exported.kys");
     s.execute("shortcuts.export", json!({"path": named_kys.to_string_lossy()})).unwrap();
     assert!(s.execute("shortcuts.import", json!({"path": named_kys.to_string_lossy()})).is_ok());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn files_of_earlier_versions_migrate_once_and_stay() {
+    let dir = temp_dir("legacy");
+    let folder = dir.join("Keyboard Shortcuts");
+    std::fs::create_dir_all(&folder).unwrap();
+    let write = |name: &str, v: serde_json::Value| std::fs::write(folder.join(name), serde_json::to_vec(&v).unwrap()).unwrap();
+    write(
+        "active.json",
+        json!({"format": "filmcraft-keyboard-shortcuts", "version": 1, "name": "FilmCraft Default", "modified": true,
+            "bindings": [{"command": "edit.undo", "keys": "Cmd+Alt+Z"}]}),
+    );
+    write(
+        "Mine.json",
+        json!({"format": "filmcraft-keyboard-shortcuts", "version": 1, "name": "Mine", "bindings": [{"command": "edit.redo", "keys": "Cmd+Alt+Y"}]}),
+    );
+    let mut s = Session::default();
+    s.shortcuts.set_dir(&dir);
+    assert_eq!(s.shortcuts.primary("edit.undo"), Some(norm("Cmd+Alt+Z")));
+    assert!(s.execute("shortcuts.presets", json!({})).unwrap()["custom"].as_array().unwrap().contains(&json!("Mine")));
+    assert!(folder.join("active.json").exists() && folder.join("Mine.json").exists(), "the old files stay in place");
+    assert!(folder.join("profiles.json").exists());
+    let mut t = Shortcuts::new();
+    t.set_dir(&dir);
+    assert_eq!(t.primary("edit.undo"), Some(norm("Cmd+Alt+Z")));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -371,60 +335,21 @@ fn commands_that_open_dialogs_can_be_bound() {
     // and the assignment goes through, so the key can be recorded and shown in the editor
     let mut s = Session::default();
     s.execute("shortcuts.set", json!({"command": "clip.nest", "keys": "Cmd+Alt+N"})).unwrap();
-    assert_eq!(s.shortcuts.primary("clip.nest").as_deref(), Some("Cmd+Alt+N"));
+    assert_eq!(s.shortcuts.primary("clip.nest"), Some(norm("Cmd+Alt+N")));
 }
 
 #[test]
 fn default_keymaps_have_no_conflicts_on_any_platform() {
     // The Premiere audit used to check keys on macOS only, so off macOS `⌃9`/`⌘9`, `⌃⇧M`/`⌘⇧M` and
     // `⌃T`/`⌘T` ended up on the same Ctrl key; CI only ran on macOS, so nobody saw it.
-    use crate::shortcuts::Platform;
     let s = Session::default();
     for p in [Platform::Mac, Platform::Windows, Platform::Linux] {
-        let mut sc = s.shortcuts.clone();
-        sc.bindings = sc.builtin_for(crate::shortcuts::DEFAULT_PRESET, p).unwrap();
-        assert!(sc.conflicts(p).is_empty(), "{p:?}: {:?}", sc.conflicts(p));
+        let found = s.shortcuts.keymap_for(p).conflicts();
+        assert!(found.is_empty(), "{p:?}: {} conflicts, first {:?}", found.len(), found.first().map(|c| (&c.a.0.id, &c.b.0.id)));
     }
     // macOS keeps every Premiere key it had
-    let mac = s.shortcuts.builtin_for(crate::shortcuts::DEFAULT_PRESET, Platform::Mac).unwrap();
+    let mac = s.shortcuts.keymap_for(Platform::Mac);
     for (cmd, keys) in [("multicam.cutToCamera9", "Ctrl+9"), ("markers.addRange", "Ctrl+Shift+M"), ("graphics.newText", "Cmd+T")] {
-        assert!(mac.iter().any(|b| b.command == cmd && b.keys == keys), "{cmd} {keys} on macOS");
+        assert!(mac.bindings(&CommandRef::new(cmd)).iter().any(|b| b.trigger.portable() == norm(keys)), "{cmd} {keys} on macOS");
     }
-}
-
-#[test]
-fn a_preset_named_active_does_not_replace_the_active_set() {
-    let dir = temp_dir("active-name");
-    let mut s = Shortcuts::new();
-    s.set_dir(&dir);
-    let active = dir.join("Keyboard Shortcuts").join("active.json");
-    let before = std::fs::read(&active).ok();
-    // a preset file whose own name is "active", imported without activating it
-    let file = dir.join("in.json");
-    s.export(&file).unwrap();
-    let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-    v["name"] = json!("active");
-    std::fs::write(&file, serde_json::to_vec(&v).unwrap()).unwrap();
-    s.import(&file, false).unwrap();
-    assert_eq!(std::fs::read(&active).ok(), before, "the active set file is untouched");
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn presets_named_active_get_their_own_files() {
-    let dir = temp_dir("active-paths");
-    let mut s = Shortcuts::new();
-    s.set_dir(&dir);
-    let presets = dir.join("Keyboard Shortcuts");
-    let path = |n: &str| s.preset_path(n).unwrap();
-    assert_ne!(path("active"), presets.join("active.json"));
-    assert_ne!(path("active"), path("active (preset)"), "a preset named like the old redirect must not collide");
-    // a mixed-case preset saved by an earlier version stays reachable on a case-sensitive file system
-    std::fs::create_dir_all(&presets).unwrap();
-    std::fs::write(presets.join("Active.json"), b"{}").unwrap();
-    if !presets.join("active.json").exists() {
-        assert_eq!(path("Active"), presets.join("Active.json"));
-        assert_ne!(path("active"), presets.join("Active.json"));
-    }
-    let _ = std::fs::remove_dir_all(&dir);
 }

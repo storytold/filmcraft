@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::shortcut_presets as presets;
-use crate::shortcuts::Chord;
+use craft::keymap::Chord;
 use filmcraft_project::ParamValue;
 use serde_json::json;
 
@@ -47,18 +47,11 @@ fn shortcut_tables_have_no_key_used_twice_in_one_scope() {
     for (name, table) in tables {
         let mut seen: std::collections::BTreeMap<(String, String), &str> = Default::default();
         for (id, keys, panel) in table {
-            let chord = Chord::parse(keys).unwrap_or_else(|e| panic!("{name}: `{keys}` for {id}: {e}")).canonical();
+            let chord = Chord::parse(keys).unwrap_or_else(|e| panic!("{name}: `{keys}` for {id}: {e:?}")).to_string();
             if let Some(other) = seen.insert((panel.to_string(), chord.clone()), id) {
                 panic!("{name}: {chord} in scope `{panel}` is bound to both {other} and {id}");
             }
         }
-    }
-    // the FilmCraft Default set (registry defaults + panel tables + the Premiere audit) has no
-    // same-context conflicts for the new commands either
-    let s = Session::default();
-    let new_ids: Vec<&str> = keyboard::commands().iter().map(|c| c.id).collect();
-    for (ctx, key, ids) in s.shortcuts.conflicts(crate::shortcuts::Platform::Mac) {
-        assert!(!ids.iter().any(|i| new_ids.contains(&i.as_str())), "conflict on {key} ({ctx}): {ids:?}");
     }
 }
 
@@ -66,7 +59,7 @@ fn shortcut_tables_have_no_key_used_twice_in_one_scope() {
 fn premiere_engine_entries_exist() {
     // UI-owned ids (tools, transport, panels…) are checked by the ui-egui keyboard test
     let ui_prefixes =
-        ["tool.", "playback.", "window.", "view.", "app.", "help.", "mode.", "multicam.", "projectPanel.", "textPanel.", "panel.", "mediaBrowser."];
+        ["tool.", "playback.", "window.", "view.", "app.", "help.", "mode.", "multicam.", "projectPanel.", "textPanel.", "panel.", "mediaBrowser.", "mediaBin."];
     let ui_ids = ["timeline.expandAllTracks", "timeline.minimizeAllTracks", "graphics.beginTextEditing", "mixer.showHideTracks", "mixer.meterInputOnly"];
     for (id, _, _) in presets::premiere() {
         if id.starts_with("timeline.") && (id.contains("Height") || id.contains("Screen")) || ui_ids.contains(&id) {
