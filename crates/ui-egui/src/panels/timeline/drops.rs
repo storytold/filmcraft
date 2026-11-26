@@ -121,6 +121,17 @@ fn bands(seq: &Sequence, dest: &Dest, (vlanes, alanes): (usize, usize), range: T
     bands
 }
 
+/// The bands a clip move past the outer row shows, one per moved clip named `newTrackPreview.<clip>`, each over the
+/// track of its kind the move adds.
+pub(crate) fn move_bands(ghosts: &[(ClipId, TrackKind, Tick, Tick)]) -> Vec<DropBand> {
+    ghosts
+        .iter()
+        .map(|(clip, kind, start, duration)| {
+            DropBand::new(TimeRange::new(*start, *duration), format!("newTrackPreview.{}", clip.0)).new_track(lane_kind(*kind))
+        })
+        .collect()
+}
+
 /// The duration the item takes as a drop, and the source range placement counts lanes over.
 fn spans(app: &FilmcraftApp, seq: &Sequence, item: ItemId, source: Option<SourceDrag>) -> (Tick, TimeRange) {
     let rate = seq.settings.frame_rate;
