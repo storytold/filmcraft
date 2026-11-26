@@ -22,7 +22,13 @@ use crate::state::Tool;
 pub(crate) fn apply(app: &mut FilmcraftApp, ctx: &egui::Context, edits: Vec<TimelineEdit>) {
     app.tl.preview = app.tl.preview.next(app, &edits);
     for edit in &edits {
+        let before = app.session.state.selection.iter().map(|c| c.0).collect::<Vec<_>>();
         apply_one(app, ctx, edit);
+        let after = app.session.state.selection.iter().map(|c| c.0).collect::<Vec<_>>();
+        if before != after {
+            let text: String = format!("{edit:?}").chars().take(200).collect();
+            eprintln!("DIAG option_drag_preserves_an_already_selected_linked_group: selection {before:?} -> {after:?} by {text}");
+        }
     }
 }
 
