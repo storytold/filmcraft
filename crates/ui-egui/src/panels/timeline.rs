@@ -180,6 +180,12 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         app.tl.axis = output.axis;
         app.tl.zones = Some(output.zones);
     }
+    {
+        let clicked = output.toolbar.as_ref().map(|t| t.settings.clicked());
+        if clicked != Some(false) {
+            eprintln!("DIAG the_timeline_settings_menu_stays_open_while_options_are_toggled: toolbar clicked {clicked:?}");
+        }
+    }
     if let Some(toolbar) = &output.toolbar {
         toolbar::after(app, toolbar);
         toolbar::settings(app, ui, &toolbar.settings);

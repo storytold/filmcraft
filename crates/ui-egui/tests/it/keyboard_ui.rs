@@ -156,6 +156,15 @@ fn maximize_under_cursor_ignores_native_window_rects() {
     d.frames(4);
     let elements = d.ok("ui.elements", json!({"prefix": "panel."}));
     let elements = elements.as_array().unwrap();
+    eprintln!(
+        "DIAG maximize_under_cursor_ignores_native_window_rects: {:?} status {:?}",
+        elements
+            .iter()
+            .filter(|e| !e["window"].is_null() || e["id"].as_str().is_some_and(|i| i.contains("Info")))
+            .map(|e| (e["id"].clone(), e["window"].clone()))
+            .collect::<Vec<_>>(),
+        d.app().ui.status
+    );
     let rect = |e: &Value| {
         let r: Vec<f32> = e["rect"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap() as f32).collect();
         egui::Rect::from_min_size(egui::pos2(r[0], r[1]), egui::vec2(r[2], r[3]))
