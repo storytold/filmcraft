@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 /// What the app keeps beside the hosted Edit Marker dialog: the marker it was opened on, as it was, for the stale check.
 #[derive(Clone, Debug)]
-pub(crate) struct Held {
+pub struct Held {
     pub owner: Owner,
     pub marker: u64,
     pub original: Marker,

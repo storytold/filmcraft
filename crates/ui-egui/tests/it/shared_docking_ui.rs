@@ -228,7 +228,6 @@ fn docking_commands_reject_bad_geometry_and_targets_without_partial_changes() {
     assert!(menus::invoke(&mut app, &ctx, "window.floatPanel", json!({"panel": "Project", "rect": [1, 2, 300, 200]})).is_err());
 }
 
-
 #[test]
 fn catalog_docking_action_supports_resize_reorder_and_floating_geometry() {
     let mut app = FilmcraftApp::new(Session::default(), &egui::Context::default());
@@ -372,12 +371,12 @@ fn narration_selection_reveals_covered_floating_tts_once_without_editing_the_pro
     for _ in 0..3 {
         step(&mut h);
     }
-    let saved = dock::SavedWorkspace {
-        name: "Reveal cancellation".into(),
-        workspace: serde_json::to_value(dock::Workspace::new(h.state().ui.dock.clone())).unwrap(),
-        ..Default::default()
-    };
-    h.state_mut().workspace_prefs.saved.push(saved); // P3(shell-w12): sh.A8
+    // The layout is saved as another workspace while the current one stays current, so the switch below replaces it.
+    let live = dock::Workspace::new(h.state().ui.dock.clone());
+    let workspaces = &mut h.state_mut().workspaces;
+    let previous = workspaces.current.clone();
+    workspaces.save("Reveal cancellation", live, Default::default(), Default::default()).unwrap();
+    workspaces.current = previous;
     h.state_mut().show_panel(PanelKind::TextToSpeech);
     h.state_mut().set_workspace("Reveal cancellation");
     for _ in 0..4 {
@@ -609,7 +608,6 @@ fn a_floating_panel_does_not_maximize() {
     assert_eq!(app.ui.keys.maximized, Some(PanelKind::Program));
 }
 
-
 /// Press and release `button` at `pos`.
 fn click_at(h: &mut Harness<'_, FilmcraftApp>, pos: egui::Pos2, button: PointerButton) {
     h.event(Event::PointerMoved(pos));
@@ -680,5 +678,3 @@ fn close_panel_group_keeps_the_timeline_and_closes_the_sequence() {
     assert!(state.ui.dock.is_visible(PanelKind::Timeline), "the Timeline closed");
     assert!(!state.ui.dock.contains(&PanelKind::Info), "Info stays open");
 }
-
-

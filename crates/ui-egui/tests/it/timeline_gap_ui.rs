@@ -52,6 +52,19 @@ impl Driver {
         self.harness.render().unwrap().save(dir.join(format!("{name}.png"))).unwrap();
     }
 
+    /// The value of the access node keyed `key` (its author id).
+    fn node_value(&self, key: &str) -> Option<String> {
+        use egui_kittest::kittest::{By, Queryable as _};
+        let key = key.to_string();
+        self.harness.query(By::new().predicate(move |n| n.author_id() == Some(key.as_str()))).and_then(|n| n.value())
+    }
+
+    /// The key (author id) of the access node with key focus.
+    fn focused_key(&self) -> Option<String> {
+        use egui_kittest::kittest::{By, NodeT as _, Queryable as _};
+        self.harness.query(By::new().predicate(|n| n.is_focused())).and_then(|n| n.accesskit_node().author_id().map(str::to_owned))
+    }
+
     fn rect(&mut self, id: &str) -> Option<[f64; 4]> {
         self.frames(2);
         let v = self.ok("ui.elements", json!({"prefix": id}));
@@ -140,13 +153,14 @@ fn close_gap_can_be_found_assigned_and_run_from_the_shortcut_editor() {
     d.ok("ui.click", json!({"id":"shortcuts.search"}));
     d.ok("ui.type", json!({"text":"Close Gap"}));
     d.frames(2);
-    assert_eq!(d.harness.state().shortcut_editor.search, "Close Gap");
+    assert_eq!(d.node_value("shortcuts.search").as_deref(), Some("Close Gap"));
     assert!(d.rect("shortcuts.row.sequence.closeGap").is_some(), "Close Gap must be searchable and assignable");
     d.shot("close-gap-shortcut-found");
     d.ok("ui.click", json!({"id":"shortcuts.cell.sequence.closeGap"}));
     d.frames(3);
     d.shot("close-gap-shortcut-recording");
-    assert_eq!(d.harness.state().shortcut_editor.recording, Some(("sequence.closeGap".into(), false)), "{:?}", d.harness.state().shortcut_editor);
+    // the recording cell holds key focus: Close Gap's shortcut cell, not its hold cell
+    assert_eq!(d.focused_key().as_deref(), Some("shortcuts.cell.sequence.closeGap"));
     d.ok("ui.key", json!({"key":"Alt+Shift+F8"}));
     d.frames(3);
     assert_eq!(d.harness.state().session.shortcuts.primary("sequence.closeGap").as_deref(), Some("Alt+Shift+F8"));
