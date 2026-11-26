@@ -42,6 +42,14 @@ fn checkbox_edits_apply_on_ok_and_not_on_cancel() {
     d.edit(json!({"trim.selectionToolRollRipple": true}));
     assert_eq!(d.draft()["values"]["trim"]["selectionToolRollRipple"], true, "the draft changes");
     assert_eq!(d.pref("trim.selectionToolRollRipple"), false, "nothing applied before OK");
+    eprintln!(
+        "DIAG checkbox_edits_apply_on_ok_and_not_on_cancel: ids {:?}",
+        d.ids("")
+            .into_iter()
+            .filter(|i| i.contains("ok") || i.contains("ancel") || i.contains("pply") || i.starts_with("settings"))
+            .take(30)
+            .collect::<Vec<_>>()
+    );
     d.click("settings.cancel");
     assert_eq!(d.pref("trim.selectionToolRollRipple"), false, "Cancel discards");
 
@@ -225,6 +233,10 @@ fn label_color_presets() {
     };
 
     d.menu("app.settings.labels");
+    eprintln!(
+        "DIAG label_color_presets: ids {:?}",
+        d.ids("").into_iter().filter(|i| i.contains("resets") || i.contains("settings")).take(40).collect::<Vec<_>>()
+    );
     d.click(DELETE);
     assert_eq!(d.draft()["values"]["labels"]["preset"], "Default", "built-ins can't be deleted");
 
