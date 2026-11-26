@@ -69,7 +69,7 @@ pub fn menu_hint(command: &str) -> Option<String> {
 }
 
 /// Open `url` in the system browser (a new tab on the web). The request joins the frame's open
-/// requests (`FrameOutput::opened`), which [`drain_open_requests`] runs at the start of the next
+/// requests (`FrameOutput::opened`), which the crate's `drain_open_requests` runs at the start of the next
 /// frame; a browser that can't be opened then shows the address until it is closed
 /// ([`show_failed`]), so the click is never silently lost. `_app` takes no part: the failure
 /// reaches it through the drain.
