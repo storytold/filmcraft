@@ -526,6 +526,11 @@ impl DockPanels<PanelKind> for FilmPanels<'_> {
         Some(format!("panel.menu.{}", panel.id()).into())
     }
 
+    /// `panel.<id>`: the group showing the panel, what `ui.screenshot {panel}` and scripts find it by.
+    fn panel_key(&self, panel: &PanelKind) -> Option<Arc<str>> {
+        Some(format!("panel.{}", panel.id()).into())
+    }
+
     fn panel_rows(&mut self, panel: &PanelKind) -> Vec<PanelRow> {
         let app: &FilmcraftApp = self.app;
         let mut rows = vec![PanelRow::Command("window.workspace.restore".into())];
