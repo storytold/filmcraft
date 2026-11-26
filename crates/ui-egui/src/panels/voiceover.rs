@@ -238,9 +238,9 @@ pub(crate) fn track_action(app: &FilmcraftApp, track: TrackId) -> Option<TrackAc
 
 /// Runs the reported action `action` of `track`.
 #[allow(dead_code)] // P3(audio-w11): au.A35
+// owed by audio-w11: au.A35 (the pilot app batch reaches it; audio-w11 writes the behaviour)
 pub(crate) fn on_action(app: &mut FilmcraftApp, ctx: &egui::Context, track: TrackId, action: craft::timeline::ActionId) {
     let _ = (app, ctx, track, action);
-    todo!("au.A35")
 }
 
 /// Every frame: the countdown and the punch-out stop.
