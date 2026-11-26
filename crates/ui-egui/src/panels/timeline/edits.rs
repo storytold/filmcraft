@@ -111,7 +111,12 @@ fn apply_one(app: &mut FilmcraftApp, ctx: &egui::Context, edit: &TimelineEdit) {
             };
             exec(app, "trim.selectEditPoint", json!({"clip": point.clip.0, "edge": edge_name(point.edge), "kind": kind, "add": add}));
         }
-        TimelineEdit::Gap { track, at, .. } => exec(app, "timeline.selectGap", json!({"track": track.0, "time": at.0})),
+        // Empty time with no gap in it (past the last clip) picks nothing, and drops the gap picked before.
+        TimelineEdit::Gap { track, at, .. } => {
+            if app.session.execute("timeline.selectGap", json!({"track": track.0, "time": at.0})).is_err() {
+                exec(app, "edit.deselectAll", json!({}));
+            }
+        }
         TimelineEdit::Line { owner, edit, .. } => line(app, *owner, edit),
         _ => {}
     }

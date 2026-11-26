@@ -55,6 +55,8 @@ pub(super) struct Storage {
     clip_lines: HashMap<u64, LineData>,
     track_lines: HashMap<u64, LineData>,
     edit_times: Vec<Tick>,
+    /// The text a clip shows where it is not its name: the name hidden by Show Video/Audio Names, a retimed clip's speed.
+    names: HashMap<u64, String>,
     targeted: Vec<TrackId>,
     video_dest: Option<TrackId>,
     audio_dest: Option<TrackId>,
@@ -132,11 +134,33 @@ impl Storage {
             clip_lines,
             track_lines,
             edit_times,
+            names: clip_names(app, seq),
             targeted: tg.targeted.clone(),
             video_dest: tg.video_dest,
             audio_dest: tg.audio_dest,
         }
     }
+}
+
+/// The text of the clips whose label is not their name: a hidden name keeps the speed of a retimed clip, which nothing
+/// else on the clip shows.
+fn clip_names(app: &FilmcraftApp, seq: &Sequence) -> HashMap<u64, String> {
+    let view = &app.ui.timeline;
+    let mut out = HashMap::new();
+    for tr in seq.video_tracks.iter().chain(&seq.audio_tracks) {
+        let names = if seq.video_tracks.iter().any(|v| v.id == tr.id) { view.show_video_names } else { view.show_audio_names };
+        for it in &tr.items {
+            let mut label = if names { it.name.clone() } else { String::new() };
+            if (it.speed - 1.0).abs() > 1e-6 || it.reverse {
+                let speed = format!("[{}%]", ((if it.reverse { -1.0 } else { 1.0 }) * it.speed * 100.0).round());
+                label = if label.is_empty() { speed } else { format!("{label} {speed}") };
+            }
+            if label != it.name {
+                out.insert(it.id.0, label);
+            }
+        }
+    }
+    out
 }
 
 /// The active sequence as the Timeline panel's model.
@@ -203,7 +227,7 @@ impl<'a> SequenceModel<'a> {
             id: ct::ClipId(it.id.0),
             track,
             range,
-            name: &shown.name,
+            name: self.storage.names.get(&it.id.0).map_or(shown.name.as_str(), String::as_str),
             label: Some(marker_color(shown.label)),
             enabled: shown.enabled,
             source: self.media_span(shown, start),
