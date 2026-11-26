@@ -113,9 +113,7 @@ fn apply_one(app: &mut FilmcraftApp, ctx: &egui::Context, edit: &TimelineEdit) {
         }
         // Empty time with no gap in it (past the last clip) picks nothing, and drops the gap picked before.
         TimelineEdit::Gap { track, at, .. } => {
-            let picked = app.session.execute("timeline.selectGap", json!({"track": track.0, "time": at.0}));
-            eprintln!("DIAG clicking_a_clip_or_after_the_last_clip_drops_the_gap: gap edit track={} at={} -> {:?}", track.0, at.0, picked.as_ref().map(|_| ()));
-            if picked.is_err() {
+            if app.session.execute("timeline.selectGap", json!({"track": track.0, "time": at.0})).is_err() {
                 exec(app, "edit.deselectAll", json!({}));
             }
         }

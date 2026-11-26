@@ -279,6 +279,10 @@ impl ct::TimelineModel for SequenceModel<'_> {
         self.app.shown_playhead()
     }
 
+    fn playhead_scope(&self) -> u64 {
+        self.app.session.state.active_sequence.map_or(0, |id| id.0)
+    }
+
     fn view(&mut self) -> &mut TimeView {
         &mut self.view
     }
