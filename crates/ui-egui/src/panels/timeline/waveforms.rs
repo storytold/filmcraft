@@ -1,51 +1,242 @@
-use super::{Align2, Arc, Color32, FilmcraftApp, ItemId, Rect, Tick, Tokens, TrackItem, pos2, vec2};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 
-/// The height of a clip's waveform for a clip body `body_height` tall: the lower part of a tall clip,
-/// under the name strip; the whole clip on a compact track (under 50 points), where a share of it
-/// would be too small to read and the name is drawn over the waveform.
-pub(super) fn waveform_zone_height(body_height: f32) -> f32 {
-    if body_height < 50.0 { (body_height - 2.0).max(8.0) } else { (body_height * 0.42).max(8.0) }
+use craft::host::queue::{JobQueue, Priority, QueueOptions};
+use craft::host::{Host, Wake};
+use craft::timeline::ui::ClipFace;
+use craft::ui::primitives::ContentPainterCx;
+use egui::{Align2, Color32, FontId, Rect, Shape, pos2, vec2};
+
+use super::{FilmcraftApp, ItemId, PeakKey, Tick, TrackItem};
+
+/// A job queue on the context host's job runner, built by the pump (`ready`) because the painter, which only submits
+/// through `&self`, has no `&mut` to build it with. A job repaints through its own [`Repaint`], so no context is kept.
+pub(super) struct Lane<K, R> {
+    queue: OnceLock<JobQueue<K, R>>,
 }
 
-pub(super) fn draw_waveform(app: &mut FilmcraftApp, p: &egui::Painter, body: Rect, it: &TrackItem, col: Color32) {
-    let Some(peaks) = request_peaks(app, it.item, it.audio_stream) else { return };
-    let pkey = (it.item, it.audio_stream);
-    let spp = 256.0;
-    let sr = 48_000.0;
-    let zone_h = waveform_zone_height(body.height());
-    let area = Rect::from_min_max(pos2(body.min.x + 1.0, body.max.y - zone_h - 1.0), pos2(body.max.x - 1.0, body.max.y - 1.0));
-    let clip = p.clip_rect().intersect(area);
-    if clip.width() <= 0.0 {
+impl<K, R> Default for Lane<K, R> {
+    fn default() -> Self {
+        Lane { queue: OnceLock::new() }
+    }
+}
+
+/// Repaints its context when a job drops it, which the job does as it ends.
+pub(super) struct Repaint(egui::Context);
+
+impl Repaint {
+    /// A guard that repaints `ctx`.
+    pub(super) fn of(ctx: &egui::Context) -> Self {
+        Repaint(ctx.clone())
+    }
+}
+
+impl Drop for Repaint {
+    fn drop(&mut self) {
+        self.0.request_repaint();
+    }
+}
+
+impl<K: Clone + Eq + std::hash::Hash + Send + 'static, R: Send + 'static> Lane<K, R> {
+    /// The queue, built now from the host of `ctx` if it was not; `None` while the context has no host.
+    pub(super) fn ready(&self, ctx: &egui::Context) -> Option<&JobQueue<K, R>> {
+        if let Some(queue) = self.queue.get() {
+            return Some(queue);
+        }
+        let host = Host::try_of_ctx(ctx)?;
+        Some(self.queue.get_or_init(|| JobQueue::new(host.jobs_shared().clone(), Wake::new(|| {}), QueueOptions::default())))
+    }
+
+    /// The queue, once a pump has built it.
+    pub(super) fn existing(&self) -> Option<&JobQueue<K, R>> {
+        self.queue.get()
+    }
+
+    /// Whether nothing waits, runs or has finished unread.
+    #[cfg(test)]
+    pub(super) fn idle(&self) -> bool {
+        self.existing().is_none_or(|q| {
+            let c = q.counts();
+            c.queued + c.running + c.finished == 0
+        })
+    }
+}
+
+/// One cached peak list with the largest peak in it, found once when the list arrives: scanning the whole list per clip
+/// per frame cost more than drawing.
+pub(super) struct Peaks {
+    list: Arc<Vec<(f32, f32)>>,
+    max: f32,
+}
+
+/// What a peak job made. `from` is the content key of a nested sequence's sound the list was mixed from.
+struct Made {
+    list: Vec<(f32, f32)>,
+    from: Option<u64>,
+}
+
+/// The cached waveform peaks of the Timeline's clips (tl.A5).
+#[derive(Default)]
+pub struct PeakCache {
+    shown: HashMap<PeakKey, Peaks>,
+    /// The content key each nested sequence's shown peaks were mixed from.
+    made_from: HashMap<ItemId, u64>,
+    /// The content key of each nested sequence's sound, with the session revision it was worked out for: working it
+    /// out walks the whole sequence, so it is kept until the revision changes.
+    seen: Mutex<HashMap<ItemId, (u64, u64)>>,
+    lane: Lane<PeakKey, Option<Made>>,
+}
+
+impl PeakCache {
+    /// The cached peak list of `key`.
+    pub fn get(&self, key: PeakKey) -> Option<Arc<Vec<(f32, f32)>>> {
+        self.shown.get(&key).map(|p| p.list.clone())
+    }
+
+    /// Drops one item's peaks, and the jobs still making them.
+    pub fn forget(&mut self, item: ItemId) {
+        self.shown.retain(|key, _| key.0 != item);
+        self.made_from.remove(&item);
+        self.seen.get_mut().unwrap_or_else(|e| e.into_inner()).remove(&item);
+        if let Some(queue) = self.lane.existing() {
+            queue.reprioritize(|key, priority| (key.0 != item).then_some(priority));
+        }
+    }
+
+    /// Drops every cached peak list. Jobs still running finish into the dropped queue and are discarded.
+    pub fn clear(&mut self) {
+        *self = PeakCache::default();
+    }
+
+    /// The peaks of audio stream `stream` of `item`, submitting the job that makes them when none shows or runs. `ctx`
+    /// is what a finished job wakes.
+    pub(super) fn request(&self, app: &FilmcraftApp, ctx: Option<&egui::Context>, item: ItemId, stream: usize) -> Option<Arc<Vec<(f32, f32)>>> {
+        self.peaks_for(app, ctx, item, stream).map(|p| p.list.clone())
+    }
+
+    /// [`request`](Self::request) with the list's largest peak, for the painter.
+    pub(super) fn peaks_for(&self, app: &FilmcraftApp, ctx: Option<&egui::Context>, item: ItemId, stream: usize) -> Option<&Peaks> {
+        if app.session.project.sequence(item).is_some() {
+            return self.request_sequence(app, ctx, item);
+        }
+        let key = (item, stream);
+        if let Some(p) = self.shown.get(&key) {
+            return Some(p);
+        }
+        let queue = self.lane.existing()?;
+        if queue.contains(&key) {
+            return None;
+        }
+        // No source: try again on a later pass instead of leaving the item pending forever.
+        let src = app.session.source(item)?;
+        let dur = src.info().duration;
+        let wake = ctx.map(Repaint::of);
+        queue.submit(key, Priority::VISIBLE, move |_| {
+            let _wake = wake;
+            Some(Made { list: source_peaks(&*src, stream, dur), from: None })
+        });
+        None
+    }
+
+    /// Peaks of a nested sequence's mix, in the same form as a media item's. They are mixed in the background, and again
+    /// whenever the sequence's sound changes; until the new ones are ready the old ones stay on show.
+    fn request_sequence(&self, app: &FilmcraftApp, ctx: Option<&egui::Context>, item: ItemId) -> Option<&Peaks> {
+        let revision = app.session.revision;
+        let content = {
+            let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
+            match seen.get(&item) {
+                Some(&(rev, key)) if rev == revision => key,
+                _ => {
+                    let key = sequence_audio_key(&app.session.project, item);
+                    seen.insert(item, (revision, key));
+                    key
+                }
+            }
+        };
+        let key = (item, 0);
+        let have = self.shown.get(&key);
+        if have.is_some() && self.made_from.get(&item) == Some(&content) {
+            return have;
+        }
+        let Some(queue) = self.lane.existing() else { return have };
+        if queue.contains(&key) {
+            return have;
+        }
+        let project = app.session.project.clone();
+        let provider = app.session.media.provider(project.clone(), app.session.services.clone());
+        let wake = ctx.map(Repaint::of);
+        queue.submit(key, Priority::VISIBLE, move |_| {
+            let _wake = wake;
+            let seq = project.sequence(item)?;
+            let sr = seq.settings.sample_rate.max(1);
+            // one peak per 256 samples at 48 kHz, whatever the sequence's own rate
+            let bucket = ((256u64 * sr as u64) / 48_000).max(1) as usize;
+            let total = seq.duration().to_units_floor(sr as i64).max(0).min(MAX_PEAKS.saturating_mul(bucket) as i64) as usize;
+            let chunk = (bucket * 750).max(1);
+            let mut out = Vec::with_capacity((total / bucket + 1).min(INITIAL_PEAKS));
+            let mut s = 0usize;
+            while s < total {
+                let n = chunk.min(total - s);
+                let buf = filmcraft_render::audio::mix_sequence(&project, seq, s as i64, n, &provider);
+                let ch = buf.channels.first()?;
+                for c in ch.chunks(bucket) {
+                    let (lo, hi) = c.iter().fold((0f32, 0f32), |(l, h), v| (l.min(*v), h.max(*v)));
+                    out.push((lo, hi));
+                }
+                s += n;
+            }
+            Some(Made { list: out, from: Some(content) })
+        });
+        have
+    }
+}
+
+/// Takes the finished peak jobs into the cache; once per pass before the Timeline is shown (`clips::pump`).
+pub(super) fn pump_peaks(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    let PeakCache { shown, made_from, lane, .. } = &mut app.tl.peaks;
+    let Some(queue) = lane.ready(ctx) else { return };
+    // without threads (wasm32) the queue runs nothing by itself: one job a pass
+    #[cfg(target_arch = "wasm32")]
+    queue.run_inline(1);
+    while let Some(done) = queue.try_recv() {
+        let Some(made) = done.result else { continue };
+        let max = made.list.iter().fold(0f32, |m, (a, b)| m.max(a.abs()).max(b.abs()));
+        shown.insert(done.key, Peaks { list: Arc::new(made.list), max });
+        if let Some(from) = made.from {
+            made_from.insert(done.key.0, from);
+        }
+    }
+}
+
+/// Paints the waveform of `it` in the picture of `face`, inside `visible`: the lower part of the clip under the name
+/// band, rectified, one column a point. As in Premiere it shows the clip's Volume. `dynamic` is View ▸ Dynamic Audio
+/// Waveforms: a logarithmic scale (−48 dB to 0, 0 dB full) instead of the linear one.
+pub(super) fn paint(cx: &ContentPainterCx<'_>, face: &ClipFace, visible: Rect, it: &TrackItem, peaks: &Peaks, dynamic: bool) {
+    const SAMPLES_PER_PEAK: f64 = 256.0;
+    const SAMPLE_RATE: f64 = 48_000.0;
+    let body = face.picture;
+    let area = Rect::from_min_max(pos2(body.min.x + 1.0, body.min.y), pos2(body.max.x - 1.0, body.max.y - 1.0));
+    let shown = visible.intersect(area);
+    if shown.width() <= 0.0 || shown.height() <= 0.0 {
         return;
     }
-    let key = Arc::as_ptr(&peaks) as usize;
-    let peak = match app.tl.peak_max.get(&pkey) {
-        Some(&(k, v)) if k == key => v,
-        _ => {
-            let v = peaks.iter().fold(0f32, |m, (a, b)| m.max(a.abs()).max(b.abs()));
-            app.tl.peak_max.insert(pkey, (key, v));
-            v
-        }
-    };
-    let gain = waveform_display_gain(peak, it.gain_db);
-    let dynamic = app.ui.extras.dynamic_waveforms;
+    let fill = face.fill.0;
+    let col = Color32::from_rgb(fill.r() / 2, fill.g() / 2, fill.b() / 2);
+    let gain = waveform_display_gain(peaks.max, it.gain_db);
     let mut mesh = egui::Mesh::default();
     let dur_px = body.width().max(1.0);
-    for x in (clip.min.x.floor() as i32)..(clip.max.x.ceil() as i32) {
+    for x in (shown.min.x.floor() as i32)..(shown.max.x.ceil() as i32) {
         let f0 = (x as f32 - body.min.x) / dur_px;
         let f1 = (x as f32 + 1.0 - body.min.x) / dur_px;
         let t0 = it.start + Tick((it.duration.0 as f64 * f0 as f64) as i64);
         let t1 = it.start + Tick((it.duration.0 as f64 * f1 as f64) as i64);
-        let s0 = (it.source_time_at(t0).seconds() * sr / spp) as usize;
-        let s1 = ((it.source_time_at(t1).seconds() * sr / spp) as usize).max(s0 + 1);
+        let s0 = (it.source_time_at(t0).seconds() * SAMPLE_RATE / SAMPLES_PER_PEAK) as usize;
+        let s1 = ((it.source_time_at(t1).seconds() * SAMPLE_RATE / SAMPLES_PER_PEAK) as usize).max(s0 + 1);
         let mut m = 0f32;
-        for (a, b) in peaks.iter().skip(s0).take(s1 - s0) {
+        for (a, b) in peaks.list.iter().skip(s0).take(s1 - s0) {
             m = m.max(a.abs()).max(b.abs());
         }
-        // as in Premiere, the waveform shows the clip's Volume
         m *= crate::panels::timeline_volume::gain_at(it, t0);
-        // View ▸ Dynamic Audio Waveforms (default): logarithmic scale, −48 dB → 0, 0 dB → full;
-        // off: linear amplitude
         let h = if dynamic {
             let db = 20.0 * (m * gain).max(1e-5).log10();
             ((db + 48.0) / 48.0).clamp(0.0, 1.0) * area.height()
@@ -56,12 +247,12 @@ pub(super) fn draw_waveform(app: &mut FilmcraftApp, p: &egui::Painter, body: Rec
             mesh.add_colored_rect(Rect::from_min_max(pos2(x as f32, area.max.y - h), pos2(x as f32 + 1.0, area.max.y)), col);
         }
     }
-    p.add(mesh);
+    cx.data_shapes([Shape::from(mesh)]);
     // channel label box
     let cb = Rect::from_min_size(pos2(body.min.x + 3.0, body.max.y - 11.0), vec2(8.0, 9.0));
     if body.width() > 30.0 {
-        p.rect_filled(cb, 1.0, Color32::from_black_alpha(160));
-        p.text(cb.center(), Align2::CENTER_CENTER, "1", Tokens::ui(7.5), Color32::from_rgb(0xd9, 0xd9, 0xd9));
+        cx.data_shapes([Shape::rect_filled(cb, 1.0, Color32::from_black_alpha(160))]);
+        cx.painter.text(cb.center(), Align2::CENTER_CENTER, "1", FontId::proportional(7.5), cx.ink());
     }
 }
 
@@ -84,77 +275,6 @@ fn sequence_audio_key(project: &filmcraft_project::Project, item: ItemId) -> u64
     }
     project.sequence(item).map(|q| (q.duration().0, q.settings.sample_rate)).hash(&mut h);
     h.finish()
-}
-
-/// Waveform peaks of a nested sequence's mix, in the same form as a media item's (min, max per
-/// 256 samples at 48 kHz). They are mixed in the background, and again whenever the sequence's
-/// sound changes; until the new ones are ready the old ones stay on show.
-fn request_sequence_peaks(app: &mut FilmcraftApp, item: ItemId) -> Option<Arc<Vec<(f32, f32)>>> {
-    let revision = app.session.revision;
-    let key = match app.tl.seq_keys_seen.get(&item) {
-        Some(&(rev, key)) if rev == revision => key,
-        _ => {
-            let key = sequence_audio_key(&app.session.project, item);
-            app.tl.seq_keys_seen.insert(item, (revision, key));
-            key
-        }
-    };
-    let pkey = (item, 0);
-    let have = app
-        .tl
-        .peak_maps
-        .lock() // P3(timeline-w13): tl.A1
-        .unwrap_or_else(|e| e.into_inner())
-        .get(&pkey)
-        .cloned();
-    let current = app.tl.seq_peak_keys.lock().unwrap_or_else(|e| e.into_inner()).get(&item) == Some(&key);
-    if current && have.is_some() {
-        return have;
-    }
-    {
-        let mut pend = app.tl.peaks_pending.lock().unwrap_or_else(|e| e.into_inner());
-        if pend.contains(&pkey) {
-            return have;
-        }
-        pend.push(pkey);
-    }
-    let (peaks, keys, pending) = (app.tl.peak_maps.clone() /* P3(timeline-w13): tl.A1 */, app.tl.seq_peak_keys.clone(), app.tl.peaks_pending.clone());
-    let project = app.session.project.clone();
-    let provider = app.session.media.provider(project.clone(), app.session.services.clone());
-    let run = move || {
-        // a panic in the mix must not take the app down with it, nor leave the item pending for good
-        let mixed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let seq = project.sequence(item)?;
-            let sr = seq.settings.sample_rate.max(1);
-            // one peak per 256 samples at 48 kHz, whatever the sequence's own rate
-            let bucket = ((256u64 * sr as u64) / 48_000).max(1) as usize;
-            let total = seq.duration().to_units_floor(sr as i64).max(0).min(MAX_PEAKS.saturating_mul(bucket) as i64) as usize;
-            let chunk = (bucket * 750).max(1);
-            let mut out = Vec::with_capacity((total / bucket + 1).min(INITIAL_PEAKS));
-            let mut s = 0usize;
-            while s < total {
-                let n = chunk.min(total - s);
-                let buf = filmcraft_render::audio::mix_sequence(&project, seq, s as i64, n, &provider);
-                let ch = buf.channels.first()?;
-                for c in ch.chunks(bucket) {
-                    let (lo, hi) = c.iter().fold((0f32, 0f32), |(l, h), v| (l.min(*v), h.max(*v)));
-                    out.push((lo, hi));
-                }
-                s += n;
-            }
-            Some(out)
-        }));
-        if let Ok(Some(out)) = mixed {
-            peaks.lock().unwrap_or_else(|e| e.into_inner()).insert(pkey, Arc::new(out));
-            keys.lock().unwrap_or_else(|e| e.into_inner()).insert(item, key);
-        }
-        pending.lock().unwrap_or_else(|e| e.into_inner()).retain(|i| *i != pkey);
-    };
-    #[cfg(not(target_arch = "wasm32"))]
-    std::thread::spawn(run);
-    #[cfg(target_arch = "wasm32")]
-    run();
-    have
 }
 
 /// Most peaks one waveform keeps (16 Mi pairs, 128 MiB: over 24 hours of audio), and how many it
@@ -188,69 +308,11 @@ pub(super) fn source_peaks(src: &dyn filmcraft_media::MediaSource, stream: usize
     out
 }
 
-/// Waveform peaks of audio stream `stream` of `item` (a clip's `audio_stream`).
+/// Waveform peaks of audio stream `stream` of `item` (a clip's `audio_stream`), submitting the job that makes them when
+/// none shows or runs.
+// PLAN: with no context the queue is the one `clips::pump` built; monitors-w11 passes its `ctx` when it replaces this caller.
 pub(crate) fn request_peaks(app: &mut FilmcraftApp, item: ItemId, stream: usize) -> Option<Arc<Vec<(f32, f32)>>> {
-    if app.session.project.sequence(item).is_some() {
-        return request_sequence_peaks(app, item);
-    }
-    let pkey = (item, stream);
-    if let Some(p) = app
-        .tl
-        .peak_maps
-        .lock() // P3(timeline-w13): tl.A1
-        .unwrap_or_else(|e| e.into_inner())
-        .get(&pkey)
-    {
-        return Some(p.clone());
-    }
-    // No source: try again on a later frame instead of leaving the item pending forever.
-    let src = app.session.source(item)?;
-    {
-        let mut pend = app.tl.peaks_pending.lock().unwrap_or_else(|e| e.into_inner());
-        if pend.contains(&pkey) {
-            return None;
-        }
-        pend.push(pkey);
-    }
-    let peaks = app.tl.peak_maps.clone(); // P3(timeline-w13): tl.A1
-    let pending = app.tl.peaks_pending.clone();
-    let dur = src.info().duration;
-    let run = move || {
-        let out = source_peaks(&*src, stream, dur);
-        peaks.lock().unwrap_or_else(|e| e.into_inner()).insert(pkey, Arc::new(out));
-        pending.lock().unwrap_or_else(|e| e.into_inner()).retain(|i| *i != pkey);
-    };
-    #[cfg(not(target_arch = "wasm32"))]
-    std::thread::spawn(run);
-    #[cfg(target_arch = "wasm32")]
-    run();
-    None
-}
-
-/// The cached waveform peaks of the Timeline's clips (tl.A5).
-#[derive(Default)]
-pub struct PeakCache {}
-
-impl PeakCache {
-    /// The cached peak list of `key`.
-    #[allow(dead_code)] // P3(timeline-w13): tl.A5
-    pub fn get(&self, key: super::PeakKey) -> Option<Arc<Vec<(f32, f32)>>> {
-        let _ = key;
-        todo!("tl.A5")
-    }
-
-    /// Drops one item's peaks.
-    #[allow(dead_code)] // P3(timeline-w13): tl.A5
-    pub fn forget(&mut self, item: ItemId) {
-        let _ = item;
-        todo!("tl.A5")
-    }
-
-    /// Drops every cached peak list.
-    #[allow(dead_code)] // P3(timeline-w13): tl.A5
-    pub fn clear(&mut self) {
-        todo!("tl.A5")
-    }
+    app.tl.peaks.request(app, None, item, stream)
 }
 
 #[cfg(test)]
@@ -258,12 +320,68 @@ mod tests {
     use super::*;
     use filmcraft_media::Generator;
     use filmcraft_media::generators::GeneratorSource;
-    use filmcraft_time::FrameRate;
+    use filmcraft_time::{FrameRate, TICKS_PER_SECOND};
 
     #[test]
     fn a_source_claiming_an_absurd_duration_does_not_size_the_peak_buffer() {
         // a color matte has no audio, so the read stops at once; the duration is what must not allocate
         let src = GeneratorSource::new(Generator::ColorMatte { color: [0.0; 4] }, 16, 16, FrameRate::FPS_24, Tick(i64::MAX / 8));
         assert!(source_peaks(&src, 0, Tick(i64::MAX / 8)).len() <= MAX_PEAKS);
+    }
+
+    /// A source whose audio streams are different constants (0.1 for stream 0, 0.5 for stream 1).
+    struct TwoStreams(filmcraft_media::MediaInfo);
+
+    impl filmcraft_media::MediaSource for TwoStreams {
+        fn info(&self) -> &filmcraft_media::MediaInfo {
+            &self.0
+        }
+        fn video_frame(&self, _req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+            Err(filmcraft_media::MediaError::NoStream("video"))
+        }
+        fn audio(&self, _start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+            Ok(filmcraft_frame::AudioBuffer { sample_rate, channels: vec![vec![0.1; frames]] })
+        }
+        fn audio_stream(&self, stream: usize, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+            match stream {
+                0 => self.audio(start, frames, sample_rate),
+                1 => Ok(filmcraft_frame::AudioBuffer { sample_rate, channels: vec![vec![0.5; frames]] }),
+                _ => Err(filmcraft_media::MediaError::NoStream("audio")),
+            }
+        }
+    }
+
+    #[test]
+    fn each_audio_stream_gets_its_own_waveform_peaks() {
+        let info = filmcraft_media::MediaInfo {
+            name: "two.mkv".into(),
+            kind: filmcraft_media::MediaKind::Movie,
+            duration: Tick(TICKS_PER_SECOND),
+            video: None,
+            audio_streams: Vec::new(),
+            container: "mkv".into(),
+            start_timecode: None,
+            file_size: None,
+        };
+        let src = TwoStreams(info);
+        let first = source_peaks(&src, 0, Tick(TICKS_PER_SECOND));
+        let second = source_peaks(&src, 1, Tick(TICKS_PER_SECOND));
+        assert!(!first.is_empty() && first.len() == second.len());
+        assert!(first.iter().all(|&(_, hi)| (hi - 0.1).abs() < 1e-6), "stream 0 is the quiet one");
+        assert!(second.iter().all(|&(_, hi)| (hi - 0.5).abs() < 1e-6), "stream 1 is its own audio, not stream 0 again");
+        assert!(source_peaks(&src, 2, Tick(TICKS_PER_SECOND)).is_empty(), "a missing stream has no peaks");
+    }
+
+    #[test]
+    fn a_nested_sequences_peak_key_changes_with_its_sound_and_not_without() {
+        let mut s = filmcraft_engine::Session::default();
+        s.execute("file.openDemoProject", serde_json::json!({})).unwrap();
+        let seq_id = s.state.active_sequence.expect("the demo has an active sequence");
+        let before = sequence_audio_key(&s.project, seq_id);
+        assert_eq!(sequence_audio_key(&s.project, seq_id), before, "the same sequence keeps its key");
+        let mut project = (*s.project).clone();
+        let clip = project.sequence_mut(seq_id).and_then(|q| q.audio_tracks.iter_mut().flat_map(|t| &mut t.items).next()).expect("the demo has an audio clip");
+        clip.start += Tick(TICKS_PER_SECOND);
+        assert_ne!(sequence_audio_key(&project, seq_id), before, "moving a sound is a new sound");
     }
 }

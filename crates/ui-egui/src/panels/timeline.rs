@@ -43,9 +43,12 @@ pub struct TlState {
     pub peaks: waveforms::PeakCache,
     /// The Duplicate Frame Markers.
     pub duplicates: clips::DuplicateCache,
-    /// The thumbnail tiles the clip painter wants decoded.
+    /// The thumbnail tiles the clip painter wants and the textures `clips::pump` uploaded for them (tl.A1, tl.A5).
     pub thumbs: clips::ThumbWants,
-    /// The live gesture preview.
+    /// The markers being worked out on a background thread, and where the thread leaves them.
+    duplicates_pending: Option<DuplicatesKey>,
+    duplicates_done: Arc<Mutex<Option<(DuplicatesKey, DuplicateMarkers)>>>,
+    /// The live gesture preview (tl.A1, tl.A3).
     pub preview: preview::Preview,
     /// The open Timeline menu.
     pub menus: menus::TimelineMenus,

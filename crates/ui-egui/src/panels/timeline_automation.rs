@@ -2,28 +2,25 @@
 //!
 //! An audio track can show one of its automation lanes (Volume, Panner, Mute, send levels, insert
 //! parameters) instead of clip keyframes: the header's keyframe button picks it (Premiere's
-//! "Show Keyframes ▸ Track Keyframes"). The lane is drawn across the whole track as a line with
-//! keyframe diamonds; the Pen tool (or ⌘-click) adds keyframes, dragging a diamond moves it in time
-//! and value, right-click deletes. Everything goes through `mixer.setKeyframe` /
-//! `mixer.moveKeyframe` / `mixer.deleteKeyframe`.
+//! "Show Keyframes ▸ Track Keyframes"). The lane is drawn across the whole track as a value line with
+//! keyframes; its edits go through `mixer.setKeyframe` / `mixer.moveKeyframe` / `mixer.deleteKeyframe`.
 //!
 //! Automation ids: `timeline.track.A1.keyframes` (the header button) with its menu entries
-//! (`timeline.track.A1.keyframes.<lane>`, `….clip`), `timeline.track.A1.lane` (the band) and
-//! `timeline.track.A1.lane.kf.<n>` (the diamonds).
+//! (`timeline.track.A1.keyframes.<lane>`, `….clip`), `timeline.track.A1.lane` (the line) and
+//! `timeline.track.A1.lane.kf.<n>` (the keys).
 
-use egui::{Align2, Color32, CursorIcon, Rect, Sense, Stroke, pos2, vec2};
-use filmcraft_project::mixer::{LANE_MUTE, LANE_PAN, LANE_VOLUME, lane_info, parse_fx_lane, send_lane};
-use filmcraft_project::{ParamKind, Sequence, Track, TrackKind};
+use craft::timeline::ValueKey;
+use craft::ui::contract::{Props as _, Show as _};
+use craft::ui::menu::MenuItem;
+use egui::{Rect, Ui};
+use filmcraft_project::mixer::{FADER_MIN_DB, LANE_MUTE, LANE_PAN, LANE_VOLUME, lane_info, parse_fx_lane, send_lane};
+use filmcraft_project::{ParamKind, Track, TrackId};
 use filmcraft_time::Tick;
-use serde_json::json;
 
-use super::timeline::{Layout, Row};
+use super::mixer::{FADER_RANGE, FADER_SCALE};
+use super::timeline::lines::{LineData, sampled};
 use crate::FilmcraftApp;
-use crate::icons::{self, Icon};
-use crate::state::Tool;
-use crate::theme::Tokens;
-
-const LANE_COL: Color32 = Color32::from_rgb(0xe8, 0xc5, 0x47);
+use crate::i18n::{I18N, lang};
 
 /// The lanes an audio track can show: (key, label).
 pub fn lane_options(tr: &Track) -> Vec<(String, String)> {
@@ -39,7 +36,7 @@ pub fn lane_options(tr: &Track) -> Vec<(String, String)> {
     for (slot, e) in tr.effects.iter().enumerate() {
         let Some(def) = e.def() else { continue };
         for p in def.params.iter().filter(|p| matches!(p.kind, ParamKind::Float { .. }) && p.animatable) {
-            v.push((filmcraft_project::mixer::fx_lane(slot, p.id), format!("{}: {}", crate::i18n::t(def.name), crate::i18n::t(p.label))));
+            v.push((filmcraft_project::mixer::fx_lane(slot, p.id), format!("{}: {}", I18N.t(lang(), def.name), I18N.t(lang(), p.label))));
         }
     }
     v
@@ -58,18 +55,27 @@ fn range(tr: &Track, key: &str) -> (f64, f64, bool) {
     (0.0, 1.0, false)
 }
 
+/// Whether lane `key` is a level on the fader's scale.
+fn on_fader(key: &str) -> bool {
+    key == LANE_VOLUME || key.starts_with("send.")
+}
+
 /// 0 (bottom) … 1 (top) for a value.
 fn norm(tr: &Track, key: &str, v: f64) -> f32 {
-    if key == LANE_VOLUME || key.starts_with("send.") {
-        return super::mixer::db_to_pos(v);
+    if on_fader(key) {
+        return FADER_SCALE.position(&FADER_RANGE, v) as f32;
     }
     let (lo, hi, _) = range(tr, key);
     (((v - lo) / (hi - lo).max(1e-9)) as f32).clamp(0.0, 1.0)
 }
 
-fn denorm(tr: &Track, key: &str, n: f32) -> f64 {
-    if key == LANE_VOLUME || key.starts_with("send.") {
-        return super::mixer::pos_to_db(n);
+/// The value of lane `key` at position `n` (0 bottom … 1 top): the inverse of [`norm`]. The bottom of the fader's scale
+/// is silence.
+#[allow(dead_code)] // P3(timeline-w11): the Line edits of a track lane turn the dragged position back into a value
+pub(crate) fn denorm(tr: &Track, key: &str, n: f32) -> f64 {
+    if on_fader(key) {
+        let db = FADER_SCALE.value_at(&FADER_RANGE, f64::from(n.clamp(0.0, 1.0)));
+        return if db <= FADER_MIN_DB + 0.5 { FADER_MIN_DB } else { db };
     }
     let (lo, hi, hold) = range(tr, key);
     let v = lo + (hi - lo) * n.clamp(0.0, 1.0) as f64;
@@ -88,167 +94,65 @@ fn lane_at(tr: &Track, key: &str, t: Tick) -> f64 {
     }
 }
 
-fn band(r: &Row) -> Rect {
-    Rect::from_min_max(pos2(r.rect.min.x, r.rect.min.y + 17.0), pos2(r.rect.max.x, r.rect.max.y - 4.0))
+/// The line of lane `lane` of `tr`, named `label` (`A1`), from the start to `end` or the last key. A lane that holds
+/// its value (Mute) steps at its keys. `None` when the track has no such lane.
+pub(super) fn track_line(tr: &Track, lane: &str, label: &str, end: Tick) -> Option<LineData> {
+    let name = lane_options(tr).into_iter().find(|(k, _)| k == lane).map(|(_, l)| l)?;
+    let hold = range(tr, lane).2;
+    let position = |v: f64| {
+        let n = norm(tr, lane, v);
+        if n.is_finite() { n.clamp(0.0, 1.0) } else { 0.0 }
+    };
+    let keys: Vec<ValueKey> =
+        tr.lane_keyframes(lane).iter().map(|k| ValueKey::new(k.time.max(Tick::ZERO), position(k.value.as_f64().unwrap_or(0.0)))).collect();
+    let last = keys.iter().map(|k| k.at).max().unwrap_or(Tick::ZERO);
+    let mut anchors = vec![Tick::ZERO, end.max(last)];
+    anchors.extend(keys.iter().map(|k| k.at));
+    if hold {
+        // a tick before each key still shows the value being left, so the line steps there
+        anchors.extend(keys.iter().map(|k| Tick(k.at.0.saturating_sub(1)).max(Tick::ZERO)));
+    }
+    let points = sampled(anchors, |t| position(lane_at(tr, lane, t)));
+    Some(LineData { points, keys, name: Some(name), key: format!("timeline.track.{label}.lane") })
 }
 
-/// Header button (diamond) choosing clip keyframes or a track lane.
-#[allow(clippy::too_many_arguments)]
-pub fn header_button(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, r: &Row, rect: Rect, visible: Rect, label: &str, t: &Tokens) {
-    let Some(tr) = seq.track(r.track) else { return };
-    let showing = app.ui.timeline.track_lanes.get(&r.track.0).cloned();
-    let resp = crate::widgets::icon_toggle(
-        ui,
-        rect.intersect(visible),
-        Icon::Keyframe,
-        showing.is_some(),
-        t,
-        egui::Id::unique(("lanebtn", r.track.0)),
-        Some(LANE_COL),
-    )
-    .on_hover_text(tl!("Show Keyframes"));
-    app.auto.add(&format!("timeline.track.{label}.keyframes"), rect, "Show Keyframes");
-    let opts = lane_options(tr);
-    egui::Popup::menu(&resp).show(|ui| {
-        ui.set_min_width(170.0);
-        let c = ui.selectable_label(showing.is_none(), tl!("Clip Keyframes"));
-        app.auto.add(&format!("timeline.track.{label}.keyframes.clip"), c.rect, "Clip Keyframes");
-        if c.clicked() {
-            app.ui.timeline.track_lanes.remove(&r.track.0);
-        }
-        ui.separator();
-        ui.label(egui::RichText::new(tl!("Track Keyframes")).small());
-        for (k, l) in &opts {
-            let e = ui.selectable_label(showing.as_deref() == Some(k.as_str()), l);
-            app.auto.add(&format!("timeline.track.{label}.keyframes.{k}"), e.rect, l);
-            if e.clicked() {
-                app.ui.timeline.track_lanes.insert(r.track.0, k.clone());
-            }
-        }
-    });
-}
-
-#[derive(Clone, Copy)]
-struct KfDrag {
-    track: u64,
-    index: usize,
-    orig: Tick,
-    /// pointer offset at grab
-    grab: egui::Vec2,
-}
-
-/// Single stable id for the in-flight track-automation keyframe drag.
-fn drag_id() -> egui::Id {
-    egui::Id::unique("tl-lane-kf-drag")
-}
-
-/// Draw the shown lanes (after clips) and handle their editing (after the timeline's own interaction,
-/// so keyframes sit on top).
-pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, layout: &Layout, aclip: Rect) {
-    if app.ui.timeline.track_lanes.is_empty() {
+/// The rows of the `keyframes` track action's menu of `track`: Clip Keyframes, then one row per lane of the track.
+/// `menus::show` calls it inside the menu it opens for a `MenuTarget::Keyframes` request, which `anchor` (the header
+/// button's rect) hangs from; a pick closes that menu.
+pub(crate) fn header_menu(app: &mut FilmcraftApp, ui: &mut Ui, track: TrackId, _anchor: Rect) {
+    let Some((label, lanes)) = app.session.active_sequence().and_then(|seq| {
+        let tr = seq.audio_tracks.iter().find(|t| t.id == track)?;
+        // PLAN: assumed `fn track_label(seq: &Sequence, track: TrackId) -> Option<String>` beside timeline-w9's model (`V<n>`/`A<n>`).
+        Some((super::timeline::model::track_label(seq, track)?, lane_options(tr)))
+    }) else {
         return;
+    };
+    let showing = app.ui.timeline.track_lanes.get(&track.0).cloned();
+    let mut chosen: Option<Option<String>> = None;
+    let clip = MenuItem::new(I18N.t(lang(), "Clip Keyframes").to_owned())
+        .radio_mark(showing.is_none())
+        .automation_key(format!("timeline.track.{label}.keyframes.clip"))
+        .show(ui);
+    if clip.ran {
+        chosen = Some(None);
     }
-    let rows: Vec<Row> = layout.rows.iter().filter(|r| r.kind == TrackKind::Audio).cloned().collect();
-    let drag: Option<KfDrag> = ui.data(|d| d.get_temp(drag_id()));
-    let pointer = ui.input(|i| i.pointer.interact_pos());
-    let mut acts: Vec<(&str, serde_json::Value)> = Vec::new();
-    for r in &rows {
-        let Some(key) = app.ui.timeline.track_lanes.get(&r.track.0).cloned() else { continue };
-        let Some(tr) = seq.track(r.track) else { continue };
-        if !lane_options(tr).iter().any(|(k, _)| *k == key) {
-            continue;
-        }
-        let label = format!("A{}", r.index + 1);
-        let b = band(r);
-        let vis = b.intersect(aclip).intersect(layout.content);
-        if vis.height() <= 2.0 {
-            continue;
-        }
-        let p = ui.painter().with_clip_rect(vis.expand2(vec2(0.0, 5.0)).intersect(aclip));
-        let y_of = |v: f64| b.max.y - norm(tr, &key, v) * b.height();
-        // the curve
-        let mut pts = Vec::new();
-        let mut x = vis.min.x;
-        while x <= vis.max.x + 2.0 {
-            pts.push(pos2(x, y_of(lane_at(tr, &key, layout.tick_at(x)))));
-            x += 2.0;
-        }
-        p.add(egui::Shape::line(pts.iter().map(|q| *q + vec2(0.0, 1.0)).collect(), Stroke::new(1.0, Color32::BLACK)));
-        p.add(egui::Shape::line(pts, Stroke::new(1.5, LANE_COL)));
-        let name = lane_options(tr).into_iter().find(|(k, _)| *k == key).map(|(_, l)| l).unwrap_or_default();
-        p.text(pos2(vis.max.x - 4.0, b.min.y + 1.0), Align2::RIGHT_TOP, &name, Tokens::ui(9.5), LANE_COL.gamma_multiply(0.85));
-        app.auto.add(&format!("timeline.track.{label}.lane"), vis, &format!("{name} track keyframes"));
-        // add keyframes: Pen tool, or ⌘-click with any tool
-        let adding = app.ui.tool == Tool::Pen || ui.input(|i| i.modifiers.command);
-        if adding {
-            let bresp = ui.interact(vis, egui::Id::unique(("lane-band", r.track.0)), Sense::click());
-            if bresp.hovered() {
-                ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
-            }
-            if bresp.clicked()
-                && let Some(pp) = pointer
-            {
-                let tt = layout.tick_at(pp.x).max(Tick::ZERO);
-                let n = ((b.max.y - pp.y) / b.height()).clamp(0.0, 1.0);
-                acts.push(("mixer.setKeyframe", json!({"strip": r.track.0, "lane": key, "time": tt.0, "value": denorm(tr, &key, n)})));
-            }
-        }
-        // keyframe diamonds
-        let kfs = tr.lane_keyframes(&key).to_vec();
-        for (i, k) in kfs.iter().enumerate() {
-            let v = k.value.as_f64().unwrap_or(0.0);
-            let mut c = pos2(layout.x_of(k.time), y_of(v));
-            let dragging = drag.filter(|d| d.track == r.track.0 && d.index == i);
-            if let (Some(d), Some(pp)) = (dragging, pointer) {
-                c = pp - d.grab;
-                c.y = c.y.clamp(b.min.y, b.max.y);
-            }
-            if c.x < vis.min.x - 6.0 || c.x > vis.max.x + 6.0 {
-                continue;
-            }
-            let hr = Rect::from_center_size(c, vec2(11.0, 11.0));
-            let resp = ui.interact(hr, egui::Id::unique(("lane-kf", r.track.0, i)), Sense::click_and_drag());
-            let hot = resp.hovered() || dragging.is_some();
-            icons::paint(&p, Rect::from_center_size(c, vec2(9.0, 9.0)), Icon::Keyframe, if hot { Color32::WHITE } else { LANE_COL });
-            app.auto.add(&format!("timeline.track.{label}.lane.kf.{i}"), hr, &format!("{name} keyframe {v:.1}"));
-            if resp.drag_started_by(egui::PointerButton::Primary)
-                && let Some(pp) = pointer
-            {
-                ui.data_mut(|d| d.insert_temp(drag_id(), KfDrag { track: r.track.0, index: i, orig: k.time, grab: pp - c }));
-            }
-            if resp.drag_stopped()
-                && let Some(d) = dragging
-            {
-                // egui ends a drag on Escape: that stop abandons it (#580)
-                if !crate::framework::escape_pressed(ui.ctx()) {
-                    let nt = layout.tick_at(c.x).max(Tick::ZERO);
-                    let nv = denorm(tr, &key, ((b.max.y - c.y) / b.height()).clamp(0.0, 1.0));
-                    acts.push(("mixer.moveKeyframe", json!({"strip": r.track.0, "lane": key, "time": d.orig.0, "newTime": nt.0, "value": nv})));
-                }
-                ui.data_mut(|dd| dd.remove::<KfDrag>(drag_id()));
-            }
-            if dragging.is_some() {
-                let nv = denorm(tr, &key, ((b.max.y - c.y) / b.height()).clamp(0.0, 1.0));
-                egui::Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), egui::Id::unique("lane-kf-tip"), egui::PopupAnchor::Pointer).show(|ui| {
-                    ui.label(if key == LANE_VOLUME { format!("{nv:.2} dB") } else { format!("{nv:.2}") });
-                });
-            }
-            let time = k.time;
-            let key2 = key.clone();
-            resp.context_menu(|ui| {
-                if ui.button(tl!("Delete")).clicked() {
-                    acts.push(("mixer.deleteKeyframe", json!({"strip": r.track.0, "lane": key2, "time": time.0})));
-                    ui.close();
-                }
-            });
+    MenuItem::heading(I18N.t(lang(), "Track Keyframes").to_owned()).show(ui);
+    for (key, name) in &lanes {
+        let row = MenuItem::new(name.clone())
+            .radio_mark(showing.as_deref() == Some(key.as_str()))
+            .automation_key(format!("timeline.track.{label}.keyframes.{key}"))
+            .show(ui);
+        if row.ran {
+            chosen = Some(Some(key.clone()));
         }
     }
-    if drag.is_some() && !ui.input(|i| i.pointer.any_down()) {
-        ui.data_mut(|d| d.remove::<KfDrag>(drag_id()));
-    }
-    for (id, p) in acts {
-        if let Err(e) = app.session.execute(id, p) {
-            app.ui.status = e.to_string();
+    match chosen {
+        Some(Some(lane)) => {
+            app.ui.timeline.track_lanes.insert(track.0, lane);
         }
+        Some(None) => {
+            app.ui.timeline.track_lanes.remove(&track.0);
+        }
+        None => {}
     }
 }

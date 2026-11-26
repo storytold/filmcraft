@@ -1,68 +1,214 @@
-use super::layout::Layout;
-use super::waveforms::draw_waveform;
-use super::{
-    Align2, Arc, ClipId, Color32, DuplicateFrames, FilmcraftApp, FrameRate, HashMap, ItemId, Pos2, Rect, Sequence, Stroke, StrokeKind, ThumbnailMode, Tick,
-    TimeRange, Tokens, TrackItem, TrackKind, duplicate_frames, label_color, pos2, vec2,
-};
+//! The clip content painter of the Timeline (tl.A5): thumbnails, waveforms, the fx badge, media-end triangles, the
+//! through-edit mark, the empty end of a nest and the duplicate frame stripes, over the fill and name the clip lane draws.
 
-/// (session revision, sequence, project address)
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use craft::host::queue::Priority;
+use craft::theme::TypeRole;
+use craft::timeline::ClipInfo;
+use craft::timeline::ui::{ClipFace, eased_thumbnail_tiles};
+use craft::ui::primitives::{ContentPainterCx, HAlign, TextRun};
+use egui::{Color32, Rect, Shape, Stroke, pos2, vec2};
+use filmcraft_engine::sequence_tools::{DuplicateFrames, duplicate_frames};
+use filmcraft_project::{ClipId, ItemId, TrackItem, TrackKind};
+use filmcraft_time::{Tick, TimeRange};
+
+use super::waveforms::{self, Lane, Repaint};
+use crate::FilmcraftApp;
+
+/// The colours of the duplicate frame stripes, one per master clip with duplicate frames, in the order the clips appear
+/// in the sequence. They mark groups of data, as the label colours do, so they are an app palette and no theme role;
+/// the values are production's `draw_clip` table.
+const DUPLICATE_FRAME_COLORS: [Color32; filmcraft_engine::sequence_tools::DUPLICATE_FRAME_COLORS] = [
+    Color32::from_rgb(0xe8, 0x4a, 0x4a),
+    Color32::from_rgb(0x3d, 0x9b, 0xe9),
+    Color32::from_rgb(0x4c, 0xc2, 0x5a),
+    Color32::from_rgb(0xf2, 0xc2, 0x2e),
+    Color32::from_rgb(0xb0, 0x5c, 0xe0),
+    Color32::from_rgb(0xf0, 0x8a, 0x2c),
+    Color32::from_rgb(0x2c, 0xd4, 0xc8),
+    Color32::from_rgb(0xec, 0x5e, 0xb0),
+    Color32::from_rgb(0x9a, 0xcd, 0x32),
+    Color32::from_rgb(0xf5, 0xf5, 0xf5),
+];
+
+/// (session revision, sequence, project address): what a set of duplicate frame markers was worked out for.
 pub(super) type DuplicatesKey = (u64, ItemId, usize);
 
+/// The duplicate frame markers of every clip of one sequence.
 pub(super) type DuplicateMarkers = Arc<HashMap<ClipId, DuplicateFrames>>;
+
+/// How wide, in points, a frame picture is asked for: a timeline tile is a small picture.
+const THUMBNAIL_WIDTH: u32 = 160;
+
+/// A thumbnail tile's picture: (item, media time, width asked for).
+type ThumbKey = (ItemId, Tick, u32);
+
+/// The video frames the clip painter wants (tl.A5). The painter only has `&FilmcraftApp` and uploading a picture takes
+/// the app mutably, so the painter lists the tiles it wants and [`pump`] uploads them with `&mut app` before the next
+/// pass is shown; the painter draws what an earlier pump uploaded.
+#[derive(Default)]
+pub struct ThumbWants {
+    wanted: RefCell<Vec<ThumbKey>>,
+    /// What the last pump found for each tile wanted before it: the texture, or `None` while the frame is decoded
+    /// (the frame server repaints when it arrives).
+    shown: HashMap<ThumbKey, Option<egui::TextureId>>,
+}
+
+impl ThumbWants {
+    /// Drops the wants and the textures found; ids repeat across projects.
+    pub(crate) fn clear(&mut self) {
+        *self = ThumbWants::default();
+    }
+
+    /// Notes that this pass shows tile `key`, and gives its texture once a pump has uploaded it. A tile no pump has
+    /// seen yet asks for another pass, so the pump can fetch it.
+    fn want(&self, ctx: &egui::Context, key: ThumbKey) -> Option<egui::TextureId> {
+        let mut wanted = self.wanted.borrow_mut();
+        if !wanted.contains(&key) {
+            wanted.push(key);
+        }
+        match self.shown.get(&key) {
+            Some(texture) => *texture,
+            None => {
+                ctx.request_repaint();
+                None
+            }
+        }
+    }
+}
 
 /// The Duplicate Frame Markers worked out for the Timeline (tl.A5).
 #[derive(Default)]
-pub struct DuplicateCache {}
+pub struct DuplicateCache {
+    /// The newest markers that arrived, with what they were worked out for.
+    shown: Option<(DuplicatesKey, DuplicateMarkers)>,
+    /// A long sequence takes too long to compare in a frame: the comparison runs here.
+    lane: Lane<DuplicatesKey, DuplicateMarkers>,
+}
 
 impl DuplicateCache {
-    /// Drops the cached markers.
-    #[allow(dead_code)] // P3(timeline-w13): tl.A5
-    pub fn clear(&mut self) {
-        todo!("tl.A5")
+    /// Drops the cached markers; a comparison still running finishes into the dropped queue.
+    pub(crate) fn clear(&mut self) {
+        *self = DuplicateCache::default();
+    }
+
+    /// What the markers on show would have to be worked out for now.
+    fn wanted_key(app: &FilmcraftApp) -> Option<DuplicatesKey> {
+        Some((app.session.revision, app.session.state.active_sequence?, Arc::as_ptr(&app.session.project) as usize))
+    }
+
+    /// The markers to paint: none while Show Duplicate Frame Markers is off. After the project changes the last
+    /// markers of the same sequence stay on show until the new ones are ready; the comparison is submitted once.
+    pub(super) fn markers(&self, app: &FilmcraftApp, ctx: &egui::Context) -> DuplicateMarkers {
+        if !app.session.state.show_duplicate_frame_markers {
+            return Arc::default();
+        }
+        let (Some(key), Some(seq)) = (Self::wanted_key(app), app.session.active_sequence()) else { return Arc::default() };
+        if let Some((have, markers)) = &self.shown
+            && *have == key
+        {
+            return markers.clone();
+        }
+        // the pump builds the queue from the host's jobs; until it has, nothing is submitted
+        if let Some(queue) = self.lane.existing()
+            && !queue.contains(&key)
+        {
+            let (project, seq) = (app.session.project.clone(), seq.clone());
+            let wake = Repaint::of(ctx);
+            queue.submit(key, Priority::VISIBLE, move |_| {
+                let _wake = wake;
+                // a panic in the comparison must not take the app down: it leaves no markers
+                let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| duplicate_frames(&project, &seq))).unwrap_or_default();
+                Arc::new(found.into_iter().map(|d| (d.clip, d)).collect())
+            });
+        }
+        match &self.shown {
+            Some(((_, shown_seq, _), markers)) if *shown_seq == key.1 => markers.clone(),
+            _ => Arc::default(),
+        }
+    }
+
+    /// The markers of `clip` on show.
+    #[cfg(test)]
+    fn of(&self, clip: ClipId) -> Option<&DuplicateFrames> {
+        self.shown.as_ref()?.1.get(&clip)
     }
 }
 
-/// The duplicate frame markers of sequence `seq_id`, worked out again on a background thread
-/// after the project changes: a long sequence takes too long for a frame. Until the new markers
-/// are ready, the last ones of the same sequence are shown.
-pub(super) fn duplicate_markers(app: &mut FilmcraftApp, ctx: &egui::Context, seq_id: ItemId, seq: &Sequence) -> DuplicateMarkers {
-    let key = (app.session.revision, seq_id, Arc::as_ptr(&app.session.project) as usize);
-    let done = app.tl.duplicates_done.lock().unwrap_or_else(|e| e.into_inner()).take();
-    // a job that finishes after a newer one leaves the newer markers in place
-    if let Some((k, d)) = done
-        && app.tl.duplicates_shown.as_ref().is_none_or(|(have, _)| *have != key)
-    // P3(timeline-w13): tl.A1
-    {
-        app.tl.duplicates_shown = Some((k, d)); // P3(timeline-w13): tl.A1
+/// Takes the finished peak and duplicate jobs, and uploads the frames the painter wanted in the passes since the last
+/// pump (each upload marks the texture used, so the least used thumbnails are freed past `MAX_THUMB_TEXTURES`); once
+/// per pass before the Timeline is shown. It reads no input, so a second pass of a frame takes the wants of the first.
+pub(crate) fn pump(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    waveforms::pump_peaks(app, ctx);
+    let wanted = app.tl.thumbs.wanted.take();
+    let mut shown = HashMap::with_capacity(wanted.len());
+    for key in wanted {
+        let texture = app.thumbnail(ctx, key.0, key.1, key.2).map(|(texture, _)| texture);
+        shown.insert(key, texture);
     }
-    match &app.tl.duplicates_shown {
-        Some((k, d)) if *k == key => return d.clone(),
-        _ => {}
-    }
-    if app.tl.duplicates_pending != Some(key) {
-        app.tl.duplicates_pending = Some(key);
-        let (project, seq, slot, ctx) = (app.session.project.clone(), seq.clone(), app.tl.duplicates_done.clone(), ctx.clone());
-        let run = move || {
-            // a panic in the comparison must not take the app down: it leaves no markers
-            let d = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| duplicate_frames(&project, &seq))).unwrap_or_default();
-            *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some((key, Arc::new(d.into_iter().map(|d| (d.clip, d)).collect())));
-            ctx.request_repaint();
-        };
-        #[cfg(not(target_arch = "wasm32"))]
-        std::thread::spawn(run);
+    app.tl.thumbs.shown = shown;
+    let cache = &mut app.tl.duplicates;
+    if let Some(queue) = cache.lane.ready(ctx) {
+        // without threads (wasm32) the queue runs nothing by itself: one job a pass
         #[cfg(target_arch = "wasm32")]
-        run();
+        queue.run_inline(1);
+        while let Some(done) = queue.try_recv() {
+            // a job that finishes after a newer one of the same project leaves the newer markers in place
+            let older = cache.shown.as_ref().is_some_and(|(have, _)| have.2 == done.key.2 && have.0 > done.key.0);
+            if !older {
+                cache.shown = Some((done.key, done.result));
+            }
+        }
     }
-    match &app.tl.duplicates_shown {
-        // P3(timeline-w13): tl.A1
-        Some(((_, s, _), d)) if *s == seq_id => d.clone(),
-        _ => Arc::default(),
+}
+
+/// The clip's own time-to-x map: the clip as shown starts at `left` and spans `width` points.
+struct Axis {
+    origin: Tick,
+    left: f32,
+    per_second: f64,
+}
+
+impl Axis {
+    /// The map of a clip shown over `range` in `body`; `None` for a clip with no length or width.
+    fn of(range: TimeRange, body: Rect) -> Option<Axis> {
+        let seconds = range.duration.seconds();
+        let per_second = f64::from(body.width()) / seconds;
+        (seconds > 0.0 && per_second.is_finite() && per_second > 0.0).then_some(Axis { origin: range.start, left: body.min.x, per_second })
     }
+
+    /// The x of timeline time `t`.
+    fn x_of(&self, t: Tick) -> f32 {
+        self.left + ((t - self.origin).seconds() * self.per_second) as f32
+    }
+}
+
+/// The x spans of the duplicate frame stripes of one clip: its `ranges` (timeline ranges in order) shown `offset` later,
+/// as the clip is while it is dragged, kept inside `body` and `visible` (an x range), and ranges a point or less apart
+/// joined into one stripe. A stripe is at least a point wide.
+fn stripe_spans(ranges: &[TimeRange], offset: Tick, axis: &Axis, body: Rect, visible: (f32, f32)) -> Vec<(f32, f32)> {
+    let (lo, hi) = (body.min.x.max(visible.0), body.max.x.min(visible.1));
+    let first = ranges.partition_point(|r| axis.x_of(r.end() + offset) < lo);
+    let mut spans: Vec<(f32, f32)> = Vec::new();
+    for range in &ranges[first..] {
+        let (x0, x1) = (axis.x_of(range.start + offset), axis.x_of(range.end() + offset));
+        if x0 > hi {
+            break;
+        }
+        match spans.last_mut() {
+            Some(last) if x0 <= last.1 + 1.0 => last.1 = last.1.max(x1),
+            _ => spans.push((x0, x1)),
+        }
+    }
+    spans.into_iter().map(|(x0, x1)| (x0.max(lo), x1.max(x0 + 1.0).min(hi))).filter(|(x0, x1)| x1 > x0).collect()
 }
 
 /// The through-edit mark: two small triangles pointing at the cut, centred on the track, with a
-/// dashed white line through the clip body. Returns the mark's rect.
-pub(super) fn paint_through_edit(p: &egui::Painter, x: f32, row: Rect) -> Rect {
+/// dashed white line through the clip body.
+pub(super) fn paint_through_edit(p: &egui::Painter, x: f32, row: Rect) {
     let cy = row.center().y.max(row.min.y + 10.0);
     let (w, h) = (4.0, 4.0);
     let col = Color32::from_white_alpha(230);
@@ -71,266 +217,11 @@ pub(super) fn paint_through_edit(p: &egui::Painter, x: f32, row: Rect) -> Rect {
         p.line_segment([pos2(x, y), pos2(x, (y + 3.0).min(row.max.y - 2.0))], Stroke::new(1.0, Color32::from_white_alpha(140)));
         y += 6.0;
     }
-    p.add(egui::Shape::convex_polygon(vec![pos2(x - w, cy - h), pos2(x, cy), pos2(x - w, cy + h)], col, Stroke::new(0.5, Color32::BLACK)));
-    p.add(egui::Shape::convex_polygon(vec![pos2(x + w, cy - h), pos2(x + w, cy + h), pos2(x, cy)], col, Stroke::new(0.5, Color32::BLACK)));
-    Rect::from_center_size(pos2(x, cy), vec2(2.0 * w + 2.0, 2.0 * h + 2.0))
+    p.add(Shape::convex_polygon(vec![pos2(x - w, cy - h), pos2(x, cy), pos2(x - w, cy + h)], col, Stroke::new(0.5, Color32::BLACK)));
+    p.add(Shape::convex_polygon(vec![pos2(x + w, cy - h), pos2(x + w, cy + h), pos2(x, cy)], col, Stroke::new(0.5, Color32::BLACK)));
 }
 
-/// The duplicate frame stripes of one clip, between `ys`: its `ranges` (timeline ranges in order)
-/// drawn `offset` later, as the clip is while it is dragged. Only the ranges in the `visible` time
-/// and inside the painter's clip rect are drawn, and ranges a point or less apart are drawn as
-/// one stripe; each stripe takes the automation id `timeline.duplicateFrames.<clip>.<n>`, `n`
-/// being its first range.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn paint_duplicate_stripes(
-    app: &mut FilmcraftApp,
-    p: &egui::Painter,
-    layout: &Layout,
-    ranges: &[TimeRange],
-    offset: Tick,
-    ys: (f32, f32),
-    visible: (Tick, Tick),
-    col: Color32,
-    clip: ClipId,
-) {
-    let first = ranges.partition_point(|r| r.end() + offset < visible.0);
-    let mut stripe: Option<(usize, f32, f32)> = None;
-    let flush = |app: &mut FilmcraftApp, s: (usize, f32, f32)| {
-        let r = Rect::from_min_max(pos2(s.1, ys.0), pos2(s.2.max(s.1 + 1.0), ys.1));
-        let shown = r.intersect(p.clip_rect());
-        if shown.width() > 0.0 && shown.height() > 0.0 {
-            p.rect_filled(r, 0.0, col);
-            app.auto.add(&format!("timeline.duplicateFrames.{}.{}", clip.0, s.0), shown, "Duplicate frames");
-        }
-    };
-    for (i, range) in ranges.iter().enumerate().skip(first) {
-        if range.start + offset > visible.1 {
-            break;
-        }
-        let (x0, x1) = (layout.x_of(range.start + offset), layout.x_of(range.end() + offset));
-        stripe = match stripe {
-            Some((n, a, b)) if x0 <= b + 1.0 => Some((n, a, b.max(x1))),
-            Some(s) => {
-                flush(app, s);
-                Some((i, x0, x1))
-            }
-            None => Some((i, x0, x1)),
-        };
-    }
-    if let Some(s) = stripe {
-        flush(app, s);
-    }
-}
-
-fn lighten(c: Color32, f: f32) -> Color32 {
-    let l = |v: u8| (v as f32 + (255.0 - v as f32) * f).round() as u8;
-    Color32::from_rgb(l(c.r()), l(c.g()), l(c.b()))
-}
-
-/// Whether a clip lies inside the sequence In/Out range (Premiere brightens those).
-fn in_range(app: &FilmcraftApp, it: &TrackItem) -> bool {
-    let Some(q) = app.session.active_sequence() else { return false };
-    if q.mark_in.is_none() && q.mark_out.is_none() {
-        return false;
-    }
-    let a = q.mark_in.unwrap_or(Tick::ZERO);
-    let b = q.mark_out.map(|o| o + q.settings.frame_rate.frame_duration()).unwrap_or(Tick::MAX);
-    it.start < b && it.end() > a
-}
-
-/// Most thumbnails one clip draws: a long clip far zoomed in only shows the visible ones anyway.
-pub(super) const MAX_THUMBNAIL_TILES: usize = 256;
-
-/// The video thumbnails of a clip whose picture area spans `x0..x1` (points), for frames `tile_w`
-/// wide: the left edge of each tile and the offset into the clip (`dur` long, frames of `frame`)
-/// whose picture it shows. Only tiles that meet `visible` (the panel's x range) are listed.
-/// Continuous tiles sit on a grid anchored at the clip's head, so scrolling only reveals new tiles
-/// and the others keep their frames. A clip too narrow for more than one tile shows its head.
-pub fn thumbnail_tiles(mode: ThumbnailMode, x0: f32, x1: f32, tile_w: f32, visible: (f32, f32), dur: Tick, frame: Tick) -> Vec<(f32, Tick)> {
-    let width = x1 - x0;
-    if !(x0.is_finite() && width.is_finite() && width > 0.0 && tile_w.is_finite() && tile_w >= 1.0) {
-        return Vec::new();
-    }
-    let last = (dur - frame).max(Tick::ZERO);
-    let offset_at = |x: f32| Tick(((x - x0) as f64 / width as f64 * dur.0 as f64).round() as i64).clamp(Tick::ZERO, last);
-    let shown = |x: f32| x < visible.1 && x + tile_w > visible.0;
-    let head = (x0, Tick::ZERO);
-    let tiles = match mode {
-        ThumbnailMode::Head => vec![head],
-        ThumbnailMode::HeadAndTail if width >= 2.0 * tile_w => vec![head, (x1 - tile_w, last)],
-        ThumbnailMode::HeadAndTail => vec![head],
-        ThumbnailMode::Continuous => {
-            let first = ((visible.0 - x0).max(0.0) / tile_w).floor() as usize;
-            let end = ((visible.1.min(x1) - x0) / tile_w).ceil().max(1.0) as usize;
-            (first..end).take(MAX_THUMBNAIL_TILES).map(|k| x0 + k as f32 * tile_w).map(|x| (x, offset_at(x))).collect()
-        }
-    };
-    tiles.into_iter().filter(|(x, _)| shown(*x)).collect()
-}
-
-/// [`thumbnail_tiles`] while the view zooms (#1094): Continuous tiles are laid out at the zoom
-/// the gesture started at (`frozen` points a second) and stretched to where their frames are at
-/// the live zoom `pps`, so every tile keeps its frame (cached) instead of asking for a new one at
-/// each zoom step. Returns each tile's left edge, width and offset into the clip.
-#[allow(clippy::too_many_arguments)]
-pub fn zoomed_thumbnail_tiles(
-    mode: ThumbnailMode,
-    x0: f32,
-    x1: f32,
-    tile_w: f32,
-    visible: (f32, f32),
-    dur: Tick,
-    frame: Tick,
-    pps: f64,
-    frozen: Option<f64>,
-) -> Vec<(f32, f32, Tick)> {
-    let r = match frozen {
-        Some(f) if mode == ThumbnailMode::Continuous && f.is_finite() && f > 0.0 && pps.is_finite() && pps > 0.0 && f != pps => (pps / f) as f32,
-        _ => return thumbnail_tiles(mode, x0, x1, tile_w, visible, dur, frame).into_iter().map(|(x, t)| (x, tile_w, t)).collect(),
-    };
-    let laid_out = |x: f32| x0 + (x - x0) / r;
-    let tiles = thumbnail_tiles(mode, x0, laid_out(x1), tile_w, (laid_out(visible.0), laid_out(visible.1)), dur, frame);
-    tiles.into_iter().map(|(x, t)| (x0 + (x - x0) * r, tile_w * r, t)).collect()
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn draw_clip(
-    app: &mut FilmcraftApp,
-    ctx: &egui::Context,
-    p: &egui::Painter,
-    body: Rect,
-    it: &TrackItem,
-    kind: TrackKind,
-    selected: bool,
-    t: &Tokens,
-    rate: FrameRate,
-) {
-    let base = it.custom_label_color.map_or_else(
-        || label_color(app, it.label),
-        |c| {
-            let [r, g, b] = c.0;
-            Color32::from_rgb(r, g, b)
-        },
-    );
-    let inr = in_range(app, it);
-    let fill = if !it.enabled {
-        // Keep the configured label hue when disabled, with an opaque darker fill (#1190).
-        Color32::from_rgb(base.r() / 2, base.g() / 2, base.b() / 2)
-    } else if inr {
-        lighten(base, 0.12)
-    } else if selected {
-        lighten(base, 0.06)
-    } else {
-        base
-    };
-    p.rect_filled(body, 0.0, fill);
-    // 1 pt lighter top edge
-    p.line_segment([pos2(body.min.x, body.min.y + 0.5), pos2(body.max.x, body.min.y + 0.5)], Stroke::new(1.0, lighten(fill, 0.15)));
-    let name_h = 16.0;
-    let w = body.width();
-    // video thumbnails, aspect-correct, below the name band: the head frame, head and tail, or
-    // frames side by side across the clip (Show Video Thumbnails in the wrench menu)
-    if kind == TrackKind::Video && app.ui.timeline.show_thumbnails && body.height() > 28.0 && w > 20.0 && it.enabled {
-        let th = Rect::from_min_max(pos2(body.min.x + 1.0, body.min.y + name_h), pos2(body.max.x - 1.0, body.max.y - 1.0));
-        let aspect = app.session.project.item(it.item).and_then(|pi| match &pi.kind {
-            filmcraft_project::ItemKind::Media(m) => m.info.video.as_ref().map(|v| v.width as f32 / v.height as f32),
-            filmcraft_project::ItemKind::Sequence(s) => Some(s.settings.width as f32 / s.settings.height as f32),
-            _ => None,
-        });
-        if let Some(aspect) = aspect.filter(|a| a.is_finite() && *a > 0.0) {
-            let tw = th.height() * aspect;
-            let cp = p.with_clip_rect(th.intersect(p.clip_rect()));
-            let visible = (cp.clip_rect().min.x, cp.clip_rect().max.x);
-            let mode = app.ui.timeline.thumbnail_mode;
-            let (pps, frozen) = (app.ui.timeline.pps, app.tl.thumb_pps);
-            for (x, w, offset) in zoomed_thumbnail_tiles(mode, th.min.x, th.max.x, tw, visible, it.duration, rate.frame_duration(), pps, frozen) {
-                let mt = rate.snap(it.source_time_at(it.start + offset));
-                // a multi-camera clip shows its angle's clip
-                let (thumb_item, mt) = app
-                    .session
-                    .project
-                    .sequence(it.item)
-                    .and_then(|q| {
-                        let ti = q.angle_video_track_index(it.multicam_angle(q)?)?;
-                        let inner = q.video_tracks.get(ti)?.item_at(mt)?;
-                        Some((inner.item, inner.source_time_at(mt)))
-                    })
-                    .unwrap_or((it.item, mt));
-                if let Some((tex, _)) = app.thumbnail(ctx, thumb_item, mt, 160) {
-                    let r = Rect::from_min_size(pos2(x, th.min.y), vec2(w, th.height()));
-                    cp.image(tex, r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-                }
-            }
-        }
-    }
-    // waveform (audio): rectified, lower 40 %
-    if kind == TrackKind::Audio && app.ui.timeline.show_waveforms && w > 3.0 {
-        draw_waveform(app, p, body, it, Color32::from_rgb(fill.r() / 2, fill.g() / 2, fill.b() / 2));
-    }
-    let clip_p = p.with_clip_rect(body.shrink2(vec2(1.0, 0.0)).intersect(p.clip_rect()));
-    // name band (View ▸ the wrench menu's Show Video Names / Show Audio Names)
-    // a hidden name keeps the multicam angle and the speed, which say something the name does not
-    let names = if kind == TrackKind::Video { app.ui.timeline.show_video_names } else { app.ui.timeline.show_audio_names };
-    let mut label = if names { it.name.clone() } else { String::new() };
-    if let Some(m) = it.multicam.filter(|m| m.enabled) {
-        let cam = app.session.project.sequence(it.item).and_then(|q| q.cameras().cameras.get(m.angle as usize).map(|c| c.name.clone()));
-        label = if names { format!("[MC{}] {}", m.angle + 1, cam.unwrap_or(label)) } else { format!("[MC{}]", m.angle + 1) };
-    }
-    if (it.speed - 1.0).abs() > 1e-6 || it.reverse {
-        let speed = format!("[{}%]", ((if it.reverse { -1.0 } else { 1.0 }) * it.speed * 100.0).round());
-        label = if label.is_empty() { speed } else { format!("{label} {speed}") };
-    }
-    if w > 24.0 && !label.is_empty() {
-        clip_p.text(
-            pos2(body.min.x + 6.0, body.min.y + 8.5),
-            Align2::LEFT_CENTER,
-            label,
-            Tokens::ui(11.5),
-            if it.custom_label_color.is_some() && u32::from(fill.r()) * 299 + u32::from(fill.g()) * 587 + u32::from(fill.b()) * 114 > 140_000 {
-                Color32::BLACK
-            } else if it.enabled {
-                Color32::from_rgb(0xd9, 0xd9, 0xd9)
-            } else {
-                t.text_faint
-            },
-        );
-    }
-    // fx badge right-aligned in the header (italic-ish "fx")
-    if (it.has_standard_effects() || it.has_modified_intrinsics()) && w > 40.0 {
-        let col = if it.has_standard_effects() { Color32::from_rgb(0xe8, 0xc5, 0x4a) } else { Color32::from_rgb(0x91, 0xa2, 0xac) };
-        clip_p.text(
-            pos2(body.max.x - 6.0, body.min.y + 8.5),
-            Align2::RIGHT_CENTER,
-            "fx",
-            egui::FontId::new(11.0, egui::FontFamily::Name("semibold".into())),
-            col,
-        );
-    }
-    // corner triangles where the clip reaches the media's first/last frame (no handles)
-    let media_dur = app.session.project.item(it.item).map(|i| i.duration());
-    let no_head = it.source_in <= Tick::ZERO;
-    let no_tail = media_dur.is_some_and(|d| d.0 > 0 && it.source_out() >= d - rate.frame_duration());
-    let tri = 5.0;
-    if no_head && w > 12.0 {
-        clip_p.add(egui::Shape::convex_polygon(
-            vec![body.min, body.min + vec2(tri, 0.0), body.min + vec2(0.0, tri)],
-            Color32::from_white_alpha(220),
-            Stroke::NONE,
-        ));
-    }
-    if no_tail && w > 12.0 {
-        let tr = pos2(body.max.x, body.min.y);
-        clip_p.add(egui::Shape::convex_polygon(vec![tr, tr + vec2(0.0, tri), tr - vec2(tri, 0.0)], Color32::from_white_alpha(220), Stroke::NONE));
-    }
-    // 1 pt black separator at the clip's left edge
-    p.line_segment([pos2(body.min.x + 0.5, body.min.y), pos2(body.min.x + 0.5, body.max.y)], Stroke::new(1.0, Color32::BLACK));
-    if selected {
-        p.rect_stroke(body.shrink(1.0), 0.0, Stroke::new(1.0, Color32::BLACK), StrokeKind::Inside);
-        p.rect_stroke(body, 0.0, Stroke::new(2.0, t.clip_selected_border), StrokeKind::Inside);
-    }
-}
-
-/// 45° hatching over `r` (transitions, and the empty end of a nested sequence clip).
+/// 45° hatching over `r` (the empty end of a nested sequence clip).
 pub(super) fn paint_hatch(p: &egui::Painter, r: Rect) {
     let cp = p.with_clip_rect(r.intersect(p.clip_rect()));
     let step = 4.0;
@@ -341,35 +232,221 @@ pub(super) fn paint_hatch(p: &egui::Painter, r: Rect) {
     }
 }
 
-pub(super) fn draw_transition(p: &egui::Painter, r: Rect, trn: &filmcraft_project::Transition, selected: bool, t: &Tokens) {
-    let cp = p.with_clip_rect(r.intersect(p.clip_rect()));
-    cp.rect_filled(r, 0.0, Color32::from_black_alpha(90));
-    paint_hatch(p, r);
-    let audio = matches!(trn.effect.def().map(|d| d.kind), Some(filmcraft_project::EffectKind::AudioTransition));
-    if audio {
-        // crossing fade curves
-        let n = 16;
-        let a: Vec<Pos2> = (0..=n)
-            .map(|i| {
-                pos2(r.min.x + r.width() * i as f32 / n as f32, r.min.y + r.height() * (1.0 - ((i as f32 / n as f32) * std::f32::consts::FRAC_PI_2).sin()))
-            })
-            .collect();
-        let b: Vec<Pos2> = (0..=n)
-            .map(|i| {
-                pos2(r.min.x + r.width() * i as f32 / n as f32, r.min.y + r.height() * (1.0 - ((i as f32 / n as f32) * std::f32::consts::FRAC_PI_2).cos()))
-            })
-            .collect();
-        cp.add(egui::Shape::line(a, Stroke::new(1.0, Color32::WHITE)));
-        cp.add(egui::Shape::line(b, Stroke::new(1.0, Color32::WHITE)));
+/// The part of a nest clip that runs past the end of its sequence's contents, which is empty: one place for the
+/// painter's hatch and the model's `.empty` node.
+pub(super) fn empty_end(app: &FilmcraftApp, it: &TrackItem) -> Option<TimeRange> {
+    app.session.project.nest_overhang(it)
+}
+
+/// The picture a tile of clip `it` shows: a multi-camera clip shows its angle's clip, as (item, media time).
+fn tile_frame(app: &FilmcraftApp, it: &TrackItem, rate: filmcraft_time::FrameRate, offset: Tick) -> (ItemId, Tick) {
+    let at = rate.snap(it.source_time_at(it.start + offset));
+    app.session
+        .project
+        .sequence(it.item)
+        .and_then(|q| {
+            let ti = q.angle_video_track_index(it.multicam_angle(q)?)?;
+            let inner = q.video_tracks.get(ti)?.item_at(at)?;
+            Some((inner.item, inner.source_time_at(at)))
+        })
+        .unwrap_or((it.item, at))
+}
+
+/// Video thumbnails under the name band: the head frame, head and tail, or frames side by side across the clip (Show
+/// Video Thumbnails in the wrench menu).
+fn thumbnails(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFace, it: &TrackItem, rate: filmcraft_time::FrameRate, visible: Rect) {
+    let body = face.picture;
+    let th = Rect::from_min_max(pos2(body.min.x + 1.0, body.min.y), pos2(body.max.x - 1.0, body.max.y - 1.0));
+    if th.width() <= 0.0 || th.height() <= 0.0 {
+        return;
     }
-    cp.rect_stroke(r, 0.0, Stroke::new(1.0, Color32::from_rgb(0xeb, 0xeb, 0xeb)), StrokeKind::Inside);
-    if selected {
-        cp.rect_stroke(r, 0.0, Stroke::new(2.0, t.accent), StrokeKind::Inside);
+    let aspect = app.session.project.item(it.item).and_then(|pi| match &pi.kind {
+        filmcraft_project::ItemKind::Media(m) => m.info.video.as_ref().map(|v| v.width as f32 / v.height as f32),
+        filmcraft_project::ItemKind::Sequence(s) => Some(s.settings.width as f32 / s.settings.height as f32),
+        _ => None,
+    });
+    let Some(aspect) = aspect.filter(|a| a.is_finite() && *a > 0.0) else { return };
+    // PLAN: q447 gives the lane's settled width (`ClipFace::settled_width`); until it lands the picture's own width is the documented no-ease case of `eased_thumbnail_tiles`.
+    let view = &app.ui.timeline;
+    let tiles = eased_thumbnail_tiles(
+        view.thumbnail_mode,
+        (th.min.x, th.max.x),
+        th.height() * aspect,
+        (visible.min.x, visible.max.x),
+        it.duration,
+        rate.frame_duration(),
+        th.width(),
+    );
+    cx.clipped(th.intersect(visible), |cx| {
+        for (x, w, offset) in tiles {
+            let (item, at) = tile_frame(app, it, rate, offset);
+            if let Some(texture) = app.tl.thumbs.want(cx.painter.ctx(), (item, at, THUMBNAIL_WIDTH)) {
+                cx.picture(texture, Rect::from_min_size(pos2(x, th.min.y), vec2(w, th.height())), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), 0.0);
+            }
+        }
+    });
+}
+
+/// Paints what a clip carries over the fill and name its lane draws: `face` is the lane's split of the body, `visible`
+/// the part of the body inside the lane and `info` the clip as the model lists it. The clip is read from the previewed
+/// item while a gesture changes it, so a waveform stays on its media.
+pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFace, visible: Rect, info: &ClipInfo<'_>) {
+    let Some(seq) = app.session.active_sequence() else { return };
+    let id = ClipId(info.id.0);
+    let Some((track, stored)) = seq.find_item(id) else { return };
+    let Some(tr) = seq.track(track) else { return };
+    let previewed = app.tl.preview.item(id);
+    let it = previewed.unwrap_or(stored);
+    let body = face.name_band.union(face.picture);
+    let w = body.width();
+    let rate = seq.settings.frame_rate;
+    cx.clipped(visible, |cx| {
+        if tr.kind == TrackKind::Video && app.ui.timeline.show_thumbnails && w > 20.0 && it.enabled {
+            thumbnails(app, cx, face, it, rate, visible);
+        }
+        if tr.kind == TrackKind::Audio && app.ui.timeline.show_waveforms && w > 3.0 {
+            if let Some(peaks) = app.tl.peaks.peaks_for(app, Some(cx.painter.ctx()), it.item, it.audio_stream) {
+                waveforms::paint(cx, face, visible, it, peaks, app.ui.extras.dynamic_waveforms);
+            }
+        }
+        let sx = cx.style_cx();
+        let tokens = &sx.tokens;
+        // fx badge at the end of the name band: the warning tone for standard effects, muted for changed intrinsics
+        if (it.has_standard_effects() || it.has_modified_intrinsics()) && w > 40.0 {
+            let tone = if it.has_standard_effects() { tokens.color.status.warn.fg } else { tokens.color.text.muted };
+            let room = Rect::from_min_max(face.name_band.min, pos2(face.name_band.max.x - tokens.space.pad.control, face.name_band.max.y));
+            cx.with_draw(|draw| {
+                let _ = draw.text(room, &TextRun::new("fx").role(TypeRole::Caption).color(sx.color(tone)).align(HAlign::End));
+            });
+        }
+        // corner triangles where the clip reaches the media's first/last frame (no handles)
+        let media_dur = app.session.project.item(it.item).map(|i| i.duration());
+        let no_head = it.source_in <= Tick::ZERO;
+        let no_tail = media_dur.is_some_and(|d| d.0 > 0 && it.source_out() >= d - rate.frame_duration());
+        let tri = tokens.stroke.heavy;
+        let white = sx.color(tokens.color.text.on_strong).egui();
+        if no_head && w > 12.0 {
+            cx.data_shapes([Shape::convex_polygon(vec![body.min, body.min + vec2(tri, 0.0), body.min + vec2(0.0, tri)], white, Stroke::NONE)]);
+        }
+        if no_tail && w > 12.0 {
+            let tr = pos2(body.max.x, body.min.y);
+            cx.data_shapes([Shape::convex_polygon(vec![tr, tr + vec2(0.0, tri), tr - vec2(tri, 0.0)], white, Stroke::NONE)]);
+        }
+        // Show Through Edits: a bow-tie on the cut this clip continues from its left neighbour
+        if app.session.state.show_through_edits {
+            let at = tr.items.partition_point(|c| c.start < stored.start);
+            if at > 0 && tr.items.get(at).is_some_and(|c| c.id == stored.id) && filmcraft_edit::through::is_through_edit(&tr.items[at - 1], &tr.items[at]) {
+                paint_through_edit(&cx.painter, body.min.x, body);
+            }
+        }
+        let axis = Axis::of(info.range, body);
+        // a nest that runs past the end of its sequence's contents: that part is empty
+        if previewed.is_none()
+            && let (Some(empty), Some(axis)) = (empty_end(app, it), &axis)
+        {
+            let er = Rect::from_min_max(pos2(axis.x_of(empty.start), body.min.y), pos2(axis.x_of(empty.end()), body.max.y)).intersect(body);
+            if er.width() > 0.0 {
+                cx.data_shapes([Shape::rect_filled(er.intersect(visible), 0.0, Color32::from_black_alpha(110))]);
+                paint_hatch(&cx.painter, er);
+            }
+        }
+        // Show Duplicate Frame Markers: a stripe along the bottom under each repeated frame, in the colour of the
+        // clip's master clip, kept inside the clip while a trim drag shortens it
+        if let Some(axis) = &axis
+            && let Some(d) = app.tl.duplicates.markers(app, cx.painter.ctx()).get(&it.id)
+        {
+            let col = DUPLICATE_FRAME_COLORS.get(d.color).or(DUPLICATE_FRAME_COLORS.last()).copied().unwrap_or(Color32::WHITE);
+            for (x0, x1) in stripe_spans(&d.ranges, info.range.start - it.start, axis, body, (visible.min.x, visible.max.x)) {
+                cx.data_shapes([Shape::rect_filled(Rect::from_min_max(pos2(x0, body.max.y - tokens.stroke.heavy), pos2(x1, body.max.y)), 0.0, col)]);
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use filmcraft_project::Sequence;
+    use filmcraft_time::TICKS_PER_SECOND;
+    use serde_json::json;
+
+    fn second(n: i64) -> Tick {
+        Tick(n * TICKS_PER_SECOND)
     }
-    if r.width() > 34.0 && !audio {
-        let name = trn.effect.def().map(|d| d.name).unwrap_or(&trn.effect.effect);
-        let tr = Rect::from_min_size(r.min + vec2(2.0, 2.0), vec2((r.width() - 4.0).min(80.0), 13.0));
-        cp.rect_filled(tr, 0.0, Color32::from_black_alpha(170));
-        cp.text(pos2(tr.min.x + 3.0, tr.center().y), Align2::LEFT_CENTER, name, Tokens::ui(10.5), Color32::from_rgb(0xd9, 0xd9, 0xd9));
+
+    /// A clip of `len` seconds shown from x 100 at 10 points a second.
+    fn shown(start: i64, len: i64) -> (Axis, Rect) {
+        let body = Rect::from_min_max(pos2(100.0, 0.0), pos2(100.0 + 10.0 * len as f32, 30.0));
+        (Axis::of(TimeRange::new(second(start), second(len)), body).expect("a clip with length"), body)
+    }
+
+    #[test]
+    fn duplicate_stripes_follow_a_trimmed_clip_and_stay_inside_it() {
+        // a clip placed at 10 s whose repeated frames run 10..14 s and 16..20 s; its Out edge is dragged in to 15 s
+        let ranges = [TimeRange::new(second(10), second(4)), TimeRange::new(second(16), second(4))];
+        let (axis, body) = shown(10, 5);
+        let all = (f32::MIN, f32::MAX);
+        let spans = stripe_spans(&ranges, Tick::ZERO, &axis, body, all);
+        assert!(!spans.is_empty());
+        assert!(spans.iter().all(|&(x0, x1)| x0 >= body.min.x && x1 <= body.max.x), "inside the trimmed clip: {spans:?}");
+        assert_eq!(spans.len(), 1, "the range past the trimmed Out edge is not drawn");
+        // a view that starts mid-clip lists only the stripes in view
+        let (axis, body) = shown(10, 10);
+        let in_view = stripe_spans(&ranges, Tick::ZERO, &axis, body, (body.min.x + 5.0 * 10.0, body.max.x));
+        assert_eq!(in_view.len(), 1, "the stripe that ended before the view is dropped");
+        assert!(in_view[0].0 >= body.min.x + 50.0, "and the other starts at the view: {in_view:?}");
+        // zoomed out until single frames are under a point apart, they are one stripe
+        let frames: Vec<TimeRange> = (0..100).map(|i| TimeRange::new(Tick(i * 2 * TICKS_PER_SECOND / 24), Tick(TICKS_PER_SECOND / 24))).collect();
+        let body = Rect::from_min_max(pos2(0.0, 0.0), pos2(20.0, 30.0));
+        let axis = Axis::of(TimeRange::new(Tick::ZERO, Tick(8 * TICKS_PER_SECOND)), body).expect("a clip with length");
+        assert_eq!(stripe_spans(&frames, Tick::ZERO, &axis, body, all).len(), 1, "single frames merge at the least zoom");
+    }
+
+    #[test]
+    fn duplicate_stripes_exist_for_repeated_clips_only_while_shown_and_follow_edits() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        let ctx = egui::Context::default();
+        // jobs run as they are submitted, so a pass's comparison has finished before the next pump
+        craft::host::Host::builder(craft::host::AppInfo { id: "filmcraft", name: "FilmCraft", version: "0" })
+            .jobs(Arc::new(craft::host::InlineJobs))
+            .install(&ctx);
+        let (first, item, start, source_in, duration) = {
+            let (_, it) = session.active_sequence().and_then(|q| q.video_tracks.first()).and_then(|t| t.items.first().map(|i| (t.id, i))).expect("a V1 clip");
+            (it.id, it.item.0, it.start.0, it.source_in.0, it.duration.0)
+        };
+        session
+            .execute("timeline.place", json!({"item": item, "track": "V2", "time": start, "sourceIn": source_in, "duration": duration, "audio": false}))
+            .unwrap();
+        let mut app = FilmcraftApp::new(session);
+        let clips = |app: &FilmcraftApp| -> Vec<ClipId> {
+            let q: &Sequence = app.session.active_sequence().unwrap();
+            q.video_tracks.iter().flat_map(|t| &t.items).filter(|i| i.item.0 == item && i.start.0 == start).map(|i| i.id).collect()
+        };
+        // one pass as the host runs it: the pump, the painter asking, and the next pass's pump taking the result
+        let settle = |app: &mut FilmcraftApp| {
+            pump(app, &ctx);
+            app.tl.duplicates.markers(app, &ctx);
+            pump(app, &ctx);
+            assert!(app.tl.duplicates.lane.idle(), "the comparison ran and its result was taken");
+            assert_eq!(app.tl.duplicates.shown.as_ref().map(|s| s.0), DuplicateCache::wanted_key(app), "the markers on show are the project's now");
+        };
+        assert_eq!(clips(&app).len(), 2, "the clip is placed twice");
+        app.session.state.show_duplicate_frame_markers = false;
+        pump(&mut app, &ctx);
+        app.tl.duplicates.markers(&app, &ctx);
+        assert!(app.tl.duplicates.lane.idle(), "no job is submitted while the markers are off");
+        app.session.state.show_duplicate_frame_markers = true;
+        settle(&mut app);
+        let both = clips(&app);
+        assert!(both.iter().all(|c| app.tl.duplicates.of(*c).is_some()), "both copies of the repeated clip are marked");
+        app.session.execute("edit.undo", json!({})).unwrap();
+        settle(&mut app);
+        assert_eq!(clips(&app), vec![first]);
+        assert!(app.tl.duplicates.of(first).is_none(), "a clip that no longer repeats has no stripes");
+        assert!(both.iter().filter(|c| **c != first).all(|c| app.tl.duplicates.of(*c).is_none()), "the removed copy has none");
+        app.session.execute("edit.redo", json!({})).unwrap();
+        settle(&mut app);
+        assert!(clips(&app).iter().all(|c| app.tl.duplicates.of(*c).is_some()), "both are marked again after redo");
     }
 }
