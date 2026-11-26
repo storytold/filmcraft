@@ -23,7 +23,13 @@ impl Driver {
     }
 
     fn click(&mut self, id: &str, count: u64) {
-        self.ok("ui.click", json!({"id": id, "count": count}));
+        if count > 1 {
+            // a repeated click goes with a point, not a node
+            let r = self.expect_rect(id);
+            self.ok("ui.click", json!({"x": r[0] + r[2] / 2.0, "y": r[1] + r[3] / 2.0, "count": count}));
+        } else {
+            self.ok("ui.click", json!({"id": id}));
+        }
         self.frames(2);
     }
 
