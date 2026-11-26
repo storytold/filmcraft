@@ -1,0 +1,466 @@
+//! The one dispatch for every `TimelineEdit` the Timeline panel reports (tl.A2).
+//!
+//! Each arm turns an edit into engine commands, so a gesture is one undo step and reproducible over the control
+//! channel. Gestures with a running value go through `value_edit::run`, which owns the undo mark. Nothing is stored
+//! across passes: a pass applies only the edits it received.
+
+use craft::timeline::ui::{DragEvent, LineOwner, MarkerEdit, TimelineEdit, TrackSwitch, TransitionEdit, ValueLineEdit};
+use craft::timeline::{ClipEdge, ClipEdit, TrimKind};
+use craft_behavior::{ColumnWidth, EditEvent, SelectionChange};
+use filmcraft_project::mixer::LANE_VOLUME;
+use filmcraft_project::{ClipId, ItemKind, Sequence, TrackId, TrackKind, TransitionId};
+use filmcraft_time::Tick;
+use serde_json::{Value, json};
+
+use super::preview::shift_track;
+use crate::FilmcraftApp;
+use crate::dock::PanelKind;
+use crate::panels::mixer::{FADER_RANGE, FADER_SCALE};
+use crate::state::Tool;
+
+/// Applies the edits of one pass, in the order the user made them.
+pub(crate) fn apply(app: &mut FilmcraftApp, ctx: &egui::Context, edits: Vec<TimelineEdit>) {
+    app.tl.preview = app.tl.preview.next(app, &edits);
+    for edit in &edits {
+        apply_one(app, ctx, edit);
+    }
+}
+
+fn apply_one(app: &mut FilmcraftApp, ctx: &egui::Context, edit: &TimelineEdit) {
+    match edit {
+        TimelineEdit::Clip(event) => clip(app, event),
+        TimelineEdit::Playhead(event) => playhead(app, event),
+        TimelineEdit::WorkArea(event) => work_area(app, event),
+        TimelineEdit::MarkerSpan(event) => {
+            if let Some(span) = committed(event) {
+                let duration = app
+                    .session
+                    .active_sequence()
+                    .map_or(0, |seq| seq.settings.frame_rate.frames(span.duration)); // PLAN: assumed `FrameRate::frames(self, Tick) -> i64`
+                exec(app, "markers.edit", json!({"marker": span.id.0, "time": span.start.0, "durationFrames": duration}));
+            }
+        }
+        TimelineEdit::Marker(marker) => match marker {
+            MarkerEdit::Pressed(id) => {
+                let start = app.session.active_sequence().and_then(|seq| seq.markers.iter().find(|m| m.id.0 == id.0)).map(|m| m.start);
+                if let Some(start) = start {
+                    app.stop_for_scrub();
+                    app.session.set_playhead(start.max(Tick::ZERO));
+                }
+            }
+            MarkerEdit::Open(id) => {
+                let found = app.session.active_sequence().and_then(|seq| seq.markers.iter().find(|m| m.id.0 == id.0)).cloned();
+                if let Some(found) = found {
+                    crate::panels::marker_properties::open(app, ctx, &found);
+                }
+            }
+            MarkerEdit::Delete(id) => exec(app, "markers.delete", json!({"marker": id.0})),
+            _ => {}
+        },
+        TimelineEdit::Switch { track, switch, value, exclusive, .. } => switch_track(app, *track, *switch, *value, *exclusive),
+        TimelineEdit::Label { track, label, .. } => {
+            // PLAN: assumed a `MarkerColor` index into `Label::ALL`
+            let name = label.and_then(|c| filmcraft_project::Label::ALL.get(c.0 as usize).map(|l| l.name())).unwrap_or("");
+            exec(app, "timeline.setTrack", json!({"track": track.0, "label": name}));
+        }
+        // PLAN: assumed `TimelineEdit::TrackHeight { from: f32, .. }`, the height at the press (timeline-w3, tl.T42)
+        TimelineEdit::TrackHeight { track, height, from, .. } => {
+            let shown = match height {
+                DragEvent::Begin(h) | DragEvent::Update(h) | DragEvent::Commit(h) | DragEvent::Set(h) => Some(*h),
+                DragEvent::Cancel => Some(*from),
+                _ => None,
+            };
+            if let Some(h) = shown {
+                let video = app.session.active_sequence().and_then(|seq| seq.track(TrackId(track.0))).map(|t| t.kind == TrackKind::Video);
+                match video {
+                    Some(true) => app.ui.timeline.video_track_h = h,
+                    Some(false) => app.ui.timeline.audio_track_h = h,
+                    None => {}
+                }
+            }
+        }
+        TimelineEdit::HeaderWidth(event) => {
+            if let Some(ColumnWidth::Fixed(w)) = event.landed() {
+                app.ui.timeline.header_w = *w;
+            }
+        }
+        TimelineEdit::Divider(event) => {
+            if let Some(share) = event.landed() {
+                app.ui.timeline.split = *share;
+            }
+        }
+        TimelineEdit::Select { change, unlinked, .. } => select(app, change, *unlinked),
+        TimelineEdit::ContextMenu { .. } | TimelineEdit::RulerMenu { .. } | TimelineEdit::MarkerMenu { .. } => super::menus::request(app, edit),
+        TimelineEdit::OpenClip(clip) => open_clip(app, *clip),
+        TimelineEdit::MasterVolume(event) => master_volume(app, event),
+        TimelineEdit::TrackAction { track, action, .. } => match action.0 {
+            "voiceover" | "voiceover.settings" => crate::panels::voiceover::on_action(app, ctx, TrackId(track.0), *action),
+            "keyframes" => super::menus::request(app, edit),
+            _ => {}
+        },
+        TimelineEdit::Drop(drop) => super::drops::apply(app, ctx, drop),
+        TimelineEdit::Transition(event) => transition(app, event),
+        TimelineEdit::SelectTransitions(change) => match change {
+            SelectionChange::Set(ids) => exec(app, "timeline.select", json!({"transitions": ids})),
+            SelectionChange::Toggle(id) => exec(app, "timeline.select", json!({"transitions": [id], "toggle": true})),
+            SelectionChange::Clear => exec(app, "timeline.select", json!({"transitions": []})),
+            _ => {}
+        },
+        TimelineEdit::OpenTransition(id) => crate::panels::transition_controls::open_duration(app, ctx, TransitionId(*id)),
+        TimelineEdit::EditPoint { point, add, .. } => {
+            let kind = match point.kind {
+                TrimKind::Ripple => "ripple",
+                TrimKind::Roll => "roll",
+                _ => "trim",
+            };
+            exec(app, "trim.selectEditPoint", json!({"clip": point.clip.0, "edge": edge_name(point.edge), "kind": kind, "add": add}));
+        }
+        TimelineEdit::Gap { track, at, .. } => exec(app, "timeline.selectGap", json!({"track": track.0, "time": at.0})),
+        TimelineEdit::Line { owner, edit, .. } => line(app, *owner, edit),
+        _ => {}
+    }
+}
+
+/// Runs one engine command; its error goes to the status line.
+fn exec(app: &mut FilmcraftApp, command: &str, params: Value) {
+    if let Err(e) = app.session.execute(command, params) {
+        app.ui.status = e.to_string();
+    }
+}
+
+/// The value a gesture ended with: a commit or a one-step set.
+fn committed<T>(event: &EditEvent<T>) -> Option<&T> {
+    match event {
+        EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => Some(after),
+        _ => None,
+    }
+}
+
+fn edge_name(edge: ClipEdge) -> &'static str {
+    if edge == ClipEdge::In { "in" } else { "out" }
+}
+
+/// Whether `id` is a caption of one of the sequence's caption tracks.
+fn is_caption(seq: &Sequence, id: u64) -> bool {
+    seq.caption_tracks.iter().any(|t| t.captions.iter().any(|c| c.id.0 == id))
+}
+
+/// The ids split into clip ids and caption ids.
+fn split_captions(seq: Option<&Sequence>, ids: impl IntoIterator<Item = u64>) -> (Vec<u64>, Vec<u64>) {
+    ids.into_iter().partition(|id| !seq.is_some_and(|s| is_caption(s, *id)))
+}
+
+fn clip(app: &mut FilmcraftApp, event: &EditEvent<ClipEdit>) {
+    match event {
+        // a running drag is previewed, not applied
+        EditEvent::Begin { .. } | EditEvent::Update { .. } | EditEvent::Cancel { .. } => return,
+        _ => {}
+    }
+    let Some(edit) = committed(event) else { return };
+    match edit {
+        // PLAN: assumed `ClipEdit::Move { insert: bool, .. }`, the Cmd state of the last drag frame (timeline-w1, tl.T1)
+        ClipEdit::Move { clips, delta, track_delta, new_track, copy, insert, .. } => {
+            if *delta == Tick::ZERO && *track_delta == 0 && !*new_track {
+                return;
+            }
+            let (copy, insert) = (*copy, *insert);
+            let (moves, captions) = {
+                let Some(seq) = app.session.active_sequence() else { return };
+                let mut seen = std::collections::HashSet::new();
+                let ids: Vec<u64> = clips.iter().map(|c| c.0).filter(|c| seen.insert(*c)).collect();
+                let (clip_ids, mut caption_ids) = split_captions(Some(seq), ids);
+                if matches!(app.ui.tool, Tool::TrackSelectForward | Tool::TrackSelectBackward) && !copy && !insert {
+                    for c in &app.session.state.caption_selection {
+                        if !caption_ids.contains(&c.0) {
+                            caption_ids.push(c.0);
+                        }
+                    }
+                }
+                let moves: Vec<Value> = clip_ids
+                    .iter()
+                    .filter_map(|c| {
+                        let (tid, it) = seq.find_item(ClipId(*c))?;
+                        let to = if *new_track { json!("new") } else { json!(shift_track(seq, tid, *track_delta).unwrap_or(tid).0) };
+                        Some(json!({"clip": c, "track": to, "time": (it.start + *delta).max(Tick::ZERO).0}))
+                    })
+                    .collect();
+                (moves, caption_ids)
+            };
+            let copying = copy;
+            if moves.is_empty() {
+                if !captions.is_empty() {
+                    let command = if copying { "captions.duplicate" } else { "captions.move" };
+                    exec(app, command, json!({"captions": captions, "delta": delta.0}));
+                }
+                return;
+            }
+            let captions = if copying || insert { Vec::new() } else { captions };
+            exec(app, "timeline.move", json!({"moves": moves, "insert": insert, "linked": false, "copy": copying, "captions": captions}));
+        }
+        ClipEdit::Trim { clip, edge, kind, delta, linked, .. } => {
+            if *delta == Tick::ZERO {
+                return;
+            }
+            let caption = app.session.active_sequence().is_some_and(|seq| is_caption(seq, clip.0));
+            if caption {
+                exec(app, "captions.trim", json!({"caption": clip.0, "edge": edge_name(*edge), "delta": delta.0}));
+                return;
+            }
+            let edge = edge_name(*edge);
+            match kind {
+                TrimKind::Trim => exec(app, "timeline.trim", json!({"clip": clip.0, "edge": edge, "mode": "regular", "delta": delta.0, "linked": linked})),
+                TrimKind::Ripple => exec(app, "timeline.trim", json!({"clip": clip.0, "edge": edge, "mode": "ripple", "delta": delta.0, "linked": linked})),
+                TrimKind::Stretch => exec(app, "timeline.rateStretch", json!({"clip": clip.0, "edge": edge, "delta": delta.0, "linked": linked})),
+                TrimKind::Remix => {
+                    let duration = app.session.active_sequence().and_then(|seq| seq.find_item(ClipId(clip.0))).map(|(_, it)| it.duration + *delta);
+                    if let Some(duration) = duration {
+                        exec(app, "clip.remix", json!({"clip": clip.0, "duration": duration.0}));
+                    }
+                }
+                _ => {}
+            }
+        }
+        ClipEdit::Roll { left, right, delta, .. } => {
+            if *delta != Tick::ZERO {
+                exec(app, "timeline.roll", json!({"left": left.0, "right": right.0, "delta": delta.0}));
+            }
+        }
+        ClipEdit::Slip { clip, delta, .. } => {
+            if *delta != Tick::ZERO {
+                exec(app, "timeline.slip", json!({"clip": clip.0, "delta": delta.0}));
+            }
+        }
+        ClipEdit::Slide { clip, delta, .. } => {
+            if *delta != Tick::ZERO {
+                exec(app, "timeline.slide", json!({"clip": clip.0, "delta": delta.0}));
+            }
+        }
+        ClipEdit::Cut { clip, at, all_tracks, .. } => {
+            let caption = app.session.active_sequence().is_some_and(|seq| is_caption(seq, clip.0));
+            match (caption, *all_tracks) {
+                (true, true) => exec(app, "captions.split", json!({"time": at.0})),
+                (true, false) => exec(app, "captions.split", json!({"caption": clip.0, "time": at.0})),
+                (false, true) => exec(app, "timeline.razor", json!({"time": at.0})),
+                (false, false) => exec(app, "timeline.razor", json!({"time": at.0, "clip": clip.0})),
+            }
+        }
+        ClipEdit::Select { clips, add, .. } => {
+            let mut ids: Vec<u64> = clips.iter().map(|c| c.0).collect();
+            if *add {
+                let state = &app.session.state;
+                ids.extend(state.selection.iter().map(|c| c.0));
+                ids.extend(state.caption_selection.iter().map(|c| c.0));
+                ids.sort_unstable();
+                ids.dedup();
+            }
+            set_selection(app, ids, false);
+        }
+        _ => {}
+    }
+}
+
+/// Replaces the selection with `ids`; the caption ids go to the caption selection.
+fn set_selection(app: &mut FilmcraftApp, ids: Vec<u64>, unlinked: bool) {
+    let (clips, captions) = split_captions(app.session.active_sequence(), ids);
+    exec(app, "timeline.select", json!({"clips": clips, "linked": !unlinked}));
+    exec(app, "captions.select", json!({"captions": captions, "add": false}));
+}
+
+fn select(app: &mut FilmcraftApp, change: &SelectionChange<ClipId>, unlinked: bool) {
+    match change {
+        SelectionChange::Set(ids) => set_selection(app, ids.iter().map(|c| c.0).collect(), unlinked),
+        SelectionChange::Toggle(id) => {
+            let caption = app.session.active_sequence().is_some_and(|seq| is_caption(seq, id.0));
+            if caption {
+                // PLAN: assumed `captions.select {captions, add, toggle}`
+                exec(app, "captions.select", json!({"captions": [id.0], "add": true, "toggle": true}));
+            } else {
+                exec(app, "timeline.select", json!({"clips": [id.0], "toggle": true, "linked": !unlinked}));
+            }
+        }
+        SelectionChange::Clear => exec(app, "edit.deselectAll", json!({})),
+        _ => {}
+    }
+}
+
+fn open_clip(app: &mut FilmcraftApp, clip: craft::timeline::ClipId) {
+    let Some(seq) = app.session.active_sequence() else { return };
+    if is_caption(seq, clip.0) {
+        app.show_panel(PanelKind::Text);
+        app.ui.text_tab = "Captions".into();
+        exec(app, "captions.goTo", json!({"caption": clip.0}));
+        return;
+    }
+    let Some((_, item)) = seq.find_item(ClipId(clip.0)) else { return };
+    if app.session.project.sequence(item.item).is_some() {
+        exec(app, "timeline.select", json!({"clips": [clip.0]}));
+        exec(app, "sequence.revealNested", json!({}));
+        return;
+    }
+    // graphic clips have no source to show
+    let has_source = app.session.project.item(item.item).is_some_and(|i| !matches!(i.kind, ItemKind::Sequence(_) | ItemKind::Graphic { .. }));
+    if has_source {
+        exec(app, "source.open", json!({"clip": clip.0}));
+    }
+}
+
+fn playhead(app: &mut FilmcraftApp, event: &EditEvent<Tick>) {
+    match event {
+        EditEvent::Begin { .. } => {
+            // the Source monitor runs on its own clock; `stop_for_scrub` leaves it alone
+            app.stop_source();
+            app.stop_for_scrub();
+        }
+        EditEvent::Cancel { .. } => {
+            if let Some(before) = event.landed() {
+                exec(app, "playhead.set", json!({"time": before.0}));
+            }
+        }
+        _ => {
+            if let Some(t) = event.value() {
+                app.stop_for_scrub();
+                exec(app, "playhead.set", json!({"time": (*t).max(Tick::ZERO).0}));
+            }
+        }
+    }
+}
+
+fn work_area(app: &mut FilmcraftApp, event: &DragEvent<craft::timeline::TimeRange>) {
+    let Some(end_limit) = app.session.active_sequence().map(|seq| seq.duration()) else { return };
+    let (range, clamp) = match event {
+        DragEvent::Commit(r) => (r, false),
+        DragEvent::Set(r) => (r, true),
+        _ => return,
+    };
+    let (start, end) = (range.start, if clamp { range.end().min(end_limit) } else { range.end() });
+    // a double click past the end of the sequence leaves the bar as it is
+    if end > start {
+        exec(app, "sequence.setWorkArea", json!({"start": start.0, "end": end.0}));
+    }
+}
+
+fn master_volume(app: &mut FilmcraftApp, event: &EditEvent<f32>) {
+    let now = app.session.playhead();
+    match event {
+        EditEvent::Update { value, .. } => exec(app, "mixer.touch", json!({"strip": "Mix", "lane": LANE_VOLUME, "value": value, "time": now.0})),
+        EditEvent::Commit { .. } | EditEvent::Cancel { .. } => exec(app, "mixer.release", json!({"strip": "Mix", "lane": LANE_VOLUME, "time": now.0})),
+        EditEvent::Set { after, .. } => exec(app, "mixer.setValue", json!({"strip": "Mix", "lane": LANE_VOLUME, "value": after})),
+        _ => {}
+    }
+}
+
+fn transition(app: &mut FilmcraftApp, event: &EditEvent<TransitionEdit>) {
+    let Some(edit) = committed(event) else { return };
+    match edit {
+        TransitionEdit::Span { id, span, .. } => {
+            exec(app, "sequence.setTransition", json!({"transition": id, "start": span.start.0, "duration": span.duration.0}));
+        }
+        TransitionEdit::Roll { id, delta, .. } => {
+            if *delta == Tick::ZERO {
+                return;
+            }
+            let ends = app
+                .session
+                .active_sequence()
+                .and_then(|seq| seq.all_tracks().find_map(|tr| tr.transitions.iter().find(|x| x.id == TransitionId(*id))))
+                .and_then(|x| Some((x.from?, x.to?)));
+            if let Some((left, right)) = ends {
+                exec(app, "timeline.roll", json!({"left": left.0, "right": right.0, "delta": delta.0}));
+            }
+        }
+        _ => {}
+    }
+}
+
+fn switch_track(app: &mut FilmcraftApp, track: craft::timeline::TrackId, switch: TrackSwitch, value: bool, exclusive: bool) {
+    let Some(seq) = app.session.active_sequence() else { return };
+    if seq.caption_tracks.iter().any(|t| t.id.0 == track.0) {
+        let key = match switch {
+            TrackSwitch::Locked => "locked",
+            TrackSwitch::Enabled => "enabled",
+            _ => return,
+        };
+        exec(app, "captions.setTrack", json!({"track": track.0, key: value}));
+        return;
+    }
+    let (command, key) = match switch {
+        TrackSwitch::Locked => ("timeline.setTrack", "locked"),
+        TrackSwitch::SyncLock => ("timeline.setTrack", "syncLock"),
+        TrackSwitch::Enabled => ("timeline.setTrack", "enabled"),
+        TrackSwitch::Muted => ("timeline.setTrack", "muted"),
+        TrackSwitch::Solo => ("timeline.setTrack", "solo"),
+        TrackSwitch::Targeted => ("timeline.setTargeting", "targeted"),
+        TrackSwitch::SourcePatch => ("timeline.setTargeting", "sourcePatch"),
+        _ => return,
+    };
+    // Alt: this track takes the value and every other track of its kind the opposite
+    let others: Vec<u64> = if exclusive {
+        let kind = seq.track(TrackId(track.0)).map(|t| t.kind);
+        seq.all_tracks().filter(|t| Some(t.kind) == kind && t.id.0 != track.0).map(|t| t.id.0).collect()
+    } else {
+        Vec::new()
+    };
+    exec(app, command, json!({"track": track.0, key: value}));
+    for other in others {
+        exec(app, command, json!({"track": other, key: !value}));
+    }
+}
+
+/// A value line's gesture: the engine command that sets what the line shows, as one undo step.
+fn line(app: &mut FilmcraftApp, owner: LineOwner, event: &EditEvent<ValueLineEdit>) {
+    // Begin and Cancel carry no value: they only open and revert the undo mark
+    let Some(edit) = event.value() else {
+        crate::value_edit::track(app, event);
+        return;
+    };
+    let Some(seq) = app.session.active_sequence() else { return };
+    let (command, params, key) = match owner {
+        LineOwner::Clip(clip) => {
+            let base = json!({"clip": clip.0, "effect": "volume", "param": "level"});
+            let key = format!("line:clip:{}", clip.0);
+            // PLAN: assumed `SliderScale::value_at(&self, &RangeInclusive<f64>, f64) -> f64` (au.A28)
+            let db = |position: f32| FADER_SCALE.value_at(&FADER_RANGE, f64::from(position));
+            match edit {
+                ValueLineEdit::Level { between: None, position, .. } => ("effects.setParam", with(base, json!({"value": db(*position)})), key),
+                ValueLineEdit::Level { between: Some((a, b)), position, .. } => {
+                    ("effects.setKeyframe", with(base, json!({"times": [a.0, b.0], "value": db(*position)})), key)
+                }
+                ValueLineEdit::MoveKey { from, to, position, .. } => ("effects.moveKeyframe", with(base, json!({"time": from.0, "to": to.0, "value": db(*position)})), key),
+                ValueLineEdit::AddKey { at, position, .. } => ("effects.addKeyframe", with(base, json!({"time": at.0, "value": db(*position)})), key),
+                ValueLineEdit::DeleteKey { at, .. } => ("effects.deleteKeyframe", with(base, json!({"time": at.0})), key),
+                _ => return,
+            }
+        }
+        LineOwner::Track(track) => {
+            let Some(tr) = seq.track(TrackId(track.0)) else { return };
+            let lane = app.ui.timeline.track_lanes.get(&track.0).cloned().unwrap_or_else(|| LANE_VOLUME.to_string());
+            // PLAN: assumed `timeline_automation::denorm(&Track, &str, f32) -> f64` made `pub(super)` (timeline-w13)
+            let value = |position: f32| super::super::timeline_automation::denorm(tr, &lane, position);
+            let base = json!({"strip": tr.name, "lane": lane});
+            let key = format!("line:track:{}:{lane}", track.0);
+            match edit {
+                ValueLineEdit::Level { between: None, position, .. } => ("mixer.setValue", with(base, json!({"value": value(*position)})), key),
+                ValueLineEdit::Level { between: Some((a, b)), position, .. } => {
+                    ("mixer.setKeyframe", with(base, json!({"times": [a.0, b.0], "value": value(*position)})), key)
+                }
+                ValueLineEdit::MoveKey { from, to, position, .. } => ("mixer.moveKeyframe", with(base, json!({"time": from.0, "to": to.0, "value": value(*position)})), key),
+                ValueLineEdit::AddKey { at, position, .. } => ("mixer.setKeyframe", with(base, json!({"time": at.0, "value": value(*position)})), key),
+                ValueLineEdit::DeleteKey { at, .. } => ("mixer.deleteKeyframe", with(base, json!({"time": at.0})), key),
+                _ => return,
+            }
+        }
+        _ => return,
+    };
+    if let Err(e) = crate::value_edit::run(app, event, command, params, &key) {
+        app.ui.status = e;
+    }
+}
+
+/// `base` with the fields of `more` added.
+fn with(mut base: Value, more: Value) -> Value {
+    if let (Some(base), Value::Object(more)) = (base.as_object_mut(), more) {
+        base.extend(more);
+    }
+    base
+}
+
