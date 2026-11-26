@@ -83,6 +83,9 @@ pub fn open(_app: &mut crate::FilmcraftApp, ctx: &egui::Context, url: &str) {
 /// status). The lists belong to the frame that took them, so a second pass of a frame runs nothing
 /// twice.
 pub(crate) fn drain_open_requests(app: &mut crate::FilmcraftApp, ctx: &egui::Context, opened: Vec<OpenRequest>, failures: Vec<(OpenRequest, String)>) {
+    if !opened.is_empty() {
+        eprintln!("DIAG update_notes_link_reaches_the_desktop_host: before_input drained {opened:?} at pass {}", ctx.cumulative_pass_nr());
+    }
     for request in opened {
         if let Err(error) = run_open(ctx, &request) {
             route_failures(app, vec![(request, error)]);

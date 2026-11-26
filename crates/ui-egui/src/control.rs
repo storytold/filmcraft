@@ -231,10 +231,11 @@ fn elements(app: &FilmcraftApp, ctx: &egui::Context, prefix: &str) -> Result<Val
     Ok(Value::Array(rows))
 }
 
-/// `ui.menu.list`: every item of the app's menu bar, depth first, with the titles of the menu and
-/// submenus above it as `path`.
+/// `ui.menu.list`: every item of the menu bar the window shows (with its keymap and command
+/// states, as `menu_model::sync` left it), depth first, with the titles of the menu and submenus
+/// above it as `path`, and the hint the item shows on hover as `tooltip` (a Help link's address).
 fn menu_list(app: &FilmcraftApp) -> Value {
-    let bar = crate::menu_model::build(app);
+    let bar: &craft::menu::MenuBar = &app.menu_bar;
     let mut rows = Vec::new();
     for menu in &bar.menus {
         menu_rows(&menu.children, &mut vec![menu.title.clone()], &mut rows);
@@ -255,6 +256,9 @@ fn menu_rows(nodes: &[craft::menu::Node], path: &mut Vec<String>, rows: &mut Vec
                 });
                 if let Some(checked) = item.kind.checked() {
                     row["checked"] = json!(checked);
+                }
+                if let Some(tooltip) = &item.tooltip {
+                    row["tooltip"] = json!(tooltip);
                 }
                 // `null` and `{}` are both a command without parameters (`CommandRef`)
                 let has_params = match &item.command.params {
