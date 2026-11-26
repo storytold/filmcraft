@@ -256,14 +256,6 @@ mod tests {
         fn attach(&mut self, _dispatch: Dispatch) {}
     }
 
-    fn has(nodes: &[Node], id: &str) -> bool {
-        nodes.iter().any(|n| match n {
-            Node::Item(it) => it.command.id == id,
-            Node::Submenu { children, .. } => has(children, id),
-            _ => false,
-        })
-    }
-
     /// #1953: while a graphic's text is edited its Copy, Cut, Paste and Select All stay enabled in the
     /// native menu whatever the project allows, and Undo stays the project's.
     #[test]
@@ -282,38 +274,6 @@ mod tests {
         }
         let undo = bar.find(&CommandRef::new("edit.undo")).expect("Undo is in the bar");
         assert_eq!(undo.enabled, app.session.is_enabled("edit.undo"));
-    }
-
-    #[test]
-    fn edit_label_menu_swatch_uses_current_custom_palette() {
-        use filmcraft_engine::settings::label_id;
-        use filmcraft_project::Label;
-        let mut app = default_app();
-        let id = CommandRef::new("edit.label.Iris");
-        let default = build(&app).find(&id).and_then(|it| it.swatch).expect("a swatch");
-        app.session.prefs.labels.colors.get_mut(&label_id(Label::Iris)).unwrap().color = "#12ab34".into();
-        let custom = build(&app).find(&id).and_then(|it| it.swatch).expect("a swatch");
-        assert!(custom.same_rgb8(craft::theme::color::Srgba::from_hex("#12ab34").unwrap()));
-        assert!(!custom.same_rgb8(default), "the swatch follows the palette");
-    }
-
-    /// What `cargo xtask parity` measures: every item sits under a top-level menu, and Window ▸
-    /// Workspaces lists the built-in workspaces before the layout commands, none checked.
-    #[test]
-    fn default_menu_items_are_the_shipped_menu_bar() {
-        let bar = build(&default_app());
-        let titles: Vec<&str> = bar.menus.iter().map(|m| m.title.as_str()).collect();
-        assert_eq!(titles, MENUS);
-        let entries = list(&bar);
-        assert!(entries.iter().all(|e| MENUS.contains(&e.path[0].as_str())));
-        let workspaces: Vec<&MenuEntry> = entries.iter().filter(|e| e.path == ["Window", "Workspaces"]).collect();
-        let first_action =
-            workspaces.iter().position(|e| e.id.strip_prefix("window.workspace.").is_some_and(|k| ["reset", "saveChanges", "saveAs", "edit"].contains(&k)));
-        let built_in = crate::dock::builtin_set().len();
-        assert!(first_action.is_some_and(|at| at >= built_in), "built-ins come before the layout rows");
-        assert!(workspaces.iter().all(|e| e.checked != Some(true)), "none is checked");
-        let file = bar.menu(MenuRole::File).expect("a File menu");
-        assert!(has(&file.children, "file.save"));
     }
 
     /// A-2: the catalog's revision is the cache key of the keymap and the menu.

@@ -103,7 +103,10 @@ fn new_keys_work_in_the_app() {
     d.key("Cmd+Right");
     let rate = d.app().session.sequence_rate();
     assert_eq!(start_of(&mut d), start + rate.tick_of(1).0);
+    let history = d.exec("history.list", json!({}));
     d.key("Cmd+Z");
+    let (status, focused, undo_enabled) = (d.app().ui.status.clone(), d.app().ui.focused, d.app().session.is_enabled("edit.undo"));
+    eprintln!("DIAG new_keys_work_in_the_app: status {status:?} focused {focused:?} undo enabled {undo_enabled} history before {history}");
     assert_eq!(start_of(&mut d), start, "undo puts the clip back");
 
     // Shift+` maximizes the focused frame, again restores it
