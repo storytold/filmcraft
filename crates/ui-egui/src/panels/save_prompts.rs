@@ -43,9 +43,11 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
 
 /// Asks to save before opening `path`; `None` when nothing needs saving.
 #[allow(dead_code)] // P3(dialogs-w10): dg.A5
+// owed by dialogs-w10: dg.A5 (the pilot app batch reaches it; dialogs-w10 writes the behaviour)
 pub(crate) fn ask_before_open(app: &mut FilmcraftApp, ctx: &egui::Context, path: &str, edit_after_open: bool) -> Option<Result<Value, String>> {
-    let _ = (app, ctx, path, edit_after_open);
-    todo!("dg.A5")
+    let _ = (ctx, path, edit_after_open);
+    // Without the prompt, unsaved changes are kept: the open is refused instead of discarding them.
+    app.session.is_dirty().then(|| Err("the project has unsaved changes: save it first (the save prompt is not available yet)".into()))
 }
 
 /// Asks to save before quitting; true when the quit waits for the answer.
