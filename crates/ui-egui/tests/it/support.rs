@@ -50,7 +50,7 @@ pub fn diag_rerun_log(test: &'static str) {
                 return;
             }
             let text = record.args().to_string();
-            let tail: String = text.chars().rev().take(240).collect::<Vec<_>>().into_iter().rev().collect();
+            let tail: String = text.chars().rev().take(420).collect::<Vec<_>>().into_iter().rev().collect();
             eprintln!("DIAG {test}: rerun log tail: {tail}");
             if text.starts_with("a kept transcript changed") && traced < 2 {
                 DIAG_RERUN.with(|d| d.set((Some(test), traced + 1)));
