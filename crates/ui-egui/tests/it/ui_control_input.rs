@@ -151,26 +151,6 @@ fn drag_steps_above_limit_are_rejected() {
 /// the two-step least a smaller count is raised to.
 #[test]
 fn valid_drag_steps_preserve_defaults_endpoints_and_release() {
-    // DIAG: the framework's rerun log (`craft_ui::rerun`) names each pass that asks for a discard and the
-    // site that asked, for this test's thread only.
-    struct RerunLog;
-    impl log::Log for RerunLog {
-        fn enabled(&self, metadata: &log::Metadata) -> bool {
-            metadata.target() == "craft_ui::rerun" && std::thread::current().name().is_some_and(|name| name.contains("valid_drag_steps"))
-        }
-        fn log(&self, record: &log::Record) {
-            if self.enabled(record.metadata()) {
-                eprintln!("DIAG valid_drag_steps_preserve_defaults_endpoints_and_release: rerun log: {}", record.args());
-            }
-        }
-        fn flush(&self) {}
-    }
-    static RERUN_LOG: RerunLog = RerunLog;
-    if log::set_logger(&RERUN_LOG).is_ok() {
-        log::set_max_level(log::LevelFilter::Debug);
-    } else {
-        eprintln!("DIAG valid_drag_steps_preserve_defaults_endpoints_and_release: another logger is installed");
-    }
     let (from, to) = (pos2(300.0, 200.0), pos2(380.0, 240.0));
     let mut moved_through = Vec::new();
     for (steps, at_most) in [(None, 12), (Some(Value::Null), 12), (Some(json!(1)), 2)] {
@@ -187,15 +167,6 @@ fn valid_drag_steps_preserve_defaults_endpoints_and_release() {
         for _ in 0..60 {
             d.frames(1, false);
             seen.push(d.h.ctx.input(|input| (input.pointer.primary_pressed(), input.pointer.primary_released(), input.pointer.latest_pos())));
-            eprintln!(
-                "DIAG valid_drag_steps_preserve_defaults_endpoints_and_release: steps {steps:?} frame {} pass {} saw {:?} down {} idle {} passes {}",
-                d.h.ctx.cumulative_frame_nr(),
-                d.h.ctx.cumulative_pass_nr(),
-                seen.last(),
-                d.h.ctx.input(|input| input.pointer.primary_down()),
-                craft::ui::runtime::windows::WindowHost::of(&d.h.ctx).injected_idle(),
-                d.h.output().platform_output.num_completed_passes
-            );
             if let Ok(result) = reply.try_recv() {
                 assert_eq!(result["ok"], true, "{result}");
                 answered = true;
