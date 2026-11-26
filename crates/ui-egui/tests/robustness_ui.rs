@@ -167,11 +167,7 @@ fn a_ui_panic_shows_an_error_window_and_the_app_keeps_running() {
     d.ok("engine.execute", json!({"command": "playhead.set", "params": {"seconds": 2.0}}));
     assert!(prompt_listed(&d), "the prompt is listed");
     // the prompt is drawn from `ui_error`, not listed on the window's dialog host: answer its Continue
-    d.harness
-        .query_all_by_label("Continue")
-        .find(|node| node.accesskit_node().role() == egui::accesskit::Role::Button)
-        .expect("the prompt's Continue")
-        .click();
+    d.harness.query_all_by_label("Continue").find(|node| node.accesskit_node().role() == egui::accesskit::Role::Button).expect("the prompt's Continue").click();
     d.frames(3);
     assert!(d.harness.state().ui_error.is_none(), "Continue clears the error");
     assert!(!prompt_listed(&d), "and the prompt is gone");
