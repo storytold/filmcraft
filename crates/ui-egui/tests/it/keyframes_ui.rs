@@ -34,6 +34,12 @@ impl Driver {
         self.element_rect(id)
     }
     fn rect(&mut self, id: &str) -> [f64; 4] {
+        if self.find(id).is_none() {
+            let ids = self.ids("effectControls.motion");
+            let panel = self.element_rect("panel.EffectControls");
+            let name = std::thread::current().name().unwrap_or("").rsplit("::").next().unwrap_or("").to_string();
+            eprintln!("DIAG {name}: missing {id}; panel {panel:?}; motion ids {ids:?}; selection {:?}", self.harness.state().ui.keyframe_selection.len());
+        }
         self.find(id).unwrap_or_else(|| panic!("no element {id}"))
     }
     /// Scrolls Effect Controls with the wheel over its parameter list until element `id` sits in
