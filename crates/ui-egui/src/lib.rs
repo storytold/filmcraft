@@ -371,6 +371,10 @@ pub struct FilmcraftApp {
     /// The panel the app brought forward since the last dock pass (the last applied Activate): the
     /// next pass asks the dock area to focus it once, which raises its floating window.
     pub(crate) dock_focus: Option<PanelKind>,
+    /// The panel this pass asks the dock area to focus: `dock_focus` as the pass began. The
+    /// request belongs to the whole pass, and the shell can run its body more than once in a pass
+    /// (a measuring run before the real one), so every run passes it.
+    pub(crate) dock_focus_pass: Option<PanelKind>,
     /// Explicit automation mode: native widget input and native menu commands are excluded.
     pub(crate) control_input_only: bool,
     /// Set while a control-channel `engine.execute` runs: a command whose menu form opens a

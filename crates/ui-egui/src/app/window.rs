@@ -25,6 +25,7 @@ impl FilmcraftApp {
             self.ui.dock = layout.layout().clone();
         }
         self.dock_focus = None;
+        self.dock_focus_pass = None;
         self.ui.keys.maximized = None;
     }
 
