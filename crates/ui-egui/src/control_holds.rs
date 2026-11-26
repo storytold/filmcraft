@@ -82,17 +82,44 @@ pub struct CaptureHolds {
 }
 
 /// Applies one `ui.set` request's hold keys.
+// owed by audio-w12: au.A31 (the pilot app batch reaches it; audio-w12 writes the behaviour)
 pub fn set(app: &mut FilmcraftApp, p: &Value) -> Result<(), String> {
-    let _ = (app, p);
-    todo!("au.A31")
+    let _ = app;
+    // Nothing is held yet: a request with no hold key (or one that only clears) applies nothing,
+    // and one that asks for a hold is refused rather than reported as held.
+    const HOLD_KEYS: [&str; 18] = [
+        "meters",
+        "voiceover",
+        "ttsHold",
+        "colorPanel",
+        "holdPerf",
+        "speechAvailable",
+        "log",
+        "projectName",
+        "prefsSetError",
+        "aboutCredits",
+        "audio",
+        "recoveryCandidates",
+        "updater",
+        "playback",
+        "sourceWaveform",
+        "renderBar",
+        "program_playing",
+        "multicam_recording",
+    ];
+    match HOLD_KEYS.iter().find(|key| p.get(**key).is_some_and(|v| !v.is_null())) {
+        Some(key) => Err(format!("the `ui.set` hold key `{key}` is not available yet")),
+        None => Ok(()),
+    }
 }
 
 /// Serves `ui.pick {files | folder | save | cancel}`: answers the pending host pick once, and is
 /// an error with no pick pending.
 #[allow(dead_code)] // P3(audio-w12): au.A31
+// owed by audio-w12: au.A31 (the pilot app batch reaches it; audio-w12 writes the behaviour)
 pub(crate) fn pick(app: &mut FilmcraftApp, p: &Value) -> Result<Value, String> {
     let _ = (app, p);
-    todo!("au.A31")
+    Err("`ui.pick` is not available yet".into())
 }
 
 /// Holds the meters of `ui.set {meters}` (chosen in the app stub stage; writers confirm).
@@ -143,21 +170,23 @@ impl FilmcraftApp {
 
 /// Holds a stand-in `Job` in `app.session.jobs` through `ui.debug.job`; its `etaSeconds` goes
 /// through `Progress::hold_eta`. It panics no frame worker.
+// owed by audio-w12: pn.A6 (the pilot app batch reaches it; audio-w12 writes the behaviour)
 pub fn debug_job(app: &mut FilmcraftApp, p: &Value) -> Result<Value, String> {
     let _ = (app, p);
-    todo!("pn.A6")
+    Err("`ui.debug.job` is not available yet".into())
 }
 
 /// Panics the UI pass on purpose (`ui.debug.injectPanic`).
 #[allow(dead_code)] // P3(audio-w12): sh.A10
+// owed by audio-w12: sh.A10 (the pilot app batch reaches it; audio-w12 writes the behaviour)
 pub(crate) fn inject_panic(app: &mut FilmcraftApp) {
     let _ = app;
-    todo!("sh.A10")
 }
 
 /// Maps `ui.fileDrag {paths?, at?, phase}` onto the framework's held file hover.
 #[allow(dead_code)] // P3(audio-w12): sh.A10
+// owed by audio-w12: sh.A10 (the pilot app batch reaches it; audio-w12 writes the behaviour)
 pub(crate) fn file_drag(host: &WindowHost, viewport: ViewportId, p: &Value) -> Result<(), String> {
     let _ = (host, viewport, p);
-    todo!("sh.A10")
+    Err("`ui.fileDrag` is not available yet".into())
 }
