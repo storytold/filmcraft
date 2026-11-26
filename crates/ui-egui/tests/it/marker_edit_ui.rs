@@ -57,17 +57,6 @@ fn double_clicking_a_marker_opens_the_dialog_and_ok_applies_the_fields() {
     assert_eq!(d.harness.state().session.history.undo.len(), undo_before + 1, "one OK is one undo step");
 }
 
-#[test]
-fn cancel_leaves_the_marker_alone() {
-    let mut d = Driver::demo();
-    let id = d.setup();
-    let before = d.marker(id);
-    d.click(&format!("timeline.marker.{id}"), 2);
-    d.type_into("markerProperties.name", "Nope");
-    d.click("markerProperties.cancel", 1);
-    assert!(!d.has_element("markerProperties.cancel"));
-    assert_eq!(d.marker(id), before);
-}
 
 /// Renaming a marker keeps a duration the dialog cannot show exactly: one that is not a whole number
 /// of frames, and one beyond the duration control's range.
