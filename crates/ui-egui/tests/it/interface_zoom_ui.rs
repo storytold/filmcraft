@@ -34,6 +34,12 @@ fn ctrl_plus_does_what_ctrl_equals_does_and_the_interface_zoom_can_be_reset() {
     let zoom = d.harness.ctx.zoom_factor();
     let height = d.app().ui.timeline.video_track_h;
     d.press(egui::Key::Plus, egui::Modifiers::COMMAND);
+    let zoom_after = d.harness.ctx.zoom_factor();
+    let height_after = d.app().ui.timeline.video_track_h;
+    let status = d.app().ui.status.clone();
+    eprintln!(
+        "DIAG ctrl_plus_does_what_ctrl_equals_does_and_the_interface_zoom_can_be_reset: after Cmd+Plus zoom {zoom} -> {zoom_after} height {height} -> {height_after} status {status:?}"
+    );
     assert_eq!(d.harness.ctx.zoom_factor(), zoom, "the interface keeps its scale");
     assert!(d.app().ui.timeline.video_track_h > height, "Ctrl+Plus makes the video tracks taller, as Ctrl+= does");
 
