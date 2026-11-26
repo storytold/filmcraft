@@ -122,7 +122,6 @@ pub(super) fn track_line(tr: &Track, lane: &str, label: &str, end: Tick) -> Opti
 pub(crate) fn header_menu(app: &mut FilmcraftApp, ui: &mut Ui, track: TrackId, _anchor: Rect) {
     let Some((label, lanes)) = app.session.active_sequence().and_then(|seq| {
         let tr = seq.audio_tracks.iter().find(|t| t.id == track)?;
-        // PLAN: assumed `fn track_label(seq: &Sequence, track: TrackId) -> Option<String>` beside timeline-w9's model (`V<n>`/`A<n>`).
         Some((super::timeline::model::track_label(seq, track)?, lane_options(tr)))
     }) else {
         return;

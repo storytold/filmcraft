@@ -211,11 +211,9 @@ const LANGUAGE_IDS: [(&str, &str); 17] = [
     ("app.language.turkish", "tr"),
 ];
 
-
 pub fn panel_command_id(p: PanelKind) -> String {
     format!("window.panel.{}", p.id())
 }
-
 
 /// Explicit monitor parameters override keyboard focus.
 pub fn targets_source(app: &FilmcraftApp, params: &Value) -> bool {
@@ -281,11 +279,9 @@ pub(crate) fn catalog(app: &FilmcraftApp) -> Result<craft::ui::runtime::commands
             defs.push(CommandDef::new(CommandRef::new(id), tool.label(), Scope::app()).with_icon(tool.icon().name().to_owned()));
         }
     }
-    for c in crate::panels::media_browser::COMMANDS.iter() {
-        let c: &UiCommand = c;
-        // PLAN: assumed `media_browser::COMMANDS` is a `&[UiCommand]` (project-w7)
-        if known.insert(c.id.to_string()) {
-            defs.push(CommandDef::new(CommandRef::new(c.id), c.label, Scope::app()));
+    for &(id, label) in crate::panels::media_browser::COMMANDS {
+        if known.insert(id.to_string()) {
+            defs.push(CommandDef::new(CommandRef::new(id), label, Scope::app()));
         }
     }
     Ok(AppCatalog::new(defs, catalog_generation(app))?.typing_rule(TypingRule::PlainKeysWait))
@@ -323,8 +319,7 @@ pub(crate) fn state_of(app: &FilmcraftApp, id: &str) -> (bool, Option<bool>) {
     let enabled = match id {
         // the one source the Text panel's action, the menu and the control channel read (R-q286)
         "transcript.generate" => crate::panels::text::transcript::filmcraft_speech_available(app),
-        // PLAN: assumed `lumetri::graded_clip(app) -> Option<_>` (effects-w14)
-        "lumetri.exportCube" => crate::panels::lumetri::graded_clip(app).is_some(),
+        "lumetri.exportCube" => graded_clip(app).is_some(),
         "file.clearRecent" => !app.session.prefs.general.recent_projects.is_empty(),
         _ if id.starts_with("view.") => crate::panels::monitor_view::enabled(app, id),
         _ if filmcraft_engine::find_command(id).is_some() => app.session.is_enabled(id),
@@ -352,7 +347,6 @@ pub(crate) fn command_states(app: &FilmcraftApp) -> craft::ui::runtime::commands
         }
         states.set(CommandRef::new(id), state);
     }
-    // PLAN: assumed `media_browser::command_states(app, &mut CommandStates)` (project-w7)
     crate::panels::media_browser::command_states(app, &mut states);
     states
 }
@@ -380,7 +374,13 @@ fn saved_theme(id: &craft::theme::ThemeId, dark: bool) -> Option<&'static str> {
     crate::appearance::COLOR_THEMES.iter().map(|(_, saved, _)| *saved).find(|saved| crate::appearance::theme_for(saved) == (id.clone(), mode))
 }
 
-fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut params: Value, pasted: Option<craft::ui::runtime::commands::ClipContent>) -> Result<Value, String> {
+fn route(
+    app: &mut FilmcraftApp,
+    ctx: &egui::Context,
+    id: &str,
+    mut params: Value,
+    pasted: Option<craft::ui::runtime::commands::ClipContent>,
+) -> Result<Value, String> {
     // Select All / Deselect All act on the Project panel's items when it has focus (#168), only
     // what the shown bin lists (#456). Here and not in the key handling: on macOS the native menu
     // takes Cmd+A once Select All is enabled (a sequence is open) and sends the id here (#1752).
@@ -493,7 +493,6 @@ fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut params: Valu
         }
         return r;
     }
-    // PLAN: assumed `media_browser::route(app, ctx, id, &params) -> Option<Result<Value, String>>` (project-w7)
     if let Some(r) = crate::panels::media_browser::route(app, ctx, id, &params) {
         return r;
     }
@@ -875,7 +874,7 @@ fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut params: Valu
         }
     }
     if r.is_ok() && matches!(id, "playhead.start" | "playhead.end") {
-        crate::panels::timeline::reveal_playhead(app, ctx);
+        reveal_playhead(app, ctx);
     }
     let filled_clipboard = match id {
         "edit.copy" | "edit.cut" => r.is_ok(),
@@ -970,6 +969,23 @@ fn paste_clipboard_media(
 /// allocating it rather than only checking for integer overflow.
 const MAX_CLIPBOARD_IMAGE_BYTES: usize = 128 * 1024 * 1024;
 
+// PLAN: assumed `lumetri::graded_clip(app) -> Option<ClipId>` (effects-w14); no contract row or sheet names it
+/// A selected clip with an enabled Color Grading, which Export .cube… exports.
+fn graded_clip(app: &FilmcraftApp) -> Option<filmcraft_project::ClipId> {
+    let seq = app.session.active_sequence()?;
+    app.session.state.selection.iter().copied().find(|c| seq.find_item(*c).is_some_and(|(_, it)| it.effects.iter().any(|e| e.enabled && e.effect == "lumetri")))
+}
+
+/// Explicit navigation reveals the playhead even when its time has not changed (#1188), in the
+/// lane width the Timeline showed last frame.
+fn reveal_playhead(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    let Some(width) = app.tl.rows.first().map(|row| row.rect.right() - row.lane_left) else { return };
+    if let Some(start) = app.ui.timeline.time.scroll_to_reveal(app.session.playhead(), width) {
+        app.ui.timeline.time.start = start;
+        ctx.request_repaint();
+    }
+}
+
 /// The RGBA byte count of a `width` × `height` clipboard image, refused over the cap.
 fn rgba_len(width: usize, height: usize) -> Result<usize, String> {
     let len =
@@ -1031,7 +1047,6 @@ pub fn external_commands() -> Vec<filmcraft_engine::shortcuts::CommandInfo> {
     v
 }
 
-
 /// The user's colour for label `l` (Preferences ▸ Labels), else the built-in one.
 // owed by project-w4: menus::label_choice (with label_color); remove when its readers migrate
 pub fn label_color(labels: &filmcraft_engine::settings::LabelPrefs, l: filmcraft_project::Label) -> egui::Color32 {
@@ -1082,7 +1097,6 @@ fn paint_swatch(ui: &egui::Ui, row: egui::Rect, color: egui::Color32) {
     ui.painter().rect_stroke(rect, 2.0, egui::Stroke::new(1.0, ui.visuals().widgets.inactive.bg_stroke.color), egui::StrokeKind::Inside);
 }
 
-
 /// A row of a right-click menu with the menu bar's checkmark gutter, so it lines up with the
 /// checkable rows around it. `checked` is as in [`MenuItem::checked`]: `None` is a command,
 /// reported to accessibility as a plain button; `Some` is a checkable row, reported with its state
@@ -1099,7 +1113,6 @@ pub fn checked_entry(ui: &mut egui::Ui, label: &str, enabled: bool, checked: Opt
     }
     r
 }
-
 
 /// A menu tree entry for display / `ui.menu.list`.
 // owed by platform-w7, platform-w10: menus::MenuItem (HostHooks::menu_changed, apps/filmcraft/src/native_menu.rs); remove when its readers migrate

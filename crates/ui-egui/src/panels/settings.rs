@@ -20,17 +20,19 @@ use craft::host::{PickRequest, Picked};
 use craft::theme::{Mode, ModeChoice, Srgba, ThemeId};
 use craft::theme_store::SelectionChange;
 use craft::theme_store::ui::AppearancePage;
+use craft::ui::buttons::Button;
+use craft::ui::choice::Swatch;
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _};
+use craft::ui::display::Text;
 use craft::ui::patterns::form_dialogs::PathRow;
-use craft::ui::patterns::preferences::{GroupSpec, PageSpec, PrefValue, PreferencesDraft, PreferencesModel, PreferencesState, PreferencesWindow, RowKind, RowSpec};
+use craft::ui::patterns::preferences::{
+    GroupSpec, PageSpec, PrefValue, PreferencesDraft, PreferencesModel, PreferencesState, PreferencesWindow, RowKind, RowSpec,
+};
 use craft::ui::patterns::presets::{
     NamedPresetEvent, NamedPresetRow, NamedPresetStyle, PickerField, PresetExport, PresetFileRequest, PresetFiles, PresetPicker, PresetRow, PresetSource,
 };
 use craft::ui::runtime::open::{OpenRequest, request_open};
 use craft::ui::runtime::requests::ColorRequest;
-use craft::ui::buttons::Button;
-use craft::ui::choice::Swatch;
-use craft::ui::display::Text;
 // PLAN: assumed `craft::ui::menu::MenuItem` (ui-widgets `menu/item.rs`) is re-exported at this path.
 use craft::ui::menu::MenuItem;
 use craft::ui::runtime::env::Label as UiLabel;
@@ -441,8 +443,8 @@ impl<'a> SettingsModel<'a> {
             .collect();
         let source = PresetSource::listed(&rows);
         let name = tl!("Label Color Presets");
-        let picker = PresetPicker::new(UiLabel::from(name.to_string()), Bind::given(held), &source, Bind::bound(&mut self.draft.presets_state))
-            .field(PickerField::Name);
+        let picker =
+            PresetPicker::new(UiLabel::from(name.to_string()), Bind::given(held), &source, Bind::bound(&mut self.draft.presets_state)).field(PickerField::Name);
         let export_labels = labels.clone();
         // PLAN: the export bytes are empty: the file is written by `LabelPreset::export` once the pick answers.
         let files = PresetFiles::new("labelPresets", name, &["json"]).replace(false).reveal_folder(true).export(move |key: Option<&String>| {
@@ -496,7 +498,8 @@ impl<'a> SettingsModel<'a> {
             self.draft.message = tl!("the presets folder is not available in this session").to_string();
             return;
         };
-        let written = std::fs::create_dir_all(&dir).map_err(|e| e.to_string()).and_then(|()| settings::LabelPreset::export(&dir.join(format!("{name}.json")), labels));
+        let written =
+            std::fs::create_dir_all(&dir).map_err(|e| e.to_string()).and_then(|()| settings::LabelPreset::export(&dir.join(format!("{name}.json")), labels));
         self.draft.label_presets = None;
         self.draft.message = match written {
             Ok(_) => {
@@ -612,7 +615,10 @@ impl<'a> SettingsModel<'a> {
         match name {
             "memoryInfo" => {
                 let (used, budget) = self.app.frames.cache_usage();
-                text_line(ui, &tlf!("Decoded frames held for the monitors and thumbnails: {used} of {budget}.", used = mb(used as u64), budget = mb(budget as u64)));
+                text_line(
+                    ui,
+                    &tlf!("Decoded frames held for the monitors and thumbnails: {used} of {budget}.", used = mb(used as u64), budget = mb(budget as u64)),
+                );
                 text_line(ui, tl!("FilmCraft keeps the rest of the RAM free for other applications."));
             }
             "mediaCacheInfo" => {
@@ -741,9 +747,7 @@ impl PreferencesModel for SettingsModel<'_> {
     }
 
     fn nested(&mut self, ui: &mut Ui) {
-        // PLAN: assumed `widgets::color_picker::show_dialog(app, ui, &mut Option<ColorRequest>) -> Option<(String, Srgba)>`
-        // (widgets-w6, wd.A26): draws the open colour dialog and returns its answer on the pass it arrives.
-        if let Some((key, color)) = crate::widgets::color_picker::show_dialog(self.app, ui, &mut self.draft.picking) {
+        if let Some((key, color)) = show_color_dialog(self.app, ui, &mut self.draft.picking) {
             self.set_color(&key, color);
         }
     }
@@ -780,6 +784,15 @@ impl PreferencesDraft for SettingsModel<'_> {
     fn cancel(&mut self) {
         self.draft.selection = SelectionChange::default();
     }
+}
+
+// PLAN: assumed `widgets::color_picker::show_dialog(app, ui, &mut Option<ColorRequest>) -> Option<(String, Srgba)>` (widgets-w6, wd.A26):
+// draws the open colour dialog and returns its answer on the pass it arrives; no contract row names it. Until it is
+// written a request is withdrawn unanswered, so the window does not wait on a dialog that never shows.
+fn show_color_dialog(app: &mut FilmcraftApp, ui: &mut Ui, picking: &mut Option<ColorRequest>) -> Option<(String, Srgba)> {
+    let _ = (app, ui);
+    picking.take();
+    None
 }
 
 /// Draw the window; returns whether it stays open.

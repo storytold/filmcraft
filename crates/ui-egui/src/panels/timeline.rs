@@ -5,12 +5,12 @@
 
 use std::sync::{Arc, Mutex};
 
+use craft::behavior::columns::ColumnWidth;
 use craft::timeline::FollowMode;
 use craft::timeline::ui::LabelPalette;
 use craft::timeline::ui::ruler::SplitMarks as UiSplitMarks;
 use craft::timeline::ui::view::WheelScroll;
 use craft::timeline::ui::{Timeline, TimelineTool};
-use craft::behavior::columns::ColumnWidth;
 use egui::Rect;
 use filmcraft_project::{ItemId, Label};
 
@@ -24,7 +24,7 @@ mod edits;
 mod empty;
 pub(super) mod lines;
 mod menus;
-mod model;
+pub(super) mod model;
 mod preview;
 mod probe;
 mod toolbar;

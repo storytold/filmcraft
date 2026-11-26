@@ -1,5 +1,4 @@
 //! Marker editing and project palette creation are separate, undoable operations.
-use super::labels;
 use crate::FilmcraftApp;
 use craft::timeline::interchange::MarkerKind as DialogKind;
 use craft::timeline::ui::{MarkerDialog, MarkerDialogAction, MarkerDraft, MarkerFields};
@@ -97,6 +96,18 @@ fn kind_from_dialog(kind: DialogKind) -> MarkerKind {
     }
 }
 
+// PLAN: assumed `labels::marker_color(Label) -> MarkerColor` beside `labels::rgba` (project-w4); no contract row names it
+/// The dialog's marker colour of `label`: its index in `Label::ALL`.
+fn marker_color(label: Label) -> craft::timeline::MarkerColor {
+    craft::timeline::MarkerColor(Label::ALL.iter().position(|l| *l == label).and_then(|i| u8::try_from(i).ok()).unwrap_or(0))
+}
+
+// PLAN: assumed `labels::label_of(MarkerColor) -> Option<Label>` beside `labels::rgba` (project-w4); no contract row names it
+/// The label at `color`'s index in `Label::ALL`, `None` past its end.
+fn label_of(color: craft::timeline::MarkerColor) -> Option<Label> {
+    Label::ALL.get(usize::from(color.0)).copied()
+}
+
 fn draft_of(marker: &Marker) -> MarkerDraft {
     // `MarkerDraft` is `#[non_exhaustive]`, so it is built from its default.
     let mut draft = MarkerDraft::default();
@@ -104,8 +115,7 @@ fn draft_of(marker: &Marker) -> MarkerDraft {
     draft.comment = marker.comment.clone();
     draft.start = marker.start;
     draft.duration = marker.duration;
-    // PLAN: assumed `labels::marker_color(Label) -> MarkerColor` and `labels::label_of(MarkerColor) -> Option<Label>` beside `labels::rgba` (project-w4)
-    draft.color = labels::marker_color(marker.color);
+    draft.color = marker_color(marker.color);
     draft.author = marker.author.clone();
     draft.kind = kind_to_dialog(marker.kind);
     draft.url = marker.url.clone();
@@ -135,7 +145,7 @@ fn open_with(app: &mut FilmcraftApp, ctx: &egui::Context, marker: &Marker, owner
         duration: marker.duration,
         name: marker.name.clone(),
         comment: marker.comment.clone(),
-        color: labels::marker_color(marker.color),
+        color: marker_color(marker.color),
         custom: marker.custom_color.map(|c| c.0),
     };
     let mut dialog = MarkerDialog::new(&shown, format)
@@ -250,7 +260,7 @@ pub(crate) fn open_color(app: &mut FilmcraftApp, ctx: &egui::Context) {
 fn save(app: &mut FilmcraftApp, held: &Held, draft: &MarkerDraft) -> Result<(), String> {
     let params = edit_params(app, held, draft)?;
     let original = &held.original;
-    let color = labels::label_of(draft.color).unwrap_or(original.color);
+    let color = label_of(draft.color).unwrap_or(original.color);
     let changed = draft.name != original.name
         || draft.author != original.author
         || draft.comment != original.comment
@@ -290,7 +300,7 @@ fn edit_params(app: &FilmcraftApp, held: &Held, draft: &MarkerDraft) -> Result<s
     }
     p["color"] = json!(match draft.custom {
         Some(rgb) => HexColor(rgb).hex(),
-        None => labels::label_of(draft.color).unwrap_or(original.color).name().to_string(),
+        None => label_of(draft.color).unwrap_or(original.color).name().to_string(),
     });
     // Only edited times are sent, so imported subframe positions and out-of-range durations survive a rename.
     if draft.start != original.start {

@@ -11,6 +11,13 @@ fn picked_paths(picked: &Picked) -> Vec<String> {
     }
 }
 
+// PLAN: assumed `filmcraft_engine::export_bytes(&Session, id: &str, params: &Value) -> Result<Vec<u8>, String>`, the content the path-taking export command writes; no contract row or sheet names it
+/// The content the export command `id` writes to its `path`.
+fn export_bytes(session: &filmcraft_engine::Session, id: &str, params: &Value) -> Result<Vec<u8>, String> {
+    let _ = (session, params);
+    Err(format!("{id}: exporting through the save panel is not available yet; run the command with a `path`"))
+}
+
 /// A continuation's result: an error goes to the status line, a value is dropped.
 fn report(app: &mut FilmcraftApp, result: Result<Value, String>) {
     if let Err(e) = result {
@@ -114,7 +121,7 @@ impl FilmcraftApp {
                 let ctx = ctx.clone();
                 self.pick(request, move |app, picked| {
                     let Some(path) = picked_paths(&picked).into_iter().next() else { return };
-                    let r = match panels::dialogs::ask_before_open(app, &ctx, &path, false) {
+                    let r = match panels::save_prompts::ask_before_open(app, &ctx, &path, false) {
                         Some(asked) => asked,
                         None => app.session.execute("file.open", json!({"path": path})).map_err(|e| e.to_string()),
                     };
@@ -154,9 +161,11 @@ impl FilmcraftApp {
         };
         let stem: String = stem.chars().map(|c| if matches!(c, '/' | '\\') || c.is_control() { '-' } else { c }).collect();
         let stem = if stem.trim().is_empty() { "Untitled".to_string() } else { stem };
-        // PLAN: assumed `filmcraft_engine::export_bytes(&Session, id: &str, params: &Value) -> Result<Vec<u8>, String>`, the content the path-taking export command writes (its owner adds it, shell-w10 ruling)
-        let bytes = filmcraft_engine::export_bytes(&self.session, id, params)?;
-        let request = PickRequest::save("export").filter(crate::i18n::I18N.t(crate::i18n::lang(), filter), &[ext]).file_name(format!("{stem}.{ext}")).suggested_extension(ext);
+        let bytes = export_bytes(&self.session, id, params)?;
+        let request = PickRequest::save("export")
+            .filter(crate::i18n::I18N.t(crate::i18n::lang(), filter), &[ext])
+            .file_name(format!("{stem}.{ext}"))
+            .suggested_extension(ext);
         self.save_bytes(request, bytes, move |app, picked| {
             let path = match picked {
                 Picked::Saved { path, .. } => path.to_string_lossy().into_owned(),

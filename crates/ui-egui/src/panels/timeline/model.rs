@@ -15,6 +15,24 @@ use crate::FilmcraftApp;
 use crate::panels::labels;
 use crate::panels::voiceover::{self, TrackActionData};
 
+// PLAN: assumed `labels::marker_color(Label) -> MarkerColor` beside `labels::rgba` (project-w4); no contract row names it
+/// The framework's marker colour of `label`: its index in `Label::ALL`.
+fn marker_color(label: filmcraft_project::Label) -> ct::MarkerColor {
+    ct::MarkerColor(filmcraft_project::Label::ALL.iter().position(|l| *l == label).and_then(|i| u8::try_from(i).ok()).unwrap_or(0))
+}
+
+/// The track action of an audio track's header that opens its keyframes menu.
+pub(super) const KEYFRAMES: ct::ActionId = ct::ActionId::new("keyframes");
+
+/// The name the header of `track` shows: `V<n>` for a video track, `A<n>` for an audio track,
+/// counted from 1; `None` for a track the sequence has not.
+pub(crate) fn track_label(seq: &Sequence, track: TrackId) -> Option<String> {
+    if let Some(i) = seq.video_tracks.iter().position(|t| t.id == track) {
+        return Some(format!("V{}", i + 1));
+    }
+    seq.audio_tracks.iter().position(|t| t.id == track).map(|i| format!("A{}", i + 1))
+}
+
 /// How far a transition end or a cut is probed to find the range it may move in.
 const FAR: Tick = Tick(TICKS_PER_SECOND * 360_000);
 
@@ -42,7 +60,6 @@ pub(super) struct Storage {
     audio_dest: Option<TrackId>,
 }
 
-
 fn byte(v: f32) -> u8 {
     (v.clamp(0.0, 1.0) * 255.0).round() as u8
 }
@@ -64,8 +81,7 @@ impl Storage {
                     duration: m.duration,
                     name: m.name.clone(),
                     comment: m.comment.clone(),
-                    // PLAN: assumed `labels::marker_color(Label) -> ct::MarkerColor` beside `labels::rgba` (project-w4)
-                    color: labels::marker_color(m.color),
+                    color: marker_color(m.color),
                     custom: Some([byte(c.r), byte(c.g), byte(c.b)]),
                 }
             })
@@ -73,7 +89,13 @@ impl Storage {
         let named = |tr: &Track, name: &str| (!tr.name.is_empty() && tr.name != name).then(|| tr.name.clone());
         let mut rows = Vec::new();
         for (i, tr) in seq.caption_tracks.iter().enumerate() {
-            rows.push(Row { id: ct::TrackId(tr.id.0), kind: CKind::Caption, name: format!("C{}", i + 1), detail: Some(format!("{} · {}", tr.name, tr.format.label())), voiceover: None });
+            rows.push(Row {
+                id: ct::TrackId(tr.id.0),
+                kind: CKind::Caption,
+                name: format!("C{}", i + 1),
+                detail: Some(format!("{} · {}", tr.name, tr.format.label())),
+                voiceover: None,
+            });
         }
         for (i, tr) in seq.video_tracks.iter().enumerate().rev() {
             let name = format!("V{}", i + 1);
@@ -81,13 +103,7 @@ impl Storage {
         }
         for (i, tr) in seq.audio_tracks.iter().enumerate() {
             let name = format!("A{}", i + 1);
-            rows.push(Row {
-                id: ct::TrackId(tr.id.0),
-                kind: CKind::Audio,
-                detail: named(tr, &name),
-                name,
-                voiceover: voiceover::track_action(app, tr.id),
-            });
+            rows.push(Row { id: ct::TrackId(tr.id.0), kind: CKind::Audio, detail: named(tr, &name), name, voiceover: voiceover::track_action(app, tr.id) });
         }
         let lanes = &app.ui.timeline.track_lanes;
         let track_lines: HashMap<u64, LineData> = lanes.keys().filter_map(|k| track_line(app, TrackId(*k)).map(|l| (*k, l))).collect();
@@ -146,10 +162,7 @@ impl<'a> SequenceModel<'a> {
                 let mut v = Vec::new();
                 if row.kind == CKind::Audio {
                     v.extend(row.voiceover.as_ref().map(|d| d.action()));
-                    v.push(
-                        ct::TrackAction::new(ct::ActionId::new("keyframes"), "Keyframe", &storage.keyframes_label)
-                            .on(tv.track_lanes.contains_key(&row.id.0)),
-                    );
+                    v.push(ct::TrackAction::new(KEYFRAMES, "Keyframe", &storage.keyframes_label).on(tv.track_lanes.contains_key(&row.id.0)));
                 }
                 v
             })
@@ -191,7 +204,7 @@ impl<'a> SequenceModel<'a> {
             track,
             range,
             name: &shown.name,
-            label: Some(labels::marker_color(shown.label)),
+            label: Some(marker_color(shown.label)),
             enabled: shown.enabled,
             source: self.media_span(shown, start),
         })
@@ -283,7 +296,7 @@ impl ct::TimelineModel for SequenceModel<'_> {
                         name: &row.name,
                         height: Some(if video { tv.video_track_h } else { tv.audio_track_h }),
                         depth: 0,
-                        label: tr.label.map(labels::marker_color),
+                        label: tr.label.map(marker_color),
                         locked: Some(tr.locked),
                         targeted: Some(self.storage.targeted.contains(&pid)),
                         sync_lock: Some(tr.sync_lock),
@@ -437,9 +450,7 @@ impl ct::TimelineModel for SequenceModel<'_> {
             ClipEdit::Move { clips, track_delta, .. } => {
                 let ids: Vec<ClipId> = clips.iter().map(|c| ClipId(c.0)).collect();
                 let all = filmcraft_engine::commands::with_links(&self.app.session, &ids);
-                let dest_locked = |c: &ClipId| {
-                    self.seq.find_item(*c).and_then(|(t, _)| shift_track(self.seq, t, *track_delta)).is_some_and(locked)
-                };
+                let dest_locked = |c: &ClipId| self.seq.find_item(*c).and_then(|(t, _)| shift_track(self.seq, t, *track_delta)).is_some_and(locked);
                 !all.iter().any(|c| home_locked(*c)) && !ids.iter().any(dest_locked)
             }
             ClipEdit::Trim { clip, linked, .. } => {

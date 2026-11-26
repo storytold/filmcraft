@@ -78,7 +78,6 @@ pub(crate) fn track_line(app: &FilmcraftApp, track: TrackId) -> Option<LineData>
     let seq = app.session.active_sequence()?;
     let lane = app.ui.timeline.track_lanes.get(&track.0)?;
     let tr = seq.audio_tracks.iter().find(|t| t.id == track)?;
-    // PLAN: assumed `fn track_label(seq: &Sequence, track: TrackId) -> Option<String>` beside timeline-w9's model (`V<n>`/`A<n>`).
     let label = super::model::track_label(seq, track)?;
     timeline_automation::track_line(tr, lane, &label, seq.duration())
 }

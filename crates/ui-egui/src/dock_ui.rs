@@ -8,7 +8,6 @@
 
 use std::sync::Arc;
 
-use craft::ui::tabs::DocumentTabsEvent;
 use craft::behavior::DockSide;
 use craft::behavior::dock::{Action, Layout, Node, Permissions};
 use craft::host::target::WindowKind;
@@ -20,12 +19,16 @@ use craft::ui::docking::{
 use craft::ui::menu::PanelRow;
 use craft::ui::patterns::dock::DockArea;
 use craft::ui::runtime::windows::ResizeEdge;
+use craft::ui::tabs::DocumentTabsEvent;
 use egui::{Rect, Sense};
 use filmcraft_project::BinId;
 use serde_json::{Value, json};
 
 use crate::dock::{self, LayoutExt as _, PanelKind};
 use crate::{FilmcraftApp, panels};
+
+/// The label of the main window's dock area.
+pub(crate) const DOCK_KEY: &str = "Panels";
 
 /// `a`/`b` per split level from the root, as in `dock.gutter.<path>`.
 fn path_id(path: &[bool]) -> String {
@@ -341,7 +344,7 @@ impl FilmcraftApp {
         // One request per bring-forward: a later pass does not take the stacking back.
         let focus = self.dock_focus.take();
         let mut panels = FilmPanels { app: self, open, active, seq_events: Vec::new() };
-        let mut area = DockArea::new("Panels", Bind::given(workspace), &specs, &mut panels, config);
+        let mut area = DockArea::new(DOCK_KEY, Bind::given(workspace), &specs, &mut panels, config);
         if let Some(panel) = maximized {
             area = area.maximized(panel);
         }
@@ -499,11 +502,7 @@ impl DockPanels<PanelKind> for FilmPanels<'_> {
 
     /// The sequence tabs take at most two thirds of the line, so the group's own tabs keep some.
     fn header_place(&self, panels: &[PanelKind], active: usize) -> HeaderPlace {
-        if panels.get(active) == Some(&PanelKind::Timeline) && !self.open.is_empty() {
-            HeaderPlace::End { share: 2.0 / 3.0 }
-        } else {
-            HeaderPlace::Start
-        }
+        if panels.get(active) == Some(&PanelKind::Timeline) && !self.open.is_empty() { HeaderPlace::End { share: 2.0 / 3.0 } } else { HeaderPlace::Start }
     }
 
     fn source_key(&self, source: &SourceKind<PanelKind>) -> Option<Arc<str>> {
