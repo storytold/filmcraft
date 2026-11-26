@@ -19,9 +19,10 @@ pub(crate) fn windows(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
 
 /// Open the Audio Gain dialog.
 #[allow(dead_code)] // P3(dialogs-w3): dg.A4
+// owed by dialogs-w3: dg.A4 (the pilot app batch reaches it; dialogs-w3 writes the behaviour)
 pub(crate) fn open_audio_gain(app: &mut FilmcraftApp, ctx: &egui::Context) -> Result<serde_json::Value, String> {
     let _ = (app, ctx);
-    todo!("dg.A4")
+    Err("the Audio Gain dialog is not available yet".into())
 }
 
 pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {

@@ -5,9 +5,9 @@
 use crate::FilmcraftApp;
 
 /// Offer the recovered projects, `remaining` of them still to ask about.
+// owed by dialogs-w3: dg.A4 (the pilot app batch reaches it; dialogs-w3 writes the behaviour)
 pub(crate) fn offer(app: &mut FilmcraftApp, ctx: &egui::Context, remaining: usize) {
     let _ = (app, ctx, remaining);
-    todo!("dg.A4")
 }
 
 /// Every frame: take the offer's answer.
