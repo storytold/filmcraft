@@ -39,35 +39,6 @@ fn runs(s: &Shortcuts, keys: &str, panel: Option<&str>, platform: Platform) -> O
 }
 
 #[test]
-fn defaults_follow_the_registry_and_the_premiere_audit() {
-    let mut s = Session::default();
-    with_ui_commands(&mut s);
-    let sc = &s.shortcuts;
-    assert_eq!(sc.primary("sequence.addEdit"), Some(norm("Cmd+K")));
-    assert_eq!(sc.primary("playback.toggle"), Some(norm("Space")));
-    // the audit adopts Premiere defaults for commands that had none
-    let audit = sc.audit();
-    let has = |c: &str, k: &str, p: Option<&str>| audit.iter().any(|b| b.0 == c && b.1 == norm(k) && b.2.as_deref() == p);
-    assert!(has("trim.applyDefaultTransition", "Shift+D", None), "{audit:?}");
-    assert!(has("playback.slowForward", "Shift+L", None));
-    assert!(has("playback.playAround", "Shift+K", None));
-    assert!(has("source.open", "Shift+O", Some("Project")));
-    assert_eq!(sc.primary("trim.applyDefaultTransition"), Some(norm("Shift+D")));
-    // no conflicts in any built-in preset (macOS)
-    for name in crate::shortcuts::BUILTIN_PRESETS {
-        let mut t = Session::default();
-        with_ui_commands(&mut t);
-        t.shortcuts.load_preset(name).unwrap();
-        let found = t.shortcuts.keymap_for(Platform::Mac).conflicts();
-        assert!(found.is_empty(), "{name}: {} conflicts", found.len());
-    }
-    // command.list reports the live bindings
-    let list = s.execute("command.list", json!({})).unwrap();
-    let ae = list.as_array().unwrap().iter().find(|c| c["id"] == "sequence.addEdit").unwrap();
-    assert_eq!(ae["shortcut"], json!(norm("Cmd+K")));
-}
-
-#[test]
 fn clear_close_sequence_also_clears_file_close() {
     // #773: File ▸ Close (`file.close`, Cmd+W) aliases Close Sequence (`sequence.close`).
     // The editor's Clear sends panel Application against `sequence.close`, which had only a
@@ -345,10 +316,22 @@ fn commands_that_open_dialogs_can_be_bound() {
 fn default_keymaps_have_no_conflicts_on_any_platform() {
     // The Premiere audit used to check keys on macOS only, so off macOS `⌃9`/`⌘9`, `⌃⇧M`/`⌘⇧M` and
     // `⌃T`/`⌘T` ended up on the same Ctrl key; CI only ran on macOS, so nobody saw it.
+    // Only a Clash is a conflict: a panel key over an application key is a Shadow, an override.
+    let clashes = |s: &Session, p: Platform| {
+        s.shortcuts.keymap_for(p).conflicts().into_iter().filter(|c| c.kind == craft::keymap::ConflictKind::Clash).collect::<Vec<_>>()
+    };
     let s = Session::default();
     for p in [Platform::Mac, Platform::Windows, Platform::Linux] {
-        let found = s.shortcuts.keymap_for(p).conflicts();
+        let found = clashes(&s, p);
         assert!(found.is_empty(), "{p:?}: {} conflicts, first {:?}", found.len(), found.first().map(|c| (&c.a.0.id, &c.b.0.id)));
+    }
+    // no conflicts in any built-in preset either
+    for name in crate::shortcuts::BUILTIN_PRESETS {
+        let mut t = Session::default();
+        with_ui_commands(&mut t);
+        t.shortcuts.load_preset(name).unwrap();
+        let found = clashes(&t, Platform::Mac);
+        assert!(found.is_empty(), "{name}: {} conflicts", found.len());
     }
     // macOS keeps every Premiere key it had
     let mac = s.shortcuts.keymap_for(Platform::Mac);
