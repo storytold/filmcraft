@@ -90,8 +90,16 @@ fn a_fallback_note_from_the_audio_device_reaches_the_status_bar() {
     h.step();
     assert_eq!(h.state_mut().ui.status, note, "the note surfaces on the first frame (apply_prefs)");
     h.state_mut().play(1.0);
+    crate::support::diag_rerun_log("a_fallback_note_from_the_audio_device_reaches_the_status_bar");
     for _ in 0..16 {
         h.step();
+        eprintln!(
+            "DIAG a_fallback_note_from_the_audio_device_reaches_the_status_bar: frame {} passes {} time {:.2} status {:?}",
+            h.ctx.cumulative_frame_nr(),
+            h.output().platform_output.num_completed_passes,
+            h.ctx.input(|input| input.time),
+            h.state().ui.status
+        );
     }
     assert_eq!(h.state_mut().ui.status, note, "the note survives while playback runs");
 }
