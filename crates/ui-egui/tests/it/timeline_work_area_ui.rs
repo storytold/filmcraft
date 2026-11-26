@@ -14,7 +14,7 @@ impl Driver {
     fn demo() -> Self {
         let session = demo_session();
         let (tx, rx) = channel();
-        let app = FilmcraftApp::new(session).with_control(rx);
+        let app = FilmcraftApp::new(session, &egui::Context::default()).with_control(rx);
         // 60 frames a second: the two clicks of a double-click are one frame apart each, well
         // inside egui's 0.3 s
         let harness = build(builder().with_step_dt(1.0 / 60.0), app);

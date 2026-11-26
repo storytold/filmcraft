@@ -113,7 +113,7 @@ fn menu_labels(bar: &MenuBar) -> Vec<String> {
 /// Every string the interface translates: the menu bar's labels (built in English), `tl!`/`tlf!`
 /// literals, and names translated through `I18N.t`. Call it holding [`English`].
 fn interface_strings() -> Vec<String> {
-    let app = crate::FilmcraftApp::new(filmcraft_engine::Session::default());
+    let app = crate::FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default());
     let mut out = Vec::new();
     for label in menu_labels(&crate::menu_model::build(&app)) {
         push(&mut out, &label);
@@ -415,7 +415,7 @@ fn dynamic_names() -> Vec<String> {
         push(&mut out, &p.description);
     }
     // every command (Keyboard Shortcuts dialog, History panel) and the shortcut contexts
-    let app = crate::FilmcraftApp::new(filmcraft_engine::Session::default());
+    let app = crate::FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default());
     for c in app.session.shortcuts.commands() {
         push(&mut out, &c.label);
         push(&mut out, &c.category);

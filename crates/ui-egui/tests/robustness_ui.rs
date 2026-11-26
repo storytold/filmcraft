@@ -177,7 +177,7 @@ fn tiny_windows_and_squeezed_panels_do_not_panic() {
     craft::platform::logs::crash::install("FilmCraft", env!("CARGO_PKG_VERSION"), None);
     for (w, h) in [(120.0, 80.0), (300.0, 200.0), (60.0, 40.0), (900.0, 560.0)] {
         let session = demo_session();
-        let app = FilmcraftApp::new(session);
+        let app = FilmcraftApp::new(session, &egui::Context::default());
         let mut harness = Harness::builder().with_size(egui::vec2(w, h)).with_max_steps(10_000).build_eframe(move |cc| {
             filmcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
             app

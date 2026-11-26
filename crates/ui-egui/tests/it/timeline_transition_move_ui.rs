@@ -51,7 +51,7 @@ pub(super) fn harness(single: bool) -> Harness<'static, FilmcraftApp> {
     let seq = s.active_sequence().unwrap().clone();
     let clip = seq.video_tracks[0].items[if single { 0 } else { 1 }].id;
     s.execute("effects.apply", json!({"effect": "cross_dissolve", "clip": clip.0, "edge": "in"})).unwrap();
-    zoomed(FilmcraftApp::new(s))
+    zoomed(FilmcraftApp::new(s, &egui::Context::default()))
 }
 
 /// XYZ with a cut transition on each cut: X↔Y and Y↔Z.
@@ -67,7 +67,7 @@ fn harness_xyz() -> Harness<'static, FilmcraftApp> {
     for clip in [y, z] {
         s.execute("effects.apply", json!({"effect": "cross_dissolve", "clip": clip.0, "edge": "in"})).unwrap();
     }
-    zoomed(FilmcraftApp::new(s))
+    zoomed(FilmcraftApp::new(s, &egui::Context::default()))
 }
 
 /// A drag preview that keeps a transition's offset to its clip (it follows, not lags), and a drop

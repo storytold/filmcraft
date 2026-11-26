@@ -79,7 +79,7 @@ mod tests {
         let mut session = filmcraft_engine::Session::default();
         session.execute("file.openDemoProject", json!({})).unwrap();
         let clip = session.active_sequence().unwrap().video_tracks[0].items[0].id.0;
-        (FilmcraftApp::new(session), clip)
+        (FilmcraftApp::new(session, &egui::Context::default()), clip)
     }
 
     fn opacity(app: &FilmcraftApp, clip: u64) -> f64 {

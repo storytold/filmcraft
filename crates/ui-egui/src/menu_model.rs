@@ -59,7 +59,7 @@ pub fn list(bar: &MenuBar) -> Vec<MenuEntry> {
 
 /// The menu bar of a default app, as the shipped menu: English, default preferences.
 pub fn shipped() -> Vec<MenuEntry> {
-    let app = FilmcraftApp::new(filmcraft_engine::Session::default());
+    let app = FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default());
     list(&build(&app))
 }
 
@@ -230,7 +230,7 @@ mod tests {
     use super::*;
 
     fn default_app() -> FilmcraftApp {
-        FilmcraftApp::new(filmcraft_engine::Session::default())
+        FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default())
     }
 
     /// A native backend that keeps the last bar it was synced with.

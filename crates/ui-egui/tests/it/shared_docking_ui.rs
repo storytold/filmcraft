@@ -79,7 +79,7 @@ fn builtin_and_legacy_workspace_shapes_roundtrip_and_save_floating() {
     std::fs::create_dir_all(&dir).unwrap();
     let mut session = Session::default();
     session.prefs_path = Some(dir.join("preferences.json"));
-    let mut app = FilmcraftApp::new(session);
+    let mut app = FilmcraftApp::new(session, &egui::Context::default());
     let ctx = context();
     app.ui.dock = layout();
     menus::invoke(&mut app, &ctx, "window.floatPanel", json!({"panel": "Info", "rect": [45, 65, 420, 320]})).unwrap();
@@ -92,7 +92,7 @@ fn builtin_and_legacy_workspace_shapes_roundtrip_and_save_floating() {
     assert_eq!(prefs.saved[0].floating[0]["panels"], json!(["Info"]));
     let mut restarted_session = Session::default();
     restarted_session.prefs_path = Some(dir.join("preferences.json"));
-    let restarted = FilmcraftApp::new(restarted_session);
+    let restarted = FilmcraftApp::new(restarted_session, &egui::Context::default());
     let mut h = harness(vec2(1200.0, 760.0), restarted);
     for _ in 0..4 {
         step(&mut h);
@@ -168,7 +168,7 @@ fn click(h: &mut Harness<'_, FilmcraftApp>, id: &str) {
 }
 #[test]
 fn dock_panel_without_anchor_docks_along_a_workspace_edge() {
-    let mut app = FilmcraftApp::new(Session::default());
+    let mut app = FilmcraftApp::new(Session::default(), &egui::Context::default());
     app.ui.dock = layout();
     let ctx = context();
     menus::invoke(&mut app, &ctx, "window.dockPanel", json!({"panel": "Program", "zone": "bottom"})).unwrap();
@@ -208,7 +208,7 @@ fn tabs_containing(layout: &Layout, panel: PanelKind) -> Vec<PanelKind> {
 
 #[test]
 fn docking_commands_reject_bad_geometry_and_targets_without_partial_changes() {
-    let mut app = FilmcraftApp::new(Session::default());
+    let mut app = FilmcraftApp::new(Session::default(), &egui::Context::default());
     app.ui.dock = layout();
     let ctx = context();
     let before = app.ui.dock.clone();
@@ -231,7 +231,7 @@ fn docking_commands_reject_bad_geometry_and_targets_without_partial_changes() {
 
 #[test]
 fn catalog_docking_action_supports_resize_reorder_and_floating_geometry() {
-    let mut app = FilmcraftApp::new(Session::default());
+    let mut app = FilmcraftApp::new(Session::default(), &egui::Context::default());
     app.ui.dock = root(split(false, SplitSize::FixedFirst(300.0), tabs(&[PanelKind::Project, PanelKind::Info], 1), tabs(&[PanelKind::Program], 0)));
     let ctx = context();
     for action in [
@@ -315,7 +315,7 @@ fn narration_selection_reveals_covered_floating_tts_once_without_editing_the_pro
     };
     std::sync::Arc::make_mut(&mut session.project).narrations.insert(clip.item, narration.clone());
     let project = session.project.clone();
-    let mut app = FilmcraftApp::new(session);
+    let mut app = FilmcraftApp::new(session, &egui::Context::default());
     app.show_panel(PanelKind::TextToSpeech);
     let mut h = harness(vec2(1200.0, 760.0), app);
     for _ in 0..4 {
@@ -402,7 +402,7 @@ fn bring_info_forward(h: &mut Harness<'_, FilmcraftApp>) {
 /// it now floats again where it was. Closed while docked, it opens docked as before.
 #[test]
 fn a_panel_closed_while_floating_reopens_floating_where_it_was() {
-    let mut app = FilmcraftApp::new(Session::default());
+    let mut app = FilmcraftApp::new(Session::default(), &egui::Context::default());
     let ctx = context();
     menus::invoke(&mut app, &ctx, "window.floatPanel", json!({"panel": "Info", "rect": [45, 65, 420, 320]})).unwrap();
     let rect = app.ui.dock.floating.iter().find(|g| g.contains(&PanelKind::Info)).unwrap().rect;
@@ -429,7 +429,7 @@ fn a_panel_closed_while_floating_reopens_floating_where_it_was() {
 
     // with nothing else docked, a reopened panel has to stay docked (the workspace keeps one
     // docked panel); its floating place is kept, not lost (#2482 review)
-    let mut app = FilmcraftApp::new(Session::default());
+    let mut app = FilmcraftApp::new(Session::default(), &egui::Context::default());
     menus::invoke(&mut app, &ctx, "window.floatPanel", json!({"panel": "Info", "rect": [45, 65, 420, 320]})).unwrap();
     let rect = app.ui.dock.floating.iter().find(|g| g.contains(&PanelKind::Info)).unwrap().rect;
     for _ in 0..64 {
@@ -452,7 +452,7 @@ fn a_panel_closed_while_floating_reopens_floating_where_it_was() {
 /// craft-ui's `window.panel.*` commands and FilmCraft's own docking commands share one path.
 #[test]
 fn shared_dock_commands_and_filmcraft_names_move_panels() {
-    let mut app = FilmcraftApp::new(Session::default());
+    let mut app = FilmcraftApp::new(Session::default(), &egui::Context::default());
     app.ui.dock = layout();
     let ctx = context();
     menus::invoke(&mut app, &ctx, "window.panel.move", json!({"panel": "Info", "anchor": "Program", "zone": "right"})).unwrap();
@@ -485,7 +485,7 @@ fn window_layer(h: &Harness<'_, FilmcraftApp>, panel: PanelKind) -> egui::LayerI
 
 fn demo_harness() -> Harness<'static, FilmcraftApp> {
     let session = demo_session();
-    let app = FilmcraftApp::new(session);
+    let app = FilmcraftApp::new(session, &egui::Context::default());
     let mut h = harness(vec2(1400.0, 900.0), app);
     for _ in 0..4 {
         step(&mut h);
@@ -578,7 +578,7 @@ fn clicking_the_timeline_leaves_a_closed_or_floating_program_monitor_alone() {
 /// No move or float may empty the frame tree, whichever unit it moves.
 #[test]
 fn the_last_docked_group_cannot_float_away() {
-    let mut app = FilmcraftApp::new(Session::default());
+    let mut app = FilmcraftApp::new(Session::default(), &egui::Context::default());
     app.ui.dock = root(tabs(&[PanelKind::Project, PanelKind::Info], 0));
     let ctx = context();
     let before = app.ui.dock.clone();
@@ -597,7 +597,7 @@ fn the_last_docked_group_cannot_float_away() {
 /// Only docked frames maximize: Maximize Frame on a floating panel leaves nothing maximized.
 #[test]
 fn a_floating_panel_does_not_maximize() {
-    let mut app = FilmcraftApp::new(Session::default());
+    let mut app = FilmcraftApp::new(Session::default(), &egui::Context::default());
     app.ui.dock = layout();
     let ctx = context();
     menus::invoke(&mut app, &ctx, "window.floatPanel", json!({"panel": "Info", "rect": [45, 65, 420, 320]})).unwrap();

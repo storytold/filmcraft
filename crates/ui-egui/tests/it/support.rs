@@ -67,7 +67,7 @@ pub fn build(b: HarnessBuilder<FilmcraftApp>, app: FilmcraftApp) -> AppHarness {
 /// The app on `session`, listening on a control channel; returns the harness and the sender.
 pub fn launch(session: Session, b: HarnessBuilder<FilmcraftApp>) -> (AppHarness, Sender<ControlRequest>) {
     let (tx, rx) = channel();
-    (build(b, FilmcraftApp::new(session).with_control(rx)), tx)
+    (build(b, FilmcraftApp::new(session, &egui::Context::default()).with_control(rx)), tx)
 }
 
 /// Run the first frames (theme and fonts installed) of a freshly built driver.

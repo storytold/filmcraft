@@ -120,7 +120,7 @@ mod tests {
     fn demo_app() -> FilmcraftApp {
         let mut session = filmcraft_engine::Session::default();
         session.execute("file.openDemoProject", json!({})).unwrap();
-        FilmcraftApp::new(session)
+        FilmcraftApp::new(session, &egui::Context::default())
     }
 
     /// Holding Space sends one press and then OS key repeats: Play/Stop runs once, not once per repeat, or playback

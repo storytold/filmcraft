@@ -308,7 +308,7 @@ mod tests {
         let mut s = filmcraft_engine::Session::default();
         s.execute("file.openDemoProject", serde_json::json!({})).unwrap();
         let seq = s.active_sequence().unwrap().clone();
-        (FilmcraftApp::new(s), seq)
+        (FilmcraftApp::new(s, &egui::Context::default()), seq)
     }
 
     fn music(seq: &Sequence) -> TrackItem {

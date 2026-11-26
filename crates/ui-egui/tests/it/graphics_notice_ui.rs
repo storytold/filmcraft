@@ -16,7 +16,7 @@ driver!(Driver);
 impl Driver {
     fn new(notice: Option<GraphicsNotice>) -> Self {
         let (tx, rx) = channel();
-        let mut app = FilmcraftApp::new(Session::default()).with_control(rx);
+        let mut app = FilmcraftApp::new(Session::default(), &egui::Context::default()).with_control(rx);
         app.graphics_notice = notice;
         let harness = build(builder(), app);
         start(Driver { harness, tx })

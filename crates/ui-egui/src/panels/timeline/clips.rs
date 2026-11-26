@@ -418,7 +418,7 @@ mod tests {
         session
             .execute("timeline.place", json!({"item": item, "track": "V2", "time": start, "sourceIn": source_in, "duration": duration, "audio": false}))
             .unwrap();
-        let mut app = FilmcraftApp::new(session);
+        let mut app = FilmcraftApp::new(session, &egui::Context::default());
         let clips = |app: &FilmcraftApp| -> Vec<ClipId> {
             let q: &Sequence = app.session.active_sequence().unwrap();
             q.video_tracks.iter().flat_map(|t| &t.items).filter(|i| i.item.0 == item && i.start.0 == start).map(|i| i.id).collect()

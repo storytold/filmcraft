@@ -15,7 +15,7 @@ impl Driver {
     fn new() -> Self {
         let s = demo_session();
         let (tx, rx) = channel();
-        let app = FilmcraftApp::new(s).with_control(rx);
+        let app = FilmcraftApp::new(s, &egui::Context::default()).with_control(rx);
         let harness = build(builder(), app);
         start(Driver { harness, tx })
     }

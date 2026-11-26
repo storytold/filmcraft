@@ -814,7 +814,7 @@ mod tests {
     #[test]
     fn ui_scale_overrides_the_system_scale_and_auto_restores_it() {
         let ctx = egui::Context::default();
-        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default());
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default());
         // a frame applying the settings, then the next one, where a new zoom takes effect
         let pass = |app: &mut FilmcraftApp| {
             let mut input = egui::RawInput::default();
@@ -837,7 +837,7 @@ mod tests {
     #[test]
     fn appearance_button_cycles_modes_without_losing_theme_choices() {
         let ctx = egui::Context::default();
-        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default());
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default());
         set_theme(&mut app, &ctx, "dark");
         let (dark, _) = appearance::theme_for("dark");
         assert_eq!(app.theme.shown().mode, Some(ModeChoice::Dark));

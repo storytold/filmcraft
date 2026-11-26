@@ -161,7 +161,7 @@ mod tests {
     /// A harness that draws only the failed-link dialog, on a context with the runtime and its
     /// in-memory clipboard (`HostServices::headless`).
     fn dialog<'a>() -> Dialog<'a> {
-        let app = crate::FilmcraftApp::new(filmcraft_engine::Session::default());
+        let app = crate::FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default());
         let mut harness = egui_kittest::Harness::builder()
             .with_size(egui::vec2(800.0, 600.0))
             .build_ui_state(|ui, app: &mut crate::FilmcraftApp| show_failed(app, ui), app);
@@ -227,7 +227,7 @@ mod tests {
     /// can't be opened or shown goes to the status line; never both.
     #[test]
     fn an_open_failure_reaches_the_failed_link_or_the_status() {
-        let mut app = crate::FilmcraftApp::new(filmcraft_engine::Session::default());
+        let mut app = crate::FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default());
         let status = app.ui.status.clone();
         route_failures(&mut app, vec![(OpenRequest::Url { url: ISSUES.to_string(), new_tab: true }, "no browser".to_string())]);
         assert_eq!(app.ui.failed_link, Some(FailedLink { url: ISSUES.into(), error: "no browser".into() }));
@@ -255,7 +255,7 @@ mod tests {
                 }
             }
         }
-        let bar = crate::menu_model::build(&crate::FilmcraftApp::new(filmcraft_engine::Session::default()));
+        let bar = crate::menu_model::build(&crate::FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default()));
         let help = bar.menus.iter().find(|menu| menu.role == MenuRole::Help).expect("a Help menu");
         let mut rows = Vec::new();
         items(&help.children, &mut rows);
