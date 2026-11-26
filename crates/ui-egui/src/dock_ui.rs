@@ -357,20 +357,22 @@ impl FilmcraftApp {
                 .name()
                 .is_some_and(|name| name.ends_with("narration_selection_reveals_covered_floating_tts_once_without_editing_the_project"))
         {
-            let live: Vec<(u64, Vec<PanelKind>)> =
-                self.dock_live.layout().floating.iter().map(|window| (window.id, window.panels().copied().collect())).collect();
-            let shown: Vec<(u64, Vec<PanelKind>)> = self.ui.dock.floating.iter().map(|window| (window.id, window.panels().copied().collect())).collect();
-            let layers: Vec<(egui::Order, String, Option<Rect>, bool)> = ctx.memory(|memory| {
+            // Compact: each layer as `id@left,top:visible`, bottom first, and the top layer at the covered point.
+            let layers: Vec<String> = ctx.memory(|memory| {
                 memory
                     .layer_ids()
                     .filter(|layer| layer.order != egui::Order::Background)
-                    .map(|layer| (layer.order, layer.id.short_debug_format(), memory.area_rect(layer.id), memory.areas().visible_last_frame(&layer)))
+                    .map(|layer| {
+                        let at = memory.area_rect(layer.id).map_or((-1, -1), |rect| (rect.min.x as i32, rect.min.y as i32));
+                        format!("{}@{},{}:{}", layer.id.short_debug_format(), at.0, at.1, u8::from(memory.areas().visible_last_frame(&layer)))
+                    })
                     .collect()
             });
+            let top = ctx.layer_id_at(egui::pos2(625.0, 400.0)).map(|layer| layer.id.short_debug_format());
             eprintln!(
-                "DIAG narration_selection_reveals_covered_floating_tts_once_without_editing_the_project: switched pass={} live={live:?} shown={shown:?} focused={:?} layers={layers:?}",
+                "DIAG narration_selection_reveals_covered_floating_tts_once_without_editing_the_project: pass={} top={top:?} layers={}",
                 ctx.cumulative_pass_nr(),
-                self.ui.focused
+                layers.join(" ")
             );
         }
         self.dock_specs = specs;
