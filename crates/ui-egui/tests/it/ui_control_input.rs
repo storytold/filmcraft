@@ -174,7 +174,6 @@ fn valid_drag_steps_preserve_defaults_endpoints_and_release() {
             }
         }
         assert!(answered, "the drag was answered (steps {steps:?})");
-        eprintln!("DIAG valid_drag_steps_preserve_defaults_endpoints_and_release: steps {steps:?} seen (pressed, released, pos) per frame {seen:?}");
         let press = seen.iter().position(|s| s.0).expect("the drag pressed");
         let release = seen.iter().position(|s| s.1).expect("the drag released");
         assert!(press < release, "the press comes before the release (steps {steps:?})");
