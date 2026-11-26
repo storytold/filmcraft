@@ -34,12 +34,9 @@ impl Driver {
         self.harness.state()
     }
 
-    /// The rect `[x, y, w, h]` of the element `id`.
-    fn rect_of(&mut self, id: &str) -> [f64; 4] {
-        let found = self.ok("ui.elements", json!({"prefix": id}));
-        let element = found.as_array().unwrap().iter().find(|e| e["id"] == id).unwrap_or_else(|| panic!("no element `{id}`"));
-        let r = element["rect"].as_array().unwrap();
-        [r[0].as_f64().unwrap(), r[1].as_f64().unwrap(), r[2].as_f64().unwrap(), r[3].as_f64().unwrap()]
+    /// The screen point `{x, y}` on clip `clip` in the Timeline.
+    fn clip_point(&mut self, clip: u64) -> Value {
+        self.ok("ui.timeline.locate", json!({"clip": clip}))
     }
 }
 
@@ -156,6 +153,10 @@ fn maximize_under_cursor_ignores_native_window_rects() {
     d.frames(4);
     let elements = d.ok("ui.elements", json!({"prefix": "panel."}));
     let elements = elements.as_array().unwrap();
+    eprintln!(
+        "DIAG maximize_under_cursor_ignores_native_window_rects: {:?}",
+        elements.iter().map(|e| (e["id"].clone(), e["window"].clone(), e["rect"].clone())).take(30).collect::<Vec<_>>()
+    );
     let rect = |e: &Value| {
         let r: Vec<f32> = e["rect"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap() as f32).collect();
         egui::Rect::from_min_size(egui::pos2(r[0], r[1]), egui::vec2(r[2], r[3]))
@@ -203,8 +204,13 @@ fn audio_track_mixer_keys_open_show_hide_and_toggle_meter_input_only() {
     d.focus("Timeline");
     let dialog = |d: &mut Driver| !d.ok("ui.elements", json!({"prefix": "mixer.showHide.A1"})).as_array().unwrap().is_empty();
     assert!(!dialog(&mut d));
-    d.ok("ui.menu.invoke", json!({"id": "mixer.showHideTracks"}));
+    let invoked = d.ok("ui.menu.invoke", json!({"id": "mixer.showHideTracks"}));
     d.frames(2);
+    eprintln!(
+        "DIAG audio_track_mixer_keys_open_show_hide_and_toggle_meter_input_only: invoked {invoked} ids {:?} focused {:?}",
+        d.ids("mixer.").into_iter().take(20).collect::<Vec<_>>(),
+        d.app().ui.focused
+    );
     assert!(dialog(&mut d), "mixer.showHideTracks opens the dialog");
     assert_eq!(d.app().ui.focused, filmcraft_ui_egui::dock::PanelKind::AudioTrackMixer);
     d.ok("ui.click", json!({"id": "mixer.showHide.ok"}));
@@ -285,6 +291,12 @@ fn delete_key_clears_the_selected_timeline_clip() {
     d.key("D");
     assert!(d.app().session.state.selection.iter().any(|c| c.0 == clip), "D selects the clip under the playhead");
     d.key("Delete");
+    eprintln!(
+        "DIAG delete_key_clears_the_selected_timeline_clip: focused {:?} selection {:?} status {:?}",
+        d.app().ui.focused,
+        d.app().session.state.selection,
+        d.app().ui.status
+    );
     assert!(!items(&mut d).iter().any(|i| i["clip"].as_u64() == Some(clip)), "Delete removed the selected clip");
     d.key("Cmd+Z");
     assert!(items(&mut d).iter().any(|i| i["clip"].as_u64() == Some(clip)), "and undo brings it back");
@@ -302,8 +314,8 @@ fn alt_click_isolates_already_selected_linked_clip_before_delete() {
         d.exec("timeline.select", json!({"clips": [selected.0]}));
         assert_eq!(d.app().session.state.selection.len(), 2);
         let before = d.app().session.project.clone();
-        let r = d.rect_of(&format!("timeline.clip.{}", selected.0));
-        d.ok("ui.click", json!({"x": r[0] + r[2] * 0.5, "y": r[1] + r[3] * 0.3, "modifiers": {"alt": true}}));
+        let at = d.clip_point(selected.0);
+        d.ok("ui.click", json!({"x": at["x"], "y": at["y"], "modifiers": {"alt": true}}));
         d.frames(3);
         assert_eq!(d.app().session.state.selection, vec![selected], "Alt-click isolates the already-selected side");
         assert!(d.app().session.state.linked_selection, "the global Linked Selection toggle stays on");
@@ -327,8 +339,8 @@ fn shift_alt_click_toggles_only_the_clicked_linked_side() {
         let (clicked, partner) = if audio { (sound, video.id) } else { (video.id, sound) };
         d.exec("timeline.select", json!({"clips": [clicked.0]}));
         let before = d.app().session.project.clone();
-        let r = d.rect_of(&format!("timeline.clip.{}", clicked.0));
-        let params = json!({"x": r[0] + r[2] * 0.5, "y": r[1] + r[3] * 0.3, "modifiers": {"alt": true, "shift": true}});
+        let at = d.clip_point(clicked.0);
+        let params = json!({"x": at["x"], "y": at["y"], "modifiers": {"alt": true, "shift": true}});
         d.ok("ui.click", params.clone());
         d.frames(3);
         assert_eq!(d.app().session.state.selection, vec![partner], "Shift+Alt removes only the clicked side");

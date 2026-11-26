@@ -18,6 +18,10 @@ fn the_timeline_settings_menu_stays_open_while_options_are_toggled() {
     let mut d = Driver::demo();
     d.ok("ui.click", json!({"id": "timeline.toggle.settings"}));
     d.frames(2);
+    eprintln!(
+        "DIAG the_timeline_settings_menu_stays_open_while_options_are_toggled: ids {:?}",
+        d.ids("timeline.").into_iter().filter(|i| !i.starts_with("timeline.track") && !i.starts_with("timeline.clip")).take(40).collect::<Vec<_>>()
+    );
     assert!(d.has("timeline.settings.showThumbnails"), "the menu opened");
     let before = d.harness.state().ui.timeline.show_thumbnails;
     d.ok("ui.click", json!({"id": "timeline.settings.showThumbnails"}));
