@@ -57,8 +57,7 @@ pub fn apply(app: &mut FilmcraftApp, ctx: &egui::Context, events: Vec<DocumentTa
         eprintln!("DIAG a_tab_dragged_past_its_neighbours_changes_places_with_them: {event:?}");
         eprintln!(
             "DIAG each_sequence_tab_keeps_its_own_zoom_scroll_and_track_heights: {event:?} active={:?} open={:?}",
-            app.session.state.active_sequence,
-            app.session.state.open_sequences
+            app.session.state.active_sequence, app.session.state.open_sequences
         );
         let result = match event {
             DocumentTabsEvent::Selected(id) | DocumentTabsEvent::Picked(id) => show_sequence(app, id),
