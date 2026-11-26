@@ -154,8 +154,9 @@ fn maximize_under_cursor_ignores_native_window_rects() {
     let elements = d.ok("ui.elements", json!({"prefix": "panel."}));
     let elements = elements.as_array().unwrap();
     eprintln!(
-        "DIAG maximize_under_cursor_ignores_native_window_rects: ids {:?} in dock {} status {:?}",
-        elements.iter().map(|e| e["id"].as_str().unwrap_or("?")).collect::<Vec<_>>(),
+        "DIAG maximize_under_cursor_ignores_native_window_rects: Info ids {:?} windowed {:?} in dock {} status {:?}",
+        elements.iter().filter(|e| e["id"].as_str().is_some_and(|i| i.contains("Info"))).map(|e| e["id"].as_str().unwrap_or("?")).collect::<Vec<_>>(),
+        elements.iter().filter(|e| e["window"].is_u64()).map(|e| e["id"].as_str().unwrap_or("?")).collect::<Vec<_>>(),
         d.app().ui.dock.contains(&PanelKind::Info),
         d.app().ui.status
     );
@@ -310,6 +311,15 @@ fn alt_click_isolates_already_selected_linked_clip_before_delete() {
         d.frames(3);
         assert_eq!(d.app().session.state.selection, vec![selected], "Alt-click isolates the already-selected side");
         assert!(d.app().session.state.linked_selection, "the global Linked Selection toggle stays on");
+        {
+            let ctx = d.harness.ctx.clone();
+            let rec = craft::ui::runtime::focus::focused_rec(&ctx);
+            eprintln!(
+                "DIAG alt_click_isolates_already_selected_linked_clip_before_delete: after click egui focus {:?} stop {:?}",
+                ctx.memory(|m| m.focused()),
+                rec.map(|r| (r.stop.automatic(), r.stop.text, r.stop.keys.deletes))
+            );
+        }
         d.key("Delete");
         eprintln!(
             "DIAG alt_click_isolates_already_selected_linked_clip_before_delete: audio {audio} status {:?} focused {:?} selection {:?}",
