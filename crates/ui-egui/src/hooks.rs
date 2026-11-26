@@ -83,7 +83,7 @@ pub struct HostHooks {
     /// Edit Original, Help ▸ Reveal Log Files).
     pub open_path: Option<Box<dyn FnMut(&str, bool) -> Result<(), String>>>,
     /// Show a file dialog without blocking the UI thread and answer on the returned channel with
-    /// the chosen paths (none: cancelled). With it, [`FilmcraftApp::pick`] keeps the frame loop
+    /// the chosen paths (none: cancelled). With it, `FilmcraftApp::pick` keeps the frame loop
     /// running while the dialog is open (the desktop app on Linux, #260); without it the
     /// synchronous pickers above are used.
     pub run_dialog: Option<Box<dyn FnMut(crate::native_dialogs::FileDialog) -> std::sync::mpsc::Receiver<Vec<String>>>>,

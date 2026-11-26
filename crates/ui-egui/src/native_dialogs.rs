@@ -4,7 +4,7 @@
 //! [`FilmcraftApp::pick_ui`] (a panel's Browse… / Import… / Export… button): what to show is a
 //! `craft::host::PickRequest`, what to do with the answer is a continuation that takes the
 //! [`Picked`]. Both only record the request in the app's one pending slot; the frame's first
-//! step ([`FilmcraftApp::poll_native_dialog`]) submits it to the host's `Files`, which has the
+//! step (`FilmcraftApp::poll_native_dialog`) submits it to the host's `Files`, which has the
 //! context, and takes the answer on a later poll. The continuation therefore always runs at the
 //! start of a frame, before the panels draw: a panel works on a copy of its state that it writes
 //! back at the end of the frame, which would overwrite a value written in the middle of it.
