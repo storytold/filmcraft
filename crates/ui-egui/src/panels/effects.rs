@@ -432,19 +432,7 @@ mod tests {
         let session = filmcraft_engine::Session::default();
         let mut app = FilmcraftApp::new(session, &egui::Context::default());
         let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 600.0));
-        eprintln!(
-            "DIAG effects_search_matches_turkish_casing: code_lang(tr)={:?} lang={:?} t={:?}",
-            crate::i18n::code_lang("tr"),
-            crate::i18n::lang(),
-            crate::i18n::t("Light Leaks")
-        );
         for query in ["IŞIK", "ışık", "Işık"] {
-            let def = filmcraft_project::effect_defs().iter().find(|d| d.id == "light_leaks");
-            eprintln!(
-                "DIAG effects_search_matches_turkish_casing: query={query} def={:?} matches={:?}",
-                def.map(|d| (d.name, &d.category)),
-                def.map(|d| matches_effect(d, query))
-            );
             app.ui.effects_search = query.to_string();
             app.auto.begin_frame();
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {

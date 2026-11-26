@@ -33,7 +33,18 @@ fn ctrl_plus_does_what_ctrl_equals_does_and_the_interface_zoom_can_be_reset() {
     assert_eq!(d.app().ui.focused, filmcraft_ui_egui::dock::PanelKind::Timeline);
     let zoom = d.harness.ctx.zoom_factor();
     let height = d.app().ui.timeline.video_track_h;
+    eprintln!(
+        "DIAG ctrl_plus_does_what_ctrl_equals_does_and_the_interface_zoom_can_be_reset: after click egui focus {:?} stop {:?}",
+        d.harness.ctx.memory(|m| m.focused()),
+        craft::ui::runtime::focus::focused_rec(&d.harness.ctx)
+    );
     d.press(egui::Key::Plus, egui::Modifiers::COMMAND);
+    eprintln!(
+        "DIAG ctrl_plus_does_what_ctrl_equals_does_and_the_interface_zoom_can_be_reset: after Cmd+Plus zoom {} height {height} -> {} status {:?}",
+        d.harness.ctx.zoom_factor(),
+        d.app().ui.timeline.video_track_h,
+        d.app().ui.status
+    );
     assert_eq!(d.harness.ctx.zoom_factor(), zoom, "the interface keeps its scale");
     assert!(d.app().ui.timeline.video_track_h > height, "Ctrl+Plus makes the video tracks taller, as Ctrl+= does");
 
