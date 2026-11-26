@@ -204,6 +204,10 @@ fn clip(app: &mut FilmcraftApp, event: &EditEvent<ClipEdit>) {
                 app.session.state.selection.iter().map(|c| c.0).collect::<Vec<_>>()
             );
             exec(app, "timeline.move", json!({"moves": moves, "insert": insert, "linked": false, "copy": copying, "captions": captions}));
+            eprintln!(
+                "DIAG option_drag_preserves_an_already_selected_linked_group: after move selection={:?}",
+                app.session.state.selection.iter().map(|c| c.0).collect::<Vec<_>>()
+            );
         }
         ClipEdit::Trim { clip, edge, kind, delta, linked, .. } => {
             if *delta == Tick::ZERO {
@@ -253,6 +257,11 @@ fn clip(app: &mut FilmcraftApp, event: &EditEvent<ClipEdit>) {
             }
         }
         ClipEdit::Select { clips, add, .. } => {
+            eprintln!(
+                "DIAG option_drag_preserves_an_already_selected_linked_group: clip select clips={:?} add={add} selection_before={:?}",
+                clips.iter().map(|c| c.0).collect::<Vec<_>>(),
+                app.session.state.selection.iter().map(|c| c.0).collect::<Vec<_>>()
+            );
             let mut ids: Vec<u64> = clips.iter().map(|c| c.0).collect();
             if *add {
                 let state = &app.session.state;
