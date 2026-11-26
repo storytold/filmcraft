@@ -194,6 +194,7 @@ pub struct TimelineView {
     pub split: f32,
     pub video_track_h: f32,
     pub audio_track_h: f32,
+    /// The track headers' whole width, the strip and the switches included.
     pub header_w: f32,
     pub show_thumbnails: bool,
     /// Which frames a video clip shows while `show_thumbnails` is on (the wrench menu).

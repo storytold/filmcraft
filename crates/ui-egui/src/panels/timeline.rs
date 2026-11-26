@@ -182,20 +182,6 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     (tv.time, tv.v_scroll, tv.a_scroll) = (view, v_scroll, a_scroll);
 
     let response = output.response;
-    if let Some(test) = std::thread::current().name().filter(|n| n.contains("drag_") && n.contains("_adds_")) {
-        eprintln!(
-            "DIAG {}: pointer={:?} rows={:?} new_tracks={:?} drop_parts={:?}",
-            test.rsplit("::").next().unwrap_or(test),
-            ui.ctx().input(|i| i.pointer.latest_pos()),
-            output.rows,
-            app.tl.preview.new_tracks(),
-            output.drop_parts.iter().map(|(p, _)| p.to_string()).collect::<Vec<_>>()
-        );
-    }
-    // the bands a hovering drop or a running move shows are elements for the control probe, `timeline.<part>`
-    for (part, rect) in &output.drop_parts {
-        app.auto.add(&format!("timeline.{part}"), *rect, part);
-    }
     if output.axis.is_some() {
         app.ui.timeline.fit_requested = false;
         app.tl.rows = output.rows;
