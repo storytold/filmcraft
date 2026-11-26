@@ -85,7 +85,12 @@ impl Preview {
         for edit in edits {
             match edit {
                 TimelineEdit::Clip(event) => match event {
-                    EditEvent::Update { value, .. } => next.clip = ClipGesture::of(app, value),
+                    EditEvent::Update { value, .. } => {
+                        if let Some(test) = std::thread::current().name().filter(|n| n.contains("drag_") && n.contains("_adds_")) {
+                            eprintln!("DIAG {}: clip update {value:?}", test.rsplit("::").next().unwrap_or(test));
+                        }
+                        next.clip = ClipGesture::of(app, value)
+                    }
                     EditEvent::Commit { .. } | EditEvent::Cancel { .. } | EditEvent::Set { .. } => next.clip = ClipGesture::default(),
                     _ => {}
                 },
