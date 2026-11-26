@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use filmcraft_engine::{FsServices, Services};
 use filmcraft_ui_egui::FilmcraftApp;
 use filmcraft_ui_egui::frames::FrameServer;
