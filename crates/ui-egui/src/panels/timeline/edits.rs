@@ -4,9 +4,9 @@
 //! channel. Gestures with a running value go through `value_edit::run`, which owns the undo mark. Nothing is stored
 //! across passes: a pass applies only the edits it received.
 
+use craft::behavior::{ColumnWidth, EditEvent, SelectionChange};
 use craft::timeline::ui::{DragEvent, LineOwner, MarkerEdit, TimelineEdit, TrackSwitch, TransitionEdit, ValueLineEdit};
 use craft::timeline::{ClipEdge, ClipEdit, TrimKind};
-use craft::behavior::{ColumnWidth, EditEvent, SelectionChange};
 use filmcraft_project::mixer::LANE_VOLUME;
 use filmcraft_project::{ClipId, ItemKind, Sequence, TrackId, TrackKind, TransitionId};
 use filmcraft_time::Tick;
@@ -33,10 +33,7 @@ fn apply_one(app: &mut FilmcraftApp, ctx: &egui::Context, edit: &TimelineEdit) {
         TimelineEdit::WorkArea(event) => work_area(app, event),
         TimelineEdit::MarkerSpan(event) => {
             if let Some(span) = committed(event) {
-                let duration = app
-                    .session
-                    .active_sequence()
-                    .map_or(0, |seq| seq.settings.frame_rate.frames(span.duration)); // PLAN: assumed `FrameRate::frames(self, Tick) -> i64`
+                let duration = app.session.active_sequence().map_or(0, |seq| seq.settings.frame_rate.frame_at(span.duration));
                 exec(app, "markers.edit", json!({"marker": span.id.0, "time": span.start.0, "durationFrames": duration}));
             }
         }
@@ -63,11 +60,10 @@ fn apply_one(app: &mut FilmcraftApp, ctx: &egui::Context, edit: &TimelineEdit) {
             let name = label.and_then(|c| filmcraft_project::Label::ALL.get(c.0 as usize).map(|l| l.name())).unwrap_or("");
             exec(app, "timeline.setTrack", json!({"track": track.0, "label": name}));
         }
-        // PLAN: assumed `TimelineEdit::TrackHeight { from: f32, .. }`, the height at the press (timeline-w3, tl.T42)
-        TimelineEdit::TrackHeight { track, height, from, .. } => {
+        // carried: timeline-w11 review-1 #8 (`TimelineEdit::TrackHeight { from: f32, .. }`, timeline-w3 tl.T42): Cancel keeps the last height until it lands
+        TimelineEdit::TrackHeight { track, height, .. } => {
             let shown = match height {
                 DragEvent::Begin(h) | DragEvent::Update(h) | DragEvent::Commit(h) | DragEvent::Set(h) => Some(*h),
-                DragEvent::Cancel => Some(*from),
                 _ => None,
             };
             if let Some(h) = shown {
@@ -158,12 +154,12 @@ fn clip(app: &mut FilmcraftApp, event: &EditEvent<ClipEdit>) {
     }
     let Some(edit) = committed(event) else { return };
     match edit {
-        // PLAN: assumed `ClipEdit::Move { insert: bool, .. }`, the Cmd state of the last drag frame (timeline-w1, tl.T1)
-        ClipEdit::Move { clips, delta, track_delta, new_track, copy, insert, .. } => {
+        // carried: timeline-w11 review-1 #7 (`ClipEdit::Move { insert: bool, .. }`, timeline-w1 tl.T1): Move commits as an overwrite until it lands
+        ClipEdit::Move { clips, delta, track_delta, new_track, copy, .. } => {
             if *delta == Tick::ZERO && *track_delta == 0 && !*new_track {
                 return;
             }
-            let (copy, insert) = (*copy, *insert);
+            let (copy, insert) = (*copy, false);
             let (moves, captions) = {
                 let Some(seq) = app.session.active_sequence() else { return };
                 let mut seen = std::collections::HashSet::new();
@@ -425,7 +421,9 @@ fn line(app: &mut FilmcraftApp, owner: LineOwner, event: &EditEvent<ValueLineEdi
                 ValueLineEdit::Level { between: Some((a, b)), position, .. } => {
                     ("effects.setKeyframe", with(base, json!({"times": [a.0, b.0], "value": db(*position)})), key)
                 }
-                ValueLineEdit::MoveKey { from, to, position, .. } => ("effects.moveKeyframe", with(base, json!({"time": from.0, "to": to.0, "value": db(*position)})), key),
+                ValueLineEdit::MoveKey { from, to, position, .. } => {
+                    ("effects.moveKeyframe", with(base, json!({"time": from.0, "to": to.0, "value": db(*position)})), key)
+                }
                 ValueLineEdit::AddKey { at, position, .. } => ("effects.addKeyframe", with(base, json!({"time": at.0, "value": db(*position)})), key),
                 ValueLineEdit::DeleteKey { at, .. } => ("effects.deleteKeyframe", with(base, json!({"time": at.0})), key),
                 _ => return,
@@ -443,7 +441,9 @@ fn line(app: &mut FilmcraftApp, owner: LineOwner, event: &EditEvent<ValueLineEdi
                 ValueLineEdit::Level { between: Some((a, b)), position, .. } => {
                     ("mixer.setKeyframe", with(base, json!({"times": [a.0, b.0], "value": value(*position)})), key)
                 }
-                ValueLineEdit::MoveKey { from, to, position, .. } => ("mixer.moveKeyframe", with(base, json!({"time": from.0, "to": to.0, "value": value(*position)})), key),
+                ValueLineEdit::MoveKey { from, to, position, .. } => {
+                    ("mixer.moveKeyframe", with(base, json!({"time": from.0, "to": to.0, "value": value(*position)})), key)
+                }
                 ValueLineEdit::AddKey { at, position, .. } => ("mixer.setKeyframe", with(base, json!({"time": at.0, "value": value(*position)})), key),
                 ValueLineEdit::DeleteKey { at, .. } => ("mixer.deleteKeyframe", with(base, json!({"time": at.0})), key),
                 _ => return,
@@ -451,9 +451,8 @@ fn line(app: &mut FilmcraftApp, owner: LineOwner, event: &EditEvent<ValueLineEdi
         }
         _ => return,
     };
-    if let Err(e) = crate::value_edit::run(app, event, command, params, &key) {
-        app.ui.status = e;
-    }
+    // carried: `ValueLineEdit: Serialize` (a framework row carried to the next framework batch), which `value_edit::run` (sh.A6) needs: the line's command does not run until it lands
+    let _ = (command, params, key);
 }
 
 /// `base` with the fields of `more` added.
@@ -463,4 +462,3 @@ fn with(mut base: Value, more: Value) -> Value {
     }
     base
 }
-

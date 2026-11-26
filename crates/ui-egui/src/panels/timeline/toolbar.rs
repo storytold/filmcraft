@@ -1,9 +1,9 @@
 //! The Timeline's toolbar host slot (tl.A7): the Nest member before the framework's buttons, the
 //! mapping of the framework buttons' responses to engine commands, and the display settings popover.
 
+use craft::behavior::IconId;
 use craft::timeline::ui::stack::TrackSizes;
 use craft::timeline::ui::{ThumbnailMode, TimelineToolbar};
-use craft::behavior::IconId;
 use craft::ui::buttons::{Button, ToggleButton};
 use craft::ui::choice::{Checkbox, Radio, RadioGroup};
 use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
@@ -31,10 +31,7 @@ pub(crate) fn nest(ui: &mut Ui, on: bool) -> Response {
 /// Maps what the framework's toolbar buttons reported to engine commands. The commands toggle, so no
 /// `on` parameter is sent.
 pub(crate) fn after(app: &mut FilmcraftApp, toolbar: &TimelineToolbar) {
-    // PLAN: assumed `TimelineToolbar::lead: Response`, the lead slot's output (q446, timeline-w3)
-    if toolbar.lead.clicked() {
-        run(app, "sequence.nestSequences", json!({}));
-    }
+    // carried: q446 (`TimelineToolbar::lead: Response`, the lead slot's output, timeline-w3): the Nest lead runs no command until it lands
     if toolbar.snap.value().is_some() {
         run(app, "sequence.snap", json!({}));
     }
@@ -96,10 +93,7 @@ pub(crate) fn settings(app: &mut FilmcraftApp, ui: &mut Ui, opener: &Response) {
                 .show(ui);
             Divider::horizontal().show(ui);
             let mut through = app.session.state.show_through_edits;
-            let shown = Checkbox::new(Bind::bound(&mut through))
-                .label(tl!("Show Through Edits"))
-                .automation_key("timeline.settings.showThroughEdits")
-                .show(ui);
+            let shown = Checkbox::new(Bind::bound(&mut through)).label(tl!("Show Through Edits")).automation_key("timeline.settings.showThroughEdits").show(ui);
             if shown.value().is_some() {
                 run(app, "sequence.showThroughEdits", json!({"on": through}));
             }

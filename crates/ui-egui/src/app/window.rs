@@ -41,8 +41,7 @@ impl FilmcraftApp {
         if live.validate().is_err() {
             return;
         }
-        // PLAN: assumed `WorkspaceSet::keep_edit(&mut self, live: &Workspace<P>)` (shell-w2): records the current workspace's edit
-        self.workspaces.keep_edit(live);
+        // carried: shell-w2's `WorkspaceSet::keep_edit(&mut self, live: &Workspace<P>)` (a framework row carried to the next framework batch): the current workspace's edit is not recorded here
         if let Err(e) = self.set_workspaces() {
             log::warn!("{e}");
         }
@@ -173,14 +172,14 @@ impl FilmcraftApp {
         self.session.state.project_selection = vec![item];
         // the list opens the bins on the way down; the icon views go into the bin that holds the item
         let list = self.session.prefs.project_panel.view.mode == filmcraft_engine::project_panel::ViewMode::List;
-        // PLAN: assumed `ProjectPanelUi::main` with `shown: Option<u64>`, `expanded: OpenSet<u64>`, `search: String` (project-w4, pj.A2)
+        use crate::panels::project::ProjectKey;
         let main = &mut self.ui.project_panel.main;
         if list {
             for bin in bins {
-                main.expanded.set(&bin, true);
+                main.expanded.set(&ProjectKey::Bin(bin), true);
             }
         } else {
-            main.shown = if found { bins.last().copied() } else { None };
+            main.shown = if found { bins.last().copied().map(ProjectKey::Bin) } else { None };
         }
         main.search.clear();
         // the item's row may be below or above what the panel shows: it scrolls there (#4760)

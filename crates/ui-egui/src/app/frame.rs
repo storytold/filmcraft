@@ -94,13 +94,13 @@ impl FilmcraftApp {
                         } else {
                             tl!("Exporting").to_string()
                         };
-                        // PLAN: the cancel part's id `status.job.cancel` is assumed to derive from the progress key; the bar's cancel part has no key of its own.
-                        let progress =
-                            StatusProgress::new(format!("{verb}…"), Some(fraction)).remaining(eta).cancel(tl!("Cancel").to_string()).automation_key("status.job.progress");
+                        // carried: shell-w8 review-1 #2 (framework rows carried to the next framework batch): `status.job.progress` and its cancel part `status.job.cancel`
+                        let progress = StatusProgress::new(format!("{verb}…"), Some(fraction)).remaining(eta).cancel(tl!("Cancel").to_string());
                         cancel_job |= progress.show(ui).cancelled;
                     })
                     .show(ui, |ui, _| {
-                        StatusMessage::new(hint.clone()).automation_key("status.text").show(ui);
+                        // carried: shell-w8 review-1 #2 (framework rows carried to the next framework batch): `status.text`
+                        StatusMessage::new(hint.clone()).show(ui);
                     });
                 surface_clicked |= bar.output.surface_clicked;
             })
@@ -247,8 +247,9 @@ impl FilmcraftApp {
         )
         .paragraph(msg)
         .answers([
-            FooterButton::new(tl!("Save Project").to_string(), DialogRole::Accept).stays_open(true).automation_key("error.save"),
-            FooterButton::new(tl!("Continue").to_string(), DialogRole::Cancel).automation_key("error.dismiss"),
+            // carried: shell-w8 review-1 (framework rows carried to the next framework batch): the keys `error.save` and `error.dismiss`
+            FooterButton::new(tl!("Save Project").to_string(), DialogRole::Accept).stays_open(true),
+            FooterButton::new(tl!("Continue").to_string(), DialogRole::Cancel),
         ]);
         if let Some(path) = craft::platform::logs::crash::log_path() {
             prompt = prompt.note(tlf!("Details: {path}", path = path.display()));
