@@ -124,6 +124,7 @@ impl FilmcraftApp {
             tl: Default::default(),
             meters: Default::default(),
             transcript_cache: Default::default(),
+            command_inbox: None,
             gpu: None,
             watched_render: None,
             steady_texts: Default::default(),

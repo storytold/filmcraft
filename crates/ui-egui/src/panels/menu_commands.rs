@@ -13,6 +13,12 @@ use crate::FilmcraftApp;
 pub struct Extras {
     /// Whether waveforms follow the dynamic range of the clip.
     pub dynamic_waveforms: bool,
+    // owed by dialogs-w11, graphics-w6, project-w9: test readers until they move to ui.inspect dialogs (sh.A22)
+    /// The open menu dialog (None = closed).
+    pub dialog: Option<crate::state::ClipDialogDraft>,
+    // owed by dialogs-w11, graphics-w6, project-w9: test readers until they move to FrameOutput::opened (pf.C11a)
+    /// Paths handed to the operating system's opener, newest last.
+    pub opened: Vec<String>,
 }
 
 /// Route a menu command that opens a dialog; with `dialogs` false no picker opens.

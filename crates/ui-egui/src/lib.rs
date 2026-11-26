@@ -434,6 +434,9 @@ pub struct FilmcraftApp {
     /// The audio meters' levels per strip (au.A29).
     pub meters: std::collections::HashMap<u64, Vec<craft::audio::ui::meter::ChannelLevel>>,
     pub(crate) transcript_cache: panels::transcript_cache::TranscriptCache,
+    // owed by dialogs-w11, graphics-w6, project-w9: test readers until they move to the control channel's edit-command path (sh.A21)
+    /// Commands from outside the UI (native menu bar), invoked on the UI thread.
+    pub command_inbox: Option<std::sync::mpsc::Receiver<String>>,
     /// GPU compositor (when running on wgpu): device state + compositor + the egui texture it feeds.
     pub gpu: Option<GpuState>,
     /// Preview render job being watched (job id, where to start playing when it completes).
