@@ -451,6 +451,22 @@ fn text_panel(app: &mut FilmcraftApp, op: &str) -> Result<Value, String> {
     Ok(json!({"selection": [anchor.min(to), anchor.max(to)], "word": to}))
 }
 
+
+/// egui temp-data key: the panel rect whose search field should take focus.
+// owed by widgets-w5: keyboard::take_search_focus; remove when its readers migrate
+pub const FOCUS_SEARCH: &str = "fc-focus-search";
+
+/// Called by search fields: take focus when Select Find Box targets the panel they sit in.
+// owed by widgets-w5: keyboard::take_search_focus; remove when its readers migrate
+pub fn take_search_focus(ui: &egui::Ui, field: egui::Rect, resp: &egui::Response) {
+    let id = egui::Id::unique(FOCUS_SEARCH);
+    let Some(panel) = ui.ctx().data(|d| d.get_temp::<egui::Rect>(id)) else { return };
+    if panel.contains(field.center()) {
+        resp.request_focus();
+        ui.ctx().data_mut(|d| d.remove::<egui::Rect>(id));
+    }
+}
+
 #[cfg(test)]
 mod transcript_selection_tests {
     use serde_json::{Value, json};

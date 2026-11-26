@@ -317,3 +317,21 @@ fn kind_id(kind: MarkerKind) -> &'static str {
         MarkerKind::FlashCue => "flashCue",
     }
 }
+
+// owed by dialogs-w8: marker_properties::swatch (panels/palette_manager.rs); remove when its readers migrate
+pub(super) fn swatch(ui: &mut egui::Ui, rgb: [u8; 3], selected: bool) -> egui::Response {
+    let (chip, response) = allocate_swatch(ui);
+    let [r, g, b] = rgb;
+    ui.painter().rect_filled(chip, 3.0, egui::Color32::from_rgb(r, g, b));
+    ui.painter().rect_stroke(chip, 3.0, egui::Stroke::new(1.0, ui.visuals().text_color().gamma_multiply(0.5)), egui::StrokeKind::Outside);
+    if selected {
+        ui.painter().rect_stroke(chip.expand(3.0), 5.0, egui::Stroke::new(2.0, ui.visuals().text_color()), egui::StrokeKind::Outside);
+    }
+    response
+}
+
+// owed by dialogs-w8: marker_properties::swatch; remove when its readers migrate
+fn allocate_swatch(ui: &mut egui::Ui) -> (egui::Rect, egui::Response) {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::click());
+    (rect.shrink(3.0), response)
+}

@@ -180,3 +180,50 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     edits::apply(app, &ctx, output.edits);
     menus::show(app, ui, &response);
 }
+
+/// What the wheel and the trackpad did this frame.
+// owed by monitors-w11: timeline::wheel_input (panels/monitor_view.rs); remove when its readers migrate
+pub(crate) struct WheelInput {
+    /// Scroll in points (wheel lines and pages converted), positive = content moves right / down.
+    pub(crate) delta: egui::Vec2,
+    /// Pinch factor (1 = none).
+    pub(crate) pinch: f32,
+    command: bool,
+    alt: bool,
+    shift: bool,
+}
+
+/// The wheel events of this frame, read from the events themselves: egui turns Cmd + wheel into a
+/// zoom and Shift + wheel into a sideways scroll before anyone asks, and the Timeline has its own
+/// meaning for both. The modifiers are those of the events (a script's wheel carries its own).
+// owed by monitors-w11: timeline::wheel_input (panels/monitor_view.rs); remove when its readers migrate
+pub(crate) fn wheel_input(ctx: &egui::Context) -> WheelInput {
+    // Off macOS the runtime folds a smooth Ctrl+wheel into a zoom event; those zooms are read as the
+    // Ctrl+wheel they were (framework fallback, `framework::folded_ctrl_wheels`).
+    let zoomed = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Zoom(_))).then(|| i.events.clone()));
+    let folded = zoomed.map(|events| crate::framework::folded_ctrl_wheels(ctx, &events)).unwrap_or_default();
+    ctx.input(|i| {
+        let mut w = WheelInput { delta: egui::Vec2::ZERO, pinch: 1.0, command: false, alt: false, shift: false };
+        for e in i.events.iter().chain(&folded) {
+            match e {
+                egui::Event::MouseWheel { unit, delta, modifiers, .. } => {
+                    let points = match unit {
+                        egui::MouseWheelUnit::Point => 1.0,
+                        egui::MouseWheelUnit::Line => 40.0,
+                        egui::MouseWheelUnit::Page => 400.0,
+                    };
+                    if delta.x.is_finite() && delta.y.is_finite() {
+                        w.delta += *delta * points;
+                    }
+                    w.command |= modifiers.command || modifiers.mac_cmd || modifiers.ctrl;
+                    w.alt |= modifiers.alt;
+                    w.shift |= modifiers.shift;
+                }
+                egui::Event::Zoom(_) if !folded.is_empty() => {}
+                egui::Event::Zoom(z) if z.is_finite() && *z > 0.0 => w.pinch *= *z,
+                _ => {}
+            }
+        }
+        w
+    })
+}

@@ -843,6 +843,13 @@ impl LayoutExt for Layout {
     }
 }
 
+
+/// Placeholder body for panels that are not implemented yet.
+// owed by audio-w7, audio-w8, effects-w9, effects-w14, effects-w15, export-w3, graphics-w3, monitors-w10, monitors-w16, panels-w7, project-w8: dock::placeholder; remove when its readers migrate
+pub fn placeholder(ui: &mut egui::Ui, rect: Rect, t: &crate::theme::Tokens, text: &str) {
+    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, text, crate::theme::Tokens::ui(12.0), t.text_faint);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
