@@ -406,11 +406,6 @@ impl FilmcraftApp {
                 self.dock_focus = focus;
             }
         }
-        if !seq_events.is_empty()
-            && std::thread::current().name().is_some_and(|name| name.ends_with("clicking_the_timeline_brings_the_program_monitor_to_the_front"))
-        {
-            eprintln!("DIAG clicking_the_timeline_brings_the_program_monitor_to_the_front: seq_events={seq_events:?}");
-        }
         // A press on a sequence tab is no press on the group's body: the Timeline takes the focus.
         if seq_events.iter().any(|event| matches!(event, DocumentTabsEvent::Selected(_) | DocumentTabsEvent::Activated(_))) {
             let _ = self.apply_dock(Action::activate(PanelKind::Timeline));
