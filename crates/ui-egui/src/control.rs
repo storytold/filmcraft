@@ -202,19 +202,32 @@ fn scroll(ctx: &egui::Context, p: &Value) -> Result<(), String> {
         .unwrap_or_else(|| Err("no wheel input".into()))
 }
 
-/// `ui.elements {prefix?}`: every node the window's access tree reports whose automation key
-/// starts with `prefix`, in tree order: `{id: key, rect: [x, y, w, h] | null, label}`.
-fn elements(ctx: &egui::Context, prefix: &str) -> Result<Value, String> {
-    let tree = WindowHost::of(ctx).access_tree_view(ViewportId::ROOT).ok_or_else(|| craft::automation::access::NO_TREE.to_owned())?;
-    let rows = tree
-        .keys()
-        .into_iter()
-        .filter_map(|node| {
-            let key = tree.key_of(node).filter(|key| key.starts_with(prefix))?;
+/// `ui.elements {prefix?}`: every node the access trees report whose automation key starts with
+/// `prefix`, in tree order: `{id: key, rect: [x, y, w, h] | null, label}`, the main window's
+/// first, then those of each floating window in its own OS window, which also carry `window`
+/// (`n` in `panel.float.<n>`) and a rect in that window's coordinates.
+fn elements(app: &FilmcraftApp, ctx: &egui::Context, prefix: &str) -> Result<Value, String> {
+    let host = WindowHost::of(ctx);
+    let main = host.access_tree_view(ViewportId::ROOT).ok_or_else(|| craft::automation::access::NO_TREE.to_owned())?;
+    let mut rows = Vec::new();
+    let mut add = |tree: &craft::ui::runtime::egui::access::AccessTree, window: Option<usize>| {
+        for node in tree.keys() {
+            let Some(key) = tree.key_of(node).filter(|key| key.starts_with(prefix)) else { continue };
             let rect = tree.bounds_of(node).map(|r| [r.min.x, r.min.y, r.width(), r.height()]);
-            Some(json!({"id": key, "rect": rect, "label": tree.name_of(node)}))
-        })
-        .collect();
+            let mut row = json!({"id": key, "rect": rect, "label": tree.name_of(node)});
+            if let Some(window) = window {
+                row["window"] = json!(window);
+            }
+            rows.push(row);
+        }
+    };
+    add(&main, None);
+    for (panel, viewport) in &app.dock_windows {
+        let window = app.ui.dock.floating.iter().position(|window| window.contains(panel));
+        if let Some(tree) = host.access_tree_view(*viewport) {
+            add(&tree, window);
+        }
+    }
     Ok(Value::Array(rows))
 }
 
@@ -545,7 +558,7 @@ pub fn handle(app: &mut FilmcraftApp, ctx: &egui::Context, req: &ControlRequest)
         "ui.inspect" => ok(inspect(app, ctx)),
         "ui.docking" => ok(json!({"layout": app.ui.dock, "focused": app.ui.focused, "maximized": app.ui.keys.maximized})),
         "perf.stats" => ok(crate::perf::stats(app)),
-        "ui.elements" => Reply::from_result(elements(ctx, s("prefix").unwrap_or(""))),
+        "ui.elements" => Reply::from_result(elements(app, ctx, s("prefix").unwrap_or(""))),
         "ui.set" => Reply::from_result(handle_ui_set(app, ctx, p).map(|()| Value::Null)),
         "ui.panel.show" | "ui.panel.close" => {
             let Some(panel) = s("panel").and_then(PanelKind::from_name) else { return err("unknown `panel`") };
