@@ -267,7 +267,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         }
         if p.get("browse").is_some() {
             let (cmd, clip) = (cmd.to_string(), clip.0);
-            app.pick_ui(FileDialog::open_file(tl!("LUT"), &["cube", "3dl"]), move |app, paths| {
+            app.pick_ui_file_dialog(FileDialog::open_file(tl!("LUT"), &["cube", "3dl"]), move |app, paths| {
                 let Some(path) = paths.into_iter().next() else { return };
                 if let Err(err) = app.session.execute(&cmd, json!({"path": path, "clip": clip})) {
                     app.ui.status = err.to_string();

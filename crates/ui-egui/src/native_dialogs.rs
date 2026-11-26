@@ -49,12 +49,7 @@ impl FilmcraftApp {
 
     /// [`Self::pick`] for a save: `bytes` go to the file the user chooses (or the browser's
     /// download), so a menu export builds its content before it asks where to put it.
-    pub fn save_bytes(
-        &mut self,
-        request: PickRequest,
-        bytes: Vec<u8>,
-        then: impl FnOnce(&mut FilmcraftApp, Picked) + Send + 'static,
-    ) -> Result<Value, String> {
+    pub fn save_bytes(&mut self, request: PickRequest, bytes: Vec<u8>, then: impl FnOnce(&mut FilmcraftApp, Picked) + Send + 'static) -> Result<Value, String> {
         self.queue(Submission::Save(request, bytes), Box::new(then))
     }
 
@@ -185,5 +180,76 @@ impl FileDialog {
                 Self::Folder { at } => hooks.pick_folder.is_some() || (at.is_some() && hooks.pick_folder_at.is_some()),
                 Self::Relink { .. } => hooks.pick_file_for_relink.is_some() || hooks.pick_files.is_some(),
             }
+    }
+}
+
+// owed by dialogs-w3, dialogs-w4, dialogs-w5, dialogs-w7, effects-w9, effects-w13, effects-w14, export-w4, export-w5, export-w6, graphics-w2: FileDialog readers until they move to PickRequest
+impl FileDialog {
+    /// The host request that shows this dialog.
+    fn request(self) -> PickRequest {
+        fn with_filter(request: PickRequest, name: &str, exts: &[String]) -> PickRequest {
+            let exts: Vec<&str> = exts.iter().map(String::as_str).collect();
+            request.filter(name, &exts)
+        }
+        match self {
+            Self::OpenFiles { exts } => with_filter(PickRequest::open_many("import"), tl!("Media"), &exts),
+            Self::OpenFile { filter, exts } => with_filter(PickRequest::open("import"), &filter, &exts),
+            Self::OpenProject => PickRequest::open("project").filter(tl!("FilmCraft Project"), &["fcproj"]),
+            Self::SaveProject { name } => {
+                PickRequest::save("project").filter(tl!("FilmCraft Project"), &["fcproj"]).file_name(name).suggested_extension("fcproj").save_as(true)
+            }
+            Self::SaveAs { filter, exts, name, adds_ext } => {
+                let first = exts.iter().find(|e| !e.is_empty() && e.as_str() != "*").cloned();
+                let request = with_filter(PickRequest::save("export"), &filter, &exts).file_name(name);
+                match first {
+                    Some(ext) if adds_ext => request.suggested_extension(ext),
+                    _ => request,
+                }
+            }
+            Self::Folder { at } => match at.filter(|dir| !dir.is_empty()) {
+                Some(dir) => PickRequest::folder("folder").directory(dir),
+                None => PickRequest::folder("folder"),
+            },
+            Self::Relink { exts, .. } => with_filter(PickRequest::open("relink"), tl!("Media"), &exts),
+        }
+    }
+}
+
+// owed by dialogs-w3, dialogs-w4, dialogs-w5, dialogs-w7, effects-w9, effects-w13, effects-w14, export-w4, export-w5, export-w6, graphics-w2: FileDialog readers until they move to PickRequest
+/// The chosen paths of `picked` as text, the form the FileDialog continuations take.
+fn path_strings(picked: &Picked) -> Vec<String> {
+    picked.paths().iter().map(|p| p.to_string_lossy().into_owned()).collect()
+}
+
+// owed by dialogs-w3, dialogs-w4, dialogs-w5, dialogs-w7, effects-w9, effects-w13, effects-w14, export-w4, export-w5, export-w6, graphics-w2: FileDialog readers until they move to PickRequest
+impl FilmcraftApp {
+    /// [`Self::pick`] for a [`FileDialog`]: `then` gets the chosen paths (none when cancelled), and
+    /// an error it returns goes to the status line.
+    pub fn pick_file_dialog(
+        &mut self,
+        dialog: FileDialog,
+        then: impl FnOnce(&mut FilmcraftApp, Vec<String>) -> Result<Value, String> + Send + 'static,
+    ) -> Result<Value, String> {
+        self.pick(dialog.request(), move |app, picked| {
+            if let Err(e) = then(app, path_strings(&picked)) {
+                app.ui.status = e;
+            }
+        })
+    }
+
+    /// [`Self::pick_ui`] for a [`FileDialog`]: `then` gets the chosen paths (none when cancelled).
+    pub fn pick_ui_file_dialog(&mut self, dialog: FileDialog, then: impl FnOnce(&mut FilmcraftApp, Vec<String>) + Send + 'static) {
+        self.pick_ui(dialog.request(), move |app, picked| then(app, path_strings(&picked)));
+    }
+
+    /// The file an app-side replace prompt asks about: never one, since the host's file service
+    /// asks before a save replaces a file (`ReplaceGuard`).
+    pub fn overwrite_prompt_path(&self) -> Option<&str> {
+        None
+    }
+
+    /// Answers the app-side replace prompt, which never shows (see [`Self::overwrite_prompt_path`]).
+    pub(crate) fn answer_overwrite(&mut self, replace: bool) {
+        let _ = replace;
     }
 }

@@ -233,7 +233,7 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
         let folder = filmcraft_engine::export_tools::expand_home(d.folder.trim());
         let ctx = ctx.clone();
         // into the dialog's stored draft, if it is still open when the folder comes back
-        app.pick_ui(FileDialog::Folder { at: Some(folder) }, move |_, paths| {
+        app.pick_ui_file_dialog(FileDialog::Folder { at: Some(folder) }, move |_, paths| {
             let Some(path) = paths.into_iter().next() else { return };
             if let Some(Some(mut d)) = ctx.data(|m| m.get_temp::<Option<Draft>>(draft_id())) {
                 d.folder = path;

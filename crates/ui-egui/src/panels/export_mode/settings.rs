@@ -420,14 +420,14 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: R
         app.ui.export.manager = Some(PresetManager { selected: app.ui.export.preset.clone(), ..Default::default() });
     }
     if pick_folder && !busy {
-        app.pick_ui(FileDialog::Folder { at: None }, |app, paths| {
+        app.pick_ui_file_dialog(FileDialog::Folder { at: None }, |app, paths| {
             if let Some(d) = paths.into_iter().next() {
                 app.ui.export.location = d;
             }
         });
     }
     if pick_overlay && !busy {
-        app.pick_ui(FileDialog::open_file(tl!("Image"), &["png", "jpg", "jpeg"]), |app, paths| {
+        app.pick_ui_file_dialog(FileDialog::open_file(tl!("Image"), &["png", "jpg", "jpeg"]), |app, paths| {
             if let Some(f) = paths.into_iter().next() {
                 app.ui.export.settings.effects.image_overlay.path = f;
                 app.ui.export.settings.effects.image_overlay.enabled = true;

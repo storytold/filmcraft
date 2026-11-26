@@ -131,7 +131,7 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
     }
     // Save All on a never-saved project asks where to save, like Save
     if id == "file.saveAll" && app.session.path.is_none() {
-        return Some(app.file_dialog("file.save", params));
+        return Some(app.file_dialog(ctx, "file.save", params));
     }
     if (id == "file.closeProject" && !app.session.is_dirty()) || id == "app.quit" {
         return None;
@@ -760,7 +760,7 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
             // the project the dialog saves (not one opened, created or closed to meanwhile)
             let project = app.session.document_epoch;
             let name = format!("{}.fcproj", app.session.project.name);
-            let r = app.pick(crate::native_dialogs::FileDialog::SaveProject { name }, move |app, paths| {
+            let r = app.pick_file_dialog(crate::native_dialogs::FileDialog::SaveProject { name }, move |app, paths| {
                 if app.session.document_epoch != project {
                     return Ok(Value::Null);
                 }

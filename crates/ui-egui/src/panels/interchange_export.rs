@@ -183,7 +183,7 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
         if dialog.available(&app.hooks) {
             // the dialog closes now: the export takes its settings as they are
             let d = d.clone();
-            app.pick_ui(dialog, move |app, paths| {
+            app.pick_ui_file_dialog(dialog, move |app, paths| {
                 let Some(path) = paths.into_iter().next() else { return };
                 let mut params = json!({
                     "path": path,

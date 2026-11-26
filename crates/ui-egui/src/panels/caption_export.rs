@@ -119,7 +119,7 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
         if dialog.available(&app.hooks) {
             let chosen = d.format;
             let mut p = d.params.clone();
-            app.pick_ui(dialog, move |app, paths| {
+            app.pick_ui_file_dialog(dialog, move |app, paths| {
                 let Some(answered) = paths.into_iter().next() else { return };
                 let (path, format) = destination(&answered, chosen);
                 // the save dialog asked before replacing what was typed, not the name with the

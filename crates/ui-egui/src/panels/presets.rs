@@ -230,7 +230,7 @@ pub fn run(app: &mut FilmcraftApp, ctx: &egui::Context, cmd: &str, name: &str) {
         },
         "presets.export" => {
             let name = name.to_string();
-            app.pick_ui(FileDialog::save_as(tl!("Effect presets"), &["json"], &format!("{name}.json")), move |app, paths| {
+            app.pick_ui_file_dialog(FileDialog::save_as(tl!("Effect presets"), &["json"], &format!("{name}.json")), move |app, paths| {
                 let Some(path) = paths.into_iter().next() else { return };
                 if let Err(e) = app.session.execute("presets.export", json!({"path": path, "names": [name]})) {
                     app.ui.status = e.to_string();
@@ -238,7 +238,7 @@ pub fn run(app: &mut FilmcraftApp, ctx: &egui::Context, cmd: &str, name: &str) {
             });
         }
         "presets.import" => {
-            app.pick_ui(FileDialog::open_files(&["prfpset", "json"]), |app, paths| {
+            app.pick_ui_file_dialog(FileDialog::open_files(&["prfpset", "json"]), |app, paths| {
                 let mut imported = 0usize;
                 let mut skipped = 0usize;
                 let mut warnings = 0usize;
