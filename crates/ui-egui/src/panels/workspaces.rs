@@ -2,49 +2,49 @@
 //! alphabetical list, then Reset to Saved Layout, Save Changes to this Workspace, Save as New
 //! Workspace… and Edit Workspaces… (rename, delete). Saved layouts live in `workspaces.json` beside the
 //! preferences file. A built-in workspace can be changed and reset but not deleted or renamed;
-//! deleting its saved changes brings back the original.
+//! deleting its saved changes brings back the original. The workspaces are the app's
+//! `WorkspaceSet`; its two dialogs run on the window's dialog host.
 
-use egui::Align2;
+use craft_behavior::dock::{WorkspaceChrome, WorkspaceError, WorkspaceKeeps};
+use craft_ui::dialog::{DialogResult, dialog_id};
+use craft_ui::patterns::dock::{EditWorkspacesAction, HostedEditWorkspaces, HostedNewWorkspace, NewWorkspace};
 use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
-use crate::dock::{self, is_builtin, slug};
-use crate::menus::MenuItem;
-use crate::state::WorkspaceDialog;
+use crate::dock::{self, PanelKind, is_builtin, slug};
 
 /// Command ids under `window.workspace.` that are not workspace names.
 const ACTIONS: [&str; 6] = ["reset", "saveChanges", "saveAs", "edit", "rename", "delete"];
 
+/// The key of the Edit Workspaces dialog on the host.
+const EDIT_KEY: &str = "workspace.edit";
+
 /// `window.workspace.*`: switch (`window.workspace.<name>`), `reset`, `saveChanges`,
 /// `saveAs {name?}` (no name: open the dialog), `edit`, `rename {from, to}`, `delete {name}`.
-pub fn route(app: &mut FilmcraftApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
+// PLAN: the caller in `menus.rs` (shell-w9) passes its `ctx`, which opening a dialog needs
+pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
     let ws = id.strip_prefix("window.workspace.")?;
     let arg = |k: &str| params.get(k).and_then(Value::as_str).map(str::to_string);
     let r = match ws {
         "reset" => {
             let n = app.ui.workspace.clone();
-            app.set_workspace(&n);
-            // the saved layout is the one to come back to now, not the one remembered at the last close
             app.forget_remembered_layout(&n).map(|()| json!({"workspace": n}))
         }
-        "saveChanges" => {
-            let n = app.ui.workspace.clone();
-            save(app, &n).map(|_| json!({"saved": n}))
-        }
+        "saveChanges" => save_changes(app),
         "saveAs" => match arg("name") {
-            Some(n) => save_new(app, &n),
-            None => {
-                app.ui.workspace_dialog = Some(WorkspaceDialog::SaveAs { name: tl!("Untitled Workspace").into() });
-                Ok(json!({"dialog": "saveWorkspace"}))
-            }
+            Some(n) => save_new(app, &n, WorkspaceKeeps::NONE, false),
+            None => open_new(app, ctx),
         },
-        "edit" => {
-            app.ui.workspace_dialog = Some(WorkspaceDialog::Edit { selected: None, name: String::new() });
-            Ok(json!({"dialog": "editWorkspaces", "workspaces": dock::names(&app.workspace_prefs)}))
-        }
-        "rename" => rename(app, &arg("from").unwrap_or_default(), &arg("to").unwrap_or_default()),
-        "delete" => delete(app, &arg("name").unwrap_or_default()),
-        key => match dock::names(&app.workspace_prefs).into_iter().find(|n| slug(n) == key) {
+        "edit" => open_edit(app, ctx),
+        "rename" => match dock::workspace_id(&app.workspaces, &arg("from").unwrap_or_default()) {
+            Some(id) => rename(app, &id, &arg("to").unwrap_or_default()),
+            None => Err(format!("unknown workspace `{}`", arg("from").unwrap_or_default())),
+        },
+        "delete" => match dock::workspace_id(&app.workspaces, &arg("name").unwrap_or_default()) {
+            Some(id) => remove(app, &id),
+            None => Err(format!("unknown workspace `{}`", arg("name").unwrap_or_default())),
+        },
+        key => match dock::names(&app.workspaces).into_iter().find(|n| slug(n) == key) {
             Some(n) => {
                 app.set_workspace(&n);
                 Ok(json!({"workspace": n}))
@@ -55,25 +55,28 @@ pub fn route(app: &mut FilmcraftApp, id: &str, params: &Value) -> Option<Result<
     Some(r)
 }
 
-/// Save the current layout as the saved layout of `name`.
-fn save(app: &mut FilmcraftApp, name: &str) -> Result<(), String> {
-    let entry = dock::SavedWorkspace::new(name, &app.ui.dock)?;
-    let mut next = app.workspace_prefs.clone();
-    let saved = &mut next.saved;
-    match saved.iter_mut().find(|s| s.name == name) {
-        Some(s) => *s = entry,
-        None => saved.push(entry),
+/// Why the set refused an edit.
+fn refusal(error: &WorkspaceError) -> String {
+    match error {
+        WorkspaceError::UnknownId => "unknown workspace".into(),
+        WorkspaceError::NameTaken => "a workspace with that name already exists".into(),
+        WorkspaceError::EmptyName => "the workspace needs a name".into(),
+        WorkspaceError::BuiltinKeepsName => "a built-in workspace keeps its name".into(),
+        _ => "the workspace change was refused".into(),
     }
-    next.current = name.to_string();
-    // the saved layout is the layout in use: nothing older remembered may win over it at launch
-    if next.last.as_ref().is_some_and(|l| l.name == name) {
-        next.last = None;
-    }
-    app.set_workspaces(next)
 }
 
-/// A trimmed new workspace name, or why it can't be used.
-fn new_name(app: &FilmcraftApp, name: &str) -> Result<String, String> {
+/// Save the layout in use as the current workspace's layout.
+fn save_changes(app: &mut FilmcraftApp) -> Result<Value, String> {
+    app.sync_live();
+    app.workspaces.save_changes(&app.dock_live).map_err(|e| refusal(&e))?;
+    app.set_workspaces()?;
+    Ok(json!({"saved": app.ui.workspace}))
+}
+
+/// A trimmed new workspace name, or why it can't be used. `replace` lets a saved workspace's name
+/// through (New Workspace's OK replaces it); a built-in's never passes.
+fn new_name(app: &FilmcraftApp, name: &str, replace: bool) -> Result<String, String> {
     let name = name.trim();
     if name.is_empty() {
         return Err("the workspace needs a name".into());
@@ -81,201 +84,131 @@ fn new_name(app: &FilmcraftApp, name: &str) -> Result<String, String> {
     if ACTIONS.iter().any(|a| a.eq_ignore_ascii_case(&slug(name))) {
         return Err(format!("`{name}` can't be used as a workspace name"));
     }
-    if let Some(n) = dock::find(&app.workspace_prefs, name) {
+    if let Some(n) = dock::find(&app.workspaces, name)
+        && !(replace && !is_builtin(&n))
+    {
         return Err(format!("a workspace named `{n}` already exists"));
     }
     Ok(name.to_string())
 }
 
-fn save_new(app: &mut FilmcraftApp, name: &str) -> Result<Value, String> {
-    let name = new_name(app, name)?;
-    save(app, &name)?;
+/// Save the layout in use under a new name and make it the current workspace.
+fn save_new(app: &mut FilmcraftApp, name: &str, keeps: WorkspaceKeeps, replace: bool) -> Result<Value, String> {
+    let name = new_name(app, name, replace)?;
+    app.sync_live();
+    let live = (*app.dock_live).clone();
+    app.workspaces.save(&name, live, WorkspaceChrome::default(), keeps).map_err(|e| refusal(&e))?;
     app.ui.workspace = name.clone();
+    app.set_workspaces()?;
     Ok(json!({"saved": name, "workspace": name}))
 }
 
-fn rename(app: &mut FilmcraftApp, from: &str, to: &str) -> Result<Value, String> {
-    if is_builtin(from) {
+/// Rename the saved workspace `id`.
+fn rename(app: &mut FilmcraftApp, id: &str, to: &str) -> Result<Value, String> {
+    let Some(from) = app.workspaces.find(id).map(|w| w.name.clone()) else {
+        return Err("unknown workspace".into());
+    };
+    if is_builtin(&from) {
         return Err(format!("`{from}` is a built-in workspace and keeps its name"));
     }
-    if !app.workspace_prefs.saved.iter().any(|s| s.name == from) {
-        return Err(format!("unknown workspace `{from}`"));
-    }
-    let to = new_name(app, to)?;
-    let mut next = app.workspace_prefs.clone();
-    for s in next.saved.iter_mut().filter(|s| s.name == from) {
-        s.name = to.clone();
-    }
-    if let Some(l) = next.last.as_mut().filter(|l| l.name == from) {
-        l.name = to.clone();
-    }
-    if next.current == from {
-        next.current = to.clone();
-    }
-    app.set_workspaces(next)?;
+    let to = new_name(app, to, false)?;
+    app.workspaces.rename(id, &to).map_err(|e| refusal(&e))?;
     if app.ui.workspace == from {
         app.ui.workspace = to.clone();
     }
+    app.set_workspaces()?;
     Ok(json!({"renamed": from, "to": to}))
 }
 
 /// Delete a user workspace; on a built-in, drop its saved changes (back to the original).
-fn delete(app: &mut FilmcraftApp, name: &str) -> Result<Value, String> {
-    let mut next = app.workspace_prefs.clone();
-    let before = next.saved.len();
-    next.saved.retain(|s| s.name != name);
-    // a deleted workspace, or a built-in back to its original, has no remembered layout either
-    if next.last.as_ref().is_some_and(|l| l.name == name) {
-        next.last = None;
+fn remove(app: &mut FilmcraftApp, id: &str) -> Result<Value, String> {
+    let Some(name) = app.workspaces.find(id).map(|w| w.name.clone()) else {
+        return Err("unknown workspace".into());
+    };
+    let was_current = app.workspaces.current == id;
+    let builtin = is_builtin(&name);
+    app.sync_live();
+    let live = std::sync::Arc::make_mut(&mut app.dock_live);
+    if builtin {
+        app.workspaces.restore_original(id, live).map_err(|_| format!("`{name}` is a built-in workspace and can't be deleted"))?;
+    } else {
+        app.workspaces.delete(id, live).map_err(|e| refusal(&e))?;
     }
-    if next.saved.len() == before {
-        return Err(if is_builtin(name) { format!("`{name}` is a built-in workspace and can't be deleted") } else { format!("unknown workspace `{name}`") });
+    if was_current {
+        app.show_current_workspace();
     }
-    app.set_workspaces(next)?;
-    if app.ui.workspace == name {
-        app.set_workspace(if is_builtin(name) { name } else { "Editing" });
-    }
-    Ok(if is_builtin(name) { json!({"restored": name}) } else { json!({"deleted": name}) })
+    app.set_workspaces()?;
+    Ok(if builtin { json!({"restored": name}) } else { json!({"deleted": name}) })
 }
 
-/// Rebuild the Window ▸ Workspaces submenu: every workspace (the current one checked), then the
-/// layout commands in table order.
-pub fn menu(app: &FilmcraftApp, items: &mut Vec<MenuItem>) {
-    splice(items, &app.workspace_prefs, &app.session, Some(&app.ui.workspace), |n| app.ui.language.tr(n).to_string());
+/// Open New Workspace on the window's dialog host.
+fn open_new(app: &mut FilmcraftApp, ctx: &egui::Context) -> Result<Value, String> {
+    let mut value = NewWorkspace::default();
+    value.name = tl!("Untitled Workspace").into();
+    // PLAN: the `workspaces.save.*` automation keys of the fields are the hosted dialog's (shell-w3)
+    let dialog = HostedNewWorkspace::new(&app.workspaces).offered(WorkspaceKeeps::NONE).value(value);
+    let _ = super::dialogs::host(ctx).with(|host| host.open_unless_open(dialog));
+    Ok(json!({"dialog": "saveWorkspace"}))
 }
 
-/// The Window ▸ Workspaces rows of the framework menu bar (sh.A8).
-#[allow(dead_code)] // P3(shell-w12): sh.A8
+/// Open Edit Workspaces on the window's dialog host.
+fn open_edit(app: &mut FilmcraftApp, ctx: &egui::Context) -> Result<Value, String> {
+    // PLAN: assumed `HostedEditWorkspaces::new(&WorkspaceSet<P>)` (shell-w3, sh.C9)
+    let dialog = HostedEditWorkspaces::new(&app.workspaces);
+    let _ = super::dialogs::host(ctx).with(|host| host.open_unless_open(dialog));
+    Ok(json!({"dialog": "editWorkspaces", "workspaces": dock::names(&app.workspaces)}))
+}
+
+/// The Window ▸ Workspaces rows of the framework menu bar: every workspace, the current one
+/// checked. The layout commands (Reset, Save Changes, Save as New, Edit) are the command table's.
 pub(crate) fn workspace_rows(app: &FilmcraftApp) -> Vec<craft::menu::Row> {
-    let _ = app;
-    todo!("sh.A8")
-}
-
-/// The same submenu without a running app: the built-in workspaces in English, none checked
-/// (`menus::default_menu_items`).
-pub fn default_menu(items: &mut Vec<MenuItem>, session: &filmcraft_engine::Session) {
-    splice(items, &dock::WorkspacePrefs::default(), session, None, str::to_string);
-}
-
-fn splice(items: &mut Vec<MenuItem>, prefs: &dock::WorkspacePrefs, session: &filmcraft_engine::Session, current: Option<&str>, tr: impl Fn(&str) -> String) {
-    let is_ws = |it: &MenuItem| it.path.len() == 2 && it.path[0] == "Window" && it.path[1] == "Workspaces";
-    let Some(at) = items.iter().position(is_ws) else { return };
-    let actions: Vec<MenuItem> =
-        items.iter().filter(|it| is_ws(it) && it.id.strip_prefix("window.workspace.").is_some_and(|k| ACTIONS.contains(&k))).cloned().collect();
-    items.retain(|it| !is_ws(it));
-    let mut sub: Vec<MenuItem> = dock::names(prefs)
+    dock::names(&app.workspaces)
         .into_iter()
         .map(|n| {
-            let id = format!("window.workspace.{}", slug(&n));
-            MenuItem {
-                label: tr(&n),
-                path: vec!["Window".into(), "Workspaces".into()],
-                shortcut: session.shortcuts.primary(&id),
-                enabled: true,
-                checked: current.map(|c| n == c),
-                id,
-            }
+            let on = n == app.ui.workspace;
+            let command = format!("window.workspace.{}", slug(&n));
+            // PLAN: assumed `crate::i18n::{I18N, lang}` (shell-w16)
+            craft::menu::Row::new(&["Window", "Workspaces"], command.as_str(), crate::i18n::I18N.t(crate::i18n::lang(), &n).to_string())
+                .english(n)
+                .kind(craft::menu::ItemKind::Check(on))
         })
-        .collect();
-    sub.extend(actions);
-    items.splice(at..at, sub);
+        .collect()
 }
 
-/// Save as New Workspace… and Edit Workspaces… dialogs.
+/// Runs what New Workspace and Edit Workspaces answered. Called once a pass; the dialogs
+/// themselves are drawn by the window's dialog host.
 pub fn dialogs(app: &mut FilmcraftApp, ctx: &egui::Context) {
-    let Some(mut d) = app.ui.workspace_dialog.clone() else { return };
-    let mut elems: Vec<(String, egui::Rect, String)> = Vec::new();
-    let mut push = |id: &str, r: &egui::Response, label: &str| elems.push((id.to_string(), r.rect, label.to_string()));
-    let mut close = crate::widgets::escape_closes(ctx);
-    let mut act: Option<(&str, Value)> = None;
-    let names = dock::names(&app.workspace_prefs);
-    let changed: Vec<String> = app.workspace_prefs.saved.iter().map(|s| s.name.clone()).collect();
-    let (title, shown) = match &d {
-        WorkspaceDialog::SaveAs { .. } => ("New Workspace", tl!("New Workspace")),
-        WorkspaceDialog::Edit { .. } => ("Edit Workspaces", tl!("Edit Workspaces")),
-    };
-    egui::Window::new(shown)
-        .id(egui::Id::unique(title))
-        .collapsible(false)
-        .resizable(false)
-        .pivot(Align2::CENTER_CENTER)
-        .default_pos(crate::widgets::dialog_center(ctx))
-        .show(ctx, |ui| match &mut d {
-            WorkspaceDialog::SaveAs { name } => {
-                ui.horizontal(|ui| {
-                    ui.label(tl!("Name:"));
-                    let r = ui.text_edit_singleline(name);
-                    push("workspaces.save.name", &r, "Name");
-                });
-                ui.horizontal(|ui| {
-                    let r = ui.button(tl!("Cancel"));
-                    push("workspaces.save.cancel", &r, "Cancel");
-                    close |= r.clicked();
-                    let r = ui.button(tl!("OK"));
-                    push("workspaces.save.ok", &r, "OK");
-                    if r.clicked() {
-                        act = Some(("window.workspace.saveAs", json!({"name": name.clone()})));
-                    }
-                });
-            }
-            WorkspaceDialog::Edit { selected, name } => {
-                for (i, n) in names.iter().enumerate() {
-                    let r = ui.selectable_label(selected.as_ref() == Some(n), crate::i18n::t(n));
-                    push(&format!("workspaces.edit.row.{i}"), &r, n);
-                    if r.clicked() {
-                        *selected = Some(n.clone());
-                        *name = n.clone();
-                    }
-                }
-                ui.separator();
-                let sel = selected.clone().filter(|s| names.contains(s));
-                let own = sel.as_deref().is_some_and(|s| !is_builtin(s));
-                ui.horizontal(|ui| {
-                    ui.label(tl!("Name:"));
-                    let r = crate::widgets::accessible_name(ui.add_enabled(own, egui::TextEdit::singleline(name)), "Name");
-                    push("workspaces.edit.name", &r, "Name");
-                    let r = ui.add_enabled(own && sel.as_deref() != Some(name.trim()), egui::Button::new(tl!("Rename")));
-                    push("workspaces.edit.rename", &r, "Rename");
-                    if r.clicked()
-                        && let Some(s) = &sel
-                    {
-                        act = Some(("window.workspace.rename", json!({"from": s, "to": name.clone()})));
-                        *selected = Some(name.trim().to_string());
-                    }
-                });
-                ui.horizontal(|ui| {
-                    // a built-in workspace can't be deleted; its saved changes can
-                    let restore = sel.as_deref().is_some_and(|s| is_builtin(s) && changed.iter().any(|c| c == s));
-                    let label = if restore { "Restore Original" } else { "Delete" };
-                    let r = ui.add_enabled(own || restore, egui::Button::new(if restore { tl!("Restore Original") } else { tl!("Delete") }));
-                    push("workspaces.edit.delete", &r, label);
-                    if r.clicked()
-                        && let Some(s) = &sel
-                    {
-                        act = Some(("window.workspace.delete", json!({"name": s})));
-                        if own {
-                            *selected = None;
-                            name.clear();
-                        }
-                    }
-                    let r = ui.button(tl!("Close"));
-                    push("workspaces.edit.close", &r, "Close");
-                    close |= r.clicked();
-                });
-            }
-        });
-    for (id, r, l) in elems {
-        app.auto.add(&id, r, &l);
-    }
-    let keep_open = matches!(d, WorkspaceDialog::Edit { .. });
-    app.ui.workspace_dialog = Some(d);
-    if let Some((id, p)) = act {
-        match route(app, id, &p) {
-            Some(Err(e)) => app.ui.status = e,
-            _ => close |= !keep_open,
+    let host = super::dialogs::host(ctx);
+    let edit_id = dialog_id(EDIT_KEY);
+    let (named, taken, closed) = host.with(|h| {
+        let named = h.take::<HostedNewWorkspace<PanelKind>>();
+        let taken = h.get_dyn_mut(edit_id).and_then(|d| d.downcast_mut::<HostedEditWorkspaces<PanelKind>>()).and_then(|d| d.take_action());
+        let closed = h.take::<HostedEditWorkspaces<PanelKind>>().and_then(DialogResult::ok);
+        (named, taken, closed)
+    });
+    if let Some(DialogResult::Ok(value)) = named {
+        // an error after OK goes to the status line: the answer is given and the dialog is closed
+        if let Err(e) = save_new(app, &value.name, value.keeps, true) {
+            app.ui.status = e;
         }
     }
-    if close {
-        app.ui.workspace_dialog = None;
+    let actions: Vec<EditWorkspacesAction> = taken.into_iter().chain(closed).collect();
+    if actions.is_empty() {
+        return;
     }
+    for action in actions {
+        let done = match action {
+            EditWorkspacesAction::Rename { id, name } => rename(app, &id, &name),
+            EditWorkspacesAction::Delete(id) | EditWorkspacesAction::RestoreOriginal(id) => remove(app, &id),
+        };
+        if let Err(e) = done {
+            app.ui.status = e;
+        }
+    }
+    // PLAN: assumed `HostedEditWorkspaces::refresh(&WorkspaceSet<P>)` (shell-w3, sh.C9)
+    host.with(|h| {
+        if let Some(dialog) = h.get_dyn_mut(edit_id).and_then(|d| d.downcast_mut::<HostedEditWorkspaces<PanelKind>>()) {
+            dialog.refresh(&app.workspaces);
+        }
+    });
 }
