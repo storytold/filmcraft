@@ -1358,7 +1358,7 @@ fn ime_reset_native_picker_and_in_app_modal_do_not_allocate_a_new_request() {
     d.frames(1);
     let first = *d.reset_requests.last().expect("the interruption published a fence");
 
-    let opened = d.harness.state_mut().pick(FileDialog::OpenProject, |_, _| Ok(Value::Null)).unwrap();
+    let opened = d.harness.state_mut().pick_file_dialog(FileDialog::OpenProject, |_, _| Ok(Value::Null)).unwrap();
     assert_eq!(opened["dialog"], json!("open"));
     d.frames(3);
     assert!(d.harness.state().native_dialog_open());

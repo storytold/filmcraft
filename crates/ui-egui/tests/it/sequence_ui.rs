@@ -722,12 +722,12 @@ fn marker_panel_search_selection_filters_and_palette_manager() {
     d.click(&format!("markers.row.{a}"));
     d.ok("ui.click", json!({"id":format!("markers.row.{b}"),"modifiers":{"command":true}}));
     d.frames(2);
-    assert_eq!(d.app().ui.markers_panel.selected.len(), 2);
+    assert_eq!(d.app().ui.markers_panel.selection.items.len(), 2);
     d.frames(30);
     d.click(&format!("markers.row.{a}"));
     d.ok("ui.click", json!({"id":format!("markers.row.{b}"),"modifiers":{"shift":true}}));
     d.frames(2);
-    assert_eq!(d.app().ui.markers_panel.selected.len(), 2);
+    assert_eq!(d.app().ui.markers_panel.selection.items.len(), 2);
 
     d.click("markers.selectAll");
     let history = d.app().session.history.undo.len();
@@ -864,7 +864,7 @@ fn shared_picker_preserves_exact_hex_and_incomplete_input_until_confirmation() {
 fn marker_and_palette_controls_translate_without_changing_automation_ids() {
     let mut d = Driver::demo();
     let marker = d.exec("markers.add", json!({"frame":30}))["marker"].as_u64().unwrap();
-    d.harness.state_mut().ui.language = filmcraft_ui_egui::i18n::Language::Es;
+    d.harness.state_mut().ui.language = filmcraft_ui_egui::i18n::Language::Es.code().to_string();
     d.frames(3);
     d.right_marker(marker, false);
     d.click("timeline.markerMenu.properties");
@@ -883,7 +883,7 @@ fn marker_and_palette_controls_translate_without_changing_automation_ids() {
     assert_eq!(labels[0]["label"], "Guardar color");
     d.click("palette.cancelEdit");
     d.click("palette.close");
-    d.harness.state_mut().ui.language = filmcraft_ui_egui::i18n::Language::En;
+    d.harness.state_mut().ui.language = filmcraft_ui_egui::i18n::Language::En.code().to_string();
     d.frames(1);
 }
 
@@ -1120,7 +1120,7 @@ impl Driver {
         if range {
             let app = self.app();
             let m = app.session.active_sequence().unwrap().markers.iter().find(|m| m.id.0 == marker).unwrap();
-            x += m.duration.seconds() * app.ui.timeline.pps * 0.5;
+            x += m.duration.seconds() * app.ui.timeline.time.points_per_second * 0.5;
         }
         self.ok("ui.click", json!({"x":x,"y":y,"button":"right"}));
         self.frames(3);
@@ -1360,19 +1360,19 @@ fn duplicate_frame_markers_are_drawn_on_repeated_clips() {
     let runs = listed.as_array().unwrap().iter().find(|e| e["clip"] == json!(first)).unwrap()["ranges"].as_array().unwrap().len();
     assert!(runs > 4, "{listed}");
     // only the stripes in view are drawn: scrolled to the middle of the clip, the first is not
-    let (scroll, pps) = (d.app().ui.timeline.scroll, d.app().ui.timeline.pps);
+    let (scroll, pps) = (d.app().ui.timeline.time.start, d.app().ui.timeline.time.points_per_second);
     let middle = (start + duration / 2) as f64 / filmcraft_time::TICKS_PER_SECOND as f64;
-    (d.app().ui.timeline.scroll, d.app().ui.timeline.target_scroll) = (middle, middle);
+    d.app().ui.timeline.time.start = filmcraft_time::Tick::from_seconds_f64(middle);
     let scrolled = |m: &[String]| !m.is_empty() && !m.contains(&format!("timeline.duplicateFrames.{first}.0"));
     let marks = d.ids_once(&format!("timeline.duplicateFrames.{first}."), scrolled);
     assert!(scrolled(&marks), "{marks:?}");
-    (d.app().ui.timeline.scroll, d.app().ui.timeline.target_scroll) = (scroll, scroll);
+    d.app().ui.timeline.time.start = scroll;
     // zoomed far out, the single frames make one stripe
-    (d.app().ui.timeline.pps, d.app().ui.timeline.target_pps) = (1.0, 1.0);
+    d.app().ui.timeline.time.points_per_second = 1.0;
     d.frames(3);
     let marks = d.ids(&format!("timeline.duplicateFrames.{first}."));
     assert_eq!(marks.len(), 1, "{marks:?}");
-    (d.app().ui.timeline.pps, d.app().ui.timeline.target_pps) = (pps, pps);
+    d.app().ui.timeline.time.points_per_second = pps;
     d.exec("sequence.showDuplicateFrameMarkers", json!({"on": false}));
     d.frames(3);
     assert!(d.ids("timeline.duplicateFrames.").is_empty(), "turned off");
@@ -1411,8 +1411,8 @@ fn a_clicked_timeline_marker_can_be_cleared() {
     d.exec("sequence.snap", json!({"on": false}));
     d.exec("playhead.set", json!({"frame": 0}));
     // zoomed out so that a few px beside a marker is another frame
-    let v = &mut d.app().ui.timeline;
-    (v.pps, v.target_pps, v.scroll, v.target_scroll) = (60.0, 60.0, 0.0, 0.0);
+    let v = &mut d.app().ui.timeline.time;
+    (v.points_per_second, v.start) = (60.0, filmcraft_time::Tick::ZERO);
     d.frames(4);
     let markers = |d: &mut Driver| d.app().session.active_sequence().unwrap().markers.iter().map(|m| m.id.0).collect::<Vec<_>>();
     d.ok("ui.click", json!({"id": format!("timeline.marker.{first}"), "fx": 0.95}));

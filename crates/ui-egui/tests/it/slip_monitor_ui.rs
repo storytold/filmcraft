@@ -10,7 +10,6 @@ use filmcraft_engine::Session;
 use filmcraft_project::{ClipId, ItemId, TrackItem};
 use filmcraft_time::Tick;
 use filmcraft_ui_egui::FilmcraftApp;
-use filmcraft_ui_egui::panels::timeline::Drag;
 use filmcraft_ui_egui::state::Tool;
 use serde_json::{Value, json};
 
@@ -57,9 +56,9 @@ impl Driver {
 
     /// The preview the Slip drag in progress shows.
     fn slip_preview(&self) -> Value {
-        match &self.app().tl.drag {
-            Some(Drag::Slip { preview: Some(p), .. }) => (**p).clone(),
-            other => panic!("no slip preview: {other:?}"),
+        match self.app().tl.preview.slip() {
+            Some(p) => (**p).clone(),
+            None => panic!("no slip preview"),
         }
     }
 
@@ -151,7 +150,7 @@ fn dragging_with_the_slip_tool_shows_the_four_up_and_follows_the_pointer() {
     // past egui's drag threshold: the four-up is up at once (the Program monitor is drawn before
     // the Timeline, and the automation ids are the last frame's)
     d.move_to(at + egui::vec2(8.0, 0.0));
-    assert!(matches!(d.app().tl.drag, Some(Drag::Slip { preview: Some(_), .. })), "the slip drag started");
+    assert!(d.app().tl.preview.slip().is_some(), "the slip drag started");
     d.frames(2);
     let els = d.slip_elements();
     for id in [
@@ -206,7 +205,7 @@ fn dragging_with_the_slip_tool_shows_the_four_up_and_follows_the_pointer() {
     let end = at + egui::vec2(*path.last().unwrap(), 0.0);
     d.release(end);
     assert!(d.slip_elements().is_empty(), "the Slip Monitor is gone after the release");
-    assert!(d.app().tl.drag.is_none());
+    assert!(!d.app().tl.preview.is_running());
     assert_eq!(d.app().session.history.undo.len(), undo0 + 1, "one undo step");
     for c in p["clips"].as_array().unwrap() {
         let it = d.clip(ClipId(c["clip"].as_u64().unwrap()));
@@ -243,7 +242,7 @@ fn escape_drops_the_slip_and_its_monitor() {
     assert_ne!(d.slip_preview()["offsetFrames"], json!(0));
     d.key(egui::Key::Escape);
     d.frames(1);
-    assert!(d.app().tl.drag.is_none(), "Escape ended the drag");
+    assert!(!d.app().tl.preview.is_running(), "Escape ended the drag");
     assert!(d.slip_elements().is_empty(), "and closed the Slip Monitor");
     d.release(at + egui::vec2(60.0, 0.0));
     assert_eq!(d.clip(clip), before, "nothing slipped");

@@ -800,7 +800,7 @@ fn file_dialog_import_uses_shown_bin_unless_explicit() {
     ] {
         app.ui.project_panel.bin = shown;
         app.ui.project_panel.active_tab = tab;
-        let result = app.file_dialog("file.import", &params).unwrap();
+        let result = app.file_dialog(&egui::Context::default(), "file.import", &params).unwrap();
         assert!(result["errors"].as_array().unwrap().is_empty(), "{result}");
         let item = ItemId(result["items"][0].as_u64().unwrap());
         let bin = app.session.project.root.find_bin(filmcraft_project::BinId(expected)).unwrap();
