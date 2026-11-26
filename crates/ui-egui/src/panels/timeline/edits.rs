@@ -191,12 +191,6 @@ fn clip(app: &mut FilmcraftApp, event: &EditEvent<ClipEdit>) {
                 return;
             }
             let captions = if copying || insert { Vec::new() } else { captions };
-            eprintln!(
-                "DIAG option_drag_preserves_an_already_selected_linked_group: copy={copying} clips={:?} moves={} selection_before={:?}",
-                clips.iter().map(|c| c.0).collect::<Vec<_>>(),
-                moves.len(),
-                app.session.state.selection.iter().map(|c| c.0).collect::<Vec<_>>()
-            );
             exec(app, "timeline.move", json!({"moves": moves, "insert": insert, "linked": false, "copy": copying, "captions": captions}));
         }
         ClipEdit::Trim { clip, edge, kind, delta, linked, .. } => {
