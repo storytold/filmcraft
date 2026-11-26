@@ -198,7 +198,7 @@ pub fn save_settled_shot<D: Drive>(d: &mut D, file: &str) {
 pub fn screenshot<D: Drive>(d: &mut D, name: &str) -> PathBuf {
     d.frames(2);
     let img = d.parts().0.render().expect("render");
-    let png = filmcraft_ui_egui::control::encode_png(img.as_raw(), img.width(), img.height()).expect("png");
+    let png = craft::automation::screenshot::encode_png(img.width() as usize, img.height() as usize, img.as_raw()).expect("png");
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("ui-screenshots");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(format!("{name}.png"));

@@ -422,8 +422,8 @@ Mix:  bus sum → pre-fader inserts → fader → meter → post-fader inserts �
   `mixer.recordStop` each stream is thinned and written as **clip keyframes** (Volume `level`,
   Panner `balance`, in media time) into every clip it covers, with boundary keyframes that keep the
   clip's values outside the range; one undo step for the whole pass.
-- **Track Mixer view.** The panel menu (`mixer.menu`) has Show/Hide Tracks (`UiState::mixer_hidden`)
-  and Meter Input(s) Only (`UiState::mixer_meter_input_only`: record-armed tracks meter the
+- **Track Mixer view.** The panel's dock panel menu has Show/Hide Tracks (`mixer.showHideTracks`)
+  and Meter Input(s) Only (`mixer.meterInputOnly`, a toggle command: record-armed tracks meter the
   voice-over input). The transport's record button runs `voiceover.recordToggle`.
 
 ### 5.1.1 Multichannel and 5.1
@@ -741,9 +741,12 @@ All of these dispatch the same command ids.
 | Control channel | `filmcraft --control <port>` | JSON lines on loopback TCP: engine commands plus synthetic input, inspection and screenshots of the live UI |
 | MCP | `filmcraft-cli mcp` | stdio MCP server: headless in-process session, or `--bridge` to the control channel |
 
-- **Automation ids.** Every interactive widget calls `app.auto.add(id, rect, label)` each frame
-  (`crates/ui-egui/src/automation.rs`). Agents click by id, e.g. `tools.Razor`,
-  `timeline.clip.<id>`, `effects.item.gaussian_blur`, `panel.Timeline`.
+- **Automation ids.** Every interactive component carries an automation key
+  (`Props::automation_key`), which the window's access tree reports as the node's author id.
+  Agents list keys with `ui.elements {prefix}` and click by key, e.g. `tools.Razor`,
+  `timeline.clip.<id>`, `effects.item.gaussian_blur`, `panel.Timeline`; the control channel
+  (`craft::automation::ControlChannel`) resolves a key in the access tree of the last presented
+  frame.
 - **UI state** that is not project data (tool, workspace, dock layout, zoom, scroll, monitor
   settings) is in `crates/ui-egui/src/state.rs` as serde structs, so `ui.inspect` and `ui.set` can
   read and write it.
@@ -764,9 +767,12 @@ All of these dispatch the same command ids.
   `Services::list_entries` / `volumes` / `home_dir` (native: `std::fs`; web: the virtual file
   table; tests: a fake filesystem): `engine::media_browser` keeps navigation history and the
   selection in `Session::browser`, Favorites / recent directories / file types / columns in
-  `Preferences::media_browser` (`mediaBrowser.*`). Bins opened in a tab or a window, the inline
-  rename, dialogs and the hover-scrubbed card are `UiState::project_panel`; the browser's tree
-  state is `UiState::media_browser` (`ui.set {"projectPanel": …, "mediaBrowser": …}`).
+  `Preferences::media_browser` (`mediaBrowser.*`). The Project panel and every opened bin are
+  `MediaBin` panels on the window's dock (`Panel::Main` and `Bin(n)`; a bin opened in a window
+  floats there), and their dialogs open on the window's dialog host. The inline rename and the
+  hover-scrubbed card are `ProjectPanelUi`, UI state that is never saved and has no `ui.set` key
+  (the `projectPanel` key is retired; drive the panel through its `projectPanel.*` commands). The
+  browser's tree state is `UiState::media_browser` (`ui.set {"mediaBrowser": …}`).
 
 Protocol reference: [control-protocol.md](control-protocol.md). Agent guide: [agents.md](agents.md).
 

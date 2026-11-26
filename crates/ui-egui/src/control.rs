@@ -1,34 +1,65 @@
-//! Programmatic control of the running app (agents, tests, MCP bridge).
+//! Programmatic control of the running app (agents, tests, MCP bridge): FilmCraft's method table
+//! over the framework's control channel.
 //!
-//! Transport-agnostic: a transport thread (TCP in the desktop app) sends [`ControlRequest`]s; the
-//! UI thread handles them between frames and replies with `{"ok":…, "result"|"error":…}`.
+//! A transport (TCP in the desktop app, a channel in tests) sends [`ControlRequest`]s; the logic
+//! pass takes them from the app's `craft::automation::ControlChannel`, runs [`handle`] on each and
+//! settles the [`Reply`] (`app/control.rs`): at once, once injected input has been processed, or
+//! once a screenshot completes.
 //!
 //! Methods:
-//! - `engine.execute {command, params}` / `ui.menu.invoke {id}`: run any engine or UI command
-//! - `engine.commands`: list engine commands; `ui.menu.list`: menu tree with enablement
-//! - `ui.inspect`: UI state + every registered widget (`elements`: id, label, rect)
-//! - `ui.elements {prefix?}`: registered widgets (optionally filtered by id prefix)
-//! - `ui.set {tool?, workspace?, mode?, theme?, focused?, playbackRes?, timeline?:{pps,scroll}}`
-//! - `ui.panel.show {panel}` / `ui.panel.close {panel}`
-//! - `ui.set {tts: {voice, pitch, pace, text…}}`: patch the Text to Speech panel draft
-//! - `ui.click {id | x,y, button?, count?, modifiers?}` / `ui.move {x,y}` / `ui.scroll {x,y,dx,dy}`
-//! - `ui.drag {from:{id|x,y}, to:{id|x,y}, steps?, modifiers?}`: synthetic press-move-release
-//! - `ui.key {key, command?, shift?, alt?, ctrl?}` / `ui.type {text}`
+//! - `engine.execute {command, params}` / `ui.menu.invoke {id, params?}`: run any engine or UI command
+//! - `engine.commands`: list engine commands; `ui.menu.list`: every menu item
+//!   `{id, label, path, shortcut, enabled, checked?, params?}`
+//! - `ui.inspect`: UI state, keyboard focus and the open dialogs
+//! - `ui.elements {prefix?}`: the keyed nodes of the window's access tree, `{id, rect, label}`
+//! - `ui.set {tool?, workspace?, mode?, theme?, focused?, playbackRes?, timeline?:{pps,scroll}, …}`;
+//!   the hold keys go to `control_holds::set`
+//! - `ui.panel.show {panel}` / `ui.panel.close {panel}`, `ui.docking`, `perf.stats`
+//! - `ui.click`, `ui.move`, `ui.wheel`, `ui.key`, `ui.release`, `ui.type`, `ui.ime`, `ui.drop`,
+//!   `ui.focus`, `ui.capsLock`: injected input (`craft::automation::synthetic`)
+//! - `ui.drag {from:{id|x,y}, to:{id|x,y}, steps?, modifiers?}`: a press held through `steps`
+//!   moves and released at `to`
+//! - `ui.scroll {id | x,y, dx, dy, modifiers?}`: a wheel turn at a point
+//! - `ui.find`, `ui.accessTree`, `ui.dialog.set|confirm|cancel`, `ui.window` (desktop)
 //! - `ui.timeline.hit {x, y, modifiers?}`: what the timeline shows at a point (track, clip, edge,
 //!   time) and `kind`, the trim a press of the current tool with `modifiers` starts there
 //! - `ui.timeline.locate {clip, edge?}`: screen point of a clip body/edge (for drags)
 //! - `ui.playback {action: play|stop|toggle, speed?}`
-//! - `ui.screenshot {path?, panel?}`: PNG of the window (or one panel)
-//! - `ui.resize {width, height}` / `ui.focus` / `app.quit`
+//! - `ui.screenshot {path?, panel? | id? | region?}`: PNG of the window (or a part of it)
+//! - `ui.pick {files | folder | save | cancel}`, `ui.fileDrag`, `ui.debug.job`, `ui.debug.injectPanic`
+//! - `ui.resize {width, height}` / `app.quit`
 
-use std::sync::mpsc::Sender;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use serde_json::{Value, json};
+use craft::automation::Reply;
+use craft::automation::screenshot::ScreenshotParams;
+use craft::automation::synthetic::{Click, Move, Release};
+use craft::ui::runtime::windows::WindowHost;
+use egui::ViewportId;
+use serde_json::{Map, Value, json};
 
-const MAX_CLICK_COUNT: u64 = 10;
+use crate::FilmcraftApp;
+use crate::dock::PanelKind;
+use crate::state::{Mode, PlaybackRes, Tool};
+
+/// A control request; the type is the framework's, kept at this path for the transports and the
+/// test drivers that build requests.
+pub use craft::automation::ControlRequest;
+
+/// Most pointer moves one `ui.drag` may ask for: each is a pass of its own.
 const MAX_DRAG_STEPS: u64 = 1_024;
-/// Synthetic input is consumed a step per frame; bound what a client can queue ahead of that.
-const MAX_SYNTHETIC_EVENTS: usize = 16_384;
+
+/// The `ui.set` keys that no longer exist, with what a caller uses instead. A request that names
+/// one is refused whole, so a stale script learns it instead of seeing a success that set nothing.
+const RETIRED_SET_KEYS: [(&str, &str); 3] = [
+    ("projectPanel", "drive the Project panel through its `projectPanel.*` commands (`ui.menu.invoke`)"),
+    ("clipDialog", "set the open dialog's fields with `ui.dialog.set`"),
+    ("menuDialog", "set the open dialog's fields with `ui.dialog.set`"),
+];
+
+/// The token of the next `ui.screenshot`: tokens must differ from every pending one, and a
+/// process-wide count never repeats.
+static NEXT_SCREENSHOT: AtomicU64 = AtomicU64::new(1);
 
 /// Read a pointer repetition count, using `default` when `key` is absent or null.
 ///
@@ -45,44 +76,18 @@ fn bounded_repetitions(params: &Value, key: &str, default: u64, minimum: u64, ma
     Ok(value.max(minimum))
 }
 
-use crate::FilmcraftApp;
-use crate::dock::PanelKind;
-use crate::state::{Mode, PlaybackRes, ThumbnailMode, Tool};
-
-/// Prefix marking errors that may resolve after another frame.
-pub const RETRY: &str = "\u{1}";
-
-pub struct ControlRequest {
-    pub method: String,
-    pub params: Value,
-    pub reply: Sender<Value>,
+fn ok(v: Value) -> Reply {
+    Reply::from_result(Ok(v))
 }
 
-impl ControlRequest {
-    pub fn new(method: impl Into<String>, params: Value) -> (Self, std::sync::mpsc::Receiver<Value>) {
-        let (tx, rx) = std::sync::mpsc::channel();
-        (Self { method: method.into(), params, reply: tx }, rx)
-    }
+fn err(e: impl std::fmt::Display) -> Reply {
+    Reply::from_result(Err(e.to_string()))
 }
 
-pub enum Outcome {
-    Done(Value),
-    /// Try again on a later frame (e.g. the element is not on screen yet).
-    Retry(String),
-    /// Reply once queued synthetic input has been processed.
-    AfterInput,
-    Screenshot {
-        path: Option<String>,
-        /// Resolved to fresh geometry at issue time, not here.
-        crop: Option<crate::capture::CropTarget>,
-    },
-}
-
-fn ok(v: Value) -> Outcome {
-    Outcome::Done(json!({"ok": true, "result": v}))
-}
-fn err(e: impl std::fmt::Display) -> Outcome {
-    Outcome::Done(json!({"ok": false, "error": e.to_string()}))
+/// FilmCraft's monitors take screen points: no canvas maps document coordinates, so a request in
+/// document coordinates is refused by the framework (`synthetic::NO_DOCUMENT`).
+fn no_document(_page: usize, _at: egui::Pos2) -> Option<egui::Pos2> {
+    None
 }
 
 /// Modifier flags from `{modifiers: {ctrl, command, shift, alt}}` (or the same keys at the top
@@ -104,42 +109,212 @@ fn as_pressed(mut m: egui::Modifiers) -> egui::Modifiers {
     m
 }
 
-/// Resolve a point from `{id}` (element centre) or `{x, y}`.
-fn point(app: &FilmcraftApp, p: &Value) -> Result<egui::Pos2, String> {
+/// The modifier fields of `p` (`modifiers`, or `shift`, `alt`, `command`, `ctrl` at the top
+/// level), copied as they are, for a request the adapter hands on to the framework, whose
+/// validator reads them.
+fn modifier_fields(p: &Value) -> Map<String, Value> {
+    ["modifiers", "shift", "alt", "command", "ctrl"].into_iter().filter_map(|k| p.get(k).map(|v| (k.to_owned(), v.clone()))).collect()
+}
+
+/// The screen rect of the one node the window's access tree (of the last presented frame) reports
+/// with automation key `key`.
+fn keyed_rect(ctx: &egui::Context, key: &str) -> Result<egui::Rect, String> {
+    let tree = WindowHost::of(ctx).access_tree_view(ViewportId::ROOT).ok_or_else(|| craft::automation::access::NO_TREE.to_owned())?;
+    match tree.find_key(key).as_slice() {
+        [one] => tree
+            .bounds_of(*one)
+            .filter(|r| r.is_finite() && r.width() > 0.0 && r.height() > 0.0)
+            .ok_or_else(|| format!("element `{key}` has no place on the screen")),
+        [] => Err(format!("no element `{key}` (see ui.elements)")),
+        many => Err(format!("{} elements are keyed `{key}`", many.len())),
+    }
+}
+
+/// Resolve a point from `{id, fx?, fy?}` (a fraction of the keyed element's rect, its centre by
+/// default) or `{x, y}`.
+fn point(ctx: &egui::Context, p: &Value) -> Result<egui::Pos2, String> {
     if let Some(id) = p.get("id").and_then(Value::as_str) {
-        let e = app.auto.find(id).ok_or_else(|| format!("{RETRY}no element `{id}` (see ui.elements)"))?;
-        let fx = p.get("fx").and_then(Value::as_f64).unwrap_or(0.5) as f32;
-        let fy = p.get("fy").and_then(Value::as_f64).unwrap_or(0.5) as f32;
-        return Ok(egui::pos2(e.rect[0] + e.rect[2] * fx, e.rect[1] + e.rect[3] * fy));
+        let rect = keyed_rect(ctx, id)?;
+        let fraction = |k: &str| p.get(k).and_then(Value::as_f64).unwrap_or(0.5) as f32;
+        return Ok(egui::pos2(rect.min.x + rect.width() * fraction("fx"), rect.min.y + rect.height() * fraction("fy")));
     }
     let x = p.get("x").and_then(Value::as_f64).ok_or("need `id` or `x`,`y`")?;
     let y = p.get("y").and_then(Value::as_f64).ok_or("need `y`")?;
     Ok(egui::pos2(x as f32, y as f32))
 }
 
-fn handle_ui_set(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Outcome {
+/// `ui.drag`: a press at `from` held through `steps` moves that end at `to`, the release there,
+/// and then the drag's modifiers let go. Every step is validated before any is queued, so a
+/// refused drag leaves nothing half-queued; the window host hands the steps to the following
+/// passes one each, as a real drag arrives.
+fn drag(ctx: &egui::Context, p: &Value) -> Result<(), String> {
+    let (Some(from), Some(to)) = (p.get("from"), p.get("to")) else { return Err("need `from` and `to`".into()) };
+    let (a, b) = (point(ctx, from)?, point(ctx, to)?);
+    let steps = bounded_repetitions(p, "steps", 12, 2, MAX_DRAG_STEPS)?;
+    let mods = modifier_fields(p);
+    let at = |pos: egui::Pos2, extra: &[(&str, Value)]| {
+        let mut fields = mods.clone();
+        fields.insert("x".into(), json!(pos.x));
+        fields.insert("y".into(), json!(pos.y));
+        for (k, v) in extra {
+            fields.insert((*k).to_owned(), v.clone());
+        }
+        Value::Object(fields)
+    };
+    let press = Click::from_params(&at(a, &[("hold", json!(true))]))?;
+    let moves = (1..=steps)
+        .map(|i| {
+            // The last step lands on `to` exactly, not where the interpolation rounds to.
+            let pos = if i == steps { b } else { a + (b - a) * (i as f32 / steps as f32) };
+            Move::from_params(&at(pos, &[]))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let release = Release::from_params(&json!({"button": "left", "x": b.x, "y": b.y}))?;
+    // A move with no modifiers is how injected input lets held modifiers go while it keeps any
+    // key another request holds; a drag without modifiers needs none.
+    let let_go = if press.mods.is_none() { None } else { Some(Move::from_params(&json!({"x": b.x, "y": b.y}))?) };
+    let host = WindowHost::of(ctx);
+    press.inject(&host, ViewportId::ROOT, &no_document)?;
+    for step in &moves {
+        step.inject(&host, ViewportId::ROOT, &no_document)?;
+    }
+    release.inject(&host, ViewportId::ROOT, &no_document)?;
+    if let Some(step) = let_go {
+        step.inject(&host, ViewportId::ROOT, &no_document)?;
+    }
+    Ok(())
+}
+
+/// `ui.scroll`: `ui.wheel` at the point `{id}` or `{x, y}` names, with `dx`, `dy` and the
+/// request's modifiers.
+fn scroll(ctx: &egui::Context, p: &Value) -> Result<(), String> {
+    let pos = point(ctx, p)?;
+    let mut fields = modifier_fields(p);
+    fields.insert("x".into(), json!(pos.x));
+    fields.insert("y".into(), json!(pos.y));
+    for k in ["dx", "dy"] {
+        if let Some(v) = p.get(k) {
+            fields.insert(k.into(), v.clone());
+        }
+    }
+    let host = WindowHost::of(ctx);
+    craft::automation::synthetic::input_method("ui.wheel", &Value::Object(fields), &host, ViewportId::ROOT, &no_document)
+        .unwrap_or_else(|| Err("no wheel input".into()))
+}
+
+/// `ui.elements {prefix?}`: every node the window's access tree reports whose automation key
+/// starts with `prefix`, in tree order: `{id: key, rect: [x, y, w, h] | null, label}`.
+fn elements(ctx: &egui::Context, prefix: &str) -> Result<Value, String> {
+    let tree = WindowHost::of(ctx).access_tree_view(ViewportId::ROOT).ok_or_else(|| craft::automation::access::NO_TREE.to_owned())?;
+    let rows = tree
+        .keys()
+        .into_iter()
+        .filter_map(|node| {
+            let key = tree.key_of(node).filter(|key| key.starts_with(prefix))?;
+            let rect = tree.bounds_of(node).map(|r| [r.min.x, r.min.y, r.width(), r.height()]);
+            Some(json!({"id": key, "rect": rect, "label": tree.name_of(node)}))
+        })
+        .collect();
+    Ok(Value::Array(rows))
+}
+
+/// `ui.menu.list`: every item of the app's menu bar, depth first, with the titles of the menu and
+/// submenus above it as `path`.
+fn menu_list(app: &FilmcraftApp) -> Value {
+    let bar = crate::menu_model::build(app);
+    let mut rows = Vec::new();
+    for menu in &bar.menus {
+        menu_rows(&menu.children, &mut vec![menu.title.clone()], &mut rows);
+    }
+    Value::Array(rows)
+}
+
+fn menu_rows(nodes: &[craft::menu::Node], path: &mut Vec<String>, rows: &mut Vec<Value>) {
+    for node in nodes {
+        match node {
+            craft::menu::Node::Item(item) => {
+                let mut row = json!({
+                    "id": item.command.id,
+                    "label": item.label,
+                    "path": path,
+                    "shortcut": item.shortcut.as_ref().map(|chord| chord.portable()),
+                    "enabled": item.enabled,
+                });
+                if let Some(checked) = item.kind.checked() {
+                    row["checked"] = json!(checked);
+                }
+                // `null` and `{}` are both a command without parameters (`CommandRef`)
+                let has_params = match &item.command.params {
+                    Value::Null => false,
+                    Value::Object(fields) => !fields.is_empty(),
+                    _ => true,
+                };
+                if has_params {
+                    row["params"] = item.command.params.clone();
+                }
+                rows.push(row);
+            }
+            craft::menu::Node::Submenu { label, children, .. } => {
+                path.push(label.clone());
+                menu_rows(children, path, rows);
+                path.pop();
+            }
+            _ => {}
+        }
+    }
+}
+
+/// What a `ui.screenshot` captures: `path` and `region` as the framework reads them, or the
+/// region of the panel (`panel`) or keyed element (`id`) the request names.
+fn screenshot_params(ctx: &egui::Context, p: &Value) -> Result<ScreenshotParams, String> {
+    let named = match (p.get("panel").and_then(Value::as_str), p.get("id").and_then(Value::as_str)) {
+        (Some(_), Some(_)) => return Err("`panel` and `id` exclude each other".into()),
+        (Some(panel), None) => {
+            let kind = PanelKind::from_name(panel).ok_or_else(|| format!("unknown panel `{panel}`"))?;
+            Some(format!("panel.{}", kind.id()))
+        }
+        (None, Some(id)) => Some(id.to_owned()),
+        (None, None) => None,
+    };
+    let mut rest = p.as_object().cloned().unwrap_or_default();
+    rest.remove("panel");
+    rest.remove("id");
+    let mut params = ScreenshotParams::from_params(&Value::Object(rest))?;
+    if let Some(key) = named {
+        if params.region.is_some() {
+            return Err("`region` and `panel` or `id` exclude each other".into());
+        }
+        // PLAN: `Reply::Screenshot` takes a rect, so a named part is placed from the access tree of the frame last
+        // presented when the request runs; the framework re-checks it against the window at admission and the
+        // capture is issued after the settle passes. A part that moves in between needs a symbolic region there.
+        params.region = Some(keyed_rect(ctx, &key)?);
+    }
+    Ok(params)
+}
+
+/// The `ui.set` keys this setter writes; the hold keys (`projectName`, `prefsSetError`,
+/// `aboutCredits`, `audio`, `recoveryCandidates`, the meter, voice-over, playback and updater
+/// stand-ins) are `control_holds::set`'s.
+fn handle_ui_set(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Result<(), String> {
+    if let Some((key, instead)) = RETIRED_SET_KEYS.iter().find(|(key, _)| p.get(key).is_some()) {
+        return Err(format!("`{key}` is no longer a `ui.set` key: {instead}"));
+    }
+    if p.get("export").and_then(|export| export.get("manager")).is_some() {
+        return Err("`export.manager` is no longer a `ui.set` key: the Project Manager is a dialog (`ui.dialog.set`)".into());
+    }
     let s = |k: &str| p.get(k).and_then(Value::as_str);
     // Text to Speech panel draft (voice, pitch, pace, text…), merged into the current one
     if let Some(patch) = p.get("tts") {
         let mut cur = serde_json::to_value(&app.ui.tts).unwrap_or_default();
         merge(&mut cur, patch);
-        match serde_json::from_value(cur) {
-            Ok(d) => app.ui.tts = d,
-            Err(e) => return err(format!("bad `tts`: {e}")),
-        }
+        app.ui.tts = serde_json::from_value(cur).map_err(|e| format!("bad `tts`: {e}"))?;
     }
     if let Some(t) = s("tool") {
-        match Tool::from_name(t) {
-            Some(t) => app.ui.tool = t,
-            None => return err(format!("unknown tool `{t}`")),
-        }
+        app.ui.tool = Tool::from_name(t).ok_or_else(|| format!("unknown tool `{t}`"))?;
     }
     if let Some(w) = s("workspace") {
-        match crate::dock::find(&app.workspace_prefs, w) {
-            // P3(shell-w6): sh.A8
-            Some(w) => app.set_workspace(&w),
-            None => return err(format!("unknown workspace `{w}`")),
-        }
+        let name = crate::dock::find(&app.workspaces, w).ok_or_else(|| format!("unknown workspace `{w}`"))?;
+        app.set_workspace(&name);
     }
     if let Some(m) = s("mode") {
         app.ui.mode = match m.to_ascii_lowercase().as_str() {
@@ -149,16 +324,13 @@ fn handle_ui_set(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Outc
         };
     }
     if let Some(th) = s("theme") {
-        match crate::theme::ThemeKind::from_name(th) {
-            Some(k) => crate::panels::settings::set_theme(app, ctx, k.pref_name()), // P3(shell-w6): sh.A17
-            None => return err("unknown theme (dark, medium, light)"),
-        }
+        // PLAN: `appearance::theme_for` (shell-w16) maps every name and refuses none, so an unknown saved name is
+        // not reported here; a fallible lookup there would let this key refuse it.
+        crate::panels::settings::set_theme(app, ctx, th);
     }
     // the open Settings dialog: page and draft values (`{"page": id, "values": {key: value}}`)
-    if let Some(st) = p.get("settings")
-        && let Err(e) = crate::panels::settings::patch(app, st)
-    {
-        return err(e);
+    if let Some(st) = p.get("settings") {
+        crate::panels::settings::patch(app, st)?;
     }
     if let Some(f) = s("focused").and_then(PanelKind::from_name) {
         app.ui.focused = f;
@@ -167,27 +339,19 @@ fn handle_ui_set(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Outc
         app.ui.program.res =
             PlaybackRes::ALL.into_iter().find(|x| x.label().eq_ignore_ascii_case(r) || format!("{x:?}").eq_ignore_ascii_case(r)).unwrap_or(app.ui.program.res);
     }
-    if let Err(e) = set_timeline(app, p) {
-        return err(e);
-    }
+    set_timeline(app, p)?;
     if let Some(q) = s("effectsSearch") {
         app.ui.effects_search = q.to_string();
     }
     // Effect Controls keyframe selection (`[{clip, effect, param, mask?, time}]`), replaced;
     // references to missing keyframes are dropped by the panel
     if let Some(v) = p.get("keyframeSelection") {
-        match serde_json::from_value(v.clone()) {
-            Ok(sel) => app.ui.keyframe_selection = sel,
-            Err(e) => return err(format!("`keyframeSelection`: {e}")),
-        }
+        app.ui.keyframe_selection = serde_json::from_value(v.clone()).map_err(|e| format!("`keyframeSelection`: {e}"))?;
     }
     if let Some(v) = p.get("safeMargins").and_then(Value::as_bool) {
         app.ui.program.safe_margins = v;
     }
-    // Monitor view state (serde fields of `MonitorView`), merged into the current state.
-    if let Err(e) = set_monitor_views(app, p) {
-        return err(e);
-    }
+    set_monitor_views(app, p)?;
     // Export mode state (`panels::export_mode::ExportUi`), deep-merged; `"preset": name`
     // applies that preset's settings first
     if let Some(patch) = p.get("export").filter(|v| v.is_object()) {
@@ -195,72 +359,78 @@ fn handle_ui_set(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Outc
             && name != crate::panels::export_mode::CUSTOM
             && !crate::panels::export_mode::apply_preset(app, name)
         {
-            return err(format!("no export preset named `{name}`"));
+            return Err(format!("no export preset named `{name}`"));
         }
         let mut cur = serde_json::to_value(&app.ui.export).unwrap_or_default();
         merge(&mut cur, patch);
-        match serde_json::from_value(cur) {
-            Ok(e) => app.ui.export = e,
-            Err(e) => return err(format!("`export`: {e}")),
-        }
+        app.ui.export = serde_json::from_value(cur).map_err(|e| format!("`export`: {e}"))?;
     }
     // panel settings (`panels::panel_state`): {"scopes": {...}, "timecode": {...}, …}, merged
     if let Some(patch) = p.get("panels") {
         let mut cur = serde_json::to_value(&app.ui.panels).unwrap_or_default();
         merge(&mut cur, patch);
-        match serde_json::from_value(cur) {
-            Ok(v) => app.ui.panels = v,
-            Err(e) => return err(format!("`panels`: {e}")),
-        }
+        app.ui.panels = serde_json::from_value(cur).map_err(|e| format!("`panels`: {e}"))?;
     }
-    // Project panel / Media Browser view state (`panels::project`, `panels::media_browser`), merged
-    if let Err(e) = set_panel_views(app, p) {
-        return err(e);
-    }
+    set_panel_views(app, p)?;
     // Essential Graphics ▸ Browse and the template / font dialogs (`panels::graphics_templates`), merged
     if let Some(patch) = p.get("gfxTemplates") {
         let mut cur = serde_json::to_value(&app.ui.gfx_templates).unwrap_or_default();
         merge(&mut cur, patch);
-        match serde_json::from_value(cur) {
-            Ok(v) => app.ui.gfx_templates = v,
-            Err(e) => return err(format!("`gfxTemplates`: {e}")),
-        }
+        app.ui.gfx_templates = serde_json::from_value(cur).map_err(|e| format!("`gfxTemplates`: {e}"))?;
     }
-    // the Type tool's text editing state: {"clip", "layer", "caret", "anchor"} (byte offsets) or null
-    if let Some(v) = p.get("gfxEdit")
-        && let Err(e) = set_gfx_edit(app, v)
-    {
-        return err(e);
+    // the Type tool's text session (`panels::graphics::session`)
+    if let Some(v) = p.get("gfxEdit") {
+        crate::panels::graphics::session::set_from_control(app, v)?;
     }
-    // fields of the open Edit / Clip / File dialog (`panels::clip_dialogs`)
-    if let Some(m) = p.get("clipDialog").and_then(Value::as_object) {
-        let Some(d) = app.ui.clip_dialog.as_mut() else { return err("no clip dialog is open") };
-        for (k, v) in m {
-            d.params[k.as_str()] = v.clone();
-        }
-    }
-    // fields of the open M3.11 menu dialog (`panels::menu_dialogs`)
-    if let Some(m) = p.get("menuDialog").and_then(Value::as_object) {
-        let Some(d) = app.ui.extras.dialog.as_mut() else { return err("no menu dialog is open") };
-        for (k, v) in m {
-            d.params[k.as_str()] = v.clone();
-        }
-    }
-    ok(Value::Null)
+    set_chrome(app, p)?;
+    // The hold keys go last: a request that one of the app's own keys refuses applies no hold.
+    crate::control_holds::set(app, p)
 }
 
-/// The `timeline` part of a `ui.set` payload: playback zoom and scroll, fit, track heights
-/// and the thumbnail mode.
+/// The window chrome and notices a capture shows: the header, status and menu bars, the status
+/// line, the graphics-mode notice and the failed-link notice. These are the app's own state, not
+/// holds: what is set is what the window shows until something else changes it.
+fn set_chrome(app: &mut FilmcraftApp, p: &Value) -> Result<(), String> {
+    for (key, flag) in [("showHeader", &mut app.ui.show_header), ("showStatusBar", &mut app.ui.show_status_bar), ("showMenuBar", &mut app.ui.show_menu_bar)] {
+        if let Some(v) = p.get(key) {
+            *flag = v.as_bool().ok_or_else(|| format!("`{key}` must be a boolean"))?;
+        }
+    }
+    if let Some(v) = p.get("status") {
+        app.ui.status = v.as_str().ok_or("`status` must be a string")?.to_string();
+    }
+    // `{mode?, resetFails?}` or null: the notice of a fallback graphics mode, whose reset succeeds
+    // or fails as asked
+    if let Some(v) = p.get("graphicsNotice") {
+        app.graphics_notice = match v {
+            Value::Null => None,
+            v => {
+                let mode = v.get("mode").and_then(Value::as_str).unwrap_or("software rendering").to_string();
+                let fails = v.get("resetFails").and_then(Value::as_bool).unwrap_or(false);
+                let reset: crate::graphics_notice::ResetFn =
+                    if fails { std::sync::Arc::new(|| Err("The setting could not be saved.".to_string())) } else { std::sync::Arc::new(|| Ok(())) };
+                Some(crate::graphics_notice::GraphicsNotice::new(mode, reset))
+            }
+        };
+    }
+    if let Some(v) = p.get("failedLink") {
+        app.ui.failed_link = serde_json::from_value(v.clone()).map_err(|e| format!("`failedLink`: {e}"))?;
+    }
+    Ok(())
+}
+
+/// The `timeline` part of a `ui.set` payload: zoom and scroll, fit, track heights, clip names and
+/// the thumbnail mode.
 fn set_timeline(app: &mut FilmcraftApp, p: &Value) -> Result<(), String> {
     let Some(tl) = p.get("timeline") else { return Ok(()) };
     if let Some(v) = tl.get("pps").and_then(Value::as_f64) {
-        app.ui.timeline.target_pps = v;
+        app.ui.timeline.time.points_per_second = v.clamp(craft::timeline::TimeView::MIN_ZOOM, craft::timeline::TimeView::MAX_ZOOM);
     }
     if let Some(v) = tl.get("scroll").and_then(Value::as_f64) {
-        app.ui.timeline.target_scroll = v;
+        app.ui.timeline.time.start = filmcraft_time::Tick::from_seconds_f64(v);
     }
     if tl.get("fit").and_then(Value::as_bool) == Some(true) {
-        app.ui.timeline.fit_pending = true;
+        app.ui.timeline.fit_requested = true;
     }
     if let Some(v) = tl.get("videoTrackHeight").and_then(Value::as_f64) {
         app.ui.timeline.video_track_h = v as f32;
@@ -274,75 +444,28 @@ fn set_timeline(app: &mut FilmcraftApp, p: &Value) -> Result<(), String> {
     if let Some(v) = tl.get("showAudioNames").and_then(Value::as_bool) {
         app.ui.timeline.show_audio_names = v;
     }
-    // Show Video Thumbnails: "off" or a mode ("head", "headAndTail", "continuous")
+    // Show Video Thumbnails: "off" or a mode. The names are the control protocol's; the saved
+    // names are the framework enum's own, and its `Off` is `show_thumbnails` here.
     if let Some(m) = tl.get("thumbnails").and_then(Value::as_str) {
-        if m.eq_ignore_ascii_case("off") {
-            app.ui.timeline.show_thumbnails = false;
-        } else {
-            let Some(mode) = ThumbnailMode::from_name(m) else {
-                return Err(format!("unknown thumbnail mode `{m}` (off, head, headAndTail, continuous)"));
-            };
-            app.ui.timeline.show_thumbnails = true;
+        use craft::timeline::ui::ThumbnailMode;
+        let mode = match m.to_ascii_lowercase().as_str() {
+            "off" => None,
+            "head" => Some(ThumbnailMode::Head),
+            "headandtail" => Some(ThumbnailMode::HeadAndTail),
+            "continuous" => Some(ThumbnailMode::Continuous),
+            _ => return Err(format!("unknown thumbnail mode `{m}` (off, head, headAndTail, continuous)")),
+        };
+        app.ui.timeline.show_thumbnails = mode.is_some();
+        if let Some(mode) = mode {
             app.ui.timeline.thumbnail_mode = mode;
         }
     }
     Ok(())
 }
 
-/// The `gfxEdit` part of a `ui.set` payload: which layer the Type tool edits. Resolves that
-/// layer's identity from the document and refreshes the IME target when it changes.
-fn set_gfx_edit(app: &mut FilmcraftApp, v: &Value) -> Result<(), String> {
-    match serde_json::from_value::<Option<crate::state::GfxEdit>>(v.clone()) {
-        Ok(mut e) => {
-            // An explicit `ui.set.gfxEdit {clip, layer}` names the layer currently at
-            // that index. Resolve its identity from the document instead of inheriting
-            // a stale uid/fingerprint from a previous edit session: after a reorder,
-            // delete or undo the requested index may now hold a different layer.
-            if let Some(new) = e.as_mut() {
-                match crate::panels::graphics::current_layer_identity(&app.session, new.clip, new.layer) {
-                    Some((uid, fingerprint)) => {
-                        new.uid = uid;
-                        new.fingerprint = fingerprint;
-                    }
-                    None => {
-                        new.uid = 0;
-                        new.fingerprint = 0;
-                    }
-                }
-            }
-            let changed = match (&app.ui.gfx_edit, &e) {
-                (None, None) => false,
-                (Some(old), Some(new)) => {
-                    // A stable uid is the owner key. The compact fingerprint only
-                    // decides identity for a uid-less layer, and zero there means
-                    // "the requested index" rather than a different owner.
-                    old.clip != new.clip
-                        || old.layer != new.layer
-                        || old.uid != new.uid
-                        || (new.uid == 0 && old.fingerprint != 0 && old.fingerprint != new.fingerprint)
-                }
-                _ => true,
-            };
-            if changed {
-                app.restart_ime_target();
-            } else if let (Some(old), Some(new)) = (&app.ui.gfx_edit, &e)
-                && (old.caret, old.anchor) != (new.caret, new.anchor)
-            {
-                // Caret is not part of the stable owner. Only a known composition
-                // becomes stale; commit-only input without one remains eligible.
-                app.invalidate_ime_composition();
-            }
-            app.ui.gfx_edit = e;
-            Ok(())
-        }
-        Err(e) => Err(format!("`gfxEdit`: {e}")),
-    }
-}
-
 /// The `program` / `source` parts of a `ui.set` payload: serde fields of `MonitorView`,
 /// merged into the current state.
 fn set_monitor_views(app: &mut FilmcraftApp, p: &Value) -> Result<(), String> {
-    // Monitor view state (serde fields of `MonitorView`), merged into the current state.
     for k in ["program", "source"] {
         let Some(patch) = p.get(k).and_then(Value::as_object) else { continue };
         let mv = if k == "program" { &mut app.ui.program } else { &mut app.ui.source };
@@ -352,146 +475,60 @@ fn set_monitor_views(app: &mut FilmcraftApp, p: &Value) -> Result<(), String> {
                 o.insert(f.clone(), v.clone());
             }
         }
-        match serde_json::from_value(cur) {
-            Ok(m) => *mv = m,
-            Err(e) => return Err(format!("`{k}`: {e}")),
-        }
+        *mv = serde_json::from_value(cur).map_err(|e| format!("`{k}`: {e}"))?;
     }
     Ok(())
 }
 
-/// The `projectPanel` / `mediaBrowser` parts of a `ui.set` payload: each panel's view state,
-/// merged.
+/// The `mediaBrowser` part of a `ui.set` payload: the Media Browser's view state
+/// (`panels::media_browser`), merged.
 fn set_panel_views(app: &mut FilmcraftApp, p: &Value) -> Result<(), String> {
-    // Project panel / Media Browser view state (`panels::project`, `panels::media_browser`), merged
-    for (k, which) in [("projectPanel", 0), ("mediaBrowser", 1)] {
-        let Some(patch) = p.get(k) else { continue };
-        let mut cur = if which == 0 { serde_json::to_value(&app.ui.project_panel) } else { serde_json::to_value(&app.ui.media_browser) }.unwrap_or_default();
-        merge(&mut cur, patch);
-        let r = if which == 0 {
-            serde_json::from_value(cur).map(|v| app.ui.project_panel = v)
-        } else {
-            serde_json::from_value(cur).map(|v| app.ui.media_browser = v)
-        };
-        if let Err(e) = r {
-            return Err(format!("`{k}`: {e}"));
-        }
-    }
+    let Some(patch) = p.get("mediaBrowser") else { return Ok(()) };
+    let mut cur = serde_json::to_value(&app.ui.media_browser).unwrap_or_default();
+    merge(&mut cur, patch);
+    app.ui.media_browser = serde_json::from_value(cur).map_err(|e| format!("`mediaBrowser`: {e}"))?;
     Ok(())
 }
 
-fn handle_synthetic_input(app: &mut FilmcraftApp, p: &Value, method: &str) -> Outcome {
-    let s = |key: &str| p.get(key).and_then(Value::as_str);
-    match method {
-        "ui.click" | "ui.move" => {
-            let pos = match point(app, p) {
-                Ok(p) => p,
-                Err(e) if e.starts_with(RETRY) => return Outcome::Retry(e.trim_start_matches(RETRY).to_string()),
-                Err(e) => return err(e),
-            };
-            // validate before queuing anything, so a refused count leaves no modifier held
-            let count = if method == "ui.click" {
-                match bounded_repetitions(p, "count", 1, 0, MAX_CLICK_COUNT) {
-                    Ok(count) => count,
-                    Err(error) => return err(error),
-                }
-            } else {
-                0
-            };
-            let m = modifiers(p);
-            app.synthetic.push(egui::Event::ModifiersChanged(m));
-            app.synthetic.push(egui::Event::PointerMoved(pos));
-            if method == "ui.click" {
-                let button = match s("button") {
-                    Some("right") => egui::PointerButton::Secondary,
-                    Some("middle") => egui::PointerButton::Middle,
-                    _ => egui::PointerButton::Primary,
-                };
-                for _ in 0..count {
-                    app.synthetic.push(egui::Event::PointerButton { pos, button, pressed: true, modifiers: m });
-                    app.synthetic.push(egui::Event::PointerButton { pos, button, pressed: false, modifiers: m });
-                }
-            }
-            app.synthetic.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
-            Outcome::AfterInput
-        }
-        "ui.drag" => {
-            let (Some(from), Some(to)) = (p.get("from"), p.get("to")) else { return err("need `from` and `to`") };
-            let (a, b) = match (point(app, from), point(app, to)) {
-                (Ok(a), Ok(b)) => (a, b),
-                (Err(e), _) | (_, Err(e)) if e.starts_with(RETRY) => return Outcome::Retry(e.trim_start_matches(RETRY).to_string()),
-                (Err(e), _) | (_, Err(e)) => return err(e),
-            };
-            let steps = match bounded_repetitions(p, "steps", 12, 2, MAX_DRAG_STEPS) {
-                Ok(steps) => steps,
-                Err(error) => return err(error),
-            };
-            let m = modifiers(p);
-            app.synthetic.push(egui::Event::ModifiersChanged(m));
-            app.synthetic.push(egui::Event::PointerMoved(a));
-            app.synthetic.push(egui::Event::PointerButton { pos: a, button: egui::PointerButton::Primary, pressed: true, modifiers: m });
-            for i in 1..=steps {
-                let f = i as f32 / steps as f32;
-                app.synthetic.push(egui::Event::PointerMoved(a + (b - a) * f));
-            }
-            app.synthetic.push(egui::Event::PointerButton { pos: b, button: egui::PointerButton::Primary, pressed: false, modifiers: m });
-            app.synthetic.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
-            Outcome::AfterInput
-        }
-        "ui.scroll" => {
-            let pos = match point(app, p) {
-                Ok(p) => p,
-                Err(e) => return err(e),
-            };
-            let dx = p.get("dx").and_then(Value::as_f64).unwrap_or(0.0) as f32;
-            let dy = p.get("dy").and_then(Value::as_f64).unwrap_or(0.0) as f32;
-            app.synthetic.push(egui::Event::ModifiersChanged(modifiers(p)));
-            app.synthetic.push(egui::Event::PointerMoved(pos));
-            app.synthetic.push(egui::Event::MouseWheel {
-                unit: egui::MouseWheelUnit::Point,
-                source: egui::MouseWheelSource::Wheel,
-                delta: egui::vec2(dx, dy),
-                modifiers: modifiers(p),
-                phase: egui::TouchPhase::Move,
-            });
-            app.synthetic.push(egui::Event::PointerButton {
-                pos: egui::pos2(-100.0, -100.0),
-                button: egui::PointerButton::Extra1,
-                pressed: false,
-                modifiers: Default::default(),
-            });
-            app.synthetic.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
-            Outcome::AfterInput
-        }
-        "ui.key" => {
-            let Some(name) = s("key") else { return err("missing `key`") };
-            let Some((m, key)) = crate::menus::parse_shortcut(name) else { return err(format!("unknown key `{name}`")) };
-            let m = as_pressed(m | modifiers(p));
-            app.synthetic.push(egui::Event::ModifiersChanged(m));
-            app.synthetic.push(egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: m });
-            app.synthetic.push(egui::Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers: m });
-            app.synthetic.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
-            Outcome::AfterInput
-        }
-        "ui.type" => {
-            let Some(text) = s("text") else { return err("missing `text`") };
-            app.synthetic.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
-            app.synthetic.push(egui::Event::Text(text.to_string()));
-            app.synthetic.push(egui::Event::Key { key: egui::Key::F35, physical_key: None, pressed: false, repeat: false, modifiers: Default::default() });
-            Outcome::AfterInput
-        }
-        _ => err("unsupported synthetic input"),
+/// The framework's own methods: injected input, access-tree lookups, hosted dialogs and the
+/// window; `None` for a method none of them has.
+fn framework_method(ctx: &egui::Context, method: &str, p: &Value) -> Option<Reply> {
+    let host = WindowHost::of(ctx);
+    if let Some(queued) = craft::automation::synthetic::input_method(method, p, &host, ViewportId::ROOT, &no_document) {
+        return Some(match queued {
+            Ok(()) => Reply::AfterInput,
+            Err(e) => err(e),
+        });
     }
+    if method == craft::automation::protocol::ACCESS_TREE_METHOD {
+        return Some(Reply::access_tree());
+    }
+    if let Some(result) = craft::automation::access::access_method(method, p, &host, ViewportId::ROOT) {
+        return Some(Reply::from_result(result));
+    }
+    if let Some(result) = crate::panels::dialogs::host(ctx).with(|dialogs| craft::automation::dialogs::dialog_method(dialogs, ctx, method, p)) {
+        return Some(Reply::from_result(result));
+    }
+    window_method(&host, method, p).map(Reply::from_result)
 }
 
-/// Execute one control request. Synthetic input is capped by `MAX_SYNTHETIC_EVENTS` before queueing, screenshot crops stay symbolic until capture, and
-/// `gfxEdit` layer identity is resolved from the document.
-pub fn handle(app: &mut FilmcraftApp, ctx: &egui::Context, req: &ControlRequest) -> Outcome {
+/// `ui.window`: the main window's OS window (desktop only).
+#[cfg(not(target_arch = "wasm32"))]
+fn window_method(host: &WindowHost, method: &str, p: &Value) -> Option<Result<Value, String>> {
+    craft::automation::window::window_method(host, ViewportId::ROOT, method, p)
+}
+
+/// A page has no OS window of its own to move or size.
+#[cfg(target_arch = "wasm32")]
+fn window_method(_host: &WindowHost, _method: &str, _p: &Value) -> Option<Result<Value, String>> {
+    None
+}
+
+/// Execute one control request: the app's own methods, then the framework's (`framework_method`).
+/// Injected input replies once the window has processed it; a screenshot replies once captured.
+pub fn handle(app: &mut FilmcraftApp, ctx: &egui::Context, req: &ControlRequest) -> Reply {
     let p = &req.params;
     let s = |k: &str| p.get(k).and_then(Value::as_str);
-    if matches!(req.method.as_str(), "ui.click" | "ui.move" | "ui.drag" | "ui.scroll" | "ui.key" | "ui.type") && app.synthetic.len() >= MAX_SYNTHETIC_EVENTS {
-        return err("too many synthetic input events are queued; wait for the current input to be processed");
-    }
     match req.method.as_str() {
         "engine.execute" | "ui.menu.invoke" => {
             let Some(id) = s("command").or(s("id")) else { return err("missing `command`") };
@@ -501,51 +538,39 @@ pub fn handle(app: &mut FilmcraftApp, ctx: &egui::Context, req: &ControlRequest)
             app.engine_call = req.method == "engine.execute";
             let r = invoke(app, ctx, id, params);
             app.engine_call = false;
-            match r {
-                Ok(v) => ok(v),
-                Err(e) => err(e),
-            }
+            Reply::from_result(r)
         }
-        "engine.commands" => match app.session.execute("command.list", json!({})) {
-            Ok(v) => ok(v),
-            Err(e) => err(e),
-        },
-        "ui.menu.list" => ok(serde_json::to_value(crate::menus::menu_items_with_focus(app, ctx)).unwrap_or_default()),
+        "engine.commands" => Reply::from_result(app.session.execute("command.list", json!({})).map_err(|e| e.to_string())),
+        "ui.menu.list" => ok(menu_list(app)),
         "ui.inspect" => ok(inspect(app, ctx)),
         "ui.docking" => {
             let hits = crate::dock_ui::hit_rects(ctx);
             ok(json!({"layout": app.ui.dock, "focused": app.ui.focused, "maximized": app.ui.keys.maximized, "hitRects": hits}))
         }
         "perf.stats" => ok(crate::perf::stats(app)),
-        "ui.elements" => {
-            if app.timeline_still < 2 {
-                // rects of timeline elements are still moving (e.g. the fit after opening a sequence)
-                return Outcome::Retry("the timeline is still zooming".into());
-            }
-            let prefix = s("prefix").unwrap_or("");
-            ok(serde_json::to_value(app.auto.query(prefix)).unwrap_or_default())
-        }
-        "ui.set" => handle_ui_set(app, ctx, p),
+        "ui.elements" => Reply::from_result(elements(ctx, s("prefix").unwrap_or(""))),
+        "ui.set" => Reply::from_result(handle_ui_set(app, ctx, p).map(|()| Value::Null)),
         "ui.panel.show" | "ui.panel.close" => {
             let Some(panel) = s("panel").and_then(PanelKind::from_name) else { return err("unknown `panel`") };
             if req.method == "ui.panel.show" {
                 app.show_panel(panel);
-            } else {
-                if let Err(error) = app.apply_dock(craft_behavior::dock::Action::close(panel)) {
-                    return err(&error);
-                }
+            } else if let Err(error) = app.apply_dock(craft::behavior::dock::Action::close(panel)) {
+                return err(error);
             }
             ok(Value::Null)
         }
-        "ui.click" | "ui.move" | "ui.drag" | "ui.scroll" | "ui.key" | "ui.type" => handle_synthetic_input(app, p, req.method.as_str()),
-
-        "ui.timeline.hit" => {
-            let pos = match point(app, p) {
-                Ok(p) => p,
-                Err(e) => return err(e),
-            };
-            ok(crate::panels::timeline::hit_json(app, pos, modifiers(p)))
-        }
+        "ui.drag" => match drag(ctx, p) {
+            Ok(()) => Reply::AfterInput,
+            Err(e) => err(e),
+        },
+        "ui.scroll" => match scroll(ctx, p) {
+            Ok(()) => Reply::AfterInput,
+            Err(e) => err(e),
+        },
+        "ui.timeline.hit" => match point(ctx, p) {
+            Ok(pos) => ok(crate::panels::timeline::hit_json(app, pos, modifiers(p))),
+            Err(e) => err(e),
+        },
         "ui.timeline.locate" => {
             let Some(c) = p.get("clip").and_then(Value::as_u64) else { return err("need `clip`") };
             match crate::panels::timeline::locate(app, c, s("edge")) {
@@ -561,18 +586,19 @@ pub fn handle(app: &mut FilmcraftApp, ctx: &egui::Context, req: &ControlRequest)
             }
             ok(json!({"playing": app.playback.playing, "playhead": app.session.playhead().0}))
         }
-        "ui.screenshot" => {
-            // Keep the target symbolic: the crop must come from the layout that is actually
-            // captured, not from whatever the registry held when this control request arrived.
-            let crop = if let Some(panel) = s("panel") {
-                let Some(pk) = PanelKind::from_name(panel) else { return err(format!("unknown panel `{panel}`")) };
-                Some(crate::capture::CropTarget::Element(format!("panel.{}", pk.id())))
-            } else {
-                s("id").map(|id| crate::capture::CropTarget::Element(id.to_string()))
-            };
-            // Bring the window on screen so a frame is presented, without taking keyboard focus.
-            app.raise_for_control(ctx);
-            Outcome::Screenshot { path: s("path").map(str::to_string), crop }
+        "ui.screenshot" => match screenshot_params(ctx, p) {
+            Ok(params) => Reply::screenshot(NEXT_SCREENSHOT.fetch_add(1, Ordering::Relaxed), params, ViewportId::ROOT),
+            Err(e) => err(e),
+        },
+        "ui.pick" => Reply::from_result(crate::control_holds::pick(app, p)),
+        "ui.fileDrag" => match crate::control_holds::file_drag(&WindowHost::of(ctx), ViewportId::ROOT, p) {
+            Ok(()) => Reply::AfterInput,
+            Err(e) => err(e),
+        },
+        "ui.debug.job" => Reply::from_result(crate::control_holds::debug_job(app, p)),
+        "ui.debug.injectPanic" => {
+            crate::control_holds::inject_panic(app);
+            ok(Value::Null)
         }
         "ui.resize" => {
             let w = p.get("width").and_then(Value::as_f64).unwrap_or(1600.0) as f32;
@@ -580,39 +606,13 @@ pub fn handle(app: &mut FilmcraftApp, ctx: &egui::Context, req: &ControlRequest)
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w, h)));
             ok(Value::Null)
         }
-        "ui.focus" => {
-            if p.is_null() || p.as_object().is_some_and(|object| object.is_empty()) {
-                // Existing explicit request: activate the app and take OS keyboard focus.
-                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                return ok(Value::Null);
-            }
-            let Some(object) = p.as_object().filter(|object| object.len() == 1 && object.contains_key("id")) else {
-                return err("ui.focus expects {} or {id: string}");
-            };
-            let Some(id) = object.get("id").and_then(Value::as_str) else { return err("ui.focus needs a string `id`") };
-            let Some(element) = app.auto.find(id) else { return err(format!("no element `{id}` (see ui.elements)")) };
-            let Some(widget_id) = element.response_id else { return err(format!("element `{id}` has no focusable widget")) };
-            let Some(response) = ctx.read_response(widget_id) else { return err(format!("widget `{id}` is not present")) };
-            if !response.enabled()
-                || !response.sense.is_focusable()
-                || !response.interact_rect.is_finite()
-                || !response.interact_rect.is_positive()
-                || !response.interact_rect.intersects(ctx.content_rect())
-            {
-                return err(format!("widget `{id}` is not enabled, visible and focusable"));
-            }
-            // A widget target never activates the native window. The next ui.inspect reports
-            // actual focus ownership separately from this request acknowledgement.
-            response.request_focus();
-            ok(json!({"focusRequested": id, "widgetId": format!("{:016x}", widget_id.value())}))
-        }
         "app.quit" => {
             // scripted quits don't wait on the save prompt; unsaved changes stay in the recovery journal
             app.quit_confirmed = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             ok(Value::Null)
         }
-        m => err(format!("unknown method `{m}`")),
+        m => framework_method(ctx, m, p).unwrap_or_else(|| err(format!("unknown method `{m}`"))),
     }
 }
 
@@ -633,23 +633,36 @@ fn merge(v: &mut Value, patch: &Value) {
     }
 }
 
-/// Read-only JSON snapshot; focus and element counts come from the current accepted registry pass.
+/// The focused node of the window's access tree (of the last presented frame): `widgetId` is the
+/// node's id as `ui.inspect` and `ui.focus` name it (decimal), `elementIds` its automation key
+/// (none when it has no key), `label` its name and `active` is true while a node has focus; `null`
+/// when nothing has focus.
+fn keyboard_focus(ctx: &egui::Context) -> Value {
+    let Some(tree) = WindowHost::of(ctx).access_tree_view(ViewportId::ROOT) else { return Value::Null };
+    let focus = tree.focused_key();
+    if tree.root_key() == Some(focus) || !tree.keys().contains(&focus) {
+        return Value::Null;
+    }
+    json!({
+        "active": true,
+        "widgetId": focus.raw().to_string(),
+        "elementIds": tree.key_of(focus).into_iter().collect::<Vec<_>>(),
+        "label": tree.name_of(focus),
+    })
+}
+
+/// Read-only JSON snapshot of the app: window, focus, input mode, UI state, playback and the
+/// open dialogs.
 pub fn inspect(app: &FilmcraftApp, ctx: &egui::Context) -> Value {
     let size = ctx.content_rect().size();
-    let keyboard_focus = ctx.memory(|memory| memory.focused()).map(|id| {
-        let elements: Vec<_> = app.auto.all().iter().filter(|element| element.response_id == Some(id)).collect();
-        json!({
-            "widgetId": format!("{:016x}", id.value()),
-            "elementIds": elements.iter().map(|element| element.id.as_str()).collect::<Vec<_>>(),
-            "label": elements.first().map(|element| element.label.as_str()),
-            "active": ctx.read_response(id).is_some_and(|response| response.has_focus()),
-        })
-    });
+    // PLAN: sh.A26 writes `dialogs::inspect(&panels::dialogs::host(ctx))`, but `host` gives the `WindowDialogs`
+    // handle; its `with` lends the `DialogHost` that `inspect` reads.
+    let dialogs = crate::panels::dialogs::host(ctx).with(|host| craft::automation::dialogs::inspect(host));
     json!({
         "window": [size.x, size.y],
         "pixelsPerPoint": ctx.pixels_per_point(),
         "fps": app.fps,
-        "keyboardFocus": keyboard_focus,
+        "keyboardFocus": keyboard_focus(ctx),
         "input": {"mode": if app.control_input_only { "controlOnly" } else { "interactive" },
             "nativeWindowFocused": app.native_window_focused, "effectiveWindowFocused": ctx.input(|input| input.focused)},
         "ui": app.ui,
@@ -658,303 +671,6 @@ pub fn inspect(app: &FilmcraftApp, ctx: &egui::Context) -> Value {
         "playhead": app.session.playhead().0,
         "activeSequence": app.session.state.active_sequence.map(|i| i.0),
         "selection": app.session.state.selection.iter().map(|c| c.0).collect::<Vec<_>>(),
-        "elements": app.auto.all().len(),
-        "dialog": app.dialog.map(|d| format!("{d:?}")),
+        "dialogs": dialogs,
     })
-}
-
-/// Save a screenshot (optionally cropped to a rect in points) as PNG; returns the reply JSON.
-pub fn save_screenshot(ctx: &egui::Context, image: &egui::ColorImage, path: Option<&str>, crop: Option<[f32; 4]>) -> Value {
-    save_screenshot_with_ppp(image, path, crop, ctx.pixels_per_point())
-}
-
-/// Intersect a crop rectangle in points with the captured image, converting through `ppp`.
-///
-/// Negative origins are clipped to the image rather than saturated while keeping the requested
-/// width, which would shift the captured region. A crop that does not overlap the image (or has a
-/// non-finite or non-positive size) is refused instead of returning a zero-sized or wrong image.
-fn crop_pixels(size: [usize; 2], crop: Option<[f32; 4]>, ppp: f32) -> Result<(usize, usize, usize, usize), String> {
-    let [w, h] = size;
-    let Some([x, y, cw, ch]) = crop else { return Ok((0, 0, w, h)) };
-    if !(x.is_finite() && y.is_finite() && cw.is_finite() && ch.is_finite()) || cw <= 0.0 || ch <= 0.0 {
-        return Err("screenshot crop must be a finite rectangle with positive width and height".into());
-    }
-    let ppp = f64::from(ppp);
-    let clamp = |v: f64, max: usize| v.max(0.0).min(max as f64);
-    let x0 = clamp(f64::from(x) * ppp, w).floor() as usize;
-    let y0 = clamp(f64::from(y) * ppp, h).floor() as usize;
-    let x1 = clamp((f64::from(x) + f64::from(cw)) * ppp, w).ceil() as usize;
-    let y1 = clamp((f64::from(y) + f64::from(ch)) * ppp, h).ceil() as usize;
-    let (cw, ch) = (x1.saturating_sub(x0), y1.saturating_sub(y0));
-    if cw == 0 || ch == 0 {
-        return Err("screenshot crop does not intersect the image".into());
-    }
-    Ok((x0, y0, cw, ch))
-}
-
-/// Save a screenshot whose scale was captured with the request. Hidden logic ticks must not read
-/// `Context::pixels_per_point()` for an image produced from a different UI pass.
-pub fn save_screenshot_with_ppp(image: &egui::ColorImage, path: Option<&str>, crop: Option<[f32; 4]>, ppp: f32) -> Value {
-    let ppp = if ppp.is_finite() && ppp > 0.0 { ppp } else { 1.0 };
-    let (x0, y0, cw, ch) = match crop_pixels(image.size, crop, ppp) {
-        Ok(rect) => rect,
-        Err(e) => return json!({"ok": false, "error": e}),
-    };
-    let [w, _] = image.size;
-    let Some(capacity) = cw.checked_mul(ch).and_then(|pixels| pixels.checked_mul(std::mem::size_of::<egui::Color32>())) else {
-        return json!({"ok": false, "error": "screenshot crop size overflows the image buffer"});
-    };
-    let mut rgba = Vec::with_capacity(capacity);
-    for y in y0..y0 + ch {
-        for x in x0..x0 + cw {
-            let c = image.pixels[y * w + x];
-            rgba.extend_from_slice(&[c.r(), c.g(), c.b(), 255]);
-        }
-    }
-    if cfg!(target_arch = "wasm32") {
-        // No filesystem on the web: the PNG comes back in the reply.
-        return match encode_png(&rgba, cw as u32, ch as u32) {
-            Ok(png) => json!({"ok": true, "result": {"pngBase64": base64(&png), "width": cw, "height": ch}}),
-            Err(e) => json!({"ok": false, "error": e}),
-        };
-    }
-    let path = match path {
-        Some(p) => p.to_string(),
-        None => match filmcraft_engine::private_temp_dir() {
-            Ok(d) => d.join("filmcraft-screenshot.png").to_string_lossy().to_string(),
-            Err(e) => return json!({"ok": false, "error": format!("no private temporary folder: {e}")}),
-        },
-    };
-    match encode_png(&rgba, cw as u32, ch as u32) {
-        Ok(png) => match std::fs::write(&path, png) {
-            Ok(()) => json!({"ok": true, "result": {"path": path, "width": cw, "height": ch}}),
-            Err(e) => json!({"ok": false, "error": e.to_string()}),
-        },
-        Err(e) => json!({"ok": false, "error": e}),
-    }
-}
-
-/// Standard base64 (RFC 4648, with padding).
-pub fn base64(data: &[u8]) -> String {
-    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-    for c in data.chunks(3) {
-        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
-        for k in 0..4 {
-            if k <= c.len() {
-                out.push(A[(n >> (18 - 6 * k) & 63) as usize] as char);
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
-}
-
-/// Minimal PNG encoder (stored deflate blocks, no compression dependency).
-pub fn encode_png(rgba: &[u8], w: u32, h: u32) -> Result<Vec<u8>, String> {
-    fn chunk(out: &mut Vec<u8>, ty: &[u8], data: &[u8]) {
-        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
-        let mut c = Vec::with_capacity(4 + data.len());
-        c.extend_from_slice(ty);
-        c.extend_from_slice(data);
-        out.extend_from_slice(&c);
-        out.extend_from_slice(&crc(&c).to_be_bytes());
-    }
-    fn crc(d: &[u8]) -> u32 {
-        let mut c = 0xFFFF_FFFFu32;
-        for &b in d {
-            c ^= b as u32;
-            for _ in 0..8 {
-                c = if c & 1 != 0 { (c >> 1) ^ 0xEDB8_8320 } else { c >> 1 };
-            }
-        }
-        !c
-    }
-    let row = (w as usize)
-        .checked_mul(4)
-        .and_then(|bytes| bytes.checked_add(1))
-        .and_then(|bytes| bytes.checked_mul(h as usize))
-        .ok_or_else(|| "PNG size overflows the image buffer".to_string())?;
-    let mut raw = Vec::with_capacity(row);
-    for y in 0..h as usize {
-        raw.push(0);
-        raw.extend_from_slice(&rgba[y * w as usize * 4..(y + 1) * w as usize * 4]);
-    }
-    // zlib stream with stored blocks
-    let mut z = vec![0x78, 0x01];
-    for (i, block) in raw.chunks(65535).enumerate() {
-        let last = (i + 1) * 65535 >= raw.len();
-        z.push(last as u8);
-        z.extend_from_slice(&(block.len() as u16).to_le_bytes());
-        z.extend_from_slice(&(!(block.len() as u16)).to_le_bytes());
-        z.extend_from_slice(block);
-    }
-    let (mut a, mut b) = (1u32, 0u32);
-    for &x in &raw {
-        a = (a + x as u32) % 65521;
-        b = (b + a) % 65521;
-    }
-    z.extend_from_slice(&((b << 16) | a).to_be_bytes());
-    let mut out = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
-    let mut ihdr = Vec::new();
-    ihdr.extend_from_slice(&w.to_be_bytes());
-    ihdr.extend_from_slice(&h.to_be_bytes());
-    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
-    chunk(&mut out, b"IHDR", &ihdr);
-    chunk(&mut out, b"IDAT", &z);
-    chunk(&mut out, b"IEND", &[]);
-    Ok(out)
-}
-
-#[cfg(test)]
-mod input_bounds_tests {
-    use super::*;
-
-    /// Create an empty editor session for inspecting queued synthetic input without a window.
-    fn app() -> FilmcraftApp {
-        FilmcraftApp::new(filmcraft_engine::Session::default())
-    }
-
-    /// Dispatch a control request and fail the test if hostile parameters cause a panic.
-    fn request(app: &mut FilmcraftApp, method: &str, params: Value) -> Outcome {
-        let (req, _) = ControlRequest::new(method, params);
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| handle(app, &egui::Context::default(), &req)))
-            .expect("hostile control parameters must not panic")
-    }
-
-    /// Require an immediate error naming `field`, with all previously queued input unchanged.
-    fn assert_rejected(app: &mut FilmcraftApp, method: &str, params: Value, field: &str) {
-        let before = app.synthetic.clone();
-        let Outcome::Done(reply) = request(app, method, params) else { panic!("invalid input must return an error immediately") };
-        assert_eq!(reply["ok"], false);
-        assert!(reply["error"].as_str().unwrap().contains(field), "{reply}");
-        assert_eq!(app.synthetic, before, "rejection must not queue partial input or change existing input");
-    }
-
-    /// Check the first rejected click count without allocating an enormous event queue.
-    #[test]
-    fn click_count_above_limit_is_rejected() {
-        // A small boundary value reproduces the missing guard without exhausting memory.
-        assert_rejected(&mut app(), "ui.click", json!({"x": 10, "y": 20, "count": 11}), "count");
-    }
-
-    /// Check that one step above the drag limit returns an error before queuing input.
-    #[test]
-    fn drag_steps_above_limit_are_rejected() {
-        assert_rejected(&mut app(), "ui.drag", json!({"from": {"x": 0, "y": 0}, "to": {"x": 10, "y": 20}, "steps": 1025}), "steps");
-    }
-
-    /// Reject extreme counts and malformed types while preserving pending and subsequent input.
-    #[test]
-    fn hostile_counts_and_steps_leave_pending_input_unchanged() {
-        let mut app = app();
-        app.synthetic.push(egui::Event::PointerGone);
-        for value in [json!(u32::MAX), json!(u64::MAX), json!(-1), json!(1.5), json!("2"), json!(true), json!([]), json!({})] {
-            assert_rejected(&mut app, "ui.click", json!({"x": 10, "y": 20, "count": value}), "count");
-            assert_rejected(&mut app, "ui.drag", json!({"from": {"x": 0, "y": 0}, "to": {"x": 10, "y": 20}, "steps": value}), "steps");
-        }
-        // A rejected request must not prevent subsequent valid input.
-        assert!(matches!(request(&mut app, "ui.click", json!({"x": 10, "y": 20})), Outcome::AfterInput));
-    }
-
-    /// Verify missing/null defaults, accepted click bounds, button pairs and modifier resets.
-    #[test]
-    fn valid_click_counts_preserve_button_pairs_and_modifiers() {
-        let mut app = app();
-        let pos = egui::pos2(10.0, 20.0);
-        let modifiers = egui::Modifiers { shift: true, ..Default::default() };
-        for (value, count) in [(None, 1), (Some(Value::Null), 1), (Some(json!(0)), 0), (Some(json!(1)), 1), (Some(json!(2)), 2), (Some(json!(10)), 10)] {
-            app.synthetic.clear();
-            let mut params = json!({"x": 10, "y": 20, "button": "right", "modifiers": {"shift": true}});
-            if let Some(v) = value {
-                params["count"] = v;
-            }
-            assert!(matches!(request(&mut app, "ui.click", params), Outcome::AfterInput));
-            let mut expected = vec![egui::Event::ModifiersChanged(modifiers), egui::Event::PointerMoved(pos)];
-            for _ in 0..count {
-                for pressed in [true, false] {
-                    expected.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, modifiers });
-                }
-            }
-            expected.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
-            assert_eq!(app.synthetic, expected);
-        }
-        app.synthetic.clear();
-        assert!(matches!(request(&mut app, "ui.move", json!({"x": 10, "y": 20, "count": u64::MAX})), Outcome::AfterInput));
-        assert_eq!(app.synthetic.len(), 3, "ui.move does not use count");
-    }
-
-    /// Verify missing/null defaults and accepted drag bounds retain endpoints and button release.
-    #[test]
-    fn valid_drag_steps_preserve_defaults_endpoints_and_release() {
-        let mut app = app();
-        for (value, steps) in [(None, 12), (Some(Value::Null), 12), (Some(json!(0)), 2), (Some(json!(1)), 2), (Some(json!(2)), 2), (Some(json!(1024)), 1024)] {
-            app.synthetic.clear();
-            let mut params = json!({"from": {"x": 0, "y": 0}, "to": {"x": 10, "y": 20}, "modifiers": {"shift": true}});
-            if let Some(v) = value {
-                params["steps"] = v;
-            }
-            assert!(matches!(request(&mut app, "ui.drag", params), Outcome::AfterInput));
-            assert_eq!(app.synthetic.len(), steps + 5);
-            let modifiers = egui::Modifiers { shift: true, ..Default::default() };
-            assert_eq!(app.synthetic[0], egui::Event::ModifiersChanged(modifiers));
-            assert_eq!(app.synthetic[1], egui::Event::PointerMoved(egui::pos2(0.0, 0.0)));
-            assert_eq!(
-                app.synthetic[2],
-                egui::Event::PointerButton { pos: egui::pos2(0.0, 0.0), button: egui::PointerButton::Primary, pressed: true, modifiers }
-            );
-            assert_eq!(app.synthetic[steps + 2], egui::Event::PointerMoved(egui::pos2(10.0, 20.0)));
-            assert_eq!(
-                app.synthetic[steps + 3],
-                egui::Event::PointerButton { pos: egui::pos2(10.0, 20.0), button: egui::PointerButton::Primary, pressed: false, modifiers }
-            );
-            assert_eq!(app.synthetic[steps + 4], egui::Event::ModifiersChanged(egui::Modifiers::NONE));
-        }
-    }
-}
-
-#[cfg(test)]
-mod base64_tests {
-    use serde_json::json;
-
-    #[test]
-    fn rfc4648_vectors() {
-        for (i, o) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foob", "Zm9vYg=="), ("fooba", "Zm9vYmE="), ("foobar", "Zm9vYmFy")] {
-            assert_eq!(super::base64(i.as_bytes()), o);
-        }
-    }
-
-    /// Negative and overhanging panel origins clip to the visible image without shifting the requested region, at any scale.
-    #[test]
-    fn screenshot_crop_clips_negative_panel_origin() {
-        // A panel starting two points left of / one point above the window: only the visible
-        // 2×3 pixels are captured, not the requested 4×4 starting at (0, 0).
-        assert_eq!(super::crop_pixels([8, 8], Some([-2.0, -1.0, 4.0, 4.0]), 1.0).unwrap(), (0, 0, 2, 3));
-        // The same crop at 2× scale clips the same logical region to the pixel grid.
-        assert_eq!(super::crop_pixels([16, 16], Some([-2.0, -1.0, 4.0, 4.0]), 2.0).unwrap(), (0, 0, 4, 6));
-        // Partly outside on the right/bottom uses the visible remainder.
-        assert_eq!(super::crop_pixels([8, 8], Some([6.0, 5.0, 4.0, 4.0]), 1.0).unwrap(), (6, 5, 2, 3));
-    }
-
-    /// Crops with no overlap or a non-finite/non-positive size are refused, never rendered as a zero-sized image.
-    #[test]
-    fn screenshot_crop_outside_the_image_is_refused() {
-        for crop in [[-8.0, -8.0, 4.0, 4.0], [8.0, 0.0, 4.0, 4.0], [0.0, 9.0, 4.0, 4.0]] {
-            let err = super::crop_pixels([8, 8], Some(crop), 1.0).expect_err("a crop outside the image must be refused");
-            assert!(err.contains("does not intersect"), "{err}");
-        }
-        for crop in [[0.0, 0.0, 0.0, 4.0], [0.0, 0.0, -4.0, 4.0], [f32::NAN, 0.0, 4.0, 4.0], [0.0, 0.0, f32::INFINITY, 4.0]] {
-            let err = super::crop_pixels([8, 8], Some(crop), 1.0).expect_err("an invalid crop must be refused");
-            assert!(err.contains("finite rectangle"), "{err}");
-        }
-    }
-
-    #[test]
-    fn synthetic_event_repetition_is_bounded() {
-        assert_eq!(super::bounded_repetitions(&json!({}), "count", 1, 0, super::MAX_CLICK_COUNT).unwrap(), 1);
-        assert_eq!(super::bounded_repetitions(&json!({"steps": 1}), "steps", 12, 2, super::MAX_DRAG_STEPS).unwrap(), 2);
-        assert!(super::bounded_repetitions(&json!({"count": u64::MAX}), "count", 1, 0, super::MAX_CLICK_COUNT).is_err());
-        assert!(super::bounded_repetitions(&json!({"steps": "many"}), "steps", 12, 2, super::MAX_DRAG_STEPS).is_err());
-    }
 }

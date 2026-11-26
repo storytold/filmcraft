@@ -10,14 +10,25 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
-# P3(shell-w6): the craft facade (R-q241, R-q339)
-craft = { workspace = true, features = ["ui", "automation", "platform", "theme-store", "font-manager", "font-catalog", "color-ui", "keymap-egui", "menu", "timeline", "draw", "text", "audio"] }
-craft-ui = { workspace = true }
-craft-behavior = { workspace = true }
-craft-host = { workspace = true }
-craft-window = { workspace = true }
-craft-keymap = { workspace = true }
-craft-theme = { workspace = true }
+# The framework, through its one facade at the workspace's one rev: each feature is a framework
+# crate the app reaches as `craft::<module>` (`behavior`, `host` and `theme` are always there).
+craft = { workspace = true, features = [
+    "ui",
+    "automation",
+    "platform",
+    "platform-clipboard",
+    "window",
+    "theme-store",
+    "font-manager",
+    "font-catalog",
+    "color-ui",
+    "keymap-egui",
+    "menu",
+    "timeline",
+    "draw",
+    "text",
+    "audio",
+] }
 filmcraft-time = { workspace = true }
 filmcraft-geom = { workspace = true }
 filmcraft-color = { workspace = true }
@@ -35,17 +46,13 @@ filmcraft-export = { workspace = true }
 filmcraft-gpu = { workspace = true }
 filmcraft-scopes = { workspace = true }
 egui = { workspace = true }
-egui_extras = { workspace = true }
 eframe = { workspace = true, features = ["default_fonts", "wgpu", "accesskit", "clipboard"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 log = { workspace = true }
 rayon = { workspace = true }
 web-time = "1"
-# Unicode Bidirectional Algorithm for Arabic and Hebrew captions in reading order (MIT OR Apache-2.0).
-unicode-bidi = "0.3.18"
-# ArtCraft wordmark (PNG) for the About dialog and Home screen.
-image = { version = "0.25", default-features = false, features = ["png"] }
+image ={ version = "0.25", default-features = false, features = ["png"] }
 
 # Thread/process CPU clocks for frame-job profiling (safe wrappers; see frames.rs).
 [target.'cfg(unix)'.dependencies]
@@ -73,5 +80,6 @@ tempfile = "3"
 serde_json = { workspace = true }
 toml = "1"
 
+# The updater downloads and installs through `getrandom`, which has no wasm support.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-craft-update = { workspace = true }
+craft = { workspace = true, features = ["update"] }
