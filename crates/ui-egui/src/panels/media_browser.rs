@@ -73,6 +73,24 @@ fn with_cache<R>(ctx: &egui::Context, f: impl FnOnce(&mut Cache) -> R) -> R {
     })
 }
 
+// owed by project-w7: pj.A5 COMMANDS
+/// The Media Browser's UI commands: id and label.
+pub(crate) const COMMANDS: &[(&str, &str)] = &[];
+
+// owed by project-w7: pj.A5 command_states
+/// The enablement and checks of the Media Browser's commands.
+pub(crate) fn command_states(app: &FilmcraftApp, states: &mut craft::ui::runtime::commands::CommandStates) {
+    let _ = (app, states);
+    todo!("pj.A5")
+}
+
+// owed by project-w7: pj.A5 route
+/// Runs a Media Browser command; `None` for any other id.
+pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
+    let _ = (app, ctx, id, params);
+    todo!("pj.A5")
+}
+
 /// Drop cached listings (Refresh, after navigation).
 pub fn refresh(ctx: &egui::Context) {
     with_cache(ctx, |c| c.lists.clear());

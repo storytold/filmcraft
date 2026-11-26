@@ -28,6 +28,8 @@ craft = { workspace = true, features = [
     "draw",
     "text",
     "audio",
+    # PLAN: assumed: pj.A2's `ProjectPanelUi::main` is a craft-browse `BinState` (project-w4); no sheet adds the feature
+    "browse",
 ] }
 # owed by audio-w7, audio-w9, audio-w12, dialogs-w3, effects-w14, export-w5, graphics-w4, monitors-w10, panels-w9, project-w4, project-w6, project-w7 (and the restored theme.rs, rtl.rs): direct `craft_ui::` paths; remove when its readers migrate
 craft-ui = { workspace = true }

@@ -94,6 +94,10 @@ pub struct ProjectPanelUi {
     /// The item a Shift-click selects a range from: the last one clicked without Shift.
     pub anchor: Option<u64>,
     pub rename: Option<Rename>,
+    // owed by project-w4: pj.A2 ProjectPanelUi::main
+    /// The Project panel's own bin view: shown bin, search and open bins.
+    #[serde(skip)]
+    pub main: craft::browse::ui::BinState<ProjectKey>,
     pub dialog: Option<ProjectDialog>,
     pub hover: Option<Hover>,
     /// List view column being resized and its width so far; the preference is written on release.
@@ -1104,6 +1108,13 @@ pub fn new_bin(app: &mut FilmcraftApp, params: &Value) -> Result<Value, String> 
     app.ui.project_panel.selected_bin = Some(bin);
     app.ui.project_panel.rename = Some(Rename { item: None, bin: Some(bin), text, panel });
     Ok(r)
+}
+
+// owed by project-w4: pj.A2 import_bin
+/// Destination of imports started from the shown Project panel view.
+pub(crate) fn import_bin(app: &FilmcraftApp) -> BinId {
+    let _ = app;
+    todo!("pj.A2")
 }
 
 /// The bin the Project panel is showing, `None` at the project's root: where a New Item or File ▸ New
