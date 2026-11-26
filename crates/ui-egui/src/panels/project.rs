@@ -97,7 +97,7 @@ pub struct ProjectPanelUi {
     // owed by project-w4: pj.A2 ProjectPanelUi::main
     /// The Project panel's own bin view: shown bin, search and open bins.
     #[serde(skip)]
-    pub main: craft::browse::ui::BinState<ProjectKey>,
+    pub(crate) main: craft::browse::ui::BinState<ProjectKey>,
     pub dialog: Option<ProjectDialog>,
     pub hover: Option<Hover>,
     /// List view column being resized and its width so far; the preference is written on release.
