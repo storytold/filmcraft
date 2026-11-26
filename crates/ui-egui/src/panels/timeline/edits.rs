@@ -85,7 +85,13 @@ fn apply_one(app: &mut FilmcraftApp, ctx: &egui::Context, edit: &TimelineEdit) {
                 app.ui.timeline.split = *share;
             }
         }
-        TimelineEdit::Select { change, unlinked, .. } => select(app, change, *unlinked),
+        TimelineEdit::Select { change, unlinked, .. } => {
+            eprintln!(
+                "DIAG option_drag_preserves_an_already_selected_linked_group: select change={change:?} unlinked={unlinked} selection_before={:?}",
+                app.session.state.selection.iter().map(|c| c.0).collect::<Vec<_>>()
+            );
+            select(app, change, *unlinked)
+        }
         TimelineEdit::ContextMenu { .. } | TimelineEdit::RulerMenu { .. } | TimelineEdit::MarkerMenu { .. } => super::menus::request(app, edit),
         TimelineEdit::OpenClip(clip) => open_clip(app, *clip),
         TimelineEdit::MasterVolume(event) => master_volume(app, event),
@@ -196,6 +202,12 @@ fn clip(app: &mut FilmcraftApp, event: &EditEvent<ClipEdit>) {
                 return;
             }
             let captions = if copying || insert { Vec::new() } else { captions };
+            eprintln!(
+                "DIAG option_drag_preserves_an_already_selected_linked_group: move copy={copying} clips={:?} moves={} selection_before={:?}",
+                clips.iter().map(|c| c.0).collect::<Vec<_>>(),
+                moves.len(),
+                app.session.state.selection.iter().map(|c| c.0).collect::<Vec<_>>()
+            );
             exec(app, "timeline.move", json!({"moves": moves, "insert": insert, "linked": false, "copy": copying, "captions": captions}));
         }
         ClipEdit::Trim { clip, edge, kind, delta, linked, .. } => {
