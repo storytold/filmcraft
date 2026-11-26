@@ -167,14 +167,6 @@ fn valid_drag_steps_preserve_defaults_endpoints_and_release() {
         for _ in 0..60 {
             d.frames(1, false);
             seen.push(d.h.ctx.input(|input| (input.pointer.primary_pressed(), input.pointer.primary_released(), input.pointer.latest_pos())));
-            eprintln!(
-                "DIAG valid_drag_steps_preserve_defaults_endpoints_and_release: steps {steps:?} frame {} pass {} saw {:?} down {} idle {}",
-                d.h.ctx.cumulative_frame_nr(),
-                d.h.ctx.cumulative_pass_nr(),
-                seen.last(),
-                d.h.ctx.input(|input| input.pointer.primary_down()),
-                craft::ui::runtime::windows::WindowHost::of(&d.h.ctx).injected_idle()
-            );
             if let Ok(result) = reply.try_recv() {
                 assert_eq!(result["ok"], true, "{result}");
                 answered = true;
