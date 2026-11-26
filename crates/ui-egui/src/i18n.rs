@@ -161,8 +161,10 @@ pub fn lang_for_pref(value: &str, system: &[String]) -> Lang {
 pub fn apply_language(app: &mut crate::FilmcraftApp, ctx: &egui::Context, code: &str) {
     let wanted = lang_for_pref(code, &[]);
     let wanted_code = self::code(wanted);
-    crate::appearance::fonts(&I18nScripts, wanted_code).install(ctx);
+    // The stack installed so far covers every offered language's scripts, so the answer comes before
+    // the stack is rebuilt with the wanted language leading.
     let shown = if crate::appearance::covers_language(ctx, wanted_code) {
+        crate::appearance::fonts(&I18nScripts, wanted_code).install(ctx);
         wanted
     } else {
         app.ui.status = refusal(wanted_code).into();

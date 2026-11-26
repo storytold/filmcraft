@@ -104,6 +104,12 @@ fn new_keys_work_in_the_app() {
     let rate = d.app().session.sequence_rate();
     assert_eq!(start_of(&mut d), start + rate.tick_of(1).0);
     d.key("Cmd+Z");
+    eprintln!(
+        "DIAG new_keys_work_in_the_app: status {:?} focused {:?} history {}",
+        d.app().ui.status,
+        d.app().ui.focused,
+        d.exec("history.list", json!({}))
+    );
     assert_eq!(start_of(&mut d), start, "undo puts the clip back");
 
     // Shift+` maximizes the focused frame, again restores it
@@ -155,7 +161,11 @@ fn maximize_under_cursor_ignores_native_window_rects() {
     let elements = elements.as_array().unwrap();
     eprintln!(
         "DIAG maximize_under_cursor_ignores_native_window_rects: {:?}",
-        elements.iter().map(|e| (e["id"].clone(), e["window"].clone(), e["rect"].clone())).take(30).collect::<Vec<_>>()
+        elements
+            .iter()
+            .filter(|e| !e["window"].is_null() || e["id"].as_str().is_some_and(|i| i.contains("Info")))
+            .map(|e| (e["id"].clone(), e["window"].clone(), e["rect"].clone()))
+            .collect::<Vec<_>>()
     );
     let rect = |e: &Value| {
         let r: Vec<f32> = e["rect"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap() as f32).collect();
