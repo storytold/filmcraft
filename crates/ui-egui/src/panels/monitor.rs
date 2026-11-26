@@ -358,6 +358,11 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, which: Which)
     let picture_area = video_area;
     // Comparison View: the reference frame on the left, the current frame on the right (bypassed in cinema).
     let compare = !cinema && which == Which::Program && show_picture && display == DisplayMode::Comparison;
+    if which == Which::Program {
+        eprintln!(
+            "DIAG cinema_mode_shows_the_composite_and_keeps_the_saved_display: cinema={cinema} display={display:?} has_video={has_video} frame_size={frame_size:?} wave_only={wave_only} grid_only={grid_only} show_picture={show_picture} compare={compare} rect={rect:?}"
+        );
+    }
     let (ref_area, video_area) = if compare {
         let mid = video_area.center().x;
         let bar_h = 22.0;
