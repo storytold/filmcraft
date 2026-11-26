@@ -139,16 +139,18 @@ pub(crate) enum ColorFor {
 
 /// The menu items of the custom colours for the label menu under `prefix`.
 #[allow(dead_code)] // P3(dialogs-w8): dg.A4
+// owed by dialogs-w8: dg.A4 (the pilot app batch reaches it; dialogs-w8 writes the behaviour)
 pub(crate) fn items(app: &FilmcraftApp, params: &serde_json::Value, prefix: &str) -> Vec<craft::menu::Node> {
     let _ = (app, params, prefix);
-    todo!("dg.A4")
+    Vec::new()
 }
 
 /// Open the Add Custom Color dialog for `for_`.
 #[allow(dead_code)] // P3(dialogs-w8): dg.A4
+// owed by dialogs-w8: dg.A4 (the pilot app batch reaches it; dialogs-w8 writes the behaviour)
 pub(crate) fn open_add(app: &mut FilmcraftApp, ctx: &egui::Context, for_: ColorFor) -> Result<serde_json::Value, String> {
     let _ = (app, ctx, for_);
-    todo!("dg.A4")
+    Err("Add Custom Color is not available yet".into())
 }
 
 /// Every frame: take the dialog's answer.
