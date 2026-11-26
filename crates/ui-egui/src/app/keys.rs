@@ -35,7 +35,7 @@ impl FilmcraftApp {
         // `edit.delete`.
         let id = if fired.command.id == "edit.delete" { "edit.clear".to_string() } else { fired.command.id.clone() };
         if id.starts_with("edit.") {
-            eprintln!("DIAG alt_click_isolates_already_selected_linked_clip_before_delete: run_fired {id}");
+            eprintln!("DIAG alt_click_isolates_already_selected_linked_clip_before_delete: run_fired {id} with focus {:?}", self.ui.focused);
         }
         let pasted = fired.pasted.take();
         let mut params = if fired.command.params.is_null() { json!({}) } else { fired.command.params.clone() };

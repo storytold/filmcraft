@@ -314,10 +314,11 @@ fn alt_click_isolates_already_selected_linked_clip_before_delete() {
         {
             let ctx = d.harness.ctx.clone();
             let rec = craft::ui::runtime::focus::focused_rec(&ctx);
+            let id = format!("{:?}", ctx.memory(|m| m.focused()));
             eprintln!(
-                "DIAG alt_click_isolates_already_selected_linked_clip_before_delete: after click egui focus {:?} stop {:?}",
-                ctx.memory(|m| m.focused()),
-                rec.map(|r| (r.stop.automatic(), r.stop.text, r.stop.keys.deletes))
+                "DIAG alt_click_isolates_already_selected_linked_clip_before_delete: after click stop (automatic, text, host, deletes, claims) {:?} focus tail {}",
+                rec.map(|r| (r.stop.automatic(), r.stop.text, r.stop.host, r.stop.keys.deletes, r.stop.keys.claims.len())),
+                &id[id.len().saturating_sub(80)..]
             );
         }
         d.key("Delete");
