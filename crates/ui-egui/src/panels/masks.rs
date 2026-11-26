@@ -28,29 +28,28 @@ pub(crate) struct MaskPen {}
 /// The masks' controls on the Program canvas, after the picture and the graphics controls.
 #[allow(dead_code)] // P3(effects-w12): ef.A7
 pub(crate) fn canvas_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    // owed by effects-w12: ef.A7 neutral bodies (the pilot app batch reaches them; no pen until effects-w12 lands)
     let _ = (app, ui);
-    todo!("ef.A7")
 }
 
 /// The pen tool while `app.mask_pen` is `Some`: the `ToolHost::run` candidate between the eyedropper and the graphics tools.
 #[allow(dead_code)] // P3(effects-w12): ef.A7
 pub(crate) fn pen_tool(app: &mut FilmcraftApp) -> Option<&mut craft::draw::ui::pen::PenTool> {
     let _ = app;
-    todo!("ef.A7")
+    None
 }
 
 /// Undo the last anchor of the pen in progress; false when there is none.
 #[allow(dead_code)] // P3(effects-w12): ef.A7
 pub(crate) fn pen_undo(app: &mut FilmcraftApp) -> bool {
     let _ = app;
-    todo!("ef.A7")
+    false
 }
 
 /// Finish the pen in progress: Escape commits it with three or more anchors.
 #[allow(dead_code)] // P3(effects-w12): ef.A7
 pub(crate) fn end_pen(app: &mut FilmcraftApp) {
     let _ = app;
-    todo!("ef.A7")
 }
 
 const ROW_H: f32 = 22.0;
