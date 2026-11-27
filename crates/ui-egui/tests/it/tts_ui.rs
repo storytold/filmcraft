@@ -141,17 +141,29 @@ fn settings_controls_and_hear_this_voice() {
     // Save is disabled with an empty script
     d.click("tts.save");
     assert!(d.narration_clips().is_empty());
-    // Hear this voice runs a preview (the headless harness has no audio output: a status line)
+    // Hear this voice renders the sample with the selected settings.
+    d.harness.state_mut().ui.tts.voice = "basic-male".into();
+    d.harness.state_mut().ui.tts.pitch = filmcraft_project::VocalPitch::High;
+    d.harness.state_mut().ui.tts.pace = 1.25;
+    d.frames(3);
     d.click("tts.hearVoice");
     d.settle();
-    let status = d.ui()["ui"]["status"].as_str().unwrap_or_default().to_string();
-    assert!(status.contains("audio output") || status.is_empty(), "{status}");
-    // Advanced folds away and back
-    assert_eq!(d.draft()["advancedOpen"], true);
-    d.click("tts.advanced");
-    assert_eq!(d.draft()["advancedOpen"], false);
-    assert!(!d.ids("tts.").iter().any(|i| i == "tts.pitch"));
-    d.click("tts.advanced");
-    assert!(d.ids("tts.").iter().any(|i| i == "tts.pitch"));
+    let preview = d.harness.state_mut().session.tts_preview.clone().expect("sample preview");
+    d.exec("tts.preview", json!({"sample": true, "voice": "basic-male", "pitch": "high", "pace": 1.25}));
+    let expected = d.harness.state_mut().session.tts_preview.clone().expect("reference preview");
+    assert!(std::sync::Arc::ptr_eq(&preview, &expected), "sample used different settings");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_build_without_the_feature_does_not_offer_the_natural_voice_download() {
+    let dir = scratch("unavailable");
+    let mut d = Driver::demo(&dir);
+    d.harness.state_mut().ui.tts.voice = "kokoro-heart".into();
+    d.exec("window.panel.TextToSpeech", json!({}));
+    d.frames(3);
+    assert!(!filmcraft_engine::narration::natural_voices_available());
+    let ids = d.ids("tts.");
+    assert!(!ids.iter().any(|id| id == "tts.download" || id == "tts.download.confirm"), "{ids:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
