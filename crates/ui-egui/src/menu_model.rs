@@ -161,6 +161,23 @@ pub fn build(app: &FilmcraftApp) -> MenuBar {
         view.children.push(language);
         view.children.push(appearance);
     }
+    // Every command row is automation-addressable as `menu.<command id>` (L-18).
+    fn key_rows(nodes: &mut [Node]) {
+        for node in nodes {
+            match node {
+                Node::Item(it) => {
+                    if it.key.is_none() {
+                        it.key = Some(format!("menu.{}", it.command.id));
+                    }
+                }
+                Node::Submenu { children, .. } => key_rows(children),
+                _ => {}
+            }
+        }
+    }
+    for menu in &mut bar.menus {
+        key_rows(&mut menu.children);
+    }
     bar
 }
 
