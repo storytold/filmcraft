@@ -34,6 +34,11 @@ impl FilmcraftApp {
         // The framework's Edit ▸ Delete (bound to Delete and Backspace) is the app's Clear; the engine has no
         // `edit.delete`.
         let id = if fired.command.id == "edit.delete" { "edit.clear".to_string() } else { fired.command.id.clone() };
+        if let Some(name) = std::thread::current().name().and_then(|n| n.rsplit("::").next()).filter(|n| {
+            matches!(*n, "ctrl_plus_does_what_ctrl_equals_does_and_the_interface_zoom_can_be_reset" | "opening_a_clip_in_source_focuses_it_so_space_plays_it")
+        }) {
+            eprintln!("DIAG {name}: fired {id} focused {:?}", self.ui.focused);
+        }
         let pasted = fired.pasted.take();
         let mut params = if fired.command.params.is_null() { json!({}) } else { fired.command.params.clone() };
         if fired.source == FireSource::Key && self.apply_key_rules(ctx, &id, fired.phase, &mut params) {

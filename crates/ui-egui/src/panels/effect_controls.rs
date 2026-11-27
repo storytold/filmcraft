@@ -220,6 +220,17 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
         infos.push(PropertyRowInfo::new(heading_key(*clip, *kind), RowKind::Plain, heading));
         infos.extend(build.infos.iter().zip(&build.lanes).map(|(row, lane)| with_keys(row, &lane.marks)));
     }
+    if let Some(name) = std::thread::current().name().and_then(|n| n.rsplit("::").next()).filter(|n| {
+        matches!(
+            *n,
+            "effect_controls_show_the_audio_of_a_video_clip"
+                | "effect_controls_show_audio_fx_on_a_linked_pair"
+                | "marker_dialog_escape_does_not_discard_an_unfinished_pen_mask"
+        )
+    }) {
+        let keys: Vec<String> = infos.iter().filter_map(|i| i.automation_key.as_ref().map(|k| k.to_string())).take(8).collect();
+        eprintln!("DIAG {name}: clips {} rows {} rect {:?} keys {keys:?}", clips.len(), infos.len(), rect);
+    }
     let refs: Vec<_> = builds.iter().flat_map(|b| &b.lanes).flat_map(|l| l.refs.iter().cloned()).collect();
     let selection = keys::selection(app);
     let video_hint_row = clips

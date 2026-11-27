@@ -649,6 +649,14 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel) {
     };
     let mut actions: Actions = Vec::new();
     let selection_changed = out.events.iter().any(|event| matches!(event, BinEvent::Selection(_)));
+    if std::thread::current().name().is_some_and(|n| n.ends_with("escape_captured_by_the_window_still_cancels_the_project_marquee")) && !out.events.is_empty() {
+        eprintln!(
+            "DIAG escape_captured_by_the_window_still_cancels_the_project_marquee: events {} selection_changed {selection_changed} held {} engine {:?}",
+            out.events.len(),
+            selection.items.len(),
+            app.session.state.project_selection
+        );
+    }
     apply_events(app, &ctx, panel, width, out.events, &mut actions);
     match panel {
         // the settings are the preferences', written through the events
