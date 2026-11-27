@@ -1097,10 +1097,14 @@ fn row_text_editor(app: &mut FilmcraftApp, ui: &mut egui::Ui, line: &ScriptLine,
         None
     };
     let paste_cursor = egui::text_edit::TextEditState::load(ui.ctx(), edit_id).and_then(|state| state.cursor.char_range());
-    let response = crate::widgets::accessible_name(
-        ui.put(edit_rect, egui::TextEdit::singleline(&mut app.ui.script.edit_text).id(edit_id).desired_width(edit_rect.width())),
-        "Edit script line",
-    );
+    let response = ui.put(edit_rect, egui::TextEdit::singleline(&mut app.ui.script.edit_text).id(edit_id).desired_width(edit_rect.width()));
+    if response.ctx.has_accesskit_node(response.id) {
+        response.ctx.accesskit_node_builder(response.id, |node| {
+            if node.label().is_none_or(|label| label.trim().is_empty()) {
+                node.set_label("Edit script line");
+            }
+        });
+    }
     app.auto.add_response(&format!("script.line.{}.edit", line.id.0), &response, "Edit script line");
     if response.changed() {
         app.ui.script.text_paste_revision = None;
