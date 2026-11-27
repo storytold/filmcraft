@@ -1,6 +1,6 @@
 //! The wgpu compositor.
 //!
-//! Executes a [`FramePlan`](filmcraft_render::plan::FramePlan) on the GPU: every layer's source is
+//! Executes a [`FramePlan`] on the GPU: every layer's source is
 //! uploaded as textures (Y/Cb/Cr planes stay YUV — conversion to linear RGB happens per pixel in
 //! the shader), drawn as a transformed quad with premultiplied "over" blending into a Rgba16Float
 //! accumulator, then resolved over black into an sRGB `Rgba8UnormSrgb` texture that the UI
