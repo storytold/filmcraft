@@ -484,10 +484,6 @@ pub struct UiState {
     // owed by dialogs-w8: UiState::palette_manager; remove when its readers migrate
     #[serde(skip)]
     pub palette_manager: Option<crate::panels::palette_manager::Draft>,
-    /// Pen tool: path points placed so far (sequence pixels).
-    // owed by graphics-w4: UiState::pen_points; remove when its readers migrate
-    #[serde(default)]
-    pub pen_points: Vec<[f64; 2]>,
     /// Project Manager dialog (open when Some).
     // owed by dialogs-w7: UiState::project_manager; remove when its readers migrate
     #[serde(default)]
@@ -742,7 +738,6 @@ impl Default for UiState {
             make_offline: None,
             mask_pen: None,
             palette_manager: None,
-            pen_points: vec![],
             project_manager: None,
             project_search: String::new(),
             save_preset: None,
