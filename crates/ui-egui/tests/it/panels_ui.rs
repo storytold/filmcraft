@@ -281,9 +281,7 @@ fn project_notes_panel_types_into_the_project_with_undo() {
     let notes_now = d.app().session.project.notes.clone();
     let undo_now = d.app().session.history.undo.len();
     let redo_now = d.app().session.history.redo.len();
-    eprintln!(
-        "DIAG project_notes_panel_types_into_the_project_with_undo: after undo notes={notes_now:?} undo_len={undo_now} redo_len={redo_now}"
-    );
+    eprintln!("DIAG project_notes_panel_types_into_the_project_with_undo: after undo notes={notes_now:?} undo_len={undo_now} redo_len={redo_now}");
     assert_eq!(d.app().session.project.notes, "");
     // an agent writes them, the panel shows them
     d.exec("project.setNotes", json!({"text": "From the script"}));

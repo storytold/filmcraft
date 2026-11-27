@@ -97,9 +97,7 @@ fn native_menu_gate_follows_text_focus() {
     d.frames(3);
     let layers = d.call("graphics.list", json!({}));
     let (editing, focused, status) = (d.app().ui.gfx_edit.is_some(), d.app().ui.focused, d.app().ui.status.clone());
-    eprintln!(
-        "DIAG native_menu_gate_follows_text_focus: after the Type click editing={editing} focused={focused:?} status={status:?} graphics={layers}"
-    );
+    eprintln!("DIAG native_menu_gate_follows_text_focus: after the Type click editing={editing} focused={focused:?} status={status:?} graphics={layers}");
     assert!(d.has("program.textEdit"), "the canvas text editor is open");
     let focus = d.ok("ui.inspect", json!({}))["keyboardFocus"]["elementIds"].clone();
     assert!(focus.as_array().unwrap().iter().any(|id| id == "program.textEdit"), "the canvas text editor has focus: {focus}");
