@@ -903,8 +903,8 @@ fn zoom_steps() -> craft::ui::tile_grid::TileZoom {
     craft::ui::tile_grid::TileZoom::bounded(min, max, f64::from(pp::ICON_SIZE_KEY_STEP), default)
 }
 
-/// Project panel UI commands routed from `projectPanel.*` (see `panels::keyboard`), and the bin
-/// zoom keys `mediaBin.zoomIn` / `mediaBin.zoomOut` for the panel the user works in.
+/// Project panel UI commands routed from `projectPanel.*` (see `panels::keyboard`). The bin zoom
+/// keys are the framework's `MediaBinCommand` set (`mediaBin.zoom_in` / `mediaBin.zoom_out`).
 pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, op: &str, params: &Value) -> Option<Result<Value, String>> {
     let panel = shown_panel(app);
     Some(match op {
@@ -933,7 +933,7 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, op: &str, params: &Val
             let on = !app.session.prefs.project_panel.hover_scrub;
             app.session.execute("project.view.set", json!({"hoverScrub": on})).map(|_| json!({"hoverScrub": on})).map_err(|error| error.to_string())
         }
-        "zoomIn" | "zoomOut" | "mediaBin.zoomIn" | "mediaBin.zoomOut" => {
+        "zoomIn" | "zoomOut" => {
             use craft::ui::tile_grid::ZoomStep;
             let step = if op.ends_with("zoomIn") { ZoomStep::In } else { ZoomStep::Out };
             let next = zoom_steps().step(settings_of(app, panel).zoom, step);

@@ -114,6 +114,7 @@ impl FilmcraftApp {
             panic_next_frame: false,
             quit_confirmed: false,
             fonts_ready: false,
+            font_source: appearance::FontSource::default(),
             integrated_titlebar: false,
             timeline_view_of: None,
             window_files: Vec::new(),
@@ -137,6 +138,12 @@ impl FilmcraftApp {
     /// The relink command and params that a web Locate pick left, taken once.
     pub fn take_pending_relink(&mut self) -> Option<(String, serde_json::Value)> {
         self.pending_relink.take()
+    }
+
+    /// Install the interface fonts from `source` instead of this build's and system's faces.
+    pub fn with_font_source(mut self, source: appearance::FontSource) -> Self {
+        self.font_source = source;
+        self
     }
 
     /// Forward browser picks and drops to the window's file intake.

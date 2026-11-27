@@ -128,9 +128,9 @@ fn new_keys_work_in_the_app() {
     let bin = d.app().session.project.root.children.iter().find_map(|e| if let filmcraft_project::BinEntry::Bin(b) = e { Some(b.id.0) } else { None }).unwrap();
     d.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": bin, "how": "inPlace"}}));
     d.frames(3);
-    // the keys go to the bin that holds the keyboard focus, as after a click in it
+    // the keys go to the bin that holds the keyboard focus: a click on one of its cards puts it there
     let card = d.ids("project.item.").into_iter().find(|id| id.split('.').count() == 3).expect("a card in the opened bin");
-    d.ok("ui.focus", json!({"id": card}));
+    d.ok("ui.click", json!({"id": card}));
     d.frames(2);
     d.exec("project.select", json!({"items": []}));
     d.key("Down");

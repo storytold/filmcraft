@@ -63,6 +63,12 @@ fn community_links_everywhere() {
     d.ok("engine.execute", json!({"command": "mode.import", "params": {}}));
     d.frames(3);
     let home = d.ids("import.link.");
+    if home.is_empty() {
+        let shown = d.ids("import.");
+        let about = d.ids("about");
+        let mode = format!("{:?}", d.harness.state().ui.mode);
+        eprintln!("DIAG community_links_everywhere: mode {mode}; import.* {shown:?}; about* {about:?}");
+    }
     for id in ["import.link.discord", "import.link.website", "import.link.appPage", "import.link.github"] {
         assert!(home.iter().any(|a| a == id), "{id} in {home:?}");
     }

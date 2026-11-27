@@ -11,7 +11,7 @@
 
 use std::sync::mpsc::channel;
 
-use crate::support::{Drive, Launch, builder, current_crumb, demo_footage, demo_session, driver, f32x4, snapshot_dir, with_snapshots};
+use crate::support::{Drive, Launch, builder, current_crumb, demo_footage, demo_session, disclosure_click, driver, f32x4, snapshot_dir, with_snapshots};
 use filmcraft_engine::Session;
 use filmcraft_engine::project_panel::{FREEFORM_POS, FREEFORM_STACK, ViewMode};
 use filmcraft_project::{BinEntry, ItemId};
@@ -115,6 +115,13 @@ fn double_click_bin(d: &mut Driver, bin: u64, alt: bool) {
     d.frames(3);
 }
 
+/// Clicks the disclosure triangle of bin `bin`'s List view row.
+fn twirl(d: &mut Driver, bin: u64) {
+    let key = format!("project.bin.{bin}");
+    let at = disclosure_click(&d.harness, &key).unwrap_or_else(|| panic!("{key} shows a disclosure"));
+    d.ok("ui.click", at);
+}
+
 fn bin_expanded(d: &Driver, bin: u64) -> Option<bool> {
     let tree = craft::ui::runtime::windows::WindowHost::of(&d.harness.ctx).access_tree_view(egui::ViewportId::ROOT)?;
     let node = tree.find_key(&format!("project.bin.{bin}")).into_iter().next()?;
@@ -128,7 +135,7 @@ fn list_view_columns_sort_resize_and_rename() {
     let (bin, items) = d.footage();
     d.frames(2);
     // expand the Footage bin
-    d.ok("ui.click", json!({"id": format!("project.bin.{bin}"), "fx": 0.02, "fy": 0.5}));
+    twirl(&mut d, bin);
     d.wait_for(&format!("project.item.{}", items[0]));
     assert_eq!(bin_expanded(&d, bin), Some(true));
     for c in ["Name", "Frame Rate", "Media Start", "Media Duration"] {
@@ -299,8 +306,6 @@ fn metadata_display_dialog_and_view_presets() {
     ] {
         assert!(d.has(id), "{id}");
     }
-    d.ok("ui.scroll", json!({"id": "panel.menu.scroll", "dy": -1200}));
-    d.frames(4);
     d.click("panel.menu.Project.metadataDisplay");
     d.frames(4);
     assert!(d.ok("ui.inspect", json!({}))["dialogs"].as_array().is_some_and(|dialogs| !dialogs.is_empty()));
@@ -421,7 +426,7 @@ fn select_all_takes_only_the_shown_bin() {
     assert!(sel.iter().all(|i| !items.contains(&i.0)), "{sel:?}");
     assert!(sel.iter().all(|i| d.app().session.project.root.children.contains(&BinEntry::Item(*i))), "{sel:?}");
     // twirled open in List view, its items are shown and count
-    d.ok("ui.click", json!({"id": format!("project.bin.{bin}"), "fx": 0.02, "fy": 0.5}));
+    twirl(&mut d, bin);
     d.frames(2);
     assert_eq!(bin_expanded(&d, bin), Some(true));
     d.key("Cmd+A");
@@ -430,7 +435,7 @@ fn select_all_takes_only_the_shown_bin() {
     d.key("Cmd+Shift+A");
     assert!(d.app().session.state.project_selection.is_empty());
     // the bin opened in its own tab: exactly its items
-    d.ok("ui.click", json!({"id": format!("project.bin.{bin}"), "fx": 0.02, "fy": 0.5}));
+    twirl(&mut d, bin);
     d.app().session.prefs.general.bins_double_click = "openNewTab".into();
     double_click_bin(&mut d, bin, false);
     let panel = d
@@ -501,6 +506,10 @@ fn select_all_in_the_search_box_selects_its_text() {
         let node = tree.find_key("project.search").into_iter().next().expect("search field");
         tree.value_of(node).unwrap_or_default().to_owned()
     };
+    if search(&d) != "club" {
+        let field = d.harness.ctx.text_edit_focused();
+        eprintln!("DIAG select_all_in_the_search_box_selects_its_text: search {:?}; text_edit_focused {field}", search(&d));
+    }
     assert_eq!(search(&d), "club", "the typed text replaced the selected search");
     // the same from the control channel, which runs after the field has been laid out
     d.ok("ui.menu.invoke", json!({"id": "edit.selectAll"}));
@@ -532,7 +541,7 @@ fn a_dragged_bin_nests_in_another_and_back_out() {
     drag(&mut d, from, (to[0] + 80.0, to[1] + to[3] / 2.0));
     assert_eq!(parent(&mut d, inner), Some(outer));
     // a bin never goes into itself
-    d.ok("ui.click", json!({"id": format!("project.bin.{outer}"), "fx": 0.02, "fy": 0.5}));
+    twirl(&mut d, outer);
     d.frames(3);
     assert_eq!(bin_expanded(&d, outer), Some(true));
     let (from, to) = (d.rect(&format!("project.bin.{outer}")), d.rect(&format!("project.bin.{inner}")));
@@ -566,7 +575,11 @@ fn new_bin_asks_for_its_name() {
     d.click("project.button.file.newBin");
     d.frames(2);
     let bin = d.app().ui.project_panel.selected_bin.expect("the new bin is selected");
-    assert!(d.has("project.rename"), "the name field is shown");
+    {
+        // the bin's rename editor: a text field that holds the keyboard
+        let tree = craft::ui::runtime::windows::WindowHost::of(&d.harness.ctx).access_tree_view(egui::ViewportId::ROOT).expect("project access tree");
+        assert_eq!(tree.role_of(tree.focused_key()), Some(craft::ui::runtime::access::Role::TEXT_INPUT), "the name field is shown");
+    }
     d.ok("ui.type", json!({"text": "Interviews"}));
     d.key("Enter");
     let name = d.app().session.project.root.find_bin(filmcraft_project::BinId(bin)).unwrap().name.clone();

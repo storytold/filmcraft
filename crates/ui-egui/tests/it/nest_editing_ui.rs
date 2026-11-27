@@ -1,7 +1,7 @@
 //! Headless UI tests of editing with nested sequences: the nest toggle button, Reveal in Project
 //! and the clip menu's Multi-Camera submenu.
 
-use crate::support::{Drive, Launch, current_crumb, driver};
+use crate::support::{Drive, Launch, current_crumb, disclosure_click, driver};
 use filmcraft_ui_egui::dock::PanelKind;
 use serde_json::json;
 
@@ -97,8 +97,14 @@ fn reveal_in_project_scrolls_to_and_selects_a_clip_in_an_open_folder() {
                 .filter_map(|c| if let filmcraft_project::BinEntry::Bin(b) = c { Some(b.id.0) } else { None })
                 .collect();
             d.frames(3);
-            for bin in bins {
-                d.ok("ui.click", json!({"id": format!("project.bin.{bin}"), "fx": 0.02, "fy": 0.5}));
+            // the last folder first: an opened folder pushes only the rows below it down
+            for bin in bins.into_iter().rev() {
+                let shown = d.ids("project.bin.");
+                if !shown.iter().any(|id| *id == format!("project.bin.{bin}")) {
+                    eprintln!("DIAG reveal_in_project_scrolls_to_and_selects_a_clip_in_an_open_folder: project.bin.{bin} not in {shown:?}");
+                }
+                let at = disclosure_click(&d.harness, &format!("project.bin.{bin}")).expect("a disclosure on the folder's row");
+                d.ok("ui.click", at);
                 d.frames(2);
                 let tree = craft::ui::runtime::windows::WindowHost::of(&d.harness.ctx).access_tree_view(egui::ViewportId::ROOT).expect("project access tree");
                 let node = tree.find_key(&format!("project.bin.{bin}")).into_iter().next().expect("bin row");
