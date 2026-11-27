@@ -1,9 +1,72 @@
-//! The Info panel body.
+//! Information about the selected item and active sequence.
+
+use craft::ui::contract::{Props as _, Scroll, Show as _, ShowContainer as _};
+use craft::ui::display::{Divider, Elide, Text};
+use craft::ui::form::{Field, FieldGroup};
+use craft::ui::layout_components::Stack;
+use craft::ui::style::TypeRole;
+use filmcraft_time::{TimeDisplay, format_time};
 
 use crate::FilmcraftApp;
 
-/// The Info body: the `Panel` fills the body, so it takes no `rect`.
+fn line(ui: &mut egui::Ui, label: impl Into<craft::ui::runtime::env::Label>, value: String) {
+    Field::new(label).show(ui, |ui, _| {
+        Text::new(value).show(ui);
+    });
+}
+
+/// Shows the selected item's metadata, sequence and UI statistics.
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
-    // owed by panels-w9: pn.A5, neutral until panels-w9 writes it
-    let _ = (app, ui);
+    let item = super::metadata::target(app).and_then(|id| app.session.project.item(id)).cloned();
+    let sequence = app.session.active_sequence();
+    Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
+        if let Some(item) = &item {
+            Text::new(item.name.clone()).role(TypeRole::BodyStrong).elide(Elide::End).automation_key("info.item").show(ui);
+            FieldGroup::new(tl!("Item")).show(ui, |ui, _| {
+                line(ui, tl!("Type"), crate::i18n::t(item.type_label()).to_owned());
+                if let Some(media) = item.as_media() {
+                    if let Some(video) = &media.info.video {
+                        line(
+                            ui,
+                            tl!("Video"),
+                            format!("{} fps, {} x {} ({:.4})", video.frame_rate.label(), video.width, video.height, video.par.0 as f32 / video.par.1 as f32),
+                        );
+                        line(ui, tl!("Codec"), video.codec.clone());
+                    }
+                    if let Some(audio) = media.info.audio() {
+                        line(ui, tl!("Audio"), format!("{} Hz - {} ch - {}", audio.sample_rate, audio.channels, audio.codec));
+                    }
+                }
+                line(ui, tl!("Duration"), format_time(item.duration(), item.frame_rate(), false, TimeDisplay::Timecode, 48000));
+            });
+        }
+        if let Some(seq) = sequence {
+            if item.is_some() {
+                Divider::horizontal().show(ui);
+            }
+            let name = app.session.state.active_sequence.and_then(|id| app.session.project.item(id)).map(|item| item.name.clone()).unwrap_or_default();
+            Text::new(name).role(TypeRole::BodyStrong).elide(Elide::End).automation_key("info.sequence").show(ui);
+            FieldGroup::new(tl!("Sequence")).show(ui, |ui, _| {
+                line(
+                    ui,
+                    tl!("Settings"),
+                    format!("{}x{} · {} fps · {} Hz", seq.settings.width, seq.settings.height, seq.settings.frame_rate.label(), seq.settings.sample_rate),
+                );
+                line(ui, tl!("Playhead"), format_time(app.session.playhead(), seq.settings.frame_rate, seq.settings.drop_frame, TimeDisplay::Timecode, 48000));
+                for (i, track) in seq.video_tracks.iter().enumerate().rev() {
+                    line(ui, tlf!("Video {n}", n = i + 1), track.item_at(app.session.playhead()).map(|clip| clip.name.clone()).unwrap_or_default());
+                }
+                for (i, track) in seq.audio_tracks.iter().enumerate() {
+                    line(ui, tlf!("Audio {n}", n = i + 1), track.item_at(app.session.playhead()).map(|clip| clip.name.clone()).unwrap_or_default());
+                }
+            });
+        }
+        if item.is_some() || sequence.is_some() {
+            Divider::horizontal().show(ui);
+        }
+        let (fps, queued) = app.holds.perf.unwrap_or((app.fps, app.frames.queue_len()));
+        FieldGroup::new(tl!("Performance")).show(ui, |ui, _| {
+            line(ui, tl!("UI"), tlf!("{fps} fps · {n} frames queued", fps = format!("{fps:.0}"), n = queued));
+        });
+    });
 }

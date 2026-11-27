@@ -271,7 +271,6 @@ pub struct FilmcraftApp {
     #[allow(dead_code)] // P3(shell-w9): sh.A21
     pub(crate) shortcuts_dialog: craft::menu::shortcuts::DialogState,
     /// The open Delete Redoable prompt.
-    #[allow(dead_code)] // P3(panels-w9): sh.A21
     pub(crate) history_prompt: Option<craft::ui::dialog::DialogId>,
     /// The open hosted forms.
     pub(crate) forms: panels::command_forms::OpenForms,
