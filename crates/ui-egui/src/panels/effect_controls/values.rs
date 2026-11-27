@@ -1,8 +1,20 @@
 //! The value cells of an Effect Controls row.
 
-#![allow(dead_code)] // P3(effects-w10): ef.A5, no reader yet
-
-use filmcraft_project::{ClipId, ParamDef, ParamValue, TransitionId};
+use craft::behavior::{EditEvent, EditEvents, IconId};
+use craft::color_ui::ui::{ColorPopover, PickedColor};
+use craft::font_manager::{Catalog, picker::FontPicker};
+use craft::theme::Srgba;
+use craft::ui::buttons::ToggleButton;
+use craft::ui::choice::Checkbox;
+use craft::ui::display::Text;
+use craft::ui::layout_components::Row;
+use craft::ui::contract::{Bind, Entry, Props as _, Show as _};
+use craft::ui::pickers::Select;
+use craft::ui::primitives::IconSpec;
+use craft::ui::runtime::env::UnitKind;
+use craft::ui::text::{FieldLook, NumberField, TextField};
+use filmcraft_project::{ClipId, ParamDef, ParamKind, ParamValue, TransitionId};
+use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
 
@@ -27,6 +39,213 @@ pub(crate) enum ParamTarget {
 
 /// The value cell for `pd` showing `value`.
 pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarget, pd: &ParamDef, value: &ParamValue) {
-    let _ = (app, ui, target, pd, value);
-    todo!("ef.A5")
+    let effect = match target {
+        ParamTarget::Effect { clip, idx, .. } => {
+            app.session.active_sequence().and_then(|s| s.find_item(*clip)).and_then(|(_, it)| it.effects.get(*idx)).map(|e| {
+                (
+                    e.effect.clone(),
+                    e.param("font").and_then(|p| match &p.value {
+                        ParamValue::Text(s) => Some(s.clone()),
+                        _ => None,
+                    }),
+                )
+            })
+        }
+        ParamTarget::Transition { .. } => None,
+    };
+    let pkey = match target {
+        ParamTarget::Effect { mask: Some(mask), .. } => format!("mask{mask}.{}", pd.id),
+        _ => pd.id.to_owned(),
+    };
+    let key = match (&effect, target) {
+        (Some((effect, _)), _) => format!("effectControls.{effect}.{pkey}"),
+        _ => format!("effectControls.transition.param.{}", pd.id),
+    };
+    let label = crate::i18n::t(pd.label).to_owned();
+    let text_key = match target {
+        ParamTarget::Effect { idx, .. } if effect.as_ref().is_some_and(|(name, _)| name == filmcraft_project::graphic::TEXT_LAYER) => {
+            format!("effectControls.text.{idx}.{}", pd.id)
+        }
+        _ => key.clone(),
+    };
+    match (&pd.kind, value) {
+        (ParamKind::Float { min, max, soft_min, soft_max, unit, decimals }, ParamValue::Float(v)) => {
+            let events = NumberField::new(label, Bind::given(Some(*v)))
+                .range(*min..=*max)
+                .step(10_f64.powi(-i32::from(*decimals)))
+                .scrub_step(((soft_max - soft_min) / 400.0).max(0.01))
+                .unit(*unit)
+                .look(FieldLook::Inline)
+                .automation_key(key)
+                .show(ui)
+                .edit
+                .events;
+            apply(app, target, pd.id, events.filter_map(|v| v.map(|v| json!(v))), json!(v));
+        }
+        (ParamKind::Angle, ParamValue::Float(v)) => {
+            let events = NumberField::new(label, Bind::given(Some(*v)))
+                .range(-36000.0..=36000.0)
+                .step(0.1)
+                .scrub_step(0.5)
+                .unit_kind(UnitKind::Degrees)
+                .look(FieldLook::Inline)
+                .automation_key(key)
+                .show(ui)
+                .edit
+                .events;
+            apply(app, target, pd.id, events.filter_map(|v| v.map(|v| json!(v))), json!(v));
+        }
+        (ParamKind::Point, ParamValue::Vec2(p)) => {
+            Row::new().show(ui, |ui, _| {
+                for (axis, current, other) in [("x", p.x, p.y), ("y", p.y, p.x)] {
+                    let events = NumberField::new(format!("{label} {axis}"), Bind::given(Some(current)))
+                        .range(-100_000.0..=100_000.0)
+                        .step(0.1)
+                        .scrub_step(1.0)
+                        .look(FieldLook::Inline)
+                        .automation_key(format!("{key}.{axis}"))
+                        .show(ui)
+                        .edit
+                        .events;
+                    let pair = |v| if axis == "x" { json!([v, other]) } else { json!([other, v]) };
+                    apply(app, target, pd.id, events.filter_map(|v| v.map(pair)), json!([p.x, p.y]));
+                }
+            });
+        }
+        (ParamKind::Bool, ParamValue::Bool(v)) => {
+            let events = Checkbox::new(Bind::given(*v)).label(label).automation_key(key).show(ui).events;
+            apply(app, target, pd.id, events.map(|v| json!(v)), json!(v));
+        }
+        (ParamKind::Choice(options), ParamValue::Choice(v)) => {
+            let entries: Vec<_> =
+                options.iter().enumerate().map(|(i, name)| Entry::new(i as u32, crate::i18n::t(name).to_owned()).key(format!("option.{i}"))).collect();
+            let events = Select::new(label, Bind::given(*v), &entries).automation_key(key).show(ui).events;
+            apply(app, target, pd.id, events.map(|v| json!(v)), json!(v));
+        }
+        (ParamKind::Color, ParamValue::Color(c)) => {
+            let color = PickedColor::rgb(Srgba::rgb(c[0], c[1], c[2]));
+            let picker_key = key.clone();
+            Row::new().show(ui, |ui, _| {
+                let events = ColorPopover::new(label, Bind::given(color))
+                    .automation_key(format!("{key}.swatch"))
+                    .picker(move |p| p.automation_key(picker_key.clone()))
+                    .show(ui)
+                    .events;
+                apply(app, target, pd.id, events.map(|v| json!([v.color.r, v.color.g, v.color.b, c[3]])), json!(c));
+                if let ParamTarget::Effect { clip, idx, mask } = target {
+                    let drop_target = crate::state::Eyedropper { clip: clip.0, effect: *idx, param: pd.id.to_owned(), mask: *mask };
+                    let armed = app.ui.eyedropper.as_ref() == Some(&drop_target);
+                    let toggle = ToggleButton::new(tl!("Eyedropper (pick a color from the Program monitor)"), Bind::given(armed))
+                        .icon(IconSpec::svg(IconId::new("eyedropper")))
+                        .icon_only()
+                        .automation_key(format!("{key}.eyedropper"))
+                        .show(ui);
+                    if let Some(on) = toggle.value().copied() {
+                        if on {
+                            crate::panels::eyedropper::arm(app, drop_target);
+                        } else {
+                            crate::panels::eyedropper::disarm(app);
+                        }
+                    }
+                }
+            });
+        }
+        (ParamKind::Path, _) => {
+            if let ParamTarget::Effect { clip, idx, mask } = target {
+                crate::panels::masks::path_value(app, ui, *clip, *idx, *mask);
+            }
+        }
+        (ParamKind::Text, ParamValue::Text(current))
+            if effect.as_ref().is_some_and(|(name, _)| name == filmcraft_project::graphic::TEXT_LAYER) && pd.id == "font" =>
+        {
+            let mut shown = current.clone();
+            let output = FontPicker::new(label, Bind::bound(&mut shown), Catalog::global()).automation_key(text_key).show(ui);
+            apply(app, target, pd.id, output.edit.events.map(|v| json!(v)), json!(current));
+        }
+        (ParamKind::Text, ParamValue::Text(current))
+            if effect.as_ref().is_some_and(|(name, _)| name == filmcraft_project::graphic::TEXT_LAYER) && pd.id == "font_style" =>
+        {
+            let family = effect.as_ref().and_then(|(_, family)| family.as_deref()).unwrap_or("");
+            let mut styles: Vec<String> = filmcraft_text::families().into_iter().find(|(name, _)| name == family).map(|(_, styles)| styles).unwrap_or_default();
+            for extra in ["Bold", "Italic", "Bold Italic"] {
+                if !styles.iter().any(|s| s == extra) {
+                    styles.push(extra.to_owned());
+                }
+            }
+            let entries: Vec<_> = styles.into_iter().map(|style| Entry::new(style.clone(), style.clone()).key(format!("option.{style}"))).collect();
+            let events = Select::new(label, Bind::given(current.clone()), &entries).automation_key(text_key).show(ui).events;
+            apply(app, target, pd.id, events.map(|v| json!(v)), json!(current));
+        }
+        (ParamKind::Text, ParamValue::Text(current)) if pd.id.ends_with("_lut") => {
+            let entries = crate::panels::lumetri::lut_entries(app, pd.id == "input_lut");
+            let selected = crate::panels::lumetri::LutPick::Lut(current.clone());
+            let events = Select::new(label, Bind::given(selected), &entries).automation_key(key).show(ui).events;
+            for event in events {
+                match event.value() {
+                    Some(crate::panels::lumetri::LutPick::Browse) => browse_lut(app, target, pd),
+                    Some(crate::panels::lumetri::LutPick::Lut(_)) | None => {
+                        if let Some(event) = event.filter_map(|pick: crate::panels::lumetri::LutPick| match pick {
+                            crate::panels::lumetri::LutPick::Lut(r) => Some(json!(r)),
+                            _ => None,
+                        }) {
+                            apply(app, target, pd.id, event.into(), json!(current));
+                        }
+                    }
+                }
+            }
+        }
+        (ParamKind::Text, ParamValue::Text(current)) => {
+            let events = TextField::new(label, Bind::given(current.clone())).select_on_focus().submits().automation_key(text_key).show(ui).events;
+            for event in events {
+                if matches!(event, EditEvent::Commit { .. } | EditEvent::Set { .. }) {
+                    apply(app, target, pd.id, event.map(|v| json!(v)).into(), json!(current));
+                }
+            }
+        }
+        _ => {
+            Text::new(super::param_text(&app.session.project, pd.id, value)).show(ui);
+        }
+    }
+}
+
+fn apply(app: &mut FilmcraftApp, target: &ParamTarget, param: &str, events: EditEvents<Value>, before: Value) {
+    let (command, key) = match target {
+        ParamTarget::Effect { clip, idx, .. } => ("effects.setParam", format!("param:{}:{idx}:{param}", clip.0)),
+        ParamTarget::Transition { id } => ("sequence.setTransition", format!("transition:{}", id.0)),
+    };
+    for event in events {
+        let value = event.value().cloned().unwrap_or_else(|| before.clone());
+        let params = match target {
+            ParamTarget::Effect { clip, idx, mask } => {
+                let mut p = json!({"clip": clip.0, "effect": idx, "param": param, "value": value});
+                if let Some(mask) = mask {
+                    p["mask"] = json!(mask);
+                }
+                p
+            }
+            ParamTarget::Transition { id } => json!({"transition": id.0, "params": {(param): value}}),
+        };
+        if let Err(err) = crate::value_edit::run(app, &event, command, params, &key) {
+            app.ui.status = err;
+        }
+    }
+}
+
+fn browse_lut(app: &mut FilmcraftApp, target: &ParamTarget, pd: &ParamDef) {
+    let ParamTarget::Effect { clip, idx, mask } = *target else { return };
+    let (param, label) = (pd.id.to_owned(), pd.label);
+    app.pick_ui(craft::host::PickRequest::open("lut").filter(tl!("LUT"), &["cube", "3dl"]), move |app, picked| {
+        let Some(path) = picked.first_path() else { return };
+        let result = app.session.edit_group(label, |session| {
+            let reference = session.execute("lut.import", json!({"path": path}))?["ref"].clone();
+            let mut params = json!({"clip": clip.0, "effect": idx, "param": param, "value": reference});
+            if let Some(mask) = mask {
+                params["mask"] = json!(mask);
+            }
+            session.execute("effects.setParam", params)
+        });
+        if let Err(err) = result {
+            app.ui.status = err.to_string();
+        }
+    });
 }
