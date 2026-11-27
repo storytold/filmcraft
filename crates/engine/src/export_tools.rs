@@ -531,7 +531,7 @@ pub fn spawn_export(
     }
     write_sidecar(s, &project, seq, &settings)?;
     let id = s.jobs.iter().map(|j| j.id).max().unwrap_or(0) + 1;
-    let job = crate::Job { id, label, progress: Default::default(), result: Default::default(), kind };
+    let job = crate::Job::new(id, label, kind);
     // Export always renders full-resolution media, whatever the proxy toggle says, from its own
     // copies of the files so the monitors keep their decoders.
     let provider = s.media.full_res_provider(project.clone(), s.services.clone()).own_sources().recording();

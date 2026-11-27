@@ -241,13 +241,7 @@ mod tests {
     #[test]
     fn a_running_jobs_row_changes_once_a_second() {
         let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default());
-        let job = filmcraft_engine::Job {
-            id: 7,
-            label: "Proxies".into(),
-            progress: Default::default(),
-            result: Default::default(),
-            kind: filmcraft_engine::JobKind::Other,
-        }; // P3(export-w8): ex.A3
+        let job = filmcraft_engine::Job::new(7, "Proxies".into(), filmcraft_engine::JobKind::Other);
         let p = job.progress.clone();
         p.total.store(100, Ordering::Relaxed);
         p.done.store(10, Ordering::Relaxed);

@@ -642,8 +642,7 @@ pub struct Job {
 impl Job {
     /// A job record of the given kind, with fresh progress and no result.
     pub fn new(id: u64, label: String, kind: JobKind) -> Self {
-        let _ = (id, label, kind);
-        todo!("ex.A3")
+        Self { id, label, kind, progress: Default::default(), result: Default::default() }
     }
 
     pub fn to_json(&self) -> Value {
@@ -652,6 +651,14 @@ impl Job {
         serde_json::json!({
             "id": self.id,
             "label": self.label,
+            "kind": match self.kind {
+                JobKind::Export => "export",
+                JobKind::QuickExport => "quickExport",
+                JobKind::Queue => "queue",
+                JobKind::Preview => "preview",
+                JobKind::AudioPreview => "audioPreview",
+                JobKind::Other => "other",
+            },
             "progress": self.progress.fraction(),
             // seconds left at the job's recent speed; null until it can tell
             "etaSeconds": self.progress.eta().map(|d| d.as_secs_f64()),
