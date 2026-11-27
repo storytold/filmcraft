@@ -126,7 +126,8 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
             let color = PickedColor::rgb(Srgba::rgb(c[0], c[1], c[2]));
             let picker_key = key.clone();
             Row::new().show(ui, |ui, _| {
-                let events = ColorPopover::new(label, Bind::given(color))
+                let picker_key = picker_key.clone();
+                let events = ColorPopover::new(label.clone(), Bind::given(color))
                     .automation_key(format!("{key}.swatch"))
                     .picker(move |p| p.automation_key(picker_key.clone()))
                     .show(ui)

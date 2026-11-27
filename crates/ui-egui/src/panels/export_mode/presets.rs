@@ -150,7 +150,7 @@ impl StackDialog for PresetManagerDialog {
         ];
         let shown = Dialog::new(tl!("Preset Manager")).automation_key("presetManager").resizable(true).buttons(buttons).show(ui, |ui, _| {
             let out = PresetBrowser::new(tl!("Presets"), Bind::bound(&mut self.state), &source)
-                .selection(Bind::given(selection))
+                .selection(Bind::given(selection.clone()))
                 .view_lock(PresetView::List)
                 .toolbar(true)
                 .search_key("presetManager.search")
