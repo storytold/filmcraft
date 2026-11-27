@@ -220,6 +220,11 @@ fn v_down_id() -> Id {
 /// press back before the release, so Paste can paste files or an image (#611). A `Paste` event with Ctrl or Cmd held
 /// is the press of that chord, so its release is not a dropped one.
 pub fn restore_dropped_paste_press(ctx: &Context, raw: &mut egui::RawInput) {
+    for e in &raw.events {
+        if matches!(e, egui::Event::Key { key: egui::Key::V, .. }) {
+            eprintln!("DIAG paste_in_the_timeline_places_an_image_above_the_footage: hook saw {e:?}");
+        }
+    }
     let mut down = ctx.data(|data| data.get_temp::<VDown>(v_down_id())).unwrap_or_default().0;
     let mut modifiers = ctx.input(|input| input.modifiers);
     let mut at = 0;

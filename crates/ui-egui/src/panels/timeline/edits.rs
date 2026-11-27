@@ -474,9 +474,6 @@ fn line(app: &mut FilmcraftApp, owner: LineOwner, event: &EditEvent<ValueLineEdi
     if let Err(error) = crate::value_edit::run(app, event, command, params, &key) {
         app.ui.status = error;
     }
-    if std::thread::current().name().is_some_and(|n| n.ends_with("dragging_the_volume_line_changes_the_level")) {
-        eprintln!("DIAG dragging_the_volume_line_changes_the_level: line edit ran {command} key {key}");
-    }
 }
 
 /// `base` with the fields of `more` added.
