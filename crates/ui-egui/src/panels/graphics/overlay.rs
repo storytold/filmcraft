@@ -160,19 +160,32 @@ impl SelectedLayer<'_> {
         for event in output.edit.events {
             let after = event.value().copied().unwrap_or(shown);
             let params = json!({"clip": v.clip.0, "layer": v.layer, "props": props_for(v, &shown, &after)});
-            eprintln!(
-                "DIAG shape_handles_change_its_size_and_shift_keeps_the_ratio: event {} shown br {:?} after br {:?} props {}",
-                match &event {
-                    craft::behavior::EditEvent::Begin { .. } => "begin",
-                    craft::behavior::EditEvent::Update { .. } => "update",
-                    craft::behavior::EditEvent::Commit { .. } => "commit",
-                    craft::behavior::EditEvent::Cancel { .. } => "cancel",
-                    _ => "other",
-                },
-                shown.quad[2],
-                after.quad[2],
-                params["props"]
-            );
+            {
+                thread_local!(static LAST: std::cell::RefCell<Option<BoxState>> = const { std::cell::RefCell::new(None) });
+                let test = std::thread::current().name().unwrap_or("?").to_string();
+                if test.contains("handles") || test.contains("shape") || test.contains("rectangle") {
+                    let kind = match &event {
+                        craft::behavior::EditEvent::Begin { .. } => "begin",
+                        craft::behavior::EditEvent::Update { .. } => "update",
+                        craft::behavior::EditEvent::Commit { .. } => "commit",
+                        craft::behavior::EditEvent::Cancel { .. } => "cancel",
+                        _ => "other",
+                    };
+                    let last = LAST.with(|l| *l.borrow());
+                    let reason = if let craft::behavior::EditEvent::Cancel { reason, .. } = &event { format!("{reason:?}") } else { String::new() };
+                    eprintln!(
+                        "DIAG {test}: event {kind} {reason} shown quad {:?} pivot {:?} | last after quad {:?} pivot {:?} | after quad {:?} pivot {:?} props {}",
+                        shown.quad,
+                        shown.pivot,
+                        last.as_ref().map(|s| s.quad),
+                        last.as_ref().map(|s| s.pivot),
+                        after.quad,
+                        after.pivot,
+                        params["props"]
+                    );
+                    LAST.with(|l| *l.borrow_mut() = Some(after));
+                }
+            }
             if let Err(e) = crate::value_edit::run(app, &event.map(|_| ()), "graphics.set", params, &merge) {
                 app.ui.status = e;
             }
@@ -191,7 +204,16 @@ impl SelectedLayer<'_> {
         let half = (f64::from(shape.size.0.min(shape.size.1)) / 2.0).max(0.0);
         let radius = f64::from(shape.corner_radius).clamp(0.0, half);
         let quad = v.quad().map(point);
-        let corners = (0..4).map(|i| CornerPoint::new(quad[i], quad[(i + 3) % 4], quad[(i + 1) % 4], radius * unit, CornerKind::Round)).collect();
+        // The radius the widget proposed last, while the engine holds its f32 rounding: the widget
+        // compares its bound value with its own proposal, and a rebuilt radius differing in the
+        // last bits would read as the app changing the value under the drag.
+        let kept_id = egui::Id::new(("graphics-corner-radius", &self.key));
+        let kept: Option<(f32, f64)> = ui.ctx().data(|d| d.get_temp(kept_id));
+        let shown_radius = match kept {
+            Some((stored, screen)) if stored == shape.corner_radius => screen,
+            _ => radius * unit,
+        };
+        let corners = (0..4).map(|i| CornerPoint::new(quad[i], quad[(i + 3) % 4], quad[(i + 1) % 4], shown_radius, CornerKind::Round)).collect();
         let mut targets = vec![CornerTarget::new(0, corners, false)];
         let output = CornerWidgets::new(tl!("Corner radius"), Bind::bound(&mut targets))
             .automation_key(format!("{}.corner", self.key))
@@ -199,7 +221,11 @@ impl SelectedLayer<'_> {
             .show_at(ui, self.rect);
         let merge = self.merge_key();
         for event in output.edit.events {
-            let after = event.value().and_then(|t| t.first()).and_then(|t| t.corners.first()).map_or(radius, |c| (c.radius / unit).clamp(0.0, half));
+            let proposed = event.value().and_then(|t| t.first()).and_then(|t| t.corners.first()).map(|c| c.radius);
+            let after = proposed.map_or(radius, |r| (r / unit).clamp(0.0, half));
+            if let Some(screen) = proposed {
+                ui.ctx().data_mut(|d| d.insert_temp(kept_id, (after as f32, screen)));
+            }
             let params = json!({"clip": v.clip.0, "layer": v.layer, "props": {"corner_radius": after}});
             if let Err(e) = crate::value_edit::run(app, &event.map(|_| ()), "graphics.set", params, &merge) {
                 app.ui.status = e;

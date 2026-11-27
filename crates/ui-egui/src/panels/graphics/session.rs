@@ -79,7 +79,20 @@ fn resolve_gfx_edit(session: &Session, ed: &GfxEdit) -> Option<(usize, u64, u64)
 /// layer or document is gone, whether or not the monitor is drawn.
 pub(crate) fn reconcile(app: &mut FilmcraftApp) {
     let Some(ed) = app.ui.gfx_edit.clone() else { return };
-    app.ui.gfx_edit = resolve_gfx_edit(&app.session, &ed).map(|(layer, uid, fingerprint)| GfxEdit { layer, uid, fingerprint, ..ed });
+    let resolved = resolve_gfx_edit(&app.session, &ed);
+    if std::thread::current().name().is_some_and(|n| n.ends_with("identical_layers_with_different_text_keep_the_edit_on_the_started_layer")) {
+        let seq = app.session.active_sequence().and_then(|s| s.find_item(ClipId(ed.clip)).map(|(_, it)| layer_indices(&it.effects).len()));
+        if resolved.map(|r| r.0) != Some(ed.layer) {
+            eprintln!(
+                "DIAG identical_layers_with_different_text_keep_the_edit_on_the_started_layer: reconcile layer {} uid {} -> {:?}; layers in clip {seq:?}; undo depth {}",
+                ed.layer,
+                ed.uid,
+                resolved.map(|r| (r.0, r.1)),
+                app.session.history.undo.len()
+            );
+        }
+    }
+    app.ui.gfx_edit = resolved.map(|(layer, uid, fingerprint)| GfxEdit { layer, uid, fingerprint, ..ed });
 }
 
 struct GraphicsTextHost {
@@ -307,13 +320,23 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let mut selected = TextSelection::new(edit.anchor, edit.caret);
     let mut editor = TextEditor::new(tl!("Text layer"), &mut host, Bind::bound(&mut selected)).mode(EditorMode::Canvas).automation_key("program.textEdit");
     if std::mem::take(&mut edit.focus) {
-        eprintln!(
-            "DIAG type_tool_drag_makes_paragraph_text_and_a_click_point_text: editor opens, focus Take, clip {} layer {} rect {rect:?}",
-            edit.clip, edit.layer
-        );
         editor = editor.request_focus(FocusRequest::Take);
     }
     let output = editor.show_at(ui, rect);
+    {
+        thread_local!(static N: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
+        let name = std::thread::current().name().unwrap_or("?").to_string();
+        if name.starts_with("graphics_ui::") && N.with(|n| n.replace(n.get() + 1)) < 12 {
+            eprintln!(
+                "DIAG {name}: text editor pass: ended {} events {} focused {:?} panel_focus {:?} text {:?}",
+                output.ended.is_some(),
+                output.edit.events.len(),
+                ui.ctx().memory(|m| m.focused()),
+                app.ui.focused,
+                host.props.text
+            );
+        }
+    }
     edit.anchor = selected.anchor;
     edit.caret = selected.caret;
     app.ui.gfx_edit = Some(edit.clone());

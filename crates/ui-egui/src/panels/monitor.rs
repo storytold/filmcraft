@@ -392,7 +392,11 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
         })
         .output;
     if !reference && !cinema {
-        if background && !armed {
+        // The canvas reports every press its tool region receives as a background press; a hosted
+        // Selection or Type tool lets go of the layers itself on a click on empty picture (its
+        // press and release), so only a press nothing but the background took is handled here.
+        let tool_has_it = hosted.is_some() && app.ui.tool != crate::state::Tool::Hand;
+        if background && !armed && !tool_has_it {
             crate::panels::graphics::deselect_on_monitor(app);
         }
         if which == Which::Program && !armed {
