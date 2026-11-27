@@ -495,6 +495,16 @@ fn route(
         }
         return Ok(Value::Null);
     }
+    // Select All while a text field holds the keyboard selects the field's text, as its own ⌘A
+    // does: the menu's click and an automation client's invoke reach the field, not the panel
+    // behind it.
+    if id == "edit.selectAll" && ctx.text_edit_focused() {
+        let host = craft::ui::runtime::windows::WindowHost::of(ctx);
+        let chord = craft::keymap::Chord::new(craft::keymap::Mods::CMD, craft::keymap::Key::A);
+        host.key_equivalent(host.key_window(), craft::ui::runtime::windows::KeyEquivalent::Tap(chord));
+        ctx.request_repaint();
+        return Ok(Value::Null);
+    }
     // Select All / Deselect All act on the Project panel's items when it has focus (#168), only
     // what the shown bin lists (#456). Here and not in the key handling: on macOS the native menu
     // takes Cmd+A once Select All is enabled (a sequence is open) and sends the id here (#1752).

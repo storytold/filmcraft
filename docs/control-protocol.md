@@ -62,7 +62,7 @@ Methods (handlers in `crates/ui-egui/src/control.rs`):
 | `ui.drop` / `ui.release` | `{paths, hover_only?, x?, y?, control?, coordinates?}` / `{button?, key?}` | `hover_only` holds the hover; a release without a button or key also releases files. |
 | `ui.pick` | `{files: [path, ...]}`, `{folder: path}`, `{save: path}`, or `{cancel: true}` | Answers the next host file picker; returns `{"answered": "next"}`. |
 | `ui.panel.show` / `ui.panel.close` | `{panel}` | |
-| `ui.click` / `ui.move` | `{id}`, `{id, fx, fy}` (click only) or `{x,y}`, `button`, `count`, `modifiers` | synthetic pointer input; `{id}` runs the element's own action, `{id, fx, fy}` presses at that fraction of its rect; click `count` is an integer 0–10 (default 1); `ui.move` ignores it |
+| `ui.click` / `ui.move` | `{id}`, `{id, fx, fy}` or `{x,y}`, `button`, `count`, `modifiers` | synthetic pointer input; `{id}` runs the element's own action, `{id, fx, fy}` presses or moves to that fraction of its rect; click `count` is an integer 0–10 (default 1); `ui.move` ignores it |
 | `ui.drag` | `{from, to, steps, modifiers}` | press–move–release; `steps` is an integer 0–1024 (default 12; 0 or 1 uses 2 steps) |
 | `ui.scroll` | `{id|x,y, dx, dy, modifiers}` | wheel / trackpad |
 | `ui.key` / `ui.type` | `{key}` (`Cmd+K`, `Space`…; off macOS `Ctrl+K` is the same key) / `{text}` | keyboard input through craft-automation |
