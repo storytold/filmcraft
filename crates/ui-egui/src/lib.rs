@@ -277,7 +277,6 @@ pub struct FilmcraftApp {
     #[allow(dead_code)] // P3(effects-w12): sh.A21
     pub(crate) mask_pen: Option<panels::masks::MaskPen>,
     /// The armed eyedropper.
-    #[allow(dead_code)] // P3(monitors-w10): sh.A21
     pub(crate) eyedropper: panels::eyedropper::EyedropperSession,
     /// The graphics tools' state.
     #[allow(dead_code)] // P3(graphics-w5): sh.A21

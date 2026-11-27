@@ -3296,7 +3296,7 @@ fn build() -> Vec<CommandSpec> {
             Ok(Value::Null)
         }),
         // ================= Source monitor =================
-        cmd!("source.open", "Open in Source Monitor", [], None, r#"{"item":id?,"clip":id?,"focus":bool?}"#, always, |s, p| {
+        cmd!("source.open", "Open in Source Monitor", [], None, r#"{"item":id?,"clip":id?,"focus":bool?,"ifDifferent":bool?}"#, always, |s, p| {
             if let Some(clip) = clip_p(p, "clip") {
                 return crate::source_monitor::open_clip(s, clip);
             }
@@ -3306,6 +3306,9 @@ fn build() -> Vec<CommandSpec> {
             let source = s.project.item(id).ok_or_else(|| bad("source.open", "no such item"))?;
             if matches!(source.kind, ItemKind::Script(_)) {
                 return Err(bad("source.open", "Scripts open in the Script panel, not the Source monitor"));
+            }
+            if p.get("ifDifferent").and_then(Value::as_bool) == Some(true) && s.state.source_item == Some(id) {
+                return Ok(Value::Null);
             }
             s.state.source_item = Some(id);
             // a subclip opens at its In point

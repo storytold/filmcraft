@@ -287,8 +287,15 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, par
 
 /// The generation of the command catalog: it moves with the shortcuts and the interface language.
 pub(crate) fn catalog_generation(app: &FilmcraftApp) -> u64 {
-    // PLAN: assumed `i18n::generation() -> u64` (shell-w16): it moves on every `set_lang`
-    (app.session.shortcuts.revision() << 16) | (crate::i18n::generation() & 0xffff)
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    app.session.shortcuts.revision().hash(&mut hash);
+    crate::i18n::generation().hash(&mut hash);
+    for id in &app.session.state.source_history {
+        id.0.hash(&mut hash);
+        app.session.project.item(*id).map(|item| &item.name).hash(&mut hash);
+    }
+    hash.finish()
 }
 
 /// The one command catalog: ids, labels, menu paths and kinds from the menu tables, bindings and
@@ -320,6 +327,11 @@ pub(crate) fn catalog(app: &FilmcraftApp) -> Result<craft::ui::runtime::commands
     for &(id, label) in crate::panels::media_browser::COMMANDS {
         if known.insert(id.to_string()) {
             defs.push(CommandDef::new(CommandRef::new(id), label, Scope::app()));
+        }
+    }
+    for id in &app.session.state.source_history {
+        if let Some(item) = app.session.project.item(*id) {
+            defs.push(CommandDef::new(CommandRef::with_params("source.open", json!({"item": id.0, "ifDifferent": true})), item.name.clone(), Scope::app()));
         }
     }
     Ok(AppCatalog::new(defs, catalog_generation(app))?.typing_rule(TypingRule::PlainKeysWait))
@@ -386,6 +398,12 @@ pub(crate) fn command_states(app: &FilmcraftApp) -> craft::ui::runtime::commands
         states.set(CommandRef::new(id), state);
     }
     crate::panels::media_browser::command_states(app, &mut states);
+    for id in &app.session.state.source_history {
+        if app.session.project.item(*id).is_some() {
+            let command = CommandRef::with_params("source.open", json!({"item": id.0, "ifDifferent": true}));
+            states.set(command, CommandState::new().enabled(true).checked(app.session.state.source_item == Some(*id)));
+        }
+    }
     states
 }
 

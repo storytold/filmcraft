@@ -359,6 +359,8 @@ pub struct MonitorRuntime {
     pub range: Option<RangeDraft>,
     /// The Source monitor's drag tool.
     pub drag_tool: crate::panels::source_drag::SourceDragTool,
+    /// The Hand tool while the Hand tool is the active tool.
+    pub hand_tool: Option<craft::ui::canvas::HandTool>,
 }
 
 /// An In/Out range drag in progress on a monitor's ruler.
