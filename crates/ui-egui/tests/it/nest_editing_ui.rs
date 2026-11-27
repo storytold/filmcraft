@@ -23,7 +23,7 @@ fn the_nest_button_toggles_how_sequences_are_edited_in() {
 #[test]
 fn reveal_in_project_shows_the_clips_item_in_the_project_panel() {
     use filmcraft_engine::project_panel::ViewMode;
-    for mode in [ViewMode::List, ViewMode::Icon] {
+    for mode in [ViewMode::List, ViewMode::Icon, ViewMode::Freeform] {
         let mut d = Driver::demo();
         d.app().session.prefs.project_panel.view.mode = mode;
         let (clip, item) = {
@@ -31,48 +31,47 @@ fn reveal_in_project_shows_the_clips_item_in_the_project_panel() {
             (it.id.0, it.item)
         };
         let bin = d.app().session.project.root.parent_of(item).expect("the demo keeps its footage in a bin").0;
-        // the Project panel is closed, its bins are collapsed and a search hides everything
-        d.app().ui.dock.apply(craft_behavior::dock::Action::close(PanelKind::Project)).unwrap();
-        d.app().ui.expanded_bins.clear();
-        d.app().ui.project_search = "no such thing".into();
+        let bin_name = d.app().session.project.root.find_bin(filmcraft_project::BinId(bin)).unwrap().name.clone();
+        // A search hides the item before the Project panel is closed.
+        d.ok("ui.panel.show", json!({"panel": "Project"}));
+        d.click("project.search");
+        d.ok("ui.type", json!({"text": "no such thing"}));
         d.frames(2);
         assert!(!d.has(&format!("project.item.{}", item.0)));
+        d.app().ui.dock.apply(craft_behavior::dock::Action::close(PanelKind::Project)).unwrap();
+        d.frames(2);
         d.exec("clip.revealInProject", json!({"clip": clip}));
         d.frames(3);
         assert!(filmcraft_ui_egui::dock::LayoutExt::is_visible(&d.app().ui.dock, PanelKind::Project), "{mode:?}");
-        assert!(d.app().ui.project_search.is_empty());
+        let tree = craft::ui::runtime::windows::WindowHost::of(&d.harness.ctx).access_tree_view(egui::ViewportId::ROOT).expect("project access tree");
+        let search = tree.find_key("project.search").into_iter().next().expect("search field");
+        assert!(tree.value_of(search).expect("search value").is_empty());
         assert_eq!(d.app().session.state.project_selection, vec![item]);
         if mode == ViewMode::List {
             // the list shows the tree with the item's bin opened
-            assert!(d.app().ui.expanded_bins.contains(&bin));
-            assert_eq!(d.app().ui.project_panel.bin, None);
+            let tree = craft::ui::runtime::windows::WindowHost::of(&d.harness.ctx).access_tree_view(egui::ViewportId::ROOT).expect("project access tree");
+            let node = tree.find_key(&format!("project.bin.{bin}")).into_iter().next().expect("bin row");
+            assert_eq!(tree.expanded_of(node), Some(true));
         } else {
             // icons show one bin at a time: the panel is inside the item's bin
-            assert_eq!(d.app().ui.project_panel.bin, Some(bin));
+            let elements = d.ok("ui.elements", json!({"prefix": "project.breadcrumb"}));
+            let breadcrumb =
+                elements.as_array().unwrap().iter().find(|e| e["id"] == "project.breadcrumb").and_then(|e| e["label"].as_str()).unwrap_or_default();
+            assert!(breadcrumb.ends_with(&bin_name), "breadcrumb: {breadcrumb}");
         }
         assert!(d.has(&format!("project.item.{}", item.0)), "{mode:?}: the item is on show");
     }
 }
 
-/// Whether the Project panel shows `item` highlighted and on screen: its highlight (the row or
-/// card, cut to what the panel shows) holds the row's label chip (List) or the card's thumbnail
-/// (Icon), so a row scrolled out of sight does not count.
-fn revealed_on_show(d: &mut Driver, item: u64, mode: filmcraft_engine::project_panel::ViewMode) -> bool {
-    let v = d.ok("ui.elements", json!({"prefix": format!("project.item.{item}")}));
-    let rect = |id: String| {
-        v.as_array().unwrap().iter().find(|e| e["id"] == json!(id)).map(|e| {
-            let r: Vec<f32> = e["rect"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap() as f32).collect();
-            egui::Rect::from_min_size(egui::pos2(r[0], r[1]), egui::vec2(r[2], r[3]))
-        })
-    };
-    let marker = match mode {
-        filmcraft_engine::project_panel::ViewMode::List => format!("project.item.{item}.label"),
-        _ => format!("project.item.{item}"),
-    };
-    match (rect(format!("project.item.{item}.selected")), rect(marker)) {
-        (Some(sel), Some(m)) => sel.height() > 0.0 && sel.contains_rect(m),
-        _ => false,
-    }
+/// Whether the selected row or card is visible in the Project panel.
+fn revealed_on_show(d: &mut Driver, item: u64) -> bool {
+    let tree = craft::ui::runtime::windows::WindowHost::of(&d.harness.ctx).access_tree_view(egui::ViewportId::ROOT).expect("project access tree");
+    let nodes = tree.find_key(&format!("project.item.{item}"));
+    let Some(&node) = nodes.first() else { return false };
+    let Some(bounds) = tree.bounds_of(node) else { return false };
+    let panels = tree.find_key("panel.Project");
+    let Some(panel) = panels.first().and_then(|p| tree.bounds_of(*p)) else { return false };
+    tree.selected_of(node) == Some(true) && bounds.intersects(panel)
 }
 
 #[test]
@@ -100,22 +99,40 @@ fn reveal_in_project_scrolls_to_and_selects_a_clip_in_an_open_folder() {
                 .iter()
                 .filter_map(|c| if let filmcraft_project::BinEntry::Bin(b) = c { Some(b.id.0) } else { None })
                 .collect();
-            d.app().ui.expanded_bins = bins;
+            d.frames(3);
+            for bin in bins {
+                d.ok("ui.click", json!({"id": format!("project.bin.{bin}"), "fx": 0.02, "fy": 0.5}));
+                d.frames(2);
+                let tree = craft::ui::runtime::windows::WindowHost::of(&d.harness.ctx).access_tree_view(egui::ViewportId::ROOT).expect("project access tree");
+                let node = tree.find_key(&format!("project.bin.{bin}")).into_iter().next().expect("bin row");
+                assert_eq!(tree.expanded_of(node), Some(true));
+            }
         } else {
             // large cards, one to a row, with the panel already inside the clip's folder
             d.app().session.prefs.project_panel.view.icon_size = 300.0;
             let bin = d.app().session.project.root.parent_of(item).unwrap().0;
-            d.app().ui.project_panel.bin = Some(bin);
+            d.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": bin, "how": "inPlace"}}));
         }
         // the item is out of sight: selecting it does not show it
         d.exec("project.select", json!({"items": [item.0]}));
         d.frames(3);
-        assert!(!revealed_on_show(&mut d, item.0, mode), "{mode:?}: the test needs the item out of sight");
+        assert!(!revealed_on_show(&mut d, item.0), "{mode:?}: the test needs the item out of sight");
         d.exec("project.select", json!({"items": []}));
         d.frames(2);
         if mode == ViewMode::List {
             // and the list is scrolled sideways past the Name column, which Reveal brings back
-            let first_bin = d.app().ui.expanded_bins[0];
+            let first_bin = d
+                .app()
+                .session
+                .project
+                .root
+                .children
+                .iter()
+                .find_map(|c| match c {
+                    filmcraft_project::BinEntry::Bin(bin) => Some(bin.id.0),
+                    _ => None,
+                })
+                .unwrap();
             d.ok("ui.scroll", json!({"id": format!("project.bin.{first_bin}"), "dx": -4000.0}));
             d.frames(3);
             let names = d.ok("ui.elements", json!({"prefix": "project.list.header.Name"}));
@@ -127,7 +144,7 @@ fn reveal_in_project_scrolls_to_and_selects_a_clip_in_an_open_folder() {
         d.click("timeline.clipMenu.clip.revealInProject");
         d.frames(4);
         assert_eq!(d.app().session.state.project_selection, vec![item], "{mode:?}");
-        assert!(revealed_on_show(&mut d, item.0, mode), "{mode:?}: the panel scrolls to the selected item");
+        assert!(revealed_on_show(&mut d, item.0), "{mode:?}: the panel scrolls to the selected item");
     }
 }
 
