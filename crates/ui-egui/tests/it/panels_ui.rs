@@ -132,10 +132,11 @@ fn history_panel_menu_deletes_redoable_actions_and_clears_the_history() {
     eprintln!("DIAG history_panel_menu_deletes_redoable_actions_and_clears_the_history: before Backspace focused={:?}", d.app().ui.focused);
     d.ok("ui.key", json!({"key": "Backspace"}));
     d.frames(2);
+    let redo_now = redo(&mut d);
     eprintln!(
         "DIAG history_panel_menu_deletes_redoable_actions_and_clears_the_history: after Backspace focused={:?} redo={} status={:?}",
         d.app().ui.focused,
-        redo(&mut d),
+        redo_now,
         d.app().ui.status
     );
     assert!(d.has("history.deleteRedoable.ok"), "Backspace in the History panel asks too");
