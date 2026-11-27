@@ -524,23 +524,22 @@ fn effect_controls_font_and_style_are_drop_downs_that_apply() {
     let catalog = craft::font_catalog::Catalog::global();
     let current = text_param(&mut d, clip, "font");
     let fam = catalog.families().iter().find(|family| current != Some(filmcraft_project::ParamValue::Text((*family).clone()))).expect("another family").clone();
-    let font = d
-        .ok("ui.elements", json!({"prefix": "effectControls.text."}))
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|e| e["id"].as_str())
-        .find(|id| id.ends_with(".font"))
-        .expect("font row")
-        .to_string();
-    // the Text rows sit below the fold of the short panel: scroll them into view
+    // the Text rows sit below the fold of the short panel, and a row out of view is not on the
+    // screen: scroll until the Font row is there and in view
+    let font_row = |d: &mut Driver| -> Option<String> {
+        let rows = d.ok("ui.elements", json!({"prefix": "effectControls.text."}));
+        rows.as_array().unwrap().iter().filter_map(|e| e["id"].as_str()).find(|id| id.ends_with(".font")).map(str::to_owned)
+    };
+    let mut found = font_row(&mut d);
     for _ in 0..10 {
-        if d.rect(&font)[1] < 440.0 {
+        if found.as_ref().is_some_and(|id| d.rect(id)[1] < 440.0) {
             break;
         }
         d.ok("ui.scroll", json!({"x": 150.0, "y": 300.0, "dy": -120.0}));
         d.frames(2);
+        found = font_row(&mut d);
     }
+    let font = found.expect("font row");
     d.ok("ui.click", json!({"id": font}));
     d.frames(3);
     d.ok("ui.key", json!({"key": "Cmd+A"}));

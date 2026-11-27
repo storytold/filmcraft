@@ -318,6 +318,14 @@ fn fps_p(p: &Value, cmd: &str) -> Result<Option<FrameRate>> {
 pub(crate) fn bool_p(p: &Value, k: &str) -> Option<bool> {
     p.get(k).and_then(Value::as_bool)
 }
+/// Whether a command's edits fold into the previous undo step: `merge` is `true` or a gesture's
+/// key (the command builds its own key from what it edits).
+pub(crate) fn merge_p(p: &Value) -> bool {
+    match p.get("merge") {
+        Some(Value::String(key)) => !key.is_empty(),
+        other => other.and_then(Value::as_bool).unwrap_or(false),
+    }
+}
 pub(crate) fn u64_p(p: &Value, k: &str) -> Option<u64> {
     p.get(k).and_then(|v| v.as_u64().or_else(|| v.as_f64().map(|f| f as u64)))
 }
@@ -4367,7 +4375,7 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
         _ => "Keyframe Interpolation",
     };
     // a keyframe dragged on the timeline is one undo step, like a dragged value
-    let merge = bool_p(p, "merge").unwrap_or(false).then(|| format!("keyframe:{op}:{}:{eff}:{pid}:{}", c.0, p.get("mask").unwrap_or(&Value::Null)));
+    let merge = merge_p(p).then(|| format!("keyframe:{op}:{}:{eff}:{pid}:{}", c.0, p.get("mask").unwrap_or(&Value::Null)));
     if bool_p(p, "begin").unwrap_or(false) {
         s.history.merge_key = None;
     }
@@ -5184,7 +5192,7 @@ fn set_transition(s: &mut Session, p: &Value) -> Result<Value> {
     if bool_p(p, "begin").unwrap_or(false) {
         s.history.merge_key = None;
     }
-    let merge = bool_p(p, "merge").unwrap_or(false).then(|| format!("setTransition:{id}"));
+    let merge = merge_p(p).then(|| format!("setTransition:{id}"));
     let after = s.edit_sequence_as(&format!("Edit {name}"), merge.as_deref(), |q, _, _| {
         if let Some((st, d)) = span {
             edit::transitions::set_span(q, tid, st, d, frame, frame)?;

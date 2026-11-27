@@ -7,6 +7,7 @@ use craft::behavior::kurbo::Point;
 use craft::text::ui::editor::{CaretLine, EditKind, EditorMode, HostLine, HostRun, TextEditor, TextEditorHost, TextSelection};
 use craft::ui::contract::{Bind, Props as _, Show as _};
 use craft::ui::runtime::env::Env;
+use craft::ui::runtime::focus::FocusRequest;
 use filmcraft_project::graphic::TextProps;
 use filmcraft_text::layout::Layout;
 use serde_json::{Value, json};
@@ -18,7 +19,7 @@ use crate::dock::PanelKind;
 /// Start editing the specified layer with a selection in character offsets.
 pub(crate) fn start(app: &mut FilmcraftApp, clip: u64, layer: usize, sel: TextSelection) {
     let Some((uid, fingerprint)) = current_layer_identity(&app.session, clip, layer) else { return };
-    app.ui.gfx_edit = Some(GfxEdit { clip, layer, caret: sel.caret, anchor: sel.anchor, uid, fingerprint, panel: Some(app.ui.focused) });
+    app.ui.gfx_edit = Some(GfxEdit { clip, layer, caret: sel.caret, anchor: sel.anchor, uid, fingerprint, panel: Some(app.ui.focused), focus: true });
 }
 
 /// Keep the edited text and end the session.
@@ -41,6 +42,7 @@ pub(crate) fn set_from_control(app: &mut FilmcraftApp, v: &Value) -> Result<(), 
         edit.uid = uid;
         edit.fingerprint = fingerprint;
         edit.panel = Some(app.ui.focused);
+        edit.focus = true;
     }
     app.ui.gfx_edit = edit;
     Ok(())
@@ -73,7 +75,9 @@ fn resolve_gfx_edit(session: &Session, ed: &GfxEdit) -> Option<(usize, u64, u64)
     Some((resolved, effect.layer.as_ref().map_or(0, |x| x.uid), layer_fingerprint(effect)))
 }
 
-fn reconcile(app: &mut FilmcraftApp) {
+/// Follow the edited layer through reorders, deletions and undo, and drop the session when its
+/// layer or document is gone, whether or not the monitor is drawn.
+pub(crate) fn reconcile(app: &mut FilmcraftApp) {
     let Some(ed) = app.ui.gfx_edit.clone() else { return };
     app.ui.gfx_edit = resolve_gfx_edit(&app.session, &ed).map(|(layer, uid, fingerprint)| GfxEdit { layer, uid, fingerprint, ..ed });
 }
@@ -301,8 +305,15 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         rect.extend_with(view.as_ref().map_or_else(|| egui::pos2(p.x as f32, p.y as f32), |view| view.to_screen(p)));
     }
     let mut selected = TextSelection::new(edit.anchor, edit.caret);
-    let output =
-        TextEditor::new(tl!("Text layer"), &mut host, Bind::bound(&mut selected)).mode(EditorMode::Canvas).automation_key("program.textEdit").show_at(ui, rect);
+    let mut editor = TextEditor::new(tl!("Text layer"), &mut host, Bind::bound(&mut selected)).mode(EditorMode::Canvas).automation_key("program.textEdit");
+    if std::mem::take(&mut edit.focus) {
+        eprintln!(
+            "DIAG type_tool_drag_makes_paragraph_text_and_a_click_point_text: editor opens, focus Take, clip {} layer {} rect {rect:?}",
+            edit.clip, edit.layer
+        );
+        editor = editor.request_focus(FocusRequest::Take);
+    }
+    let output = editor.show_at(ui, rect);
     edit.anchor = selected.anchor;
     edit.caret = selected.caret;
     app.ui.gfx_edit = Some(edit.clone());

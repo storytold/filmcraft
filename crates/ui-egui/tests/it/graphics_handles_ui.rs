@@ -24,7 +24,7 @@ impl Driver {
     fn new() -> Self {
         let (tx, rx) = channel();
         let app = FilmcraftApp::new(demo_session(), &egui::Context::default()).with_control(rx);
-        let harness = with_shots(builder().with_step_dt(1.0 / 60.0)).build_eframe(move |cc| {
+        let harness = with_shots(builder().allow_missing_glyphs().with_step_dt(1.0 / 60.0)).build_eframe(move |cc| {
             filmcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
             app
         });
