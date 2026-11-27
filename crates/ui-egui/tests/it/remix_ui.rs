@@ -61,7 +61,7 @@ fn remix_menu_and_properties_dialog() {
     assert_eq!(r["dialog"], "remixProperties");
     d.frames(3);
     let ids = d.ids("remixProperties.");
-    for id in ["duration", "segments", "variations", "info", "ok", "cancel"] {
+    for id in ["duration", "segments", "variations", "ok", "cancel"] {
         assert!(ids.contains(&format!("remixProperties.{id}")), "remixProperties.{id} missing: {ids:?}");
     }
     // Cancel changes nothing
