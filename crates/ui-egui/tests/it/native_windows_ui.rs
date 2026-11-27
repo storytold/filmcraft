@@ -83,6 +83,11 @@ struct Driver {
 impl Driver {
     /// The demo project with a new sequence open and `source` in the Source Monitor.
     fn new(source: u64) -> Self {
+        Self::with_files(source, filmcraft_ui_egui::framework::HostServices::headless().files)
+    }
+
+    /// [`Driver::new`] with `files` answering the file dialogs.
+    fn with_files(source: u64, files: std::sync::Arc<dyn craft::host::Files>) -> Self {
         native_host();
         let mut s = demo_session();
         s.execute("file.newSequence", json!({"name": "Native", "width": 1280, "height": 720, "fps": 24})).unwrap();
@@ -93,7 +98,9 @@ impl Driver {
         let system = std::sync::Arc::new(craft::window::system::FakeSystem::new());
         let installed = system.clone();
         let harness = Harness::builder().with_size(egui::vec2(1600.0, 980.0)).with_max_steps(10_000).build_eframe(move |cc| {
-            filmcraft_ui_egui::framework::install_headless_with(&cc.egui_ctx, installed, filmcraft_ui_egui::framework::HostServices::headless());
+            let mut services = filmcraft_ui_egui::framework::HostServices::headless();
+            services.files = files;
+            filmcraft_ui_egui::framework::install_headless_with(&cc.egui_ctx, installed, services);
 
             app
         });
@@ -295,7 +302,10 @@ fn the_quit_prompt_blocks_native_windows() {
         }),
     ];
     for (name, ask) in prompts {
-        let mut d = Driver::new(5);
+        // File ▸ Open Project picks the project first; the prompt asks once one is chosen.
+        let chosen = std::env::temp_dir().join(format!("fc-native-open-project-prompt-{}.fcproj", std::process::id()));
+        let files = std::sync::Arc::new(craft::host::ScriptedFiles::answering([craft::host::Picked::Paths(vec![chosen])]));
+        let mut d = Driver::with_files(5, files);
         d.float("Timeline", [900.0, 120.0, 680.0, 420.0]);
         d.ok("engine.execute", json!({"command": "sequence.addTracks", "params": {}}));
         assert!(d.app().session.is_dirty());

@@ -93,6 +93,8 @@ fn a_first_clip_that_does_not_match_asks_and_the_sequence_can_take_its_settings(
     let movie = d.movie();
     d.drag_to_timeline(movie);
     let status = d.app().ui.status.clone();
+    let dialogs = d.ok("ui.inspect", json!({}))["dialogs"].clone();
+    eprintln!("DIAG a_first_clip_that_does_not_match_asks_and_the_sequence_can_take_its_settings: dialogs={dialogs} clips={}", d.clips());
     assert!(d.dialog(), "status: {status}");
     assert_eq!(d.clips(), 0, "nothing goes in before the answer");
     d.snapshot("clip-mismatch");

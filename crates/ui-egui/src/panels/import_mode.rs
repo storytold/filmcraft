@@ -40,7 +40,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             Text::new(tl!("Import")).role(TypeRole::Heading).show(ui);
             Text::new(tl!("Add media to your project. Drop files or folders anywhere in the window, or choose a source below.")).shade(Shade::Muted).show(ui);
             let source = keyed(&cards, |card| card.0);
-            let grid = TileGrid::new(tl!("Import")).card().detail_line().activate(ActivateOn::Click);
+            // The start page scrolls; the grid takes its full height inside it.
+            let grid = TileGrid::new(tl!("Import")).card().detail_line().activate(ActivateOn::Click).natural_height(true);
             let result = grid.show_items(ui, &source, &mut |key, _| {
                 let card = cards.iter().find(|card| card.0 == *key);
                 if let Some((cmd, title, detail, icon)) = card {

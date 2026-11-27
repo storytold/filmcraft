@@ -149,7 +149,11 @@ fn command_forms_open_from_their_menu_and_send_the_cleaned_command() {
                 d.exec("playhead.set", json!({"time": (clip.start + rate.tick_of(5)).0}));
                 d.menu(menu);
                 assert!(d.dialog_open(key));
-                d.ok("ui.dialog.set", json!({"dialog": "top", "fields": [{"field": "enabled", "value": true}, {"field": "holdOn", "value": "playhead"}, {"field": "holdFilters", "value": true}, {"field": "timecode", "value": "invalid"}]}));
+                // a timecode typed under Source Timecode is left out once the hold is on the playhead
+                d.ok("ui.dialog.set", json!({"dialog": "top", "fields": [{"field": "enabled", "value": true}, {"field": "holdOn", "value": "sourceTimecode"}]}));
+                d.frames(2);
+                d.ok("ui.dialog.set", json!({"dialog": "top", "field": "timecode", "value": "invalid"}));
+                d.ok("ui.dialog.set", json!({"dialog": "top", "fields": [{"field": "holdOn", "value": "playhead"}, {"field": "holdFilters", "value": true}]}));
                 d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
                 d.frames(3);
                 let held = d.v1(1);
@@ -302,6 +306,8 @@ fn remove_attributes_dialog_removes_the_clips_effect() {
     assert!(d.v1(0).effect("focus_blur").is_some(), "an unticked effect is kept");
     // the defaults: removed
     assert_eq!(d.menu("edit.removeAttributes")["dialog"], "removeAttributes");
+    let keyed = d.ids("removeAttributes.");
+    eprintln!("DIAG remove_attributes_dialog_removes_the_clips_effect: keyed elements {keyed:?}");
     let hint = d.ok("ui.elements", json!({"prefix": "removeAttributes.hint"}));
     assert!(!hint.as_array().unwrap().is_empty());
     assert!(d.has("removeAttributes.effect.focus_blur"));
@@ -381,7 +387,9 @@ fn subclip_in_the_source_monitor_and_project_menu() {
     d.frames(4);
     assert_eq!(d.app().session.state.source_playhead, r24.tick_of(24), "opens at the subclip's In");
     // the scrub bar spans the subclip: its left end is the In, its right end the last frame
-    let bar = d.ok("ui.elements", json!({"prefix": "source.scrubBar"}))[0]["rect"].clone();
+    let bars = d.ok("ui.elements", json!({"prefix": "source.scrubBar"}));
+    eprintln!("DIAG subclip_in_the_source_monitor_and_project_menu: scrub bar elements {bars}");
+    let bar = bars[0]["rect"].clone();
     let (x, y, w, h) = (bar[0].as_f64().unwrap(), bar[1].as_f64().unwrap(), bar[2].as_f64().unwrap(), bar[3].as_f64().unwrap());
     d.ok("ui.click", json!({"x": x + w - 1.0, "y": y + h / 2.0}));
     d.frames(3);
@@ -834,6 +842,9 @@ fn a_dropped_project_file_opens_and_asks_about_unsaved_changes() {
     fresh.app().session.path = None;
     fresh.edit();
     fresh.drop_files(&[&b]);
+    let dialogs = fresh.ok("ui.inspect", json!({}))["dialogs"].clone();
+    let (path, dirty, status) = (fresh.path(), fresh.app().session.is_dirty(), fresh.app().ui.status.clone());
+    eprintln!("DIAG a_dropped_project_file_opens_and_asks_about_unsaved_changes: after drop path={path:?} dirty={dirty} status={status:?} dialogs={dialogs}");
     fresh.answer("save");
     assert!(saved.exists(), "saved to the chosen file");
     assert!(fresh.path().is_some_and(|p| p.ends_with("B.FCPROJ")), "opened {:?}", fresh.path());

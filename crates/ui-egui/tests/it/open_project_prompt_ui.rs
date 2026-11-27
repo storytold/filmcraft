@@ -81,7 +81,7 @@ impl Driver {
     /// The accessible label of the recent project row.
     fn recent(&mut self, path: &str) -> String {
         let name = std::path::Path::new(path).file_name().unwrap().to_string_lossy();
-        self.ok("ui.accessTree", json!({"limit": 10000}))["widgets"]
+        self.ok("ui.accessTree", json!({}))["nodes"]
             .as_array()
             .unwrap()
             .iter()
@@ -309,11 +309,11 @@ fn open_project_save_waits_for_a_save_dialog_answered_later() {
     d.confirm("save");
     d.harness.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
     d.frames(3);
-    assert!(d.prompt());
+    assert!(d.prompt_keyed("quit"), "the Quit prompt replaces the Open Project prompt");
     let late = dir.join("superseded.fcproj");
     d.answer(Picked::Saved { path: late.clone(), file_type: None });
     assert!(!late.exists());
-    assert!(d.prompt());
+    assert!(d.prompt_keyed("quit"));
     assert!(!d.app().quit_confirmed);
     d.confirm("cancel");
     let _ = std::fs::remove_dir_all(&dir);
@@ -334,18 +334,18 @@ fn a_save_prompt_closes_when_a_script_replaces_its_project() {
     assert!(d.app().session.is_dirty(), "the new project's change is kept");
     // Close Project
     d.menu("file.closeProject");
-    assert!(d.prompt());
+    assert!(d.prompt_keyed("closeProject"));
     d.exec("file.newProject", json!({"name": "New"}));
     d.exec("file.newBin", json!({"name": "Changed"}));
-    assert!(!d.prompt());
+    assert!(!d.prompt_keyed("closeProject"));
     assert!(d.app().session.is_dirty());
     // Quit
     d.harness.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
     d.frames(3);
-    assert!(d.prompt());
+    assert!(d.prompt_keyed("quit"));
     d.exec("file.newProject", json!({"name": "New"}));
     d.exec("file.newBin", json!({"name": "Changed"}));
-    assert!(!d.prompt());
+    assert!(!d.prompt_keyed("quit"));
     assert!(!d.app().quit_confirmed);
     assert!(d.app().session.is_dirty());
     let _ = std::fs::remove_dir_all(&dir);
