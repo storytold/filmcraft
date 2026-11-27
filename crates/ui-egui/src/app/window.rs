@@ -42,7 +42,10 @@ impl FilmcraftApp {
         if live.validate().is_err() {
             return;
         }
-        // carried: shell-w2's `WorkspaceSet::keep_edit(&mut self, live: &Workspace<P>)` (a framework row carried to the next framework batch): the current workspace's edit is not recorded here
+        // the layout in use is the current workspace's edit: `WorkspacePrefs::from_set` saves it as `last`
+        if let Some(id) = self.workspaces.current().map(|w| w.id.clone()) {
+            self.workspaces.edited.insert(id, live.clone());
+        }
         if let Err(e) = self.set_workspaces() {
             log::warn!("{e}");
         }

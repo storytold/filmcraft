@@ -777,7 +777,11 @@ fn route(
                 "view.zoomOut" => TimeCommand::ZoomOut,
                 _ => TimeCommand::Fit,
             };
-            if !craft::ui::runtime::commands::fire(ctx, command, craft::ui::runtime::commands::FireSource::Menu) {
+            let fired = craft::ui::runtime::commands::fire(ctx, command, craft::ui::runtime::commands::FireSource::Menu);
+            if std::thread::current().name().is_some_and(|n| n.ends_with("the_in_end_of_a_work_area_shorter_than_a_frame_stays_at_zero")) {
+                eprintln!("DIAG the_in_end_of_a_work_area_shorter_than_a_frame_stays_at_zero: {id} fired {fired} frame {}", ctx.cumulative_frame_nr());
+            }
+            if !fired {
                 return Err("there is no Timeline to zoom".into());
             }
             return Ok(Value::Null);

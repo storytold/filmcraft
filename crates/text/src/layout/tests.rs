@@ -164,8 +164,9 @@ fn vertical_text_stacks_characters_in_columns() {
     let one = layout("abcdef", &st(40.0), &p);
     assert!(one.bounds[3] - one.bounds[1] > 3.0 * (one.bounds[2] - one.bounds[0]), "{:?}", one.bounds);
     // hit testing finds the character in the second column
-    let (x, b, _) = l.caret(4);
-    assert_eq!(l.hit(x + 1.0, b - 5.0), 4);
+    // (the upper half of a cell puts the caret before it, the lower half after it)
+    let (x, b, line) = l.caret(4);
+    assert_eq!(l.hit(x + 1.0, b - l.lines[line].ascent + 1.0), 4);
     // differs from horizontal layout in the cache
     let h = layout("abc\nde", &st(40.0), &ParagraphStyle::default());
     assert_eq!(h.lines.len(), 2);
