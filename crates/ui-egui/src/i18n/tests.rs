@@ -159,18 +159,26 @@ fn no_system_faces() -> Arc<dyn egui::FontProvider> {
     Arc::new(|_: &egui::FallbackRequest<'_>| -> Option<egui::FontInsert> { None })
 }
 
+/// FilmCraft's own faces and no craft or system face for CJK.
+fn without_cjk_source() -> crate::appearance::FontSource {
+    crate::appearance::FontSource::with(&[], no_system_faces())
+}
+
+/// A context with the fonts of `source`.
+fn installed(source: &crate::appearance::FontSource) -> egui::Context {
+    let ctx = egui::Context::default();
+    source.fonts(&I18nScripts, "en").install(&ctx);
+    ctx
+}
+
 /// A context with FilmCraft's own faces and no craft or system face for CJK.
 fn without_cjk() -> egui::Context {
-    let ctx = egui::Context::default();
-    crate::appearance::fonts_with(&I18nScripts, "en", &[]).system_provider(no_system_faces()).install(&ctx);
-    ctx
+    installed(&without_cjk_source())
 }
 
 /// A context with the fonts this build and machine have.
 fn with_build_fonts() -> egui::Context {
-    let ctx = egui::Context::default();
-    crate::appearance::fonts(&I18nScripts, "en").install(&ctx);
-    ctx
+    installed(&crate::appearance::FontSource::default())
 }
 
 /// Chinese is refused (the interface stays as it was, the preference too) when the installed fonts
@@ -179,8 +187,8 @@ fn with_build_fonts() -> egui::Context {
 #[test]
 fn chinese_switches_and_persists_or_is_refused_without_a_font() {
     let _english = English::hold();
-    let ctx = without_cjk();
-    let mut app = App::new(filmcraft_engine::Session::default(), &ctx);
+    let ctx = installed(&without_cjk_source());
+    let mut app = App::new(filmcraft_engine::Session::default(), &ctx).with_font_source(without_cjk_source());
     assert!(!crate::appearance::covers_language(&ctx, "zh-cn"), "the premise: no face draws Chinese");
     let r = crate::menus::invoke(&mut app, &ctx, "app.language.chinese", serde_json::json!({}));
     assert!(r.is_err(), "{r:?}");

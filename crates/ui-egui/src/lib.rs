@@ -363,6 +363,8 @@ pub struct FilmcraftApp {
     /// quit prompt, or the control channel's `app.quit`).
     pub quit_confirmed: bool,
     fonts_ready: bool,
+    /// Where every language change installs the interface fonts from.
+    font_source: appearance::FontSource,
     pub integrated_titlebar: bool,
     /// The sequence whose view `ui.timeline` holds, and that view as it was last exchanged with
     /// `session.state.timeline_views` (see `sync_timeline_view`).

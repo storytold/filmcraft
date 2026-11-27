@@ -220,7 +220,7 @@ pub fn lang_for_pref(value: &str, system: &[String]) -> Lang {
 pub fn apply_language(app: &mut crate::FilmcraftApp, ctx: &egui::Context, code: &str) {
     let wanted = lang_for_pref(code, &[]);
     let wanted_code = self::code(wanted);
-    crate::appearance::fonts(&I18nScripts, wanted_code).install(ctx);
+    app.font_source.fonts(&I18nScripts, wanted_code).install(ctx);
     let shown = if crate::appearance::covers_language(ctx, wanted_code) {
         wanted
     } else {

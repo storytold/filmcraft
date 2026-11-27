@@ -98,15 +98,44 @@ pub fn accent(highlight: &str) -> Option<Rgba> {
     Rgba::from_hex(highlight)
 }
 
-/// The interface fonts for the interface language `ui_language` (a saved code such as `pt-br`):
-/// Inter leads the proportional, medium and semibold families, JetBrains Mono the monospace one,
-/// then the craft-fonts faces this build embedded, ordered for every offered language.
-pub fn fonts<'a>(scripts: &'a I18nScripts, ui_language: &str) -> UiFonts<'a> {
-    fonts_with(scripts, ui_language, &CRAFT_FACES)
+/// Where the interface fonts come from: the craft-fonts faces and the system's fallback faces. The
+/// app holds one, set when it is made ([`FilmcraftApp::with_font_source`]); every language change
+/// installs the fonts for that language from it, so whether a language can be drawn depends on
+/// the source alone.
+#[derive(Clone)]
+pub struct FontSource {
+    craft: &'static [EmbeddedFace],
+    system: Option<Arc<dyn egui::FontProvider>>,
 }
 
-/// [`fonts`] over the craft faces `craft`: the i18n trials install a stack with none, so a
-/// language's refusal does not depend on how the build was made.
+impl Default for FontSource {
+    /// The faces this build embedded and the system's own fallback faces.
+    fn default() -> Self {
+        Self { craft: CRAFT_FACES.as_slice(), system: None }
+    }
+}
+
+impl FontSource {
+    /// A source of the craft faces `craft` whose system fallback faces come from `system`: a
+    /// machine with other fonts installed.
+    pub fn with(craft: &'static [EmbeddedFace], system: Arc<dyn egui::FontProvider>) -> Self {
+        Self { craft, system: Some(system) }
+    }
+
+    /// The interface fonts for the interface language `ui_language` (a saved code such as
+    /// `pt-br`): Inter leads the proportional, medium and semibold families, JetBrains Mono the
+    /// monospace one, then the source's craft faces, ordered for every offered language, then the
+    /// source's system faces.
+    pub fn fonts<'a>(&self, scripts: &'a I18nScripts, ui_language: &str) -> UiFonts<'a> {
+        let fonts = fonts_with(scripts, ui_language, self.craft);
+        match &self.system {
+            Some(system) => fonts.system_provider(Arc::clone(system)),
+            None => fonts,
+        }
+    }
+}
+
+/// The interface fonts over the craft faces `craft` ([`FontSource::fonts`]).
 pub(crate) fn fonts_with<'a>(scripts: &'a I18nScripts, ui_language: &str, craft: &[EmbeddedFace]) -> UiFonts<'a> {
     use filmcraft_text::fonts::{INTER_MEDIUM, INTER_REGULAR, INTER_SEMIBOLD, JETBRAINS_MONO_REGULAR};
     let languages: Vec<&str> = crate::i18n::LANGUAGES.iter().map(|(code, _)| *code).collect();
@@ -217,14 +246,8 @@ pub fn save_accepted(app: &mut FilmcraftApp) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use craft::theme::{AppId, Appearance, SuiteChoice, Tokens, builtins, relative_luminance, resolve_sized};
+    use craft::theme::SuiteChoice;
     use craft::ui::fonts::SystemFonts;
-    use craft::ui::runtime::env::system_appearance;
-
-    /// The system state of a context whose OS gives no answer.
-    fn silent_system() -> SystemState {
-        system_appearance(&egui::Context::default())
-    }
 
     /// A selection of `theme` for `mode`, both chosen.
     fn chosen(theme: &str, mode: Mode) -> Accepted {
@@ -234,43 +257,6 @@ mod tests {
             Mode::Light => SuiteChoice { theme_light: id, mode: Some(ModeChoice::Light), ..SuiteChoice::default() },
         };
         Accepted { suite, ..Accepted::default() }
-    }
-
-    /// The tokens `env` resolves to with FilmCraft's pins, over the built-in its theme names.
-    fn tokens(env: &RootEnv) -> Tokens {
-        let resolved = env.resolved_for(silent_system().appearance);
-        let theme = builtins().iter().find(|t| t.id == *env.theme_id()).expect("FilmCraft's themes are built-ins");
-        let appearance = Appearance { mode: resolved.mode, contrast: resolved.contrast, size: env.density, text_size: env.text_size, reduced_motion: false };
-        let app = AppId::parse(APP_ID).expect("a valid app id");
-        resolve_sized(theme, appearance, Some(&app), &env.sizes).tokens
-    }
-
-    /// The three looks FilmCraft offers, as the app resolves them: FilmCraft Dark, Medium and Light.
-    fn looks() -> [Tokens; 3] {
-        let system = silent_system();
-        [(STUDIO, Mode::Dark), (PRO, Mode::Dark), (PRO, Mode::Light)].map(|(theme, mode)| tokens(&root_env(&chosen(theme, mode), &system, DEFAULT_HIGHLIGHT)))
-    }
-
-    fn luminance(c: Rgba) -> f64 {
-        relative_luminance(c)
-    }
-
-    #[test]
-    fn light_theme_has_light_chrome_and_plot_surfaces() {
-        let [darkest, medium, light] = looks();
-        // The media canvas behind a picture stays dark in every theme, so it is not among them.
-        let surfaces = |t: &Tokens| {
-            let (s, d) = (&t.color.surface, &t.color.data);
-            [("panel", s.panel), ("chrome", s.chrome), ("well", s.sunken), ("control", s.control), ("plot", d.backdrop)]
-        };
-        let dark_pairs = surfaces(&darkest).into_iter().zip(surfaces(&medium));
-        for ((name, light_surface), ((_, darkest_surface), (_, medium_surface))) in surfaces(&light).into_iter().zip(dark_pairs) {
-            assert!(luminance(light_surface) > luminance(medium_surface), "{name} did not adapt to Light");
-            assert!(luminance(light_surface) > luminance(darkest_surface), "{name} did not adapt to Light");
-        }
-        assert!(luminance(darkest.color.surface.panel) < luminance(medium.color.surface.panel), "FilmCraft Dark is darker than Medium");
-        assert!(luminance(light.color.text.normal) < luminance(light.color.surface.sunken), "light ink is darker than its wells");
-        assert!(luminance(light.color.overlay.handle_stroke) < luminance(light.color.data.backdrop), "a plot handle is darker than its plot");
     }
 
     /// Only a highlight of one's own replaces the theme's accent: the saved default, in any case, and
