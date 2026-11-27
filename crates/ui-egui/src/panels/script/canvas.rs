@@ -6,6 +6,29 @@ use super::{
     json, pos2, recovery, row_layout, script_color, select_line, selected_range, selected_take_lines, shift_click, thumbnail_height, thumbnail_width,
     toggle_offscreen, truncate, vec2,
 };
+use craft::behavior::DropOperation;
+use craft::ui::runtime::drag::{self, DropMark, DropTarget, DropZone, zone_target};
+
+use crate::drag::DragPayload;
+
+struct ProjectDrop(Rect);
+
+impl DropTarget<DragPayload> for ProjectDrop {
+    type Drop = (ItemId, egui::Pos2);
+
+    fn accept(&self, payload: &DragPayload, at: egui::Pos2, _: DropOperation) -> Option<Self::Drop> {
+        let item = match payload {
+            DragPayload::Item(items) => *items.first()?,
+            DragPayload::Source(source) => source.item,
+            _ => return None,
+        };
+        Some((item, at))
+    }
+
+    fn mark(&self, _: &Self::Drop) -> DropMark {
+        DropMark::Into(self.0)
+    }
+}
 
 struct SlateHeader<'a> {
     id: u64,
@@ -148,7 +171,13 @@ pub(super) fn content(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, doc
     let empty_canvas = ui.interact(body, egui::Id::unique("script.emptyCanvas"), Sense::click());
     app.auto.add("script.emptyCanvas", empty_canvas.rect, "Clear script selection");
     let mut scroll_ui = ui.new_child(egui::UiBuilder::new().max_rect(body));
-    let project_drag = crate::panels::dragged_project_item(ui).is_some();
+    let project_drag = drag::active::<DragPayload>(ui.ctx())
+        .is_some_and(|payload| matches!(&*payload, DragPayload::Item(items) if !items.is_empty()) || matches!(&*payload, DragPayload::Source(_)));
+    let project_drop = if doc.lines.is_empty() {
+        None
+    } else {
+        zone_target::<DragPayload, _>(ui, ui.id().with("script-project-drop"), DropZone::new(ui.layer_id(), body), &ProjectDrop(body))
+    };
     let mut canvas_drop = None;
     let mut clicked_mark = None;
     let mut clicked_candle = None;
@@ -167,11 +196,12 @@ pub(super) fn content(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, doc
         let end = first_visible(&tops, viewport.max.y).saturating_add(2).min(doc.lines.len());
         // A Project drag belongs to its source widget, so ordinary widget hover is
         // suppressed. Hit-test the whole canvas, including the open take columns.
-        let project_drop_row = pointer
-            .filter(|_| project_drag && ui.rect_contains_pointer(body) && !doc.lines.is_empty())
+        let drop_pointer = project_drop.map(|(_, at)| at).or(pointer);
+        let project_drop_row = drop_pointer
+            .filter(|at| (project_drag || project_drop.is_some()) && body.contains(*at) && !doc.lines.is_empty())
             .map(|pointer| first_visible(&tops, (pointer.y - base_y).max(0.0)).min(doc.lines.len() - 1));
-        let object_drop = pointer.filter(|_| project_drop_row.is_some()).and_then(|pointer| {
-            project_object_drop_target(app, pointer, body, base_y, &slate_headers, &columns, &column_centers, &line_indices, &tops, thumb_w)
+        let object_drop = drop_pointer.filter(|_| project_drop_row.is_some()).and_then(|pointer| {
+            project_object_drop_target(app, pointer, body, base_y, &slate_headers, &columns, &column_centers, &line_indices, &tops, thumb_w, range.is_some())
         });
         if let Some((object, target)) = &object_drop {
             ui.painter().rect_stroke(target.intersect(body), 3.0, Stroke::new(2.0, t.accent), egui::StrokeKind::Inside);
@@ -180,7 +210,7 @@ pub(super) fn content(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, doc
                 ProjectDropTarget::Thumbnail { .. } => app.auto.add("script.addCandlePreview", target.intersect(body), "Add candle to this setup"),
             }
             ui.ctx().set_cursor_icon(egui::CursorIcon::Copy);
-            if released && let Some(source) = crate::panels::dragged_project_item(ui) {
+            if let Some((source, _)) = project_drop {
                 match object {
                     ProjectDropTarget::Rebind(take) => actions.push(Action::Rebind { take: *take, source: source.0 }),
                     ProjectDropTarget::Thumbnail { slate, start, end } => {
@@ -191,7 +221,6 @@ pub(super) fn content(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, doc
                         ));
                     }
                 }
-                crate::panels::clear_drag(ui);
             }
         }
         let project_drop_range = project_drop_row.filter(|_| object_drop.is_none()).map(|index| range.unwrap_or((index, index)));
@@ -205,16 +234,11 @@ pub(super) fn content(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, doc
                 app.auto.add("script.dropPreview", preview, "Drop clip on these script lines");
             }
             ui.ctx().set_cursor_icon(egui::CursorIcon::Copy);
-            if released && let Some(source) = crate::panels::dragged_project_item(ui) {
-                let x = pointer.map_or(0.0, |pointer| {
+            if let Some((source, _)) = project_drop {
+                let x = drop_pointer.map_or(0.0, |pointer| {
                     ((pointer.x - body.left() + app.ui.script.take_scroll) / body.width().max(1.0)).clamp(0.0, ScriptDocument::MAX_THUMBNAIL_X)
                 });
                 canvas_drop = Some((source, a, b, x));
-                // Selected rows anchor the new setup even when the pointer is over
-                // another row or a candle. Thumbnails own explicit setup drops.
-                if range.is_some() {
-                    crate::panels::clear_drag(ui);
-                }
             }
         }
         let drag_hover_row =
@@ -404,18 +428,13 @@ pub(super) fn content(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, doc
         app.ui.script.drag_mark = None;
         app.ui.script.drag_mark_target = None;
     }
-    if let Some((source, start, end, x)) = canvas_drop
-        && (range.is_some() || crate::panels::dragged_project_item(ui) == Some(source))
-    {
+    if let Some((source, start, end, x)) = canvas_drop {
         if let (Some(a), Some(b)) = (doc.lines.get(start), doc.lines.get(end)) {
-            // Without a row selection, explicit thumbnail and candle targets may
-            // consume the payload first. Otherwise commit the exact preview range.
             actions.push(Action::Command(
                 "script.addTake",
                 json!({"item": app.ui.script.item, "source": source.0, "startLine": a.id.0, "endLine": b.id.0, "x": x}),
             ));
         }
-        crate::panels::clear_drag(ui);
     }
 }
 
@@ -433,6 +452,7 @@ fn project_object_drop_target(
     indices: &HashMap<u64, usize>,
     tops: &[f32],
     thumb_w: f32,
+    selected_rows: bool,
 ) -> Option<(ProjectDropTarget, Rect)> {
     for header in headers.iter().rev() {
         let Some(&row_y) = tops.get(header.start_index) else { continue };
@@ -454,7 +474,9 @@ fn project_object_drop_target(
         let x = body.left() + center - app.ui.script.take_scroll;
         let rect = Rect::from_min_max(pos2(x - TAKE_W * 0.5, base_y + top), pos2(x + TAKE_W * 0.5, base_y + bottom));
         if rect.contains(pointer) {
-            return recovery::needs_rebind(app, take).then_some((ProjectDropTarget::Rebind(take.id.0), rect));
+            // Selected rows anchor the new setup, so a take that needs no rebind is no target (and ends the
+            // search); without a selection a drop on any take rebinds it.
+            return (!selected_rows || recovery::needs_rebind(app, take)).then_some((ProjectDropTarget::Rebind(take.id.0), rect));
         }
     }
     None
@@ -729,13 +751,6 @@ fn row_view(
             *clicked_candle = Some((take.id.0, line.id.0));
         }
         response.clone().context_menu(|ui| take_menu(app, ui, take, actions));
-        if response.contains_pointer()
-            && ui.input(|input| input.pointer.any_released())
-            && let Some(source) = crate::panels::dragged_project_item(ui)
-        {
-            actions.push(Action::Rebind { take: take.id.0, source: source.0 });
-            crate::panels::clear_drag(ui);
-        }
         // Draw the dragged mark on top of an existing mark at the destination row.
         // Otherwise the preview can disappear until the pointer is released.
         let dragged_here = take.marks.iter().find(|mark| {
