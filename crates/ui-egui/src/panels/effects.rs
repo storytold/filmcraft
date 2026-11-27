@@ -1,9 +1,9 @@
 //! Effects panel: searchable folders, effects, transitions, and presets.
 
 use crate::FilmcraftApp;
-use craft::behavior::{DisplayOrder, IconId, ItemSource, keyed};
+use craft::behavior::{DisplayOrder, IconId, ItemSource, SelectionChange, keyed};
 use craft::theme::variant::Tone;
-use craft::ui::contract::{Bind, CollectionEvent, ListDrag, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
+use craft::ui::contract::{Bind, CollectionEvent, LeadSource, ListDrag, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
 use craft::ui::layout_components::{Row as LayoutRow, Stack};
 use craft::ui::list::{List, ListRow, RowInk, ThumbAspect, ThumbSize};
 use craft::ui::menu::{Menu, MenuItem};
@@ -285,14 +285,22 @@ fn pick_row(app: &mut FilmcraftApp, ctx: &egui::Context, key: &RowKind, filter: 
     }
 }
 
+/// The width above which the Color Grading preset grid shows beside the tree.
+const WIDE_PANEL: f32 = 640.0;
+
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, _rect: Rect) {
     Stack::new().fill().show(ui, |ui, _| {
         TextField::search(tl!("Search effects"), Bind::bound(&mut app.ui.effects_search)).automation_key("effects.search").show(ui);
         let filter = app.ui.effects_search.trim().to_string();
-        LayoutRow::new().wrap(true).fill_width().show(ui, |ui, _| {
+        // the tree fills the panel; a wide panel shows the open Color Grading folder's grid beside it
+        if ui.available_width() > WIDE_PANEL {
+            LayoutRow::new().fill().show(ui, |ui, _| {
+                list(app, ui, &filter);
+                preset_grid(app, ui);
+            });
+        } else {
             list(app, ui, &filter);
-            preset_grid(app, ui);
-        });
+        }
     });
 }
 
@@ -331,11 +339,13 @@ fn list(app: &mut FilmcraftApp, ui: &mut egui::Ui, filter: &str) {
             item
         },
     );
+    diag_list(entries.len(), filter, out.response.rect);
     if let Some(request) = &out.menu {
         let transition = entries.iter().find(|row| row.kind == request.key).is_some_and(|row| row.transition);
         menu(app, ui, &out.response, &request.key, transition);
     }
-    // A folder toggles on one event: `Open` from its disclosure, `Picked` from its row.
+    // A folder toggles on one event: `Open` from its disclosure, and a click on its row, which either
+    // selects the row alone (`Selection`) or finds it already selected alone (`Picked`).
     for event in out.events {
         match event {
             CollectionEvent::Open(change) if filter.is_empty() => {
@@ -344,9 +354,29 @@ fn list(app: &mut FilmcraftApp, ui: &mut egui::Ui, filter: &str) {
                 }
             }
             CollectionEvent::Activate(key) => activate(app, ui.ctx(), &key),
+            CollectionEvent::Selection { change: SelectionChange::Set(keys), by: LeadSource::Pointer, .. } if keys.len() == 1 => {
+                pick_row(app, ui.ctx(), &keys[0], filter);
+            }
             CollectionEvent::Picked { key, .. } => pick_row(app, ui.ctx(), &key, filter),
             _ => {}
         }
+    }
+}
+
+/// DIAG: the list's rows and rect, twice per test thread.
+fn diag_list(rows: usize, filter: &str, rect: Rect) {
+    thread_local! {
+        static SHOWN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+    let count = SHOWN.with(|shown| {
+        let n = shown.get() + 1;
+        shown.set(n);
+        n
+    });
+    if count == 6 || count == 40 {
+        let thread = std::thread::current();
+        let test = thread.name().unwrap_or("?").rsplit("::").next().unwrap_or("?").to_owned();
+        eprintln!("DIAG {test}: effects list pass {count}: {rows} rows, filter {filter:?}, rect {rect:?}");
     }
 }
 
@@ -429,7 +459,8 @@ mod tests {
         let shows = |app: &mut FilmcraftApp, query: &str| {
             app.ui.effects_search = query.to_string();
             for _ in 0..3 {
-                let _ = ctx.run_ui(egui::RawInput::default(), |ui| show(app, ui, rect));
+                // the preset thumbnails' uploads have no renderer here
+                ctx.run_ui(egui::RawInput::default(), |ui| show(app, ui, rect)).textures_delta.clear();
             }
             host.access_tree_view(egui::ViewportId::ROOT).is_some_and(|tree| !tree.find_key("effects.item.lumetri").is_empty())
         };

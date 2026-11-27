@@ -155,9 +155,64 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     })
     .sizing(Sizing::Fill)
     .automation_key("effectControls.dropTarget")
-    .show_at(ui, rect, |ui, _| show_body(app, ui, rect, &clips));
+    .show(ui, |ui, _| show_body(app, ui, rect, &clips));
+    diag_access_tree(ui.ctx(), shown.output.response.rect);
     if let Some(crate::drag::DragPayload::Effect(effect)) = shown.output.dropped {
         drop_effect(app, &effect, &clips);
+    }
+}
+
+/// DIAG: the last frame's access-tree path above Effect Controls' nodes, once per test thread.
+fn diag_access_tree(ctx: &egui::Context, drop_rect: Rect) {
+    thread_local! {
+        static SHOWN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+    let count = SHOWN.with(|shown| {
+        let n = shown.get() + 1;
+        shown.set(n);
+        n
+    });
+    if count != 12 {
+        return;
+    }
+    let thread = std::thread::current();
+    let test = thread.name().unwrap_or("?").rsplit("::").next().unwrap_or("?").to_owned();
+    let host = craft::ui::runtime::windows::WindowHost::of(ctx);
+    let Some(tree) = host.access_tree_view(egui::ViewportId::ROOT) else {
+        eprintln!("DIAG {test}: no access tree; drop rect {drop_rect:?}");
+        return;
+    };
+    let update = tree.update();
+    let mut parents = std::collections::HashMap::new();
+    for (id, node) in &update.nodes {
+        for child in node.children() {
+            parents.insert(*child, *id);
+        }
+    }
+    let keys: Vec<&str> = update.nodes.iter().filter_map(|(_, node)| node.author_id()).filter(|key| key.starts_with("effectControls.")).take(8).collect();
+    eprintln!("DIAG {test}: drop rect {drop_rect:?}; raw effectControls keys {keys:?}; reported {}", tree.find_key("effectControls.ruler").len());
+    for wanted in ["effectControls.ruler", "effectControls.dropTarget", "properties.motion.scale"] {
+        let Some((start, _)) = update.nodes.iter().find(|(_, node)| node.author_id().is_some_and(|key| key.starts_with(wanted))) else {
+            eprintln!("DIAG {test}: no raw node keyed {wanted}");
+            continue;
+        };
+        let mut at = Some(*start);
+        let mut path = Vec::new();
+        while let Some(id) = at {
+            if let Some((_, node)) = update.nodes.iter().find(|(node_id, _)| *node_id == id) {
+                path.push(format!(
+                    "{:?}{}{}",
+                    node.role(),
+                    if node.is_hidden() { "[HIDDEN]" } else { "" },
+                    node.author_id().map(|key| format!("({key})")).unwrap_or_default()
+                ));
+            }
+            at = parents.get(&id).copied();
+            if path.len() > 40 {
+                break;
+            }
+        }
+        eprintln!("DIAG {test}: {wanted} up: {}", path.join(" < "));
     }
 }
 
@@ -351,6 +406,8 @@ mod lane_tests {
     fn a_clip_without_a_duration_still_draws() {
         use egui_kittest::kittest::Queryable as _;
 
+        // the headless fonts cover English only; another test may have left another language on
+        let _english = crate::i18n::English::hold();
         let mut session = filmcraft_engine::Session::default();
         session.execute("file.openDemoProject", json!({})).unwrap();
         let clip = session.active_sequence().unwrap().video_tracks[0].items[0].id;

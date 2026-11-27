@@ -85,7 +85,15 @@ fn apply_one(app: &mut FilmcraftApp, ctx: &egui::Context, edit: &TimelineEdit) {
                 app.ui.timeline.split = *share;
             }
         }
-        TimelineEdit::Select { change, unlinked, .. } => select(app, change, *unlinked),
+        TimelineEdit::Select { change, unlinked, .. } => {
+            let thread = std::thread::current();
+            if let Some(test) =
+                thread.name().and_then(|name| name.rsplit("::").next()).filter(|test| *test == "click_selects_a_transition_and_delete_removes_it")
+            {
+                eprintln!("DIAG {test}: clip Select {change:?}");
+            }
+            select(app, change, *unlinked)
+        }
         TimelineEdit::ContextMenu { .. } | TimelineEdit::RulerMenu { .. } | TimelineEdit::MarkerMenu { .. } => super::menus::request(app, edit),
         TimelineEdit::OpenClip(clip) => open_clip(app, *clip),
         TimelineEdit::MasterVolume(event) => master_volume(app, event),
@@ -96,7 +104,15 @@ fn apply_one(app: &mut FilmcraftApp, ctx: &egui::Context, edit: &TimelineEdit) {
         },
         TimelineEdit::Drop(drop) => super::drops::apply(app, ctx, drop),
         TimelineEdit::Transition(event) => transition(app, event),
-        TimelineEdit::SelectTransitions(change) => match change {
+        TimelineEdit::SelectTransitions(change) => match {
+            let thread = std::thread::current();
+            if let Some(test) =
+                thread.name().and_then(|name| name.rsplit("::").next()).filter(|test| *test == "click_selects_a_transition_and_delete_removes_it")
+            {
+                eprintln!("DIAG {test}: SelectTransitions {change:?}");
+            }
+            change
+        } {
             SelectionChange::Set(ids) => exec(app, "timeline.select", json!({"transitions": ids})),
             SelectionChange::Toggle(id) => exec(app, "timeline.select", json!({"transitions": [id], "toggle": true})),
             SelectionChange::Clear => exec(app, "timeline.select", json!({"transitions": []})),
@@ -464,8 +480,9 @@ fn line(app: &mut FilmcraftApp, owner: LineOwner, event: &EditEvent<ValueLineEdi
         }
         _ => return,
     };
-    // carried: `ValueLineEdit: Serialize` (a framework row carried to the next framework batch), which `value_edit::run` (sh.A6) needs: the line's command does not run until it lands
-    let _ = (command, params, key);
+    if let Err(error) = crate::value_edit::run(app, event, command, params, &key) {
+        app.ui.status = error;
+    }
 }
 
 /// `base` with the fields of `more` added.
