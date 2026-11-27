@@ -5,7 +5,7 @@ use craft::timeline::ui::{MarkerDialog, MarkerDialogAction, MarkerDraft, MarkerF
 use craft::timeline::{MarkerId, TimeFormat};
 use craft::ui::dialog::{DialogId, DialogResult};
 use craft::ui::runtime::env::Label as UiLabel;
-use filmcraft_project::{HexColor, Label, Marker, MarkerKind};
+use filmcraft_project::{HexColor, Marker, MarkerKind};
 use filmcraft_time::Tick;
 use serde_json::json;
 use std::sync::Arc;
@@ -96,17 +96,7 @@ fn kind_from_dialog(kind: DialogKind) -> MarkerKind {
     }
 }
 
-// PLAN: assumed `labels::marker_color(Label) -> MarkerColor` beside `labels::rgba` (project-w4); no contract row names it
-/// The dialog's marker colour of `label`: its index in `Label::ALL`.
-fn marker_color(label: Label) -> craft::timeline::MarkerColor {
-    craft::timeline::MarkerColor(Label::ALL.iter().position(|l| *l == label).and_then(|i| u8::try_from(i).ok()).unwrap_or(0))
-}
-
-// PLAN: assumed `labels::label_of(MarkerColor) -> Option<Label>` beside `labels::rgba` (project-w4); no contract row names it
-/// The label at `color`'s index in `Label::ALL`, `None` past its end.
-fn label_of(color: craft::timeline::MarkerColor) -> Option<Label> {
-    Label::ALL.get(usize::from(color.0)).copied()
-}
+use super::labels::{label_of, marker_color};
 
 fn draft_of(marker: &Marker) -> MarkerDraft {
     // `MarkerDraft` is `#[non_exhaustive]`, so it is built from its default.

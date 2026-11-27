@@ -1,20 +1,30 @@
 //! Label colours as the Project panel and the Timeline show them.
 
-#![allow(dead_code)] // P3(project-w3): pj.A1, no reader yet
-
-use craft_theme::color::Srgba;
+use craft::theme::color::Srgba;
 use filmcraft_engine::settings::LabelPrefs;
 use filmcraft_project::{HexColor, Label};
 
 /// The colour of `label`, or of `custom` when it overrides the label's own.
 pub(crate) fn rgba(labels: &LabelPrefs, label: Label, custom: Option<HexColor>) -> Srgba {
-    // owed by project-w4: pj.A1, neutral until project-w4 writes it (the label's or the custom colour, opaque)
     let [r, g, b] = custom.map_or_else(|| labels.rgb(label), |c| c.0);
     Srgba::rgb(f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0)
 }
 
-/// The name of `label` (`custom` marks a custom colour) as a translated label.
-pub(crate) fn name(labels: &LabelPrefs, label: Label, custom: Option<HexColor>) -> craft_ui::runtime::env::Label {
-    let _ = (labels, label, custom);
-    todo!("pj.A1")
+/// The framework's marker colour of `label`: its index in `Label::ALL`.
+pub(crate) fn marker_color(label: Label) -> craft::timeline::MarkerColor {
+    craft::timeline::MarkerColor(Label::ALL.iter().position(|l| *l == label).and_then(|i| u8::try_from(i).ok()).unwrap_or(0))
+}
+
+/// The label at `color`'s index in `Label::ALL`, `None` past its end.
+pub(crate) fn label_of(color: craft::timeline::MarkerColor) -> Option<Label> {
+    Label::ALL.get(usize::from(color.0)).copied()
+}
+
+/// The name of `label`, translated, or the hex code of `custom` when a custom colour overrides it,
+/// as production's Label column shows it (a code is not a word, so it is not translated).
+pub(crate) fn name(labels: &LabelPrefs, label: Label, custom: Option<HexColor>) -> craft::ui::runtime::env::Label {
+    match custom {
+        Some(color) => color.hex().into(),
+        None => crate::i18n::I18N.t(crate::i18n::lang(), &labels.name(label)).to_owned().into(),
+    }
 }

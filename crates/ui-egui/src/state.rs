@@ -465,7 +465,7 @@ pub struct UiState {
     #[serde(default)]
     pub edit_cameras: Option<EditCamerasDraft>,
     /// Expanded bins in the project list view.
-    // owed by dialogs-w5, project-w4: UiState::expanded_bins; remove when its readers migrate
+    // owed by dialogs-w5: UiState::expanded_bins; remove when its readers migrate
     pub expanded_bins: Vec<u64>,
     /// Link Media dialog (open when Some).
     // owed by dialogs-w7: UiState::link_media; remove when its readers migrate
@@ -486,7 +486,7 @@ pub struct UiState {
     // owed by dialogs-w7: UiState::project_manager; remove when its readers migrate
     #[serde(default)]
     pub project_manager: Option<ProjectManagerDraft>,
-    // owed by dialogs-w5, project-w4: UiState::project_search; remove when its readers migrate
+    // owed by dialogs-w5: UiState::project_search; remove when its readers migrate
     pub project_search: String,
     /// Effect presets: the preset being renamed / the Save Preset dialog (open when Some).
     // owed by effects-w13: UiState::save_preset; remove when its readers migrate

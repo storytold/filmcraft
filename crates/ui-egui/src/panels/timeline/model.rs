@@ -15,11 +15,7 @@ use crate::FilmcraftApp;
 use crate::panels::labels;
 use crate::panels::voiceover::{self, TrackActionData};
 
-// PLAN: assumed `labels::marker_color(Label) -> MarkerColor` beside `labels::rgba` (project-w4); no contract row names it
-/// The framework's marker colour of `label`: its index in `Label::ALL`.
-fn marker_color(label: filmcraft_project::Label) -> ct::MarkerColor {
-    ct::MarkerColor(filmcraft_project::Label::ALL.iter().position(|l| *l == label).and_then(|i| u8::try_from(i).ok()).unwrap_or(0))
-}
+use crate::panels::labels::marker_color;
 
 /// The track action of an audio track's header that opens its keyframes menu.
 pub(super) const KEYFRAMES: ct::ActionId = ct::ActionId::new("keyframes");

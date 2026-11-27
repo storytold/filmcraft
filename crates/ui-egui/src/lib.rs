@@ -72,7 +72,7 @@ pub mod framework;
 pub mod graphics_notice;
 pub mod header;
 pub mod i18n;
-// owed by audio-w7, audio-w8, audio-w10, audio-w11, dialogs-w3, dialogs-w5, effects-w9, effects-w12, effects-w13, effects-w14, export-w4, graphics-w4, monitors-w10, monitors-w12, monitors-w15, monitors-w16, panels-w7, panels-w9, project-w4, project-w7, project-w8, widgets-w5: crate::icons; remove when its readers migrate
+// owed by audio-w7, audio-w8, audio-w10, audio-w11, dialogs-w3, dialogs-w5, effects-w9, effects-w12, effects-w13, effects-w14, export-w4, graphics-w4, monitors-w10, monitors-w12, monitors-w15, monitors-w16, panels-w7, panels-w9, project-w7, project-w8, widgets-w5: crate::icons; remove when its readers migrate
 pub mod icons;
 // owed by graphics-w5: crate::ime_composer (panels/graphics/ime.rs, text_edit.rs); remove when its readers migrate
 pub mod ime_composer;
@@ -97,7 +97,7 @@ pub mod sequence_tabs;
 mod shuttle;
 pub mod source_playback;
 pub mod state;
-// owed by audio-w7, audio-w8, audio-w9, audio-w10, audio-w11, dialogs-w3, dialogs-w5, dialogs-w7, effects-w9, effects-w12, effects-w13, effects-w14, effects-w15, export-w3, graphics-w2, graphics-w3, graphics-w4, monitors-w10, monitors-w11, monitors-w14, monitors-w15, monitors-w16, panels-w7, panels-w9, project-w4, project-w7, project-w8, widgets-w5: crate::theme; remove when its readers migrate
+// owed by audio-w7, audio-w8, audio-w9, audio-w10, audio-w11, dialogs-w3, dialogs-w5, dialogs-w7, effects-w9, effects-w12, effects-w13, effects-w14, effects-w15, export-w3, graphics-w2, graphics-w3, graphics-w4, monitors-w10, monitors-w11, monitors-w14, monitors-w15, monitors-w16, panels-w7, panels-w9, project-w7, project-w8, widgets-w5: crate::theme; remove when its readers migrate
 pub mod theme;
 pub mod updates_ui;
 mod value_edit;
@@ -292,13 +292,13 @@ pub struct FilmcraftApp {
     pub(crate) command_states: craft::ui::contract::Tracked<craft::ui::runtime::commands::CommandStates>,
     pub(crate) template_watch: craft::platform::watch::FileWatch<()>,
     pub ui: UiState,
-    // owed by audio-w7, audio-w8, audio-w9, audio-w10, audio-w11, dialogs-w3, dialogs-w5, dialogs-w7, dialogs-w9, effects-w9, effects-w12, effects-w13, effects-w14, effects-w15, export-w3, export-w4, export-w5, export-w6, graphics-w2, graphics-w3, graphics-w4, monitors-w10, monitors-w11, monitors-w12, monitors-w13, monitors-w14, monitors-w15, monitors-w16, panels-w7, panels-w9, project-w4, project-w7, project-w8: app.tokens; remove when its readers migrate
+    // owed by audio-w7, audio-w8, audio-w9, audio-w10, audio-w11, dialogs-w3, dialogs-w5, dialogs-w7, dialogs-w9, effects-w9, effects-w12, effects-w13, effects-w14, effects-w15, export-w3, export-w4, export-w5, export-w6, graphics-w2, graphics-w3, graphics-w4, monitors-w10, monitors-w11, monitors-w12, monitors-w13, monitors-w14, monitors-w15, monitors-w16, panels-w7, panels-w9, project-w7, project-w8: app.tokens; remove when its readers migrate
     pub tokens: crate::theme::Tokens,
     // owed by platform-w7, platform-w9, platform-w10, dialogs-w4, dialogs-w5, dialogs-w8, export-w5, export-w6, export-w7, effects-w14, dialogs-w9, dialogs-w10: app.hooks; remove when its readers migrate
     pub hooks: HostHooks,
     // owed by dialogs-w3: app.file_dialogs; remove when its readers migrate
     pub file_dialogs: panels::file_dialogs::FileDialogState,
-    // owed by audio-w7, audio-w8, audio-w9, audio-w10, audio-w11, dialogs-w3, dialogs-w4, dialogs-w5, dialogs-w7, dialogs-w8, dialogs-w9, effects-w9, effects-w12, effects-w13, effects-w14, effects-w15, export-w3, export-w6, graphics-w2, graphics-w3, graphics-w4, monitors-w10, monitors-w11, monitors-w12, monitors-w13, monitors-w14, monitors-w15, monitors-w16, panels-w7, panels-w9, project-w4, project-w6, project-w7, project-w8 (and the unowned notices.rs): app.auto; remove when its readers migrate
+    // owed by audio-w7, audio-w8, audio-w9, audio-w10, audio-w11, dialogs-w3, dialogs-w4, dialogs-w5, dialogs-w7, dialogs-w8, dialogs-w9, effects-w9, effects-w12, effects-w13, effects-w14, effects-w15, export-w3, export-w6, graphics-w2, graphics-w3, graphics-w4, monitors-w10, monitors-w11, monitors-w12, monitors-w13, monitors-w14, monitors-w15, monitors-w16, panels-w7, panels-w9, project-w6, project-w7, project-w8 (and the unowned notices.rs): app.auto; remove when its readers migrate
     pub auto: automation::Registry,
     /// Bumped when the custom text edit target is (re)created, a sequence/document context
     /// changes, or a control request replaces `gfxEdit`. It is the replacement epoch of the

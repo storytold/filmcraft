@@ -21,7 +21,6 @@ use craft::ui::patterns::dock::DockArea;
 use craft::ui::runtime::windows::ResizeEdge;
 use craft::ui::tabs::DocumentTabsEvent;
 use egui::{Rect, Sense};
-use filmcraft_project::BinId;
 use serde_json::{Value, json};
 
 use crate::dock::{self, LayoutExt as _, PanelKind};
@@ -317,7 +316,7 @@ impl FilmcraftApp {
             .dock
             .panels()
             .into_iter()
-            .filter(|panel| matches!(panel, PanelKind::Bin(n) if self.session.project.root.find_bin(BinId(u64::from(*n))).is_none()))
+            .filter(|panel| matches!(panel, PanelKind::Bin(n) if panels::project::bin_panel_gone(self, *n)))
             .copied()
             .collect();
         for panel in gone {

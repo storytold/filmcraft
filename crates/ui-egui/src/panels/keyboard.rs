@@ -45,11 +45,11 @@ pub struct KeysState {
     /// Track heights before Expand / Minimize All Tracks (pressing again restores them).
     pub saved_heights: Option<[f32; 2]>,
     /// Icon view columns in the last frame (Move Selection Up / Down step).
-    // owed by project-w4: KeysState::icon_columns (panels/project_views.rs); remove when its readers migrate
+    // owed by shell-w14: KeysState::icon_columns (no writer since the Project panel's views moved to MediaBin); remove with the Move / Extend ids
     pub icon_columns: usize,
 }
 
-// owed by project-w4: KeysState::icon_columns starts at one column; remove when its readers migrate
+// owed by shell-w14: KeysState::icon_columns starts at one column; remove with the Move / Extend ids
 impl Default for KeysState {
     fn default() -> Self {
         Self { maximized: None, saved_heights: None, icon_columns: 1 }
@@ -92,7 +92,10 @@ pub const COMMANDS: &[UiCommand] = &[
     uic!("timeline.prevScreen", "Show Previous Screen", [], None),
     uic!("projectPanel.viewList", "List", [], None),
     uic!("projectPanel.viewIcon", "Icon", [], None),
+    uic!("projectPanel.viewFreeform", "Freeform", [], None),
     uic!("projectPanel.toggleView", "Toggle View", [], None),
+    uic!("projectPanel.forItems", "Run on Items", [], None),
+    uic!("projectPanel.sequenceSettings", "Sequence Settings…", [], None),
     uic!("projectPanel.hoverScrub", "Hover Scrub", [], None),
     uic!("projectPanel.markIn", "Mark In (Hover Scrub)", [], None),
     uic!("projectPanel.markOut", "Mark Out (Hover Scrub)", [], None),

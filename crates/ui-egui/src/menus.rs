@@ -1184,38 +1184,12 @@ pub fn external_commands() -> Vec<filmcraft_engine::shortcuts::CommandInfo> {
     v
 }
 
-/// The user's colour for label `l` (Preferences ▸ Labels), else the built-in one.
-// owed by project-w4: menus::label_choice (with label_color); remove when its readers migrate
-pub fn label_color(labels: &filmcraft_engine::settings::LabelPrefs, l: filmcraft_project::Label) -> egui::Color32 {
-    let [r, g, b] = labels.rgb(l);
-    egui::Color32::from_rgb(r, g, b)
-}
-
 /// The left gutter of a menu row that can carry a checkmark or a label swatch: the label is pushed
 /// right by these spaces and the mark is painted in the room they leave, centred 10 points from the
 /// row's left edge. The two agree at the default font and size; one constant keeps every gutter
 /// (menu bar, right-click menus) the same width.
-// owed by effects-w9, project-w4: the menu gutter of menus::checked_entry and menus::label_choice; remove when its readers migrate
+// owed by effects-w9: the menu gutter of menus::checked_entry; remove when its readers migrate
 const GUTTER: &str = "      ";
-
-/// A label choice in a right-click Label menu (Project panel items, Timeline clips; #786), drawn
-/// as Edit ▸ Label draws it: the user's name for the label with a swatch of its colour in the
-/// left gutter. Registered for automation as `<prefix>.<Label>` (the label's built-in name).
-// owed by project-w4: menus::label_choice; remove when its readers migrate
-pub fn label_choice(
-    ui: &mut egui::Ui,
-    auto: &mut crate::automation::Registry,
-    labels: &filmcraft_engine::settings::LabelPrefs,
-    l: filmcraft_project::Label,
-    prefix: &str,
-) -> egui::Response {
-    let name = labels.name(l);
-    let text = crate::i18n::t(&name);
-    let r = ui.button(format!("{GUTTER}{text}"));
-    auto.add(&format!("{prefix}.{}", l.name()), r.rect, text);
-    paint_swatch(ui, r.rect, label_color(labels, l));
-    r
-}
 
 /// A checkmark in the left gutter of the menu row `row`.
 // owed by effects-w9: menus::checked_entry; remove when its readers migrate
@@ -1224,14 +1198,6 @@ fn paint_check(ui: &egui::Ui, row: egui::Rect) {
     let st = egui::Stroke::new(1.5, ui.visuals().text_color());
     ui.painter().line_segment([c + egui::vec2(-4.0, 0.0), c + egui::vec2(-1.0, 3.0)], st);
     ui.painter().line_segment([c + egui::vec2(-1.0, 3.0), c + egui::vec2(4.5, -3.5)], st);
-}
-
-/// A label swatch in the left gutter of the menu row `row`.
-// owed by project-w4: menus::label_choice; remove when its readers migrate
-fn paint_swatch(ui: &egui::Ui, row: egui::Rect, color: egui::Color32) {
-    let rect = egui::Rect::from_center_size(row.left_center() + egui::vec2(10.0, 0.0), egui::vec2(12.0, 12.0));
-    ui.painter().rect_filled(rect, 2.0, color);
-    ui.painter().rect_stroke(rect, 2.0, egui::Stroke::new(1.0, ui.visuals().widgets.inactive.bg_stroke.color), egui::StrokeKind::Inside);
 }
 
 /// A row of a right-click menu with the menu bar's checkmark gutter, so it lines up with the

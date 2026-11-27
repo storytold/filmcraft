@@ -33,12 +33,10 @@ craft = { workspace = true, features = [
     # PLAN: assumed: pj.A2's `ProjectPanelUi::main` is a craft-browse `BinState` (project-w4); no sheet adds the feature
     "browse",
 ] }
-# owed by audio-w7, audio-w9, audio-w12, dialogs-w3, effects-w14, export-w5, graphics-w4, monitors-w10, panels-w9, project-w4, project-w6, project-w7 (and the restored theme.rs, rtl.rs): direct `craft_ui::` paths; remove when its readers migrate
+# owed by audio-w7, audio-w9, audio-w12, dialogs-w3, effects-w14, export-w5, graphics-w4, monitors-w10, panels-w9, project-w6, project-w7 (and the restored theme.rs, rtl.rs): direct `craft_ui::` paths; remove when its readers migrate
 craft-ui = { workspace = true }
 # owed by effects-w9, export-w3, audio-w13, dialogs-w11, project-w9: direct `craft_behavior::` paths; remove when its readers migrate
 craft-behavior = { workspace = true }
-# owed by project-w4: direct `craft_theme::` paths (panels/labels.rs); remove when its readers migrate
-craft-theme = { workspace = true }
 filmcraft-time = { workspace = true }
 filmcraft-geom = { workspace = true }
 filmcraft-color = { workspace = true }

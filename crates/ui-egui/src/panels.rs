@@ -112,12 +112,10 @@ impl SteadyTexts {
     }
 }
 
-// owed by effects-w9, effects-w13, graphics-w2, monitors-w11, monitors-w12, project-w4, project-w7: panels::DragPayload (the old drag slot); remove when its readers migrate
+// owed by effects-w9, effects-w13, graphics-w2, monitors-w11, monitors-w12, project-w7: panels::DragPayload (the old drag slot); remove when its readers migrate
 #[derive(Clone, Debug)]
 enum DragPayload {
     Item(filmcraft_project::ItemId),
-    /// A bin (by id) dragged in the Project panel.
-    Bin(u64),
     Source(source_drag::SourceDrag),
     Effect(String),
     /// A graphics template (id, name) from Essential Graphics ▸ Browse.
@@ -125,7 +123,7 @@ enum DragPayload {
 }
 
 /// Single egui temp slot holding the active drag payload: a project item or bin, a source, an effect or a graphics template.
-// owed by effects-w9, effects-w13, graphics-w2, monitors-w11, monitors-w12, project-w4, project-w7: panels::payload_id (the old drag slot); remove when its readers migrate
+// owed by effects-w9, effects-w13, graphics-w2, monitors-w11, monitors-w12, project-w7: panels::payload_id (the old drag slot); remove when its readers migrate
 fn payload_id() -> egui::Id {
     egui::Id::unique("filmcraft-drag-payload")
 }
@@ -141,20 +139,9 @@ pub fn dragged_source(ui: &egui::Ui) -> Option<source_drag::SourceDrag> {
         _ => None,
     }
 }
-// owed by project-w4, project-w7: panels::start_drag_item (the old drag slot); remove when its readers migrate
+// owed by project-w7: panels::start_drag_item (the old drag slot); remove when its readers migrate
 pub fn start_drag_item(ui: &egui::Ui, item: filmcraft_project::ItemId) {
     ui.ctx().data_mut(|d| d.insert_temp(payload_id(), Some(DragPayloadBox(DragPayload::Item(item)))));
-}
-// owed by project-w4: panels::start_drag_bin (the old drag slot); remove when its readers migrate
-pub fn start_drag_bin(ui: &egui::Ui, bin: u64) {
-    ui.ctx().data_mut(|d| d.insert_temp(payload_id(), Some(DragPayloadBox(DragPayload::Bin(bin)))));
-}
-// owed by project-w4: panels::dragged_bin (the old drag slot); remove when its readers migrate
-pub fn dragged_bin(ui: &egui::Ui) -> Option<u64> {
-    match payload(ui) {
-        Some(DragPayload::Bin(b)) => Some(b),
-        _ => None,
-    }
 }
 // owed by graphics-w2: panels::start_drag_template (the old drag slot); remove when its readers migrate
 pub fn start_drag_template(ui: &egui::Ui, id: &str, name: &str) {
@@ -180,38 +167,21 @@ pub const LUMETRI_PRESET_PREFIX: &str = "lumetri:";
 pub fn start_drag_lumetri_preset(ui: &egui::Ui, name: &str) {
     start_drag_effect(ui, &format!("{LUMETRI_PRESET_PREFIX}{name}"));
 }
-// owed by effects-w9, effects-w13, graphics-w2, monitors-w11, monitors-w12, project-w4, project-w7: panels::DragPayloadBox (the old drag slot); remove when its readers migrate
+// owed by effects-w9, effects-w13, graphics-w2, monitors-w11, monitors-w12, project-w7: panels::DragPayloadBox (the old drag slot); remove when its readers migrate
 #[derive(Clone, Debug)]
 struct DragPayloadBox(DragPayload);
 
-// owed by effects-w9, monitors-w11, project-w4, project-w7: panels::payload (the old drag slot); remove when its readers migrate
+// owed by effects-w9, monitors-w11, project-w7: panels::payload (the old drag slot); remove when its readers migrate
 fn payload(ui: &egui::Ui) -> Option<DragPayload> {
     ui.ctx().data(|d| d.get_temp::<Option<DragPayloadBox>>(payload_id())).flatten().map(|b| b.0)
 }
-// owed by project-w4, project-w7: panels::dragged_project_item (the old drag slot); remove when its readers migrate
+// owed by project-w7: panels::dragged_project_item (the old drag slot); remove when its readers migrate
 pub fn dragged_project_item(ui: &egui::Ui) -> Option<filmcraft_project::ItemId> {
     match payload(ui) {
         Some(DragPayload::Item(i)) => Some(i),
         Some(DragPayload::Source(s)) => Some(s.item),
         _ => None,
     }
-}
-/// An item dragged from the Project panel (or the Media Browser), but not a Source Monitor drag,
-/// whose In/Out range and video/audio choice only a timeline drop keeps.
-// owed by project-w4: panels::dragged_panel_item (the old drag slot); remove when its readers migrate
-pub fn dragged_panel_item(ui: &egui::Ui) -> Option<filmcraft_project::ItemId> {
-    match payload(ui) {
-        Some(DragPayload::Item(i)) => Some(i),
-        _ => None,
-    }
-}
-/// The items a drag from the Project panel carries: the whole selection when the dragged item is
-/// one of several selected, otherwise just the dragged item.
-// owed by project-w4: panels::dragged_selection (the old drag slot); remove when its readers migrate
-pub fn dragged_selection(app: &FilmcraftApp, item: filmcraft_project::ItemId) -> Vec<filmcraft_project::ItemId> {
-    let sel = &app.session.state.project_selection;
-    // the selection can hold bins beside items (one id space): only items can be placed
-    if sel.len() > 1 && sel.contains(&item) { sel.iter().copied().filter(|i| app.session.project.item(*i).is_some()).collect() } else { vec![item] }
 }
 // owed by effects-w9: panels::dragged_effect (the old drag slot); remove when its readers migrate
 pub fn dragged_effect(ui: &egui::Ui) -> Option<String> {
@@ -220,27 +190,19 @@ pub fn dragged_effect(ui: &egui::Ui) -> Option<String> {
         _ => None,
     }
 }
-// owed by effects-w9, project-w4: panels::clear_drag (the old drag slot); remove when its readers migrate
+// owed by effects-w9: panels::clear_drag (the old drag slot); remove when its readers migrate
 pub fn clear_drag(ui: &egui::Ui) {
     ui.ctx().data_mut(|d| d.insert_temp::<Option<DragPayloadBox>>(payload_id(), None));
 }
 
 /// Temp-store key marking a cancelled drag until the button is released, so it cannot restart immediately.
-// owed by project-w4, project-w7: panels::cancelled_id (the old drag slot); remove when its readers migrate
+// owed by project-w7: panels::cancelled_id (the old drag slot); remove when its readers migrate
 fn cancelled_id() -> egui::Id {
     egui::Id::unique("filmcraft-drag-cancelled")
 }
 
-/// Abandon the drag in progress (Escape, #580): nothing is dropped, and nothing restarts it until
-/// the button comes up.
-// owed by project-w4: panels::cancel_drag (the old drag slot); remove when its readers migrate
-pub fn cancel_drag(ui: &egui::Ui) {
-    clear_drag(ui);
-    ui.ctx().data_mut(|d| d.insert_temp(cancelled_id(), true));
-}
-
 /// Whether the press in progress had its drag cancelled with Escape.
-// owed by project-w4, project-w7: panels::drag_cancelled (the old drag slot); remove when its readers migrate
+// owed by project-w7: panels::drag_cancelled (the old drag slot); remove when its readers migrate
 pub fn drag_cancelled(ui: &egui::Ui) -> bool {
     ui.ctx().data(|d| d.get_temp::<bool>(cancelled_id())).unwrap_or(false)
 }

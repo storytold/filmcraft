@@ -330,7 +330,7 @@ pub fn set_current(lang: Language) {
 }
 
 /// Translate an English UI string into the current language (the `tl!` macro, for literals).
-// owed by audio-w7, audio-w8, audio-w9, audio-w10, audio-w11, dialogs-w3, dialogs-w4, dialogs-w5, dialogs-w7, dialogs-w8, dialogs-w9, effects-w9, effects-w12, effects-w13, effects-w14, effects-w15, export-w3, export-w4, export-w5, export-w6, graphics-w2, graphics-w3, graphics-w4, graphics-w5, monitors-w10, monitors-w11, monitors-w12, monitors-w14, monitors-w15, monitors-w16, panels-w7, panels-w9, platform-w7, project-w4, project-w6, project-w7, project-w8, widgets-w5, widgets-w6: i18n::t; remove when its readers migrate
+// owed by audio-w7, audio-w8, audio-w9, audio-w10, audio-w11, dialogs-w3, dialogs-w4, dialogs-w5, dialogs-w7, dialogs-w8, dialogs-w9, effects-w9, effects-w12, effects-w13, effects-w14, effects-w15, export-w3, export-w4, export-w5, export-w6, graphics-w2, graphics-w3, graphics-w4, graphics-w5, monitors-w10, monitors-w11, monitors-w12, monitors-w14, monitors-w15, monitors-w16, panels-w7, panels-w9, platform-w7, project-w6, project-w7, project-w8, widgets-w5, widgets-w6: i18n::t; remove when its readers migrate
 pub fn t(text: &str) -> &str {
     I18N.t(lang(), text)
 }
