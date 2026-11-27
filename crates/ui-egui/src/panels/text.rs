@@ -18,6 +18,41 @@ use crate::theme::Tokens;
 
 const TABS: [&str; 3] = ["Transcript", "Captions", "Graphics"];
 
+pub(crate) fn select_all_transcript(app: &mut FilmcraftApp) -> bool {
+    let len = app.transcript_cache.content(&app.session).words.len();
+    if len == 0 {
+        return false;
+    }
+    app.ui.transcript_sel = Some((0, len - 1));
+    true
+}
+
+pub(crate) fn clear_transcript_label_selection(ctx: &egui::Context) {
+    let _ = ctx.with_plugin(|state: &mut egui::text_selection::LabelSelectionState| state.clear_selection());
+}
+
+pub(crate) fn selected_transcript_text(app: &mut FilmcraftApp) -> Option<String> {
+    let content = app.transcript_cache.content(&app.session);
+    let (a, b) = app.ui.transcript_sel?;
+    let start = a.min(b);
+    let end = a.max(b);
+    if end >= content.words.len() {
+        return None;
+    }
+    let mut text = String::new();
+    for i in start..=end {
+        if i > start {
+            if content.paragraphs.iter().any(|paragraph| paragraph.start == i) {
+                text.push('\n');
+            } else {
+                text.push(' ');
+            }
+        }
+        text.push_str(&content.words[i].text);
+    }
+    Some(text)
+}
+
 /// The width a tab label needs: 7 px per character, which the strip was laid out with for Latin
 /// text, or the label as drawn if that is wider (Japanese glyphs are about twice as wide, and a
 /// per-character estimate alone let a label run into the next tab). Measured in the semibold the
@@ -391,6 +426,7 @@ fn graphics(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     // list
     let list = Rect::from_min_max(pos2(rect.min.x + 6.0, bar.max.y + 8.0), pos2(rect.max.x - 6.0, rect.max.y - 4.0));
     ui.painter().rect_filled(list, 3.0, t.app_bg);
+    app.auto.add("text.transcript.body", list, "Transcript");
     let sel_clips = app.session.state.selection.clone();
     let sel_layers = app.session.state.graphic_layers.clone();
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list.shrink(4.0)).id_salt("graphics-text-list"));
@@ -638,6 +674,32 @@ fn transcript(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     // ---- paragraphs of words
     let list = Rect::from_min_max(pos2(rect.min.x + 6.0, bar.max.y + 8.0), pos2(rect.max.x - 6.0, rect.max.y - 4.0));
     ui.painter().rect_filled(list, 3.0, t.app_bg);
+    let menu_resp = ui.interact(list, egui::Id::unique("text-transcript-context"), Sense::click());
+    if ui.rect_contains_pointer(list) && ui.input(|input| input.pointer.primary_clicked() || input.pointer.secondary_clicked()) {
+        app.ui.focused = crate::dock::PanelKind::Text;
+    }
+    let mut menu = egui::Popup::context_menu(&menu_resp);
+    if ui.input(|input| input.pointer.secondary_clicked()) && ui.rect_contains_pointer(list) {
+        menu = menu.open_memory(egui::SetOpenCommand::Bool(true));
+    }
+    let can_copy = selected_transcript_text(app).is_some();
+    menu.show(|ui| {
+        let copy = ui.add_enabled(can_copy, egui::Button::new(tl!("Copy")));
+        app.auto.add_response("text.transcript.menu.copy", &copy, "Copy");
+        if copy.clicked() {
+            if let Some(text) = selected_transcript_text(app) {
+                ui.ctx().copy_text(text);
+            }
+            ui.close();
+        }
+        let select_all = ui.button(tl!("Select All"));
+        app.auto.add_response("text.transcript.menu.selectAll", &select_all, "Select All");
+        if select_all.clicked() {
+            select_all_transcript(app);
+            clear_transcript_label_selection(ui.ctx());
+            ui.close();
+        }
+    });
     let ph = app.session.playhead();
     let current = filmcraft_edit::transcript::word_at(words, ph);
     let paras = &content.paragraphs;
@@ -663,14 +725,22 @@ fn transcript(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     } else if hit {
                         text = text.background_color(t.hover);
                     }
-                    let resp = ui.add(egui::Label::new(text).sense(Sense::click()));
+                    let resp = ui.add(egui::Label::new(text).selectable(true).sense(Sense::click()));
                     app.auto.add(&format!("text.transcript.word.{i}"), resp.rect, &w.text);
+                    if resp.secondary_clicked() {
+                        let inside = app.ui.transcript_sel.is_some_and(|(a, b)| i >= a.min(b) && i <= a.max(b));
+                        if !inside {
+                            app.ui.transcript_sel = Some((i, i));
+                            clear_transcript_label_selection(ui.ctx());
+                        }
+                    }
                     if resp.clicked() {
                         let shift = ui.input(|inp| inp.modifiers.shift);
                         app.ui.transcript_sel = Some(match (shift, sel) {
                             (true, Some((a, _))) => (a, i),
                             _ => (i, i),
                         });
+                        clear_transcript_label_selection(ui.ctx());
                         let (a, b) = app.ui.transcript_sel.unwrap_or((i, i));
                         actions.push(("transcript.select".into(), json!({"from": a.min(b), "to": a.max(b)})));
                     }

@@ -244,11 +244,33 @@ fn export_preview_command<'a>(app: &FilmcraftApp, id: &'a str, params: &Value) -
     }
 }
 
+/// Edit ▸ Select All and Copy act on the transcript words when the Text panel's Transcript tab has
+/// focus and no text field is being edited. True when the command was handled here.
+fn transcript_edit_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str) -> bool {
+    if app.ui.focused != PanelKind::Text || app.ui.text_tab != "Transcript" || ctx.text_edit_focused() {
+        return false;
+    }
+    if id == "edit.selectAll" && crate::panels::text::select_all_transcript(app) {
+        crate::panels::text::clear_transcript_label_selection(ctx);
+        return true;
+    }
+    if id == "edit.copy"
+        && let Some(text) = crate::panels::text::selected_transcript_text(app)
+    {
+        ctx.copy_text(text);
+        return true;
+    }
+    false
+}
+
 /// Execute a UI or engine command by id.
 pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut params: Value) -> Result<Value, String> {
     app.ui.script.sync_project(&app.session.project_instance);
     if let Some(command) = export_preview_command(app, id, &params) {
         return crate::panels::export_mode::preview_command(app, command, &params);
+    }
+    if transcript_edit_command(app, ctx, id) {
+        return Ok(Value::Null);
     }
     // Select All / Deselect All act on the Project panel's items when it has focus (#168), only
     // what the shown bin lists (#456). Here and not in the key handling: on macOS the native menu

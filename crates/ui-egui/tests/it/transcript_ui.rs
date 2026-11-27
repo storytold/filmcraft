@@ -60,6 +60,22 @@ impl Driver {
     }
 }
 
+fn show_transcript_with_words(d: &mut Driver) {
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "text.tab.Transcript"}));
+    let probe = demo_session();
+    let a = probe.active_sequence().unwrap().audio_tracks[0].items[0].clone();
+    let tk = |s: f64| a.source_in.0 + (s * filmcraft_time::TICKS_PER_SECOND as f64) as i64;
+    let words: Vec<Value> = ["Hello", "um", "there", "friend."]
+        .iter()
+        .enumerate()
+        .map(|(i, w)| json!({"text": w, "start": tk(0.5 + i as f64 * 0.5), "end": tk(0.9 + i as f64 * 0.5), "speaker": 0}))
+        .collect();
+    d.ok("engine.execute", json!({"command": "transcript.set", "params": {"item": a.item.0, "transcript": {"language": "en", "words": words}}}));
+    d.frames(3);
+}
+
 #[test]
 fn transcript_tab_selects_and_extracts_words() {
     let mut d = Driver::demo();
@@ -92,6 +108,48 @@ fn transcript_tab_selects_and_extracts_words() {
     let left: Vec<&str> = r["words"].as_array().unwrap().iter().filter_map(|w| w["text"].as_str()).collect();
     assert_eq!(left, ["Hello", "there", "friend."]);
     assert_eq!(d.ids("text.transcript.word.").len(), 3);
+}
+
+#[test]
+fn transcript_ctrl_a_and_c_copy_words_without_affecting_timeline() {
+    let mut d = Driver::demo();
+    show_transcript_with_words(&mut d);
+    d.ok("ui.set", json!({"focused": "Text"}));
+    d.ok("ui.click", json!({"id": "text.transcript.word.0"}));
+    d.ok("ui.key", json!({"key": "Cmd+A"}));
+    d.frames(2);
+    assert_eq!(d.harness.state().ui.transcript_sel, Some((0, 3)));
+    d.ok("ui.key", json!({"key": "Cmd+C"}));
+    // The control key event is the user path; invoke the same native command once more so the
+    // platform output remains observable after the harness has advanced a frame.
+    d.ok("ui.menu.invoke", json!({"id": "edit.copy", "params": {}}));
+    assert!(
+        d.harness
+            .output()
+            .platform_output
+            .commands
+            .iter()
+            .any(|command| matches!(command, egui::OutputCommand::CopyText(text) if text == "Hello um there friend.")),
+        "transcript words were not copied"
+    );
+
+    d.harness.state_mut().ui.transcript_sel = None;
+    d.ok("ui.set", json!({"focused": "Timeline"}));
+    let timeline_selection = d.harness.state().session.state.selection.clone();
+    d.ok("ui.click", json!({"id": "text.transcript.word.1", "button": "right"}));
+    d.frames(2);
+    assert_eq!(d.harness.state().ui.focused, filmcraft_ui_egui::dock::PanelKind::Text);
+    assert!(d.ids("text.transcript.menu.selectAll").iter().any(|id| id == "text.transcript.menu.selectAll"));
+    d.ok("ui.click", json!({"id": "text.transcript.menu.selectAll"}));
+    d.frames(2);
+    assert_eq!(d.harness.state().ui.transcript_sel, Some((0, 3)));
+    assert_eq!(d.harness.state().session.state.selection, timeline_selection, "transcript menu must not alter timeline selection");
+
+    d.harness.state_mut().ui.transcript_sel = None;
+    d.ok("ui.set", json!({"focused": "Timeline"}));
+    d.ok("ui.key", json!({"key": "Cmd+A"}));
+    d.frames(2);
+    assert_eq!(d.harness.state().ui.transcript_sel, None, "timeline select-all must not select transcript words");
 }
 
 /// #2402: without speech-to-text (a build without `whisper`) the Transcribe button is disabled,
