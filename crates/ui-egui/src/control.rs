@@ -185,6 +185,20 @@ fn drag(ctx: &egui::Context, p: &Value) -> Result<(), String> {
     Ok(())
 }
 
+/// `ui.click {id, fx?, fy?, button?, count?, hold?, modifiers…}`: a pointer click at a fraction of
+/// the keyed element's rect ([`point`]), for a part of an element its own action does not reach (a
+/// row's disclosure, a header's edge). The framework's validator checks the remaining fields.
+fn click_at_fraction(ctx: &egui::Context, p: &Value) -> Result<(), String> {
+    let pos = point(ctx, p)?;
+    let mut fields = p.as_object().cloned().unwrap_or_default();
+    for k in ["id", "fx", "fy"] {
+        fields.remove(k);
+    }
+    fields.insert("x".into(), json!(pos.x));
+    fields.insert("y".into(), json!(pos.y));
+    Click::from_params(&Value::Object(fields))?.inject(&WindowHost::of(ctx), ViewportId::ROOT, &no_document)
+}
+
 /// `ui.scroll`: `ui.wheel` at the point `{id}` or `{x, y}` names, with `dx`, `dy` and the
 /// request's modifiers.
 fn scroll(ctx: &egui::Context, p: &Value) -> Result<(), String> {
@@ -604,6 +618,10 @@ pub fn handle(app: &mut FilmcraftApp, ctx: &egui::Context, req: &ControlRequest)
             ok(Value::Null)
         }
         "ui.drag" => match drag(ctx, p) {
+            Ok(()) => Reply::AfterInput,
+            Err(e) => err(e),
+        },
+        "ui.click" if p.get("fx").is_some() || p.get("fy").is_some() => match click_at_fraction(ctx, p) {
             Ok(()) => Reply::AfterInput,
             Err(e) => err(e),
         },

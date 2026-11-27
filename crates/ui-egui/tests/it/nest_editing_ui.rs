@@ -1,7 +1,7 @@
 //! Headless UI tests of editing with nested sequences: the nest toggle button, Reveal in Project
 //! and the clip menu's Multi-Camera submenu.
 
-use crate::support::{Drive, Launch, driver};
+use crate::support::{Drive, Launch, current_crumb, driver};
 use filmcraft_ui_egui::dock::PanelKind;
 use serde_json::json;
 
@@ -54,10 +54,7 @@ fn reveal_in_project_shows_the_clips_item_in_the_project_panel() {
             assert_eq!(tree.expanded_of(node), Some(true));
         } else {
             // icons show one bin at a time: the panel is inside the item's bin
-            let elements = d.ok("ui.elements", json!({"prefix": "project.breadcrumb"}));
-            let breadcrumb =
-                elements.as_array().unwrap().iter().find(|e| e["id"] == "project.breadcrumb").and_then(|e| e["label"].as_str()).unwrap_or_default();
-            assert!(breadcrumb.ends_with(&bin_name), "breadcrumb: {breadcrumb}");
+            assert_eq!(current_crumb(&d.harness, "project.breadcrumb"), Some(bin_name.clone()), "{mode:?}");
         }
         assert!(d.has(&format!("project.item.{}", item.0)), "{mode:?}: the item is on show");
     }

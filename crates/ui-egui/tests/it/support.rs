@@ -103,6 +103,20 @@ pub fn rect_of(element: &Value) -> [f64; 4] {
     [0, 1, 2, 3].map(|k| r[k].as_f64().unwrap_or_else(|| panic!("no rect in {element}")))
 }
 
+/// The name of the current crumb (the bin shown) of the breadcrumb bar keyed `key`, as the
+/// window's access tree reports it; `None` without the bar.
+pub fn current_crumb(h: &AppHarness, key: &str) -> Option<String> {
+    let tree = craft::ui::runtime::windows::WindowHost::of(&h.ctx).access_tree_view(egui::ViewportId::ROOT)?;
+    let mut pending = tree.find_key(key);
+    while let Some(node) = pending.pop() {
+        if tree.current_of(node) {
+            return tree.name_of(node).map(str::to_owned);
+        }
+        pending.extend(tree.children_of(node));
+    }
+    None
+}
+
 /// `[x, y, w, h]` as `f32`.
 pub fn f32x4(r: [f64; 4]) -> [f32; 4] {
     r.map(|v| v as f32)
