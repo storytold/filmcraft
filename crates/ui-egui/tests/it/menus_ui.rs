@@ -95,6 +95,11 @@ fn native_menu_gate_follows_text_focus() {
     let [x, y, width, height] = d.element("program.picture").expect("Program picture");
     d.ok("ui.click", json!({"x": x + width * 0.3, "y": y + height * 0.2}));
     d.frames(3);
+    let layers = d.call("graphics.list", json!({}));
+    let (editing, focused, status) = (d.app().ui.gfx_edit.is_some(), d.app().ui.focused, d.app().ui.status.clone());
+    eprintln!(
+        "DIAG native_menu_gate_follows_text_focus: after the Type click editing={editing} focused={focused:?} status={status:?} graphics={layers}"
+    );
     assert!(d.has("program.textEdit"), "the canvas text editor is open");
     let focus = d.ok("ui.inspect", json!({}))["keyboardFocus"]["elementIds"].clone();
     assert!(focus.as_array().unwrap().iter().any(|id| id == "program.textEdit"), "the canvas text editor has focus: {focus}");
@@ -211,9 +216,6 @@ fn find_dialog_and_search_bins() {
         json!({"dialog": "top", "fields": [{"field": "row.0.column", "value": "Name"}, {"field": "row.0.operator", "value": "beginsWith"}, {"field": "row.0.text", "value": "Neon"}, {"field": "row.1.column", "value": "Name"}, {"field": "row.1.operator", "value": "contains"}, {"field": "row.1.text", "value": ""}]}),
     );
     d.click("find.ok");
-    let dialogs = d.dialogs();
-    let (status, selection) = (d.app().ui.status.clone(), d.app().session.state.project_selection.clone());
-    eprintln!("DIAG find_dialog_and_search_bins: after OK status={status:?} projectSelection={selection:?} dialogs={dialogs}");
     let neon = d.item_named("Neon_Loop.mov");
     assert_eq!(d.app().session.state.project_selection, vec![ItemId(neon)]);
     assert!(d.dialog_open(), "Find stays open until Done");
@@ -290,13 +292,8 @@ fn color_matte_dialog_picks_and_changes_the_color() {
         assert!(d.has(id), "{id}");
     }
     d.ok("ui.dialog.set", json!({"dialog": "top", "fields": [{"field": "color", "value": [1.0, 0.5, 0.0]}, {"field": "name", "value": "Orange"}]}));
-    let dialogs = d.dialogs();
-    eprintln!("DIAG color_matte_dialog_picks_and_changes_the_color: before OK dialogs={dialogs}");
     d.click("colorMatte.ok");
     assert!(!d.dialog_open());
-    let names: Vec<String> = d.app().session.project.items.values().map(|i| i.name.clone()).collect();
-    let status = d.app().ui.status.clone();
-    eprintln!("DIAG color_matte_dialog_picks_and_changes_the_color: after OK status={status:?} items={names:?}");
     let orange = d.item_named("Orange");
     assert_eq!(matte_color(&mut d, orange), "#ff8000");
     // change it: the dialog starts from the current color
@@ -359,6 +356,8 @@ fn saved_projects_are_listed_in_home_and_open_recent() {
     d.click("header.home");
     let tree = d.ok("ui.accessTree", json!({}));
     let rows = tree["nodes"].as_array().unwrap();
+    let named: Vec<(usize, &Value)> = rows.iter().enumerate().filter(|(_, row)| row["name"].as_str().is_some_and(|name| name.contains("cut.fcproj"))).collect();
+    eprintln!("DIAG saved_projects_are_listed_in_home_and_open_recent: recent {:?} nodes {named:?}", d.app().session.prefs.general.recent_projects);
     let first = rows.iter().position(|row| row["name"] == "first cut.fcproj").expect("first recent project");
     let second = rows.iter().position(|row| row["name"] == "second cut.fcproj").expect("second recent project");
     assert!(first < second, "most recent project appears first");

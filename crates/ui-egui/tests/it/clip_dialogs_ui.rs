@@ -309,8 +309,6 @@ fn remove_attributes_dialog_removes_the_clips_effect() {
     assert!(d.v1(0).effect("focus_blur").is_some(), "an unticked effect is kept");
     // the defaults: removed
     assert_eq!(d.menu("edit.removeAttributes")["dialog"], "removeAttributes");
-    let keyed = d.ids("removeAttributes.");
-    eprintln!("DIAG remove_attributes_dialog_removes_the_clips_effect: keyed elements {keyed:?}");
     let hint = d.ok("ui.elements", json!({"prefix": "removeAttributes.hint"}));
     assert!(!hint.as_array().unwrap().is_empty());
     assert!(d.has("removeAttributes.effect.focus_blur"));
@@ -391,7 +389,8 @@ fn subclip_in_the_source_monitor_and_project_menu() {
     assert_eq!(d.app().session.state.source_playhead, r24.tick_of(24), "opens at the subclip's In");
     // the scrub bar spans the subclip: its left end is the In, its right end the last frame
     let bars = d.ok("ui.elements", json!({"prefix": "source.scrubBar"}));
-    eprintln!("DIAG subclip_in_the_source_monitor_and_project_menu: scrub bar elements {bars}");
+    let ranges = d.ok("ui.elements", json!({"prefix": "source.range"}));
+    eprintln!("DIAG subclip_in_the_source_monitor_and_project_menu: range parts on the subclip's bar {ranges}");
     let bar = bars[0]["rect"].clone();
     let (x, y, w, h) = (bar[0].as_f64().unwrap(), bar[1].as_f64().unwrap(), bar[2].as_f64().unwrap(), bar[3].as_f64().unwrap());
     d.ok("ui.click", json!({"x": x + w - 1.0, "y": y + h / 2.0}));
@@ -808,7 +807,12 @@ impl egui::DroppedFile for OsFile {
 
 impl Driver {
     /// Drop `paths` on the window: one frame carries them, as egui reports a drop once.
+    /// Drops `paths` on the window as the OS does: the pointer hovers first (the window's drop veil waits for it,
+    /// so a panel's own target under it could take the files), here over the Program picture, which takes no files.
     fn drop_files(&mut self, paths: &[&std::path::Path]) {
+        let [x, y, w, h] = self.element("program.picture").expect("the Program picture");
+        self.harness.input_mut().events.push(egui::Event::PointerMoved(egui::pos2(x + w / 2.0, y + h / 2.0)));
+        self.frames(1);
         for p in paths {
             self.harness.input_mut().dropped_files.push(std::sync::Arc::new(OsFile(p.to_path_buf())));
         }
@@ -846,8 +850,7 @@ fn a_dropped_project_file_opens_and_asks_about_unsaved_changes() {
     fresh.edit();
     fresh.drop_files(&[&b]);
     let dialogs = fresh.ok("ui.inspect", json!({}))["dialogs"].clone();
-    let (path, dirty, status) = (fresh.path(), fresh.app().session.is_dirty(), fresh.app().ui.status.clone());
-    eprintln!("DIAG a_dropped_project_file_opens_and_asks_about_unsaved_changes: after drop path={path:?} dirty={dirty} status={status:?} dialogs={dialogs}");
+    eprintln!("DIAG a_dropped_project_file_opens_and_asks_about_unsaved_changes: after a hovered drop dialogs={dialogs} status={:?}", fresh.app().ui.status);
     fresh.answer("save");
     assert!(saved.exists(), "saved to the chosen file");
     assert!(fresh.path().is_some_and(|p| p.ends_with("B.FCPROJ")), "opened {:?}", fresh.path());

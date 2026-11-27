@@ -1,5 +1,6 @@
 //! Colour management forms for footage and sequences.
 
+use craft::ui::contract::Bind;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
 use filmcraft_color::{ColorSpace, WorkingSpace};
 use serde_json::{Value, json};
@@ -64,7 +65,9 @@ pub fn open_interpret(app: &mut FilmcraftApp, ctx: &egui::Context, params: &Valu
         Param::read_only_text("detected", "", detected),
         Param::new("space", tl!("Override media colour space:"), ParamKind::radio(options, Some(current))),
     ];
-    let form = HostedParamDialog::command(ctx, KEY, DialogFields::new(), move |_| ParamDialog::command(KEY, tl!("Interpret Footage"), rows.clone()));
+    let form = HostedParamDialog::command(ctx, KEY, DialogFields::new(), move |fields| {
+        ParamDialog::command(KEY, tl!("Interpret Footage"), rows.clone()).values(Bind::bound(fields))
+    });
     command_forms::open(app, ctx, form, Box::new(ColorForm::Interpret(items)))?;
     Ok(json!({"dialog": "interpretFootage"}))
 }
@@ -78,7 +81,9 @@ pub fn open_sequence(app: &mut FilmcraftApp, ctx: &egui::Context) -> Result<Valu
         Param::new("wideGamut", tl!("Wide gamut color (composite in BT.2020)"), ParamKind::bool(c.wide_gamut)),
         Param::new("autoToneMap", tl!("Auto tone map media (HDR and log into SDR)"), ParamKind::bool(c.auto_tone_map)),
     ];
-    let form = HostedParamDialog::command(ctx, KEY, DialogFields::new(), move |_| ParamDialog::command(KEY, tl!("Sequence Color Management"), rows.clone()));
+    let form = HostedParamDialog::command(ctx, KEY, DialogFields::new(), move |fields| {
+        ParamDialog::command(KEY, tl!("Sequence Color Management"), rows.clone()).values(Bind::bound(fields))
+    });
     command_forms::open(app, ctx, form, Box::new(ColorForm::Sequence))?;
     Ok(json!({"dialog": "sequenceColor"}))
 }

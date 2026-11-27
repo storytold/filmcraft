@@ -1,6 +1,6 @@
 //! Hosted forms for menu commands.
 
-use craft::ui::contract::{Props as _, Show as _};
+use craft::ui::contract::{Bind, Props as _, Show as _};
 use craft::ui::display::{Divider, Shade, Text};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::UnitKind;
@@ -113,7 +113,7 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
     let build_info = info.clone();
     let form = HostedParamDialog::command(ctx, key, fields, move |fields| {
         let rows = params_for(cmd, &build_info, fields);
-        let dialog = ParamDialog::command(key, title, rows).ok_label(ok.into());
+        let dialog = ParamDialog::command(key, title, rows).ok_label(ok.into()).values(Bind::bound(fields));
         if cmd == "edit.find" { dialog.cancel_label(tl!("Done").into()) } else { dialog }
     });
     Some(command_forms::open(app, ctx, form, Box::new(MenuForm { command: cmd, carried: values })))

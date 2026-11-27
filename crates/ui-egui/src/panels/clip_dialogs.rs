@@ -396,7 +396,17 @@ fn params_for(command: &str, info: &Value, _fields: &DialogFields) -> Vec<Param>
     match command {
         "edit.pasteAttributes" | "edit.removeAttributes" => {
             if command == "edit.removeAttributes" {
-                p.push(Param::read_only_text("hint", "", tl!("Ticked attributes are removed from the selected clips.")).full_width());
+                // A keyed text row (`removeAttributes.hint`): the framework's read-only text row takes no key.
+                p.push(
+                    Param::custom("hint", "", |ui, _, cx| {
+                        let mut hint = Text::new(tl!("Ticked attributes are removed from the selected clips."));
+                        if let Some(key) = cx.part_key("hint") {
+                            hint = hint.automation_key(key);
+                        }
+                        hint.show(ui)
+                    })
+                    .full_width(),
+                );
             }
             let has_video = info["video"].as_bool().unwrap_or(true);
             let has_audio = info["audio"].as_bool().unwrap_or(true);
