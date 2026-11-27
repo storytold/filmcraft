@@ -10,8 +10,7 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
-craft-jsonrpc = { workspace = true }
-craft-control-protocol = { workspace = true }
+craft = { workspace = true, features = ["automation", "jsonrpc-async-lines"] }
 filmcraft-engine = { workspace = true }
 filmcraft-time = { workspace = true }
 serde = { workspace = true }

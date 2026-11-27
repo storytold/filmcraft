@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::sync::Mutex;
 
@@ -31,7 +31,7 @@ pub struct BridgeClient {
 
 impl BridgeClient {
     /// `addr` such as `127.0.0.1:9886` (loopback only). Reads `FILMCRAFT_CONTROL_TOKEN`
-    /// from the environment; the desktop app requires this credential on every request.
+    /// from the environment; each connection authenticates before its first request.
     pub fn new(addr: impl Into<String>) -> Result<Self, AutomationError> {
         let addr = addr.into();
         let host = addr.rsplit_once(':').map(|(h, _)| h).unwrap_or(&addr);
@@ -88,7 +88,7 @@ impl BridgeClient {
                 None => self.connect().await?,
             };
             let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-            let line = craft_control_protocol::request_line(id, self.token.as_deref(), method, &params);
+            let line = format!("{}\n", json!({"id": id, "method": method, "params": params}));
             let res: Result<Value, AutomationError> = async {
                 let gone = |e: &std::io::Error| {
                     matches!(e.kind(), std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::NotConnected)
@@ -100,34 +100,7 @@ impl BridgeClient {
                         AutomationError::Bridge(e.to_string())
                     }
                 })?;
-                let mut buf = String::new();
-                let n = tokio::time::timeout(Duration::from_secs(90), conn.0.read_line(&mut buf))
-                    .await
-                    .map_err(|_| AutomationError::Bridge("timeout".into()))?
-                    .map_err(|e| {
-                        if gone(&e) {
-                            AutomationError::Bridge(format!("{} closed the connection without a reply", self.addr))
-                        } else {
-                            AutomationError::Bridge(e.to_string())
-                        }
-                    })?;
-                if n == 0 {
-                    return Err(AutomationError::Bridge(format!("{} closed the connection without a reply", self.addr)));
-                }
-                let v: Value = serde_json::from_str(&buf).map_err(|_| AutomationError::Bridge(Self::wrong_server(&self.addr)))?;
-                // A reply the app never sends (another program on the port, e.g. a different
-                // tool's server) used to surface as a bare parse or `ok` error (#3313). The app
-                // echoes the request's `id` on success; its own `ok: false` rejects (bad token,
-                // junk line) carry none.
-                let known = match v.get("ok") {
-                    Some(Value::Bool(true)) => v.get("id") == Some(&json!(id)),
-                    Some(Value::Bool(false)) => true,
-                    _ => false,
-                };
-                if !known {
-                    return Err(AutomationError::Bridge(Self::wrong_server(&self.addr)));
-                }
-                Ok(v)
+                read_reply(&mut conn, id, &self.addr).await
             }
             .await;
             match res {
@@ -137,7 +110,7 @@ impl BridgeClient {
                         idle.push(conn);
                     }
                     drop(idle);
-                    return craft_control_protocol::reply_result(&v).map_err(AutomationError::App);
+                    return reply_result(&v);
                 }
                 Err(_) if attempt == 0 => {}
                 Err(e) => return Err(e),
@@ -162,7 +135,56 @@ impl BridgeClient {
                 self.addr
             )))?;
         let (r, w) = s.into_split();
-        Ok((BufReader::new(r), w))
+        let mut conn = (BufReader::new(r), w);
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let line =
+            format!("{}\n", json!({"id": id, "method": craft::automation::security::AUTH_METHOD, "params": {"token": self.token.as_deref().unwrap_or("")}}));
+        conn.1.write_all(line.as_bytes()).await.map_err(|e| AutomationError::Bridge(e.to_string()))?;
+        let reply = read_reply(&mut conn, id, &self.addr).await?;
+        reply_result(&reply)?;
+        Ok(conn)
+    }
+}
+
+/// Read one bounded reply line for request `id` and check that the control server sent it.
+async fn read_reply(conn: &mut Conn, id: u64, addr: &str) -> Result<Value, AutomationError> {
+    let closed = || AutomationError::Bridge(format!("{addr} closed the connection without a reply"));
+    let mut buf = String::new();
+    let n =
+        tokio::time::timeout(craft::automation::client::CALL_TIMEOUT, (&mut conn.0).take(craft::automation::client::MAX_REPLY_BYTES + 1).read_line(&mut buf))
+            .await
+            .map_err(|_| AutomationError::Bridge("timeout".into()))?
+            .map_err(|e| {
+                if matches!(e.kind(), std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::NotConnected) {
+                    closed()
+                } else {
+                    AutomationError::Bridge(e.to_string())
+                }
+            })?;
+    if n == 0 {
+        return Err(closed());
+    }
+    if n as u64 > craft::automation::client::MAX_REPLY_BYTES || !buf.ends_with('\n') {
+        return Err(AutomationError::Bridge("reply exceeds the limit or is incomplete".into()));
+    }
+    let wrong_server = || AutomationError::Bridge(BridgeClient::wrong_server(addr));
+    let v: Value = serde_json::from_str(&buf).map_err(|_| wrong_server())?;
+    // A reply the app never sends (another program on the port, e.g. a different tool's server)
+    // used to surface as a bare parse or `ok` error (#3313). The app echoes the request's `id` on
+    // success; its own `ok: false` rejects (bad token, junk line) carry none.
+    let known = match v.get("ok") {
+        Some(Value::Bool(true)) => v.get("id") == Some(&json!(id)),
+        Some(Value::Bool(false)) => true,
+        _ => false,
+    };
+    if known { Ok(v) } else { Err(wrong_server()) }
+}
+
+fn reply_result(reply: &Value) -> Result<Value, AutomationError> {
+    if reply["ok"] == true {
+        Ok(reply.get("result").cloned().unwrap_or(Value::Null))
+    } else {
+        Err(AutomationError::App(reply.get("error").and_then(Value::as_str).unwrap_or("unknown error").to_owned()))
     }
 }
 
@@ -191,6 +213,10 @@ mod tests {
             let mut polls = 0;
             while let Ok(Some(line)) = lines.next_line().await {
                 let req: Value = serde_json::from_str(&line).unwrap();
+                if req["method"] == craft::automation::security::AUTH_METHOD {
+                    w.write_all(format!("{}\n", json!({"id": req["id"], "ok": true})).as_bytes()).await.unwrap();
+                    continue;
+                }
                 log.lock().await.push(req.clone());
                 let reply = match req["params"]["command"].as_str() {
                     Some("file.exportMedia") => json!({"job": 7, "path": "/tmp/out.mov"}),
@@ -276,6 +302,10 @@ mod tests {
                     let mut lines = BufReader::new(r).lines();
                     while let Ok(Some(line)) = lines.next_line().await {
                         let req: Value = serde_json::from_str(&line).unwrap();
+                        if req["method"] == craft::automation::security::AUTH_METHOD {
+                            let _ = w.lock().await.write_all(format!("{}\n", json!({"id": req["id"], "ok": true})).as_bytes()).await;
+                            continue;
+                        }
                         let cmd = req["params"]["command"].as_str().unwrap_or_default().to_string();
                         let _ = seen.send(cmd.clone());
                         let delay = if cmd == "slow" { slow_reply } else { Some(Duration::ZERO) };
@@ -398,30 +428,39 @@ mod tests {
         }
     }
 
-    /// Everything else is forwarded unchanged.
     #[tokio::test]
-    async fn other_commands_are_forwarded() {
-        let (addr, seen) = fake_app(Value::Null).await;
-        let b = BridgeClient::new(addr).unwrap();
-        b.execute("file.exportMedia", json!({"path": "/tmp/out.mov"})).await.unwrap();
-        b.execute("sequence.inspect", json!({})).await.unwrap();
-        let seen = seen.lock().await;
-        assert_eq!(seen.len(), 2);
-        assert_eq!(seen[1]["params"]["command"], "sequence.inspect");
-    }
-
-    #[tokio::test]
-    async fn credential_is_sent_on_every_request() {
-        let (addr, seen) = fake_app(Value::Null).await;
+    async fn the_credential_is_sent_once_per_connection_in_an_auth_request() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let worker = tokio::spawn(async move {
+            let mut seen = Vec::new();
+            for count in [3, 2] {
+                let (s, _) = listener.accept().await.unwrap();
+                let (r, mut w) = s.into_split();
+                let mut lines = BufReader::new(r).lines();
+                for _ in 0..count {
+                    let req: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+                    w.write_all(format!("{}\n", json!({"id": req["id"], "ok": true})).as_bytes()).await.unwrap();
+                    seen.push(req);
+                }
+            }
+            seen
+        });
         let mut b = BridgeClient::new(addr).unwrap();
-        // Inject directly to avoid mutating the process environment in parallel tests.
         let token = "0123456789abcdef".repeat(4);
         b.token = Some(token.clone());
         b.call("ui.inspect", json!({})).await.unwrap();
-        b.execute("file.saveAs", json!({"path": "/owner/project.fcproj"})).await.unwrap();
-        let seen = seen.lock().await;
-        assert_eq!(seen.len(), 2);
-        assert!(seen.iter().all(|request| request["token"] == token));
-        assert_eq!(seen[1]["params"]["params"]["path"], "/owner/project.fcproj");
+        b.call("ui.inspect", json!({})).await.unwrap();
+        b.idle.lock().await.clear();
+        b.call("ui.inspect", json!({})).await.unwrap();
+        let seen = worker.await.unwrap();
+        for i in [0, 3] {
+            assert_eq!(seen[i]["method"], "auth");
+            assert_eq!(seen[i]["params"]["token"], token);
+        }
+        for i in [1, 2, 4] {
+            assert_ne!(seen[i]["method"], craft::automation::security::AUTH_METHOD);
+            assert!(seen[i].get("token").is_none());
+        }
     }
 }
