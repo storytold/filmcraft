@@ -459,8 +459,15 @@ fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: TrackI
         .fader_meter(fader_meter(
             |ui| {
                 let output = fader("Volume", vol, format!("{key}.fader")).show(ui);
-                if !output.events.is_empty() {
-                    eprintln!("DIAG track_mixer_controls_by_id_and_by_drag: {key} fader events {}", output.events.len());
+                if !output.events.is_empty() || (key == "mixer.A1" && ui.input(|i| i.pointer.any_down())) {
+                    eprintln!(
+                        "DIAG track_mixer_controls_by_id_and_by_drag: {key} fader events {} rect {:?} pointer {:?} hovered {} dragged {}",
+                        output.events.len(),
+                        output.response.rect,
+                        ui.input(|i| i.pointer.interact_pos()),
+                        output.response.hovered(),
+                        output.response.dragged()
+                    );
                 }
                 for event in &output.events {
                     let mut state = state.borrow_mut();
@@ -469,6 +476,13 @@ fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: TrackI
                 }
             },
             |ui| {
+                if master {
+                    eprintln!(
+                        "DIAG surround_panner_puck_and_six_channel_meters: master meter {key}.meter levels {} avail {:?}",
+                        levels.len(),
+                        ui.available_rect_before_wrap()
+                    );
+                }
                 MeterBridge::new("Meter", &levels).clip_light(-0.1).automation_key(format!("{key}.meter")).show(ui);
             },
         ))
