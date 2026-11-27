@@ -48,8 +48,6 @@ pub struct AudioDevices {
 // owed by platform-w7, platform-w9, platform-w10, widgets-w6, dialogs-w4, dialogs-w5, dialogs-w8, dialogs-w9, dialogs-w10, effects-w14, export-w5, export-w6, export-w7: app.hooks and its pickers; remove when its readers migrate
 #[derive(Default)]
 pub struct HostHooks {
-    /// Optional native custom-color editor; presets and project palette stay in FilmCraft.
-    pub pick_color: Option<crate::widgets::color_picker::NativeColorPicker>,
     pub pick_files: Option<Box<dyn FnMut(&[&str]) -> Vec<String>>>,
     /// The cursor in physical screen pixels. Where the windowing layer reports no pointer while files are dragged in from the OS (Windows), a drop is placed where this says it landed.
     pub cursor_screen_position: Option<Box<dyn Fn() -> Option<(i32, i32)>>>,

@@ -1,7 +1,7 @@
 //! Hosted forms for sequence settings and new sequences.
 
 use craft::ui::contract::{Bind, Props as _};
-use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamTab};
+use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult, ParamTab};
 use craft::ui::runtime::env::UnitKind;
 use filmcraft_color::WorkingSpace;
 use filmcraft_project::{AudioChannels, SequenceSettings};
@@ -14,7 +14,7 @@ use crate::{FilmcraftApp, i18n::t};
 const NOT_YET: &str = "Not supported in FilmCraft yet";
 const LINEAR: &str = "FilmCraft always composites in linear light";
 /// The Timebase list (frames per second as num/den), Premiere's common rates.
-const TIMEBASES:[(i64, i64); 15] = [
+const TIMEBASES: [(i64, i64); 15] = [
     (10, 1),
     (12, 1),
     (25, 2),
@@ -234,7 +234,8 @@ impl FormOwner for Owner {
             }
         }
     }
-    fn accept(&mut self, app: &mut FilmcraftApp, fields: &DialogFields) -> Accepted {
+    fn accept(&mut self, app: &mut FilmcraftApp, _: &egui::Context, result: &ParamResult) -> Accepted {
+        let fields = &result.fields;
         let d = SettingsValues::from_fields(fields, &self.cur, self.bin);
         let result = if self.new_sequence {
             let (p, rest) = new_sequence_params(&d);

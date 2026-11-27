@@ -47,18 +47,8 @@ macro_rules! tlf {
 pub mod appearance;
 // owed by audio-w8, widgets-w6, dialogs-w3 (via crate::credits): automation::Registry; remove when its readers migrate
 pub mod automation;
-// owed by dialogs-w3, project-w8: crate::brand (the wordmark); remove when its readers migrate
-pub mod brand;
-// owed by widgets-w5, effects-w15: crate::calc; remove when its readers migrate
-pub mod calc;
-// owed by panels-w7 and the readers of crate::theme: crate::rtl and crate::theme install its fonts; remove when its readers migrate
-mod cjk;
 pub mod control;
 pub mod control_holds;
-// owed by platform-w7: filmcraft_ui_egui::crash (apps/filmcraft/src/main.rs); remove when its readers migrate
-pub mod crash;
-// owed by dialogs-w3: crate::credits (the Credits dialog); remove when its readers migrate
-pub mod credits;
 pub mod dock;
 mod dock_ui;
 mod drag;
@@ -72,12 +62,6 @@ pub mod framework;
 pub mod graphics_notice;
 pub mod header;
 pub mod i18n;
-// owed by audio-w7, audio-w8, audio-w10, audio-w11, dialogs-w3, dialogs-w5, effects-w9, effects-w12, effects-w13, effects-w14, export-w4, graphics-w4, monitors-w10, monitors-w12, monitors-w15, monitors-w16, panels-w7, panels-w9, project-w7, project-w8, widgets-w5: crate::icons; remove when its readers migrate
-pub mod icons;
-// owed by graphics-w5: crate::ime_composer (panels/graphics/ime.rs, text_edit.rs); remove when its readers migrate
-pub mod ime_composer;
-// owed by graphics-w5, platform-w7, platform-w9, graphics-w6: crate::ime_reset and install_ime_reset_callbacks; remove when its readers migrate
-mod ime_reset;
 pub mod jobs;
 pub mod links;
 pub mod menu_model;
@@ -89,16 +73,12 @@ pub mod panels;
 pub mod perf;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod play_ahead;
-// owed by panels-w7: crate::rtl (panels/text.rs); remove when its readers migrate
-mod rtl;
 pub mod scope_worker;
 pub mod scrub;
 pub mod sequence_tabs;
 mod shuttle;
 pub mod source_playback;
 pub mod state;
-// owed by audio-w7, audio-w8, audio-w9, audio-w10, audio-w11, dialogs-w3, dialogs-w5, dialogs-w7, effects-w9, effects-w12, effects-w13, effects-w14, effects-w15, export-w3, graphics-w2, graphics-w3, graphics-w4, monitors-w10, monitors-w11, monitors-w14, monitors-w15, monitors-w16, panels-w7, panels-w9, project-w7, project-w8, widgets-w5: crate::theme; remove when its readers migrate
-pub mod theme;
 pub mod updates_ui;
 mod value_edit;
 pub mod widgets;
@@ -128,9 +108,6 @@ pub use gpu::gpu_compositor_unsupported;
 pub use hooks::{AudioDevices, AudioOut};
 // owed by platform-w7, platform-w9, platform-w10, widgets-w6, dialogs-w7: HostHooks, ClipboardMedia, RelinkHint, SystemThemeFn; remove when its readers migrate
 pub use hooks::{ClipboardMedia, HostHooks, RelinkHint, SystemThemeFn};
-
-// owed by platform-w7, platform-w9, graphics-w6: install_ime_reset_callbacks; remove when its readers migrate
-pub use ime_reset::install_ime_reset_callbacks;
 
 pub(crate) use native_dialogs::EXPORT_SAVE_DIALOGS;
 
@@ -210,17 +187,6 @@ pub struct Playback {
     smooth_playhead: Option<(Tick, f64)>,
 }
 
-/// Incoming composition identity for the Program monitor. Interrupted compositions remain
-/// Stale until the matching opaque native reset fence; output or old terminal input is not
-/// acknowledgement. The retired origin and current destination live in the UI reset adapter.
-// owed by graphics-w4, graphics-w5: crate::ImeComposition (panels/graphics/overlay.rs, ime.rs, text_edit.rs); remove when its readers migrate
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ImeComposition {
-    Active(egui::ime_context::ImeTarget),
-    TerminalPending(egui::ime_context::ImeTarget),
-    Stale,
-}
-
 /// Why the control server is not serving although `--control` was given, for the status bar
 /// (#3436). The UI translates each cause as a whole sentence; the desktop app maps its
 /// `control_server::DisabledWhy` onto this.
@@ -292,51 +258,14 @@ pub struct FilmcraftApp {
     pub(crate) command_states: craft::ui::contract::Tracked<craft::ui::runtime::commands::CommandStates>,
     pub(crate) template_watch: craft::platform::watch::FileWatch<()>,
     pub ui: UiState,
-    // owed by audio-w7, audio-w8, audio-w9, audio-w10, audio-w11, dialogs-w3, dialogs-w5, dialogs-w7, dialogs-w9, effects-w9, effects-w12, effects-w13, effects-w14, effects-w15, export-w3, export-w4, export-w5, export-w6, graphics-w2, graphics-w3, graphics-w4, monitors-w10, monitors-w11, monitors-w12, monitors-w13, monitors-w14, monitors-w15, monitors-w16, panels-w7, panels-w9, project-w7, project-w8: app.tokens; remove when its readers migrate
-    pub tokens: crate::theme::Tokens,
     // owed by platform-w7, platform-w9, platform-w10, dialogs-w4, dialogs-w5, dialogs-w8, export-w5, export-w6, export-w7, effects-w14, dialogs-w9, dialogs-w10: app.hooks; remove when its readers migrate
     pub hooks: HostHooks,
-    // owed by dialogs-w3: app.file_dialogs; remove when its readers migrate
-    pub file_dialogs: panels::file_dialogs::FileDialogState,
     // owed by audio-w7, audio-w8, audio-w9, audio-w10, audio-w11, dialogs-w3, dialogs-w4, dialogs-w5, dialogs-w7, dialogs-w8, dialogs-w9, effects-w9, effects-w12, effects-w13, effects-w14, effects-w15, export-w3, export-w6, graphics-w2, graphics-w3, graphics-w4, monitors-w10, monitors-w11, monitors-w12, monitors-w13, monitors-w14, monitors-w15, monitors-w16, panels-w7, panels-w9, project-w6, project-w7, project-w8 (and the unowned notices.rs): app.auto; remove when its readers migrate
     pub auto: automation::Registry,
-    /// Bumped when the custom text edit target is (re)created, a sequence/document context
-    /// changes, or a control request replaces `gfxEdit`. It is the replacement epoch of the
-    /// otherwise stable sequence/clip/component owner.
-    // owed by graphics-w4, graphics-w5: app.ime_replacement_epoch; remove when its readers migrate
-    pub(crate) ime_replacement_epoch: u64,
-    /// The composition in flight (including an empty preedit awaiting its terminal event), or a
-    /// tombstone for a composition whose target was replaced or caret/focus was interrupted.
-    // owed by graphics-w4, graphics-w5: app.ime_composition; remove when its readers migrate
-    pub(crate) ime_composition: Option<ImeComposition>,
-    // owed by graphics-w5: app.ime_reset; remove when its readers migrate
-    ime_reset: ime_reset::State,
-    // owed by graphics-w4, graphics-w5: app.ime_composition_viewport; remove when its readers migrate
-    ime_composition_viewport: Option<egui::ViewportId>,
-    /// The input method at the Program monitor's text caret: event order, the keys it uses, the
-    /// marked text drawn on the video until it commits, and the published IME descriptor.
-    // owed by graphics-w4, graphics-w5: app.ime_composer; remove when its readers migrate
-    pub(crate) ime_composer: crate::ime_composer::Composer,
-    /// The edit target `ime_composer` was made for; another target gets a new composer, so a
-    /// new IME context.
-    // owed by graphics-w4, graphics-w5: app.ime_composer_target; remove when its readers migrate
-    pub(crate) ime_composer_target: Option<egui::ime_context::ImeTarget>,
-    /// The editor drawn in this pass; the end-of-pass check runs after control drain.
-    // owed by graphics-w5: app.ime_drawn_editor; remove when its readers migrate
-    pub(crate) ime_drawn_editor: Option<panels::graphics::DrawnImeEditor>,
     /// The edit the Clip Mismatch Warning asks about (command, parameters); it runs with
     /// `matchSequence` once answered.
     // owed by dialogs-w3: app.clip_mismatch; remove when its readers migrate
     clip_mismatch: Option<(String, serde_json::Value)>,
-    /// Project document generation last seen by the UI (the engine bumps it on replacement).
-    // owed by graphics-w4, graphics-w5: app/ime.rs; remove when its readers migrate
-    ime_document_epoch: u64,
-    /// Active sequence last seen by the UI; `sequence.close` need not emit `OpenSequence`.
-    // owed by graphics-w4, graphics-w5: app/ime.rs; remove when its readers migrate
-    ime_active_sequence: Option<filmcraft_project::ItemId>,
-    /// Viewports the Program monitor's editor published in, released when the app exits.
-    // owed by graphics-w4, graphics-w5: app/ime.rs; remove when its readers migrate
-    ime_viewports: Vec<egui::ViewportId>,
     pub frames: Arc<FrameServer>,
     /// Video Scopes signals and images, computed off the UI pass.
     pub scope_worker: scope_worker::ScopeWorker,

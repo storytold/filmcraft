@@ -11,7 +11,7 @@ use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::{Picture, PictureSize, Text};
 use craft::ui::layout_components::Row;
 use craft::ui::list::{ThumbAspect, ThumbSize};
-use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, PagerStep, Param, ParamDialog, ParamKind};
+use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, PagerStep, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::{Env, UnitKind};
 use craft::ui::text::TextField;
 use egui::{Rect, TextureId, Vec2, pos2, vec2};
@@ -138,7 +138,8 @@ struct SyncOwner {
 }
 
 impl FormOwner for SyncOwner {
-    fn accept(&mut self, app: &mut FilmcraftApp, fields: &DialogFields) -> Accepted {
+    fn accept(&mut self, app: &mut FilmcraftApp, _: &egui::Context, result: &ParamResult) -> Accepted {
+        let fields = &result.fields;
         let mut p = json!({"method": fields.text("method").unwrap_or("audio"), "offset": fields.int("offset").unwrap_or(0), "ignoreHours": fields.bool("ignoreHours").unwrap_or(false)});
         if let Some(marker) = fields.text("marker").filter(|s| !s.is_empty()) {
             p["marker"] = json!(marker);
@@ -196,39 +197,40 @@ fn camera_rows(video: &[bool], aspect: ThumbAspect, thumbs: Thumbs) -> Vec<Param
             let name = format!("name.{a}");
             let companions = [enabled.clone(), name.clone()];
             Param::custom(format!("camera.{a}"), "", move |ui, fields, cx| {
-                Row::new().show(ui, |ui, _| {
-                    let mut on = fields.bool(&enabled).unwrap_or(true);
-                    let mut check = Checkbox::new(Bind::bound(&mut on)).label(tl!("Enabled"));
-                    if let Some(key) = cx.part_key(&enabled) {
-                        check = check.automation_key(key);
-                    }
-                    check.show(ui);
-                    fields.set(&enabled, on);
-                    let thumb = thumbs.lock().ok().and_then(|v| v.get(a).copied().flatten());
-                    let mut picture = Picture::painter(format!("{} {}", tl!("Camera"), a + 1), aspect, move |paint, rect| {
-                        if let Some((texture, _)) = thumb {
-                            paint.picture(texture, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), 0.0);
-                        } else if !has_video {
-                            paint.with_draw(|draw| {
-                                draw.text(rect, &craft::ui::primitives::TextRun::new(tl!("Audio")));
-                            });
+                Row::new()
+                    .show(ui, |ui, _| {
+                        let mut on = fields.bool(&enabled).unwrap_or(true);
+                        let mut check = Checkbox::new(Bind::bound(&mut on)).label(tl!("Enabled"));
+                        if let Some(key) = cx.part_key(&enabled) {
+                            check = check.automation_key(key);
                         }
+                        check.show(ui);
+                        fields.set(&enabled, on);
+                        let thumb = thumbs.lock().ok().and_then(|v| v.get(a).copied().flatten());
+                        let mut picture = Picture::painter(format!("{} {}", tl!("Camera"), a + 1), aspect, move |paint, rect| {
+                            if let Some((texture, _)) = thumb {
+                                paint.picture(texture, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), 0.0);
+                            } else if !has_video {
+                                paint.with_draw(|draw| {
+                                    draw.text(rect, &craft::ui::primitives::TextRun::new(tl!("Audio")));
+                                });
+                            }
+                        })
+                        .extent(PictureSize::Thumb(ThumbSize::Large));
+                        if let Some(key) = cx.part_key(&format!("thumb.{a}")) {
+                            picture = picture.automation_key(key);
+                        }
+                        picture.show(ui);
+                        Text::new((a + 1).to_string()).show(ui);
+                        let mut text = fields.text(&name).unwrap_or("").to_owned();
+                        let mut field = TextField::new(format!("{} {}", tl!("Camera"), a + 1), Bind::bound(&mut text));
+                        if let Some(key) = cx.part_key(&name) {
+                            field = field.automation_key(key);
+                        }
+                        field.show(ui);
+                        fields.set(&name, text);
                     })
-                    .extent(PictureSize::Thumb(ThumbSize::Large));
-                    if let Some(key) = cx.part_key(&format!("thumb.{a}")) {
-                        picture = picture.automation_key(key);
-                    }
-                    picture.show(ui);
-                    Text::new((a + 1).to_string()).show(ui);
-                    let mut text = fields.text(&name).unwrap_or("").to_owned();
-                    let mut field = TextField::new(format!("{} {}", tl!("Camera"), a + 1), Bind::bound(&mut text));
-                    if let Some(key) = cx.part_key(&name) {
-                        field = field.automation_key(key);
-                    }
-                    field.show(ui);
-                    fields.set(&name, text);
-                })
-                .output
+                    .output
             })
             .companions(companions)
             .full_width()
@@ -271,7 +273,8 @@ impl FormOwner for EditCamerasOwner {
         ActionDone::Stay
     }
 
-    fn accept(&mut self, app: &mut FilmcraftApp, fields: &DialogFields) -> Accepted {
+    fn accept(&mut self, app: &mut FilmcraftApp, _: &egui::Context, result: &ParamResult) -> Accepted {
+        let fields = &result.fields;
         let cameras: Vec<Value> = (0..self.count).map(|a| json!({"angle": a, "name": fields.text(&format!("name.{a}")).unwrap_or(""), "enabled": fields.bool(&format!("enabled.{a}")).unwrap_or(true)})).collect();
         match app.session.execute("multicam.editCameras", json!({"sequence": self.src.0, "cameras": cameras})) {
             Ok(_) => Accepted::Close,

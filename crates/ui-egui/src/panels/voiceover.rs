@@ -17,7 +17,7 @@ use craft::theme::variant::Tone;
 use craft::timeline::{ActionId, TrackAction};
 use craft::ui::contract::{Bind, Props as _};
 use craft::ui::display::StatusCard;
-use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind};
+use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::UnitKind;
 use craft::ui::sections::{DialogRole, FooterButton};
 use craft::ui::style::TypeRole;
@@ -174,7 +174,8 @@ impl FormOwner for SettingsOwner {
         }
     }
 
-    fn accept(&mut self, app: &mut FilmcraftApp, fields: &DialogFields) -> Accepted {
+    fn accept(&mut self, app: &mut FilmcraftApp, _: &egui::Context, result: &ParamResult) -> Accepted {
+        let fields = &result.fields;
         let p = json!({
             "source": fields.text("source").unwrap_or(""),
             "inputChannel": fields.text("input").and_then(|v| v.parse::<u32>().ok()).unwrap_or(0),

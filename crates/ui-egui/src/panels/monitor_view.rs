@@ -29,7 +29,7 @@ use crate::state::{DisplayMode, Guide, MonitorView, PlaybackRes};
 /// Magnification levels (View ▸ Magnification and the monitor zoom menu).
 pub const ZOOMS: [(&str, f32); 10] =
     [("10", 0.1), ("25", 0.25), ("50", 0.5), ("75", 0.75), ("100", 1.0), ("150", 1.5), ("200", 2.0), ("400", 4.0), ("800", 8.0), ("1600", 16.0)];
-pub(crate) const RES_NAMES:[(&str, PlaybackRes); 5] = [
+pub(crate) const RES_NAMES: [(&str, PlaybackRes); 5] = [
     ("full", PlaybackRes::Full),
     ("half", PlaybackRes::Half),
     ("quarter", PlaybackRes::Quarter),
@@ -303,8 +303,8 @@ fn open_new_guide(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which) {
 struct SaveGuidesOwner(Which);
 
 impl super::command_forms::FormOwner for SaveGuidesOwner {
-    fn accept(&mut self, app: &mut FilmcraftApp, fields: &craft::ui::patterns::form_dialogs::DialogFields) -> super::command_forms::Accepted {
-        match save_template(app, self.0, fields.text("name").unwrap_or("")) {
+    fn accept(&mut self, app: &mut FilmcraftApp, _: &egui::Context, result: &craft::ui::patterns::form_dialogs::ParamResult) -> super::command_forms::Accepted {
+        match save_template(app, self.0, result.fields.text("name").unwrap_or("")) {
             Ok(_) => super::command_forms::Accepted::Close,
             Err(error) => super::command_forms::Accepted::Refused(error),
         }

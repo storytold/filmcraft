@@ -634,7 +634,10 @@ pub fn handle(app: &mut FilmcraftApp, ctx: &egui::Context, req: &ControlRequest)
             Ok(params) => Reply::screenshot(NEXT_SCREENSHOT.fetch_add(1, Ordering::Relaxed), params, ViewportId::ROOT),
             Err(e) => err(e),
         },
-        "ui.pick" => Reply::from_result(crate::control_holds::pick(app, p)),
+        "ui.pick" => match craft::host::Host::try_of_ctx(ctx).and_then(|host| craft::automation::files::pick_method(host.files(), &req.method, p)) {
+            Some(result) => Reply::from_result(result),
+            None => err("ui.pick: no file service is installed"),
+        },
         "ui.fileDrag" => match crate::control_holds::file_drag(&WindowHost::of(ctx), ViewportId::ROOT, p) {
             Ok(()) => Reply::AfterInput,
             Err(e) => err(e),

@@ -60,10 +60,6 @@ serde_json = { workspace = true }
 log = { workspace = true }
 rayon = { workspace = true }
 web-time = "1"
-# owed by dialogs-w3: crate::credits (egui_extras tables); remove when its readers migrate
-egui_extras = { workspace = true }
-# owed by panels-w7: crate::rtl (Unicode Bidirectional Algorithm for Arabic and Hebrew captions in reading order, MIT OR Apache-2.0); remove when its readers migrate
-unicode-bidi = "0.3.18"
 image ={ version = "0.25", default-features = false, features = ["png"] }
 
 # Thread/process CPU clocks for frame-job profiling (safe wrappers; see frames.rs).

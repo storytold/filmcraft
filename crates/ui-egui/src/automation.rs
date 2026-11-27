@@ -63,7 +63,13 @@ impl Registry {
     pub fn add_response(&mut self, id: &str, response: &egui::Response, label: &str) {
         // The automation label is also the name a screen reader and kittest use. Keep an
         // existing visible label/placeholder; this only fills a missing name.
-        crate::widgets::accessible_name(response.clone(), label);
+        if response.ctx.has_accesskit_node(response.id) {
+            response.ctx.accesskit_node_builder(response.id, |node| {
+                if node.label().is_none_or(|current| current.trim().is_empty()) {
+                    node.set_label(label);
+                }
+            });
+        }
         self.add_in(response.ctx.viewport_id(), id, response.rect, label);
         if let Some(element) = self.elements.last_mut() {
             element.widget_id = Some(format!("{:016x}", response.id.value()));

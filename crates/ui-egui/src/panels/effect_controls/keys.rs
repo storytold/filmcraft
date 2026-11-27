@@ -34,19 +34,42 @@ pub(crate) fn lane_keys(clip: ClipId, it: &TrackItem, effect: usize, mask: Optio
     let mut lane = LaneKeys::default();
     for key in &p.keyframes {
         let r = KeyframeRef { clip: clip.0, effect, mask, param: param.to_owned(), time: key.time };
-        let interpolation = match key.interp {
-            Interpolation::Linear => KeyframeInterpolation::Linear,
-            Interpolation::Hold => KeyframeInterpolation::Hold,
-            Interpolation::Bezier => KeyframeInterpolation::Bezier,
-            Interpolation::AutoBezier => KeyframeInterpolation::AutoBezier,
-            Interpolation::ContinuousBezier => KeyframeInterpolation::ContinuousBezier,
-            Interpolation::EaseIn => KeyframeInterpolation::EaseIn,
-            Interpolation::EaseOut => KeyframeInterpolation::EaseOut,
-        };
-        lane.marks.push(KeyframeMark::new(key_id(&r), super::timeline_time_of(it, key.time), interpolation));
+        lane.marks.push(KeyframeMark::new(key_id(&r), super::timeline_time_of(it, key.time), interpolation(key.interp)));
         lane.refs.push(r);
     }
     lane
+}
+
+/// The framework's interpolation of a project keyframe, for its lane mark and its graph key.
+pub(crate) fn interpolation(interp: Interpolation) -> KeyframeInterpolation {
+    match interp {
+        Interpolation::Linear => KeyframeInterpolation::Linear,
+        Interpolation::Hold => KeyframeInterpolation::Hold,
+        Interpolation::Bezier => KeyframeInterpolation::Bezier,
+        Interpolation::AutoBezier => KeyframeInterpolation::AutoBezier,
+        Interpolation::ContinuousBezier => KeyframeInterpolation::ContinuousBezier,
+        Interpolation::EaseIn => KeyframeInterpolation::EaseIn,
+        Interpolation::EaseOut => KeyframeInterpolation::EaseOut,
+    }
+}
+
+/// Applies a lane's or the graph's selection change to the selected keyframes; `refs` are the keys it was made over.
+pub(crate) fn select(app: &mut FilmcraftApp, change: &SelectionChange<KeyframeId>, refs: &[KeyframeRef]) {
+    let find = |id: KeyframeId| refs.iter().find(|r| key_id(r) == id).cloned();
+    match change {
+        SelectionChange::Set(ids) => app.ui.keyframe_selection = ids.iter().filter_map(|id| find(*id)).collect(),
+        SelectionChange::Toggle(id) => {
+            if let Some(r) = find(*id) {
+                if let Some(i) = app.ui.keyframe_selection.iter().position(|k| *k == r) {
+                    app.ui.keyframe_selection.remove(i);
+                } else {
+                    app.ui.keyframe_selection.push(r);
+                }
+            }
+        }
+        SelectionChange::Clear => app.ui.keyframe_selection.clear(),
+        _ => {}
+    }
 }
 
 /// The current project selection expressed as lane identities.
@@ -91,20 +114,7 @@ pub(crate) fn prune(app: &mut FilmcraftApp, clips: &[ClipId]) {
 pub(crate) fn apply(app: &mut FilmcraftApp, keys: &KeyEvents, refs: &[KeyframeRef]) {
     let find = |id: KeyframeId| refs.iter().find(|r| key_id(r) == id).cloned();
     if let Some(change) = &keys.select {
-        match change {
-            SelectionChange::Set(ids) => app.ui.keyframe_selection = ids.iter().filter_map(|id| find(*id)).collect(),
-            SelectionChange::Toggle(id) => {
-                if let Some(r) = find(*id) {
-                    if let Some(i) = app.ui.keyframe_selection.iter().position(|k| *k == r) {
-                        app.ui.keyframe_selection.remove(i);
-                    } else {
-                        app.ui.keyframe_selection.push(r);
-                    }
-                }
-            }
-            SelectionChange::Clear => app.ui.keyframe_selection.clear(),
-            _ => {}
-        }
+        select(app, change, refs);
     }
     if let Some(r) = keys.clicked.and_then(find)
         && let Some((_, it)) = app.session.active_sequence().and_then(|s| s.find_item(ClipId(r.clip)))

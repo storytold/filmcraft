@@ -3,13 +3,13 @@
 use std::{borrow::Cow, sync::Arc};
 
 use craft::behavior::{DisplayOrder, ItemSource, Selection};
-use craft::ui::contract::primitives::WellFill;
-use craft::ui::contract::style::UiTokens;
 use craft::ui::contract::{Bind, CollectionEvent, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _};
 use craft::ui::dialog::{Dialog, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 use craft::ui::display::{Shade, Text};
 use craft::ui::list::{List, ListRow, RowEvent, ThumbSize, TrailingFace, TrailingPart};
+use craft::ui::primitives::WellFill;
 use craft::ui::sections::{DialogRole, FooterButton};
+use craft::ui::style::UiTokens;
 use craft::ui::text::TextField;
 use filmcraft_project::HexColor;
 use serde_json::json;
@@ -69,7 +69,7 @@ impl PaletteManagerDialog {
         self.editing = true;
         self.old = entry.as_ref().map(|e| e.color);
         self.name = entry.as_ref().map(|e| e.edit_name.clone()).unwrap_or_default();
-        self.color = color_picker::picked(entry.map_or([128, 128, 128], |e| e.color.0));
+        self.color = color_picker::ColorDraft::new(entry.map_or([128, 128, 128], |e| e.color.0)).color;
         self.event = None;
         self.edited = false;
         self.error = None;
@@ -179,7 +179,7 @@ impl StackDialog for PaletteManagerDialog {
         }
         match (was_editing, shown.output.picked) {
             (true, Some(0)) if self.edited && self.action.is_none() => {
-                self.action = Some(Action::Save { old: self.old, color: HexColor(color_picker::bytes(self.color)), name: self.name.clone() });
+                self.action = Some(Action::Save { old: self.old, color: color_picker::ColorDraft { color: self.color }.value(), name: self.name.clone() });
             }
             (true, Some(1)) => self.leave_editor(),
             (false, Some(0)) => self.edit(None),
@@ -198,7 +198,7 @@ pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context) {
         editing: false,
         old: None,
         name: String::new(),
-        color: color_picker::picked([128, 128, 128]),
+        color: color_picker::ColorDraft::new([128, 128, 128]).color,
         layout: app.color_panel.layout(),
         event: None,
         edited: false,

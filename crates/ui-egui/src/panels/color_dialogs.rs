@@ -1,6 +1,6 @@
 //! Colour management forms for footage and sequences.
 
-use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind};
+use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
 use filmcraft_color::{ColorSpace, WorkingSpace};
 use serde_json::{Value, json};
 
@@ -15,7 +15,8 @@ enum ColorForm {
 }
 
 impl FormOwner for ColorForm {
-    fn accept(&mut self, app: &mut FilmcraftApp, fields: &DialogFields) -> Accepted {
+    fn accept(&mut self, app: &mut FilmcraftApp, _: &egui::Context, result: &ParamResult) -> Accepted {
+        let fields = &result.fields;
         let (command, params) = match self {
             Self::Interpret(items) => ("clip.interpretFootage", json!({"items": items, "colorSpace": fields.text("space").unwrap_or("auto")})),
             Self::Sequence => (

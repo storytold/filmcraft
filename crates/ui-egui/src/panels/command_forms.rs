@@ -43,9 +43,11 @@ pub(crate) trait FormOwner: Send + 'static {
         let _ = (app, form, id);
         ActionDone::Stay
     }
-    /// Once per pass, before the edits are taken, for an owner that feeds per-pass data to its rows.
-    fn each_pass(&mut self, app: &mut FilmcraftApp, form: &mut HostedParamDialog) {
-        let _ = (app, form);
+    /// Once per pass, before the edits are taken, for an owner that feeds per-pass data to its rows: `Close` closes
+    /// the form.
+    fn each_pass(&mut self, app: &mut FilmcraftApp, ctx: &egui::Context, form: &mut HostedParamDialog) -> ActionDone {
+        let _ = (app, ctx, form);
+        ActionDone::Stay
     }
     /// The OK was pressed with `result`; an owner whose command succeeds calls `result.remember(ctx)`.
     fn accept(&mut self, app: &mut FilmcraftApp, ctx: &egui::Context, result: &ParamResult) -> Accepted;
@@ -97,11 +99,19 @@ pub(crate) fn pump(app: &mut FilmcraftApp, ctx: &egui::Context) {
         let mut filed = None;
         dialogs.with(|host| {
             if let Some(form) = host.get_mut_by_id::<HostedParamDialog>(entry.id) {
-                entry.owner.each_pass(app, form);
-                let edited = form.take_edited();
-                if !edited.is_empty() { entry.owner.edited(app, form, &edited); }
-                while let Some(action) = form.take_action() {
-                    if entry.owner.action(app, form, &action) == ActionDone::Close { action_close = true; break; }
+                if entry.owner.each_pass(app, ctx, form) == ActionDone::Close {
+                    action_close = true;
+                } else {
+                    let edited = form.take_edited();
+                    if !edited.is_empty() {
+                        entry.owner.edited(app, form, &edited);
+                    }
+                    while let Some(action) = form.take_action() {
+                        if entry.owner.action(app, form, &action) == ActionDone::Close {
+                            action_close = true;
+                            break;
+                        }
+                    }
                 }
                 if !action_close {
                     path = form.pick_path().map(|request| {
@@ -141,7 +151,9 @@ pub(crate) fn pump(app: &mut FilmcraftApp, ctx: &egui::Context) {
                     PathKind::SaveFile => PickRequest::save(purpose),
                     _ => PickRequest::open(purpose),
                 };
-                if let Some(name) = request.file_name { pick = pick.file_name(name); }
+                if let Some(name) = request.file_name {
+                    pick = pick.file_name(name);
+                }
                 for filter in request.filters {
                     let refs: Vec<_> = filter.extensions.iter().map(String::as_str).collect();
                     pick = pick.filter(filter.name, &refs);
@@ -149,14 +161,24 @@ pub(crate) fn pump(app: &mut FilmcraftApp, ctx: &egui::Context) {
                 if let Some(text) = current.as_deref().map(str::trim).filter(|text| !text.is_empty()) {
                     let expanded = std::path::PathBuf::from(filmcraft_engine::export_tools::expand_home(text));
                     let start = if expanded.is_dir() { Some(expanded) } else { expanded.parent().map(std::path::Path::to_path_buf) };
-                    if let Some(start) = start.filter(|start| !start.as_os_str().is_empty()) { pick = pick.directory(start); }
+                    if let Some(start) = start.filter(|start| !start.as_os_str().is_empty()) {
+                        pick = pick.directory(start);
+                    }
                 }
                 let handle = dialogs.clone();
                 let id = entry.id;
                 app.pick_ui(pick, move |_, picked| {
-                    let path = match picked { Picked::Paths(paths) => paths.into_iter().next(), Picked::Saved { path, .. } => Some(path), _ => None };
+                    let path = match picked {
+                        Picked::Paths(paths) => paths.into_iter().next(),
+                        Picked::Saved { path, .. } => Some(path),
+                        _ => None,
+                    };
                     if let Some(path) = path {
-                        handle.with(|host| { if let Some(form) = host.get_mut_by_id::<HostedParamDialog>(id) { form.answer_path(request.key, path); } });
+                        handle.with(|host| {
+                            if let Some(form) = host.get_mut_by_id::<HostedParamDialog>(id) {
+                                form.answer_path(request.key, path);
+                            }
+                        });
                     }
                 });
             }
@@ -164,7 +186,10 @@ pub(crate) fn pump(app: &mut FilmcraftApp, ctx: &egui::Context) {
         if let Some((prompt, _)) = &entry.confirmation {
             if let Some(answer) = dialogs.with(|host| host.take_by_id::<StandardPrompt>(*prompt)) {
                 if let Some((_, result)) = entry.confirmation.take() {
-                    let choice = match answer { DialogResult::Ok(answer) => answer.choice, _ => PromptChoice::Cancel };
+                    let choice = match answer {
+                        DialogResult::Ok(answer) => answer.choice,
+                        _ => PromptChoice::Cancel,
+                    };
                     accepted = Some((entry.owner.confirmed(app, ctx, &result, choice), result));
                 }
             }
@@ -179,7 +204,10 @@ pub(crate) fn pump(app: &mut FilmcraftApp, ctx: &egui::Context) {
                     if let Some(form) = host.get_mut_by_id::<HostedParamDialog>(entry.id) {
                         match other {
                             Accepted::Close => form.answer_ok(Ok(())),
-                            Accepted::KeepOpen(note) => { form.withdraw_ok(); form.set_notes(vec![note.into()]); }
+                            Accepted::KeepOpen(note) => {
+                                form.withdraw_ok();
+                                form.set_notes(vec![note.into()]);
+                            }
                             Accepted::Refused(message) => form.answer_ok(Err(message.into())),
                             Accepted::Confirm(_) => {}
                         }
@@ -190,7 +218,9 @@ pub(crate) fn pump(app: &mut FilmcraftApp, ctx: &egui::Context) {
         if let Some(result) = dialogs.with(|host| host.take_by_id::<HostedParamDialog>(entry.id)) {
             entry.owner.closed(app, matches!(result, DialogResult::Ok(_)));
             false
-        } else { true }
+        } else {
+            true
+        }
     });
     forms.serial = app.forms.serial;
     forms.forms.append(&mut app.forms.forms);
@@ -223,20 +253,31 @@ impl HostedColorEditor for ColorEditor {
 impl StackDialog for ColorEditor {
     type Result = craft::theme::Srgba;
 
-    fn id(&self) -> egui::Id { self.id }
+    fn id(&self) -> egui::Id {
+        self.id
+    }
 
-    fn key(&self) -> Option<&str> { Some("formColor") }
+    fn key(&self) -> Option<&str> {
+        Some("formColor")
+    }
 
-    fn instance(&self) -> Option<egui::Id> { Some(self.id) }
+    fn instance(&self) -> Option<egui::Id> {
+        Some(self.id)
+    }
 
-    fn confirm(&mut self, _: &egui::Context) -> Option<Self::Result> { Some(self.value.color) }
+    fn confirm(&mut self, _: &egui::Context) -> Option<Self::Result> {
+        Some(self.value.color)
+    }
 
-    fn json_fields(&self) -> Option<Value> { Some(json!({"color": self.value.color.to_hex()})) }
+    fn json_fields(&self) -> Option<Value> {
+        Some(json!({"color": self.value.color.to_hex()}))
+    }
 
     fn set_json_field(&mut self, _: &egui::Context, field: &str, value: Value) -> Result<(), String> {
-        if field != "color" { return Err(craft::ui::dialog::FieldRefusal::NoFields.message(field)); }
-        let color = value.as_str().and_then(craft::theme::Srgba::from_hex)
-            .ok_or_else(|| craft::ui::dialog::FieldRefusal::Rejects(&value).message(field))?;
+        if field != "color" {
+            return Err(craft::ui::dialog::FieldRefusal::NoFields.message(field));
+        }
+        let color = value.as_str().and_then(craft::theme::Srgba::from_hex).ok_or_else(|| craft::ui::dialog::FieldRefusal::Rejects(&value).message(field))?;
         self.value = craft::color_ui::ui::PickedColor::rgb(color);
         Ok(())
     }
@@ -245,11 +286,14 @@ impl StackDialog for ColorEditor {
         use craft::ui::contract::{Bind, ShowContainer as _};
         use craft::ui::dialog::Dialog;
         use craft::ui::sections::{DialogRole, FooterButton};
-        let shown = Dialog::new(self.title.clone()).opened(Bind::bound(&mut self.open))
+        let shown = Dialog::new(self.title.clone())
+            .opened(Bind::bound(&mut self.open))
             .buttons([FooterButton::new(tl!("Cancel"), DialogRole::Cancel), FooterButton::new(tl!("OK"), DialogRole::Accept)])
             .show(ui, |ui, _| {
                 let output = color_picker::show(ui, "formColor", &mut self.value, None);
-                if let Some(event) = ColorEditorEvent::of(&output, self.value) { self.event = Some(event); }
+                if let Some(event) = ColorEditorEvent::of(&output, self.value) {
+                    self.event = Some(event);
+                }
             });
         shown.output.result(|| self.value.color)
     }
@@ -273,7 +317,13 @@ pub(crate) fn colors(app: &mut FilmcraftApp, ctx: &egui::Context) {
         app.forms.serial = app.forms.serial.wrapping_add(1);
         let id = egui::Id::new(("formColor", app.forms.serial));
         let color = request.color.unwrap_or(craft::theme::Srgba::BLACK);
-        let editor = ColorEditor { id, value: craft::color_ui::ui::PickedColor::rgb(color), title: request.title.unwrap_or_else(|| tl!("Color Picker").into()), open: true, event: None };
+        let editor = ColorEditor {
+            id,
+            value: craft::color_ui::ui::PickedColor::rgb(color),
+            title: request.title.unwrap_or_else(|| tl!("Color Picker").into()),
+            open: true,
+            event: None,
+        };
         let child = dialogs.with(|host| host.open_child(editor, parent));
         app.forms.colors.push((child, parent, request.key));
     }
@@ -290,9 +340,16 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     #[derive(Default)]
-    struct Record { accepts: usize, confirms: Vec<PromptChoice>, closed: Vec<bool> }
+    struct Record {
+        accepts: usize,
+        confirms: Vec<PromptChoice>,
+        closed: Vec<bool>,
+    }
 
-    struct Owner { record: Arc<Mutex<Record>>, answer: u8 }
+    struct Owner {
+        record: Arc<Mutex<Record>>,
+        answer: u8,
+    }
     impl FormOwner for Owner {
         fn accept(&mut self, _: &mut FilmcraftApp, _: &egui::Context, _: &ParamResult) -> Accepted {
             self.record.lock().unwrap().accepts += 1;
@@ -307,7 +364,9 @@ mod tests {
             self.record.lock().unwrap().confirms.push(choice);
             Accepted::Close
         }
-        fn closed(&mut self, _: &mut FilmcraftApp, ok: bool) { self.record.lock().unwrap().closed.push(ok); }
+        fn closed(&mut self, _: &mut FilmcraftApp, ok: bool) {
+            self.record.lock().unwrap().closed.push(ok);
+        }
     }
 
     fn form(ctx: &egui::Context) -> HostedParamDialog {
@@ -333,9 +392,7 @@ mod tests {
             }
             super::super::dialogs::host(ui.ctx()).with(|host| host.run(ui));
         });
-        fixture.host(Arc::new(craft::host::Host::builder(craft::host::AppInfo {
-            id: "filmcraft-form-trial", name: "Form trial", version: "0",
-        }).build()));
+        fixture.host(Arc::new(craft::host::Host::builder(craft::host::AppInfo { id: "filmcraft-form-trial", name: "Form trial", version: "0" }).build()));
         *app.borrow_mut() = Some(FilmcraftApp::new(filmcraft_engine::Session::default(), fixture.ctx()));
         (fixture, app)
     }
@@ -401,8 +458,12 @@ mod tests {
         let (mut fixture, app) = fixture();
         let record = Arc::new(Mutex::new(Record::default()));
         let color_form = HostedParamDialog::new(fixture.ctx(), "trialColor", DialogFields::new(), |fields| {
-            ParamDialog::new("trialColor", "Trial", vec![Param::new("tint", "Tint", craft::ui::patterns::form_dialogs::ParamKind::color(Some([0.0, 0.0, 1.0])))])
-                .values(Bind::bound(fields))
+            ParamDialog::new(
+                "trialColor",
+                "Trial",
+                vec![Param::new("tint", "Tint", craft::ui::patterns::form_dialogs::ParamKind::color(Some([0.0, 0.0, 1.0])))],
+            )
+            .values(Bind::bound(fields))
         });
         open(app.borrow_mut().as_mut().unwrap(), fixture.ctx(), color_form, Box::new(Owner { record, answer: 3 })).unwrap();
         fixture.idle(3);

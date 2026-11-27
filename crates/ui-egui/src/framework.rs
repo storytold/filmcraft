@@ -10,23 +10,21 @@
 use std::sync::{Arc, OnceLock};
 
 #[cfg(not(target_arch = "wasm32"))]
-use craft_host::target::Backend;
-use craft_host::target::ShellInfo;
-use craft_host::{AppInfo, Host};
-use craft_keymap::Overrides;
-use craft_ui::InstallSpec;
-use craft_ui::fonts::{I18nScripts, UiFonts};
-use craft_ui::runtime::commands::{CommandInput, CommandSet as _, NavCommand};
+use craft::host::target::Backend;
+use craft::host::target::ShellInfo;
+use craft::host::{AppInfo, Host};
+use craft::keymap::Overrides;
+use craft::ui::InstallSpec;
+use craft::ui::fonts::{I18nScripts, UiFonts};
+use craft::ui::runtime::commands::{CommandInput, CommandSet as _, NavCommand};
+use craft::ui::runtime::env::{Scale, SystemReader, system_appearance};
+use craft::ui::runtime::focus::{KeepKeys, KeyUse};
+use craft::ui::runtime::frame::{FrameInput, WindowInput};
+use craft::ui::runtime::keys::{Intent, with_window_intents};
+use craft::ui::shell::embed::{self, CloseDecision};
 #[cfg(not(target_arch = "wasm32"))]
-use craft_ui::runtime::env::SystemReader;
-use craft_ui::runtime::env::{Scale, system_appearance};
-use craft_ui::runtime::focus::{EditSet, KeepKeys, KeyUse};
-use craft_ui::runtime::frame::{FrameInput, WindowInput};
-use craft_ui::runtime::keys::{Intent, with_window_intents};
-use craft_ui::shell::embed::{self, CloseDecision};
-#[cfg(not(target_arch = "wasm32"))]
-use craft_window::system::SystemWindows;
-use craft_window::system::{NoWindows, WindowSystem};
+use craft::window::system::SystemWindows;
+use craft::window::system::{NoWindows, WindowSystem};
 use egui::{Context, Id, Key, Modifiers, Ui};
 
 use crate::{FilmcraftApp, appearance, links, menus};
@@ -148,15 +146,33 @@ pub fn install_headless_with(ctx: &Context, system: Arc<dyn WindowSystem>, servi
 /// `--control-input-only` the runtime drops the window system's input of the OS windows it hosts (a floated panel);
 /// the app's `raw_input_hook` drops the main window's.
 pub fn before_input(ctx: &Context, app: &mut FilmcraftApp) {
+    let host = Host::try_of_ctx(ctx);
     let system = system_appearance(ctx);
-    let mut root =
-        crate::appearance::root_env(app.theme.accepted(), &system, &app.session.prefs.appearance.highlight_color).scale(Scale::new(ctx.zoom_factor()));
-    if let Some(theme) = app.theme.theme(root.theme_id()) {
-        root = root.library_theme(Arc::new(theme));
-    }
-    let window_input = if app.control_input_only { WindowInput::Dropped } else { WindowInput::Live };
-    embed::before_input(ctx, |_output| {
-        FrameInput::new(root).commands(CommandInput::new().overrides(Arc::clone(&OVERRIDES))).host(Arc::clone(&HOST)).window_input(window_input)
+    embed::before_input(ctx, |output| {
+        app.fired.extend(output.fired);
+        links::drain_open_requests(app, ctx, output.opened, output.open_failures);
+        let mut commands = CommandInput::new();
+        match menus::catalog(app) {
+            Ok(catalog) => commands = commands.catalog(catalog),
+            Err(error) => app.ui.status = error.to_string(),
+        }
+        let states = menus::command_states(app);
+        if *app.command_states != states {
+            app.command_states.edit(|held| *held = states);
+        }
+        let commands = commands.states(&app.command_states).overrides(app.session.shortcuts.overrides_for_current()).paste_reads_clipboard(true);
+        let mut root = appearance::root_env(app.theme.accepted(), &system, &app.session.prefs.appearance.highlight_color).scale(Scale::new(ctx.zoom_factor()));
+        if let Some(theme) = app.theme.theme(root.theme_id()) {
+            root = root.library_theme(Arc::new(theme));
+        }
+        let mut input = FrameInput::new(root).commands(commands);
+        if let Some(host) = host {
+            input = input.host(host);
+        }
+        if app.control_input_only {
+            input = input.window_input(WindowInput::Dropped);
+        }
+        input
     });
 }
 

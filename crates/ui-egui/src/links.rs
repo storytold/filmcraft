@@ -189,7 +189,7 @@ mod tests {
             egui_kittest::Harness::builder().with_size(egui::vec2(800.0, 600.0)).build_ui_state(|ui, app: &mut crate::FilmcraftApp| show_failed(app, ui), app);
         let mut services = crate::framework::HostServices::headless();
         services.clipboard = craft::platform::clipboard::Clipboard::new(clipboard);
-        crate::framework::install_headless_with(&harness.ctx, Arc::new(craft_window::system::NoWindows), services);
+        crate::framework::install_headless_with(&harness.ctx, Arc::new(craft::window::system::NoWindows), services);
         harness.ctx.global_style_mut(|style| style.animation_time = 0.0);
         passes(&mut harness, 1);
         harness

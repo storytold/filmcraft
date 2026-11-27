@@ -11,12 +11,12 @@ use super::*;
 static SERIAL: Mutex<()> = Mutex::new(());
 
 /// Holds the language for one trial, back in English when it ends.
-struct English {
+pub(crate) struct English {
     _turn: MutexGuard<'static, ()>,
 }
 
 impl English {
-    fn hold() -> English {
+    pub(crate) fn hold() -> English {
         let turn = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
         set_lang(&egui::Context::default(), Lang::EN);
         English { _turn: turn }

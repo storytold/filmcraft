@@ -253,6 +253,8 @@ fn simplified_chinese(tag: &str) -> Option<Lang> {
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+pub(crate) use tests::English;
+#[cfg(test)]
 mod feature_name_tests {
     use super::{EMBEDDED, I18N, LANGUAGES, code_lang};
 

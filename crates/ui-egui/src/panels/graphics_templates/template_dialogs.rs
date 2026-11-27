@@ -4,7 +4,7 @@ use craft::behavior::{ColumnKey, ColumnWidth, DisplayOrder, ItemSource};
 use craft::ui::contract::{Bind, CollectionEvent, ColumnSpec, Props as _, Show as _, ShowCollection as _, ToggleColumn};
 use craft::ui::display::Text;
 use craft::ui::list::{ListRow, ToggleCell, ToggleState};
-use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind};
+use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::table::Table;
 use craft::ui::text::TextField;
 use filmcraft_project::graphic::{self, layer_display_name, layer_indices};
@@ -65,7 +65,8 @@ struct ExportForm {
 }
 
 impl FormOwner for ExportForm {
-    fn accept(&mut self, app: &mut FilmcraftApp, fields: &DialogFields) -> Accepted {
+    fn accept(&mut self, app: &mut FilmcraftApp, _: &egui::Context, result: &ParamResult) -> Accepted {
+        let fields = &result.fields;
         let controls: Vec<Value> = self
             .controls
             .iter()
@@ -100,7 +101,8 @@ impl FormOwner for ExportForm {
 struct ReplaceForm;
 
 impl FormOwner for ReplaceForm {
-    fn accept(&mut self, app: &mut FilmcraftApp, fields: &DialogFields) -> Accepted {
+    fn accept(&mut self, app: &mut FilmcraftApp, _: &egui::Context, result: &ParamResult) -> Accepted {
+        let fields = &result.fields;
         let params = json!({"from": fields.text("from").unwrap_or_default(), "to": fields.text("to").unwrap_or_default()});
         match app.session.execute("file.replaceFonts", params) {
             Ok(value) => {
@@ -241,7 +243,7 @@ fn build_replace(ctx: &egui::Context, used: Vec<(String, String, usize)>) -> Hos
             Param::custom("to", tl!("With").to_string(), |ui, fields, context| {
                 let mut family = fields.text("to").unwrap_or(filmcraft_text::fonts::DEFAULT_FAMILY).to_owned();
                 let mut picker =
-                    craft::font_manager::FontPicker::new(tl!("With").to_string(), Bind::bound(&mut family), craft::font_catalog::Catalog::global());
+                    craft::font_manager::picker::FontPicker::new(tl!("With").to_string(), Bind::bound(&mut family), craft::font_catalog::Catalog::global());
                 if let Some(key) = context.part_key("to") {
                     picker = picker.automation_key(key);
                 }

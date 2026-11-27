@@ -98,14 +98,19 @@ pub fn tool(app: &mut FilmcraftApp) -> Option<&mut dyn CanvasTool> {
     app.eyedropper.tool.as_mut().map(|tool| tool as &mut dyn CanvasTool)
 }
 
+/// Disarm the tool: clear the armed parameter and the session.
+pub fn disarm(app: &mut FilmcraftApp) {
+    app.ui.eyedropper = None;
+    app.eyedropper = EyedropperSession::default();
+}
+
 /// Clear the armed state and the slot after a pick or a dismissal.
 pub fn finish(app: &mut FilmcraftApp) {
     let Some(tool) = app.eyedropper.tool.as_mut() else { return };
     let cancelled = tool.cancelled();
     let pick = tool.take();
     if cancelled {
-        app.ui.eyedropper = None;
-        app.eyedropper = EyedropperSession::default();
+        disarm(app);
     } else if let Some(pick) = pick {
         if let Some(armed) = app.ui.eyedropper.take() {
             let color = pick.color;

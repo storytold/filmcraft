@@ -1,7 +1,7 @@
 //! Remix properties for the selected clip.
 
-use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind};
 use craft::ui::contract::Bind;
+use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::UnitKind;
 use craft::ui::value_drag::SliderScale;
 use serde_json::{Value, json};
@@ -14,7 +14,8 @@ struct Owner {
 }
 
 impl FormOwner for Owner {
-    fn accept(&mut self, app: &mut FilmcraftApp, fields: &DialogFields) -> Accepted {
+    fn accept(&mut self, app: &mut FilmcraftApp, _: &egui::Context, result: &ParamResult) -> Accepted {
+        let fields = &result.fields;
         let p = json!({
             "clip": self.clip,
             "seconds": fields.number("duration").unwrap_or(1.0),
@@ -42,11 +43,17 @@ pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context) -> Result<Value, String
                 .step(1.0)
                 .marks_labelled([(0.0, tl!("Fewer")), (100.0, tl!("More"))])
         };
-        ParamDialog::new("remixProperties", tl!("Remix Properties"), vec![
-            Param::number("duration", tl!("Target Duration"), duration, 0.1, 2).bounds(Some(1.0), Some(36_000.0)).unit(UnitKind::Seconds),
-            range("segments", tl!("Segments"), segments),
-            range("variations", tl!("Variations"), variations),
-        ]).values(Bind::bound(fields)).footer_note(note.clone())
+        ParamDialog::new(
+            "remixProperties",
+            tl!("Remix Properties"),
+            vec![
+                Param::number("duration", tl!("Target Duration"), duration, 0.1, 2).bounds(Some(1.0), Some(36_000.0)).unit(UnitKind::Seconds),
+                range("segments", tl!("Segments"), segments),
+                range("variations", tl!("Variations"), variations),
+            ],
+        )
+        .values(Bind::bound(fields))
+        .footer_note(note.clone())
     });
     command_forms::open(app, ctx, form, Box::new(Owner { clip: v["clip"].as_u64().unwrap_or(0) }))
 }

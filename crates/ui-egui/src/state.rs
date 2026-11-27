@@ -445,17 +445,10 @@ pub struct UiState {
     // owed by dialogs-w4, project-w8: UiState::clip_dialog; remove when its readers migrate
     #[serde(default)]
     pub clip_dialog: Option<ClipDialogDraft>,
-    /// Open colour dialog (Interpret Footage ▸ Color Management, Sequence ▸ Color Management).
-    // owed by dialogs-w8: UiState::color_dialog; remove when its readers migrate
-    #[serde(default)]
-    pub color_dialog: Option<ColorDialog>,
     /// Create Proxies dialog (open when Some).
     // owed by dialogs-w7: UiState::create_proxies; remove when its readers migrate
     #[serde(default)]
     pub create_proxies: Option<ProxyDraft>,
-    // owed by dialogs-w8: UiState::custom_label_color; remove when its readers migrate
-    #[serde(skip)]
-    pub custom_label_color: Option<crate::panels::custom_colors::Draft>,
     /// Delete Tracks dialog draft.
     // owed by dialogs-w3: UiState::delete_tracks; remove when its readers migrate
     #[serde(default)]
@@ -479,9 +472,6 @@ pub struct UiState {
     // owed by effects-w12, monitors-w13: UiState::mask_pen; remove when its readers migrate
     #[serde(default)]
     pub mask_pen: Option<MaskPenDraft>,
-    // owed by dialogs-w8: UiState::palette_manager; remove when its readers migrate
-    #[serde(skip)]
-    pub palette_manager: Option<crate::panels::palette_manager::Draft>,
     /// Project Manager dialog (open when Some).
     // owed by dialogs-w7: UiState::project_manager; remove when its readers migrate
     #[serde(default)]
@@ -725,16 +715,13 @@ impl Default for UiState {
             audio_fx_editors: Vec::new(),
             audio_gain: AudioGainDraft::default(),
             clip_dialog: None,
-            color_dialog: None,
             create_proxies: None,
-            custom_label_color: None,
             delete_tracks: DeleteTracksDraft::default(),
             edit_cameras: None,
             expanded_bins: vec![],
             link_media: None,
             make_offline: None,
             mask_pen: None,
-            palette_manager: None,
             project_manager: None,
             project_search: String::new(),
             save_preset: None,
@@ -818,16 +805,6 @@ pub struct ClipDialogDraft {
     pub info: serde_json::Value,
     #[serde(default)]
     pub error: String,
-}
-
-/// Colour dialogs: drafts are applied with one engine command on OK.
-// owed by dialogs-w8: state::ColorDialog; remove when its readers migrate
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub enum ColorDialog {
-    /// `clip.interpretFootage`: the media items and the chosen colour space id ("auto" = metadata).
-    Interpret { items: Vec<u64>, color_space: String },
-    /// `sequence.colorSettings`.
-    Sequence { working_space: String, wide_gamut: bool, auto_tone_map: bool },
 }
 
 /// Save Preset dialog (Effect Controls ▸ right-click an effect ▸ Save Preset…).

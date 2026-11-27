@@ -1,7 +1,7 @@
 //! Command-backed forms for the Project panel.
 
 use craft::ui::contract::Props as _;
-use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind};
+use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::UnitKind;
 use serde_json::{Value, json};
 
@@ -18,8 +18,8 @@ fn execute(app: &mut FilmcraftApp, command: &str, params: Value) -> Accepted {
 struct SavePreset;
 
 impl FormOwner for SavePreset {
-    fn accept(&mut self, app: &mut FilmcraftApp, fields: &DialogFields) -> Accepted {
-        execute(app, "project.viewPreset.saveAs", json!({"name": fields.text("name").unwrap_or_default()}))
+    fn accept(&mut self, app: &mut FilmcraftApp, _: &egui::Context, result: &ParamResult) -> Accepted {
+        execute(app, "project.viewPreset.saveAs", json!({"name": result.fields.text("name").unwrap_or_default()}))
     }
 }
 
@@ -41,7 +41,8 @@ pub(crate) fn open_save_preset(app: &mut FilmcraftApp, ctx: &egui::Context) {
 struct FreeformOptions;
 
 impl FormOwner for FreeformOptions {
-    fn accept(&mut self, app: &mut FilmcraftApp, fields: &DialogFields) -> Accepted {
+    fn accept(&mut self, app: &mut FilmcraftApp, _: &egui::Context, result: &ParamResult) -> Accepted {
+        let fields = &result.fields;
         execute(
             app,
             "project.freeform.options",
@@ -90,7 +91,8 @@ struct SaveArrangement {
 }
 
 impl FormOwner for SaveArrangement {
-    fn accept(&mut self, app: &mut FilmcraftApp, fields: &DialogFields) -> Accepted {
+    fn accept(&mut self, app: &mut FilmcraftApp, _: &egui::Context, result: &ParamResult) -> Accepted {
+        let fields = &result.fields;
         if app.session.project.root.find_bin(filmcraft_project::BinId(self.bin)).is_none() {
             app.ui.status = format!("no bin {}", self.bin);
             return Accepted::Close;

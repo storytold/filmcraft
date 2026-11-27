@@ -8,8 +8,6 @@ mod control;
 mod files;
 mod frame;
 mod gpu;
-// owed by graphics-w4, graphics-w5: the IME methods of FilmcraftApp (panels/graphics/overlay.rs, ime.rs, text_edit.rs); remove when its readers migrate
-mod ime;
 mod input;
 mod keys;
 mod playback;
@@ -70,21 +68,9 @@ impl FilmcraftApp {
             })),
             ui: UiState { language, ..UiState::default() },
             // owed by the readers listed at these fields in `FilmcraftApp`; remove when its readers migrate
-            tokens: crate::theme::Tokens::for_kind(crate::theme::ThemeKind::Dark),
             hooks: HostHooks::default(),
-            file_dialogs: Default::default(),
             auto: Default::default(),
-            ime_replacement_epoch: 0,
-            ime_composition: None,
-            ime_reset: Default::default(),
-            ime_composition_viewport: None,
-            ime_composer: crate::ime_composer::Composer::new(),
-            ime_composer_target: None,
-            ime_drawn_editor: None,
             clip_mismatch: None,
-            ime_document_epoch: 0,
-            ime_active_sequence: None,
-            ime_viewports: Vec::new(),
             frames,
             scope_worker: scope_worker::ScopeWorker::new(),
             playback: Playback { speed: 1.0, ..Default::default() },

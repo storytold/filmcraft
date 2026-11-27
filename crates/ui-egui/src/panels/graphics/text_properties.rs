@@ -1,7 +1,7 @@
 //! Text layer type and styling options.
 
 use craft::ui::contract::Bind;
-use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind};
+use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
 use filmcraft_project::EffectInstance;
 use filmcraft_time::Tick;
 use serde_json::json;
@@ -18,7 +18,8 @@ struct TextPropsForm {
 }
 
 impl FormOwner for TextPropsForm {
-    fn accept(&mut self, app: &mut FilmcraftApp, fields: &DialogFields) -> Accepted {
+    fn accept(&mut self, app: &mut FilmcraftApp, _: &egui::Context, result: &ParamResult) -> Accepted {
+        let fields = &result.fields;
         let kind = fields.text("type").unwrap_or("point");
         if let Err(error) = app.session.execute("graphics.setTextType", json!({"clip": self.clip, "layer": self.layer, "type": kind})) {
             app.ui.status = error.to_string();

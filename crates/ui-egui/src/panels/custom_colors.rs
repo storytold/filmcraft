@@ -86,7 +86,7 @@ pub(crate) struct AddCustomColorDialog {
 
 impl AddCustomColorDialog {
     fn hex(&self) -> HexColor {
-        HexColor(color_picker::bytes(self.color))
+        color_picker::ColorDraft { color: self.color }.value()
     }
 
     fn key(&self) -> &'static str {
@@ -171,7 +171,7 @@ pub(crate) fn open_add(app: &mut FilmcraftApp, ctx: &egui::Context, for_: ColorF
     let dialog = AddCustomColorDialog {
         project: app.session.project_instance.clone(),
         target: for_,
-        color: color_picker::picked([128, 128, 128]),
+        color: color_picker::ColorDraft::new([128, 128, 128]).color,
         layout: app.color_panel.layout(),
         event: None,
         edited: false,

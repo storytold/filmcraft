@@ -1,7 +1,7 @@
 //! Hosted forms for adding and deleting sequence tracks.
 
 use craft::ui::contract::Bind;
-use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind};
+use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
 use serde_json::{Map, Value, json};
 
 use super::command_forms::{self, Accepted, FormOwner};
@@ -10,7 +10,8 @@ use crate::FilmcraftApp;
 struct AddTracks;
 
 impl FormOwner for AddTracks {
-    fn accept(&mut self, app: &mut FilmcraftApp, fields: &DialogFields) -> Accepted {
+    fn accept(&mut self, app: &mut FilmcraftApp, _: &egui::Context, result: &ParamResult) -> Accepted {
+        let fields = &result.fields;
         let amount = |kind: &str| fields.int(&format!("{kind}.amount")).unwrap_or(0);
         if ["video", "audio", "submix"].iter().all(|kind| amount(kind) == 0) {
             return Accepted::Close;
@@ -31,7 +32,8 @@ impl FormOwner for AddTracks {
 struct DeleteTracks;
 
 impl FormOwner for DeleteTracks {
-    fn accept(&mut self, app: &mut FilmcraftApp, fields: &DialogFields) -> Accepted {
+    fn accept(&mut self, app: &mut FilmcraftApp, _: &egui::Context, result: &ParamResult) -> Accepted {
+        let fields = &result.fields;
         let mut params = Map::new();
         for kind in ["video", "audio", "captions"] {
             if fields.bool(kind).unwrap_or(false) {
@@ -71,7 +73,9 @@ pub(crate) fn open_add(app: &mut FilmcraftApp, ctx: &egui::Context) {
         if kind != "video" {
             let first = if kind == "audio" { ("standard", tl!("Standard")) } else { ("stereo", tl!("Stereo")) };
             let options = [first, ("5.1", "5.1"), ("adaptive", tl!("Adaptive")), ("mono", tl!("Mono"))]
-                .into_iter().map(|(id, label)| (id.to_string(), label.into())).collect();
+                .into_iter()
+                .map(|(id, label)| (id.to_string(), label.into()))
+                .collect();
             params.push(Param::new(format!("{kind}.type"), tl!("Track type"), ParamKind::choice(options, Some(first.0.into()))));
         }
     }
@@ -92,11 +96,16 @@ pub(crate) fn open_delete(app: &mut FilmcraftApp, ctx: &egui::Context) {
     ];
     let mut params = Vec::new();
     for (kind, title, label, prefix, count) in groups {
-        if count == 0 { continue; }
+        if count == 0 {
+            continue;
+        }
         params.push(Param::section(title));
         params.push(Param::new(kind, label, ParamKind::bool(false)));
         let mut options = vec![("empty".to_string(), tl!("All Empty Tracks").into())];
-        options.extend((1..=count).map(|index| { let name = format!("{prefix}{index}"); (name.clone(), name.into()) }));
+        options.extend((1..=count).map(|index| {
+            let name = format!("{prefix}{index}");
+            (name.clone(), name.into())
+        }));
         params.push(Param::new(format!("{kind}.target"), "", ParamKind::choice(options, Some("empty".into()))).enabled_when(kind, true));
     }
     let form = HostedParamDialog::command(ctx, "deleteTracks", DialogFields::new(), move |fields| {
