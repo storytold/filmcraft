@@ -413,6 +413,9 @@ fn marker_nodes(app: &FilmcraftApp, marker: MarkerId) -> Vec<Node> {
 /// Sequence ▸ Add Tracks… / Delete Tracks… (#1117). With no track (the header column's room) only the dialogs.
 /// Automation ids `timeline.track.<V1|A1…>.menu.<item>`, or `timeline.tracks.menu.<item>` with no track.
 fn track_menu(app: &FilmcraftApp, track: Option<TrackId>) -> Vec<Node> {
+    if let Some(nodes) = track.and_then(|id| caption_track_menu(app, id)) {
+        return nodes;
+    }
     let placed = track.and_then(|id| {
         let seq = app.session.active_sequence()?;
         let video = seq.video_tracks.iter().any(|t| t.id == id);
@@ -442,6 +445,26 @@ fn track_menu(app: &FilmcraftApp, track: Option<TrackId>) -> Vec<Node> {
         item("deleteTracks", "Delete Tracks…", "sequence.deleteTracks", json!({})),
     ];
     separated(vec![add, delete])
+}
+
+/// The menu of a caption track's header: delete this track, or every empty caption track (greyed out while none is
+/// empty). `None` when `track` is no caption track.
+fn caption_track_menu(app: &FilmcraftApp, track: TrackId) -> Option<Vec<Node>> {
+    let seq = app.session.active_sequence()?;
+    let at = seq.caption_tracks.iter().position(|t| t.id == track)?;
+    let label = format!("C{}", at + 1);
+    let any_empty = seq.caption_tracks.iter().any(|t| t.captions.is_empty());
+    let item = |key: &str, text: &str, command: &str, params: serde_json::Value, enabled: bool| {
+        Node::from(
+            Item::new(CommandRef::with_params(command, params), I18N.t(lang(), text).to_string())
+                .enabled(enabled && app.session.is_enabled(command))
+                .key(format!("timeline.captionTrack.{label}.menu.{key}")),
+        )
+    };
+    Some(vec![
+        item("delete", "Delete Caption Track", "captions.deleteTrack", json!({"track": track.0}), true),
+        item("deleteEmpty", "Delete Empty Caption Tracks", "sequence.deleteTracks", json!({"captions": "empty"}), any_empty),
+    ])
 }
 
 /// The menu of a right-clicked gap: Ripple Delete closes it, greyed out with the reason as its tooltip when the gap

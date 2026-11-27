@@ -356,7 +356,8 @@ fn clips_row(channels: u16) -> Param {
         for c in 0..channels {
             columns.push(ColumnSpec::toggle(ColumnKey::index(c as u32), tlf!("Ch. {n}", n = c + 1), ToggleColumn::default()));
         }
-        let mut table = Table::new(tl!("Media Source Channels"), columns);
+        // The dialog's body scrolls; the matrix takes the height of its rows inside it.
+        let mut table = Table::new(tl!("Media Source Channels"), columns).natural_height(true);
         if let Some(key) = cx.part_key("clips") {
             table = table.automation_key(key);
         }

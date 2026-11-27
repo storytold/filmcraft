@@ -214,7 +214,7 @@ fn elements(app: &FilmcraftApp, ctx: &egui::Context, prefix: &str) -> Result<Val
         for node in tree.keys() {
             let Some(key) = tree.key_of(node).filter(|key| key.starts_with(prefix)) else { continue };
             let rect = tree.bounds_of(node).map(|r| [r.min.x, r.min.y, r.width(), r.height()]);
-            let mut row = json!({"id": key, "rect": rect, "label": tree.name_of(node), "value": tree.value_of(node)});
+            let mut row = json!({"id": key, "rect": rect, "label": tree.name_of(node), "value": tree.value_of(node), "selected": tree.selected_of(node)});
             if let Some(window) = window {
                 row["window"] = json!(window);
             }
