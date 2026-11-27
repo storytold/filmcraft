@@ -42,12 +42,19 @@ impl Driver {
 
 #[test]
 fn premiere_table_has_no_dangling_ids_or_new_conflicts() {
+    use craft::ui::runtime::commands::{CommandRef, CommandSet as _};
     let ui: Vec<String> = filmcraft_ui_egui::menus::external_commands().into_iter().map(|c| c.id).collect();
+    // The engine's commands, the app's UI commands, and the framework's command sets the panels take (the bins' zoom keys).
+    let known = |id: &str| {
+        filmcraft_engine::find_command(id).is_some()
+            || ui.iter().any(|u| u == id)
+            || craft::browse::ui::bin::MediaBinCommand::from_ref(&CommandRef::new(id)).is_some()
+    };
     for (id, keys, panel) in presets::premiere() {
-        assert!(filmcraft_engine::find_command(id).is_some() || ui.iter().any(|u| u == id), "Premiere table: `{id}` ({keys} {panel}) is not a command");
+        assert!(known(id), "Premiere table: `{id}` ({keys} {panel}) is not a command");
     }
     for (id, _, _) in presets::FILMCRAFT_PANEL.iter().chain(presets::PREMIERE_PANEL) {
-        assert!(filmcraft_engine::find_command(id).is_some() || ui.iter().any(|u| u == id), "panel table: `{id}` is not a command");
+        assert!(known(*id), "panel table: `{id}` is not a command");
     }
 }
 
@@ -120,6 +127,11 @@ fn new_keys_work_in_the_app() {
     // the Icon view shows a bin's clips (sub-bins are folder cards): open the first bin in place
     let bin = d.app().session.project.root.children.iter().find_map(|e| if let filmcraft_project::BinEntry::Bin(b) = e { Some(b.id.0) } else { None }).unwrap();
     d.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": bin, "how": "inPlace"}}));
+    d.frames(3);
+    // the keys go to the bin that holds the keyboard focus, as after a click in it
+    let card = d.ids("project.item.").into_iter().find(|id| id.split('.').count() == 3).expect("a card in the opened bin");
+    d.ok("ui.focus", json!({"id": card}));
+    d.frames(2);
     d.exec("project.select", json!({"items": []}));
     d.key("Down");
     assert_eq!(d.app().session.state.project_selection.len(), 1);

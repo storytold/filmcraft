@@ -180,25 +180,26 @@ fn exec(app: &mut FilmcraftApp, ctx: &egui::Context, cmd: &str, p: Value) -> Opt
 pub(crate) fn panel_rows(app: &FilmcraftApp) -> Vec<craft::ui::menu::PanelRow> {
     use craft::keymap::CommandRef;
     use craft::ui::menu::PanelRow;
-    let row = |id| PanelRow::Command(CommandRef::new(id));
+    // Each row keyed `panel.menu.MediaBrowser.<part>` under the panel menu's key.
+    let row = |part: &str, id: &str| PanelRow::keyed(part.to_owned(), PanelRow::Command(CommandRef::new(id)));
     let favorite = if app.session.prefs.media_browser.favorites.contains(&mb::current_dir(&app.session)) {
         "mediaBrowser.menu.removeFavorite"
     } else {
         "mediaBrowser.menu.addFavorite"
     };
     vec![
-        row("mediaBrowser.menu.editColumns"),
-        row("mediaBrowser.menu.importAsImageSequence"),
-        row("mediaBrowser.menu.hoverScrub"),
-        row("mediaBrowser.menu.newPanel"),
-        row("mediaBrowser.menu.createFolderForImportedProjects"),
-        row("mediaBrowser.menu.allowDuplicateMedia"),
-        row("mediaBrowser.menu.refresh"),
+        row("editColumns", "mediaBrowser.menu.editColumns"),
+        row("importAsImageSequence", "mediaBrowser.menu.importAsImageSequence"),
+        row("hoverScrub", "mediaBrowser.menu.hoverScrub"),
+        row("newPanel", "mediaBrowser.menu.newPanel"),
+        row("createFolderForImportedProjects", "mediaBrowser.menu.createFolderForImportedProjects"),
+        row("allowDuplicateMedia", "mediaBrowser.menu.allowDuplicateMedia"),
+        row("refresh", "mediaBrowser.menu.refresh"),
         PanelRow::Separator,
-        row(favorite),
-        row("mediaBrowser.clearRecent"),
-        row("mediaBrowser.import"),
-        row("mediaBrowser.openInSource"),
+        row("favorite", favorite),
+        row("clearRecent", "mediaBrowser.clearRecent"),
+        row("import", "mediaBrowser.import"),
+        row("openInSource", "mediaBrowser.openInSource"),
     ]
 }
 

@@ -258,9 +258,10 @@ mod tests {
     #[test]
     fn light_theme_has_light_chrome_and_plot_surfaces() {
         let [darkest, medium, light] = looks();
+        // The media canvas behind a picture stays dark in every theme, so it is not among them.
         let surfaces = |t: &Tokens| {
             let (s, d) = (&t.color.surface, &t.color.data);
-            [("panel", s.panel), ("chrome", s.chrome), ("well", s.sunken), ("control", s.control), ("canvas", s.canvas), ("plot", d.backdrop)]
+            [("panel", s.panel), ("chrome", s.chrome), ("well", s.sunken), ("control", s.control), ("plot", d.backdrop)]
         };
         let dark_pairs = surfaces(&darkest).into_iter().zip(surfaces(&medium));
         for ((name, light_surface), ((_, darkest_surface), (_, medium_surface))) in surfaces(&light).into_iter().zip(dark_pairs) {

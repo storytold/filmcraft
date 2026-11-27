@@ -11,7 +11,7 @@
 
 use std::sync::mpsc::channel;
 
-use crate::support::{Drive, Launch, builder, demo_footage, demo_session, driver, f32x4, snapshot_dir, with_snapshots};
+use crate::support::{Drive, Launch, builder, current_crumb, demo_footage, demo_session, driver, f32x4, snapshot_dir, with_snapshots};
 use filmcraft_engine::Session;
 use filmcraft_engine::project_panel::{FREEFORM_POS, FREEFORM_STACK, ViewMode};
 use filmcraft_project::{BinEntry, ItemId};
@@ -169,7 +169,7 @@ fn icon_view_hover_scrub_sets_in_and_out() {
     // open the Footage bin in place (Settings ▸ Bins ▸ Double-click: Open in place)
     d.click(&format!("project.bin.{bin}"));
     double_click_bin(&mut d, bin, false);
-    assert!(d.label("project.breadcrumb").ends_with("/ Footage"));
+    assert_eq!(current_crumb(&d.harness, "project.breadcrumb").as_deref(), Some("Footage"));
     let card = format!("project.item.{}", items[0]);
     d.wait_for(&card);
     d.ok("ui.set", json!({"focused": "Project"}));
@@ -201,7 +201,7 @@ fn icon_view_hover_scrub_sets_in_and_out() {
     d.key("I");
     assert!(d.app().session.active_sequence().unwrap().mark_in.is_some());
     d.click("project.up");
-    assert!(!d.label("project.breadcrumb").ends_with("/ Footage"));
+    assert_ne!(current_crumb(&d.harness, "project.breadcrumb").as_deref(), Some("Footage"));
 }
 
 /// Drag with the middle button from `from` to `to`, a frame per step.
@@ -281,27 +281,27 @@ fn metadata_display_dialog_and_view_presets() {
     // the panel menu lists Premiere's items
     d.click("panel.menu.Project");
     for id in [
-        "project.menu.closeProject",
-        "project.menu.newBin",
-        "project.menu.newSearchBin",
-        "project.menu.rename",
-        "project.menu.automateToSequence",
-        "project.menu.view.List",
-        "project.menu.view.Freeform",
-        "project.menu.previewArea",
-        "project.menu.hoverScrub",
-        "project.menu.fontSize",
-        "project.menu.refreshSortOrder",
-        "project.menu.metadataDisplay",
-        "project.menu.saveViewPresetAs",
-        "project.menu.restoreViewPreset",
-        "project.menu.freeformOptions",
+        "panel.menu.Project.closeProject",
+        "panel.menu.Project.newBin",
+        "panel.menu.Project.newSearchBin",
+        "panel.menu.Project.rename",
+        "panel.menu.Project.automateToSequence",
+        "panel.menu.Project.view.List",
+        "panel.menu.Project.view.Freeform",
+        "panel.menu.Project.previewArea",
+        "panel.menu.Project.hoverScrub",
+        "panel.menu.Project.fontSize",
+        "panel.menu.Project.refreshSortOrder",
+        "panel.menu.Project.metadataDisplay",
+        "panel.menu.Project.saveViewPresetAs",
+        "panel.menu.Project.restoreViewPreset",
+        "panel.menu.Project.freeformOptions",
     ] {
         assert!(d.has(id), "{id}");
     }
     d.ok("ui.scroll", json!({"id": "panel.menu.scroll", "dy": -1200}));
     d.frames(4);
-    d.click("project.menu.metadataDisplay");
+    d.click("panel.menu.Project.metadataDisplay");
     d.frames(4);
     assert!(d.ok("ui.inspect", json!({}))["dialogs"].as_array().is_some_and(|dialogs| !dialogs.is_empty()));
     d.click("projectDialog.field.Label");
@@ -350,14 +350,14 @@ fn metadata_display_dialog_and_view_presets() {
 
     // Save As New View Preset (named), change the view, restore it from Manage
     d.click("panel.menu.Project");
-    d.click("project.menu.saveViewPresetAs");
+    d.click("panel.menu.Project.saveViewPresetAs");
     d.ok("ui.dialog.set", json!({"dialog": "projectDialog", "field": "name", "value": "Logging"}));
     d.frames(2);
     d.ok("ui.dialog.confirm", json!({"dialog": "projectDialog"}));
     assert_eq!(d.app().session.prefs.project_panel.presets[0].as_ref().unwrap().name, "Logging");
     d.exec("project.view.set", json!({"view": "icon", "fontSize": "large"}));
     d.click("panel.menu.Project");
-    d.click("project.menu.manageViewPresets");
+    d.click("panel.menu.Project.manageViewPresets");
     d.click("projectDialog.preset.1");
     d.click("projectDialog.restore");
     assert_eq!(d.app().session.prefs.project_panel.view.mode, ViewMode::List);
@@ -382,7 +382,7 @@ fn bins_open_in_place_in_a_tab_or_in_a_window() {
     d.app().session.prefs.general.bins_double_click = "openInPlace".into();
     double_click_bin(&mut d, bin, false);
     d.wait_for(&format!("project.item.{}", items[0]));
-    assert!(d.label("project.breadcrumb").ends_with("/ Footage"));
+    assert_eq!(current_crumb(&d.harness, "project.breadcrumb").as_deref(), Some("Footage"));
     d.click("project.up");
 
     d.app().session.prefs.general.bins_double_click = "openNewTab".into();
