@@ -274,7 +274,6 @@ pub struct FilmcraftApp {
     #[allow(dead_code)] // P3(panels-w9): sh.A21
     pub(crate) history_prompt: Option<craft::ui::dialog::DialogId>,
     /// The open hosted forms.
-    #[allow(dead_code)] // P3(dialogs-w3): sh.A21
     pub(crate) forms: panels::command_forms::OpenForms,
     /// The mask pen in progress.
     #[allow(dead_code)] // P3(effects-w12): sh.A21

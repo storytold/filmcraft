@@ -83,6 +83,7 @@ impl FilmcraftApp {
         let title = self.document_title();
         let show_header = self.ui.show_header;
 
+        panels::audio_fx_editor::sync(self, &ctx);
         let shown = AppShell::new(WindowKey::main())
             .screen_mode(Bind::given(screen))
             .window_title(title)
@@ -108,6 +109,7 @@ impl FilmcraftApp {
                 surface_clicked |= bar.output.surface_clicked;
             })
             .body(|ui, _, app: &mut FilmcraftApp| {
+                panels::dialogs::windows(app, ui);
                 if app.ui.fullscreen_program {
                     // PLAN: the backdrop and the hidden pointer of `ScreenMode::FullScreen` belong to the shell's full-screen mode (framework); the body draws the monitor only.
                     let full = ui.max_rect();
@@ -135,7 +137,6 @@ impl FilmcraftApp {
         crate::graphics_notice::ends(self, &ctx, &notices.ends);
         crate::notices::ends(self, &notices.ends);
         panels::dialogs::show(self, &ctx);
-        panels::dialogs::windows(self, ui);
         panels::voiceover::overlay(self, ui);
         updates_ui::show(self, ui);
 
