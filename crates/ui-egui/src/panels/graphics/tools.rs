@@ -312,14 +312,25 @@ impl CanvasTool for SelectionTool {
 
     fn release(&mut self, _pointer: &ToolPointer, _cx: &mut ToolContext<'_>) {
         let Some(press) = self.press.take() else { return };
-        eprintln!(
-            "DIAG a_hidden_layer_has_no_box_and_cannot_be_clicked: selection-tool release clicks {} dragged {} on layer {:?} shift {} scene layers {}",
-            press.clicks,
-            press.dragged,
-            press.layer.as_ref().map(|l| l.layer),
-            press.mods.shift,
-            self.scene.layers.len()
-        );
+        if std::thread::current().name().is_some_and(|n| n.ends_with("a_hidden_layer_has_no_box_and_cannot_be_clicked")) {
+            eprintln!(
+                "DIAG a_hidden_layer_has_no_box_and_cannot_be_clicked: selection-tool release clicks {} dragged {} on layer {:?} shift {} scene layers {}",
+                press.clicks,
+                press.dragged,
+                press.layer.as_ref().map(|l| l.layer),
+                press.mods.shift,
+                self.scene.layers.len()
+            );
+        }
+        if std::thread::current().name().is_some_and(|n| n == "view_ui::snap_in_program_monitor_and_graphics_menu") {
+            eprintln!(
+                "DIAG snap_in_program_monitor_and_graphics_menu: release dragged {} by {:?} layer {:?} at {:?}",
+                press.dragged,
+                press.by,
+                press.layer.as_ref().map(|l| (l.bounds, l.position, l.layers.len())),
+                press.at
+            );
+        }
         if press.dragged {
             if let Some(layer) = press.layer
                 && press.by != DocVec::ZERO

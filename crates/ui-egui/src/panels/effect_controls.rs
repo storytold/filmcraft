@@ -358,6 +358,21 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                         break;
                     }
                 });
+            thread_local!(static DIAG_FRAMES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
+            DIAG_FRAMES.with(|n| {
+                n.set(n.get() + 1);
+                let thread = std::thread::current();
+                let name = thread.name().unwrap_or_default();
+                if n.get() == 30 && name.starts_with("transform_handles_ui::") {
+                    eprintln!(
+                        "DIAG {}: effect controls rect {rect:?} clip rect {:?} rows {} list {list} first {:?}",
+                        name.trim_start_matches("transform_handles_ui::"),
+                        ui.clip_rect(),
+                        infos.len(),
+                        infos.first().map(|r| r.key)
+                    );
+                }
+            });
             if let Some(width) = output.list_width.as_ref().and_then(|event| event.value()) {
                 app.ui.effect_controls_split = list_width(*width, rect.width());
             }
