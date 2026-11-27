@@ -43,6 +43,9 @@ impl FilmcraftApp {
         if id.starts_with("edit.paste") {
             for test in [
                 "paste_image_event_writes_straight_alpha_rgba",
+                "paste_in_the_timeline_places_an_image_above_the_footage",
+                "paste_in_the_timeline_places_copied_files",
+                "paste_in_the_project_panel_imports_an_image_without_touching_the_timeline",
                 "without_media_ctrl_v_pastes_copied_clips",
                 "lift_or_extract_over_no_clips_keeps_a_newer_os_image_pasteable",
             ] {

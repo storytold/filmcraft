@@ -410,6 +410,13 @@ impl eframe::App for FilmcraftApp {
     /// (`WindowInput::Dropped`).
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         crate::framework::before_input(ctx, self);
+        if let Some(name) = std::thread::current().name().and_then(|n| n.rsplit("::").next()).filter(|n| {
+            matches!(*n, "ctrl_plus_does_what_ctrl_equals_does_and_the_interface_zoom_can_be_reset" | "opening_a_clip_in_source_focuses_it_so_space_plays_it")
+        }) {
+            for e in raw_input.events.iter().filter(|e| matches!(e, egui::Event::Key { .. })) {
+                eprintln!("DIAG {name}: hook key {e:?} fired_pending {}", self.fired.len());
+            }
+        }
         self.native_window_focused = Some(raw_input.focused);
         crate::framework::restore_dropped_paste_press(ctx, raw_input);
         crate::framework::note_press_suffix(ctx, &raw_input.events);
