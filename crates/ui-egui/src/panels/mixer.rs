@@ -92,6 +92,21 @@ impl Actions {
         self.apply(move |app| crate::value_edit::track(app, &event));
     }
 
+    /// Runs `commands` as one undo step labelled `label`: the lanes of one control that are edited together.
+    fn group(&mut self, label: &'static str, commands: Vec<(&'static str, Value)>) {
+        self.apply(move |app| {
+            let result = app.session.edit_group(label, |session| {
+                for (id, params) in commands {
+                    session.execute(id, params)?;
+                }
+                Ok(())
+            });
+            if let Err(e) = result {
+                app.ui.status = e.to_string();
+            }
+        });
+    }
+
     fn apply(&mut self, run: impl FnOnce(&mut FilmcraftApp) + 'static) {
         self.0.push(Act::Apply(Box::new(run)));
     }
@@ -444,6 +459,9 @@ fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: TrackI
         .fader_meter(fader_meter(
             |ui| {
                 let output = fader("Volume", vol, format!("{key}.fader")).show(ui);
+                if !output.events.is_empty() {
+                    eprintln!("DIAG track_mixer_controls_by_id_and_by_drag: {key} fader events {}", output.events.len());
+                }
                 for event in &output.events {
                     let mut state = state.borrow_mut();
                     let (_, cx) = &mut *state;
@@ -533,15 +551,18 @@ fn pan51_panner(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx, tr: &Tr
             EditEvent::Set { after, .. } => ("mixer.setValue", Some(*after)),
             _ => continue,
         };
+        let mut commands = Vec::new();
         for (index, lane) in [LANE_PAN51_X, LANE_PAN51_Y].into_iter().enumerate() {
             if let Some(point) = &point {
                 if let Some(value) = point[index].same() {
-                    cx.cmd(command, json!({"strip": sid, "lane": lane, "value": value, "time": cx.now.0}));
+                    commands.push((command, json!({"strip": sid, "lane": lane, "value": value, "time": cx.now.0})));
                 }
             } else {
-                cx.cmd(command, json!({"strip": sid, "lane": lane, "time": cx.now.0}));
+                commands.push((command, json!({"strip": sid, "lane": lane, "time": cx.now.0})));
             }
         }
+        // both lanes of the puck commit together: one undo step per drag
+        cx.acts.group("Track Mixer Adjust", commands);
         if !matches!(event, EditEvent::Begin { .. }) {
             cx.acts.track(event);
         }
@@ -717,6 +738,9 @@ fn clip_strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, acts: &std::cell::RefCe
             |ui| {
                 with_env(ui, live, |ui| {
                     let output = fader("Clip volume", vol, format!("{key}.fader")).show(ui);
+                    if !output.events.is_empty() {
+                        eprintln!("DIAG clip_mixer_strips_follow_the_playhead: {key} fader events {} clip {clip_id:?}", output.events.len());
+                    }
                     for event in &output.events {
                         volume_edit.apply(&mut acts.borrow_mut(), event);
                     }
