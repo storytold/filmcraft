@@ -467,10 +467,6 @@ pub struct UiState {
     /// Expanded bins in the project list view.
     // owed by dialogs-w5, project-w4: UiState::expanded_bins; remove when its readers migrate
     pub expanded_bins: Vec<u64>,
-    /// The old guide dialog's data; its writer removes it with `GuideDialog`.
-    // owed by monitors-w11: UiState::guide_forms; remove when its readers migrate
-    #[serde(default)]
-    pub guide_forms: Option<GuideDialog>,
     /// Link Media dialog (open when Some).
     // owed by dialogs-w7: UiState::link_media; remove when its readers migrate
     #[serde(default)]
@@ -735,7 +731,6 @@ impl Default for UiState {
             delete_tracks: DeleteTracksDraft::default(),
             edit_cameras: None,
             expanded_bins: vec![],
-            guide_forms: None,
             link_media: None,
             make_offline: None,
             mask_pen: None,
@@ -833,29 +828,6 @@ pub enum ColorDialog {
     Interpret { items: Vec<u64>, color_space: String },
     /// `sequence.colorSettings`.
     Sequence { working_space: String, wide_gamut: bool, auto_tone_map: bool },
-}
-
-/// Guide dialogs (View ▸ Add Guide…, Guide Templates ▸ Save Guides as Template… / Manage Guides…).
-// owed by monitors-w11: state::GuideDialog; remove when its readers migrate
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub enum GuideDialog {
-    /// `source`: the dialog acts on the Source Monitor (else the Program Monitor).
-    Add {
-        vertical: bool,
-        position: f64,
-        #[serde(default)]
-        source: bool,
-    },
-    SaveTemplate {
-        name: String,
-        #[serde(default)]
-        source: bool,
-    },
-    Manage {
-        selected: Option<usize>,
-        #[serde(default)]
-        source: bool,
-    },
 }
 
 /// Save Preset dialog (Effect Controls ▸ right-click an effect ▸ Save Preset…).
