@@ -333,7 +333,7 @@ mod tests {
             .into_iter()
             .map(|request| match request {
                 OpenRequest::Url { url, .. } => Some(url),
-                OpenRequest::File(_) | OpenRequest::Reveal(_) => None,
+                _ => None,
             })
             .collect();
         assert_eq!(opened, [Some(url.to_string())]);
