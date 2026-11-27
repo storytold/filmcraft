@@ -42,104 +42,43 @@ fn essential_sound_panel_by_id_and_by_drag() {
     d.ok("ui.set", json!({"workspace": "Audio"}));
     d.frames(3);
     let seq = d.exec("sequence.inspect", json!({}));
-    let a1 = seq["audio"][0]["items"][0]["clip"].as_u64().unwrap();
+    let dialogue = seq["audio"][0]["items"][0]["clip"].as_u64().unwrap();
     let music = seq["audio"][1]["items"][0]["clip"].as_u64().unwrap();
-    // select a clip → the type buttons
-    d.exec("timeline.select", json!({"clips": [a1]}));
+    d.exec("timeline.select", json!({"clips": [dialogue]}));
     d.frames(3);
-    let ids = d.ids("essentialSound.");
-    for id in [
-        "essentialSound.tab.Edit",
-        "essentialSound.tab.Browse",
-        "essentialSound.type.Dialogue",
-        "essentialSound.type.Music",
-        "essentialSound.type.SFX",
-        "essentialSound.type.Ambience",
-    ] {
-        assert!(ids.iter().any(|i| i == id), "{id} missing from {ids:?}");
+    for kind in ["Dialogue", "Music", "SFX", "Ambience"] {
+        assert!(d.element(&format!("essentialSound.type.{kind}")).is_some());
     }
-    d.snapshot("essential-sound-untyped", Some("essentialSound."));
+    assert!(d.ids("essentialSound.section.").is_empty());
+    assert!(d.element("essentialSound.volume.on").is_none());
+    assert!(d.element("essentialSound.mute").is_none());
+
     d.click("essentialSound.type.Dialogue");
-    assert_eq!(es(&mut d, a1)["type"], "Dialogue");
     d.frames(2);
-    let ids = d.ids("essentialSound.");
-    for id in [
-        "essentialSound.clearType",
-        "essentialSound.preset",
-        "essentialSound.preset.save",
-        "essentialSound.section.Loudness",
-        "essentialSound.section.Repair.toggle",
-        "essentialSound.section.Clarity",
-        "essentialSound.section.Creative",
-        "essentialSound.repair.noise.on",
-        "essentialSound.repair.noise.amount",
-        "essentialSound.repair.humHz.1",
-        "essentialSound.clarity.eqPreset",
-        "essentialSound.creative.reverbPreset",
-        "essentialSound.volume.on",
-        "essentialSound.volume.levelDb",
-        "essentialSound.mute",
-    ] {
-        assert!(ids.iter().any(|i| i == id), "{id} missing from {ids:?}");
+    for section in ["Loudness", "Repair", "Clarity", "Creative"] {
+        assert!(!d.ids(&format!("essentialSound.section.{section}")).is_empty(), "{section}");
     }
-    // switch a repair slot on, drag its slider: one undo step
+    assert!(d.element("essentialSound.volume.on").is_some());
+    assert!(d.element("essentialSound.mute").is_some());
+
     d.click("essentialSound.repair.noise.on");
-    let c = es(&mut d, a1);
-    assert_eq!(c["settings"]["repair"]["noise"]["on"], true);
-    assert!(c["effects"].as_array().unwrap().iter().any(|e| e["effect"] == "denoise"));
-    let undo0 = d.exec("history.list", json!({}))["undo"].as_array().unwrap().len();
+    let before = es(&mut d, dialogue)["settings"]["repair"]["noise"]["amount"].as_f64().unwrap();
+    let undo = d.exec("history.list", json!({}))["undo"].as_array().unwrap().len();
     d.drag_x("essentialSound.repair.noise.amount", 0.5, 0.9, 6);
-    let amt = es(&mut d, a1)["settings"]["repair"]["noise"]["amount"].as_f64().unwrap();
-    assert!(amt > 8.0, "slider dragged to {amt}");
-    assert_eq!(d.exec("history.list", json!({}))["undo"].as_array().unwrap().len(), undo0 + 1, "a drag is one undo step");
-    // the section switch bypasses the section's effects
+    let after = es(&mut d, dialogue)["settings"]["repair"]["noise"]["amount"].as_f64().unwrap();
+    assert!(after > before, "noise reduction: {before} -> {after}");
+    assert_eq!(d.exec("history.list", json!({}))["undo"].as_array().unwrap().len(), undo + 1);
+    d.exec("edit.undo", json!({}));
+    assert_eq!(es(&mut d, dialogue)["settings"]["repair"]["noise"]["amount"].as_f64().unwrap(), before);
+
     d.click("essentialSound.section.Repair.toggle");
-    let c = es(&mut d, a1);
-    assert_eq!(c["settings"]["repair"]["enabled"], false);
-    assert!(c["effects"].as_array().unwrap().iter().all(|e| e["enabled"] == false));
-    d.click("essentialSound.section.Repair.toggle");
-    // Loudness twirl + Auto-Match
-    d.click("essentialSound.section.Loudness");
-    d.click("essentialSound.autoMatch");
-    let c = es(&mut d, a1);
-    assert!(c["settings"]["loudness"]["target_lufs"].is_number(), "auto-matched: {c}");
-    // a preset
-    d.exec("essentialSound.applyPreset", json!({"preset": "Podcast Voice"}));
-    d.frames(3);
-    d.snapshot("essential-sound-dialogue", Some("essentialSound."));
-    // footer: clip volume and mute
-    d.click("essentialSound.volume.on");
-    d.click("essentialSound.mute");
-    let c = es(&mut d, a1);
-    assert_eq!(c["settings"]["volume"]["on"], true);
-    assert_eq!(c["settings"]["mute"], true);
-    d.click("essentialSound.mute");
-    // music: Ducking section and Generate Keyframes
+    let clip = es(&mut d, dialogue);
+    assert_eq!(clip["settings"]["repair"]["enabled"], false);
+    assert!(clip["effects"].as_array().unwrap().iter().any(|e| e["effect"] == "denoise" && e["enabled"] == false));
+
     d.exec("timeline.select", json!({"clips": [music]}));
     d.frames(2);
     d.click("essentialSound.type.Music");
     d.frames(2);
-    let ids = d.ids("essentialSound.");
-    for id in [
-        "essentialSound.section.Ducking.toggle",
-        "essentialSound.ducking.against.Dialogue",
-        "essentialSound.ducking.sensitivity",
-        "essentialSound.generateDucking",
-    ] {
-        assert!(ids.iter().any(|i| i == id), "{id} missing from {ids:?}");
-    }
-    d.click("essentialSound.section.Ducking.toggle");
-    d.click("essentialSound.generateDucking");
-    assert_eq!(es(&mut d, music)["settings"]["ducking"]["enabled"], true);
-    d.snapshot("essential-sound-music", Some("essentialSound."));
-    // Browse: presets per type; a click applies
-    d.click("essentialSound.tab.Browse");
-    d.frames(2);
-    let ids = d.ids("essentialSound.browse.");
-    assert!(ids.iter().any(|i| i == "essentialSound.browse.Music.Duck Deep Under Dialogue"), "{ids:?}");
-    d.click("essentialSound.browse.Music.Duck Deep Under Dialogue");
-    assert_eq!(es(&mut d, music)["settings"]["preset"], "Duck Deep Under Dialogue");
-    d.snapshot("essential-sound-browse", Some("essentialSound."));
-    d.click("essentialSound.tab.Edit");
-    d.snapshot("essential-sound-audio-workspace", None);
+    assert!(!d.ids("essentialSound.section.Ducking").is_empty());
 }

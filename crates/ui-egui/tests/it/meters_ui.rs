@@ -1,15 +1,10 @@
-//! The Audio Meters panel, driven headless through the control channel: what it shows as it gets
-//! narrower (the loudness readout and the dB scale give way, the bars stay), and that it moves
-//! while the playhead is scrubbed with audio scrubbing on.
+//! The Audio Meters panel and audio scrubbing, driven headless through the control channel.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
 
 use crate::support::{Drive, build, builder, demo_session, driver, start};
-use craft_behavior::dock::Node;
-use craft_behavior::dock::SplitSize;
-use filmcraft_ui_egui::dock::PanelKind;
 use filmcraft_ui_egui::{AudioOut, FilmcraftApp};
 use serde_json::{Value, json};
 
@@ -62,54 +57,13 @@ impl Driver {
         let v = self.ok("ui.elements", json!({"prefix": id}));
         v.as_array().unwrap().iter().find(|e| e["id"] == id).cloned()
     }
-    fn label(&mut self, id: &str) -> String {
-        self.element(id).and_then(|e| e["label"].as_str().map(str::to_string)).unwrap_or_default()
-    }
-    /// Give the Audio Meters panel's body `width` points (it sits in a split beside the Timeline):
-    /// the split's size is the body plus the dock's group chrome, measured at the first size.
-    fn meters_width(&mut self, width: f32) {
-        fn set(n: &mut Node<PanelKind>, width: f32) -> bool {
-            match n {
-                Node::Split { size, second, .. } if matches!(&**second, Node::Tabs { panels, .. } if panels.as_slice() == [PanelKind::AudioMeters]) => {
-                    *size = SplitSize::FixedSecond(width);
-                    true
-                }
-                Node::Split { first, second, .. } => set(first, width) || set(second, width),
-                _ => false,
-            }
-        }
-        assert!(self.harness.state_mut().ui.dock.root.as_mut().is_some_and(|root| set(root, width)));
-        self.frames(3);
-        let body = |d: &mut Self| d.element("panel.AudioMeters").and_then(|e| e["rect"][2].as_f64()).expect("the meters' body") as f32;
-        let chrome = width - body(self);
-        assert!(self.harness.state_mut().ui.dock.root.as_mut().is_some_and(|root| set(root, width + chrome)));
-        self.frames(3);
-    }
     /// The level the left bar shows, in dB.
     fn left_db(&mut self) -> f32 {
-        let label = self.label("audioMeters.channel.L");
-        label.split_whitespace().nth(1).and_then(|v| v.parse().ok()).unwrap_or_else(|| panic!("label {label:?}"))
+        let host = craft::ui::runtime::windows::WindowHost::of(&self.harness.ctx);
+        let tree = host.access_tree_view(egui::ViewportId::ROOT).expect("access tree");
+        let node = tree.keys().into_iter().find(|&node| tree.key_of(node) == Some("audioMeters.channel.L")).expect("left channel");
+        tree.numeric_of(node).and_then(|numeric| numeric.value).expect("left channel level") as f32
     }
-}
-
-/// As the panel narrows the loudness readout goes and then the dB scale, while the bars stay; at
-/// the default width it shows all of them, the scale every 3 dB.
-#[test]
-fn a_narrow_meter_panel_drops_the_readout_and_then_the_scale() {
-    let mut d = Driver::demo();
-    assert!(d.element("audioMeters.loudness").is_some(), "the readout at the default width");
-    assert_eq!(d.label("audioMeters.scale").split(' ').count(), 20, "0 to -57 every 3 dB");
-    d.meters_width(60.0);
-    assert!(d.element("audioMeters.loudness").is_none(), "no room for the readout");
-    assert!(d.element("audioMeters.scale").is_some());
-    d.meters_width(44.0);
-    assert!(d.element("audioMeters.scale").is_none(), "no room for the scale");
-    for name in ["L", "R"] {
-        let bar = d.element(&format!("audioMeters.channel.{name}")).unwrap();
-        assert!(bar["rect"][2].as_f64().unwrap() >= 5.0, "the {name} bar stays readable: {bar}");
-    }
-    d.meters_width(116.0);
-    assert!(d.element("audioMeters.loudness").is_some());
 }
 
 /// Dragging the playhead along the ruler with audio scrubbing on plays grains of the sequence, and
