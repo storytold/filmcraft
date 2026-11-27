@@ -313,7 +313,7 @@ impl FilmcraftApp {
         self.poll_native_dialog(ctx);
         self.logic_theme(ctx);
         let (now, dt) = self.logic_clock(ctx);
-        panels::meters::step(self, dt);
+        panels::meters::step(self, ctx, dt);
         panels::voiceover::step(self);
         self.theme.sync();
         appearance::save_accepted(self);
