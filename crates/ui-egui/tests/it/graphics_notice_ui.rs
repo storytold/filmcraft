@@ -34,6 +34,7 @@ impl Driver {
     }
 }
 
+
 #[test]
 fn the_reset_button_saves_the_default_mode_once_and_close_hides_the_notice() {
     let resets = Arc::new(AtomicUsize::new(0));
@@ -58,6 +59,10 @@ fn the_reset_button_saves_the_default_mode_once_and_close_hides_the_notice() {
     let ids = d.ids();
     assert!(!ids.iter().any(|i| i == "graphics.notice.reset"), "{ids:?}");
     assert!(ids.iter().any(|i| i == "graphics.notice"));
+    {
+        use egui_kittest::kittest::Queryable as _;
+        assert!(d.harness.query_by_label("The default graphics are used from the next start.").is_some());
+    }
 
     d.click("graphics.notice.close");
     assert!(d.ids().is_empty());

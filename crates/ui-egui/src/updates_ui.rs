@@ -162,13 +162,12 @@ pub(crate) fn tick(app: &mut FilmcraftApp, ctx: &egui::Context) {
 }
 
 pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
-    let ctx = ui.ctx().clone();
     #[cfg(not(target_arch = "wasm32"))]
     {
         if app.updates_rt.disabled {
             return;
         }
-        let ctx = &ctx;
+        let ctx = &ui.ctx().clone();
         // The restart helper is scheduled before the app closes, so no update starts over unsaved work.
         let clean = !app.session.is_dirty();
         let rt = &mut app.updates_rt;
@@ -206,21 +205,17 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
 
     #[cfg(target_arch = "wasm32")]
     if app.updates_rt.manual_window_open {
-        let mut open = true;
-        egui::Window::new(crate::i18n::t("FilmCraft Updates"))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .pivot(egui::Align2::CENTER_CENTER)
-            .default_pos(ctx.content_rect().center())
-            .show(&ctx, |ui| {
-                ui.label(crate::i18n::t("Update check is not supported in the web browser."));
-                ui.add_space(8.0);
-                if ui.button(crate::i18n::t("OK")).clicked() {
-                    app.updates_rt.manual_window_open = false;
-                }
-            });
-        if !open {
+        use craft::ui::contract::{Bind, Props as _, Show as _};
+        use craft::ui::dialog::Prompt;
+        use craft::ui::sections::{DialogRole, FooterButton};
+
+        let mut still_open = true;
+        let shown = Prompt::new(tl!("FilmCraft Updates"), tl!("Update check is not supported in the web browser."))
+            .automation_key("updates.unsupported")
+            .opened(Bind::bound(&mut still_open))
+            .answers([FooterButton::new(tl!("OK"), DialogRole::Accept)])
+            .show(ui);
+        if shown.picked.is_some() || shown.closed.is_some() || !still_open {
             app.updates_rt.manual_window_open = false;
         }
     }
@@ -293,13 +288,13 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     fn update_notes_link_reaches_the_desktop_host() {
         use craft::ui::runtime::open::OpenRequest;
-        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default());
+        let ctx = egui::Context::default();
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &ctx);
         let url = "https://github.com/storytold/filmcraft/releases/tag/v99.0.0";
         offer_and_wait(
             &mut app.updates_rt.updater,
             craft::update::Release { tag: "v99.0.0".into(), version: craft::update::parse_version("99.0.0"), html_url: url.into(), ..Default::default() },
         );
-        let ctx = egui::Context::default();
         crate::framework::install_headless(&ctx);
         ctx.global_style_mut(|style| style.animation_time = 0.0);
         let frame = |app: &mut FilmcraftApp, events| {

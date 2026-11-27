@@ -42,8 +42,20 @@ fn community_links_everywhere() {
     d.frames(3);
     {
         use egui_kittest::kittest::Queryable as _;
-        for label in ["Join the ArtCraft Discord", "getartcraft.com", "FilmCraft on getartcraft.com", "Source code on GitHub", "Report an issue"] {
-            assert!(d.harness.query_by_label(label).is_some(), "About lists {label}");
+        for (label, url) in [
+            ("Join the ArtCraft Discord", links::DISCORD),
+            ("getartcraft.com", links::WEBSITE),
+            ("FilmCraft on getartcraft.com", links::APP_PAGE),
+            ("Source code on GitHub", links::GITHUB),
+            ("Report an issue", links::ISSUES),
+        ] {
+            d.harness.query_by_label(label).unwrap_or_else(|| panic!("About lists {label}")).click();
+            crate::support::step(&mut d.harness, |_| {});
+            let output = craft::ui::runtime::frame::take_output(&d.harness.ctx);
+            assert!(
+                output.opened.iter().any(|request| matches!(request, craft::ui::runtime::open::OpenRequest::Url { url: target, .. } if target == url)),
+                "{label} opens {url}"
+            );
         }
     }
     d.snapshot("about");

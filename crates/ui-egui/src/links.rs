@@ -69,7 +69,7 @@ pub fn menu_hint(command: &str) -> Option<String> {
 }
 
 /// Open `url` in the system browser (a new tab on the web). The request joins the frame's open
-/// requests (`FrameOutput::opened`), which the crate's `drain_open_requests` runs at the start of the next
+/// requests (`FrameOutput::opened`), which [`drain_open_requests`] runs at the start of the next
 /// frame; a browser that can't be opened then shows the address until it is closed
 /// ([`show_failed`]), so the click is never silently lost. `_app` takes no part: the failure
 /// reaches it through the drain.
@@ -109,9 +109,7 @@ fn route_failures(app: &mut crate::FilmcraftApp, failures: Vec<(OpenRequest, Str
                 log::warn!("can't show {} in the file manager: {error}", path.display());
                 app.ui.status = tlf!("Couldn't show {path} in the file manager: {error}", path = path.display(), error);
             }
-            _ => {
-                app.ui.status = crate::i18n::t("Couldn't open the requested item").to_string();
-            }
+            _ => app.ui.status = error,
         }
     }
 }
@@ -124,8 +122,8 @@ pub fn show_failed(app: &mut crate::FilmcraftApp, ui: &mut egui::Ui) {
     let Some(link) = app.ui.failed_link.clone() else { return };
     let url = link.url.as_str();
     let mut still_open = true;
-    // PLAN: `Prompt` has no automation key (no `#[common]`), so the dialog node `failedLink` and its `failedLink.close` need `Prompt::automation_key("failedLink")` in ui-panels `dialog/prompt.rs` (dialogs-w2, beside pn.K28).
     let mut prompt = Prompt::new(tl!("Couldn't open your web browser"), tl!("Open this address in your browser yourself:"))
+        .automation_key("failedLink")
         .opened(Bind::bound(&mut still_open))
         .extras(move |ui| {
             Row::new().show(ui, |ui, _| {
@@ -149,6 +147,7 @@ pub fn show_failed(app: &mut crate::FilmcraftApp, ui: &mut egui::Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use craft::platform::clipboard::ClipboardBackend as _;
 
     #[test]
     fn urls_follow_the_artcraft_scheme() {
@@ -161,14 +160,36 @@ mod tests {
 
     type Dialog<'a> = egui_kittest::Harness<'a, crate::FilmcraftApp>;
 
+    #[derive(Clone, Default)]
+    struct SharedClipboard(Arc<std::sync::Mutex<craft::platform::clipboard::MemoryClipboard>>);
+
+    impl craft::platform::clipboard::ClipboardBackend for SharedClipboard {
+        fn write(&mut self, flavors: &[craft::platform::clipboard::Flavor]) -> Result<usize, craft::platform::clipboard::ClipboardError> {
+            self.0.lock().unwrap().write(flavors)
+        }
+        fn read(&mut self, mimes: &[&str], limit: u64) -> Result<Option<craft::platform::clipboard::Flavor>, craft::platform::clipboard::ClipboardError> {
+            self.0.lock().unwrap().read(mimes, limit)
+        }
+        fn read_image(&mut self, limit: u64) -> Result<Option<craft::platform::clipboard::ClipboardImage>, craft::platform::clipboard::ClipboardError> {
+            self.0.lock().unwrap().read_image(limit)
+        }
+        fn read_files(&mut self, limit: usize) -> Result<Option<Vec<std::path::PathBuf>>, craft::platform::clipboard::ClipboardError> {
+            self.0.lock().unwrap().read_files(limit)
+        }
+        fn has(&mut self, mimes: &[&str]) -> bool {
+            self.0.lock().unwrap().has(mimes)
+        }
+    }
+
     /// A harness that draws only the failed-link dialog, on a context with the runtime and its
     /// in-memory clipboard (`HostServices::headless`).
-    fn dialog<'a>() -> Dialog<'a> {
+    fn dialog<'a>(clipboard: SharedClipboard) -> Dialog<'a> {
         let app = crate::FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default());
         let mut harness =
             egui_kittest::Harness::builder().with_size(egui::vec2(800.0, 600.0)).build_ui_state(|ui, app: &mut crate::FilmcraftApp| show_failed(app, ui), app);
-        // PLAN: decisions.md asks the test to keep the memory clipboard it hands `install_headless_with`, but `Clipboard` owns its backend and is not `Clone`, so the test reads back the clipboard the runtime installed.
-        crate::framework::install_headless(&harness.ctx);
+        let mut services = crate::framework::HostServices::headless();
+        services.clipboard = craft::platform::clipboard::Clipboard::new(clipboard);
+        crate::framework::install_headless_with(&harness.ctx, Arc::new(craft_window::system::NoWindows), services);
         harness.ctx.global_style_mut(|style| style.animation_time = 0.0);
         passes(&mut harness, 1);
         harness
@@ -198,15 +219,15 @@ mod tests {
     /// The failed-link dialog shows the address until it is closed, and Copy copies it.
     #[test]
     fn failed_link_dialog_keeps_the_address_until_closed() {
-        let _english = crate::i18n::English::hold();
-        let mut harness = dialog();
+        let clipboard = SharedClipboard::default();
+        let mut harness = dialog(clipboard.clone());
         assert!(node(&harness, "failedLink").is_none(), "no dialog without a failed link");
         fail(&mut harness, GITHUB);
         assert_eq!(node(&harness, "failedLink.url").and_then(|n| n.value()).as_deref(), Some(GITHUB), "address shown");
 
         node(&harness, "failedLink.copy").expect("Copy button").click();
         passes(&mut harness, 3);
-        let copied = ClipboardHandle::of(&harness.ctx).read_text().ok().flatten();
+        let copied = craft::platform::clipboard::Clipboard::new(clipboard).read_text().ok().flatten();
         assert_eq!(copied.as_deref(), Some(GITHUB));
 
         // Other frames (another window in front) don't close it; Close does.
