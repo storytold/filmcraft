@@ -1147,7 +1147,8 @@ pub fn commands() -> Vec<CommandSpec> {
                 let tl = time_p(s, p, "").unwrap_or_else(|| s.playhead());
                 // `merge`: a drag of a property is one undo step; `begin` starts a new one (#201)
                 let key = targets.iter().map(|(c, ei)| format!("{}:{ei}", c.0)).collect::<Vec<_>>().join(",");
-                let merge = bool_p(p, "merge").unwrap_or(false).then(|| format!("graphics.set:{key}"));
+                let merging = bool_p(p, "merge").unwrap_or(false) || matches!(p.get("merge"), Some(Value::String(_)));
+                let merge = merging.then(|| format!("graphics.set:{key}"));
                 if bool_p(p, "begin").unwrap_or(false) {
                     s.history.merge_key = None;
                 }
