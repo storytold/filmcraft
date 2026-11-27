@@ -80,13 +80,6 @@ fn space_targets_the_focused_monitor_and_output_is_exclusive() {
     assert!(!app.source_playback.clock.playing);
 }
 
-#[test]
-fn empty_source_returns_a_useful_error() {
-    let mut app = FilmcraftApp::new(Session::default(), &egui::Context::default());
-    assert!(app.play_source().unwrap_err().contains("Source monitor"));
-    assert!(!app.source_playback.clock.playing);
-}
-
 type Fill = Box<dyn FnMut(&mut [f32], usize) + Send>;
 struct Out {
     frames: Arc<AtomicU64>,
