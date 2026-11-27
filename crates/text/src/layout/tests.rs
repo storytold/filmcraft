@@ -387,3 +387,12 @@ fn empty_text_has_a_caret() {
     assert_eq!(l.caret(0).0, 0.0);
     assert!(l.bounds[3] > l.bounds[1]);
 }
+
+#[test]
+fn a_click_on_the_lower_half_of_a_vertical_cell_puts_the_caret_after_it() {
+    let l = layout("A", &st(60.0), &ParagraphStyle { vertical: true, ..Default::default() });
+    let line = &l.lines[0];
+    let (x, middle) = (line.x + line.width / 2.0, line.baseline + (line.descent - line.ascent) / 2.0);
+    assert!(l.hit(x, middle + 2.0) > l.hit(x, middle - 2.0));
+    assert_eq!(l.hit(x, middle + 2.0), line.range.end);
+}

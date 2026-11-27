@@ -162,9 +162,15 @@ fn typing_coalesces_into_one_undo_step_and_props_set() {
     let clip = ClipId(r["clip"].as_u64().unwrap());
     let before = s.history.undo.len();
     for (i, t) in ["T", "Ti", "Tit", "Titl", "Title"].iter().enumerate() {
-        s.execute("graphics.setText", json!({"clip": clip.0, "layer": 0, "text": t, "merge": i > 0})).unwrap();
+        s.execute("graphics.setText", json!({"clip": clip.0, "layer": 0, "text": t, "merge": true, "begin": i == 0})).unwrap();
     }
     assert_eq!(s.history.undo.len(), before + 1, "one undo step for the typing session");
+    assert_eq!(text_of(&layers(&s, clip)[0]), "Title");
+    let one_session = s.history.undo.len();
+    s.execute("graphics.setText", json!({"clip": clip.0, "layer": 0, "text": "Titles", "merge": true, "begin": true})).unwrap();
+    s.execute("graphics.setText", json!({"clip": clip.0, "layer": 0, "text": "Titles!", "merge": true})).unwrap();
+    assert_eq!(s.history.undo.len(), one_session + 1);
+    s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(text_of(&layers(&s, clip)[0]), "Title");
     s.execute("graphics.set", json!({"clip": clip.0, "props": {"font_style": "Bold", "fontSize": 140, "align": "center", "fill_color": "#ffcc00", "stroke": true, "caps": "small caps"}})).unwrap();
     let l = &layers(&s, clip)[0];
