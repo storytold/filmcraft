@@ -253,14 +253,21 @@ fn a_slip_far_past_the_media_stops_at_its_end_and_commits_that() {
     d.key(egui::Key::Y);
     d.press(at);
     // far to the left: later and later media, past what the file has
-    for i in 1..=40 {
-        d.move_to(at - egui::vec2(25.0 * i as f32, 0.0));
+    // (the timeline's own zoom decides how many frames a point is, so go on until the preview holds)
+    let mut far = 0.0_f32;
+    for _ in 0..400 {
+        far += 100.0;
+        d.move_to(at - egui::vec2(far, 0.0));
+        if d.slip_preview()["atLimit"] == json!(true) {
+            break;
+        }
     }
+    d.move_to(at - egui::vec2(far + 100.0, 0.0));
     let p = d.slip_preview();
     assert_eq!(p["atLimit"], json!(true), "held at the media's end: {p}");
     assert_counters_show(&mut d, &p);
     assert!(d.slip_elements().iter().any(|(id, l)| id == "slipMonitor.offset" && l.contains("limit")));
-    d.release(at - egui::vec2(1000.0, 0.0));
+    d.release(at - egui::vec2(far + 100.0, 0.0));
     for c in p["clips"].as_array().unwrap() {
         assert_eq!(d.clip(ClipId(c["clip"].as_u64().unwrap())).source_in.0, c["sourceIn"].as_i64().unwrap());
     }
