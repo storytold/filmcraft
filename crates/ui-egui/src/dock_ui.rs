@@ -498,7 +498,7 @@ impl DockPanels<PanelKind> for FilmPanels<'_> {
 
     /// The sequence tabs take at most two thirds of the line, so the group's own tabs keep some.
     fn header_place(&self, panels: &[PanelKind], active: usize) -> HeaderPlace {
-        if panels.get(active) == Some(&PanelKind::Timeline) && !self.open.is_empty() { HeaderPlace::End { share: 2.0 / 3.0 } } else { HeaderPlace::Start }
+        if panels.get(active) == Some(&PanelKind::Timeline) && !self.open.is_empty() { HeaderPlace::end(2.0 / 3.0) } else { HeaderPlace::Start }
     }
 
     fn source_key(&self, source: &SourceKind<PanelKind>) -> Option<Arc<str>> {

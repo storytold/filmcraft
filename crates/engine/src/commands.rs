@@ -37,7 +37,7 @@ pub struct CommandSpec {
     /// (see [`Session::execute`]). Set once for the whole registry by [`command_specs`] from the
     /// parameter doc, and checked against what each command really reads by the
     /// `named_targets_are_read_by_the_commands_that_declare_them` test; a command that documents
-    /// a key but reads only the selection is listed in [`SELECTION_ONLY`].
+    /// a key but reads only the selection is listed in `SELECTION_ONLY`.
     pub named: NamedKeys,
 }
 
@@ -1403,7 +1403,7 @@ fn place_items(s: &mut Session, p: &Value, items: &Value) -> Result<Value> {
 impl Session {
     /// How many video and audio tracks placing `item` (its `range`) fills, counted from the
     /// destination tracks: video lanes go up from the video destination, audio lanes down from the
-    /// audio destination. It follows [`place_item`]: one lane per stream the item carries, one
+    /// audio destination. It follows `place_item`: one lane per stream the item carries, one
     /// audio lane per Modify ▸ Audio Channels clip and further container stream, and with the nest
     /// toggle off one lane per source-sequence track that has clips in `range`. `video` / `audio`
     /// off leave that kind out. Used by the Timeline's drop preview (#1887).
