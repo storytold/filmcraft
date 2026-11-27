@@ -339,7 +339,6 @@ fn list(app: &mut FilmcraftApp, ui: &mut egui::Ui, filter: &str) {
             item
         },
     );
-    diag_list(entries.len(), filter, out.response.rect);
     if let Some(request) = &out.menu {
         let transition = entries.iter().find(|row| row.kind == request.key).is_some_and(|row| row.transition);
         menu(app, ui, &out.response, &request.key, transition);
@@ -360,23 +359,6 @@ fn list(app: &mut FilmcraftApp, ui: &mut egui::Ui, filter: &str) {
             CollectionEvent::Picked { key, .. } => pick_row(app, ui.ctx(), &key, filter),
             _ => {}
         }
-    }
-}
-
-/// DIAG: the list's rows and rect, twice per test thread.
-fn diag_list(rows: usize, filter: &str, rect: Rect) {
-    thread_local! {
-        static SHOWN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-    }
-    let count = SHOWN.with(|shown| {
-        let n = shown.get() + 1;
-        shown.set(n);
-        n
-    });
-    if count == 6 || count == 40 {
-        let thread = std::thread::current();
-        let test = thread.name().unwrap_or("?").rsplit("::").next().unwrap_or("?").to_owned();
-        eprintln!("DIAG {test}: effects list pass {count}: {rows} rows, filter {filter:?}, rect {rect:?}");
     }
 }
 

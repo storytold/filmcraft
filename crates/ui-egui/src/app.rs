@@ -41,6 +41,7 @@ impl FilmcraftApp {
             session,
             fired: Vec::new(),
             edit_marks: Default::default(),
+            line_grabs: Default::default(),
             holds: Default::default(),
             pending_relink: None,
             offer_recovery,
