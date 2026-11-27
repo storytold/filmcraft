@@ -624,6 +624,12 @@ fn apply(app: &mut FilmcraftApp, target: &FxTarget, edit: FxEdit) {
         }
         FxTarget::Insert { strip, slot } if lane && !matches!(event, EditEvent::Set { .. }) => {
             let lane = format!("fx.{slot}.{pid}");
+            eprintln!(
+                "DIAG escape_during_an_insert_number_drag_restores_the_value_with_no_undo_step: lane {lane} begin {} update {} end {} value {value:?}",
+                matches!(event, EditEvent::Begin { .. }),
+                matches!(event, EditEvent::Update { .. }),
+                matches!(event, EditEvent::Commit { .. } | EditEvent::Cancel { .. })
+            );
             if matches!(event, EditEvent::Begin { .. }) {
                 crate::value_edit::track(app, &event);
             }

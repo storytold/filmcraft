@@ -644,7 +644,7 @@ pub struct UiState {
     pub guide_dialog: Option<crate::panels::monitor::Which>,
     /// M3.11 menu items: their dialog, Dynamic Audio Waveforms, the Media Browser selection. See
     /// `panels::menu_commands`.
-    #[serde(skip)]
+    #[serde(default)]
     pub extras: crate::panels::menu_commands::Extras,
     /// Essential Graphics ▸ Browse and the graphics template / Replace Fonts dialogs. See
     /// `panels::graphics_templates`.
