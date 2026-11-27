@@ -11,13 +11,6 @@ fn picked_paths(picked: &Picked) -> Vec<String> {
     }
 }
 
-// PLAN: assumed `filmcraft_engine::export_bytes(&Session, id: &str, params: &Value) -> Result<Vec<u8>, String>`, the content the path-taking export command writes; no contract row or sheet names it
-/// The content the export command `id` writes to its `path`.
-fn export_bytes(session: &filmcraft_engine::Session, id: &str, params: &Value) -> Result<Vec<u8>, String> {
-    let _ = (session, params);
-    Err(format!("{id}: exporting through the save panel is not available yet; run the command with a `path`"))
-}
-
 /// A continuation's result: an error goes to the status line, a value is dropped.
 fn report(app: &mut FilmcraftApp, result: Result<Value, String>) {
     if let Err(e) = result {
@@ -161,18 +154,20 @@ impl FilmcraftApp {
         };
         let stem: String = stem.chars().map(|c| if matches!(c, '/' | '\\') || c.is_control() { '-' } else { c }).collect();
         let stem = if stem.trim().is_empty() { "Untitled".to_string() } else { stem };
-        let bytes = export_bytes(&self.session, id, params)?;
         let request = PickRequest::save("export")
             .filter(crate::i18n::I18N.t(crate::i18n::lang(), filter), &[ext])
             .file_name(format!("{stem}.{ext}"))
             .suggested_extension(ext);
-        self.save_bytes(request, bytes, move |app, picked| {
-            let path = match picked {
-                Picked::Saved { path, .. } => path.to_string_lossy().into_owned(),
-                Picked::Downloaded(name) => name,
-                _ => return,
+        let mut p = params.as_object().cloned().unwrap_or_default();
+        let id = id.to_string();
+        self.pick(request, move |app, picked| {
+            let Some(path) = picked_paths(&picked).into_iter().next() else { return };
+            p.insert("path".into(), json!(path));
+            let r = app.session.execute(&id, Value::Object(p)).map_err(|e| e.to_string());
+            app.ui.status = match r {
+                Ok(_) => tlf!("Exported {path}", path),
+                Err(e) => e,
             };
-            app.ui.status = tlf!("Exported {path}", path);
         })
     }
 }

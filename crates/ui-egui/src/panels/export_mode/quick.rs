@@ -160,7 +160,7 @@ pub fn quick_export(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui::Re
     }
     if browse && !busy {
         let path = std::path::Path::new(&app.ui.export.quick_path);
-        let mut request = PickRequest::save("export").title(format).filter(format, &[ext]);
+        let mut request = PickRequest::save("export").title(format).filter(format, &[ext]).suggested_extension(ext);
         if let Some(dir) = path.parent() {
             request = request.directory(dir);
         }
