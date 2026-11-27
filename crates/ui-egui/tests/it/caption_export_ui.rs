@@ -1,22 +1,25 @@
 //! Headless UI tests of File ▸ Export ▸ Captions… (#3365): the settings dialog picks the format,
-//! the host's save panel is asked for only that format's filter, extension and name, and
+//! the host's save panel is asked with that format first, its extension and name, and
 //! `captions.export` writes it. Driven by automation id through the control channel. With
 //! `FILMCRAFT_UI_SHOTS=<dir>` the test also renders the UI with wgpu and writes PNGs there.
 
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
 
-use crate::support::{Drive, build, builder, driver, save_shot, start, with_shots};
+use crate::support::{Drive, builder, driver, save_shot, start, with_shots};
+use craft::host::{Picked, ScriptedFiles};
+use craft::window::system::NoWindows;
 use filmcraft_engine::Session;
-use filmcraft_ui_egui::FilmcraftApp;
+use filmcraft_ui_egui::{
+    FilmcraftApp,
+    framework::{self, HostServices},
+};
 use serde_json::json;
-
-/// What the save panel was asked for: filter label, extensions, suggested name.
-type Asked = Arc<Mutex<Vec<(String, Vec<String>, String)>>>;
 
 driver! {
     Driver {
-        asked: Asked,
+        files: Arc<ScriptedFiles>,
+        save_to: std::path::PathBuf,
         /// The name the user types in the save panel next (else the suggested one is kept).
         typed: Arc<Mutex<Option<String>>>,
     }
@@ -25,19 +28,16 @@ driver! {
 impl Driver {
     fn new(session: Session, save_to: std::path::PathBuf) -> Self {
         let (tx, rx) = channel();
-        let asked = Asked::default();
-        let log = asked.clone();
+        let files = Arc::new(ScriptedFiles::held());
+        let host_files = files.clone();
         let typed = Arc::<Mutex<Option<String>>>::default();
-        let answer = typed.clone();
-        let mut app = FilmcraftApp::new(session, &egui::Context::default()).with_control(rx);
-        app.hooks.pick_save_as = Some(Box::new(move |filter, exts, suggested| {
-            log.lock().unwrap().push((filter.to_string(), exts.iter().map(|e| e.to_string()).collect(), suggested.to_string()));
-            let name = answer.lock().unwrap().take().unwrap_or_else(|| suggested.to_string());
-            Some(save_to.join(name).to_string_lossy().into_owned())
-        }));
+        let app = FilmcraftApp::new(session, &egui::Context::default()).with_control(rx);
         let b = with_shots(builder());
-        let harness = build(b, app);
-        start(Driver { harness, tx, asked, typed })
+        let harness = b.build_eframe(move |cc| {
+            framework::install_headless_with(&cc.egui_ctx, Arc::new(NoWindows), HostServices { files: host_files, ..HostServices::headless() });
+            app
+        });
+        start(Driver { harness, tx, files, save_to, typed })
     }
 
     fn elements(&mut self, prefix: &str) -> Vec<(String, String)> {
@@ -66,6 +66,7 @@ impl Driver {
         self.frames(3);
         self.ok("ui.click", json!({"id": "captionExport.ok"}));
         self.frames(4);
+        self.answer_save();
     }
 
     fn status(&mut self) -> String {
@@ -73,7 +74,27 @@ impl Driver {
     }
 
     fn asked(&self) -> Vec<(String, Vec<String>, String)> {
-        self.asked.lock().unwrap().clone()
+        self.files
+            .requests()
+            .into_iter()
+            .map(|r| {
+                let filter = r.filters.first().expect("caption filter");
+                (filter.name.clone(), filter.extensions.clone(), r.file_name.unwrap_or_default())
+            })
+            .collect()
+    }
+
+    fn answer_save(&mut self) {
+        let request = self.files.requests().last().cloned().expect("save requested");
+        let name = self.typed.lock().unwrap().take().unwrap_or_else(|| request.file_name.unwrap());
+        assert!(self.files.answer(Picked::Saved { path: self.save_to.join(name), file_type: None }).is_some());
+        for _ in 0..10 {
+            self.frames(1);
+            if self.files.open() == 0 && !self.app().pending_pick() {
+                return;
+            }
+        }
+        panic!("save continuation did not finish");
     }
 }
 
@@ -116,19 +137,21 @@ fn caption_export_dialog_chooses_the_format() {
     // every format captions.export writes is offered
     d.ok("ui.click", json!({"id": "captionExport.format"}));
     d.frames(3);
-    let options = d.ids("captionExport.format.option.");
+    let options = d.ids("captionExport.format.");
     d.shot("formats");
     for ext in ["srt", "vtt", "scc", "mcc", "stl", "ttml", "dfxp"] {
-        assert!(options.contains(&format!("captionExport.format.option.{ext}")), "{ext} missing: {options:?}");
+        assert!(options.contains(&format!("captionExport.format.{ext}")), "{ext} missing: {options:?}");
     }
 
-    // WebVTT: the save panel offers only .vtt and suggests the sequence's name with it
-    d.ok("ui.click", json!({"id": "captionExport.format.option.vtt"}));
+    // WebVTT is the first save filter and the suggested extension.
+    d.ok("ui.click", json!({"id": "captionExport.format.vtt"}));
     d.frames(2);
     assert_eq!(d.shown_format(), "WebVTT");
     d.ok("ui.click", json!({"id": "captionExport.ok"}));
     d.frames(4);
-    assert!(d.ids("captionExport.").is_empty(), "the dialog closes");
+    assert_eq!(d.files.requests().last().unwrap().suggested_extension.as_deref(), Some("vtt"));
+    d.answer_save();
+    assert!(!d.ok("ui.inspect", json!({}))["dialogs"].as_array().unwrap().iter().any(|dialog| dialog["key"] == "captionExport"), "the dialog closes");
     assert_eq!(d.asked(), [("WebVTT".to_string(), vec!["vtt".to_string()], "Main_Edit.vtt".to_string())]);
     let vtt = std::fs::read_to_string(dir.join("Main_Edit.vtt")).expect("Main_Edit.vtt written");
     assert!(vtt.starts_with("WEBVTT") && vtt.contains("Hello captions"), "{vtt}");
@@ -140,7 +163,7 @@ fn caption_export_dialog_chooses_the_format() {
     assert_eq!(d.shown_format(), "WebVTT");
     d.ok("ui.click", json!({"id": "captionExport.cancel"}));
     d.frames(3);
-    assert!(d.ids("captionExport.").is_empty(), "Cancel closes the dialog");
+    assert!(!d.ok("ui.inspect", json!({}))["dialogs"].as_array().unwrap().iter().any(|dialog| dialog["key"] == "captionExport"), "Cancel closes the dialog");
     assert_eq!(d.asked().len(), 1, "Cancel opens no save panel");
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -156,6 +179,7 @@ fn caption_export_keeps_the_command_parameters() {
     assert_eq!(d.shown_format(), "Scenarist SCC (CEA-608)");
     d.ok("ui.click", json!({"id": "captionExport.ok"}));
     d.frames(4);
+    d.answer_save();
     assert_eq!(d.asked().last().map(|a| a.2.clone()), Some("Main_Edit.scc".to_string()));
     let scc = std::fs::read_to_string(dir.join("Main_Edit.scc")).expect("Main_Edit.scc written");
     assert!(scc.starts_with("Scenarist_SCC") && !scc.contains(';'), "non-drop-frame timecode: {scc}");
@@ -180,6 +204,7 @@ fn caption_export_survives_parameters_that_are_not_an_object() {
         d.frames(3);
         d.ok("ui.click", json!({"id": "captionExport.ok"}));
         d.frames(4);
+        d.answer_save();
         assert!(dir.join(&name).exists(), "export {i} did not write {name}");
     }
     let _ = std::fs::remove_dir_all(dir);
@@ -245,6 +270,7 @@ fn caption_export_writes_the_caption_track_chosen_in_the_dialog() {
     d.frames(3);
     d.ok("ui.click", json!({"id": "captionExport.ok"}));
     d.frames(4);
+    d.answer_save();
     let second = read("second.vtt");
     assert!(second.contains("Second track line") && !second.contains("Hello captions"), "{second}");
 
@@ -254,6 +280,7 @@ fn caption_export_writes_the_caption_track_chosen_in_the_dialog() {
     d.frames(3);
     d.ok("ui.click", json!({"id": "captionExport.ok"}));
     d.frames(4);
+    d.answer_save();
     assert!(read("given.vtt").contains("Second track line"));
 
     // a track that does not exist shows the first one, and OK exports that one
@@ -262,6 +289,7 @@ fn caption_export_writes_the_caption_track_chosen_in_the_dialog() {
     d.frames(3);
     d.ok("ui.click", json!({"id": "captionExport.ok"}));
     d.frames(4);
+    d.answer_save();
     assert!(read("missing.vtt").contains("Hello captions"), "{}", d.status());
     let _ = std::fs::remove_dir_all(dir);
 }

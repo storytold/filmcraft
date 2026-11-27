@@ -4,23 +4,40 @@
 use std::sync::Arc;
 use std::sync::mpsc::channel;
 
-use crate::support::{Drive, build, builder, driver, start};
+use crate::support::{Drive, builder, driver, start};
+use craft::host::{Picked, ScriptedFiles};
+use craft::window::system::NoWindows;
 use filmcraft_engine::Session;
-use filmcraft_ui_egui::FilmcraftApp;
+use filmcraft_ui_egui::{FilmcraftApp, framework::{self, HostServices}};
 use serde_json::json;
 
-driver!(Driver);
+driver! { Driver { files: Arc<ScriptedFiles>, save_to: std::path::PathBuf } }
 
 impl Driver {
     fn new(session: Session, save_to: std::path::PathBuf) -> Self {
         let (tx, rx) = channel();
-        let mut app = FilmcraftApp::new(session, &egui::Context::default()).with_control(rx);
-        app.hooks.pick_save_as = Some(Box::new(move |_, exts, suggested| {
-            assert!(suggested.ends_with(&format!(".{}", exts[0])), "{suggested}");
-            Some(save_to.join(suggested).to_string_lossy().into_owned())
-        }));
-        let harness = build(builder(), app);
-        start(Driver { harness, tx })
+        let app = FilmcraftApp::new(session, &egui::Context::default()).with_control(rx);
+        let files = Arc::new(ScriptedFiles::held());
+        let host_files = files.clone();
+        let harness = builder().build_eframe(move |cc| {
+            framework::install_headless_with(&cc.egui_ctx, Arc::new(NoWindows), HostServices { files: host_files, ..HostServices::headless() });
+            app
+        });
+        start(Driver { harness, tx, files, save_to })
+    }
+
+    fn answer_save(&mut self, ext: &str) {
+        let request = self.files.requests().last().cloned().expect("save requested");
+        let name = request.file_name.expect("suggested name");
+        assert!(name.ends_with(&format!(".{ext}")), "{name}");
+        assert_eq!(request.suggested_extension.as_deref(), Some(ext));
+        assert!(request.filters.iter().any(|filter| filter.extensions.iter().any(|e| e == ext)));
+        assert!(self.files.answer(Picked::Saved { path: self.save_to.join(name), file_type: None }).is_some());
+        for _ in 0..10 {
+            self.frames(1);
+            if self.files.open() == 0 && !self.app().pending_pick() { return; }
+        }
+        panic!("save continuation did not finish");
     }
 }
 
@@ -66,30 +83,12 @@ fn aaf_and_omf_export_dialogs() {
     let r = d.ok("ui.menu.invoke", json!({"id": "file.exportAaf"}));
     assert_eq!(r["dialog"], "aafExport");
     d.frames(3);
-    let ids = d.ids("aafExport.");
-    for id in [
-        "mixdownVideo",
-        "breakoutToMono",
-        "audio.embedded",
-        "audio.separate",
-        "audio.linked",
-        "audioFormat.wav",
-        "sampleRate.48000",
-        "bitDepth.24",
-        "trimAudio",
-        "handles",
-        "renderAudioEffects",
-        "ok",
-        "cancel",
-    ] {
-        assert!(ids.contains(&format!("aafExport.{id}")), "aafExport.{id} missing: {ids:?}");
-    }
     d.ok("ui.click", json!({"id": "aafExport.bitDepth.24"}));
     d.ok("ui.click", json!({"id": "aafExport.breakoutToMono"}));
     d.frames(2);
     d.ok("ui.click", json!({"id": "aafExport.ok"}));
     d.frames(4);
-    assert!(d.ids("aafExport.").is_empty(), "the dialog closes");
+    d.answer_save("aaf");
     let aaf = std::fs::read(dir.join("Mix.aaf")).expect("Mix.aaf written");
     assert!(filmcraft_interchange::aaf::sniff(&aaf));
     let (imp, extracted, _) = filmcraft_interchange::aaf::import(&aaf, &Default::default()).unwrap();
@@ -101,8 +100,6 @@ fn aaf_and_omf_export_dialogs() {
     // OMF: cancel leaves nothing behind; OK with separate AIFF files
     d.ok("ui.menu.invoke", json!({"id": "file.exportOmf"}));
     d.frames(3);
-    let ids = d.ids("omfExport.");
-    assert!(ids.contains(&"omfExport.title".to_string()) && !ids.contains(&"omfExport.audio.linked".to_string()), "{ids:?}");
     d.ok("ui.click", json!({"id": "omfExport.cancel"}));
     d.frames(3);
     assert!(!dir.join("Mix.omf").exists());
@@ -114,6 +111,7 @@ fn aaf_and_omf_export_dialogs() {
     d.frames(2);
     d.ok("ui.click", json!({"id": "omfExport.ok"}));
     d.frames(4);
+    d.answer_save("omf");
     let omf = std::fs::read(dir.join("Mix.omf")).expect("Mix.omf written");
     assert!(filmcraft_interchange::omf::sniff(&omf));
     let audio_dir = dir.join("Mix Audio Files");

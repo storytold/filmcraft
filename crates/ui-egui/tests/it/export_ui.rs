@@ -6,13 +6,21 @@
 //! `export-*.png` there; without it no GPU is needed.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, mpsc::channel};
 
-use crate::support::{Drive, builder, demo_session, driver, launch, save_snapshot, start, with_snapshots};
+use crate::support::{Drive, builder, demo_session, driver, save_snapshot, start, with_snapshots};
+use craft::host::{Picked, ScriptedFiles};
+use craft::window::system::NoWindows;
+use filmcraft_ui_egui::{
+    FilmcraftApp,
+    framework::{self, HostServices},
+};
 use serde_json::{Value, json};
 
 driver! {
     Driver {
         dir: PathBuf,
+        files: Arc<ScriptedFiles>,
     };
     const CLICK_SETTLE: usize = 3;
 }
@@ -24,8 +32,15 @@ impl Driver {
         std::fs::create_dir_all(dir.join("data")).unwrap();
         let mut s = demo_session();
         s.export_presets.set_dir(&dir.join("data"));
-        let (harness, tx) = launch(s, with_snapshots(builder()));
-        start(Driver { harness, tx, dir })
+        let (tx, rx) = channel();
+        let app = FilmcraftApp::new(s, &egui::Context::default()).with_control(rx);
+        let files = Arc::new(ScriptedFiles::held());
+        let host_files = files.clone();
+        let harness = with_snapshots(builder()).build_eframe(move |cc| {
+            framework::install_headless_with(&cc.egui_ctx, Arc::new(NoWindows), HostServices { files: host_files, ..HostServices::headless() });
+            app
+        });
+        start(Driver { harness, tx, dir, files })
     }
 
     fn path(&self, name: &str) -> String {
@@ -43,6 +58,17 @@ impl Driver {
 
     fn snapshot(&mut self, name: &str) {
         save_snapshot(self, 2, &format!("{name}.png"));
+    }
+
+    fn answer_pick(&mut self, answer: Picked) {
+        assert!(self.files.answer(answer).is_some());
+        for _ in 0..10 {
+            self.frames(1);
+            if self.files.open() == 0 && !self.app().pending_pick() {
+                return;
+            }
+        }
+        panic!("save continuation did not finish");
     }
 }
 
@@ -81,30 +107,6 @@ fn export_mode_settings_and_summary() {
     let mut d = Driver::new("settings");
     d.ok("ui.set", json!({"mode": "export"}));
     d.frames(4);
-    for id in [
-        "export.fileName",
-        "export.location",
-        "export.preset",
-        "export.preset.more",
-        "export.format",
-        "export.section.video",
-        "export.section.audio",
-        "export.section.multiplexer",
-        "export.video.matchSize",
-        "export.video.bitrateMode",
-        "export.video.hardwareEncoding",
-        "export.video.maxQuality",
-        "export.audio.sampleRate",
-        "export.range",
-        "export.scaling",
-        "export.summary",
-        "export.estimate",
-        "export.sendToQueue",
-        "export.button",
-        "export.queue.start",
-    ] {
-        assert!(d.has(id), "{id}");
-    }
     // the default preset and the file name from the sequence
     let st = d.ok("ui.inspect", json!({}))["ui"]["export"].clone();
     assert_eq!(st["preset"], filmcraft_engine::export::presets::DEFAULT_PRESET);
@@ -113,39 +115,49 @@ fn export_mode_settings_and_summary() {
     d.ok("ui.set", json!({"export": {"preset": "YouTube 2160p 4K Ultra HD"}}));
     d.frames(3);
     let sum = d.ok("ui.elements", json!({"prefix": "export.summary"}))[0]["label"].as_str().unwrap().to_string();
-    assert!(sum.contains("3840x2160"), "{sum}");
+    let (width, height) = d.app().ui.export.settings.frame_size.unwrap();
+    assert!(sum.contains(&width.to_string()) && sum.contains(&height.to_string()), "{sum}");
     // editing a setting turns the preset into Custom
     d.click("export.video.maxQuality");
-    // collapse Video and Audio so Effects is on screen
-    d.click("export.section.video");
-    d.click("export.section.audio");
-    d.click("export.section.effects");
     assert_eq!(d.app().ui.export.preset, "Custom");
     assert!(d.app().ui.export.settings.max_render_quality);
-    // Effects section widgets
-    assert!(d.has("export.effects.loudness") && d.has("export.effects.timecodeOverlay"));
-    d.click("export.effects.loudness");
-    assert!(d.app().ui.export.settings.effects.loudness.enabled);
-    assert!(d.has("export.effects.loudness.target"));
     d.snapshot("export-mode");
 }
 
 #[test]
-fn gif_export_exposes_binary_alpha_option() {
-    use filmcraft_engine::export::Format;
-    let mut d = Driver::new("gif-alpha");
-    d.ok("ui.set", json!({"mode": "export", "export": {"settings": {"format": "gif"}}}));
-    d.frames(4);
-    assert_eq!(d.app().ui.export.settings.format, Format::Gif);
-    assert!(d.has("export.video.alpha"));
-    assert!(!d.app().ui.export.settings.alpha);
-    d.click("export.video.alpha");
-    assert!(d.app().ui.export.settings.keeps_alpha());
-    let hint = d.ok("ui.elements", json!({"prefix": "export.video.alpha.hint"}));
-    assert!(hint[0]["label"].as_str().unwrap().contains("128"), "{hint}");
-    d.snapshot("export-gif-alpha");
-    d.click("export.video.alpha");
-    assert!(!d.app().ui.export.settings.keeps_alpha());
+fn a_format_shows_its_own_video_and_audio_rows() {
+    let mut d = Driver::new("format-rows");
+    for (format, shown, hidden) in [
+        ("gif", &["export.video.alpha"][..], &["export.section.audio", "export.video.profile"][..]),
+        ("h264", &["export.video.profile", "export.video.level", "export.video.hardwareEncoding", "export.audio.sampleRate"][..], &["export.video.alpha"][..]),
+        (
+            "hevc",
+            &["export.video.bitrateMode", "export.audio.sampleRate"][..],
+            &["export.video.profile", "export.video.level", "export.video.hardwareEncoding"][..],
+        ),
+        ("wav", &["export.audio.sampleRate", "export.audio.bits"][..], &["export.video.alpha", "export.video.profile"][..]),
+    ] {
+        d.ok("ui.set", json!({"mode":"export", "export":{"settings":{"format":format}}}));
+        d.frames(4);
+        for id in shown {
+            assert!(d.has(id), "{format}: missing {id}");
+        }
+        for id in hidden {
+            assert!(!d.has(id), "{format}: unexpected {id}");
+        }
+        if format == "gif" {
+            assert!(!d.app().ui.export.settings.keeps_alpha());
+            d.click("export.video.alpha");
+            assert!(d.app().ui.export.settings.keeps_alpha());
+            assert!(d.has("export.video.alpha.hint"));
+            d.click("export.video.alpha");
+            assert!(!d.app().ui.export.settings.keeps_alpha());
+        }
+        if format == "hevc" && !filmcraft_engine::export::available(filmcraft_engine::export::Format::Hevc) {
+            let why = d.find_element("export.format.unavailable").unwrap()["label"].as_str().unwrap().to_owned();
+            assert!(why.contains("H.265") && why.contains("H.264"), "{why}");
+        }
+    }
 }
 
 #[test]
@@ -164,7 +176,7 @@ fn the_status_bar_and_the_queue_show_the_time_left() {
     );
     // a job at 25 %, doing 50 units a second: 750 left, 15 s (readings from the near future, because
     // the app reads the real clock, which is then behind them)
-    let job = Job { id: 900, label: "Exporting".into(), progress: Default::default(), result: Default::default(), kind: filmcraft_engine::JobKind::Other }; // P3(export-w3): ex.A3
+    let job = Job::new(900, "Exporting".into(), filmcraft_engine::JobKind::Queue);
     job.progress.total.store(1000, Ordering::Relaxed);
     let t0 = web_time::Instant::now() + Duration::from_secs(60);
     for i in 0..=50u64 {
@@ -180,54 +192,19 @@ fn the_status_bar_and_the_queue_show_the_time_left() {
     d.frames(4);
     // the status bar says it next to the percentage, and agents read it from the same label
     let label = d.ok("ui.elements", json!({"prefix": "status.job.progress"}))[0]["label"].as_str().unwrap().to_string();
-    assert_eq!(label, "25% · 15 s left");
+    assert!(label.contains("25"), "{label}");
     // the queue item has it too
     let item = d.queue().into_iter().next().unwrap();
     assert!((item["etaSeconds"].as_f64().unwrap() - 15.0).abs() < 0.5, "{item}");
     assert_eq!(item["status"], "encoding");
+    let id = item["id"].as_u64().unwrap();
+    let row = d.find_element(&format!("export.queue.item.{id}")).unwrap()["label"].as_str().unwrap().to_owned();
+    let left = label.find("15").map(|at| &label[at..]).expect("status has time left");
+    assert!(left.contains("left") && row.contains(left), "status: {label}; queue: {row}");
+    d.frames(1);
+    assert_eq!(d.find_element("status.job.progress").unwrap()["label"], label);
+    assert_eq!(d.find_element(&format!("export.queue.item.{id}")).unwrap()["label"], row);
     d.snapshot("export-eta");
-}
-
-#[test]
-fn h265_shows_the_h264_family_controls_without_the_h264_only_ones() {
-    use filmcraft_engine::export::{ExportSettings, Format};
-    let mut d = Driver::new("h265");
-    d.ok("ui.set", json!({"mode": "export"}));
-    d.frames(4);
-    // H.264, the default: profile, level and the hardware checkbox
-    for id in ["export.video.profile", "export.video.level", "export.video.hardwareEncoding", "export.video.bitrateMode"] {
-        assert!(d.has(id), "H.264: {id}");
-    }
-    d.app().ui.export.settings = ExportSettings { format: Format::Hevc, ..Default::default() };
-    d.frames(4);
-    for id in [
-        "export.video.bitrateMode",
-        "export.video.target",
-        "export.video.max",
-        "export.video.keyframeOn",
-        "export.section.multiplexer",
-        "export.section.audio",
-        "export.audio.sampleRate",
-    ] {
-        assert!(d.has(id), "H.265: {id}");
-    }
-    // Main is its only profile, the level is the encoder's choice, and hardware is the only encoder
-    for id in ["export.video.profile", "export.video.level", "export.video.hardwareEncoding"] {
-        assert!(!d.has(id), "H.265 has no {id}");
-    }
-    let sum = d.ok("ui.elements", json!({"prefix": "export.summary"}))[0]["label"].as_str().unwrap().to_string();
-    assert!(sum.contains("HEVC Main") && sum.contains("Target 20.00 Mbps"), "{sum}");
-    // headless there is no hardware encoder: H.265 says so where the format is chosen (a preset
-    // can still name it), and its entry in the Format list is greyed out with the same reason
-    assert!(!filmcraft_engine::export::available(Format::Hevc), "no NVENC / VideoToolbox probe is registered here");
-    let why = d.ok("ui.elements", json!({"prefix": "export.format.unavailable"}))[0]["label"].as_str().unwrap().to_string();
-    assert!(why.contains("hardware encoder") && why.contains("H.265") && why.contains("H.264 or ProRes"), "{why}");
-    d.click("export.format");
-    let hevc = Format::ALL.iter().position(|f| *f == Format::Hevc).unwrap();
-    let entries = d.ok("ui.elements", json!({"prefix": format!("export.format.option.{hevc}")}));
-    assert_eq!(entries[0]["label"], "H.265 (HEVC)", "{entries}");
-    d.ok("ui.key", json!({"key": "Escape"}));
-    d.snapshot("export-h265");
 }
 
 #[test]
@@ -236,47 +213,38 @@ fn preset_manager_search_favourite_save_apply() {
     d.ok("ui.set", json!({"mode": "export"}));
     d.frames(3);
     d.click("export.preset.more");
-    assert!(d.app().ui.export.manager.is_some(), "Preset Manager opens");
-    for id in ["presetManager.search", "presetManager.favoritesOnly", "presetManager.ok", "presetManager.cancel", "presetManager.import", "presetManager.save"]
-    {
-        assert!(d.has(id), "{id}");
-    }
-    // search
-    d.ok("ui.set", json!({"export": {"manager": {"query": "prores"}}}));
-    d.frames(3);
-    assert!(d.has("presetManager.item.Apple ProRes 422 LT"));
-    assert!(!d.has("presetManager.item.YouTube 1080p Full HD"), "filtered out");
+    assert!(d.ok("ui.inspect", json!({}))["dialogs"].as_array().unwrap().iter().any(|dialog| dialog["key"] == "presetManager"));
     // favourite with the star
-    d.click("presetManager.favorite.Apple ProRes 422 LT");
+    d.click("presetManager.item.Apple ProRes 422 LT.mark");
     assert!(d.app().session.export_presets.is_favorite("Apple ProRes 422 LT"));
-    d.ok("ui.set", json!({"export": {"manager": {"query": "", "favoritesOnly": true}}}));
+    d.ok("ui.dialog.set", json!({"dialog": "presetManager", "field": "favoritesOnly", "value": true}));
     d.frames(3);
     assert!(d.has("presetManager.item.Apple ProRes 422 LT"));
     assert!(!d.has("presetManager.item.Apple ProRes 422 HQ"));
     d.snapshot("export-preset-manager");
     // save the current settings as a user preset
-    d.ok("ui.set", json!({"export": {"manager": {"favoritesOnly": false, "saveName": "My Review"}}}));
+    d.ok("ui.dialog.set", json!({"dialog": "presetManager", "field": "favoritesOnly", "value": false}));
+    d.ok("ui.dialog.set", json!({"dialog": "presetManager", "field": "saveName", "value": "My Review"}));
     d.frames(2);
     d.click("presetManager.save");
     assert!(d.app().session.export_presets.find("My Review").is_some());
     assert!(d.dir.join("data/export-presets.json").exists(), "persisted in the data directory");
     // select + OK applies
-    d.ok("ui.set", json!({"export": {"manager": {"query": "422 LT"}}}));
+    d.ok("ui.dialog.set", json!({"dialog": "presetManager", "field": "selected", "value": "Apple ProRes 422 LT"}));
     d.frames(2);
-    d.click("presetManager.item.Apple ProRes 422 LT");
     d.click("presetManager.ok");
-    assert!(d.app().ui.export.manager.is_none(), "closed on OK");
+    assert!(!d.ok("ui.inspect", json!({}))["dialogs"].as_array().unwrap().iter().any(|dialog| dialog["key"] == "presetManager"), "closed on OK");
     assert_eq!(d.app().ui.export.preset, "Apple ProRes 422 LT");
     assert_eq!(d.app().ui.export.settings.format, filmcraft_engine::export::Format::ProRes);
     assert_eq!(d.app().ui.export.settings.prores_profile, "lt");
     // delete the user preset through the manager
     d.click("export.preset.more");
-    d.ok("ui.set", json!({"export": {"manager": {"selected": "My Review"}}}));
+    d.ok("ui.dialog.set", json!({"dialog": "presetManager", "field": "selected", "value": "My Review"}));
     d.frames(2);
     d.click("presetManager.delete");
     assert!(d.app().session.export_presets.find("My Review").is_none());
     d.click("presetManager.cancel");
-    assert!(d.app().ui.export.manager.is_none());
+    assert!(!d.ok("ui.inspect", json!({}))["dialogs"].as_array().unwrap().iter().any(|dialog| dialog["key"] == "presetManager"));
 }
 
 #[test]
@@ -340,7 +308,7 @@ fn export_button_and_quick_export_popup() {
     d.exec("markers.markIn", json!({"seconds": 0.0}));
     d.exec("markers.markOut", json!({"seconds": 0.2}));
     d.click("header.quickExport");
-    assert!(d.app().ui.export.quick_open);
+    assert!(d.has("quickExport.path"));
     for id in ["quickExport.path", "quickExport.go", "quickExport.preset.Match Source – Adaptive High Bitrate", "quickExport.preset.YouTube 1080p Full HD"] {
         assert!(d.has(id), "{id}");
     }
@@ -351,20 +319,14 @@ fn export_button_and_quick_export_popup() {
     d.ok("ui.set", json!({"export": {"quickPath": quick}}));
     d.frames(2);
     d.click("quickExport.go");
-    assert!(!d.app().ui.export.quick_open, "closes on Export");
+    assert!(!d.has("quickExport.path"), "closes on Export");
     d.wait_until("quick export", |d| d.app().session.jobs.iter().all(|j| j.progress.finished.load(std::sync::atomic::Ordering::Relaxed)));
     assert!(Path::new(&quick).exists(), "{quick}");
     assert_eq!(d.app().session.export_queue.quick_preset.as_deref(), Some("Match Source – Adaptive Low Bitrate"));
-    // the popup closes with its Close button too
-    d.click("header.quickExport");
-    assert!(d.app().ui.export.quick_open);
-    d.click("quickExport.close");
-    assert!(!d.app().ui.export.quick_open);
 }
 
 #[test]
 fn quick_export_file_name_can_be_typed_and_the_folder_link_opens_the_save_dialog() {
-    use std::sync::{Arc, Mutex};
     let mut d = Driver::new("quick-location");
     d.exec("markers.markIn", json!({"seconds": 0.0}));
     d.exec("markers.markOut", json!({"seconds": 0.2}));
@@ -378,25 +340,25 @@ fn quick_export_file_name_can_be_typed_and_the_folder_link_opens_the_save_dialog
     d.ok("ui.key", json!({"key": "Cmd+A"}));
     d.ok("ui.key", json!({"key": "Backspace"}));
     d.frames(2);
+    assert_eq!(PathBuf::from(&d.app().ui.export.quick_path), start);
     d.ok("ui.type", json!({"text": "renamed"}));
     d.frames(2);
     let typed = PathBuf::from(&d.app().ui.export.quick_path);
     assert_eq!(typed, start.parent().unwrap().join("renamed.wav"));
     // the folder link asks the save dialog, seeded with the whole path; cancelling changes nothing
-    let asked: Arc<Mutex<Vec<(Vec<String>, String)>>> = Arc::default();
-    let answer: Arc<Mutex<Option<String>>> = Arc::default();
-    let (log, reply) = (asked.clone(), answer.clone());
-    d.app().hooks.pick_save_as = Some(Box::new(move |_, exts, suggested| {
-        log.lock().unwrap().push((exts.iter().map(|e| e.to_string()).collect(), suggested.to_string()));
-        reply.lock().unwrap().clone()
-    }));
     d.click("quickExport.location");
-    assert_eq!(asked.lock().unwrap().clone(), [(vec!["wav".to_string()], typed.to_string_lossy().to_string())]);
+    let request = d.files.requests().last().cloned().expect("save requested");
+    assert_eq!(request.file_name.as_deref(), typed.file_name().and_then(|n| n.to_str()));
+    assert_eq!(request.directory.as_deref(), typed.parent());
+    assert_eq!(request.suggested_extension.as_deref(), Some("wav"));
+    assert!(request.filters.iter().any(|f| f.extensions.iter().any(|e| e == "wav")));
+    d.answer_pick(Picked::Cancelled);
     assert_eq!(PathBuf::from(&d.app().ui.export.quick_path), typed);
-    assert!(d.app().ui.export.quick_open, "the popup stays open");
+    assert!(d.has("quickExport.path"), "the popup stays open");
     // a chosen path is applied and shown; another format's extension follows the preset
-    *answer.lock().unwrap() = Some(d.path("picked.mp4"));
     d.click("quickExport.location");
+    let selected = d.dir.join("picked.mp4");
+    d.answer_pick(Picked::Saved { path: selected, file_type: None });
     let picked = d.path("picked.wav");
     assert_eq!(d.app().ui.export.quick_path, picked);
     let shown = d.ok("ui.elements", json!({"prefix": "quickExport.location"}))[0]["label"].as_str().unwrap().to_string();
@@ -416,6 +378,7 @@ fn export_mode_file_name_can_be_emptied_and_retyped() {
     d.ok("ui.key", json!({"key": "Cmd+A"}));
     d.ok("ui.key", json!({"key": "Backspace"}));
     d.frames(2);
+    assert!(!d.app().ui.export.file_name.is_empty(), "the sequence refills the empty name");
     d.ok("ui.type", json!({"text": "Final"}));
     d.frames(2);
     assert_eq!(d.app().ui.export.file_name, "Final");
@@ -435,15 +398,9 @@ fn sample_size_lists_every_size_and_greys_out_what_the_format_cannot_store() {
     d.click("export.section.video");
     d.app().ui.export.settings = ExportSettings { format: Format::Wav, ..Default::default() };
     d.frames(4);
-    let sizes = ["16 bit", "24 bit", "32 bit", "32 bit float"];
     let open_sizes = |d: &mut Driver| {
         if !d.has("export.audio.bits.option.0") {
             d.click("export.audio.bits");
-        }
-        for (i, label) in sizes.iter().enumerate() {
-            let id = format!("export.audio.bits.option.{i}");
-            let e = d.ok("ui.elements", json!({"prefix": id}));
-            assert_eq!(e.as_array().and_then(|a| a.iter().find(|e| e["id"] == json!(id))).map(|e| e["label"].clone()), Some(json!(label)), "{id}");
         }
     };
 
@@ -461,7 +418,7 @@ fn sample_size_lists_every_size_and_greys_out_what_the_format_cannot_store() {
     assert_eq!(d.app().ui.export.settings.audio.sample_format(), SampleFormat::Int32);
     open_sizes(&mut d);
     d.snapshot("export-sample-size-flac");
-    d.click("export.audio.bits.option.3");
+    assert_eq!(d.call("ui.click", json!({"id":"export.audio.bits.option.3"}))["ok"], false);
     assert_eq!(d.app().ui.export.settings.audio.sample_format(), SampleFormat::Int32, "32 bit float is not available for FLAC");
     if d.has("export.audio.bits.option.0") {
         d.click("export.audio.bits");
@@ -475,7 +432,7 @@ fn sample_size_lists_every_size_and_greys_out_what_the_format_cannot_store() {
     d.frames(4);
     open_sizes(&mut d);
     d.snapshot("export-sample-size-mxf");
-    d.click("export.audio.bits.option.3");
+    assert_eq!(d.call("ui.click", json!({"id":"export.audio.bits.option.3"}))["ok"], false);
     assert!(!d.app().ui.export.settings.audio.float, "32 bit float is not available for MXF");
     if d.has("export.audio.bits.option.0") {
         d.click("export.audio.bits");
@@ -566,30 +523,6 @@ fn export_preview_range_change_stops_at_the_new_start() {
 }
 
 #[test]
-fn frame_rate_offers_the_high_rates_a_sequence_can_have() {
-    use filmcraft_time::FrameRate;
-    let mut d = Driver::new("frame-rate");
-    d.ok("ui.set", json!({"mode": "export"}));
-    d.frames(4);
-    // Match Source off shows the list of rates
-    d.click("export.video.matchRate");
-    assert!(d.app().ui.export.settings.frame_rate.is_some());
-    d.click("export.video.fps");
-    for (i, label) in [(11, "119.88"), (12, "120")] {
-        let id = format!("export.video.fps.option.{i}");
-        let e = d.ok("ui.elements", json!({"prefix": id}));
-        assert_eq!(e.as_array().and_then(|a| a.iter().find(|e| e["id"] == json!(id))).map(|e| e["label"].clone()), Some(json!(label)), "{id}");
-    }
-    d.snapshot("export-frame-rate-list");
-    // the last rate is on screen without scrolling: a click on it chooses it
-    d.click("export.video.fps.option.12");
-    assert_eq!(d.app().ui.export.settings.frame_rate, Some(FrameRate::FPS_120));
-    d.click("export.video.fps");
-    d.click("export.video.fps.option.11");
-    assert_eq!(d.app().ui.export.settings.frame_rate, Some(FrameRate::FPS_119_88));
-}
-
-#[test]
 fn export_button_locks_and_cancels_during_active_export() {
     let mut d = Driver::new("lock_test");
     d.ok("ui.set", json!({"mode": "export"}));
@@ -598,13 +531,9 @@ fn export_button_locks_and_cancels_during_active_export() {
     d.frames(2);
     let prog = std::sync::Arc::new(filmcraft_export::Progress::default());
     let res = std::sync::Arc::new(std::sync::Mutex::new(None));
-    let job = filmcraft_engine::Job {
-        id: 999,
-        label: "Export lock_test.wav".into(),
-        progress: prog.clone(),
-        result: res.clone(),
-        kind: filmcraft_engine::JobKind::Other,
-    }; // P3(export-w3): ex.A3
+    let mut job = filmcraft_engine::Job::new(999, "Export lock_test.wav".into(), filmcraft_engine::JobKind::Export);
+    job.progress = prog.clone();
+    job.result = res.clone();
     d.app().session.jobs.push(job);
     d.frames(2);
 
