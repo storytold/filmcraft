@@ -406,11 +406,15 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                 n.set(n.get() + 1);
                 let thread = std::thread::current();
                 let name = thread.name().unwrap_or_default();
-                if n.get() == 30 && name.starts_with("transform_handles_ui::") {
+                if matches!(n.get(), 3 | 20) && name.starts_with("transform_handles_ui::") {
                     eprintln!(
-                        "DIAG {}: effect controls rect {rect:?} clip rect {:?} rows {} list {list} first {:?}",
+                        "DIAG {}: call {} effect controls rect {rect:?} clip rect {:?} avail {:?} collection rect {:?} visible {:?} rows {} list {list} first {:?}",
                         name.trim_start_matches("transform_handles_ui::"),
+                        n.get(),
                         ui.clip_rect(),
+                        ui.available_rect_before_wrap(),
+                        output.items.response.rect,
+                        output.items.visible.clone(),
                         infos.len(),
                         infos.first().map(|r| r.key)
                     );

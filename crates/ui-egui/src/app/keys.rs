@@ -24,6 +24,16 @@ impl FilmcraftApp {
         if self.session.trim_play.dynamic.is_some() && crate::framework::take_window_cancel(ctx) {
             let _ = self.session.execute("trim.cancelDynamic", json!({}));
         }
+        if std::thread::current().name().is_some_and(|n| n == "scripted::trim_monitor_buttons_and_dynamic_jkl_trimming") {
+            thread_local!(static DIAG_FOCUS: std::cell::Cell<Option<egui::Id>> = const { std::cell::Cell::new(None) });
+            let now = ctx.memory(|m| m.focused());
+            DIAG_FOCUS.with(|last| {
+                if last.get() != now {
+                    last.set(now);
+                    eprintln!("DIAG trim_monitor_buttons_and_dynamic_jkl_trimming: focused widget now {now:?}, fired {}", self.fired.len());
+                }
+            });
+        }
         for fired in std::mem::take(&mut self.fired) {
             self.run_fired(ctx, fired);
         }
@@ -35,7 +45,12 @@ impl FilmcraftApp {
         // `edit.delete`.
         let id = if fired.command.id == "edit.delete" { "edit.clear".to_string() } else { fired.command.id.clone() };
         if let Some(name) = std::thread::current().name().and_then(|n| n.rsplit("::").next()).filter(|n| {
-            matches!(*n, "ctrl_plus_does_what_ctrl_equals_does_and_the_interface_zoom_can_be_reset" | "opening_a_clip_in_source_focuses_it_so_space_plays_it")
+            matches!(
+                *n,
+                "ctrl_plus_does_what_ctrl_equals_does_and_the_interface_zoom_can_be_reset"
+                    | "opening_a_clip_in_source_focuses_it_so_space_plays_it"
+                    | "multicam_view_pages_beyond_sixteen_angles_and_edit_cameras"
+            )
         }) {
             eprintln!("DIAG {name}: fired {id} focused {:?}", self.ui.focused);
         }

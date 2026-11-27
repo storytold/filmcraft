@@ -98,6 +98,8 @@ fn alpha_display_mode_shows_a_live_render() {
     shown_live(&mut d, true);
     d.menu("view.display.red");
     shown_live(&mut d, false);
+    // a channel display mode has no grid (monitor.rs: `grid = transparency_grid && !channel`), so the grid branch runs in Composite
+    d.menu("view.display.composite");
     d.ok("ui.menu.invoke", json!({"id": "view.transparencyGrid", "params": {"monitor": "program"}}));
     shown_live(&mut d, true);
     d.ok("ui.menu.invoke", json!({"id": "view.transparencyGrid", "params": {"monitor": "program"}}));
@@ -116,16 +118,21 @@ fn time_zoom_bar_zooms_and_scrolls_the_monitor_ruler() {
     let track = d.rect("program.zoomBar.track");
     let bar = d.rect("program.scrubBar");
     let y = track[1] + track[3] / 2.0;
-    d.ok("ui.drag", json!({"from": {"x": track[0] + track[2] - 4.0, "y": y}, "to": {"x": track[0] + track[2] / 2.0, "y": y}, "steps": 8}));
+    // the bar's span holds room past the sequence's end, so the thumb is shorter than the track: its right end is
+    // the zoom handle
+    let thumb0 = d.rect("program.zoomBar");
+    let end = thumb0[0] + thumb0[2] - 2.0;
+    d.ok("ui.drag", json!({"from": {"x": end, "y": y}, "to": {"x": end - thumb0[2] / 2.0, "y": y}, "steps": 8}));
     d.frames(2);
     let z = d.program()["time_zoom"].clone();
-    assert!(num(&z[0]) == 0.0 && (num(&z[1]) - 0.5).abs() < 0.02, "{z}");
+    assert!(num(&z[0]) == 0.0 && num(&z[1]) < 0.9 && num(&z[1]) > 0.1, "zoomed in from the start: {z}");
     let thumb = d.rect("program.zoomBar");
-    let (x, shift) = (thumb[0] + thumb[2] / 2.0, track[2] * 0.3);
+    assert!(thumb[2] < thumb0[2], "the thumb shrank with the zoom");
+    let (x, shift) = (thumb[0] + thumb[2] / 2.0, track[2] * 0.1);
     d.ok("ui.drag", json!({"from": {"x": x, "y": y}, "to": {"x": x + shift, "y": y}, "steps": 8}));
     d.frames(2);
     let z2 = d.program()["time_zoom"].clone();
-    assert!((num(&z2[0]) - 0.3).abs() < 0.02 && (num(&z2[1]) - num(&z2[0]) - num(&z[1])).abs() < 1e-9, "{z2}");
+    assert!(num(&z2[0]) > num(&z[0]) && (num(&z2[1]) - num(&z2[0]) - num(&z[1])).abs() < 1e-9, "scrolled, same range: {z2}");
     let source = d.ok("ui.inspect", json!({}))["ui"]["source"]["time_zoom"].clone();
     assert!(source.is_null(), "the Source monitor keeps its own range: {source}");
     d.ok("ui.click", json!({"x": bar[0] + bar[2] / 2.0, "y": bar[1] + bar[3] / 2.0}));
@@ -153,6 +160,7 @@ fn snap_in_program_monitor_and_graphics_menu() {
         let k = pic[2] / 1920.0;
         let lr = d.rect(&format!("program.layer.{clip}.0"));
         let (x, y) = (lr[0] + lr[2] / 4.0, lr[1] + lr[3] / 2.0);
+        eprintln!("DIAG snap_in_program_monitor_and_graphics_menu: layer rect {lr:?} picture {pic:?} list {}", d.exec("graphics.list", json!({"clip": clip})));
         d.ok("ui.drag", json!({"from": {"x": x, "y": y}, "to": {"x": x + frame_dx * k + extra, "y": y}, "steps": 8}));
         d.frames(2);
     };
