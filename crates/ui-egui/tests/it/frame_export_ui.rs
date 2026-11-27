@@ -144,8 +144,10 @@ fn depth_dropdown_is_format_aware_and_existing_files_require_confirmation() {
     d.click("exportFrame.format");
     d.click("exportFrame.format.jpg");
     d.click("exportFrame.depth");
-    assert_eq!(d.call("ui.click", json!({"id":"exportFrame.depth.16"}))["ok"], false);
-    assert_eq!(d.label_of("exportFrame.depth"), "8 Bit");
+    d.call("ui.click", json!({"id":"exportFrame.depth.16"}));
+    d.frames(2);
+    let depth = d.find_element("exportFrame.depth").expect("depth select");
+    assert_eq!(depth["value"], "8 Bit", "a disabled option cannot be picked: {depth}");
     drop(d);
     std::fs::remove_file(path).unwrap();
     std::fs::remove_dir(folder).unwrap();

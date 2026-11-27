@@ -114,7 +114,7 @@ fn export_mode_settings_and_summary() {
     // a 4K preset shows in the summary
     d.ok("ui.set", json!({"export": {"preset": "YouTube 2160p 4K Ultra HD"}}));
     d.frames(3);
-    let sum = d.ok("ui.elements", json!({"prefix": "export.summary"}))[0]["label"].as_str().unwrap().to_string();
+    let sum = d.ok("ui.elements", json!({"prefix": "export.summary.video"}))[0]["label"].as_str().unwrap().to_string();
     let (width, height) = d.app().ui.export.settings.frame_size.unwrap();
     assert!(sum.contains(&width.to_string()) && sum.contains(&height.to_string()), "{sum}");
     // editing a setting turns the preset into Custom

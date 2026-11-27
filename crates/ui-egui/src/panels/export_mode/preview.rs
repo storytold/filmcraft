@@ -89,7 +89,7 @@ fn preview_transport(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     ];
     let buttons = ids.clone().map(|(button, _)| button);
     let pressed =
-        TransportBar::new(tl!("Preview"), &buttons).editable(false).playing(app.playback.playing).automation_key("export.preview").ids(&ids).show(ui).pressed;
+        TransportBar::new(tl!("Preview"), &buttons).editable(false).playing(app.playback.playing).button_keys("export.preview").ids(&ids).show(ui).pressed;
     if let Some(id) = pressed.and_then(|pressed| ids.iter().find(|(button, _)| *button == pressed).map(|(_, id)| *id))
         && let Err(e) = crate::menus::invoke(app, ui.ctx(), &format!("export.preview.{id}"), json!({}))
     {
@@ -248,16 +248,16 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: 
     GroupBox::new(tl!("Summary"), None).automation_key("export.summary").show(ui, |ui, _| {
         const COLUMNS: &[ColumnWidth] = &[ColumnWidth::Content, ColumnWidth::fill(1.0)];
         Grid::new(COLUMNS).fill_width().show(ui, |ui, _| {
-            for (label, value) in [
-                (tl!("Output"), output_path(ex)),
-                ("", sum.format.clone()),
-                ("", sum.video.clone()),
-                ("", sum.audio.clone()),
-                (tl!("Source"), source.clone()),
-                (tl!("Range"), range.clone()),
+            for (label, value, key) in [
+                (tl!("Output"), output_path(ex), "output"),
+                ("", sum.format.clone(), "format"),
+                ("", sum.video.clone(), "video"),
+                ("", sum.audio.clone(), "audio"),
+                (tl!("Source"), source.clone(), "source"),
+                (tl!("Range"), range.clone(), "range"),
             ] {
                 Text::new(label).shade(Shade::Muted).show(ui);
-                Text::new(value).show(ui);
+                Text::new(value).automation_key(format!("export.summary.{key}")).show(ui);
             }
         });
     });
