@@ -307,6 +307,36 @@ fn raw_escape_id() -> Id {
     Id::unique("filmcraft-raw-escape")
 }
 
+/// First in `raw_input_hook`: with no text on the system clipboard the host drops the Ctrl+V press but still passes
+/// its release (#611). A V release with no press before it gets its press back, with the command modifier, so Paste
+/// can paste files or an image. `v_down` carries whether V is held from frame to frame.
+pub fn restore_paste_press(v_down: &mut bool, raw_input: &mut egui::RawInput) {
+    let command =
+        raw_input.modifiers.command || raw_input.events.iter().any(|event| matches!(event, egui::Event::ModifiersChanged(modifiers) if modifiers.command));
+    let mut swallowed = None;
+    for event in &raw_input.events {
+        match event {
+            egui::Event::Key { key: Key::V, pressed, modifiers, .. } => {
+                if !pressed && !*v_down {
+                    swallowed = Some(*modifiers);
+                }
+                *v_down = *pressed;
+            }
+            egui::Event::Paste(_) | egui::Event::PasteImage(_) if command => *v_down = true,
+            _ => {}
+        }
+    }
+    if let Some(modifiers) = swallowed {
+        raw_input.events.push(egui::Event::Key {
+            key: Key::V,
+            physical_key: Some(Key::V),
+            pressed: true,
+            repeat: false,
+            modifiers: modifiers | Modifiers::COMMAND,
+        });
+    }
+}
+
 /// Last in `raw_input_hook`: records whether the frame's raw input carries an Escape press, before the runtime's key
 /// stage routes it, for [`escape_arrived`]. An Escape over a press the runtime counts as captured (one that went down
 /// in a dock group) cancels that press and reaches neither egui's input nor the window's intents, but the app's own
@@ -342,6 +372,22 @@ pub fn before_ui(ctx: &Context, frame: &eframe::Frame) {
 /// Last in `logic`: the root window's close path. Quitting with unsaved changes asks to save them first, and the
 /// window stays open while the question shows.
 pub fn close_path(ctx: &Context, app: &mut FilmcraftApp) {
+    if ctx.input(|input| input.viewport().close_requested()) || app.save_prompt.is_some() {
+        for test in [
+            "quit_save_keeps_the_prompt_when_no_dialog_can_open",
+            "quit_save_waits_for_a_save_dialog_answered_later",
+            "a_late_save_answer_finishes_the_newest_prompt_and_only_for_its_project",
+        ] {
+            eprintln!(
+                "DIAG {test}: close_path close_requested={} prompt={:?} pending_pick={} dirty={} confirmed={}",
+                ctx.input(|input| input.viewport().close_requested()),
+                app.save_prompt.as_ref().map(|p| p.after.clone()),
+                app.pending_pick(),
+                app.session.is_dirty(),
+                app.quit_confirmed
+            );
+        }
+    }
     embed::logic(ctx, || if crate::panels::save_prompts::intercept_quit(app, ctx) { CloseDecision::Hold } else { CloseDecision::Close });
 }
 

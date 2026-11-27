@@ -97,6 +97,7 @@ impl FilmcraftApp {
             control_input_only: false,
             engine_call: false,
             native_window_focused: None,
+            v_down: false,
             clock_start: web_time::Instant::now(),
             ui_clock: 0.0,
             ui_clock_offset: None,
@@ -408,6 +409,7 @@ impl eframe::App for FilmcraftApp {
     /// Under `--control-input-only` the runtime drops the window system's input
     /// (`WindowInput::Dropped`).
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        crate::framework::restore_paste_press(&mut self.v_down, raw_input);
         crate::framework::before_input(ctx, self);
         self.native_window_focused = Some(raw_input.focused);
         crate::framework::note_press_suffix(ctx, &raw_input.events);

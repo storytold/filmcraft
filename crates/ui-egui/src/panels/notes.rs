@@ -12,7 +12,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let mut text = app.session.project.notes.clone();
     let output = TextField::new(tl!("Project Notes"), Bind::bound(&mut text))
         .placeholder(tl!("Notes for this project: to-dos, instructions, frame numbers… Saved with the project."))
-        .lines(1)
+        .lines(2)
+        .max_lines(2)
         .sizing(Sizing::Fill)
         .escape_keeps()
         .automation_key("notes.text")
