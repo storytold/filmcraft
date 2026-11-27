@@ -98,6 +98,7 @@ pub(crate) fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx
                         .automation_key(format!("{prefix}.scrubBar"))
                         .playhead_key(format!("{prefix}.playhead"))
                         .range_keys(format!("{prefix}.range.in"), format!("{prefix}.range.out"))
+                        .range_body_key(format!("{prefix}.range.body"))
                         .show(ui),
                 );
             });
