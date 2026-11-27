@@ -117,6 +117,24 @@ pub fn current_crumb(h: &AppHarness, key: &str) -> Option<String> {
     None
 }
 
+/// The click parameters `{x, y}` of the disclosure triangle of the tree row keyed `key`: the
+/// centre of the row's leading button node.
+pub fn disclosure_click(h: &AppHarness, key: &str) -> Option<Value> {
+    let tree = craft::ui::runtime::windows::WindowHost::of(&h.ctx).access_tree_view(egui::ViewportId::ROOT)?;
+    let mut pending = tree.find_key(key);
+    let mut leading: Option<egui::Rect> = None;
+    while let Some(node) = pending.pop() {
+        if tree.role_of(node) == Some(craft::ui::runtime::access::Role::BUTTON)
+            && let Some(rect) = tree.bounds_of(node)
+            && leading.is_none_or(|lead| rect.min.x < lead.min.x)
+        {
+            leading = Some(rect);
+        }
+        pending.extend(tree.children_of(node));
+    }
+    leading.map(|rect| json!({"x": rect.center().x, "y": rect.center().y}))
+}
+
 /// `[x, y, w, h]` as `f32`.
 pub fn f32x4(r: [f64; 4]) -> [f32; 4] {
     r.map(|v| v as f32)
