@@ -419,7 +419,7 @@ fn keyboard_taken(ctx: &Context) -> bool {
     }
 }
 
-/// Whether a field other than `except` has the keyboard: [`keyboard_taken`], where the app's checks that "a field is
+/// Whether a field other than `except` has the keyboard: `keyboard_taken`, where the app's checks that "a field is
 /// being edited" read egui's focus. The runtime keeps egui's focus on its own stops (a dock tab, the canvas a click
 /// reached) where the app had none before, and those are no field.
 pub fn field_focused(ctx: &Context, except: Option<Id>) -> bool {

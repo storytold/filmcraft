@@ -279,18 +279,20 @@ mod tests {
     /// A-2: the catalog's revision is the cache key of the keymap and the menu.
     #[test]
     fn the_catalog_revision_moves_with_the_shortcuts_and_the_language_only() {
-        use crate::i18n::{I18N, lang, set_lang};
-        let mut app = default_app();
-        let generation = |app: &FilmcraftApp| menus::catalog(app).expect("the catalog builds").generation();
-        let first = generation(&app);
-        assert_eq!(generation(&app), first, "nothing changed");
-        app.session.shortcuts.notify_changed();
-        let edited = generation(&app);
-        assert_ne!(edited, first, "a shortcut edit");
-        let before = lang();
-        set_lang(I18N.from_code("fr").expect("French is offered"));
-        let french = generation(&app);
-        set_lang(before);
-        assert_ne!(french, edited, "a language change");
+        crate::i18n::with_test_language(|| {
+            use crate::i18n::{I18N, lang, set_lang};
+            let mut app = default_app();
+            let generation = |app: &FilmcraftApp| menus::catalog(app).expect("the catalog builds").generation();
+            let first = generation(&app);
+            assert_eq!(generation(&app), first, "nothing changed");
+            app.session.shortcuts.notify_changed();
+            let edited = generation(&app);
+            assert_ne!(edited, first, "a shortcut edit");
+            let before = lang();
+            set_lang(I18N.from_code("fr").expect("French is offered"));
+            let french = generation(&app);
+            set_lang(before);
+            assert_ne!(french, edited, "a language change");
+        });
     }
 }

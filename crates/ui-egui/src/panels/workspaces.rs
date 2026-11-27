@@ -198,8 +198,9 @@ pub fn dialogs(app: &mut FilmcraftApp, ctx: &egui::Context) {
     }
     for action in actions {
         let done = match action {
-            EditWorkspacesAction::Rename { id, name } => rename(app, &id, &name),
+            EditWorkspacesAction::Rename { id, name, .. } => rename(app, &id, &name),
             EditWorkspacesAction::Delete(id) | EditWorkspacesAction::RestoreOriginal(id) => remove(app, &id),
+            _ => Err(crate::i18n::t("Unsupported workspace action").to_string()),
         };
         if let Err(e) = done {
             app.ui.status = e;

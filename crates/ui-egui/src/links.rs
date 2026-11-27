@@ -74,7 +74,7 @@ pub fn menu_hint(command: &str) -> Option<String> {
 /// ([`show_failed`]), so the click is never silently lost. `_app` takes no part: the failure
 /// reaches it through the drain.
 pub fn open(_app: &mut crate::FilmcraftApp, ctx: &egui::Context, url: &str) {
-    request_open(ctx, OpenRequest::Url { url: url.to_string(), new_tab: true });
+    request_open(ctx, OpenRequest::url(url, true));
 }
 
 /// Once per frame from `framework::before_input`, with the `opened` and `open_failures` of the
@@ -108,6 +108,9 @@ fn route_failures(app: &mut crate::FilmcraftApp, failures: Vec<(OpenRequest, Str
             OpenRequest::Reveal(path) => {
                 log::warn!("can't show {} in the file manager: {error}", path.display());
                 app.ui.status = tlf!("Couldn't show {path} in the file manager: {error}", path = path.display(), error);
+            }
+            _ => {
+                app.ui.status = crate::i18n::t("Couldn't open the requested item").to_string();
             }
         }
     }
@@ -188,7 +191,7 @@ mod tests {
 
     /// Hands the dialog a browser failure for `url`, as the open-request drain does.
     fn fail(harness: &mut Dialog<'_>, url: &str) {
-        route_failures(harness.state_mut(), vec![(OpenRequest::Url { url: url.to_string(), new_tab: true }, "no browser".into())]);
+        route_failures(harness.state_mut(), vec![(OpenRequest::url(url, true), "no browser".into())]);
         passes(harness, 3);
     }
 
@@ -229,7 +232,7 @@ mod tests {
     fn an_open_failure_reaches_the_failed_link_or_the_status() {
         let mut app = crate::FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default());
         let status = app.ui.status.clone();
-        route_failures(&mut app, vec![(OpenRequest::Url { url: ISSUES.to_string(), new_tab: true }, "no browser".to_string())]);
+        route_failures(&mut app, vec![(OpenRequest::url(ISSUES, true), "no browser".to_string())]);
         assert_eq!(app.ui.failed_link, Some(FailedLink { url: ISSUES.into(), error: "no browser".into() }));
         assert_eq!(app.ui.status, status, "a link failure leaves the status alone");
 
