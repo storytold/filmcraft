@@ -422,23 +422,54 @@ fn switch_track(app: &mut FilmcraftApp, track: craft::timeline::TrackId, switch:
 
 /// A value line's gesture: the engine command that sets what the line shows, as one undo step.
 fn line(app: &mut FilmcraftApp, owner: LineOwner, event: &EditEvent<ValueLineEdit>) {
+    // PLAN: assumed `SliderScale::value_at(&self, &RangeInclusive<f64>, f64) -> f64` (au.A28)
+    let db = |position: f32| FADER_SCALE.value_at(&FADER_RANGE, f64::from(position));
+    match (owner, event) {
+        // a drag between two keyframes moves both by the change of the level under the pointer
+        (
+            LineOwner::Clip(clip),
+            EditEvent::Begin { id, before: craft::behavior::Mixed::Same(ValueLineEdit::Level { between: Some((a, b)), position, .. }), .. },
+        ) => {
+            let keys = app
+                .session
+                .active_sequence()
+                .and_then(|seq| seq.find_item(ClipId(clip.0)))
+                .map(|(_, it)| crate::panels::timeline_volume::keys_at(it, &[*a, *b]));
+            app.line_grabs.insert(*id, (db(*position), keys.unwrap_or_default()));
+        }
+        (_, EditEvent::Commit { id, .. } | EditEvent::Cancel { id, .. }) => {
+            app.line_grabs.remove(id);
+        }
+        _ => {}
+    }
     // Begin and Cancel carry no value: they only open and revert the undo mark
     let Some(edit) = event.value() else {
         crate::value_edit::track(app, event);
         return;
     };
+    // A key of its own for each gesture: the first update starts a new undo step instead of joining the one before.
+    let gesture = |key: String| event.id().map_or(key.clone(), |id| format!("{key}:{id:?}"));
+    if let (LineOwner::Clip(clip), ValueLineEdit::Level { between: Some(_), position, .. }) = (owner, edit) {
+        let Some((from, keys)) = event.id().and_then(|id| app.line_grabs.get(&id)).cloned() else { return };
+        let key = gesture(format!("line:clip:{}", clip.0));
+        let delta = db(*position) - from;
+        for (time, level) in keys {
+            let value = (level + delta).clamp(*FADER_RANGE.start(), *FADER_RANGE.end());
+            let params = json!({"clip": clip.0, "effect": "volume", "param": "level", "mediaTime": time.0, "value": value});
+            if let Err(error) = crate::value_edit::run(app, event, "effects.setKeyframe", params, &key) {
+                app.ui.status = error;
+                break;
+            }
+        }
+        return;
+    }
     let Some(seq) = app.session.active_sequence() else { return };
     let (command, params, key) = match owner {
         LineOwner::Clip(clip) => {
             let base = json!({"clip": clip.0, "effect": "volume", "param": "level"});
             let key = format!("line:clip:{}", clip.0);
-            // PLAN: assumed `SliderScale::value_at(&self, &RangeInclusive<f64>, f64) -> f64` (au.A28)
-            let db = |position: f32| FADER_SCALE.value_at(&FADER_RANGE, f64::from(position));
             match edit {
                 ValueLineEdit::Level { between: None, position, .. } => ("effects.setParam", with(base, json!({"value": db(*position)})), key),
-                ValueLineEdit::Level { between: Some((a, b)), position, .. } => {
-                    ("effects.setKeyframe", with(base, json!({"times": [a.0, b.0], "value": db(*position)})), key)
-                }
                 ValueLineEdit::MoveKey { from, to, position, .. } => {
                     ("effects.moveKeyframe", with(base, json!({"time": from.0, "to": to.0, "value": db(*position)})), key)
                 }
@@ -469,13 +500,9 @@ fn line(app: &mut FilmcraftApp, owner: LineOwner, event: &EditEvent<ValueLineEdi
         }
         _ => return,
     };
-    // A key of its own for each gesture: the first update starts a new undo step instead of joining the one before.
-    let key = event.id().map_or(key.clone(), |id| format!("{key}:{id:?}"));
+    let key = gesture(key);
     if let Err(error) = crate::value_edit::run(app, event, command, params, &key) {
         app.ui.status = error;
-    }
-    if std::thread::current().name().is_some_and(|n| n.ends_with("dragging_the_volume_line_changes_the_level")) {
-        eprintln!("DIAG dragging_the_volume_line_changes_the_level: line edit ran {command} key {key}");
     }
 }
 

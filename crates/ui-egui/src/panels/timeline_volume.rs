@@ -58,6 +58,15 @@ pub(super) fn clip_line(it: &TrackItem) -> Option<LineData> {
     Some(LineData { points, keys, name: None, key: format!("timeline.clip.{}.volume", it.id.0) })
 }
 
+/// The media time and level (dB) of each keyframe of `it` that the Volume line shows at one of the timeline times `at`.
+pub(crate) fn keys_at(it: &TrackItem, at: &[Tick]) -> Vec<(Tick, f64)> {
+    let end = Tick(it.start.0.saturating_add(it.duration.0.max(0)));
+    let inside = |t: Tick| t.max(it.start).min(end);
+    level(it).map_or_else(Vec::new, |param| {
+        param.keyframes.iter().filter(|k| at.contains(&inside(timeline_time(it, k.time)))).map(|k| (k.time, k.value.as_f64().unwrap_or(0.0))).collect()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

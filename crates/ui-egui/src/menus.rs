@@ -329,6 +329,14 @@ pub(crate) fn catalog(app: &FilmcraftApp) -> Result<craft::ui::runtime::commands
             defs.push(CommandDef::new(CommandRef::new(id), label, Scope::app()));
         }
     }
+    // a panel menu's engine commands that take a file, which no key can bind, so the shortcuts catalog leaves them out
+    for &id in crate::panels::lumetri::PANEL_COMMANDS {
+        if let Some(spec) = filmcraft_engine::find_command(id)
+            && known.insert(id.to_string())
+        {
+            defs.push(CommandDef::new(CommandRef::new(id), spec.label, Scope::app()));
+        }
+    }
     for id in &app.session.state.source_history {
         if let Some(item) = app.session.project.item(*id) {
             defs.push(CommandDef::new(CommandRef::with_params("source.open", json!({"item": id.0, "ifDifferent": true})), item.name.clone(), Scope::app()));

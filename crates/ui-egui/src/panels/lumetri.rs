@@ -28,12 +28,15 @@ pub(crate) fn graded_clip(app: &FilmcraftApp) -> Option<ClipId> {
     selected(app).filter(|(_, item)| item.effects.iter().any(|effect| effect.enabled && effect.effect == "lumetri")).map(|(clip, _)| clip)
 }
 
+/// The engine commands of the Color Grading panel's menu; the app catalog names them, as they take a file.
+pub(crate) const PANEL_COMMANDS: &[&str] = &["lumetri.exportCube"];
+
 /// The Color Grading panel's command rows.
 pub(crate) fn panel_rows(app: &FilmcraftApp) -> Vec<craft::ui::menu::PanelRow> {
     use craft::keymap::CommandRef;
     use craft::ui::menu::PanelRow;
 
-    // PLAN: shell-w9 command_states answers lumetri.exportCube through lumetri::graded_clip
+    // command_states answers lumetri.exportCube through graded_clip
     let params = graded_clip(app).map_or(Value::Null, |clip| json!({"clip": clip.0}));
     vec![PanelRow::keyed("exportCube", PanelRow::Command(CommandRef::with_params("lumetri.exportCube", params)))]
 }
