@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 
 use craft::host::{PickRequest, Picked};
+use craft::ui::contract::Bind;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::open::{OpenRequest, request_open};
 use serde_json::json;
@@ -189,7 +190,7 @@ pub fn open_save(app: &mut FilmcraftApp, ctx: &egui::Context, clip: u64, effects
             ),
             Param::new("description", tl!("Description"), ParamKind::text("")).multiline(4),
         ];
-        ParamDialog::command("savePreset", tl!("Save Preset"), params).ok_enabled(enabled)
+        ParamDialog::command("savePreset", tl!("Save Preset"), params).ok_enabled(enabled).values(Bind::bound(fields))
     });
     if let Err(error) = super::command_forms::open(app, ctx, form, Box::new(SaveOwner { clip, effects })) {
         app.ui.status = error;
