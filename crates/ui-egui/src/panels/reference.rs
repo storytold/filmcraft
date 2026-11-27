@@ -90,7 +90,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             RefDisplay::Composite => {
                 // the picture is requested at the scale bucket of the size the preview lays it out at
                 let mut preview = FramePreview::new(tl!("Reference"), None)
-                    .frame_provider(|_, size| {
+                    .frame_provider(|size| {
                         let pic = fit(Rect::from_min_size(Pos2::ZERO, size), w, h);
                         let scale = quantize_scale((pic.width() * ppp / w).clamp(1.0 / 32.0, 1.0));
                         let key = FrameKey { target: Target::Sequence(seq_id), frame, size: (scale * 1000.0) as u32, revision, draft: false };
@@ -103,7 +103,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     })
                     .automation_key("reference.picture");
                 if st.ganged {
-                    preview = preview.outline(Some(Tone::Accent));
+                    preview = preview.outline(Tone::Accent);
                 }
                 preview.show(ui);
                 None
@@ -146,7 +146,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
 fn scope_checks(ui: &mut egui::Ui, shown: &[ScopeKind]) -> Option<ScopeKind> {
     let mut picked = None;
     for k in ScopeKind::ALL {
-        let row = MenuItem::new(crate::i18n::t(k.label())).check(Some(shown.contains(&k))).automation_key(format!("reference.scope.{}", k.name())).show(ui);
+        let row = MenuItem::new(crate::i18n::t(k.label())).check(shown.contains(&k)).automation_key(format!("reference.scope.{}", k.name())).show(ui);
         if row.ran {
             picked = Some(k);
         }

@@ -52,9 +52,9 @@ static THIRDS: &[craft::behavior::ColumnWidth] =
 fn panel_body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     use craft::behavior::cursor::IconId;
     use craft::ui::buttons::{Button, ToggleButton};
-    use craft::ui::contract::{Bind, Scroll, Show as _, ShowContainer as _};
-    use craft::ui::display::{Elide, Shade, Text};
     use craft::ui::contract::Gap;
+    use craft::ui::contract::{Bind, Props as _, Scroll, Show as _, ShowContainer as _};
+    use craft::ui::display::{Elide, Shade, Text};
     use craft::ui::layout::RowAlign;
     use craft::ui::layout_components::{Grid, Row, Stack};
     use craft::ui::primitives::IconSpec;
@@ -148,8 +148,8 @@ fn panel_body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                 ];
                 Segmented::new(tl!("Channel"), Bind::bound(&mut app.ui.lumetri.curve_channel), &channels).show(ui);
             }
-            let (id, label) =
-                [("curve_luma", tl!("Luma")), ("curve_red", tl!("Red")), ("curve_green", tl!("Green")), ("curve_blue", tl!("Blue"))][app.ui.lumetri.curve_channel.min(3)];
+            let (id, label) = [("curve_luma", tl!("Luma")), ("curve_red", tl!("Red")), ("curve_green", tl!("Green")), ("curve_blue", tl!("Blue"))]
+                [app.ui.lumetri.curve_channel.min(3)];
             curve_graph(ui, app, &e, (id, label, false), (clip, idx));
             if hdr {
                 param_slider(ui, app, (&e, mt), "curves_hdr_range", tl!("HDR Range"), None, (clip, idx));
@@ -252,7 +252,10 @@ fn grade_section(
         .open(Bind::bound(&mut open))
         .automation_key(format!("lumetri.section.{name}"))
         .controls(|ui, _| {
-            Switch::new(Bind::bound(&mut on)).label(tlf!("{name} on/off", name = crate::i18n::t(name))).automation_key(format!("lumetri.switch.{name}")).show(ui);
+            Switch::new(Bind::bound(&mut on))
+                .label(tlf!("{name} on/off", name = crate::i18n::t(name)))
+                .automation_key(format!("lumetri.switch.{name}"))
+                .show(ui);
         })
         .show(ui, |ui, _| body(ui, app));
     if open != original {
@@ -509,7 +512,8 @@ fn balance_wheel(ui: &mut egui::Ui, app: &mut FilmcraftApp, effect: (&EffectInst
     let offset = e.param(id).map(|p| p.vec2_at(mt)).unwrap_or_default();
     let offset = [offset.x, offset.y];
     let lightness = e.param(lid).map(|p| p.f64_at(mt)).unwrap_or(0.0);
-    let output = BalanceWheel::new(label.to_string(),Bind::given(offset).reset([0.0, 0.0])).lightness(Bind::given(lightness).reset(0.0), -100.0..=100.0).show(ui);
+    let output =
+        BalanceWheel::new(label.to_string(), Bind::given(offset).reset([0.0, 0.0])).lightness(Bind::given(lightness).reset(0.0), -100.0..=100.0).show(ui);
     for event in &output.offset.events {
         let value = event.value().copied().unwrap_or(offset);
         let key = format!("param:{}:{idx}:{id}", clip.0);

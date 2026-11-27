@@ -3,7 +3,7 @@
 use craft::timeline::ui::RowEvent;
 use craft::timeline::ui::{NavigatorState, PropertyRowInfo, PropertyRowsOutput, RowKey, RowKind};
 use craft::ui::contract::CollectionEvent;
-use filmcraft_project::{ClipId, EffectInstance, ParamDef, ParamValue, TrackItem};
+use filmcraft_project::{ClipId, EffectInstance, ParamDef, ParamValue, TrackItem, TrackKind};
 use filmcraft_time::Tick;
 use serde_json::json;
 use std::hash::{Hash, Hasher};
@@ -14,6 +14,8 @@ use crate::FilmcraftApp;
 /// What a row's cells show.
 #[derive(Clone, Debug, Hash, PartialEq)]
 pub(crate) enum RowContent {
+    /// The heading over one clip's rows: Video or Audio.
+    Heading(TrackKind),
     /// An effect's group row.
     Group { effect: usize },
     /// The button opening an effect's custom editor.
@@ -162,7 +164,7 @@ pub(crate) fn custom_setup_row(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: 
 
 /// Shows the menu requested for an effect group in the collection.
 pub(crate) fn effect_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackItem, out: &PropertyRowsOutput, build: &RowsBuild) {
-    use craft::ui::contract::{Props as _, Show as _};
+    use craft::ui::contract::{Props as _, Show as _, ShowContainer as _};
     use craft::ui::menu::{Menu, MenuItem};
 
     let Some(request) = &out.items.menu else { return };

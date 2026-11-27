@@ -71,7 +71,7 @@ pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context, params: &Value) -> Resu
             .remember(SaveKey::named("filmcraft.exportFrame"))
             .remember_for(Lifetime::Run)
             .ok_enabled(ready)
-            .ok_reason(tl!("Enter a name and path"))
+            .ok_reason(tl!("Enter a name and path").into())
             .shaped(Dialog::modeless)
     });
     form.set_notes(vec![

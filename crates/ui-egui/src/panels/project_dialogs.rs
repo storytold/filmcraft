@@ -35,7 +35,13 @@ fn order_rows(ui: &mut egui::Ui, columns: &mut Vec<String>) {
     let rows = Rows(columns);
     let out = List::<usize>::new(tl!("Column order")).show_items(ui, &rows, &mut |_, cx| {
         let name = &rows.0[cx.at];
-        chooser::order_parts(ListRow::new(crate::i18n::t(name)), cx.at, rows.0.len(), format!("projectDialog.up.{name}"), format!("projectDialog.down.{name}"))
+        chooser::order_parts(
+            ListRow::new(crate::i18n::t(name).to_owned()),
+            cx.at,
+            rows.0.len(),
+            format!("projectDialog.up.{name}"),
+            format!("projectDialog.down.{name}"),
+        )
     });
     for event in out.events {
         if let CollectionEvent::Item(at, RowEvent::Trailing { part, .. }) = event {

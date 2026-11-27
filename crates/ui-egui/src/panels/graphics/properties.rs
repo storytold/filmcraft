@@ -246,7 +246,7 @@ impl Ctx<'_> {
         let label = self.e.def().and_then(|d| d.param(id)).map_or(id, |d| crate::i18n::I18N.t(crate::i18n::lang(), d.label));
         let key = format!("graphics.prop.{id}");
         let picker_key = key.clone();
-        let out = ColorPopover::new(label.to_owned(), Bind::given(PickedColor { color, model: None }))
+        let out = ColorPopover::new(label.to_owned(), Bind::given(PickedColor::rgb(color)))
             .automation_key(key)
             .picker(move |picker| picker.alpha(alpha).automation_key(picker_key.clone()))
             .show(vui);

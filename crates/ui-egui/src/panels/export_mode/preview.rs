@@ -195,20 +195,24 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: 
             ex.range = RANGES[i].0.into();
         }
         if ex.range == "custom" {
-            NumberField::new(tl!("Start"), Bind::bound(&mut ex.custom_start))
+            let (mut start, mut end) = (Some(ex.custom_start), Some(ex.custom_end));
+            NumberField::new(tl!("Start"), Bind::bound(&mut start))
                 .range(0.0..=86_400.0)
                 .unit("s")
                 .fixed_decimals(2)
                 .enabled(!busy)
                 .automation_key("export.range.start")
                 .show(ui);
-            NumberField::new(tl!("End"), Bind::bound(&mut ex.custom_end))
+            NumberField::new(tl!("End"), Bind::bound(&mut end))
                 .range(0.0..=86_400.0)
                 .unit("s")
                 .fixed_decimals(2)
                 .enabled(!busy)
                 .automation_key("export.range.end")
                 .show(ui);
+            // An emptied field keeps the last time.
+            ex.custom_start = start.unwrap_or(ex.custom_start);
+            ex.custom_end = end.unwrap_or(ex.custom_end);
         }
     });
     let (start, end) = range_ticks(ex, &q);

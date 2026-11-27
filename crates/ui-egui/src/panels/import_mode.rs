@@ -3,7 +3,7 @@
 use craft::behavior::{IconId, keyed};
 use craft::theme::Variant;
 use craft::ui::buttons::Button;
-use craft::ui::contract::{ActivateOn, Bind, CollectionEvent, Props as _, Show as _, ShowCollection as _};
+use craft::ui::contract::{ActivateOn, Bind, CollectionEvent, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
 use craft::ui::display::{Picture, Shade, Text};
 use craft::ui::layout_components::Row;
 use craft::ui::primitives::IconSpec;

@@ -234,6 +234,8 @@ pub(crate) struct ColorEditor {
     value: craft::color_ui::ui::PickedColor,
     title: craft::ui::runtime::env::Label,
     open: bool,
+    /// The editor's layout under the app's colour panel source.
+    layout: craft::color_ui::ui::ColorPickerLayout,
     /// The event of the last pass, until `poll` hands it over.
     event: Option<ColorEditorEvent>,
 }
@@ -290,7 +292,7 @@ impl StackDialog for ColorEditor {
             .opened(Bind::bound(&mut self.open))
             .buttons([FooterButton::new(tl!("Cancel"), DialogRole::Cancel), FooterButton::new(tl!("OK"), DialogRole::Accept)])
             .show(ui, |ui, _| {
-                let output = color_picker::show(ui, "formColor", &mut self.value, None);
+                let output = color_picker::show(ui, "formColor", &mut self.value, None, self.layout);
                 if let Some(event) = ColorEditorEvent::of(&output, self.value) {
                     self.event = Some(event);
                 }
@@ -322,6 +324,7 @@ pub(crate) fn colors(app: &mut FilmcraftApp, ctx: &egui::Context) {
             value: craft::color_ui::ui::PickedColor::rgb(color),
             title: request.title.unwrap_or_else(|| tl!("Color Picker").into()),
             open: true,
+            layout: app.color_panel.layout(),
             event: None,
         };
         let child = dialogs.with(|host| host.open_child(editor, parent));

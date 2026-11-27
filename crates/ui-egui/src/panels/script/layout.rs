@@ -1,8 +1,8 @@
 //! Shared row measurements and candle geometry; painting and hit targets use the same coordinates.
 
 use super::{
-    Arc, DEFAULT_THUMB_W, FilmcraftApp, HashMap, MAX_THUMB_W, MAX_VISUAL_LINES, MIN_ROW_H, MIN_THUMB_W, Rect, SCRIPT_FONT_SIZE, ScriptDocument, ScriptTake,
-    ScriptUi, TAKE_HEADER_H, THUMB_CHIN_H, Tokens,
+    Arc, DEFAULT_THUMB_W, FilmcraftApp, HashMap, MAX_THUMB_W, MAX_VISUAL_LINES, MIN_ROW_H, MIN_THUMB_W, Rect, SCRIPT_FONT_SIZE, ScriptColors, ScriptDocument,
+    ScriptTake, ScriptUi, TAKE_HEADER_H, THUMB_CHIN_H, ui_font,
 };
 
 pub(super) fn thumbnail_width(state: &ScriptUi) -> f32 {
@@ -38,14 +38,15 @@ pub(super) fn row_layout(app: &mut FilmcraftApp, ui: &egui::Ui, doc: &Arc<Script
     let top_space = if leading_blank >= 3 { (clearance - leading_blank as f32 * MIN_ROW_H).max(8.0) } else { clearance };
     tops.push(top_space);
     let mut total = top_space;
-    let font = Tokens::ui(script_font_size);
-    let visual_line_height = ui.painter().layout_no_wrap("Mg".to_owned(), font.clone(), app.tokens.text).size().y;
+    let font = ui_font(script_font_size);
+    let text = ScriptColors::of(ui).text;
+    let visual_line_height = ui.painter().layout_no_wrap("Mg".to_owned(), font.clone(), text).size().y;
     let max_height = (visual_line_height * MAX_VISUAL_LINES + 4.0).max(MIN_ROW_H);
     for line in &doc.lines {
         let text_w = (left_w - text_inset).max(48.0);
         // Measure the rendered font instead of assigning a fixed row height.
         // The cap also scales with the font, preserving up to 12 visible lines.
-        let galley = ui.painter().layout(line.text.clone(), font.clone(), app.tokens.text, text_w);
+        let galley = ui.painter().layout(line.text.clone(), font.clone(), text, text_w);
         let height = (galley.size().y + 4.0).clamp(MIN_ROW_H, max_height);
         total += height;
         tops.push(total);

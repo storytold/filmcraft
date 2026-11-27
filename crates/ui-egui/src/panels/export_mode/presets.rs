@@ -174,7 +174,7 @@ impl StackDialog for PresetManagerDialog {
                         self.selected = Some(key.clone());
                         activate = Some(key);
                     }
-                    PresetEvent::Mark { target, on } => self.requests.push(Request::Favorite(target, on)),
+                    PresetEvent::Mark { target, on, .. } => self.requests.push(Request::Favorite(target, on)),
                     _ => {}
                 }
             }

@@ -186,7 +186,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             }
         });
     app.ui.essential_sound_presets = preset_state;
-    app.ui.essential_sound_tab =if next_tab == 0 { "Browse" } else { "Edit" }.to_string();
+    app.ui.essential_sound_tab = if next_tab == 0 { "Browse" } else { "Edit" }.to_string();
     app.ui.collapsed_fx = collapsed.into_inner();
     app.ui.expanded_fx = expanded.into_inner();
     for action in actions.into_inner() {
@@ -230,9 +230,8 @@ fn preset_row(ui: &mut egui::Ui, actions: &Actions, state: &mut PresetState<Stri
         mine.iter().map(|p| PresetRow::item(p.name.clone(), if p.builtin { crate::i18n::t(&p.name).to_string() } else { p.name.clone() }, 0)).collect();
     let source = PresetSource::listed(&rows);
     let selected = (!st.preset.is_empty()).then(|| st.preset.clone());
-    let picker = PresetPicker::new(tl!("Preset"), Bind::given(selected), &source, Bind::bound(state))
-        .field(PickerField::Name)
-        .automation_key("essentialSound.preset");
+    let picker =
+        PresetPicker::new(tl!("Preset"), Bind::given(selected), &source, Bind::bound(state)).field(PickerField::Name).automation_key("essentialSound.preset");
     let events = NamedPresetRow::new(tl!("Preset"), picker)
         .built_in(|name: &String| mine.iter().any(|p| p.name == *name && p.builtin))
         .style(NamedPresetStyle::Icons)
@@ -272,7 +271,7 @@ fn typed_body(
         let was_open = open;
         let enabled = sec.key().and_then(|key| st.get(key)).and_then(|v| v.as_bool());
         let mut section = UiSection::new(crate::i18n::t(sec.label()).to_string())
-            .open(Some(Bind::bound(&mut open)))
+            .open(Bind::bound(&mut open))
             .automation_key(format!("essentialSound.section.{}", sec.label()));
         if let (Some(on), Some(key)) = (enabled, sec.key()) {
             section = section.controls(move |ui, _| {

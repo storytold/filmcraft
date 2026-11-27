@@ -34,7 +34,7 @@ fn properties_nav(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &
     let next = p.and_then(|p| p.next_keyframe(mt));
     let at_key = p.is_some_and(|p| p.keyframes.iter().any(|k| k.time == mt));
     let label = filmcraft_project::find_effect(effect).and_then(|definition| definition.param(param)).map_or(param, |definition| definition.label);
-    let out = KeyframeNavigator::new(crate::i18n::t(label), previous.is_some(), next.is_some(), at_key)
+    let out = KeyframeNavigator::new(crate::i18n::t(label).to_owned(), previous.is_some(), next.is_some(), at_key)
         .automation_key(format!("properties.{effect}.{param}"))
         .animated(p.is_some_and(|p| p.is_animated()))
         .show(ui);
@@ -152,7 +152,7 @@ fn section(
     let mut open = !app.ui.collapsed_fx.contains(&key);
     let index = it.effects.iter().position(|e| e.effect == reset_effect);
     let mut reset = false;
-    Section::new(crate::i18n::t(name))
+    Section::new(crate::i18n::t(name).to_owned())
         .automation_key(format!("properties.section.{name}"))
         .open(Bind::bound(&mut open))
         .controls(|ui, _| {
@@ -174,15 +174,16 @@ fn section(
 /// Shows the selected clip's Properties inspector.
 pub fn properties_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
     let clips = selected_clips(app);
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt("props-clip"));
     let Some((clip, it, kind)) = clips.first().cloned() else {
-        Inspector::new(tl!("Properties")).empty(tl!("Select a clip to see its properties")).show_at(ui, rect, |_, _| {});
+        Inspector::new(tl!("Properties")).empty(tl!("Select a clip to see its properties")).show(&mut child, |_, _| {});
         return;
     };
     let ph = app.session.playhead();
     let mt = effect_time_now(&it, ph);
     let rgb = app.session.prefs.labels.rgb(it.label);
     let icon = IconSpec::svg(IconId::new("square")).data_color(DataColor::new(egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2])));
-    Inspector::new(tl!("Properties")).target(clip.0).header(it.name.clone()).icon(icon).show_at(ui, rect, |ui, _| {
+    Inspector::new(tl!("Properties")).target(clip.0).header(it.name.clone()).icon(icon).show(&mut child, |ui, _| {
         Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| {
             if kind == TrackKind::Video {
                 section(app, ui, "Transform", clip, &it, "motion", |app, ui| {

@@ -317,7 +317,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                     .icon(IconId::new("play")).enabled((!natural || installed) && !busy).automation_key("tts.hearVoice").show(ui).clicked() {
                     actions.push(Action::Run("tts.preview", json!({"sample": true, "voice": d.voice, "pitch": d.pitch.id(), "pace": d.pace}), true));
                 }
-                Section::new(tl!("Advanced")).open(Some(Bind::bound(&mut d.advanced_open))).automation_key("tts.advanced").show(ui, |ui, _| {
+                Section::new(tl!("Advanced")).open(Bind::bound(&mut d.advanced_open)).automation_key("tts.advanced").show(ui, |ui, _| {
                     Field::new(tl!("Vocal pitch")).layout(FieldLayout::Above).show(ui, |ui, _| {
                         Select::new(tl!("Vocal pitch"), Bind::bound(&mut d.pitch), &pitches).sizing(Sizing::FillWidth).automation_key("tts.pitch").show(ui);
                     });

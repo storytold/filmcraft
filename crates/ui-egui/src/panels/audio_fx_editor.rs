@@ -373,16 +373,16 @@ fn hosted_parametric(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) 
     let value = |pid: &str| view.inst.f64_at(pid, view.mt);
     let prefix = format!("fxEditor.{}", view.inst.effect);
     let dsp = filmcraft_render::audio_fx::configured(&view.inst, view.mt, 48000);
-    let nodes = PEQ_NODES
-        .iter()
-        .map(|(label, band, gain)| {
-            let frequency = value(&format!("{band}_freq"));
-            let level = if *gain { value(&format!("{band}_gain")) } else { 0.0 };
-            let node = PlotNode::new(*band, *label, Bind::given(Mixed::each([frequency, level]))).on(value(&format!("{band}_on")) >= 0.5);
-            if *gain { node } else { node.fixed_y() }
-        })
-        .collect();
     Stack::new().show(ui, |ui, _| {
+        let nodes = PEQ_NODES
+            .iter()
+            .map(|(label, band, gain)| {
+                let frequency = value(&format!("{band}_freq"));
+                let level = if *gain { value(&format!("{band}_gain")) } else { 0.0 };
+                let node = PlotNode::new(*band, *label, Bind::given(Mixed::each([frequency, level]))).on(value(&format!("{band}_on")) >= 0.5);
+                if *gain { node } else { node.fixed_y() }
+            })
+            .collect();
         let mut plot = ResponsePlot::new(tl!("Response"), PlotAxis::LogFrequency, -30.0..=30.0).automation_key(format!("{prefix}.plot")).nodes(nodes);
         if let Some(dsp) = &dsp {
             plot = plot.curve(PlotCurve::new(|frequency| dsp.response_db(frequency), view.revision));
@@ -520,7 +520,7 @@ fn hosted_generic(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) {
                         let out = Select::new(label.clone(), Bind::given(value.max(0.0) as u32), &entries)
                             .automation_key(format!("{prefix}.choice.{}", param.id))
                             .show(ui);
-                        Text::new(label).show(ui);
+                        Text::new(label.clone()).show(ui);
                         edits.extend(out.events.into_iter().map(|event| FxEdit {
                             pid: param.id.to_owned(),
                             event: event.map(f64::from),

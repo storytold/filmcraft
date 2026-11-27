@@ -432,10 +432,6 @@ pub struct UiState {
     // owed by dialogs-w3: UiState::add_tracks; remove when its readers migrate
     #[serde(default)]
     pub add_tracks: AddTracksDraft,
-    /// Open Clip / Track Fx Editor windows (graphical audio-effect editors).
-    // owed by audio-w9, effects-w9: UiState::audio_fx_editors; remove when its readers migrate
-    #[serde(default)]
-    pub audio_fx_editors: Vec<crate::panels::audio_fx_editor::FxTarget>,
     /// Audio Gain dialog draft (mode, dB values).
     // owed by dialogs-w3: UiState::audio_gain; remove when its readers migrate
     #[serde(default)]
@@ -712,7 +708,6 @@ impl Default for UiState {
             language: "en".to_owned(),
             // owed by the readers listed at these fields; remove when its readers migrate
             add_tracks: AddTracksDraft::default(),
-            audio_fx_editors: Vec::new(),
             audio_gain: AudioGainDraft::default(),
             clip_dialog: None,
             create_proxies: None,

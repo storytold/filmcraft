@@ -163,10 +163,7 @@ fn footer(ui: &mut egui::Ui, st: &ScopesState, space: ColorSpace) -> Vec<String>
     };
     let mut scale = st.scale;
     let mut clamp = st.clamp;
-    let entries: Vec<Entry<Scale>> = Scale::ALL
-        .into_iter()
-        .map(|s| Entry::new(s, crate::i18n::t(s.label())).full_key(scale_id(s)))
-        .collect();
+    let entries: Vec<Entry<Scale>> = Scale::ALL.into_iter().map(|s| Entry::new(s, crate::i18n::t(s.label())).full_key(scale_id(s))).collect();
     let mut picked = None;
     Bar::new(tl!("Video Scopes"), BarKind::Status)
         .trailing(|ui, _| {
@@ -190,7 +187,7 @@ fn footer(ui: &mut egui::Ui, st: &ScopesState, space: ColorSpace) -> Vec<String>
 }
 
 fn menu_row(ui: &mut egui::Ui, picked: &mut Option<String>, id: String, label: &str, on: bool) {
-    if MenuItem::new(label.to_owned()).check(Some(on)).automation_key(id.clone()).show(ui).ran {
+    if MenuItem::new(label.to_owned()).check(on).automation_key(id.clone()).show(ui).ran {
         *picked = Some(id);
     }
 }
@@ -404,7 +401,16 @@ fn video_scope(k: ScopeKind) -> VideoScope {
 /// counted on the scope worker in the panel's `slot`. Until the counts of this frame and these
 /// settings land, the slot's last counts stay; with no frame the cells show they have no data. `outline` is the focus border (the ganged
 /// Reference view passes `Tone::Accent`).
-pub fn show_scopes(app: &FilmcraftApp, ui: &mut egui::Ui, slot: &str, key: &str, shown: &[ScopeKind], sf: Option<&ScopeFrame>, st: &ScopesState, outline: Option<Tone>) -> Response {
+pub fn show_scopes(
+    app: &FilmcraftApp,
+    ui: &mut egui::Ui,
+    slot: &str,
+    key: &str,
+    shown: &[ScopeKind],
+    sf: Option<&ScopeFrame>,
+    st: &ScopesState,
+    outline: Option<Tone>,
+) -> Response {
     let wslot = format!("counts-{slot}");
     let done = sf.and_then(|sf| {
         let want = hash_of((sf.key, sf.space, shown, st.waveform_type, st.parade_type, st.scale, st.clamp));
@@ -464,7 +470,12 @@ pub fn show_scopes(app: &FilmcraftApp, ui: &mut egui::Ui, slot: &str, key: &str,
         frame = frame.hls(v);
     }
     let kinds: Vec<VideoScope> = shown.iter().copied().map(video_scope).collect();
-    VideoScopes::new(tl!("Video Scopes"), &kinds, &frame).automation_key(key.to_owned()).outline(outline).show(ui)
+    let scopes = VideoScopes::new(tl!("Video Scopes"), &kinds, &frame).automation_key(key.to_owned());
+    match outline {
+        Some(tone) => scopes.outline(tone),
+        None => scopes,
+    }
+    .show(ui)
 }
 
 #[cfg(test)]

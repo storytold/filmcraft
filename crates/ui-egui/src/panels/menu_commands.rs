@@ -90,7 +90,10 @@ fn picked_path(picked: Picked) -> Option<PathBuf> {
 pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Value, dialogs: bool) -> Option<Result<Value, String>> {
     match id {
         "colors.addCustomColor" => Some(crate::panels::custom_colors::open_add(app, ctx, crate::panels::custom_colors::ColorFor::Label(params.clone()))),
-        "colors.manageColors" => Some(crate::panels::palette_manager::open(app, ctx)),
+        "colors.manageColors" => {
+            crate::panels::palette_manager::open(app, ctx);
+            Some(Ok(json!({"dialog": "palette"})))
+        }
         "view.dynamicAudioWaveforms" => {
             app.ui.extras.dynamic_waveforms = params.get("on").and_then(Value::as_bool).unwrap_or(!app.ui.extras.dynamic_waveforms);
             Some(Ok(json!({"dynamicAudioWaveforms": app.ui.extras.dynamic_waveforms})))

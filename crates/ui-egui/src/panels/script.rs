@@ -1,7 +1,9 @@
 //! Lined Script panel. The document is project data; this file keeps only view state.
 //! Rows, take coverage and script marks share one vertical scroll coordinate.
 
-use egui::{Align2, Color32, Rect, Sense, Stroke, pos2, vec2};
+use craft::ui::runtime::env::Env;
+use craft::ui::style::StyleCx;
+use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, pos2, vec2};
 use filmcraft_project::{ItemId, ItemKind, ScriptColor, ScriptDocument, ScriptLine, ScriptTake};
 use filmcraft_time::{TICKS_PER_SECOND, Tick};
 use serde::{Deserialize, Serialize};
@@ -12,7 +14,6 @@ use std::sync::Arc;
 use crate::FilmcraftApp;
 use crate::dock::PanelKind;
 use crate::native_dialogs::FileDialog;
-use crate::theme::Tokens;
 
 const MIN_ROW_H: f32 = 20.0;
 const MAX_VISUAL_LINES: f32 = 12.0;
@@ -30,6 +31,53 @@ const IMPORT_LEADING_LINES: &str = "\n\n\n\n\n";
 const DEFAULT_TEXT_INSET: f32 = 64.0;
 const REBIND_WARNING: &str = "replacement is not identity-confirmed as the same footage;";
 const REBIND_SPAN_WARNING: &str = "replacement source span excludes existing marks;";
+
+/// The theme colours the Script panel paints with, read from the framework theme roles of the scope it paints in.
+#[derive(Clone, Copy)]
+struct ScriptColors {
+    /// The panel surface.
+    panel_bg: Color32,
+    /// The sunken well behind a field.
+    field_bg: Color32,
+    /// The fill under the pointer.
+    hover: Color32,
+    /// The accent.
+    accent: Color32,
+    /// Divider lines and the take scroll track.
+    separator: Color32,
+    /// The take scroll thumb at rest: a docked scroll bar's thumb.
+    scroll_thumb: Color32,
+    /// The take scroll thumb under the pointer or dragged.
+    scroll_thumb_hover: Color32,
+    /// Normal text.
+    text: Color32,
+    /// Muted text and marks.
+    text_dim: Color32,
+}
+
+impl ScriptColors {
+    fn of(ui: &egui::Ui) -> Self {
+        let env = Env::of(ui);
+        let style = StyleCx::of_env(ui.ctx(), &env);
+        let c = &env.tokens.color;
+        ScriptColors {
+            panel_bg: style.color(c.surface.panel).egui(),
+            field_bg: style.color(c.surface.sunken).egui(),
+            hover: style.color(c.state.hover).egui(),
+            accent: style.color(c.accent.solid).egui(),
+            separator: style.color(c.line.divider).egui(),
+            scroll_thumb: style.color(c.line.control_edge).egui(),
+            scroll_thumb_hover: style.color(c.text.faint).egui(),
+            text: style.color(c.text.normal).egui(),
+            text_dim: style.color(c.text.muted).egui(),
+        }
+    }
+}
+
+/// The proportional face of the panel's painted text at `size` points.
+fn ui_font(size: f32) -> FontId {
+    FontId::proportional(size)
+}
 
 mod canvas;
 mod layout;
@@ -608,7 +656,7 @@ fn shift_click(ui: &egui::Ui) -> bool {
 }
 
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
-    let t = app.tokens;
+    let t = ScriptColors::of(ui);
     ui.painter().rect_filled(rect, 0.0, t.panel_bg);
     let scripts: Vec<(ItemId, String)> =
         app.session.project.items.values().filter(|item| item.as_script().is_some()).map(|item| (item.id, item.name.clone())).collect();
@@ -657,8 +705,8 @@ fn getting_started(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
 }
 
 fn guide_contents(app: &mut FilmcraftApp, ui: &mut egui::Ui, prefix: &str) {
-    let t = app.tokens;
-    let title = ui.label(egui::RichText::new(tl!("Get started with Script")).size(19.0).strong().color(t.text));
+    let t = ScriptColors::of(ui);
+    let title =ui.label(egui::RichText::new(tl!("Get started with Script")).size(19.0).strong().color(t.text));
     app.auto.add(prefix, title.rect, "Get started with Script");
     ui.add_space(12.0);
     for (key, heading, description) in [
@@ -779,9 +827,9 @@ fn selected_take_lines(doc: &ScriptDocument, state: &ScriptUi, take: &ScriptTake
     if start > end { Vec::new() } else { doc_ids(doc, (start, end)).collect() }
 }
 
-fn script_color(app: &FilmcraftApp, color: ScriptColor) -> Color32 {
+fn script_color(app: &FilmcraftApp, t: &ScriptColors, color: ScriptColor) -> Color32 {
     match color {
-        ScriptColor::Default => app.tokens.panel_bg,
+        ScriptColor::Default => t.panel_bg,
         ScriptColor::White => Color32::from_rgb(238, 238, 238),
         ScriptColor::Gray => Color32::from_rgb(126, 129, 135),
         other => {

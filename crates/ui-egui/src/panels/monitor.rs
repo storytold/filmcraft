@@ -292,7 +292,7 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
                 Guides::new(tl!("Guides"), canvas_id, Bind::bound(&mut guides)).automation_key(prefix).interactive(!mv.lock_guides).show_at(ui, body.rect);
             }
             if which == Which::Program && !reference && !cinema && !armed {
-                crate::panels::graphics::canvas_controls(app, ui);
+                crate::panels::graphics::canvas_controls(app, ui, body);
                 crate::panels::graphics::session::show(app, ui);
                 crate::panels::masks::canvas_controls(app, ui);
                 crate::panels::transform_handles::canvas_controls(app, ui, frame);
@@ -584,7 +584,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, which: Which)
             .fill()
             .footer(|ui, _| {
                 let mut app = app.borrow_mut();
-                crate::panels::monitor_controls::controls(&mut app, ui, which, rect.width(), &strip);
+                crate::panels::monitor_controls::controls(&mut app, ui, which, &strip);
                 crate::panels::monitor_time::strip(&mut app, ui, which, &strip);
                 if show_transport {
                     crate::panels::monitor_transport::row(&mut app, ui, which);

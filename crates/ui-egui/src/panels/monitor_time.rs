@@ -85,7 +85,7 @@ pub(crate) fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx
         .strip()
         .bar()
         .fitted(Bind::bound(&mut fitted))
-        .fit_range(ctx.origin, ctx.end)
+        .fit_origin(ctx.origin)
         .follow(follow, playing, ctx.time)
         .bar_keys(format!("{prefix}.zoomBar"), format!("{prefix}.zoomBar.track"))
         .show(ui, |ui, _| {
@@ -97,7 +97,7 @@ pub(crate) fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx
                         .in_out(marks)
                         .automation_key(format!("{prefix}.scrubBar"))
                         .playhead_key(format!("{prefix}.playhead"))
-                        .range_keys(format!("{prefix}.range.in"), format!("{prefix}.range.out"), format!("{prefix}.range.body"))
+                        .range_keys(format!("{prefix}.range.in"), format!("{prefix}.range.out"))
                         .show(ui),
                 );
             });

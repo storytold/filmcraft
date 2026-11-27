@@ -1,7 +1,6 @@
 //! Value gestures as undo steps: one gesture is one undo step, however many updates it sends.
 
 use craft::behavior::EditEvent;
-use serde::Serialize;
 use serde_json::Value;
 
 use crate::FilmcraftApp;
@@ -12,7 +11,7 @@ use crate::FilmcraftApp;
 /// step. A `Set` is a step of its own: the command runs once, unmerged.
 ///
 /// `params` carries no `merge` or `begin` key; the gesture owns both.
-pub(crate) fn run<V: Serialize>(app: &mut FilmcraftApp, event: &EditEvent<V>, command: &str, params: Value, merge_key: &str) -> Result<Value, String> {
+pub(crate) fn run<V>(app: &mut FilmcraftApp, event: &EditEvent<V>, command: &str, params: Value, merge_key: &str) -> Result<Value, String> {
     track(app, event);
     let (merge, begin) = match event {
         EditEvent::Begin { .. } => (true, true),

@@ -204,9 +204,9 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
         source: None,
     }];
     let mut builds = Vec::new();
-    for (clip, item, kind) in &clips {
+    for (clip, item, _) in clips {
         let mut build = rows::RowsBuild::default();
-        rows::effect_rows(app, &mut build, *clip, item, *kind, effect_time_now(item, playhead));
+        rows::effect_rows(app, &mut build, *clip, item, effect_time_now(item, playhead));
         builds.push(build);
     }
     fn with_keys<'a>(row: &PropertyRowInfo<'static>, marks: &'a [craft::timeline::ui::KeyframeMark]) -> PropertyRowInfo<'a> {

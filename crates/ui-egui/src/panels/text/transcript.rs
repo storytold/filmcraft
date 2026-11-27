@@ -47,7 +47,7 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
             .show(&mut child);
         return;
     }
-    let mut range = app.ui.transcript_sel.filter(|(a, b)| *a < words.len() && *b < words.len()).map(|(anchor, end)| WordRange { anchor, end });
+    let mut range = app.ui.transcript_sel.filter(|(a, b)| *a < words.len() && *b < words.len()).map(|(anchor, end)| WordRange::new(anchor, end));
     let mut actions = Vec::new();
     Stack::new().fill().show(&mut child, |ui, _| {
         Bar::new(tl!("Transcript"), BarKind::Tool).show(ui, |ui, _| {

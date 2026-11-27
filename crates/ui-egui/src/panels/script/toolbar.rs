@@ -1,9 +1,9 @@
 //! Script toolbar, settings, and keyboard coverage controls.
 
 use super::{
-    Action, Arc, DEFAULT_TEXT_INSET, FilmcraftApp, ItemId, MAX_THUMB_W, MIN_THUMB_W, PanelKind, Rect, SCRIPT_FONT_SIZE, ScriptColor, ScriptDocument, Stroke,
-    current_line, guide_contents, json, pos2, script_color, select_line, select_source_match, selected_take_lines, source_matches, take_by_id, thumbnail_width,
-    vec2,
+    Action, Arc, DEFAULT_TEXT_INSET, FilmcraftApp, ItemId, MAX_THUMB_W, MIN_THUMB_W, PanelKind, Rect, SCRIPT_FONT_SIZE, ScriptColor, ScriptColors,
+    ScriptDocument, Stroke, current_line, guide_contents, json, pos2, script_color, select_line, select_source_match, selected_take_lines, source_matches,
+    take_by_id, thumbnail_width, vec2,
 };
 
 pub(super) fn header(
@@ -14,7 +14,7 @@ pub(super) fn header(
     doc: Option<&Arc<ScriptDocument>>,
     actions: &mut Vec<Action>,
 ) -> f32 {
-    let t = app.tokens;
+    let t = ScriptColors::of(ui);
     let help_rect = Rect::from_min_size(pos2((rect.right() - 37.0).max(rect.left()), rect.top() + 4.0), vec2(29.0, ui.spacing().interact_size.y.max(23.0)));
     let mut help_ui = ui.new_child(egui::UiBuilder::new().max_rect(help_rect).layout(egui::Layout::right_to_left(egui::Align::Center)));
     let help = help_ui.add(egui::Button::new("?").min_size(vec2(29.0, 23.0))).on_hover_text(tl!("Script help"));
@@ -93,7 +93,7 @@ pub(super) fn header(
             .add(egui::Button::new("  ").min_size(vec2(29.0, 23.0)))
             .on_hover_text(tl!("Set selected candle rows to the current color; right-click for palette"));
         app.auto.add("script.color.apply", paint.rect, "Set candle row color");
-        let sample = script_color(app, app.ui.script.paint_color);
+        let sample = script_color(app, &t, app.ui.script.paint_color);
         let icon = paint.rect.shrink2(vec2(7.0, 4.0));
         ui.painter().rect_filled(icon, 1.0, sample);
         ui.painter().rect_stroke(icon, 1.0, Stroke::new(1.0, t.text_dim), egui::StrokeKind::Inside);
@@ -105,7 +105,7 @@ pub(super) fn header(
                 ui.horizontal(|ui| {
                     for &color in colors {
                         let response = ui
-                            .add(egui::Button::new("  ").fill(script_color(app, color)).min_size(vec2(24.0, 21.0)))
+                            .add(egui::Button::new("  ").fill(script_color(app, &t, color)).min_size(vec2(24.0, 21.0)))
                             .on_hover_text(crate::i18n::t(color.name()));
                         app.auto.add(&format!("script.color.{}", color.name().to_lowercase()), response.rect, color.name());
                         if response.clicked() {

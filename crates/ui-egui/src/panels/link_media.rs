@@ -7,8 +7,8 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use craft::host::{PickRequest, Picked};
 use craft::behavior::{ColumnKey, ColumnWidth, IconId, Selection, keyed};
+use craft::host::{PickRequest, Picked};
 use craft::theme::variant::Tone;
 use craft::ui::buttons::Button;
 use craft::ui::choice::Checkbox;
@@ -358,18 +358,17 @@ impl LinkMediaDialog {
                     .select(SelectMode::Single)
                     .selection(Bind::bound(&mut selection))
                     .sizing(Sizing::Content)
-                    .show_items(ui, &keyed(&positions, |at: &usize| *at),&mut |_, icx| candidate_row(&candidates[icx.at], icx.at));
+                    .show_items(ui, &keyed(&positions, |at: &usize| *at), &mut |_, icx| candidate_row(&candidates[icx.at], icx.at));
                 self.candidate = selection.lead.or(self.candidate);
             }
-            PreviewPane::state(tl!("Preview"), preview, &PreviewView::fitting()).automation_key(format!("{KEY}.preview")).show(ui);
+            PreviewPane::state(tl!("Preview"), preview.clone(), &PreviewView::fitting()).automation_key(format!("{KEY}.preview")).show(ui);
         });
     }
 
     /// The selected candidate's picture, decoded one third in at a quarter scale on a job.
     fn preview(&self, ui: &egui::Ui, cx: &mut BodyCx<'_>) -> PreviewState {
         let Some(path) = self.selected_path().map(str::to_owned) else {
-            // PLAN: fw-app1 item `PreviewState::Empty(Label)` (muted placeholder, no failure styling); use it here when it lands.
-            return PreviewState::Failed(Label::from(tl!("Preview")));
+            return PreviewState::Empty(Label::from(tl!("Preview")));
         };
         let (media, services) = (Arc::clone(&self.media), Arc::clone(&self.services));
         let source = path.clone();
@@ -625,12 +624,10 @@ fn run(app: &mut FilmcraftApp, work: &Work, action: LinkAction, item: u64) -> Up
             }
             None => Update::default(),
         },
-        LinkAction::Offline => {
-            match app.session.execute("media.makeOffline", json!({"items": [item]})) {
-                Ok(_) => Update { clear: true, skip: Some(item), ..Update::default() },
-                Err(e) => Update { message: Some(e.to_string()), ..Update::default() },
-            }
-        }
+        LinkAction::Offline => match app.session.execute("media.makeOffline", json!({"items": [item]})) {
+            Ok(_) => Update { clear: true, skip: Some(item), ..Update::default() },
+            Err(e) => Update { message: Some(e.to_string()), ..Update::default() },
+        },
         // Offline All closes the dialog with its result; `poll` runs it there.
         LinkAction::OfflineAll => Update::default(),
     }

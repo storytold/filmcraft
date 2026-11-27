@@ -279,10 +279,11 @@ pub(crate) fn event_level(name: &str) -> EventLevel {
 
 /// The saved name of a list level.
 pub(crate) fn event_level_name(level: EventLevel) -> String {
+    // The engine knows three levels; a list level it does not know saves as the lowest.
     let level = match level {
-        EventLevel::Info => Level::Info,
         EventLevel::Warning => Level::Warning,
         EventLevel::Error => Level::Error,
+        _ => Level::Info,
     };
     level.label().to_ascii_lowercase()
 }

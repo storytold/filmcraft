@@ -92,7 +92,7 @@ fn methods() -> [(&'static str, &'static str); 5] {
     [("in", tl!("In Points")), ("out", tl!("Out Points")), ("timecode", tl!("Timecode")), ("marker", tl!("Clip Marker")), ("audio", tl!("Audio"))]
 }
 
-fn options(values: &[(&str, &str)]) -> Vec<(String, craft::ui::runtime::env::Label)> {
+fn options(values: &[(&str, &'static str)]) -> Vec<(String, craft::ui::runtime::env::Label)> {
     values.iter().map(|(id, label)| ((*id).into(), (*label).into())).collect()
 }
 

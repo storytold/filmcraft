@@ -6,9 +6,9 @@ use craft::ui::runtime::drag::{DropMark, DropTarget, DropZone, zone_target};
 
 use super::{
     Action, Align2, Arc, CANDLE_CAP_H, Color32, DEFAULT_TEXT_INSET, FilmcraftApp, HashMap, ItemId, MIN_ROW_H, Rect, SCRIPT_FONT_SIZE, SLATE_GAP, ScriptColor,
-    ScriptDocument, ScriptLine, ScriptTake, Sense, Stroke, TAKE_HEADER_H, TAKE_NUMBER_H, TAKE_W, Tick, Tokens, candle_row_bounds, coverage_rows, first_visible,
-    json, pos2, recovery, row_layout, script_color, select_line, selected_range, selected_take_lines, shift_click, thumbnail_height, thumbnail_width,
-    toggle_offscreen, truncate, vec2,
+    ScriptColors, ScriptDocument, ScriptLine, ScriptTake, Sense, Stroke, TAKE_HEADER_H, TAKE_NUMBER_H, TAKE_W, Tick, candle_row_bounds, coverage_rows,
+    first_visible, json, pos2, recovery, row_layout, script_color, select_line, selected_range, selected_take_lines, shift_click, thumbnail_height,
+    thumbnail_width, toggle_offscreen, truncate, ui_font, vec2,
 };
 
 struct SlateHeader<'a> {
@@ -50,7 +50,7 @@ impl<F: Fn(&DragPayload, egui::Pos2) -> Option<ScriptDrop>> DropTarget<DragPaylo
 }
 
 pub(super) fn content(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, doc: &Arc<ScriptDocument>, actions: &mut Vec<Action>) {
-    let t = app.tokens;
+    let t = ScriptColors::of(ui);
     let thumb_w = thumbnail_width(&app.ui.script);
     let min_left = 180.0_f32.min((rect.width() - 85.0).max(100.0));
     let max_left = (rect.width() - 85.0).max(min_left);
@@ -479,7 +479,7 @@ fn take_scrollbar(app: &mut FilmcraftApp, ui: &mut egui::Ui, bar: Rect, visible:
     scroll_ui.set_clip_rect(bar);
     let style = egui::style::ScrollStyle { bar_width: 9.0, handle_min_length: 34.0, ..egui::style::ScrollStyle::solid() };
     scroll_ui.spacing_mut().scroll = style;
-    let t = app.tokens;
+    let t = ScriptColors::of(ui);
     let visuals = scroll_ui.visuals_mut();
     visuals.extreme_bg_color = t.separator;
     for (widget, fill) in [
@@ -523,7 +523,7 @@ fn margin_ruler(
     min_inset: f32,
     max_inset: f32,
 ) {
-    let t = app.tokens;
+    let t = ScriptColors::of(ui);
     let paint = ui.painter();
     paint.line_segment([pos2(rect.left(), rect.bottom() - 1.0), pos2(rect.right(), rect.bottom() - 1.0)], Stroke::new(1.0, t.separator.gamma_multiply(0.55)));
     for tick in 0..=((rect.width() / 20.0).ceil() as usize) {
@@ -579,6 +579,7 @@ fn paint_offscreen_paths(
     visible_start: usize,
     visible_end: usize,
 ) {
+    let t = ScriptColors::of(ui);
     let paint = ui.painter().with_clip_rect(clip);
     for (column, (slate, maybe_take, _)) in columns.iter().enumerate() {
         let Some(take) = maybe_take else { continue };
@@ -590,7 +591,7 @@ fn paint_offscreen_paths(
         let mut overlay = Vec::new();
         let flush = |overlay: &mut Vec<egui::Pos2>| {
             if overlay.len() > 1 {
-                paint.add(egui::Shape::line(std::mem::take(overlay), Stroke::new(2.25, app.tokens.text_dim.gamma_multiply(0.9))));
+                paint.add(egui::Shape::line(std::mem::take(overlay), Stroke::new(2.25, t.text_dim.gamma_multiply(0.9))));
             }
         };
         let preview_y = if app.ui.script.drag_slate == Some(*slate) && app.ui.script.drag_slate_group { app.ui.script.drag_slate_delta.y } else { 0.0 };
@@ -629,7 +630,7 @@ fn row_view(
     take_click: &mut bool,
     actions: &mut Vec<Action>,
 ) {
-    let t = app.tokens;
+    let t = ScriptColors::of(ui);
     let left = Rect::from_min_size(row.min, vec2(left_w, row.height()));
     let right = row;
     let interaction = ui.interact(row, egui::Id::unique(("script.line", line.id.0)), Sense::click());
@@ -671,7 +672,7 @@ fn row_view(
         let text_rect = Rect::from_min_max(pos2(text_x, left.min.y + 2.0), pos2(left.max.x, left.max.y - 2.0));
         let galley = ui.painter().layout(
             line.text.clone(),
-            Tokens::ui(app.ui.script.font_size.unwrap_or(SCRIPT_FONT_SIZE).clamp(10.0, 24.0)),
+            ui_font(app.ui.script.font_size.unwrap_or(SCRIPT_FONT_SIZE).clamp(10.0, 24.0)),
             t.text,
             text_rect.width().max(48.0),
         );
@@ -696,7 +697,7 @@ fn row_view(
         let draw_row = row.translate(vec2(0.0, preview_y));
         let draw_clip = clip.translate(vec2(0.0, preview_y)).intersect(ui.clip_rect());
         let row_color = take.line_colors.iter().find(|entry| entry.line == line.id).map_or(take.color, |entry| entry.color);
-        let color = script_color(app, row_color);
+        let color = script_color(app, &t, row_color);
         let selected_take = app.ui.script.selected_take == Some(take.id.0);
         let stroke = Stroke::new(5.0, color);
         // Strokes are centered on the same path: selection adds a thicker gray
@@ -974,7 +975,7 @@ fn thumbnail_interaction(
 }
 
 fn thumbnail_paint(app: &mut FilmcraftApp, ui: &egui::Ui, header: &SlateHeader<'_>, thumbnail: Rect, clip: Rect) {
-    let t = app.tokens;
+    let t = ScriptColors::of(ui);
     let shown = if app.ui.script.drag_slate == Some(header.id) { thumbnail.translate(vec2(0.0, app.ui.script.drag_slate_delta.y)) } else { thumbnail };
     let picture = Rect::from_min_size(shown.min, vec2(shown.width(), shown.width() * 9.0 / 16.0));
     let chin = Rect::from_min_max(pos2(shown.left(), picture.bottom()), shown.max);
@@ -994,7 +995,7 @@ fn thumbnail_paint(app: &mut FilmcraftApp, ui: &egui::Ui, header: &SlateHeader<'
         pos2(chin.left() + 5.0, chin.center().y),
         Align2::LEFT_CENTER,
         header.source_name,
-        Tokens::ui(10.0),
+        ui_font(10.0),
         t.text,
     );
     paint.rect_stroke(shown, 3.0, Stroke::new(if selected { 1.75 } else { 1.25 }, t.text_dim), egui::StrokeKind::Middle);
@@ -1006,6 +1007,7 @@ fn take_metadata_paint(app: &mut FilmcraftApp, ui: &egui::Ui, doc: &ScriptDocume
     let Some(slate) = doc.slates.iter().find(|slate| slate.id.0 == header.id) else { return };
     let preview_y = if app.ui.script.drag_slate == Some(header.id) { app.ui.script.drag_slate_delta.y } else { 0.0 };
     let bottom = thumbnail.bottom() + preview_y;
+    let t = ScriptColors::of(ui);
     let paint = ui.painter().with_clip_rect(clip);
     for (ordinal, take) in slate.takes.iter().enumerate() {
         let Some(&center) = centers.get(header.first_column + ordinal) else { continue };
@@ -1017,9 +1019,9 @@ fn take_metadata_paint(app: &mut FilmcraftApp, ui: &egui::Ui, doc: &ScriptDocume
             .and_then(|value| value.trim().parse::<u32>().ok())
             .map_or_else(|| (ordinal + 1).to_string(), |value| value.to_string());
         let meta = take_metadata_rect(cx, bottom);
-        paint.rect_filled(meta, 2.0, app.tokens.panel_bg);
-        paint.rect_stroke(meta, 2.0, Stroke::new(1.25, app.tokens.text_dim), egui::StrokeKind::Inside);
-        paint.text(meta.center(), Align2::CENTER_CENTER, &take_number, Tokens::ui(if take_number.len() > 2 { 7.0 } else { 9.5 }), app.tokens.text);
+        paint.rect_filled(meta, 2.0, t.panel_bg);
+        paint.rect_stroke(meta, 2.0, Stroke::new(1.25, t.text_dim), egui::StrokeKind::Inside);
+        paint.text(meta.center(), Align2::CENTER_CENTER, &take_number, ui_font(if take_number.len() > 2 { 7.0 } else { 9.5 }), t.text);
         app.auto.add(&format!("script.take.{}.metadata", take.id.0), meta, "Take metadata");
     }
 }
@@ -1148,7 +1150,7 @@ struct ConnectorLayout<'a> {
 
 fn paint_take_connectors(app: &FilmcraftApp, ui: &egui::Ui, doc: &ScriptDocument, slate_headers: &[SlateHeader<'_>], layout: ConnectorLayout<'_>) {
     let ConnectorLayout { column_centers, line_indices, tops, base_y, body } = layout;
-    let t = app.tokens;
+    let t = ScriptColors::of(ui);
     // Each take has its own connector from its number box to its candle.
     // During a drag, use the stepped preview rows so every connector stays attached.
     for header in slate_headers {
@@ -1183,12 +1185,12 @@ struct RowLabelLayout {
 
 fn row_labels(app: &mut FilmcraftApp, ui: &mut egui::Ui, line: &ScriptLine, layout: RowLabelLayout, foreground_click: &mut bool, actions: &mut Vec<Action>) {
     let RowLabelLayout { left, text_inset, index } = layout;
-    let t = app.tokens;
+    let t = ScriptColors::of(ui);
     let label_y = left.center().y;
     let mut scene_start = 6.0;
     if app.ui.script.show_line_numbers.unwrap_or(true) {
         let number = (index + 1).to_string();
-        let font = Tokens::ui(10.0);
+        let font = ui_font(10.0);
         scene_start += ui.painter().layout_no_wrap(number.clone(), font.clone(), t.text_dim).size().x + 5.0;
         ui.painter().text(pos2(left.min.x + 6.0, label_y), Align2::LEFT_CENTER, number, font, t.text_dim.gamma_multiply(0.55));
     }

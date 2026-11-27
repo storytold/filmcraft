@@ -23,7 +23,7 @@ fn choice(key: &str, label: &str, options: Vec<(String, craft::ui::runtime::env:
     Param::new(key, label.to_owned(), ParamKind::choice(options, value.as_str().map(str::to_owned)))
 }
 
-fn pairs(values: &[(&str, &str)]) -> Vec<(String, craft::ui::runtime::env::Label)> {
+fn pairs(values: &[(&str, &'static str)]) -> Vec<(String, craft::ui::runtime::env::Label)> {
     values.iter().map(|(id, label)| ((*id).to_owned(), (*label).into())).collect()
 }
 
