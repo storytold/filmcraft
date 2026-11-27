@@ -334,11 +334,12 @@ fn handle_ui_set(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Resu
         app.set_workspace(&name);
     }
     if let Some(m) = s("mode") {
-        app.ui.mode = match m.to_ascii_lowercase().as_str() {
+        let mode = match m.to_ascii_lowercase().as_str() {
             "import" => Mode::Import,
             "export" => Mode::Export,
             _ => Mode::Edit,
         };
+        app.set_mode(mode);
     }
     if let Some(th) = s("theme") {
         // PLAN: `appearance::theme_for` (shell-w16) maps every name and refuses none, so an unknown saved name is
@@ -708,6 +709,7 @@ pub fn inspect(app: &FilmcraftApp, ctx: &egui::Context) -> Value {
         "keyboardFocus": keyboard_focus(ctx),
         "input": {"mode": if app.control_input_only { "controlOnly" } else { "interactive" },
             "nativeWindowFocused": app.native_window_focused, "effectiveWindowFocused": ctx.input(|input| input.focused)},
+        "control": app.control_status.as_ref().map(|c| json!({"port": c.port, "listening": c.error.is_none(), "error": c.error})),
         "ui": app.ui,
         "sourcePlayback": {"playing": app.source_playback.clock.playing, "audioClock": app.source_playback.clock.audio_clock, "playhead": app.session.state.source_playhead.0},
         "playback": {"playing": app.playback.playing, "speed": app.playback.speed, "loop": app.playback.looping, "audioClock": app.playback.audio_clock, "dropped": app.playback.meter.counts().1, "shown": app.playback.meter.counts().0, "preroll": app.playback.preroll.is_some()},
@@ -716,4 +718,26 @@ pub fn inspect(app: &FilmcraftApp, ctx: &egui::Context) -> Value {
         "selection": app.session.state.selection.iter().map(|c| c.0).collect::<Vec<_>>(),
         "dialogs": dialogs,
     })
+}
+
+#[derive(Clone, Debug)]
+pub struct ControlStatus {
+    pub port: u16,
+    pub error: Option<String>,
+}
+
+#[cfg(test)]
+mod listener_tests {
+    use super::*;
+
+    #[test]
+    fn inspect_reports_the_control_listener() {
+        let ctx = egui::Context::default();
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &ctx);
+        assert_eq!(inspect(&app, &ctx)["control"], Value::Null);
+        app.control_status = Some(ControlStatus { port: 9886, error: None });
+        assert_eq!(inspect(&app, &ctx)["control"], json!({"port": 9886, "listening": true, "error": null}));
+        app.control_status = Some(ControlStatus { port: 9886, error: Some("port in use".into()) });
+        assert_eq!(inspect(&app, &ctx)["control"], json!({"port": 9886, "listening": false, "error": "port in use"}));
+    }
 }
