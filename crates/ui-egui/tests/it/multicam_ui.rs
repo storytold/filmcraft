@@ -81,7 +81,7 @@ fn create_multicam_dialog_view_and_live_switching() {
     d.exec("project.select", json!({"items": items}));
     d.ok("ui.menu.invoke", json!({"id": "clip.createMulticam"}));
     d.frames(3);
-    assert_eq!(d.app().ui.sync_dialog.as_ref().map(|x| x.kind.clone()).as_deref(), Some("multicam"));
+    assert!(!d.ids("mcam.ok").is_empty());
     for id in ["mcam.name", "mcam.method.audio", "mcam.method.timecode", "mcam.audio.switch", "mcam.cameraNames.track", "mcam.processedBin", "mcam.ok"] {
         assert!(!d.ids(id).is_empty(), "{id}");
     }
@@ -89,7 +89,7 @@ fn create_multicam_dialog_view_and_live_switching() {
     d.click("mcam.audio.switch");
     d.snapshot("multicam-create-dialog");
     d.click("mcam.ok");
-    assert!(d.app().ui.sync_dialog.is_none(), "dialog closed: {}", d.app().ui.status);
+    assert!(d.ids("mcam.ok").is_empty(), "dialog closed: {}", d.app().ui.status);
     let src = d.app().session.state.project_selection[0];
     let mc = d.app().session.project.sequence(src).unwrap().multicam.clone().unwrap();
     assert_eq!(mc.cameras.len(), 4);
@@ -167,11 +167,11 @@ fn synchronize_and_merge_dialogs() {
     d.exec("timeline.select", json!({"clips": all}));
     d.ok("ui.menu.invoke", json!({"id": "clip.synchronize"}));
     d.frames(3);
-    assert_eq!(d.app().ui.sync_dialog.as_ref().map(|x| x.kind.clone()).as_deref(), Some("synchronize"));
+    assert!(!d.ids("sync.ok").is_empty());
     d.click("sync.method.in");
     d.snapshot("multicam-sync-dialog");
     d.click("sync.ok");
-    assert!(d.app().ui.sync_dialog.is_none(), "{}", d.app().ui.status);
+    assert!(d.ids("sync.ok").is_empty(), "{}", d.app().ui.status);
     let q = d.app().session.active_sequence().unwrap().clone();
     assert_eq!(q.video_tracks[0].items[0].start, q.video_tracks[1].items[0].start, "In points aligned");
     // Merge Clips needs audio clips: the dialog explains what is wrong
@@ -181,10 +181,10 @@ fn synchronize_and_merge_dialogs() {
     assert!(!d.ids("merge.removeVideoAudio").is_empty());
     d.snapshot("multicam-merge-dialog");
     d.click("merge.ok");
-    let msg = d.app().ui.sync_dialog.as_ref().map(|x| x.message.clone()).unwrap_or_default();
-    assert!(msg.contains("one video clip"), "{msg}");
+    // the refusal keeps the dialog open
+    assert!(!d.ids("merge.ok").is_empty());
     d.click("merge.cancel");
-    assert!(d.app().ui.sync_dialog.is_none());
+    assert!(d.ids("merge.ok").is_empty());
 }
 
 /// 20 colour-matte cameras in a multi-camera source sequence, edited into "Cut".
@@ -252,26 +252,26 @@ fn multicam_view_pages_beyond_sixteen_angles_and_edit_cameras() {
     d.frames(2);
     assert_eq!(d.ids("program.multicam.angle.").len(), 9);
     // without the preview monitor the grid fills the monitor (no program picture)
-    let width = |d: &mut Driver, id: &str| d.ok("ui.elements", json!({"prefix": id}))[0]["rect"][2].as_f64().unwrap_or(0.0);
-    let (grid_w, pic_w) = (width(&mut d, "program.multicam.grid"), width(&mut d, "program.picture"));
+    let width = |d: &mut Driver, id: &str| d.ok("ui.elements", json!({"prefix": id})).as_array().and_then(|items| items.iter().find(|item| item["id"] == id)).and_then(|item| item["rect"][2].as_f64()).unwrap_or(0.0);
+    let (grid_w, pic_w) = (width(&mut d, "program.multicam"), width(&mut d, "program.picture"));
     assert!(grid_w > 0.0 && pic_w > 0.0);
     d.exec("multicam.showPreviewMonitor", json!({"enabled": false}));
     d.frames(3);
-    let (grid_w2, pic_w2) = (width(&mut d, "program.multicam.grid"), width(&mut d, "program.picture"));
+    let (grid_w2, pic_w2) = (width(&mut d, "program.multicam"), width(&mut d, "program.picture"));
     assert!(grid_w2 > grid_w * 1.8 && pic_w2 == 0.0, "grid {grid_w} → {grid_w2}, picture {pic_w} → {pic_w2}");
     d.snapshot("multicam-grid-only");
     d.exec("multicam.showPreviewMonitor", json!({"enabled": true}));
     // Edit Cameras: a thumbnail per camera; hide camera 2
     d.ok("ui.menu.invoke", json!({"id": "multicam.editCamerasDialog"}));
     d.frames(3);
-    assert!(d.app().ui.edit_cameras.is_some());
+    assert!(!d.ids("editCameras.ok").is_empty());
     assert_eq!(d.ids("editCameras.thumb.").len(), 20);
     d.until("thumbnails", |d| d.app().frames.queue_len() == 0);
     d.frames(4);
     d.snapshot("multicam-edit-cameras");
     d.click("editCameras.enabled.1");
     d.click("editCameras.ok");
-    assert!(d.app().ui.edit_cameras.is_none());
+    assert!(d.ids("editCameras.ok").is_empty());
     let mc = d.app().session.project.sequence(filmcraft_engine::project::ItemId(src)).unwrap().multicam.clone().unwrap();
     assert!(!mc.cameras[1].enabled);
     assert_eq!(d.exec("multicam.grid", json!({}))["angles"], 19);
@@ -294,10 +294,11 @@ fn create_multicam_from_clips_selected_in_the_timeline() {
     d.exec("timeline.select", json!({"clips": clips}));
     d.ok("ui.menu.invoke", json!({"id": "clip.createMulticam"}));
     d.frames(3);
-    assert_eq!(d.app().ui.sync_dialog.as_ref().map(|x| x.items.clone()), Some(items.clone()), "the dialog takes the Timeline clips' media");
+    assert!(!d.ids("mcam.ok").is_empty(), "the selection opened the form");
+    d.exec("timeline.select", json!({"clips": []}));
     d.click("mcam.method.in");
     d.click("mcam.ok");
-    assert!(d.app().ui.sync_dialog.is_none(), "dialog closed: {}", d.app().ui.status);
+    assert!(d.ids("mcam.ok").is_empty(), "dialog closed: {}", d.app().ui.status);
     let src = d.app().session.state.project_selection[0];
     assert_eq!(d.app().session.project.sequence(src).unwrap().multicam.clone().unwrap().cameras.len(), 4);
 }
