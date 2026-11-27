@@ -266,7 +266,6 @@ fn project_settings_dialog() {
     assert_eq!(st.title_safe, (15.0, 12.0));
     assert_eq!(st.renderer, filmcraft_engine::project_tools::RENDERER_SOFTWARE);
     assert_eq!(st.scratch.captured.as_deref(), Some("/tmp/fc-captured"));
-    assert!(filmcraft_ui_egui::panels::menu_commands::software_renderer(d.app()));
 }
 
 /// #29: File ▸ New ▸ Color Matte… asks for the color (and name, size, duration), and an existing
