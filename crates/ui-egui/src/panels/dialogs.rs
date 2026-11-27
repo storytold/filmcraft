@@ -17,13 +17,107 @@ pub(crate) fn host(ctx: &egui::Context) -> craft::ui::shell::WindowDialogs {
 
 /// Show the windows that need the shell body UI.
 pub(crate) fn windows(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
-    let open = match app.dialog {
-        Some(Dialog::About) => Some(super::about::show(app, ui)),
-        Some(Dialog::Shortcuts) => Some(super::shortcuts::show(app, ui)),
-        Some(Dialog::Preferences) => Some(super::settings::show(app, ui)),
-        _ => None,
-    };
-    if open == Some(false) {
+    crate::widgets::color_picker::poll_hosted(app, ui);
+    // owed by dialogs-w3: dg.A2, neutral until dialogs-w3 writes it (runs every frame)
+    let _ = (app, ui);
+}
+
+/// Open the Audio Gain dialog.
+#[allow(dead_code)] // P3(dialogs-w3): dg.A4
+// owed by dialogs-w3: dg.A4 (the pilot app batch reaches it; dialogs-w3 writes the behaviour)
+pub(crate) fn open_audio_gain(app: &mut FilmcraftApp, ctx: &egui::Context) -> Result<serde_json::Value, String> {
+    let _ = (app, ctx);
+    Err("the Audio Gain dialog is not available yet".into())
+}
+
+pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    crate::panels::marker_properties::poll(app, ctx);
+    crate::panels::custom_colors::show(app, ctx);
+    crate::panels::palette_manager::show(app, ctx);
+    crate::panels::media_dialogs::show(app, ctx);
+    crate::panels::color_dialogs::show(app, ctx);
+    crate::panels::clip_dialogs::show(app, ctx);
+    crate::panels::menu_dialogs::show(app, ctx);
+    crate::panels::graphics_templates::show(app, ctx);
+    crate::panels::presets::save_dialog(app, ctx);
+    crate::panels::audio_fx_editor::show(app, ctx);
+    crate::panels::multicam::show_dialog(app, ctx);
+    crate::panels::multicam::show_edit_cameras(app, ctx);
+    crate::panels::monitor_view::dialogs(app, ctx);
+    crate::panels::graphics::dialogs(app, ctx);
+    crate::panels::workspaces::dialogs(app, ctx);
+    crate::panels::voiceover::show(app, ctx);
+    crate::panels::remix::show(app, ctx);
+    // owed by dialogs-w3: the failed-link notice takes a Ui and runs in `windows` (dg.A2)
+    crate::panels::interchange_export::show(app, ctx);
+    crate::panels::caption_export::show(app, ctx);
+    crate::panels::frame_export::show(app, ctx);
+    crate::panels::project_dialogs::show(app, ctx);
+    crate::panels::media_browser::dialogs(app, ctx);
+    crate::panels::misc::history_dialogs(app, ctx);
+    let Some(d) = app.dialog else { return };
+    if let Some(still_open) = crate::panels::file_dialogs::show(app, ctx, d) {
+        if !still_open && app.dialog == Some(d) {
+            app.dialog = None;
+        }
+        return;
+    }
+    let mut open = true;
+    match d {
+        Dialog::About => {
+            egui::Window::new(tl!("About FilmCraft"))
+                .id(egui::Id::unique("About FilmCraft"))
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .pivot(egui::Align2::CENTER_CENTER)
+                .default_pos(crate::widgets::dialog_center(ctx))
+                .show(ctx, |ui| about(app, ui));
+            if crate::widgets::escape_closes(ctx) {
+                open = false;
+            }
+        }
+        // owed by dialogs-w3: rewritten when dialogs-w3 moves to shortcuts::show(app, ui) in `windows` (dg.A2)
+        Dialog::Shortcuts => return,
+        Dialog::AudioGain => {
+            if !audio_gain(app, ctx) {
+                app.dialog = None;
+            }
+            return;
+        }
+        Dialog::DeleteTracks => {
+            if !delete_tracks(app, ctx) {
+                app.dialog = None;
+            }
+            return;
+        }
+        Dialog::AddTracks => {
+            if !add_tracks(app, ctx) {
+                app.dialog = None;
+            }
+            return;
+        }
+        Dialog::TransitionDuration => {
+            if !crate::panels::transition_controls::duration_dialog(app, ctx) && app.dialog == Some(d) {
+                app.dialog = None;
+            }
+            return;
+        }
+        Dialog::SequenceSettings => {
+            if !crate::panels::sequence_settings::show(app, ctx) && app.dialog == Some(d) {
+                app.dialog = None;
+            }
+            return;
+        }
+        Dialog::ClipMismatch => {
+            if !crate::panels::clip_mismatch::show(app, ctx) && app.dialog == Some(d) {
+                app.dialog = None;
+            }
+            return;
+        }
+        Dialog::NewSequence | Dialog::Preferences | Dialog::Recovery | Dialog::RevertConfirm => {}
+    }
+    if !open {
         app.dialog = None;
     }
     crate::links::show_failed(app, ui);
