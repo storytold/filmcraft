@@ -1,132 +1,258 @@
-//! A separate project palette manager, shared by marker and clip menus.
-use crate::{
-    FilmcraftApp,
-    widgets::color_picker::{self, LegacyColorDraft as ColorDraft}, // P3(dialogs-w8): wd.A25
-};
+//! Project palette management.
+
+use std::{borrow::Cow, sync::Arc};
+
+use craft::behavior::{DisplayOrder, ItemSource, Selection};
+use craft::ui::contract::primitives::WellFill;
+use craft::ui::contract::style::UiTokens;
+use craft::ui::contract::{Bind, CollectionEvent, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _};
+use craft::ui::dialog::{Dialog, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
+use craft::ui::display::{Shade, Text};
+use craft::ui::list::{List, ListRow, RowEvent, ThumbSize, TrailingFace, TrailingPart};
+use craft::ui::sections::{DialogRole, FooterButton};
+use craft::ui::text::TextField;
 use filmcraft_project::HexColor;
 use serde_json::json;
-use std::sync::Arc;
-#[derive(Clone, Debug)]
-pub struct Draft {
+
+use crate::{
+    FilmcraftApp,
+    widgets::color_picker::{self, ColorEditorEvent, HostedColorEditor},
+};
+
+#[derive(Clone)]
+struct Entry {
+    color: HexColor,
+    name: String,
+    edit_name: String,
+}
+
+struct Rows<'a>(&'a [Entry]);
+impl DisplayOrder<usize> for Rows<'_> {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+    fn key(&self, at: usize) -> usize {
+        at
+    }
+    fn text(&self, at: usize) -> Option<Cow<'_, str>> {
+        self.0.get(at).map(|e| Cow::Borrowed(e.name.as_str()))
+    }
+}
+impl ItemSource<usize> for Rows<'_> {}
+
+enum Action {
+    Save { old: Option<HexColor>, color: HexColor, name: String },
+    Remove(HexColor),
+}
+
+/// The project-owned list and editor for saved swatches.
+pub(crate) struct PaletteManagerDialog {
     project: Arc<()>,
+    entries: Vec<Entry>,
+    selection: Selection<usize>,
     editing: bool,
     old: Option<HexColor>,
-    color: ColorDraft,
     name: String,
-    error: String,
+    /// The value the editor and the app-held system panel share.
+    color: craft::color_ui::ui::PickedColor,
+    /// The picker layout of the app's colour panel source, pushed by the hosted-panel driver's `poll`.
+    layout: craft::color_ui::ui::ColorPickerLayout,
+    /// What the last pass reported, for the hosted-panel driver.
+    event: Option<ColorEditorEvent>,
+    edited: bool,
+    action: Option<Action>,
+    error: Option<String>,
 }
-/// Every frame: take the dialog's answer.
-#[allow(dead_code)] // P3(dialogs-w8): dg.A4
-pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
-    let _ = (app, ctx);
-    todo!("dg.A4")
-}
-pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context) {
-    let _ = ctx; // P3(dialogs-w8): dg.A4
-    app.ui.palette_manager = Some(Draft {
-        project: app.session.project_instance.clone(),
-        editing: false,
-        old: None,
-        color: ColorDraft::new([128, 128, 128]),
-        name: String::new(),
-        error: String::new(),
-    });
-}
-pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
-    let Some(mut draft) = app.ui.palette_manager.take() else { return };
-    if !Arc::ptr_eq(&draft.project, &app.session.project_instance) {
-        return;
+
+impl PaletteManagerDialog {
+    fn edit(&mut self, entry: Option<Entry>) {
+        self.editing = true;
+        self.old = entry.as_ref().map(|e| e.color);
+        self.name = entry.as_ref().map(|e| e.edit_name.clone()).unwrap_or_default();
+        self.color = color_picker::picked(entry.map_or([128, 128, 128], |e| e.color.0));
+        self.event = None;
+        self.edited = false;
+        self.error = None;
     }
-    let mut close = false;
-    let modal = egui::Modal::new(egui::Id::unique("palette-manager")).show(ctx, |ui| {
-        ui.set_width(360.0);
-        ui.heading(if draft.editing { if draft.old.is_some() { tl!("Edit Custom Color") } else { tl!("Add Custom Color") } } else { tl!("Project Colors") });
-        if draft.editing {
-            ui.label(tl!("Name"));
-            let r = ui.text_edit_singleline(&mut draft.name);
-            app.auto.add_response("palette.name", &r, tl!("Name"));
-            color_picker::show_legacy(ui, &mut app.auto, &mut app.hooks, "paletteColor", &mut draft.color); // P3(dialogs-w8): wd.A25
-            ui.horizontal(|ui| {
-                let r = ui.add_enabled(draft.color.value().is_some(), egui::Button::new(tl!("Save")));
-                app.auto.add_response("palette.save", &r, tl!("Save color"));
-                if r.clicked()
-                    && let Some(color) = draft.color.value()
-                {
-                    let result = if let Some(old) = draft.old {
-                        app.session.execute("colors.updateCustom", json!({"color":old,"replacement":color,"name":draft.name}))
-                    } else {
-                        app.session.execute("colors.addCustom", json!({"color":color,"name":draft.name}))
-                    };
-                    match result {
-                        Ok(_) => {
-                            draft.editing = false;
-                            draft.color.close_native();
-                            draft.error.clear();
+
+    /// Back to the list: the app-held panel closes.
+    fn leave_editor(&mut self) {
+        self.editing = false;
+        self.error = None;
+        self.event = Some(ColorEditorEvent::Done);
+    }
+}
+
+impl HostedColorEditor for PaletteManagerDialog {
+    fn poll(&mut self, app: &mut FilmcraftApp, _: &mut egui::Ui) -> Option<ColorEditorEvent> {
+        self.layout = app.color_panel.layout();
+        if let Some(event) = self.event.take() {
+            return Some(event);
+        }
+        if let Some(color) = color_picker::take_panel_color(app)
+            && color != self.color
+        {
+            self.color = color;
+            self.edited = true;
+            self.error = None;
+        }
+        None
+    }
+}
+
+impl StackDialog for PaletteManagerDialog {
+    type Result = ();
+    fn id(&self) -> DialogId {
+        dialog_id("palette")
+    }
+
+    fn show(&mut self, ui: &mut egui::Ui, _: &DialogStack) -> Option<DialogResult<()>> {
+        let was_editing = self.editing;
+        let buttons = if was_editing {
+            vec![
+                FooterButton::new(tl!("Save"), DialogRole::Accept).key("save").enabled(self.edited && self.action.is_none()).stays_open(true),
+                FooterButton::new(tl!("Cancel"), DialogRole::Other).key("cancelEdit").stays_open(true),
+            ]
+        } else {
+            vec![FooterButton::new("+", DialogRole::Other).key("add").stays_open(true), FooterButton::new(tl!("Done"), DialogRole::Accept).key("close")]
+        };
+        let reason = self.error.clone().map(craft::ui::runtime::env::Label::from);
+        let title = match (was_editing, self.old) {
+            (false, _) => tl!("Project Colors"),
+            (true, Some(_)) => tl!("Edit Custom Color"),
+            (true, None) => tl!("Add Custom Color"),
+        };
+        let mut edit = None;
+        let mut remove = None;
+        let shown = Dialog::new(title).automation_key("palette").buttons(buttons).refusal(move || reason.clone()).show(ui, |ui, _| {
+            if self.editing {
+                TextField::new(tl!("Name"), Bind::bound(&mut self.name)).automation_key("palette.name").show(ui);
+                let picker = color_picker::show(ui, "paletteColor", &mut self.color, None, self.layout);
+                if !picker.events.is_empty() {
+                    self.edited = true;
+                    self.error = None;
+                }
+                if let Some(event) = ColorEditorEvent::of(&picker, self.color) {
+                    self.event = Some(event);
+                }
+            } else {
+                let rows = Rows(&self.entries);
+                let events = List::new(tl!("Project Colors"))
+                    .select(SelectMode::Single)
+                    .selection(Bind::bound(&mut self.selection))
+                    .empty(tl!("No saved colors"))
+                    .show_items(ui, &rows, &mut |at, _| {
+                        let entry = &self.entries[*at];
+                        let [r, g, b] = entry.color.0;
+                        let hex = entry.color.hex();
+                        ListRow::new(entry.name.clone())
+                            .automation_key(format!("palette.row.{hex}"))
+                            .thumb(ThumbSize::Small, move |cx, rect| {
+                                let radius = UiTokens::corner(cx.style_cx().tokens.shape.radius.sm);
+                                cx.with_draw(|draw| draw.swatch_well(rect, radius, WellFill::Color(egui::Color32::from_rgb(r, g, b).into())));
+                            })
+                            .thumb_key(format!("palette.swatch.{hex}"))
+                            .trailing_part(TrailingPart::new(0), TrailingFace::Strong(tl!("Edit").into()), tl!("Edit"))
+                            .trailing_key(format!("palette.edit.{hex}"))
+                            .trailing_part(TrailingPart::new(1), TrailingFace::Strong(tl!("Remove").into()), tl!("Remove"))
+                            .trailing_key(format!("palette.remove.{hex}"))
+                    })
+                    .events;
+                for event in events {
+                    match event {
+                        CollectionEvent::Item(at, RowEvent::Trailing { part, .. }) if part == TrailingPart::new(0) => edit = self.entries.get(at).cloned(),
+                        CollectionEvent::Item(at, RowEvent::Trailing { part, .. }) if part == TrailingPart::new(1) => {
+                            remove = self.entries.get(at).map(|e| e.color)
                         }
-                        Err(e) => draft.error = e.to_string(),
+                        CollectionEvent::Item(at, RowEvent::ThumbClicked { .. }) => edit = self.entries.get(at).cloned(),
+                        _ => {}
                     }
                 }
-                let r = ui.button(tl!("Cancel"));
-                app.auto.add_response("palette.cancelEdit", &r, tl!("Cancel"));
-                if r.clicked() {
-                    draft.editing = false;
-                    draft.color.close_native();
-                    draft.error.clear();
-                }
-            });
-        } else {
-            let colors = app.session.project.custom_colors.clone();
-            egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
-                if colors.is_empty() {
-                    ui.label(tl!("No saved colors"));
-                }
-                for color in colors.into_iter().take(64) {
-                    ui.horizontal(|ui| {
-                        let r = super::marker_properties::swatch(ui, color.0, false);
-                        app.auto.add_response(&format!("palette.swatch.{}", color.hex()), &r, &color.hex());
-                        ui.label(super::custom_colors::name(app, color));
-                        let edit = ui.button(tl!("Edit"));
-                        app.auto.add_response(&format!("palette.edit.{}", color.hex()), &edit, tl!("Edit color"));
-                        if edit.clicked() || r.clicked() {
-                            draft.old = Some(color);
-                            draft.color = ColorDraft::new(color.0);
-                            draft.name = app.session.project.custom_color_names.get(&color).cloned().unwrap_or_default();
-                            draft.editing = true;
-                            draft.error.clear();
-                        }
-                        let r = ui.button(tl!("Remove"));
-                        app.auto.add_response(&format!("palette.remove.{}", color.hex()), &r, tl!("Remove saved color"));
-                        if r.clicked()
-                            && let Err(e) = app.session.execute("colors.removeCustom", json!({"color":color}))
-                        {
-                            draft.error = e.to_string();
-                        }
-                    });
-                }
-            });
-            ui.small(tl!("Editing or removing a swatch leaves assigned colors unchanged."));
-            ui.horizontal(|ui| {
-                let r = ui.button("+");
-                app.auto.add_response("palette.add", &r, tl!("Add custom color"));
-                if r.clicked() {
-                    draft.editing = true;
-                    draft.old = None;
-                    draft.name.clear();
-                    draft.color = ColorDraft::new([128, 128, 128]);
-                    draft.error.clear();
-                }
-                let r = ui.button(tl!("Done"));
-                app.auto.add_response("palette.close", &r, tl!("Done"));
-                close = r.clicked();
-            });
+                Text::new(tl!("Editing or removing a swatch leaves assigned colors unchanged.")).shade(Shade::Muted).show(ui);
+            }
+        });
+        if let Some(entry) = edit {
+            self.edit(Some(entry));
         }
-        if !draft.error.is_empty() {
-            ui.colored_label(ui.visuals().error_fg_color, &draft.error);
+        if let Some(color) = remove {
+            self.action = Some(Action::Remove(color));
+        }
+        match (was_editing, shown.output.picked) {
+            (true, Some(0)) if self.edited && self.action.is_none() => {
+                self.action = Some(Action::Save { old: self.old, color: HexColor(color_picker::bytes(self.color)), name: self.name.clone() });
+            }
+            (true, Some(1)) => self.leave_editor(),
+            (false, Some(0)) => self.edit(None),
+            _ => {}
+        }
+        shown.output.result(|| ())
+    }
+}
+
+/// Opens the palette for the current project.
+pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    let dialog = PaletteManagerDialog {
+        project: app.session.project_instance.clone(),
+        entries: Vec::new(),
+        selection: Selection::default(),
+        editing: false,
+        old: None,
+        name: String::new(),
+        color: color_picker::picked([128, 128, 128]),
+        layout: app.color_panel.layout(),
+        event: None,
+        edited: false,
+        action: None,
+        error: None,
+    };
+    super::dialogs::host(ctx).with(|host| host.open(dialog));
+}
+
+/// Updates the list and runs each pending engine command once.
+pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    let host = super::dialogs::host(ctx);
+    let stale = host.with(|h| h.get::<PaletteManagerDialog>().filter(|d| !Arc::ptr_eq(&d.project, &app.session.project_instance)).map(StackDialog::id));
+    if let Some(id) = stale {
+        host.with(|h| h.cancel_by_id(ctx, id));
+        return;
+    }
+    let entries = app
+        .session
+        .project
+        .custom_colors
+        .iter()
+        .copied()
+        .take(64)
+        .map(|color| Entry {
+            color,
+            name: super::custom_colors::name(app, color),
+            edit_name: app.session.project.custom_color_names.get(&color).cloned().unwrap_or_default(),
+        })
+        .collect();
+    let action = host.with(|h| {
+        h.get_mut::<PaletteManagerDialog>().and_then(|d| {
+            d.entries = entries;
+            d.action.take()
+        })
+    });
+    let Some(action) = action else { return };
+    let (command, params, saved) = match action {
+        Action::Save { old: Some(old), color, name } => ("colors.updateCustom", json!({"color": old, "replacement": color, "name": name}), true),
+        Action::Save { old: None, color, name } => ("colors.addCustom", json!({"color": color, "name": name}), true),
+        Action::Remove(color) => ("colors.removeCustom", json!({"color": color}), false),
+    };
+    let result = app.session.execute(command, params);
+    host.with(|h| {
+        if let Some(d) = h.get_mut::<PaletteManagerDialog>() {
+            match result {
+                Ok(_) => {
+                    if saved {
+                        d.leave_editor();
+                    }
+                    d.error = None;
+                }
+                Err(e) => d.error = Some(e.to_string()),
+            }
         }
     });
-    app.auto.add_response("palette.dialog", &modal.response, tl!("Project Colors"));
-    // The runtime takes Escape from egui as the window's cancel, so the modal does not see it.
-    if !close && !modal.should_close() && !crate::framework::escape_pressed(&modal.response.ctx) {
-        app.ui.palette_manager = Some(draft);
-    }
 }
