@@ -322,9 +322,6 @@ pub struct FilmcraftApp {
     pub(crate) engine_call: bool,
     /// Backend focus of the root window, as the raw input of the frame reported it.
     pub(crate) native_window_focused: Option<bool>,
-    /// Whether the V key is down (or a Ctrl+V paste arrived with it), as the frames' raw input told: a release with
-    /// no press before it is a press the host dropped (`framework::restore_paste_press`).
-    pub(crate) v_down: bool,
     /// Monotonic host clock for playback, deadlines and hidden work. Never `ctx.input(i.time)`.
     clock_start: web_time::Instant,
     /// The latest time egui itself reported for a layout pass. Native and web hosts supply a

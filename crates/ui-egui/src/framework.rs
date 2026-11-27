@@ -221,7 +221,7 @@ fn v_down_id() -> Id {
 /// is the press of that chord, so its release is not a dropped one.
 pub fn restore_dropped_paste_press(ctx: &Context, raw: &mut egui::RawInput) {
     let mut down = ctx.data(|data| data.get_temp::<VDown>(v_down_id())).unwrap_or_default().0;
-    let mut modifiers = raw.modifiers;
+    let mut modifiers = ctx.input(|input| input.modifiers);
     let mut at = 0;
     while at < raw.events.len() {
         match raw.events[at].clone() {
@@ -349,35 +349,6 @@ fn raw_escape_id() -> Id {
     Id::unique("filmcraft-raw-escape")
 }
 
-/// First in `raw_input_hook`: with no text on the system clipboard the host drops the Ctrl+V press but still passes
-/// its release (#611). A V release with no press before it gets its press back, with the command modifier, so Paste
-/// can paste files or an image. `v_down` carries whether V is held from frame to frame.
-pub fn restore_paste_press(v_down: &mut bool, raw_input: &mut egui::RawInput) {
-    let command =
-        raw_input.modifiers.command || raw_input.events.iter().any(|event| matches!(event, egui::Event::ModifiersChanged(modifiers) if modifiers.command));
-    let mut swallowed = None;
-    for event in &raw_input.events {
-        match event {
-            egui::Event::Key { key: Key::V, pressed, modifiers, .. } => {
-                if !pressed && !*v_down {
-                    swallowed = Some(*modifiers);
-                }
-                *v_down = *pressed;
-            }
-            egui::Event::Paste(_) | egui::Event::PasteImage(_) if command => *v_down = true,
-            _ => {}
-        }
-    }
-    if let Some(modifiers) = swallowed {
-        raw_input.events.push(egui::Event::Key {
-            key: Key::V,
-            physical_key: Some(Key::V),
-            pressed: true,
-            repeat: false,
-            modifiers: modifiers | Modifiers::COMMAND,
-        });
-    }
-}
 
 /// Last in `raw_input_hook`: records whether the frame's raw input carries an Escape press, before the runtime's key
 /// stage routes it, for [`escape_arrived`]. An Escape over a press the runtime counts as captured (one that went down
