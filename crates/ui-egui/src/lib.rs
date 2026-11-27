@@ -265,7 +265,6 @@ pub struct FilmcraftApp {
     /// Which hosted colour editor the app-held panel serves (`color_picker::poll_hosted`).
     pub(crate) hosted_color_panel: widgets::color_picker::HostedPanel,
     /// The open Save changes prompt.
-    #[allow(dead_code)] // P3(dialogs-w10): sh.A21
     pub(crate) save_prompt: Option<panels::save_prompts::SavePrompt>,
     /// The Keyboard Shortcuts dialog's state.
     #[allow(dead_code)] // P3(shell-w9): sh.A21

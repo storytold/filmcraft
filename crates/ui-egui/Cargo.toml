@@ -24,6 +24,7 @@ craft = { workspace = true, features = [
     "color-ui",
     "keymap-egui",
     "menu",
+    "quit",
     "timeline",
     "draw",
     "text",
