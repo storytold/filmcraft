@@ -112,7 +112,7 @@ pub struct Progress {
     pub loudness: Mutex<Option<LoudnessReport>>,
     /// Readings of `done` over time, for [`Progress::eta`].
     pace: Mutex<pace::Pace>,
-    /// The time left that a capture holds in place of the measured one; `None` measures again.
+    /// A time left that `Progress::eta` reports as is, for a stand-in job held for a capture.
     held_eta: Mutex<Option<std::time::Duration>>,
 }
 
@@ -122,9 +122,10 @@ impl Progress {
         self.done.load(Ordering::Relaxed) as f32 / t as f32
     }
 
-    /// The estimated time left, from the job's speed over the last 15 seconds. Each call is also a
-    /// reading of that speed, so ask regularly (the UI does on every frame it draws the job).
-    /// `None` until a second of readings shows progress, and once the job is done or finished.
+    /// The estimated time left, from the job's speed over the last 15 seconds or a capture hold.
+    /// Each call without a hold is also a reading of that speed, so ask regularly (the UI does on
+    /// every frame it draws the job). Without a hold, `None` until a second of readings shows
+    /// progress or once the job is done; `None` once the job is finished.
     pub fn eta(&self) -> Option<std::time::Duration> {
         self.eta_at(web_time::Instant::now())
     }
@@ -132,7 +133,7 @@ impl Progress {
     /// [`Progress::eta`] at a given time (tests, and hosts with a clock of their own).
     pub fn eta_at(&self, now: web_time::Instant) -> Option<std::time::Duration> {
         if let Some(held) = *self.held_eta.lock().unwrap_or_else(PoisonError::into_inner) {
-            return Some(held);
+            return (!self.finished.load(Ordering::Relaxed)).then_some(held);
         }
         let (done, total) = (self.done.load(Ordering::Relaxed), self.total.load(Ordering::Relaxed));
         let mut pace = self.pace.lock().unwrap_or_else(PoisonError::into_inner);
@@ -142,11 +143,11 @@ impl Progress {
         }
         pace.eta(total - done)
     }
+
     /// Holds the time left of a job that a capture sets (`ui.debug.job {etaSeconds}`), not for
     /// production jobs. `None` measures again. The held value ends with the job.
     pub fn hold_eta(&self, eta: Option<std::time::Duration>) {
-        let _ = eta;
-        todo!("pn.A7")
+        *self.held_eta.lock().unwrap_or_else(PoisonError::into_inner) = eta;
     }
 
     fn set_status(&self, s: impl Into<String>) {
