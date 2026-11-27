@@ -95,7 +95,16 @@ impl FilmcraftApp {
             // Transport commands start, stop or toggle playback, so the OS repeats of a held Space would flip
             // Play/Stop many times a second; they run once per press. Stepping, nudging and the rest keep repeating.
             FirePhase::Repeat if is_transport(id) => return true,
+            // A held Ctrl+V pastes once: a repeat would paste the same clips again.
+            FirePhase::Repeat if id.starts_with("edit.paste") => return true,
             _ => {}
+        }
+        // Backspace in the History panel is its Delete Redoable Actions (it asks first), not the timeline's Clear.
+        if self.ui.focused == PanelKind::History && id == "edit.clear" {
+            if let Err(e) = menus::invoke(self, ctx, "history.deleteRedoable", json!({})) {
+                self.ui.status = e;
+            }
+            return true;
         }
         // Clear in the Project panel removes the selected bin when no item is selected (#587).
         if self.ui.focused == PanelKind::Project && id == "project.delete" {

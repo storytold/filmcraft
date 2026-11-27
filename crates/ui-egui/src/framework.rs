@@ -389,22 +389,6 @@ pub fn before_ui(ctx: &Context, frame: &eframe::Frame) {
 /// Last in `logic`: the root window's close path. Quitting with unsaved changes asks to save them first, and the
 /// window stays open while the question shows.
 pub fn close_path(ctx: &Context, app: &mut FilmcraftApp) {
-    if ctx.input(|input| input.viewport().close_requested()) || app.save_prompt.is_some() {
-        for test in [
-            "quit_save_keeps_the_prompt_when_no_dialog_can_open",
-            "quit_save_waits_for_a_save_dialog_answered_later",
-            "a_late_save_answer_finishes_the_newest_prompt_and_only_for_its_project",
-        ] {
-            eprintln!(
-                "DIAG {test}: close_path close_requested={} prompt={:?} pending_pick={} dirty={} confirmed={}",
-                ctx.input(|input| input.viewport().close_requested()),
-                app.save_prompt.as_ref().map(|p| p.after.clone()),
-                app.pending_pick(),
-                app.session.is_dirty(),
-                app.quit_confirmed
-            );
-        }
-    }
     embed::logic(ctx, || if crate::panels::save_prompts::intercept_quit(app, ctx) { CloseDecision::Hold } else { CloseDecision::Close });
 }
 

@@ -24,15 +24,6 @@ use crate::dock::PanelKind;
 
 /// Remember the selection source even when both item inspectors are hidden.
 pub(crate) fn follow_selection(app: &mut FilmcraftApp) {
-    thread_local!(static LAST: std::cell::Cell<Option<(PanelKind, InspectorSource)>> = const { std::cell::Cell::new(None) });
-    let now = (app.ui.focused, app.ui.panels.inspector_source);
-    if LAST.with(|last| last.replace(Some(now))) != Some(now) {
-        for test in
-            ["inspectors_follow_reselected_project_items_and_clear_without_stale_targets", "middle_closing_an_inactive_project_tab_keeps_the_inspector_target"]
-        {
-            eprintln!("DIAG {test}: follow_selection focused={:?} source={:?}", now.0, now.1);
-        }
-    }
     match app.ui.focused {
         PanelKind::Project | PanelKind::Bin(_) => app.ui.panels.inspector_source = InspectorSource::Project,
         PanelKind::Timeline => app.ui.panels.inspector_source = InspectorSource::Timeline,
