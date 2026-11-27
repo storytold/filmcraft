@@ -91,14 +91,52 @@ static LANG: RwLock<Lang> = RwLock::new(Lang::EN);
 /// once per change instead of comparing the language each pass.
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 
+#[cfg(test)]
+thread_local! {
+    static TEST_LANGUAGE: std::cell::RefCell<Option<(Lang, u64)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs a test with an independent language and revision on its thread.
+#[cfg(test)]
+pub(crate) fn with_test_language<R>(run: impl FnOnce() -> R) -> R {
+    struct Restore;
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TEST_LANGUAGE.with(|state| *state.borrow_mut() = None);
+        }
+    }
+    TEST_LANGUAGE.with(|state| *state.borrow_mut() = Some((Lang::EN, 0)));
+    let _restore = Restore;
+    run()
+}
+
 /// The language the interface is drawn in.
 pub fn lang() -> Lang {
+    #[cfg(test)]
+    if let Some(lang) = TEST_LANGUAGE.with(|state| state.borrow().as_ref().map(|state| state.0)) {
+        return lang;
+    }
     *LANG.read().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Sets the language for drawing. Setting the language already shown changes nothing; a change
 /// raises [`generation`]. The framework's words follow at the next [`install_lang`].
 pub fn set_lang(lang: Lang) {
+    #[cfg(test)]
+    if TEST_LANGUAGE.with(|state| {
+        let mut state = state.borrow_mut();
+        if let Some((current, generation)) = state.as_mut() {
+            if *current != lang {
+                *current = lang;
+                *generation += 1;
+            }
+            true
+        } else {
+            false
+        }
+    }) {
+        return;
+    }
     let mut current = LANG.write().unwrap_or_else(PoisonError::into_inner);
     if *current != lang {
         *current = lang;
@@ -108,6 +146,10 @@ pub fn set_lang(lang: Lang) {
 
 /// Rises with every change of the interface language: an input of what caches translated text.
 pub fn generation() -> u64 {
+    #[cfg(test)]
+    if let Some(generation) = TEST_LANGUAGE.with(|state| state.borrow().as_ref().map(|state| state.1)) {
+        return generation;
+    }
     GENERATION.load(Ordering::Acquire)
 }
 
