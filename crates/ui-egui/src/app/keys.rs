@@ -35,6 +35,21 @@ impl FilmcraftApp {
         // `edit.delete`.
         let id = if fired.command.id == "edit.delete" { "edit.clear".to_string() } else { fired.command.id.clone() };
         let pasted = fired.pasted.take();
+        if id.starts_with("edit.paste") {
+            for test in [
+                "paste_image_event_writes_straight_alpha_rgba",
+                "without_media_ctrl_v_pastes_copied_clips",
+                "lift_or_extract_over_no_clips_keeps_a_newer_os_image_pasteable",
+            ] {
+                eprintln!(
+                    "DIAG {test}: fired {id} source={:?} phase={:?} focused={:?} pasted={}",
+                    fired.source,
+                    fired.phase,
+                    self.ui.focused,
+                    pasted.is_some()
+                );
+            }
+        }
         let mut params = if fired.command.params.is_null() { json!({}) } else { fired.command.params.clone() };
         if fired.source == FireSource::Key && self.apply_key_rules(ctx, &id, fired.phase, &mut params) {
             return;

@@ -1,6 +1,7 @@
 //! Transcript search, selection and editing.
 
 use craft::behavior::IconId;
+use craft::behavior::fit::FitKeep;
 use craft::keymap::CommandRef;
 use craft::theme::variant::Tone;
 use craft::ui::bars::{Bar, BarItem, BarItems, BarKind};
@@ -69,7 +70,9 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
             .into_iter()
             .map(|(part, command, needs_range)| {
                 let command = CommandRef::with_params(command, if needs_range { params.clone() } else { json!({}) });
-                BarItem::new(command).automation_key(format!("text.transcript.{part}")).enabled(!needs_range || range.is_some())
+                // The selection actions stay on the strip beside the search field; the rest may move into "More".
+                let keep = if needs_range { FitKeep::Pinned } else { FitKeep::Free };
+                BarItem::new(command).keep(keep).automation_key(format!("text.transcript.{part}")).enabled(!needs_range || range.is_some())
             })
             .collect();
             BarItems::new(items).show(ui);
