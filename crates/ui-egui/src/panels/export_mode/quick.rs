@@ -1,9 +1,21 @@
-use super::settings::{draft_text, location_link};
-use super::{Align2, Color32, DEFAULT_PRESET, FilmcraftApp, Reg, Sense, Tokens, builtin_presets, is_export_busy, json, pos2, preset_key, vec2};
+use super::{DEFAULT_PRESET, FilmcraftApp, NonBlank, builtin_presets, is_export_busy, json, preset_key};
+use craft::behavior::{DisplayOrder, ItemSource, Selection, SelectionChange};
+use craft::host::PickRequest;
+use craft::ui::buttons::{Button, Link};
+use craft::ui::contract::{Bind, CollectionEvent, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _};
+use craft::ui::display::{Shade, Text};
+use craft::ui::layout::RowAlign;
+use craft::ui::layout_components::Row;
+use craft::ui::list::{List, ListRow};
+use craft::ui::popover::Popover;
+use craft::ui::primitives::Wrap;
+use craft::ui::style::TypeRole;
+use craft::ui::text::TextField;
+use std::borrow::Cow;
 
-// ---------------------------------------------------------------------------------------------
-// Quick Export (header)
-// ---------------------------------------------------------------------------------------------
+/// The preset rows Quick Export shows before its list scrolls: production's 220-point list held nine of its
+/// 20-point rows at 4 points apart.
+const QUICK_PRESET_ROWS: u16 = 9;
 
 /// Presets offered by Quick Export: favourites first, then the common delivery presets.
 fn quick_presets(app: &FilmcraftApp) -> Vec<String> {
@@ -43,20 +55,28 @@ fn quick_file(app: &FilmcraftApp, path: &str, seq_name: &str, ext: &str) -> Opti
     Some(dir.join(file).to_string_lossy().to_string())
 }
 
-/// The Quick Export popover keyed `quickExport`, opened from `opener`.
-#[allow(dead_code)] // P3(export-w5): ex.A6
-pub fn quick_export(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui::Response) {
-    // owed by export-w5: ex.A6, neutral until export-w5 writes it
-    let _ = (app, ui, opener);
+struct Rows<'a>(&'a [String]);
+impl DisplayOrder<String> for Rows<'_> {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+    fn key(&self, at: usize) -> String {
+        self.0[at].clone()
+    }
+    fn text(&self, at: usize) -> Option<Cow<'_, str>> {
+        self.0.get(at).map(|name| Cow::Borrowed(name.as_str()))
+    }
 }
+impl ItemSource<String> for Rows<'_> {}
 
-/// The Quick Export popup under the header button at `anchor`.
-// P3(export-w5): ex.A6 (the base function; the new `quick_export` replaces it)
-pub fn quick_export_at(app: &mut FilmcraftApp, ctx: &egui::Context, anchor: egui::Pos2) {
+/// Shows the Quick Export popover at its header button.
+pub fn quick_export(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui::Response) {
+    if opener.clicked() {
+        app.ui.export.quick_open = !app.ui.export.quick_open;
+    }
     if !app.ui.export.quick_open {
         return;
     }
-    let t = app.tokens;
     let Some(seq) = app.session.state.active_sequence else {
         app.ui.export.quick_open = false;
         app.ui.status = tl!("Quick Export: open a sequence first").into();
@@ -69,106 +89,98 @@ pub fn quick_export_at(app: &mut FilmcraftApp, ctx: &egui::Context, anchor: egui
     let ext = preset.as_ref().map(|p| p.settings.extension()).unwrap_or("mp4");
     let format = preset.as_ref().map(|p| p.settings.format.label()).unwrap_or("MP4");
     let seq_name = app.session.project.item(seq).map(|i| i.name.clone()).unwrap_or_else(|| "Sequence".into());
-    if let Some(p) = quick_file(app, &app.ui.export.quick_path, &seq_name, ext) {
-        app.ui.export.quick_path = p;
+    if let Some(path) = quick_file(app, &app.ui.export.quick_path, &seq_name, ext) {
+        app.ui.export.quick_path = path;
     }
     let path = std::path::Path::new(&app.ui.export.quick_path);
-    let file_name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let folder = path.parent().map(|d| d.to_string_lossy().to_string()).unwrap_or_default();
     let est = app
         .session
         .execute("export.resolve", json!({"preset": app.ui.export.quick_preset}))
         .ok()
-        .and_then(|v| v["summary"]["estimated_size"].as_str().map(str::to_string));
+        .and_then(|v| v["summary"]["estimated_size"].as_str().map(str::to_owned));
     let presets = quick_presets(app);
-    let mut reg = Reg::default();
+    let busy = is_export_busy(app);
+    let selection = Selection::single(app.ui.export.quick_preset.clone());
+    let mut browse = false;
     let mut go = false;
     let mut close = false;
-    let mut browse = false;
-    let mut typed: Option<String> = None;
-    let busy = is_export_busy(app);
-    let q = &mut app.ui.export;
-    let area = egui::Area::new(egui::Id::unique("quick-export")).order(egui::Order::Foreground).fixed_pos(anchor).show(ctx, |ui| {
-        egui::Frame::popup(ui.style()).show(ui, |ui| {
-            ui.set_width(340.0);
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(tl!("Quick Export")).strong().size(14.0));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let r = ui.small_button(tl!("Close"));
-                    reg.add("quickExport.close", r.rect, "Close");
-                    close = r.clicked();
-                });
+    let mut typed = None;
+    let mut chosen = None;
+    let _ = Popover::new(tl!("Quick Export"), Bind::bound(&mut app.ui.export.quick_open)).automation_key("quickExport").opened_by(opener).show(ui, |ui, _| {
+        Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
+            Text::new(tl!("Quick Export")).role(TypeRole::Title).show(ui);
+            close = Button::new(tl!("Close")).automation_key("quickExport.close").show(ui).clicked();
+        });
+        Text::new(tl!("File Name & Location")).shade(Shade::Muted).show(ui);
+        let edit = TextField::with_codec(tl!("File Name"), Bind::given(name.clone()), NonBlank).enabled(!busy).automation_key("quickExport.path").show(ui);
+        typed = edit.value().cloned();
+        browse = Link::new(folder.clone()).wrap(Wrap::ElidePath).enabled(!busy).automation_key("quickExport.location").show(ui).clicked();
+        Text::new(tl!("Preset")).shade(Shade::Muted).show(ui);
+        let rows = Rows(&presets);
+        let out = List::new(tl!("Preset"))
+            .enabled(!busy)
+            .select(SelectMode::Single)
+            .selection(Bind::given(selection.clone()))
+            .max_rows(QUICK_PRESET_ROWS)
+            .show_items(ui, &rows, &mut |_, cx| {
+                let name = &presets[cx.at];
+                ListRow::new(crate::i18n::t(name).to_owned()).automation_key(format!("quickExport.preset.{name}"))
             });
-            ui.add_enabled_ui(!busy, |ui| {
-                ui.label(egui::RichText::new(tl!("File Name & Location")).color(t.text_dim).size(11.5));
-                typed = draft_text(ui, &mut reg, "quickExport.path", &file_name, tl!("File Name"));
-                let r = location_link(ui, &t, &folder);
-                reg.add("quickExport.location", r.rect, folder.clone());
-                browse = r.clicked();
-                ui.add_space(4.0);
-                ui.label(egui::RichText::new(tl!("Preset")).color(t.text_dim).size(11.5));
-                egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
-                    for name in &presets {
-                        let r = list_row(ui, &t, preset_key(name) == preset_key(&q.quick_preset), crate::i18n::t(name), 320.0);
-                        reg.add(format!("quickExport.preset.{name}"), r.rect, name.clone());
-                        if r.clicked() {
-                            q.quick_preset = name.clone();
+        for event in out.events {
+            match event {
+                // One preset is always chosen: a change that empties the selection keeps the current one.
+                CollectionEvent::Selection { change, .. } => match change {
+                    SelectionChange::Set(keys) => {
+                        if let Some(key) = keys.last() {
+                            chosen = Some(key.clone());
                         }
                     }
-                });
-                ui.add_space(4.0);
-                ui.label(egui::RichText::new(tlf!("Estimated file size: {size}", size = est.as_deref().unwrap_or("–"))).color(t.text_dim).size(11.5));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let r = ui.add(
-                        egui::Button::new(egui::RichText::new(tl!("Export")).color(Color32::WHITE))
-                            .fill(t.accent)
-                            .corner_radius(12.0)
-                            .min_size(vec2(90.0, 26.0)),
-                    );
-                    reg.add("quickExport.go", r.rect, "Export");
-                    go = r.clicked();
-                });
-            });
+                    SelectionChange::Toggle(key) => chosen = Some(key),
+                    _ => {}
+                },
+                CollectionEvent::Picked { key, .. } => chosen = Some(key),
+                _ => {}
+            }
+        }
+        Text::new(tlf!("Estimated file size: {size}", size = est.as_deref().unwrap_or("–"))).shade(Shade::Muted).show(ui);
+        Row::new().fill_width().align(RowAlign::End).show(ui, |ui, _| {
+            go = Button::new(tl!("Export")).enabled(!busy).variant(craft::theme::variant::Variant::PRIMARY).automation_key("quickExport.go").show(ui).clicked();
         });
     });
-    let clicked_elsewhere = area.response.clicked_elsewhere();
-    // the header click that opened the popup is not a click elsewhere
-    let toggled = ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique("quick-export-toggled")).unwrap_or(false));
-    reg.flush(app);
-    if let Some(v) = typed {
-        // a file name goes in the shown folder; a typed or pasted path replaces both
-        app.ui.export.quick_path = if v.contains(['/', '\\']) { v } else { std::path::Path::new(&folder).join(v.trim()).to_string_lossy().to_string() };
+    if let Some(name) = typed {
+        app.ui.export.quick_path =
+            if name.contains(['/', '\\']) { name } else { std::path::Path::new(&folder).join(name.trim()).to_string_lossy().to_string() };
     }
-    if browse
-        && !busy
-        && let Some(p) = app.hooks.pick_save_as.as_mut().and_then(|f| f(format, &[ext], &app.ui.export.quick_path))
-    {
-        app.ui.export.quick_path = p;
+    if let Some(name) = chosen {
+        if preset_key(&name) != preset_key(&app.ui.export.quick_preset) {
+            app.ui.export.quick_preset = name;
+        }
+    }
+    if browse && !busy {
+        let path = std::path::Path::new(&app.ui.export.quick_path);
+        let mut request = PickRequest::save("export").title(format).filter(format, &[ext]);
+        if let Some(dir) = path.parent() {
+            request = request.directory(dir);
+        }
+        if let Some(name) = path.file_name() {
+            request = request.file_name(name.to_string_lossy());
+        }
+        app.pick_ui(request, |app, picked| {
+            if let Some(path) = picked.first_path() {
+                app.ui.export.quick_path = path.to_string_lossy().to_string();
+            }
+        });
     }
     if go && !busy {
-        let p = json!({"preset": app.ui.export.quick_preset, "path": app.ui.export.quick_path});
-        match app.session.execute("export.quick", p) {
+        match app.session.execute("export.quick", json!({"preset": app.ui.export.quick_preset, "path": app.ui.export.quick_path})) {
             Ok(v) => app.ui.status = tlf!("Quick Export: {path}", path = v["path"].as_str().unwrap_or("")),
             Err(e) => app.ui.status = e.to_string(),
         }
         close = true;
     }
-    if close || crate::widgets::escape_closes(ctx) || (clicked_elsewhere && !toggled) {
+    if close {
         app.ui.export.quick_open = false;
     }
-}
-
-/// A left-aligned selectable list row of a fixed width.
-pub(super) fn list_row(ui: &mut egui::Ui, t: &Tokens, selected: bool, text: &str, width: f32) -> egui::Response {
-    let (r, resp) = ui.allocate_exact_size(vec2(width, 20.0), Sense::click());
-    let bg = if selected {
-        t.accent
-    } else if resp.hovered() {
-        t.hover
-    } else {
-        Color32::TRANSPARENT
-    };
-    ui.painter().rect_filled(r, 3.0, bg);
-    ui.painter().text(pos2(r.min.x + 6.0, r.center().y), Align2::LEFT_CENTER, text, Tokens::ui(12.5), if selected { Color32::WHITE } else { t.text });
-    resp
 }
