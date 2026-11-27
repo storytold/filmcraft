@@ -1,1 +1,326 @@
-//! The Captions tab of the Text panel (panels-w7 and panels-w8 fill it).
+//! The Captions tab: the caption list with editable times and text, the tool bar, the track choice, the
+//! empty state and the track style strip.
+
+use super::*;
+use craft::behavior::{DisplayOrder, EditEvent, ItemSource, Selection, SelectionChange};
+use craft::font_catalog::Catalog;
+use craft::font_manager::picker::FontPicker;
+use craft::timeline::{TimeFormat, ui::TimecodeField};
+use craft::ui::bars::{Bar, BarItem, BarItems, BarKind};
+use craft::ui::contract::{Bind, CollectionEvent, Entry, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
+use craft::ui::layout_components::Stack;
+use craft::ui::list::{LeadColumn, List, ListRow, RowEvent};
+use craft::ui::pickers::Select;
+use craft::ui::text::{FieldLook, TextField};
+use filmcraft_project::{CaptionAlign, CaptionAnchor, CaptionFormat};
+
+/// Shows the track font picker and returns a committed family.
+pub(super) fn font_picker(ui: &mut egui::Ui, font: &str) -> Option<String> {
+    FontPicker::new(tl!("Caption font"), Bind::given(font.to_owned()), Catalog::global()).automation_key("text.captions.style.font").show(ui).picked
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum TrackPick {
+    Track(filmcraft_project::TrackId),
+    New(CaptionFormat),
+}
+
+fn format_label(format: CaptionFormat) -> &'static str {
+    match format {
+        CaptionFormat::Subtitle => tl!("Subtitle"),
+        CaptionFormat::Cea608 => tl!("CEA-608"),
+        CaptionFormat::Cea708 => tl!("CEA-708"),
+        CaptionFormat::Teletext => tl!("Teletext"),
+    }
+}
+
+struct CaptionRows<'a>(&'a [filmcraft_project::Caption]);
+
+impl DisplayOrder<filmcraft_project::ClipId> for CaptionRows<'_> {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+    fn key(&self, at: usize) -> filmcraft_project::ClipId {
+        self.0[at].id
+    }
+    fn index_of(&self, key: &filmcraft_project::ClipId) -> Option<usize> {
+        self.0.iter().position(|caption| caption.id == *key)
+    }
+}
+impl ItemSource<filmcraft_project::ClipId> for CaptionRows<'_> {}
+
+pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
+    let project = app.session.project.clone();
+    let Some(seq) = app.session.state.active_sequence.and_then(|id| project.sequence(id)) else {
+        use craft::ui::display::{Shade, Text};
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+        Text::new(tl!("Open a sequence to work with captions")).shade(Shade::Faint).show(&mut child);
+        return;
+    };
+    if seq.caption_tracks.is_empty() {
+        use craft::behavior::IconId;
+        use craft::theme::variant::Tone;
+        use craft::ui::notices::{Notice, NoticeAction, NoticeIcon, NoticeLayout};
+        use craft::ui::primitives::IconSpec;
+
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+        Notice::new(Tone::Neutral, tl!("Create a caption track or import a caption file."))
+            .layout(NoticeLayout::Centred)
+            .icon(NoticeIcon::Custom(IconSpec::svg(IconId::new("captions"))))
+            .title(tl!("Add captions"))
+            .action(NoticeAction::command("captions.newTrack").part("newTrack"))
+            .action(NoticeAction::command("captions.import").part("import"))
+            .automation_key("text.captions")
+            .show(&mut child);
+        return;
+    }
+    let rate = seq.settings.frame_rate;
+    let df = seq.settings.drop_frame;
+    // the track shown: the one picked in the track list, else the one holding the first selected caption, else C1
+    let sel = app.session.state.caption_selection.clone();
+    let track_idx = sel.first().and_then(|c| seq.caption_tracks.iter().position(|tr| tr.caption(*c).is_some())).unwrap_or(0);
+    let track_idx = app.ui.caption_track.and_then(|id| seq.caption_tracks.iter().position(|track| track.id == id)).unwrap_or(track_idx);
+    let track = &seq.caption_tracks[track_idx];
+
+    let ph = app.session.playhead();
+    let mut footer_actions = Vec::<(String, Value)>::new();
+    let mut actions = Vec::<(String, Value)>::new();
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    Stack::new()
+        .fill()
+        .footer(|ui, _| {
+            Stack::new()
+                .fill_width()
+                .room_height(rect.height() * 0.5)
+                .scroll(craft::ui::contract::Scroll::vertical())
+                .show(ui, |ui, _| style_strip(ui, track, &mut footer_actions));
+        })
+        .show(&mut child, |ui, _| {
+            Bar::new(tl!("Caption tools"), BarKind::Tool).show(ui, |ui, _| {
+                TextField::search(tl!("Search captions"), Bind::bound(&mut app.ui.caption_search))
+                    .doc_key(craft::behavior::DocKey::new("filmcraft.find-text"))
+                    .automation_key("text.captions.search")
+                    .show(ui);
+                let mut entries: Vec<Entry<TrackPick>> = seq
+                    .caption_tracks
+                    .iter()
+                    .enumerate()
+                    .map(|(i, tr)| Entry::new(TrackPick::Track(tr.id), format!("C{} · {} ({})", i + 1, tr.name, format_label(tr.format))))
+                    .collect();
+                entries.push(Entry::separator());
+                entries.extend(
+                    CaptionFormat::ALL.into_iter().map(|format| Entry::new(TrackPick::New(format), tlf!("New {format} track", format = format_label(format)))),
+                );
+                if let Some(picked) =
+                    Select::new(tl!("Caption track"), Bind::given(TrackPick::Track(track.id)), &entries).automation_key("text.captions.track").show(ui).value()
+                {
+                    match picked {
+                        TrackPick::Track(id) => app.ui.caption_track = Some(*id),
+                        TrackPick::New(format) => actions.push(("captions.newTrack".into(), json!({"format": format.label()}))),
+                    }
+                }
+                let under = track.caption_at(ph).filter(|c| c.start < ph).map(|c| c.id);
+                let tools = [
+                    ("captions.add", "text.captions.add", track.caption_at(ph).is_none(), json!({"track": track.id.0})),
+                    ("captions.split", "text.captions.split", under.is_some(), json!({"caption": under.map(|c| c.0), "time": ph.0})),
+                    ("captions.merge", "text.captions.merge", sel.len() > 1, json!({})),
+                    ("captions.delete", "text.captions.delete", !sel.is_empty(), json!({})),
+                    ("captions.export", "text.captions.export", !track.captions.is_empty(), json!({"track": track.id.0})),
+                ];
+                let items = tools
+                    .into_iter()
+                    .enumerate()
+                    .map(|(section, (command, key, enabled, params))| {
+                        BarItem::new(craft::keymap::CommandRef::with_params(command, params)).section(section as u16).automation_key(key).enabled(enabled)
+                    })
+                    .collect();
+                BarItems::new(items).label(tl!("Caption tools")).show(ui);
+            });
+            let current = track.caption_at(ph).map(|c| c.id);
+            if current.is_none() {
+                app.ui.caption_followed = None;
+            }
+            let reveal = current.filter(|id| app.ui.caption_followed != Some(*id) && !crate::framework::field_focused(ui.ctx(), None));
+            if let Some(id) = reveal {
+                app.ui.caption_followed = Some(id);
+            }
+            let picked = Selection::new(sel.clone(), sel.last().copied(), sel.first().copied());
+            let pending = std::rc::Rc::new(std::cell::RefCell::new(Vec::<(String, Value)>::new()));
+            let mut list = List::new(tl!("Captions"))
+                .striped(true)
+                .selection(Bind::given(picked))
+                .current(current)
+                .empty(if app.ui.caption_search.is_empty() {
+                    tl!("No captions on this track. Press + to add one at the playhead.")
+                } else {
+                    tl!("No matching captions.")
+                })
+                .filter(&app.ui.caption_search, |id| {
+                    track.caption(*id).map(|c| vec![c.text.clone().into(), c.speaker.clone().unwrap_or_default().into()]).unwrap_or_default()
+                });
+            if let Some(id) = reveal {
+                list = list.reveal(id);
+            }
+            let output = list.show_items(ui, &CaptionRows(&track.captions), &mut |id, cx| {
+                let Some((index, c)) = track.captions.iter().enumerate().find(|(_, caption)| caption.id == *id) else {
+                    return ListRow::new("");
+                };
+                let mut lead = LeadColumn::new("00:00:00:00").text(format!("{}", index + 1));
+                for (edge, label, val) in [("in", tl!("Caption in"), c.start), ("out", tl!("Caption out"), c.end())] {
+                    let actions = pending.clone();
+                    let caption = c.id;
+                    let field = TimecodeField::new(label, Bind::given(val), TimeFormat::timecode(rate).drop_frame(df))
+                        .look(FieldLook::Inline)
+                        .automation_key(format!("text.captions.{}.{edge}", c.id.0));
+                    lead = lead.field(field, move |out| {
+                        for event in &out.events {
+                            if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event
+                                && *after != val
+                            {
+                                let key = if edge == "in" { "startTime" } else { "endTime" };
+                                actions.borrow_mut().push(("captions.setTimes".into(), json!({"caption": caption.0, key: after.0})));
+                            }
+                        }
+                    });
+                }
+                let actions = pending.clone();
+                let caption = c.id;
+                let selected = sel.contains(&caption);
+                let original = c.text.clone();
+                let field = TextField::new(tl!("Caption text"), Bind::given(original.clone()))
+                    .lines(1)
+                    .max_lines(8)
+                    .look(FieldLook::Inline)
+                    .automation_key(format!("text.captions.{}.text", c.id.0));
+                let mut row = ListRow::new(c.text.clone())
+                    .state(cx.row.clone())
+                    .lead_column(lead)
+                    .lead_key(format!("text.captions.{}.goto", c.id.0))
+                    .automation_key(format!("text.captions.{}.row", c.id.0))
+                    .label_field(field, move |out| {
+                        if out.response.gained_focus() && !selected {
+                            actions.borrow_mut().push(("captions.select".into(), json!({"captions": [caption.0]})));
+                        }
+                        for event in &out.events {
+                            if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event
+                                && *after != original
+                            {
+                                actions.borrow_mut().push(("captions.setText".into(), json!({"caption": caption.0, "text": after})));
+                            }
+                        }
+                    });
+                if let Some(speaker) = &c.speaker {
+                    row = row.lines(speaker.clone());
+                }
+                row
+            });
+            let lead_clicked = output.events.iter().any(|event| matches!(event, CollectionEvent::Item(_, RowEvent::LeadClicked { .. })));
+            for event in output.events {
+                match event {
+                    CollectionEvent::Selection { .. } if lead_clicked => {}
+                    CollectionEvent::Selection { change: SelectionChange::Set(ids), .. } => {
+                        actions.push(("captions.select".into(), json!({"captions": ids.iter().map(|id| id.0).collect::<Vec<_>>() })));
+                    }
+                    CollectionEvent::Selection { change: SelectionChange::Toggle(id), .. } => {
+                        let mut ids = sel.clone();
+                        if let Some(at) = ids.iter().position(|selected| *selected == id) {
+                            ids.remove(at);
+                        } else {
+                            ids.push(id);
+                        }
+                        actions.push(("captions.select".into(), json!({"captions": ids.iter().map(|id| id.0).collect::<Vec<_>>() })));
+                    }
+                    CollectionEvent::Selection { change: SelectionChange::Clear, .. } => {
+                        actions.push(("captions.select".into(), json!({"captions": []})));
+                    }
+                    CollectionEvent::Item(id, RowEvent::LeadClicked { mods, .. }) => {
+                        if mods.cmd || mods.shift {
+                            actions.push(("captions.select".into(), json!({"captions": [id.0], "add": true})));
+                        } else {
+                            actions.push(("captions.goTo".into(), json!({"caption": id.0})));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            actions.extend(pending.borrow_mut().drain(..));
+        });
+    actions.extend(footer_actions);
+    run(app, ui, actions);
+}
+
+/// The track style controls, wrapping at the width of the panel.
+fn style_strip(ui: &mut egui::Ui, tr: &filmcraft_project::CaptionTrack, actions: &mut Vec<(String, Value)>) {
+    let st = &tr.style;
+    Bar::new(tl!("Caption style"), BarKind::Options).wrap().show(ui, |ui, _| {
+        if let Some(font) = font_picker(ui, &st.font) {
+            actions.push(("captions.setStyle".into(), json!({"track": tr.id.0, "font": font})));
+        }
+        let styles: Vec<Entry<String>> = Catalog::global().styles(&st.font).into_iter().map(|face| Entry::new(face.style.clone(), face.style)).collect();
+        if let Some(style) =
+            Select::new(tl!("Caption font style"), Bind::given(st.font_style.clone()), &styles).automation_key("text.captions.style.fontStyle").show(ui).value()
+        {
+            actions.push(("captions.setStyle".into(), json!({"track": tr.id.0, "fontStyle": style})));
+        }
+        let size = craft::ui::text::NumberField::new(tl!("Caption size"), Bind::given(Some(f64::from(st.size))))
+            .range(8.0..=200.0)
+            .unit("px")
+            .automation_key("text.captions.style.size")
+            .show(ui);
+        for event in &size.events {
+            if let EditEvent::Commit { after: Some(after), .. } | EditEvent::Set { after: Some(after), .. } = event {
+                actions.push(("captions.setStyle".into(), json!({"track": tr.id.0, "size": after})));
+            }
+        }
+        let [r, g, b, _] = st.color;
+        let color = craft::theme::Srgba::rgb(f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0);
+        let picked = craft::color_ui::ui::ColorPopover::new(tl!("Text colour"), Bind::given(craft::color_ui::ui::PickedColor::rgb(color)))
+            .automation_key("text.captions.style.color")
+            .picker(|picker| picker.automation_key("text.captions.style.color.picker"))
+            .show(ui);
+        for event in &picked.events {
+            if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event {
+                let [r, g, b, _] = after.color.to_rgba().0;
+                actions.push(("captions.setStyle".into(), json!({"track": tr.id.0, "color": [r, g, b, st.color[3]]})));
+            }
+        }
+        let bg = craft::ui::choice::Checkbox::new(Bind::given(st.background)).label(tl!("Box")).automation_key("text.captions.style.background").show(ui);
+        for event in &bg.events {
+            if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event {
+                actions.push(("captions.setStyle".into(), json!({"track": tr.id.0, "background": after})));
+            }
+        }
+        let aligns = [
+            Entry::new(CaptionAlign::Left, tl!("Align left")).full_key("text.captions.style.align.left"),
+            Entry::new(CaptionAlign::Center, tl!("Align center")).full_key("text.captions.style.align.center"),
+            Entry::new(CaptionAlign::Right, tl!("Align right")).full_key("text.captions.style.align.right"),
+        ];
+        let align = craft::ui::choice::Segmented::new(tl!("Align"), Bind::given(st.align), &aligns).show(ui);
+        for event in &align.events {
+            if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event {
+                let name = match after {
+                    CaptionAlign::Left => "left",
+                    CaptionAlign::Center => "center",
+                    CaptionAlign::Right => "right",
+                };
+                actions.push(("captions.setStyle".into(), json!({"track": tr.id.0, "align": name})));
+            }
+        }
+        let anchors = [
+            Entry::new(CaptionAnchor::Top, tl!("Position: top")).full_key("text.captions.style.anchor.top"),
+            Entry::new(CaptionAnchor::Middle, tl!("Position: middle")).full_key("text.captions.style.anchor.middle"),
+            Entry::new(CaptionAnchor::Bottom, tl!("Position: bottom")).full_key("text.captions.style.anchor.bottom"),
+        ];
+        let anchor = craft::ui::choice::Segmented::new(tl!("Position"), Bind::given(st.anchor), &anchors).show(ui);
+        for event in &anchor.events {
+            if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event {
+                let name = match after {
+                    CaptionAnchor::Top => "top",
+                    CaptionAnchor::Middle => "middle",
+                    CaptionAnchor::Bottom => "bottom",
+                };
+                actions.push(("captions.setStyle".into(), json!({"track": tr.id.0, "anchor": name})));
+            }
+        }
+    });
+}
