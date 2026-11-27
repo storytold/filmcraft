@@ -237,8 +237,8 @@ write (two fsynced files).
 | `file.listAutoSaves` | auto-save files of the current project, newest first |
 | `prefs.get {key?}` / `prefs.set {key, value}` or `{values:{…}}` / `prefs.reset {category?}` | settings (below) |
 
-UI automation ids: `recovery.recover`, `recovery.later`, `recovery.discard`, `recovery.item.<n>`;
-`revert.yes`, `revert.no` (File ▸ Revert asks first when invoked without params).
+Answer the recovery and Revert prompts through the `choice` field of `ui.dialog.set` or
+`ui.dialog.confirm`. File ▸ Revert asks first when invoked without params.
 
 ## Settings
 

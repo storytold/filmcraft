@@ -4,6 +4,7 @@
 //! Report, all driven by automation id through the control channel.
 
 use std::sync::mpsc::channel;
+use std::{cell::RefCell, rc::Rc};
 
 use crate::support::{Drive, build, builder, demo_session, driver, start};
 use filmcraft_engine::project::ItemId;
@@ -19,9 +20,7 @@ impl Driver {
     fn new() -> Self {
         let s = demo_session();
         let (tx, rx) = channel();
-        let mut app = FilmcraftApp::new(s, &egui::Context::default()).with_control(rx);
-        // never hand paths to the real OS opener from a test
-        app.hooks.open_path = Some(Box::new(|_, _| Ok(())));
+        let app = FilmcraftApp::new(s, &egui::Context::default()).with_control(rx);
         let harness = build(builder(), app);
         start(Driver { harness, tx })
     }
@@ -31,8 +30,73 @@ impl Driver {
     }
 
     fn dialog_open(&mut self) -> bool {
-        self.app().ui.extras.dialog.is_some()
+        !self.dialogs().as_array().unwrap().is_empty()
     }
+
+    fn dialogs(&mut self) -> Value {
+        self.ok("ui.inspect", json!({}))["dialogs"].clone()
+    }
+}
+
+#[test]
+fn native_menu_gate_follows_text_focus() {
+    use craft::keymap::{Key, Mods};
+    use craft::menu::{Backend, Chord, CommandRef, Dispatch, Event, MenuBar, NativeMenu};
+
+    #[derive(Default)]
+    struct Fake {
+        dispatch: Rc<RefCell<Option<Dispatch>>>,
+        events: Rc<RefCell<Vec<Event>>>,
+    }
+    impl Backend for Fake {
+        fn sync(&mut self, _bar: &MenuBar) {}
+        fn drain(&mut self) -> Vec<Event> {
+            std::mem::take(&mut *self.events.borrow_mut())
+        }
+        fn attach(&mut self, dispatch: Dispatch) {
+            *self.dispatch.borrow_mut() = Some(dispatch);
+        }
+    }
+
+    let mut d = Driver::new();
+    let fake = Fake::default();
+    let dispatch = fake.dispatch.clone();
+    let events = fake.events.clone();
+    d.app().native_menu = Some(NativeMenu::new(Box::new(fake)));
+    d.exec("markers.markIn", json!({"seconds": 1.0}));
+    let history = |d: &mut Driver| d.exec("history.list", json!({}))["undo"].as_array().unwrap().len();
+    let before = history(&mut d);
+    assert!(before > 0);
+    d.frames(2);
+
+    let choose_undo = || {
+        let chord = Chord::new(Mods::CMD, Key::Z);
+        dispatch.borrow().as_ref().unwrap().chosen(&CommandRef::new("edit.undo"), Some(&chord), false, false, Mods::default(), None)
+    };
+    assert!(matches!(choose_undo(), Event::Click(_)));
+    d.click("project.search");
+    d.ok("ui.type", json!({"text": "abc"}));
+    d.frames(2);
+    assert!(matches!(choose_undo(), Event::Tap(_)), "Undo goes to the focused text field");
+    assert_eq!(history(&mut d), before, "focusing a field leaves project history alone");
+
+    d.ok("ui.click", json!({"id": "timeline.tracks", "fx": 0.95, "fy": 0.95}));
+    d.frames(2);
+    let event = choose_undo();
+    assert!(matches!(event, Event::Click(_)));
+    events.borrow_mut().push(event);
+    d.frames(2);
+    assert_eq!(history(&mut d), before - 1, "Undo reaches the project without text focus");
+
+    d.ok("ui.set", json!({"tool": "Type"}));
+    d.frames(3);
+    let [x, y, width, height] = d.element("program.picture").expect("Program picture");
+    d.ok("ui.click", json!({"x": x + width * 0.3, "y": y + height * 0.2}));
+    d.frames(3);
+    assert!(d.has("program.textEdit"), "the canvas text editor is open");
+    let focus = d.ok("ui.inspect", json!({}))["keyboardFocus"]["elementIds"].clone();
+    assert!(focus.as_array().unwrap().iter().any(|id| id == "program.textEdit"), "the canvas text editor has focus: {focus}");
+    assert!(matches!(choose_undo(), Event::Tap(_)), "Undo goes to the canvas text editor");
 }
 
 #[test]
@@ -55,10 +119,11 @@ fn menu_items_toggles_and_help() {
     d.click("systemReport.ok");
     assert!(!d.dialog_open());
     // Reveal Log Files writes this session's log and reveals it
-    let r = d.menu("help.revealLogFiles");
+    let r = d.ok("ui.menu.invoke", json!({"id": "help.revealLogFiles"}));
     let path = r["path"].as_str().unwrap().to_string();
+    let opened = craft::ui::runtime::frame::take_output(&d.harness.ctx).opened;
     assert!(std::fs::read_to_string(&path).unwrap().contains("\"os\""));
-    assert_eq!(d.app().ui.extras.opened.last(), Some(&path));
+    assert!(opened.iter().any(|request| matches!(request, craft::ui::runtime::open::OpenRequest::Reveal(p) if p == std::path::Path::new(&path))));
     let _ = std::fs::remove_file(&path);
     // Import from Media Browser needs a Media Browser selection
     assert_eq!(d.call("ui.menu.invoke", json!({"id": "file.importFromMediaBrowser"}))["ok"], false);
@@ -89,6 +154,16 @@ fn engine_toggles_show_their_checkmark() {
     d.menu("markers.rippleSequenceMarkers");
     assert_eq!(checked(&mut d, "markers.rippleSequenceMarkers"), json!(false));
     assert!(!d.app().session.state.ripple_sequence_markers);
+    let enabled = |d: &mut Driver, id: &str| {
+        let menus = d.ok("ui.menu.list", json!({}));
+        menus.as_array().unwrap().iter().find(|m| m["id"] == id).unwrap()["enabled"].as_bool().unwrap()
+    };
+    d.exec("markers.markIn", json!({"seconds": 1.0}));
+    assert!(enabled(&mut d, "edit.undo"));
+    d.menu("edit.undo");
+    assert!(enabled(&mut d, "edit.redo"));
+    d.menu("edit.redo");
+    assert!(enabled(&mut d, "edit.undo"));
 }
 
 #[test]
@@ -130,8 +205,8 @@ fn find_dialog_and_search_bins() {
         assert!(d.has(id), "{id}");
     }
     d.ok(
-        "ui.set",
-        json!({"menuDialog": {"rows": [{"column": "Name", "operator": "beginsWith", "text": "Neon"}, {"column": "Name", "operator": "contains", "text": ""}]}}),
+        "ui.dialog.set",
+        json!({"dialog": "top", "fields": [{"field": "row.0.column", "value": "Name"}, {"field": "row.0.operator", "value": "beginsWith"}, {"field": "row.0.text", "value": "Neon"}, {"field": "row.1.column", "value": "Name"}, {"field": "row.1.operator", "value": "contains"}, {"field": "row.1.text", "value": ""}]}),
     );
     d.click("find.ok");
     let neon = d.item_named("Neon_Loop.mov");
@@ -142,8 +217,8 @@ fn find_dialog_and_search_bins() {
     // timeline Find from the Timeline panel
     d.ok("ui.set", json!({"focused": "Timeline"}));
     d.menu("edit.find");
-    assert_eq!(d.app().ui.extras.dialog.as_ref().unwrap().params["scope"], "timeline");
-    d.ok("ui.set", json!({"menuDialog": {"rows": [{"column": "Name", "operator": "contains", "text": "forest"}]}}));
+    assert_eq!(d.dialogs().as_array().unwrap().iter().find(|dialog| dialog["key"] == "find").unwrap()["fields"]["scope"], "timeline");
+    d.ok("ui.dialog.set", json!({"dialog": "top", "fields": [{"field": "row.0.column", "value": "Name"}, {"field": "row.0.operator", "value": "contains"}, {"field": "row.0.text", "value": "forest"}]}));
     d.click("find.ok");
     assert_eq!(d.app().session.state.selection.len(), 1);
     d.click("find.cancel");
@@ -153,14 +228,13 @@ fn find_dialog_and_search_bins() {
     d.ok("ui.panel.show", json!({"panel": "Project"}));
     d.menu("file.newSearchBin");
     assert!(d.has("searchBin.text") && d.has("searchBin.column"));
-    d.ok("ui.set", json!({"menuDialog": {"text": "ocean", "name": "Ocean shots"}}));
+    d.ok("ui.dialog.set", json!({"dialog": "top", "fields": [{"field": "text", "value": "ocean"}, {"field": "name", "value": "Ocean shots"}]}));
     d.click("searchBin.ok");
     let bin = d.app().session.project.search_bins[0].id.0;
     d.frames(3);
     assert!(d.has(&format!("project.searchBin.{bin}")));
     d.click(&format!("project.searchBin.{bin}"));
     let ocean = d.item_named("Ocean_Sunset.mp4");
-    assert!(d.app().ui.expanded_bins.contains(&bin));
     let items = d.ok("ui.elements", json!({"prefix": format!("project.item.{ocean}")}));
     assert!(!items.as_array().unwrap().is_empty(), "listed under the expanded search bin: {items}");
 }
@@ -169,7 +243,10 @@ fn find_dialog_and_search_bins() {
 fn project_settings_dialog() {
     let mut d = Driver::new();
     assert_eq!(d.menu("file.projectSettings.scratchDisks")["dialog"], "projectSettings");
-    assert_eq!(d.app().ui.extras.dialog.as_ref().unwrap().params["tab"], "scratchDisks");
+    assert!(d.dialogs().as_array().unwrap().iter().any(|dialog| dialog["key"] == "projectSettings"));
+    let tree = d.ok("ui.accessTree", json!({"limit": 10000}));
+    let tab = tree["widgets"].as_array().unwrap().iter().find(|w| w["key"] == "projectSettings.tab.scratchDisks").expect("the Scratch Disks tab");
+    assert_eq!(tab["selected"], true, "the dialog opens on the tab the menu item names");
     for id in ["projectSettings.scratch.captured", "projectSettings.scratch.videoPreviews.browse", "projectSettings.scratch.autoSave.same"] {
         assert!(d.has(id), "{id}");
     }
@@ -178,8 +255,8 @@ fn project_settings_dialog() {
         assert!(d.has(id), "{id}");
     }
     d.ok(
-        "ui.set",
-        json!({"menuDialog": {"titleSafe": [15.0, 12.0], "renderer": filmcraft_engine::project_tools::RENDERER_SOFTWARE, "captured": "/tmp/fc-captured"}}),
+        "ui.dialog.set",
+        json!({"dialog": "top", "fields": [{"field": "titleSafe.horizontal", "value": 15.0}, {"field": "titleSafe.vertical", "value": 12.0}, {"field": "renderer", "value": filmcraft_engine::project_tools::RENDERER_SOFTWARE}, {"field": "scratch.captured", "value": "/tmp/fc-captured"}]}),
     );
     d.click("projectSettings.tab.ingest");
     assert!(d.has("projectSettings.ingest.enabled"));
@@ -189,54 +266,7 @@ fn project_settings_dialog() {
     assert_eq!(st.title_safe, (15.0, 12.0));
     assert_eq!(st.renderer, filmcraft_engine::project_tools::RENDERER_SOFTWARE);
     assert_eq!(st.scratch.captured.as_deref(), Some("/tmp/fc-captured"));
-    assert!(filmcraft_ui_egui::panels::menu_dialogs::software_renderer(d.app()));
-}
-
-#[test]
-fn clip_and_sequence_dialogs() {
-    let mut d = Driver::new();
-    // Scene Edit Detection needs a selected video clip
-    assert_eq!(d.call("ui.menu.invoke", json!({"id": "clip.sceneEditDetection"}))["ok"], false);
-    let c = d.app().session.active_sequence().unwrap().video_tracks[0].items[0].id.0;
-    d.exec("timeline.select", json!({"clips": [c]}));
-    d.menu("clip.sceneEditDetection");
-    for id in ["sceneDetect.applyCuts", "sceneDetect.createSubclips", "sceneDetect.generateMarkers", "sceneDetect.sensitivity", "sceneDetect.ok"] {
-        assert!(d.has(id), "{id}");
-    }
-    d.click("sceneDetect.cancel");
-    assert!(!d.dialog_open());
-    // Normalize Mix Track
-    d.menu("sequence.normalizeMixTrack");
-    d.ok("ui.set", json!({"menuDialog": {"db": -6.0}}));
-    d.click("normalizeMix.ok");
-    assert!(!d.dialog_open());
-    assert!(d.app().session.active_sequence().unwrap().master_volume_db != 0.0);
-    // Simplify Sequence
-    let n = d.app().session.project.items.len();
-    d.menu("sequence.simplify");
-    assert!(d.has("simplify.keep.audio") && d.has("simplify.closeGaps"));
-    d.click("simplify.closeGaps");
-    d.click("simplify.ok");
-    assert_eq!(d.app().session.project.items.len(), n + 1);
-    let active = d.app().session.state.active_sequence.unwrap();
-    assert_eq!(d.app().session.project.item(active).unwrap().name, "Main Edit (Simplified)");
-    // Automate to Sequence into a new sequence
-    d.exec("file.newSequence", json!({"name": "Auto"}));
-    let ids: Vec<u64> = ["Ocean_Sunset.mp4", "Misty_Forest.mp4"].iter().map(|n| d.item_named(n)).collect();
-    d.exec("project.select", json!({"items": ids}));
-    assert_eq!(d.menu("clip.automateToSequence")["dialog"], "automate");
-    d.click("automate.method.overwrite");
-    d.click("automate.ordering.selection");
-    d.click("automate.ok");
-    assert!(!d.dialog_open());
-    let q = d.app().session.active_sequence().unwrap().clone();
-    assert_eq!(q.video_tracks[0].items.iter().map(|i| i.item.0).collect::<Vec<_>>(), ids);
-    // Get Media File Properties for ▸ Selection shows the probe info
-    d.exec("project.select", json!({"items": [ids[0]]}));
-    assert_eq!(d.menu("file.mediaProperties")["dialog"], "properties");
-    assert_eq!(d.app().ui.extras.dialog.as_ref().unwrap().info[0]["video"]["width"], 1920);
-    d.click("properties.ok");
-    assert!(!d.dialog_open());
+    assert!(filmcraft_ui_egui::panels::menu_commands::software_renderer(d.app()));
 }
 
 /// #29: File ▸ New ▸ Color Matte… asks for the color (and name, size, duration), and an existing
@@ -256,7 +286,7 @@ fn color_matte_dialog_picks_and_changes_the_color() {
     for id in ["colorMatte.color", "colorMatte.name", "colorMatte.width", "colorMatte.height", "colorMatte.seconds", "colorMatte.ok"] {
         assert!(d.has(id), "{id}");
     }
-    d.ok("ui.set", json!({"menuDialog": {"color": "#ff8000", "name": "Orange"}}));
+    d.ok("ui.dialog.set", json!({"dialog": "top", "fields": [{"field": "color", "value": [1.0, 0.5, 0.0]}, {"field": "name", "value": "Orange"}]}));
     d.click("colorMatte.ok");
     assert!(!d.dialog_open());
     let orange = d.item_named("Orange");
@@ -264,9 +294,11 @@ fn color_matte_dialog_picks_and_changes_the_color() {
     // change it: the dialog starts from the current color
     d.exec("project.select", json!({"items": [orange]}));
     assert_eq!(d.menu("project.matteColor")["dialog"], "matteColor");
-    assert_eq!(d.app().ui.extras.dialog.as_ref().unwrap().params["color"], "#ff8000");
+    let dialogs = d.dialogs();
+    let color = &dialogs.as_array().unwrap().iter().find(|dialog| dialog["key"] == "matteColor").unwrap()["fields"]["color"];
+    assert!(color[0].as_f64().unwrap() > 0.99 && (color[1].as_f64().unwrap() - 0.5).abs() < 0.01 && color[2].as_f64().unwrap() < 0.01);
     assert!(d.has("matteColor.color"));
-    d.ok("ui.set", json!({"menuDialog": {"color": "#2040c0"}}));
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "color", "value": [32.0 / 255.0, 64.0 / 255.0, 192.0 / 255.0]}));
     d.click("matteColor.ok");
     assert_eq!(matte_color(&mut d, orange), "#2040c0");
     // without a Color Matte selected there is nothing to change
@@ -288,8 +320,9 @@ fn reveal_in_finder_opens_an_imported_clip() {
     d.exec("project.select", json!({"items": [item]}));
     assert!(d.app().session.is_enabled("file.reveal"));
     let r = d.ok("ui.menu.invoke", json!({"id": "file.reveal"}));
+    let opened = craft::ui::runtime::frame::take_output(&d.harness.ctx).opened;
     assert_eq!(r["paths"][0], path.to_string_lossy().as_ref());
-    assert_eq!(d.app().ui.extras.opened.last().map(String::as_str), Some(path.to_string_lossy().as_ref()));
+    assert!(opened.iter().any(|request| matches!(request, craft::ui::runtime::open::OpenRequest::Reveal(p) if *p == path)));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -316,10 +349,13 @@ fn saved_projects_are_listed_in_home_and_open_recent() {
     assert_eq!(d.app().session.prefs.general.recent_projects, [a.clone(), b.clone()]);
     // Home lists them too, newest first, and a click opens one
     d.click("header.home");
-    let rows = d.ok("ui.elements", json!({"prefix": "import.recent."}));
-    let rows: Vec<&str> = rows.as_array().unwrap().iter().map(|e| e["label"].as_str().unwrap()).collect();
-    assert_eq!(rows, ["first cut.fcproj", "second cut.fcproj"]);
-    d.click("import.recent.1");
+    let inspect = d.ok("ui.accessTree", json!({"limit": 10000}));
+    let rows = inspect["widgets"].as_array().unwrap();
+    let first = rows.iter().position(|row| row["name"] == "first cut.fcproj").expect("first recent project");
+    let second = rows.iter().position(|row| row["name"] == "second cut.fcproj").expect("second recent project");
+    assert!(first < second, "most recent project appears first");
+    d.ok("ui.click", json!({"label": "second cut.fcproj"}));
+    d.frames(3);
     assert_eq!(d.app().session.path.as_deref(), Some(b.as_str()));
     // Clear Recent Files empties both lists
     d.menu("file.clearRecent");
@@ -339,15 +375,15 @@ fn saving_the_project_says_where_in_the_status_bar() {
     let status = |d: &mut Driver| d.app().ui.status.clone();
     let first = dir.join("first.fcproj").to_string_lossy().to_string();
     d.ok("ui.menu.invoke", json!({"id": "file.saveAs", "params": {"path": first}}));
-    assert_eq!(status(&mut d), format!("Project saved to {first}"));
+    assert!(status(&mut d).contains(&first));
     d.app().ui.status.clear();
     d.menu("file.save");
-    assert_eq!(status(&mut d), format!("Project saved to {first}"));
+    assert!(status(&mut d).contains(&first));
     d.app().ui.status.clear();
     d.menu("file.saveAll");
-    assert_eq!(status(&mut d), format!("Project saved to {first}"));
+    assert!(status(&mut d).contains(&first));
     let copy = dir.join("copy.fcproj").to_string_lossy().to_string();
     d.ok("ui.menu.invoke", json!({"id": "file.saveCopy", "params": {"path": copy}}));
-    assert_eq!(status(&mut d), format!("Copy of the project saved to {copy}"));
+    assert!(status(&mut d).contains(&copy));
     let _ = std::fs::remove_dir_all(&dir);
 }

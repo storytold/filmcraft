@@ -11,6 +11,10 @@ driver! {
 }
 
 impl Driver {
+    fn dialogs(&mut self) -> serde_json::Value {
+        self.ok("ui.inspect", json!({}))["dialogs"].clone()
+    }
+
     fn new() -> Self {
         Self::open(demo_session(), builder().with_step_dt(1.0 / 60.0))
     }
@@ -36,10 +40,10 @@ fn nest_asks_for_a_name_and_numbers_the_default() {
     let a = d.v1(0);
     d.exec("timeline.select", json!({"clips": [a.id.0]}));
     assert_eq!(d.menu("clip.nest")["dialog"], "nest");
-    assert_eq!(d.app().ui.clip_dialog.as_ref().unwrap().params["name"], "Nested Sequence 01");
+    assert_eq!(d.dialogs().as_array().unwrap().iter().find(|dialog| dialog["key"] == "nest").unwrap()["fields"]["name"], "Nested Sequence 01");
     assert!(d.has("nest.name") && d.has("nest.cancel"));
     d.click("nest.ok");
-    assert!(d.app().ui.clip_dialog.is_none(), "closed on OK");
+    assert!(!d.dialogs().as_array().unwrap().iter().any(|dialog| dialog["key"] == "nest"), "closed on OK");
     assert!(d.sequences().iter().any(|s| s.1 == "Nested Sequence 01"));
     // like Premiere, nesting stays in the sequence being edited
     assert_eq!(d.app().session.state.active_sequence, Some(main));
@@ -47,7 +51,7 @@ fn nest_asks_for_a_name_and_numbers_the_default() {
     let b = d.v1(1);
     d.exec("timeline.select", json!({"clips": [b.id.0]}));
     d.menu("clip.nest");
-    assert_eq!(d.app().ui.clip_dialog.as_ref().unwrap().params["name"], "Nested Sequence 02");
+    assert_eq!(d.dialogs().as_array().unwrap().iter().find(|dialog| dialog["key"] == "nest").unwrap()["fields"]["name"], "Nested Sequence 02");
     d.click("nest.cancel");
     assert!(!d.sequences().iter().any(|s| s.1 == "Nested Sequence 02"));
     // without a name the command still picks an unused one
@@ -66,7 +70,7 @@ fn clip_context_menu_offers_nest_and_make_subsequence() {
         assert!(d.has(&format!("timeline.clipMenu.{id}")), "{id}");
     }
     d.click("timeline.clipMenu.clip.nest");
-    assert_eq!(d.app().ui.clip_dialog.as_ref().map(|c| c.command.clone()).as_deref(), Some("clip.nest"), "Nest… asks for the name");
+    assert!(d.dialogs().as_array().unwrap().iter().any(|dialog| dialog["key"] == "nest"), "Nest… asks for the name");
     d.click("nest.cancel");
     let before = d.sequences().len();
     d.ok("ui.click", json!({"id": format!("timeline.clip.{}", a.id.0), "button": "right"}));
