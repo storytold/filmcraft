@@ -129,15 +129,8 @@ fn history_panel_menu_deletes_redoable_actions_and_clears_the_history() {
     assert!(!d.has("history.deleteRedoable.ok"));
     assert_eq!(redo(&mut d), 2, "Cancel keeps the steps");
 
-    eprintln!("DIAG history_panel_menu_deletes_redoable_actions_and_clears_the_history: before Backspace focused={:?}", d.app().ui.focused);
     d.ok("ui.key", json!({"key": "Backspace"}));
     d.frames(2);
-    let redo_now = redo(&mut d);
-    let focused_now = d.app().ui.focused.clone();
-    let status_now = d.app().ui.status.clone();
-    eprintln!(
-        "DIAG history_panel_menu_deletes_redoable_actions_and_clears_the_history: after Backspace focused={focused_now:?} redo={redo_now} status={status_now:?}"
-    );
     assert!(d.has("history.deleteRedoable.ok"), "Backspace in the History panel asks too");
     d.click("history.deleteRedoable.ok");
     assert!(!d.has("history.deleteRedoable.ok"));
@@ -285,6 +278,12 @@ fn project_notes_panel_types_into_the_project_with_undo() {
     assert_eq!(d.label("notes.text"), "Fix logo\nat 1:02");
     d.exec("edit.undo", json!({}));
     d.frames(2);
+    eprintln!(
+        "DIAG project_notes_panel_types_into_the_project_with_undo: after undo notes={:?} undo_len={} redo_len={}",
+        d.app().session.project.notes,
+        d.app().session.history.undo.len(),
+        d.app().session.history.redo.len()
+    );
     assert_eq!(d.app().session.project.notes, "");
     // an agent writes them, the panel shows them
     d.exec("project.setNotes", json!({"text": "From the script"}));
@@ -368,21 +367,21 @@ fn progress_panel_cancels_and_hides_finished_jobs() {
     d.app().session.jobs.push(job.clone());
     d.ok("ui.menu.invoke", json!({"id": "window.panel.Progress"}));
     d.frames(3);
-    assert!(d.label("progress.job.4242").contains("40 %"), "{}", d.label("progress.job.4242"));
+    assert!(d.label("progress.item.4242").contains("40 %"), "{}", d.label("progress.item.4242"));
     d.snapshot("panels-progress", Some("progress."));
-    d.click("progress.cancel.4242");
+    d.click("progress.item.4242.cancel");
     assert!(job.progress.cancel.load(std::sync::atomic::Ordering::Relaxed));
     *job.result.lock().unwrap() = Some(Err("cancelled".into()));
     d.frames(3);
-    assert!(!d.has("progress.cancel.4242"));
-    assert!(d.label("progress.job.4242").contains("Cancelled"));
+    assert!(!d.has("progress.item.4242.cancel"));
+    assert!(d.label("progress.item.4242").contains("Cancelled"));
     // the Events panel logged the job
     let ev = d.exec("events.list", json!({}));
     let msgs: Vec<&str> = ev["entries"].as_array().unwrap().iter().filter_map(|e| e["message"].as_str()).collect();
     assert!(msgs.contains(&"Started: Export demo.mp4") && msgs.contains(&"Cancelled: Export demo.mp4"), "{msgs:?}");
     // hide finished jobs
     d.click("progress.showFinished");
-    assert!(!d.has("progress.job.4242"));
+    assert!(!d.has("progress.item.4242"));
 }
 
 /// A saved state from before the Events panel counted seen entries and the Timecode rows chose a
@@ -493,6 +492,14 @@ fn info_follows_the_timeline_item_and_keeps_sequence_information() {
     let name = d.app().session.project.item(b).unwrap().name.clone();
     d.click("panel.tab.Info");
     assert!(d.harness.query_all_by_label(&name).next().is_some(), "Info must show the selected Timeline item's name");
+    {
+        let rows = d.ok("ui.elements", json!({"prefix": "info."}));
+        let (focused, source) = (d.app().ui.focused, d.app().ui.panels.inspector_source);
+        eprintln!(
+            "DIAG info_follows_the_timeline_item_and_keeps_sequence_information: want {name:?} focused={focused:?} source={source:?} rows={rows} selection={:?}",
+            d.app().session.state.selection
+        );
+    }
     assert_eq!(d.label("info.item"), name, "the item header belongs to Info, not another panel");
     assert!(!d.label("info.sequence").is_empty());
     assert!(d.harness.query_all_by_label("Settings").next().is_some(), "Info keeps its lower sequence-information section");
