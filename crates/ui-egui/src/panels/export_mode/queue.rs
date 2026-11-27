@@ -19,11 +19,12 @@ impl ItemSource<u8> for Destination {}
 pub(super) fn queue_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     Text::new(tl!("Destinations")).show(ui);
     let mut selected = Selection::single(0u8);
-    List::new(tl!("Destinations")).natural_height(true).select(SelectMode::Single).selection(Bind::bound(&mut selected)).automation_key("export.destination").show_items(
-        ui,
-        &Destination,
-        &mut |_, _| ListRow::new(tl!("Media File")).automation_key("export.destination.mediaFile"),
-    );
+    List::new(tl!("Destinations"))
+        .natural_height(true)
+        .select(SelectMode::Single)
+        .selection(Bind::bound(&mut selected))
+        .automation_key("export.destination")
+        .show_items(ui, &Destination, &mut |_, _| ListRow::new(tl!("Media File")).automation_key("export.destination.mediaFile"));
 
     let values: Vec<Value> = app.session.execute("export.queue.list", json!({})).ok().and_then(|v| v["items"].as_array().cloned()).unwrap_or_default();
     let now = app.now();

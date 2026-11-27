@@ -349,7 +349,6 @@ fn raw_escape_id() -> Id {
     Id::unique("filmcraft-raw-escape")
 }
 
-
 /// Last in `raw_input_hook`: records whether the frame's raw input carries an Escape press, before the runtime's key
 /// stage routes it, for [`escape_arrived`]. An Escape over a press the runtime counts as captured (one that went down
 /// in a dock group) cancels that press and reaches neither egui's input nor the window's intents, but the app's own

@@ -203,7 +203,10 @@ fn save_view(app: &mut FilmcraftApp, which: Which, ctx: &StripCtx, width: f32, v
             last.set(now);
         });
         if changed.get() {
-            eprintln!("DIAG time_zoom_bar_zooms_and_scrolls_the_monitor_ruler: width {width} pps {} start {:?} fitted {fitted} span {span}", view.points_per_second, view.start);
+            eprintln!(
+                "DIAG time_zoom_bar_zooms_and_scrolls_the_monitor_ruler: width {width} pps {} start {:?} fitted {fitted} span {span}",
+                view.points_per_second, view.start
+            );
         }
     }
     if fitted || span <= 0.0 || !view.points_per_second.is_finite() || view.points_per_second <= 0.0 {

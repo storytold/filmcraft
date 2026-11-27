@@ -150,7 +150,10 @@ fn command_forms_open_from_their_menu_and_send_the_cleaned_command() {
                 d.menu(menu);
                 assert!(d.dialog_open(key));
                 // a timecode typed under Source Timecode is left out once the hold is on the playhead
-                d.ok("ui.dialog.set", json!({"dialog": "top", "fields": [{"field": "enabled", "value": true}, {"field": "holdOn", "value": "sourceTimecode"}]}));
+                d.ok(
+                    "ui.dialog.set",
+                    json!({"dialog": "top", "fields": [{"field": "enabled", "value": true}, {"field": "holdOn", "value": "sourceTimecode"}]}),
+                );
                 d.frames(2);
                 d.ok("ui.dialog.set", json!({"dialog": "top", "field": "timecode", "value": "invalid"}));
                 d.ok("ui.dialog.set", json!({"dialog": "top", "fields": [{"field": "holdOn", "value": "playhead"}, {"field": "holdFilters", "value": true}]}));
