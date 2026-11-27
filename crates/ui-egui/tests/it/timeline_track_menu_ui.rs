@@ -18,7 +18,7 @@ fn counts(d: &Driver) -> (usize, usize) {
 
 /// Whether the dialog `name` is open, as `ui.inspect` lists the open dialogs.
 fn dialog_open(d: &mut Driver, name: &str) -> bool {
-    d.ok("ui.inspect", json!({}))["dialogs"].as_array().is_some_and(|dialogs| dialogs.iter().any(|dialog| *dialog == name || dialog["name"] == name))
+    d.ok("ui.inspect", json!({}))["dialogs"].as_array().is_some_and(|dialogs| dialogs.iter().any(|dialog| dialog["key"] == name))
 }
 
 /// A point on track `label`'s header, clear of its buttons: just left of the first one.

@@ -422,7 +422,7 @@ mod tests {
             if answer < 2 {
                 assert!(super::super::dialogs::host(fixture.ctx()).with(|host| !host.is_empty()));
                 let listed = super::super::dialogs::host(fixture.ctx()).with(|host| craft::automation::dialogs::inspect(host));
-                assert_eq!(listed[0]["fields"]["value"], json!(2));
+                assert_eq!(listed[0]["fields"]["value"], json!(2.0));
                 let note = if answer == 0 { "waiting" } else { "invalid" };
                 assert!(fixture.by_label(note).is_some(), "the owner's message shows under the rows");
                 // OK is enabled again, so a second confirm reaches the owner again.

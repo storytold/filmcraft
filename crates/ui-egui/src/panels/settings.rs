@@ -455,6 +455,7 @@ impl<'a> SettingsModel<'a> {
             .built_in(|key: &String| settings::is_builtin_label_preset(key))
             .files(&files)
             .style(NamedPresetStyle::Icons)
+            .automation_key("settings.labelPresets")
             .show(ui)
             .events;
         let mut changed = false;
@@ -801,7 +802,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut Ui) -> bool {
     let mut state = std::mem::take(&mut draft.window);
     state.selected = draft.page.clone();
     let mut model = SettingsModel::new(app, ui.ctx().clone(), draft);
-    let output = PreferencesWindow::new(Bind::bound(&mut state)).embedded().help(help_url()).show(ui, &mut model);
+    let output = PreferencesWindow::new(Bind::bound(&mut state)).embedded().help(help_url()).automation_key("settings").show(ui, &mut model);
     let (closed, page, pick) = (output.closed.is_some(), output.page, output.pick_color);
     let mut draft = model.draft;
     draft.window = state;

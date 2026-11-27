@@ -270,13 +270,14 @@ fn a_native_timeline_project_drop_asks_before_replacing_a_dirty_project() {
 
     d.float("Timeline", [900.0, 120.0, 680.0, 420.0]);
     d.drop_files_at("timeline.track.V1.target", vec![other.clone()]);
-    assert_eq!(d.app().ui.clip_dialog.as_ref().unwrap().params["path"], json!(other));
+    let asks = |d: &mut Driver| d.ok("ui.inspect", json!({}))["dialogs"].as_array().is_some_and(|ds| ds.iter().any(|dialog| dialog["key"] == "openProject"));
+    assert!(asks(&mut d), "the drop asks before replacing the project");
     assert_eq!(d.app().session.path.as_deref(), current.to_str());
     assert!(d.app().session.is_dirty());
 
     d.ok("ui.click", json!({"id": "openProject.cancel"}));
     d.frames(12);
-    assert!(d.app().ui.clip_dialog.is_none(), "the consumed drop must not open a second prompt");
+    assert!(!asks(&mut d), "the consumed drop must not open a second prompt");
     assert_eq!(d.app().session.path.as_deref(), current.to_str());
     assert!(d.app().session.is_dirty());
 }

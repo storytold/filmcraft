@@ -37,6 +37,8 @@ const NAME: ColumnKey = ColumnKey::new("name");
 const FILE_NAME: ColumnKey = ColumnKey::new("fileName");
 const FILE_PATH: ColumnKey = ColumnKey::new("filePath");
 const STATUS: ColumnKey = ColumnKey::new("status");
+/// Rows the missing-media table and the candidate list show before they scroll.
+const LIST_ROWS: u16 = 6;
 
 /// What the dialog asks the app to do. The dialog never calls the engine: [`poll`] takes the action.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -284,6 +286,7 @@ impl LinkMediaDialog {
         Table::<u64>::new(tl!("Missing media"), columns)
             .id_salt((KEY, "rows"))
             .select(SelectMode::Single)
+            .max_rows(LIST_ROWS)
             .selection(Bind::bound(&mut selection))
             .sizing(Sizing::FillWidth)
             .show_items(ui, &order, &mut |_, icx| {
@@ -358,6 +361,7 @@ impl LinkMediaDialog {
                     .select(SelectMode::Single)
                     .selection(Bind::bound(&mut selection))
                     .sizing(Sizing::Content)
+                    .max_rows(LIST_ROWS)
                     .show_items(ui, &keyed(&positions, |at: &usize| *at), &mut |_, icx| candidate_row(&candidates[icx.at], icx.at));
                 self.candidate = selection.lead.or(self.candidate);
             }
