@@ -1,11 +1,23 @@
 //! The time strip and the waveform under a monitor.
 
-#![allow(dead_code)] // P3(monitors-w12): mn.A8, no reader yet
-
+use craft::timeline::{
+    FollowMode, TimeView,
+    ui::{DragEvent, MarkerEdit, MarkerStrip, RangeGrab, RulerLook, TimelineRuler, TimelineView, WaveData, WaveformStrip},
+};
+use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
+use craft::ui::layout_components::Stack;
+use filmcraft_engine::{
+    clip_ops::source_view,
+    source_monitor::{RangeEdge, adjust_range},
+};
 use filmcraft_time::{FrameRate, Tick};
+use serde_json::json;
 
 use crate::FilmcraftApp;
-use crate::panels::monitor::Which;
+use crate::panels::{
+    monitor::{self, Which},
+    monitor_view, source_drag,
+};
 
 /// Ticks in one sample at 48 kHz.
 pub(crate) const TICKS_PER_SAMPLE_48K: f64 = filmcraft_time::TICKS_PER_SECOND as f64 / 48_000.0;
@@ -31,12 +43,237 @@ pub(crate) struct StripCtx {
 
 /// The time strip of `which`.
 pub(crate) fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx: &StripCtx) {
-    let _ = (app, ui, which, ctx);
-    todo!("mn.A8")
+    let item = if which == Which::Source { app.session.state.source_item } else { app.session.state.active_sequence };
+    if monitor::runtime(app, which).range.is_some_and(|d| Some(d.item) != item.map(|i| i.0) || d.revision != app.session.revision) {
+        monitor::runtime_mut(app, which).range = None;
+    }
+    let owner = super::marker_properties::Owner::current(app, which == Which::Source);
+    let markers = owner.and_then(|o| o.details(app)).map(|(_, _, _, m)| m).unwrap_or_default();
+    let shown: Vec<_> = markers
+        .iter()
+        .map(|m| craft::timeline::Marker {
+            id: craft::timeline::MarkerId(m.id.0),
+            start: m.start,
+            duration: m.duration,
+            name: m.name.clone(),
+            comment: m.comment.clone(),
+            color: super::labels::marker_color(m.color),
+            custom: m.custom_color.map(|c| c.0),
+        })
+        .collect();
+    let prefix = monitor_view::prefix(which);
+    let width = ui.available_width().max(1.0);
+    let (mut time_view, mut fitted) = time_view(app, which, ctx, width);
+    let mut playhead = ctx.time;
+    let follow = match app.session.prefs.timeline.auto_scroll.as_str() {
+        "noScroll" => FollowMode::None,
+        "smoothScroll" => FollowMode::Center,
+        _ => FollowMode::Page,
+    };
+    let playing = if which == Which::Source { app.source_playback.clock.playing } else { app.playback.playing };
+    let draft = monitor::runtime(app, which).range;
+    let marks = draft.map(|d| (Some(d.preview.start), Some(d.preview.end() - ctx.rate.frame_duration()))).unwrap_or_else(|| {
+        if which == Which::Source {
+            (Some(ctx.mark_in.unwrap_or(ctx.origin)), Some(ctx.mark_out.unwrap_or(ctx.end - ctx.rate.frame_duration())))
+        } else {
+            (ctx.mark_in, ctx.mark_out)
+        }
+    });
+    let mut marker_output = None;
+    let mut ruler_output = None;
+    TimelineView::new(tl!("Time"), Bind::bound(&mut time_view), ctx.format, ctx.end)
+        .strip()
+        .bar()
+        .fitted(Bind::bound(&mut fitted))
+        .fit_range(ctx.origin, ctx.end)
+        .follow(follow, playing, ctx.time)
+        .bar_keys(format!("{prefix}.zoomBar"), format!("{prefix}.zoomBar.track"))
+        .show(ui, |ui, _| {
+            Stack::new().fill_width().show(ui, |ui, _| {
+                marker_output = Some(MarkerStrip::new(tl!("Markers"), &shown).automation_key(prefix).show(ui));
+                ruler_output = Some(
+                    TimelineRuler::new(tl!("Time ruler"), Bind::bound(&mut playhead))
+                        .look(RulerLook::Monitor)
+                        .in_out(marks)
+                        .automation_key(format!("{prefix}.scrubBar"))
+                        .playhead_key(format!("{prefix}.playhead"))
+                        .range_keys(format!("{prefix}.range.in"), format!("{prefix}.range.out"), format!("{prefix}.range.body"))
+                        .show(ui),
+                );
+            });
+        });
+    save_view(app, which, ctx, width, time_view, fitted);
+    if let Some(output) = ruler_output {
+        // The ruler emits press proposals in its update; each pass sees only its own events.
+        if !output.playhead.events.is_empty() {
+            if which == Which::Source {
+                app.stop_source();
+            } else {
+                app.stop_for_scrub();
+            }
+            let command = if which == Which::Source { "source.setPlayhead" } else { "playhead.set" };
+            if let Err(e) = app.session.execute(command, json!({"time":ctx.rate.snap(playhead).0})) {
+                app.ui.status = e.to_string();
+            }
+        }
+        if let Some(event) = output.in_out {
+            range_event(app, which, ctx, item, event);
+        }
+    }
+    if let (Some(output), Some(owner)) = (marker_output, owner) {
+        for edit in output.edits {
+            if let MarkerEdit::Open(id) = edit
+                && let Some(marker) = markers.iter().find(|m| m.id.0 == id.0)
+            {
+                super::marker_properties::open_owned(app, ui.ctx(), marker, owner);
+            }
+        }
+        if let Some(marker) = output.context.and_then(|id| markers.iter().find(|m| m.id.0 == id.0)) {
+            let nodes = super::marker_menu::owned_nodes(app, marker, owner, "monitor.markerMenu");
+            craft::ui::menu::Menu::context(tl!("Marker menu"), &output.response).show(ui, |ui, _| craft::menu::context::rows(ui, &nodes));
+        }
+    }
 }
 
 /// The waveform of `which`.
 pub(crate) fn waveform(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx: &StripCtx) {
-    let _ = (app, ui, which, ctx);
-    todo!("mn.A8")
+    let item = if which == Which::Source { app.session.state.source_item } else { app.session.state.active_sequence };
+    let peaks = item.and_then(|item| super::timeline::request_peaks(app, item, 0));
+    let data = match peaks.as_deref().filter(|_| which != Which::Source || !app.holds.source_waveform_pending) {
+        None => {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+            WaveData::Pending
+        }
+        Some(pairs) if pairs.is_empty() => WaveData::Silent,
+        Some(pairs) => WaveData::buckets(pairs, 256.0 * TICKS_PER_SAMPLE_48K / filmcraft_time::TICKS_PER_SECOND as f64, ctx.origin),
+    };
+    let (mut view, _) = time_view(app, which, ctx, ui.available_width().max(1.0));
+    let mut playhead = ctx.time;
+    let source = if which == Which::Source { source_drag::payload(app, true, true) } else { None };
+    let drag = source.map(|source| {
+        let drag = crate::drag::DragPayload::Source(source);
+        let preview = drag.preview(app);
+        (drag, preview)
+    });
+    let output = TimelineView::new(tl!("Time"), Bind::bound(&mut view), ctx.format, ctx.end).strip().show(ui, |ui, _| {
+        let mut wave = WaveformStrip::new(tl!("Waveform"), data)
+            .in_out((ctx.mark_in, ctx.mark_out))
+            .playhead(Bind::bound(&mut playhead))
+            .automation_key(format!("{}.waveform", monitor_view::prefix(which)));
+        if let Some((payload, preview)) = &drag {
+            wave = wave.drag_source(payload.clone(), preview.clone());
+        }
+        wave.show(ui)
+    });
+    if let Some(output) = output.inner {
+        if output.response.drag_started() && which == Which::Source {
+            app.stop_source();
+        }
+        if !output.playhead.events.is_empty() {
+            if which == Which::Source {
+                app.stop_source();
+            } else {
+                app.stop_for_scrub();
+            }
+            let command = if which == Which::Source { "source.setPlayhead" } else { "playhead.set" };
+            if let Err(e) = app.session.execute(command, json!({"time":ctx.rate.snap(playhead).0})) {
+                app.ui.status = e.to_string();
+            }
+        }
+    }
+}
+
+fn time_view(app: &FilmcraftApp, which: Which, ctx: &StripCtx, width: f32) -> (TimeView, bool) {
+    let zoom = monitor_view::view(app, which).time_zoom;
+    let [a, b] = zoom.filter(|[a, b]| a.is_finite() && b.is_finite() && a < b).map(|[a, b]| [a.clamp(0.0, 1.0), b.clamp(0.0, 1.0)]).unwrap_or([0.0, 1.0]);
+    let span = (ctx.end - ctx.origin).seconds().max(0.000_001);
+    let start = ctx.origin + Tick::from_seconds_f64(a * span);
+    (TimeView::new(start, f64::from(width) / ((b - a).max(0.000_001) * span)), zoom.is_none())
+}
+
+fn save_view(app: &mut FilmcraftApp, which: Which, ctx: &StripCtx, width: f32, view: TimeView, fitted: bool) {
+    let span = (ctx.end - ctx.origin).seconds();
+    if fitted || span <= 0.0 || !view.points_per_second.is_finite() || view.points_per_second <= 0.0 {
+        monitor_view::view_mut(app, which).time_zoom = None;
+    } else {
+        let a = ((view.start - ctx.origin).seconds() / span).clamp(0.0, 1.0);
+        let b = (a + f64::from(width) / view.points_per_second / span).clamp(a, 1.0);
+        monitor_view::view_mut(app, which).time_zoom = Some([a, b]);
+    }
+}
+
+fn range_event(
+    app: &mut FilmcraftApp,
+    which: Which,
+    ctx: &StripCtx,
+    item: Option<filmcraft_project::ItemId>,
+    event: DragEvent<craft::timeline::ui::InOutDrag>,
+) {
+    let Some(item) = item else {
+        monitor::runtime_mut(app, which).range = None;
+        return;
+    };
+    let Some(view) = source_view(&app.session, item) else {
+        monitor::runtime_mut(app, which).range = None;
+        return;
+    };
+    let bounds = filmcraft_time::TimeRange::from_bounds(view.start, view.end);
+    let original = view.selected_range();
+    let enabled = view.subclip.is_none() && view.start.0 >= 0 && view.end > view.start;
+    let commit = matches!(&event, DragEvent::Commit(_));
+    if let DragEvent::Begin(value) = &event {
+        if !enabled {
+            return;
+        }
+        if which == Which::Source {
+            app.stop_source();
+        } else {
+            app.stop();
+        }
+        app.ui.focused = if which == Which::Source { crate::dock::PanelKind::Source } else { crate::dock::PanelKind::Program };
+        monitor::runtime_mut(app, which).range =
+            Some(crate::state::RangeDraft { item: item.0, grab: value.grab, original, preview: original, revision: app.session.revision });
+    }
+    match event {
+        DragEvent::Begin(value) | DragEvent::Update(value) | DragEvent::Commit(value) => {
+            let Some(mut draft) = monitor::runtime(app, which).range else { return };
+            let (edge, delta) = match draft.grab {
+                RangeGrab::Start => (RangeEdge::In, value.range.start - draft.original.start),
+                RangeGrab::End => (RangeEdge::Out, value.range.end() - draft.original.end()),
+                RangeGrab::Move => (RangeEdge::Move, value.range.start - draft.original.start),
+                _ => {
+                    monitor::runtime_mut(app, which).range = None;
+                    return;
+                }
+            };
+            match adjust_range(bounds, draft.original, ctx.rate, edge, delta) {
+                Ok(preview) => draft.preview = preview,
+                Err(error) => {
+                    app.ui.status = error.to_string();
+                    monitor::runtime_mut(app, which).range = None;
+                    return;
+                }
+            }
+            if commit {
+                monitor::runtime_mut(app, which).range = None;
+                // The ruler starts a drag only after slop; unchanged releases make no edit.
+                if draft.preview != draft.original {
+                    let mut params = json!({"item":item.0});
+                    if edge != RangeEdge::Out {
+                        params["in"] = json!(draft.preview.start.0);
+                    }
+                    if edge != RangeEdge::In {
+                        params["out"] = json!(draft.preview.end().0.saturating_sub(ctx.rate.frame_duration().0).max(view.start.0));
+                    }
+                    if let Err(error) = app.session.execute("project.setMarks", params) {
+                        app.ui.status = error.to_string();
+                    }
+                }
+            } else {
+                monitor::runtime_mut(app, which).range = Some(draft);
+            }
+        }
+        DragEvent::Cancel => monitor::runtime_mut(app, which).range = None,
+        _ => {}
+    }
 }
