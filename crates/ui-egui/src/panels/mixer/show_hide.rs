@@ -1,38 +1,80 @@
 //! The Show/Hide Tracks dialog of the Audio Track Mixer.
 
-#![allow(dead_code)] // P3(audio-w7): au.A27, no reader yet
-
-use craft_ui::dialog::{DialogId, DialogResult, DialogStack, StackDialog};
-use serde_json::Value;
+use craft::ui::choice::Checkbox;
+use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
+use craft::ui::dialog::{Dialog, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
+use craft::ui::sections::{DialogRole, FooterButton};
+use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
 
-/// The dialog (key `mixer.showHide`); its result is the hidden strips' labels.
-pub(crate) struct ShowHideTracksDialog {}
+/// A snapshot of the mixer tracks and their live visibility choices.
+pub(crate) struct ShowHideTracksDialog {
+    rows: Vec<(u64, String, String)>,
+    hidden: Vec<u64>,
+}
 
 impl StackDialog for ShowHideTracksDialog {
-    type Result = Vec<String>;
+    type Result = Vec<u64>;
 
     fn id(&self) -> DialogId {
-        todo!("au.A27")
+        dialog_id("mixer.showHide")
     }
 
-    fn show(&mut self, ui: &mut egui::Ui, stack: &DialogStack) -> Option<DialogResult<Self::Result>> {
-        let _ = (ui, stack);
-        todo!("au.A27")
+    fn show(&mut self, ui: &mut egui::Ui, _: &DialogStack) -> Option<DialogResult<Self::Result>> {
+        let shown = Dialog::new("Show/Hide Tracks")
+            .automation_key("mixer.showHide")
+            .buttons([FooterButton::new("Show All", DialogRole::Other).key("all").stays_open(true), FooterButton::new("OK", DialogRole::Accept).key("ok")])
+            .show(ui, |ui, _| {
+                for (id, label, name) in &self.rows {
+                    let mut visible = !self.hidden.contains(id);
+                    Checkbox::new(Bind::bound(&mut visible)).label(format!("{label}  {name}")).automation_key(format!("mixer.showHide.{label}")).show(ui);
+                    if visible {
+                        self.hidden.retain(|hidden| hidden != id);
+                    } else if !self.hidden.contains(id) {
+                        self.hidden.push(*id);
+                    }
+                }
+            });
+        if shown.output.picked == Some(0) {
+            self.hidden.clear();
+        }
+        shown.output.result(|| self.hidden.clone())
     }
 }
 
-/// Show the mixer and open the dialog unless it is open; answers `{"dialog": "showHideTracks"}`.
-// owed by audio-w7: au.A27 (the pilot app batch reaches it; audio-w7 writes the behaviour)
+/// Shows the mixer and opens its track visibility dialog.
 pub(crate) fn open(app: &mut FilmcraftApp, ctx: &egui::Context) -> Value {
-    let _ = (app, ctx);
-    // No dialog opens, so the reply names none.
-    Value::Null
+    app.show_panel(crate::dock::PanelKind::AudioTrackMixer);
+    let host = super::super::dialogs::host(ctx);
+    let id = dialog_id("mixer.showHide");
+    if host.with(|h| h.get_by_id::<ShowHideTracksDialog>(id).is_none()) {
+        let rows = app
+            .session
+            .active_sequence()
+            .map(|seq| {
+                seq.audio_tracks
+                    .iter()
+                    .chain(&seq.submix_tracks)
+                    .map(|track| (track.id.0, filmcraft_engine::mixer::strip_label(seq, track.id), track.name.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        host.with(|h| h.open(ShowHideTracksDialog { rows, hidden: app.ui.mixer_hidden.clone() }));
+    }
+    json!({"dialog": "showHideTracks"})
 }
 
-/// Every frame: write each reported hidden list to `app.ui.mixer_hidden`.
+/// Applies the dialog's live visibility choices and its final answer.
 pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
-    let _ = (app, ctx);
-    todo!("au.A27")
+    let host = super::super::dialogs::host(ctx);
+    let id = dialog_id("mixer.showHide");
+    let live = host.with(|h| h.get_by_id::<ShowHideTracksDialog>(id).map(|dialog| dialog.hidden.clone()));
+    if let Some(hidden) = live {
+        if app.ui.mixer_hidden != hidden {
+            app.ui.mixer_hidden = hidden;
+        }
+    } else if let Some(DialogResult::Ok(hidden)) = host.with(|h| h.take_by_id::<ShowHideTracksDialog>(id)) {
+        app.ui.mixer_hidden = hidden;
+    }
 }

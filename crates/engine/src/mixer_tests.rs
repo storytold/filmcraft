@@ -431,6 +431,35 @@ fn clip_level_kfs(s: &Session, clip: filmcraft_project::ClipId) -> usize {
     c.effect("volume").unwrap().param("level").unwrap().keyframes.len()
 }
 
+/// Typed Clip Mixer values (no `merge`) are each their own undo step, while the updates of one drag
+/// under a merge key are one step and `begin` starts the next drag's step.
+#[test]
+fn clip_mixer_set_merges_only_under_a_merge_key() {
+    let mut s = demo();
+    let (clip, t0, _) = a1_clip(&s);
+    let set = |s: &mut Session, value: f64, extra: Value| {
+        let mut p = json!({"clip": clip.0, "effect": "volume", "param": "level", "value": value, "time": t0.0});
+        if let (Value::Object(p), Value::Object(extra)) = (&mut p, extra) {
+            p.extend(extra);
+        }
+        s.execute("clipMixer.set", p).unwrap();
+    };
+    let base = s.history.undo.len();
+    set(&mut s, -3.0, json!({}));
+    set(&mut s, -4.0, json!({}));
+    assert_eq!(s.history.undo.len(), base + 2, "two typed values, two steps");
+
+    let typed = s.history.undo.len();
+    let key = format!("clipMixer:{}:volume:level", clip.0);
+    set(&mut s, -5.0, json!({"merge": key, "begin": true}));
+    set(&mut s, -6.0, json!({"merge": key, "begin": false}));
+    set(&mut s, -7.0, json!({"merge": key, "begin": false}));
+    assert_eq!(s.history.undo.len(), typed + 1, "one drag, one step");
+    set(&mut s, -8.0, json!({"merge": key, "begin": true}));
+    assert_eq!(s.history.undo.len(), typed + 2, "the next drag begins its own step");
+    assert!((clip_level(&s, clip, t0) + 8.0).abs() < 1e-6);
+}
+
 #[test]
 fn clip_mixer_touch_writes_clip_keyframes_and_ramps_back() {
     let mut s = demo();
