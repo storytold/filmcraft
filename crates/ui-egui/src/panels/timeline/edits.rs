@@ -21,6 +21,11 @@ use crate::state::Tool;
 /// Applies the edits of one pass, in the order the user made them.
 pub(crate) fn apply(app: &mut FilmcraftApp, ctx: &egui::Context, edits: Vec<TimelineEdit>) {
     app.tl.preview = app.tl.preview.next(app, &edits);
+    // The lanes drew this pass before their gesture edits arrived: the clips follow the pointer from the framework's own
+    // gesture, the transitions from the preview just folded. The pass runs again, with no gesture edits, to draw them together.
+    if edits.iter().any(|edit| matches!(edit, TimelineEdit::Clip(_) | TimelineEdit::Line { .. })) {
+        ctx.request_discard("the timeline preview follows the gesture");
+    }
     for edit in &edits {
         apply_one(app, ctx, edit);
     }
@@ -464,8 +469,14 @@ fn line(app: &mut FilmcraftApp, owner: LineOwner, event: &EditEvent<ValueLineEdi
         }
         _ => return,
     };
-    // carried: `ValueLineEdit: Serialize` (a framework row carried to the next framework batch), which `value_edit::run` (sh.A6) needs: the line's command does not run until it lands
-    let _ = (command, params, key);
+    // A key of its own for each gesture: the first update starts a new undo step instead of joining the one before.
+    let key = event.id().map_or(key.clone(), |id| format!("{key}:{id:?}"));
+    if let Err(error) = crate::value_edit::run(app, event, command, params, &key) {
+        app.ui.status = error;
+    }
+    if std::thread::current().name().is_some_and(|n| n.ends_with("dragging_the_volume_line_changes_the_level")) {
+        eprintln!("DIAG dragging_the_volume_line_changes_the_level: line edit ran {command} key {key}");
+    }
 }
 
 /// `base` with the fields of `more` added.
