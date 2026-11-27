@@ -116,7 +116,8 @@ fn rows(app: &FilmcraftApp) -> Vec<Row> {
     // `WindowMenuRows` draws check rows into a `Ui` rather than giving model rows, so the bar's panel rows are
     // plain commands whose check state is the command's (`command_states`).
     for p in PanelKind::ALL {
-        rows.push(Row::new(&["Window"], menus::panel_command_id(p).as_str(), translate(p.title())).english(p.title()));
+        let label = menus::panel_menu_label(p);
+        rows.push(Row::new(&["Window"], menus::panel_command_id(p).as_str(), translate(label)).english(label));
     }
     // Window ▸ Workspaces: every workspace, then the layout commands the command table gave.
     let workspaces = crate::panels::workspaces::workspace_rows(app);

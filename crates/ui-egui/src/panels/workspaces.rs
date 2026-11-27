@@ -162,14 +162,21 @@ fn open_edit(app: &mut FilmcraftApp, ctx: &egui::Context) -> Result<Value, Strin
 /// The Window ▸ Workspaces rows of the framework menu bar: every workspace, the current one
 /// checked. The layout commands (Reset, Save Changes, Save as New, Edit) are the command table's.
 pub(crate) fn workspace_rows(app: &FilmcraftApp) -> Vec<craft::menu::Row> {
-    dock::names(&app.workspaces)
+    let mut names = dock::names(&app.workspaces);
+    names.sort_by_cached_key(|n| {
+        let id = format!("window.workspace.{}", slug(n));
+        let label = crate::menus::UI_COMMANDS.iter().find(|cmd| cmd.id == id).map_or(n.as_str(), |cmd| cmd.label);
+        crate::i18n::I18N.t(crate::i18n::lang(), label).to_lowercase()
+    });
+    names
         .into_iter()
         .map(|n| {
             let on = n == app.ui.workspace;
             let command = format!("window.workspace.{}", slug(&n));
             // PLAN: assumed `crate::i18n::{I18N, lang}` (shell-w16)
-            craft::menu::Row::new(&["Window", "Workspaces"], command.as_str(), crate::i18n::I18N.t(crate::i18n::lang(), &n).to_string())
-                .english(n)
+            let label = crate::menus::UI_COMMANDS.iter().find(|cmd| cmd.id == command).map_or(n.as_str(), |cmd| cmd.label);
+            craft::menu::Row::new(&["Window", "Workspaces"], command.as_str(), crate::i18n::I18N.t(crate::i18n::lang(), label).to_string())
+                .english(label)
                 .kind(craft::menu::ItemKind::Check(on))
         })
         .collect()

@@ -91,6 +91,7 @@ pub mod perf;
 pub mod play_ahead;
 // owed by panels-w7: crate::rtl (panels/text.rs); remove when its readers migrate
 mod rtl;
+pub mod scope_worker;
 pub mod scrub;
 pub mod sequence_tabs;
 mod shuttle;
@@ -110,6 +111,7 @@ use filmcraft_engine::{Services, Session};
 use filmcraft_time::Tick;
 use serde_json::{Value, json};
 
+pub use control::ControlStatus;
 pub use craft::automation::ControlRequest;
 use dock::{LayoutExt as _, PanelKind};
 use frames::{FrameKey, FrameServer, Target};
@@ -226,9 +228,10 @@ pub(crate) enum ImeComposition {
 /// `control_server::DisabledWhy` onto this.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ControlNotice {
-    /// `FILMCRAFT_CONTROL_TOKEN` is missing or malformed. (A bind failure is only logged until
-    /// #3318 reworks port-collision reporting.)
+    /// `FILMCRAFT_CONTROL_TOKEN` is missing or malformed.
     Token,
+    /// The port could not be bound — usually another program is already listening on it (#3313).
+    Bind { port: u16, error: String },
 }
 
 pub struct FilmcraftApp {
@@ -334,6 +337,8 @@ pub struct FilmcraftApp {
     // owed by graphics-w4, graphics-w5: app/ime.rs; remove when its readers migrate
     ime_viewports: Vec<egui::ViewportId>,
     pub frames: Arc<FrameServer>,
+    /// Video Scopes signals and images, computed off the UI pass.
+    pub scope_worker: scope_worker::ScopeWorker,
     pub playback: Playback,
     pub source_playback: source_playback::SourcePlayback,
     pub audio: Option<Box<dyn AudioOut>>,
@@ -359,6 +364,9 @@ pub struct FilmcraftApp {
     /// `FILMCRAFT_CONTROL_TOKEN`, a port that cannot be bound): shown whenever the status bar is
     /// idle (#3436). It is also in `filmcraft.log`; `None` when the server is running.
     pub(crate) control_notice: Option<ControlNotice>,
+    /// How the `--control` listener came up (set by the host): `ui.inspect` reports it under
+    /// `control`, so a port that failed to bind is visible to agents, not just stderr (#3313).
+    pub control_status: Option<ControlStatus>,
     /// The workspace the dock area shows: `ui.dock` stays the saved source of truth, and this
     /// follows it (`dock_ui::sync_live`). One `Arc` across frames, so an idle pass reads no spec.
     pub(crate) dock_live: Arc<dock::Workspace>,
