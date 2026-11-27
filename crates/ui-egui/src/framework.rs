@@ -208,6 +208,48 @@ pub fn note_press_suffix(ctx: &Context, events: &[egui::Event]) {
     });
 }
 
+/// Whether the V key is held down, as the raw input showed it, for [`restore_dropped_paste_press`].
+#[derive(Clone, Copy, Default)]
+struct VDown(bool);
+
+fn v_down_id() -> Id {
+    Id::unique("filmcraft-v-down")
+}
+
+/// With no text on the system clipboard, egui-winit drops the Ctrl+V press but still passes its release: put the
+/// press back before the release, so Paste can paste files or an image (#611). A `Paste` event with Ctrl or Cmd held
+/// is the press of that chord, so its release is not a dropped one.
+pub fn restore_dropped_paste_press(ctx: &Context, raw: &mut egui::RawInput) {
+    let mut down = ctx.data(|data| data.get_temp::<VDown>(v_down_id())).unwrap_or_default().0;
+    let mut modifiers = raw.modifiers;
+    let mut at = 0;
+    while at < raw.events.len() {
+        match raw.events[at].clone() {
+            egui::Event::ModifiersChanged(m) => modifiers = m,
+            egui::Event::Key { key: egui::Key::V, pressed, modifiers: m, .. } => {
+                if !pressed && !down {
+                    raw.events.insert(
+                        at,
+                        egui::Event::Key {
+                            key: egui::Key::V,
+                            physical_key: Some(egui::Key::V),
+                            pressed: true,
+                            repeat: false,
+                            modifiers: m | egui::Modifiers::COMMAND,
+                        },
+                    );
+                    at += 1;
+                }
+                down = pressed;
+            }
+            egui::Event::Paste(_) | egui::Event::PasteImage(_) if modifiers.command => down = true,
+            _ => {}
+        }
+        at += 1;
+    }
+    ctx.data_mut(|data| data.insert_temp(v_down_id(), VDown(down)));
+}
+
 /// The Ctrl+wheel events of one frame's raw input, as they arrived: the runtime's input hook folds a smooth one into
 /// `Event::Zoom` off macOS (craft-libs `ui-contract/src/runtime/egui/input.rs`, `fold_legacy_pinch`), at
 /// `exp(scroll_zoom_speed × points)`, and the app reads Ctrl+wheel as its own (Timeline sideways, monitor zoom at
