@@ -24,7 +24,7 @@
 //! Every file the app writes for the user — saved projects, video/frame/audio exports,
 //! captions, interchange documents (AAF, OMF, EDL, markers), extracted audio, the schema
 //! backup kept beside an upgraded project — is queued from the write hook
-//! ([`Bridge::install`]) and handed to the host at the next frame ([`Bridge::sync`]), when the
+//! ([`Saves::install`]) and handed to the file service at the next frame ([`Saves::flush`]), when the
 //! frame's commands have settled and the session's state is final. Nothing reaches the
 //! browser's download in host mode. `saveAs` says whether the file becomes the document's file
 //! — the project the next Save writes ([`is_save_as`], pure and unit-tested):
@@ -51,10 +51,10 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use craft_web_host::web::{FileData, Host, Message};
+use craft::web_host::web::{FileData, Host, Message};
 use filmcraft_engine::Session;
 
-use crate::hostmode::{MAX_OPEN_BYTES, PROJECT_OPEN_MAX, is_project, is_save_as, open_name, open_size_ok, project_open_ok};
+use crate::hostmode::{DEFAULT_OPEN_NAME, MAX_OPEN_BYTES, PROJECT_OPEN_MAX, is_project, is_save_as, open_size_ok, project_open_ok};
 
 /// The app id in the host messages (`filmcraft:ready`).
 const APP: &str = "filmcraft";
@@ -64,6 +64,12 @@ const APP: &str = "filmcraft";
 #[derive(Clone)]
 pub struct Bridge {
     host: Rc<Host>,
+    saves: Saves,
+}
+
+/// Writes waiting for the file service and the document known to the hosting page.
+#[derive(Clone, Default)]
+pub struct Saves {
     /// Files written since the last frame: their paths (the bytes stay in the file table,
     /// [`crate::fs::mem_bytes`], so a large export is never copied a second time).
     written: Rc<RefCell<Vec<String>>>,
@@ -77,23 +83,16 @@ impl Bridge {
     /// `data-host="page"` on the canvas, an unframed `?host=parent` page (it stays the normal app
     /// with downloads), or a parent on another origin.
     pub fn connect(canvas: &web_sys::HtmlCanvasElement) -> Option<Self> {
-        Some(Self { host: Rc::new(Host::connect(APP, canvas)?), written: Rc::default(), host_document: Rc::default() })
+        Some(Self { host: Rc::new(Host::connect(APP, canvas)?), saves: Saves::default() })
     }
 
-    /// Install the bridge: hear the host's files, and hand the app's writes to it instead of
-    /// the browser's download.
+    /// Hear the host's files.
     pub fn install(&self) {
         self.listen();
-        let bridge = self.clone();
-        crate::fs::set_on_write(move |path: &str, _bytes: &[u8]| bridge.wrote(path));
     }
 
-    /// After each frame's commands (the web app's per-frame logic pass): files written this
-    /// frame go to the host, with the `saveAs` decision from the session's state (the module
-    /// doc has the rule), and the host hears when unsaved changes appear or go away (the crate
-    /// does not repeat a state it already reported).
+    /// Report changes in the session's dirty state to the host.
     pub fn sync(&self, session: &Session) {
-        self.flush_saves(session);
         self.host.post_dirty(session.is_dirty());
     }
 
@@ -109,51 +108,12 @@ impl Bridge {
     /// The host's project opened: the host has this file as the document, so a Save of it goes
     /// out under its own name (`saveAs: false`).
     fn opened_document(&self, path: &str) {
-        *self.host_document.borrow_mut() = Some(path.to_string());
+        *self.saves.host_document.borrow_mut() = Some(path.to_string());
     }
 
-    /// A file the app wrote (saved project, export, …): queued for [`Bridge::sync`], and a
-    /// repaint in case the write happened outside a frame.
-    fn wrote(&self, path: &str) {
-        self.written.borrow_mut().push(path.to_string());
-        crate::repaint();
-    }
-
-    /// Hand this frame's written files to the host. The `saveAs` decision needs the session's
-    /// state *after* the frame's commands (a Save As adopts its path only once the write has
-    /// happened), so it is made here, not in the write hook, one file at a time against the
-    /// host's document as the earlier hand-overs left it.
-    fn flush_saves(&self, session: &Session) {
-        let written = std::mem::take(&mut *self.written.borrow_mut());
-        if written.is_empty() {
-            return;
-        }
-        let current = session.path.clone();
-        for path in written {
-            let Some(bytes) = crate::fs::mem_bytes(&path) else {
-                log::warn!("host save {path}: the written bytes are gone");
-                continue;
-            };
-            let name = file_name(&path);
-            // Each save is classified against the host's document as it is now, after the
-            // previous hand-overs (a failed one changed nothing), and the borrow is dropped before
-            // sending: in page mode a host listener reacts to a save synchronously, and may open
-            // a file right back.
-            let before = self.host_document.borrow().clone();
-            let save_as = is_save_as(&path, before.as_deref(), current.as_deref());
-            match self.host.post_save(&name, &bytes, None, save_as) {
-                // The host has this file as the document now, unless it opened another one while
-                // handling the save; a failed hand-over changes nothing, so a retry is still a Save As.
-                Ok(()) if save_as => {
-                    let mut document = self.host_document.borrow_mut();
-                    if *document == before {
-                        *document = Some(path);
-                    }
-                }
-                Ok(()) => {}
-                Err(e) => log::error!("couldn't hand {name} to the host: {e}"),
-            }
-        }
+    /// The save queue shared with the web app.
+    pub fn saves(&self) -> Saves {
+        self.saves.clone()
     }
 
     /// Hear `filmcraft:open` and open or import the file like one the user picked or dropped.
@@ -164,6 +124,61 @@ impl Bridge {
                 deliver_open(&bridge, &name, &data);
             }
         });
+    }
+}
+
+impl Saves {
+    /// Queue writes for delivery after the session has finished its commands.
+    pub fn install(&self) {
+        let saves = self.clone();
+        crate::fs::set_on_write(move |path, _| saves.wrote(path));
+    }
+
+    /// A file the app wrote (saved project, export, …): queued for [`Saves::flush`], and a
+    /// repaint in case the write happened outside a frame.
+    fn wrote(&self, path: &str) {
+        self.written.borrow_mut().push(path.to_string());
+        crate::repaint();
+    }
+
+    /// Hand this frame's written files to the file service. The `saveAs` decision needs the session's
+    /// state *after* the frame's commands (a Save As adopts its path only once the write has
+    /// happened), so it is made here, not in the write hook, one file at a time against the
+    /// host's document as the earlier hand-overs left it.
+    pub fn flush(&self, ctx: &egui::Context, session: &Session) {
+        let Some(host) = craft::host::Host::try_of_ctx(ctx) else { return };
+        let written = std::mem::take(&mut *self.written.borrow_mut());
+        if written.is_empty() {
+            return;
+        }
+        let current = session.path.clone();
+        for path in written {
+            let Some(bytes) = crate::fs::mem_bytes(&path) else {
+                log::warn!("host save {path}: the written bytes are gone");
+                continue;
+            };
+            let name = craft::web_host::file_name(std::path::Path::new(&path).file_name().and_then(|n| n.to_str()), "document");
+            // Each save is classified against the host's document as it is now, after the
+            // previous hand-overs (a failed one changed nothing), and the borrow is dropped before
+            // sending: in page mode a host listener reacts to a save synchronously, and may open
+            // a file right back.
+            let before = self.host_document.borrow().clone();
+            let save_as = is_save_as(&path, before.as_deref(), current.as_deref());
+            let intent = if save_as { craft::host::WriteIntent::SaveAs } else { craft::host::WriteIntent::Save };
+            match host.files().write(std::path::Path::new(&path), &bytes, intent) {
+                // The host has this file as the document now, unless it opened another one while
+                // handling the save; a failed hand-over changes nothing, so a retry is still a Save As.
+                Ok(true) if save_as => {
+                    let mut document = self.host_document.borrow_mut();
+                    if *document == before {
+                        *document = Some(path);
+                    }
+                }
+                Ok(true) => {}
+                Ok(false) => log::error!("couldn't hand {name} to the host: write was declined"),
+                Err(e) => log::error!("couldn't hand {name} to the host: {e}"),
+            }
+        }
     }
 }
 
@@ -178,7 +193,7 @@ fn deliver_open(bridge: &Bridge, name: &str, data: &FileData) {
     if !open_size_ok(len) {
         return rejected_open(format!("{len} bytes is over the {} MiB host open limit", MAX_OPEN_BYTES >> 20));
     }
-    let name = open_name(name);
+    let name = craft::web_host::file_name(Some(name), DEFAULT_OPEN_NAME);
     if is_project(&name) {
         // A project is read whole, and that read stops at 256 MiB. Refuse a larger one before
         // copying it into the file table, where the open would then fail.
@@ -217,8 +232,4 @@ fn blob_from_bytes(view: &js_sys::Uint8Array) -> Option<web_sys::Blob> {
     let opts = web_sys::BlobPropertyBag::new();
     opts.set_type("application/octet-stream");
     web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &opts).ok()
-}
-
-fn file_name(path: &str) -> String {
-    std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.to_string())
 }

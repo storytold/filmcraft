@@ -152,6 +152,12 @@ impl FilmcraftApp {
         self.pending_relink.take()
     }
 
+    /// Forward browser picks and drops to the window's file intake.
+    pub fn with_intake(mut self, sender: craft::platform::open::IntakeSender) -> Self {
+        self.intake = Some(sender);
+        self
+    }
+
     /// Serve the automation interface from `rx`.
     pub fn with_control(mut self, rx: Receiver<craft::automation::ControlRequest>) -> Self {
         self.control = Some(craft::automation::ControlChannel::new(rx));
