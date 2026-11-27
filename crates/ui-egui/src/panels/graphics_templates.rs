@@ -414,8 +414,10 @@ pub(crate) fn responsive_time(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: C
                 RollMode::CrawlRight => "crawlRight",
             };
             let mut mode = name_of(meta.roll.mode).to_string();
-            let choices: Vec<_> =
-                RollMode::ALL.into_iter().map(|mode| Entry::new(name_of(mode).to_string(), crate::i18n::I18N.t(crate::i18n::lang(), mode.label()).to_string())).collect();
+            let choices: Vec<_> = RollMode::ALL
+                .into_iter()
+                .map(|mode| Entry::new(name_of(mode).to_string(), crate::i18n::I18N.t(crate::i18n::lang(), mode.label()).to_string()))
+                .collect();
             let selected = Field::new(tl!("Roll").to_string())
                 .show(ui, |ui, _| Select::new(tl!("Roll").to_string(), Bind::bound(&mut mode), &choices).automation_key("graphics.roll.mode").show(ui));
             if let Some(out) = selected.inner {

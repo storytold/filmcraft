@@ -179,11 +179,7 @@ fn range_handles_preview_then_commit_one_undo_step() {
         pointer(&mut h, from, Some(true));
         pointer(&mut h, to, None);
         assert_eq!(h.state().session.project.to_json(), before, "{id} must preview without editing");
-        assert!(
-            monitor::range_draft(h.state(), Which::Source).is_some(),
-            "{id}: from={from:?}, source_time={:?}",
-            h.state().session.state.source_playhead
-        );
+        assert!(monitor::range_draft(h.state(), Which::Source).is_some(), "{id}: from={from:?}, source_time={:?}", h.state().session.state.source_playhead);
         pointer(&mut h, to, Some(false));
         let changed = marked_range(&h);
         assert_ne!(changed, original, "{id}: {}", h.state().ui.status);

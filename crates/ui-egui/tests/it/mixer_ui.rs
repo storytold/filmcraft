@@ -78,8 +78,7 @@ fn track_mixer_controls_by_id_and_by_drag() {
     let mut heard_live = false;
     d.drag_frames("mixer.A1.fader", 60.0, 6, |d, i| {
         if i > 0 {
-            heard_live |= d.harness.state().session.previews.live
-                .get(track, LANE_VOLUME).is_some_and(|value| value.value < before);
+            heard_live |= d.harness.state().session.previews.live.get(track, LANE_VOLUME).is_some_and(|value| value.value < before);
         }
     });
     assert!(heard_live, "the held fader must affect the live mix");
@@ -194,7 +193,10 @@ fn paused_meters_repaint_without_input_and_settle_after_release() {
         // slower peak hold. No new frames or pointer events are injected to read this state.
         let meters = &d.harness.state().meters;
         assert!(!meters.is_empty());
-        assert!(meters.values().flatten().all(|meter| meter.level <= -90.0 && meter.peak <= -90.0), "{workspace}: meters stopped after {steps} requested frames");
+        assert!(
+            meters.values().flatten().all(|meter| meter.level <= -90.0 && meter.peak <= -90.0),
+            "{workspace}: meters stopped after {steps} requested frames"
+        );
         assert_ne!(
             d.harness.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay,
             std::time::Duration::ZERO,

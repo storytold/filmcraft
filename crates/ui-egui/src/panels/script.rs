@@ -706,7 +706,7 @@ fn getting_started(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
 
 fn guide_contents(app: &mut FilmcraftApp, ui: &mut egui::Ui, prefix: &str) {
     let t = ScriptColors::of(ui);
-    let title =ui.label(egui::RichText::new(tl!("Get started with Script")).size(19.0).strong().color(t.text));
+    let title = ui.label(egui::RichText::new(tl!("Get started with Script")).size(19.0).strong().color(t.text));
     app.auto.add(prefix, title.rect, "Get started with Script");
     ui.add_space(12.0);
     for (key, heading, description) in [

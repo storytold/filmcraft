@@ -2,16 +2,19 @@
 //! the entries whose command needs a `path` ask the host's save panel for it, and Media… opens the
 //! Export mode like ⌘M, instead of failing with a missing `path`.
 
-use std::sync::mpsc::channel;
 use std::sync::Arc;
+use std::sync::mpsc::channel;
 
 use crate::support::{Drive, demo_session, driver, start};
 use craft::host::{Picked, ScriptedFiles};
 use craft::window::system::NoWindows;
 use egui_kittest::Harness;
 use filmcraft_engine::Session;
-use filmcraft_ui_egui::{FilmcraftApp, framework::{self, HostServices}};
 use filmcraft_ui_egui::state::Mode;
+use filmcraft_ui_egui::{
+    FilmcraftApp,
+    framework::{self, HostServices},
+};
 use serde_json::json;
 
 /// What the save panel was asked: filter label, extensions, suggested name.
@@ -45,7 +48,9 @@ impl Driver {
         assert!(self.files.answer(answer).is_some());
         for _ in 0..10 {
             self.frames(1);
-            if self.files.open() == 0 && !self.app().pending_pick() { return; }
+            if self.files.open() == 0 && !self.app().pending_pick() {
+                return;
+            }
         }
         panic!("save continuation did not finish");
     }

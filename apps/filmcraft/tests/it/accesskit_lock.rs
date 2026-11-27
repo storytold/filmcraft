@@ -37,4 +37,3 @@ fn accesskit_macos_keeps_appkit_key_value_observers_on_quit() {
     let version = locked_version(&lock, "accesskit_macos").expect("accesskit_macos in Cargo.lock");
     assert!(version >= (0, 27, 2), "accesskit_macos {version:?} resets the view's class on drop and crashes FilmCraft on quit; need 0.27.2 or later");
 }
-

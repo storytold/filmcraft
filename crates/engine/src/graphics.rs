@@ -1104,31 +1104,23 @@ pub fn commands() -> Vec<CommandSpec> {
                 Ok(json!({"clip": clip.0, "layer": layer_i}))
             },
         ),
-        spec(
-            "graphics.setText",
-            "Edit Text",
-            &[],
-            None,
-            r#"{"clip":id?,"layer":n|name?,"text":str,"merge":bool|key?,"begin":bool?}"#,
-            has_graphic,
-            |s, p| {
-                let clip = target_clip(s, p).ok_or_else(|| bad("graphics.setText", "no graphic clip"))?;
-                let (layer, ei) = layer_effect_index(s, clip, p)?;
-                let text = str_p(p, "text").ok_or_else(|| bad("graphics.setText", "need `text`"))?.to_string();
-                let merge = match p.get("merge") {
-                    Some(Value::String(key)) => Some(format!("graphics.setText:{}:{key}", clip.0)),
-                    _ => bool_p(p, "merge").unwrap_or(false).then(|| format!("graphics.setText:{}:{layer}", clip.0)),
-                };
-                if bool_p(p, "begin").unwrap_or(false) {
-                    s.history.merge_key = None;
-                }
-                let mut props = serde_json::Map::new();
-                props.insert("text".into(), Value::String(text));
-                let ph = s.playhead();
-                set_props(s, clip, ei, &props, ph, "Edit Text", merge.as_deref())?;
-                Ok(Value::Null)
-            },
-        ),
+        spec("graphics.setText", "Edit Text", &[], None, r#"{"clip":id?,"layer":n|name?,"text":str,"merge":bool|key?,"begin":bool?}"#, has_graphic, |s, p| {
+            let clip = target_clip(s, p).ok_or_else(|| bad("graphics.setText", "no graphic clip"))?;
+            let (layer, ei) = layer_effect_index(s, clip, p)?;
+            let text = str_p(p, "text").ok_or_else(|| bad("graphics.setText", "need `text`"))?.to_string();
+            let merge = match p.get("merge") {
+                Some(Value::String(key)) => Some(format!("graphics.setText:{}:{key}", clip.0)),
+                _ => bool_p(p, "merge").unwrap_or(false).then(|| format!("graphics.setText:{}:{layer}", clip.0)),
+            };
+            if bool_p(p, "begin").unwrap_or(false) {
+                s.history.merge_key = None;
+            }
+            let mut props = serde_json::Map::new();
+            props.insert("text".into(), Value::String(text));
+            let ph = s.playhead();
+            set_props(s, clip, ei, &props, ph, "Edit Text", merge.as_deref())?;
+            Ok(Value::Null)
+        }),
         spec(
             "graphics.set",
             "Set Graphic Properties",

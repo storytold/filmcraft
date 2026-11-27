@@ -43,7 +43,7 @@ fn tab_of(name: &str) -> TextTab {
     }
 }
 
-const TEXT_TABS:[TextTab; 3] = [TextTab::Transcript, TextTab::Captions, TextTab::Graphics];
+const TEXT_TABS: [TextTab; 3] = [TextTab::Transcript, TextTab::Captions, TextTab::Graphics];
 
 struct TextTabs;
 

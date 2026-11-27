@@ -27,4 +27,3 @@ pub fn disable() -> bool {
         false
     }
 }
-

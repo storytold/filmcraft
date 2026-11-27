@@ -166,7 +166,9 @@ pub async fn import_blob(name: String, blob: web_sys::Blob) {
 pub fn take_dropped(app: &mut FilmcraftApp, files: Vec<craft::platform::open::DroppedFile>) {
     let hint = app.take_pending_relink();
     let mut files: Vec<_> = files.into_iter().filter_map(|f| f.handle.and_then(|h| craft::platform::browser_files::take_file(&h))).collect();
-    if let Some((command, params)) = hint && !files.is_empty() {
+    if let Some((command, params)) = hint
+        && !files.is_empty()
+    {
         relink_file(files.remove(0), command, params);
     }
     wasm_bindgen_futures::spawn_local(async move {

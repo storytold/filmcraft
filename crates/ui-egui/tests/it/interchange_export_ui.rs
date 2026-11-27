@@ -8,7 +8,10 @@ use crate::support::{Drive, builder, driver, start};
 use craft::host::{Picked, ScriptedFiles};
 use craft::window::system::NoWindows;
 use filmcraft_engine::Session;
-use filmcraft_ui_egui::{FilmcraftApp, framework::{self, HostServices}};
+use filmcraft_ui_egui::{
+    FilmcraftApp,
+    framework::{self, HostServices},
+};
 use serde_json::json;
 
 driver! { Driver { files: Arc<ScriptedFiles>, save_to: std::path::PathBuf } }
@@ -35,7 +38,9 @@ impl Driver {
         assert!(self.files.answer(Picked::Saved { path: self.save_to.join(name), file_type: None }).is_some());
         for _ in 0..10 {
             self.frames(1);
-            if self.files.open() == 0 && !self.app().pending_pick() { return; }
+            if self.files.open() == 0 && !self.app().pending_pick() {
+                return;
+            }
         }
         panic!("save continuation did not finish");
     }

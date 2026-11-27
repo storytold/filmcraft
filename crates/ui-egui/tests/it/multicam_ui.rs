@@ -252,7 +252,13 @@ fn multicam_view_pages_beyond_sixteen_angles_and_edit_cameras() {
     d.frames(2);
     assert_eq!(d.ids("program.multicam.angle.").len(), 9);
     // without the preview monitor the grid fills the monitor (no program picture)
-    let width = |d: &mut Driver, id: &str| d.ok("ui.elements", json!({"prefix": id})).as_array().and_then(|items| items.iter().find(|item| item["id"] == id)).and_then(|item| item["rect"][2].as_f64()).unwrap_or(0.0);
+    let width = |d: &mut Driver, id: &str| {
+        d.ok("ui.elements", json!({"prefix": id}))
+            .as_array()
+            .and_then(|items| items.iter().find(|item| item["id"] == id))
+            .and_then(|item| item["rect"][2].as_f64())
+            .unwrap_or(0.0)
+    };
     let (grid_w, pic_w) = (width(&mut d, "program.multicam"), width(&mut d, "program.picture"));
     assert!(grid_w > 0.0 && pic_w > 0.0);
     d.exec("multicam.showPreviewMonitor", json!({"enabled": false}));

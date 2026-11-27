@@ -20,4 +20,3 @@ fn save_as_only_when_the_host_gains_a_new_document_file() {
     assert!(!is_save_as("/exports/trailer.mp4", Some("/projects/Movie.fcproj"), Some("/projects/Movie.fcproj")));
     assert!(!is_save_as("/exports/captions.srt", None, None));
 }
-

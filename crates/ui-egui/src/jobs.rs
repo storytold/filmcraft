@@ -38,52 +38,62 @@ pub struct JobView {
 pub fn job_views(app: &mut FilmcraftApp) -> Vec<JobView> {
     use std::sync::atomic::Ordering::Relaxed;
     let now = app.now();
-    app.session.jobs.iter().map(|job| {
-        let progress = &job.progress;
-        let eta = progress.eta();
-        let done = progress.done.load(Relaxed);
-        let total = progress.total.load(Relaxed);
-        let fraction = (total != 0).then(|| progress.fraction());
-        let phase = match &*job.result.lock().unwrap_or_else(|e| e.into_inner()) {
-            None => JobPhase::Running,
-            Some(Ok(_)) => JobPhase::Done,
-            Some(Err(_)) if progress.cancel.load(Relaxed) => JobPhase::Cancelled,
-            Some(Err(e)) => JobPhase::Failed(e.clone()),
-        };
-        let detail = match &phase {
-            JobPhase::Running => {
-                let status = progress.status.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                let pct = progress.fraction() * 100.0;
-                let left = eta.map(crate::panels::left_text).unwrap_or_default();
-                let text = if status.is_empty() { format!("{pct:.0} %  ({done} / {total}){left}") } else { format!("{pct:.0} %  {status}{left}") };
-                app.steady_texts.sample::<String>(&format!("job.{}", job.id), now, || text)
-            }
-            JobPhase::Done => tl!("Done").to_string(),
-            JobPhase::Cancelled => tl!("Cancelled").to_string(),
-            JobPhase::Failed(e) => tlf!("Failed: {e}", e),
-        };
-        JobView { id: job.id, label: crate::i18n::t(&job.label).to_owned(), fraction, detail, phase }
-    }).collect()
+    app.session
+        .jobs
+        .iter()
+        .map(|job| {
+            let progress = &job.progress;
+            let eta = progress.eta();
+            let done = progress.done.load(Relaxed);
+            let total = progress.total.load(Relaxed);
+            let fraction = (total != 0).then(|| progress.fraction());
+            let phase = match &*job.result.lock().unwrap_or_else(|e| e.into_inner()) {
+                None => JobPhase::Running,
+                Some(Ok(_)) => JobPhase::Done,
+                Some(Err(_)) if progress.cancel.load(Relaxed) => JobPhase::Cancelled,
+                Some(Err(e)) => JobPhase::Failed(e.clone()),
+            };
+            let detail = match &phase {
+                JobPhase::Running => {
+                    let status = progress.status.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    let pct = progress.fraction() * 100.0;
+                    let left = eta.map(crate::panels::left_text).unwrap_or_default();
+                    let text = if status.is_empty() { format!("{pct:.0} %  ({done} / {total}){left}") } else { format!("{pct:.0} %  {status}{left}") };
+                    app.steady_texts.sample::<String>(&format!("job.{}", job.id), now, || text)
+                }
+                JobPhase::Done => tl!("Done").to_string(),
+                JobPhase::Cancelled => tl!("Cancelled").to_string(),
+                JobPhase::Failed(e) => tlf!("Failed: {e}", e),
+            };
+            JobView { id: job.id, label: crate::i18n::t(&job.label).to_owned(), fraction, detail, phase }
+        })
+        .collect()
 }
 
 /// The views as the render queue's `Jobs` items; `detail` goes to `RenderStatus::working`.
 pub fn render_items(views: &[JobView]) -> Vec<craft::timeline::ui::RenderQueueItem> {
     use craft::timeline::ui::{RenderItemId, RenderQueueItem, RenderStatus};
-    views.iter().rev().map(|view| {
-        let status = match &view.phase {
-            JobPhase::Running => RenderStatus::working(view.fraction, &view.detail),
-            JobPhase::Done => RenderStatus::Done,
-            JobPhase::Cancelled => RenderStatus::Cancelled,
-            JobPhase::Failed(message) => RenderStatus::Failed(message.clone()),
-        };
-        RenderQueueItem::new(RenderItemId::new(view.id), &view.label, "", "", status)
-    }).collect()
+    views
+        .iter()
+        .rev()
+        .map(|view| {
+            let status = match &view.phase {
+                JobPhase::Running => RenderStatus::working(view.fraction, &view.detail),
+                JobPhase::Done => RenderStatus::Done,
+                JobPhase::Cancelled => RenderStatus::Cancelled,
+                JobPhase::Failed(message) => RenderStatus::Failed(message.clone()),
+            };
+            RenderQueueItem::new(RenderItemId::new(view.id), &view.label, "", "", status)
+        })
+        .collect()
 }
 
 /// The running export job, if any.
 pub fn running_export(app: &FilmcraftApp) -> Option<&Job> {
-    app.session.jobs.iter().find(|job| matches!(job.kind, filmcraft_engine::JobKind::Export | filmcraft_engine::JobKind::QuickExport)
-        && !job.progress.finished.load(std::sync::atomic::Ordering::Relaxed))
+    app.session.jobs.iter().find(|job| {
+        matches!(job.kind, filmcraft_engine::JobKind::Export | filmcraft_engine::JobKind::QuickExport)
+            && !job.progress.finished.load(std::sync::atomic::Ordering::Relaxed)
+    })
 }
 
 /// Cancels a job.

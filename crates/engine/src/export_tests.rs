@@ -150,9 +150,10 @@ fn each_job_reports_the_kind_that_started_it() {
 
     let export = s.execute("file.exportMedia", json!({"path": dir.path("export.wav"), "format": "wav", "wait": true})).unwrap()["job"].as_u64().unwrap();
     let quick = s.execute("export.quick", json!({"preset": "Waveform Audio 48 kHz 16-bit", "path": dir.path("quick.wav"), "wait": true})).unwrap()["job"]
-        .as_u64().unwrap();
-    let item = s.execute("export.queue.add", json!({"preset": "Waveform Audio 48 kHz 16-bit", "path": dir.path("queue.wav")})).unwrap()["added"][0]
-        .as_u64().unwrap();
+        .as_u64()
+        .unwrap();
+    let item =
+        s.execute("export.queue.add", json!({"preset": "Waveform Audio 48 kHz 16-bit", "path": dir.path("queue.wav")})).unwrap()["added"][0].as_u64().unwrap();
     s.execute("export.queue.start", json!({"wait": true})).unwrap();
     let queued = queue(&mut s).iter().find(|entry| entry["id"] == item).unwrap()["job"].as_u64().unwrap();
     let preview = s.execute("sequence.renderInToOut", json!({"wait": true})).unwrap()["job"].as_u64().unwrap();

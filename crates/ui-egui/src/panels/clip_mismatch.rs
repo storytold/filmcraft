@@ -64,10 +64,14 @@ pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
         if let Some(result) = super::dialogs::host(ctx).with(|host| host.take_by_id::<StandardPrompt>(*id)) {
             results.push(result);
             false
-        } else { true }
+        } else {
+            true
+        }
     });
     ctx.data_mut(|data| data.insert_temp(key, ids));
-    for result in results { apply(app, result); }
+    for result in results {
+        apply(app, result);
+    }
 }
 
 fn apply(app: &mut FilmcraftApp, result: DialogResult<craft::ui::dialog::PromptAnswer>) {
