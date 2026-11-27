@@ -136,6 +136,16 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
     };
     let exact = on_screen == Some(key);
     if which == Which::Program {
+        thread_local!(static DIAG_PICTURES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
+        let thread = std::thread::current();
+        if thread.name().is_some_and(|n| n.starts_with("view_ui::alpha_display_mode_shows_a_live_render")) {
+            DIAG_PICTURES.with(|n| {
+                n.set(n.get() + 1);
+                if n.get() % 150 == 1 {
+                    eprintln!("DIAG alpha_display_mode_shows_a_live_render: display {display:?} grid {grid} live {live} gpu {use_gpu} asked {key:?} shown {on_screen:?}");
+                }
+            });
+        }
         app.program_shown = on_screen;
     }
     if !playing && !exact {
