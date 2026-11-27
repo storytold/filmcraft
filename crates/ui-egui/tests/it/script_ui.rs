@@ -182,9 +182,7 @@ fn paste_undo_keeps_preceding_typing_and_native_menu_paste_uses_editor_selection
     driver.ok("ui.click", json!({"id":format!("script.line.{row}.edit")}));
     driver.ok("ui.key", json!({"key":"End"}));
     driver.ok("ui.type", json!({"text":" typed"}));
-    craft::ui::runtime::commands::ClipboardHandle::of(&driver.harness.ctx)
-        .offer(&[craft::ui::runtime::commands::ClipItem::Text(" A\r\nB".into())])
-        .unwrap();
+    craft::ui::runtime::commands::ClipboardHandle::of(&driver.harness.ctx).offer(&[craft::ui::runtime::commands::ClipItem::Text(" A\r\nB".into())]).unwrap();
     driver.ok("ui.menu.invoke", json!({"id":"edit.paste"}));
     driver.frames(6);
     let after = driver.exec("script.inspect", json!({"item":item}))["document"].clone();
@@ -800,7 +798,7 @@ fn rows_select_and_extend_past_both_margins_and_a_drop_uses_that_full_range() {
     driver.ok("ui.menu.invoke", json!({"id":"window.workspace.script"}));
     driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":script}}));
     if let Some(bin) = driver.harness.state_mut().session.project.root.parent_of(filmcraft_project::ItemId(source)) {
-        driver.harness.state_mut().ui.project_panel.bin = Some(bin.0);
+        driver.ok("ui.menu.invoke", json!({"id":"projectPanel.openBin","params":{"bin":bin.0,"how":"inPlace"}}));
     }
     driver.exec("project.view.set", json!({"view":"icon"}));
     driver.frames(4);
@@ -837,7 +835,7 @@ fn shift_click_keeps_the_final_wrapped_row_with_pointer_slip_or_early_shift_rele
         driver.ok("ui.menu.invoke", json!({"id":"window.workspace.script"}));
         driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":script}}));
         if let Some(bin) = driver.harness.state_mut().session.project.root.parent_of(filmcraft_project::ItemId(source)) {
-            driver.harness.state_mut().ui.project_panel.bin = Some(bin.0);
+            driver.ok("ui.menu.invoke", json!({"id":"projectPanel.openBin","params":{"bin":bin.0,"how":"inPlace"}}));
         }
         driver.exec("project.view.set", json!({"view":"icon"}));
         driver.frames(4);
@@ -902,7 +900,7 @@ fn dropped_setup_uses_pointer_x_and_stays_separate_when_thumbnails_overlap() {
     driver.ok("ui.menu.invoke", json!({"id":"window.workspace.script"}));
     driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":script}}));
     if let Some(bin) = driver.harness.state().session.project.root.parent_of(filmcraft_project::ItemId(source)) {
-        driver.harness.state_mut().ui.project_panel.bin = Some(bin.0);
+        driver.ok("ui.menu.invoke", json!({"id":"projectPanel.openBin","params":{"bin":bin.0,"how":"inPlace"}}));
     }
     driver.exec("project.view.set", json!({"view":"icon"}));
     driver.harness.state_mut().ui.script.selected_lines = Some((lines[5], lines[7]));
@@ -941,7 +939,7 @@ fn script_scrollbar_spans_the_canvas_and_scrolled_drops_keep_the_pointer_x() {
     driver.ok("ui.menu.invoke", json!({"id":"window.workspace.script"}));
     driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":script}}));
     if let Some(bin) = driver.harness.state().session.project.root.parent_of(filmcraft_project::ItemId(source)) {
-        driver.harness.state_mut().ui.project_panel.bin = Some(bin.0);
+        driver.ok("ui.menu.invoke", json!({"id":"projectPanel.openBin","params":{"bin":bin.0,"how":"inPlace"}}));
     }
     driver.exec("project.view.set", json!({"view":"icon"}));
     let canvas = driver.rect("script.emptyCanvas");
@@ -1000,7 +998,7 @@ fn dropped_candles_cover_the_first_selected_row_below_the_take_number() {
         driver.ok("ui.menu.invoke", json!({"id":"window.workspace.script"}));
         driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":script}}));
         if let Some(bin) = driver.harness.state_mut().session.project.root.parent_of(filmcraft_project::ItemId(source)) {
-            driver.harness.state_mut().ui.project_panel.bin = Some(bin.0);
+            driver.ok("ui.menu.invoke", json!({"id":"projectPanel.openBin","params":{"bin":bin.0,"how":"inPlace"}}));
         }
         driver.exec("project.view.set", json!({"view":"icon"}));
         driver.ok("ui.click", json!({"id":format!("script.line.{first}"),"fx":0.9}));
@@ -1149,7 +1147,7 @@ fn dropping_repeated_source_on_script_row_creates_a_new_setup() {
     driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":script}}));
     driver.harness.state_mut().ui.script.selected_slate = Some(slate);
     if let Some(bin) = driver.harness.state_mut().session.project.root.parent_of(filmcraft_project::ItemId(source)) {
-        driver.harness.state_mut().ui.project_panel.bin = Some(bin.0);
+        driver.ok("ui.menu.invoke", json!({"id":"projectPanel.openBin","params":{"bin":bin.0,"how":"inPlace"}}));
     }
     driver.frames(4);
     let project_item = format!("project.item.{source}");
@@ -1176,7 +1174,7 @@ fn dropping_project_clips_beside_script_text_creates_setups_at_the_hovered_lines
         driver.ok("ui.menu.invoke", json!({"id":"window.workspace.script"}));
         driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":script}}));
         if let Some(bin) = driver.harness.state_mut().session.project.root.parent_of(filmcraft_project::ItemId(source)) {
-            driver.harness.state_mut().ui.project_panel.bin = Some(bin.0);
+            driver.ok("ui.menu.invoke", json!({"id":"projectPanel.openBin","params":{"bin":bin.0,"how":"inPlace"}}));
         }
         driver.exec("project.view.set", json!({"view":view}));
         driver.harness.state_mut().ui.script.selected_lines = Some((first, second));
@@ -1211,7 +1209,7 @@ fn script_drop_preview_spans_the_canvas_without_editing_and_escape_cancels() {
     driver.ok("ui.menu.invoke", json!({"id":"window.workspace.script"}));
     driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":script}}));
     if let Some(bin) = driver.harness.state_mut().session.project.root.parent_of(filmcraft_project::ItemId(source)) {
-        driver.harness.state_mut().ui.project_panel.bin = Some(bin.0);
+        driver.ok("ui.menu.invoke", json!({"id":"projectPanel.openBin","params":{"bin":bin.0,"how":"inPlace"}}));
     }
     driver.exec("project.view.set", json!({"view":"icon"}));
     driver.frames(4);
@@ -1265,7 +1263,7 @@ fn selected_rows_anchor_project_drops_over_other_rows_and_floating_objects() {
     driver.ok("ui.menu.invoke", json!({"id":"window.workspace.script"}));
     driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":script}}));
     if let Some(bin) = driver.harness.state_mut().session.project.root.parent_of(filmcraft_project::ItemId(source)) {
-        driver.harness.state_mut().ui.project_panel.bin = Some(bin.0);
+        driver.ok("ui.menu.invoke", json!({"id":"projectPanel.openBin","params":{"bin":bin.0,"how":"inPlace"}}));
     }
     driver.exec("project.view.set", json!({"view":"icon"}));
     driver.frames(4);
@@ -1325,7 +1323,8 @@ fn deleted_source_candle(driver: &mut Driver) -> (u64, u64, u64, u64, Vec<u64>) 
     assert!(driver.exec("script.inspect", json!({"item":script}))["document"]["slates"][0]["takes"][0]["source"].is_null());
     driver.ok("ui.menu.invoke", json!({"id":"window.workspace.script"}));
     driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":script}}));
-    driver.harness.state_mut().ui.project_panel.bin = None;
+    let root = driver.harness.state().session.project.root.id.0;
+    driver.ok("ui.menu.invoke", json!({"id":"projectPanel.openBin","params":{"bin":root,"how":"inPlace"}}));
     driver.exec("project.view.set", json!({"view":"icon"}));
     (script, slate, take, replacement, lines)
 }
@@ -1450,7 +1449,7 @@ fn explicit_script_drop_targets_take_precedence_over_the_full_canvas() {
     driver.ok("ui.menu.invoke", json!({"id":"window.workspace.script"}));
     driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":script}}));
     if let Some(bin) = driver.harness.state_mut().session.project.root.parent_of(filmcraft_project::ItemId(replacement)) {
-        driver.harness.state_mut().ui.project_panel.bin = Some(bin.0);
+        driver.ok("ui.menu.invoke", json!({"id":"projectPanel.openBin","params":{"bin":bin.0,"how":"inPlace"}}));
     }
     driver.exec("project.view.set", json!({"view":"icon"}));
     driver.frames(4);
@@ -1553,7 +1552,7 @@ fn thumbnail_drop_without_selected_rows_adds_one_candle_to_that_setup() {
     driver.ok("ui.menu.invoke", json!({"id":"window.workspace.script"}));
     driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":script}}));
     if let Some(bin) = driver.harness.state().session.project.root.parent_of(filmcraft_project::ItemId(source)) {
-        driver.harness.state_mut().ui.project_panel.bin = Some(bin.0);
+        driver.ok("ui.menu.invoke", json!({"id":"projectPanel.openBin","params":{"bin":bin.0,"how":"inPlace"}}));
     }
     driver.exec("project.view.set", json!({"view":"icon"}));
     driver.harness.state_mut().ui.script.selected_lines = None;

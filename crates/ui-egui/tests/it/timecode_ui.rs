@@ -2,10 +2,21 @@
 //! channel: dragging scrubs the playhead (1 frame per point, never before the start), a click
 //! turns the timecode into a field where Enter goes to the typed time and Escape cancels.
 
-use super::hot_number_ui::Driver;
-use crate::support::{Drive, builder, demo_session, launch, start};
+use crate::support::{Drive, builder, demo_session, driver, launch, start, step};
 use filmcraft_time::{FrameRate, parse_timecode};
 use serde_json::json;
+
+driver!(Driver {
+    /// The window is in the background: egui sees it focused only on frames carrying control input.
+    background: bool,
+};
+    fn frames(&mut self, n: usize) {
+        let background = self.background;
+        for _ in 0..n {
+            step(&mut self.harness, |raw| raw.focused = !background);
+        }
+    }
+);
 
 impl Driver {
     /// The demo project with item 5 open in the Source Monitor.

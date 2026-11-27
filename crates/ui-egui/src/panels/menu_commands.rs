@@ -37,7 +37,7 @@ pub(crate) fn checked(app: &FilmcraftApp, id: &str) -> Option<bool> {
 }
 
 /// Whether the software renderer is in use.
-pub(crate) fn software_renderer(app: &FilmcraftApp) -> bool {
+pub fn software_renderer(app: &FilmcraftApp) -> bool {
     app.session.project.settings.renderer == filmcraft_engine::project_tools::RENDERER_SOFTWARE
 }
 

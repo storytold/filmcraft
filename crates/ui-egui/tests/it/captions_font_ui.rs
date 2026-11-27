@@ -42,7 +42,7 @@ fn caption_font_picker_sets_the_track_font() {
     d.frames(3);
     let shown: Vec<String> = painted_texts(&d.harness).iter().map(|t| t.galley.text().to_owned()).collect();
     assert!(!shown.iter().any(|name| name.starts_with('.')), "private face offered: {shown:?}");
-    assert!(d.harness.ctx.memory(|m| m.focused()).is_some() && d.harness.ctx.wants_keyboard_input(), "the picker's search field has the focus");
+    assert!(d.harness.ctx.memory(|m| m.focused()).is_some() && d.harness.ctx.egui_wants_keyboard_input(), "the picker's search field has the focus");
     d.ok("ui.key", json!({"key": "Cmd+A"}));
     d.ok("ui.type", json!({"text": "Noto Serif"}));
     d.ok("ui.key", json!({"key": "Enter"}));

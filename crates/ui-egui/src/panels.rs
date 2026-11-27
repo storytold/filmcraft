@@ -30,7 +30,7 @@ pub mod lumetri;
 pub mod masks;
 pub mod media_browser;
 pub mod media_dialogs;
-pub(crate) mod menu_commands;
+pub mod menu_commands;
 pub mod menu_dialogs;
 pub mod metadata;
 pub mod meters;

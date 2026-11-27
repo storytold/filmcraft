@@ -546,7 +546,10 @@ fn app_creator(launch: Launch, graphics: Arc<Mutex<Start>>, created: Arc<AtomicB
         let document_rate = app.session.active_sequence().map(|q| q.settings.sample_rate);
         app.scrub_out = Some(Box::new(audio::CpalScrubOut::new(&app.session.prefs.audio_hardware, document_rate)));
         if let Some((rx, listening, disabled)) = server {
-            app = app.with_control_listener(listening);
+            // A listener that failed to bind has nothing to hold open.
+            if let Some(listening) = listening {
+                app = app.with_control_listener(listening);
+            }
             // A listener that never came up is reported where a user or agent will see it:
             // the status bar and `ui.inspect` → `control` (#3313).
             if let Some(port) = control_port {

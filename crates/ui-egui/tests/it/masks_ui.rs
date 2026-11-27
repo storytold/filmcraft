@@ -37,8 +37,8 @@ impl Driver {
     }
     /// Whether the mask pen is armed: its toggle in Effect Controls is on.
     fn pen_armed(&mut self) -> bool {
-        use egui_kittest::kittest::{By, Queryable as _};
-        let node = self.harness.get_by(By::new().predicate(|n| n.author_id() == Some(PEN)));
+        use egui_kittest::kittest::{By, NodeT as _, Queryable as _};
+        let node = self.harness.get(By::new().predicate(|n| n.author_id() == Some(PEN)));
         node.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
     }
 }

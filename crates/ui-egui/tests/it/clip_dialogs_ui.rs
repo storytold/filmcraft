@@ -828,9 +828,9 @@ fn a_dropped_project_file_opens_and_asks_about_unsaved_changes() {
 
     // Save on a never-saved project: Save As first, then the dropped project opens
     let saved = dir.join("saved-from-prompt.fcproj");
-    let files = Arc::new(ScriptedFiles::new());
-    files.answer_next(Picked::Saved { path: saved.clone(), file_type: None }).unwrap();
-    let mut fresh = Driver::with_files(files);
+    let fresh_files = Arc::new(ScriptedFiles::new());
+    fresh_files.answer_next(Picked::Saved { path: saved.clone(), file_type: None }).unwrap();
+    let mut fresh = Driver::with_files(fresh_files);
     fresh.app().session.path = None;
     fresh.edit();
     fresh.drop_files(&[&b]);

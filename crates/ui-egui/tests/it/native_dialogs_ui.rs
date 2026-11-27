@@ -248,8 +248,9 @@ fn a_late_save_answer_finishes_the_newest_prompt_and_only_for_its_project() {
         } else {
             d.close();
         }
-        let id = d.files.requests()[0].id;
-        assert!(d.files.answer_to(id, Picked::Saved { path: path.clone(), file_type: None }));
+        // The one pick ever asked is still the one open, so the newest open pick is the late one.
+        assert_eq!((d.files.requests().len(), d.files.open()), (1, 1));
+        assert!(d.files.answer(Picked::Saved { path: path.clone(), file_type: None }).is_some());
         d.frames(5);
         match case {
             "quit" => assert!(path.is_file() && d.app().quit_confirmed),
