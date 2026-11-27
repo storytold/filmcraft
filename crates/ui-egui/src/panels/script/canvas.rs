@@ -1,8 +1,8 @@
 //! Synchronized script rows, setup thumbnails, candles, and mark interactions.
 
+use crate::drag::DragPayload;
 use craft::behavior::DropOperation;
 use craft::ui::runtime::drag::{DropMark, DropTarget, DropZone, zone_target};
-use crate::drag::DragPayload;
 
 use super::{
     Action, Align2, Arc, CANDLE_CAP_H, Color32, DEFAULT_TEXT_INSET, FilmcraftApp, HashMap, ItemId, MIN_ROW_H, Rect, SCRIPT_FONT_SIZE, SLATE_GAP, ScriptColor,
@@ -10,29 +10,6 @@ use super::{
     json, pos2, recovery, row_layout, script_color, select_line, selected_range, selected_take_lines, shift_click, thumbnail_height, thumbnail_width,
     toggle_offscreen, truncate, vec2,
 };
-use craft::behavior::DropOperation;
-use craft::ui::runtime::drag::{self, DropMark, DropTarget, DropZone, zone_target};
-
-use crate::drag::DragPayload;
-
-struct ProjectDrop(Rect);
-
-impl DropTarget<DragPayload> for ProjectDrop {
-    type Drop = (ItemId, egui::Pos2);
-
-    fn accept(&self, payload: &DragPayload, at: egui::Pos2, _: DropOperation) -> Option<Self::Drop> {
-        let item = match payload {
-            DragPayload::Item(items) => *items.first()?,
-            DragPayload::Source(source) => source.item,
-            _ => return None,
-        };
-        Some((item, at))
-    }
-
-    fn mark(&self, _: &Self::Drop) -> DropMark {
-        DropMark::Into(self.0)
-    }
-}
 
 struct SlateHeader<'a> {
     id: u64,
@@ -213,10 +190,17 @@ pub(super) fn content(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, doc
         let end = first_visible(&tops, viewport.max.y).saturating_add(2).min(doc.lines.len());
         let preview = std::cell::RefCell::new(None);
         let target = ScriptTarget(|payload: &DragPayload, at: egui::Pos2| {
-            let DragPayload::Item(items) = payload else { return None };
-            let source = *items.first()?;
-            if doc.lines.is_empty() { return None; }
-            if let Some((object, rect)) = project_object_drop_target(app, at, body, base_y, &slate_headers, &columns, &column_centers, &line_indices, &tops, thumb_w, range.is_none()) {
+            let source = match payload {
+                DragPayload::Item(items) => *items.first()?,
+                DragPayload::Source(source) => source.item,
+                _ => return None,
+            };
+            if doc.lines.is_empty() {
+                return None;
+            }
+            if let Some((object, rect)) =
+                project_object_drop_target(app, at, body, base_y, &slate_headers, &columns, &column_centers, &line_indices, &tops, thumb_w, range.is_some())
+            {
                 let (id, label) = match &object {
                     ProjectDropTarget::Rebind(_) => ("script.rebindPreview", "Reconnect matching candles"),
                     ProjectDropTarget::Thumbnail { .. } => ("script.addCandlePreview", "Add candle to this setup"),
@@ -240,11 +224,17 @@ pub(super) fn content(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, doc
             Some(ScriptDrop::Object(source, ProjectDropTarget::Rebind(take), _)) => actions.push(Action::Rebind { take, source: source.0 }),
             Some(ScriptDrop::Object(source, ProjectDropTarget::Thumbnail { slate, start, end }, _)) => {
                 let (start, end) = range.and_then(|(a, b)| doc.lines.get(a).zip(doc.lines.get(b))).map_or((start, end), |(a, b)| (a.id.0, b.id.0));
-                actions.push(Action::Command("script.addTake", json!({"item": app.ui.script.item, "slate": slate, "source": source.0, "startLine": start, "endLine": end})));
+                actions.push(Action::Command(
+                    "script.addTake",
+                    json!({"item": app.ui.script.item, "slate": slate, "source": source.0, "startLine": start, "endLine": end}),
+                ));
             }
             Some(ScriptDrop::Rows(source, start, end, x, _)) => {
                 if let (Some(a), Some(b)) = (doc.lines.get(start), doc.lines.get(end)) {
-                    actions.push(Action::Command("script.addTake", json!({"item": app.ui.script.item, "source": source.0, "startLine": a.id.0, "endLine": b.id.0, "x": x})));
+                    actions.push(Action::Command(
+                        "script.addTake",
+                        json!({"item": app.ui.script.item, "source": source.0, "startLine": a.id.0, "endLine": b.id.0, "x": x}),
+                    ));
                 }
             }
             None => {}
@@ -452,7 +442,7 @@ fn project_object_drop_target(
     indices: &HashMap<u64, usize>,
     tops: &[f32],
     thumb_w: f32,
-    rebind_candle: bool,
+    selected_rows: bool,
 ) -> Option<(ProjectDropTarget, Rect)> {
     for header in headers.iter().rev() {
         let Some(&row_y) = tops.get(header.start_index) else { continue };
@@ -474,7 +464,9 @@ fn project_object_drop_target(
         let x = body.left() + center - app.ui.script.take_scroll;
         let rect = Rect::from_min_max(pos2(x - TAKE_W * 0.5, base_y + top), pos2(x + TAKE_W * 0.5, base_y + bottom));
         if rect.contains(pointer) {
-            return (rebind_candle || recovery::needs_rebind(app, take)).then_some((ProjectDropTarget::Rebind(take.id.0), rect));
+            // Selected rows anchor the new setup, so a take that needs no rebind is no target (and ends the
+            // search); without a selection a drop on any take rebinds it.
+            return (!selected_rows || recovery::needs_rebind(app, take)).then_some((ProjectDropTarget::Rebind(take.id.0), rect));
         }
     }
     None

@@ -77,6 +77,7 @@ pub struct ExportUi {
     pub(super) picker: craft::ui::patterns::presets::PresetState<craft::ui::patterns::presets::PresetKey<settings::PresetCopy>>,
 }
 /// A text value that cannot be committed blank.
+#[derive(Clone)]
 pub(super) struct NonBlank;
 
 impl craft::behavior::Codec for NonBlank {

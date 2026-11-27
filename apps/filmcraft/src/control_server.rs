@@ -36,16 +36,12 @@ impl DisabledWhy {
     }
 }
 
-/// Starts `craft::automation::server::listen` with FilmCraft's token policy (no valid token, no
-/// server) through `ControlOptions::given_server_token`; an error gives `DisabledWhy::Token`
-/// and nothing is generated or written. There is no ready gate: the wait for a UI reply is the
-/// framework's `REPLY_DEADLINE`.
-pub fn start(
-    options: &craft::automation::args::ControlOptions,
-    ctx: &egui::Context,
-) -> (Receiver<ControlRequest>, Option<craft::automation::server::Listening>, Option<DisabledWhy>) {
-    let _ = (options, ctx);
-    todo!("pf.A6")
+/// A bind failure in words the user can act on.
+fn bind_error_text(error: &std::io::Error) -> String {
+    match error.kind() {
+        std::io::ErrorKind::AddrInUse => "the port is already in use (another program is bound to it; pick a free port)".into(),
+        _ => error.to_string(),
+    }
 }
 
 /// Start the server only when an existing valid credential was supplied.
