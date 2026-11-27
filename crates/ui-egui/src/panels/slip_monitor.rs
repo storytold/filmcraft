@@ -6,7 +6,7 @@
 //! slip offset as a signed timecode and in frames; the Timeline shows the offset at the pointer.
 //!
 //! The frames come from [`filmcraft_engine::slip::preview`] (`timeline.slipPreview`), worked out
-//! once per change of the drag's delta ([`preview`], kept in [`Drag::Slip`]) with the clamp
+//! once per change of the drag's delta ([`preview`], kept in `Drag::Slip`) with the clamp
 //! `timeline.slip` applies on release, so what is shown is what is committed. The project is not
 //! touched while dragging. Each picture asks the frame server for its frame in its own view
 //! ([`crate::frames::FrameServer::request_in_view`]): the newest position replaces the ones the

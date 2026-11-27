@@ -4,15 +4,15 @@
 //! by eframe's web runner on WebGPU (WebGL2 fallback). What the desktop shell gets from the OS,
 //! this crate gets from the browser:
 //!
-//! | Desktop | Web ([module]) |
+//! | Desktop | Web (`module`) |
 //! |---|---|
-//! | file system ([`filmcraft_engine::FsServices`]) | virtual file table of `File`/`Blob`s with chunked range reads, downloads ([`fs`]) |
-//! | file dialogs (rfd) | `<input type=file>` / File System Access pickers, drag-and-drop ([`import`]) |
-//! | auto-save + recovery journal (data dir) | OPFS snapshot + media copies ([`recovery`], [`opfs`]) |
-//! | cpal audio output | WebAudio `AudioWorklet`, played-frame clock ([`audio`]) |
-//! | VideoToolbox… | WebCodecs `VideoDecoder` ([`webcodecs`]) |
+//! | file system (`filmcraft_engine::FsServices`) | virtual file table of `File`/`Blob`s with chunked range reads, downloads (`fs`) |
+//! | file dialogs (rfd) | `<input type=file>` / File System Access pickers, drag-and-drop (`import`) |
+//! | auto-save + recovery journal (data dir) | OPFS snapshot + media copies (`recovery`, `opfs`) |
+//! | cpal audio output | WebAudio `AudioWorklet`, played-frame clock (`audio`) |
+//! | VideoToolbox… | WebCodecs `VideoDecoder` (`webcodecs`) |
 //! | frame worker threads | cooperative frame queue pumped between UI frames (`FrameServer::pump`) |
-//! | TCP control channel / MCP | `window.filmcraft` JavaScript API ([`api`]) |
+//! | TCP control channel / MCP | `window.filmcraft` JavaScript API (`api`) |
 //!
 //! Everything here is `wasm32`-only; on other targets the crate is empty.
 #![cfg(target_arch = "wasm32")]

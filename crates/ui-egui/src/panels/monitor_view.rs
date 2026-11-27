@@ -8,7 +8,7 @@
 //! checkerboard behind the picture shows its transparent areas).
 //!
 //! Everything is [`MonitorView`] state (serde: `ui.inspect`, `ui.set {"program": {…}}`) changed
-//! through the `view.*` UI commands, which [`route`] handles for `menus::invoke`. Commands act on
+//! through the `view.*` UI commands, which `route` handles for `menus::invoke`. Commands act on
 //! `params.monitor` ("program" / "source"), else on the focused monitor (Program by default).
 //!
 //! Automation ids: `<monitor>.zoom`, `<monitor>.zoom.<fit|10|…|1600>`,

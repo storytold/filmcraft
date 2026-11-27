@@ -3,7 +3,7 @@
 //! asks for the file name with only that format's filter and extension (the host's save panel) and
 //! runs `captions.export` with it. A name typed with another caption format's extension is written
 //! in that format, since that is the file the save dialog asked about; any other name gets the chosen
-//! format's extension ([`destination`]). If a file with that new name already exists, nothing is
+//! format's extension (`destination`). If a file with that new name already exists, nothing is
 //! written: the save dialog only asked about replacing the name as typed (with WebVTT chosen, typing
 //! `keep` when `keep.vtt` exists leaves `keep.vtt` alone). The format written last
 //! (`caption_export_format` in the UI state) is offered the next time. A sequence with more than one

@@ -1,4 +1,4 @@
-//! **Settings** (Premiere: app menu ▸ Settings ▸ <category>; the window is titled "Preferences").
+//! **Settings** (Premiere: app menu ▸ Settings ▸ `<category>`; the window is titled "Preferences").
 //!
 //! The values live in [`crate::autosave::Preferences`] (persisted as `preferences.json` in the
 //! per-user data directory, never in the project). Every value is a dotted camelCase key whose first
