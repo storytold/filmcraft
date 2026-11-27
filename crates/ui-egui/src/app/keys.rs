@@ -39,8 +39,13 @@ impl FilmcraftApp {
         if fired.source == FireSource::Key && self.apply_key_rules(ctx, &id, fired.phase, &mut params) {
             return;
         }
-        if let Err(e) = menus::invoke_with_paste(self, ctx, &id, params, pasted) {
-            self.ui.status = e;
+        // q628 (recorded cross-owner edit, panels-w8): the Text panel toolbar's Extract and Lift clear the transcript
+        // selection once they ran, as production's toolbar did; a shortcut, the palette and automation leave it.
+        let from_toolbar = matches!(fired.source, FireSource::Pointer | FireSource::Access);
+        match menus::invoke_with_paste(self, ctx, &id, params, pasted) {
+            Ok(_) if from_toolbar && matches!(id.as_str(), "transcript.extract" | "transcript.lift") => self.ui.transcript_sel = None,
+            Ok(_) => {}
+            Err(e) => self.ui.status = e,
         }
     }
 
