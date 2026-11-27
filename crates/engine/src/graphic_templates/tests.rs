@@ -41,6 +41,42 @@ fn clip_of(v: &Value) -> ClipId {
 }
 
 #[test]
+fn the_library_is_read_again_after_install_remove_and_export() {
+    fn snapshot(s: &mut Session) -> (u64, std::collections::HashSet<String>) {
+        let (revision, entries) = super::shared_library(s);
+        (revision, entries.iter().map(|entry| entry.template.id.clone()).collect())
+    }
+
+    let mut source = demo("gt-cache-source");
+    let clip = clip_of(&source.execute("graphics.newText", json!({"text": "Headline"})).unwrap());
+    let exported = source.execute("graphics.template.export", json!({"clip": clip.0, "name": "Cache Source"})).unwrap();
+    let source_path = exported["path"].as_str().unwrap();
+    let mut s = demo("gt-cache-library");
+    let before = snapshot(&mut s);
+    let installed = s.execute("graphics.template.install", json!({"path": source_path})).unwrap();
+    let after_install = snapshot(&mut s);
+    assert_ne!(before.0, after_install.0);
+    assert_ne!(before.1, after_install.1);
+    s.execute("graphics.template.remove", json!({"template": installed["id"]})).unwrap();
+    let after_remove = snapshot(&mut s);
+    assert_ne!(after_install.0, after_remove.0);
+    assert_ne!(after_install.1, after_remove.1);
+    let clip = clip_of(&s.execute("graphics.newText", json!({"text": "Title"})).unwrap());
+    s.execute("graphics.template.export", json!({"clip": clip.0, "name": "Cache Export"})).unwrap();
+    let after_export = snapshot(&mut s);
+    assert_ne!(after_remove.0, after_export.0);
+    assert_ne!(after_remove.1, after_export.1);
+    let copied_id = installed["id"].as_str().unwrap();
+    assert!(!after_export.1.contains(copied_id));
+    let destination = super::user_templates_dir(&s).unwrap().join("copied.fcgt");
+    std::fs::copy(source_path, destination).unwrap();
+    super::library_changed(&mut s);
+    let after_copy = snapshot(&mut s);
+    assert_ne!(after_export.0, after_copy.0);
+    assert!(after_copy.1.contains(copied_id));
+}
+
+#[test]
 fn template_exports_keep_distinct_non_ascii_names() {
     let mut s = demo("gt-unicode-export");
     let c = clip_of(&s.execute("graphics.newText", json!({"text": "Headline"})).unwrap());

@@ -578,6 +578,10 @@ pub struct Session {
     pub presets: presets::PresetLibrary,
     /// Export presets (built-in + the user's, persisted in the data directory) and favourites.
     pub export_presets: export_tools::ExportPresetLibrary,
+    /// Cached graphics template library, invalidated when its directory changes.
+    pub(crate) template_library: Option<Arc<Vec<graphic_templates::LibraryEntry>>>,
+    /// Revision of the cached graphics template library.
+    pub(crate) template_library_revision: u64,
     /// The export queue (session state, not saved with the project).
     pub export_queue: export_tools::ExportQueue,
     /// Exports run a batch at a time by [`Session::pump_jobs`] (hosts without threads: web).
@@ -718,6 +722,8 @@ impl Session {
             scene_jobs: Vec::new(),
             presets: Default::default(),
             export_presets: Default::default(),
+            template_library: None,
+            template_library_revision: 0,
             export_queue: Default::default(),
             stepped: Vec::new(),
             transcriber: None,

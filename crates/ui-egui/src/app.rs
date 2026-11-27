@@ -62,6 +62,10 @@ impl FilmcraftApp {
             graphics_tools: Default::default(),
             theme,
             command_states: craft::ui::contract::Tracked::new(Default::default()),
+            template_watch: craft::platform::watch::FileWatch::new(craft::host::Wake::new({
+                let ctx = ctx.clone();
+                move || ctx.request_repaint()
+            })),
             ui: UiState { language, ..UiState::default() },
             // owed by the readers listed at these fields in `FilmcraftApp`; remove when its readers migrate
             tokens: crate::theme::Tokens::for_kind(crate::theme::ThemeKind::Dark),
