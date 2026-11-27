@@ -29,6 +29,7 @@ craft = { workspace = true, features = [
     "draw",
     "text",
     "audio",
+    "imaging",
     # PLAN: assumed: pj.A2's `ProjectPanelUi::main` is a craft-browse `BinState` (project-w4); no sheet adds the feature
     "browse",
 ] }
