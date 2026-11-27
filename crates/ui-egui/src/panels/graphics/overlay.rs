@@ -160,6 +160,19 @@ impl SelectedLayer<'_> {
         for event in output.edit.events {
             let after = event.value().copied().unwrap_or(shown);
             let params = json!({"clip": v.clip.0, "layer": v.layer, "props": props_for(v, &shown, &after)});
+            eprintln!(
+                "DIAG shape_handles_change_its_size_and_shift_keeps_the_ratio: event {} shown br {:?} after br {:?} props {}",
+                match &event {
+                    craft::behavior::EditEvent::Begin { .. } => "begin",
+                    craft::behavior::EditEvent::Update { .. } => "update",
+                    craft::behavior::EditEvent::Commit { .. } => "commit",
+                    craft::behavior::EditEvent::Cancel { .. } => "cancel",
+                    _ => "other",
+                },
+                shown.quad[2],
+                after.quad[2],
+                params["props"]
+            );
             if let Err(e) = crate::value_edit::run(app, &event.map(|_| ()), "graphics.set", params, &merge) {
                 app.ui.status = e;
             }

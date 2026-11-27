@@ -41,7 +41,9 @@ pub(super) fn props_for(v: &LayerView, before: &BoxState, after: &BoxState) -> V
     // where the change takes the anchor point, and the Position that keeps it there
     let anchor = Vec2::new(tr.anchor.x, tr.anchor.y);
     let carried = Vec2::new(n0.x + (anchor.x - o0.x) * fx, n0.y + (anchor.y - o0.y) * fy);
-    let delta = on_canvas(v.to_screen.apply(anchor), v.to_screen.apply(carried));
+    // an anchor the box keeps in place moves by the rounding of the screen's f32 corners only
+    let kept = (carried.x - anchor.x).abs() < 1e-3 && (carried.y - anchor.y).abs() < 1e-3;
+    let delta = if kept { Vec2::new(0.0, 0.0) } else { on_canvas(v.to_screen.apply(anchor), v.to_screen.apply(carried)) };
     let position = json!([tr.position.x + delta.x, tr.position.y + delta.y]);
     if (fx - 1.0).abs() < 1e-9 && (fy - 1.0).abs() < 1e-9 {
         return json!({"position": position});

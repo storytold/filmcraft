@@ -76,6 +76,13 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
         return;
     };
     let entries = graphic_texts(seq, app.session.playhead());
+    static DIAG_ONCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if entries.len() == 2 && !DIAG_ONCE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        eprintln!(
+            "DIAG the_text_panels_graphics_tab_lists_and_edits_graphic_text: entries {:?}",
+            entries.iter().map(|g| (g.text.clone(), g.start.0, g.clip.0)).collect::<Vec<_>>()
+        );
+    }
     let rate = seq.settings.frame_rate;
     let df = seq.settings.drop_frame;
     let selected_clips = &app.session.state.selection;

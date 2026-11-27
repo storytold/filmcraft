@@ -29,7 +29,7 @@ use filmcraft_render::graphic_clip::{item_layer_specs, layer_bounds};
 use filmcraft_time::Tick;
 use serde_json::{Value, json};
 
-use crate::commands::{CommandSpec, always, bad, bool_p, f64_p, has_seq, str_p, u64_p};
+use crate::commands::{CommandSpec, always, bad, bool_p, f64_p, has_seq, merge_p, str_p, u64_p};
 use crate::graphics::{layer_effect_index, place_video_clip, set_props, target_clip};
 use crate::{EngineError, Result, Session};
 
@@ -854,7 +854,7 @@ fn set_char_style(s: &mut Session, p: &Value) -> Result<Value> {
     let tl = s.playhead();
     let (start, end) = (u64_p(p, "start").map(|v| v as usize), u64_p(p, "end").map(|v| v as usize));
     // A pointer gesture shares one undo step only within the same clip, layer and range.
-    let merge = bool_p(p, "merge").unwrap_or(false).then(|| format!("graphics.setCharStyle:{}:{ei}:{start:?}:{end:?}", clip.0));
+    let merge = merge_p(p).then(|| format!("graphics.setCharStyle:{}:{ei}:{start:?}:{end:?}", clip.0));
     if bool_p(p, "begin").unwrap_or(false) {
         s.history.merge_key = None;
     }

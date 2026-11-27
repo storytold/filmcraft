@@ -16,7 +16,7 @@ use filmcraft_render::graphic_clip::{item_layer_specs, layer_local_bounds, layer
 use filmcraft_time::{Tick, TimeRange};
 use serde_json::{Value, json};
 
-use crate::commands::{CommandSpec, always, bad, bool_p, f64_p, has_seq, str_p, time_p, u64_p};
+use crate::commands::{CommandSpec, always, bad, bool_p, f64_p, has_seq, merge_p, str_p, time_p, u64_p};
 use crate::{EngineError, Result, Session};
 
 type Run = fn(&mut Session, &Value) -> Result<Value>;
@@ -1147,7 +1147,7 @@ pub fn commands() -> Vec<CommandSpec> {
                 let tl = time_p(s, p, "").unwrap_or_else(|| s.playhead());
                 // `merge`: a drag of a property is one undo step; `begin` starts a new one (#201)
                 let key = targets.iter().map(|(c, ei)| format!("{}:{ei}", c.0)).collect::<Vec<_>>().join(",");
-                let merge = bool_p(p, "merge").unwrap_or(false).then(|| format!("graphics.set:{key}"));
+                let merge = merge_p(p).then(|| format!("graphics.set:{key}"));
                 if bool_p(p, "begin").unwrap_or(false) {
                     s.history.merge_key = None;
                 }

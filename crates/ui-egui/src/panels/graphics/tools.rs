@@ -312,6 +312,14 @@ impl CanvasTool for SelectionTool {
 
     fn release(&mut self, _pointer: &ToolPointer, _cx: &mut ToolContext<'_>) {
         let Some(press) = self.press.take() else { return };
+        eprintln!(
+            "DIAG a_hidden_layer_has_no_box_and_cannot_be_clicked: selection-tool release clicks {} dragged {} on layer {:?} shift {} scene layers {}",
+            press.clicks,
+            press.dragged,
+            press.layer.as_ref().map(|l| l.layer),
+            press.mods.shift,
+            self.scene.layers.len()
+        );
         if press.dragged {
             if let Some(layer) = press.layer
                 && press.by != DocVec::ZERO
@@ -341,6 +349,10 @@ impl CanvasTool for SelectionTool {
                 // Shift-click adds or removes a layer of the selected graphic, ⌘/Ctrl-click removes
                 // it (#2186); a plain click selects only it
                 let (shift, command) = (press.mods.shift, press.mods.cmd);
+                eprintln!(
+                    "DIAG shift_click_selects_several_layers_and_a_drag_moves_them_together: shift {shift} cmd {command} layer {} selected {} scene clip {:?} press clip {:?} scene selected {:?}",
+                    layer.layer, layer.selected, self.scene.clip, layer.clip, self.scene.selected
+                );
                 let layers = if (shift || command) && Some(layer.clip) == self.scene.clip {
                     let mut kept: Vec<usize> = self.scene.selected.iter().copied().filter(|x| *x != layer.layer).collect();
                     if shift && !layer.selected {

@@ -686,6 +686,9 @@ pub struct GfxEdit {
     /// The panel last accepted while the session runs (gr.A15).
     #[serde(skip)]
     pub panel: Option<crate::dock::PanelKind>,
+    /// The editor takes the keyboard focus in its next pass, once: set when a session starts.
+    #[serde(skip)]
+    pub focus: bool,
 }
 
 fn shown() -> bool {
