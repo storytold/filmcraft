@@ -315,8 +315,8 @@ struct LegacyBinding {
 /// The id an earlier version's file names, today; `None` for ids that went with their commands.
 fn legacy_id(id: &str) -> Option<&str> {
     match id {
-        "projectPanel.thumbnailLarger" => Some("mediaBin.zoomIn"),
-        "projectPanel.thumbnailSmaller" => Some("mediaBin.zoomOut"),
+        "projectPanel.thumbnailLarger" => Some("mediaBin.zoom_in"),
+        "projectPanel.thumbnailSmaller" => Some("mediaBin.zoom_out"),
         _ if id.starts_with("projectPanel.move") || id.starts_with("projectPanel.extend") => None,
         _ => Some(id),
     }
