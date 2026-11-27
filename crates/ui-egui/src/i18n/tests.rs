@@ -10,23 +10,22 @@ use super::*;
 /// labels in English, take turns.
 static SERIAL: Mutex<()> = Mutex::new(());
 
-/// Holds the language for one trial, back in English when it ends. Any trial that draws text
-/// takes it too: a trial switching languages beside it would hand it glyphs its fonts lack.
-pub(crate) struct English {
+/// Holds the language for one trial, back in English when it ends.
+struct English {
     _turn: MutexGuard<'static, ()>,
 }
 
 impl English {
-    pub(crate) fn hold() -> English {
+    fn hold() -> English {
         let turn = SERIAL.lock().unwrap_or_else(PoisonError::into_inner);
-        set_lang(Lang::EN);
+        set_lang(&egui::Context::default(), Lang::EN);
         English { _turn: turn }
     }
 }
 
 impl Drop for English {
     fn drop(&mut self) {
-        set_lang(Lang::EN);
+        set_lang(&egui::Context::default(), Lang::EN);
     }
 }
 
@@ -180,8 +179,8 @@ fn with_build_fonts() -> egui::Context {
 #[test]
 fn chinese_switches_and_persists_or_is_refused_without_a_font() {
     let _english = English::hold();
-    let mut app = App::new(filmcraft_engine::Session::default(), &egui::Context::default());
     let ctx = without_cjk();
+    let mut app = App::new(filmcraft_engine::Session::default(), &ctx);
     assert!(!crate::appearance::covers_language(&ctx, "zh-cn"), "the premise: no face draws Chinese");
     let r = crate::menus::invoke(&mut app, &ctx, "app.language.chinese", serde_json::json!({}));
     assert!(r.is_err(), "{r:?}");
@@ -196,7 +195,7 @@ fn chinese_switches_and_persists_or_is_refused_without_a_font() {
         eprintln!("skipped the switch: no craft or system face draws Chinese here");
         return;
     }
-    let mut app = App::new(filmcraft_engine::Session::default(), &egui::Context::default());
+    let mut app = App::new(filmcraft_engine::Session::default(), &ctx);
     assert_eq!(switch(&mut app, &ctx, "app.language.chinese"), serde_json::json!("zh-cn"));
     assert_eq!((app.ui.language.as_str(), lang()), ("zh-cn", code_lang("zh-cn").unwrap()));
     assert_eq!(app.session.prefs.general.interface_language, "zh-cn");
@@ -448,6 +447,14 @@ fn switch(app: &mut App, ctx: &egui::Context, cmd: &str) -> serde_json::Value {
     crate::menus::invoke(app, ctx, cmd, serde_json::json!({})).unwrap()
 }
 
+/// The saved UI state round-trips the language as its saved code.
+fn assert_ui_persists(app: &App, code: &str) {
+    let saved = serde_json::to_string(&app.ui).unwrap();
+    assert!(saved.contains(&format!("\"language\":\"{code}\"")), "{saved}");
+    let restored: crate::state::UiState = serde_json::from_str(&saved).unwrap();
+    assert_eq!(restored.language, code);
+}
+
 /// A restart with the saved prefs comes up in the language of `code`.
 fn assert_restart_keeps(app: &App, code: &str) {
     let prefs = serde_json::to_string(&app.session.prefs).unwrap();
@@ -459,21 +466,86 @@ fn assert_restart_keeps(app: &App, code: &str) {
 /// The language rows of the built menu bar: (command id, label, checked).
 fn language_rows(app: &App) -> Vec<(String, String, Option<bool>)> {
     let bar = crate::menu_model::build(app);
-    // The framework's Language submenu runs `app.language` with `{lang: code}`; the rows are named by the
-    // command id each language has kept for scripts and saved shortcuts. The Automatic row is not a language.
     bar.items()
         .into_iter()
-        .filter(|it| it.command.id == "app.language")
-        .filter_map(|it| {
-            let code = it.command.params["lang"].as_str()?;
-            let (id, _) = crate::menus::LANGUAGE_IDS.iter().find(|(_, c)| *c == code)?;
-            Some((id.to_string(), it.label.clone(), it.kind.checked()))
-        })
+        .filter(|it| it.command.id.starts_with("app.language."))
+        .map(|it| (it.command.id.to_string(), it.label.clone(), it.kind.checked()))
         .collect()
+}
+
+/// Only `checked_id` is checked among the language menu items.
+fn assert_only_checked(app: &App, checked_id: &str) {
+    let rows = language_rows(app);
+    assert!(!rows.is_empty(), "the menu lists the languages");
+    for (id, _, checked) in rows {
+        assert_eq!(checked, Some(id == checked_id), "{id}");
+    }
 }
 
 fn assert_menu_checked(app: &App, id: &str) {
     assert!(language_rows(app).iter().any(|(row, _, checked)| row == id && *checked == Some(true)), "{id} is checked");
+}
+
+fn assert_labels(app: &App, labels: &[(&str, &str)]) {
+    let bar = crate::menu_model::build(app);
+    let items = bar.items();
+    for (id, want) in labels {
+        assert_eq!(items.iter().find(|it| it.command.id == *id).map(|it| it.label.as_str()), Some(*want), "{id}");
+    }
+}
+
+/// Switch through the menu command and check everything a language change touches.
+/// `earlier` is a language name from an earlier step: it must still show in its own language.
+fn switch_and_check(app: &mut App, ctx: &egui::Context, name: &str, code: &str, own_name: &str, earlier: Option<(&str, &str)>) {
+    let result = switch(app, ctx, &format!("app.language.{name}"));
+    assert_eq!(result, serde_json::json!(code));
+    let lang = code_lang(code).unwrap();
+    assert_eq!((app.ui.language.as_str(), super::lang()), (code, lang));
+    assert_eq!(app.session.prefs.general.interface_language, code);
+    assert_only_checked(app, &format!("app.language.{name}"));
+    assert_labels(app, &[("file.saveAs", I18N.t(lang, "Save As…")), (&format!("app.language.{name}"), own_name)]);
+    if let Some((id, label)) = earlier {
+        assert_labels(app, &[(id, label)]);
+    }
+    assert_ui_persists(app, code);
+    assert_restart_keeps(app, code);
+}
+
+#[test]
+fn language_commands_switch_and_persist_without_a_document() {
+    let _english = English::hold();
+    let ctx = with_build_fonts();
+    let mut app = App::new(filmcraft_engine::Session::default(), &ctx);
+    // Japanese needs a face that draws it (see `japanese_needs_an_installed_font`); skip that step without one
+    if crate::appearance::covers_language(&ctx, "ja") {
+        switch(&mut app, &ctx, "app.language.japanese");
+        assert_eq!(app.ui.language, "ja");
+        assert_ui_persists(&app, "ja");
+    }
+    switch(&mut app, &ctx, "app.language.spanish");
+    assert_eq!(app.ui.language, "es");
+    assert_restart_keeps(&app, "es");
+    assert_menu_checked(&app, "app.language.spanish");
+    switch(&mut app, &ctx, "app.language.portuguese");
+    assert_eq!(app.ui.language, "pt-br");
+    assert_eq!(app.session.prefs.general.interface_language, "pt-br");
+    assert_menu_checked(&app, "app.language.portuguese");
+    for (name, code, own, earlier) in [
+        ("ukrainian", "uk", "Українська", None),
+        ("german", "de", "Deutsch", Some(("app.language.spanish", "Español"))),
+        ("french", "fr", "Français", Some(("app.language.german", "Deutsch"))),
+        ("indonesian", "id", "Bahasa Indonesia", Some(("app.language.french", "Français"))),
+        ("italian", "it", "Italiano", Some(("app.language.indonesian", "Bahasa Indonesia"))),
+        ("czech", "cs", "Čeština", Some(("app.language.italian", "Italiano"))),
+        ("polish", "pl", "Polski", Some(("app.language.italian", "Italiano"))),
+        ("swedish", "sv", "Svenska", Some(("app.language.italian", "Italiano"))),
+        ("turkish", "tr", "Türkçe", Some(("app.language.italian", "Italiano"))),
+        ("bosnian", "bs", "Bosanski", Some(("app.language.italian", "Italiano"))),
+    ] {
+        switch_and_check(&mut app, &ctx, name, code, own, earlier);
+    }
+    switch(&mut app, &ctx, "app.language.english");
+    assert_eq!((app.ui.language.as_str(), lang()), ("en", Lang::EN));
 }
 
 /// #218: the `system` preference (the default) resolves the host's preferred locale tags (most
@@ -529,8 +601,8 @@ fn system_language_preference_uses_the_host_languages() {
 #[test]
 fn japanese_needs_an_installed_font() {
     let _english = English::hold();
-    let mut app = App::new(filmcraft_engine::Session::default(), &egui::Context::default());
     let ctx = without_cjk();
+    let mut app = App::new(filmcraft_engine::Session::default(), &ctx);
     assert!(!crate::appearance::covers_language(&ctx, "ja"), "the premise: no face draws Japanese");
     let r = crate::menus::invoke(&mut app, &ctx, "app.language.japanese", serde_json::json!({}));
     assert!(r.is_err(), "{r:?}");

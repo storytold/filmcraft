@@ -7,8 +7,9 @@
 #                           reserved by craft-i18n (@id, @msg, @plural, @msgplural)
 #   escapes  \n  \t  \\  inside a column; any other backslash is refused. `{name}` placeholders
 #            must appear in both columns; translators may reorder them. A trailing "…" (dialog
-#            commands) is kept. A row breaking a rule, or repeating a context and source, is
-#            skipped and shows in English; `catalogs_are_well_formed` lists them.
+#            commands) is kept. Empty sources and translations are invalid. A row breaking a rule
+#            is skipped; for a repeated context and source, the first row is kept.
+#            `catalogs_are_well_formed` lists both problems.
 #   lines starting with # and blank lines are ignored.
 #
 # Clean-room: every entry was written from the plain meaning of the English text using ordinary

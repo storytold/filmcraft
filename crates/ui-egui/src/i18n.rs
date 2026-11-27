@@ -71,8 +71,6 @@ pub static EMBEDDED: [(&str, &str, &str); 16] = [
 
 /// The app's translations, built on first use; a locale craft-i18n cannot use is logged and its
 /// strings show in English.
-// PLAN: the contract types this `LazyLock<I18n>`; the host keeps its catalogs as `Arc<I18n>`
-// (`HostBuilder::i18n`), so the app holds the shared handle. Lookups (`I18N.t(..)`) read the same.
 pub static I18N: LazyLock<Arc<I18n>> = LazyLock::new(|| {
     let offered: Vec<&str> = LANGUAGES.iter().map(|(code, _)| *code).filter(|code| *code != "en").collect();
     let embedded: &'static Embedded = &EMBEDDED;
@@ -91,80 +89,99 @@ static LANG: RwLock<Lang> = RwLock::new(Lang::EN);
 /// once per change instead of comparing the language each pass.
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 
-#[cfg(test)]
-thread_local! {
-    static TEST_LANGUAGE: std::cell::RefCell<Option<(Lang, u64)>> = const { std::cell::RefCell::new(None) };
-}
-
-/// Runs a test with an independent language and revision on its thread.
-#[cfg(test)]
-pub(crate) fn with_test_language<R>(run: impl FnOnce() -> R) -> R {
-    struct Restore;
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            TEST_LANGUAGE.with(|state| *state.borrow_mut() = None);
-        }
-    }
-    TEST_LANGUAGE.with(|state| *state.borrow_mut() = Some((Lang::EN, 0)));
-    let _restore = Restore;
-    run()
-}
-
 /// The language the interface is drawn in.
 pub fn lang() -> Lang {
-    #[cfg(test)]
-    if let Some(lang) = TEST_LANGUAGE.with(|state| state.borrow().as_ref().map(|state| state.0)) {
-        return lang;
-    }
     *LANG.read().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Sets the language for drawing. Setting the language already shown changes nothing; a change
-/// raises [`generation`]. The framework's words follow at the next [`install_lang`].
-pub fn set_lang(lang: Lang) {
-    #[cfg(test)]
-    if TEST_LANGUAGE.with(|state| {
-        let mut state = state.borrow_mut();
-        if let Some((current, generation)) = state.as_mut() {
-            if *current != lang {
-                *current = lang;
-                *generation += 1;
-            }
-            true
-        } else {
-            false
-        }
-    }) {
-        return;
-    }
+/// raises [`generation`]. The host in `ctx` follows the selected language.
+pub fn set_lang(ctx: &egui::Context, lang: Lang) {
     let mut current = LANG.write().unwrap_or_else(PoisonError::into_inner);
     if *current != lang {
         *current = lang;
         GENERATION.fetch_add(1, Ordering::Release);
     }
-}
-
-/// Rises with every change of the interface language: an input of what caches translated text.
-pub fn generation() -> u64 {
-    #[cfg(test)]
-    if let Some(generation) = TEST_LANGUAGE.with(|state| state.borrow().as_ref().map(|state| state.1)) {
-        return generation;
-    }
-    GENERATION.load(Ordering::Acquire)
-}
-
-/// Re-installs the host installed in `ctx` in the interface language when it shows another, so
-/// the framework's own words (dialogs, menus, pickers) follow [`set_lang`]. A context without a
-/// host, or whose host already shows the language, is left as it is.
-// PLAN: `set_lang(lang)` carries no context, so the host's `with_lang` is installed here; the
-// frame calls it once per frame before drawing (shell-w8), where a same-language host costs one compare.
-pub fn install_lang(ctx: &egui::Context) {
-    let lang = lang();
+    drop(current);
     if let Some(host) = craft::host::Host::try_of_ctx(ctx)
         && host.lang() != lang
     {
         host.with_lang(lang).install(ctx);
     }
+}
+
+/// Translates an English UI string into the language shown (the `tl!` macro, for literals).
+// owed by audio-w7 … widgets-w6: i18n::t; remove when its readers migrate to `I18N.t(lang(), ..)`
+pub fn t(text: &str) -> &str {
+    I18N.t(lang(), text)
+}
+
+/// Like [`t`], for an English string that needs a disambiguating `context`.
+// owed by the readers of i18n::tr_ctx; remove when they migrate to `I18N.tc(lang(), ..)`
+pub fn tr_ctx<'a>(context: &str, text: &'a str) -> &'a str {
+    I18N.tc(lang(), context, text)
+}
+
+/// Fills `{name}` placeholders; unknown ones stay as written.
+// owed by the readers of i18n::fmt; remove when they migrate to `craft::i18n::fmt`
+pub fn fmt(template: &str, args: &[(&str, &str)]) -> String {
+    craft::i18n::fmt(template, args)
+}
+
+/// Uppercases `text` for the language shown (Turkish-aware).
+// owed by the readers of i18n::to_uppercase; remove when they migrate to `Folder::to_upper`
+pub fn to_uppercase(text: &str) -> String {
+    craft::i18n::Folder::new(code(lang())).to_upper(text)
+}
+
+/// Lowercases `text` for the language shown (Turkish-aware).
+// owed by the readers of i18n::to_lowercase; remove when they migrate to the framework's folding
+pub fn to_lowercase(text: &str) -> String {
+    if craft::i18n::Folder::new(code(lang())).turkic() {
+        let mapped: String = text
+            .replace("I\u{0307}", "i")
+            .chars()
+            .map(|c| match c {
+                'İ' => 'i',
+                'I' => 'ı',
+                other => other,
+            })
+            .collect();
+        mapped.to_lowercase()
+    } else {
+        text.to_lowercase()
+    }
+}
+
+/// Matches a search query against both the source and the displayed label.
+// owed by the readers of i18n::matches_query; remove when they migrate to `Folder::fold`
+pub fn matches_query(text: &str, query: &str) -> bool {
+    fn fold_query(s: &str) -> String {
+        s.replace('İ', "i").replace('\u{0307}', "").to_lowercase()
+    }
+    fn fold_turkish(s: &str) -> String {
+        let mapped: String = s
+            .replace("I\u{0307}", "i")
+            .chars()
+            .map(|c| match c {
+                'İ' => 'i',
+                'I' => 'ı',
+                other => other,
+            })
+            .collect();
+        mapped.replace('\u{0307}', "").to_lowercase()
+    }
+    let q = fold_query(query);
+    if fold_query(text).contains(&q) || fold_query(t(text)).contains(&q) {
+        return true;
+    }
+    let q_tr = fold_turkish(query);
+    fold_turkish(t(text)).contains(&q_tr) || fold_turkish(text).contains(&q_tr)
+}
+
+/// Rises with every change of the interface language: an input of what caches translated text.
+pub fn generation() -> u64 {
+    GENERATION.load(Ordering::Acquire)
 }
 
 /// The language of a saved code of [`LANGUAGES`] (`en`, `pt-br`, `zh-cn`); `None` for any other
@@ -203,18 +220,15 @@ pub fn lang_for_pref(value: &str, system: &[String]) -> Lang {
 pub fn apply_language(app: &mut crate::FilmcraftApp, ctx: &egui::Context, code: &str) {
     let wanted = lang_for_pref(code, &[]);
     let wanted_code = self::code(wanted);
-    // The stack installed so far covers every offered language's scripts, so the answer comes before
-    // the stack is rebuilt with the wanted language leading.
+    crate::appearance::fonts(&I18nScripts, wanted_code).install(ctx);
     let shown = if crate::appearance::covers_language(ctx, wanted_code) {
-        crate::appearance::fonts(&I18nScripts, wanted_code).install(ctx);
         wanted
     } else {
         app.ui.status = refusal(wanted_code).into();
         Lang::EN
     };
     app.ui.language = self::code(shown).to_owned();
-    set_lang(shown);
-    install_lang(ctx);
+    set_lang(ctx, shown);
 }
 
 /// The status line when the installed fonts cannot draw the language of `code`.
@@ -236,247 +250,8 @@ fn simplified_chinese(tag: &str) -> Option<Lang> {
     if simplified { code_lang("zh-cn") } else { None }
 }
 
-// owed by effects-w13, graphics-w6, dialogs-w9, platform-w7: i18n::Language (`set_current`, `tr`, the `Language::` match of apps/filmcraft/src/native_menu.rs); remove when its readers migrate
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Language {
-    #[default]
-    En,
-    Ja,
-    Es,
-    /// Persisted as `pt-br` (the blanket `rename_all` would produce `ptbr`).
-    #[serde(rename = "pt-br")]
-    PtBr,
-    Uk,
-    /// Simplified Chinese, persisted as `zh-cn`.
-    #[serde(rename = "zh-cn")]
-    ZhCn,
-    De,
-    Ru,
-    Fr,
-    Id,
-    It,
-    /// Bosnian, Latin script (Ijekavian); `bs-Cyrl` locales use it too.
-    Bs,
-    /// Korean; Hangul needs an installed system font (`appearance::covers_language`).
-    Ko,
-    /// Czech; Latin with háčky and čárky, covered by the bundled fonts.
-    Cs,
-    /// Polish.
-    Pl,
-    /// Swedish.
-    Sv,
-    Tr,
-}
-
-// owed by effects-w13, graphics-w6, dialogs-w9, platform-w7: i18n::Language; remove when its readers migrate
-impl Language {
-    pub fn parse(code: &str) -> Option<Self> {
-        match code {
-            "en" => Some(Self::En),
-            "ja" => Some(Self::Ja),
-            "es" => Some(Self::Es),
-            "pt-br" => Some(Self::PtBr),
-            "uk" => Some(Self::Uk),
-            "zh-cn" => Some(Self::ZhCn),
-            "de" => Some(Self::De),
-            "ru" => Some(Self::Ru),
-            "fr" => Some(Self::Fr),
-            "id" => Some(Self::Id),
-            "it" => Some(Self::It),
-            "bs" => Some(Self::Bs),
-            "ko" => Some(Self::Ko),
-            "cs" => Some(Self::Cs),
-            "pl" => Some(Self::Pl),
-            "sv" => Some(Self::Sv),
-            "tr" => Some(Self::Tr),
-            _ => None,
-        }
-    }
-
-    /// Stable code: the `general.interfaceLanguage` preference value (`Language::parse` reads it back).
-    pub fn code(self) -> &'static str {
-        match self {
-            Self::En => "en",
-            Self::Ja => "ja",
-            Self::Es => "es",
-            Self::PtBr => "pt-br",
-            Self::Uk => "uk",
-            Self::ZhCn => "zh-cn",
-            Self::De => "de",
-            Self::Ru => "ru",
-            Self::Fr => "fr",
-            Self::Id => "id",
-            Self::It => "it",
-            Self::Bs => "bs",
-            Self::Ko => "ko",
-            Self::Cs => "cs",
-            Self::Pl => "pl",
-            Self::Sv => "sv",
-            Self::Tr => "tr",
-        }
-    }
-
-    /// Translate an English UI string; unknown strings come back unchanged.
-    pub fn tr(self, text: &str) -> &str {
-        I18N.t(code_lang(self.code()).unwrap_or(Lang::EN), text)
-    }
-}
-
-/// Set the language for drawing.
-// owed by effects-w13, graphics-w6: i18n::set_current; remove when its readers migrate
-pub fn set_current(lang: Language) {
-    set_lang(code_lang(lang.code()).unwrap_or(Lang::EN));
-}
-
-/// Translate an English UI string into the current language (the `tl!` macro, for literals).
-// owed by audio-w7, audio-w8, audio-w9, audio-w10, audio-w11, dialogs-w3, dialogs-w4, dialogs-w5, dialogs-w7, dialogs-w8, dialogs-w9, effects-w9, effects-w12, effects-w13, effects-w14, effects-w15, export-w3, export-w4, export-w5, export-w6, graphics-w2, graphics-w3, graphics-w4, graphics-w5, monitors-w10, monitors-w11, monitors-w12, monitors-w14, monitors-w15, monitors-w16, panels-w7, panels-w9, platform-w7, project-w6, project-w7, project-w8, widgets-w5, widgets-w6: i18n::t; remove when its readers migrate
-pub fn t(text: &str) -> &str {
-    I18N.t(lang(), text)
-}
-
-// owed by effects-w13, export-w5, graphics-w2: i18n::matches_query; remove when its readers migrate
-fn fold_query(s: &str) -> String {
-    s.replace('İ', "i").replace('\u{0307}', "").to_lowercase()
-}
-
-// owed by effects-w13, export-w5, graphics-w2: i18n::matches_query; remove when its readers migrate
-fn fold_turkish(s: &str) -> String {
-    let normalized = s.replace("I\u{0307}", "i");
-    let mapped: String = normalized
-        .chars()
-        .map(|c| match c {
-            'İ' => 'i',
-            'I' => 'ı',
-            other => other,
-        })
-        .collect();
-    mapped.replace('\u{0307}', "").to_lowercase()
-}
-
-/// Match a search query against both the source and the displayed label.
-// owed by effects-w13, export-w5, graphics-w2: i18n::matches_query; remove when its readers migrate
-pub fn matches_query(text: &str, query: &str) -> bool {
-    let q = fold_query(query);
-    if fold_query(text).contains(&q) || fold_query(t(text)).contains(&q) {
-        return true;
-    }
-    let q_tr = fold_turkish(query);
-    fold_turkish(t(text)).contains(&q_tr) || fold_turkish(text).contains(&q_tr)
-}
-
-/// Fill `{name}` placeholders. Unknown placeholders are left as written.
-// owed by widgets-w6, platform-w7: i18n::fmt; remove when its readers migrate
-pub fn fmt(template: &str, args: &[(&str, &str)]) -> String {
-    let mut out = String::new();
-    let mut rest = template;
-    while let Some((prefix, after)) = rest.split_once('{') {
-        out.push_str(prefix);
-        let Some((name, tail)) = after.split_once('}') else {
-            out.push('{');
-            out.push_str(after);
-            return out;
-        };
-        if let Some((_, value)) = args.iter().find(|(key, _)| *key == name) {
-            out.push_str(value);
-        } else {
-            out.push('{');
-            out.push_str(name);
-            out.push('}');
-        }
-        rest = tail;
-    }
-    out.push_str(rest);
-    out
-}
-
-// owed by panels-w7: i18n::install_japanese_font (panels/text.rs); remove when its readers migrate
-/// Text every Japanese interface font must cover (menus use kanji, hiragana and katakana).
-const JAPANESE_SAMPLE: &str = "日本語ファイル編集あア";
-
-/// Installed families preferred for Japanese interface text, best first (Gothic / sans-serif faces
-/// read best at menu sizes). Any other installed face that covers `JAPANESE_SAMPLE` is used if
-/// none of these is present.
-// owed by panels-w7: i18n::install_japanese_font (panels/text.rs); remove when its readers migrate
-const PREFERRED_JAPANESE: &[&str] = &[
-    "Hiragino Sans",
-    "Hiragino Kaku Gothic ProN",
-    "Hiragino Kaku Gothic Pro",
-    "Yu Gothic UI",
-    "Yu Gothic",
-    "Meiryo UI",
-    "Meiryo",
-    "Noto Sans CJK JP",
-    "Noto Sans JP",
-    "Source Han Sans JP",
-    "Source Han Sans",
-    "IPAexGothic",
-    "IPAGothic",
-    "TakaoGothic",
-    "VL Gothic",
-];
-
-// owed by panels-w7: i18n::install_japanese_font (panels/text.rs); remove when its readers migrate
-const JAPANESE_FONT: &str = "system-japanese";
-
-/// A Japanese font already installed on this system, for the interface (none is bundled). Looked up
-/// once per process: the system font folders are scanned on first use (name tables only), then the
-/// chosen face's file is read. `None` on the web and on systems without a Japanese font.
-// owed by panels-w7: i18n::install_japanese_font (panels/text.rs); remove when its readers migrate
-pub fn system_japanese_font() -> Option<Arc<egui::FontData>> {
-    static FONT: std::sync::OnceLock<Option<Arc<egui::FontData>>> = std::sync::OnceLock::new();
-    FONT.get_or_init(|| {
-        filmcraft_text::fonts::scan_system();
-        let faces: Vec<_> = filmcraft_text::fonts::all_faces().into_iter().filter(|f| f.info.origin == "system" && !f.info.italic).collect();
-        let covers = |f: &filmcraft_text::fonts::Face| f.covers_text(JAPANESE_SAMPLE);
-        // within a family, the face closest to regular weight
-        let by_weight = |f: &&Arc<filmcraft_text::fonts::Face>| f.info.weight.abs_diff(400);
-        let preferred =
-            PREFERRED_JAPANESE.iter().find_map(|name| faces.iter().filter(|f| f.info.family.eq_ignore_ascii_case(name) && covers(f)).min_by_key(by_weight));
-        let face = preferred.or_else(|| faces.iter().filter(|f| covers(f)).min_by_key(by_weight))?;
-        // kept for the life of the process (one font, read once) so installing it again after a
-        // theme change shares the bytes instead of copying the whole file
-        let bytes: &'static [u8] = Box::leak(face.data()?.into_boxed_slice());
-        Some(Arc::new(egui::FontData::from_blob(Arc::new(bytes), face.info.index)))
-    })
-    .clone()
-}
-
-/// Whether the craft-fonts build input (empty unless built with `CRAFT_FONTS_DIR`) supplies a
-/// Japanese interface font: some craft-fonts face covers `JAPANESE_SAMPLE`. `theme::install` adds
-/// these faces to every font family, so nothing else needs installing (and no system scan runs).
-// owed by panels-w7: i18n::install_japanese_font (panels/text.rs); remove when its readers migrate
-pub fn craft_japanese_font() -> bool {
-    filmcraft_text::fonts::craft_japanese().next().is_some()
-        && filmcraft_text::fonts::all_faces()
-            .iter()
-            .any(|f| f.info.origin == filmcraft_text::fonts::CRAFT_ORIGIN && JAPANESE_SAMPLE.chars().all(|c| f.has_char(c)))
-}
-
-/// Japanese for the interface: true when built with the craft-fonts (already installed by
-/// `theme::install`). Otherwise add the system's Japanese font as the last fallback of every theme font family, from the next
-/// pass on. Returns false (and changes nothing) when no Japanese font is installed. Call it again
-/// after `theme::install`, which replaces the font definitions.
-// owed by panels-w7: i18n::install_japanese_font (panels/text.rs); remove when its readers migrate
-pub fn install_japanese_font(ctx: &egui::Context) -> bool {
-    if craft_japanese_font() {
-        return true;
-    }
-    let Some(font) = system_japanese_font() else { return false };
-    let families = crate::theme::font_families()
-        .into_iter()
-        .map(|family| egui::epaint::text::InsertFontFamily { family, priority: egui::epaint::text::FontPriority::Lowest })
-        .collect();
-    // queued for the next pass (works before the first frame); a no-op when already installed
-    ctx.add_font(egui::epaint::text::FontInsert { name: JAPANESE_FONT.into(), data: (*font).clone(), families });
-    true
-}
-
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-pub(crate) use tests::English;
-
 #[cfg(test)]
 mod feature_name_tests {
     use super::{EMBEDDED, I18N, LANGUAGES, code_lang};

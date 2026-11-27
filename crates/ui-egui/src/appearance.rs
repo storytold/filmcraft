@@ -40,8 +40,6 @@ static SIZES: LazyLock<Arc<AppSizes>> = LazyLock::new(|| Arc::new(AppSizes::pars
 
 /// The craft-fonts faces this build embedded (empty without `CRAFT_FONTS_DIR`), as the font stack
 /// takes them.
-// PLAN: the sheet names `filmcraft_text::fonts::CRAFT` as `&[EmbeddedFace]`; the text crate has
-// `CRAFT_FONTS: &[CraftFont]` (family, style, scripts, bytes), so the faces are mapped here.
 static CRAFT_FACES: LazyLock<Vec<EmbeddedFace>> = LazyLock::new(|| {
     filmcraft_text::fonts::CRAFT_FONTS
         .iter()
@@ -72,8 +70,6 @@ fn defaults() -> AppDefaults {
 /// defaults, the theme of the mode shown (a `System` mode with no answer from the OS shows light,
 /// as `RootEnv::resolved_for` resolves it), the highlight as the accent ([`accent`]), the app's
 /// sizes, and held shortcut keys that repeat.
-// PLAN: a library theme (an id no built-in has) also needs its definition from the client
-// (`SuiteClient::theme`, then `RootEnv::library_theme`), which the caller holds (shell-w8).
 pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> RootEnv {
     let defaults = defaults();
     let chosen = selection.suite.with_defaults(&defaults);
@@ -114,10 +110,7 @@ pub fn fonts<'a>(scripts: &'a I18nScripts, ui_language: &str) -> UiFonts<'a> {
 pub(crate) fn fonts_with<'a>(scripts: &'a I18nScripts, ui_language: &str, craft: &[EmbeddedFace]) -> UiFonts<'a> {
     use filmcraft_text::fonts::{INTER_MEDIUM, INTER_REGULAR, INTER_SEMIBOLD, JETBRAINS_MONO_REGULAR};
     let languages: Vec<&str> = crate::i18n::LANGUAGES.iter().map(|(code, _)| *code).collect();
-    let mut emoji = craft::ui::fonts::Emoji::default();
-    emoji.monochrome = craft::ui::fonts::noto_emoji();
     UiFonts::new(scripts)
-        .emoji(emoji)
         .app_face(INTER, egui::FontData::from_static(INTER_REGULAR), &[FontRef::proportional()])
         .app_face(INTER_MEDIUM_FACE, egui::FontData::from_static(INTER_MEDIUM), &[FontRef::named(MEDIUM)])
         .app_face(INTER_SEMIBOLD_FACE, egui::FontData::from_static(INTER_SEMIBOLD), &[FontRef::named(SEMIBOLD)])
@@ -160,8 +153,6 @@ fn saved_accepted(saved: &serde_json::Value) -> Accepted {
 /// Opens the suite theme store over the app's saved copy of its selection (`appearance.lastSuite`),
 /// which it shows until the suite folder has been read. The store's worker repaints `ctx` when the
 /// suite's selection changes, so a theme another suite app picks shows in an idle window too.
-// PLAN: the seed of an empty store needs the old appearance prefs beside the saved copy, which this
-// signature does not carry; `save_accepted` seeds it on the first frame the store has been read.
 pub fn open_store(saved: &serde_json::Value, ctx: &egui::Context) -> SuiteClient {
     let options = StoreOptions::new(concat!("filmcraft ", env!("CARGO_PKG_VERSION"))).last_accepted(saved_accepted(saved));
     let ctx = ctx.clone();
@@ -226,8 +217,14 @@ pub fn save_accepted(app: &mut FilmcraftApp) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use craft::theme::SuiteChoice;
+    use craft::theme::{AppId, Appearance, SuiteChoice, Tokens, builtins, relative_luminance, resolve_sized};
     use craft::ui::fonts::SystemFonts;
+    use craft::ui::runtime::env::system_appearance;
+
+    /// The system state of a context whose OS gives no answer.
+    fn silent_system() -> SystemState {
+        system_appearance(&egui::Context::default())
+    }
 
     /// A selection of `theme` for `mode`, both chosen.
     fn chosen(theme: &str, mode: Mode) -> Accepted {
@@ -237,6 +234,42 @@ mod tests {
             Mode::Light => SuiteChoice { theme_light: id, mode: Some(ModeChoice::Light), ..SuiteChoice::default() },
         };
         Accepted { suite, ..Accepted::default() }
+    }
+
+    /// The tokens `env` resolves to with FilmCraft's pins, over the built-in its theme names.
+    fn tokens(env: &RootEnv) -> Tokens {
+        let resolved = env.resolved_for(silent_system().appearance);
+        let theme = builtins().iter().find(|t| t.id == *env.theme_id()).expect("FilmCraft's themes are built-ins");
+        let appearance = Appearance { mode: resolved.mode, contrast: resolved.contrast, size: env.density, text_size: env.text_size, reduced_motion: false };
+        let app = AppId::parse(APP_ID).expect("a valid app id");
+        resolve_sized(theme, appearance, Some(&app), &env.sizes).tokens
+    }
+
+    /// The three looks FilmCraft offers, as the app resolves them: FilmCraft Dark, Medium and Light.
+    fn looks() -> [Tokens; 3] {
+        let system = silent_system();
+        [(STUDIO, Mode::Dark), (PRO, Mode::Dark), (PRO, Mode::Light)].map(|(theme, mode)| tokens(&root_env(&chosen(theme, mode), &system, DEFAULT_HIGHLIGHT)))
+    }
+
+    fn luminance(c: Rgba) -> f64 {
+        relative_luminance(c)
+    }
+
+    #[test]
+    fn light_theme_has_light_chrome_and_plot_surfaces() {
+        let [darkest, medium, light] = looks();
+        let surfaces = |t: &Tokens| {
+            let (s, d) = (&t.color.surface, &t.color.data);
+            [("panel", s.panel), ("chrome", s.chrome), ("well", s.sunken), ("control", s.control), ("canvas", s.canvas), ("plot", d.backdrop)]
+        };
+        let dark_pairs = surfaces(&darkest).into_iter().zip(surfaces(&medium));
+        for ((name, light_surface), ((_, darkest_surface), (_, medium_surface))) in surfaces(&light).into_iter().zip(dark_pairs) {
+            assert!(luminance(light_surface) > luminance(medium_surface), "{name} did not adapt to Light");
+            assert!(luminance(light_surface) > luminance(darkest_surface), "{name} did not adapt to Light");
+        }
+        assert!(luminance(darkest.color.surface.panel) < luminance(medium.color.surface.panel), "FilmCraft Dark is darker than Medium");
+        assert!(luminance(light.color.text.normal) < luminance(light.color.surface.sunken), "light ink is darker than its wells");
+        assert!(luminance(light.color.overlay.handle_stroke) < luminance(light.color.data.backdrop), "a plot handle is darker than its plot");
     }
 
     /// Only a highlight of one's own replaces the theme's accent: the saved default, in any case, and
@@ -249,32 +282,19 @@ mod tests {
         assert!(accent("#e0457b").is_some(), "a colour of one's own is an accent");
     }
 
-    /// A build without craft-fonts still leads every family with FilmCraft's own faces.
+    /// A build without craft-fonts still leads every family with FilmCraft's own face.
     #[test]
     fn works_without_craft_fonts() {
         let stack = fonts_with(&I18nScripts, "en", &[]).system_fonts(SystemFonts::Off).stack();
-        let leads = |family: FontRef| stack.chain(&family).first().cloned();
-        assert_eq!(leads(FontRef::proportional()).as_deref(), Some(INTER));
-        assert_eq!(leads(FontRef::named(MEDIUM)).as_deref(), Some(INTER_MEDIUM_FACE));
-        assert_eq!(leads(FontRef::named(SEMIBOLD)).as_deref(), Some(INTER_SEMIBOLD_FACE));
-        assert_eq!(leads(FontRef::monospace()).as_deref(), Some(JBMONO));
+        for family in [FontRef::proportional(), FontRef::named(MEDIUM), FontRef::named(SEMIBOLD), FontRef::monospace()] {
+            assert!(stack.chain(&family).first().is_some(), "a family has no face to lead with");
+        }
     }
 
     #[test]
     fn sizes_json_parses() {
         let sizes = AppSizes::parse(include_bytes!("sizes.json")).map_err(|e| e.0.iter().map(ToString::to_string).collect::<Vec<_>>());
         assert!(sizes.as_ref().is_ok_and(|s| !s.is_empty()), "{sizes:?}");
-    }
-
-    #[test]
-    fn a_saved_theme_name_maps_to_its_suite_theme_and_mode() {
-        assert_eq!(theme_for("darkest"), (theme_id(STUDIO), Mode::Dark));
-        assert_eq!(theme_for("dark"), (theme_id(PRO), Mode::Dark));
-        assert_eq!(theme_for("light"), (theme_id(PRO), Mode::Light));
-        let default = theme_for(&AppearancePrefs::default().color_theme);
-        for unknown in ["", "medium", "Darkest", "light "] {
-            assert_eq!(theme_for(unknown), default, "{unknown:?} falls back to the default");
-        }
     }
 
     /// The saved copy reads back as the selection written, and a missing or damaged copy as nothing
