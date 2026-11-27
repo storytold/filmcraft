@@ -1440,6 +1440,7 @@ name = "craft-appkit"
 version = "0.1.0"
 dependencies = [
  "block2 0.6.2",
+ "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
 ]
@@ -1589,6 +1590,7 @@ name = "craft-control"
 version = "0.1.0"
 dependencies = [
  "craft-control-protocol",
+ "craft-platform",
  "getrandom 0.3.4",
  "serde",
  "serde_json",
@@ -1607,6 +1609,7 @@ name = "craft-dialogs"
 version = "0.1.0"
 dependencies = [
  "block2 0.6.2",
+ "craft-appkit",
  "craft-atomic",
  "craft-behavior",
  "craft-browse",
@@ -1663,6 +1666,7 @@ name = "craft-exr"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "serde",
  "serde_json",
 ]
 
