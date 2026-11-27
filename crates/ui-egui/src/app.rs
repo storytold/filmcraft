@@ -47,6 +47,8 @@ impl FilmcraftApp {
             pending_relink: None,
             offer_recovery,
             control: None,
+            control_listener: None,
+            file_panels: None,
             menu_bar: Default::default(),
             native_menu: None,
             intake: None,
@@ -153,6 +155,24 @@ impl FilmcraftApp {
     /// Serve the automation interface from `rx`.
     pub fn with_control(mut self, rx: Receiver<craft::automation::ControlRequest>) -> Self {
         self.control = Some(craft::automation::ControlChannel::new(rx));
+        self
+    }
+
+    /// Keep the control server running for as long as the app lives.
+    pub fn with_control_listener(mut self, listening: craft::automation::server::Listening) -> Self {
+        self.control_listener = Some(listening);
+        self
+    }
+
+    /// The file panels the frame pumps with the main window as their parent.
+    pub fn with_file_panels(mut self, panels: craft::dialogs::service::FilePanels) -> Self {
+        self.file_panels = Some(panels);
+        self
+    }
+
+    /// Whether the startup recovery offer is shown (`--no-recover` turns it off).
+    pub fn with_offer_recovery(mut self, offer: bool) -> Self {
+        self.offer_recovery = offer;
         self
     }
 

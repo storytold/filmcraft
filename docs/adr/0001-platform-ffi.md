@@ -68,15 +68,13 @@ remain in effect; implementation differences are not exceptions to those rules.
 | Windows / 64-bit Linux | [`nvenc::ffi`](../../crates/platform/src/nvenc/ffi.rs), [`nvenc::session`](../../crates/platform/src/nvenc/session.rs), [`nvenc::device`](../../crates/platform/src/nvenc/device.rs) | NVENC declarations and calls, driver loading, D3D11 or CUDA device/context operations. |
 | 64-bit Linux | [`nvdec::cuvid`](../../crates/platform/src/nvdec/cuvid.rs) | NVDEC driver calls, parser callbacks and CUDA readback, using `nvenc::device`. |
 | Linux | [`vaapi::va`](../../crates/platform/src/vaapi/va.rs) | libva/libva-drm loading, displays, decoding, surface readback and logging. |
-| Windows | [`cursor::cursor_screen_position`](../../crates/platform/src/cursor.rs) (function only) | `GetCursorPos`; a non-media deviation, discussed below. |
 
 The media allowances are on module declarations in
 [`lib.rs`](../../crates/platform/src/lib.rs) and the backend module files
 ([Media Foundation](../../crates/platform/src/media_foundation.rs),
 [NVENC](../../crates/platform/src/nvenc.rs),
 [NVDEC](../../crates/platform/src/nvdec.rs), [VA-API](../../crates/platform/src/vaapi.rs)).
-They apply to the module's contents, rather than to individual blocks; the cursor allowance is
-on the Windows function itself. There is no crate-wide `allow(unsafe_code)`.
+They apply to the module's contents, rather than to individual blocks. There is no crate-wide `allow(unsafe_code)`.
 `vaapi::ffi` and `nvdec::ffi` contain public declarations but do not carry an unsafe allowance.
 
 Added after this audit: [`thread_priority`](../../crates/platform/src/thread_priority.rs) (macOS;
@@ -107,13 +105,6 @@ An `extern "C-unwind"` signature does not relax the requirement that no panic re
 
 ### Known deviations and follow-up
 
-- **Non-media scope:** `cursor::cursor_screen_position()` returns `Option<(i32, i32)>`, calling
-  `GetCursorPos` on Windows and returning `None` elsewhere. Its purpose is to locate file drops
-  when the windowing layer supplies no pointer position. It is outside the media-only decision
-  above, even though its Rust API is safe and read-only. Its presence is not approval to add other
-  OS integration. Removing/replacing it or granting a separate scope exception needs maintainer
-  resolution; [#2725](https://github.com/storytold/filmcraft/pull/2725) contains a proposed
-  window-system ADR and is still open and unmerged at this audit revision.
 - **Public FFI surface:** rule 3 is not fully satisfied. `vaapi` publicly exports `ffi`, Linux
   `va`, and the `Accel` trait. `vaapi::va::Session::new` takes `&[ffi::VAProfile]`, and
   `Accel::decode_h264` / `decode_hevc` expose VA picture, matrix and slice parameter structures.

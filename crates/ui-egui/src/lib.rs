@@ -125,8 +125,6 @@ mod hooks;
 use audio::shuttle_mix_rate;
 pub use audio::{AUDIO_RETRY_S, AUDIO_STALL_S, playback_mix};
 pub use gpu::gpu_compositor_unsupported;
-// owed by platform-w7: filmcraft_ui_egui::software_rasterizer (apps/filmcraft/src/graphics.rs); remove when its readers migrate
-pub use gpu::software_rasterizer;
 pub use hooks::{AudioDevices, AudioOut};
 // owed by platform-w7, platform-w9, platform-w10, widgets-w6, dialogs-w7: HostHooks, ClipboardMedia, RelinkHint, SystemThemeFn; remove when its readers migrate
 pub use hooks::{ClipboardMedia, HostHooks, RelinkHint, SystemThemeFn};
@@ -249,6 +247,12 @@ pub struct FilmcraftApp {
     pub(crate) offer_recovery: bool,
     /// The control channel the automation interface serves (`sh.A9`).
     pub(crate) control: Option<craft::automation::ControlChannel>,
+    /// The running control server; dropping it stops the server, so the app holds it beside `control`.
+    #[allow(dead_code)] // held for its drop (platform-w7 review-1 #4)
+    pub(crate) control_listener: Option<craft::automation::server::Listening>,
+    /// The file panels the app's frame pumps (q668).
+    #[allow(dead_code)] // P3(shell-w8): sh.A21; the frame's pump is q668
+    pub(crate) file_panels: Option<craft::dialogs::service::FilePanels>,
     /// The menu bar the framework draws, rebuilt when the commands change.
     #[allow(dead_code)] // P3(shell-w9): sh.A21
     pub(crate) menu_bar: craft::ui::contract::Tracked<craft::menu::MenuBar>,

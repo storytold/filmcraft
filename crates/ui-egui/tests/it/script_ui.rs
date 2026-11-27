@@ -182,7 +182,9 @@ fn paste_undo_keeps_preceding_typing_and_native_menu_paste_uses_editor_selection
     driver.ok("ui.click", json!({"id":format!("script.line.{row}.edit")}));
     driver.ok("ui.key", json!({"key":"End"}));
     driver.ok("ui.type", json!({"text":" typed"}));
-    driver.harness.state_mut().hooks.clipboard_text = Some(Box::new(|| Some(" A\r\nB".into())));
+    craft::ui::runtime::commands::ClipboardHandle::of(&driver.harness.ctx)
+        .offer(&[craft::ui::runtime::commands::ClipItem::Text(" A\r\nB".into())])
+        .unwrap();
     driver.ok("ui.menu.invoke", json!({"id":"edit.paste"}));
     driver.frames(6);
     let after = driver.exec("script.inspect", json!({"item":item}))["document"].clone();
