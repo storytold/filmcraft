@@ -9,7 +9,7 @@
 //! ([`crate::MediaPool::follow`]): it records the paths of each document it loads, with that
 //! document, and forgets a path once the user picks it again.
 //!
-//! The other direction is [`store`], used when a document is written: a path is resolved against
+//! The other direction is `store`, used when a document is written: a path is resolved against
 //! the document it came from, then stored relative to the new document's folder when that
 //! round-trips, so a project and the media beside it survive moving to another folder, drive,
 //! share or machine (#3067).
@@ -68,7 +68,7 @@ fn foreign_root(path: &Path) -> bool {
 }
 
 /// `p` with every media and proxy `File` path in its stored form for a document written to
-/// `document` (see [`store`]): paths beside the document are stored relative to its folder, so a
+/// `document` (see `store`): paths beside the document are stored relative to its folder, so a
 /// project and its media move together between drives, shares and machines. `document` = None (a
 /// document without a file) keeps the paths as they are.
 pub(crate) fn project_for_document<'p>(

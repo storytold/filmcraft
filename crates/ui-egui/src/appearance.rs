@@ -114,7 +114,10 @@ pub fn fonts<'a>(scripts: &'a I18nScripts, ui_language: &str) -> UiFonts<'a> {
 pub(crate) fn fonts_with<'a>(scripts: &'a I18nScripts, ui_language: &str, craft: &[EmbeddedFace]) -> UiFonts<'a> {
     use filmcraft_text::fonts::{INTER_MEDIUM, INTER_REGULAR, INTER_SEMIBOLD, JETBRAINS_MONO_REGULAR};
     let languages: Vec<&str> = crate::i18n::LANGUAGES.iter().map(|(code, _)| *code).collect();
+    let mut emoji = craft::ui::fonts::Emoji::default();
+    emoji.monochrome = craft::ui::fonts::noto_emoji();
     UiFonts::new(scripts)
+        .emoji(emoji)
         .app_face(INTER, egui::FontData::from_static(INTER_REGULAR), &[FontRef::proportional()])
         .app_face(INTER_MEDIUM_FACE, egui::FontData::from_static(INTER_MEDIUM), &[FontRef::named(MEDIUM)])
         .app_face(INTER_SEMIBOLD_FACE, egui::FontData::from_static(INTER_SEMIBOLD), &[FontRef::named(SEMIBOLD)])

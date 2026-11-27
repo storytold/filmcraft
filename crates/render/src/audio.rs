@@ -1,6 +1,6 @@
 //! Clip-level audio: clip gain → clip effects → Volume / Channel Volume / Panner, audio transitions
 //! and speed changes (varispeed resampling, or a time stretch that keeps the pitch with Maintain
-//! Audio Pitch, see [`crate::stretch`]), summed per track. The track/submix/Mix graph that
+//! Audio Pitch, see `stretch`), summed per track. The track/submix/Mix graph that
 //! consumes it is [`crate::mixer`].
 //!
 //! Stereo, mono and adaptive tracks carry two channels. 5.1 tracks carry six (L, R, C, LFE, Ls,
