@@ -225,7 +225,21 @@ fn elements(app: &FilmcraftApp, ctx: &egui::Context, prefix: &str) -> Result<Val
     let main = host.access_tree_view(ViewportId::ROOT).ok_or_else(|| craft::automation::access::NO_TREE.to_owned())?;
     let mut rows = Vec::new();
     let mut add = |tree: &craft::ui::runtime::egui::access::AccessTree, window: Option<usize>| {
-        for node in tree.keys() {
+        // Reading order: the tree walked from its root, then any node no walk reaches.
+        let mut ordered = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut pending: Vec<_> = tree.root_key().into_iter().collect();
+        while let Some(node) = pending.pop() {
+            if seen.insert(node.raw()) {
+                ordered.push(node);
+                pending.extend(tree.children_of(node).into_iter().rev());
+            }
+        }
+        let reported = tree.keys();
+        let reported_raw: std::collections::HashSet<u64> = reported.iter().map(|node| node.raw()).collect();
+        ordered.retain(|node| reported_raw.contains(&node.raw()));
+        ordered.extend(reported.into_iter().filter(|node| !seen.contains(&node.raw())));
+        for node in ordered {
             let Some(key) = tree.key_of(node).filter(|key| key.starts_with(prefix)) else { continue };
             let rect = tree.bounds_of(node).map(|r| [r.min.x, r.min.y, r.width(), r.height()]);
             let enabled = !tree.is_disabled_key(node);
