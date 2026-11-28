@@ -42,10 +42,11 @@ impl FilmcraftApp {
         if live.validate().is_err() {
             return;
         }
-        // the layout in use is the current workspace's edit: `WorkspacePrefs::from_set` saves it as `last`
-        if let Some(id) = self.workspaces.current().map(|w| w.id.clone()) {
-            self.workspaces.edited.insert(id, live.clone());
-        }
+        // the layout in use is the current workspace's edit: `WorkspacePrefs::from_set` saves it as `last`;
+        // a current workspace that names none (an edited or damaged file) has no edit to keep, and the
+        // remembered layout stays as saved
+        let Some(id) = self.workspaces.current().map(|w| w.id.clone()) else { return };
+        self.workspaces.edited.insert(id, live.clone());
         if let Err(e) = self.set_workspaces() {
             log::warn!("{e}");
         }

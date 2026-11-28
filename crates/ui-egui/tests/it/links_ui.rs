@@ -65,9 +65,11 @@ fn community_links_everywhere() {
     let home = d.ids("import.link.");
     if home.is_empty() {
         let shown = d.ids("import.");
-        let about = d.ids("about");
+        let all = d.ids("");
+        let first: Vec<&String> = all.iter().take(40).collect();
+        let dialogs = d.ok("ui.inspect", json!({}))["dialogs"].clone();
         let mode = format!("{:?}", d.harness.state().ui.mode);
-        eprintln!("DIAG community_links_everywhere: mode {mode}; import.* {shown:?}; about* {about:?}");
+        eprintln!("DIAG community_links_everywhere: mode {mode}; import.* {shown:?}; dialogs {dialogs}; {} ids, first {first:?}", all.len());
     }
     for id in ["import.link.discord", "import.link.website", "import.link.appPage", "import.link.github"] {
         assert!(home.iter().any(|a| a == id), "{id} in {home:?}");

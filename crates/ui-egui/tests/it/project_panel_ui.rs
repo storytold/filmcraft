@@ -122,6 +122,13 @@ fn twirl(d: &mut Driver, bin: u64) {
     d.ok("ui.click", at);
 }
 
+/// The key of the List view's header cell over the saved column `column`: the Name column is the
+/// bin's own name column, keyed `name`; the others go by their saved names.
+fn header_key(column: &str) -> String {
+    let part = if column == "Name" { "name" } else { column };
+    format!("project.list.header.{part}")
+}
+
 fn bin_expanded(d: &Driver, bin: u64) -> Option<bool> {
     let tree = craft::ui::runtime::windows::WindowHost::of(&d.harness.ctx).access_tree_view(egui::ViewportId::ROOT)?;
     let node = tree.find_key(&format!("project.bin.{bin}")).into_iter().next()?;
@@ -139,7 +146,7 @@ fn list_view_columns_sort_resize_and_rename() {
     d.wait_for(&format!("project.item.{}", items[0]));
     assert_eq!(bin_expanded(&d, bin), Some(true));
     for c in ["Name", "Frame Rate", "Media Start", "Media Duration"] {
-        assert!(d.has(&format!("project.list.header.{c}")), "{c} header");
+        assert!(d.has(&header_key(c)), "{c} header");
     }
     let y = |d: &mut Driver, i: u64| d.rect(&format!("project.item.{i}"))[1];
     // Name ascending: rows ordered by name
@@ -149,7 +156,7 @@ fn list_view_columns_sort_resize_and_rename() {
     assert!(y(&mut d, first) < y(&mut d, last));
     d.snapshot("project-list", Some("panel.Project"));
     // clicking the Name header reverses the order
-    d.click("project.list.header.Name");
+    d.click(&header_key("Name"));
     assert!(d.app().session.prefs.project_panel.view.sort.descending);
     d.frames(2);
     assert!(y(&mut d, first) > y(&mut d, last));
@@ -183,6 +190,12 @@ fn icon_view_hover_scrub_sets_in_and_out() {
     // hover a quarter in, press I; three quarters in, press O
     d.ok("ui.move", json!({"id": card, "fx": 0.25, "fy": 0.5}));
     d.frames(2);
+    if d.app().ui.project_panel.hover.is_none() {
+        let parts: Vec<(serde_json::Value, serde_json::Value)> = d.elements(&card).iter().map(|e| (e["id"].clone(), e["rect"].clone())).collect();
+        let scrub = d.app().session.prefs.project_panel.hover_scrub;
+        let pointer = d.harness.ctx.input(|i| i.pointer.hover_pos());
+        eprintln!("DIAG icon_view_hover_scrub_sets_in_and_out: hover none; prefs hover_scrub {scrub}; pointer {pointer:?}; card parts {parts:?}");
+    }
     let h = d.app().ui.project_panel.hover.expect("hover scrub");
     assert_eq!(h.item, items[0]);
     d.key("I");
@@ -431,6 +444,17 @@ fn select_all_takes_only_the_shown_bin() {
     assert_eq!(bin_expanded(&d, bin), Some(true));
     d.key("Cmd+A");
     let sel = d.app().session.state.project_selection.clone();
+    if sel.is_empty() {
+        let focused = d.app().ui.focused;
+        let text = d.harness.ctx.text_edit_focused();
+        let egui_focus = d.harness.ctx.memory(|m| m.focused());
+        let selected_bin = d.app().ui.project_panel.selected_bin;
+        let expanded = bin_expanded(&d, bin);
+        let command = filmcraft_ui_egui::panels::project::select_all_command(d.app());
+        eprintln!(
+            "DIAG select_all_takes_only_the_shown_bin: focused {focused:?}; text field {text}; egui focus {egui_focus:?}; selected bin {selected_bin:?}; expanded {expanded:?}; command {command:?}"
+        );
+    }
     assert!(items.iter().all(|i| sel.contains(&ItemId(*i))), "{sel:?}");
     d.key("Cmd+Shift+A");
     assert!(d.app().session.state.project_selection.is_empty());
@@ -506,10 +530,6 @@ fn select_all_in_the_search_box_selects_its_text() {
         let node = tree.find_key("project.search").into_iter().next().expect("search field");
         tree.value_of(node).unwrap_or_default().to_owned()
     };
-    if search(&d) != "club" {
-        let field = d.harness.ctx.text_edit_focused();
-        eprintln!("DIAG select_all_in_the_search_box_selects_its_text: search {:?}; text_edit_focused {field}", search(&d));
-    }
     assert_eq!(search(&d), "club", "the typed text replaced the selected search");
     // the same from the control channel, which runs after the field has been laid out
     d.ok("ui.menu.invoke", json!({"id": "edit.selectAll"}));
@@ -975,7 +995,7 @@ fn project_bin_events_reach_their_commands() {
     d.click("project.view.Icon");
     assert_eq!(d.app().session.prefs.project_panel.view.mode, ViewMode::Icon);
     d.click("project.sortIcons");
-    d.click("project.sortIcons.Name");
+    d.click("project.sortIcons.name");
     assert_eq!(d.app().session.prefs.project_panel.view.icon_sort.column, "Name");
     d.click("project.view.List");
     let (bin, footage) = d.footage();
@@ -1020,10 +1040,10 @@ fn project_bin_events_reach_their_commands() {
     let prefix = format!("projectBin.{panel}");
     d.click(&format!("{prefix}.view.Icon"));
     d.click(&format!("{prefix}.sortIcons"));
-    d.click(&format!("{prefix}.sortIcons.Name"));
+    d.click(&format!("{prefix}.sortIcons.name"));
     assert_eq!(d.app().session.prefs.project_panel.view, saved_view, "the bin panel does not change the main panel's preferences");
     d.wait_for(&format!("{prefix}.item.{item}"));
-    assert!(!d.has(&format!("{prefix}.list.header.Name")), "the bin panel shows Icon view");
+    assert!(!d.has(&format!("{prefix}.list.header.name")), "the bin panel shows Icon view");
 }
 
 fn zoom_commit_and_cancel() {
@@ -1328,8 +1348,8 @@ fn zoom_sizes_list_thumbnails_and_the_freeform_canvas() {
     let big = row(&mut d);
     assert!(small > plain && big > small, "rows {plain} / {small} / {big}");
     // the bigger thumbnail does not cover the name or the next column: the Name column widens
-    let name = d.rect("project.list.header.Name");
-    let next = d.rect("project.list.header.Frame Rate");
+    let name = d.rect(&header_key("Name"));
+    let next = d.rect(&header_key("Frame Rate"));
     assert!(next[0] >= name[0] + name[2] - 1.0, "Name {name:?}, Frame Rate {next:?}");
     let saved = d.app().session.prefs.project_panel.view.columns.first().map(|c| c.width);
     assert!(saved.is_some_and(|w| w < name[2]), "the saved width is unchanged: {saved:?}");
@@ -1371,6 +1391,11 @@ fn a_zoomed_freeform_canvas_aligns_the_cards_it_shows() {
     d.frames(3);
     let canvas = d.rect("project.freeform");
     let z = 396.0 / 110.0;
+    {
+        let present: Vec<(u64, bool)> = items.iter().map(|i| (*i, d.has(&format!("project.item.{i}")))).collect();
+        let panel = d.rect("panel.Project");
+        eprintln!("DIAG a_zoomed_freeform_canvas_aligns_the_cards_it_shows: canvas {canvas:?}; panel {panel:?}; items shown {present:?}");
+    }
     // where each card is drawn, on the unscaled canvas
     let shown: Vec<(f32, f32)> = items
         .iter()

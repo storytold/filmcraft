@@ -33,7 +33,8 @@ impl ItemSource<usize> for Rows<'_> {}
 /// Show ordering rows and apply the part pressed in this pass.
 fn order_rows(ui: &mut egui::Ui, columns: &mut Vec<String>) {
     let rows = Rows(columns);
-    let out = List::<usize>::new(tl!("Column order")).show_items(ui, &rows, &mut |_, cx| {
+    // inside the dialog's scrolling body: the list takes its full height and owns no scroll
+    let out = List::<usize>::new(tl!("Column order")).natural_height(true).show_items(ui, &rows, &mut |_, cx| {
         let name = &rows.0[cx.at];
         chooser::order_parts(
             ListRow::new(crate::i18n::t(name).to_owned()),
