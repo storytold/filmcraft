@@ -88,8 +88,8 @@ impl FilmcraftApp {
         let shown = AppShell::new(WindowKey::main())
             .screen_mode(Bind::given(screen))
             .window_title(title)
-            .title_bar_if(show_header, |ui, cx: &mut BodyCx<'_>, app: &mut FilmcraftApp| header::show(app, ui, cx))
-            .status(show_status_bar, |ui, _, _: &mut FilmcraftApp| {
+            .title_bar_if(show_header, |_: &FilmcraftApp| None, |ui, cx: &mut BodyCx<'_>, app: &mut FilmcraftApp| header::show(app, ui, cx))
+            .status(show_status_bar, |_: &FilmcraftApp| None, |ui, _, _: &mut FilmcraftApp| {
                 let bar = Bar::new("", BarKind::Status)
                     .trailing(|ui, _| {
                         let Some(job) = &job else { return };

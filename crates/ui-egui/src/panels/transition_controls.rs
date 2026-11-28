@@ -89,7 +89,7 @@ pub fn effect_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: Transition
         _ => None,
     };
     let output =
-        SplitArea::pair(tl!("Transition controls"), Axis::X, (0u8, 1u8), list_width / room, rules).source_key(&source_key).show_at(ui, rect, |ui, body| {
+        SplitArea::pair(tl!("Transition controls"), Axis::X, (0u8, 1u8), list_width / room, rules, 0).source_key(&source_key).show_at(ui, rect, |ui, body| {
             for (side, frame) in body.group_frames::<u8>() {
                 if side == 0 {
                     Stack::new().show_at(ui, frame, |ui, _| settings(app, ui, id));

@@ -226,7 +226,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         let stripless = |_: &bool| true;
         let rules = FrameRules::new(&limits).stripless(&stripless);
         let split =
-            SplitArea::pair(tl!("Resize folders"), Axis::X, (false, true), share, rules).divider_label(tl!("Resize folders")).show(ui, |ui, body_cx| {
+            SplitArea::pair(tl!("Resize folders"), Axis::X, (false, true), share, rules, 0).divider_label(tl!("Resize folders")).show(ui, |ui, body_cx| {
                 for (side, frame) in body_cx.group_frames::<bool>() {
                     if side {
                         Stack::new().show_at(ui, frame, |ui, _| match &entries {
