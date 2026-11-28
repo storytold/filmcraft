@@ -106,14 +106,6 @@ impl FilmcraftApp {
         if on && down && prev.is_some_and(|p| p != ph) {
             self.scrub_grain(ph, now);
         }
-        if std::thread::current().name().is_some_and(|n| n == "scrub_stream_ui::a_playhead_drag_opens_the_scrub_output_once") && (self.scrub.open || down) {
-            eprintln!(
-                "DIAG a_playhead_drag_opens_the_scrub_output_once: now {now:.3} last_move {:.3} down {down} open {} moved {}",
-                self.scrub.last_move,
-                self.scrub.open,
-                prev.is_some_and(|p| p != ph)
-            );
-        }
         if self.scrub.open && (!on || (!down && now - self.scrub.last_move >= LINGER_S)) {
             if let Some(out) = self.scrub_out.as_mut() {
                 out.stop();

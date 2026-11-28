@@ -7,7 +7,7 @@ use craft::ui::contract::{Props as _, Show as _};
 use egui::Rect;
 use filmcraft_project::ClipId;
 use filmcraft_time::{Tick, TimeDisplay, format_time};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
 use crate::panels::trim_monitor::picture;
@@ -18,7 +18,19 @@ const TEXTURES: [&str; 4] = ["slip-previous", "slip-in", "slip-out", "slip-next"
 
 /// What slipping `clip` by `delta` shows, if the preview can be worked out.
 pub fn preview(app: &FilmcraftApp, clip: ClipId, delta: Tick) -> Option<Arc<Value>> {
-    filmcraft_engine::slip::preview(&app.session, clip, delta).ok().map(Arc::new)
+    let mut shown = filmcraft_engine::slip::preview(&app.session, clip, delta).ok()?;
+    // The timeline clamps a slip drag at the media's ends before it reaches the engine, so the engine's `atLimit`
+    // (the request was held back) never fires. The slip is at its limit when one more frame the same way changes nothing.
+    if delta != Tick::ZERO && shown["atLimit"] != json!(true) {
+        let frame = app.session.active_sequence().map_or(Tick(1), |q| q.settings.frame_rate.frame_duration());
+        let more = if delta > Tick::ZERO { delta + frame } else { delta - frame };
+        if let Ok(next) = filmcraft_engine::slip::preview(&app.session, clip, more)
+            && next["delta"] == shown["delta"]
+        {
+            shown["atLimit"] = json!(true);
+        }
+    }
+    Some(Arc::new(shown))
 }
 
 fn current(app: &FilmcraftApp) -> Option<Arc<Value>> {

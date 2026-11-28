@@ -123,14 +123,15 @@ fn time_zoom_bar_zooms_and_scrolls_the_monitor_ruler() {
     let thumb0 = d.rect("program.zoomBar");
     let end = thumb0[0] + thumb0[2] - 2.0;
     d.ok("ui.drag", json!({"from": {"x": end, "y": y}, "to": {"x": end - thumb0[2] / 2.0, "y": y}, "steps": 8}));
-    d.frames(2);
+    // the zoom eases: let it settle before reading the thumb
+    d.frames(60);
     let z = d.program()["time_zoom"].clone();
     assert!(num(&z[0]) == 0.0 && num(&z[1]) < 0.9 && num(&z[1]) > 0.1, "zoomed in from the start: {z}");
     let thumb = d.rect("program.zoomBar");
     assert!(thumb[2] < thumb0[2], "the thumb shrank with the zoom");
     let (x, shift) = (thumb[0] + thumb[2] / 2.0, track[2] * 0.1);
     d.ok("ui.drag", json!({"from": {"x": x, "y": y}, "to": {"x": x + shift, "y": y}, "steps": 8}));
-    d.frames(2);
+    d.frames(60);
     let z2 = d.program()["time_zoom"].clone();
     assert!(num(&z2[0]) > num(&z[0]) && (num(&z2[1]) - num(&z2[0]) - num(&z[1])).abs() < 1e-9, "scrolled, same range: {z2}");
     let source = d.ok("ui.inspect", json!({}))["ui"]["source"]["time_zoom"].clone();
