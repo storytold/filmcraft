@@ -463,6 +463,7 @@ impl<'a> SettingsModel<'a> {
             changed = true;
             match event {
                 NamedPresetEvent::Apply(name) => {
+                    eprintln!("DIAG checkbox_edits_apply_on_ok_and_not_on_cancel: preset Apply {name:?} held {:?} modified {modified}", labels.preset);
                     if let Some(p) = presets.iter().find(|p| p.name == name) {
                         Self::apply_preset(&mut self.draft, p);
                     }
