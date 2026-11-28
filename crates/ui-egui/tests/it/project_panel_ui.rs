@@ -164,7 +164,11 @@ fn list_view_columns_sort_resize_and_rename() {
     d.exec("project.select", json!({"items": [items[0]]}));
     d.ok("ui.menu.invoke", json!({"id": "projectPanel.rename"}));
     d.frames(3);
-    assert!(d.has("project.rename"));
+    {
+        // the row's rename editor: a text field that holds the keyboard
+        let tree = craft::ui::runtime::windows::WindowHost::of(&d.harness.ctx).access_tree_view(egui::ViewportId::ROOT).expect("project access tree");
+        assert_eq!(tree.role_of(tree.focused_key()), Some(craft::ui::runtime::access::Role::TEXT_INPUT), "the name field is shown");
+    }
     d.ok("ui.type", json!({"text": "Hero shot"}));
     d.frames(2);
     d.key("Enter");
@@ -276,14 +280,13 @@ fn freeform_view_places_and_stacks_cards() {
     assert!(d.has(&format!("project.stack.{}", items[0])), "×2 badge");
     // Freeform View Options… from the panel menu
     d.click("panel.menu.Project");
-    d.ok("ui.scroll", json!({"id": "panel.menu.scroll", "dy": -1200}));
     d.frames(4);
-    let item_rect = d.rect("project.menu.freeformOptions");
+    let item_rect = d.rect("panel.menu.Project.freeformOptions");
     let ctx = d.harness.ctx.clone();
     let at = egui::pos2(item_rect[0] + item_rect[2] / 2.0, item_rect[1] + item_rect[3] / 2.0);
     assert!(ctx.content_rect().contains(at), "bottom menu action must be reachable: {item_rect:?}");
     d.snapshot("project-freeform-menu", None);
-    d.click("project.menu.freeformOptions");
+    d.click("panel.menu.Project.freeformOptions");
     assert!(d.has("projectDialog.snap"));
     d.click("projectDialog.snap");
     d.click("projectDialog.ok");
@@ -451,8 +454,12 @@ fn select_all_takes_only_the_shown_bin() {
         let selected_bin = d.app().ui.project_panel.selected_bin;
         let expanded = bin_expanded(&d, bin);
         let command = filmcraft_ui_egui::panels::project::select_all_command(d.app());
+        let status = d.app().ui.status.clone();
+        let direct = d.call("engine.execute", json!({"command": command.0, "params": command.1}));
+        let after = d.app().session.state.project_selection.clone();
+        let _ = egui_focus;
         eprintln!(
-            "DIAG select_all_takes_only_the_shown_bin: focused {focused:?}; text field {text}; egui focus {egui_focus:?}; selected bin {selected_bin:?}; expanded {expanded:?}; command {command:?}"
+            "DIAG select_all_takes_only_the_shown_bin: focused {focused:?}; text field {text}; selected bin {selected_bin:?}; expanded {expanded:?}; command {command:?}; status {status:?}; direct {direct}; then {after:?}"
         );
     }
     assert!(items.iter().all(|i| sel.contains(&ItemId(*i))), "{sel:?}");
@@ -735,7 +742,7 @@ fn media_browser_navigation_import_and_columns() {
     d.wait_for("mediaBrowser.entry.b-roll.wav");
     // Favorites and Recent Directories in the tree
     d.click("panel.menu.MediaBrowser");
-    d.click("mediaBrowser.menu.favorite");
+    d.click("panel.menu.MediaBrowser.favorite");
     assert_eq!(d.app().session.prefs.media_browser.favorites, std::slice::from_ref(&d0));
     d.frames(2);
     let fav_name = dir.file_name().unwrap().to_string_lossy().to_string();
@@ -749,9 +756,8 @@ fn media_browser_navigation_import_and_columns() {
     assert!(d.label("mediaBrowser.count").starts_with("2 of 2"));
     d.snapshot("media-browser-list", Some("panel.MediaBrowser"));
     d.click("panel.menu.MediaBrowser");
-    d.ok("ui.scroll", json!({"id": "panel.menu.scroll", "dy": -1200}));
     d.frames(4);
-    d.click("mediaBrowser.menu.import");
+    d.click("panel.menu.MediaBrowser.import");
     assert_eq!(d.app().session.project.items.len(), 2);
     // Shift+O opens the selection in the Source monitor (already imported: no duplicate)
     d.click("mediaBrowser.entry.b-roll.wav");
@@ -766,7 +772,7 @@ fn media_browser_navigation_import_and_columns() {
     d.frames(2);
     // Edit Columns…
     d.click("panel.menu.MediaBrowser");
-    d.click("mediaBrowser.menu.editColumns");
+    d.click("panel.menu.MediaBrowser.editColumns");
     d.click("mediaBrowser.columns.Audio Info");
     d.click("mediaBrowser.columns.ok");
     assert!(d.app().session.prefs.media_browser.columns.contains(&"Audio Info".to_string()));
@@ -832,9 +838,10 @@ fn media_browser_drag_imports_into_the_project_panel() {
     d.frames(3);
     d.wait_for("mediaBrowser.entry.b-roll.wav");
     let n0 = d.app().session.project.items.len();
+    // clips named after the dragged file (a drop inside a long clip also splits that one)
     let timeline_items = |d: &mut Driver| {
         let sequence = d.app().session.active_sequence().unwrap();
-        sequence.video_tracks.iter().chain(&sequence.audio_tracks).map(|track| track.items.len()).sum::<usize>()
+        sequence.video_tracks.iter().chain(&sequence.audio_tracks).flat_map(|track| &track.items).filter(|clip| clip.name == "b-roll.wav").count()
     };
     let clips0 = timeline_items(&mut d);
     // Dropping back on the Media Browser imports nothing.

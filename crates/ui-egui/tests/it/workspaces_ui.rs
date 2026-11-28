@@ -241,16 +241,6 @@ fn a_current_workspace_that_names_none_keeps_the_remembered_layout() {
     eframe::App::on_exit(d.app());
     drop(d);
     let after = saved_file(&data);
-    if after != file {
-        let changed: Vec<String> = after
-            .as_object()
-            .into_iter()
-            .flatten()
-            .filter(|(k, v)| file.get(k.as_str()) != Some(*v))
-            .map(|(k, v)| format!("{k}: {}", v.to_string().chars().take(160).collect::<String>()))
-            .collect();
-        eprintln!("DIAG a_current_workspace_that_names_none_keeps_the_remembered_layout: changed {changed:?}");
-    }
     assert_eq!(after, file, "the remembered layout stays");
     let _ = std::fs::remove_dir_all(&data);
 }
