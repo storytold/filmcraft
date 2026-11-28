@@ -165,39 +165,26 @@ fn command_forms_open_from_their_menu_and_send_the_cleaned_command() {
             }
             "timeline.clipMenu.clip.speedDuration" => {
                 d.exec("timeline.select", json!({"clips": [source.id.0]}));
-                {
-                    let clips: Vec<Value> = d.ok("ui.elements", json!({"prefix": "timeline.clip"})).as_array().cloned().unwrap_or_default();
-                    let clips: Vec<String> = clips.iter().map(|e| format!("{}@{}", e["id"], e["rect"])).collect();
-                    let tracks = d.ok("ui.elements", json!({"prefix": "timeline.tracks"}));
-                    let dialogs: Vec<Value> = d.ok("ui.inspect", json!({}))["dialogs"].as_array().cloned().unwrap_or_default();
-                    let dialogs: Vec<String> = dialogs.iter().map(|e| e["key"].to_string()).collect();
-                    let first = d.v1(0);
-                    eprintln!(
-                        "DIAG command_forms_open_from_their_menu_and_send_the_cleaned_command: source {} first {} start {:?} playhead {:?} clips {clips:?} tracks {tracks} dialogs {dialogs:?}",
-                        source.id.0,
-                        first.id.0,
-                        first.start,
-                        d.app().session.playhead(),
-                    );
-                }
-                let clicked = d.call("ui.click", json!({"id": format!("timeline.clip.{}", source.id.0), "button": "right"}));
-                if clicked["ok"] != json!(true) {
-                    for frame in 0..4 {
-                        let seen = d.call("ui.elements", json!({"prefix": format!("timeline.clip.{}", source.id.0)}));
-                        let tracks = d.call("ui.elements", json!({"prefix": "timeline.tracks"}));
-                        eprintln!(
-                            "DIAG command_forms_open_from_their_menu_and_send_the_cleaned_command: after the refused click, call {frame}: clip {} tracks {}",
-                            seen["result"], tracks["result"]
-                        );
-                    }
-                }
-                assert_eq!(clicked["ok"], json!(true), "right-click on the clip: {clicked}");
+                d.ok("ui.click", json!({"id": format!("timeline.clip.{}", source.id.0), "button": "right"}));
                 d.frames(3);
                 d.click(menu);
                 assert!(d.dialog_open(key));
                 d.ok("ui.dialog.cancel", json!({"dialog": "top"}));
+                // the frames after Cancel draw the timeline without the dialog over it, as a click on
+                // the dialog's Cancel button settles
+                d.frames(3);
+                assert!(!d.dialog_open(key));
                 assert_eq!(d.v1(0).speed, source.speed);
-                d.ok("ui.click", json!({"id": format!("timeline.clip.{}", source.id.0), "button": "right"}));
+                let clicked = d.call("ui.click", json!({"id": format!("timeline.clip.{}", source.id.0), "button": "right"}));
+                if clicked["ok"] != json!(true) {
+                    let dialogs = d.call("ui.inspect", json!({}));
+                    let seen = d.call("ui.elements", json!({"prefix": format!("timeline.clip.{}", source.id.0)}));
+                    eprintln!(
+                        "DIAG command_forms_open_from_their_menu_and_send_the_cleaned_command: second right-click refused; dialogs {} clip {}",
+                        dialogs["result"]["dialogs"], seen["result"]
+                    );
+                }
+                assert_eq!(clicked["ok"], json!(true), "right-click on the clip after Cancel: {clicked}");
                 d.frames(3);
                 d.click(menu);
                 assert!(d.dialog_open(key));
@@ -443,10 +430,12 @@ fn subclip_in_the_source_monitor_and_project_menu() {
     d.exec("project.view.set", json!({"view": "list"}));
     d.exec("project.select", json!({"items": [sub]}));
     d.frames(4);
-    // the subclip is made in its master clip's bin: expand it
+    // the subclip is made in its master clip's bin: expand it by the disclosure button in the bin's row
     let bin = d.app().session.project.root.parent_of(filmcraft_engine::project::ItemId(sub));
     if let Some(b) = bin.filter(|b| *b != d.app().session.project.root.id) {
-        d.click(&format!("project.bin.{}.toggle", b.0));
+        let key = format!("project.bin.{}", b.0);
+        let at = crate::support::disclosure_click(&d.harness, &key).unwrap_or_else(|| panic!("{key} shows a disclosure"));
+        d.ok("ui.click", at);
         d.frames(3);
     }
     let row = format!("project.item.{sub}");
