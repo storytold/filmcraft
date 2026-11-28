@@ -193,6 +193,19 @@ fn browse(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         })
         .drag_payload(|drag| Some(crate::drag::DragPayload::Template(drag.grabbed.clone())))
         .show(ui);
+    if let Some(name) = std::thread::current().name().and_then(|n| n.rsplit("::").next()).filter(|n| n.starts_with("browse_search_apply") || n.starts_with("drag_template_onto")) {
+        thread_local!(static SEEN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
+        if SEEN.with(|n| n.replace(n.get() + 1)) < 4 {
+            eprintln!(
+                "DIAG {name}: browse library {} rows; ui avail {:?} min {:?} cursor {:?}; events {}",
+                library.len(),
+                ui.available_rect_before_wrap(),
+                ui.min_rect(),
+                ui.cursor(),
+                out.events.len()
+            );
+        }
+    }
     let mut apply = None;
     for event in out.events {
         match event {

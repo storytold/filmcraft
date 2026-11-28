@@ -160,14 +160,14 @@ impl SelectedLayer<'_> {
         }
         .with_allow(BoxAllow::new(false, false, false));
         // The box's own node (the layer's key) is the layer's rectangle on screen, as for a layer
-        // without a box, with room around it for the handles.
+        // without a box, with a few points around it: a grab a quarter of the way in must stay off the edge handles.
         let box_rect = match canvas_space(&Env::of(ui).view()) {
             Some(space) => {
                 let mut screen = Rect::NOTHING;
                 for p in quad {
                     screen.extend_with(space.view.to_screen(p));
                 }
-                screen.expand(24.0).intersect(self.rect.expand(24.0))
+                screen.expand(4.0).intersect(self.rect.expand(4.0))
             }
             None => self.rect,
         };
