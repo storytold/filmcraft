@@ -249,3 +249,20 @@ fn command_clicking_the_time_steps_through_the_display_formats() {
     assert_eq!(seen.first(), seen.last(), "wraps around: {seen:?}");
     assert_eq!(d.frame(), 30, "the playhead stays");
 }
+
+// #3524: a time outside the Timeline and the Source and Program monitors is shown in the
+// sequence's display format too.
+#[test]
+fn the_reference_monitor_time_follows_the_display_format() {
+    let mut d = Driver::with_source();
+    d.ok("ui.panel.show", json!({"panel": "ReferenceMonitor"}));
+    d.set_frame(0);
+    let timecode = d.label("reference.timecode");
+    assert_eq!(timecode, d.label("timeline.timecode"), "parked at the start, where the playhead is");
+    for format in ["feet35", "frames"] {
+        d.harness.state_mut().session.execute("sequence.settings", json!({"videoDisplay": format})).unwrap();
+        d.frames(3);
+        assert_eq!(d.label("reference.timecode"), d.label("timeline.timecode"), "{format}");
+        assert_ne!(d.label("reference.timecode"), timecode, "{format}");
+    }
+}

@@ -25,7 +25,7 @@ use std::sync::Arc;
 
 use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, pos2, vec2};
 use filmcraft_project::ClipId;
-use filmcraft_time::{Tick, TimeDisplay, format_time};
+use filmcraft_time::{Tick, format_time};
 use serde_json::Value;
 
 use crate::FilmcraftApp;
@@ -59,11 +59,11 @@ pub fn active(app: &FilmcraftApp) -> bool {
     current(app).is_some()
 }
 
-/// The slip offset as a signed sequence timecode (`+00:00:05:20`).
+/// The slip offset as a signed sequence time in its display format (`+00:00:05:20`, `+140` in Frames).
 pub fn offset_timecode(app: &FilmcraftApp, info: &Value) -> String {
     let n = info["offsetFrames"].as_i64().unwrap_or(0);
-    let (rate, df) = app.session.active_sequence().map(|q| (q.settings.frame_rate, q.settings.drop_frame)).unwrap_or_default();
-    let tc = format_time(rate.tick_of(n.saturating_abs()), rate, df, TimeDisplay::Timecode, 48000);
+    let (rate, df, display) = app.session.active_sequence().map(|q| (q.settings.frame_rate, q.settings.drop_frame, q.settings.display)).unwrap_or_default();
+    let tc = format_time(rate.tick_of(n.saturating_abs()), rate, df, display, 48000);
     format!("{}{tc}", if n < 0 { "-" } else { "+" })
 }
 
