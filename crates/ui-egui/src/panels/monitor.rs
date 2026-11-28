@@ -103,6 +103,9 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
         }
     } else {
         app.frames.request(key, rate.tick_of(frame), scale, &project, 0);
+        if std::thread::current().name().is_some_and(|n| n.ends_with("queued_frames_do_not_poll_the_ui")) {
+            eprintln!("DIAG queued_frames_do_not_poll_the_ui: requested frame {} size {} queue {} cached {}", key.frame, key.size, app.frames.queue_len(), app.frames.get(&key).is_some());
+        }
     }
     let asked = asked_before(app, prefix, key, playing);
     let tex_name = if channel {
@@ -397,6 +400,13 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
             app.ui.status = name.to_owned();
         }
         if mv.show_guides && guides != shown_guides {
+            if std::thread::current().name().is_some_and(|n| n.ends_with("escape_keeps_delayed_guide_releases_from_adding_moving_or_removing")) {
+                eprintln!(
+                    "DIAG escape_keeps_delayed_guide_releases_from_adding_moving_or_removing: guides {:?} shown {:?}",
+                    guides.iter().map(|g| g.position).collect::<Vec<_>>(),
+                    shown_guides.iter().map(|g| g.position).collect::<Vec<_>>()
+                );
+            }
             for guide in &mut guides {
                 if guide.along == Axis::Y {
                     guide.position /= aspect;
