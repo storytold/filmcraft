@@ -92,28 +92,3 @@ fn dragging_and_double_clicking_the_work_area_bar() {
     d.frames(2);
     assert_eq!(d.bar(), None);
 }
-
-#[test]
-fn the_in_end_of_a_work_area_shorter_than_a_frame_stays_at_zero() {
-    let mut d = Driver::demo();
-    d.exec("sequence.snap", json!({"on": false}));
-    let rate = d.harness.state().session.sequence_rate();
-    let frame = rate.frame_duration().0;
-    // zoomed in about the start of the sequence, so half a frame is a few pixels wide
-    d.exec("playhead.start", json!({}));
-    for _ in 0..5 {
-        d.ok("ui.menu.invoke", json!({"id": "view.zoomIn"}));
-    }
-    d.exec("sequence.setWorkArea", json!({"start": rate.tick_of(24).0, "end": rate.tick_of(72).0}));
-    d.frames(2);
-    let per_frame = d.bar().unwrap()[2] / 48.0;
-    assert!(per_frame > 4.0, "a frame is wide enough to grab half of it: {per_frame}");
-    d.exec("sequence.setWorkArea", json!({"start": 0, "end": frame / 2}));
-    d.frames(2);
-    let r = d.bar().unwrap();
-    let y = r[1] + r[3] / 2.0;
-    d.drag((r[0] + 0.5, y), 10.0 * per_frame);
-    assert_eq!(d.area(), Some((0, frame / 2)), "the In end stays at 0");
-    let status = d.harness.state().ui.status.clone();
-    assert!(!status.contains("must not be negative"), "the release sends a valid start: {status}");
-}

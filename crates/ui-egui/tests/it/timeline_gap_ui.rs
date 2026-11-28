@@ -159,6 +159,8 @@ fn close_gap_can_be_found_assigned_and_run_from_the_shortcut_editor() {
     d.ok("ui.click", json!({"id":"shortcuts.cell.sequence.closeGap"}));
     d.frames(3);
     d.shot("close-gap-shortcut-recording");
+    let cells = d.ok("ui.elements", json!({"prefix": "shortcuts.cell.sequence.closeGap"}));
+    eprintln!("DIAG close_gap_can_be_found_assigned_and_run_from_the_shortcut_editor: focused {:?}, cell nodes {cells}", d.focused_key());
     // the recording cell holds key focus: Close Gap's shortcut cell, not its hold cell
     assert_eq!(d.focused_key().as_deref(), Some("shortcuts.cell.sequence.closeGap"));
     d.ok("ui.key", json!({"key":"Alt+Shift+F8"}));

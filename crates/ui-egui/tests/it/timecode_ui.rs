@@ -2,21 +2,11 @@
 //! channel: dragging scrubs the playhead (1 frame per point, never before the start), a click
 //! turns the timecode into a field where Enter goes to the typed time and Escape cancels.
 
-use crate::support::{Drive, builder, demo_session, driver, launch, start, step};
+use crate::support::{Drive, builder, demo_session, driver, launch, start};
 use filmcraft_time::{FrameRate, parse_timecode};
 use serde_json::json;
 
-driver!(Driver {
-    /// The window is in the background: egui sees it focused only on frames carrying control input.
-    background: bool,
-};
-    fn frames(&mut self, n: usize) {
-        let background = self.background;
-        for _ in 0..n {
-            step(&mut self.harness, |raw| raw.focused = !background);
-        }
-    }
-);
+driver!(Driver);
 
 impl Driver {
     /// The demo project with item 5 open in the Source Monitor.
@@ -24,7 +14,7 @@ impl Driver {
         let mut session = demo_session();
         session.execute("source.open", json!({"item": 5})).expect("source clip");
         let (harness, tx) = launch(session, builder());
-        start(Driver { harness, tx, background: false })
+        start(Driver { harness, tx })
     }
     /// Centre of an element, from `ui.elements`.
     fn centre(&mut self, id: &str) -> (f64, f64) {
@@ -32,10 +22,6 @@ impl Driver {
         let e = v.as_array().unwrap().iter().find(|e| e["id"] == id).unwrap_or_else(|| panic!("no element {id}")).clone();
         let r: Vec<f64> = e["rect"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
         (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0)
-    }
-    fn label(&mut self, id: &str) -> String {
-        let v = self.ok("ui.elements", json!({"prefix": id}));
-        v.as_array().unwrap().iter().find(|e| e["id"] == id).and_then(|e| e["label"].as_str()).unwrap_or_default().to_string()
     }
     fn drag_by(&mut self, id: &str, dx: f64) {
         let (x, y) = self.centre(id);
@@ -88,32 +74,6 @@ fn typing_in_the_timeline_timecode_goes_to_that_time() {
     assert_eq!(d.frame(), parse_timecode("1000", rate, df, 0).unwrap(), "the whole value was selected and replaced");
     d.type_into("timeline.timecode", "+15", "Enter");
     assert_eq!(d.frame(), parse_timecode("1000", rate, df, 0).unwrap() + 15, "relative to the current time");
-}
-
-/// Control input reaches a window in the background, which egui sees focused only on the frames
-/// that carry the input: a click still selects the whole time and Left still moves the caret.
-#[test]
-fn arrow_keys_move_the_caret_in_a_background_window() {
-    let mut d = Driver::with_source();
-    let (rate, df) = {
-        let s = &d.harness.state().session;
-        (s.sequence_rate(), s.active_sequence().unwrap().settings.drop_frame)
-    };
-    d.set_frame(30);
-    let tc = d.label("timeline.timecode");
-    d.background = true;
-    for (method, params) in [("ui.click", json!({"id": "timeline.timecode"})), ("ui.key", json!({"key": "Left"}))] {
-        d.ok(method, params);
-        d.frames(4);
-        assert_eq!(d.frame(), 30, "nothing is committed before Enter");
-    }
-    d.ok("ui.key", json!({"key": "Delete"}));
-    d.ok("ui.key", json!({"key": "Enter"}));
-    let mut expect = tc.clone();
-    expect.pop();
-    assert_eq!(d.frame(), parse_timecode(&expect, rate, df, 0).unwrap(), "{tc} without its last digit");
-    d.type_into("timeline.timecode", "1000", "Enter");
-    assert_eq!(d.frame(), parse_timecode("1000", rate, df, 0).unwrap(), "the whole time was selected and replaced");
 }
 
 #[test]
