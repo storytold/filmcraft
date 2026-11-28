@@ -1,3 +1,4 @@
+@id	language.name	日本語
 # Japanese (ja) catalog. Same format as `es.tsv`: context <TAB> source <TAB> translation. It covers the
 # whole interface (the same entries as `es.tsv`); a string without an entry is shown in English.
 #

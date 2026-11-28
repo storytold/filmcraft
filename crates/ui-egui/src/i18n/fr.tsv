@@ -1,3 +1,4 @@
+@id	language.name	Français
 # French (fr) catalog. Same format as `es.tsv`: context <TAB> source <TAB> translation.
 #
 # Clean-room: every entry was written from the plain meaning of the English text using ordinary

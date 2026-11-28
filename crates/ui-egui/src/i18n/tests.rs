@@ -509,9 +509,6 @@ fn assert_labels(app: &App, labels: &[(&str, &str)]) {
             Some((_, label, _)) => Some(label.as_str()),
             None => items.iter().find(|it| it.command.id == *id).map(|it| it.label.as_str()),
         };
-        if label != Some(*want) {
-            eprintln!("DIAG language_commands_switch_and_persist_without_a_document: {id} label {label:?} want {want:?} rows {languages:?}");
-        }
         assert_eq!(label, Some(*want), "{id}");
     }
 }
