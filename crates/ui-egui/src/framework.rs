@@ -226,8 +226,8 @@ fn v_down_id() -> Id {
     Id::unique("filmcraft-v-down")
 }
 
-/// With no text on the system clipboard, egui-winit drops the Ctrl+V press but still passes its release: put the
-/// press back before the release, so Paste can paste files or an image (#611). A `Paste` event with Ctrl or Cmd held
+/// With no text on the system clipboard, egui-winit drops the Ctrl+V press but still passes its release: put an
+/// empty `Paste` back before the release, so Paste can paste files or an image (#611). A `Paste` event with Ctrl or Cmd held
 /// is the press of that chord, so its release is not a dropped one.
 pub fn restore_dropped_paste_press(ctx: &Context, raw: &mut egui::RawInput) {
     let mut down = ctx.data(|data| data.get_temp::<VDown>(v_down_id())).unwrap_or_default().0;
@@ -237,17 +237,10 @@ pub fn restore_dropped_paste_press(ctx: &Context, raw: &mut egui::RawInput) {
         match raw.events[at].clone() {
             egui::Event::ModifiersChanged(m) => modifiers = m,
             egui::Event::Key { key: egui::Key::V, pressed, modifiers: m, .. } => {
-                if !pressed && !down {
-                    raw.events.insert(
-                        at,
-                        egui::Event::Key {
-                            key: egui::Key::V,
-                            physical_key: Some(egui::Key::V),
-                            pressed: true,
-                            repeat: false,
-                            modifiers: m | egui::Modifiers::COMMAND,
-                        },
-                    );
+                if !pressed && !down && (m.command || modifiers.command) {
+                    // The runtime reads a clipboard event, not the chord's key press, as the paste of a chord a text
+                    // field could own: an empty one fires Paste with no text, and the app reads the clipboard.
+                    raw.events.insert(at, egui::Event::Paste(String::new()));
                     at += 1;
                 }
                 down = pressed;
