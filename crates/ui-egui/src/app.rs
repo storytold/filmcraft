@@ -426,22 +426,7 @@ impl eframe::App for FilmcraftApp {
             }
         }
         self.native_window_focused = Some(raw_input.focused);
-        let diag_before: Vec<String> = raw_input
-            .events
-            .iter()
-            .filter(|e| {
-                matches!(e, egui::Event::Key { key: egui::Key::V, .. } | egui::Event::Paste(_) | egui::Event::PasteImage(_) | egui::Event::ModifiersChanged(_))
-            })
-            .map(|e| format!("{e:?}").chars().take(90).collect())
-            .collect();
         crate::framework::restore_dropped_paste_press(ctx, raw_input);
-        if let Some(test) = std::thread::current().name().and_then(|n| n.rsplit("::").next()).filter(|n| {
-            (*n == "paste_image_event_writes_straight_alpha_rgba" || n.starts_with("paste_in_the_"))
-                && diag_before.iter().any(|e| !e.starts_with("ModifiersChanged"))
-        }) {
-            let after: Vec<String> = raw_input.events.iter().map(|e| format!("{e:?}").chars().take(60).collect()).collect();
-            eprintln!("DIAG {test}: raw events before {diag_before:?} after {after:?}");
-        }
         crate::framework::note_press_suffix(ctx, &raw_input.events);
         crate::framework::note_ctrl_wheels(ctx, &raw_input.events);
         crate::framework::note_escape(ctx, &raw_input.events);
