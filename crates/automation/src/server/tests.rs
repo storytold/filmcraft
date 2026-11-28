@@ -422,12 +422,7 @@ async fn timeline_sample_grid_and_strip() {
     let m = FilmcraftMcp::headless(demo());
 
     // Grid layout with 4 samples
-    let p = Parameters(TimelineSampleParams {
-        range: None,
-        count: Some(4),
-        layout: Some(SampleLayout::Grid),
-        max_side: Some(400),
-    });
+    let p = Parameters(TimelineSampleParams { range: None, count: Some(4), layout: Some(SampleLayout::Grid), max_side: Some(400) });
     let res = m.timeline_sample(p).await.unwrap();
     assert_ne!(res.is_error, Some(true));
     assert_eq!(res.content.len(), 2, "must return image and text content blocks");
@@ -442,12 +437,7 @@ async fn timeline_sample_grid_and_strip() {
     assert!(samples[0]["active_clips"].is_array());
 
     // Strip layout with range
-    let p_strip = Parameters(TimelineSampleParams {
-        range: Some([1.0, 3.0]),
-        count: Some(3),
-        layout: Some(SampleLayout::Strip),
-        max_side: Some(300),
-    });
+    let p_strip = Parameters(TimelineSampleParams { range: Some([1.0, 3.0]), count: Some(3), layout: Some(SampleLayout::Strip), max_side: Some(300) });
     let res_strip = m.timeline_sample(p_strip).await.unwrap();
     assert_ne!(res_strip.is_error, Some(true));
     let contents_strip = serde_json::to_value(&res_strip.content).unwrap();
@@ -463,12 +453,7 @@ async fn cut_inspect_continuity_and_metadata() {
     // Create an explicit cut at 2.0s
     m.run("sequence.addEditAllTracks", json!({"seconds": 2.0})).await.unwrap();
 
-    let p = Parameters(CutInspectParams {
-        seconds: 2.0,
-        frames_before: Some(2),
-        frames_after: Some(2),
-        max_side: Some(400),
-    });
+    let p = Parameters(CutInspectParams { seconds: 2.0, frames_before: Some(2), frames_after: Some(2), max_side: Some(400) });
     let res = m.cut_inspect(p).await.unwrap();
     assert_ne!(res.is_error, Some(true));
     assert_eq!(res.content.len(), 2);
@@ -487,23 +472,13 @@ async fn clip_cut_with_verification() {
     let m = FilmcraftMcp::headless(demo());
 
     // Cut with verify: false
-    let p_no_verify = Parameters(ClipCutParams {
-        seconds: 2.5,
-        clip: None,
-        track: None,
-        verify: Some(false),
-    });
+    let p_no_verify = Parameters(ClipCutParams { seconds: 2.5, clip: None, track: None, verify: Some(false) });
     let res = m.clip_cut(p_no_verify).await.unwrap();
     assert_ne!(res.is_error, Some(true));
     assert_eq!(res.content.len(), 1, "verify=false returns json only");
 
     // Cut with verify: true
-    let p_verify = Parameters(ClipCutParams {
-        seconds: 3.5,
-        clip: None,
-        track: None,
-        verify: Some(true),
-    });
+    let p_verify = Parameters(ClipCutParams { seconds: 3.5, clip: None, track: None, verify: Some(true) });
     let res_v = m.clip_cut(p_verify).await.unwrap();
     assert_ne!(res_v.is_error, Some(true));
     assert_eq!(res_v.content.len(), 2, "verify=true attaches image strip");
@@ -522,14 +497,8 @@ async fn clip_trim_and_delete_operations() {
     let clip_id = seq_before["video"][0]["items"][0]["clip"].as_u64().unwrap();
 
     // Ripple trim Out point backward by 0.5s
-    let p_trim = Parameters(ClipTrimParams {
-        clip: clip_id,
-        edge: "out".into(),
-        delta_seconds: Some(-0.5),
-        delta_frames: None,
-        ripple: Some(true),
-        verify: Some(true),
-    });
+    let p_trim =
+        Parameters(ClipTrimParams { clip: clip_id, edge: "out".into(), delta_seconds: Some(-0.5), delta_frames: None, ripple: Some(true), verify: Some(true) });
     let res_trim = m.clip_trim(p_trim).await.unwrap();
     assert_ne!(res_trim.is_error, Some(true));
     assert_eq!(res_trim.content.len(), 2, "verify=true attaches visual check");
@@ -539,13 +508,7 @@ async fn clip_trim_and_delete_operations() {
     assert!(dur_after_trim < orig_duration, "ripple trim should shrink duration");
 
     // Ripple delete the trimmed clip
-    let p_del = Parameters(ClipDeleteParams {
-        clip: Some(clip_id),
-        gap_at: None,
-        track: None,
-        ripple: Some(true),
-        verify: Some(false),
-    });
+    let p_del = Parameters(ClipDeleteParams { clip: Some(clip_id), gap_at: None, track: None, ripple: Some(true), verify: Some(false) });
     let res_del = m.clip_delete(p_del).await.unwrap();
     assert_ne!(res_del.is_error, Some(true));
 
@@ -560,12 +523,7 @@ async fn clip_arrange_move_operation() {
     let seq_before = m.run("sequence.inspect", json!({})).await.unwrap();
     let clip_id = seq_before["video"][0]["items"][0]["clip"].as_u64().unwrap();
 
-    let p_arrange = Parameters(ClipArrangeParams {
-        clip: clip_id,
-        to_seconds: 4.0,
-        to_track: None,
-        insert: Some(false),
-    });
+    let p_arrange = Parameters(ClipArrangeParams { clip: clip_id, to_seconds: 4.0, to_track: None, insert: Some(false) });
     let res = m.clip_arrange(p_arrange).await.unwrap();
     assert_ne!(res.is_error, Some(true));
 

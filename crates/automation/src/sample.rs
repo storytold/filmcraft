@@ -29,12 +29,6 @@ pub enum SampleLayout {
     Strip,
 }
 
-impl Default for SampleLayout {
-    fn default() -> Self {
-        Self::Grid
-    }
-}
-
 /// Format seconds as standard MM:SS.CC or HH:MM:SS.CC timecode text.
 pub fn format_timestamp(seconds: f64) -> String {
     if !seconds.is_finite() || seconds < 0.0 {
@@ -46,11 +40,7 @@ pub fn format_timestamp(seconds: f64) -> String {
     let s = total_secs % 60;
     let m = (total_secs / 60) % 60;
     let h = total_secs / 3600;
-    if h > 0 {
-        format!("{h:02}:{m:02}:{s:02}.{centis:02}")
-    } else {
-        format!("{m:02}:{s:02}.{centis:02}")
-    }
+    if h > 0 { format!("{h:02}:{m:02}:{s:02}.{centis:02}") } else { format!("{m:02}:{s:02}.{centis:02}") }
 }
 
 /// Calculate grid dimensions (columns, rows) for `count` items.
@@ -149,7 +139,7 @@ pub fn draw_text_banner(img: &mut RgbaImage, x: u32, y: u32, text: &str, scale: 
     }
     let scale = scale.max(1);
     let char_width = 5 * scale;
-    let char_spacing = 1 * scale;
+    let char_spacing = scale;
     let char_height = 7 * scale;
     let pad_x = 4 * scale;
     let pad_y = 3 * scale;
@@ -190,8 +180,8 @@ pub fn stitch(frames: &[SampledFrame], layout: SampleLayout, max_side: u32) -> R
     // Handle single frame directly with banner
     if frames.len() == 1 {
         let f = &frames[0];
-        let mut img = RgbaImage::from_raw(f.width, f.height, f.rgba.clone())
-            .ok_or_else(|| AutomationError::Other("frame dimensions do not match RGBA buffer".into()))?;
+        let mut img =
+            RgbaImage::from_raw(f.width, f.height, f.rgba.clone()).ok_or_else(|| AutomationError::Other("frame dimensions do not match RGBA buffer".into()))?;
 
         let label = f.label.clone().unwrap_or_else(|| format_timestamp(f.seconds));
         let scale = if f.width >= 640 { 2 } else { 1 };
@@ -268,7 +258,7 @@ mod tests {
     use super::*;
 
     fn dummy_frame(sec: f64, label: Option<&str>, w: u32, h: u32, color: [u8; 4]) -> SampledFrame {
-        let rgba = vec![color[0], color[1], color[2], color[3]].repeat((w * h) as usize);
+        let rgba = [color[0], color[1], color[2], color[3]].repeat((w * h) as usize);
         SampledFrame { seconds: sec, label: label.map(String::from), width: w, height: h, rgba }
     }
 

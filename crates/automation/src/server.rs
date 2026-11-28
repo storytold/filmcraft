@@ -317,8 +317,8 @@ fn active_clips_at(seq_info: &Value, t: Tick) -> Vec<Value> {
                                 "track": track_name,
                                 "start": item.get("start"),
                                 "duration": item.get("duration"),
-                                "start_seconds": Tick(start).as_seconds_f64(),
-                                "duration_seconds": Tick(duration).as_seconds_f64(),
+                                "start_seconds": Tick(start).seconds(),
+                                "duration_seconds": Tick(duration).seconds(),
                             }));
                         }
                     }
@@ -762,13 +762,13 @@ impl FilmcraftMcp {
             if !s.is_finite() || !e.is_finite() || s < 0.0 || e <= s {
                 return Ok(fail("invalid range: start must be non-negative and end must be greater than start"));
             }
-            let e = e.min(duration.as_seconds_f64());
+            let e = e.min(duration.seconds());
             if s >= e {
                 return Ok(fail("invalid range: start must be before the end of the sequence"));
             }
             (s, e)
         } else {
-            (0.0, duration.as_seconds_f64())
+            (0.0, duration.seconds())
         };
 
         let count = p.count.unwrap_or(6).clamp(2, 16) as usize;
@@ -783,7 +783,7 @@ impl FilmcraftMcp {
         for i in 0..count {
             let sec = start_sec + (i as f64 + 0.5) * step;
             let tick = rate.snap_nearest(Tick::from_seconds_f64(sec));
-            let label = format_timestamp(tick.as_seconds_f64());
+            let label = format_timestamp(tick.seconds());
             points.push((tick, Some(label)));
         }
 
@@ -813,7 +813,7 @@ impl FilmcraftMcp {
         }
 
         let meta = json!({
-            "sequence_duration": duration.as_seconds_f64(),
+            "sequence_duration": duration.seconds(),
             "sequence_duration_ticks": duration.0,
             "frame_rate": rate.as_f64(),
             "count": frames.len(),
@@ -941,11 +941,7 @@ impl FilmcraftMcp {
         {
             let start = c.get("start").and_then(Value::as_i64).unwrap_or(0);
             let dur = c.get("duration").and_then(Value::as_i64).unwrap_or(0);
-            let inspect_sec = if edge == "in" {
-                Tick(start).as_seconds_f64()
-            } else {
-                Tick(start.saturating_add(dur)).as_seconds_f64()
-            };
+            let inspect_sec = if edge == "in" { Tick(start).seconds() } else { Tick(start.saturating_add(dur)).seconds() };
             match self.inspect_cut_internal(inspect_sec, Some(2), Some(2), Some(800)).await {
                 Ok((png, vmeta)) => {
                     meta["verification"] = vmeta;
@@ -970,10 +966,7 @@ impl FilmcraftMcp {
 
         let (inspect_sec, del_res) = if let Some(clip) = p.clip {
             let clip_info = find_clip_in_seq(&seq_before, clip);
-            let start_sec = clip_info.as_ref()
-                .and_then(|c| c.get("start").and_then(Value::as_i64))
-                .map(|t| Tick(t).as_seconds_f64())
-                .unwrap_or(0.0);
+            let start_sec = clip_info.as_ref().and_then(|c| c.get("start").and_then(Value::as_i64)).map(|t| Tick(t).seconds()).unwrap_or(0.0);
             let cmd = if ripple { "edit.rippleDelete" } else { "edit.clear" };
             let r = self.run(cmd, json!({"clip": clip})).await;
             (start_sec, r)
@@ -1099,24 +1092,16 @@ impl FilmcraftMcp {
                 let s = s.clone();
                 tokio::task::spawn_blocking(move || -> Result<Vec<SampledFrame>, AutomationError> {
                     let g = s.lock().unwrap_or_else(PoisonError::into_inner);
-                    let (w, h) = g.active_sequence()
-                        .map(|q| (q.settings.width, q.settings.height))
-                        .ok_or_else(|| AutomationError::Other("no sequence".into()))?;
+                    let (w, h) =
+                        g.active_sequence().map(|q| (q.settings.width, q.settings.height)).ok_or_else(|| AutomationError::Other("no sequence".into()))?;
                     let scale = render_scale(max_side, w, h);
                     let mut frames = Vec::with_capacity(points.len());
                     for (tick, label) in points {
-                        let img = g.try_render_program_at(scale, tick)
-                            .map_err(|e| AutomationError::Other(e.to_string()))?;
+                        let img = g.try_render_program_at(scale, tick).map_err(|e| AutomationError::Other(e.to_string()))?;
                         let width = img.w as u32;
                         let height = img.h as u32;
                         let rgba = img.over_black_rgba8();
-                        frames.push(SampledFrame {
-                            seconds: tick.as_seconds_f64(),
-                            label,
-                            width,
-                            height,
-                            rgba,
-                        });
+                        frames.push(SampledFrame { seconds: tick.seconds(), label, width, height, rgba });
                     }
                     Ok(frames)
                 })
@@ -1127,9 +1112,7 @@ impl FilmcraftMcp {
                 let before = self.run("sequence.inspect", json!({})).await?;
                 let mut frames = Vec::with_capacity(points.len());
                 for (tick, label) in points {
-                    if let Err(e) = self.run("playhead.set", json!({"time": tick.0})).await {
-                        return Err(e);
-                    }
+                    self.run("playhead.set", json!({"time": tick.0})).await?;
                     let dir = tempfile::tempdir().map_err(|e| AutomationError::Other(format!("screenshot: {e}")))?;
                     let path = dir.path().join("screenshot.png");
                     if let Err(e) = b.call("ui.screenshot", json!({"path": path.to_string_lossy(), "panel": "Program"})).await {
@@ -1139,13 +1122,7 @@ impl FilmcraftMcp {
                     let img = image::load_from_memory(&bytes).map_err(|e| AutomationError::Other(format!("screenshot: {e}")))?;
                     let rgba = img.to_rgba8();
                     let (w, h) = rgba.dimensions();
-                    frames.push(SampledFrame {
-                        seconds: tick.as_seconds_f64(),
-                        label,
-                        width: w,
-                        height: h,
-                        rgba: rgba.into_raw(),
-                    });
+                    frames.push(SampledFrame { seconds: tick.seconds(), label, width: w, height: h, rgba: rgba.into_raw() });
                 }
                 if let Some(t) = before.get("playhead").and_then(Value::as_i64) {
                     let _ = self.run("playhead.set", json!({"time": t})).await;
@@ -1203,8 +1180,7 @@ impl FilmcraftMcp {
         let outgoing = active_clips_at(&seq_info, rate.tick_of((cut_frame - 1).max(0)));
         let incoming = active_clips_at(&seq_info, rate.tick_of(cut_frame));
 
-        let same_clip = outgoing.first().and_then(|o| o.get("clip")) == incoming.first().and_then(|i| i.get("clip"))
-            && outgoing.first().is_some();
+        let same_clip = outgoing.first().and_then(|o| o.get("clip")) == incoming.first().and_then(|i| i.get("clip")) && !outgoing.is_empty();
         let is_gap = outgoing.is_empty() || incoming.is_empty();
 
         let mut is_transition = false;
@@ -1224,7 +1200,7 @@ impl FilmcraftMcp {
         }
 
         let meta = json!({
-            "cut_seconds": cut_tick.as_seconds_f64(),
+            "cut_seconds": cut_tick.seconds(),
             "cut_tick": cut_tick.0,
             "cut_frame": cut_frame,
             "outgoing_clips": outgoing,
