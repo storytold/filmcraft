@@ -321,25 +321,17 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                         break;
                     }
                 });
-            thread_local!(static DIAG_FRAMES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
-            DIAG_FRAMES.with(|n| {
-                n.set(n.get() + 1);
-                let thread = std::thread::current();
-                let name = thread.name().unwrap_or_default();
-                if matches!(n.get(), 3 | 20) && name.starts_with("transform_handles_ui::") {
-                    eprintln!(
-                        "DIAG {}: call {} effect controls rect {rect:?} clip rect {:?} avail {:?} collection rect {:?} visible {:?} rows {} list {list} first {:?}",
-                        name.trim_start_matches("transform_handles_ui::"),
-                        n.get(),
-                        ui.clip_rect(),
-                        ui.available_rect_before_wrap(),
-                        output.items.response.rect,
-                        output.items.visible.clone(),
-                        infos.len(),
-                        infos.first().map(|r| r.key)
-                    );
-                }
-            });
+            if let Some(test) = std::thread::current().name().and_then(|n| n.strip_prefix("transform_handles_ui::")).map(str::to_owned)
+                && !output.items.events.is_empty()
+            {
+                let header = infos.iter().find(|row| row.label.as_str() == "Motion").map(|row| row.key);
+                eprintln!(
+                    "DIAG {test}: collection events {:?} motion header {header:?} focused {:?} selected {:?}",
+                    output.items.events,
+                    app.ui.focused,
+                    app.session.state.selected_effect
+                );
+            }
             if let Some(width) = output.list_width.as_ref().and_then(|event| event.value()) {
                 app.ui.effect_controls_split = list_width(*width, rect.width());
             }

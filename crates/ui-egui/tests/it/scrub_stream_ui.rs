@@ -46,6 +46,14 @@ impl ScrubOut for ScrubDevice {
         *self.fill.lock().unwrap() = Some(fill);
     }
     fn stop(&mut self) {
+        if self.counts.open.load(Ordering::Relaxed)
+            && std::thread::current().name().is_some_and(|n| n.ends_with("a_playhead_drag_opens_the_scrub_output_once"))
+        {
+            let trace = std::backtrace::Backtrace::force_capture().to_string();
+            let callers: Vec<&str> =
+                trace.lines().map(str::trim).filter(|l| l.contains("filmcraft_ui_egui::") && !l.contains("scrub_stream_ui")).take(6).collect();
+            eprintln!("DIAG a_playhead_drag_opens_the_scrub_output_once: stop of an open stream from {}", callers.join(" <- "));
+        }
         if self.counts.open.swap(false, Ordering::Relaxed) {
             self.counts.stops.fetch_add(1, Ordering::Relaxed);
         }
