@@ -198,6 +198,12 @@ fn clip(app: &mut FilmcraftApp, event: &EditEvent<ClipEdit>) {
             if moves.is_empty() {
                 if !captions.is_empty() {
                     let command = if copying { "captions.duplicate" } else { "captions.move" };
+                    if std::thread::current().name().is_some_and(|n| n.ends_with("a_moved_caption_snaps_to_another_caption")) {
+                        eprintln!(
+                            "DIAG a_moved_caption_snaps_to_another_caption: {command} delta {} snapping {} captions {captions:?}",
+                            delta.0, app.session.state.snapping
+                        );
+                    }
                     exec(app, command, json!({"captions": captions, "delta": delta.0}));
                 }
                 return;
