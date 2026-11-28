@@ -190,9 +190,10 @@ fn the_status_bar_and_the_queue_show_the_time_left() {
         item.job = Some(900);
     }
     d.frames(4);
-    // the status bar says it next to the percentage, and agents read it from the same label
-    let label = d.ok("ui.elements", json!({"prefix": "status.job.progress"}))[0]["label"].as_str().unwrap().to_string();
-    assert!(label.contains("25"), "{label}");
+    // the bar's label is its name; the percentage is its value
+    let bar = d.ok("ui.elements", json!({"prefix": "status.job.progress"}))[0].clone();
+    let shown = format!("{} {}", bar["label"].as_str().unwrap_or_default(), bar["value"].as_str().unwrap_or_default());
+    assert!(shown.contains("25"), "{bar}");
     // the queue item has it too
     let item = d.queue().into_iter().next().unwrap();
     assert!((item["etaSeconds"].as_f64().unwrap() - 15.0).abs() < 0.5, "{item}");
