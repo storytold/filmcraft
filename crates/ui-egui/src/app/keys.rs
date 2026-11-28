@@ -30,9 +30,18 @@ impl FilmcraftApp {
             DIAG_FOCUS.with(|last| {
                 if last.get() != now {
                     last.set(now);
-                    eprintln!("DIAG trim_monitor_buttons_and_dynamic_jkl_trimming: focused widget now {now:?}, fired {}", self.fired.len());
+                    let text = format!("{now:?}");
+                    let tail: String = text.chars().rev().take(240).collect::<Vec<_>>().into_iter().rev().collect();
+                    eprintln!("DIAG trim_monitor_buttons_and_dynamic_jkl_trimming: focused widget now ...{tail}, fired {}", self.fired.len());
                 }
             });
+            if ctx.input(|i| i.key_pressed(egui::Key::Space)) {
+                eprintln!(
+                    "DIAG trim_monitor_buttons_and_dynamic_jkl_trimming: Space pressed, fired {}, wants_keyboard {}",
+                    self.fired.len(),
+                    ctx.wants_keyboard_input()
+                );
+            }
         }
         for fired in std::mem::take(&mut self.fired) {
             self.run_fired(ctx, fired);
@@ -44,6 +53,13 @@ impl FilmcraftApp {
         // The framework's Edit ▸ Delete (bound to Delete and Backspace) is the app's Clear; the engine has no
         // `edit.delete`.
         let id = if fired.command.id == "edit.delete" { "edit.clear".to_string() } else { fired.command.id.clone() };
+        // The canvas's number keys (`toolOpacity.opacity_<digit>`, registered by the framework on the digits) set a
+        // tool's opacity; FilmCraft's tools have none, so a bare digit is the engine's own number-key command: pick
+        // camera N (multicam.selectCameraN).
+        let id = match id.strip_prefix("toolOpacity.opacity_").and_then(digit_of) {
+            Some(n) if (1..=9).contains(&n) && fired.source == FireSource::Key => format!("multicam.selectCamera{n}"),
+            _ => id,
+        };
         if let Some(name) = std::thread::current().name().and_then(|n| n.rsplit("::").next()).filter(|n| {
             matches!(
                 *n,
@@ -157,6 +173,11 @@ impl FilmcraftApp {
         }
         false
     }
+}
+
+/// The digit a `toolOpacity.opacity_<name>` command types: `one` to `nine`, `zero`.
+fn digit_of(name: &str) -> Option<u8> {
+    ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"].iter().position(|n| *n == name).map(|n| n as u8)
 }
 
 /// Whether `id` is a transport command.
