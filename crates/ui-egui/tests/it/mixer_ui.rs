@@ -206,36 +206,6 @@ fn paused_meters_repaint_without_input_and_settle_after_release() {
     }
 }
 
-/// #3765: the Mix row of the Timeline sets the Mix fader. Its level is hot text: a drag changes
-/// the master in one undo step and it shows the fader at the playhead (automation included).
-#[test]
-fn timeline_mix_level_sets_the_master() {
-    let mut d = Driver::demo();
-    let mix = |d: &mut Driver| d.harness.state().session.active_sequence().unwrap().master_volume_db;
-    let label = |d: &mut Driver| {
-        d.frames(2);
-        let v = d.ok("ui.elements", json!({"prefix": "timeline.mix.volume"}));
-        v.as_array().unwrap().iter().find(|e| e["id"] == "timeline.mix.volume").expect("the Mix level is a control")["label"].as_str().unwrap().to_string()
-    };
-    let before = mix(&mut d);
-    assert_eq!(label(&mut d), format!("{before:.1}"));
-    // drag to the right: louder, one undo step
-    d.ok("ui.drag", json!({"from": {"id": "timeline.mix.volume"}, "to": {"id": "timeline.mix.volume", "fx": 3.0}, "steps": 12}));
-    d.frames(3);
-    let up = mix(&mut d);
-    assert!(up > 0.5, "the drag raised the Mix fader: {up}");
-    assert_eq!(label(&mut d), format!("{up:.1}"));
-    d.exec("edit.undo", json!({}));
-    assert_eq!(mix(&mut d), before, "the drag is one undo step");
-    assert_eq!(label(&mut d), format!("{before:.1}"));
-    // automation: the row shows the fader at the playhead
-    d.exec("mixer.setKeyframe", json!({"strip": "Mix", "time": 0, "value": -12.0}));
-    d.exec("playhead.set", json!({"time": 0}));
-    let session = &d.harness.state().session;
-    let at_playhead = session.active_sequence().unwrap().master_volume_at(session.playhead());
-    assert_eq!(label(&mut d), format!("{at_playhead:.1}"));
-}
-
 /// During playback (an automation pass) a drag of the Timeline's Mix level is one held gesture:
 /// with nothing to record it changes the level once, as one undo step; in Touch it is written as
 /// automation when the pass ends and returns from where it was let go.

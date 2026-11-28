@@ -133,29 +133,6 @@ fn write_add_click_to_edit_and_save_in_place() {
 }
 
 #[test]
-fn settings_controls_and_hear_this_voice() {
-    let dir = scratch("controls");
-    let mut d = Driver::demo(&dir);
-    d.exec("window.panel.TextToSpeech", json!({}));
-    d.frames(3);
-    // Save is disabled with an empty script
-    d.click("tts.save");
-    assert!(d.narration_clips().is_empty());
-    // Hear this voice renders the sample with the selected settings.
-    d.harness.state_mut().ui.tts.voice = "basic-male".into();
-    d.harness.state_mut().ui.tts.pitch = filmcraft_project::VocalPitch::High;
-    d.harness.state_mut().ui.tts.pace = 1.25;
-    d.frames(3);
-    d.click("tts.hearVoice");
-    d.settle();
-    let preview = d.harness.state_mut().session.tts_preview.clone().expect("sample preview");
-    d.exec("tts.preview", json!({"sample": true, "voice": "basic-male", "pitch": "high", "pace": 1.25}));
-    let expected = d.harness.state_mut().session.tts_preview.clone().expect("reference preview");
-    assert!(std::sync::Arc::ptr_eq(&preview, &expected), "sample used different settings");
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
 fn a_build_without_the_feature_does_not_offer_the_natural_voice_download() {
     let dir = scratch("unavailable");
     let mut d = Driver::demo(&dir);

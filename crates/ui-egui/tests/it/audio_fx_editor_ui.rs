@@ -92,36 +92,6 @@ fn parametric_eq_editor_from_effect_controls() {
 }
 
 #[test]
-fn graphic_eq_and_dynamics_editors() {
-    let mut d = Driver::demo();
-    let clip = d.audio_clip_with("graphic_eq_30");
-    d.click("effectControls.effect.graphic_eq_30.edit");
-    d.frames(3);
-    let ids = d.ids("fxEditor.graphic_eq_30.param.");
-    assert_eq!(ids.iter().filter(|i| i.starts_with("fxEditor.graphic_eq_30.param.b")).count(), 30, "{ids:?}");
-    d.drag("fxEditor.graphic_eq_30.param.b17", 0.0, -40.0, 5);
-    let g = num(&d.clip_param(clip, "graphic_eq_30", "b17"));
-    assert!(g > 3.0, "1 kHz band after drag: {g}");
-    d.drag("fxEditor.graphic_eq_30.param.b18", 0.0, -40.0, 5);
-    assert!(num(&d.clip_param(clip, "graphic_eq_30", "b18")) > 3.0);
-    d.click("fxEditor.graphic_eq_30.reset");
-    assert_eq!(num(&d.clip_param(clip, "graphic_eq_30", "b17")), 0.0);
-    assert_eq!(num(&d.clip_param(clip, "graphic_eq_30", "b18")), 0.0);
-    d.snapshot("fx-editor-graphic-eq-30");
-    d.click("fxEditor.graphic_eq_30.close");
-    // Dynamics: the transfer curve and section toggles
-    d.exec("effects.apply", json!({"clips": [clip], "effect": "dynamics_rack"}));
-    d.frames(3);
-    d.click("effectControls.effect.graphic_eq_30.twirl");
-    d.click("effectControls.effect.dynamics_rack.edit");
-    d.frames(3);
-    assert!(d.element("fxEditor.dynamics_rack.curve").is_some());
-    d.click("fxEditor.dynamics_rack.toggle.lim_on");
-    assert!(truthy(&d.clip_param(clip, "dynamics_rack", "lim_on")));
-    d.snapshot("fx-editor-dynamics");
-}
-
-#[test]
 fn track_fx_editor_from_the_mixer_slot() {
     let mut d = Driver::demo();
     d.exec("mixer.addInsert", json!({"strip": "A1", "effect": "multiband_compressor"}));

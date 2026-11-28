@@ -198,6 +198,9 @@ pub(crate) fn track_mixer(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                 }
                 Stack::new().fill().scroll(Scroll::both()).show(ui, |ui, _| {
                     StripRow::new("Track Mixer").show(ui, &ids, |ui, index| {
+                        if ui.input(|i| i.pointer.any_down()) {
+                            eprintln!("DIAG track_mixer_controls_by_id_and_by_drag: strip body {index} built while pointer down, rect {:?}", ui.max_rect());
+                        }
                         let mut state = state.borrow_mut();
                         let (app, cx) = &mut *state;
                         strip(app, ui, cx, TrackId(ids[index]));
