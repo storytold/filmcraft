@@ -39,7 +39,7 @@ impl FilmcraftApp {
                 eprintln!(
                     "DIAG trim_monitor_buttons_and_dynamic_jkl_trimming: Space pressed, fired {}, wants_keyboard {}",
                     self.fired.len(),
-                    ctx.wants_keyboard_input()
+                    ctx.memory(|m| m.focused().is_some())
                 );
             }
         }
