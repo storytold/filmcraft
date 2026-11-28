@@ -369,11 +369,9 @@ impl FilmcraftApp {
         // Only input moves it: a pass with no event leaves the focus where the app put it.
         let has_input = ctx.input(|i| !i.events.is_empty());
         let moved = key_focus.filter(|panel| !app_moved_focus && has_input && self.dock_key_focus != key_focus && *panel != self.ui.focused);
-        if let Some(name) = std::thread::current()
-            .name()
-            .and_then(|n| n.rsplit("::").next())
-            .filter(|n| matches!(*n, "opening_a_clip_in_source_reopens_a_closed_source_panel" | "clicking_the_timeline_brings_the_program_monitor_to_the_front"))
-            && (output.picked.is_some() || output.pressed.is_some() || moved.is_some() || self.dock_key_focus != key_focus)
+        if let Some(name) = std::thread::current().name().and_then(|n| n.rsplit("::").next()).filter(|n| {
+            matches!(*n, "opening_a_clip_in_source_reopens_a_closed_source_panel" | "clicking_the_timeline_brings_the_program_monitor_to_the_front")
+        }) && (output.picked.is_some() || output.pressed.is_some() || moved.is_some() || self.dock_key_focus != key_focus)
         {
             eprintln!(
                 "DIAG {name}: focused {:?} picked {:?} pressed {:?} moved {moved:?} key_focus {key_focus:?} was {:?} input {has_input}",

@@ -228,7 +228,8 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                 | "marker_dialog_escape_does_not_discard_an_unfinished_pen_mask"
         )
     }) {
-        let keys: Vec<String> = infos.iter().filter_map(|i| i.automation_key.as_ref().map(|k| k.to_string())).filter(|k| k.starts_with("effectControls.effect.")).collect();
+        let keys: Vec<String> =
+            infos.iter().filter_map(|i| i.automation_key.as_ref().map(|k| k.to_string())).filter(|k| k.starts_with("effectControls.effect.")).collect();
         eprintln!("DIAG {name}: clips {} rows {} rect {:?} keys {keys:?}", clips.len(), infos.len(), rect);
     }
     let refs: Vec<_> = builds.iter().flat_map(|b| &b.lanes).flat_map(|l| l.refs.iter().cloned()).collect();

@@ -186,11 +186,8 @@ impl SelectedLayer<'_> {
         // layer out of the selection, a plain click selects only it).
         if matches!(output.clicked, Some((BoxPart::Pivot, _))) {
             let mods = ui.input(|i| i.modifiers);
-            let layers: Vec<usize> = if mods.shift || mods.command {
-                app.session.state.graphic_layers.iter().copied().filter(|x| *x != v.layer).collect()
-            } else {
-                vec![v.layer]
-            };
+            let layers: Vec<usize> =
+                if mods.shift || mods.command { app.session.state.graphic_layers.iter().copied().filter(|x| *x != v.layer).collect() } else { vec![v.layer] };
             run_actions(app, vec![("graphics.selectLayer".into(), json!({"clip": v.clip.0, "layers": layers}))]);
         }
         for event in output.edit.events {
