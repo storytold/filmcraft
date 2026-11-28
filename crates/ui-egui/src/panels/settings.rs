@@ -809,6 +809,17 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut Ui) -> bool {
     let output = PreferencesWindow::new(Bind::bound(&mut state)).embedded().help(help_url()).automation_key("settings").show(ui, &mut model);
     let (closed, page, pick) = (output.closed.is_some(), output.page, output.pick_color);
     let mut draft = model.draft;
+    if get(&draft.values, "labels.colors.rose.name").as_str() == Some("Interview") {
+        thread_local!(static DIAG_SEEN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
+        if DIAG_SEEN.with(|n| n.replace(n.get() + 1)) < 12 {
+            eprintln!(
+                "DIAG checkbox_edits_apply_on_ok_and_not_on_cancel: show closed {closed} picking {} pick {} page {page:?} selected {:?}",
+                draft.picking.is_some(),
+                pick.is_some(),
+                state.selected
+            );
+        }
+    }
     draft.window = state;
     if let Some(page) = page {
         draft.page = page;
