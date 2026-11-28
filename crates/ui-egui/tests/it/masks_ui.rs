@@ -179,7 +179,6 @@ fn a_marquee_released_over_a_graphic_layer_selects_its_vertices() {
                 x >= from.0 && x <= to.0 && y >= from.1 && y <= to.1
             })
             .collect();
-        eprintln!("DIAG a_marquee_released_over_a_graphic_layer_selects_its_vertices: vertices {vertices:?} layer {lr:?}");
         assert!(!enclosed.is_empty() && enclosed.len() < 4, "the marquee from {from:?} to {to:?} takes some vertices: {enclosed:?}");
         d.ok("ui.drag", json!({"from": {"x": from.0, "y": from.1}, "to": {"x": to.0, "y": to.1}, "steps": 6}));
         d.frames(2);
