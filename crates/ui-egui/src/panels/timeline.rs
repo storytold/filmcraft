@@ -160,10 +160,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     .divider(tv.split)
                     .content(move |cx, face, visible, info| clips::paint(shared, cx, face, visible, info))
                     .wheel_scroll(wheel)
-                    // PLAN: q446: `nest` returns its `Response` once the framework lead reports it
-                    .toolbar_lead(move |ui: &mut egui::Ui| {
-                        toolbar::nest(ui, nest_on);
-                    })
+                    .toolbar_lead(move |ui: &mut egui::Ui| vec![toolbar::nest(ui, nest_on)])
                     .split_marks(split)
                     .work_area_tooltip(tl!("Work Area Bar"))
                     .gesture_bands(drops::move_bands(shared.tl.preview.new_tracks()))

@@ -31,7 +31,10 @@ pub(crate) fn nest(ui: &mut Ui, on: bool) -> Response {
 /// Maps what the framework's toolbar buttons reported to engine commands. The commands toggle, so no
 /// `on` parameter is sent.
 pub(crate) fn after(app: &mut FilmcraftApp, toolbar: &TimelineToolbar) {
-    // carried: q446 (`TimelineToolbar::lead: Response`, the lead slot's output, timeline-w3): the Nest lead runs no command until it lands
+    // The lead slot's members come back in the order `toolbar_lead` returned them: Nest first.
+    if toolbar.lead.first().is_some_and(Response::clicked) {
+        run(app, "sequence.nestSequences", json!({}));
+    }
     if toolbar.snap.value().is_some() {
         run(app, "sequence.snap", json!({}));
     }
