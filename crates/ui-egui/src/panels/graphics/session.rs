@@ -321,6 +321,11 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     for p in host.quad(host.layout.bounds) {
         rect.extend_with(view.as_ref().map_or_else(|| egui::pos2(p.x as f32, p.y as f32), |view| view.to_screen(p)));
     }
+    // Empty text has a zero-width box: give the editor room for the caret, or it has no area to
+    // take focus or to show a node for.
+    if rect.is_finite() && rect.width() < 8.0 {
+        rect = rect.expand2(egui::vec2((8.0 - rect.width()) / 2.0, 0.0));
+    }
     let mut selected = TextSelection::new(edit.anchor, edit.caret);
     let mut editor = TextEditor::new(tl!("Text layer"), &mut host, Bind::bound(&mut selected)).mode(EditorMode::Canvas).automation_key("program.textEdit");
     // The press that starts the session (a click is a press and a release in one pass) can give
@@ -365,6 +370,22 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     edit.caret = selected.caret;
     app.ui.gfx_edit = Some(edit.clone());
     for event in output.edit.events.into_iter().map(|event| event.map(|_| ())) {
+        let kind = match &event {
+            craft::behavior::EditEvent::Begin { .. } => "begin",
+            craft::behavior::EditEvent::Update { .. } => "update",
+            craft::behavior::EditEvent::Set { .. } => "set",
+            craft::behavior::EditEvent::Commit { .. } => "commit",
+            _ => "other",
+        };
+        let same = current_layer_text(&app.session, edit.clip, edit.layer) == Some(host.props.text.as_str());
+        if std::thread::current().name().is_some_and(|n| n.ends_with("identical_layers_with_different_text_keep_the_edit_on_the_started_layer")) {
+            eprintln!("DIAG identical_layers_with_different_text_keep_the_edit_on_the_started_layer: editor event {kind} same-text {same}");
+        }
+        // An update or set that leaves the layer's text as it is (the editor re-reporting after an
+        // undo) is no edit: it would add a history step and drop the redo steps.
+        if same && matches!(kind, "update" | "set") {
+            continue;
+        }
         if let Err(error) = crate::value_edit::run(
             app,
             &event,
