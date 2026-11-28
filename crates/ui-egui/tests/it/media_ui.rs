@@ -302,7 +302,8 @@ fn link_media_dialog_relinks_moved_media() {
     let dialog = d.dialog_id("linkMedia").expect("Link Media is open");
     d.ok("ui.dialog.set", json!({"dialog": dialog, "field": "folder", "value": folder}));
     d.click("linkMedia.search");
-    eprintln!("DIAG link_media_dialog_relinks_moved_media: {:?} dialogs {}", d.ids("linkMedia."), d.ok("ui.inspect", json!({}))["dialogs"]);
+    let fields = d.ok("ui.inspect", json!({}))["dialogs"].to_string();
+    eprintln!("DIAG link_media_dialog_relinks_moved_media: ids {:?} dialogs {}", d.ids("linkMedia.").into_iter().skip(12).collect::<Vec<_>>(), fields);
     assert_eq!(d.ids("linkMedia.candidate.").len(), 1);
     d.frames(4);
     d.snapshot("media-link-search");
