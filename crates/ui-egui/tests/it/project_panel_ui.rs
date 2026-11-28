@@ -208,18 +208,7 @@ fn icon_view_hover_scrub_sets_in_and_out() {
     // hover a quarter in, press I; three quarters in, press O
     d.ok("ui.move", json!({"id": card, "fx": 0.25, "fy": 0.5}));
     d.frames(2);
-    if d.app().ui.project_panel.hover.is_none() {
-        let parts: Vec<(serde_json::Value, serde_json::Value)> = d.elements(&card).iter().map(|e| (e["id"].clone(), e["rect"].clone())).collect();
-        let scrub = d.app().session.prefs.project_panel.hover_scrub;
-        let pointer = d.harness.ctx.input(|i| i.pointer.hover_pos());
-        let layer = pointer.and_then(|p| d.harness.ctx.layer_id_at(p));
-        let dialogs = d.ok("ui.inspect", json!({}))["dialogs"].clone();
-        eprintln!(
-            "DIAG icon_view_hover_scrub_sets_in_and_out: hover none; prefs hover_scrub {scrub}; pointer {pointer:?}; layer at pointer {layer:?}; dialogs {dialogs}; focused {:?}; card parts {parts:?}",
-            d.app().ui.focused
-        );
-    }
-    let h = d.app().ui.project_panel.hover.expect("hover scrub");
+    let h =d.app().ui.project_panel.hover.expect("hover scrub");
     assert_eq!(h.item, items[0]);
     d.key("I");
     d.ok("ui.move", json!({"id": card, "fx": 0.75, "fy": 0.5}));
@@ -418,6 +407,14 @@ fn metadata_display_dialog_and_view_presets() {
     d.ok("ui.dialog.confirm", json!({"dialog": dialog}));
     assert_eq!(d.app().session.prefs.project_panel.presets[0].as_ref().unwrap().name, "Logging");
     d.exec("project.view.set", json!({"view": "icon", "fontSize": "large"}));
+    if !d.has("panel.menu.Project") {
+        let dialogs = d.ok("ui.inspect", json!({}))["dialogs"].clone();
+        let panels = d.ids("panel.");
+        eprintln!(
+            "DIAG metadata_display_dialog_and_view_presets: no panel menu after the preset save; dialogs {dialogs}; panel ids {panels:?}; focused {:?}",
+            d.app().ui.focused
+        );
+    }
     d.click("panel.menu.Project");
     d.click("panel.menu.Project.manageViewPresets");
     d.click("projectDialog.preset.1");
