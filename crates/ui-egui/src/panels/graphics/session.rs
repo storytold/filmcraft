@@ -323,6 +323,17 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         editor = editor.request_focus(FocusRequest::Take);
     }
     let output = editor.show_at(ui, rect);
+    if std::thread::current().name().is_some_and(|n| n.ends_with("native_menu_gate_follows_text_focus")) {
+        thread_local!(static SHOWN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
+        if SHOWN.with(|n| n.replace(n.get() + 1)) < 4 {
+            eprintln!(
+                "DIAG native_menu_gate_follows_text_focus: editor shown at {rect:?} text {:?} egui focus {:?} panel {:?}",
+                host.props.text,
+                ui.ctx().memory(|m| m.focused()),
+                app.ui.focused
+            );
+        }
+    }
     {
         thread_local!(static N: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
         let name = std::thread::current().name().unwrap_or("?").to_string();

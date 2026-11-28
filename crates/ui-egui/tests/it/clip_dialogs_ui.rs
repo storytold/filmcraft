@@ -389,8 +389,6 @@ fn subclip_in_the_source_monitor_and_project_menu() {
     assert_eq!(d.app().session.state.source_playhead, r24.tick_of(24), "opens at the subclip's In");
     // the scrub bar spans the subclip: its left end is the In, its right end the last frame
     let bars = d.ok("ui.elements", json!({"prefix": "source.scrubBar"}));
-    let ranges = d.ok("ui.elements", json!({"prefix": "source.range"}));
-    eprintln!("DIAG subclip_in_the_source_monitor_and_project_menu: range parts on the subclip's bar {ranges}");
     let bar = bars[0]["rect"].clone();
     let (x, y, w, h) = (bar[0].as_f64().unwrap(), bar[1].as_f64().unwrap(), bar[2].as_f64().unwrap(), bar[3].as_f64().unwrap());
     d.ok("ui.click", json!({"x": x + w - 1.0, "y": y + h / 2.0}));
@@ -849,8 +847,6 @@ fn a_dropped_project_file_opens_and_asks_about_unsaved_changes() {
     fresh.app().session.path = None;
     fresh.edit();
     fresh.drop_files(&[&b]);
-    let dialogs = fresh.ok("ui.inspect", json!({}))["dialogs"].clone();
-    eprintln!("DIAG a_dropped_project_file_opens_and_asks_about_unsaved_changes: after a hovered drop dialogs={dialogs} status={:?}", fresh.app().ui.status);
     fresh.answer("save");
     assert!(saved.exists(), "saved to the chosen file");
     assert!(fresh.path().is_some_and(|p| p.ends_with("B.FCPROJ")), "opened {:?}", fresh.path());

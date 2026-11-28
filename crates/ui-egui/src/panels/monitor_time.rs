@@ -72,11 +72,8 @@ pub(crate) fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx
     };
     let playing = if which == Which::Source { app.source_playback.clock.playing } else { app.playback.playing };
     let draft = monitor::runtime(app, which).range;
-    // A subclip's range is fixed (production disables its In/Out handles), so its ends scrub like any other point.
-    let subclip =
-        which == Which::Source && item.and_then(|i| filmcraft_engine::clip_ops::source_view(&app.session, i)).is_some_and(|view| view.subclip.is_some());
     let marks = draft.map(|d| (Some(d.preview.start), Some(d.preview.end() - ctx.rate.frame_duration()))).unwrap_or_else(|| {
-        if which == Which::Source && !subclip {
+        if which == Which::Source {
             (Some(ctx.mark_in.unwrap_or(ctx.origin)), Some(ctx.mark_out.unwrap_or(ctx.end - ctx.rate.frame_duration())))
         } else {
             (ctx.mark_in, ctx.mark_out)

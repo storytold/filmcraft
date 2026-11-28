@@ -95,9 +95,11 @@ fn native_menu_gate_follows_text_focus() {
     let [x, y, width, height] = d.element("program.picture").expect("Program picture");
     d.ok("ui.click", json!({"x": x + width * 0.3, "y": y + height * 0.2}));
     d.frames(3);
-    let layers = d.call("graphics.list", json!({}));
-    let (editing, focused, status) = (d.app().ui.gfx_edit.is_some(), d.app().ui.focused, d.app().ui.status.clone());
-    eprintln!("DIAG native_menu_gate_follows_text_focus: after the Type click editing={editing} focused={focused:?} status={status:?} graphics={layers}");
+    let layers = d.exec("graphics.list", json!({}));
+    let program = d.ok("ui.elements", json!({"prefix": "program."}));
+    let keys: Vec<&str> = program.as_array().map(|rows| rows.iter().filter_map(|row| row["id"].as_str()).collect()).unwrap_or_default();
+    let (editing, focused) = (d.app().ui.gfx_edit.is_some(), d.app().ui.focused);
+    eprintln!("DIAG native_menu_gate_follows_text_focus: after the Type click editing={editing} focused={focused:?} graphics={layers} program keys {keys:?}");
     assert!(d.has("program.textEdit"), "the canvas text editor is open");
     let focus = d.ok("ui.inspect", json!({}))["keyboardFocus"]["elementIds"].clone();
     assert!(focus.as_array().unwrap().iter().any(|id| id == "program.textEdit"), "the canvas text editor has focus: {focus}");
@@ -223,7 +225,8 @@ fn find_dialog_and_search_bins() {
     d.ok("ui.set", json!({"focused": "Timeline"}));
     d.menu("edit.find");
     assert_eq!(d.dialogs().as_array().unwrap().iter().find(|dialog| dialog["key"] == "find").unwrap()["fields"]["scope"], "timeline");
-    d.ok("ui.dialog.set", json!({"dialog": "top", "fields": [{"field": "row.0.column", "value": "Name"}, {"field": "row.0.operator", "value": "contains"}, {"field": "row.0.text", "value": "forest"}]}));
+    // The timeline scope offers only the text: clip names and markers are matched by "contains".
+    d.ok("ui.dialog.set", json!({"dialog": "top", "fields": [{"field": "row.0.text", "value": "forest"}]}));
     d.click("find.ok");
     assert_eq!(d.app().session.state.selection.len(), 1);
     d.click("find.cancel");
@@ -354,12 +357,22 @@ fn saved_projects_are_listed_in_home_and_open_recent() {
     d.click("header.home");
     let tree = d.ok("ui.accessTree", json!({}));
     let rows = tree["nodes"].as_array().unwrap();
-    let named: Vec<(usize, &Value)> = rows.iter().enumerate().filter(|(_, row)| row["name"].as_str().is_some_and(|name| name.contains("cut.fcproj"))).collect();
-    eprintln!("DIAG saved_projects_are_listed_in_home_and_open_recent: recent {:?} nodes {named:?}", d.app().session.prefs.general.recent_projects);
-    let first = rows.iter().position(|row| row["name"] == "first cut.fcproj").expect("first recent project");
-    let second = rows.iter().position(|row| row["name"] == "second cut.fcproj").expect("second recent project");
-    assert!(first < second, "most recent project appears first");
-    d.ok("ui.click", json!({"label": "second cut.fcproj"}));
+    // Each recent file is one list row whose name starts with the file's name (its folder follows).
+    let row_of = |file: &str| {
+        rows.iter()
+            .position(|row| row["role"] == "ListItem" && row["name"].as_str().is_some_and(|name| name.starts_with(file)))
+            .unwrap_or_else(|| panic!("a Home row for {file}"))
+    };
+    let first_id = rows[row_of("first cut.fcproj")]["id"].clone();
+    let second_id = rows[row_of("second cut.fcproj")]["id"].clone();
+    // The tree's node list is not in reading order; the list's children are.
+    let list = rows
+        .iter()
+        .find_map(|row| row["children"].as_array().filter(|children| children.contains(&first_id) && children.contains(&second_id)))
+        .expect("one list holds both recent rows");
+    let place = |id: &Value| list.iter().position(|child| child == id);
+    assert!(place(&first_id) < place(&second_id), "most recent project appears first");
+    d.ok("ui.click", json!({"id": second_id}));
     d.frames(3);
     assert_eq!(d.app().session.path.as_deref(), Some(b.as_str()));
     // Clear Recent Files empties both lists
