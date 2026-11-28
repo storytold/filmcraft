@@ -349,17 +349,23 @@ impl FormOwner for MenuForm {
         let fields = &result.fields;
         let mut p = serde_json::to_value(fields).unwrap_or_else(|_| json!({}));
         if self.command == "edit.find" {
-            let count = if fields.text("scope") == Some("timeline") { 1 } else { 2 };
-            let rows: Vec<_> = (0..count)
-                .map(|n| {
-                    json!({
-                        "column": fields.text(&format!("row.{n}.column")).unwrap_or("Name"),
-                        "operator": fields.text(&format!("row.{n}.operator")).unwrap_or("contains"),
-                        "text": fields.text(&format!("row.{n}.text")).unwrap_or_default(),
+            let timeline = fields.text("scope") == Some("timeline");
+            p = if timeline {
+                // The timeline scope shows only the text and where to look: the hidden project rows' column,
+                // operator and case (kept from an earlier project Find) do not apply.
+                json!({"scope": "timeline", "rows": [{"text": fields.text("row.0.text").unwrap_or_default()}], "in": fields.text("in").unwrap_or("all")})
+            } else {
+                let rows: Vec<_> = (0..2)
+                    .map(|n| {
+                        json!({
+                            "column": fields.text(&format!("row.{n}.column")).unwrap_or("Name"),
+                            "operator": fields.text(&format!("row.{n}.operator")).unwrap_or("contains"),
+                            "text": fields.text(&format!("row.{n}.text")).unwrap_or_default(),
+                        })
                     })
-                })
-                .collect();
-            p = json!({"scope":fields.text("scope").unwrap_or("project"),"rows":rows,"matchAll":fields.text("match") != Some("any"),"caseSensitive":fields.bool("caseSensitive").unwrap_or(false),"in":fields.text("in").unwrap_or("all")});
+                    .collect();
+                json!({"scope": "project", "rows": rows, "matchAll": fields.text("match") != Some("any"), "caseSensitive": fields.bool("caseSensitive").unwrap_or(false), "in": fields.text("in").unwrap_or("all")})
+            };
         }
         if let Some(color) = fields.color("color") {
             p["color"] = json!(filmcraft_color::to_hex([color[0], color[1], color[2], 1.0]));

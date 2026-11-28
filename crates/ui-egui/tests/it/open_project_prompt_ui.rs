@@ -85,6 +85,8 @@ impl Driver {
             .as_array()
             .unwrap()
             .iter()
+            // The row, not its thumbnail: both are named after the file.
+            .filter(|row| row["role"] == "ListItem")
             .filter_map(|row| row["name"].as_str().map(str::to_owned))
             .find(|label| label.starts_with(name.as_ref()))
             .unwrap()

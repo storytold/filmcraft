@@ -95,11 +95,6 @@ fn native_menu_gate_follows_text_focus() {
     let [x, y, width, height] = d.element("program.picture").expect("Program picture");
     d.ok("ui.click", json!({"x": x + width * 0.3, "y": y + height * 0.2}));
     d.frames(3);
-    let layers = d.exec("graphics.list", json!({}));
-    let program = d.ok("ui.elements", json!({"prefix": "program."}));
-    let keys: Vec<&str> = program.as_array().map(|rows| rows.iter().filter_map(|row| row["id"].as_str()).collect()).unwrap_or_default();
-    let (editing, focused) = (d.app().ui.gfx_edit.is_some(), d.app().ui.focused);
-    eprintln!("DIAG native_menu_gate_follows_text_focus: after the Type click editing={editing} focused={focused:?} graphics={layers} program keys {keys:?}");
     assert!(d.has("program.textEdit"), "the canvas text editor is open");
     let focus = d.ok("ui.inspect", json!({}))["keyboardFocus"]["elementIds"].clone();
     assert!(focus.as_array().unwrap().iter().any(|id| id == "program.textEdit"), "the canvas text editor has focus: {focus}");
@@ -357,21 +352,32 @@ fn saved_projects_are_listed_in_home_and_open_recent() {
     d.click("header.home");
     let tree = d.ok("ui.accessTree", json!({}));
     let rows = tree["nodes"].as_array().unwrap();
+    // The node list is not in reading order: walk the tree from its root (or from the nodes no other node holds).
+    let by_id: std::collections::HashMap<u64, &Value> = rows.iter().filter_map(|row| row["id"].as_u64().map(|id| (id, row))).collect();
+    let held: std::collections::HashSet<u64> = rows.iter().flat_map(|row| row["children"].as_array().into_iter().flatten().filter_map(Value::as_u64)).collect();
+    let mut pending: Vec<u64> = match tree["root"].as_u64() {
+        Some(root) => vec![root],
+        None => rows.iter().filter_map(|row| row["id"].as_u64()).filter(|id| !held.contains(id)).collect::<Vec<_>>().into_iter().rev().collect(),
+    };
+    let mut reading = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    while let Some(id) = pending.pop() {
+        let Some(row) = by_id.get(&id).copied() else { continue };
+        if seen.insert(id) {
+            reading.push(row);
+            pending.extend(row["children"].as_array().into_iter().flatten().filter_map(Value::as_u64).collect::<Vec<_>>().into_iter().rev());
+        }
+    }
     // Each recent file is one list row whose name starts with the file's name (its folder follows).
     let row_of = |file: &str| {
-        rows.iter()
+        reading
+            .iter()
             .position(|row| row["role"] == "ListItem" && row["name"].as_str().is_some_and(|name| name.starts_with(file)))
             .unwrap_or_else(|| panic!("a Home row for {file}"))
     };
-    let first_id = rows[row_of("first cut.fcproj")]["id"].clone();
-    let second_id = rows[row_of("second cut.fcproj")]["id"].clone();
-    // The tree's node list is not in reading order; the list's children are.
-    let list = rows
-        .iter()
-        .find_map(|row| row["children"].as_array().filter(|children| children.contains(&first_id) && children.contains(&second_id)))
-        .expect("one list holds both recent rows");
-    let place = |id: &Value| list.iter().position(|child| child == id);
-    assert!(place(&first_id) < place(&second_id), "most recent project appears first");
+    let (first, second) = (row_of("first cut.fcproj"), row_of("second cut.fcproj"));
+    assert!(first < second, "most recent project appears first");
+    let second_id = reading[second]["id"].clone();
     d.ok("ui.click", json!({"id": second_id}));
     d.frames(3);
     assert_eq!(d.app().session.path.as_deref(), Some(b.as_str()));
