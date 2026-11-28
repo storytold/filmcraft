@@ -1126,7 +1126,6 @@ fn paste_clipboard_media(
 /// allocating it rather than only checking for integer overflow.
 const MAX_CLIPBOARD_IMAGE_BYTES: usize = 128 * 1024 * 1024;
 
-
 /// Explicit navigation reveals the playhead even when its time has not changed (#1188), in the
 /// lane width the Timeline showed last frame.
 fn reveal_playhead(app: &mut FilmcraftApp, ctx: &egui::Context) {

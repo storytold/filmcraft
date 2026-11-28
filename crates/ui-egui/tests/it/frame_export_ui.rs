@@ -53,7 +53,10 @@ impl Driver {
         self.click("exportFrame.path.browse");
         if self.files.requests().last().is_none() {
             let els: Vec<String> = self.elements("exportFrame.path").iter().map(|e| e.to_string()).collect();
-            eprintln!("DIAG focused_source_command_captures_the_frame_and_save_cancel_keeps_the_dialog: no request after browse click; elements {els:?}; pending {}", self.app().pending_pick());
+            eprintln!(
+                "DIAG focused_source_command_captures_the_frame_and_save_cancel_keeps_the_dialog: no request after browse click; elements {els:?}; pending {}",
+                self.app().pending_pick()
+            );
         }
         assert!(self.files.requests().last().is_some(), "folder requested");
         let answer = path.map_or(Picked::Cancelled, |p| Picked::Paths(vec![p]));

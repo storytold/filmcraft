@@ -434,10 +434,11 @@ impl eframe::App for FilmcraftApp {
             .map(|e| format!("{e:?}").chars().take(90).collect())
             .collect();
         crate::framework::restore_dropped_paste_press(ctx, raw_input);
-        if let Some(test) = std::thread::current().name().and_then(|n| n.rsplit("::").next()).filter(|n| {
-            matches!(*n, "paste_image_event_writes_straight_alpha_rgba")
-                && diag_before.iter().any(|e| !e.starts_with("ModifiersChanged"))
-        }) {
+        if let Some(test) = std::thread::current()
+            .name()
+            .and_then(|n| n.rsplit("::").next())
+            .filter(|n| matches!(*n, "paste_image_event_writes_straight_alpha_rgba") && diag_before.iter().any(|e| !e.starts_with("ModifiersChanged")))
+        {
             eprintln!("DIAG {test}: raw events before {diag_before:?} after count {}", raw_input.events.len());
         }
         crate::framework::note_press_suffix(ctx, &raw_input.events);
