@@ -493,14 +493,6 @@ fn info_follows_the_timeline_item_and_keeps_sequence_information() {
     let name = d.app().session.project.item(b).unwrap().name.clone();
     d.click("panel.tab.Info");
     assert!(d.harness.query_all_by_label(&name).next().is_some(), "Info must show the selected Timeline item's name");
-    {
-        let rows = d.ok("ui.elements", json!({"prefix": "info."}));
-        let (focused, source) = (d.app().ui.focused, d.app().ui.panels.inspector_source);
-        eprintln!(
-            "DIAG info_follows_the_timeline_item_and_keeps_sequence_information: want {name:?} focused={focused:?} source={source:?} rows={rows} selection={:?}",
-            d.app().session.state.selection
-        );
-    }
     assert_eq!(d.label("info.item"), name, "the item header belongs to Info, not another panel");
     assert!(!d.label("info.sequence").is_empty());
     assert!(d.harness.query_all_by_label("Settings").next().is_some(), "Info keeps its lower sequence-information section");
@@ -524,6 +516,14 @@ fn inspectors_follow_reselected_project_items_and_clear_without_stale_targets() 
     d.click(&format!("timeline.clip.{}", clip.0));
     d.ok("ui.menu.invoke", json!({"id":"window.panel.Metadata"}));
     d.frames(3);
+    {
+        let (focused, source) = (d.app().ui.focused, d.app().ui.panels.inspector_source);
+        let (project, timeline) = (d.app().session.state.project_selection.clone(), d.app().session.state.selection.clone());
+        eprintln!(
+            "DIAG inspectors_follow_reselected_project_items_and_clear_without_stale_targets: header {:?} focused {focused:?} source {source:?} project {project:?} timeline {timeline:?}",
+            d.label("metadata.header")
+        );
+    }
     assert_eq!(d.label("metadata.header"), format!("Clip: {b_name}"));
     d.click("panel.tab.Project");
     d.click(&format!("project.item.{}", a.0));

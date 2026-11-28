@@ -24,18 +24,6 @@ impl FilmcraftApp {
         if self.session.trim_play.dynamic.is_some() && crate::framework::take_window_cancel(ctx) {
             let _ = self.session.execute("trim.cancelDynamic", json!({}));
         }
-        if std::thread::current().name().is_some_and(|n| n.ends_with("paste_image_event_writes_straight_alpha_rgba")) {
-            thread_local!(static DIAG_PASTE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
-            if DIAG_PASTE.with(|n| n.replace(n.get() + 1)) < 8 {
-                let left = ctx.input(|i| i.events.iter().map(|e| format!("{e:?}").chars().take(40).collect::<String>()).collect::<Vec<_>>());
-                eprintln!(
-                    "DIAG paste_image_event_writes_straight_alpha_rgba: logic pass fired {} focused {:?} text_focus {:?} events left {left:?}",
-                    self.fired.len(),
-                    self.ui.focused,
-                    ctx.memory(|m| m.focused())
-                );
-            }
-        }
         for fired in std::mem::take(&mut self.fired) {
             self.run_fired(ctx, fired);
         }
@@ -67,17 +55,6 @@ impl FilmcraftApp {
             eprintln!("DIAG {name}: run_fired {id} source={:?} phase={:?} focused {:?}", fired.source, fired.phase, self.ui.focused);
         }
         let pasted = fired.pasted.take();
-        if id.starts_with("edit.paste") {
-            for test in ["paste_image_event_writes_straight_alpha_rgba"] {
-                eprintln!(
-                    "DIAG {test}: fired {id} source={:?} phase={:?} focused={:?} pasted={}",
-                    fired.source,
-                    fired.phase,
-                    self.ui.focused,
-                    pasted.is_some()
-                );
-            }
-        }
         let mut params = if fired.command.params.is_null() { json!({}) } else { fired.command.params.clone() };
         if fired.source == FireSource::Key && self.apply_key_rules(ctx, &id, fired.phase, &mut params) {
             return;
