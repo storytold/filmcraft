@@ -1,6 +1,7 @@
 //! Export a captured monitor frame.
 use crate::FilmcraftApp;
 use crate::panels::command_forms::{self, Accepted, FormOwner};
+use craft::ui::contract::Bind;
 use craft::ui::dialog::{Dialog, PromptChoice, StandardPrompt};
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::memory::{Lifetime, SaveKey};
@@ -73,6 +74,7 @@ pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context, params: &Value) -> Resu
             .ok_enabled(ready)
             .ok_reason(tl!("Enter a name and path").into())
             .shaped(Dialog::modeless)
+            .values(Bind::bound(fields))
     });
     form.set_notes(vec![
         format!("{} — {} × {}", if target.source { "Source" } else { "Program" }, target.width, target.height).into(),

@@ -616,8 +616,10 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel) {
     let saved_name = state.settings.widths.iter().find(|(key, _)| *key == NAME).cloned();
     let widened = widen_name(&ctx, &mut state.settings);
     let mut selection = app.ui.project_panel.selection.clone();
-    let rename = if shown_panel(app) == panel { app.ui.project_panel.rename.take() } else { None };
-    let reveal = if panel == Panel::Main { app.ui.project_panel.reveal.take().map(ProjectKey::Item) } else { None };
+    // A measuring run drops the bin's one-shot requests: the real run takes them.
+    let measuring = craft::ui::runtime::measure::active(&ctx);
+    let rename = if shown_panel(app) == panel && !measuring { app.ui.project_panel.rename.take() } else { None };
+    let reveal = if panel == Panel::Main && !measuring { app.ui.project_panel.reveal.take().map(ProjectKey::Item) } else { None };
     let prefs = app.session.prefs.project_panel.clone();
     let preview = prefs.preview_area.then(|| preview_of(app));
     let shown = shown_bin_of(app, panel);
@@ -675,10 +677,6 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel) {
         bin.show(ui)
     };
     let mut actions: Actions = Vec::new();
-    if !out.events.is_empty() && std::thread::current().name().is_some_and(|n| n.ends_with("icon_view_hover_scrub_sets_in_and_out")) {
-        let kinds: Vec<String> = out.events.iter().map(|e| format!("{e:?}").chars().take(60).collect()).collect();
-        eprintln!("DIAG icon_view_hover_scrub_sets_in_and_out: view {:?} hover_scrub {} events {kinds:?}", state.settings.view, prefs.hover_scrub);
-    }
     let selection_changed = out.events.iter().any(|event| matches!(event, BinEvent::Selection(_)));
     apply_events(app, &ctx, panel, width, out.events, &mut actions);
     match panel {
