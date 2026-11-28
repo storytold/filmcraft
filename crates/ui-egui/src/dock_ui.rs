@@ -362,7 +362,11 @@ impl FilmcraftApp {
         // Key focus that moved into another group without a press (an automation click on a
         // control, the keyboard) focuses that group's panel too.
         let key_focus = output.focused;
-        let moved = key_focus.filter(|panel| self.dock_key_focus != key_focus && *panel != self.ui.focused);
+        // A focus the app set itself since the last pass (Source after `source.open`) stays: the key focus
+        // left behind in another group is not a move to it.
+        let focus_id = egui::Id::new("filmcraft-dock-last-focused");
+        let app_moved_focus = ctx.data(|d| d.get_temp::<PanelKind>(focus_id)).is_some_and(|last| last != self.ui.focused);
+        let moved = key_focus.filter(|panel| !app_moved_focus && self.dock_key_focus != key_focus && *panel != self.ui.focused);
         if std::thread::current().name().is_some_and(|n| n.ends_with("opening_a_clip_in_source_focuses_it_so_space_plays_it"))
             && (output.picked.is_some() || output.pressed.is_some() || moved.is_some() || self.dock_key_focus != key_focus)
         {
@@ -378,6 +382,8 @@ impl FilmcraftApp {
                 self.raise_program_for_timeline();
             }
         }
+        let focused_now = self.ui.focused;
+        ctx.data_mut(|d| d.insert_temp(focus_id, focused_now));
         // The fallback delivers a drop once. Keep it until root input drains it, even if
         // another layout pass publishes an empty output before the next root frame.
         self.window_files.extend(output.window_files.into_iter().flat_map(|drop| drop.files));

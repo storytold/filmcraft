@@ -28,7 +28,6 @@ pub(crate) enum After {
 /// The decision and its pending operation.
 pub(crate) struct SavePrompt {
     guard: CloseGuard<u64>,
-    identity: std::sync::Arc<()>,
     /// The hosted dialog's identity.
     pub(crate) id: DialogId,
     /// The operation awaiting the answer.
@@ -75,7 +74,7 @@ fn open(app: &mut FilmcraftApp, ctx: &egui::Context, after: After, guard: CloseG
         });
     }
     let id = host.with(|h| h.open(dialog));
-    app.save_prompt = Some(SavePrompt { guard, identity: std::sync::Arc::new(()), after, id });
+    app.save_prompt = Some(SavePrompt { guard, after, id });
 }
 
 /// Routes commands that require a save decision.
@@ -197,12 +196,10 @@ pub(crate) fn pump(app: &mut FilmcraftApp, ctx: &egui::Context) {
             }
             let request = PickRequest::save("project").file_name(format!("{}.fcproj", app.session.project.name)).filter(tl!("FilmCraft Project"), &["fcproj"]);
             let context = ctx.clone();
-            let identity = prompt.identity.clone();
             app.save_prompt = Some(prompt);
             app.pick_ui(request, move |app, picked| {
-                if app.session.document_epoch != epoch
-                    || !app.save_prompt.as_ref().is_some_and(|p| std::sync::Arc::ptr_eq(&p.identity, &identity) && p.guard.current() == Some(&epoch))
-                {
+                // A late answer finishes the newest prompt of the document it was asked for, whichever prompt asked.
+                if app.session.document_epoch != epoch || !app.save_prompt.as_ref().is_some_and(|p| p.guard.current() == Some(&epoch)) {
                     return;
                 }
                 let Some(mut prompt) = app.save_prompt.take() else { return };
