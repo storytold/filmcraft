@@ -243,30 +243,14 @@ pub(crate) fn rule(app: &FilmcraftApp) -> impl Fn(&DropHover<'_, DragPayload>) -
         if let Some(test) = std::thread::current().name().and_then(|n| n.rsplit("::").next()).filter(|n| n.starts_with("drag_template_onto")) {
             eprintln!("DIAG {test}: hover track {:?} new {:?} at {:?} payload {:?}", spot.track, spot.new_track, spot.at, hover.payload);
         }
-        let preview = match hover.payload {
+        match hover.payload {
             DragPayload::Item(items) => item_preview(app, seq, &spot, *items.first()?, None),
             DragPayload::Source(source) => item_preview(app, seq, &spot, source.item, Some(*source)),
             DragPayload::Template(_) => template_preview(app, seq, &spot),
             DragPayload::Effect(effect) => effect_preview(app, seq, &spot, effect),
             DragPayload::Files(paths) if !paths.is_empty() => Some(files_placeholder(seq, &spot, paths.len())),
             _ => None,
-        };
-        if let Some(test) = std::thread::current().name().and_then(|n| n.rsplit("::").next()).filter(|n| n.contains("places") || n.contains("placed")) {
-            let video = match hover.payload {
-                DragPayload::Item(items) => items.iter().map(|i| app.session.project.item(*i).is_some_and(|x| x.has_video())).collect::<Vec<_>>(),
-                _ => Vec::new(),
-            };
-            eprintln!(
-                "DIAG {test}: hover track {:?} new {:?} at {:?} pointer {:?} payload {:?} has video {video:?} preview {}",
-                spot.track,
-                spot.new_track,
-                spot.at,
-                hover.pointer,
-                hover.payload,
-                preview.is_some()
-            );
         }
-        preview
     }
 }
 
@@ -298,15 +282,6 @@ pub(crate) fn files_rule(app: &FilmcraftApp) -> impl Fn(&DropHover<'_, OsFiles>)
 /// Runs a released drop: places items, sources and OS files, applies templates and effects.
 pub(crate) fn apply(app: &mut FilmcraftApp, ctx: &egui::Context, drop: &TimelineDrop<Arc<dyn Any + Send + Sync>>) {
     let spot = Spot::of_drop(drop);
-    if let Some(test) = std::thread::current().name().and_then(|n| n.rsplit("::").next()).filter(|n| n.contains("places") || n.contains("placed")) {
-        eprintln!(
-            "DIAG {test}: drop track {:?} new {:?} at {:?} payload {:?}",
-            spot.track,
-            spot.new_track,
-            spot.at,
-            drop.payload.downcast_ref::<DragPayload>().map(|p| format!("{p:?}").chars().take(80).collect::<String>())
-        );
-    }
     if let Some(payload) = drop.payload.downcast_ref::<DragPayload>() {
         match payload {
             DragPayload::Item(items) => place_items(app, ctx, &spot, items, None),
