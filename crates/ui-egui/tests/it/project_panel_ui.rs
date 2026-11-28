@@ -167,6 +167,20 @@ fn list_view_columns_sort_resize_and_rename() {
     {
         // the row's rename editor: a text field that holds the keyboard
         let tree = craft::ui::runtime::windows::WindowHost::of(&d.harness.ctx).access_tree_view(egui::ViewportId::ROOT).expect("project access tree");
+        let focused = tree.focused_key();
+        let inputs: Vec<String> = tree
+            .keys()
+            .into_iter()
+            .filter(|node| tree.role_of(*node) == Some(craft::ui::runtime::access::Role::TEXT_INPUT))
+            .map(|node| format!("{:?} {:?}", tree.key_of(node), tree.name_of(node)))
+            .collect();
+        eprintln!(
+            "DIAG list_view_columns_sort_resize_and_rename: focused {:?} {:?}; rename pending {}; focused panel {:?}; text inputs {inputs:?}",
+            tree.key_of(focused),
+            tree.name_of(focused),
+            d.app().ui.project_panel.rename.is_some(),
+            d.app().ui.focused
+        );
         assert_eq!(tree.role_of(tree.focused_key()), Some(craft::ui::runtime::access::Role::TEXT_INPUT), "the name field is shown");
     }
     d.ok("ui.type", json!({"text": "Hero shot"}));
@@ -364,9 +378,11 @@ fn metadata_display_dialog_and_view_presets() {
     d.click("projectDialog.addProperty");
     // move Label up next to Name: its ▲ is disabled once Label is second, as Name stays first
     for _ in 0..16 {
-        let up = d.ok("ui.elements", json!({"prefix": "projectDialog.up.Label"}));
-        let enabled = up.as_array().and_then(|all| all.iter().find(|e| e["id"] == "projectDialog.up.Label")).is_some_and(|e| e["enabled"] == json!(true));
-        if !enabled {
+        let dialogs = d.ok("ui.inspect", json!({}))["dialogs"].clone();
+        let columns =
+            dialogs.as_array().and_then(|all| all.iter().find(|dialog| dialog["key"] == "projectDialog")).map(|dialog| dialog["fields"]["columns"].clone());
+        let at = columns.as_ref().and_then(|c| c.as_array()).and_then(|c| c.iter().position(|name| name == "Label"));
+        if at.is_none_or(|at| at <= 1) {
             break;
         }
         d.click("projectDialog.up.Label");
@@ -492,9 +508,6 @@ fn select_all_takes_only_the_shown_bin() {
         })
         .expect("bin panel");
     d.click(&format!("projectBin.{panel}.item.{}", items[0]));
-    let focused = d.app().ui.focused;
-    let selection = d.app().session.state.project_selection.clone();
-    eprintln!("DIAG select_all_takes_only_the_shown_bin: after the click focused {focused:?} selection {selection:?}");
     d.key("Cmd+A");
     assert_eq!(sorted(&d.app().session.state.project_selection), footage);
 }
