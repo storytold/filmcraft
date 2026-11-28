@@ -167,23 +167,26 @@ fn preset_manager_search_favourite_save_apply() {
     d.frames(3);
     d.click("export.preset.more");
     assert!(d.ok("ui.inspect", json!({}))["dialogs"].as_array().unwrap().iter().any(|dialog| dialog["key"] == "presetManager"));
-    // favourite with the star
+    // favourite with the star, on the row the browser's search brings into view
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "query", "value": "ProRes 422 LT"}));
+    d.frames(3);
     d.click("presetManager.item.Apple ProRes 422 LT.mark");
     assert!(d.app().session.export_presets.is_favorite("Apple ProRes 422 LT"));
-    d.ok("ui.dialog.set", json!({"dialog": "presetManager", "field": "favoritesOnly", "value": true}));
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "query", "value": ""}));
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "favoritesOnly", "value": true}));
     d.frames(3);
     assert!(d.has("presetManager.item.Apple ProRes 422 LT"));
     assert!(!d.has("presetManager.item.Apple ProRes 422 HQ"));
     d.snapshot("export-preset-manager");
     // save the current settings as a user preset
-    d.ok("ui.dialog.set", json!({"dialog": "presetManager", "field": "favoritesOnly", "value": false}));
-    d.ok("ui.dialog.set", json!({"dialog": "presetManager", "field": "saveName", "value": "My Review"}));
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "favoritesOnly", "value": false}));
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "saveName", "value": "My Review"}));
     d.frames(2);
     d.click("presetManager.save");
     assert!(d.app().session.export_presets.find("My Review").is_some());
     assert!(d.dir.join("data/export-presets.json").exists(), "persisted in the data directory");
     // select + OK applies
-    d.ok("ui.dialog.set", json!({"dialog": "presetManager", "field": "selected", "value": "Apple ProRes 422 LT"}));
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "selected", "value": "Apple ProRes 422 LT"}));
     d.frames(2);
     d.click("presetManager.ok");
     assert!(!d.ok("ui.inspect", json!({}))["dialogs"].as_array().unwrap().iter().any(|dialog| dialog["key"] == "presetManager"), "closed on OK");
@@ -192,7 +195,7 @@ fn preset_manager_search_favourite_save_apply() {
     assert_eq!(d.app().ui.export.settings.prores_profile, "lt");
     // delete the user preset through the manager
     d.click("export.preset.more");
-    d.ok("ui.dialog.set", json!({"dialog": "presetManager", "field": "selected", "value": "My Review"}));
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "selected", "value": "My Review"}));
     d.frames(2);
     d.click("presetManager.delete");
     assert!(d.app().session.export_presets.find("My Review").is_none());

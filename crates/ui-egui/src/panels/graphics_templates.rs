@@ -193,21 +193,6 @@ fn browse(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         })
         .drag_payload(|drag| Some(crate::drag::DragPayload::Template(drag.grabbed.clone())))
         .show(ui);
-    if let Some(name) = std::thread::current().name().and_then(|n| n.rsplit("::").next()).filter(|n| n.starts_with("drag_template_onto")) {
-        if !out.events.is_empty() || out.drag.is_some() {
-            let kinds: Vec<&str> = out
-                .events
-                .iter()
-                .map(|e| match e {
-                    PresetEvent::Select { .. } => "select",
-                    PresetEvent::Activate { .. } => "activate",
-                    PresetEvent::Selection(_) => "selection",
-                    _ => "other",
-                })
-                .collect();
-            eprintln!("DIAG {name}: browse events {kinds:?}; selected {:?}; drag {}", app.ui.gfx_templates.selected, out.drag.is_some());
-        }
-    }
     let mut apply = None;
     for event in out.events {
         match event {

@@ -10,12 +10,6 @@ impl FilmcraftApp {
     pub(super) fn handle_drops(&mut self, ctx: &egui::Context) {
         let (by_reference, with_path): (Vec<_>, Vec<_>) =
             std::mem::take(&mut self.window_files).into_iter().partition(|file| file.path.is_none() && file.bytes.is_none() && file.handle.is_some());
-        if !with_path.is_empty() {
-            eprintln!(
-                "DIAG a_native_timeline_project_drop_asks_before_replacing_a_dirty_project: handle_drops imports {:?}",
-                with_path.iter().map(|f| f.path.clone()).collect::<Vec<_>>()
-            );
-        }
         let paths: Vec<String> = with_path.into_iter().filter_map(|file| file.path).map(|path| path.to_string_lossy().to_string()).collect();
         if !paths.is_empty() {
             self.import_paths(ctx, paths);
