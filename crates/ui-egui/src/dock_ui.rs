@@ -366,7 +366,28 @@ impl FilmcraftApp {
         // left behind in another group is not a move to it.
         let focus_id = egui::Id::new("filmcraft-dock-last-focused");
         let app_moved_focus = ctx.data(|d| d.get_temp::<PanelKind>(focus_id)).is_some_and(|last| last != self.ui.focused);
-        let moved = key_focus.filter(|panel| !app_moved_focus && self.dock_key_focus != key_focus && *panel != self.ui.focused);
+        // Only input moves it: a pass with no event leaves the focus where the app put it.
+        let has_input = ctx.input(|i| !i.events.is_empty());
+        let moved = key_focus.filter(|panel| !app_moved_focus && has_input && self.dock_key_focus != key_focus && *panel != self.ui.focused);
+        if let Some(name) = std::thread::current()
+            .name()
+            .and_then(|n| n.rsplit("::").next())
+            .filter(|n| matches!(*n, "opening_a_clip_in_source_reopens_a_closed_source_panel" | "clicking_the_timeline_brings_the_program_monitor_to_the_front"))
+            && (output.picked.is_some() || output.pressed.is_some() || moved.is_some() || self.dock_key_focus != key_focus)
+        {
+            eprintln!(
+                "DIAG {name}: focused {:?} picked {:?} pressed {:?} moved {moved:?} key_focus {key_focus:?} was {:?} input {has_input}",
+                self.ui.focused, output.picked, output.pressed, self.dock_key_focus
+            );
+        }
+        if std::thread::current().name().is_some_and(|n| n.ends_with("opening_a_clip_in_source_focuses_it_so_space_plays_it"))
+            && (output.picked.is_some() || output.pressed.is_some() || moved.is_some() || self.dock_key_focus != key_focus)
+        {
+            eprintln!(
+                "DIAG opening_a_clip_in_source_focuses_it_so_space_plays_it: focused {:?} picked {:?} pressed {:?} moved {moved:?} key_focus {key_focus:?} was {:?}",
+                self.ui.focused, output.picked, output.pressed, self.dock_key_focus
+            );
+        }
         // The key focus blinks off for a pass between two frames of the same control: only a group it
         // names is remembered, so it coming back to the same group is no move.
         if key_focus.is_some() {
