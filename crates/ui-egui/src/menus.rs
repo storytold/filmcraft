@@ -381,6 +381,9 @@ pub(crate) fn state_of(app: &FilmcraftApp, id: &str) -> (bool, Option<bool>) {
         "lumetri.exportCube" => crate::panels::lumetri::graded_clip(app).is_some(),
         "file.clearRecent" => !app.session.prefs.general.recent_projects.is_empty(),
         _ if id.starts_with("view.") => crate::panels::monitor_view::enabled(app, id),
+        // Files or an image on the system clipboard paste in the Timeline and the Project panel (#611); the engine's
+        // own clipboard says nothing about them, so the key must still fire the command there.
+        "edit.paste" | "edit.pasteInsert" if matches!(app.ui.focused, PanelKind::Timeline | PanelKind::Project) => true,
         _ if filmcraft_engine::find_command(id).is_some() => app.session.is_enabled(id),
         _ => true,
     };
@@ -940,12 +943,7 @@ fn route(
         "edit.paste" | "edit.pasteInsert"
             if params.as_object().is_none_or(|m| m.is_empty()) && matches!(app.ui.focused, PanelKind::Timeline | PanelKind::Project) =>
         {
-            let diag = std::thread::current().name().and_then(|n| n.rsplit("::").next()).filter(|n| n.starts_with("paste_in_the_")).map(str::to_owned);
-            let r = paste_clipboard_media(app, ctx, id == "edit.pasteInsert", pasted);
-            if let Some(name) = diag {
-                eprintln!("DIAG {name}: paste_clipboard_media gave {:?}", r.as_ref().map(|r| r.as_ref().map(|v| v.to_string()).map_err(|e| e.clone())));
-            }
-            if let Some(r) = r {
+            if let Some(r) = paste_clipboard_media(app, ctx, id == "edit.pasteInsert", pasted) {
                 return r;
             }
         }
