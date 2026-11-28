@@ -377,7 +377,7 @@ impl FilmcraftApp {
             self.apply_prefs(&ctx);
             self.sync_timeline_view();
             self.ui.script.sync_project(&self.session.project_instance);
-            panels::metadata::follow_selection(self);
+            panels::metadata::follow_selection(self, &ctx);
             self.handle_drops(&ctx);
             panels::script::finish_edit_on_click_away(self, &ctx);
             menu_model::sync(self, &ctx);
