@@ -398,7 +398,9 @@ fn eyedropper_picks_a_key_color_on_a_selected_clip() {
     d.reveal("effectControls.color_key.color.eyedropper");
     d.ok("ui.click", json!({"id": "effectControls.color_key.color.eyedropper"}));
     d.frames(2);
-    d.ok("ui.click", json!({"id": "program.picture"}));
+    // a pointer click inside the picture, where the selected clip's transform handles also lie
+    let pic = d.expect_rect("program.picture");
+    d.ok("ui.click", json!({"x": pic[0] + pic[2] / 2.0, "y": pic[1] + pic[3] / 2.0}));
     d.wait_until("the eyedropper to fill Key Color", |d| color(d) != before);
     assert_ne!(color(&mut d), before, "the eyedropper filled Key Color from the Program picture");
 }

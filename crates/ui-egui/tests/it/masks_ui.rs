@@ -5,7 +5,7 @@
 //!
 //! With `FILMCRAFT_UI_SHOTS=<dir>` the test also renders the UI with wgpu and writes PNGs there.
 
-use crate::support::{Drive, Launch, builder, demo_session, driver, save_settled_shot, with_shots};
+use crate::support::{Drive, Launch, builder, demo_session, driver, reveal_in_effect_controls, save_settled_shot, with_shots};
 use serde_json::{Value, json};
 
 /// The key of the Effect Controls pen toggle, whose on state is the armed pen.
@@ -73,6 +73,8 @@ fn create_and_edit_masks_on_the_monitor() {
     assert_eq!(m[0]["selected"], true);
     assert_eq!(m[0]["name"], "Mask (1)");
     d.rect("effectControls.gaussian_blur.mask0");
+    // The mask's rows sit below the panel's shown part until the list is scrolled to them.
+    reveal_in_effect_controls(&mut d, "effectControls.gaussian_blur.mask0.feather.stopwatch", Driver::rect);
     d.rect("effectControls.gaussian_blur.mask0.feather.stopwatch");
     d.shot("mask-ellipse-selected");
 
@@ -359,7 +361,7 @@ fn delete_and_undo_take_back_the_last_pen_point() {
     assert!(p1.1 > p0.1 + 50.0, "second vertex is the one placed after the take-backs: {p0:?} {p1:?}");
 
     // The completed mask is a single project edit and can be undone normally.
-    d.ok("edit.undo", json!({}));
+    d.exec("edit.undo", json!({}));
     d.frames(2);
     assert_eq!(undo_len(&mut d), undo0);
     assert!(d.masks().iter().all(|x| x["effectId"] != "opacity"), "Undo removed the pen mask");
