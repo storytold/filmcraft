@@ -1,4 +1,4 @@
-use craft::behavior::geometry::{BoxAllow, BoxRules, BoxState, ScaleOrigin, ScaleRule};
+use craft::behavior::geometry::{BoxAllow, BoxPart, BoxRules, BoxState, ScaleOrigin, ScaleRule};
 use craft::behavior::kurbo::{BezPath, Point, Rect as DocRect};
 use craft::draw::ui::corner::{CornerKind, CornerPoint, CornerTarget, CornerWidgets};
 use craft::draw::ui::transform::{TransformBox, TransformReach};
@@ -181,6 +181,18 @@ impl SelectedLayer<'_> {
             .reach(self.reach)
             .show_at(ui, box_rect);
         let merge = self.merge_key();
+        // A press on the reference point that never moved is a click on the layer: the box takes
+        // that press, so the selection the tool would make is made here (Shift or ⌘/Ctrl takes the
+        // layer out of the selection, a plain click selects only it).
+        if matches!(output.clicked, Some((BoxPart::Pivot, _))) {
+            let mods = ui.input(|i| i.modifiers);
+            let layers: Vec<usize> = if mods.shift || mods.command {
+                app.session.state.graphic_layers.iter().copied().filter(|x| *x != v.layer).collect()
+            } else {
+                vec![v.layer]
+            };
+            run_actions(app, vec![("graphics.selectLayer".into(), json!({"clip": v.clip.0, "layers": layers}))]);
+        }
         for event in output.edit.events {
             let after = event.value().copied().unwrap_or(shown);
             let params = json!({"clip": v.clip.0, "layer": v.layer, "props": props_for(v, &shown, &after)});
