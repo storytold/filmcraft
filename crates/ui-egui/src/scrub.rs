@@ -79,7 +79,9 @@ impl ScrubAudio {
 impl FilmcraftApp {
     /// Once a frame: play a grain when the playhead moved under a held mouse button.
     pub(crate) fn scrub_audio(&mut self, ctx: &egui::Context) {
-        let (now, down) = (self.now(), ctx.input(|i| i.pointer.any_down()));
+        // The linger counts frames' own time (egui's clock), not the host clock, so a slow
+        // frame cannot close a stream the next press would reuse.
+        let (now, down) = (ctx.input(|i| i.time), ctx.input(|i| i.pointer.any_down()));
         if self.scrub_tick(now, down) {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(LINGER_S));
         }
