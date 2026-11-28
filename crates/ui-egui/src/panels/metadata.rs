@@ -36,9 +36,16 @@ pub(crate) fn follow_selection(app: &mut FilmcraftApp, ctx: &egui::Context) {
         }
     }
     ctx.data_mut(|d| d.insert_temp(id, now));
-    // The focused panel names the source too, but not while a press is still down: a press on a tab of
-    // the group reports the group's previous panel as focused until the click lands on the tab.
+    // A focus move names the source too, but not while a press is still down: a press on a tab of the
+    // group reports the group's previous panel as focused until the click lands on the tab. Only a move
+    // names it, so a selection changed in a panel that did not take the focus keeps its source.
     if ctx.input(|i| i.pointer.any_down()) {
+        return;
+    }
+    let focus_id = egui::Id::new("filmcraft-inspector-focus");
+    let last = ctx.data(|d| d.get_temp::<PanelKind>(focus_id));
+    ctx.data_mut(|d| d.insert_temp(focus_id, app.ui.focused));
+    if last == Some(app.ui.focused) {
         return;
     }
     match app.ui.focused {
