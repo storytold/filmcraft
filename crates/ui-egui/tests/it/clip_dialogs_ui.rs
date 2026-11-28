@@ -180,7 +180,18 @@ fn command_forms_open_from_their_menu_and_send_the_cleaned_command() {
                         d.app().session.playhead(),
                     );
                 }
-                d.ok("ui.click", json!({"id": format!("timeline.clip.{}", source.id.0), "button": "right"}));
+                let clicked = d.call("ui.click", json!({"id": format!("timeline.clip.{}", source.id.0), "button": "right"}));
+                if clicked["ok"] != json!(true) {
+                    for frame in 0..4 {
+                        let seen = d.call("ui.elements", json!({"prefix": format!("timeline.clip.{}", source.id.0)}));
+                        let tracks = d.call("ui.elements", json!({"prefix": "timeline.tracks"}));
+                        eprintln!(
+                            "DIAG command_forms_open_from_their_menu_and_send_the_cleaned_command: after the refused click, call {frame}: clip {} tracks {}",
+                            seen["result"], tracks["result"]
+                        );
+                    }
+                }
+                assert_eq!(clicked["ok"], json!(true), "right-click on the clip: {clicked}");
                 d.frames(3);
                 d.click(menu);
                 assert!(d.dialog_open(key));
@@ -406,20 +417,22 @@ fn subclip_in_the_source_monitor_and_project_menu() {
     let bars = d.ok("ui.elements", json!({"prefix": "source.scrubBar"}));
     let bar = bars[0]["rect"].clone();
     let (x, y, w, h) = (bar[0].as_f64().unwrap(), bar[1].as_f64().unwrap(), bar[2].as_f64().unwrap(), bar[3].as_f64().unwrap());
-    {
-        let (px, py) = (x + w - 1.0, y + h / 2.0);
-        let all: Vec<Value> = d.ok("ui.elements", json!({"prefix": ""})).as_array().cloned().unwrap_or_default();
-        let under: Vec<String> = all
-            .iter()
-            .filter(|e| {
-                let r: Vec<f64> = e["rect"].as_array().into_iter().flatten().filter_map(Value::as_f64).collect();
-                r.len() == 4 && px >= r[0] && px <= r[0] + r[2] && py >= r[1] && py <= r[1] + r[3]
-            })
-            .map(|e| format!("{}@{}", e["id"], e["rect"]))
-            .collect();
-        eprintln!("DIAG subclip_in_the_source_monitor_and_project_menu: bar {bar} point ({px}, {py}) under {under:?} bars {bars}");
-    }
-    d.ok("ui.click", json!({"x": x + w - 1.0, "y": y + h / 2.0}));
+    // the dock's gutter beside the Source panel takes the presses over the panel's last points: the bar's right end
+    // is the last point left of any gutter that crosses it
+    let gutters = d.ok("ui.elements", json!({"prefix": "dock.gutter"}));
+    let right = gutters
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|g| {
+            let r: Vec<f64> = g["rect"].as_array().into_iter().flatten().filter_map(Value::as_f64).collect();
+            match r[..] {
+                [left, top, _, height] if left > x && left < x + w && top < y + h && top + height > y => Some(left),
+                _ => None,
+            }
+        })
+        .fold(x + w, f64::min);
+    d.ok("ui.click", json!({"x": right - 1.0, "y": y + h / 2.0}));
     d.frames(3);
     assert_eq!(d.app().session.state.source_playhead, r24.tick_of(71));
     d.ok("ui.click", json!({"x": x + 1.0, "y": y + h / 2.0}));

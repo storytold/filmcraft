@@ -235,8 +235,8 @@ fn find_dialog_and_search_bins() {
     d.click("searchBin.ok");
     let bin = d.app().session.project.search_bins[0].id.0;
     d.frames(3);
-    // the search bin is a folder row of the list (`project.bin.<id>`); its disclosure shows its matches
-    let row = format!("project.bin.{bin}");
+    // the search bin is a folder row of the list (`project.searchBin.<id>`); its disclosure shows its matches
+    let row = format!("project.searchBin.{bin}");
     assert!(d.has(&row), "{row}");
     let at = disclosure_click(&d.harness, &row).unwrap_or_else(|| panic!("{row} shows a disclosure"));
     d.ok("ui.click", at);
