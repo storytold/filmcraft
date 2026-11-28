@@ -307,13 +307,12 @@ fn keyed_dialog(d: &mut Driver, key: &str) -> String {
 }
 
 /// Press the check box of the Metadata Display field row `row`: the table's first column, a square as tall as the
-/// row at its leading edge (a press on the row's name selects the row, it does not check it). Returns the row rect.
-fn press_field_check(d: &mut Driver, row: &str) -> [f32; 4] {
+/// row at its leading edge (a press on the row's name selects the row, it does not check it).
+fn press_field_check(d: &mut Driver, row: &str) {
     let r = d.rect(row);
     let (x, y) = (r[0] + r[3] / 2.0, r[1] + r[3] / 2.0);
     d.ok("ui.click", json!({"x": x, "y": y}));
     d.frames(2);
-    r
 }
 
 #[test]
@@ -347,12 +346,7 @@ fn metadata_display_dialog_and_view_presets() {
     d.click("panel.menu.Project.metadataDisplay");
     d.frames(4);
     assert!(d.ok("ui.inspect", json!({}))["dialogs"].as_array().is_some_and(|dialogs| !dialogs.is_empty()));
-    let label_row = press_field_check(&mut d, "projectDialog.field.Label");
-    {
-        let dialogs = d.ok("ui.inspect", json!({}))["dialogs"].clone();
-        let shown = d.has("projectDialog.up.Label");
-        eprintln!("DIAG metadata_display_dialog_and_view_presets: Label row {label_row:?} up.Label shown {shown}; dialogs {dialogs}");
-    }
+    press_field_check(&mut d, "projectDialog.field.Label");
     // fields further down: narrow the list with the search box
     d.click("projectDialog.filter");
     d.ok("ui.type", json!({"text": "usage"}));
@@ -368,9 +362,11 @@ fn metadata_display_dialog_and_view_presets() {
     d.ok("ui.type", json!({"text": "Review Tag"}));
     d.frames(2);
     d.click("projectDialog.addProperty");
-    // move Label up next to Name
-    for _ in 0..12 {
-        if !d.has("projectDialog.up.Label") {
+    // move Label up next to Name: its ▲ is disabled once Label is second, as Name stays first
+    for _ in 0..16 {
+        let up = d.ok("ui.elements", json!({"prefix": "projectDialog.up.Label"}));
+        let enabled = up.as_array().and_then(|all| all.iter().find(|e| e["id"] == "projectDialog.up.Label")).is_some_and(|e| e["enabled"] == json!(true));
+        if !enabled {
             break;
         }
         d.click("projectDialog.up.Label");
@@ -496,6 +492,11 @@ fn select_all_takes_only_the_shown_bin() {
         })
         .expect("bin panel");
     d.click(&format!("projectBin.{panel}.item.{}", items[0]));
+    eprintln!(
+        "DIAG select_all_takes_only_the_shown_bin: after the click focused {:?} selection {:?}",
+        d.app().ui.focused,
+        d.app().session.state.project_selection
+    );
     d.key("Cmd+A");
     assert_eq!(sorted(&d.app().session.state.project_selection), footage);
 }
