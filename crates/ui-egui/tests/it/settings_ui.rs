@@ -106,7 +106,9 @@ fn checkbox_edits_apply_on_ok_and_not_on_cancel() {
     // label names show in Edit ▸ Label
     d.menu("app.settings.labels");
     d.edit(json!({"labels.colors.rose.name": "Interview"}));
+    let drafted = d.draft()["values"]["labels"]["colors"]["rose"].clone();
     d.click("settings.ok");
+    eprintln!("DIAG checkbox_edits_apply_on_ok_and_not_on_cancel: draft before OK {drafted} status {:?}", d.harness.state().ui.status);
     let menu = d.ok("ui.menu.list", json!({}));
     let rose = menu.as_array().unwrap().iter().find(|m| m["id"] == "edit.label.rose").unwrap();
     let pref = d.harness.state().session.prefs.labels.name(filmcraft_project::Label::Rose);

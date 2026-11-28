@@ -334,10 +334,6 @@ fn offline_badges_proxy_toggle_and_dialogs() {
     d.exec("playhead.set", json!({"frame": 6}));
     d.frames(30);
     let offline_badges = d.ids("project.item.").into_iter().filter(|i| i.ends_with(".offline")).count();
-    if offline_badges != 2 {
-        let all = d.ids("project.item.");
-        eprintln!("DIAG offline_badges_proxy_toggle_and_dialogs: ids {all:?}");
-    }
     assert_eq!(offline_badges, 2, "icon-view offline markers");
     d.snapshot("media-offline-project");
     // relink by folder remap, create proxies through the dialog, toggle them from the monitor
@@ -464,10 +460,6 @@ fn unreadable_badge_says_why_on_hover() {
         // a thumbnail decode fails, and the media pool marks the item unreadable
         let t0 = std::time::Instant::now();
         while !d.ids(&badge).contains(&badge) {
-            if t0.elapsed().as_secs() >= 120 {
-                let all = d.ids("project.item.");
-                eprintln!("DIAG unreadable_badge_says_why_on_hover: {view} ids {all:?}");
-            }
             assert!(t0.elapsed().as_secs() < 120, "{view} view: no offline badge on {item}");
             std::thread::sleep(std::time::Duration::from_millis(5));
             d.frames(1);
