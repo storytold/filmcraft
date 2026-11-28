@@ -320,15 +320,16 @@ fn connected_displays() -> Vec<crate::state::MonitorChoice> {
 /// Float the monitor and full screen its window on `display`'s index.
 fn show_monitor_fullscreen(app: &mut FilmcraftApp, ctx: &egui::Context, which: crate::panels::monitor::Which, display: usize) -> Result<Value, String> {
     use crate::dock::LayoutExt as _;
-    use craft_ui::docking::{Action, Placement, Zone};
+    use craft_behavior::DockSide;
+    use craft_behavior::dock::{Action, DockPlacement};
     let panel = if which == crate::panels::monitor::Which::Program { PanelKind::Program } else { PanelKind::Source };
     // A closed monitor comes back first: Full Screen on Monitor must always have a panel to float,
     // not fail with "could not be floated" because the user closed it earlier.
     if !app.ui.dock.contains(&panel) {
         // The Program Monitor comes back in its startup spot (top right, beside the Source), not
         // as a tab beside the Project that would leave the Project's tab selection changed.
-        let use_show_panel = panel != PanelKind::Program
-            || app.apply_dock(Action::OpenAt { panel, anchor: PanelKind::Source, placement: Placement::Split(Zone::Right) }).is_err();
+        let use_show_panel =
+            panel != PanelKind::Program || app.apply_dock(Action::open_at(panel, PanelKind::Source, DockPlacement::Split(DockSide::End))).is_err();
         if use_show_panel {
             app.show_panel(panel);
         }
@@ -343,15 +344,14 @@ fn show_monitor_fullscreen(app: &mut FilmcraftApp, ctx: &egui::Context, which: c
             .map(|e| egui::Rect::from_min_size(egui::pos2(e.rect[0], e.rect[1]), egui::vec2(e.rect[2], e.rect[3])))
             .filter(|r| r.is_positive() && r.min.is_finite())
             .unwrap_or_else(|| egui::Rect::from_center_size(bounds.center(), bounds.size() * 0.5));
-        app.apply_dock(Action::Float { panel, rect: [rect.min.x, rect.min.y, rect.width(), rect.height()] })?;
+        app.apply_dock(Action::float(panel, rect))?;
     }
-    let Some(window) = app.ui.dock.floating.iter().find(|window| window.contains(&panel)) else {
+    if !app.ui.dock.floating.iter().any(|window| window.contains(&panel)) {
         return Err("the monitor could not be floated into its own window".into());
-    };
-    let viewport = craft_ui::docking::DockArea::<PanelKind>::window_viewport(crate::dock_ui::area_id(), window.id);
-    ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::SetMonitor(display));
-    // The native window may be created on the next frame: keep asking until it reports the state.
-    ctx.data_mut(|d| d.insert_temp(fullscreen_pending_key(), (viewport, FullscreenRequest::On(display), 0_u8)));
+    }
+    // The dock area opens the floating window's native window on its next pass: keep asking
+    // until that window exists and reports the state.
+    ctx.data_mut(|d| d.insert_temp(fullscreen_pending_key(), PendingFullscreen { panel, want: FullscreenRequest::On(display), sent: false, tries: 0 }));
     ctx.request_repaint();
     Ok(json!({"monitor": crate::panels::monitor_view::prefix(which), "fullScreen": true, "floating": true, "display": display}))
 }
@@ -365,12 +365,13 @@ pub(crate) fn choose_monitor_fullscreen(app: &mut FilmcraftApp, ctx: &egui::Cont
 /// Take a monitor out of full screen, leaving its window where it is.
 fn leave_monitor_fullscreen(app: &mut FilmcraftApp, ctx: &egui::Context, which: crate::panels::monitor::Which) -> Result<Value, String> {
     let panel = if which == crate::panels::monitor::Which::Program { PanelKind::Program } else { PanelKind::Source };
-    let Some(window) = app.ui.dock.floating.iter().find(|window| window.contains(&panel)) else {
+    if !app.ui.dock.floating.iter().any(|window| window.contains(&panel)) {
         return Ok(json!({"monitor": crate::panels::monitor_view::prefix(which), "fullScreen": false, "floating": false}));
-    };
-    let viewport = craft_ui::docking::DockArea::<PanelKind>::window_viewport(crate::dock_ui::area_id(), window.id);
-    ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Fullscreen(false));
-    ctx.data_mut(|d| d.insert_temp(fullscreen_pending_key(), (viewport, FullscreenRequest::Off, 0_u8)));
+    }
+    if let Some(viewport) = panel_viewport(app, panel) {
+        ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Fullscreen(false));
+    }
+    ctx.data_mut(|d| d.insert_temp(fullscreen_pending_key(), PendingFullscreen { panel, want: FullscreenRequest::Off, sent: false, tries: 0 }));
     ctx.request_repaint();
     Ok(json!({"monitor": crate::panels::monitor_view::prefix(which), "fullScreen": false, "floating": true}))
 }
@@ -381,24 +382,47 @@ fn leave_monitor_fullscreen(app: &mut FilmcraftApp, ctx: &egui::Context, which: 
 /// workspaces the preview is not merely right of the Source but sits left of the Lumetri Color
 /// column, or shares a nested split with it).
 pub(crate) fn restore_program_monitor(app: &mut FilmcraftApp, ctx: &egui::Context) -> Result<Value, String> {
-    use craft_ui::docking::{Action, Placement, Zone};
+    use craft_behavior::DockSide;
+    use craft_behavior::dock::{Action, DockPlacement, SplitSize};
     let panel = PanelKind::Program;
-    if let Some(window) = app.ui.dock.floating.iter().find(|window| window.contains(&panel)) {
-        let viewport = craft_ui::docking::DockArea::<PanelKind>::window_viewport(crate::dock_ui::area_id(), window.id);
-        ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Fullscreen(false));
+    if app.ui.dock.floating.iter().any(|window| window.contains(&panel)) {
+        if let Some(viewport) = panel_viewport(app, panel) {
+            ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Fullscreen(false));
+        }
+        // A pending full screen request for the window being docked again is void.
+        ctx.data_mut(|d| d.remove::<PendingFullscreen>(fullscreen_pending_key()));
         // A floating preview has to be closed before it can be docked again; it is reopened below.
-        app.apply_dock(Action::Close { panel })?;
+        app.apply_dock(Action::close(panel))?;
     }
     // Closing then restoring should not bring back a refloating panel from the closed-floating list.
     app.ui.closed_floating.retain(|(p, _)| *p != panel);
     // Where this workspace starts the preview, from its saved (or built-in) layout. Restoring an
     // already correct layout stays a no-op because Move and the resize below change nothing.
     let template = crate::dock::saved_docking(&app.workspaces, &app.ui.workspace);
-    let (mut anchor, zone, size) = startup_program_slot(&template).unwrap_or((PanelKind::Source, Zone::Right, craft_ui::layout::SplitSize::Ratio(0.5)));
+    // Some workspaces start the preview as a tab beside other panels (Script: in the Source's
+    // group) rather than in a frame of its own: it goes back into that group, at its tab position,
+    // with the group's startup tab in front.
+    if let Some((anchor, before, front)) = startup_program_tab(&template)
+        && app.ui.dock.contains(&anchor)
+    {
+        let placement = DockPlacement::tab(before.filter(|b| app.ui.dock.contains(b)));
+        let moved = app.ui.dock.contains(&panel) && app.apply_dock(Action::move_beside(panel, anchor, placement.clone())).is_ok();
+        if !moved {
+            if app.ui.dock.contains(&panel) {
+                app.apply_dock(Action::close(panel))?;
+            }
+            app.apply_dock(Action::open_at(panel, anchor, placement))?;
+        }
+        app.apply_dock(Action::activate(front))?;
+        app.ui.focused = panel;
+        ctx.request_repaint();
+        return Ok(json!({"restored": "Program", "docked": true}));
+    }
+    let (mut anchor, zone, size) = startup_program_slot(&template).unwrap_or((PanelKind::Source, DockSide::End, SplitSize::Ratio(0.5)));
     // A workspace can put the preview beside a whole column rather than a single panel (Vertical
     // runs it down the right of the source/project/timeline column). Anchoring a panel would
     // insert it inside that column instead, so split the root itself in that case.
-    let placement = if program_splits_the_root(&template) { Placement::Edge(zone) } else { Placement::Split(zone) };
+    let placement = if program_splits_the_root(&template) { DockPlacement::Edge(zone) } else { DockPlacement::Split(zone) };
     if !app.ui.dock.contains(&anchor) {
         // The panel the preview is docked against went away: use the Source, else bring the
         // anchor back, so the startup relationship can be rebuilt.
@@ -410,17 +434,17 @@ pub(crate) fn restore_program_monitor(app: &mut FilmcraftApp, ctx: &egui::Contex
     }
     let place = |app: &mut FilmcraftApp, anchor: PanelKind| -> Result<(), String> {
         if app.ui.dock.contains(&panel) {
-            match app.apply_dock(Action::Move { panel, anchor, placement: placement.clone() }) {
+            match app.apply_dock(Action::move_beside(panel, anchor, placement.clone())) {
                 Ok(()) => Ok(()),
                 Err(_) => {
                     // A preview tabbed into the anchor's own group cannot move relative to it:
                     // take it out first and put it back beside the group.
-                    app.apply_dock(Action::Close { panel })?;
-                    app.apply_dock(Action::OpenAt { panel, anchor, placement: placement.clone() })
+                    app.apply_dock(Action::close(panel))?;
+                    app.apply_dock(Action::open_at(panel, anchor, placement.clone()))
                 }
             }
         } else {
-            app.apply_dock(Action::OpenAt { panel, anchor, placement: placement.clone() })
+            app.apply_dock(Action::open_at(panel, anchor, placement.clone()))
         }
     };
     if let Err(e) = place(app, anchor) {
@@ -437,42 +461,64 @@ pub(crate) fn restore_program_monitor(app: &mut FilmcraftApp, ctx: &egui::Contex
     }
     // The startup split size, not the half-and-half a fresh split uses.
     if let Some(path) = program_split_path(app.ui.dock.root.as_ref()) {
-        app.apply_dock(Action::ResizeSplit { path, size })?;
+        app.apply_dock(Action::resize_split(path, size))?;
     }
+    // the restored preview's tab is the one shown in its group
+    app.apply_dock(Action::activate(panel))?;
     app.ui.focused = panel;
-    app.pending_panel_raise = Some(panel);
     ctx.request_repaint();
     Ok(json!({"restored": "Program", "docked": true}))
 }
 
 /// The Program Monitor's slot in a startup layout: the panel to dock beside (a shown tab of the
 /// group on the other side), the side the preview takes, and the split's size.
-fn startup_program_slot(layout: &crate::dock::Layout) -> Option<(PanelKind, craft_ui::docking::Zone, craft_ui::layout::SplitSize)> {
-    use craft_ui::docking::{Node, Zone};
+fn startup_program_slot(layout: &crate::dock::Layout) -> Option<(PanelKind, craft_behavior::DockSide, craft_behavior::dock::SplitSize)> {
+    use craft_behavior::DockSide;
+    use craft_behavior::dock::{Node, SplitSize};
     fn shown(node: &Node<PanelKind>) -> Option<PanelKind> {
         match node {
-            Node::Tabs { panels, active } => panels.get(*active).or_else(|| panels.first()).copied(),
+            Node::Tabs { panels, active, .. } => panels.get(*active).or_else(|| panels.first()).copied(),
             Node::Split { first, second, .. } => shown(first).or_else(|| shown(second)),
             _ => None,
         }
     }
-    fn walk(node: &Node<PanelKind>) -> Option<(PanelKind, Zone, craft_ui::layout::SplitSize)> {
+    fn walk(node: &Node<PanelKind>) -> Option<(PanelKind, DockSide, SplitSize)> {
         let Node::Split { size, first, second, .. } = node else { return None };
         // Walk down to the split whose child *is* the preview's group, so a split higher up (a
         // whole canvas row) does not donate its own size and sibling.
         if is_program_group(first) {
-            return Some((shown(second)?, Zone::Left, *size));
+            return Some((shown(second)?, DockSide::Start, *size));
         }
         if is_program_group(second) {
-            return Some((shown(first)?, Zone::Right, *size));
+            return Some((shown(first)?, DockSide::End, *size));
         }
         walk(first).or_else(|| walk(second))
     }
     walk(layout.root.as_ref()?)
 }
 
-fn is_program_group(node: &craft_ui::docking::Node<PanelKind>) -> bool {
-    matches!(node, craft_ui::docking::Node::Tabs { panels, .. } if panels.contains(&PanelKind::Program))
+/// The Program Monitor's tab in a startup layout that shows it among other tabs: a panel of its
+/// group to dock beside, the tab it comes before (none when it is the last), and the group's
+/// shown tab.
+fn startup_program_tab(layout: &crate::dock::Layout) -> Option<(PanelKind, Option<PanelKind>, PanelKind)> {
+    use craft_behavior::dock::Node;
+    fn walk(node: &Node<PanelKind>) -> Option<(PanelKind, Option<PanelKind>, PanelKind)> {
+        match node {
+            Node::Tabs { panels, active, .. } if panels.len() > 1 => {
+                let at = panels.iter().position(|p| *p == PanelKind::Program)?;
+                let anchor = panels.iter().copied().find(|p| *p != PanelKind::Program)?;
+                let front = panels.get(*active).copied().unwrap_or(anchor);
+                Some((anchor, panels.get(at + 1).copied(), front))
+            }
+            Node::Split { first, second, .. } => walk(first).or_else(|| walk(second)),
+            _ => None,
+        }
+    }
+    walk(layout.root.as_ref()?)
+}
+
+fn is_program_group(node: &craft_behavior::dock::Node<PanelKind>) -> bool {
+    matches!(node, craft_behavior::dock::Node::Tabs { panels, .. } if panels.contains(&PanelKind::Program))
 }
 
 /// Is the preview a direct child of the startup layout's root split? Then its sibling is a whole
@@ -480,14 +526,14 @@ fn is_program_group(node: &craft_ui::docking::Node<PanelKind>) -> bool {
 fn program_splits_the_root(layout: &crate::dock::Layout) -> bool {
     matches!(
         layout.root.as_ref(),
-        Some(craft_ui::docking::Node::Split { first, second, .. })
+        Some(craft_behavior::dock::Node::Split { first, second, .. })
             if is_program_group(first) || is_program_group(second)
     )
 }
 
 /// The path from the root to the split whose child is the Program Monitor's group, if any.
-fn program_split_path(root: Option<&craft_ui::docking::Node<PanelKind>>) -> Option<Vec<bool>> {
-    use craft_ui::docking::Node;
+fn program_split_path(root: Option<&craft_behavior::dock::Node<PanelKind>>) -> Option<Vec<bool>> {
+    use craft_behavior::dock::Node;
     fn walk(node: &Node<PanelKind>, path: &mut Vec<bool>) -> Option<Vec<bool>> {
         let Node::Split { first, second, .. } = node else { return None };
         if is_program_group(first) || is_program_group(second) {
@@ -514,29 +560,57 @@ enum FullscreenRequest {
     Off,
 }
 
-/// Re-send a pending monitor fullscreen request for a few frames until its native window reports
-/// the requested state (or the platform refuses it).
-pub fn apply_pending_monitor_fullscreen(ctx: &egui::Context) {
+/// A monitor full screen request waiting for its floating window's native window.
+#[derive(Clone, Copy)]
+struct PendingFullscreen {
+    panel: PanelKind,
+    want: FullscreenRequest,
+    /// Whether the display was already asked for (sent once, when the window first exists).
+    sent: bool,
+    tries: u8,
+}
+
+/// The native window the dock area showed `panel`'s floating window in last pass.
+fn panel_viewport(app: &FilmcraftApp, panel: PanelKind) -> Option<egui::ViewportId> {
+    app.dock_windows.iter().find(|(p, _)| *p == panel).map(|(_, viewport)| *viewport)
+}
+
+/// Re-send a pending monitor fullscreen request for a few frames until its native window exists
+/// and reports the requested state (or the platform refuses it).
+pub fn apply_pending_monitor_fullscreen(app: &FilmcraftApp, ctx: &egui::Context) {
     let key = fullscreen_pending_key();
-    let Some((viewport, want, tries)) = ctx.data(|d| d.get_temp::<(egui::ViewportId, FullscreenRequest, u8)>(key)) else { return };
-    let now = ctx.input_for(viewport, |i| i.viewport().fullscreen.unwrap_or(false));
-    let done = match want {
-        FullscreenRequest::On(display) => {
-            if tries == 0 {
-                ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::SetMonitor(display));
-            }
-            now && tries > 0
-        }
-        FullscreenRequest::Off => !now,
-    };
-    if done || tries >= 30 {
-        ctx.data_mut(|d| d.remove::<(egui::ViewportId, FullscreenRequest, u8)>(key));
+    let Some(mut pending) = ctx.data(|d| d.get_temp::<PendingFullscreen>(key)) else { return };
+    let floating = app.ui.dock.floating.iter().any(|window| window.contains(&pending.panel));
+    if !floating || pending.tries >= 60 {
+        ctx.data_mut(|d| d.remove::<PendingFullscreen>(key));
         return;
     }
-    if matches!(want, FullscreenRequest::Off) {
-        ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Fullscreen(false));
+    pending.tries = pending.tries.saturating_add(1);
+    if let Some(viewport) = panel_viewport(app, pending.panel) {
+        let now = ctx.input_for(viewport, |i| i.viewport().fullscreen.unwrap_or(false));
+        let done = match pending.want {
+            FullscreenRequest::On(display) => {
+                if !pending.sent {
+                    ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::SetMonitor(display));
+                    pending.sent = true;
+                    false
+                } else {
+                    now
+                }
+            }
+            FullscreenRequest::Off => {
+                if now {
+                    ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Fullscreen(false));
+                }
+                !now
+            }
+        };
+        if done {
+            ctx.data_mut(|d| d.remove::<PendingFullscreen>(key));
+            return;
+        }
     }
-    ctx.data_mut(|d| d.insert_temp(key, (viewport, want, tries.saturating_add(1))));
+    ctx.data_mut(|d| d.insert_temp(key, pending));
     ctx.request_repaint();
 }
 
@@ -548,7 +622,7 @@ pub(crate) fn toggle_maximize(app: &mut FilmcraftApp, p: PanelKind) -> Value {
     let current = app.ui.keys.maximized.filter(|q| app.ui.dock.is_docked(*q));
     app.ui.keys.maximized = if current.is_some() || !app.ui.dock.is_docked(p) { None } else { Some(p) };
     if let Some(p) = app.ui.keys.maximized {
-        let _ = app.apply_dock(craft_ui::docking::Action::Activate { panel: p });
+        let _ = app.apply_dock(craft_behavior::dock::Action::activate(p));
         app.ui.focused = p;
     }
     json!({"maximized": app.ui.keys.maximized.map(|p| p.title())})

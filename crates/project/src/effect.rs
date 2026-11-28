@@ -121,7 +121,8 @@ pub struct EffectInstance {
     pub layer: Option<Box<crate::graphic_design::LayerExtra>>,
     /// Warp Stabilizer only: the frame analysis, stored in the project so a stabilised clip stays
     /// stabilised after reopening the project (or on another computer) without pressing Stabilize
-    /// again. Schema v16; a parameter change clears it with the `stabilize` flag.
+    /// again. A parameter change clears it with the `stabilize` flag. An optional field, so no schema
+    /// step: a build without it drops the analysis on save, and pressing Stabilize recomputes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub analysis: Option<StabilizerAnalysis>,
 }
