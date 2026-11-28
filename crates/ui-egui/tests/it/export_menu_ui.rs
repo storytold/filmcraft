@@ -40,6 +40,8 @@ impl Driver {
     }
 
     fn answer_save(&mut self) {
+        // The app hands a queued pick to the host at the start of the next frame.
+        self.frames(2);
         let request = self.files.requests().last().cloned().expect("save requested");
         let answer = match &self.save_to {
             Some(dir) => Picked::Saved { path: dir.join(request.file_name.unwrap()), file_type: None },

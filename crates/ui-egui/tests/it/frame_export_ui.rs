@@ -51,6 +51,10 @@ impl Driver {
 
     fn folder(&mut self, path: Option<PathBuf>) {
         self.click("exportFrame.path.browse");
+        if self.files.requests().last().is_none() {
+            let els: Vec<String> = self.elements("exportFrame.path").iter().map(|e| e.to_string()).collect();
+            eprintln!("DIAG focused_source_command_captures_the_frame_and_save_cancel_keeps_the_dialog: no request after browse click; elements {els:?}; pending {}", self.app().pending_pick());
+        }
         assert!(self.files.requests().last().is_some(), "folder requested");
         let answer = path.map_or(Picked::Cancelled, |p| Picked::Paths(vec![p]));
         assert!(self.files.answer(answer).is_some());
@@ -75,6 +79,10 @@ fn program_export_ignores_source_focus_and_imports_the_saved_still() {
     d.frames(2);
     let before = d.app().session.project.items.len();
     d.click("exportFrame.format");
+    {
+        let ids: Vec<String> = d.elements("exportFrame.").iter().map(|e| format!("{}:{}", e["id"], e["role"])).collect();
+        eprintln!("DIAG program_export_ignores_source_focus_and_imports_the_saved_still: after format click {ids:?}");
+    }
     d.click("exportFrame.format.bmp");
     d.folder(Some(folder.clone()));
     d.click("exportFrame.import");
@@ -123,6 +131,10 @@ fn depth_dropdown_is_format_aware_and_existing_files_require_confirmation() {
     d.ok("ui.menu.invoke", json!({"id":"file.exportFrame", "params":{"monitor":"source"}}));
     d.frames(2);
     d.click("exportFrame.depth");
+    {
+        let ids: Vec<String> = d.elements("exportFrame.").iter().map(|e| format!("{}:{}", e["id"], e["role"])).collect();
+        eprintln!("DIAG depth_dropdown_is_format_aware_and_existing_files_require_confirmation: after depth click {ids:?}");
+    }
     d.click("exportFrame.depth.16");
     let folder = std::env::temp_dir().join(format!("fc-frame-depth-ui-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
