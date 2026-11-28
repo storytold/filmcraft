@@ -212,21 +212,6 @@ fn time_view(app: &FilmcraftApp, which: Which, ctx: &StripCtx, width: f32) -> (T
 
 fn save_view(app: &mut FilmcraftApp, which: Which, ctx: &StripCtx, width: f32, view: TimeView, fitted: bool) {
     let span = (ctx.end - ctx.origin).seconds();
-    if which == Which::Program && std::thread::current().name().is_some_and(|n| n.starts_with("view_ui::time_zoom_bar")) {
-        let changed = std::cell::Cell::new(false);
-        thread_local!(static DIAG_LAST: std::cell::Cell<(f64, bool)> = const { std::cell::Cell::new((0.0, true)) });
-        DIAG_LAST.with(|last| {
-            let now = (view.points_per_second, fitted);
-            changed.set(last.get() != now);
-            last.set(now);
-        });
-        if changed.get() {
-            eprintln!(
-                "DIAG time_zoom_bar_zooms_and_scrolls_the_monitor_ruler: width {width} pps {} start {:?} fitted {fitted} span {span}",
-                view.points_per_second, view.start
-            );
-        }
-    }
     if fitted || span <= 0.0 || !view.points_per_second.is_finite() || view.points_per_second <= 0.0 {
         monitor_view::view_mut(app, which).time_zoom = None;
     } else {
