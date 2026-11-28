@@ -175,7 +175,9 @@ pub fn build(app: &FilmcraftApp) -> MenuBar {
             }
         }
     }
+    // Each title is `menu.<English title>`, as production keys them.
     for menu in &mut bar.menus {
+        menu.key = Some(format!("menu.{}", menu.english.as_deref().unwrap_or(&menu.title)));
         key_rows(&mut menu.children);
     }
     bar
