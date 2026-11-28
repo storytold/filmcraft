@@ -292,7 +292,6 @@ pub(crate) fn apply(app: &mut FilmcraftApp, ctx: &egui::Context, drop: &Timeline
             DragPayload::Bin(_) => {}
         }
     } else if let Some(files) = drop.payload.downcast_ref::<OsFiles>() {
-        eprintln!("DIAG a_native_timeline_project_drop_asks_before_replacing_a_dirty_project: timeline drop of {} files", files.files.len());
         place_files(app, ctx, &spot, files);
     }
 }
