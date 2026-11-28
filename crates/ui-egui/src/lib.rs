@@ -114,7 +114,6 @@ pub(crate) use native_dialogs::EXPORT_SAVE_DIALOGS;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dialog {
     About,
-    Shortcuts,
     NewSequence,
     /// Settings (Preferences window; page in `UiState::settings`).
     Preferences,
@@ -242,9 +241,6 @@ pub struct FilmcraftApp {
     pub(crate) hosted_color_panel: widgets::color_picker::HostedPanel,
     /// The open Save changes prompt.
     pub(crate) save_prompt: Option<panels::save_prompts::SavePrompt>,
-    /// The Keyboard Shortcuts dialog's state.
-    #[allow(dead_code)] // P3(shell-w9): sh.A21
-    pub(crate) shortcuts_dialog: craft::menu::shortcuts::DialogState,
     /// The open Delete Redoable prompt.
     pub(crate) history_prompt: Option<craft::ui::dialog::DialogId>,
     /// The open hosted forms.

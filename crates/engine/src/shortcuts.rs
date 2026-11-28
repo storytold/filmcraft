@@ -397,6 +397,8 @@ pub struct Shortcuts {
     /// The sets were migrated from earlier files before the frontend's commands were registered, so
     /// the first registration migrates again with the full catalog.
     legacy_pending: bool,
+    /// The keymap in force before the Keyboard Shortcuts dialog put its edited copy in force ([`Self::preview`]).
+    before_preview: Option<Keymap>,
 }
 
 impl Default for Shortcuts {
@@ -420,6 +422,7 @@ impl Shortcuts {
             builtins: Vec::new(),
             current: Arc::new(Overrides::new()),
             legacy_pending: false,
+            before_preview: None,
         };
         s.rebuild();
         s
@@ -452,6 +455,53 @@ impl Shortcuts {
     /// [`Self::notify_changed`] when it changes them.
     pub fn edit(&mut self) -> (&mut Keymap, &mut Profiles, &craft::keymap::Builtins<'static>) {
         (&mut self.keymap, &mut self.profiles, &self.builtins)
+    }
+
+    /// Copies of the keymap, the sets and the built-in sets, for the Keyboard Shortcuts dialog to edit on its own while
+    /// it is open: [`Self::preview`] puts its keymap in force as it changes, OK hands its edits to [`Self::accept`] and
+    /// Cancel calls [`Self::end_preview`].
+    pub fn editing_copy(&self) -> (Keymap, Profiles, Vec<(&'static str, Overrides)>) {
+        (self.keymap.clone(), self.profiles.clone(), self.builtins.clone())
+    }
+
+    /// Put `keymap`, the dialog's edited copy, in force without saving it, so menus and the command list show its
+    /// keys at once. The keymap from before the first preview comes back with [`Self::end_preview`].
+    pub fn preview(&mut self, keymap: &Keymap) {
+        let shown = std::mem::replace(&mut self.keymap, keymap.clone());
+        self.before_preview.get_or_insert(shown);
+        self.refresh();
+    }
+
+    /// Put the keymap from before the first [`Self::preview`] back in force (the dialog was cancelled).
+    pub fn end_preview(&mut self) {
+        if let Some(keymap) = self.before_preview.take() {
+            self.keymap = keymap;
+            self.refresh();
+        }
+    }
+
+    /// Keep the dialog's edited keymap and, when it showed them, its sets, and save them.
+    pub fn accept(&mut self, keymap: Keymap, profiles: Option<Profiles>) {
+        self.before_preview = None;
+        self.keymap = keymap;
+        if let Some(profiles) = profiles {
+            self.profiles = profiles;
+        }
+        self.notify_changed();
+    }
+
+    /// `text` as a craft-keymap set: a preset file of an earlier version (told by its `format` tag) is converted
+    /// into one, other text comes back as it is, for the dialog's own import to read.
+    pub fn set_text(&self, text: &str) -> std::result::Result<String, String> {
+        match serde_json::from_str::<PresetFile>(text) {
+            Ok(f) if f.format == FILE_FORMAT => {
+                let mut profiles = Profiles::default();
+                profiles.reconcile(&self.builtins);
+                let name = profiles.save_as(&import_name(&f.name), self.legacy_overrides(&f), &self.builtins).map_err(|e| e.to_string())?;
+                profiles.export(&name, &self.builtins).map_err(|e| e.to_string())
+            }
+            _ => Ok(text.to_owned()),
+        }
     }
 
     /// Apply the twin and copy rules of `shortcuts.set` and `shortcuts.clear` to an edit of `command`

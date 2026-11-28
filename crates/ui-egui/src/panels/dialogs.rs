@@ -19,7 +19,6 @@ pub(crate) fn host(ctx: &egui::Context) -> craft::ui::shell::WindowDialogs {
 pub(crate) fn windows(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let open = match app.dialog {
         Some(Dialog::About) => Some(super::about::show(app, ui)),
-        Some(Dialog::Shortcuts) => Some(super::shortcuts::show(app, ui)),
         Some(Dialog::Preferences) => Some(super::settings::show(app, ui)),
         _ => None,
     };
@@ -91,6 +90,7 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     super::palette_manager::poll(app, ctx);
     super::link_media::poll(app, ctx);
     super::info_dialogs::poll(app, ctx);
+    super::shortcuts::poll(app, ctx);
     super::clip_mismatch::poll(app, ctx);
     super::recovery::poll(app, ctx);
     super::mixer::show_hide::poll(app, ctx);

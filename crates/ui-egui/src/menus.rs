@@ -860,7 +860,7 @@ fn route(
             app.ui.status = tlf!("Opened {url}", url);
             return Ok(json!({"url": url}));
         }
-        "help.shortcuts" | "app.keyboardShortcuts" => return crate::panels::shortcuts::open(app),
+        "help.shortcuts" | "app.keyboardShortcuts" => return crate::panels::shortcuts::open(app, ctx),
         // File ▸ Export ▸ AAF… / OMF… open their settings dialogs; with a path they export directly.
         "file.exportAaf" | "file.exportOmf" if menu && params.get("path").is_none() => {
             filmcraft_engine::find_command(id).map_or(Ok(()), |c| (c.enabled)(&app.session))?;

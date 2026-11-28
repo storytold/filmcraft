@@ -330,9 +330,6 @@ fn keyboard_shortcuts_dialog_assigns_live_and_cancel_restores() {
     };
     assert_eq!(menu_shortcut(&mut d, "sequence.addEdit"), json!("Cmd+K"));
     assert_eq!(menu_shortcut(&mut d, "app.keyboardShortcuts"), json!("Cmd+Alt+K"));
-    // PLAN: `ui.dialog.*` reaches dialogs on the window's dialog host; shell-w14's `panels::shortcuts` shows the
-    // framework Shortcuts dialog from `app.dialog` with `app.shortcuts_dialog`, so it must open it on that host (or
-    // the host must route the dialog's `set_json_field`) for these steps to reach it.
     // Edit ▸ Keyboard Shortcuts… by its shortcut
     d.ok("ui.key", json!({"key": "Cmd+Alt+K"}));
     d.frames(2);
