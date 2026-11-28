@@ -28,6 +28,8 @@ struct ClipGesture {
     items: HashMap<ClipId, TrackItem>,
     spans: HashMap<ClipId, (Tick, Tick, Option<TrackId>)>,
     transitions: HashMap<TransitionId, (Tick, Tick, TrackId)>,
+    /// The move copies: the carried transitions stay at home and their copies show as ghosts where they land.
+    copy: bool,
     deltas: Vec<(ClipId, Tick)>,
     slip: Option<Arc<Value>>,
     tip: Option<String>,
@@ -126,9 +128,15 @@ impl Preview {
         self.clip.spans.get(&clip).copied()
     }
 
-    /// The previewed start, end and track of a transition.
+    /// Where the running move carries a transition: start, end and track.
     pub(crate) fn transition(&self, id: TransitionId) -> Option<(Tick, Tick, TrackId)> {
         self.clip.transitions.get(&id).copied()
+    }
+
+    /// Whether the running move copies, so a carried transition stays at home and its copy lands where
+    /// [`transition`](Self::transition) says.
+    pub(crate) fn copying(&self) -> bool {
+        self.clip.copy
     }
 
     /// The engine slip preview of the running Slip gesture, `None` when none runs.
@@ -179,7 +187,8 @@ impl ClipGesture {
                     }
                 }
             }
-            ClipEdit::Move { clips, delta, track_delta, .. } => {
+            ClipEdit::Move { clips, delta, track_delta, copy, .. } => {
+                g.copy = *copy;
                 let clips: Vec<ClipId> = clips.iter().map(|c| app_clip(*c)).collect();
                 for c in &clips {
                     if let Some((tid, it)) = seq.find_item(*c) {

@@ -451,16 +451,24 @@ impl ct::TimelineModel for SequenceModel<'_> {
 
     fn transitions(&self, track: ct::TrackId, visible: TimeRange) -> Vec<TransitionInfo> {
         let pid = TrackId(track.0);
-        let running = self.app.tl.preview.is_running();
+        let preview = &self.app.tl.preview;
+        let (running, copying) = (preview.is_running(), preview.copying());
         let mut out = Vec::new();
         for tr in self.seq.all_tracks().filter(|t| t.id == pid || running) {
             for trn in &tr.transitions {
-                let (span, dest) = match self.app.tl.preview.transition(trn.id) {
-                    Some((s, e, d)) => (TimeRange::from_bounds(s, e), d),
-                    None => (trn.range(), tr.id),
-                };
+                // a plain move draws a carried transition where the drop leaves it; a copy keeps it at home and
+                // adds the ghost of its copy where the copy lands
+                let carried = preview.transition(trn.id).map(|(s, e, d)| (TimeRange::from_bounds(s, e), d));
+                let (span, dest) = carried.filter(|_| !copying).unwrap_or((trn.range(), tr.id));
                 if dest == pid && span.overlaps(&visible) {
                     out.push(self.transition_info(tr, trn, span));
+                }
+                if copying
+                    && let Some((span, dest)) = carried
+                    && dest == pid
+                    && span.overlaps(&visible)
+                {
+                    out.push(self.transition_info(tr, trn, span).copy(true));
                 }
             }
         }
