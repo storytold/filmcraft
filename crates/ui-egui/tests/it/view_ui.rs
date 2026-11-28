@@ -161,9 +161,9 @@ fn snap_in_program_monitor_and_graphics_menu() {
         let pic = d.rect("program.picture");
         let k = pic[2] / 1920.0;
         let lr = d.rect(&format!("program.layer.{clip}.0"));
-        // the selected layer's part is its transform box, which reaches past the shape by its handle margin: grab it at the middle
-        let (x, y) = (lr[0] + lr[2] / 2.0, lr[1] + lr[3] / 2.0);
-        eprintln!("DIAG snap_in_program_monitor_and_graphics_menu: layer rect {lr:?} picture {pic:?} list {}", d.exec("graphics.list", json!({"clip": clip})));
+        // inside the box, clear of its edge handles and off the centre: there the anchor point is picked, and dragging
+        // it moves the anchor point instead of the layer
+        let (x, y) = (lr[0] + lr[2] * 0.3, lr[1] + lr[3] / 2.0);
         d.ok("ui.drag", json!({"from": {"x": x, "y": y}, "to": {"x": x + frame_dx * k + extra, "y": y}, "steps": 8}));
         d.frames(2);
     };
