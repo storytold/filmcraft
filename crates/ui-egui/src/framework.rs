@@ -152,7 +152,7 @@ pub fn before_input(ctx: &Context, app: &mut FilmcraftApp) {
         if let Some(name) = std::thread::current()
             .name()
             .and_then(|n| n.rsplit("::").next())
-            .filter(|n| n.starts_with("paste_in_the_") || n.starts_with("opening_a_clip_in_source") || n.starts_with("ctrl_plus_does"))
+            .filter(|n| n.starts_with("opening_a_clip_in_source") || n.starts_with("ctrl_plus_does"))
         {
             let ids: Vec<String> = output.fired.iter().map(|f| format!("{}:{:?}:{:?}", f.command.id, f.source, f.phase)).collect();
             if !ids.is_empty() || craft::ui::runtime::keys::textless_paste(ctx) {

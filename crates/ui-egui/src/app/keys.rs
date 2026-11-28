@@ -63,9 +63,6 @@ impl FilmcraftApp {
         }) {
             eprintln!("DIAG {name}: fired {id} focused {:?}", self.ui.focused);
         }
-        if let Some(name) = std::thread::current().name().and_then(|n| n.rsplit("::").next()).filter(|n| n.starts_with("paste_in_the_")) {
-            eprintln!("DIAG {name}: run_fired {id} source={:?} phase={:?} focused {:?}", fired.source, fired.phase, self.ui.focused);
-        }
         let pasted = fired.pasted.take();
         if id.starts_with("edit.paste") {
             for test in ["paste_image_event_writes_straight_alpha_rgba"] {
