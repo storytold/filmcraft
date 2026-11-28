@@ -208,6 +208,9 @@ pub struct FilmcraftApp {
     /// Each running drag of a clip's Volume line between two keyframes: the level (dB) under the
     /// pointer when it began, and the media time and level of the two keyframes then.
     pub(crate) line_grabs: HashMap<craft::behavior::GestureId, (f64, Vec<(filmcraft_time::Tick, f64)>)>,
+    /// The mask corners as the running roundness drag shows them: the mask is rounded once, on
+    /// release, so the widget is bound to its own live radius until then.
+    pub(crate) corner_drag: Option<Vec<craft::draw::ui::corner::CornerTarget>>,
     /// What a capture holds in place of the live values.
     pub holds: control_holds::CaptureHolds,
     /// The relink command and its params of a web Locate pick; never saved.

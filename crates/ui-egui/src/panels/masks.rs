@@ -183,13 +183,18 @@ pub(crate) fn canvas_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         })
         .collect();
     if !corners.is_empty() {
-        let mut targets = vec![CornerTarget::new(key, corners, false)];
+        let mut targets = app.corner_drag.clone().unwrap_or_else(|| vec![CornerTarget::new(key, corners, false)]);
         let output = CornerWidgets::new(tl!("Mask roundness"), Bind::bound(&mut targets))
             .automation_key("program.mask")
             .object_transform(to_doc)
             .show_at(ui, canvas_rect);
         // `masks.roundCorners` turns each corner into a fillet, so the drag rounds the corners once, on release
         for event in output.edit.events {
+            match &event {
+                EditEvent::Begin { .. } => app.corner_drag = Some(targets.clone()),
+                EditEvent::Update { value, .. } => app.corner_drag = Some(value.clone()),
+                _ => app.corner_drag = None,
+            }
             let event = event.map(|targets| targets.first().and_then(|t| t.corners.first()).map_or(0.0, |c| (c.radius * 10.0).round() / 10.0));
             // the gesture's undo mark goes through `run`; only its Commit changes the mask
             if let Err(err) = crate::value_edit::run(app, &event, "masks.roundCorners", Value::Object(Default::default()), &merge) {
