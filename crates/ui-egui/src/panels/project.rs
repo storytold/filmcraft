@@ -660,7 +660,9 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel) {
             .list_thumb_zoom(true)
             .automation_prefix(prefix.clone())
             .item_key(|key: &ProjectKey| match key {
-                ProjectKey::Bin(id) | ProjectKey::Item(id) => id.to_string(),
+                ProjectKey::Item(id) => format!("item.{id}"),
+                ProjectKey::Bin(id) if app.session.project.search_bins.iter().any(|bin| bin.id.0 == *id) => format!("searchBin.{id}"),
+                ProjectKey::Bin(id) => format!("bin.{id}"),
             })
             .reveal(reveal);
         if let Some(key) = rename {
