@@ -196,9 +196,9 @@ fn browse(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     if let Some(name) = std::thread::current()
         .name()
         .and_then(|n| n.rsplit("::").next())
-        .filter(|n| n.starts_with("browse_search_apply") || n.starts_with("drag_template_onto"))
+        .filter(|n| n.starts_with("drag_template_onto"))
     {
-        if !out.events.is_empty() {
+        if !out.events.is_empty() || out.drag.is_some() {
             let kinds: Vec<&str> = out
                 .events
                 .iter()

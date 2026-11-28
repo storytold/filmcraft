@@ -325,21 +325,6 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         edit.focus_passes = edit.focus_passes.saturating_add(1);
         edit.focus = !output.response.has_focus() && edit.focus_passes < 4;
     }
-    {
-        thread_local!(static N: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
-        let name = std::thread::current().name().unwrap_or("?").to_string();
-        let short = name.rsplit("::").next().unwrap_or("?");
-        if short == "type_tool_edit_style_and_move" && N.with(|n| n.replace(n.get() + 1)) < 6 {
-            eprintln!(
-                "DIAG {short}: text editor pass: asked {asked} editor focus {} ended {} events {} panel_focus {:?} text {:?}",
-                output.response.has_focus(),
-                output.ended.is_some(),
-                output.edit.events.len(),
-                app.ui.focused,
-                host.props.text
-            );
-        }
-    }
     edit.anchor = selected.anchor;
     edit.caret = selected.caret;
     app.ui.gfx_edit = Some(edit.clone());
