@@ -109,6 +109,9 @@ fn checkbox_edits_apply_on_ok_and_not_on_cancel() {
     d.click("settings.ok");
     let menu = d.ok("ui.menu.list", json!({}));
     let rose = menu.as_array().unwrap().iter().find(|m| m["id"] == "edit.label.rose").unwrap();
+    let pref = d.harness.state().session.prefs.labels.name(filmcraft_project::Label::Rose);
+    let open = d.ok("ui.inspect", json!({}))["dialogs"].clone();
+    eprintln!("DIAG checkbox_edits_apply_on_ok_and_not_on_cancel: rose menu {rose} pref name {pref:?} dialogs {open}");
     assert_eq!(rose["label"], "Interview");
 }
 

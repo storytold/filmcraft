@@ -28,7 +28,7 @@ pub(crate) fn open(app: &mut FilmcraftApp) -> Result<Value, String> {
 pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) -> bool {
     let options = options();
     let (keymap, profiles, builtins) = app.session.shortcuts.edit();
-    let output = ShortcutsDialog::new(keymap).sets(profiles, builtins).options(&options).show(ui, &mut app.shortcuts_dialog);
+    let output = ShortcutsDialog::new(keymap).sets(profiles, builtins).options(&options).automation_key("shortcuts").show(ui, &mut app.shortcuts_dialog);
     match output.outcome {
         // PLAN: shell-w13's twin and copy rules (`follow_twins`, #773, #1333) apply to each command of
         // `ShortcutsOutput::edited` once the framework carries it (lead ruling, shell-w14 #3); until then a dialog
