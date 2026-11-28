@@ -136,7 +136,19 @@ impl SelectedLayer<'_> {
         let v = self.view;
         let quad = v.quad().map(point);
         let anchor = point(sp(&v.to_screen, v.spec.transform.anchor.x as f32, v.spec.transform.anchor.y as f32));
-        let shown = BoxState::new(quad, anchor);
+        let built = BoxState::new(quad, anchor);
+        // While a drag runs, the widget compares the box it gave back (its corners and its
+        // reference point, which scales with the box) with the box the layer now shows. The layer
+        // keeps its anchor point on its spot, so its reference point differs from the proposal:
+        // hand the proposal back while the corners are the proposal's, or the drag reads as the app
+        // changing the box and is cancelled after its first update.
+        let kept_id = egui::Id::new(("graphics-box-proposal", &self.key));
+        let kept: Option<BoxState> = ui.ctx().data(|d| d.get_temp(kept_id));
+        let same = |a: Point, b: Point| (a.x - b.x).abs() < 1e-2 && (a.y - b.y).abs() < 1e-2;
+        let shown = match kept {
+            Some(k) if k.quad.iter().zip(&built.quad).all(|(a, b)| same(*a, *b)) => k,
+            _ => built,
+        };
         let mut state = shown;
         // document units per layer pixel
         let unit = f64::from(screen_scale(&v.to_screen));
@@ -147,6 +159,18 @@ impl SelectedLayer<'_> {
             (None, None) => BoxRules::default().with_scale(ScaleRule::Free).with_min_side(unit),
         }
         .with_allow(BoxAllow::new(false, false, false));
+        // The box's own node (the layer's key) is the layer's rectangle on screen, as for a layer
+        // without a box, with room around it for the handles.
+        let box_rect = match canvas_space(&Env::of(ui).view()) {
+            Some(space) => {
+                let mut screen = Rect::NOTHING;
+                for p in quad {
+                    screen.extend_with(space.view.to_screen(p));
+                }
+                screen.expand(24.0).intersect(self.rect.expand(24.0))
+            }
+            None => self.rect,
+        };
         let output = TransformBox::new(self.name.clone(), Bind::bound(&mut state), DocRect::from_points(quad[0], quad[2]), 0.0)
             .automation_key(self.key.clone())
             .rules(rules)
@@ -155,36 +179,19 @@ impl SelectedLayer<'_> {
             .session_commit(false)
             .overflow(paragraph.is_some_and(|t| text_layout(t).overflow))
             .reach(self.reach)
-            .show_at(ui, self.rect);
+            .show_at(ui, box_rect);
         let merge = self.merge_key();
         for event in output.edit.events {
             let after = event.value().copied().unwrap_or(shown);
             let params = json!({"clip": v.clip.0, "layer": v.layer, "props": props_for(v, &shown, &after)});
-            {
-                thread_local!(static LAST: std::cell::RefCell<Option<BoxState>> = const { std::cell::RefCell::new(None) });
-                let test = std::thread::current().name().unwrap_or("?").to_string();
-                if test.contains("handles") || test.contains("shape") || test.contains("rectangle") {
-                    let kind = match &event {
-                        craft::behavior::EditEvent::Begin { .. } => "begin",
-                        craft::behavior::EditEvent::Update { .. } => "update",
-                        craft::behavior::EditEvent::Commit { .. } => "commit",
-                        craft::behavior::EditEvent::Cancel { .. } => "cancel",
-                        _ => "other",
-                    };
-                    let last = LAST.with(|l| *l.borrow());
-                    let reason = if let craft::behavior::EditEvent::Cancel { reason, .. } = &event { format!("{reason:?}") } else { String::new() };
-                    eprintln!(
-                        "DIAG {test}: event {kind} {reason} shown quad {:?} pivot {:?} | last after quad {:?} pivot {:?} | after quad {:?} pivot {:?} props {}",
-                        shown.quad,
-                        shown.pivot,
-                        last.as_ref().map(|s| s.quad),
-                        last.as_ref().map(|s| s.pivot),
-                        after.quad,
-                        after.pivot,
-                        params["props"]
-                    );
-                    LAST.with(|l| *l.borrow_mut() = Some(after));
+            match &event {
+                craft::behavior::EditEvent::Begin { .. } | craft::behavior::EditEvent::Update { .. } => {
+                    ui.ctx().data_mut(|d| d.insert_temp(kept_id, after));
                 }
+                craft::behavior::EditEvent::Commit { .. } | craft::behavior::EditEvent::Cancel { .. } => {
+                    ui.ctx().data_mut(|d| d.remove::<BoxState>(kept_id));
+                }
+                _ => {}
             }
             if let Err(e) = crate::value_edit::run(app, &event.map(|_| ()), "graphics.set", params, &merge) {
                 app.ui.status = e;

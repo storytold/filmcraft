@@ -238,8 +238,10 @@ fn diag_rows(
     let thread = std::thread::current();
     let test = thread.name().unwrap_or("?").rsplit("::").next().unwrap_or("?").to_owned();
     eprintln!(
-        "DIAG {test}: rows {rows}; panel rect {rect:?}; ui max {:?} clip {:?}; collection rect {:?} visible {:?} shown {}",
+        "DIAG {test}: rows {rows}; panel rect {rect:?}; ui max {:?} min {:?} avail {:?} clip {:?}; collection rect {:?} visible {:?} shown {}",
         ui.max_rect(),
+        ui.min_rect(),
+        ui.available_rect_before_wrap(),
         ui.clip_rect(),
         items.response.rect,
         items.visible,
