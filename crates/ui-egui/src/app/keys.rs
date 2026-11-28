@@ -34,6 +34,18 @@ impl FilmcraftApp {
                 }
             });
         }
+        if std::thread::current().name().is_some_and(|n| n.ends_with("paste_image_event_writes_straight_alpha_rgba")) {
+            thread_local!(static DIAG_PASTE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
+            if DIAG_PASTE.with(|n| n.replace(n.get() + 1)) < 8 {
+                let left = ctx.input(|i| i.events.iter().map(|e| format!("{e:?}").chars().take(40).collect::<String>()).collect::<Vec<_>>());
+                eprintln!(
+                    "DIAG paste_image_event_writes_straight_alpha_rgba: logic pass fired {} focused {:?} text_focus {:?} events left {left:?}",
+                    self.fired.len(),
+                    self.ui.focused,
+                    ctx.memory(|m| m.focused())
+                );
+            }
+        }
         for fired in std::mem::take(&mut self.fired) {
             self.run_fired(ctx, fired);
         }
@@ -56,14 +68,7 @@ impl FilmcraftApp {
         }
         let pasted = fired.pasted.take();
         if id.starts_with("edit.paste") {
-            for test in [
-                "paste_image_event_writes_straight_alpha_rgba",
-                "paste_in_the_timeline_places_an_image_above_the_footage",
-                "paste_in_the_timeline_places_copied_files",
-                "paste_in_the_project_panel_imports_an_image_without_touching_the_timeline",
-                "without_media_ctrl_v_pastes_copied_clips",
-                "lift_or_extract_over_no_clips_keeps_a_newer_os_image_pasteable",
-            ] {
+            for test in ["paste_image_event_writes_straight_alpha_rgba"] {
                 eprintln!(
                     "DIAG {test}: fired {id} source={:?} phase={:?} focused={:?} pasted={}",
                     fired.source,

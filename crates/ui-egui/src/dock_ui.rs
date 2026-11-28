@@ -359,7 +359,7 @@ impl FilmcraftApp {
         }
         // A press in a group's body or a click on its tab focuses its panel; a panel the app focused
         // itself (Source after `source.open`) keeps the focus otherwise.
-        if let Some(panel) = output.pressed.or(output.picked) {
+        if let Some(panel) = output.picked.or(output.pressed) {
             self.ui.focused = panel;
             if panel == PanelKind::Timeline {
                 self.raise_program_for_timeline();
