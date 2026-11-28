@@ -74,7 +74,7 @@ impl BinModel<ProjectKey> for FilmBins<'_> {
                 }
                 if badge.proxy {
                     let tone = if badge.proxy_on { Tone::Accent } else { Tone::Neutral };
-                    item.badges.push(TileBadge::new(BadgeSlot::EndTop, BadgeKind::Text("P".into()), tone, Some(tl!("Proxy").into())));
+                    item.badges.push(TileBadge::new(BadgeSlot::EndTop, BadgeKind::Text("P".into()), tone, Some(tl!("Proxy").into())).keyed("proxy"));
                 }
                 let sequence = matches!(source.kind, ItemKind::Sequence(_));
                 for (present, glyph, name) in [

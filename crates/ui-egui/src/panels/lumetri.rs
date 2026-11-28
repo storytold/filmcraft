@@ -483,6 +483,7 @@ fn curve_graph(ui: &mut egui::Ui, app: &mut FilmcraftApp, e: &EffectInstance, cu
         .channels(&channels)
         .levels(1000)
         .domain(domain)
+        .fill_width()
         .automation_key(format!("lumetri.curve.{id}"));
     if hue_family {
         let periodic = domain == CurveDomain::Hue;
@@ -492,7 +493,7 @@ fn curve_graph(ui: &mut egui::Ui, app: &mut FilmcraftApp, e: &EffectInstance, cu
             values.unwrap_or_else(|| vec![0.5; 1001]).into_iter().map(|v| v * LEVELS).collect()
         }));
     }
-    // The graph takes its size from its own size roles (`size.plot.*`).
+    // As wide as the panel, and as tall up to its size role's cap (`size.plot.grown`).
     let output = graph.show(ui);
     for event in &output.edit.events {
         let value = event.value().unwrap_or(&curve);
