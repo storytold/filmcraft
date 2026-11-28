@@ -113,7 +113,13 @@ pub(crate) fn show(
                     let at = timeline_time_of(it, key.time);
                     let before = i.checked_sub(1).and_then(|j| param.keyframes.get(j)).map(|k| timeline_time_of(it, k.time));
                     let after = param.keyframes.get(i + 1).map(|k| timeline_time_of(it, k.time));
-                    let mut g = GraphKey::new(ids[i], at, value, keys::interpolation(key.interp));
+                    // Keyed by the key's media ticks, and by its dimension where the value has more than one.
+                    let tail = match (count, dimension) {
+                        (1, _) => key.time.0.to_string(),
+                        (_, 0) => format!("{}.x", key.time.0),
+                        _ => format!("{}.y", key.time.0),
+                    };
+                    let mut g = GraphKey::new(ids[i], at, value, keys::interpolation(key.interp)).key(tail);
                     if dimension == 0 {
                         if !matches!(key.interp, Interpolation::Linear | Interpolation::Hold | Interpolation::EaseOut) {
                             g.in_handle = before.map(|before| (at - Tick(((at - before).0 as f64 * key.in_influence) as i64), value));
