@@ -51,6 +51,13 @@ impl Driver {
 
     fn folder(&mut self, path: Option<PathBuf>) {
         self.click("exportFrame.path.browse");
+        if self.files.requests().last().is_none() {
+            let els: Vec<String> = self.elements("exportFrame.path").iter().map(|e| e.to_string()).collect();
+            eprintln!(
+                "DIAG focused_source_command_captures_the_frame_and_save_cancel_keeps_the_dialog: no request after browse; elements {els:?}; pending {}",
+                self.app().pending_pick()
+            );
+        }
         assert!(self.files.requests().last().is_some(), "folder requested");
         let answer = path.map_or(Picked::Cancelled, |p| Picked::Paths(vec![p]));
         assert!(self.files.answer(answer).is_some());
@@ -75,6 +82,10 @@ fn program_export_ignores_source_focus_and_imports_the_saved_still() {
     d.frames(2);
     let before = d.app().session.project.items.len();
     d.click("exportFrame.format");
+    {
+        let ids: Vec<String> = d.elements("").iter().map(|e| e["id"].to_string()).filter(|id| id.contains("exportFrame") || id.contains("popup") || id.contains("option")).collect();
+        eprintln!("DIAG program_export_ignores_source_focus_and_imports_the_saved_still: after format click {ids:?}");
+    }
     d.click("exportFrame.format.bmp");
     d.folder(Some(folder.clone()));
     d.click("exportFrame.import");
