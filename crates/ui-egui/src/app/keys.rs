@@ -145,6 +145,15 @@ impl FilmcraftApp {
             let remove = remove.or_else(|| {
                 (id == "edit.clear" && shown.is_empty() && crate::panels::transition_controls::selected(self).is_some()).then(|| ("edit.clear", json!({})))
             });
+            if std::thread::current().name().is_some_and(|n| n.ends_with("clear_in_effect_controls_removes_a_shown_transition")) {
+                eprintln!(
+                    "DIAG clear_in_effect_controls_removes_a_shown_transition: {id} shown {:?} transitions {:?} selected {:?} clips {:?} remove {remove:?}",
+                    shown.iter().map(|(c, _, _)| *c).collect::<Vec<_>>(),
+                    self.session.state.transition_selection,
+                    crate::panels::transition_controls::selected(self),
+                    self.session.state.selection
+                );
+            }
             if let Some((cmd, params)) = remove
                 && let Err(e) = menus::invoke(self, ctx, cmd, params)
             {

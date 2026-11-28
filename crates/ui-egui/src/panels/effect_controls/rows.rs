@@ -211,9 +211,6 @@ pub(crate) fn handle_events(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: Cli
         let CollectionEvent::Item(key, event) = event else { continue };
         let Some(pos) = build.infos.iter().position(|row| row.key == *key) else { continue };
         let Some(content) = build.content.get(pos) else { continue };
-        if std::thread::current().name().is_some_and(|n| n.starts_with("transform_handles_ui::")) {
-            eprintln!("DIAG transform_handles_ui: row event {event:?} on {:?} focused {:?}", build.infos[pos].key, app.ui.focused);
-        }
         // A press on a row is a press in this panel, whether a pointer or an access click made it: the panel takes the
         // focus, as a press in any panel body does.
         if matches!(event, RowEvent::Pressed) {
