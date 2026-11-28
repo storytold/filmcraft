@@ -107,6 +107,7 @@ impl FilmcraftApp {
             self.scrub_grain(ph, now);
         }
         if self.scrub.open && (!on || (!down && now - self.scrub.last_move >= LINGER_S)) {
+            eprintln!("DIAG a_playhead_drag_opens_the_scrub_output_once: closing at now {now:.3} last_move {:.3} on {on} down {down}", self.scrub.last_move);
             if let Some(out) = self.scrub_out.as_mut() {
                 out.stop();
             } else if let Some(a) = self.audio.as_mut() {
