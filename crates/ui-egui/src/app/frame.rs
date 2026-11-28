@@ -152,6 +152,7 @@ impl FilmcraftApp {
             self.watched_render = None;
         }
         if surface_clicked {
+            eprintln!("DIAG a_fallback_note_from_the_audio_device_reaches_the_status_bar: status bar surface clicked, status cleared");
             self.ui.status.clear();
         }
     }
@@ -164,6 +165,10 @@ impl FilmcraftApp {
             self.status_seen = (self.ui.status.clone(), now);
         } else if !self.ui.status.is_empty() {
             if now - self.status_seen.1 > 8.0 {
+                eprintln!(
+                    "DIAG a_fallback_note_from_the_audio_device_reaches_the_status_bar: status timed out now {now:.2} seen at {:.2}",
+                    self.status_seen.1
+                );
                 self.ui.status.clear();
             } else {
                 ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
