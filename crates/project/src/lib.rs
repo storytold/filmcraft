@@ -112,7 +112,7 @@ pub struct Project {
     /// Schema v11.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub search_bins: Vec<SearchBin>,
-    /// Source graphics (Graphics and Titles ▸ Upgrade to Source Graphic): shared layers by
+    /// Source graphics (Graphics ▸ Upgrade to Source Graphic): shared layers by
     /// project item. Schema v12.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub source_graphics: BTreeMap<ItemId, SourceGraphic>,

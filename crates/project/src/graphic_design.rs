@@ -540,7 +540,7 @@ pub fn remap_time(m: &GraphicMeta, u: Tick, d: Tick) -> Tick {
     m.design_in + Tick(local)
 }
 
-/// A source graphic (Graphics and Titles ▸ Upgrade to Source Graphic): the layers and settings
+/// A source graphic (Graphics ▸ Upgrade to Source Graphic): the layers and settings
 /// shared by every clip of one project item. Editing one instance updates the others.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
