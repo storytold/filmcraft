@@ -367,15 +367,11 @@ impl FilmcraftApp {
         let focus_id = egui::Id::new("filmcraft-dock-last-focused");
         let app_moved_focus = ctx.data(|d| d.get_temp::<PanelKind>(focus_id)).is_some_and(|last| last != self.ui.focused);
         let moved = key_focus.filter(|panel| !app_moved_focus && self.dock_key_focus != key_focus && *panel != self.ui.focused);
-        if std::thread::current().name().is_some_and(|n| n.ends_with("opening_a_clip_in_source_focuses_it_so_space_plays_it"))
-            && (output.picked.is_some() || output.pressed.is_some() || moved.is_some() || self.dock_key_focus != key_focus)
-        {
-            eprintln!(
-                "DIAG opening_a_clip_in_source_focuses_it_so_space_plays_it: focused {:?} picked {:?} pressed {:?} moved {moved:?} key_focus {key_focus:?} was {:?}",
-                self.ui.focused, output.picked, output.pressed, self.dock_key_focus
-            );
+        // The key focus blinks off for a pass between two frames of the same control: only a group it
+        // names is remembered, so it coming back to the same group is no move.
+        if key_focus.is_some() {
+            self.dock_key_focus = key_focus;
         }
-        self.dock_key_focus = key_focus;
         if let Some(panel) = output.picked.or(output.pressed).or(moved) {
             self.ui.focused = panel;
             if panel == PanelKind::Timeline {

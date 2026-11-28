@@ -940,7 +940,12 @@ fn route(
         "edit.paste" | "edit.pasteInsert"
             if params.as_object().is_none_or(|m| m.is_empty()) && matches!(app.ui.focused, PanelKind::Timeline | PanelKind::Project) =>
         {
-            if let Some(r) = paste_clipboard_media(app, ctx, id == "edit.pasteInsert", pasted) {
+            let diag = std::thread::current().name().and_then(|n| n.rsplit("::").next()).filter(|n| n.starts_with("paste_in_the_")).map(str::to_owned);
+            let r = paste_clipboard_media(app, ctx, id == "edit.pasteInsert", pasted);
+            if let Some(name) = diag {
+                eprintln!("DIAG {name}: paste_clipboard_media gave {:?}", r.as_ref().map(|r| r.as_ref().map(|v| v.to_string()).map_err(|e| e.clone())));
+            }
+            if let Some(r) = r {
                 return r;
             }
         }

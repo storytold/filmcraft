@@ -103,15 +103,6 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
         }
     } else {
         app.frames.request(key, rate.tick_of(frame), scale, &project, 0);
-        if std::thread::current().name().is_some_and(|n| n.ends_with("queued_frames_do_not_poll_the_ui")) {
-            eprintln!(
-                "DIAG queued_frames_do_not_poll_the_ui: requested frame {} size {} queue {} cached {}",
-                key.frame,
-                key.size,
-                app.frames.queue_len(),
-                app.frames.get(&key).is_some()
-            );
-        }
     }
     let asked = asked_before(app, prefix, key, playing);
     let tex_name = if channel {
