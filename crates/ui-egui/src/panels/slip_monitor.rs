@@ -30,6 +30,11 @@ pub fn preview(app: &FilmcraftApp, clip: ClipId, delta: Tick) -> Option<Arc<Valu
         if let (Some(media), Some(range)) = (media, range) {
             let source_in = Tick(range["sourceIn"].as_i64().unwrap_or(0));
             let source_out = Tick(range["sourceOut"].as_i64().unwrap_or(0));
+            if std::thread::current().name().is_some_and(|n| n.starts_with("slip_monitor_ui::a_slip_far_past")) {
+                eprintln!(
+                    "DIAG a_slip_far_past_the_media_stops_at_its_end_and_commits_that: media {media:?} frame {frame:?} in {source_in:?} out {source_out:?} delta {delta:?}"
+                );
+            }
             let held = if delta > Tick::ZERO { media - source_out < frame } else { source_in < frame };
             if held {
                 shown["atLimit"] = json!(true);

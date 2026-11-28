@@ -24,25 +24,6 @@ impl FilmcraftApp {
         if self.session.trim_play.dynamic.is_some() && crate::framework::take_window_cancel(ctx) {
             let _ = self.session.execute("trim.cancelDynamic", json!({}));
         }
-        if std::thread::current().name().is_some_and(|n| n == "scripted::trim_monitor_buttons_and_dynamic_jkl_trimming") {
-            thread_local!(static DIAG_FOCUS: std::cell::Cell<Option<egui::Id>> = const { std::cell::Cell::new(None) });
-            let now = ctx.memory(|m| m.focused());
-            DIAG_FOCUS.with(|last| {
-                if last.get() != now {
-                    last.set(now);
-                    let text = format!("{now:?}");
-                    let tail: String = text.chars().rev().take(240).collect::<Vec<_>>().into_iter().rev().collect();
-                    eprintln!("DIAG trim_monitor_buttons_and_dynamic_jkl_trimming: focused widget now ...{tail}, fired {}", self.fired.len());
-                }
-            });
-            if ctx.input(|i| i.key_pressed(egui::Key::Space)) {
-                eprintln!(
-                    "DIAG trim_monitor_buttons_and_dynamic_jkl_trimming: Space pressed, fired {}, wants_keyboard {}",
-                    self.fired.len(),
-                    ctx.memory(|m| m.focused().is_some())
-                );
-            }
-        }
         if std::thread::current().name().is_some_and(|n| n.ends_with("paste_image_event_writes_straight_alpha_rgba")) {
             thread_local!(static DIAG_PASTE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
             if DIAG_PASTE.with(|n| n.replace(n.get() + 1)) < 8 {

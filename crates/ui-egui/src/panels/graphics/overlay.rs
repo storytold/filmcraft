@@ -183,6 +183,13 @@ impl SelectedLayer<'_> {
         let merge = self.merge_key();
         for event in output.edit.events {
             let after = event.value().copied().unwrap_or(shown);
+            if std::thread::current().name().is_some_and(|n| n == "view_ui::snap_in_program_monitor_and_graphics_menu") {
+                eprintln!(
+                    "DIAG snap_in_program_monitor_and_graphics_menu: box event has value {} props {}",
+                    event.value().is_some(),
+                    props_for(v, &shown, &after)
+                );
+            }
             let params = json!({"clip": v.clip.0, "layer": v.layer, "props": props_for(v, &shown, &after)});
             match &event {
                 craft::behavior::EditEvent::Begin { .. } | craft::behavior::EditEvent::Update { .. } => {

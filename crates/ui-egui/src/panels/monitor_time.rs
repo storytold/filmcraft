@@ -215,8 +215,11 @@ fn save_view(app: &mut FilmcraftApp, which: Which, ctx: &StripCtx, width: f32, v
     if fitted || span <= 0.0 || !view.points_per_second.is_finite() || view.points_per_second <= 0.0 {
         monitor_view::view_mut(app, which).time_zoom = None;
     } else {
-        let a = ((view.start - ctx.origin).seconds() / span).clamp(0.0, 1.0);
-        let b = (a + f64::from(width) / view.points_per_second / span).clamp(a, 1.0);
+        // The strip's bar scrolls into the room past the end; the saved range stays inside the sequence, so a scroll past
+        // the end holds the view's width and stops with its right end on the end (clamping only `b` would shrink it).
+        let visible = (f64::from(width) / view.points_per_second / span).clamp(0.0, 1.0);
+        let a = ((view.start - ctx.origin).seconds() / span).clamp(0.0, 1.0 - visible);
+        let b = a + visible;
         monitor_view::view_mut(app, which).time_zoom = Some([a, b]);
     }
 }

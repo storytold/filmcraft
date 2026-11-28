@@ -30,9 +30,6 @@ pub fn route_transport(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str) ->
     let _ = ctx;
     let clock = app.now();
     let trimming = trim_mode(app);
-    if std::thread::current().name().is_some_and(|n| n == "scripted::trim_monitor_buttons_and_dynamic_jkl_trimming") {
-        eprintln!("DIAG trim_monitor_buttons_and_dynamic_jkl_trimming: transport {id} trimming {trimming} around {}", app.session.trim_play.around.is_some());
-    }
     let (cmd, params) = match id {
         "playback.forward" if trimming => ("trim.shuttle", json!({"direction": "forward", "clock": clock})),
         "playback.reverse" if trimming => ("trim.shuttle", json!({"direction": "reverse", "clock": clock})),

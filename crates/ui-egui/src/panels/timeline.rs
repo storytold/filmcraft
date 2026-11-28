@@ -190,6 +190,9 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         toolbar::settings(app, ui, &toolbar.settings);
     }
     if let Some(error) = &output.timecode_error {
+        if std::thread::current().name().is_some_and(|n| n.starts_with("timecode_ui::typing_in_the_timeline")) {
+            eprintln!("DIAG typing_in_the_timeline_timecode_goes_to_that_time: timecode error {error:?}");
+        }
         app.ui.status = craft::ui::runtime::env::Env::of(ui).words::<craft::timeline::ui::TimecodeWords>().message(error);
     }
     edits::apply(app, &ctx, output.edits);
