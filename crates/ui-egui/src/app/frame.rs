@@ -89,26 +89,32 @@ impl FilmcraftApp {
             .screen_mode(Bind::given(screen))
             .window_title(title)
             .title_bar_if(show_header, |_: &FilmcraftApp| None, |ui, cx: &mut BodyCx<'_>, app: &mut FilmcraftApp| header::show(app, ui, cx))
-            .status(show_status_bar, |_: &FilmcraftApp| None, |ui, _, _: &mut FilmcraftApp| {
-                let bar = Bar::new("", BarKind::Status)
-                    .trailing(|ui, _| {
-                        let Some(job) = &job else { return };
-                        let fraction = job.progress.fraction().clamp(0.0, 1.0);
-                        let verb = if matches!(job.kind, filmcraft_engine::JobKind::Preview | filmcraft_engine::JobKind::AudioPreview) {
-                            I18N.t(lang(), &job.label).to_string()
-                        } else {
-                            tl!("Exporting").to_string()
-                        };
-                        let progress =
-                            StatusProgress::new(format!("{verb}…"), Some(fraction)).remaining(eta).cancel(tl!("Cancel").to_string()).automation_key("status.job");
-                        cancel_job |= progress.show(ui).cancelled;
-                    })
-                    .show(ui, |ui, _| {
-                        // carried: shell-w8 review-1 #2 (framework rows carried to the next framework batch): `status.text`
-                        StatusMessage::new(hint.clone()).show(ui);
-                    });
-                surface_clicked |= bar.output.surface_clicked;
-            })
+            .status(
+                show_status_bar,
+                |_: &FilmcraftApp| None,
+                |ui, _, _: &mut FilmcraftApp| {
+                    let bar = Bar::new("", BarKind::Status)
+                        .trailing(|ui, _| {
+                            let Some(job) = &job else { return };
+                            let fraction = job.progress.fraction().clamp(0.0, 1.0);
+                            let verb = if matches!(job.kind, filmcraft_engine::JobKind::Preview | filmcraft_engine::JobKind::AudioPreview) {
+                                I18N.t(lang(), &job.label).to_string()
+                            } else {
+                                tl!("Exporting").to_string()
+                            };
+                            let progress = StatusProgress::new(format!("{verb}…"), Some(fraction))
+                                .remaining(eta)
+                                .cancel(tl!("Cancel").to_string())
+                                .automation_key("status.job");
+                            cancel_job |= progress.show(ui).cancelled;
+                        })
+                        .show(ui, |ui, _| {
+                            // carried: shell-w8 review-1 #2 (framework rows carried to the next framework batch): `status.text`
+                            StatusMessage::new(hint.clone()).show(ui);
+                        });
+                    surface_clicked |= bar.output.surface_clicked;
+                },
+            )
             .body(|ui, _, app: &mut FilmcraftApp| {
                 panels::dialogs::windows(app, ui);
                 if app.ui.fullscreen_program {

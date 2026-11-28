@@ -80,38 +80,41 @@ impl StackDialog for MetadataDisplayDialog {
         Ok(())
     }
     fn show(&mut self, ui: &mut egui::Ui, _: &DialogStack) -> Option<DialogResult<Self::Result>> {
-        let out = FormDialog::new(tl!("Metadata Display"), Bind::bound(&mut self.columns)).automation_key("projectDialog").collection_body(true).show(ui, |ui, _, columns| {
-            Row::new().show(ui, |ui, _| {
-                Stack::new().show(ui, |ui, _| {
-                    TextField::search(tl!("Search fields"), Bind::bound(&mut self.filter)).automation_key("projectDialog.filter").show(ui);
-                    let filter = self.filter.to_ascii_lowercase();
-                    let shown: Vec<&String> = self.all.iter().filter(|name| name.to_ascii_lowercase().contains(&filter)).collect();
-                    let groups = vec![MetadataGroup::new(
-                        "",
-                        shown
-                            .iter()
-                            .map(|name| {
-                                let row = MetadataRow::new(crate::i18n::t(name), "").key(name.to_string());
-                                if name.as_str() == "Name" { row.locked() } else { row }
-                            })
-                            .collect(),
-                    )];
-                    let mut table = MetadataTable::new(tl!("Project Metadata"), &groups).choose(Bind::bound(&mut *columns));
-                    for (at, name) in shown.iter().enumerate() {
-                        table = table.field_key(FieldKey::Field(0, at), format!("projectDialog.field.{name}"));
-                    }
-                    table.show(ui);
-                    if Button::new(tl!("Add Property…")).automation_key("projectDialog.addProperty").show(ui).clicks > 0 {
-                        let name = self.filter.trim();
-                        if !name.is_empty() && !columns.iter().any(|c| c.eq_ignore_ascii_case(name)) {
-                            columns.push(name.to_owned());
+        let out = FormDialog::new(tl!("Metadata Display"), Bind::bound(&mut self.columns)).automation_key("projectDialog").collection_body(true).show(
+            ui,
+            |ui, _, columns| {
+                Row::new().show(ui, |ui, _| {
+                    Stack::new().show(ui, |ui, _| {
+                        TextField::search(tl!("Search fields"), Bind::bound(&mut self.filter)).automation_key("projectDialog.filter").show(ui);
+                        let filter = self.filter.to_ascii_lowercase();
+                        let shown: Vec<&String> = self.all.iter().filter(|name| name.to_ascii_lowercase().contains(&filter)).collect();
+                        let groups = vec![MetadataGroup::new(
+                            "",
+                            shown
+                                .iter()
+                                .map(|name| {
+                                    let row = MetadataRow::new(crate::i18n::t(name), "").key(name.to_string());
+                                    if name.as_str() == "Name" { row.locked() } else { row }
+                                })
+                                .collect(),
+                        )];
+                        let mut table = MetadataTable::new(tl!("Project Metadata"), &groups).choose(Bind::bound(&mut *columns));
+                        for (at, name) in shown.iter().enumerate() {
+                            table = table.field_key(FieldKey::Field(0, at), format!("projectDialog.field.{name}"));
                         }
-                    }
+                        table.show(ui);
+                        if Button::new(tl!("Add Property…")).automation_key("projectDialog.addProperty").show(ui).clicks > 0 {
+                            let name = self.filter.trim();
+                            if !name.is_empty() && !columns.iter().any(|c| c.eq_ignore_ascii_case(name)) {
+                                columns.push(name.to_owned());
+                            }
+                        }
+                    });
+                    Stack::new().show(ui, |ui, _| order_rows(ui, columns));
                 });
-                Stack::new().show(ui, |ui, _| order_rows(ui, columns));
-            });
-            true
-        });
+                true
+            },
+        );
         match (out.accepted, out.closed) {
             (Some(columns), _) => Some(DialogResult::Ok(columns)),
             (None, Some(_)) => Some(DialogResult::Cancel),
