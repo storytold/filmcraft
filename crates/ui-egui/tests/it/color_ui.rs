@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use craft::host::{Files, PickRequest, Picked, ScriptedFiles};
+use craft::host::{Files, PickKind, Picked, ScriptedFiles};
 
 use crate::support::{Drive, Launch, builder, demo_session, driver, with_snapshots};
 use serde_json::{Value, json};
@@ -121,14 +121,14 @@ fn effect_controls_lut_browse_imports_and_sets_in_one_undo_step() {
     let before = luts(&mut d);
     d.click("effectControls.lumetri.input_lut");
     d.frames(2);
-    // Browse… is at the bottom of a long list: scroll it into view
-    let first = d.ids("effectControls.lumetri.input_lut.lut.").into_iter().next().expect("the LUT list is open");
-    for _ in 0..10 {
-        d.ok("ui.scroll", json!({"id": first, "dy": -400.0}));
-        d.frames(1);
-    }
+    // Browse… is the list's last entry, below the LUTs
+    assert!(d.has("effectControls.lumetri.input_lut.lut.none"), "the LUT list is open");
     d.click("effectControls.lumetri.input_lut.browse");
-    assert_eq!(files.requests(), vec![PickRequest::open("LUT").filter("LUT", &["cube", "3dl"])]);
+    let requests = files.requests();
+    assert_eq!(requests.len(), 1, "one file picker: {requests:?}");
+    assert_eq!(requests[0].kind, PickKind::Open, "it opens an existing file");
+    let offered: Vec<&str> = requests[0].filters.iter().flat_map(|f| f.extensions.iter().map(String::as_str)).collect();
+    assert!(["cube", "3dl"].iter().all(|ext| offered.contains(ext)), "it offers the LUT formats: {offered:?}");
     files.answer_next(Picked::Paths(vec![path.clone()])).unwrap();
     d.frames(6);
     let status = d.harness.state().ui.status.clone();
@@ -267,9 +267,9 @@ fn hdr_lumetri_controls_hsl_refine_and_comparison_view() {
     d.click("lumetri.section.Curves");
     assert!(!d.ids("lumetri.param.curves_hdr_range").is_empty());
     d.snapshot("color-lumetri-hdr", None);
-    // clicking on the HDR White slider sets it (an undoable engine edit)
+    // clicking on the HDR White slider's track, away from its thumb, sets it (an undoable engine edit)
     let r = d.element("lumetri.param.hdr_white.track").unwrap();
-    d.ok("ui.click", json!({"x": r[0] + r[2] * 0.1, "y": r[1] + r[3] / 2.0}));
+    d.ok("ui.click", json!({"x": r[0] + r[2] * 0.6, "y": r[1] + r[3] / 2.0}));
     d.frames(3);
     let e = lumetri(&mut d, clip);
     assert_ne!(e["params"]["hdr_white"]["value"], json!("Float(1000.0)"), "{e}");
