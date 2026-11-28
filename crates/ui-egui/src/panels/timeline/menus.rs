@@ -1,6 +1,6 @@
 use craft::keymap::CommandRef;
 use craft::menu::{Item, Node};
-use craft::timeline::ui::{ContextTarget, TimelineEdit};
+use craft::timeline::ui::{ContextTarget, LineOwner, TimelineEdit};
 use craft::timeline::{ClipEdge, TrimKind};
 use craft::ui::contract::overlay::Anchor;
 use craft::ui::contract::{Bind, Props as _, ShowContainer as _, Trigger};
@@ -45,6 +45,13 @@ pub enum MenuTarget {
     Keyframes {
         /// The track.
         track: TrackId,
+    },
+    /// A key of a clip's Volume line or of a track's automation line, at the time the line shows it.
+    Key {
+        /// The line.
+        line: LineOwner,
+        /// The key's time on the line.
+        at: Tick,
     },
 }
 
@@ -107,6 +114,7 @@ fn context_target(app: &mut FilmcraftApp, track: Option<TrackId>, target: Option
             app.session.execute("timeline.selectGap", json!({"track": track.0, "time": at.0})).ok()?;
             Some(MenuTarget::Gap)
         }
+        ContextTarget::Key { line, at, .. } => Some(MenuTarget::Key { line: *line, at: *at }),
         _ => None,
     }
 }
@@ -158,7 +166,34 @@ fn nodes_for(app: &FilmcraftApp, target: &MenuTarget) -> Vec<Node> {
         MenuTarget::Marker(marker) => marker_nodes(app, *marker),
         MenuTarget::Track(track) => track_menu(app, *track),
         MenuTarget::Keyframes { .. } => Vec::new(),
+        MenuTarget::Key { line, at } => key_nodes(app, *line, *at),
     }
+}
+
+/// The menu of a right-clicked line key: Delete, keyed `<line>.kf.<n>.delete` after the key's part. The engine names
+/// a clip's key by its media time, a track's by its time on the line.
+fn key_nodes(app: &FilmcraftApp, owner: LineOwner, at: Tick) -> Vec<Node> {
+    let (line, command, params) = match owner {
+        LineOwner::Clip(clip) => {
+            let clip = ClipId(clip.0);
+            let Some(it) = app.session.active_sequence().and_then(|seq| seq.find_item(clip)).map(|(_, it)| it) else { return Vec::new() };
+            let Some(&(media, _)) = crate::panels::timeline_volume::keys_at(it, &[at]).first() else { return Vec::new() };
+            let params = json!({"clip": clip.0, "effect": "volume", "param": "level", "mediaTime": media.0});
+            (super::lines::clip_line(app, clip), "effects.deleteKeyframe", params)
+        }
+        LineOwner::Track(track) => {
+            let track = TrackId(track.0);
+            let Some(seq) = app.session.active_sequence() else { return Vec::new() };
+            let (Some(tr), Some(lane)) = (seq.track(track), app.ui.timeline.track_lanes.get(&track.0)) else { return Vec::new() };
+            let params = json!({"strip": tr.name, "lane": lane, "time": at.0});
+            (super::lines::track_line(app, track), "mixer.deleteKeyframe", params)
+        }
+        _ => return Vec::new(),
+    };
+    let Some(line) = line else { return Vec::new() };
+    let Some(n) = line.keys.iter().position(|key| key.at == at) else { return Vec::new() };
+    let item = Item::new(CommandRef::with_params(command, params), tl!("Delete").to_string()).key(format!("{}.kf.{n}.delete", line.key));
+    vec![Node::from(item)]
 }
 
 /// A row that runs `command` with no parameters.
