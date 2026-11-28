@@ -36,10 +36,11 @@ pub(crate) fn follow_selection(app: &mut FilmcraftApp, ctx: &egui::Context) {
         }
     }
     ctx.data_mut(|d| d.insert_temp(id, now));
-    match app.ui.focused {
-        PanelKind::Project | PanelKind::Bin(_) => app.ui.panels.inspector_source = InspectorSource::Project,
-        PanelKind::Timeline => app.ui.panels.inspector_source = InspectorSource::Timeline,
-        _ => {}
+    // DIAG: the focus no longer picks the source; report when it would have.
+    if matches!(app.ui.focused, PanelKind::Project | PanelKind::Bin(_)) && app.ui.panels.inspector_source == InspectorSource::Timeline {
+        if std::thread::current().name().is_some_and(|n| n.ends_with("info_follows_the_timeline_item_and_keeps_sequence_information")) {
+            eprintln!("DIAG info_follows_the_timeline_item_and_keeps_sequence_information: Project focused while the source is Timeline");
+        }
     }
 }
 
