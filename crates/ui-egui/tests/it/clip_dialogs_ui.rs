@@ -165,6 +165,21 @@ fn command_forms_open_from_their_menu_and_send_the_cleaned_command() {
             }
             "timeline.clipMenu.clip.speedDuration" => {
                 d.exec("timeline.select", json!({"clips": [source.id.0]}));
+                {
+                    let clips: Vec<Value> = d.ok("ui.elements", json!({"prefix": "timeline.clip"})).as_array().cloned().unwrap_or_default();
+                    let clips: Vec<String> = clips.iter().map(|e| format!("{}@{}", e["id"], e["rect"])).collect();
+                    let tracks = d.ok("ui.elements", json!({"prefix": "timeline.tracks"}));
+                    let dialogs: Vec<Value> = d.ok("ui.inspect", json!({}))["dialogs"].as_array().cloned().unwrap_or_default();
+                    let dialogs: Vec<String> = dialogs.iter().map(|e| e["key"].to_string()).collect();
+                    let first = d.v1(0);
+                    eprintln!(
+                        "DIAG command_forms_open_from_their_menu_and_send_the_cleaned_command: source {} first {} start {:?} playhead {:?} clips {clips:?} tracks {tracks} dialogs {dialogs:?}",
+                        source.id.0,
+                        first.id.0,
+                        first.start,
+                        d.app().session.playhead(),
+                    );
+                }
                 d.ok("ui.click", json!({"id": format!("timeline.clip.{}", source.id.0), "button": "right"}));
                 d.frames(3);
                 d.click(menu);
@@ -391,6 +406,19 @@ fn subclip_in_the_source_monitor_and_project_menu() {
     let bars = d.ok("ui.elements", json!({"prefix": "source.scrubBar"}));
     let bar = bars[0]["rect"].clone();
     let (x, y, w, h) = (bar[0].as_f64().unwrap(), bar[1].as_f64().unwrap(), bar[2].as_f64().unwrap(), bar[3].as_f64().unwrap());
+    {
+        let (px, py) = (x + w - 1.0, y + h / 2.0);
+        let all: Vec<Value> = d.ok("ui.elements", json!({"prefix": ""})).as_array().cloned().unwrap_or_default();
+        let under: Vec<String> = all
+            .iter()
+            .filter(|e| {
+                let r: Vec<f64> = e["rect"].as_array().into_iter().flatten().filter_map(Value::as_f64).collect();
+                r.len() == 4 && px >= r[0] && px <= r[0] + r[2] && py >= r[1] && py <= r[1] + r[3]
+            })
+            .map(|e| format!("{}@{}", e["id"], e["rect"]))
+            .collect();
+        eprintln!("DIAG subclip_in_the_source_monitor_and_project_menu: bar {bar} point ({px}, {py}) under {under:?} bars {bars}");
+    }
     d.ok("ui.click", json!({"x": x + w - 1.0, "y": y + h / 2.0}));
     d.frames(3);
     assert_eq!(d.app().session.state.source_playhead, r24.tick_of(71));
@@ -479,20 +507,6 @@ fn the_clip_menu_label_choices_use_the_user_names() {
     d.app().session.prefs.labels.colors.get_mut(&key).unwrap().name = "Interviews".into();
     let c = d.v1(0);
     d.exec("timeline.select", json!({"clips": [c.id.0]}));
-    d.frames(2);
-    if let Some(tree) = craft::ui::runtime::windows::WindowHost::of(&d.harness.ctx).access_tree_view(egui::ViewportId::ROOT) {
-        use craft::ui::runtime::egui::access::Declared;
-        for node in tree.find_key(&format!("timeline.clip.{}", c.id.0)) {
-            eprintln!(
-                "DIAG the_clip_menu_label_choices_use_the_user_names: node {node:?} role {:?} click {} focus {} context {} disabled {}",
-                tree.role_of(node),
-                tree.declares_key(node, Declared::Click),
-                tree.declares_key(node, Declared::Focus),
-                tree.declares_key(node, Declared::ContextMenu),
-                tree.is_disabled_key(node)
-            );
-        }
-    }
     d.ok("ui.click", json!({"id": format!("timeline.clip.{}", c.id.0), "button": "right"}));
     d.frames(3);
     d.click("timeline.clipMenu.edit.label");
