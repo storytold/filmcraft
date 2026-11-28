@@ -198,7 +198,12 @@ fn icon_view_hover_scrub_sets_in_and_out() {
         let parts: Vec<(serde_json::Value, serde_json::Value)> = d.elements(&card).iter().map(|e| (e["id"].clone(), e["rect"].clone())).collect();
         let scrub = d.app().session.prefs.project_panel.hover_scrub;
         let pointer = d.harness.ctx.input(|i| i.pointer.hover_pos());
-        eprintln!("DIAG icon_view_hover_scrub_sets_in_and_out: hover none; prefs hover_scrub {scrub}; pointer {pointer:?}; card parts {parts:?}");
+        let layer = pointer.and_then(|p| d.harness.ctx.layer_id_at(p));
+        let dialogs = d.ok("ui.inspect", json!({}))["dialogs"].clone();
+        eprintln!(
+            "DIAG icon_view_hover_scrub_sets_in_and_out: hover none; prefs hover_scrub {scrub}; pointer {pointer:?}; layer at pointer {layer:?}; dialogs {dialogs}; focused {:?}; card parts {parts:?}",
+            d.app().ui.focused
+        );
     }
     let h = d.app().ui.project_panel.hover.expect("hover scrub");
     assert_eq!(h.item, items[0]);
@@ -294,6 +299,13 @@ fn freeform_view_places_and_stacks_cards() {
     assert!(d.ok("ui.inspect", json!({}))["dialogs"].as_array().is_some_and(Vec::is_empty));
 }
 
+/// The id `ui.inspect` lists for the open dialog keyed `key`: the name `ui.dialog.*` takes.
+fn keyed_dialog(d: &mut Driver, key: &str) -> String {
+    let dialogs = d.ok("ui.inspect", json!({}))["dialogs"].clone();
+    let found = dialogs.as_array().and_then(|all| all.iter().find(|dialog| dialog["key"] == key)).and_then(|dialog| dialog["id"].as_str());
+    found.map(str::to_owned).unwrap_or_else(|| panic!("no open dialog keyed {key}: {dialogs}"))
+}
+
 #[test]
 fn metadata_display_dialog_and_view_presets() {
     let mut d = project_driver();
@@ -349,7 +361,8 @@ fn metadata_display_dialog_and_view_presets() {
         d.click("projectDialog.up.Label");
     }
     d.snapshot("project-metadata-display", None);
-    d.ok("ui.dialog.confirm", json!({"dialog": "projectDialog"}));
+    let dialog = keyed_dialog(&mut d, "projectDialog");
+    d.ok("ui.dialog.confirm", json!({"dialog": dialog}));
     let cols: Vec<String> = d.app().session.prefs.project_panel.view.columns.iter().map(|c| c.name.clone()).collect();
     assert_eq!(cols[0], "Name");
     assert_eq!(cols[1], "Label", "{cols:?}");
@@ -372,9 +385,10 @@ fn metadata_display_dialog_and_view_presets() {
     // Save As New View Preset (named), change the view, restore it from Manage
     d.click("panel.menu.Project");
     d.click("panel.menu.Project.saveViewPresetAs");
-    d.ok("ui.dialog.set", json!({"dialog": "projectDialog", "field": "name", "value": "Logging"}));
+    let dialog = keyed_dialog(&mut d, "projectDialog");
+    d.ok("ui.dialog.set", json!({"dialog": dialog, "field": "name", "value": "Logging"}));
     d.frames(2);
-    d.ok("ui.dialog.confirm", json!({"dialog": "projectDialog"}));
+    d.ok("ui.dialog.confirm", json!({"dialog": dialog}));
     assert_eq!(d.app().session.prefs.project_panel.presets[0].as_ref().unwrap().name, "Logging");
     d.exec("project.view.set", json!({"view": "icon", "fontSize": "large"}));
     d.click("panel.menu.Project");
@@ -447,21 +461,6 @@ fn select_all_takes_only_the_shown_bin() {
     assert_eq!(bin_expanded(&d, bin), Some(true));
     d.key("Cmd+A");
     let sel = d.app().session.state.project_selection.clone();
-    if sel.is_empty() {
-        let focused = d.app().ui.focused;
-        let text = d.harness.ctx.text_edit_focused();
-        let egui_focus = d.harness.ctx.memory(|m| m.focused());
-        let selected_bin = d.app().ui.project_panel.selected_bin;
-        let expanded = bin_expanded(&d, bin);
-        let command = filmcraft_ui_egui::panels::project::select_all_command(d.app());
-        let status = d.app().ui.status.clone();
-        let direct = d.call("engine.execute", json!({"command": command.0, "params": command.1}));
-        let after = d.app().session.state.project_selection.clone();
-        let _ = egui_focus;
-        eprintln!(
-            "DIAG select_all_takes_only_the_shown_bin: focused {focused:?}; text field {text}; selected bin {selected_bin:?}; expanded {expanded:?}; command {command:?}; status {status:?}; direct {direct}; then {after:?}"
-        );
-    }
     assert!(items.iter().all(|i| sel.contains(&ItemId(*i))), "{sel:?}");
     d.key("Cmd+Shift+A");
     assert!(d.app().session.state.project_selection.is_empty());
@@ -483,6 +482,9 @@ fn select_all_takes_only_the_shown_bin() {
         .expect("bin panel");
     d.click(&format!("projectBin.{panel}.item.{}", items[0]));
     d.key("Cmd+A");
+    if sorted(&d.app().session.state.project_selection) != footage {
+        eprintln!("DIAG select_all_takes_only_the_shown_bin: bin panel {panel} focused {:?} status {:?}", d.app().ui.focused, d.app().ui.status);
+    }
     assert_eq!(sorted(&d.app().session.state.project_selection), footage);
 }
 
@@ -765,6 +767,14 @@ fn media_browser_navigation_import_and_columns() {
     d.click("mediaBrowser.entry.b-roll.wav");
     d.ok("ui.set", json!({"focused": "MediaBrowser"}));
     d.key("Shift+O");
+    if d.app().session.state.source_item.is_none() {
+        eprintln!(
+            "DIAG media_browser_navigation_import_and_columns: after Shift+O focused {:?} status {:?} selection {:?}",
+            d.app().ui.focused,
+            d.app().ui.status,
+            d.app().session.browser.selection
+        );
+    }
     assert!(d.app().session.state.source_item.is_some());
     assert_eq!(d.app().session.project.items.len(), 2);
     // opening a clip in Source shows Source, so the Media Browser is no longer maximized (#3669)
@@ -1400,11 +1410,6 @@ fn a_zoomed_freeform_canvas_aligns_the_cards_it_shows() {
     d.frames(3);
     let canvas = d.rect("project.freeform");
     let z = 396.0 / 110.0;
-    {
-        let present: Vec<(u64, bool)> = items.iter().map(|i| (*i, d.has(&format!("project.item.{i}")))).collect();
-        let panel = d.rect("panel.Project");
-        eprintln!("DIAG a_zoomed_freeform_canvas_aligns_the_cards_it_shows: canvas {canvas:?}; panel {panel:?}; items shown {present:?}");
-    }
     // where each card is drawn, on the unscaled canvas
     let shown: Vec<(f32, f32)> = items
         .iter()

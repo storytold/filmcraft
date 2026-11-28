@@ -1138,9 +1138,16 @@ pub fn new_bin(app: &mut FilmcraftApp, params: &Value) -> Result<Value, String> 
     Ok(r)
 }
 
-/// Destination of imports started from the panel the user works in.
+/// Destination of imports and of New Item / File ▸ New without a bin of their own: the bin the
+/// Project panel group shows. A focused bin panel docked in it counts; a floating one does not, so
+/// File ▸ New still lands in the bin the Project panel shows while a bin window has focus (#4093).
+/// A floating panel's own New Item and Import pass its bin.
 pub(crate) fn import_bin(app: &FilmcraftApp) -> BinId {
-    shown_bin_of(app, shown_panel(app))
+    let panel = match shown_panel(app) {
+        Panel::Bin(n) if !app.ui.dock.is_docked(PanelKind::Bin(n)) => Panel::Main,
+        panel => panel,
+    };
+    shown_bin_of(app, panel)
 }
 
 /// The bin the panel the user works in shows, `None` at the project's root: where a New Item or

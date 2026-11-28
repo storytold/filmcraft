@@ -517,11 +517,13 @@ fn route(
     // Select All / Deselect All act on the Project panel's items when it has focus (#168), only
     // what the shown bin lists (#456). Here and not in the key handling: on macOS the native menu
     // takes Cmd+A once Select All is enabled (a sequence is open) and sends the id here (#1752).
-    if app.ui.focused == PanelKind::Project && id == "edit.selectAll" {
+    // A focused bin panel is a Project panel of its own bin.
+    let project_focused = matches!(app.ui.focused, PanelKind::Project | PanelKind::Bin(_));
+    if project_focused && id == "edit.selectAll" {
         let (cmd, params) = crate::panels::project::select_all_command(app);
         return invoke(app, ctx, &cmd, params);
     }
-    if app.ui.focused == PanelKind::Project && id == "edit.deselectAll" {
+    if project_focused && id == "edit.deselectAll" {
         return invoke(app, ctx, "project.deselectAll", params);
     }
     if id == "edit.selectAll" && crate::panels::effect_controls::select_all_keyframes(app) {
