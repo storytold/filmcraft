@@ -99,10 +99,6 @@ fn reveal_in_project_scrolls_to_and_selects_a_clip_in_an_open_folder() {
             d.frames(3);
             // the last folder first: an opened folder pushes only the rows below it down
             for bin in bins.into_iter().rev() {
-                let shown = d.ids("project.bin.");
-                if !shown.iter().any(|id| *id == format!("project.bin.{bin}")) {
-                    eprintln!("DIAG reveal_in_project_scrolls_to_and_selects_a_clip_in_an_open_folder: project.bin.{bin} not in {shown:?}");
-                }
                 let at = disclosure_click(&d.harness, &format!("project.bin.{bin}")).expect("a disclosure on the folder's row");
                 d.ok("ui.click", at);
                 d.frames(2);
@@ -138,7 +134,7 @@ fn reveal_in_project_scrolls_to_and_selects_a_clip_in_an_open_folder() {
                 .unwrap();
             d.ok("ui.scroll", json!({"id": format!("project.bin.{first_bin}"), "dx": -4000.0}));
             d.frames(3);
-            let names = d.ok("ui.elements", json!({"prefix": "project.list.header.Name"}));
+            let names = d.ok("ui.elements", json!({"prefix": "project.list.header.name"}));
             assert!(names.as_array().unwrap().is_empty(), "the test needs the Name column scrolled out of sight");
         }
 

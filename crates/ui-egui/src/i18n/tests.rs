@@ -471,13 +471,19 @@ fn assert_restart_keeps(app: &App, code: &str) {
     assert_eq!(App::new(restarted, &egui::Context::default()).ui.language, code);
 }
 
-/// The language rows of the built menu bar: (command id, label, checked).
+/// The language rows of the built menu bar, each by the app command id of its language
+/// (`menus::LANGUAGE_IDS`): (command id, label, checked). The framework's rows run
+/// `app.language` with the language's code; the Automatic row has no app id and is left out.
 fn language_rows(app: &App) -> Vec<(String, String, Option<bool>)> {
     let bar = crate::menu_model::build(app);
     bar.items()
         .into_iter()
-        .filter(|it| it.command.id.starts_with("app.language."))
-        .map(|it| (it.command.id.to_string(), it.label.clone(), it.kind.checked()))
+        .filter(|it| it.command.id == craft::menu::LANGUAGE_COMMAND)
+        .filter_map(|it| {
+            let code = it.command.params.get("lang")?.as_str()?;
+            let (id, _) = crate::menus::LANGUAGE_IDS.iter().find(|(_, c)| c.eq_ignore_ascii_case(code))?;
+            Some((id.to_string(), it.label.clone(), it.kind.checked()))
+        })
         .collect()
 }
 
@@ -497,8 +503,13 @@ fn assert_menu_checked(app: &App, id: &str) {
 fn assert_labels(app: &App, labels: &[(&str, &str)]) {
     let bar = crate::menu_model::build(app);
     let items = bar.items();
+    let languages = language_rows(app);
     for (id, want) in labels {
-        assert_eq!(items.iter().find(|it| it.command.id == *id).map(|it| it.label.as_str()), Some(*want), "{id}");
+        let label = match languages.iter().find(|(row, _, _)| row == id) {
+            Some((_, label, _)) => Some(label.as_str()),
+            None => items.iter().find(|it| it.command.id == *id).map(|it| it.label.as_str()),
+        };
+        assert_eq!(label, Some(*want), "{id}");
     }
 }
 

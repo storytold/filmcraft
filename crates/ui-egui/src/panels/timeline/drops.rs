@@ -234,8 +234,8 @@ fn effect_preview(app: &FilmcraftApp, seq: &Sequence, spot: &Spot, effect: &str)
     Some(DropPreview::outline(l.track, TimeRange::new(l.start, l.end - l.start)))
 }
 
-/// The preview rule of the items, sources, templates and effects dragged over the Timeline; the
-/// other payloads (bins, Media Browser files) are not previewed here.
+/// The preview rule of the items, sources, templates, effects and Media Browser files dragged over
+/// the Timeline; bins are refused.
 pub(crate) fn rule(app: &FilmcraftApp) -> impl Fn(&DropHover<'_, DragPayload>) -> Option<DropPreview> + '_ {
     move |hover| {
         let seq = app.session.active_sequence()?;
@@ -245,9 +245,18 @@ pub(crate) fn rule(app: &FilmcraftApp) -> impl Fn(&DropHover<'_, DragPayload>) -
             DragPayload::Source(source) => item_preview(app, seq, &spot, source.item, Some(*source)),
             DragPayload::Template(_) => template_preview(app, seq, &spot),
             DragPayload::Effect(effect) => effect_preview(app, seq, &spot, effect),
+            DragPayload::Files(paths) if !paths.is_empty() => Some(files_placeholder(seq, &spot, paths.len())),
             _ => None,
         }
     }
+}
+
+/// A placeholder where `count` dropped files would start: on the hovered row, else the first
+/// video track.
+fn files_placeholder(seq: &Sequence, spot: &Spot, count: usize) -> DropPreview {
+    let track = spot.track.or_else(|| seq.video_tracks.first().map(|t| lane_id(t.id)));
+    let label = if count == 1 { tl!("1 file").to_string() } else { tlf!("{n} files", n = count) };
+    DropPreview::placeholder(track, spot.at, label)
 }
 
 /// The paths of the OS files that have one; a handle-only file reaches the window intake instead.
@@ -263,10 +272,7 @@ pub(crate) fn files_rule(app: &FilmcraftApp) -> impl Fn(&DropHover<'_, OsFiles>)
             return None;
         }
         let seq = app.session.active_sequence()?;
-        let track = hover.track.or_else(|| seq.video_tracks.first().map(|t| lane_id(t.id)));
-        let count = hover.payload.files.len();
-        let label = if count == 1 { tl!("1 file").to_string() } else { tlf!("{n} files", n = count) };
-        Some(DropPreview::placeholder(track, hover.at, label))
+        Some(files_placeholder(seq, &Spot::of_hover(hover), hover.payload.files.len()))
     }
 }
 
@@ -279,7 +285,8 @@ pub(crate) fn apply(app: &mut FilmcraftApp, ctx: &egui::Context, drop: &Timeline
             DragPayload::Source(source) => place_items(app, ctx, &spot, &[source.item], Some(*source)),
             DragPayload::Template(template) => apply_template(app, &spot, template),
             DragPayload::Effect(effect) => apply_effect(app, &spot, effect),
-            _ => {}
+            DragPayload::Files(paths) => place_browser_files(app, ctx, &spot, paths),
+            DragPayload::Bin(_) => {}
         }
     } else if let Some(files) = drop.payload.downcast_ref::<OsFiles>() {
         place_files(app, ctx, &spot, files);
@@ -371,8 +378,29 @@ fn place_files(app: &mut FilmcraftApp, ctx: &egui::Context, spot: &Spot, files: 
     if paths.is_empty() {
         return;
     }
-    // PLAN: assumed shell-w8 `import_paths(&mut self, ctx: &egui::Context, paths: Vec<String>) -> Vec<ItemId>`
     let items = app.import_paths(ctx, paths);
+    place_imported(app, ctx, spot, &items);
+}
+
+/// Places Media Browser files: a file already in the project as its item, the others imported
+/// first, so a drag imports only what is new (#1360).
+fn place_browser_files(app: &mut FilmcraftApp, ctx: &egui::Context, spot: &Spot, paths: &[std::path::PathBuf]) {
+    let paths: Vec<String> = paths.iter().map(|p| p.to_string_lossy().to_string()).collect();
+    let (mut items, fresh) = {
+        let session = &app.session;
+        let known = |path: &String| filmcraft_engine::media_browser::item_for_path(session, path.as_str());
+        let items: Vec<ItemId> = paths.iter().filter_map(known).collect();
+        let fresh: Vec<String> = paths.iter().filter(|p| known(*p).is_none()).cloned().collect();
+        (items, fresh)
+    };
+    if !fresh.is_empty() {
+        items.extend(app.import_paths(ctx, fresh));
+    }
+    place_imported(app, ctx, spot, &items);
+}
+
+/// Places `items` back to back from the drop, over the dropped-on row and its pair.
+fn place_imported(app: &mut FilmcraftApp, ctx: &egui::Context, spot: &Spot, items: &[ItemId]) {
     if items.is_empty() {
         return;
     }

@@ -124,12 +124,13 @@ fn new_keys_work_in_the_app() {
 
     // Project scope: Down moves the selection
     d.focus("Project");
-    // the Icon view shows a bin's clips (sub-bins are folder cards): open the first bin in place
+    // in List view Down always has a next row (Icon view moves by grid row): open the first bin in place
+    d.exec("project.view.set", json!({"view": "list"}));
     let bin = d.app().session.project.root.children.iter().find_map(|e| if let filmcraft_project::BinEntry::Bin(b) = e { Some(b.id.0) } else { None }).unwrap();
     d.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": bin, "how": "inPlace"}}));
     d.frames(3);
-    // the keys go to the bin that holds the keyboard focus: a click on one of its cards puts it there
-    let card = d.ids("project.item.").into_iter().find(|id| id.split('.').count() == 3).expect("a card in the opened bin");
+    // the keys go to the bin that holds the keyboard focus: a click on one of its rows puts it there
+    let card = d.ids("project.item.").into_iter().find(|id| id.split('.').count() == 3).expect("a row in the opened bin");
     d.ok("ui.click", json!({"id": card}));
     d.frames(2);
     d.exec("project.select", json!({"items": []}));
