@@ -400,13 +400,13 @@ fn footer(ui: &mut egui::Ui, actions: &Actions, st: &EssentialSound) {
             .automation_key("essentialSound.volume.levelDb.value")
             .show(ui);
         edits(actions, "volume.levelDb", field.edit.events.into_iter().filter_map(|event| event.filter_map(|value| value)), 1.0);
+        let track = Slider::new(Bind::given(st.volume.level_db), -24.0..=15.0)
+            .label(tl!("Clip Volume"))
+            .step(0.1)
+            .enabled(st.volume.on)
+            .automation_key("essentialSound.volume.levelDb")
+            .show(ui);
+        edits(actions, "volume.levelDb", track.events, 1.0);
+        switch(ui, actions, tl!("Mute"), "mute", st.mute, true);
     });
-    let track = Slider::new(Bind::given(st.volume.level_db), -24.0..=15.0)
-        .label(tl!("Clip Volume"))
-        .step(0.1)
-        .enabled(st.volume.on)
-        .automation_key("essentialSound.volume.levelDb")
-        .show(ui);
-    edits(actions, "volume.levelDb", track.events, 1.0);
-    switch(ui, actions, tl!("Mute"), "mute", st.mute, true);
 }
