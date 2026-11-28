@@ -154,7 +154,7 @@
 	Go to Previous Caption Segment	Перейти до попереднього сегмента субтитрів
 	Go to Previous Marker	Перейти до попереднього маркера
 	Go to Split	Перейти до розділеної позначки
-	Graphics and Titles	Графіка й титри
+	Graphics	Графіка
 	Graphics…	Графіка…
 	Green	Зелений
 	Group	Згрупувати
@@ -363,6 +363,7 @@
 	Zoom to Sequence	Умістити секвенцію
 	Project Notes	Нотатки проєкту
 
+	Set Playhead	Установити курсор відтворення
 # Marker editing and shared custom colors
 	A range marker needs a positive duration	Тривалість маркера діапазону має бути додатною
 	Add Custom Color	Додати власний колір
