@@ -83,7 +83,12 @@ fn program_export_ignores_source_focus_and_imports_the_saved_still() {
     let before = d.app().session.project.items.len();
     d.click("exportFrame.format");
     {
-        let ids: Vec<String> = d.elements("").iter().map(|e| e["id"].to_string()).filter(|id| id.contains("exportFrame") || id.contains("popup") || id.contains("option")).collect();
+        let ids: Vec<String> = d
+            .elements("")
+            .iter()
+            .map(|e| e["id"].to_string())
+            .filter(|id| id.contains("exportFrame") || id.contains("popup") || id.contains("option"))
+            .collect();
         eprintln!("DIAG program_export_ignores_source_focus_and_imports_the_saved_still: after format click {ids:?}");
     }
     d.click("exportFrame.format.bmp");

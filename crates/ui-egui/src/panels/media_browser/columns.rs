@@ -81,8 +81,7 @@ impl StackDialog for EditColumnsDialog {
             let table = Table::<usize>::new(tl!("Columns"), specs).select(SelectMode::Single).header(false).show_items(ui, &source, &mut |_, cx| {
                 let name = filmcraft_engine::media_browser::ALL_COLUMNS[cx.at];
                 let row = ListRow::new(crate::i18n::t(name)).cells(cx.cells()).toggle(
-                    ToggleCell::check(SHOW, ToggleState::of(source.toggled(cx.at, &SHOW)), crate::i18n::t(name))
-                        .key(format!("mediaBrowser.columns.{name}")),
+                    ToggleCell::check(SHOW, ToggleState::of(source.toggled(cx.at, &SHOW)), crate::i18n::t(name)).key(format!("mediaBrowser.columns.{name}")),
                 );
                 match source.position(cx.at) {
                     // Name stays first and has no ordering buttons.
