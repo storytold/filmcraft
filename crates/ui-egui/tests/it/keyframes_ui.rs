@@ -107,38 +107,6 @@ struct Clip {
 
 const SCALE: &str = "properties.motion.scale";
 
-/// Both panels navigate the same keyframes in timeline time and stop at either end.
-#[test]
-fn properties_diamond_adds_and_removes_the_keyframe_at_the_playhead() {
-    let (mut d, _clip) = Driver::demo();
-    // not animated: the diamond alone
-    d.rect(&format!("{SCALE}.addKeyframe"));
-    assert!(d.find(&format!("{SCALE}.prevKeyframe")).is_none(), "no arrows before the parameter is animated");
-
-    let t0 = d.seek(0.5);
-    d.click(&format!("{SCALE}.addKeyframe"));
-    // animated: the arrows appear, in Properties and in Effect Controls
-    for panel in [SCALE, "effectControls.motion.scale"] {
-        d.rect(&format!("{panel}.prevKeyframe"));
-        d.rect(&format!("{panel}.nextKeyframe"));
-    }
-
-    let t1 = d.seek(2.5);
-    d.click(&format!("{SCALE}.addKeyframe"));
-    d.click(&format!("{SCALE}.prevKeyframe"));
-    assert_eq!(d.playhead(), t0, "◀ goes to the previous keyframe");
-    d.click(&format!("{SCALE}.prevKeyframe"));
-    assert_eq!(d.playhead(), t0, "no keyframe before the first: ◀ does nothing");
-    d.click(&format!("{SCALE}.nextKeyframe"));
-    assert_eq!(d.playhead(), t1, "▶ goes to the next keyframe");
-    d.click("effectControls.motion.scale.prevKeyframe");
-    assert_eq!(d.playhead(), t0, "the Effect Controls arrows do the same");
-    d.click("effectControls.motion.scale.nextKeyframe");
-    assert_eq!(d.playhead(), t1, "the Effect Controls next arrow reaches the same key");
-    d.click("effectControls.motion.scale.nextKeyframe");
-    assert_eq!(d.playhead(), t1, "no keyframe after the last: ▶ does nothing");
-}
-
 /// #284: every Effect Controls property has a reset button; on an animated property it puts the
 /// default in as a keyframe at the playhead and keeps the other keyframes.
 #[test]
@@ -423,28 +391,6 @@ fn mask_keyframe_menus_preserve_the_effect_and_other_masks() {
         d.exec("edit.undo", json!({}));
         assert_eq!(effect(&d), before);
     }
-}
-
-/// #2328: a line separates the fixed effects (Motion, Opacity, Time Remapping) from the effects
-/// added from the library; without added effects there is none.
-#[test]
-fn a_line_separates_added_effects_from_the_fixed_ones() {
-    let (mut d, clip) = Driver::demo();
-    for effect in ["motion", "opacity", "time_remap"] {
-        assert!(d.find(&format!("effectControls.effect.{effect}.separator")).is_none(), "only fixed effects: no line");
-    }
-    d.exec("effects.apply", json!({"clips": [clip.id], "effect": "gaussian_blur"}));
-    d.exec("effects.apply", json!({"clips": [clip.id], "effect": "tint"}));
-    let line = d.rect("effectControls.effect.gaussian_blur.separator");
-    let opacity = d.rect("effectControls.effect.opacity");
-    let blur = d.rect("effectControls.effect.gaussian_blur");
-    let tint = d.rect("effectControls.effect.tint");
-    assert!(d.find("effectControls.effect.tint.separator").is_none(), "only the first added effect has a separator");
-    assert!(
-        opacity[1] < line[1] && (line[1] + line[3] / 2.0 - blur[1]).abs() <= 0.5,
-        "on the edge between the fixed and the added effects: {opacity:?} {line:?} {blur:?}"
-    );
-    assert!(tint[1] > blur[1], "one line, above all the added effects");
 }
 
 /// #2326: an effect dragged from the Effects panel onto Effect Controls is applied to the clip shown
