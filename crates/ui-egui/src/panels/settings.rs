@@ -463,7 +463,6 @@ impl<'a> SettingsModel<'a> {
             changed = true;
             match event {
                 NamedPresetEvent::Apply(name) => {
-                    eprintln!("DIAG checkbox_edits_apply_on_ok_and_not_on_cancel: preset Apply {name:?} held {:?} modified {modified}", labels.preset);
                     if let Some(p) = presets.iter().find(|p| p.name == name) {
                         Self::apply_preset(&mut self.draft, p);
                     }
@@ -772,6 +771,12 @@ impl PreferencesDraft for SettingsModel<'_> {
         }
         let mut changes = Map::new();
         diff("", &self.app.session.prefs.to_value(), &self.draft.values, &mut changes);
+        eprintln!(
+            "DIAG checkbox_edits_apply_on_ok_and_not_on_cancel: apply called with {} changes {:?}, rose draft {:?}",
+            changes.len(),
+            changes.keys().take(4).collect::<Vec<_>>(),
+            get(&self.draft.values, "labels.colors.rose.name")
+        );
         if !changes.is_empty() {
             let done = self.app.session.execute("prefs.set", json!({ "values": changes })).map(|_| ()).map_err(|e| e.to_string());
             if changes.keys().any(|k| k.starts_with("labels.")) {

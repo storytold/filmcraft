@@ -240,9 +240,6 @@ pub(crate) fn rule(app: &FilmcraftApp) -> impl Fn(&DropHover<'_, DragPayload>) -
     move |hover| {
         let seq = app.session.active_sequence()?;
         let spot = Spot::of_hover(hover);
-        if let Some(test) = std::thread::current().name().and_then(|n| n.rsplit("::").next()).filter(|n| n.starts_with("drag_template_onto")) {
-            eprintln!("DIAG {test}: hover track {:?} new {:?} at {:?} payload {:?}", spot.track, spot.new_track, spot.at, hover.payload);
-        }
         match hover.payload {
             DragPayload::Item(items) => item_preview(app, seq, &spot, *items.first()?, None),
             DragPayload::Source(source) => item_preview(app, seq, &spot, source.item, Some(*source)),
@@ -292,7 +289,6 @@ pub(crate) fn apply(app: &mut FilmcraftApp, ctx: &egui::Context, drop: &Timeline
             DragPayload::Bin(_) => {}
         }
     } else if let Some(files) = drop.payload.downcast_ref::<OsFiles>() {
-        eprintln!("DIAG a_native_timeline_project_drop_asks_before_replacing_a_dirty_project: timeline drop of {} files", files.files.len());
         place_files(app, ctx, &spot, files);
     }
 }
