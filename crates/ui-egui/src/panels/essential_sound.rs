@@ -8,7 +8,7 @@ use craft::ui::choice::{Segmented, Switch};
 use craft::ui::contract::{Bind, CollectionEvent, Entry, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
 use craft::ui::display::{Shade, Text};
 use craft::ui::form::SliderField;
-use craft::ui::layout_components::Row;
+use craft::ui::layout_components::{Row, Stack};
 use craft::ui::list::ListRow;
 use craft::ui::patterns::presets::{NamedPresetEvent, NamedPresetRow, NamedPresetStyle, PickerField, PresetPicker, PresetRow, PresetSource, PresetState};
 use craft::ui::pickers::Select;
@@ -388,18 +388,21 @@ fn ducking(ui: &mut egui::Ui, actions: &Actions, st: &EssentialSound, enabled: b
     }
 }
 
+/// The Clip Volume row (switch and value), its slider under it, and the Mute switch below, as production stacks them.
 fn footer(ui: &mut egui::Ui, actions: &Actions, st: &EssentialSound) {
-    Row::new().show(ui, |ui, _| {
-        switch(ui, actions, tl!("Clip Volume"), "volume.on", st.volume.on, true);
-        let field = NumberField::new(tl!("Clip Volume"), Bind::given(Some(st.volume.level_db)))
-            .look(FieldLook::Inline)
-            .unit_kind(UnitKind::Decibels)
-            .range(-24.0..=15.0)
-            .step(0.1)
-            .enabled(st.volume.on)
-            .automation_key("essentialSound.volume.levelDb.value")
-            .show(ui);
-        edits(actions, "volume.levelDb", field.edit.events.into_iter().filter_map(|event| event.filter_map(|value| value)), 1.0);
+    Stack::new().show(ui, |ui, _| {
+        Row::new().show(ui, |ui, _| {
+            switch(ui, actions, tl!("Clip Volume"), "volume.on", st.volume.on, true);
+            let field = NumberField::new(tl!("Clip Volume"), Bind::given(Some(st.volume.level_db)))
+                .look(FieldLook::Inline)
+                .unit_kind(UnitKind::Decibels)
+                .range(-24.0..=15.0)
+                .step(0.1)
+                .enabled(st.volume.on)
+                .automation_key("essentialSound.volume.levelDb.value")
+                .show(ui);
+            edits(actions, "volume.levelDb", field.edit.events.into_iter().filter_map(|event| event.filter_map(|value| value)), 1.0);
+        });
         let track = Slider::new(Bind::given(st.volume.level_db), -24.0..=15.0)
             .label(tl!("Clip Volume"))
             .step(0.1)

@@ -469,13 +469,6 @@ fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: TrackI
                 }
             },
             |ui| {
-                if master && levels.len() > 2 {
-                    eprintln!(
-                        "DIAG surround_panner_puck_and_six_channel_meters: master meter {key}.meter levels {} avail {:?}",
-                        levels.len(),
-                        ui.available_rect_before_wrap()
-                    );
-                }
                 MeterBridge::new("Meter", &levels).clip_light(-0.1).automation_key(format!("{key}.meter")).show(ui);
             },
         ))
@@ -745,9 +738,6 @@ fn clip_strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, acts: &std::cell::RefCe
             |ui| {
                 with_env(ui, live, |ui| {
                     let output = fader("Clip volume", vol, format!("{key}.fader")).show(ui);
-                    if !output.events.is_empty() {
-                        eprintln!("DIAG clip_mixer_strips_follow_the_playhead: {key} fader events {} clip {clip_id:?}", output.events.len());
-                    }
                     for event in &output.events {
                         volume_edit.apply(&mut acts.borrow_mut(), event);
                     }
