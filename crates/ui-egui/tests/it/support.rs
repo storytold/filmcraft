@@ -328,14 +328,18 @@ pub fn reveal_in_effect_controls<D: Drive>(d: &mut D, id: &str, rect: impl Fn(&m
     let p = rect(d, "panel.EffectControls");
     let mut last = None;
     for _ in 0..30 {
-        let e = rect(d, id);
-        if e[1] + e[3] <= p[1] + p[3] * 0.6 || last == Some(e[1]) {
-            return;
+        d.frames(2);
+        // A row below the shown ones is not laid out, so it has no element until the list reaches it.
+        if let Some(e) = d.element_rect(id) {
+            if e[1] + e[3] <= p[1] + p[3] * 0.6 || last == Some(e[1]) {
+                return;
+            }
+            last = Some(e[1]);
         }
-        last = Some(e[1]);
         d.ok("ui.scroll", json!({"x": p[0] + 40.0, "y": p[1] + p[3] / 2.0, "dy": -40.0}));
         d.frames(3);
     }
+    rect(d, id);
 }
 
 /// Scrolls the panel that holds element `id` until the element sits in the panel's upper part,

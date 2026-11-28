@@ -6,7 +6,7 @@ use filmcraft_project::ClipId;
 use serde_json::json;
 #[path = "it/support.rs"]
 mod support;
-use support::{Drive, Launch, builder, demo_session, driver};
+use support::{Drive, Launch, builder, demo_session, driver, reveal_in_effect_controls};
 
 driver!(Driver);
 
@@ -30,21 +30,8 @@ impl Driver {
         self.ok("ui.click", json!({"id": id}));
         self.frames(3);
     }
-    /// Scrolls `panel` with the wheel until element `id` sits in the upper part of the panel, where
-    /// the user sees it: next's dock gives a panel a shorter body than the old dock did. Stops
-    /// when the element no longer moves (the list is at its end).
-    fn reveal(&mut self, id: &str, panel: &str) {
-        let p = self.find(panel).unwrap_or_else(|| panic!("no panel {panel}"));
-        let mut last = None;
-        for _ in 0..30 {
-            let e = self.find(id).unwrap_or_else(|| panic!("no element {id}"));
-            if e[1] + e[3] <= p[1] + p[3] * 0.6 || last == Some(e[1]) {
-                return;
-            }
-            last = Some(e[1]);
-            self.ok("ui.scroll", json!({"x": p[0] + p[2] / 4.0, "y": p[1] + p[3] / 2.0, "dy": -40.0}));
-            self.frames(3);
-        }
+    fn rect(&mut self, id: &str) -> [f64; 4] {
+        self.find(id).unwrap_or_else(|| panic!("no element {id}"))
     }
     /// A colour parameter of `clip`, as it is stored: sRGB components and alpha.
     fn color(&self, clip: u64, effect: &str, param: &str) -> [f32; 4] {
@@ -76,7 +63,7 @@ fn the_picker_opens_on_the_parameter_read_as_srgb() {
     let (mut d, clip) = Driver::demo();
     d.exec("effects.apply", json!({"clips": [clip], "effect": "ultra_key"}));
     d.frames(3);
-    d.reveal("effectControls.ultra_key.key_color.swatch", "panel.EffectControls");
+    reveal_in_effect_controls(&mut d, "effectControls.ultra_key.key_color.swatch", Driver::rect);
     d.click("effectControls.ultra_key.key_color.swatch");
     let field = d.find_element("effectControls.ultra_key.key_color.hex").expect("the hex field");
     let shown = field["value"].as_str().expect("the hex value").to_ascii_lowercase();
