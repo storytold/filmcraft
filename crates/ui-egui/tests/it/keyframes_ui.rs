@@ -231,7 +231,9 @@ fn select_keys(d: &mut Driver, keys: &[filmcraft_ui_egui::state::KeyframeRef]) {
     for (i, key) in keys.iter().enumerate() {
         let id = key_id(d, key);
         d.reveal(&id);
-        d.ok("ui.click", json!({"id":id,"modifiers":{"shift":i>0}}));
+        // A Shift-click is a pointer click with Shift held, at the key's point.
+        let at = center(d.rect(&id));
+        d.ok("ui.click", json!({"x":at.x,"y":at.y,"modifiers":{"shift":i>0}}));
         d.frames(3);
     }
     assert_eq!(d.harness.state().ui.keyframe_selection, keys);
