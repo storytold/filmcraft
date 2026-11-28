@@ -62,6 +62,13 @@ pub(crate) fn effect_time_now(it: &TrackItem, ph: Tick) -> Tick {
 /// Edit ▸ Select All (⌘A) with Effect Controls focused selects every keyframe the panel shows
 /// instead of the Timeline's clips (#1241). False when the panel is not focused or shows none.
 pub(crate) fn select_all_keyframes(app: &mut FilmcraftApp) -> bool {
+    if std::thread::current().name().is_some_and(|n| n.ends_with("select_all_in_effect_controls_selects_its_keyframes_not_the_clips")) {
+        eprintln!(
+            "DIAG select_all_in_effect_controls_selects_its_keyframes_not_the_clips: select all with focused {:?}, {} selected clips",
+            app.ui.focused,
+            selected_clips(app).len()
+        );
+    }
     if app.ui.focused != crate::dock::PanelKind::EffectControls {
         return false;
     }
