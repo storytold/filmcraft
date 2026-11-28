@@ -14,12 +14,12 @@
 //! - `craft::i18n::fmt` fills `{name}` placeholders after translating a template; translators may
 //!   reorder them.
 //!
-//! The interface language is one process-wide value ([`lang`]), set only when it changes
+//! The interface language is one value per thread ([`lang`]), set only when it changes
 //! ([`set_lang`]), through [`apply_language`], which refuses a language the installed fonts cannot
 //! draw (`appearance::covers_language`).
 
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, PoisonError, RwLock};
+use std::cell::Cell;
+use std::sync::{Arc, LazyLock};
 
 use craft::i18n::{Embedded, I18n, Lang};
 use craft::ui::fonts::I18nScripts;
@@ -81,28 +81,27 @@ pub static I18N: LazyLock<Arc<I18n>> = LazyLock::new(|| {
     Arc::new(i18n)
 });
 
-/// The language the interface is drawn in. One value for the process: the interface is drawn on
-/// one thread, and every window shows the same language.
-static LANG: RwLock<Lang> = RwLock::new(Lang::EN);
+thread_local! {
+    /// The language the interface is drawn in. Per thread: the interface is drawn on one thread,
+    /// and tests that switch language don't leak it into tests running on other threads.
+    static LANG: Cell<Lang> = const { Cell::new(Lang::EN) };
 
-/// Rises on each change of [`LANG`], so what is built from translated text (the menu bar) rebuilds
-/// once per change instead of comparing the language each pass.
-static GENERATION: AtomicU64 = AtomicU64::new(0);
+    /// Rises on each change of [`LANG`] on this thread, so what is built from translated text (the
+    /// menu bar) rebuilds once per change instead of comparing the language each pass.
+    static GENERATION: Cell<u64> = const { Cell::new(0) };
+}
 
 /// The language the interface is drawn in.
 pub fn lang() -> Lang {
-    *LANG.read().unwrap_or_else(PoisonError::into_inner)
+    LANG.with(Cell::get)
 }
 
 /// Sets the language for drawing. Setting the language already shown changes nothing; a change
 /// raises [`generation`]. The host in `ctx` follows the selected language.
 pub fn set_lang(ctx: &egui::Context, lang: Lang) {
-    let mut current = LANG.write().unwrap_or_else(PoisonError::into_inner);
-    if *current != lang {
-        *current = lang;
-        GENERATION.fetch_add(1, Ordering::Release);
+    if LANG.with(|current| current.replace(lang)) != lang {
+        GENERATION.with(|generation| generation.set(generation.get().wrapping_add(1)));
     }
-    drop(current);
     if let Some(host) = craft::host::Host::try_of_ctx(ctx)
         && host.lang() != lang
     {
@@ -181,7 +180,7 @@ pub fn matches_query(text: &str, query: &str) -> bool {
 
 /// Rises with every change of the interface language: an input of what caches translated text.
 pub fn generation() -> u64 {
-    GENERATION.load(Ordering::Acquire)
+    GENERATION.with(Cell::get)
 }
 
 /// The language of a saved code of [`LANGUAGES`] (`en`, `pt-br`, `zh-cn`); `None` for any other
