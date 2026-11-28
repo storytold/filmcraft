@@ -312,19 +312,14 @@ impl CanvasTool for SelectionTool {
 
     fn release(&mut self, _pointer: &ToolPointer, _cx: &mut ToolContext<'_>) {
         let Some(press) = self.press.take() else { return };
-        if std::thread::current().name().is_some_and(|n| n.ends_with("a_hidden_layer_has_no_box_and_cannot_be_clicked")) {
+        if std::thread::current().name().is_some_and(|n| n.ends_with("shift_click_selects_several_layers_and_a_drag_moves_them_together")) {
             eprintln!(
-                "DIAG a_hidden_layer_has_no_box_and_cannot_be_clicked: selection-tool release clicks {} dragged {} on layer {:?} shift {} scene layers {}",
-                press.clicks,
-                press.dragged,
-                press.layer.as_ref().map(|l| l.layer),
-                press.mods.shift,
-                self.scene.layers.len()
-            );
-            eprintln!(
-                "DIAG a_hidden_layer_has_no_box_and_cannot_be_clicked: press at {:?} quads {:?}",
+                "DIAG shift_click_selects_several_layers_and_a_drag_moves_them_together: release at {:?} dragged {} by {:?} on layer {:?} of {:?}",
                 press.at,
-                self.scene.layers.iter().map(|v| v.quad()).collect::<Vec<_>>()
+                press.dragged,
+                press.by,
+                press.layer.as_ref().map(|l| l.layer),
+                press.layer.as_ref().map(|l| l.layers.clone())
             );
         }
         if std::thread::current().name().is_some_and(|n| n == "view_ui::snap_in_program_monitor_and_graphics_menu") {

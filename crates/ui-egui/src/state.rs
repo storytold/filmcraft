@@ -689,6 +689,9 @@ pub struct GfxEdit {
     /// The editor takes the keyboard focus in its next pass, once: set when a session starts.
     #[serde(skip)]
     pub focus: bool,
+    /// How many passes have asked for that focus.
+    #[serde(skip)]
+    pub focus_passes: u8,
 }
 
 fn shown() -> bool {

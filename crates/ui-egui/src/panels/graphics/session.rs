@@ -19,7 +19,7 @@ use crate::dock::PanelKind;
 /// Start editing the specified layer with a selection in character offsets.
 pub(crate) fn start(app: &mut FilmcraftApp, clip: u64, layer: usize, sel: TextSelection) {
     let Some((uid, fingerprint)) = current_layer_identity(&app.session, clip, layer) else { return };
-    app.ui.gfx_edit = Some(GfxEdit { clip, layer, caret: sel.caret, anchor: sel.anchor, uid, fingerprint, panel: Some(app.ui.focused), focus: true });
+    app.ui.gfx_edit = Some(GfxEdit { clip, layer, caret: sel.caret, anchor: sel.anchor, uid, fingerprint, panel: Some(app.ui.focused), focus: true, focus_passes: 0 });
 }
 
 /// Keep the edited text and end the session.
@@ -82,13 +82,16 @@ pub(crate) fn reconcile(app: &mut FilmcraftApp) {
     let resolved = resolve_gfx_edit(&app.session, &ed);
     if std::thread::current().name().is_some_and(|n| n.ends_with("identical_layers_with_different_text_keep_the_edit_on_the_started_layer")) {
         let seq = app.session.active_sequence().and_then(|s| s.find_item(ClipId(ed.clip)).map(|(_, it)| layer_indices(&it.effects).len()));
-        if resolved.map(|r| r.0) != Some(ed.layer) {
+        thread_local!(static LAST: std::cell::Cell<(usize, usize, usize)> = const { std::cell::Cell::new((usize::MAX, 0, 0)) });
+        let now = (app.session.history.undo.len(), app.session.history.redo.len(), seq.unwrap_or(0));
+        if LAST.with(|last| last.replace(now)) != now || resolved.map(|r| r.0) != Some(ed.layer) {
             eprintln!(
-                "DIAG identical_layers_with_different_text_keep_the_edit_on_the_started_layer: reconcile layer {} uid {} -> {:?}; layers in clip {seq:?}; undo depth {}",
+                "DIAG identical_layers_with_different_text_keep_the_edit_on_the_started_layer: reconcile layer {} uid {} -> {:?}; layers in clip {seq:?}; undo depth {} redo {}",
                 ed.layer,
                 ed.uid,
                 resolved.map(|r| (r.0, r.1)),
-                app.session.history.undo.len()
+                now.0,
+                now.1
             );
         }
     }
@@ -319,7 +322,11 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     }
     let mut selected = TextSelection::new(edit.anchor, edit.caret);
     let mut editor = TextEditor::new(tl!("Text layer"), &mut host, Bind::bound(&mut selected)).mode(EditorMode::Canvas).automation_key("program.textEdit");
-    if std::mem::take(&mut edit.focus) {
+    // The press that starts the session (a click is a press and a release in one pass) can give
+    // the canvas the focus after this pass's request, so ask again for a few passes until the
+    // editor holds it.
+    let asked = edit.focus;
+    if asked {
         editor = editor.request_focus(FocusRequest::Take);
     }
     let output = editor.show_at(ui, rect);
@@ -334,15 +341,20 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             );
         }
     }
+    if asked {
+        edit.focus_passes = edit.focus_passes.saturating_add(1);
+        edit.focus = !output.response.has_focus() && edit.focus_passes < 4;
+    }
     {
         thread_local!(static N: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
         let name = std::thread::current().name().unwrap_or("?").to_string();
-        if name.starts_with("graphics_ui::") && N.with(|n| n.replace(n.get() + 1)) < 12 {
+        let short = name.rsplit("::").next().unwrap_or("?");
+        if matches!(short, "type_tool_edit_style_and_move" | "a_click_in_the_edited_text_moves_the_caret") && N.with(|n| n.replace(n.get() + 1)) < 6 {
             eprintln!(
-                "DIAG {name}: text editor pass: ended {} events {} focused {:?} panel_focus {:?} text {:?}",
+                "DIAG {short}: text editor pass: asked {asked} editor focus {} ended {} events {} panel_focus {:?} text {:?}",
+                output.response.has_focus(),
                 output.ended.is_some(),
                 output.edit.events.len(),
-                ui.ctx().memory(|m| m.focused()),
                 app.ui.focused,
                 host.props.text
             );
