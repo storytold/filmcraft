@@ -772,7 +772,11 @@ impl PreferencesDraft for SettingsModel<'_> {
         let mut changes = Map::new();
         diff("", &self.app.session.prefs.to_value(), &self.draft.values, &mut changes);
         if !changes.is_empty() {
-            self.app.session.execute("prefs.set", json!({ "values": changes })).map_err(|e| e.to_string())?;
+            let done = self.app.session.execute("prefs.set", json!({ "values": changes })).map(|_| ()).map_err(|e| e.to_string());
+            if changes.keys().any(|k| k.starts_with("labels.")) {
+                eprintln!("DIAG checkbox_edits_apply_on_ok_and_not_on_cancel: apply changes {} -> {done:?}", Value::Object(changes.clone()));
+            }
+            done?;
         }
         let selection = std::mem::take(&mut self.draft.selection);
         if !selection.is_empty() {
