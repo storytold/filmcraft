@@ -208,7 +208,7 @@ fn icon_view_hover_scrub_sets_in_and_out() {
     // hover a quarter in, press I; three quarters in, press O
     d.ok("ui.move", json!({"id": card, "fx": 0.25, "fy": 0.5}));
     d.frames(2);
-    let h =d.app().ui.project_panel.hover.expect("hover scrub");
+    let h = d.app().ui.project_panel.hover.expect("hover scrub");
     assert_eq!(h.item, items[0]);
     d.key("I");
     d.ok("ui.move", json!({"id": card, "fx": 0.75, "fy": 0.5}));
