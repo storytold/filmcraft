@@ -319,6 +319,9 @@ fn open_clip(app: &mut FilmcraftApp, clip: craft::timeline::ClipId) {
 }
 
 fn playhead(app: &mut FilmcraftApp, event: &EditEvent<Tick>) {
+    if std::thread::current().name().is_some_and(|n| n.starts_with("timecode_ui::typing_in_the_timeline")) {
+        eprintln!("DIAG typing_in_the_timeline_timecode_goes_to_that_time: event {event:?} playhead {:?}", app.session.playhead());
+    }
     match event {
         EditEvent::Begin { .. } => {
             // the Source monitor runs on its own clock; `stop_for_scrub` leaves it alone

@@ -19,15 +19,21 @@ const TEXTURES: [&str; 4] = ["slip-previous", "slip-in", "slip-out", "slip-next"
 /// What slipping `clip` by `delta` shows, if the preview can be worked out.
 pub fn preview(app: &FilmcraftApp, clip: ClipId, delta: Tick) -> Option<Arc<Value>> {
     let mut shown = filmcraft_engine::slip::preview(&app.session, clip, delta).ok()?;
-    // The timeline clamps a slip drag at the media's ends before it reaches the engine, so the engine's `atLimit`
-    // (the request was held back) never fires. The slip is at its limit when one more frame the same way changes nothing.
+    // The timeline clamps a slip drag at the media's ends (the project item's duration) before it reaches the engine, so
+    // the engine's `atLimit` (the request was held back) never fires. The slip is at its limit when the dragged clip's
+    // source range reaches an end of its media.
     if delta != Tick::ZERO && shown["atLimit"] != json!(true) {
-        let frame = app.session.active_sequence().map_or(Tick(1), |q| q.settings.frame_rate.frame_duration());
-        let more = if delta > Tick::ZERO { delta + frame } else { delta - frame };
-        if let Ok(next) = filmcraft_engine::slip::preview(&app.session, clip, more)
-            && next["delta"] == shown["delta"]
-        {
-            shown["atLimit"] = json!(true);
+        let seq = app.session.active_sequence();
+        let frame = seq.map_or(Tick(1), |q| q.settings.frame_rate.frame_duration());
+        let media = seq.and_then(|q| q.find_item(clip)).and_then(|(_, it)| app.session.project.item(it.item)).map(|item| item.duration());
+        let range = shown["clips"].as_array().and_then(|all| all.iter().find(|c| c["clip"].as_u64() == Some(clip.0)));
+        if let (Some(media), Some(range)) = (media, range) {
+            let source_in = Tick(range["sourceIn"].as_i64().unwrap_or(0));
+            let source_out = Tick(range["sourceOut"].as_i64().unwrap_or(0));
+            let held = if delta > Tick::ZERO { media - source_out < frame } else { source_in < frame };
+            if held {
+                shown["atLimit"] = json!(true);
+            }
         }
     }
     Some(Arc::new(shown))

@@ -130,6 +130,7 @@ fn time_zoom_bar_zooms_and_scrolls_the_monitor_ruler() {
     let thumb = d.rect("program.zoomBar");
     assert!(thumb[2] < thumb0[2], "the thumb shrank with the zoom");
     let (x, shift) = (thumb[0] + thumb[2] / 2.0, track[2] * 0.1);
+    eprintln!("DIAG time_zoom_bar_zooms_and_scrolls_the_monitor_ruler: z {z} thumb0 {thumb0:?} thumb {thumb:?} track {track:?} x {x} shift {shift}");
     d.ok("ui.drag", json!({"from": {"x": x, "y": y}, "to": {"x": x + shift, "y": y}, "steps": 8}));
     d.frames(60);
     let z2 = d.program()["time_zoom"].clone();
@@ -160,7 +161,8 @@ fn snap_in_program_monitor_and_graphics_menu() {
         let pic = d.rect("program.picture");
         let k = pic[2] / 1920.0;
         let lr = d.rect(&format!("program.layer.{clip}.0"));
-        let (x, y) = (lr[0] + lr[2] / 4.0, lr[1] + lr[3] / 2.0);
+        // the selected layer's part is its transform box, which reaches past the shape by its handle margin: grab it at the middle
+        let (x, y) = (lr[0] + lr[2] / 2.0, lr[1] + lr[3] / 2.0);
         eprintln!("DIAG snap_in_program_monitor_and_graphics_menu: layer rect {lr:?} picture {pic:?} list {}", d.exec("graphics.list", json!({"clip": clip})));
         d.ok("ui.drag", json!({"from": {"x": x, "y": y}, "to": {"x": x + frame_dx * k + extra, "y": y}, "steps": 8}));
         d.frames(2);

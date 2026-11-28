@@ -73,12 +73,7 @@ impl FilmcraftApp {
             _ => id,
         };
         if let Some(name) = std::thread::current().name().and_then(|n| n.rsplit("::").next()).filter(|n| {
-            matches!(
-                *n,
-                "ctrl_plus_does_what_ctrl_equals_does_and_the_interface_zoom_can_be_reset"
-                    | "opening_a_clip_in_source_focuses_it_so_space_plays_it"
-                    | "multicam_view_pages_beyond_sixteen_angles_and_edit_cameras"
-            )
+            matches!(*n, "ctrl_plus_does_what_ctrl_equals_does_and_the_interface_zoom_can_be_reset" | "opening_a_clip_in_source_focuses_it_so_space_plays_it")
         }) {
             eprintln!("DIAG {name}: fired {id} focused {:?}", self.ui.focused);
         }
