@@ -180,7 +180,7 @@ pub(crate) fn show(
             app.ui.status = error.to_string();
         }
     }
-    if let Some(id) = output.context
+    if let Some(id) = output.context_held
         && let Some(i) = ids.iter().position(|key| *key == id)
     {
         keys::key_menu(app, ui, &output.response, &refs[i], param.keyframes[i].interp);

@@ -34,7 +34,8 @@ pub(crate) fn lane_keys(clip: ClipId, it: &TrackItem, effect: usize, mask: Optio
     let mut lane = LaneKeys::default();
     for key in &p.keyframes {
         let r = KeyframeRef { clip: clip.0, effect, mask, param: param.to_owned(), time: key.time };
-        lane.marks.push(KeyframeMark::new(key_id(&r), super::timeline_time_of(it, key.time), interpolation(key.interp)));
+        let mark = KeyframeMark::new(key_id(&r), super::timeline_time_of(it, key.time), interpolation(key.interp));
+        lane.marks.push(mark.key(key.time.0.to_string()));
         lane.refs.push(r);
     }
     lane
