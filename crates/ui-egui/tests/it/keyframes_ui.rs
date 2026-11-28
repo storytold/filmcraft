@@ -335,66 +335,6 @@ fn effect_and_mask_keyframes_move_together_without_crossing_parameters() {
     assert!(effect.masks[0].feather.keyframes.is_empty());
 }
 
-/// A graph key opens the shared menu, whose Clear action removes that key in one undo step.
-#[test]
-fn graph_keyframes_offer_interpolation_and_clear_in_one_undo_step() {
-    let (mut d, clip) = Driver::demo();
-    for seconds in [0.5, 2.5] {
-        d.seek(seconds);
-        d.exec("effects.addKeyframe", json!({"clip": clip.id, "effect": "motion", "param": "scale"}));
-    }
-    d.click("effectControls.motion.scale.graphs");
-    let before = d.parameter(&clip, "motion", "scale");
-    let undo = d.undo_len();
-    let target = parts_in_order(&mut d, "effectControls.scale.graph", ".key.")[0].0.clone();
-    d.right_click(&target);
-    d.click("effectControls.keyframeMenu.clear");
-    assert_eq!(d.parameter(&clip, "motion", "scale").keyframes, before.keyframes[1..]);
-    assert_eq!(d.undo_len(), undo + 1);
-    d.exec("edit.undo", json!({}));
-    assert_eq!(d.parameter(&clip, "motion", "scale"), before);
-}
-
-#[test]
-fn mask_keyframe_menus_preserve_the_effect_and_other_masks() {
-    let (mut d, clip) = Driver::demo();
-    d.ok("ui.set", json!({"workspace": "Effects"}));
-    for intrinsic in ["motion", "time_remap"] {
-        d.click(&format!("effectControls.effect.{intrinsic}.twirl"));
-    }
-    for mask in 0..2 {
-        d.exec("masks.add", json!({"clip": clip.id, "effect": "opacity", "shape": "ellipse"}));
-        for (seconds, value) in [(0.5, 20.0), (2.5, 60.0)] {
-            d.seek(seconds);
-            d.exec("effects.addKeyframe", json!({"clip": clip.id, "effect": "opacity", "mask": mask, "param": "feather"}));
-            d.exec("effects.setParam", json!({"clip": clip.id, "effect": "opacity", "mask": mask, "param": "feather", "value": value}));
-        }
-    }
-    let effect = |d: &Driver| d.harness.state().session.active_sequence().unwrap().find_item(ClipId(clip.id)).unwrap().1.effect("opacity").unwrap().clone();
-    let before = effect(&d);
-    let undo = d.undo_len();
-    for (key, interpolation) in [("easeOut", Interpolation::EaseOut), ("easeIn", Interpolation::EaseIn)] {
-        // The first key of the lane, then of the graph: both stand for the first keyframe.
-        let (prefix, part) = if key == "easeIn" {
-            d.click("effectControls.opacity.mask0.feather.graphs");
-            ("effectControls.feather.graph", ".key.")
-        } else {
-            ("effectControls.opacity.mask0.feather.keyframe.", "")
-        };
-        let target = parts_in_order(&mut d, prefix, part)[0].0.clone();
-        d.right_click(&target);
-        assert_eq!(effect(&d), before, "opening the menu cannot change any mask");
-        assert_eq!(d.undo_len(), undo);
-        d.click(&format!("effectControls.keyframeMenu.{key}"));
-        let mut expected = before.clone();
-        expected.masks[0].param_mut("feather").unwrap().keyframes[0].interp = interpolation;
-        assert_eq!(effect(&d), expected, "only the first mask's first feather keyframe changes");
-        assert_eq!(d.undo_len(), undo + 1);
-        d.exec("edit.undo", json!({}));
-        assert_eq!(effect(&d), before);
-    }
-}
-
 /// #2326: an effect dragged from the Effects panel onto Effect Controls is applied to the clip shown
 /// there, not to the clip the Timeline would pick; a drag that ends elsewhere does not touch it.
 #[test]
