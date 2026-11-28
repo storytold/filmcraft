@@ -450,19 +450,7 @@ fn subclip_in_the_source_monitor_and_project_menu() {
             d.ok("ui.scroll", json!({"x": p[0] + p[2] / 2.0, "y": p[1] + p[3] / 2.0, "dy": -40.0}));
             d.frames(2);
         }
-        let right_click = |d: &mut Driver, when: &str| {
-            let clicked = d.call("ui.click", json!({"id": row, "button": "right"}));
-            if clicked["ok"] != json!(true) {
-                let seen = d.call("ui.elements", json!({"prefix": row.clone()}));
-                let dialogs = d.call("ui.inspect", json!({}));
-                eprintln!(
-                    "DIAG subclip_in_the_source_monitor_and_project_menu: {when} right-click refused; row {} dialogs {}",
-                    seen["result"], dialogs["result"]["dialogs"]
-                );
-            }
-            assert_eq!(clicked["ok"], json!(true), "{when} right-click on {row}: {clicked}");
-        };
-        right_click(&mut d, "first");
+        d.ok("ui.click", json!({"id": row, "button": "right"}));
         d.frames(3);
         assert!(d.has("project.itemMenu.editSubclip") && d.has("project.itemMenu.convertToMaster"));
         d.click("project.itemMenu.editSubclip");
@@ -471,7 +459,7 @@ fn subclip_in_the_source_monitor_and_project_menu() {
         d.ok("ui.dialog.cancel", json!({"dialog": "top"}));
         // the frames after Cancel draw the panel without the dialog over it, as a click on Cancel settles
         d.frames(3);
-        right_click(&mut d, "second");
+        d.ok("ui.click", json!({"id": row, "button": "right"}));
         d.frames(3);
         d.click("project.itemMenu.convertToMaster");
         assert!(d.app().session.project.item(filmcraft_engine::project::ItemId(sub)).unwrap().as_media().is_some(), "converted");
