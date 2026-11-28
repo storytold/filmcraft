@@ -377,7 +377,8 @@ pub(crate) fn state_of(app: &FilmcraftApp, id: &str) -> (bool, Option<bool>) {
     let enabled = match id {
         // the one source the Text panel's action, the menu and the control channel read (R-q286)
         "transcript.generate" => crate::panels::text::transcript::filmcraft_speech_available(app),
-        "lumetri.exportCube" => graded_clip(app).is_some(),
+        // the clip the Color Grading panel shows, with its grade on: what Export .cube… exports
+        "lumetri.exportCube" => crate::panels::lumetri::graded_clip(app).is_some(),
         "file.clearRecent" => !app.session.prefs.general.recent_projects.is_empty(),
         _ if id.starts_with("view.") => crate::panels::monitor_view::enabled(app, id),
         _ if filmcraft_engine::find_command(id).is_some() => app.session.is_enabled(id),
@@ -1125,12 +1126,6 @@ fn paste_clipboard_media(
 /// allocating it rather than only checking for integer overflow.
 const MAX_CLIPBOARD_IMAGE_BYTES: usize = 128 * 1024 * 1024;
 
-// PLAN: assumed `lumetri::graded_clip(app) -> Option<ClipId>` (effects-w14); no contract row or sheet names it
-/// A selected clip with an enabled Color Grading, which Export .cube… exports.
-fn graded_clip(app: &FilmcraftApp) -> Option<filmcraft_project::ClipId> {
-    let seq = app.session.active_sequence()?;
-    app.session.state.selection.iter().copied().find(|c| seq.find_item(*c).is_some_and(|(_, it)| it.effects.iter().any(|e| e.enabled && e.effect == "lumetri")))
-}
 
 /// Explicit navigation reveals the playhead even when its time has not changed (#1188), in the
 /// lane width the Timeline showed last frame.
