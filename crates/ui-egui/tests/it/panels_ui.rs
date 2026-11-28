@@ -256,14 +256,14 @@ fn metadata_panel_edits_a_field_with_undo() {
     d.frames(3);
     assert_eq!(d.app().session.project.item(item).unwrap().metadata.get("Scene").map(String::as_str), Some("42A"));
     assert_eq!(d.app().session.history.undo.len(), undo0 + 1);
-    assert_eq!(d.label("metadata.field.Scene"), "42A");
+    assert_eq!(d.value("metadata.field.Scene"), "42A");
     d.exec("edit.undo", json!({}));
     d.frames(2);
     assert!(!d.app().session.project.item(item).unwrap().metadata.contains_key("Scene"));
     // the same edit from an agent
     d.exec("metadata.set", json!({"item": item.0, "field": "Tape Name", "value": "A001"}));
     d.frames(2);
-    assert_eq!(d.label("metadata.field.TapeName"), "A001");
+    assert_eq!(d.value("metadata.field.TapeName"), "A001");
 }
 
 /// #620: notes typed into Project Notes land in the project; one typing session is one undo step.
