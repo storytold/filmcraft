@@ -750,7 +750,9 @@ fn media_browser_navigation_import_and_columns() {
     assert!(d.has("mediaBrowser.tree.recent"));
     // select two files and Import from the panel menu
     d.click("mediaBrowser.entry.a-interview.wav");
-    d.ok("ui.click", json!({"id": "mediaBrowser.entry.b-roll.wav", "command": true}));
+    // a click with modifiers goes to a point: the entry's middle
+    let r = d.rect("mediaBrowser.entry.b-roll.wav");
+    d.ok("ui.click", json!({"x": r[0] + r[2] / 2.0, "y": r[1] + r[3] / 2.0, "command": true}));
     d.frames(2);
     assert_eq!(d.app().session.browser.selection.len(), 2);
     assert!(d.label("mediaBrowser.count").starts_with("2 of 2"));

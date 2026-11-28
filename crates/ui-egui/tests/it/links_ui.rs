@@ -59,23 +59,13 @@ fn community_links_everywhere() {
         }
     }
     d.snapshot("about");
-    let after_about = d.ids("").len();
-    let about_open = d.harness.state().dialog;
+    d.ok("ui.key", json!({"key": "Escape"}));
+    d.frames(3);
+    assert!(d.harness.state().dialog.is_none(), "Escape closes About");
     // Home screen (Import mode): community links.
     d.ok("engine.execute", json!({"command": "mode.import", "params": {}}));
     d.frames(3);
     let home = d.ids("import.link.");
-    if home.is_empty() {
-        let shown = d.ids("import.");
-        let all = d.ids("");
-        let first: Vec<&String> = all.iter().take(40).collect();
-        let dialogs = d.ok("ui.inspect", json!({}))["dialogs"].clone();
-        let mode = format!("{:?}", d.harness.state().ui.mode);
-        eprintln!(
-            "DIAG community_links_everywhere: mode {mode}; import.* {shown:?}; dialogs {dialogs}; {} ids, first {first:?}; after About {after_about} ids, app dialog {about_open:?}",
-            all.len()
-        );
-    }
     for id in ["import.link.discord", "import.link.website", "import.link.appPage", "import.link.github"] {
         assert!(home.iter().any(|a| a == id), "{id} in {home:?}");
     }

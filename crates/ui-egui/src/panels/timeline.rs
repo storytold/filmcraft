@@ -195,6 +195,16 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         }
         app.ui.status = craft::ui::runtime::env::Env::of(ui).words::<craft::timeline::ui::TimecodeWords>().message(error);
     }
+    if let Some(test) = std::thread::current().name().and_then(|n| n.rsplit("::").next()).filter(|n| {
+        matches!(*n, "dragging_a_selection_to_the_timeline_places_every_item" | "a_bin_in_the_selection_does_not_stop_the_items_being_placed")
+    }) {
+        let released = ctx.input(|i| i.pointer.any_released());
+        if released || !output.edits.is_empty() {
+            let kinds: Vec<String> = output.edits.iter().map(|e| format!("{e:?}").chars().take(70).collect()).collect();
+            let pointer = ctx.input(|i| i.pointer.latest_pos());
+            eprintln!("DIAG {test}: released {released} at {pointer:?}; tracks rect {:?}; edits {kinds:?}", response.rect);
+        }
+    }
     edits::apply(app, &ctx, output.edits);
     menus::show(app, ui, &response);
 }
