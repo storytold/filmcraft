@@ -368,6 +368,9 @@ fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: TrackI
     };
     if levels.is_empty() {
         levels = vec![ChannelLevel { level: -90.0, peak: -90.0 }; filmcraft_render::mixer::width_of(tr.channels)];
+    } else if master {
+        // the Mix meter follows the Mix's channel layout, whatever width the last playback fed
+        levels.resize(filmcraft_render::mixer::width_of(tr.channels), ChannelLevel { level: -90.0, peak: -90.0 });
     }
     let state = RefCell::new((app, cx));
     ChannelStrip::new(label, if master { String::new() } else { tr.name.clone() })
@@ -459,16 +462,6 @@ fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: TrackI
         .fader_meter(fader_meter(
             |ui| {
                 let output = fader("Volume", vol, format!("{key}.fader")).show(ui);
-                if !output.events.is_empty() || (key == "mixer.A1" && ui.input(|i| i.pointer.any_down())) {
-                    eprintln!(
-                        "DIAG track_mixer_controls_by_id_and_by_drag: {key} fader events {} rect {:?} pointer {:?} hovered {} dragged {}",
-                        output.events.len(),
-                        output.response.rect,
-                        ui.input(|i| i.pointer.interact_pos()),
-                        output.response.hovered(),
-                        output.response.dragged()
-                    );
-                }
                 for event in &output.events {
                     let mut state = state.borrow_mut();
                     let (_, cx) = &mut *state;
@@ -476,7 +469,7 @@ fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: TrackI
                 }
             },
             |ui| {
-                if master {
+                if master && levels.len() > 2 {
                     eprintln!(
                         "DIAG surround_panner_puck_and_six_channel_meters: master meter {key}.meter levels {} avail {:?}",
                         levels.len(),
