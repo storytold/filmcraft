@@ -261,10 +261,17 @@ struct Pressed {
 }
 
 impl SelectionTool {
-    fn pressed(&self, v: &LayerView) -> Pressed {
+    fn pressed(&self, v: &LayerView, shift: bool) -> Pressed {
         let selected = self.scene.is_selected(v);
-        let group: Vec<&LayerView> =
-            if selected { self.scene.layers.iter().filter(|x| x.clip == v.clip && self.scene.selected.contains(&x.layer)).collect() } else { vec![v] };
+        let mut group: Vec<&LayerView> = if selected || (shift && Some(v.clip) == self.scene.clip) {
+            self.scene.layers.iter().filter(|x| x.clip == v.clip && self.scene.selected.contains(&x.layer)).collect()
+        } else {
+            Vec::new()
+        };
+        // a Shift press on an unselected layer adds it to the selection a drag moves (#2186)
+        if !selected {
+            group.push(v);
+        }
         let quads: Vec<[Point; 4]> = group.iter().map(|x| x.quad().map(point)).collect();
         let bounds = quads.iter().flatten().fold(None, |r: Option<DocRect>, p| Some(r.map_or(DocRect::from_points(*p, *p), |r| r.union_pt(*p))));
         Pressed {
@@ -285,7 +292,7 @@ impl CanvasTool for SelectionTool {
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         let Some(space) = cx.space() else { return ToolAction::Ignored };
         let at = space.view.to_doc(pointer.pos);
-        let layer = self.scene.at(at, cx, false).map(|v| self.pressed(v));
+        let layer = self.scene.at(at, cx, false).map(|v| self.pressed(v, pointer.mods.shift));
         self.press = Some(SelectPress { at, mods: pointer.mods, clicks: pointer.clicks, layer, dragged: false, by: DocVec::ZERO });
         ToolAction::Claimed
     }
