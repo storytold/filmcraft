@@ -23,19 +23,9 @@ use crate::FilmcraftApp;
 use crate::dock::PanelKind;
 
 /// Remember the selection source even when both item inspectors are hidden.
-pub(crate) fn follow_selection(app: &mut FilmcraftApp, ctx: &egui::Context) {
-    // A focus move names the source, as production follows only the focused panel; not while a press is still
-    // down: a press on a tab of the group reports the group's previous panel as focused until the click lands on the tab. Only a move
-    // names it, so a selection changed in a panel that did not take the focus keeps its source.
-    if ctx.input(|i| i.pointer.any_down()) {
-        return;
-    }
-    let focus_id = egui::Id::new("filmcraft-inspector-focus");
-    let last = ctx.data(|d| d.get_temp::<PanelKind>(focus_id));
-    ctx.data_mut(|d| d.insert_temp(focus_id, app.ui.focused));
-    if last == Some(app.ui.focused) {
-        return;
-    }
+pub(crate) fn follow_selection(app: &mut FilmcraftApp, _ctx: &egui::Context) {
+    // The focused Project or Timeline names the source on every pass, as production does; any other focused
+    // panel keeps the last source.
     match app.ui.focused {
         PanelKind::Project | PanelKind::Bin(_) => app.ui.panels.inspector_source = InspectorSource::Project,
         PanelKind::Timeline => app.ui.panels.inspector_source = InspectorSource::Timeline,
