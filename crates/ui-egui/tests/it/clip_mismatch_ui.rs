@@ -155,5 +155,15 @@ fn overwrite_from_the_source_monitor_asks_too() {
     assert_eq!(d.clips(), 0);
     d.ok("ui.click", json!({"label": "Change Sequence Settings"}));
     d.frames(3);
-    assert_eq!((d.settings(), d.clips()), (CLIP, 2));
+    let got = (d.settings(), d.clips());
+    if got != (CLIP, 2) {
+        let open = d.dialog();
+        let status = d.app().ui.status.clone();
+        let source = d.app().session.state.source_item;
+        let tracks: Vec<(String, usize)> = d.app().session.active_sequence().unwrap().all_tracks().map(|t| (t.name.clone(), t.items.len())).collect();
+        eprintln!(
+            "DIAG overwrite_from_the_source_monitor_asks_too: got {got:?} dialog open {open} status {status:?} source {source:?} movie {movie} tracks {tracks:?}"
+        );
+    }
+    assert_eq!(got, (CLIP, 2));
 }

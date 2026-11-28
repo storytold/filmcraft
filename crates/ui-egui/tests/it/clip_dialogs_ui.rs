@@ -175,16 +175,7 @@ fn command_forms_open_from_their_menu_and_send_the_cleaned_command() {
                 d.frames(3);
                 assert!(!d.dialog_open(key));
                 assert_eq!(d.v1(0).speed, source.speed);
-                let clicked = d.call("ui.click", json!({"id": format!("timeline.clip.{}", source.id.0), "button": "right"}));
-                if clicked["ok"] != json!(true) {
-                    let dialogs = d.call("ui.inspect", json!({}));
-                    let seen = d.call("ui.elements", json!({"prefix": format!("timeline.clip.{}", source.id.0)}));
-                    eprintln!(
-                        "DIAG command_forms_open_from_their_menu_and_send_the_cleaned_command: second right-click refused; dialogs {} clip {}",
-                        dialogs["result"]["dialogs"], seen["result"]
-                    );
-                }
-                assert_eq!(clicked["ok"], json!(true), "right-click on the clip after Cancel: {clicked}");
+                d.ok("ui.click", json!({"id": format!("timeline.clip.{}", source.id.0), "button": "right"}));
                 d.frames(3);
                 d.click(menu);
                 assert!(d.dialog_open(key));
@@ -459,14 +450,28 @@ fn subclip_in_the_source_monitor_and_project_menu() {
             d.ok("ui.scroll", json!({"x": p[0] + p[2] / 2.0, "y": p[1] + p[3] / 2.0, "dy": -40.0}));
             d.frames(2);
         }
-        d.ok("ui.click", json!({"id": row, "button": "right"}));
+        let right_click = |d: &mut Driver, when: &str| {
+            let clicked = d.call("ui.click", json!({"id": row, "button": "right"}));
+            if clicked["ok"] != json!(true) {
+                let seen = d.call("ui.elements", json!({"prefix": row.clone()}));
+                let dialogs = d.call("ui.inspect", json!({}));
+                eprintln!(
+                    "DIAG subclip_in_the_source_monitor_and_project_menu: {when} right-click refused; row {} dialogs {}",
+                    seen["result"], dialogs["result"]["dialogs"]
+                );
+            }
+            assert_eq!(clicked["ok"], json!(true), "{when} right-click on {row}: {clicked}");
+        };
+        right_click(&mut d, "first");
         d.frames(3);
         assert!(d.has("project.itemMenu.editSubclip") && d.has("project.itemMenu.convertToMaster"));
         d.click("project.itemMenu.editSubclip");
         let dialogs = d.ok("ui.inspect", json!({}));
         assert!(dialogs["dialogs"].as_array().unwrap().iter().any(|dialog| dialog["key"] == "editSubclip"));
         d.ok("ui.dialog.cancel", json!({"dialog": "top"}));
-        d.ok("ui.click", json!({"id": row, "button": "right"}));
+        // the frames after Cancel draw the panel without the dialog over it, as a click on Cancel settles
+        d.frames(3);
+        right_click(&mut d, "second");
         d.frames(3);
         d.click("project.itemMenu.convertToMaster");
         assert!(d.app().session.project.item(filmcraft_engine::project::ItemId(sub)).unwrap().as_media().is_some(), "converted");
