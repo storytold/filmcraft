@@ -140,6 +140,10 @@ fn marker_csv_menu_exports_sequence_review_notes() {
     let entry = menu.as_array().unwrap().iter().find(|i| i["id"] == "markers.exportCsv").unwrap();
     assert_eq!(entry["path"], json!(["Markers"]));
     assert_eq!(entry["enabled"], true);
+    {
+        let ids: Vec<String> = d.ok("ui.elements", json!({"prefix":"menu."})).as_array().unwrap().iter().map(|e| e["id"].to_string()).take(40).collect();
+        eprintln!("DIAG marker_csv_menu_exports_sequence_review_notes: menu. elements {ids:?}");
+    }
     d.ok("ui.click", json!({"id":"menu.Markers"}));
     d.frames(3);
     let elements = d.ok("ui.elements", json!({"prefix":"menu.markers.exportCsv"}));
