@@ -437,13 +437,23 @@ fn line(app: &mut FilmcraftApp, owner: LineOwner, event: &EditEvent<ValueLineEdi
                 .map(|(_, it)| crate::panels::timeline_volume::keys_at(it, &[*a, *b]));
             app.line_grabs.insert(*id, (db(*position), keys.unwrap_or_default()));
         }
+        // a dragged key: the media time it sits at now, which each update moves on from
+        (LineOwner::Clip(clip), EditEvent::Begin { id, before: craft::behavior::Mixed::Same(ValueLineEdit::MoveKey { from, position, .. }), .. }) => {
+            let keys = app
+                .session
+                .active_sequence()
+                .and_then(|seq| seq.find_item(ClipId(clip.0)))
+                .map(|(_, it)| crate::panels::timeline_volume::keys_at(it, &[*from]));
+            app.line_grabs.insert(*id, (db(*position), keys.unwrap_or_default()));
+        }
         (_, EditEvent::Commit { id, .. } | EditEvent::Cancel { id, .. }) => {
             app.line_grabs.remove(id);
         }
         _ => {}
     }
-    // Begin and Cancel carry no value: they only open and revert the undo mark
-    let Some(edit) = event.value() else {
+    // Begin, Commit and Cancel run no command: they only open, forget and revert the undo mark
+    let edit = event.value().filter(|_| matches!(event, EditEvent::Update { .. } | EditEvent::Set { .. }));
+    let Some(edit) = edit else {
         crate::value_edit::track(app, event);
         return;
     };
@@ -463,6 +473,34 @@ fn line(app: &mut FilmcraftApp, owner: LineOwner, event: &EditEvent<ValueLineEdi
         }
         return;
     }
+    // The engine names a clip's keyframe by its media time: the key the line shows at `from` (or `at`).
+    if let LineOwner::Clip(clip) = owner
+        && let ValueLineEdit::MoveKey { from: shown, .. } | ValueLineEdit::DeleteKey { at: shown, .. } = edit
+    {
+        let Some((_, it)) = app.session.active_sequence().and_then(|seq| seq.find_item(ClipId(clip.0))) else { return };
+        let grabbed = event.id().and_then(|id| app.line_grabs.get(&id)).and_then(|(_, keys)| keys.first().copied());
+        let Some((now, _)) = grabbed.or_else(|| crate::panels::timeline_volume::keys_at(it, &[*shown]).first().copied()) else { return };
+        let base = json!({"clip": clip.0, "effect": "volume", "param": "level", "mediaTime": now.0});
+        let (command, params, moved) = match edit {
+            ValueLineEdit::MoveKey { to, position, .. } => {
+                let to = it.moving_source_time_at(*to);
+                ("effects.moveKeyframe", with(base, json!({"to": to.0, "value": db(*position)})), Some((to, db(*position))))
+            }
+            _ => ("effects.deleteKeyframe", base, None),
+        };
+        let key = gesture(format!("line:clip:{}", clip.0));
+        match crate::value_edit::run(app, event, command, params, &key) {
+            Ok(_) => {
+                if let (Some(id), Some(moved)) = (event.id(), moved)
+                    && let Some((_, keys)) = app.line_grabs.get_mut(&id)
+                {
+                    *keys = vec![moved];
+                }
+            }
+            Err(error) => app.ui.status = error,
+        }
+        return;
+    }
     let Some(seq) = app.session.active_sequence() else { return };
     let (command, params, key) = match owner {
         LineOwner::Clip(clip) => {
@@ -470,11 +508,7 @@ fn line(app: &mut FilmcraftApp, owner: LineOwner, event: &EditEvent<ValueLineEdi
             let key = format!("line:clip:{}", clip.0);
             match edit {
                 ValueLineEdit::Level { between: None, position, .. } => ("effects.setParam", with(base, json!({"value": db(*position)})), key),
-                ValueLineEdit::MoveKey { from, to, position, .. } => {
-                    ("effects.moveKeyframe", with(base, json!({"time": from.0, "to": to.0, "value": db(*position)})), key)
-                }
                 ValueLineEdit::AddKey { at, position, .. } => ("effects.addKeyframe", with(base, json!({"time": at.0, "value": db(*position)})), key),
-                ValueLineEdit::DeleteKey { at, .. } => ("effects.deleteKeyframe", with(base, json!({"time": at.0})), key),
                 _ => return,
             }
         }
