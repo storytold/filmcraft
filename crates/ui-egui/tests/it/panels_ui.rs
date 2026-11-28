@@ -1019,5 +1019,9 @@ fn restore_program_monitor_rebuilds_each_workspace_startup_slot() {
         );
         d.ok("ui.menu.invoke", json!({"id": "view.restoreProgramMonitor"}));
         assert_eq!(d.app().ui.dock, startup, "{name}: a moved preview returns to its startup frame");
+        d.frames(3);
+        assert_eq!(d.app().ui.dock, startup, "{name}: the restored layout stays after the next frames");
+        let focused = d.app().ui.focused;
+        assert!(filmcraft_ui_egui::dock::LayoutExt::visible_panels(&d.app().ui.dock).contains(&focused), "{name}: the focused {focused:?} is on show");
     }
 }

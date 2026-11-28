@@ -414,7 +414,11 @@ pub(crate) fn restore_program_monitor(app: &mut FilmcraftApp, ctx: &egui::Contex
             app.apply_dock(Action::open_at(panel, anchor, placement))?;
         }
         app.apply_dock(Action::activate(front))?;
-        app.ui.focused = panel;
+        // The startup layout shows the group's front tab, so the focus may not stay on the preview's
+        // tab behind it, where a dock pass would bring it forward and change the layout.
+        if app.ui.focused == panel {
+            app.ui.focused = front;
+        }
         ctx.request_repaint();
         return Ok(json!({"restored": "Program", "docked": true}));
     }
