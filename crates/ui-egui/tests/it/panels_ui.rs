@@ -42,6 +42,12 @@ impl Driver {
         v.as_array().unwrap().iter().find(|e| e["id"] == json!(id)).and_then(|e| e["label"].as_str().map(str::to_string)).unwrap_or_default()
     }
 
+    /// The value a field shows (its whole text), where `label` is its accessible name.
+    fn value(&mut self, id: &str) -> String {
+        let v = self.ok("ui.elements", json!({"prefix": id}));
+        v.as_array().unwrap().iter().find(|e| e["id"] == json!(id)).and_then(|e| e["value"].as_str().map(str::to_string)).unwrap_or_default()
+    }
+
     fn ui_panels(&mut self) -> Value {
         self.ok("ui.inspect", json!({}))["ui"]["panels"].clone()
     }
@@ -275,18 +281,14 @@ fn project_notes_panel_types_into_the_project_with_undo() {
     d.frames(3);
     assert_eq!(d.app().session.project.notes, "Fix logo\nat 1:02");
     assert_eq!(d.app().session.history.undo.len(), undo0 + 1);
-    assert_eq!(d.label("notes.text"), "Fix logo\nat 1:02");
+    assert_eq!(d.value("notes.text"), "Fix logo\nat 1:02");
     d.exec("edit.undo", json!({}));
     d.frames(2);
-    let notes_now = d.app().session.project.notes.clone();
-    let undo_now = d.app().session.history.undo.len();
-    let redo_now = d.app().session.history.redo.len();
-    eprintln!("DIAG project_notes_panel_types_into_the_project_with_undo: after undo notes={notes_now:?} undo_len={undo_now} redo_len={redo_now}");
     assert_eq!(d.app().session.project.notes, "");
     // an agent writes them, the panel shows them
     d.exec("project.setNotes", json!({"text": "From the script"}));
     d.frames(2);
-    assert_eq!(d.label("notes.text"), "From the script");
+    assert_eq!(d.value("notes.text"), "From the script");
 }
 
 #[test]
