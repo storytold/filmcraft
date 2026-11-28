@@ -319,16 +319,6 @@ impl CanvasTool for SelectionTool {
 
     fn release(&mut self, _pointer: &ToolPointer, _cx: &mut ToolContext<'_>) {
         let Some(press) = self.press.take() else { return };
-        if std::thread::current().name().is_some_and(|n| n.ends_with("shift_click_selects_several_layers_and_a_drag_moves_them_together")) {
-            eprintln!(
-                "DIAG shift_click_selects_several_layers_and_a_drag_moves_them_together: release at {:?} dragged {} by {:?} on layer {:?} of {:?}",
-                press.at,
-                press.dragged,
-                press.by,
-                press.layer.as_ref().map(|l| l.layer),
-                press.layer.as_ref().map(|l| l.layers.clone())
-            );
-        }
         if press.dragged {
             if let Some(layer) = press.layer
                 && press.by != DocVec::ZERO
