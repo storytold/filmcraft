@@ -47,6 +47,7 @@ pub mod settings;
 pub mod shortcuts_dialog;
 pub mod slip_monitor;
 pub mod text;
+pub mod time_display;
 pub mod timecode;
 pub mod timeline;
 pub mod timeline_automation;

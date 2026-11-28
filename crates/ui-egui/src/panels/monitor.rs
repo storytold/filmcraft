@@ -472,7 +472,8 @@ fn controls_row(
     let tc = format_time(time, rate, drop_frame, time_display, 48000);
     let tc_rect = Rect::from_min_size(row1.min, vec2(110.0, row1.height()));
     let min = if which == Which::Program { Tick::ZERO } else { origin };
-    match crate::widgets::timecode_field(ui, egui::Id::unique((prefix, "timecode")), tc_rect, &tc, time, min, rate, drop_frame, time_display, t.timecode) {
+    let tc_id = egui::Id::unique((prefix, "timecode"));
+    match crate::widgets::timecode_field(ui, tc_id, tc_rect, &tc, time, min, rate, drop_frame, time_display, t.timecode) {
         Some(Ok(to)) => {
             let cmd = if which == Which::Program { "playhead.set" } else { "source.setPlayhead" };
             if let Err(e) = app.session.execute(cmd, json!({"time": to.0})) {
@@ -483,6 +484,7 @@ fn controls_row(
         None => {}
     }
     app.auto.add(&format!("{prefix}.timecode"), tc_rect, &tc);
+    crate::panels::time_display::readout_menu(app, ui, tc_id, &format!("{prefix}.timecode"));
     ui.painter().text(pos2(row1.max.x, row1.center().y), Align2::RIGHT_CENTER, dur_tc, Tokens::timecode(), t.text_dim);
     // At compact widths, timecodes and view settings need separate rows.
     let settings_y = row1.min.y + if stacked_controls { 26.0 } else { 0.0 };

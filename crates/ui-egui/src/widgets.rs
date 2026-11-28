@@ -280,6 +280,7 @@ fn hot_number_drag_multiplier(ui: &Ui) -> f64 {
 /// A large blue timecode readout (monitors/timeline) that moves its playhead: drag horizontally to
 /// scrub (1 frame per point, Shift ×10), click to type a time (Enter or clicking away commits,
 /// Escape cancels). Returns the time to go to (never before `min`), or why a typed time is invalid.
+/// A Ctrl/Cmd-click is left to the caller, which reads it from the response of `id`.
 #[allow(clippy::too_many_arguments)]
 pub fn timecode_field(
     ui: &mut Ui,
@@ -363,7 +364,7 @@ pub fn timecode_field(
     {
         ui.ctx().send_viewport_cmd(egui::ViewportCommand::CursorPosition(origin));
     }
-    if resp.clicked() {
+    if resp.clicked() && !crate::panels::project_views::click_modifiers(ui).command {
         // the field asks for focus itself next frame: asking now, before it exists, leaves the
         // accessibility tree focused on a node it does not have
         ui.data_mut(|d| {
