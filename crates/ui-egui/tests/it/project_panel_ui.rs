@@ -306,6 +306,16 @@ fn keyed_dialog(d: &mut Driver, key: &str) -> String {
     found.map(str::to_owned).unwrap_or_else(|| panic!("no open dialog keyed {key}: {dialogs}"))
 }
 
+/// Press the check box of the Metadata Display field row `row`: the table's first column, a square as tall as the
+/// row at its leading edge (a press on the row's name selects the row, it does not check it). Returns the row rect.
+fn press_field_check(d: &mut Driver, row: &str) -> [f32; 4] {
+    let r = d.rect(row);
+    let (x, y) = (r[0] + r[3] / 2.0, r[1] + r[3] / 2.0);
+    d.ok("ui.click", json!({"x": x, "y": y}));
+    d.frames(2);
+    r
+}
+
 #[test]
 fn metadata_display_dialog_and_view_presets() {
     let mut d = project_driver();
@@ -337,17 +347,22 @@ fn metadata_display_dialog_and_view_presets() {
     d.click("panel.menu.Project.metadataDisplay");
     d.frames(4);
     assert!(d.ok("ui.inspect", json!({}))["dialogs"].as_array().is_some_and(|dialogs| !dialogs.is_empty()));
-    d.click("projectDialog.field.Label");
+    let label_row = press_field_check(&mut d, "projectDialog.field.Label");
+    {
+        let dialogs = d.ok("ui.inspect", json!({}))["dialogs"].clone();
+        let shown = d.has("projectDialog.up.Label");
+        eprintln!("DIAG metadata_display_dialog_and_view_presets: Label row {label_row:?} up.Label shown {shown}; dialogs {dialogs}");
+    }
     // fields further down: narrow the list with the search box
     d.click("projectDialog.filter");
     d.ok("ui.type", json!({"text": "usage"}));
     d.frames(2);
-    d.click("projectDialog.field.Video Usage");
+    press_field_check(&mut d, "projectDialog.field.Video Usage");
     d.click("projectDialog.filter");
     d.key("Cmd+A");
     d.ok("ui.type", json!({"text": "tape"}));
     d.frames(2);
-    d.click("projectDialog.field.Tape Name");
+    press_field_check(&mut d, "projectDialog.field.Tape Name");
     d.click("projectDialog.filter");
     d.key("Cmd+A");
     d.ok("ui.type", json!({"text": "Review Tag"}));
@@ -482,11 +497,6 @@ fn select_all_takes_only_the_shown_bin() {
         .expect("bin panel");
     d.click(&format!("projectBin.{panel}.item.{}", items[0]));
     d.key("Cmd+A");
-    if sorted(&d.app().session.state.project_selection) != footage {
-        let focused = d.app().ui.focused;
-        let status = d.app().ui.status.clone();
-        eprintln!("DIAG select_all_takes_only_the_shown_bin: bin panel {panel} focused {focused:?} status {status:?}");
-    }
     assert_eq!(sorted(&d.app().session.state.project_selection), footage);
 }
 
@@ -769,12 +779,6 @@ fn media_browser_navigation_import_and_columns() {
     d.click("mediaBrowser.entry.b-roll.wav");
     d.ok("ui.set", json!({"focused": "MediaBrowser"}));
     d.key("Shift+O");
-    if d.app().session.state.source_item.is_none() {
-        let focused = d.app().ui.focused;
-        let status = d.app().ui.status.clone();
-        let selection = d.app().session.browser.selection.clone();
-        eprintln!("DIAG media_browser_navigation_import_and_columns: after Shift+O focused {focused:?} status {status:?} selection {selection:?}");
-    }
     assert!(d.app().session.state.source_item.is_some());
     assert_eq!(d.app().session.project.items.len(), 2);
     // opening a clip in Source shows Source, so the Media Browser is no longer maximized (#3669)

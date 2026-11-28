@@ -63,7 +63,6 @@ impl FilmcraftApp {
                 *n,
                 "ctrl_plus_does_what_ctrl_equals_does_and_the_interface_zoom_can_be_reset"
                     | "opening_a_clip_in_source_focuses_it_so_space_plays_it"
-                    | "media_browser_navigation_import_and_columns"
             )
         }) {
             eprintln!("DIAG {name}: fired {id} focused {:?}", self.ui.focused);
