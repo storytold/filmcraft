@@ -66,6 +66,12 @@ impl FilmcraftApp {
         if std::thread::current().name().is_some_and(|n| n.ends_with("paste_image_event_writes_straight_alpha_rgba")) {
             eprintln!("DIAG paste_image_event_writes_straight_alpha_rgba: run_fired {id} source={:?} phase={:?}", fired.source, fired.phase);
         }
+        if std::thread::current().name().is_some_and(|n| n.ends_with("select_all_in_effect_controls_selects_its_keyframes_not_the_clips")) {
+            eprintln!(
+                "DIAG select_all_in_effect_controls_selects_its_keyframes_not_the_clips: fired {id} source {:?} phase {:?} focused {:?}",
+                fired.source, fired.phase, self.ui.focused
+            );
+        }
         let pasted = fired.pasted.take();
         if id.starts_with("edit.paste") {
             for test in ["paste_image_event_writes_straight_alpha_rgba"] {

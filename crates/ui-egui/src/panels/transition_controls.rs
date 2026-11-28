@@ -68,15 +68,6 @@ pub fn effect_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: Transition
     let requested = if app.ui.effect_controls_split > 0.0 { app.ui.effect_controls_split } else { width * 0.58 };
     let list_width = super::effect_controls::list_width(requested, width);
     let room = (width - gap).max(1.0);
-    thread_local!(static DIAG_SHOWN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
-    if DIAG_SHOWN.with(|n| {
-        n.set(n.get() + 1);
-        n.get() == 12
-    }) {
-        let thread = std::thread::current();
-        let test = thread.name().unwrap_or("?").rsplit("::").next().unwrap_or("?").to_owned();
-        eprintln!("DIAG {test}: transition controls max {rect:?} clip {:?} list {list_width} room {room}", ui.clip_rect());
-    }
     if width < MIN_LIST_W + MIN_LANE_W + gap || width - gap - list_width < MIN_LANE_W / 2.0 || rect.height() < RULER_H + 3.0 * BAR_H {
         settings(app, ui, id);
         return;
