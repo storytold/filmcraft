@@ -746,6 +746,14 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             }
             actions.append(&mut cx.actions);
             for (event, command, params) in cx.edits {
+                // A style button pressed on the selected characters leaves the text session going:
+                // the text editor takes the keyboard back, so the selection keeps extending.
+                if command == "graphics.setCharStyle"
+                    && let Some(edit) = app.ui.gfx_edit.as_mut()
+                {
+                    edit.focus = true;
+                    edit.focus_passes = 0;
+                }
                 if let Err(error) = crate::value_edit::run(app, &event, &command, params, &format!("graphics:{}:{}", clip.0, l)) {
                     app.ui.status = error;
                 }
