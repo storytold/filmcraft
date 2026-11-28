@@ -74,7 +74,7 @@ fn parametric_eq_editor_from_effect_controls() {
     d.click("effectControls.effect.parametric_eq.edit");
     d.frames(3);
     let ids = d.ids("fxEditor.parametric_eq.");
-    for id in ["plot", "plot.hp", "plot.low", "plot.mid", "plot.lp", "toggle.hp_on", "param.master_gain", "close"] {
+    for id in ["plot", "node.hp", "node.low", "node.mid", "node.lp", "toggle.hp_on", "param.master_gain", "close"] {
         assert!(ids.iter().any(|i| *i == format!("fxEditor.parametric_eq.{id}")), "{id} missing from {ids:?}");
     }
     // band toggle by id
@@ -82,7 +82,7 @@ fn parametric_eq_editor_from_effect_controls() {
     assert!(truthy(&d.clip_param(clip, "parametric_eq", "hp_on")));
     // dragging band 3 up boosts it — one undo step for the whole drag
     let undo0 = d.undo_len();
-    d.drag("fxEditor.parametric_eq.plot.mid", 0.0, -60.0, 6);
+    d.drag("fxEditor.parametric_eq.node.mid", 0.0, -60.0, 6);
     let g = num(&d.clip_param(clip, "parametric_eq", "mid_gain"));
     assert!(g > 3.0, "mid gain after drag: {g}");
     assert_eq!(d.undo_len(), undo0 + 1, "frequency and gain share one gesture");

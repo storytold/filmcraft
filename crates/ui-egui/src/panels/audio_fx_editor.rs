@@ -8,7 +8,7 @@
 //! `AudioEffect::response_db` / `transfer_db`), so what is drawn is what is heard. Gestures
 //! update the engine while held and commit as one undo step.
 //!
-//! Automation ids (`<fx>` = effect id): `fxEditor.<fx>.plot`, `fxEditor.<fx>.plot.<band>` (EQ
+//! Automation ids (`<fx>` = effect id): `fxEditor.<fx>.plot`, `fxEditor.<fx>.node.<band>` (EQ
 //! nodes: hp, low, b1, b2, mid, b4, b5, high, lp), `fxEditor.<fx>.toggle.<param>` (on/off,
 //! solo, bypass…), `fxEditor.<fx>.param.<param>` (sliders), `fxEditor.<fx>.xo.thumb.0…2` (crossover
 //! handles), `fxEditor.<fx>.reset`, `fxEditor.<fx>.close`.
@@ -379,7 +379,9 @@ fn hosted_parametric(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) 
             .map(|(label, band, gain)| {
                 let frequency = value(&format!("{band}_freq"));
                 let level = if *gain { value(&format!("{band}_gain")) } else { 0.0 };
-                let node = PlotNode::new(*band, *label, Bind::given(Mixed::each([frequency, level]))).on(value(&format!("{band}_on")) >= 0.5);
+                let node = PlotNode::new(*band, *label, Bind::given(Mixed::each([frequency, level])))
+                    .automation_key(format!("{prefix}.node.{band}"))
+                    .on(value(&format!("{band}_on")) >= 0.5);
                 if *gain { node } else { node.fixed_y() }
             })
             .collect();

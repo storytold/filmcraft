@@ -80,12 +80,10 @@ impl StackDialog for EditColumnsDialog {
             let specs = vec![ColumnSpec::toggle(SHOW, tl!("Show"), ToggleColumn::sweepable()), ColumnSpec::new(NAME, tl!("Column"), ColumnWidth::fill(1.0))];
             let table = Table::<usize>::new(tl!("Columns"), specs).select(SelectMode::Single).header(false).show_items(ui, &source, &mut |_, cx| {
                 let name = filmcraft_engine::media_browser::ALL_COLUMNS[cx.at];
-                let row = ListRow::new(crate::i18n::t(name)).cells(cx.cells()).toggle(ToggleCell::check(
-                    SHOW,
-                    ToggleState::of(source.toggled(cx.at, &SHOW)),
-                    crate::i18n::t(name),
-                ));
-                let row = row.lead_key(format!("mediaBrowser.columns.{name}"));
+                let row = ListRow::new(crate::i18n::t(name)).cells(cx.cells()).toggle(
+                    ToggleCell::check(SHOW, ToggleState::of(source.toggled(cx.at, &SHOW)), crate::i18n::t(name))
+                        .key(format!("mediaBrowser.columns.{name}")),
+                );
                 match source.position(cx.at) {
                     // Name stays first and has no ordering buttons.
                     Some(at) if at > 0 => chooser::order_parts(
