@@ -61,12 +61,15 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
         (Some((effect, _)), _) => format!("effectControls.{effect}.{pkey}"),
         _ => format!("effectControls.transition.param.{}", pd.id),
     };
+    // An effect parameter's row node carries `key` (its parts compose from it), so a value widget that is one node
+    // takes `<key>.value`, as the Properties panel's do; a transition's settings have no rows.
+    let value_key = if effect.is_some() { format!("{key}.value") } else { key.clone() };
     let label = crate::i18n::t(pd.label).to_owned();
     let text_key = match target {
         ParamTarget::Effect { idx, .. } if effect.as_ref().is_some_and(|(name, _)| name == filmcraft_project::graphic::TEXT_LAYER) => {
             format!("effectControls.text.{idx}.{}", pd.id)
         }
-        _ => key.clone(),
+        _ => value_key.clone(),
     };
     match (&pd.kind, value) {
         (ParamKind::Float { min, max, soft_min, soft_max, unit, decimals }, ParamValue::Float(v)) => {
@@ -76,7 +79,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
                 .scrub_step(((soft_max - soft_min) / 400.0).max(0.01))
                 .unit(*unit)
                 .look(FieldLook::Inline)
-                .automation_key(key)
+                .automation_key(value_key)
                 .show(ui)
                 .edit
                 .events;
@@ -89,7 +92,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
                 .scrub_step(0.5)
                 .unit_kind(UnitKind::Degrees)
                 .look(FieldLook::Inline)
-                .automation_key(key)
+                .automation_key(value_key)
                 .show(ui)
                 .edit
                 .events;
@@ -113,13 +116,13 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
             });
         }
         (ParamKind::Bool, ParamValue::Bool(v)) => {
-            let events = Checkbox::new(Bind::given(*v)).label(label).automation_key(key).show(ui).events;
+            let events = Checkbox::new(Bind::given(*v)).label(label).automation_key(value_key).show(ui).events;
             apply(app, target, pd.id, events.map(|v| json!(v)), json!(v));
         }
         (ParamKind::Choice(options), ParamValue::Choice(v)) => {
             let entries: Vec<_> =
                 options.iter().enumerate().map(|(i, name)| Entry::new(i as u32, crate::i18n::t(name).to_owned()).key(format!("option.{i}"))).collect();
-            let events = Select::new(label, Bind::given(*v), &entries).automation_key(key).show(ui).events;
+            let events = Select::new(label, Bind::given(*v), &entries).automation_key(value_key).show(ui).events;
             apply(app, target, pd.id, events.map(|v| json!(v)), json!(v));
         }
         (ParamKind::Color, ParamValue::Color(c)) => {
@@ -180,7 +183,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
         (ParamKind::Text, ParamValue::Text(current)) if pd.id.ends_with("_lut") => {
             let entries = crate::panels::lumetri::lut_entries(app, pd.id == "input_lut");
             let selected = crate::panels::lumetri::LutPick::Lut(current.clone());
-            let events = Select::new(label, Bind::given(selected), &entries).automation_key(key).show(ui).events;
+            let events = Select::new(label, Bind::given(selected), &entries).automation_key(value_key).show(ui).events;
             for event in events {
                 match event.value() {
                     Some(crate::panels::lumetri::LutPick::Browse) => browse_lut(app, target, pd),
