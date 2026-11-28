@@ -363,6 +363,14 @@ impl FilmcraftApp {
         // control, the keyboard) focuses that group's panel too.
         let key_focus = output.focused;
         let moved = key_focus.filter(|panel| self.dock_key_focus != key_focus && *panel != self.ui.focused);
+        if std::thread::current().name().is_some_and(|n| n.ends_with("opening_a_clip_in_source_focuses_it_so_space_plays_it"))
+            && (output.picked.is_some() || output.pressed.is_some() || moved.is_some() || self.dock_key_focus != key_focus)
+        {
+            eprintln!(
+                "DIAG opening_a_clip_in_source_focuses_it_so_space_plays_it: focused {:?} picked {:?} pressed {:?} moved {moved:?} key_focus {key_focus:?} was {:?}",
+                self.ui.focused, output.picked, output.pressed, self.dock_key_focus
+            );
+        }
         self.dock_key_focus = key_focus;
         if let Some(panel) = output.picked.or(output.pressed).or(moved) {
             self.ui.focused = panel;

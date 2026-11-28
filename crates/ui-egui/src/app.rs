@@ -439,9 +439,10 @@ impl eframe::App for FilmcraftApp {
         if let Some(test) = std::thread::current()
             .name()
             .and_then(|n| n.rsplit("::").next())
-            .filter(|n| matches!(*n, "paste_image_event_writes_straight_alpha_rgba") && diag_before.iter().any(|e| !e.starts_with("ModifiersChanged")))
+            .filter(|n| (*n == "paste_image_event_writes_straight_alpha_rgba" || n.starts_with("paste_in_the_")) && diag_before.iter().any(|e| !e.starts_with("ModifiersChanged")))
         {
-            eprintln!("DIAG {test}: raw events before {diag_before:?} after count {}", raw_input.events.len());
+            let after: Vec<String> = raw_input.events.iter().map(|e| format!("{e:?}").chars().take(60).collect()).collect();
+            eprintln!("DIAG {test}: raw events before {diag_before:?} after {after:?}");
         }
         crate::framework::note_press_suffix(ctx, &raw_input.events);
         crate::framework::note_ctrl_wheels(ctx, &raw_input.events);
