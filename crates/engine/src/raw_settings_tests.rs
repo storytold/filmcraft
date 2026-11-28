@@ -286,6 +286,44 @@ fn settings_are_saved_with_the_project() {
 }
 
 #[test]
+fn saving_current_and_legacy_projects_preserves_raw_settings_and_scripts() {
+    let dir = tmp_dir("raw-script-save");
+    let mut source = demo();
+    let media = import_folder(&mut source, &dir);
+    source.execute("clip.sourceSettings", json!({"items": [media.0], "exposure": 0.5, "temperature": 5000.5, "tint": -10.25, "demosaic": "fast"})).unwrap();
+    let script =
+        source.execute("script.importText", json!({"name": "Camera notes", "text": "Opening shot\nHold on the slate"})).unwrap()["item"].as_u64().unwrap();
+    let raw_params = json!({"item": media.0});
+    let script_params = json!({"item": script});
+    let settings = source.execute("media.rawInfo", raw_params.clone()).unwrap()["settings"].clone();
+    assert_eq!(settings["exposure"], 0.5);
+    let script_before = source.execute("script.inspect", script_params.clone()).unwrap();
+
+    for schema in [18, filmcraft_format::SCHEMA_VERSION] {
+        let path = dir.join(format!("raw-script-v{schema}.fcproj"));
+        source.execute("file.saveCopy", json!({"path": path})).unwrap();
+        if schema < filmcraft_format::SCHEMA_VERSION {
+            // An older schema-18 pin could already write Script items.
+            let mut document: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            document["schema_version"] = json!(schema);
+            std::fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
+        }
+
+        let mut session = Session::default();
+        let opened = session.execute("file.open", json!({"path": path})).unwrap();
+        assert_eq!(opened["schemaVersion"], schema);
+        session.execute("file.save", json!({})).unwrap();
+
+        let mut reopened = Session::default();
+        let opened = reopened.execute("file.open", json!({"path": path})).unwrap();
+        assert_eq!(opened["schemaVersion"], filmcraft_format::SCHEMA_VERSION);
+        assert_eq!(reopened.execute("media.rawInfo", raw_params.clone()).unwrap()["settings"], settings);
+        assert_eq!(reopened.execute("script.inspect", script_params.clone()).unwrap(), script_before);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn hostile_parameters_change_nothing() {
     let dir = tmp_dir("raw-hostile");
     let mut s = demo();
