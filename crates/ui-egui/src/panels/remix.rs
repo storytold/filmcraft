@@ -54,6 +54,9 @@ pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context) -> Result<Value, String
         )
         .values(Bind::bound(fields))
         .footer_note(note.clone())
+        // Enter in the duration field applies the typed duration; only OK remixes (production's dialog has no
+        // default button).
+        .enter_confirms(false)
     });
     command_forms::open(app, ctx, form, Box::new(Owner { clip: v["clip"].as_u64().unwrap_or(0) }))
 }
