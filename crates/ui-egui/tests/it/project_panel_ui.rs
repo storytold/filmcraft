@@ -483,7 +483,9 @@ fn select_all_takes_only_the_shown_bin() {
     d.click(&format!("projectBin.{panel}.item.{}", items[0]));
     d.key("Cmd+A");
     if sorted(&d.app().session.state.project_selection) != footage {
-        eprintln!("DIAG select_all_takes_only_the_shown_bin: bin panel {panel} focused {:?} status {:?}", d.app().ui.focused, d.app().ui.status);
+        let focused = d.app().ui.focused;
+        let status = d.app().ui.status.clone();
+        eprintln!("DIAG select_all_takes_only_the_shown_bin: bin panel {panel} focused {focused:?} status {status:?}");
     }
     assert_eq!(sorted(&d.app().session.state.project_selection), footage);
 }
@@ -768,12 +770,10 @@ fn media_browser_navigation_import_and_columns() {
     d.ok("ui.set", json!({"focused": "MediaBrowser"}));
     d.key("Shift+O");
     if d.app().session.state.source_item.is_none() {
-        eprintln!(
-            "DIAG media_browser_navigation_import_and_columns: after Shift+O focused {:?} status {:?} selection {:?}",
-            d.app().ui.focused,
-            d.app().ui.status,
-            d.app().session.browser.selection
-        );
+        let focused = d.app().ui.focused;
+        let status = d.app().ui.status.clone();
+        let selection = d.app().session.browser.selection.clone();
+        eprintln!("DIAG media_browser_navigation_import_and_columns: after Shift+O focused {focused:?} status {status:?} selection {selection:?}");
     }
     assert!(d.app().session.state.source_item.is_some());
     assert_eq!(d.app().session.project.items.len(), 2);
