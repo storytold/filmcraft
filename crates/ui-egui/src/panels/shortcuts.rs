@@ -54,6 +54,14 @@ pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
     if let Some(keymap) = keymap {
         app.session.shortcuts.preview(&keymap);
     }
+    if !outcomes.is_empty() {
+        eprintln!(
+            "DIAG keyboard_shortcuts_dialog_assigns_live_and_cancel_restores: {} outcomes, addEdit {:?} addEditAllTracks {:?}",
+            outcomes.len(),
+            app.session.shortcuts.primary("sequence.addEdit"),
+            app.session.shortcuts.primary("sequence.addEditAllTracks")
+        );
+    }
     for outcome in outcomes {
         match outcome {
             Outcome::Import { .. } => {
