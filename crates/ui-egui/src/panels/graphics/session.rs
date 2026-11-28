@@ -81,21 +81,6 @@ fn resolve_gfx_edit(session: &Session, ed: &GfxEdit) -> Option<(usize, u64, u64)
 pub(crate) fn reconcile(app: &mut FilmcraftApp) {
     let Some(ed) = app.ui.gfx_edit.clone() else { return };
     let resolved = resolve_gfx_edit(&app.session, &ed);
-    if std::thread::current().name().is_some_and(|n| n.ends_with("identical_layers_with_different_text_keep_the_edit_on_the_started_layer")) {
-        let seq = app.session.active_sequence().and_then(|s| s.find_item(ClipId(ed.clip)).map(|(_, it)| layer_indices(&it.effects).len()));
-        thread_local!(static LAST: std::cell::Cell<(usize, usize, usize)> = const { std::cell::Cell::new((usize::MAX, 0, 0)) });
-        let now = (app.session.history.undo.len(), app.session.history.redo.len(), seq.unwrap_or(0));
-        if LAST.with(|last| last.replace(now)) != now || resolved.map(|r| r.0) != Some(ed.layer) {
-            eprintln!(
-                "DIAG identical_layers_with_different_text_keep_the_edit_on_the_started_layer: reconcile layer {} uid {} -> {:?}; layers in clip {seq:?}; undo depth {} redo {}",
-                ed.layer,
-                ed.uid,
-                resolved.map(|r| (r.0, r.1)),
-                now.0,
-                now.1
-            );
-        }
-    }
     app.ui.gfx_edit = resolved.map(|(layer, uid, fingerprint)| GfxEdit { layer, uid, fingerprint, ..ed });
 }
 
@@ -344,7 +329,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         thread_local!(static N: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
         let name = std::thread::current().name().unwrap_or("?").to_string();
         let short = name.rsplit("::").next().unwrap_or("?");
-        if matches!(short, "type_tool_edit_style_and_move" | "a_click_in_the_edited_text_moves_the_caret") && N.with(|n| n.replace(n.get() + 1)) < 6 {
+        if short == "type_tool_edit_style_and_move" && N.with(|n| n.replace(n.get() + 1)) < 6 {
             eprintln!(
                 "DIAG {short}: text editor pass: asked {asked} editor focus {} ended {} events {} panel_focus {:?} text {:?}",
                 output.response.has_focus(),
@@ -367,9 +352,6 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             _ => "other",
         };
         let same = current_layer_text(&app.session, edit.clip, edit.layer) == Some(host.props.text.as_str());
-        if std::thread::current().name().is_some_and(|n| n.ends_with("identical_layers_with_different_text_keep_the_edit_on_the_started_layer")) {
-            eprintln!("DIAG identical_layers_with_different_text_keep_the_edit_on_the_started_layer: editor event {kind} same-text {same}");
-        }
         // An update or set that leaves the layer's text as it is (the editor re-reporting after an
         // undo) is no edit: it would add a history step and drop the redo steps.
         if same && matches!(kind, "update" | "set") {

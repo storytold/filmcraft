@@ -198,16 +198,18 @@ fn browse(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         .and_then(|n| n.rsplit("::").next())
         .filter(|n| n.starts_with("browse_search_apply") || n.starts_with("drag_template_onto"))
     {
-        thread_local!(static SEEN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
-        if SEEN.with(|n| n.replace(n.get() + 1)) < 4 {
-            eprintln!(
-                "DIAG {name}: browse library {} rows; ui avail {:?} min {:?} cursor {:?}; events {}",
-                library.len(),
-                ui.available_rect_before_wrap(),
-                ui.min_rect(),
-                ui.cursor(),
-                out.events.len()
-            );
+        if !out.events.is_empty() {
+            let kinds: Vec<&str> = out
+                .events
+                .iter()
+                .map(|e| match e {
+                    PresetEvent::Select { .. } => "select",
+                    PresetEvent::Activate { .. } => "activate",
+                    PresetEvent::Selection(_) => "selection",
+                    _ => "other",
+                })
+                .collect();
+            eprintln!("DIAG {name}: browse events {kinds:?}; selected {:?}; drag {}", app.ui.gfx_templates.selected, out.drag.is_some());
         }
     }
     let mut apply = None;

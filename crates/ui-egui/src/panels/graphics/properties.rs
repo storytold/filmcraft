@@ -592,10 +592,10 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                             _ => 0,
                         };
                         let alignments = [
-                            Entry::new(0_u32, tl!("Left Align Text")).icon(IconId::new("align_left")),
-                            Entry::new(1_u32, tl!("Center Align Text")).icon(IconId::new("align_center")),
-                            Entry::new(2_u32, tl!("Right Align Text")).icon(IconId::new("align_right")),
-                            Entry::new(3_u32, tl!("Justify")).icon(IconId::new("align_justify")),
+                            Entry::new(0_u32, tl!("Left Align Text")).icon(IconId::new("align_left")).key("0"),
+                            Entry::new(1_u32, tl!("Center Align Text")).icon(IconId::new("align_center")).key("1"),
+                            Entry::new(2_u32, tl!("Right Align Text")).icon(IconId::new("align_right")).key("2"),
+                            Entry::new(3_u32, tl!("Justify")).icon(IconId::new("align_justify")).key("3"),
                         ];
                         Field::new(tl!("Alignment")).show(ui, |ui, _| {
                             let out = Segmented::new(tl!("Alignment"), Bind::given(align), &alignments)
@@ -617,19 +617,19 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                         let caps = cx.caps();
                         Field::new(tl!("Style")).show(ui, |ui, _| {
                             Row::new().show(ui, |ui, _| {
-                                for (id, glyph, label, on, cap) in [
-                                    ("faux_bold", "text_bold", tl!("Faux Bold"), cx.flag("faux_bold"), 0),
-                                    ("faux_italic", "text_italic", tl!("Faux Italic"), cx.flag("faux_italic"), 0),
-                                    ("caps", "text_all_caps", tl!("All Caps"), caps == 1, 1),
-                                    ("caps", "text_small_caps", tl!("Small Caps"), caps == 2, 2),
-                                    ("underline", "text_underline", tl!("Underline"), cx.flag("underline"), 0),
-                                    ("strikethrough", "text_strikethrough", tl!("Strikethrough"), cx.flag("strikethrough"), 0),
+                                for (id, node, glyph, label, on, cap) in [
+                                    ("faux_bold", "faux_bold", "text_bold", tl!("Faux Bold"), cx.flag("faux_bold"), 0),
+                                    ("faux_italic", "faux_italic", "text_italic", tl!("Faux Italic"), cx.flag("faux_italic"), 0),
+                                    ("caps", "all_caps", "text_all_caps", tl!("All Caps"), caps == 1, 1),
+                                    ("caps", "small_caps", "text_small_caps", tl!("Small Caps"), caps == 2, 2),
+                                    ("underline", "underline", "text_underline", tl!("Underline"), cx.flag("underline"), 0),
+                                    ("strikethrough", "strikethrough", "text_strikethrough", tl!("Strikethrough"), cx.flag("strikethrough"), 0),
                                 ] {
                                     let out = ToggleButton::new(label, Bind::given(on))
                                         .icon(IconSpec::svg(IconId::new(glyph)))
                                         .icon_only()
                                         .size(ControlSize::Sm)
-                                        .automation_key(format!("graphics.prop.{id}"))
+                                        .automation_key(format!("graphics.prop.{node}"))
                                         .show(ui);
                                     for event in out.events {
                                         if cap == 0 {

@@ -156,97 +156,9 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     .sizing(Sizing::Fill)
     .automation_key("effectControls.dropTarget")
     .show(ui, |ui, _| show_body(app, ui, rect, &clips));
-    diag_access_tree(ui.ctx(), shown.output.response.rect);
     if let Some(crate::drag::DragPayload::Effect(effect)) = shown.output.dropped {
         drop_effect(app, &effect, &clips);
     }
-}
-
-/// DIAG: the last frame's access-tree path above Effect Controls' nodes, once per test thread.
-fn diag_access_tree(ctx: &egui::Context, drop_rect: Rect) {
-    thread_local! {
-        static SHOWN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-    }
-    let count = SHOWN.with(|shown| {
-        let n = shown.get() + 1;
-        shown.set(n);
-        n
-    });
-    if count != 12 {
-        return;
-    }
-    let thread = std::thread::current();
-    let test = thread.name().unwrap_or("?").rsplit("::").next().unwrap_or("?").to_owned();
-    let host = craft::ui::runtime::windows::WindowHost::of(ctx);
-    let Some(tree) = host.access_tree_view(egui::ViewportId::ROOT) else {
-        eprintln!("DIAG {test}: no access tree; drop rect {drop_rect:?}");
-        return;
-    };
-    let update = tree.update();
-    let keys: Vec<&str> = update.nodes.iter().filter_map(|(_, node)| node.author_id()).filter(|key| key.starts_with("effectControls.")).take(8).collect();
-    eprintln!("DIAG {test}: drop rect {drop_rect:?}; raw effectControls keys {keys:?}; reported {}", tree.find_key("effectControls.ruler").len());
-    // the subtree under the Effect Controls tab panel, depth first, with each node's bounds
-    let Some((root, _)) = update.nodes.iter().find(|(_, node)| node.author_id() == Some("panel.EffectControls")) else {
-        eprintln!("DIAG {test}: no raw node keyed panel.EffectControls");
-        return;
-    };
-    let mut stack = vec![(*root, 0usize)];
-    let mut lines = 0;
-    while let Some((id, depth)) = stack.pop() {
-        let Some((_, node)) = update.nodes.iter().find(|(node_id, _)| *node_id == id) else {
-            eprintln!("DIAG {test}: {:width$}(node {id:?} not in this update)", "", width = depth * 2);
-            continue;
-        };
-        eprintln!(
-            "DIAG {test}: {:width$}{:?}{}{} bounds {:?} children {}",
-            "",
-            node.role(),
-            if node.is_hidden() { "[HIDDEN]" } else { "" },
-            node.author_id().map(|key| format!("({key})")).unwrap_or_default(),
-            node.bounds(),
-            node.children().len(),
-            width = depth * 2
-        );
-        lines += 1;
-        if lines > 70 {
-            break;
-        }
-        for child in node.children().iter().rev() {
-            stack.push((*child, depth + 1));
-        }
-    }
-}
-
-/// DIAG: where the rows' collection sits and how many rows it shows, once per test thread.
-fn diag_rows(
-    ui: &egui::Ui,
-    rect: Rect,
-    rows: usize,
-    items: &craft::ui::contract::CollectionResponse<craft::timeline::ui::RowKey, craft::timeline::ui::RowEvent>,
-) {
-    thread_local! {
-        static SHOWN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-    }
-    let count = SHOWN.with(|shown| {
-        let n = shown.get() + 1;
-        shown.set(n);
-        n
-    });
-    if count != 12 {
-        return;
-    }
-    let thread = std::thread::current();
-    let test = thread.name().unwrap_or("?").rsplit("::").next().unwrap_or("?").to_owned();
-    eprintln!(
-        "DIAG {test}: rows {rows}; panel rect {rect:?}; ui max {:?} min {:?} avail {:?} clip {:?}; collection rect {:?} visible {:?} shown {}",
-        ui.max_rect(),
-        ui.min_rect(),
-        ui.available_rect_before_wrap(),
-        ui.clip_rect(),
-        items.response.rect,
-        items.visible,
-        items.shown.len()
-    );
 }
 
 fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(ClipId, TrackItem, TrackKind)]) {
@@ -402,7 +314,6 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                         break;
                     }
                 });
-            diag_rows(ui, rect, infos.len(), &output.items);
             thread_local!(static DIAG_FRAMES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
             DIAG_FRAMES.with(|n| {
                 n.set(n.get() + 1);
