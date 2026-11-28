@@ -248,16 +248,7 @@ pub fn restore_dropped_paste_press(ctx: &Context, raw: &mut egui::RawInput) {
             // An image paste arrives with no key press of its chord: put the press before it, so the
             // chord fires Paste and the image goes with that command.
             egui::Event::PasteImage(_) if modifiers.command && !down => {
-                raw.events.insert(
-                    at,
-                    egui::Event::Key {
-                        key: egui::Key::V,
-                        physical_key: Some(egui::Key::V),
-                        pressed: true,
-                        repeat: false,
-                        modifiers,
-                    },
-                );
+                raw.events.insert(at, egui::Event::Key { key: egui::Key::V, physical_key: Some(egui::Key::V), pressed: true, repeat: false, modifiers });
                 at += 1;
                 down = true;
             }

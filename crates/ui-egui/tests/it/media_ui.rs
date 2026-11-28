@@ -303,7 +303,8 @@ fn link_media_dialog_relinks_moved_media() {
     d.ok("ui.dialog.set", json!({"dialog": dialog, "field": "folder", "value": folder}));
     d.click("linkMedia.search");
     // a candidate row has parts of its own (`.icon`): count the rows
-    let candidates: Vec<String> = d.ids("linkMedia.candidate.").into_iter().filter(|id| id["linkMedia.candidate.".len()..].bytes().all(|b| b.is_ascii_digit())).collect();
+    let candidates: Vec<String> =
+        d.ids("linkMedia.candidate.").into_iter().filter(|id| id["linkMedia.candidate.".len()..].bytes().all(|b| b.is_ascii_digit())).collect();
     assert_eq!(candidates.len(), 1, "{candidates:?}");
     d.frames(4);
     d.snapshot("media-link-search");

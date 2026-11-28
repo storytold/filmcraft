@@ -666,22 +666,22 @@ mod frame_hold_tests {
             app.session.execute("masks.select", json!({"clip": clip.0, "effect": "opacity", "mask": 0})).unwrap();
         }
         let mut harness = ui_harness(vec2(1200.0, 900.0), app, move |ui, app| match panel {
-                Panel::Lumetri => {
-                    let rect = ui.available_rect_before_wrap();
-                    crate::panels::lumetri::show(app, ui, rect);
-                }
-                Panel::Masks => {
-                    let rect = ui.available_rect_before_wrap();
-                    let centre = Point::new(f64::from(frame.0) / 2.0, f64::from(frame.1) / 2.0);
-                    let view = CanvasView::new(rect, centre, 0.4);
-                    Canvas::new("Program").view(view).show_at(ui, rect, |ui, _| crate::panels::masks::canvas_controls(app, ui));
-                }
-                Panel::AudioFxEditor => {
-                    crate::panels::audio_fx_editor::sync(app, ui.ctx());
-                    crate::panels::dialogs::host(ui.ctx()).with(|host| host.run(ui));
-                    crate::panels::audio_fx_editor::poll(app, ui.ctx());
-                }
-                Panel::TransformHandles => {}
+            Panel::Lumetri => {
+                let rect = ui.available_rect_before_wrap();
+                crate::panels::lumetri::show(app, ui, rect);
+            }
+            Panel::Masks => {
+                let rect = ui.available_rect_before_wrap();
+                let centre = Point::new(f64::from(frame.0) / 2.0, f64::from(frame.1) / 2.0);
+                let view = CanvasView::new(rect, centre, 0.4);
+                Canvas::new("Program").view(view).show_at(ui, rect, |ui, _| crate::panels::masks::canvas_controls(app, ui));
+            }
+            Panel::AudioFxEditor => {
+                crate::panels::audio_fx_editor::sync(app, ui.ctx());
+                crate::panels::dialogs::host(ui.ctx()).with(|host| host.run(ui));
+                crate::panels::audio_fx_editor::poll(app, ui.ctx());
+            }
+            Panel::TransformHandles => {}
         });
         if let Some(target) = audio_target {
             let ctx = harness.ctx.clone();
