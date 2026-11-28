@@ -302,7 +302,8 @@ fn open_project_save_waits_for_a_save_dialog_answered_later() {
     assert!(!d.prompt());
     let _ = std::fs::remove_dir_all(&dir);
 
-    // A later save answer cannot act on a replacement prompt for the same project.
+    // A late save answer finishes the newest prompt of the project it was asked for: the Quit prompt that replaced
+    // the Open Project prompt saves, then quits.
     let mut d = Driver::demo();
     let (dir, _, other) = projects(&mut d, "newerPrompt");
     d.app().session.path = None;
@@ -314,10 +315,8 @@ fn open_project_save_waits_for_a_save_dialog_answered_later() {
     assert!(d.prompt_keyed("quit"), "the Quit prompt replaces the Open Project prompt");
     let late = dir.join("superseded.fcproj");
     d.answer(Picked::Saved { path: late.clone(), file_type: None });
-    assert!(!late.exists());
-    assert!(d.prompt_keyed("quit"));
-    assert!(!d.app().quit_confirmed);
-    d.confirm("cancel");
+    assert!(late.is_file(), "the late answer saves the project");
+    assert!(d.app().quit_confirmed, "and finishes the Quit prompt");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

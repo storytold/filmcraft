@@ -108,21 +108,6 @@ pub(crate) fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx
         });
     save_view(app, which, ctx, width, time_view, fitted);
     if let Some(output) = ruler_output {
-        if which == Which::Source
-            && std::thread::current().name().is_some_and(|n| n.ends_with("subclip_in_the_source_monitor_and_project_menu"))
-            && (!output.playhead.events.is_empty() || ui.input(|i| i.pointer.any_pressed() || i.pointer.any_released()))
-        {
-            eprintln!(
-                "DIAG subclip_in_the_source_monitor_and_project_menu: ruler events {} playhead {:?} was {:?} origin {:?} end {:?} fixed {fixed} marks {marks:?} pointer {:?} in_out {}",
-                !output.playhead.events.is_empty(),
-                playhead,
-                ctx.time,
-                ctx.origin,
-                ctx.end,
-                ui.input(|i| i.pointer.interact_pos()),
-                output.in_out.is_some()
-            );
-        }
         // The ruler emits press proposals in its update; each pass sees only its own events.
         if !output.playhead.events.is_empty() {
             if which == Which::Source {
