@@ -241,7 +241,8 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
     Panel::new(tl!("Effect Controls"))
         .collection_body()
         .footer(|ui, _| {
-            TimecodeField::new(tl!("Playhead"), Bind::given(playhead), format).read_only(true).show(ui);
+            // read-only: it reports no edit to apply
+            let _ = TimecodeField::new(tl!("Playhead"), Bind::given(playhead), format).read_only(true).show(ui);
         })
         .show_at(ui, rect, |ui, _| {
             let view = TimeView::fit(range, (ui.available_width() - list).max(1.0), 0.0);
