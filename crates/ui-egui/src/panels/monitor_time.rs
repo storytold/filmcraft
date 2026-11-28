@@ -72,6 +72,8 @@ pub(crate) fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx
     };
     let playing = if which == Which::Source { app.source_playback.clock.playing } else { app.playback.playing };
     let draft = monitor::runtime(app, which).range;
+    // A subclip's range is fixed: its band is drawn but its ends and body scrub like the rest of the bar.
+    let fixed = which == Which::Source && item.and_then(|item| source_view(&app.session, item)).is_some_and(|view| view.subclip.is_some());
     let marks = draft.map(|d| (Some(d.preview.start), Some(d.preview.end() - ctx.rate.frame_duration()))).unwrap_or_else(|| {
         if which == Which::Source {
             (Some(ctx.mark_in.unwrap_or(ctx.origin)), Some(ctx.mark_out.unwrap_or(ctx.end - ctx.rate.frame_duration())))
@@ -95,6 +97,7 @@ pub(crate) fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx
                     TimelineRuler::new(tl!("Time ruler"), Bind::bound(&mut playhead))
                         .look(RulerLook::Monitor)
                         .in_out(marks)
+                        .in_out_fixed(fixed)
                         .automation_key(format!("{prefix}.scrubBar"))
                         .playhead_key(format!("{prefix}.playhead"))
                         .range_keys(format!("{prefix}.range.in"), format!("{prefix}.range.out"))

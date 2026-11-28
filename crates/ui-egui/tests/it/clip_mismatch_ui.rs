@@ -80,6 +80,13 @@ impl Driver {
     fn drag_to_timeline(&mut self, item: u64) {
         self.ok("ui.drag", json!({"from": {"id": format!("project.item.{item}")}, "to": {"id": "timeline.tracks", "fx": 0.3, "fy": 0.1}, "steps": 16}));
         self.frames(4);
+        let test = std::thread::current().name().and_then(|name| name.rsplit("::").next()).unwrap_or("?").to_owned();
+        let tracks = self.ok("ui.elements", json!({"prefix": "timeline.tracks"}));
+        let lanes = self.ok("ui.elements", json!({"prefix": "timeline.track.V1"}));
+        let ruler = self.ok("ui.elements", json!({"prefix": "timeline.ruler"}));
+        let (status, clips) = (self.app().ui.status.clone(), self.clips());
+        let rect = |rows: &serde_json::Value| rows.as_array().and_then(|rows| rows.first()).map(|row| row["rect"].clone());
+        eprintln!("DIAG {test}: after the drag clips {clips} status {status:?} tracks {:?} V1 {:?} ruler {:?}", rect(&tracks), rect(&lanes), rect(&ruler));
     }
 
     fn snapshot(&mut self, name: &str) {
