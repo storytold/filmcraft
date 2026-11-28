@@ -492,11 +492,9 @@ fn select_all_takes_only_the_shown_bin() {
         })
         .expect("bin panel");
     d.click(&format!("projectBin.{panel}.item.{}", items[0]));
-    eprintln!(
-        "DIAG select_all_takes_only_the_shown_bin: after the click focused {:?} selection {:?}",
-        d.app().ui.focused,
-        d.app().session.state.project_selection
-    );
+    let focused = d.app().ui.focused;
+    let selection = d.app().session.state.project_selection.clone();
+    eprintln!("DIAG select_all_takes_only_the_shown_bin: after the click focused {focused:?} selection {selection:?}");
     d.key("Cmd+A");
     assert_eq!(sorted(&d.app().session.state.project_selection), footage);
 }
