@@ -18,6 +18,7 @@ use craft::ui::docking::{
 };
 use craft::ui::menu::PanelRow;
 use craft::ui::patterns::dock::DockArea;
+use craft::ui::runtime::commands::CommandScope;
 use craft::ui::runtime::windows::ResizeEdge;
 use craft::ui::tabs::DocumentTabsEvent;
 use egui::{Rect, Sense};
@@ -66,7 +67,10 @@ impl PanelSpecs<PanelKind> for FilmSpecs {
             PanelKind::Program | PanelKind::Source | PanelKind::ReferenceMonitor | PanelKind::LumetriScopes => WindowKind::Document,
             _ => WindowKind::Tool,
         };
-        PanelSpec::new(title).window_kind(kind).allow_native(true).host_body()
+        // A panel the shortcut presets give shortcuts of its own is an instance of its scope: they match while focus
+        // is in it, over the application's.
+        let scope = filmcraft_engine::shortcuts::PANELS.iter().find(|name| **name == panel.title()).map(|name| CommandScope::new(*name));
+        PanelSpec::new(title).window_kind(kind).allow_native(true).host_body().command_scope(scope)
     }
 }
 
