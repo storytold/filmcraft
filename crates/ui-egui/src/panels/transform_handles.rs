@@ -18,7 +18,7 @@
 //! Automation keys: the boxes' parts under `program.transform` and `program.cornerPin`.
 
 use craft::behavior::EditEvent;
-use craft::behavior::geometry::{BoxAllow, BoxHandles, BoxPart, BoxRules, BoxState, ScaleOrigin, TransformMode};
+use craft::behavior::geometry::{BoxAllow, BoxHandles, BoxPart, BoxRules, BoxState, Homography, ScaleOrigin, TransformMode};
 use craft::behavior::kurbo::{Point, Rect as DocRect};
 use craft::draw::ui::transform::{ApplyBy, HandlePlacement, RotateZone, TransformBox};
 use craft::ui::contract::{Bind, Props as _, Show as _};
@@ -334,7 +334,10 @@ fn selected_pins(app: &FilmcraftApp, frame: (u32, u32)) -> Option<(Target, Pins)
 /// canvas's tool keeps the pointer.
 fn pin_box(app: &mut FilmcraftApp, ui: &mut egui::Ui, room: egui::Rect, sel: Target, pins: Pins) {
     let quad = pins.at.map(doc_point);
-    let centre = Point::new(quad.iter().map(|p| p.x).sum::<f64>() / 4.0, quad.iter().map(|p| p.y).sum::<f64>() / 4.0);
+    // The reference point is where the clip's centre lands, as the box carries it while a corner distorts the box.
+    // The corners' mean drifts from it, and a given state other than the one the box emitted cancels its drag.
+    let mean = Point::new(quad.iter().map(|p| p.x).sum::<f64>() / 4.0, quad.iter().map(|p| p.y).sum::<f64>() / 4.0);
+    let centre = Homography::unit_to_quad(quad).map(|h| h.apply(Point::new(0.5, 0.5))).filter(|p| p.is_finite()).unwrap_or(mean);
     let state = BoxState::new(quad, centre);
     let rules = BoxRules::in_mode(TransformMode::Distort).with_handles(BoxHandles::Corners);
     let out = TransformBox::new(tl!("Corner Pin"), Bind::given(state), clip_rect(pins.size), 0.0)
