@@ -164,6 +164,13 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         }
     }
     if let Some(button) = out.button {
+        // A click on a trim button leaves the transport keys (Space, J, K, L) with the Program monitor, as production's
+        // buttons did: the clicked button does not keep keyboard focus, or Space would press it again.
+        ui.memory_mut(|m| {
+            if let Some(focused) = m.focused() {
+                m.surrender_focus(focused);
+            }
+        });
         let cmd = match button {
             TrimButton::PlayAround => Some(("trim.playAround", json!({"clock": app.now(), "toggle": true}))),
             TrimButton::Back(n) if n == 1 => Some(("trim.backward", json!({}))),

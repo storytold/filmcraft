@@ -189,6 +189,9 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         toolbar::after(app, toolbar);
         toolbar::settings(app, ui, &toolbar.settings);
     }
+    if let Some(error) = &output.timecode_error {
+        app.ui.status = craft::ui::runtime::env::Env::of(ui).words::<craft::timeline::ui::TimecodeWords>().message(error);
+    }
     edits::apply(app, &ctx, output.edits);
     menus::show(app, ui, &response);
 }
