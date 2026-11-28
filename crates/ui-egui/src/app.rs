@@ -96,6 +96,7 @@ impl FilmcraftApp {
             dock_float_space: None,
             dock_focus: None,
             dock_focus_pass: None,
+            dock_key_focus: None,
             control_input_only: false,
             engine_call: false,
             native_window_focused: None,

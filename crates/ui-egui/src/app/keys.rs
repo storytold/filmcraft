@@ -63,8 +63,13 @@ impl FilmcraftApp {
     /// Runs one fired command through the route chain, after the rules of its source.
     fn run_fired(&mut self, ctx: &egui::Context, mut fired: Fired) {
         // The framework's Edit ▸ Delete (bound to Delete and Backspace) is the app's Clear; the engine has no
-        // `edit.delete`.
-        let id = if fired.command.id == "edit.delete" { "edit.clear".to_string() } else { fired.command.id.clone() };
+        // `edit.delete`. Its Select All (`edit.select_all`, Cmd+A when a focused component takes no edit) is the app's
+        // `edit.selectAll`, which the panel in focus routes (`menus::invoke`).
+        let id = match fired.command.id.as_str() {
+            "edit.delete" => "edit.clear".to_string(),
+            "edit.select_all" => "edit.selectAll".to_string(),
+            other => other.to_string(),
+        };
         // The canvas's number keys (`toolOpacity.opacity_<digit>`, registered by the framework on the digits) set a
         // tool's opacity; FilmCraft's tools have none, so a bare digit is the engine's own number-key command: pick
         // camera N (multicam.selectCameraN).

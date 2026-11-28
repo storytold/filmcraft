@@ -242,6 +242,29 @@ fn main_settings(app: &FilmcraftApp) -> BinSettings {
     settings
 }
 
+/// The room the Name column keeps for the name beside a List view thumbnail.
+const NAME_TEXT_ROOM: f32 = 120.0;
+
+/// A zoomed List view thumbnail keeps room for the name beside it (#3774): the Name column is
+/// drawn at least as wide as the thumbnail (16:9 at the zoomed medium side), the row's lead and
+/// [`NAME_TEXT_ROOM`]. The saved width is unchanged; returns the width drawn when it is wider.
+fn widen_name(ctx: &egui::Context, settings: &mut BinSettings) -> Option<f32> {
+    if settings.view != BinView::List || settings.thumbnails == ThumbSize::None {
+        return None;
+    }
+    let env = craft::ui::runtime::env::Env::of_root(ctx);
+    let tokens = &env.tokens;
+    let thumb = tokens.size.thumb.md * settings.zoom.max(0.0) as f32 * 16.0 / 9.0;
+    let least = thumb + 2.0 * tokens.size.control.md + NAME_TEXT_ROOM;
+    let saved = settings.widths.iter().find(|(key, _)| *key == NAME).map(|(_, w)| *w);
+    if saved.is_some_and(|w| w >= least) {
+        return None;
+    }
+    settings.widths.retain(|(key, _)| *key != NAME);
+    settings.widths.insert(0, (NAME, least));
+    Some(least)
+}
+
 /// The settings a panel shows: the Project panel's from the preferences (a zoom or column-width
 /// drag holds its value in its own gesture until it commits), a bin panel's its own.
 fn settings_of(app: &FilmcraftApp, panel: Panel) -> BinSettings {
@@ -590,6 +613,8 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel) {
     let Some(held) = state_of(app, panel).cloned() else { return };
     let mut state = held;
     state.settings = settings_of(app, panel);
+    let saved_name = state.settings.widths.iter().find(|(key, _)| *key == NAME).cloned();
+    let widened = widen_name(&ctx, &mut state.settings);
     let mut selection = app.ui.project_panel.selection.clone();
     let rename = if shown_panel(app) == panel { app.ui.project_panel.rename.take() } else { None };
     let reveal = if panel == Panel::Main { app.ui.project_panel.reveal.take().map(ProjectKey::Item) } else { None };
@@ -648,6 +673,10 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel) {
         bin.show(ui)
     };
     let mut actions: Actions = Vec::new();
+    if !out.events.is_empty() && std::thread::current().name().is_some_and(|n| n.ends_with("icon_view_hover_scrub_sets_in_and_out")) {
+        let kinds: Vec<String> = out.events.iter().map(|e| format!("{e:?}").chars().take(60).collect()).collect();
+        eprintln!("DIAG icon_view_hover_scrub_sets_in_and_out: view {:?} hover_scrub {} events {kinds:?}", state.settings.view, prefs.hover_scrub);
+    }
     let selection_changed = out.events.iter().any(|event| matches!(event, BinEvent::Selection(_)));
     apply_events(app, &ctx, panel, width, out.events, &mut actions);
     match panel {
@@ -659,6 +688,15 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel) {
             main.expanded = state.expanded;
         }
         Panel::Bin(n) => {
+            // the Name column drawn wider for a thumbnail keeps its saved width, unless it was dragged
+            if let Some(drawn) = widened
+                && state.settings.widths.iter().any(|(key, w)| *key == NAME && *w == drawn)
+            {
+                state.settings.widths.retain(|(key, _)| *key != NAME);
+                if let Some(saved) = saved_name {
+                    state.settings.widths.insert(0, saved);
+                }
+            }
             if let Some(p) = app.ui.project_panel.bins.get_mut(&n) {
                 p.state = state;
             }

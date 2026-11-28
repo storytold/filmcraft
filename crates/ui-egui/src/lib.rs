@@ -320,6 +320,10 @@ pub struct FilmcraftApp {
     /// request belongs to the whole pass, and the shell can run its body more than once in a pass
     /// (a measuring run before the real one), so every run passes it.
     pub(crate) dock_focus_pass: Option<PanelKind>,
+    /// The panel whose group held key focus after the last dock pass (`DockOutput::focused`): a
+    /// change of it (an access click or the keyboard moving focus into another group) focuses
+    /// that panel, as a press in its body does.
+    pub(crate) dock_key_focus: Option<PanelKind>,
     /// Explicit automation mode: native widget input and native menu commands are excluded.
     pub(crate) control_input_only: bool,
     /// Set while a control-channel `engine.execute` runs: a command whose menu form opens a

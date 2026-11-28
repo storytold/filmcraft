@@ -359,7 +359,12 @@ impl FilmcraftApp {
         }
         // A press in a group's body or a click on its tab focuses its panel; a panel the app focused
         // itself (Source after `source.open`) keeps the focus otherwise.
-        if let Some(panel) = output.picked.or(output.pressed) {
+        // Key focus that moved into another group without a press (an automation click on a
+        // control, the keyboard) focuses that group's panel too.
+        let key_focus = output.focused;
+        let moved = key_focus.filter(|panel| self.dock_key_focus != key_focus && *panel != self.ui.focused);
+        self.dock_key_focus = key_focus;
+        if let Some(panel) = output.picked.or(output.pressed).or(moved) {
             self.ui.focused = panel;
             if panel == PanelKind::Timeline {
                 self.raise_program_for_timeline();
