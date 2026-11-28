@@ -46,8 +46,7 @@ impl ScrubOut for ScrubDevice {
         *self.fill.lock().unwrap() = Some(fill);
     }
     fn stop(&mut self) {
-        if self.counts.open.load(Ordering::Relaxed)
-            && std::thread::current().name().is_some_and(|n| n.ends_with("a_playhead_drag_opens_the_scrub_output_once"))
+        if self.counts.open.load(Ordering::Relaxed) && std::thread::current().name().is_some_and(|n| n.ends_with("a_playhead_drag_opens_the_scrub_output_once"))
         {
             let trace = std::backtrace::Backtrace::force_capture().to_string();
             let callers: Vec<&str> =

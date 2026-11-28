@@ -193,11 +193,7 @@ fn browse(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         })
         .drag_payload(|drag| Some(crate::drag::DragPayload::Template(drag.grabbed.clone())))
         .show(ui);
-    if let Some(name) = std::thread::current()
-        .name()
-        .and_then(|n| n.rsplit("::").next())
-        .filter(|n| n.starts_with("drag_template_onto"))
-    {
+    if let Some(name) = std::thread::current().name().and_then(|n| n.rsplit("::").next()).filter(|n| n.starts_with("drag_template_onto")) {
         if !out.events.is_empty() || out.drag.is_some() {
             let kinds: Vec<&str> = out
                 .events

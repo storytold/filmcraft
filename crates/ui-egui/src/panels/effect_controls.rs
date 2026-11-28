@@ -320,9 +320,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                 let header = infos.iter().find(|row| row.label.as_str() == "Motion").map(|row| row.key);
                 eprintln!(
                     "DIAG {test}: collection events {:?} motion header {header:?} focused {:?} selected {:?}",
-                    output.items.events,
-                    app.ui.focused,
-                    app.session.state.selected_effect
+                    output.items.events, app.ui.focused, app.session.state.selected_effect
                 );
             }
             if let Some(width) = output.list_width.as_ref().and_then(|event| event.value()) {

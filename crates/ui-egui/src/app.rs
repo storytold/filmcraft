@@ -435,11 +435,10 @@ impl eframe::App for FilmcraftApp {
             .map(|e| format!("{e:?}").chars().take(90).collect())
             .collect();
         crate::framework::restore_dropped_paste_press(ctx, raw_input);
-        if let Some(test) = std::thread::current()
-            .name()
-            .and_then(|n| n.rsplit("::").next())
-            .filter(|n| (*n == "paste_image_event_writes_straight_alpha_rgba" || n.starts_with("paste_in_the_")) && diag_before.iter().any(|e| !e.starts_with("ModifiersChanged")))
-        {
+        if let Some(test) = std::thread::current().name().and_then(|n| n.rsplit("::").next()).filter(|n| {
+            (*n == "paste_image_event_writes_straight_alpha_rgba" || n.starts_with("paste_in_the_"))
+                && diag_before.iter().any(|e| !e.starts_with("ModifiersChanged"))
+        }) {
             let after: Vec<String> = raw_input.events.iter().map(|e| format!("{e:?}").chars().take(60).collect()).collect();
             eprintln!("DIAG {test}: raw events before {diag_before:?} after {after:?}");
         }

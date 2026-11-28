@@ -115,7 +115,9 @@ fn checkbox_edits_apply_on_ok_and_not_on_cancel() {
     let open = d.ok("ui.inspect", json!({}))["dialogs"].clone();
     let still = d.draft();
     let seen = d.exec("prefs.get", json!({"key": "labels.colors.rose.name"}));
-    eprintln!("DIAG checkbox_edits_apply_on_ok_and_not_on_cancel: rose menu {rose} pref name {pref:?} prefs.get {seen} dialogs {open} settings still open: {still}");
+    eprintln!(
+        "DIAG checkbox_edits_apply_on_ok_and_not_on_cancel: rose menu {rose} pref name {pref:?} prefs.get {seen} dialogs {open} settings still open: {still}"
+    );
     assert_eq!(rose["label"], "Interview");
 }
 
