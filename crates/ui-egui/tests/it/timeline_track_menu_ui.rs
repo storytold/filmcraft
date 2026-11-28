@@ -59,13 +59,6 @@ fn a_track_header_menu_adds_and_deletes_tracks() {
     let lock = d.expect_rect("timeline.track.V1.locked");
     let tracks = d.expect_rect("timeline.tracks");
     d.ok("ui.click", json!({"x": tracks[0] - 5.0, "y": lock[1] + lock[3] / 2.0, "button": "right"}));
-    eprintln!(
-        "DIAG a_track_header_menu_adds_and_deletes_tracks: click ({}, {}) lock {lock:?} tracks {tracks:?} menus {:?} {:?}",
-        tracks[0] - 5.0,
-        lock[1] + lock[3] / 2.0,
-        d.ids("timeline.track.V1.menu"),
-        d.ids("timeline.tracks.menu")
-    );
     assert!(d.has("timeline.track.V1.menu.deleteTracks"));
     d.ok("ui.key", json!({"key": "Escape"}));
     d.frames(2);

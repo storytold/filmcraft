@@ -195,7 +195,9 @@ fn label_color_presets() {
     };
 
     d.menu("app.settings.labels");
-    d.click(DELETE);
+    let refused = d.call("ui.click", json!({"id": DELETE}));
+    assert_eq!(refused["ok"], false, "Delete is disabled on a built-in preset: {refused}");
+    d.frames(3);
     assert_eq!(d.draft()["values"]["labels"]["preset"], "Default", "built-ins can't be deleted");
 
     // a bad file: nothing changes, nothing is copied
