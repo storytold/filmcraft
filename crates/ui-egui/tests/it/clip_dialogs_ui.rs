@@ -479,6 +479,20 @@ fn the_clip_menu_label_choices_use_the_user_names() {
     d.app().session.prefs.labels.colors.get_mut(&key).unwrap().name = "Interviews".into();
     let c = d.v1(0);
     d.exec("timeline.select", json!({"clips": [c.id.0]}));
+    d.frames(2);
+    if let Some(tree) = craft::ui::runtime::windows::WindowHost::of(&d.harness.ctx).access_tree_view(egui::ViewportId::ROOT) {
+        use craft::ui::runtime::egui::access::Declared;
+        for node in tree.find_key(&format!("timeline.clip.{}", c.id.0)) {
+            eprintln!(
+                "DIAG the_clip_menu_label_choices_use_the_user_names: node {node:?} role {:?} click {} focus {} context {} disabled {}",
+                tree.role_of(node),
+                tree.declares_key(node, Declared::Click),
+                tree.declares_key(node, Declared::Focus),
+                tree.declares_key(node, Declared::ContextMenu),
+                tree.is_disabled_key(node)
+            );
+        }
+    }
     d.ok("ui.click", json!({"id": format!("timeline.clip.{}", c.id.0), "button": "right"}));
     d.frames(3);
     d.click("timeline.clipMenu.edit.label");
