@@ -268,6 +268,7 @@ fn hdr_lumetri_controls_hsl_refine_and_comparison_view() {
     assert!(!d.ids("lumetri.param.curves_hdr_range").is_empty());
     d.snapshot("color-lumetri-hdr", None);
     // clicking on the HDR White slider sets it (an undoable engine edit)
+    eprintln!("DIAG hdr_lumetri_controls_hsl_refine_and_comparison_view: keys {:?}", d.ids("lumetri.param.hdr_white"));
     let r = d.element("lumetri.param.hdr_white.track").unwrap();
     d.ok("ui.click", json!({"x": r[0] + r[2] * 0.1, "y": r[1] + r[3] / 2.0}));
     d.frames(3);

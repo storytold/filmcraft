@@ -164,7 +164,9 @@ fn volume_keyframes_on_the_timeline() {
 
     // a keyframe moves in time and level
     let k = d.rect(&format!("{id}.kf.1"));
+    eprintln!("DIAG volume_keyframes_on_the_timeline: kf.1 {k:?} line {:?}", d.rect(&id));
     d.drag(centre(k), (40.0, -10.0));
+    eprintln!("DIAG volume_keyframes_on_the_timeline: status after the key drag {:?}", d.harness.state().ui.status);
     let (_, moved) = d.level(pair.audio);
     assert_eq!(moved[0], keys[0]);
     assert!(moved[1].0 > keys[1].0 && moved[1].1 > keys[1].1, "{keys:?} → {moved:?}");

@@ -20,6 +20,12 @@ use crate::state::Tool;
 
 /// Applies the edits of one pass, in the order the user made them.
 pub(crate) fn apply(app: &mut FilmcraftApp, ctx: &egui::Context, edits: Vec<TimelineEdit>) {
+    if !edits.is_empty()
+        && let Some(name) = std::thread::current().name().and_then(|n| n.rsplit("::").next()).filter(|n| *n == "click_selects_a_transition_and_delete_removes_it")
+    {
+        let kinds: Vec<String> = edits.iter().map(|edit| format!("{edit:?}").chars().take(120).collect()).collect();
+        eprintln!("DIAG {name}: timeline edits {kinds:?}");
+    }
     app.tl.preview = app.tl.preview.next(app, &edits);
     // The lanes drew this pass before their gesture edits arrived: the clips follow the pointer from the framework's own
     // gesture, the transitions from the preview just folded. The pass runs again, with no gesture edits, to draw them together.

@@ -461,6 +461,30 @@ pub(super) fn param_text(project: &filmcraft_project::Project, id: &str, value: 
     }
 }
 
+/// A kittest harness `size` big over `app` that runs `show` with the headless runtime installed before `show` first
+/// runs. The harness runs a frame as it is built, before its context can be installed on, so that frame shows nothing:
+/// a panel shown there would publish its command states to a board that has no command sets.
+#[cfg(test)]
+fn ui_harness(
+    size: egui::Vec2,
+    app: FilmcraftApp,
+    mut show: impl FnMut(&mut egui::Ui, &mut FilmcraftApp) + 'static,
+) -> egui_kittest::Harness<'static, FilmcraftApp> {
+    let installed = std::rc::Rc::new(std::cell::Cell::new(false));
+    let shows = installed.clone();
+    let harness = egui_kittest::Harness::builder().with_size(size).build_ui_state(
+        move |ui, app: &mut FilmcraftApp| {
+            if shows.get() {
+                show(ui, app);
+            }
+        },
+        app,
+    );
+    crate::framework::install_headless(&harness.ctx);
+    installed.set(true);
+    harness
+}
+
 #[cfg(test)]
 mod lane_tests {
     use super::*;
@@ -479,16 +503,12 @@ mod lane_tests {
         session.execute("effects.toggleAnimation", json!({"clip": clip.0, "effect": "motion", "param": "scale"})).unwrap();
         let seq = session.state.active_sequence.unwrap();
         let app = FilmcraftApp::new(session, &egui::Context::default());
-        let mut harness = egui_kittest::Harness::builder().with_size(vec2(1400.0, 500.0)).build_ui_state(
-            |ui, app: &mut FilmcraftApp| {
-                let rect = ui.available_rect_before_wrap();
-                let (left, right) = rect.split_left_right_at_x(rect.center().x);
-                show(app, ui, left);
-                properties_panel(app, ui, right);
-            },
-            app,
-        );
-        crate::framework::install_headless(&harness.ctx);
+        let mut harness = ui_harness(vec2(1400.0, 500.0), app, |ui, app| {
+            let rect = ui.available_rect_before_wrap();
+            let (left, right) = rect.split_left_right_at_x(rect.center().x);
+            show(app, ui, left);
+            properties_panel(app, ui, right);
+        });
         for duration in [0, -5 * filmcraft_time::TICKS_PER_SECOND] {
             let project = std::sync::Arc::make_mut(&mut harness.state_mut().session.project);
             project.sequence_mut(seq).unwrap().find_item_mut(clip).unwrap().1.duration = Tick(duration);
@@ -527,21 +547,17 @@ mod graph_drag_tests {
         item.effects[index].params.insert("position".into(), Param { value: first.value.clone(), keyframes: vec![first.clone(), second.clone()] });
         let mut app = FilmcraftApp::new(session, &egui::Context::default());
         app.ui.keyframe_selection = vec![KeyframeRef { clip: clip.0, effect: index, param: "position".into(), mask: None, time: first.time }];
-        let mut harness = egui_kittest::Harness::builder().with_size(vec2(800.0, 300.0)).build_ui_state(
-            move |ui, app: &mut FilmcraftApp| {
-                let item = app.session.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
-                let effect = &item.effects[index];
-                let definition = effect.def().unwrap().param("position").unwrap();
-                let format = TimeFormat::timecode(app.session.sequence_rate());
-                let range = TimeRange::new(item.start, Tick(item.duration.0.max(1)));
-                let view = TimeView::fit(range, ui.available_width(), 0.0);
-                TimelineView::new("Graph", Bind::given(view), format, range.end()).show(ui, |ui, _| {
-                    graphs::show(app, ui, Cell::DetailLane, clip, &item, index, effect, None, definition, false);
-                });
-            },
-            app,
-        );
-        crate::framework::install_headless(&harness.ctx);
+        let mut harness = ui_harness(vec2(800.0, 300.0), app, move |ui, app| {
+            let item = app.session.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
+            let effect = &item.effects[index];
+            let definition = effect.def().unwrap().param("position").unwrap();
+            let format = TimeFormat::timecode(app.session.sequence_rate());
+            let range = TimeRange::new(item.start, Tick(item.duration.0.max(1)));
+            let view = TimeView::fit(range, ui.available_width(), 0.0);
+            TimelineView::new("Graph", Bind::given(view), format, range.end()).show(ui, |ui, _| {
+                graphs::show(app, ui, Cell::DetailLane, clip, &item, index, effect, None, definition, false);
+            });
+        });
         let ctx = harness.ctx.clone();
         crate::framework::before_input(&ctx, harness.state_mut());
         ctx.request_repaint();
@@ -649,8 +665,7 @@ mod frame_hold_tests {
             let clip = app.session.state.selection[0];
             app.session.execute("masks.select", json!({"clip": clip.0, "effect": "opacity", "mask": 0})).unwrap();
         }
-        let mut harness = egui_kittest::Harness::builder().with_size(vec2(1200.0, 900.0)).build_ui_state(
-            move |ui, app: &mut FilmcraftApp| match panel {
+        let mut harness = ui_harness(vec2(1200.0, 900.0), app, move |ui, app| match panel {
                 Panel::Lumetri => {
                     let rect = ui.available_rect_before_wrap();
                     crate::panels::lumetri::show(app, ui, rect);
@@ -667,10 +682,7 @@ mod frame_hold_tests {
                     crate::panels::audio_fx_editor::poll(app, ui.ctx());
                 }
                 Panel::TransformHandles => {}
-            },
-            app,
-        );
-        crate::framework::install_headless(&harness.ctx);
+        });
         if let Some(target) = audio_target {
             let ctx = harness.ctx.clone();
             crate::panels::audio_fx_editor::open(harness.state_mut(), &ctx, target);
