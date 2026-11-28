@@ -591,7 +591,6 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel) {
     let mut state = held;
     state.settings = settings_of(app, panel);
     let mut selection = app.ui.project_panel.selection.clone();
-    let selection_before = selection.items.clone();
     let rename = if shown_panel(app) == panel { app.ui.project_panel.rename.take() } else { None };
     let reveal = if panel == Panel::Main { app.ui.project_panel.reveal.take().map(ProjectKey::Item) } else { None };
     let prefs = app.session.prefs.project_panel.clone();
@@ -649,9 +648,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel) {
         bin.show(ui)
     };
     let mut actions: Actions = Vec::new();
-    // A marquee drag moves the bound selection every pass and reports it once, at the release: the engine follows
-    // the rectangle live, so Escape has something to restore.
-    let selection_changed = out.events.iter().any(|event| matches!(event, BinEvent::Selection(_))) || selection.items != selection_before;
+    let selection_changed = out.events.iter().any(|event| matches!(event, BinEvent::Selection(_)));
     apply_events(app, &ctx, panel, width, out.events, &mut actions);
     match panel {
         // the settings are the preferences', written through the events
