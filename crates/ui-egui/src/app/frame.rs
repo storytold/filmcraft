@@ -99,8 +99,8 @@ impl FilmcraftApp {
                         } else {
                             tl!("Exporting").to_string()
                         };
-                        // carried: shell-w8 review-1 #2 (framework rows carried to the next framework batch): `status.job.progress` and its cancel part `status.job.cancel`
-                        let progress = StatusProgress::new(format!("{verb}…"), Some(fraction)).remaining(eta).cancel(tl!("Cancel").to_string());
+                        let progress =
+                            StatusProgress::new(format!("{verb}…"), Some(fraction)).remaining(eta).cancel(tl!("Cancel").to_string()).automation_key("status.job");
                         cancel_job |= progress.show(ui).cancelled;
                     })
                     .show(ui, |ui, _| {

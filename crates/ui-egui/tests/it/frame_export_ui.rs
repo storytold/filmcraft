@@ -144,11 +144,6 @@ fn depth_dropdown_is_format_aware_and_existing_files_require_confirmation() {
     d.click("exportFrame.format");
     d.click("exportFrame.format.jpg");
     d.click("exportFrame.depth");
-    {
-        let format = d.find_element("exportFrame.format").map(|e| e.to_string());
-        let opt = d.find_element("exportFrame.depth.16").map(|e| e.to_string());
-        eprintln!("DIAG depth_dropdown_is_format_aware_and_existing_files_require_confirmation: format {format:?}; depth.16 {opt:?}");
-    }
     d.call("ui.click", json!({"id":"exportFrame.depth.16"}));
     d.frames(2);
     let depth = d.find_element("exportFrame.depth").expect("depth select");
