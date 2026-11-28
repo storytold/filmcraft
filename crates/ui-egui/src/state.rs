@@ -471,7 +471,7 @@ pub struct UiState {
     pub expanded_bins: Vec<u64>,
     /// Expanded folders in the Effects panel.
     pub expanded_fx: Vec<String>,
-    /// Effects panel: the Lumetri Presets folder shown as a thumbnail grid (wide panel).
+    /// Effects panel: the Color Grading Presets folder shown as a thumbnail grid (wide panel).
     #[serde(default)]
     pub lumetri_grid_folder: Option<String>,
     /// Collapsed effect sections in Effect Controls ("clip:index").
@@ -488,7 +488,7 @@ pub struct UiState {
     #[serde(default = "shown")]
     pub show_status_bar: bool,
     pub dark: bool,
-    /// Lumetri scopes visible in the Program monitor area.
+    /// Color Grading scopes visible in the Program monitor area.
     pub show_scopes: bool,
     /// Cinema mode: the Program monitor fills the whole window and the cursor is hidden. Only
     /// `view.fullScreenProgram` turns it on, so it is not part of the saved state.
@@ -525,6 +525,9 @@ pub struct UiState {
     /// Text panel: active tab ("Transcript" / "Captions" / "Graphics").
     #[serde(default = "captions_tab")]
     pub text_tab: String,
+    /// Script panel: selected document, lined rows, take and in-progress text edits.
+    #[serde(default)]
+    pub script: crate::panels::script::ScriptUi,
     /// Text panel: caption search filter.
     #[serde(default)]
     pub caption_search: String,
@@ -629,7 +632,7 @@ pub struct UiState {
     /// `panels::graphics_templates`.
     #[serde(default)]
     pub gfx_templates: crate::panels::graphics_templates::GfxTemplatesState,
-    /// Lumetri Scopes, Timecode, Events, Progress and Reference Monitor settings. See
+    /// Video Scopes, Timecode, Events, Progress and Reference Monitor settings. See
     /// `panels::panel_state`.
     #[serde(default)]
     pub panels: crate::panels::panel_state::PanelsState,
@@ -758,6 +761,8 @@ pub struct LinkMediaDraft {
     /// Rows the user set offline in this session of the dialog (item ids).
     pub skipped: Vec<u64>,
     pub message: String,
+    /// Original `media.relink` request awaiting explicit review of Script marks.
+    pub pending_script_mark_relink: Option<serde_json::Value>,
 }
 
 impl Default for LinkMediaDraft {
@@ -778,6 +783,7 @@ impl Default for LinkMediaDraft {
             candidate: None,
             skipped: vec![],
             message: String::new(),
+            pending_script_mark_relink: None,
         }
     }
 }
@@ -1041,6 +1047,7 @@ impl Default for UiState {
             tts: Default::default(),
             export: Default::default(),
             text_tab: captions_tab(),
+            script: Default::default(),
             caption_search: String::new(),
             transcript_sel: None,
             transcript_search: String::new(),
