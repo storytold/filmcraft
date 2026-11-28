@@ -130,7 +130,6 @@ fn time_zoom_bar_zooms_and_scrolls_the_monitor_ruler() {
     let thumb = d.rect("program.zoomBar");
     assert!(thumb[2] < thumb0[2], "the thumb shrank with the zoom");
     let (x, shift) = (thumb[0] + thumb[2] / 2.0, track[2] * 0.1);
-    eprintln!("DIAG time_zoom_bar_zooms_and_scrolls_the_monitor_ruler: z {z} thumb0 {thumb0:?} thumb {thumb:?} track {track:?} x {x} shift {shift}");
     d.ok("ui.drag", json!({"from": {"x": x, "y": y}, "to": {"x": x + shift, "y": y}, "steps": 8}));
     d.frames(60);
     let z2 = d.program()["time_zoom"].clone();

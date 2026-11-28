@@ -286,9 +286,6 @@ impl CanvasTool for SelectionTool {
         let Some(space) = cx.space() else { return ToolAction::Ignored };
         let at = space.view.to_doc(pointer.pos);
         let layer = self.scene.at(at, cx, false).map(|v| self.pressed(v));
-        if std::thread::current().name().is_some_and(|n| n == "view_ui::snap_in_program_monitor_and_graphics_menu") {
-            eprintln!("DIAG snap_in_program_monitor_and_graphics_menu: tool press at {at:?} hit layer {:?}", layer.as_ref().map(|l| l.layer));
-        }
         self.press = Some(SelectPress { at, mods: pointer.mods, clicks: pointer.clicks, layer, dragged: false, by: DocVec::ZERO });
         ToolAction::Claimed
     }
@@ -323,15 +320,6 @@ impl CanvasTool for SelectionTool {
                 press.by,
                 press.layer.as_ref().map(|l| l.layer),
                 press.layer.as_ref().map(|l| l.layers.clone())
-            );
-        }
-        if std::thread::current().name().is_some_and(|n| n == "view_ui::snap_in_program_monitor_and_graphics_menu") {
-            eprintln!(
-                "DIAG snap_in_program_monitor_and_graphics_menu: release dragged {} by {:?} layer {:?} at {:?}",
-                press.dragged,
-                press.by,
-                press.layer.as_ref().map(|l| (l.bounds, l.position, l.layers.len())),
-                press.at
             );
         }
         if press.dragged {

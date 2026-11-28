@@ -124,8 +124,11 @@ fn escape_cancels_and_a_bad_time_is_reported_without_moving() {
     d.type_into("timeline.timecode", "abc", "Enter");
     assert_eq!(d.frame(), 30);
     assert_ne!(d.harness.state().ui.status, status);
-    // a time that does not parse ends the edit as one that does: the readout scrubs again
+    // the field keeps the text that does not parse until Escape gives the time back and ends the
+    // edit; then the readout scrubs again
+    d.ok("ui.key", json!({"key": "Escape"}));
     d.frames(2);
+    assert_eq!(d.frame(), 30, "Escape commits nothing");
     d.drag_by("timeline.timecode", 10.0);
     assert_eq!(d.frame(), 40);
 }
