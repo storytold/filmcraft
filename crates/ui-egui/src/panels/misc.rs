@@ -54,10 +54,10 @@ const HISTORY_COMMAND_PREFIXES: &[(&str, IconId)] = &[
     ("masks.", IconId::new("pen_tool")),
     ("captions.", IconId::new("captions")),
     ("transcript.createCaptions", IconId::new("captions")),
-    ("mixer.", IconId::new("speaker")),
-    ("clipMixer.", IconId::new("speaker")),
-    ("essentialSound.", IconId::new("speaker")),
-    ("clip.volume", IconId::new("speaker")),
+    ("mixer.", IconId::new("volume")),
+    ("clipMixer.", IconId::new("volume")),
+    ("essentialSound.", IconId::new("volume")),
+    ("clip.volume", IconId::new("volume")),
     ("multicam.", IconId::new("camera")),
 ];
 

@@ -279,7 +279,7 @@ pub(crate) fn track_action(app: &FilmcraftApp, track: TrackId) -> Option<TrackAc
     let on = app.session.voiceover.rec.as_ref().is_some_and(|rec| rec.track == track) || app.holds.voiceover.is_some_and(|hold| hold.track == track);
     Some(TrackActionData {
         id: ActionId::new("voiceover"),
-        icon: "microphone",
+        icon: "mic",
         label: if on { tl!("Stop Voice-over Recording") } else { tl!("Voice-over Record") },
         on: Some(on),
         menu: [(ActionId::new("voiceover.settings"), tl!("Voice-Over Record Settings…"))],
