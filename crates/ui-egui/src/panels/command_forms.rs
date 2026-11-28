@@ -134,12 +134,6 @@ pub(crate) fn pump(app: &mut FilmcraftApp, ctx: &egui::Context) {
         if let Some(result) = filed {
             accepted = Some((entry.owner.accept(app, ctx, &result), result));
         }
-        if let Some((request, _)) = &path {
-            eprintln!(
-                "DIAG focused_source_command_captures_the_frame_and_save_cancel_keeps_the_dialog: path request for {:?} from form {}",
-                request.key, entry.key
-            );
-        }
         if let Some((request, current)) = path {
             use craft::host::{Host, PickRequest, Picked};
             use craft::ui::runtime::requests::PathKind;
