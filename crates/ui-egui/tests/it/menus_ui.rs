@@ -6,7 +6,7 @@
 use std::sync::mpsc::channel;
 use std::{cell::RefCell, rc::Rc};
 
-use crate::support::{Drive, build, builder, demo_session, driver, start};
+use crate::support::{Drive, build, builder, demo_session, disclosure_click, driver, start};
 use filmcraft_engine::project::ItemId;
 use filmcraft_ui_egui::FilmcraftApp;
 use serde_json::{Value, json};
@@ -235,8 +235,12 @@ fn find_dialog_and_search_bins() {
     d.click("searchBin.ok");
     let bin = d.app().session.project.search_bins[0].id.0;
     d.frames(3);
-    assert!(d.has(&format!("project.searchBin.{bin}")));
-    d.click(&format!("project.searchBin.{bin}"));
+    // the search bin is a folder row of the list (`project.bin.<id>`); its disclosure shows its matches
+    let row = format!("project.bin.{bin}");
+    assert!(d.has(&row), "{row}");
+    let at = disclosure_click(&d.harness, &row).unwrap_or_else(|| panic!("{row} shows a disclosure"));
+    d.ok("ui.click", at);
+    d.frames(2);
     let ocean = d.item_named("Ocean_Sunset.mp4");
     let items = d.ok("ui.elements", json!({"prefix": format!("project.item.{ocean}")}));
     assert!(!items.as_array().unwrap().is_empty(), "listed under the expanded search bin: {items}");
