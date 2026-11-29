@@ -407,20 +407,13 @@ fn metadata_display_dialog_and_view_presets() {
     d.ok("ui.dialog.confirm", json!({"dialog": dialog}));
     assert_eq!(d.app().session.prefs.project_panel.presets[0].as_ref().unwrap().name, "Logging");
     d.exec("project.view.set", json!({"view": "icon", "fontSize": "large"}));
-    if !d.has("panel.menu.Project") {
-        let dialogs = d.ok("ui.inspect", json!({}))["dialogs"].clone();
-        let panels = d.ids("panel.");
-        eprintln!(
-            "DIAG metadata_display_dialog_and_view_presets: no panel menu after the preset save; dialogs {dialogs}; panel ids {panels:?}; focused {:?}",
-            d.app().ui.focused
-        );
-    }
     d.click("panel.menu.Project");
     d.click("panel.menu.Project.manageViewPresets");
-    d.click("projectDialog.preset.1");
+    // Manage's rows are keyed by their zero-based row, its Done button `close` (q598)
+    d.click("projectDialog.row.0");
     d.click("projectDialog.restore");
     assert_eq!(d.app().session.prefs.project_panel.view.mode, ViewMode::List);
-    d.click("projectDialog.ok");
+    d.click("projectDialog.close");
     assert!(d.ok("ui.inspect", json!({}))["dialogs"].as_array().is_some_and(Vec::is_empty));
     // Font Size and Preview Area
     d.exec("project.view.set", json!({"fontSize": "extraLarge", "previewArea": true}));
