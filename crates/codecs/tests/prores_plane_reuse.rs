@@ -2,9 +2,9 @@
 
 use std::sync::Arc;
 
+use craft_video::prores::{Encoder, Frame, Profile};
 use filmcraft_codecs::{VideoDecoder, video::ProResDecoder};
 use filmcraft_frame::PixelData;
-use filmcraft_prores::{Encoder, Frame, Profile};
 
 #[test]
 fn prores_recycled_planes_preserve_pixels_alpha_and_shared_frames() {
@@ -27,13 +27,13 @@ fn prores_recycled_planes_preserve_pixels_alpha_and_shared_frames() {
     .enumerate()
     {
         let with_alpha = matches!(profile, Profile::P4444 | Profile::P4444Xq);
-        let mut input = Frame::new(width, height, profile.chroma(), if with_alpha { 12 } else { 10 }, with_alpha);
+        let mut input = Frame::new(width, height, profile.chroma(), if with_alpha { 12 } else { 10 }, with_alpha).unwrap();
         input.y.fill(100 + i as u16 * 20);
         if let Some(a) = &mut input.alpha {
             a.fill(2048);
         }
         let sample = Encoder::new(profile, width, height).encode(&input).unwrap();
-        let expected = filmcraft_prores::decode_frame(&sample).unwrap();
+        let expected = craft_video::prores::decode_frame(&sample).unwrap();
         let mut frames = decoder.decode(&sample, i as i64).unwrap();
         assert_eq!(frames.len(), 1);
         let decoded = frames.pop().unwrap();
