@@ -1025,10 +1025,21 @@ fn zoom_commit_and_cancel() {
         egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() },
         button(to, false),
     ] {
+        let shown = format!("{event:?}");
         d.harness.input_mut().events.push(event);
         d.frames(1);
+        let now = std::fs::read(&path).ok();
+        let written = now != disk_before;
+        let parse = |bytes: &Option<Vec<u8>>| bytes.as_deref().and_then(|b| serde_json::from_slice::<serde_json::Value>(b).ok()).unwrap_or_default();
+        let (was, is) = (parse(&disk_before), parse(&now));
+        let changed: Vec<String> = is.as_object().into_iter().flatten().filter(|(k, v)| was.get(k.as_str()) != Some(*v)).map(|(k, _)| k.clone()).collect();
+        let size = d.app().session.prefs.project_panel.view.icon_size;
+        let focus = craft::ui::runtime::windows::WindowHost::of(&d.harness.ctx).access_tree_view(egui::ViewportId::ROOT).map(|t| format!("{:?}", t.key_of(t.focused_key())));
+        eprintln!("DIAG project_bin_events_reach_their_commands: after {shown} written {written} changed keys {changed:?} icon size {size} focus {focus:?}");
     }
     d.frames(3);
+    let written = std::fs::read(&path).ok() != disk_before;
+    eprintln!("DIAG project_bin_events_reach_their_commands: settled written {written} disk before {}", disk_before.is_some());
     assert_eq!(d.app().session.prefs.project_panel.view.icon_size, before, "cancel restores the zoom");
     assert_eq!(std::fs::read(&path).ok(), disk_before, "cancel does not write preferences");
     d.ok("ui.drag", json!({"from": {"x": from.x, "y": from.y}, "to": {"x": to.x, "y": to.y}}));

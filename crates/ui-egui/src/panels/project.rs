@@ -785,6 +785,11 @@ fn apply_events(app: &mut FilmcraftApp, ctx: &egui::Context, panel: Panel, width
             // a drag's in-flight value is its gesture's: the preference is written once, when it
             // commits, and not at all when it is cancelled
             BinEvent::Zoom(edit) if main => {
+                if std::thread::current().name().is_some_and(|n| n.ends_with("project_bin_events_reach_their_commands")) {
+                    let phase = edit.phase();
+                    let value = edit.value();
+                    eprintln!("DIAG project_bin_events_reach_their_commands: zoom edit phase {phase:?} value {value:?}");
+                }
                 if let (None | Some(GesturePhase::Commit), Some(zoom)) = (edit.phase(), edit.value()) {
                     actions.push(("project.view.set".into(), json!({"iconSize": zoom * card_side()})));
                 }
