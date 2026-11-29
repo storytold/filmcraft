@@ -1521,8 +1521,8 @@ pub(crate) fn graph_rows(
         if timeline >= it.end() {
             timeline = rate.snap((it.end() - Tick(1)).max(it.start));
         }
-        // Sampled where the command stores the keyframe (a reversed clip runs backwards from its
-        // out point, which `to_media` doesn't model).
+        // Sampled where the command stores the keyframe (with a frame hold, which `to_media`
+        // doesn't model, the effects can run on a different media time).
         let sampled = graph_components(&param.value_at(it.effect_time_at(timeline)));
         let value = if sampled.len() <= 1 {
             Some(json!(v_of(pos.y)))
@@ -2065,6 +2065,7 @@ mod graph_drag_tests {
             times = keys.key_times().to_vec();
         });
         out.textures_delta.clear();
+        assert_eq!(times.len(), effect.params[d.param].keyframes.len(), "every graph keyframe is a snap target");
         for (k, time) in effect.params[d.param].keyframes.iter().zip(&times) {
             assert_eq!(*time, timeline_time_of(&it, k.time));
             let id = format!("effectControls.scale.graph.keyframe.{}", k.time.0);
