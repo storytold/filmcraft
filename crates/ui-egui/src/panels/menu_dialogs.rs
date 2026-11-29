@@ -504,10 +504,21 @@ fn pairs(v: &[&str]) -> Vec<(String, String)> {
     v.iter().map(|x| (x.to_string(), x.to_string())).collect()
 }
 
+/// Identify the document, active sequence and project revision used for a silence preview.
+fn silence_preview_context(s: &filmcraft_engine::Session) -> Value {
+    json!([s.document_epoch, s.state.active_sequence, s.revision])
+}
+
 /// Draw the open dialog, if any.
 pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let Some(mut d) = app.ui.extras.dialog.clone() else { return };
     crate::widgets::revert_drag_on_escape(ctx, egui::Id::unique("menu-dialog-before-drag"), &mut d);
+    if d.command == "audio.removeSilence" && d.info.get("result").is_some()
+        && d.info.get("context") != Some(&silence_preview_context(&app.session))
+    {
+        d.info = Value::Null;
+        d.error.clear();
+    }
     let Some((title, pre, ok_text)) = meta(&d.command) else {
         app.ui.extras.dialog = None;
         return;
@@ -939,6 +950,7 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
             match app.session.execute("audio.removeSilence", params) {
                 Ok(result) => {
                     d.info["result"] = result;
+                    d.info["context"] = silence_preview_context(&app.session);
                     d.error.clear();
                 }
                 Err(error) => d.error = error.to_string(),
@@ -963,6 +975,9 @@ fn run(app: &mut FilmcraftApp, d: &ClipDialogDraft) -> Result<Option<String>, St
     let p = &d.params;
     match d.command.as_str() {
         "audio.removeSilence" => {
+            if d.info.get("context") != Some(&silence_preview_context(s)) {
+                return Err(tl!("Preview cuts").to_string());
+            }
             let mut params = p.clone();
             params["preview"] = json!(false);
             let result = s.execute("audio.removeSilence", params).map_err(|e| e.to_string())?;

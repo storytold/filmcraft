@@ -40,13 +40,13 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     if q.audio_tracks.iter().filter(|t| !t.muted).flat_map(|t| t.items.iter()).any(|c| c.enabled && (c.speed != 1.0 || c.reverse)) {
         return Err(EngineError::Other("speed-changed or reversed audio clips are not supported for silence detection".into()));
     }
-    let clips: Vec<_> = q.audio_tracks.iter().filter(|t| !t.muted).flat_map(|t| t.items.iter()).filter(|c| c.enabled && c.speed == 1.0 && !c.reverse).cloned().collect();
+    let clips: Vec<_> = q.audio_tracks.iter().filter(|t| !t.muted).flat_map(|t| t.items.iter().filter(|c| c.enabled && c.speed == 1.0 && !c.reverse).map(move |c| (c.clone(), filmcraft_render::mixer::width_of(t.channels)))).collect();
     if clips.is_empty() {
         return Err(EngineError::Other("no eligible audio clips in the sequence".into()));
     }
     let sr = 16_000_u32;
     let mut ranges = Vec::new();
-    for clip in &clips {
+    for (clip, width) in &clips {
         let (media, _, _) = s.project.resolve_media(clip.item).ok_or_else(|| EngineError::Other("audio clip source cannot be resolved".into()))?;
         let source = s.source(media).ok_or_else(|| EngineError::Other("audio source cannot be opened".into()))?;
         let frames = clip.duration.to_units_floor(i64::from(sr)).max(0) as usize;
@@ -65,11 +65,16 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
             if audio.channels.is_empty() || audio.channels.iter().any(|ch| ch.len() < count) {
                 return Err(EngineError::Other("decoded audio has missing samples".into()));
             }
-            // Preserve all channels when evaluating whether a frame is quiet.
-            let channel_count = audio.channels.len();
+            // Use the same channel selection as playback, including surround fold-down.
+            let selected = filmcraft_render::audio::played_channels(clip, audio.channels.len(), *width);
+            let channel_count = selected.len();
+            if channel_count == 0 {
+                return Err(EngineError::Other("audio clip has no playable channels".into()));
+            }
             let mut interleaved = Vec::with_capacity(count * channel_count);
             for i in 0..count {
-                for channel in &audio.channels {
+                for &index in &selected {
+                    let channel = audio.channels.get(index).ok_or_else(|| EngineError::Other("decoded audio has missing channels".into()))?;
                     interleaved.push(*channel.get(i).ok_or_else(|| EngineError::Other("decoded audio has missing samples".into()))?);
                 }
             }
@@ -128,7 +133,14 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
             "no silence ranges matched these settings; try reducing padding, increasing the threshold, or shortening the minimum pause".into(),
         ));
     }
-    let ticks = s.edit_sequence("Remove Silence", |q, ctx, _| Ok(filmcraft_edit::transcript::ripple_delete_ranges(q, merged, ctx)))?;
+    let ticks = s.edit_sequence("Remove Silence", |q, ctx, st| {
+        if st.ripple_sequence_markers {
+            for r in merged.iter().rev() {
+                crate::sequence_tools::ripple_markers(&mut q.markers, r.end(), -r.duration);
+            }
+        }
+        Ok(filmcraft_edit::transcript::ripple_delete_ranges(q, merged, ctx))
+    })?;
     Ok(json!({"preview": false, "removed": count, "seconds": ticks.seconds()}))
 }
 
