@@ -34,6 +34,7 @@ const THAI_SAMPLE: &str = "ภาพถ่ายภาษาไทย";
 const THAI_PREFERRED: &[&str] = &["Noto Sans Thai", "Thonburi", "Leelawadee UI", "Leelawadee", "Tahoma", "Sarabun", "Noto Sans Thai UI"];
 
 // Lao: neither the UI fonts nor the CJK/Thai fallbacks have it.
+const LAO_SAMPLE: &str = "ພາສາລາວ";
 const LAO_PREFERRED: &[&str] =
     &["Noto Sans Lao", "Noto Sans Lao UI", "Leelawadee UI", "Lao UI", "Lao Sangam MN", "Lao MN", "Saysettha OT", "Phetsarath OT", "DokChampa"];
 

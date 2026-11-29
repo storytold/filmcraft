@@ -680,10 +680,7 @@ mod tests {
                 // installed faces come after the craft run: right-to-left ones (Hebrew is not in
                 // craft-fonts) and the Hangul face (none is in craft-fonts)
                 let skip = [crate::cjk::KOREAN_FACE, crate::cjk::THAI_FACE, crate::cjk::LAO_FACE];
-                    let stack: Vec<&String> = stack
-                        .iter()
-                        .filter(|n| !crate::rtl::is_system_face(n) && !skip.contains(&n.as_str()))
-                        .collect();
+                let stack: Vec<&String> = stack.iter().filter(|n| !crate::rtl::is_system_face(n) && !skip.contains(&n.as_str())).collect();
                 let first = stack.iter().position(|n| n.starts_with("craft:")).unwrap_or(stack.len());
                 assert!(first > 0 && stack[first..].iter().all(|n| n.starts_with("craft:")), "{family:?}: {stack:?}");
                 let first_japanese = stack.iter().find(|n| n.starts_with("craft:BIZ") || n.starts_with("craft:Shippori"));
@@ -710,7 +707,7 @@ mod tests {
         let n = filmcraft_text::fonts::craft_japanese().count()
             + crate::cjk::craft_fonts().count()
             + crate::rtl::craft_fonts().count()
-            + crate::cjk::thai_craft_fonts().count();
+            + crate::cjk::thai_craft_fonts().count()
             + crate::cjk::lao_craft_fonts().count();
         ctx.fonts_mut(|fonts| {
             let defs = fonts.definitions().clone();
