@@ -475,8 +475,21 @@ impl ct::TimelineModel for SequenceModel<'_> {
         out
     }
 
+    /// Show Through Edits: the clips that continue their left neighbour, which the lane marks at their start.
+    fn through_edits(&self, track: ct::TrackId, visible: TimeRange) -> Vec<ct::ClipId> {
+        if !self.app.session.state.show_through_edits {
+            return Vec::new();
+        }
+        let Some(tr) = self.seq.track(TrackId(track.0)) else { return Vec::new() };
+        filmcraft_edit::through::track_through_edits(tr)
+            .into_iter()
+            .filter(|te| te.time >= visible.start && te.time <= visible.end())
+            .map(|te| ct::ClipId(te.right.0))
+            .collect()
+    }
+
     fn allows(&self, edit: &ClipEdit) -> bool {
-        let locked = |t: TrackId| self.seq.track(t).is_some_and(|t| t.locked);
+        let locked =|t: TrackId| self.seq.track(t).is_some_and(|t| t.locked);
         let home_locked = |c: ClipId| self.seq.find_item(c).is_some_and(|(t, _)| locked(t));
         match edit {
             ClipEdit::Move { clips, track_delta, .. } => {
