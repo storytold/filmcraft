@@ -68,7 +68,7 @@ fn ok_keeps_a_duration_that_was_not_edited() {
             .expect("set the duration");
         d.double_click_marker(id);
         d.type_into("markerProperties.name", "Renamed");
-        d.click("markerProperties.ok", 1);
+        d.click("markerProperties.apply", 1);
         let m = d.marker(id);
         assert_eq!((m.name.as_str(), m.duration), ("Renamed", want), "only the name changed");
     }
