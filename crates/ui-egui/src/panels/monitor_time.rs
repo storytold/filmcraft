@@ -4,8 +4,10 @@ use craft::timeline::{
     FollowMode, TimeView,
     ui::{DragEvent, MarkerEdit, MarkerStrip, RangeGrab, RulerLook, TimelineRuler, TimelineView, WaveData, WaveformStrip},
 };
-use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
+use craft::ui::contract::overlay::Anchor;
+use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft::ui::layout_components::Stack;
+use craft::ui::menu::Menu;
 use filmcraft_engine::{
     clip_ops::source_view,
     source_monitor::{RangeEdge, adjust_range},
@@ -132,10 +134,33 @@ pub(crate) fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx
                 super::marker_properties::open_owned(app, ui.ctx(), marker, owner);
             }
         }
-        if let Some(marker) = output.context.and_then(|id| markers.iter().find(|m| m.id.0 == id.0)) {
-            let nodes = super::marker_menu::owned_nodes(app, marker, owner, "monitor.markerMenu");
-            craft::ui::menu::Menu::context(tl!("Marker menu"), &output.response).show(ui, |ui, _| craft::menu::context::rows(ui, &nodes));
+        if let Some(id) = output.context {
+            let anchor = match craft::ui::runtime::pointer::hover_point_in(ui.ctx(), output.response.rect) {
+                Some(point) => Anchor::Point(point),
+                None => Anchor::Rect(output.response.rect),
+            };
+            monitor::runtime_mut(app, which).marker_menu = Some((id.0, anchor));
         }
+        if let Some((id, anchor)) = monitor::runtime(app, which).marker_menu.clone() {
+            let mut open = false;
+            if let Some(marker) = markers.iter().find(|m| m.id.0 == id) {
+                let nodes = super::marker_menu::owned_nodes(app, marker, owner, "monitor.markerMenu");
+                open = true;
+                let shown = Menu::new(tl!("Marker menu"))
+                    .opened_by(&output.response, Trigger::Manual)
+                    .anchor(anchor)
+                    .open(Bind::bound(&mut open))
+                    .show(ui, |ui, _| craft::menu::context::rows(ui, &nodes));
+                if shown.output.closed.is_some() {
+                    open = false;
+                }
+            }
+            if !open {
+                monitor::runtime_mut(app, which).marker_menu = None;
+            }
+        }
+    } else {
+        monitor::runtime_mut(app, which).marker_menu = None;
     }
 }
 
