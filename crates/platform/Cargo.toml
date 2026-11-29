@@ -32,9 +32,6 @@ filmcraft-frame = { workspace = true }
 filmcraft-isobmff = { workspace = true }
 filmcraft-time = { workspace = true }
 log = { workspace = true }
-# Rows of a decoded 6K picture are converted in bands across the pool the decoders already use
-# (MIT OR Apache-2.0, the workspace's own `rayon`).
-rayon = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # pthread_set_qos_class_self_np for background job threads (thread_priority; MIT OR Apache-2.0,
