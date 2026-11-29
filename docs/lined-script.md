@@ -7,7 +7,7 @@ Open **Window → Lined Script**. The built-in **Help** tab is a practice script
 ## Open and organize scripts
 
 - Choose **Import** to open a UTF-8 plain-text screenplay. Each hard line break becomes a script row. Five empty rows above the text leave room for setup thumbnails. Long rows wrap when the panel narrows and keep their marks.
-- Choose **Blank** to type or paste a script. Edit mode turns on and the caret starts on row 5, below four empty rows.
+- Choose **Blank** to type or paste a script. Edit mode turns on and the caret starts on row 5, below four empty rows. With Edit on, press **F2** on a focused row to edit its text.
 - Double-click a script in **Project** to open its tab. Drag tabs to reorder them. With a tab focused, use Left or Right to switch tabs and Shift+Left or Shift+Right to move the tab. Escape cancels a drag. FilmCraft remembers the tabs, their order and the active script when you save the project.
 - Click the **×** beside the active tab’s name to close it. You can reopen the script from Project. Help returns when the last script closes, or you can choose **? → Show Help script** at any time.
 
@@ -25,7 +25,7 @@ Hold Cmd on macOS or Ctrl on Windows/Linux and drag a thumbnail to move its setu
 
 ## Mark a line and compare readings
 
-1. Select the candle at the row you want to mark. In **Source**, find the frame where the line begins.
+1. Double-click the candle at the row you want to mark to open that take in **Source**. Find the frame where the line begins.
 2. Click **Add script mark** (the split-circle button). Two half-circles appear beside the candle on that row.
 3. Mark the same line on another take. Double-click either mark and press **Space** to hear that reading. A single click cues Source and keeps keyboard focus in Lined Script.
 

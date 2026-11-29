@@ -12,7 +12,7 @@ const SEARCH_PREFERRED: f32 = 140.0;
 enum CenterControl {
     Jump { scene: bool, caption_width: f32 },
     Search,
-    SearchCount(String),
+    SearchCount,
     Edit,
     Annotations,
     FindSource(u64),
@@ -64,10 +64,9 @@ pub(super) fn header(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, acti
     }
     controls.push((CenterControl::Search, (SEARCH_MIN + 2.0 * BUTTON).min(width)));
     if doc.is_some() && !app.ui.script.search.is_empty() {
-        let n = app.ui.script.search_results.len();
-        let text = if n == 0 { tl!("No matches").to_owned() } else { tlf!("{current} of {count}", current = app.ui.script.search_result_index + 1, count = n) };
-        let measured = ui.painter().layout_no_wrap(text.clone(), egui::TextStyle::Body.resolve(ui.style()), t.text).size().x;
-        controls.push((CenterControl::SearchCount(text), measured.ceil().min(width)));
+        let text = search_count(app);
+        let measured = ui.painter().layout_no_wrap(text, egui::TextStyle::Body.resolve(ui.style()), t.text).size().x;
+        controls.push((CenterControl::SearchCount, measured.ceil().min(width)));
     }
     controls.extend([(CenterControl::Edit, BUTTON), (CenterControl::Annotations, 3.0 * BUTTON)]);
     if let Some(source) = app.ui.script.find_source {
@@ -105,8 +104,8 @@ pub(super) fn header(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, acti
                     }
                 }
                 CenterControl::Search => search_controls(app, &mut cell, active.as_ref()),
-                CenterControl::SearchCount(text) => {
-                    let label = cell.label(text.as_str());
+                CenterControl::SearchCount => {
+                    let label = cell.label(search_count(app));
                     app.auto.add("script.search.count", label.rect, "Search result count");
                 }
                 CenterControl::Edit => edit_button(app, &mut cell),
@@ -133,7 +132,7 @@ impl CenterControl {
             Self::Jump { scene: true, .. } => "scene",
             Self::Jump { scene: false, .. } => "page",
             Self::Search => "search",
-            Self::SearchCount(_) => "count",
+            Self::SearchCount => "count",
             Self::Edit => "edit",
             Self::Annotations => "annotations",
             Self::FindSource(_) => "source",
@@ -261,6 +260,11 @@ fn jump_field(app: &mut FilmcraftApp, ui: &mut egui::Ui, doc: &ScriptDocument, s
         app.auto.add_response(&format!("script.{key}.combo"), &field, name);
         assign_label_button(app, ui, doc, scene);
     });
+}
+
+fn search_count(app: &FilmcraftApp) -> String {
+    let count = app.ui.script.search_results.len();
+    if count == 0 { tl!("No matches").to_owned() } else { tlf!("{current} of {count}", current = app.ui.script.search_result_index + 1, count = count) }
 }
 
 fn search_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, doc: Option<&Arc<ScriptDocument>>) {

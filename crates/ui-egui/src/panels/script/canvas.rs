@@ -124,7 +124,7 @@ pub(super) fn content(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, doc
         let center_x = slate.thumbnail_x.map_or(default_center, |x| x * canvas.width()) + preview_x;
         take_right = take_right.max(center_x + group_width * 0.5 + SLATE_GAP);
         let mut candle_left = center_x - candles_width * 0.5;
-        take_left = take_left.min(candle_left);
+        take_left = take_left.min(center_x - candles_width.max(thumb_w) * 0.5);
         if take_boxes.is_empty() {
             column_centers.push(center_x);
         }
@@ -711,10 +711,10 @@ fn row_view(
     }
     *foreground_click |= select_pressed || interaction.clicked();
     if app.ui.script.edit_mode {
+        let mut edit = interaction.has_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F2));
         interaction.clone().context_menu(|ui| {
             if ui.button(tl!("Edit Line")).clicked() {
-                app.ui.script.edit_line = Some(line.id.0);
-                app.ui.script.edit_text = line.text.clone();
+                edit = true;
                 ui.close();
             }
             if ui.button(tl!("Insert Line Below")).clicked() {
@@ -726,6 +726,12 @@ fn row_view(
                 ui.close();
             }
         });
+        if edit && super::finish_script_fields(app) {
+            select_line(&mut app.ui.script, line, false);
+            app.ui.script.edit_line = Some(line.id.0);
+            app.ui.script.edit_text = line.text.clone();
+            app.ui.script.edit_caret = Some(line.text.chars().count());
+        }
     }
     let (offset, width) = super::layout::row_column(line.element, text_inset, left_w, app.ui.script.layout_space_width);
     let galley = super::layout::row_galley(ui, line, super::layout::script_font(&app.ui.script), t.text, width);
@@ -755,7 +761,7 @@ fn row_view(
         }
     }
     // Paint the margin editor over any script text it temporarily covers.
-    row_labels(app, ui, line, RowLabelLayout { left, text_inset, scene_start: margins.scene_start, index }, foreground_click, actions);
+    row_labels(app, ui, line, RowLabelLayout { left, text_inset, scene_start: margins.scene_start, index }, foreground_click);
     let clip = Rect::from_min_max(right.min, row.max);
     let column_width = app.ui.script.take_column_width();
     let fill_width = app.ui.script.candle_stroke_width();
@@ -1299,11 +1305,8 @@ fn row_text_editor(app: &mut FilmcraftApp, ui: &mut egui::Ui, line: &ScriptLine,
         let at = cursor.map_or(app.ui.script.edit_text.chars().count(), |range| range.primary.index.into());
         actions.push(Action::SplitLine { line: line.id.0, text: app.ui.script.edit_text.clone(), at });
         app.ui.script.edit_line = None;
-    } else if response.lost_focus() {
-        if app.ui.script.edit_text != line.text {
-            actions.push(Action::Command("script.editLine", json!({"item": app.ui.script.item, "line": line.id.0, "text": app.ui.script.edit_text})));
-        }
-        app.ui.script.edit_line = None;
+    } else if response.lost_focus() && !super::finish_script_fields(app) {
+        response.request_focus();
     }
 }
 
@@ -1350,7 +1353,7 @@ struct RowLabelLayout {
     index: usize,
 }
 
-fn row_labels(app: &mut FilmcraftApp, ui: &mut egui::Ui, line: &ScriptLine, layout: RowLabelLayout, foreground_click: &mut bool, actions: &mut Vec<Action>) {
+fn row_labels(app: &mut FilmcraftApp, ui: &mut egui::Ui, line: &ScriptLine, layout: RowLabelLayout, foreground_click: &mut bool) {
     let RowLabelLayout { left, text_inset, scene_start, index } = layout;
     let t = app.tokens;
     let label_y = left.center().y;
@@ -1375,14 +1378,11 @@ fn row_labels(app: &mut FilmcraftApp, ui: &mut egui::Ui, line: &ScriptLine, layo
         }
         crate::widgets::select_all_on_focus(ui, &response, &app.ui.script.page_text);
         app.auto.add_response(&format!("script.page.{}.edit", line.id.0), &response, "Edit page label");
-        if !opening && (response.lost_focus() || response.has_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter))) {
-            let page = app.ui.script.page_text.trim();
-            actions.push(Action::Command(
-                "script.setLabel",
-                json!({"item": app.ui.script.item, "line": line.id.0,
-                "scene": line.scene.as_deref(), "page": if page.is_empty() { None } else { Some(page) }}),
-            ));
-            app.ui.script.edit_page = None;
+        if !opening
+            && (response.lost_focus() || response.has_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)))
+            && !super::finish_script_fields(app)
+        {
+            response.request_focus();
         }
     } else if !app.ui.script.hide_page_numbers
         && let Some(page) = &line.page
@@ -1419,14 +1419,11 @@ fn row_labels(app: &mut FilmcraftApp, ui: &mut egui::Ui, line: &ScriptLine, layo
         }
         crate::widgets::select_all_on_focus(ui, &response, &app.ui.script.scene_text);
         app.auto.add_response(&format!("script.scene.{}.edit", line.id.0), &response, "Edit scene label");
-        if !opening && (response.lost_focus() || response.has_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter))) {
-            let scene = app.ui.script.scene_text.trim();
-            actions.push(Action::Command(
-                "script.setLabel",
-                json!({"item": app.ui.script.item, "line": line.id.0,
-                "scene": if scene.is_empty() { None } else { Some(scene) }, "page": line.page.as_deref()}),
-            ));
-            app.ui.script.edit_scene = None;
+        if !opening
+            && (response.lost_focus() || response.has_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)))
+            && !super::finish_script_fields(app)
+        {
+            response.request_focus();
         }
     } else if let Some(scene) = &line.scene {
         let response = ui

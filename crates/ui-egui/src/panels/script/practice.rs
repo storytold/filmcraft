@@ -297,6 +297,13 @@ pub(super) fn source_session(app: &FilmcraftApp, source: ItemId) -> &Session {
     practice(app).filter(|help| help.examples.item(source).is_some()).map_or(&app.session, |help| &help.session)
 }
 
+pub(crate) fn example_visible(app: &FilmcraftApp) -> bool {
+    app.script_practice
+        .as_ref()
+        .and_then(|help| help.preview.as_ref())
+        .is_some_and(|preview| Arc::ptr_eq(&preview.session.project_instance, &app.session.project_instance))
+}
+
 pub(crate) fn example_monitor(app: &mut FilmcraftApp) -> Option<&mut FilmcraftApp> {
     app.script_practice.as_mut()?.preview.as_deref_mut()
 }
@@ -412,6 +419,32 @@ mod tests {
         assert!(lead_in["time"].as_i64().unwrap() < mark.source_time.0);
         assert_eq!(example_monitor(&mut app).unwrap().session.state.source_playhead, mark.source_time);
         assert_eq!(document(&app).unwrap(), &original);
+    }
+
+    #[test]
+    fn example_transport_respects_explicit_targets_and_protects_the_sequence() {
+        use crate::{dock::PanelKind, menus::invoke_command};
+        let mut session = Session::default();
+        session.execute("file.newSequence", json!({"name":"Program","fps":24})).unwrap();
+        let mut app = FilmcraftApp::new(session);
+        let ctx = egui::Context::default();
+        open(&mut app);
+        let source = document(&app).unwrap().slates[0].takes[0].source.unwrap();
+        open_example(&mut app, source, None, false).unwrap();
+        app.ui.focused = PanelKind::Timeline;
+        let live_time = app.session.state.source_playhead;
+        invoke_command(&mut app, &ctx, "source.setPlayhead", json!({"seconds":1})).unwrap();
+        assert!(example_monitor(&mut app).unwrap().session.state.source_playhead > Tick::ZERO);
+        assert_eq!(app.session.state.source_playhead, live_time);
+        app.ui.focused = PanelKind::Source;
+        let before = app.session.active_sequence().unwrap().markers.len();
+        invoke_command(&mut app, &ctx, "markers.add", json!({"target":"program","seconds":1})).unwrap();
+        assert_eq!(app.session.active_sequence().unwrap().markers.len(), before + 1);
+        let project = app.session.project.clone();
+        for command in ["source.insert", "source.overwrite"] {
+            assert_eq!(invoke_command(&mut app, &ctx, command, json!({})).unwrap_err(), tl!("Open a project clip in Source to insert or overwrite."));
+            assert!(Arc::ptr_eq(&project, &app.session.project));
+        }
     }
 
     #[test]

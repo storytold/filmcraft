@@ -42,7 +42,7 @@ mod layout;
 mod practice;
 mod recovery;
 use practice::document;
-pub(crate) use practice::{Practice, close_example, example_monitor, execute, history_enabled, with_example_monitor};
+pub(crate) use practice::{Practice, close_example, example_monitor, example_visible, execute, history_enabled, with_example_monitor};
 mod selection;
 mod tabs;
 pub(crate) use tabs::activate as activate_tab;
@@ -216,6 +216,7 @@ pub(crate) fn add_mark_at_selection(app: &mut FilmcraftApp) -> Result<Value, Str
         practice::open_example(app, source, None, false)?;
         practice::example_monitor(app).ok_or(tl!("Open Help first"))?.session.state.source_playhead.0
     } else {
+        practice::close_example(app);
         if app.session.state.source_item != Some(source) {
             execute(app, "source.open", json!({"item":source.0,"focus":false}))?;
         }
@@ -304,6 +305,8 @@ pub(crate) fn preview_arrow_keys(app: &mut FilmcraftApp, ctx: &egui::Context) ->
         })
     });
     for (direction, repeat) in presses {
+        app.ui.script.clear_object_selection();
+        app.ui.script.selected_thumbnail = (id == egui::Id::unique(("script.thumbnail", slate))).then_some(slate);
         app.ui.script.selected_slate = Some(slate);
         app.ui.script.selected_take = Some(take);
         if let Err(error) = advance_thumbnail(app, ctx, direction, Some(repeat)) {

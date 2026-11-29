@@ -163,6 +163,9 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, strip: Rect) {
             reorder = reorder.or_else(|| document_tab_drag(&tab_responses, 0));
         });
     });
+    if (closing == Some(active) || switch.is_some_and(|item| item != active)) && !super::finish_script_fields(app) {
+        return;
+    }
     if let Some((from, to)) = reorder {
         let tabs = &mut app.ui.script.tabs;
         let tab = tabs.remove(from);

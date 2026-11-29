@@ -441,6 +441,13 @@ fn read_only_script_blocks_row_edits_and_pastes_but_accepts_scene_labels() {
     let labeled = driver.exec("script.inspect", json!({"item":item}))["document"].clone();
     assert_eq!(labeled["lines"][0]["scene"], "BB29");
     assert_eq!(labeled["lines"][0]["text"], original["lines"][0]["text"]);
+
+    driver.ok("ui.click", json!({"id":"script.editMode"}));
+    driver.ok("ui.focus", json!({"id":id}));
+    driver.ok("ui.key", json!({"key":"F2"}));
+    driver.ok("ui.type", json!({"text":"!"}));
+    driver.ok("ui.click", json!({"id":"script.search"}));
+    assert_eq!(driver.exec("script.inspect", json!({"item":item}))["document"]["lines"][0]["text"], "INT. STUDIO - DAY!");
 }
 
 #[test]
@@ -943,6 +950,15 @@ fn selected_thumbnail_shuttles_independently_for_each_candle() {
     driver.exec("edit.undo", json!({}));
     let undone = driver.exec("script.inspect", json!({"item":script}));
     assert!(undone["document"]["slates"][0]["takes"][1]["thumbnail_time"].is_null());
+
+    driver.ok("ui.click", json!({"id":format!("script.slate.{slate}.thumbnail")}));
+    driver.ok("ui.focus", json!({"id":format!("script.take.{second_take}.metadata")}));
+    driver.ok("ui.key", json!({"key":"ArrowRight"}));
+    driver.ok("ui.key", json!({"key":"Backspace"}));
+    let after_delete = driver.exec("script.inspect", json!({"item":script}));
+    let remaining = after_delete["document"]["slates"][0]["takes"].as_array().unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0]["id"], first_take);
 }
 
 #[test]
@@ -1227,6 +1243,11 @@ fn scene_and_page_combos_keep_repeated_labels_in_script_order() {
         driver.harness.ctx.fonts_mut(|fonts| fonts.layout_no_wrap(wide_scene.to_owned(), egui::FontId::proportional(11.0), egui::Color32::WHITE).size().x);
     assert!(wider_margin[0] > margin[0] && wide_label.width() >= natural_width, "the gutter fits the whole label");
     assert!(wide_label.right() < wider_margin[0] as f32 + wider_margin[2] as f32 / 2.0);
+    let right = driver.rect("script.margin.right");
+    for length in [90, 230] {
+        driver.exec("script.setLabel", json!({"item":script,"line":lines[0],"scene":"W".repeat(length),"page":"3A"}));
+        assert_eq!(driver.rect("script.margin.right")[0], right[0], "long labels must not push the dialogue wrap margin outward");
+    }
     driver.exec("script.setLabel", json!({"item":script,"line":lines[0],"scene":"A1","page":"3A"}));
     assert_eq!(driver.rect("script.margin.left"), margin, "shortening the widest label restores the compact gutter");
     driver.ok("ui.click", json!({"id":format!("script.line.{}", lines[1])}));
@@ -1258,6 +1279,26 @@ fn scene_and_page_combos_keep_repeated_labels_in_script_order() {
         assert!(options.windows(2).all(|pair| pair[0][1] < pair[1][1]), "{key} labels must retain every occurrence in row order: {options:?}");
         driver.ok("ui.click", json!({"id":format!("script.{key}.option.{}", lines[2])}));
         assert_eq!(driver.harness.state_mut().ui.script.selected_lines, Some((lines[2], lines[2])));
+    }
+}
+
+#[test]
+fn invalid_scene_label_survives_closing_or_switching_tabs() {
+    let mut driver = Driver::new();
+    driver.arrange_script_panels();
+    let item = driver.exec("script.importText", json!({"name":"Draft","text":"Heading"}))["item"].as_u64().unwrap();
+    driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":item}}));
+    driver.ok("ui.click", json!({"id":"script.line.1","fx":0.4}));
+    driver.ok("ui.click", json!({"id":"script.scene.add"}));
+    let draft = "X".repeat(257);
+    driver.ok("ui.type", json!({"text":draft}));
+    for id in ["script.tab.help".to_string(), format!("script.tab.{item}.close")] {
+        driver.ok("ui.click", json!({"id":id}));
+        driver.frames(2);
+        let state = &driver.harness.state().ui.script;
+        assert_eq!(state.item, Some(item));
+        assert_eq!(state.edit_scene, Some(1));
+        assert_eq!(state.scene_text, draft);
     }
 }
 

@@ -22,6 +22,9 @@ impl FilmcraftApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(restore));
             return;
         }
+        if self.ui.clip_dialog.is_some() {
+            return;
+        }
         if self.ui.focused == PanelKind::Script
             && panels::script::has_text_paste_undo(self)
             && ctx.text_edit_focused()
@@ -58,7 +61,7 @@ impl FilmcraftApp {
         }
         // The runtime keeps egui's focus on the framework stop or the hosted canvas a press reached,
         // so egui's own `egui_wants_keyboard_input` would end every shortcut after a click on a panel.
-        if (!take_focused && crate::framework::keyboard_taken(ctx)) || self.dialog == Some(Dialog::Shortcuts) || self.ui.clip_dialog.is_some() {
+        if (!take_focused && crate::framework::keyboard_taken(ctx)) || self.dialog == Some(Dialog::Shortcuts) {
             return;
         }
         // A focused text field takes every unmodified key, including the ones our shortest

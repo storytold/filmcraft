@@ -243,9 +243,16 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
     if let Some(command) = export_preview_command(app, id, &params) {
         return crate::panels::export_mode::preview_command(app, command, &params);
     }
-    let source_target = params.get("monitor").and_then(Value::as_str).map_or(app.ui.focused == PanelKind::Source, |monitor| monitor == "source");
+    if matches!(id, "source.insert" | "source.overwrite") && crate::panels::script::example_visible(app) {
+        return Err(tl!("Open a project clip in Source to insert or overwrite.").into());
+    }
+    let source_target = targets_source(app, &params);
+    let source_marker =
+        filmcraft_engine::source_monitor::source_command(id) && params.get("target").and_then(Value::as_str).map_or(source_target, |target| target == "source");
     let example_transport = id.starts_with("source.playback.")
-        || (source_target && (id.starts_with("playback.") || id.starts_with("playhead.") || id.starts_with("markers.") || id == "source.setPlayhead"));
+        || id == "source.setPlayhead"
+        || source_marker
+        || (source_target && (id.starts_with("playback.") || id.starts_with("playhead.")));
     if example_transport && let Some(result) = crate::panels::script::with_example_monitor(app, |preview| invoke_command(preview, ctx, id, params.clone())) {
         return result;
     }
@@ -1079,6 +1086,7 @@ pub fn menu_items(app: &FilmcraftApp) -> Vec<MenuItem> {
     for it in &mut v {
         it.label = app.ui.language.tr(&it.label).to_string();
         match it.id.as_str() {
+            "source.insert" | "source.overwrite" if crate::panels::script::example_visible(app) => it.enabled = false,
             "app.language.english" => it.checked = Some(app.ui.language == crate::i18n::Language::En),
             "app.language.japanese" => it.checked = Some(app.ui.language == crate::i18n::Language::Ja),
             "app.language.spanish" => it.checked = Some(app.ui.language == crate::i18n::Language::Es),

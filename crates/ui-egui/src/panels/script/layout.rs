@@ -116,7 +116,8 @@ impl Margins {
             let digit_width = ui.fonts_mut(|fonts| ('0'..='9').map(|c| fonts.glyph_width(&Tokens::ui(10.0), c)).fold(0.0, f32::max));
             scene_start += (digits as f32 * digit_width).ceil() + 5.0;
         }
-        let scene_width = doc.map_or(0.0, |doc| widest_scene(ui, doc));
+        // Fit production scene identifiers while reserving at least four fifths of the panel for the script and takes.
+        let scene_width = doc.map_or(0.0, |doc| widest_scene(ui, doc)).min(width * 0.2).min(160.0);
         let min_left = LABEL_GUTTER.max(scene_start + scene_width + SCENE_TRAILING_GAP + 2.0);
         let max_right = (width - 85.0).max(100.0);
         let right_range = egui::Rangef::new(180.0_f32.max(min_left + 48.0).min(max_right), max_right);

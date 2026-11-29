@@ -898,6 +898,7 @@ fn matches_search(row: &serde_json::Value, query: &str) -> bool {
     ["id", "label", "category"].iter().any(|key| crate::i18n::matches_query(row.get(key).and_then(serde_json::Value::as_str).unwrap_or(""), query))
         || row.get("shortcuts").and_then(serde_json::Value::as_array).into_iter().flatten().any(|binding| {
             ["keys", "display", "panel"].iter().any(|key| crate::i18n::matches_query(binding.get(key).and_then(serde_json::Value::as_str).unwrap_or(""), query))
+                || binding["panel"].as_str().is_some_and(|panel| crate::i18n::matches_query(crate::dock::display_name(panel), query))
         })
 }
 
