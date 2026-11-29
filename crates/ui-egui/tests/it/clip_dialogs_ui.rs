@@ -858,7 +858,7 @@ fn a_dropped_project_file_opens_and_asks_about_unsaved_changes() {
 /// Project do, and replaces a project with nothing unsaved at once.
 #[test]
 fn new_project_asks_to_save_unsaved_changes() {
-    let mut d = Driver::new();
+    let mut d = Driver::demo();
     d.edit();
     let items = d.app().session.project.items.len();
     // the shortcut asks and replaces nothing before the answer
@@ -883,7 +883,7 @@ fn new_project_asks_to_save_unsaved_changes() {
     assert!(d.app().ui.clip_dialog.is_none(), "no prompt without unsaved changes");
     assert!(d.app().session.project.items.is_empty());
     // a script naming the project runs directly, as before
-    let mut d = Driver::new();
+    let mut d = Driver::demo();
     d.edit();
     d.exec("file.newProject", json!({"name": "Scripted"}));
     assert!(d.app().ui.clip_dialog.is_none());
@@ -897,7 +897,7 @@ fn new_project_save_on_a_never_saved_project_saves_it_first() {
     let tmp = tempfile::tempdir().unwrap();
     let saved = tmp.path().join("before-new.fcproj");
     let picked = saved.to_string_lossy().into_owned();
-    let mut d = Driver::new();
+    let mut d = Driver::demo();
     d.app().session.path = None;
     d.edit();
     let items = d.app().session.project.items.len();
@@ -918,7 +918,7 @@ fn new_project_save_on_a_never_saved_project_saves_it_first() {
 /// #3621: File ▸ New ▸ Demo Project replaces the project like New Project, so it asks the same.
 #[test]
 fn demo_project_asks_to_save_unsaved_changes() {
-    let mut d = Driver::new();
+    let mut d = Driver::demo();
     d.exec("file.newProject", json!({"name": "Mine"}));
     d.exec("file.newSequence", json!({"width": 16, "height": 16}));
     assert!(d.app().session.is_dirty());
@@ -941,7 +941,7 @@ fn demo_project_asks_to_save_unsaved_changes() {
 /// Cancel prompt is up closes the prompt, so Don't Save can't discard the replacement's edits.
 #[test]
 fn a_save_prompt_closes_when_its_project_is_replaced() {
-    let mut d = Driver::new();
+    let mut d = Driver::demo();
     d.edit();
     assert_eq!(d.menu("file.newProject")["dialog"], "newProject");
     assert!(d.has("newProject.dontSave"));
