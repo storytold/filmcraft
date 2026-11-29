@@ -1123,8 +1123,21 @@ fn new_empty_sequence_fits_its_first_clip() {
     // an empty sequence fits its 1 s minimum; the clip placed into it afterwards is fitted again
     d.exec("file.newSequence", json!({"name": "Empty"}));
     d.frames(30);
+    {
+        let tv = &d.app().ui.timeline;
+        eprintln!("DIAG new_empty_sequence_fits_its_first_clip: empty pps {} fit_empty {:?} fit_requested {}", tv.time.points_per_second, tv.fit_empty, tv.fit_requested);
+    }
     let clip = d.exec("timeline.place", json!({"item": item, "track": "V1", "seconds": 0}))["clips"][0].as_u64().expect("clip");
-    d.frames(60);
+    d.frames(1);
+    {
+        let tv = &d.app().ui.timeline;
+        eprintln!("DIAG new_empty_sequence_fits_its_first_clip: placed+1 pps {} fit_empty {:?} fit_requested {}", tv.time.points_per_second, tv.fit_empty, tv.fit_requested);
+    }
+    d.frames(59);
+    {
+        let tv = &d.app().ui.timeline;
+        eprintln!("DIAG new_empty_sequence_fits_its_first_clip: placed+60 pps {} start {:?}", tv.time.points_per_second, tv.time.start);
+    }
     let (x_in, x_out) = clip_span(&mut d, clip);
     assert!(x_out < 1600.0 && x_out - x_in > 500.0, "clip spans x {x_in}..{x_out}: not fitted to the 1600 px window");
 
@@ -1406,6 +1419,9 @@ fn range_marker_end_flags_keep_their_owner_in_timeline_and_monitors() {
     for (panel, menu) in [("timeline", "timeline.markerMenu.properties"), ("program", "monitor.markerMenu.properties")] {
         d.ok("ui.click", json!({"id":format!("{panel}.markerEnd.{range}"),"button":"right"}));
         d.frames(3);
+        let held = d.app().ui.monitors[1].marker_menu.as_ref().map(|(id, _)| *id);
+        let keyed = d.ids("monitor.markerMenu.");
+        eprintln!("DIAG range_marker_end_flags_keep_their_owner_in_timeline_and_monitors: {panel} held menu {held:?}, keyed {keyed:?}");
         d.click(menu);
         assert_eq!(d.app().ui.marker_properties.as_ref().unwrap().marker, range);
         d.click("markerProperties.cancel");
@@ -1427,6 +1443,9 @@ fn range_marker_end_flags_keep_their_owner_in_timeline_and_monitors() {
     d.snapshot("range-marker-source", "source.scrubBar");
     d.ok("ui.click", json!({"id":format!("source.markerEnd.{source}"),"button":"right"}));
     d.frames(3);
+    let held = d.app().ui.monitors[0].marker_menu.as_ref().map(|(id, _)| *id);
+    let keyed = d.ids("monitor.markerMenu.");
+    eprintln!("DIAG range_marker_end_flags_keep_their_owner_in_timeline_and_monitors: source held menu {held:?}, keyed {keyed:?}");
     d.click("monitor.markerMenu.properties");
     let draft = d.app().ui.marker_properties.as_ref().unwrap();
     assert_eq!(draft.marker, source);
