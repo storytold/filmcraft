@@ -1,6 +1,8 @@
 # Wingman in FilmCraft
 
-Enable **Settings → General → Show Wingman pane**, then select the Wingman icon in the header. **Settings JSON** opens the current desktop profile’s configuration. See [provider configuration, modes and approvals](../vendor/craft-wingman/README.md).
+[Command index](wingman-commands.md) · [Capability map](wingman-parity.md)
+
+Enable **Settings → General → Show Wingman pane**, then select the Wingman icon in the header. **Settings JSON** opens the current desktop profile’s configuration.
 
 Use `@sequence` for frame rate, resolution, playhead and marks; use `@selection` for the selected timeline clip IDs. Tracks, clips, markers and transitions can be read in pages of 40. Timeline reads return **ticks** (254,016,000,000 per second). Editing tools take **sequence frames**: frame zero is the beginning of the timeline, and a transition duration is a count of frames, not milliseconds.
 
@@ -11,3 +13,9 @@ Use `@sequence` for frame rate, resolution, playhead and marks; use `@selection`
 Edits appear in normal Undo history. A vision-capable model can request the current picture when playback is paused and an exact CPU-rendered Program Monitor preview is available. This sends the picture, not the desktop or source file. A GPU-only preview is not read back just to satisfy a request.
 
 **Film tools** searches the native command catalog. Start with project media IDs, place a clip on a named track, inspect its effect stack, add a mask, keyframe a color parameter, and add captions or mix automation. The catalog reports the arguments and time units for each operation. Use the normal picker to import footage; pause the transport before applying edits.
+
+## Connection and access
+
+**Settings JSON** opens this profile’s `wingman.json`. Configure a chat-completions endpoint, then reload the models or choose **Find models**. Chat only sends no tools. Read only allows inspections; Read / write adds document edits. Read / write / MCP also makes explicitly connected external tools available. **Ask every time** is the initial approval policy. External actions do not become document Undo steps.
+
+Type `@` for this editor’s context choices or `/help` for references. In the composer, Ctrl+O toggles tool detail and Ctrl+T toggles reasoning. Use `/compact` to summarize earlier exchanges. **New chat** archives the current conversation for this session.

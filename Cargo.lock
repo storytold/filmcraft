@@ -2065,6 +2065,7 @@ dependencies = [
 [[package]]
 name = "craft-wingman"
 version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=b229b9adc29a151b332cc0655dbce66a38e4d707#b229b9adc29a151b332cc0655dbce66a38e4d707"
 dependencies = [
  "base64 0.22.1",
  "egui",

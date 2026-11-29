@@ -1,5 +1,8 @@
 //! Wingman sees the active sequence. Edits pass through the same command history as the timeline.
 mod catalog;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod parity;
+
 use crate::FilmcraftApp;
 use craft_wingman::{Host, Tool, Wingman};
 use serde_json::{Value, json};

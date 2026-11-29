@@ -1,7 +1,0 @@
-{
-  "source": "craft-libs/crates/wingman",
-  "revision": "ef7a9fc207fe8226ef3d86369b7f15a9f83189f2",
-  "original": "https://github.com/CommanderTurtle/gridcraft",
-  "original_revision": "42556202b3bd204026cf4aab34e146a66fc9d376",
-  "packaging": "Standalone manifest; host applies its own egui patch."
-}
