@@ -29,8 +29,9 @@ impl Default for TimelineMenus {
 /// What a Timeline menu request is about (tl.A8).
 #[derive(Clone, Debug, PartialEq)]
 pub enum MenuTarget {
-    /// A clip's body; the selection holds the clip.
-    Clip(ClipId),
+    /// A clip's body, the selection holding the clip; with none, the time area away from any track, where the menu acts
+    /// on the selection as it is.
+    Clip(Option<ClipId>),
     /// A cut between two clips.
     EditPoint(EditPointTarget),
     /// A selected gap (`gap_selection` of the session).
@@ -115,6 +116,8 @@ fn context_target(app: &mut FilmcraftApp, track: Option<TrackId>, target: Option
             Some(MenuTarget::Gap)
         }
         ContextTarget::Key { line, at, .. } => Some(MenuTarget::Key { line: *line, at: *at }),
+        // Production opens the selection's clip menu there; with nothing selected its rows are disabled.
+        ContextTarget::Room => Some(MenuTarget::Clip(None)),
         _ => None,
     }
 }
@@ -126,7 +129,7 @@ fn clip_target(app: &mut FilmcraftApp, clip: ClipId) -> MenuTarget {
             app.ui.status = e.to_string();
         }
     }
-    MenuTarget::Clip(clip)
+    MenuTarget::Clip(Some(clip))
 }
 
 /// The cut at `clip`'s `edge`.
@@ -250,8 +253,9 @@ pub(crate) const CLIP_MENU: &[&[(&str, &str)]] = &[
     &[("Reveal in Project", "clip.revealInProject"), ("Join Through Edits", "sequence.joinThroughEdits")],
 ];
 
-/// The clip menu for the right-clicked `clip`: every row of [`CLIP_MENU`] acts on the selection.
-fn clip_nodes(app: &FilmcraftApp, clip: ClipId) -> Vec<Node> {
+/// The clip menu for the right-clicked `clip`, or for the time area away from the clips: every row of [`CLIP_MENU`]
+/// acts on the selection.
+fn clip_nodes(app: &FilmcraftApp, clip: Option<ClipId>) -> Vec<Node> {
     let selection = &app.session.state.selection;
     let picked: Vec<&TrackItem> =
         app.session.active_sequence().map(|seq| selection.iter().filter_map(|c| seq.find_item(*c).map(|(_, it)| it)).collect()).unwrap_or_default();
@@ -274,7 +278,11 @@ fn clip_nodes(app: &FilmcraftApp, clip: ClipId) -> Vec<Node> {
                             // One command links and unlinks, and leaves the right-clicked clip selected after an Unlink.
                             "clip.link" => {
                                 let label = if linked { tl!("Unlink") } else { I18N.t(lang(), label) };
-                                Item::new(CommandRef::with_params("timeline.linkClip", json!({"clip": clip.0})), label.to_string()).key(key)
+                                let command = match clip {
+                                    Some(clip) => CommandRef::with_params("timeline.linkClip", json!({"clip": clip.0})),
+                                    None => CommandRef::new(cmd),
+                                };
+                                Item::new(command, label.to_string()).key(key)
                             }
                             _ => plain(cmd, label, key),
                         };
