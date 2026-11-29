@@ -1442,7 +1442,7 @@
 	Lavender	לבנדר
 	Layer Name	שם שכבה
 	Learning	למידה
-	Leave Color	השאר צבע
+	Leave Color	הותרת צבע
 	Left	שמאל
 	Left - Left	שמאל - שמאל
 	Left - Right	שמאל - ימין
@@ -1584,8 +1584,8 @@
 	Manage Guides…	נהל קווי עזר…
 	Manage Saved View Presets	נהל הגדרות תצוגה שמורות
 	Mango	מנגו
-	Map Black To	מפה שחור אל
-	Map White To	מפה לבן אל
+	Map Black To	מיפוי שחור אל
+	Map White To	מיפוי לבן אל
 	Maps full-range levels into 16–235 (video range) with a luma curve	ממפה רמות טווח מלא אל 16–235 (טווח וידאו) באמצעות עקומת בהירות
 	Mark Clip	סמן קליפ
 	Mark In	סמן נקודת כניסה
@@ -1841,11 +1841,11 @@
 	Non-Additive Dissolve	התפוגגות לא-חיבורית
 	None	ללא
 	Normal	רגיל
-	Normalize All Peaks to:	נרמל את כל השיאים אל:
-	Normalize Max Peak to:	נרמל שיא מרבי אל:
-	Normalize Mix Track	נרמל ערוץ מיקס
-	Normalize Mix Track to:	נרמל ערוץ מיקס אל:
-	Normalize Mix Track…	נרמל ערוץ מיקס…
+	Normalize All Peaks to:	נרמול כל השיאים אל:
+	Normalize Max Peak to:	נרמול שיא מרבי אל:
+	Normalize Mix Track	נרמול ערוץ מיקס
+	Normalize Mix Track to:	נרמול ערוץ מיקס אל:
+	Normalize Mix Track…	נרמול ערוץ מיקס…
 	Not Now	לא עכשיו
 	Not matched yet	טרם הותאם
 	Not supported by FilmCraft's encoders yet	עדיין לא נתמך על ידי המקודדים של FilmCraft
@@ -2245,14 +2245,14 @@
 	Remove keyframe	הסר פריים מפתח
 	Rename	שינוי שם
 	Rename…	שינוי שם…
-	Render Audio	רנדר שמע
+	Render Audio	רינדור שמע
 	Render Edit in Audition files to:	רנדר קובצי 'ערוך ב-Audition' אל:
-	Render Effects In to Out	רנדר אפקטים מנקודת הכניסה עד היציאה
-	Render In to Out	רנדר מנקודת הכניסה עד היציאה
-	Render Selection	רנדר בחירה
-	Render at Maximum Depth	רנדר בעומק מרבי
-	Render audio clip effects	רנדר אפקטים של קליפי שמע
-	Render audio when rendering video	רנדר שמע בעת רינדור וידאו
+	Render Effects In to Out	רינדור אפקטים מנקודת הכניסה עד היציאה
+	Render In to Out	רינדור מנקודת הכניסה עד היציאה
+	Render Selection	רינדור בחירה
+	Render at Maximum Depth	רינדור בעומק מרבי
+	Render audio clip effects	רינדור אפקטים של קליפי שמע
+	Render audio when rendering video	רינדור שמע בעת רינדור וידאו
 	Rendered preview	תצוגה מקדימה מרונדרת
 	Renderer:	מנוע רינדור:
 	Rendering:	רינדור:
@@ -2754,7 +2754,7 @@
 	Subclip: {name}	תת-קליפ: {name}
 	Subspace Warp	עיוות תת-מרחב
 	Subtitle	כותרת משנה
-	Sum multichannel outputs to mono in Source Monitor	סכם יציאות מרובות-ערוצים למונו במוניטור המקור
+	Sum multichannel outputs to mono in Source Monitor	סיכום יציאות מרובות-ערוצים למונו במוניטור המקור
 	Super Narrow	צר במיוחד
 	Surface Gloss	ברק משטח
 	Surface Material	חומר משטח
@@ -2816,7 +2816,7 @@
 	The language changed but could not be saved: {e}	השפה שונתה אך לא ניתן היה לשמור אותה: {e}
 	The media cache holds render previews of unsaved projects and other files FilmCraft can recreate. Deleting them is always safe; FilmCraft rebuilds them as needed.	מטמון המדיה מחזיק תצוגות מקדימות מרונדרות של פרויקטים שלא נשמרו וקבצים אחרים ש-FilmCraft יכולה ליצור מחדש. מחיקתם תמיד בטוחה; FilmCraft בונה אותם מחדש לפי הצורך.
 	The project had not been saved yet.	הפרויקט טרם נשמר.
-	The selected clips have different audio types. Assign one type to edit them together.	לקליפים הנבחרים יש סוגי שמע שונים. הקצה סוג אחד כדי לערוך אותם יחד.
+	The selected clips have different audio types. Assign one type to edit them together.	לקליפים הנבחרים יש סוגי שמע שונים. יש להקצות סוג אחד כדי לערוך אותם יחד.
 	The sequence has no caption track.	לרצף אין ערוץ כתוביות.
 	Thickness	עובי
 	This build has no speech-to-text; import a transcript with transcript.set.	בגרסה זו אין דיבור-לטקסט; ייבא תמלול באמצעות transcript.set.
@@ -2917,7 +2917,7 @@
 	Transition Completion	השלמת מעבר
 	Transition Softness	רכות מעבר
 	Transitions	מעברים
-	Transmit Multi-Camera View	שדר תצוגה מרובת-מצלמות
+	Transmit Multi-Camera View	שידור תצוגה מרובת-מצלמות
 	Transparency	שקיפות
 	Transparent Video…	וידאו שקוף…
 	Trash	אשפה
@@ -2967,7 +2967,7 @@
 	Universal Counting Leader…	ספירה לאחור אוניברסלית…
 	Unlink	ביטול קישור
 	Unreadable	לא קריא
-	Unrendered: render to play back in real time	לא מרונדר: רנדר לניגון בזמן אמת
+	Unrendered: render to play back in real time	לא מרונדר: יש לרנדר לניגון בזמן אמת
 	Unrendered: should play back in real time	לא מרונדר: אמור להתנגן בזמן אמת
 	Unstack	בטל הערמה
 	Unstack Clips	בטל הערמת קליפים
@@ -3022,7 +3022,7 @@
 	VR Rotate Sphere	סיבוב כדור VR
 	VR Sharpen	חידוד VR
 	VR Spherical Blur	טשטוש כדורי VR
-	Validate Content Credentials on import	אמת אישורי תוכן (Content Credentials) בעת הייבוא
+	Validate Content Credentials on import	אימות אישורי תוכן (Content Credentials) בעת הייבוא
 	Value	ערך
 	Variations:	וריאציות:
 	Vectorscope (YUV)	וקטורסקופ (YUV)
