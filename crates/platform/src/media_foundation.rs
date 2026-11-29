@@ -139,6 +139,11 @@ pub struct MfDecoder {
     fed: u64,
     name: &'static str,
     timings: Timings,
+    /// Pictures presented strictly inside this interval are not read back ([`VideoDecoder::set_hidden`]):
+    /// at 960 fps on a 30 fps timeline the copy to system memory was most of the time per picture.
+    hide: Option<filmcraft_codecs::Hidden>,
+    /// Presentation times of the pictures kept back since [`VideoDecoder::take_hidden`].
+    hidden: Vec<i64>,
 }
 
 impl MfDecoder {
@@ -173,6 +178,8 @@ impl MfDecoder {
             fail_after: None,
             fed: 0,
             timings: Timings::default(),
+            hide: None,
+            hidden: Vec::new(),
         })
     }
 
@@ -191,16 +198,24 @@ impl MfDecoder {
         self.mft.as_ref().map_or("", Mft::name)
     }
 
+    /// Where in `in_flight` the submitted presentation time of an output stamped `t` is.
+    fn pts_index(&self, t: i64) -> Option<usize> {
+        // the MFT restamped it: pictures come out in presentation order, so the earliest
+        self.in_flight.iter().position(|&p| p == t).or_else(|| self.in_flight.iter().enumerate().min_by_key(|(_, p)| **p).map(|(i, _)| i))
+    }
+
     /// The submitted presentation time an output stamped `t` belongs to.
     fn take_pts(&mut self, t: i64) -> i64 {
-        if let Some(i) = self.in_flight.iter().position(|&p| p == t) {
-            return self.in_flight.swap_remove(i);
-        }
-        // the MFT restamped it: pictures come out in presentation order, so the earliest
-        match self.in_flight.iter().enumerate().min_by_key(|(_, p)| **p).map(|(i, _)| i) {
+        match self.pts_index(t) {
             Some(i) => self.in_flight.swap_remove(i),
             None => t,
         }
+    }
+
+    /// Whether the output stamped `t` is a picture nobody shows ([`VideoDecoder::set_hidden`]).
+    fn hides(&self, t: i64) -> bool {
+        let pts = self.pts_index(t).and_then(|i| self.in_flight.get(i).copied()).unwrap_or(t);
+        self.hide.as_ref().is_some_and(|h| h.hides(pts))
     }
 
     /// A VP9 / AV1 decoder must output the picture size the bitstream declares (H.264 / HEVC
@@ -224,6 +239,12 @@ impl MfDecoder {
                 Poll::Frame(sample, t) => {
                     if !self.size_checked {
                         self.check_size()?;
+                    }
+                    if self.hides(t) {
+                        // decoded on the GPU (it stays a reference there), but nobody shows it
+                        let pts = self.take_pts(t);
+                        self.hidden.push(pts);
+                        continue;
                     }
                     let geometry = self.geometry;
                     let (t0, mut convert) = (Instant::now(), Duration::ZERO);
@@ -346,10 +367,19 @@ impl VideoDecoder for MfDecoder {
         self.first = true;
         self.size_checked = false;
         self.drained = false;
+        self.hidden.clear();
     }
 
     fn name(&self) -> &str {
         self.name
+    }
+
+    fn set_hidden(&mut self, hidden: Option<filmcraft_codecs::Hidden>) {
+        self.hide = hidden;
+    }
+
+    fn take_hidden(&mut self) -> Vec<i64> {
+        std::mem::take(&mut self.hidden)
     }
 
     fn is_random_access(&self, sample: &[u8]) -> Option<bool> {

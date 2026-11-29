@@ -108,6 +108,30 @@ fn bit_exact_with_the_software_decoders() {
     }
 }
 
+/// Pictures playback does not show (`set_hidden`) come back only as presentation times, without
+/// the copy to system memory; every other picture is still the software decoder's, together they
+/// are every picture of the stream, and without the interval every picture is handed out again.
+#[test]
+fn hidden_pictures_are_reported_and_the_rest_stay_bit_exact() {
+    let ff = filmcraft_testkit::require_ffmpeg!();
+    for (name, s) in small_streams(&ff) {
+        let Some(mut hw) = hardware(&s) else { continue };
+        let all = decode_all(software(&s).as_mut(), &s.samples);
+        let (lo, hi) = (all[2].pts, all[all.len() - 3].pts);
+        hw.set_hidden(Some(filmcraft_codecs::Hidden { between: vec![(lo, hi)], ..Default::default() }));
+        let shown = decode_all(hw.as_mut(), &s.samples);
+        let mut hidden = hw.take_hidden();
+        hidden.sort_unstable();
+        let inside = |p: i64| lo < p && p < hi;
+        let expected: Vec<_> = decode_all(software(&s).as_mut(), &s.samples).into_iter().filter(|f| !inside(f.pts)).collect();
+        assert_same(&format!("{name} shown pictures"), &shown, &expected);
+        assert_eq!(hidden, all.iter().map(|f| f.pts).filter(|&p| inside(p)).collect::<Vec<_>>(), "{name}: the kept-back pictures");
+        hw.set_hidden(None);
+        hw.reset();
+        assert_same(&format!("{name} after the interval is cleared"), &decode_all(hw.as_mut(), &s.samples), &all);
+    }
+}
+
 /// The small parity fixtures: H.264 High, HEVC Main (open GOP) and Main 10, VP9 profiles 0 / 2 and
 /// AV1 8- / 10-bit (640x360, B-frames or hidden reference frames, two GOPs or more).
 fn small_streams(ff: &std::path::Path) -> Vec<(String, Stream)> {

@@ -642,7 +642,8 @@ impl MediaSource for MkvSource {
         let rate = self.info.video.as_ref().map(|v| v.frame_rate).unwrap_or_default();
         let target = from_tick(&self.file.tracks[ti], rate, t, self.snap);
         let late = filmcraft_media::cancel::catch_up().map(|m| from_tick(&self.file.tracks[ti], rate, t - m, self.snap));
-        Ok(self.video.frame_late(&MkvVideo { src: self, track: ti }, target, late)?)
+        let previous = filmcraft_media::cancel::previous_shown().map(|p| from_tick(&self.file.tracks[ti], rate, p.max(Tick::ZERO), self.snap));
+        Ok(self.video.frame_late(&MkvVideo { src: self, track: ti }, target, late, previous)?)
     }
 
     /// The frame as decoded, with the track's display rotation left to the caller (#3467).
@@ -652,7 +653,8 @@ impl MediaSource for MkvSource {
         let rate = self.info.video.as_ref().map(|v| v.frame_rate).unwrap_or_default();
         let target = from_tick(&self.file.tracks[ti], rate, t, self.snap);
         let late = filmcraft_media::cancel::catch_up().map(|m| from_tick(&self.file.tracks[ti], rate, t - m, self.snap));
-        Ok(self.video.frame_late_unturned(&MkvVideo { src: self, track: ti }, target, late)?)
+        let previous = filmcraft_media::cancel::previous_shown().map(|p| from_tick(&self.file.tracks[ti], rate, p.max(Tick::ZERO), self.snap));
+        Ok(self.video.frame_late_unturned(&MkvVideo { src: self, track: ti }, target, late, previous)?)
     }
 
     fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> Result<AudioBuffer, MediaError> {

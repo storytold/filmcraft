@@ -36,6 +36,8 @@ pub fn decode_json() -> Value {
         "decodeMs": g.decode_ns as f64 / 1e6,
         "decodeMsPerSample": g.decode_ms_per_sample(),
         "framesDecoded": g.frames,
+        // pictures decoded but kept back by their decoder because playback does not show them
+        "hiddenFrames": g.hidden,
         // Settings ▸ Playback ▸ Hardware decoding: pictures from OS hardware decoders vs ours,
         // hardware decoders created, streams handed to software up front, mid-stream fallbacks.
         "hardware": {

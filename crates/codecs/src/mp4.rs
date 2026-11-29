@@ -420,7 +420,8 @@ impl Mp4Source {
         let rate = self.info.video.as_ref().map(|v| v.frame_rate).unwrap_or_default();
         let at = |t: Tick| crate::gop::lookup_time(t, 1, ts, rate, self.snap);
         let late = filmcraft_media::cancel::catch_up().map(|m| at(t - m));
-        self.video.frame_late(&Mp4Video { src: self, track: ti }, at(t), late)
+        let previous = filmcraft_media::cancel::previous_shown().map(|p| at(p.max(Tick::ZERO)));
+        self.video.frame_late(&Mp4Video { src: self, track: ti }, at(t), late, previous)
     }
 
     /// Decoded packet `i` of audio stream `a` (`ainfo` is its `AudioStreamInfo`; `st` its decoder state).
@@ -519,7 +520,8 @@ impl MediaSource for Mp4Source {
         let rate = self.info.video.as_ref().map(|v| v.frame_rate).unwrap_or_default();
         let at = |t: Tick| crate::gop::lookup_time(t, 1, ts, rate, self.snap);
         let late = filmcraft_media::cancel::catch_up().map(|m| at(t - m));
-        Ok(self.video.frame_late_unturned(&Mp4Video { src: self, track: ti }, at(t), late)?)
+        let previous = filmcraft_media::cancel::previous_shown().map(|p| at(p.max(Tick::ZERO)));
+        Ok(self.video.frame_late_unturned(&Mp4Video { src: self, track: ti }, at(t), late, previous)?)
     }
 
     fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> Result<AudioBuffer, MediaError> {
