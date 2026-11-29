@@ -112,6 +112,13 @@ fn checkbox_edits_apply_on_ok_and_not_on_cancel() {
         buttons.as_array().unwrap().iter().filter(|e| ["settings.ok", "settings.apply", "settings.cancel"].contains(&e["id"].as_str().unwrap_or(""))).collect();
     let footer: Vec<String> = buttons.iter().map(|e| format!("{}={}", e["id"], e["enabled"])).collect();
     eprintln!("DIAG checkbox_edits_apply_on_ok_and_not_on_cancel: footer before OK {}", footer.join(" "));
+    {
+        use egui_kittest::kittest::{By, NodeT as _, Queryable as _};
+        let focus = d.harness.query(By::new().predicate(|n| n.is_focused())).and_then(|n| n.accesskit_node().author_id().map(str::to_owned));
+        eprintln!("DIAG checkbox_edits_apply_on_ok_and_not_on_cancel: focus before OK {focus:?}");
+    }
+    d.click("settings.ok");
+    eprintln!("DIAG checkbox_edits_apply_on_ok_and_not_on_cancel: open after first OK {}", !d.inspect()["ui"]["settings"].is_null());
     d.click("settings.ok");
     let after = d.inspect()["ui"]["settings"].clone();
     eprintln!(
