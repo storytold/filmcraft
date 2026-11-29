@@ -171,7 +171,6 @@
 	Go to Previous Caption Segment	前のキャプションセグメントへ移動
 	Go to Previous Marker	前のマーカーへ移動
 	Go to Split	スプリットへ移動
-	Graphics and Titles	グラフィックスとタイトル
 	Graphics…	グラフィックス…
 	Green	グリーン
 	Group	グループ
@@ -3649,6 +3648,7 @@
 	Open a sequence to search its graphics	シーケンスを開くとグラフィックスを検索できます
 	No text graphics in this sequence. Add text with the Type tool.	このシーケンスにはテキストのグラフィックスがありません。文字ツールでテキストを追加してください。
 	No matching text.	一致するテキストはありません。
+	Set Playhead	再生ヘッドを設定
 # Markers: the Edit Marker dialog (#2416).
 	Edit Marker…	マーカーを編集…
 	In:	イン:
