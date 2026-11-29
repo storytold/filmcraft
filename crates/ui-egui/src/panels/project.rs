@@ -680,7 +680,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel) {
         bin.show(ui)
     };
     let mut actions: Actions = Vec::new();
-    let selection_changed =out.events.iter().any(|event| matches!(event, BinEvent::Selection(_)));
+    let selection_changed = out.events.iter().any(|event| matches!(event, BinEvent::Selection(_)));
     apply_events(app, &ctx, panel, width, out.events, &mut actions);
     match panel {
         // the settings are the preferences', written through the events
