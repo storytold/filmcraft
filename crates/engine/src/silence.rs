@@ -25,19 +25,22 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     if !(-120.0..=0.0).contains(&threshold) || !(0.0..=60.0).contains(&minimum) || !(0.0..=10.0).contains(&padding) {
         return Err(bad("audio.removeSilence", "thresholdDb must be -120..0, minSeconds 0..60, paddingSeconds 0..10"));
     }
-    let preview = p.get("preview").and_then(Value::as_bool).unwrap_or(true);
+    let preview = match p.get("preview") {
+        None => true,
+        Some(v) => v.as_bool().ok_or_else(|| bad("audio.removeSilence", "preview must be a boolean"))?,
+    };
     let rate = s.sequence_rate();
     let q = s.active_sequence().ok_or_else(|| EngineError::Other("no active sequence".into()))?;
     if q.all_tracks().any(|t| t.locked) {
         return Err(EngineError::Other("unlock all timeline tracks before ripple-deleting silence".into()));
     }
-    if q.audio_tracks.iter().filter(|t| t.items.iter().any(|c| c.enabled)).count() > 1 {
+    if q.audio_tracks.iter().filter(|t| !t.muted).filter(|t| t.items.iter().any(|c| c.enabled)).count() > 1 {
         return Err(EngineError::Other("silence detection currently supports one active audio track; mute or remove other audio tracks before editing".into()));
     }
-    if q.audio_tracks.iter().flat_map(|t| t.items.iter()).any(|c| c.enabled && (c.speed != 1.0 || c.reverse)) {
+    if q.audio_tracks.iter().filter(|t| !t.muted).flat_map(|t| t.items.iter()).any(|c| c.enabled && (c.speed != 1.0 || c.reverse)) {
         return Err(EngineError::Other("speed-changed or reversed audio clips are not supported for silence detection".into()));
     }
-    let clips: Vec<_> = q.audio_tracks.iter().flat_map(|t| t.items.iter()).filter(|c| c.enabled && c.speed == 1.0 && !c.reverse).cloned().collect();
+    let clips: Vec<_> = q.audio_tracks.iter().filter(|t| !t.muted).flat_map(|t| t.items.iter()).filter(|c| c.enabled && c.speed == 1.0 && !c.reverse).cloned().collect();
     if clips.is_empty() {
         return Err(EngineError::Other("no eligible audio clips in the sequence".into()));
     }
@@ -49,11 +52,12 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         let frames = clip.duration.to_units_floor(i64::from(sr)).max(0) as usize;
         let offset = clip.source_in.to_units_floor(i64::from(sr));
         // Chunk reads to keep decoding memory bounded for long recordings.
-        // Each chunk overlaps the next; collect silence runs across boundaries.
+        // Carry silence runs across adjacent chunk boundaries.
         let mut quiet_start: Option<usize> = None;
         let mut frame = 0_usize;
         let limit = (minimum * f64::from(sr)).ceil() as usize;
         let pad = (padding * f64::from(sr)).ceil() as usize;
+        let settings = CutSettings { minimum: limit, padding: pad, sr, rate };
         while frame < frames {
             let count = (frames - frame).min(sr as usize * 10);
             let start = offset.saturating_add(i64::try_from(frame).unwrap_or(i64::MAX));
@@ -66,7 +70,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
             let mut interleaved = Vec::with_capacity(count * channel_count);
             for i in 0..count {
                 for channel in &audio.channels {
-                    interleaved.push(channel[i]);
+                    interleaved.push(*channel.get(i).ok_or_else(|| EngineError::Other("decoded audio has missing samples".into()))?);
                 }
             }
             // Compute each chunk's active/silent transitions with the same threshold.
@@ -78,7 +82,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
                 if segment.start > cursor
                     && let Some(a) = quiet_start.take()
                 {
-                    push_cut(&mut ranges, clip.start, a, frame + cursor, limit, pad, sr, rate);
+                    push_cut(&mut ranges, clip.start, a, frame + cursor, &settings);
                 }
                 if quiet_start.is_none() {
                     quiet_start = Some(begin);
@@ -87,18 +91,18 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
                 if cursor < count
                     && let Some(a) = quiet_start.take()
                 {
-                    push_cut(&mut ranges, clip.start, a, end, limit, pad, sr, rate);
+                    push_cut(&mut ranges, clip.start, a, end, &settings);
                 }
             }
             if cursor < count
                 && let Some(a) = quiet_start.take()
             {
-                push_cut(&mut ranges, clip.start, a, frame + cursor, limit, pad, sr, rate);
+                push_cut(&mut ranges, clip.start, a, frame + cursor, &settings);
             }
             frame += count;
         }
         if let Some(a) = quiet_start {
-            push_cut(&mut ranges, clip.start, a, frames, limit, pad, sr, rate);
+            push_cut(&mut ranges, clip.start, a, frames, &settings);
         }
     }
     ranges.sort_by_key(|r| r.start);
@@ -121,15 +125,22 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     }
     if count == 0 {
         return Err(EngineError::Other(
-            "no silence ranges matched these settings; try a higher threshold (for example -30 dBFS) or a shorter minimum pause".into(),
+            "no silence ranges matched these settings; try reducing padding, increasing the threshold, or shortening the minimum pause".into(),
         ));
     }
     let ticks = s.edit_sequence("Remove Silence", |q, ctx, _| Ok(filmcraft_edit::transcript::ripple_delete_ranges(q, merged, ctx)))?;
     Ok(json!({"preview": false, "removed": count, "seconds": ticks.seconds()}))
 }
 
-#[allow(clippy::too_many_arguments)]
-fn push_cut(ranges: &mut Vec<TimeRange>, clip_start: Tick, begin: usize, end: usize, minimum: usize, padding: usize, sr: u32, rate: filmcraft_time::FrameRate) {
+struct CutSettings {
+    minimum: usize,
+    padding: usize,
+    sr: u32,
+    rate: filmcraft_time::FrameRate,
+}
+
+fn push_cut(ranges: &mut Vec<TimeRange>, clip_start: Tick, begin: usize, end: usize, settings: &CutSettings) {
+    let CutSettings { minimum, padding, sr, rate } = *settings;
     if end.saturating_sub(begin) < minimum {
         return;
     }
