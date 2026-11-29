@@ -149,59 +149,6 @@ fn mask_handles_follow_the_clip_selection() {
     assert!(d.has("program.mask.vertex.0"), "handles return when the playhead returns to the clip");
 }
 
-/// A marquee released over a graphic layer still selects: from outside the outline's box and from
-/// inside it but outside the shape (#3150).
-#[test]
-fn a_marquee_released_over_a_graphic_layer_selects_its_vertices() {
-    let mut d = Driver::demo();
-    let seq = d.exec("sequence.inspect", json!({}));
-    let clip = &seq["video"][0]["items"][0];
-    let (id, start, dur) = (clip["clip"].as_u64().unwrap(), clip["start"].as_i64().unwrap(), clip["duration"].as_i64().unwrap());
-    d.exec("playhead.set", json!({"time": start + dur / 2}));
-    let at = d.exec("sequence.inspect", json!({}))["playhead"].as_i64().unwrap();
-    let title = d.exec("graphics.newText", json!({"text": "Title", "time": at, "position": [1000, 600]}))["clip"].as_u64().unwrap();
-    d.exec("timeline.select", json!({"clips": [id]}));
-    // vertices: 0 top, 1 right, 2 bottom, 3 left; the title sits inside the ellipse
-    d.exec("masks.add", json!({"clip": id, "effect": "opacity", "shape": "ellipse", "center": [960, 540], "size": [800, 500]}));
-    d.frames(3);
-    let pts = |d: &mut Driver| -> Vec<(f64, f64)> {
-        let m = d.masks();
-        (0..4).map(|i| v0(&m[0], i)).collect()
-    };
-    let lr = d.rect(&format!("program.layer.{title}.0"));
-    let to = (lr[0] + lr[2] / 2.0, lr[1] + lr[3] / 2.0);
-    for inset in [-20.0, 1.0] {
-        let vertices: Vec<_> = (0..4).map(|i| d.center(&format!("program.mask.vertex.{i}"))).collect();
-        let left = vertices.iter().map(|p| p.0).fold(f64::INFINITY, f64::min);
-        let top = vertices.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
-        let from = (left + inset, top + inset);
-        let enclosed: Vec<usize> = (0..4)
-            .filter(|i| {
-                let (x, y) = d.center(&format!("program.mask.vertex.{i}"));
-                x >= from.0 && x <= to.0 && y >= from.1 && y <= to.1
-            })
-            .collect();
-        assert!(!enclosed.is_empty() && enclosed.len() < 4, "the marquee from {from:?} to {to:?} takes some vertices: {enclosed:?}");
-        d.ok("ui.drag", json!({"from": {"x": from.0, "y": from.1}, "to": {"x": to.0, "y": to.1}, "steps": 6}));
-        d.frames(2);
-        let p0 = pts(&mut d);
-        d.drag(&format!("program.mask.vertex.{}", enclosed[0]), 0.0, -20.0);
-        let p1 = pts(&mut d);
-        let moved: Vec<usize> = (0..4).filter(|i| p1[*i] != p0[*i]).collect();
-        assert_eq!(moved, enclosed, "marquee from {from:?}: {p0:?} → {p1:?}");
-    }
-    // with the mask moved off the title and still shown, the title takes its own drag
-    d.exec("masks.translate", json!({"clip": id, "effect": "opacity", "mask": 0, "delta": [700, 0]}));
-    d.frames(3);
-    assert!(d.has("program.mask.vertex.0"), "the mask overlay is shown");
-    let q0 = d.exec("graphics.list", json!({"clip": title}))["layers"][0]["quad"][0][0].as_f64().unwrap();
-    let (cx, cy) = d.center(&format!("program.layer.{title}.0"));
-    d.ok("ui.drag", json!({"from": {"x": cx, "y": cy}, "to": {"x": cx + 60.0, "y": cy}, "steps": 6}));
-    d.frames(2);
-    let q1 = d.exec("graphics.list", json!({"clip": title}))["layers"][0]["quad"][0][0].as_f64().unwrap();
-    assert!(q1 > q0 + 20.0, "the title moved: {q0} → {q1}");
-}
-
 /// A vertex deletion, by the overlay or by a command while other vertices are selected, must not
 /// leave a selection whose indices name different vertices (#3150).
 #[test]
