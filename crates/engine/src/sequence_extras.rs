@@ -345,7 +345,13 @@ fn auto_reframe(s: &mut Session, p: &Value) -> Result<Value> {
     let seq_id = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
     let src = s.project.item(seq_id).cloned().ok_or(EngineError::NoSequence)?;
     let ItemKind::Sequence(orig) = &src.kind else { return Err(EngineError::NoSequence) };
-    let (w, h) = reframe_size(orig.settings.width, orig.settings.height, aspect)
+    // the old frame as it is seen (its display size: wider than its pixels with wide pixels); the
+    // copy has square pixels, so it is seen at the aspect asked for
+    let seq_par = filmcraft_project::sane_par(orig.settings.par);
+    let seq_q = filmcraft_project::par_ratio(seq_par);
+    let (old_w, old_h) = (f64::from(orig.settings.width.max(1)) * seq_q, f64::from(orig.settings.height.max(1)));
+    // display width in whole pixels (a float-to-integer `as` saturates; the size is checked below)
+    let (w, h) = reframe_size(old_w.round() as u32, orig.settings.height, aspect)
         .ok_or_else(|| bad(cmd, format!("unknown aspect `{aspect}` (9:16, 1:1, 4:5 or 16:9)")))?;
     let def = filmcraft_project::find_effect("auto_reframe").ok_or_else(|| EngineError::Other("the Auto Reframe effect is missing".into()))?;
     // The effect follows the subject inside a window of the target shape in the layer's own
@@ -358,18 +364,15 @@ fn auto_reframe(s: &mut Session, p: &Value) -> Result<Value> {
         "4:5" => 3,
         _ => 4,
     };
-    let (old_w, old_h) = (f64::from(orig.settings.width.max(1)), f64::from(orig.settings.height.max(1)));
     let (new_w, new_h) = (f64::from(w.max(1)), f64::from(h.max(1)));
     let cover = (new_w / old_w).max(new_h / old_h);
     let fit = (new_w / old_w).min(new_h / old_h);
-    // the copy keeps the sequence's pixel aspect ratio
-    let seq_par = filmcraft_project::sane_par(orig.settings.par);
-    let seq_q = filmcraft_project::par_ratio(seq_par);
     let name = str_p(p, "name").map(str::to_string).unwrap_or_else(|| format!("{} ({aspect})", src.name));
     let (id, reframed) = s.edit("Auto Reframe Sequence", |pr, st| {
         let mut q = (**orig).clone();
         q.settings.width = w;
         q.settings.height = h;
+        q.settings.par = (1, 1);
         let mut reframed = 0usize;
         for t in &mut q.video_tracks {
             for it in &mut t.items {
@@ -394,7 +397,8 @@ fn auto_reframe(s: &mut Session, p: &Value) -> Result<Value> {
                         (Some((sw, sh)), par) => {
                             let p = filmcraft_project::par_ratio(par.map_or(seq_par, filmcraft_project::sane_par));
                             let (dw, dh) = (f64::from(sw.max(1)) * p, f64::from(sh.max(1)));
-                            let fit_in = |fw: f64, fh: f64| (fw * seq_q / dw).min(fh / dh);
+                            // `fw` is a display width: the old frame's already counts its pixels' shape
+                            let fit_in = |fw: f64, fh: f64| (fw / dw).min(fh / dh);
                             cover * fit_in(old_w, old_h) / fit_in(new_w, new_h)
                         }
                         (None, _) => cover / fit,
@@ -403,7 +407,9 @@ fn auto_reframe(s: &mut Session, p: &Value) -> Result<Value> {
                     cover
                 };
                 if let Some(m) = it.effects.iter_mut().find(|e| e.effect == "motion") {
-                    reframe_motion(m, grow, cover, (old_w / 2.0, old_h / 2.0), (new_w / 2.0, new_h / 2.0));
+                    // Position is in sequence pixels: an old offset is `seq_q` times wider on screen
+                    let old_c = (f64::from(orig.settings.width.max(1)) / 2.0, old_h / 2.0);
+                    reframe_motion(m, grow, (cover * seq_q, cover), old_c, (new_w / 2.0, new_h / 2.0));
                 }
                 it.effects.push(inst);
                 reframed += 1;
@@ -426,11 +432,12 @@ fn auto_reframe(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Motion of a clip copied into a reframed sequence: its Scale grows by `grow` and its position,
 /// taken from the old frame's centre, moves to the new one, its offset growing by `offset_grow`
-/// (the picture's own growth: Position is in sequence pixels, which Scale to Frame Size does not
-/// touch). Auto positions (NaN, "the centre") stay auto; every keyframe moves the same way.
-fn reframe_motion(m: &mut filmcraft_project::EffectInstance, grow: f64, offset_grow: f64, old_c: (f64, f64), new_c: (f64, f64)) {
+/// across and down (the picture's own growth, in the two frames' pixels: Position is in sequence
+/// pixels, which Scale to Frame Size does not touch). Auto positions (NaN, "the centre") stay auto; every keyframe moves the same way.
+fn reframe_motion(m: &mut filmcraft_project::EffectInstance, grow: f64, offset_grow: (f64, f64), old_c: (f64, f64), new_c: (f64, f64)) {
     use filmcraft_project::ParamValue;
-    if !grow.is_finite() || grow <= 0.0 || !offset_grow.is_finite() || offset_grow <= 0.0 {
+    let ok = |v: f64| v.is_finite() && v > 0.0;
+    if !ok(grow) || !ok(offset_grow.0) || !ok(offset_grow.1) {
         return;
     }
     let scale = |v: &mut ParamValue| {
@@ -443,8 +450,8 @@ fn reframe_motion(m: &mut filmcraft_project::EffectInstance, grow: f64, offset_g
             && p.x.is_finite()
             && p.y.is_finite()
         {
-            p.x = (p.x - old_c.0) * offset_grow + new_c.0;
-            p.y = (p.y - old_c.1) * offset_grow + new_c.1;
+            p.x = (p.x - old_c.0) * offset_grow.0 + new_c.0;
+            p.y = (p.y - old_c.1) * offset_grow.1 + new_c.1;
         }
     };
     for (name, param) in &mut m.params {

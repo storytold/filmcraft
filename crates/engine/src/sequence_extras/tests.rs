@@ -446,3 +446,22 @@ fn auto_reframe_sizes_each_clip_from_its_own_source() {
     // the offset grows with the picture
     assert!((off.0 / size.0 - off0.0 / size0.0).abs() < 1e-6, "offset {off:?} of {size:?} (was {off0:?} of {size0:?})");
 }
+
+/// A sequence with wide pixels (2:1) gives a copy seen at the aspect asked for: the copy has
+/// square pixels and is sized from the old frame as it is seen, and the picture still covers it.
+#[test]
+fn auto_reframe_of_wide_pixels_is_seen_at_the_asked_aspect() {
+    let mut s = demo();
+    let seq = s.state.active_sequence.unwrap();
+    let mut p = (*s.project).clone();
+    p.sequence_mut(seq).unwrap().settings.par = (2, 1);
+    s.project = Arc::new(p);
+    s.execute("sequence.autoReframe", json!({"aspect": "9:16"})).unwrap();
+    let q = s.active_sequence().unwrap();
+    let (par, w, h) = (q.settings.par, f64::from(q.settings.width), f64::from(q.settings.height));
+    let seen = w * filmcraft_project::par_ratio(par) / h;
+    assert!((seen - 9.0 / 16.0).abs() < 0.01, "the copy is seen at {seen} ({w} × {h}, pixels {par:?})");
+    let (size, _) = picture_on_screen(&s);
+    let cover = (size.0 / w).min(size.1 / h);
+    assert!(cover > 0.99, "the picture {size:?} covers the {w} × {h} frame");
+}
