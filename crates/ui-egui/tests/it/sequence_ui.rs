@@ -27,8 +27,13 @@ fn dialog_open(d: &Driver, key: &str) -> bool {
         .with(|host| host.open_dialogs().iter().any(|dialog| dialog.key.as_deref() == Some(key)))
 }
 
+/// The `ui.elements` row of the widget keyed `id` (its `value`, `enabled`, `rect`); it must be on screen.
+fn keyed(d: &mut Driver, id: &str) -> Value {
+    d.find_element(id).unwrap_or_else(|| panic!("no widget keyed {id} on screen"))
+}
+
 fn element_value(d: &mut Driver, id: &str) -> String {
-    d.ok("ui.find", json!({"id": id}))["value"].as_str().unwrap().to_owned()
+    keyed(d, id)["value"].as_str().unwrap_or_else(|| panic!("{id} has no value")).to_owned()
 }
 
 fn marker_draft_text(d: &mut Driver, field: &str) -> String {
@@ -49,7 +54,7 @@ fn marker_navigation_saves_one_edit_skips_noops_and_orders_coincident_markers() 
     let ctx = d.harness.ctx.clone();
     filmcraft_ui_egui::panels::marker_properties::open_owned(d.app(), &ctx, &marker, owner);
     d.frames(3);
-    let previous = d.ok("ui.find", json!({"id":"markerProperties.previous"}));
+    let previous = keyed(&mut d, "markerProperties.previous");
     assert_eq!(previous["enabled"], false);
     d.set_text("markerProperties.name", "Reviewed");
     d.set_text("markerProperties.author", "BENJI");
@@ -74,7 +79,7 @@ fn marker_navigation_saves_one_edit_skips_noops_and_orders_coincident_markers() 
     d.click("markerProperties.cancel");
     assert_eq!(d.app().session.project.to_json(), saved);
     d.double_click(&format!("timeline.marker.{last}"));
-    let next = d.ok("ui.find", json!({"id":"markerProperties.next"}));
+    let next = keyed(&mut d, "markerProperties.next");
     assert_eq!(next["enabled"], false);
     d.click("markerProperties.apply");
     assert_eq!(d.app().session.history.undo.len(), history + 1);
@@ -284,7 +289,7 @@ fn web_link_rejects_unsafe_addresses_and_preserves_draft_on_browser_failure() {
     let before = d.app().session.project.to_json();
     for bad in ["file:///tmp/test", "javascript:alert(1)", "example.com", "https://"] {
         d.set_text("markerProperties.url", bad);
-        assert_eq!(d.ok("ui.find", json!({"id":"markerProperties.openLink"}))["enabled"], false);
+        assert_eq!(keyed(&mut d, "markerProperties.openLink")["enabled"], false);
         d.click("markerProperties.apply");
         assert_eq!(d.app().session.project.to_json(), before);
         assert!(d.app().ui.marker_properties.is_some());
@@ -515,7 +520,7 @@ fn marker_editor_time_range_delete_and_source_owner() {
     d.click("timeline.markerMenu.properties");
     d.click("markerProperties.range");
     assert_eq!(marker_draft_text(&mut d, "duration"), "00:00:01:00", "unchecking keeps the draft value");
-    assert_eq!(d.ok("ui.find", json!({"id":"markerProperties.duration"}))["enabled"], false);
+    assert_eq!(keyed(&mut d, "markerProperties.duration")["enabled"], false);
     d.click("markerProperties.range");
     assert_eq!(marker_draft_text(&mut d, "duration"), "00:00:01:00", "rechecking restores the draft value");
     d.click("markerProperties.range");
@@ -553,12 +558,15 @@ fn marker_panel_search_selection_filters_and_palette_manager() {
     d.set_text("markers.search", "review");
     assert_eq!(d.ids("markers.row.").len(), 2);
     d.click(&format!("markers.row.{a}"));
-    d.ok("ui.click", json!({"id":format!("markers.row.{b}"),"modifiers":{"command":true}}));
+    // A held modifier goes with a point: click the row's centre.
+    let row = d.expect_rect(&format!("markers.row.{b}"));
+    d.ok("ui.click", json!({"x":row[0]+row[2]/2.0,"y":row[1]+row[3]/2.0,"modifiers":{"command":true}}));
     d.frames(2);
     assert_eq!(d.app().ui.markers_panel.selection.items.len(), 2);
     d.frames(30);
     d.click(&format!("markers.row.{a}"));
-    d.ok("ui.click", json!({"id":format!("markers.row.{b}"),"modifiers":{"shift":true}}));
+    let row = d.expect_rect(&format!("markers.row.{b}"));
+    d.ok("ui.click", json!({"x":row[0]+row[2]/2.0,"y":row[1]+row[3]/2.0,"modifiers":{"shift":true}}));
     d.frames(2);
     assert_eq!(d.app().ui.markers_panel.selection.items.len(), 2);
     d.double_click(&format!("markers.row.{a}"));
@@ -980,12 +988,12 @@ fn delete_tracks_dialog_deletes_empty_tracks() {
     for id in ["deleteTracks.video", "deleteTracks.audio", "deleteTracks.video.target", "deleteTracks.audio.target", "deleteTracks.ok", "deleteTracks.cancel"] {
         assert!(ids.iter().any(|i| i == id), "{id} missing: {ids:?}");
     }
-    assert_eq!(d.ok("ui.find", json!({"id":"deleteTracks.ok"}))["enabled"], false);
+    assert_eq!(keyed(&mut d, "deleteTracks.ok")["enabled"], false);
     for field in ["video", "audio"] {
         d.ok("ui.dialog.set", json!({"dialog":"top", "field":field, "value":true}));
         d.frames(1);
     }
-    assert_eq!(d.ok("ui.find", json!({"id":"deleteTracks.ok"}))["enabled"], true);
+    assert_eq!(keyed(&mut d, "deleteTracks.ok")["enabled"], true);
     d.ok("ui.dialog.confirm", json!({"dialog":"top"}));
     d.frames(3);
     assert!(d.ids("deleteTracks.").is_empty(), "dialog closed");
