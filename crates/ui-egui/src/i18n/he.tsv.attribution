@@ -1,7 +1,7 @@
 asset:        he.tsv
 title:        Hebrew FilmCraft UI catalog
-author:       hrb9, craft-i18n contributors, VelvetOS integration
-source:       https://github.com/storytold/craft-i18n/pull/42
+author:       hrb9, bomberman30, craft-i18n contributors, VelvetOS integration
+source:       https://github.com/storytold/craft-i18n/pull/42; Graphics label from https://github.com/storytold/craft-i18n/pull/170 (ffe583f4a2776022ed39d1bf084c6fd530e98fd2; pending shared proposal)
 license:      MIT OR Apache-2.0
 license-file: LICENSE-MIT and LICENSE-APACHE
 added:        2026-11-12
