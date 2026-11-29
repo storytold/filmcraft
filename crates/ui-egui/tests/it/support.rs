@@ -326,6 +326,12 @@ pub fn first_media_item(v: &Value) -> Option<u64> {
 /// an element's `[x, y, w, h]`.
 pub fn reveal_in_effect_controls<D: Drive>(d: &mut D, id: &str, rect: impl Fn(&mut D, &str) -> [f64; 4]) {
     let p = rect(d, "panel.EffectControls");
+    d.frames(2);
+    if d.element_rect(id).is_none() {
+        // A row above the shown ones is not laid out either: search down from the top of the list.
+        d.ok("ui.scroll", json!({"x": p[0] + 40.0, "y": p[1] + p[3] / 2.0, "dy": 100_000.0}));
+        d.frames(3);
+    }
     let mut last = None;
     for _ in 0..30 {
         d.frames(2);

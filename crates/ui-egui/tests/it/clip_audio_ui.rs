@@ -79,8 +79,11 @@ fn effect_controls_show_the_audio_of_a_video_clip() {
 
     // the audio rows edit the audio clip
     for fx in ["motion", "opacity", "time_remap"] {
-        d.click(&format!("effectControls.effect.{fx}.twirl"));
+        let id = format!("effectControls.effect.{fx}.twirl");
+        reveal_in_effect_controls(&mut d, &id, Driver::rect);
+        d.click(&id);
     }
+    reveal_in_effect_controls(&mut d, "effectControls.volume.level.stopwatch", Driver::rect);
     d.click("effectControls.volume.level.stopwatch");
     assert!(d.item(pair.audio).effect("volume").unwrap().param("level").unwrap().is_animated());
     assert!(d.item(pair.video).effect("volume").is_none());
