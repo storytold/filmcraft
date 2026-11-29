@@ -187,6 +187,10 @@ pub struct TimelineView {
     /// The next pass fits the sequence to the room.
     #[serde(skip, default = "yes")]
     pub fit_requested: bool,
+    /// The zoom a fit gave an empty sequence (which fits its 1 s minimum): the first clip to arrive
+    /// fits again, unless the zoom was changed in between.
+    #[serde(skip)]
+    pub fit_empty: Option<f64>,
     /// Vertical scroll of the video / audio halves.
     pub v_scroll: f32,
     pub a_scroll: f32,
@@ -230,6 +234,7 @@ impl Default for TimelineView {
         Self {
             time: time_default(),
             fit_requested: true,
+            fit_empty: None,
             v_scroll: 0.0,
             a_scroll: 0.0,
             split: 0.5,

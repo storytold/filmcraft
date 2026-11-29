@@ -16,13 +16,24 @@ fn marker_draft(d: &Driver) -> craft::timeline::ui::MarkerDraft {
         .with(|host| host.get_by_id::<craft::timeline::ui::MarkerDialog>(id).unwrap().draft_value().clone())
 }
 
+/// The colour the open Add Custom Color dialog holds (production read its `color_editor`).
+fn color_dialog_value(d: &Driver) -> filmcraft_project::HexColor {
+    craft::ui::shell::WindowDialogs::of(&d.harness.ctx, &craft::ui::runtime::env::WindowKey::main())
+        .with(|host| host.get::<filmcraft_ui_egui::panels::custom_colors::AddCustomColorDialog>().expect("the Add Custom Color dialog is open").value())
+}
+
 fn dialog_open(d: &Driver, key: &str) -> bool {
     craft::ui::shell::WindowDialogs::of(&d.harness.ctx, &craft::ui::runtime::env::WindowKey::main())
         .with(|host| host.open_dialogs().iter().any(|dialog| dialog.key.as_deref() == Some(key)))
 }
 
+/// The `ui.elements` row of the widget keyed `id` (its `value`, `enabled`, `rect`); it must be on screen.
+fn keyed(d: &mut Driver, id: &str) -> Value {
+    d.find_element(id).unwrap_or_else(|| panic!("no widget keyed {id} on screen"))
+}
+
 fn element_value(d: &mut Driver, id: &str) -> String {
-    d.ok("ui.find", json!({"id": id}))["value"].as_str().unwrap().to_owned()
+    keyed(d, id)["value"].as_str().unwrap_or_else(|| panic!("{id} has no value")).to_owned()
 }
 
 fn marker_draft_text(d: &mut Driver, field: &str) -> String {
@@ -43,7 +54,7 @@ fn marker_navigation_saves_one_edit_skips_noops_and_orders_coincident_markers() 
     let ctx = d.harness.ctx.clone();
     filmcraft_ui_egui::panels::marker_properties::open_owned(d.app(), &ctx, &marker, owner);
     d.frames(3);
-    let previous = d.ok("ui.find", json!({"id":"markerProperties.previous"}));
+    let previous = keyed(&mut d, "markerProperties.previous");
     assert_eq!(previous["enabled"], false);
     d.set_text("markerProperties.name", "Reviewed");
     d.set_text("markerProperties.author", "BENJI");
@@ -68,7 +79,7 @@ fn marker_navigation_saves_one_edit_skips_noops_and_orders_coincident_markers() 
     d.click("markerProperties.cancel");
     assert_eq!(d.app().session.project.to_json(), saved);
     d.double_click(&format!("timeline.marker.{last}"));
-    let next = d.ok("ui.find", json!({"id":"markerProperties.next"}));
+    let next = keyed(&mut d, "markerProperties.next");
     assert_eq!(next["enabled"], false);
     d.click("markerProperties.apply");
     assert_eq!(d.app().session.history.undo.len(), history + 1);
@@ -278,7 +289,7 @@ fn web_link_rejects_unsafe_addresses_and_preserves_draft_on_browser_failure() {
     let before = d.app().session.project.to_json();
     for bad in ["file:///tmp/test", "javascript:alert(1)", "example.com", "https://"] {
         d.set_text("markerProperties.url", bad);
-        assert_eq!(d.ok("ui.find", json!({"id":"markerProperties.openLink"}))["enabled"], false);
+        assert_eq!(keyed(&mut d, "markerProperties.openLink")["enabled"], false);
         d.click("markerProperties.apply");
         assert_eq!(d.app().session.project.to_json(), before);
         assert!(d.app().ui.marker_properties.is_some());
@@ -384,10 +395,12 @@ fn custom_marker_cancel_and_desaturation_do_not_edit_the_project() {
     d.right_marker(id, false);
     d.click("timeline.markerMenu.properties");
     d.click("markerProperties.addColor");
-    // Editing the colour previews only the draft until confirmation.
+    // Editing the colour changes only the colour dialog until Add: not the marker draft, not the project.
+    let original = marker_draft(&d).custom;
     d.set_text("markerColor.hex", "FF8080");
     d.frames(2);
-    assert_eq!(marker_draft(&d).custom, Some([255, 128, 128]));
+    assert_eq!(color_dialog_value(&d), filmcraft_project::HexColor([255, 128, 128]));
+    assert_eq!(marker_draft(&d).custom, original);
     assert_eq!(d.app().session.project.to_json(), before);
     d.click("markerColor.cancel");
     d.click("markerProperties.cancel");
@@ -507,7 +520,7 @@ fn marker_editor_time_range_delete_and_source_owner() {
     d.click("timeline.markerMenu.properties");
     d.click("markerProperties.range");
     assert_eq!(marker_draft_text(&mut d, "duration"), "00:00:01:00", "unchecking keeps the draft value");
-    assert_eq!(d.ok("ui.find", json!({"id":"markerProperties.duration"}))["enabled"], false);
+    assert_eq!(keyed(&mut d, "markerProperties.duration")["enabled"], false);
     d.click("markerProperties.range");
     assert_eq!(marker_draft_text(&mut d, "duration"), "00:00:01:00", "rechecking restores the draft value");
     d.click("markerProperties.range");
@@ -545,12 +558,15 @@ fn marker_panel_search_selection_filters_and_palette_manager() {
     d.set_text("markers.search", "review");
     assert_eq!(d.ids("markers.row.").len(), 2);
     d.click(&format!("markers.row.{a}"));
-    d.ok("ui.click", json!({"id":format!("markers.row.{b}"),"modifiers":{"command":true}}));
+    // A held modifier goes with a point: click the row's centre.
+    let row = d.expect_rect(&format!("markers.row.{b}"));
+    d.ok("ui.click", json!({"x":row[0]+row[2]/2.0,"y":row[1]+row[3]/2.0,"modifiers":{"command":true}}));
     d.frames(2);
     assert_eq!(d.app().ui.markers_panel.selection.items.len(), 2);
     d.frames(30);
     d.click(&format!("markers.row.{a}"));
-    d.ok("ui.click", json!({"id":format!("markers.row.{b}"),"modifiers":{"shift":true}}));
+    let row = d.expect_rect(&format!("markers.row.{b}"));
+    d.ok("ui.click", json!({"x":row[0]+row[2]/2.0,"y":row[1]+row[3]/2.0,"modifiers":{"shift":true}}));
     d.frames(2);
     assert_eq!(d.app().ui.markers_panel.selection.items.len(), 2);
     d.double_click(&format!("markers.row.{a}"));
@@ -690,7 +706,8 @@ fn shared_picker_preserves_exact_hex_and_incomplete_input_until_confirmation() {
     assert_eq!(d.app().session.project.to_json(), before);
     d.set_text("markerColor.hex", "12ABCD");
     d.frames(12);
-    assert_eq!(marker_draft(&d).custom, Some([18, 171, 205]));
+    assert_eq!(color_dialog_value(&d), filmcraft_project::HexColor([18, 171, 205]));
+    assert_eq!(marker_draft(&d).custom, original_color, "the marker takes the colour only on Add");
     d.click("markerColor.cancel");
     d.click("markerProperties.cancel");
     assert_eq!(d.app().session.project.to_json(), before);
@@ -921,6 +938,8 @@ fn add_tracks_dialog_places_and_types_the_new_tracks() {
         d.ok("ui.dialog.set", json!({"dialog":"top", "field":field, "value":value}));
     }
     d.ok("ui.dialog.confirm", json!({"dialog":"top"}));
+    // The pass that takes the answer still draws the dialog; ui.elements reads that pass's tree.
+    d.frames(3);
     assert!(d.ids("addTracks.").is_empty(), "dialog closed");
     let [v, a, s] = d.tracks();
     assert_eq!(v, ["Video 1", "Video 2", "Video 3", "Video 4", "Video 5"]);
@@ -971,12 +990,12 @@ fn delete_tracks_dialog_deletes_empty_tracks() {
     for id in ["deleteTracks.video", "deleteTracks.audio", "deleteTracks.video.target", "deleteTracks.audio.target", "deleteTracks.ok", "deleteTracks.cancel"] {
         assert!(ids.iter().any(|i| i == id), "{id} missing: {ids:?}");
     }
-    assert_eq!(d.ok("ui.find", json!({"id":"deleteTracks.ok"}))["enabled"], false);
+    assert_eq!(keyed(&mut d, "deleteTracks.ok")["enabled"], false);
     for field in ["video", "audio"] {
         d.ok("ui.dialog.set", json!({"dialog":"top", "field":field, "value":true}));
         d.frames(1);
     }
-    assert_eq!(d.ok("ui.find", json!({"id":"deleteTracks.ok"}))["enabled"], true);
+    assert_eq!(keyed(&mut d, "deleteTracks.ok")["enabled"], true);
     d.ok("ui.dialog.confirm", json!({"dialog":"top"}));
     d.frames(3);
     assert!(d.ids("deleteTracks.").is_empty(), "dialog closed");
@@ -1216,6 +1235,7 @@ fn sequence_settings_dialog_applies_in_one_undo_step() {
     d.ok("ui.dialog.set", json!({"dialog":"top", "field":"height", "value":720}));
     d.ok("ui.dialog.set", json!({"dialog":"top", "field":"maxRenderQuality", "value":true}));
     d.ok("ui.dialog.confirm", json!({"dialog":"top"}));
+    d.frames(3);
     assert!(d.ids("sequenceSettings.").is_empty(), "dialog closed");
     let st = d.app().session.active_sequence().unwrap().settings.clone();
     assert_eq!((st.width, st.height, st.frame_rate), (1280, 720, filmcraft_engine::time::FrameRate::FPS_29_97));
@@ -1244,6 +1264,7 @@ fn sequence_settings_dialog_renames_the_sequence() {
     d.ok("ui.dialog.set", json!({"dialog":"top", "field":"maxRenderQuality", "value":true}));
     d.frames(2);
     d.ok("ui.dialog.confirm", json!({"dialog":"top"}));
+    d.frames(3);
     assert!(d.ids("sequenceSettings.").is_empty(), "dialog closed");
     assert_eq!(name(&mut d), "Rough Cut");
     assert!(d.app().session.active_sequence().unwrap().settings.max_render_quality);
@@ -1317,6 +1338,7 @@ fn new_sequence_opens_its_dialog() {
     }
     d.frames(2);
     d.ok("ui.dialog.confirm", json!({"dialog":"top"}));
+    d.frames(3);
     assert!(d.ids("sequenceSettings.").is_empty(), "dialog closed");
     assert_eq!(sequences(&mut d), n0 + 1);
     let id = d.app().session.state.active_sequence.unwrap();

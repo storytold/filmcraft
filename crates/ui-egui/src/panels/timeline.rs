@@ -107,6 +107,17 @@ fn label_palette(app: &FilmcraftApp) -> LabelPalette {
     }))
 }
 
+/// The first clip into a sequence that was fitted while empty fits it again, unless the zoom was
+/// changed in between; any other change of the zoom, or content, ends the wait.
+fn refit_after_first_clip(v: &mut crate::state::TimelineView, empty: bool) {
+    if let Some(fitted) = v.fit_empty
+        && (!empty || v.time.points_per_second != fitted)
+    {
+        v.fit_requested |= v.time.points_per_second == fitted;
+        v.fit_empty = None;
+    }
+}
+
 /// Draw the Timeline over `rect` and apply what the user did. With no (or a damaged) active
 /// sequence it shows the empty state.
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
@@ -118,6 +129,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| empty::show(app, ui));
         return;
     };
+    refit_after_first_clip(&mut app.ui.timeline, seq.duration().seconds() <= 0.0);
     let tip = app.tl.preview.tip();
     let palette = label_palette(app);
     let storage = model::Storage::new(app, seq);
@@ -180,6 +192,11 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
 
     let response = output.response;
     if output.axis.is_some() {
+        let tv = &mut app.ui.timeline;
+        if tv.fit_requested {
+            // An empty sequence fits its 1 s minimum: remember that zoom, so its first clip fits again.
+            tv.fit_empty = (seq.duration().seconds() <= 0.0).then_some(tv.time.points_per_second);
+        }
         app.ui.timeline.fit_requested = false;
         app.tl.rows = output.rows;
         app.tl.axis = output.axis;

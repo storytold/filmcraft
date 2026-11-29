@@ -261,13 +261,20 @@ fn stroke_colour_pickers_edit_only_the_type_tool_selection() {
         d.frames(3);
         let red = d.harness.get_by_role_and_label(Role::SpinButton, "Red").rect().center();
         d.ok("ui.drag", json!({"from": {"x": red.x, "y": red.y}, "to": {"x": red.x + 120.0, "y": red.y}, "steps": 4}));
+        let open = d.harness.query_all_by_role(Role::ComboBox).any(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("Color model")));
+        eprintln!("DIAG stroke_colour_pickers_edit_only_the_type_tool_selection: {id} picker open {open} after the Red drag, undo {}", d.harness.state().session.history.undo.len());
         d.frames(3);
         let after = styles(&mut d);
         assert_ne!(after[0][key], before[0][key], "the {id} picker edits the selected characters");
         assert_eq!((after[0]["start"].as_u64(), after[0]["end"].as_u64()), (Some(0), Some(2)));
         assert_eq!(text_param(&mut d, clip, id), layer_before, "unselected text inherits the original colour");
         assert_eq!(d.exec("history.list", json!({}))["undo"].as_array().unwrap().len(), undo0 + 1);
+        let was_open = d.harness.query_all_by_role(Role::ComboBox).any(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("Color model")));
+        eprintln!("DIAG stroke_colour_pickers_edit_only_the_type_tool_selection: {id} picker open {was_open} before the well's second click");
         d.ok("ui.click", json!({"id": format!("graphics.prop.{id}")}));
+        d.frames(3);
+        let open =d.harness.query_all_by_role(Role::ComboBox).any(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("Color model")));
+        eprintln!("DIAG stroke_colour_pickers_edit_only_the_type_tool_selection: {id} picker open {open} after the well's second click");
         d.exec("edit.undo", json!({}));
         assert_eq!(styles(&mut d), before);
         d.exec("edit.redo", json!({}));
@@ -279,6 +286,15 @@ fn stroke_colour_pickers_edit_only_the_type_tool_selection() {
         let undo0 = d.exec("history.list", json!({}))["undo"].as_array().unwrap().len();
         let r = d.rect(&format!("graphics.prop.{id}"));
         let (x, y) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+        {
+            use egui_kittest::kittest::NodeT as _;
+            let pickers = d
+                .harness
+                .query_all_by_role(Role::ComboBox)
+                .filter(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("Color model")))
+                .count();
+            eprintln!("DIAG stroke_colour_pickers_edit_only_the_type_tool_selection: before the {id} drag, pickers open {pickers}");
+        }
         d.ok("ui.drag", json!({"from": {"x": x, "y": y}, "to": {"x": x + 80.0, "y": y}, "steps": 6}));
         d.frames(3);
         let after = d.exec("graphics.list", json!({"clip": clip}))["layers"][0]["styles"].clone();
