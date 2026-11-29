@@ -171,3 +171,15 @@ fn plugin_blur_is_identified_and_not_silently_substituted() {
     assert!(clip.effect("gaussian_blur").is_none());
     assert!(report.entries.iter().any(|e| e.message.contains("AE.Impact_Blur_FX") && e.message.contains("Gaussian Blur")));
 }
+
+#[test]
+fn a_color_component_no_imported_clip_reaches_is_reported_not_dropped_silently() {
+    let unattached = "not on an imported timeline clip";
+    let (_, _, report) = import(lumetri("80").as_bytes(), &ImportOptions::default(), None).unwrap();
+    assert!(!report.mentions(unattached), "{report:?}");
+    // The same component, no longer in any clip's chain.
+    let detached = lumetri("80").replace(r#"<Component ObjectRef="fx"/>"#, "");
+    let (p, _, report) = import(detached.as_bytes(), &ImportOptions::default(), None).unwrap();
+    assert!(p.project.sequence(p.sequences[0]).unwrap().video_tracks[0].items.iter().all(|c| c.effect("lumetri").is_none()));
+    assert!(report.mentions(unattached), "{report:?}");
+}

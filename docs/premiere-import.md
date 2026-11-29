@@ -261,6 +261,8 @@ scalar keys are sorted, bounded and imported with explicitly warned linear inter
 range differences clamp with a warning; malformed/non-finite values and duplicate key times are
 errors. Opaque curves, wheels, LUT and HSL data remain in provenance and are not reproduced;
 the import warns. Matching control values does not promise identical grading algorithms or pixels.
+Lumetri components that no imported timeline clip reaches are not imported; the import counts
+them in a warning.
 
 Transition list entries are never treated as media clips. Head/Tail references to the same object
 create one native transition with both sides, original timing and the named supported effect.

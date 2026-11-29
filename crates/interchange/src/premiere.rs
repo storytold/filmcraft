@@ -343,6 +343,11 @@ fn referred<'a, 'i>(n: Option<Node<'a, 'i>>, map: &BTreeMap<&str, Node<'a, 'i>>,
     map.get(n?.attribute(attr)?).copied()
 }
 
+/// A Lumetri color component.
+fn is_color_component(n: Node) -> bool {
+    matches!(child_text(n, "MatchName").or_else(|| child_text(n, "FilterMatchName")), Some("AE.ADBE Lumetri" | "ADBE Lumetri"))
+}
+
 /// The object `n` points to by `ObjectRef`, else by `ObjectURef`.
 fn reference<'a, 'i>(n: Option<Node<'a, 'i>>, ids: &BTreeMap<&str, Node<'a, 'i>>, uids: &BTreeMap<&str, Node<'a, 'i>>) -> Option<Node<'a, 'i>> {
     referred(n, ids, "ObjectRef").or_else(|| referred(n, uids, "ObjectURef"))
@@ -543,13 +548,21 @@ pub fn read(bytes: &[u8], base_dir: Option<&str>, report: &mut Report) -> Result
         item_count: 0,
         skipped_items: BTreeSet::new(),
         unsupported_effects: BTreeMap::new(),
+        color_components: std::collections::HashSet::new(),
         decoded: DecodedText::default(),
     };
     let mut sequences = Vec::new();
     for n in root.children().filter(|n| n.has_tag_name("Sequence")) {
         sequences.push(reader.sequence(n)?);
     }
-    let Reader { skipped_items, unsupported_effects, mut markers, .. } = reader;
+    let Reader { skipped_items, unsupported_effects, color_components, mut markers, .. } = reader;
+    // A color component that no imported timeline clip reaches is not
+    // imported; say so rather than drop it silently.
+    let unattached = objects.ids.values().filter(|n| is_color_component(**n) && !color_components.contains(&n.id())).count();
+    if unattached > 0 {
+        let components = if unattached == 1 { "component is" } else { "components are" };
+        warning(report, format!("{unattached} Lumetri color {components} not on an imported timeline clip; not imported"));
+    }
     // After the timeline: a master clip's media in the panel takes the markers no kept item took.
     let (bins, items) = items::read(root, &objects.ids, &objects.uids, base_dir, &mut work_left, report, &mut markers)?;
     // A project with bins or media but no sequence still imports them.
@@ -761,6 +774,8 @@ struct Reader<'a, 'i, 'r> {
     item_count: usize,
     skipped_items: BTreeSet<String>,
     unsupported_effects: BTreeMap<(String, String), usize>,
+    /// The Lumetri components timeline clips reached, so the rest can be reported.
+    color_components: std::collections::HashSet<roxmltree::NodeId>,
     decoded: DecodedText,
 }
 
@@ -1001,7 +1016,8 @@ impl<'a, 'i> Reader<'a, 'i, '_> {
         }
         if matches!(match_name, Some("AE.ADBE Motion" | "ADBE Motion")) {
             self.motion_params(c, parts)?;
-        } else if kind == "video" && matches!(match_name, Some("AE.ADBE Lumetri" | "ADBE Lumetri")) {
+        } else if kind == "video" && is_color_component(c) {
+            self.color_components.insert(c.id());
             parts.video_effects.push(color::read(c, &self.objects.ids, self.work, self.report)?);
         } else if kind == "audio" && match_name.is_some_and(|m| m.starts_with("Internal Volume") || m.starts_with("Internal Channel Volume")) {
             audio::read(c, match_name.unwrap_or_default(), &self.objects.ids, self.work, &mut parts.audio, self.report)?;
