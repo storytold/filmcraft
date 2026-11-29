@@ -83,4 +83,11 @@ fn resident_program_scopes_draw_native_texture_without_cpu_frame_requests() {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
     }
+
+    app.ui.keys.maximized = Some(crate::dock::PanelKind::LumetriScopes);
+    let mut out = dock_ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+        app.dock_area(ui, screen);
+        assert!(app.program_picture().is_none(), "a hidden Program cannot supply its previous picture");
+    });
+    out.textures_delta.clear();
 }
