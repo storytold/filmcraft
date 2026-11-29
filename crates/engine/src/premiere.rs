@@ -46,6 +46,35 @@ fn canonical_media_path(path: &str) -> std::io::Result<PathBuf> {
     result
 }
 
+/// A file on a mapped network drive (`Z:\clip.mov`) canonicalizes to its share
+/// (`\\?\UNC\server\share\clip.mov`), which the document policy refuses as another computer's
+/// path. The project stored the drive letter, which the policy allowed, so the file keeps it when
+/// it lies under that drive's own canonical root. A link on the drive that leads off the drive's
+/// share still canonicalizes outside that root and is checked as it is.
+fn keep_mapped_drive(canonical: PathBuf, resolved: &Path) -> PathBuf {
+    let Some(std::path::Component::Prefix(prefix)) = resolved.components().next() else { return canonical };
+    if !matches!(prefix.kind(), std::path::Prefix::Disk(_)) {
+        return canonical;
+    }
+    let drive = PathBuf::from(prefix.as_os_str()).join(std::path::MAIN_SEPARATOR_STR);
+    match drive.canonicalize() {
+        Ok(share) => under_drive_letter(canonical, &share, &drive),
+        Err(_) => canonical,
+    }
+}
+
+/// `canonical` with the canonical `share` root replaced by `drive`, when that root is a network
+/// share and `canonical` lies under it.
+fn under_drive_letter(canonical: PathBuf, share: &Path, drive: &Path) -> PathBuf {
+    if !share.to_string_lossy().starts_with(r"\\?\UNC\") {
+        return canonical;
+    }
+    match canonical.strip_prefix(share) {
+        Ok(rest) => drive.join(rest),
+        Err(_) => canonical,
+    }
+}
+
 /// A document reference is not a file the user explicitly picked. Refuse it before filesystem
 /// access when policy or extension disallows it, and probe before any hashing or copying. Returns
 /// the canonical file and the source opened from its stored path.
@@ -55,6 +84,7 @@ fn probe_media(s: &Session, original: &str, document: &Path) -> std::result::Res
         return Err("unrecognized media extension".into());
     }
     let canonical = canonical_media_path(&resolved).map_err(|e| format!("missing or inaccessible media: {e}"))?;
+    let canonical = keep_mapped_drive(canonical, Path::new(&resolved));
     let path = stored_path(&canonical);
     crate::doc_path::resolve(&path, Some(document)).map_err(|e| format!("document path refused: {e}"))?;
     if !filmcraft_media::is_importable(&canonical) || !canonical.is_file() {
@@ -489,6 +519,9 @@ pub(super) fn import_with_io(s: &mut Session, p: &Value, file_io: &FileIo) -> Re
                                     &mut report,
                                     format!("unreadable media: {}; {error}; offline placeholder retained", stored_path(&src)),
                                 );
+                                // The item keeps the source's path and fingerprint for relinking.
+                                *path = record.imported_path.clone();
+                                m.identity = record.identity;
                                 records.insert(original, record);
                                 m.offline = true;
                                 continue;
@@ -770,6 +803,23 @@ pub fn commands() -> Vec<CommandSpec> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    fn a_mapped_drive_keeps_its_letter_and_passes_the_document_policy() {
+        let document = Path::new(r"D:\projects\edit.prproj");
+        let share = Path::new(r"\\?\UNC\nas\footage\");
+        let drive = Path::new(r"Z:\");
+        let on_share = PathBuf::from(r"\\?\UNC\nas\footage\day1\clip.mov");
+        assert!(crate::doc_path::resolve(&stored_path(&on_share), Some(document)).is_err(), "the share path is another computer's");
+        let kept = under_drive_letter(on_share, share, drive);
+        assert_eq!(kept, Path::new(r"Z:\day1\clip.mov"));
+        assert!(crate::doc_path::resolve(&stored_path(&kept), Some(document)).is_ok());
+        // A path that leads off the drive's share, and a drive that is local, are left as they are.
+        let elsewhere = PathBuf::from(r"\\?\UNC\other\share\clip.mov");
+        assert_eq!(under_drive_letter(elsewhere.clone(), share, drive), elsewhere);
+        let local = PathBuf::from(r"\\?\C:\media\clip.mov");
+        assert_eq!(under_drive_letter(local.clone(), Path::new(r"\\?\C:\"), Path::new(r"C:\")), local);
+    }
     #[test]
     fn stored_paths_remove_windows_verbatim_prefixes_and_preserve_unc() {
         for (path, expected) in [

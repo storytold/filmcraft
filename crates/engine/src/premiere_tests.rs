@@ -487,6 +487,28 @@ fn premiere_copy_describes_the_bytes_it_copied() {
 }
 
 #[test]
+fn premiere_copy_that_cannot_read_its_source_keeps_the_source_fingerprint() {
+    // The probe opens the source, then its copy fails to read it: the offline placeholder still
+    // names the source and carries its fingerprint, so relinking by fingerprint can find it.
+    let fixture = Fixture::new();
+    let doc = fixture.0.join("source.prproj").canonicalize().unwrap();
+    let unreadable = |_: &std::path::Path, _: &std::path::Path| Err(crate::premiere::CopyError::Unreadable("read failed".into()));
+    let mut s = Session::default();
+    let io = crate::premiere::FileIo { hash: &hash_file, copy: &unreadable };
+    let result = crate::premiere::import_with_io(&mut s, &json!({"path":doc,"destination":fixture.0.join("copy"),"mediaMode":"copy"}), &io).unwrap();
+    assert_eq!(result["offlineMedia"], json!(["source.png"]), "{result}");
+    let record = &s.project.workflow.as_ref().unwrap().imports[0].media[0];
+    let fingerprint = crate::relink::identity_of(&*s.services, &record.original_path).unwrap();
+    let media: Vec<_> = s.project.items.values().filter_map(|i| i.as_media()).collect();
+    assert!(!media.is_empty());
+    for m in media {
+        assert!(m.offline);
+        assert_eq!(m.identity, Some(fingerprint), "every placeholder carries the source's fingerprint");
+        assert!(matches!(&m.media, filmcraft_project::MediaRef::File { path } if *path == record.imported_path), "{:?}", m.media);
+    }
+}
+
+#[test]
 fn premiere_import_reports_levels_and_names_an_existing_destination() {
     let fixture = Fixture::new();
     std::fs::remove_file(fixture.0.join("source.png")).unwrap();
