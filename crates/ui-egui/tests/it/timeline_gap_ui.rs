@@ -164,11 +164,6 @@ fn close_gap_can_be_found_assigned_and_run_from_the_shortcut_editor() {
     d.ok("ui.key", json!({"key":"Alt+Shift+F8"}));
     d.frames(3);
     assert_eq!(d.harness.state().session.shortcuts.primary("sequence.closeGap").as_deref(), Some("Alt+Shift+F8"));
-    let (focused, search) = (d.focused_key(), d.rect("shortcuts.search"));
-    let dialogs = d.ok("ui.inspect", json!({}))["dialogs"].clone();
-    eprintln!(
-        "DIAG close_gap_can_be_found_assigned_and_run_from_the_shortcut_editor: after the key focused {focused:?} search {search:?} dialogs {dialogs}"
-    );
     d.shot("close-gap-shortcut-assigned");
     d.ok("ui.click", json!({"id":"shortcuts.ok"}));
     d.click_between(a, b, "left");
