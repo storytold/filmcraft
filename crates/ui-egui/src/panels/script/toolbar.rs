@@ -69,7 +69,7 @@ pub(super) fn header(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, acti
         let measured = ui.painter().layout_no_wrap(text, egui::TextStyle::Body.resolve(ui.style()), t.text).size().x;
         controls.push((CenterControl::SearchCount, measured.ceil().min(width)));
     }
-    controls.extend([(CenterControl::Edit, BUTTON), (CenterControl::Annotations, 3.0 * BUTTON), (CenterControl::Transport, 2.0 * BUTTON)]);
+    controls.extend([(CenterControl::Edit, BUTTON), (CenterControl::Transport, 2.0 * BUTTON), (CenterControl::Annotations, 3.0 * BUTTON)]);
     if let Some(source) = app.ui.script.find_source {
         controls.push((CenterControl::FindSource(source), 190.0_f32.min(width)));
     }

@@ -2479,6 +2479,11 @@ fn script_toolbar_wraps_controls_and_keeps_search_above_the_document() {
             controls.push((id, r));
         }
         assert_joined_toolbar_buttons(&mut driver);
+        for (before, after) in [("script.editMode", "script.playTake"), ("script.recordMarks", "script.mark.add")] {
+            let a = driver.rect(before);
+            let b = driver.rect(after);
+            assert!(a[1] + a[3] <= b[1] || (a[1] == b[1] && a[0] + a[2] <= b[0]), "{before} must precede {after} at width {width}");
+        }
         let arrows = driver.rect("script.search.previous");
         // The registered text editor is inset inside the painted search field.
         let field_center = search[1] + search[3] * 0.5;
