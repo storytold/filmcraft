@@ -2073,7 +2073,7 @@ dependencies = [
 [[package]]
 name = "craft-wingman"
 version = "0.1.0"
-source = "git+https://github.com/CommanderTurtle/craft-libs?rev=0105efa1de76695db09d2e8aa5d5f378af3441bc#0105efa1de76695db09d2e8aa5d5f378af3441bc"
+source = "git+https://github.com/CommanderTurtle/craft-libs?rev=111dbbdc5bfeda52a76c657b2bb11b9316d6d18a#111dbbdc5bfeda52a76c657b2bb11b9316d6d18a"
 dependencies = [
  "base64 0.22.1",
  "egui",
