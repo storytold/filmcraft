@@ -44,6 +44,10 @@ pub(crate) fn toggle_screening(app: &mut FilmcraftApp, ctx: &egui::Context, reco
         app.show_panel(PanelKind::Source);
         // Keep the candle reachable even if Source shares its tab group.
         app.show_panel(PanelKind::Script);
+        // Help plays Source in a private session, so its transport cannot stop the live Program.
+        if practice::example_visible(app) && app.transport_running() {
+            app.stop();
+        }
         invoke_command(app, ctx, "source.playback.play", json!({}))?;
         let run = practice::visible_source(app).source_playback.run_id;
         app.ui.script.screening = Some(Screening { take, source, run, recording });

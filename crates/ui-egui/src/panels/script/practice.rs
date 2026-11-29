@@ -458,6 +458,7 @@ mod tests {
     #[test]
     fn recording_help_uses_its_private_source_and_disarms_after_transport_restarts() {
         let mut app = FilmcraftApp::new(Session::default());
+        app.session.execute("file.newSequence", json!({})).unwrap();
         open(&mut app);
         let project = app.session.project.clone();
         let doc = document(&app).unwrap().clone();
@@ -466,10 +467,13 @@ mod tests {
         app.ui.script.selected_take = Some(take.id.0);
         app.ui.script.selected_lines = Some((mark.line.0, mark.line.0));
         let ctx = egui::Context::default();
+        open_example(&mut app, take.source.unwrap(), Some(Tick::from_seconds_f64(1.0)), false).unwrap();
+        let time = visible_source(&app).session.state.source_playhead;
+        app.play(1.0);
+        assert!(app.playback.playing);
         super::super::toggle_screening(&mut app, &ctx, true).unwrap();
-        let preview = example_monitor(&mut app).unwrap();
-        preview.session.execute("source.setPlayhead", json!({"seconds":1})).unwrap();
-        let time = preview.session.state.source_playhead;
+        assert!(!app.playback.playing, "starting a Help pass stops Program");
+        assert_eq!(visible_source(&app).session.state.source_playhead, time);
         super::super::add_mark_at_selection(&mut app).unwrap();
         assert_eq!(document(&app).unwrap().take(take.id).unwrap().marks[0].source_time, time);
         assert!(visible_source(&app).source_playback.clock.playing);
