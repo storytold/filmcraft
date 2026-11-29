@@ -309,7 +309,7 @@ fn closing_project_discards_palette_and_clip_color_drafts_and_native_sessions() 
     d.frames(3);
     d.click("markers.manageColors");
     d.click("palette.add");
-    d.click("paletteColor.choose");
+    d.click("paletteColor.native");
     assert_eq!(probe.opens.get(), 1);
     d.exec("file.closeProject", json!({"force":true}));
     d.frames(3);
@@ -323,7 +323,7 @@ fn closing_project_discards_palette_and_clip_color_drafts_and_native_sessions() 
     d.frames(3);
     d.click("timeline.clipMenu.edit.label");
     d.click("timeline.clipMenu.label.addColor");
-    d.click("labelColor.choose");
+    d.click("labelColor.native");
     assert_eq!(probe.opens.get(), 2);
     d.exec("file.closeProject", json!({"force":true}));
     d.frames(3);
@@ -454,7 +454,7 @@ fn marker_editor_does_not_overwrite_newer_marker_edits() {
     d.frames(2);
     assert!(d.app().ui.marker_properties.is_some(), "unrelated marker edits must not discard the draft");
     d.click("markerProperties.addColor");
-    d.click("markerColor.choose");
+    d.click("markerColor.native");
     assert_eq!(probe.opens.get(), 1);
     d.exec("markers.edit", json!({"marker":marker,"name":"Newer edit","comment":"Keep this"}));
     let updated = d.app().session.project.to_json();
@@ -684,7 +684,7 @@ fn adding_a_marker_keeps_creation_immediate_without_opening_editors() {
     assert!(d.app().ui.marker_properties.is_some());
     assert_eq!(probe.opens.get(), 0, "editing presets does not open custom color selection");
     d.click("markerProperties.addColor");
-    d.click("markerColor.choose");
+    d.click("markerColor.native");
     assert_eq!(probe.opens.get(), 1);
 }
 
@@ -724,10 +724,10 @@ fn native_marker_color_preview_cancel_and_undo_preserve_project_ownership() {
     d.right_marker(marker, false);
     d.click("timeline.markerMenu.properties");
     d.click("markerProperties.addColor");
-    d.click("markerColor.choose");
+    d.click("markerColor.native");
     assert_eq!(probe.opens.get(), 1);
     assert!(!d.ids("markerColor.hex").is_empty());
-    assert!(!d.ids("markerColor.choose").is_empty());
+    assert!(!d.ids("markerColor.native").is_empty());
     probe.choose([18, 171, 205]);
     d.frames(3);
     assert_eq!(element_value(&mut d, "markerColor.hex"), "12ABCD");
@@ -737,7 +737,7 @@ fn native_marker_color_preview_cancel_and_undo_preserve_project_ownership() {
     d.set_text("markerColor.hex", "12");
     d.frames(3);
     assert_eq!(element_value(&mut d, "markerColor.hex"), "12", "polling must not erase incomplete hex input");
-    d.click("markerColor.choose");
+    d.click("markerColor.native");
     assert_eq!(probe.opens.get(), 2);
     assert_eq!(probe.drops.get(), 1);
     assert_eq!(probe.state.get().color, Some([18, 52, 86]), "reopening with incomplete hex must retain the last valid color");
@@ -751,7 +751,7 @@ fn native_marker_color_preview_cancel_and_undo_preserve_project_ownership() {
     d.right_marker(marker, false);
     d.click("timeline.markerMenu.properties");
     d.click("markerProperties.addColor");
-    d.click("markerColor.choose");
+    d.click("markerColor.native");
     probe.choose([18, 171, 205]);
     d.frames(3);
     d.click("markerColor.add");
@@ -765,7 +765,7 @@ fn native_marker_color_preview_cancel_and_undo_preserve_project_ownership() {
     d.right_marker(marker, false);
     d.click("timeline.markerMenu.properties");
     d.click("markerProperties.addColor");
-    d.click("markerColor.choose");
+    d.click("markerColor.native");
     d.exec("file.openDemoProject", json!({}));
     d.frames(3);
     assert_eq!(probe.drops.get(), 4, "switching projects releases the native picker");
@@ -783,7 +783,7 @@ fn native_clip_and_palette_colors_keep_confirmation_and_close_the_panel() {
     d.frames(3);
     d.click("timeline.clipMenu.edit.label");
     d.click("timeline.clipMenu.label.addColor");
-    d.click("labelColor.choose");
+    d.click("labelColor.native");
     probe.choose([18, 171, 205]);
     d.frames(3);
     assert_eq!(d.app().session.project.to_json(), before);
@@ -796,14 +796,14 @@ fn native_clip_and_palette_colors_keep_confirmation_and_close_the_panel() {
     d.frames(3);
     d.click("markers.manageColors");
     d.click("palette.add");
-    d.click("paletteColor.choose");
+    d.click("paletteColor.native");
     probe.choose([17, 34, 51]);
     d.frames(3);
     d.click("palette.cancelEdit");
     assert_eq!(probe.drops.get(), 2);
     assert_eq!(d.app().session.project.to_json(), before);
     d.click("palette.add");
-    d.click("paletteColor.choose");
+    d.click("paletteColor.native");
     probe.choose([17, 34, 51]);
     d.frames(3);
     d.set_text("palette.name", "Review");
