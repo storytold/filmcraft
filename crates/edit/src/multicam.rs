@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use filmcraft_project::{ClipId, ItemId, MulticamSel, Sequence, Track, TrackId, TrackItem, TrackKind};
 use filmcraft_time::{Tick, TimeRange};
 
-use crate::{EditCtx, EditError, Result, remove_orphan_transitions, split_track_at};
+use crate::{EditCtx, EditError, Result, remove_orphan_transitions, split_track_at, split_track_item};
 
 /// Whether `it` is a multi-camera clip (enabled or not).
 pub fn is_multicam(it: &TrackItem) -> bool {
@@ -125,7 +125,7 @@ fn recorded_joins(seq: &Sequence, participants: &HashSet<ClipId>, first: Tick, e
             if b.start < first || b.start > end || !participants.contains(&a.id) || !participants.contains(&b.id) {
                 continue;
             }
-            if !continuous(a, b) {
+            if !continuous(a, b) || track.transitions.iter().any(|tr| tr.from == Some(a.id) || tr.to == Some(b.id)) {
                 continue;
             }
             match (a.link, b.link) {
@@ -143,6 +143,18 @@ fn recorded_joins(seq: &Sequence, participants: &HashSet<ClipId>, first: Tick, e
         }
     }
     joins
+}
+
+/// Keep audio transitions attached to their actual clip edges. A fade keeps its
+/// full timeline range across a picture edit, even if the edge piece gets shorter.
+fn split_recorded_audio(track: &mut Track, at: Tick, ctx: &mut EditCtx, links: &mut HashMap<u64, u64>) -> Option<ClipId> {
+    let (left, right) = split_track_item(track, at, ctx, links)?;
+    for transition in &mut track.transitions {
+        if transition.from == Some(left) {
+            transition.from = Some(right);
+        }
+    }
+    Some(right)
 }
 
 /// Apply a live pass to the source's video and linked audio tracks. Each eligible cut runs
@@ -169,9 +181,13 @@ pub fn record(seq: &mut Sequence, tracks: &[TrackId], source: ItemId, cuts: &[Cu
     for tr in seq.all_tracks_mut().filter(|tr| !tr.locked && tracks.contains(&tr.id)) {
         // Split linked picture and sound together even when only one angle changes.
         // Right-to-left splitting gives both partners the same original link at each cut.
+        let split = match tr.kind {
+            TrackKind::Audio => split_recorded_audio,
+            TrackKind::Video => split_track_at,
+        };
         for t in std::iter::once(end).chain(video.iter().rev().map(|c| c.time)) {
             if tr.item_at(t).is_some_and(|i| i.start < t && participants.contains(&i.id))
-                && let Some(right) = split_track_at(tr, t, ctx, links_by_time.entry(t).or_default())
+                && let Some(right) = split(tr, t, ctx, links_by_time.entry(t).or_default())
             {
                 participants.insert(right);
             }

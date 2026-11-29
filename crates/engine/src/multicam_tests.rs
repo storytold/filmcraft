@@ -627,6 +627,55 @@ fn recorded_audio_change_keeps_its_matching_picture_edit() {
 }
 
 #[test]
+fn video_only_recording_preserves_the_rendered_audio_fades() {
+    let (mut s, _, _, _) = mc_session("switch");
+    let clip = s.active_sequence().unwrap().audio_tracks[0].items[0].id.0;
+    for edge in ["in", "out"] {
+        s.execute("sequence.applyAudioTransition", json!({"clip": clip, "edge": edge, "frames": 40})).unwrap();
+    }
+    let mix = |s: &Session| {
+        let provider = s.media.provider(s.project.clone(), s.services.clone());
+        filmcraft_render::audio::mix_sequence(&s.project, s.active_sequence().unwrap(), 0, 4 * 48_000, &provider).channels
+    };
+    let before = mix(&s);
+    assert!(before[0].iter().any(|sample| sample.abs() > 1e-3));
+    s.execute("multicam.audioFollowsVideo", json!({"enabled": true})).unwrap();
+    s.execute("multicam.recordStart", json!({"frame": 0})).unwrap();
+    for (frame, camera) in [(12, 2), (24, 3), (72, 2)] {
+        s.execute("multicam.cut", json!({"frame": frame, "camera": camera, "videoOnly": true})).unwrap();
+    }
+    s.execute("multicam.recordStop", json!({"frame": 84})).unwrap();
+    let after = mix(&s);
+    for (a, b) in before.iter().flatten().zip(after.iter().flatten()) {
+        assert!((a - b).abs() < 1e-5, "a picture-only cut changed a faded sample: {a} vs {b}");
+    }
+    let seq = s.active_sequence().unwrap();
+    let audio = &seq.audio_tracks[0];
+    assert_eq!(audio.transitions.len(), 2);
+    assert_eq!(audio.transitions[0].to, Some(audio.items.first().unwrap().id));
+    assert_eq!(audio.transitions[1].from, Some(audio.items.last().unwrap().id));
+    for (picture, sound) in seq.video_tracks[0].items.iter().zip(&audio.items) {
+        assert_eq!(picture.range(), sound.range());
+        assert!(picture.link.is_some() && picture.link == sound.link);
+    }
+    let fade = audio.transitions[0].id.0;
+    let middle = audio.item_at(seq.settings.frame_rate.tick_of(30)).unwrap().id.0;
+    for frames in [6, 40] {
+        s.execute("sequence.setTransition", json!({"transition": fade, "frames": frames})).unwrap();
+        let seq = s.active_sequence().unwrap();
+        assert_eq!(seq.audio_tracks[0].transitions[0].duration, seq.settings.frame_rate.tick_of(frames));
+    }
+    s.execute("clip.audioGain", json!({"clips": [middle], "mode": "set", "db": -6.0})).unwrap();
+    let adjusted = mix(&s);
+    let window = 60_000..62_000; // frame 30, inside both the middle piece and the fade-in
+    let gain = 10.0_f32.powf(-6.0 / 20.0);
+    assert!(before[0][window.clone()].iter().any(|v| v.abs() > 1e-3));
+    for (old, new) in before[0][window.clone()].iter().zip(&adjusted[0][window]) {
+        assert!((new - old * gain).abs() < 1e-5, "the fade must follow the audio piece under the playhead");
+    }
+}
+
+#[test]
 fn flatten_replaces_with_camera_clips() {
     let (mut s, items, _, _) = mc_session("switch");
     s.execute("multicam.audioFollowsVideo", json!({"enabled": true})).unwrap();

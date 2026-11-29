@@ -116,6 +116,22 @@ pub(crate) fn track_input_at(
         if !tr.range().overlaps(&range) {
             continue;
         }
+        // A one-sided fade across multicamera edits follows what each piece actually
+        // plays. Reading only the anchor's handles would play its angle over later cuts.
+        if let Some(span) = track.multicam_fade_span(tr) {
+            let fade_start = tr.start.to_units_floor(sr as i64);
+            let duration = tr.duration.to_units_floor(sr as i64).max(1) as f32;
+            let first = start.max(fade_start).max(span.start.to_units_floor(sr as i64));
+            let end = (start + frames as i64).min(tr.end().to_units_floor(sr as i64)).min(span.end().to_units_floor(sr as i64));
+            for sample in first..end {
+                let (outgoing, incoming) = transitions::audio_gains(&tr.effect.effect, (sample - fade_start) as f32 / duration);
+                let gain = if tr.to.is_some() { incoming } else { outgoing };
+                for channel in &mut tbuf.channels {
+                    channel[(sample - start) as usize] *= gain;
+                }
+            }
+            continue;
+        }
         // Re-mix: recompute the covered samples with crossfade gains. Both sides play over the
         // whole transition, into their handles as the picture does, so a transition centred on a
         // cut overlaps the two clips instead of only fading each on its own side of the cut.
