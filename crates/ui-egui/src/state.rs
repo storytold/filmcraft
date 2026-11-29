@@ -1078,16 +1078,17 @@ mod tests {
     /// file without the field deserialises to the default (false).
     #[test]
     fn combined_av_lanes_field_persists_in_serde() {
-        let mut v = TimelineView::default();
-        v.combined_av_lanes = true;
+        let v = TimelineView { combined_av_lanes: true, ..TimelineView::default() };
         let json = serde_json::to_string(&v).expect("TimelineView must serialise");
         assert!(json.contains("combined_av_lanes"), "field must be present when true");
         let back: TimelineView = serde_json::from_str(&json).expect("round-trip");
         assert!(back.combined_av_lanes, "round-trip: must stay true");
 
         // Old workspace JSON without the field must default to false.
-        let old = r#"{}"#;
-        let old_view: TimelineView = serde_json::from_str(old).expect("empty JSON must deserialise");
+        // (an old state file has every other field, as `TimelineView` has no struct-level default)
+        let mut old: serde_json::Value = serde_json::to_value(TimelineView::default()).expect("TimelineView must serialise");
+        assert!(old.as_object_mut().and_then(|o| o.remove("combined_av_lanes")).is_some(), "the field was serialised");
+        let old_view: TimelineView = serde_json::from_value(old).expect("a state file without the field must deserialise");
         assert!(!old_view.combined_av_lanes, "missing field defaults to false");
     }
     /// #2584: alias name checked by the issue spec.
