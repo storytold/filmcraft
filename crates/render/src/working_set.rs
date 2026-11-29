@@ -130,6 +130,8 @@ fn item_bytes(project: &Project, seq: &Sequence, item: &TrackItem, t: Tick, opts
             let copy = if worked { image_bytes(gw, gh) } else { 0 };
             image_bytes(gw, gh).saturating_add(copy).saturating_add(placed)
         }
+        // a script has no picture: `source_size` is `None` for it, so it never gets here
+        ItemKind::Script(_) => 0,
         // the picture below, its adjusted copy and the opacity weight, all output-sized
         ItemKind::AdjustmentLayer { .. } => placed.saturating_mul(3),
     }
