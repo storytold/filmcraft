@@ -52,7 +52,11 @@ pub fn start(options: &ControlOptions, ctx: &egui::Context) -> (Receiver<Control
         Err(_) => Err(DisabledWhy::Token),
     };
     match result {
-        Ok((rx, listening)) => (rx, Some(listening), None),
+        Ok((rx, listening)) => {
+            // Launch scripts and the look driver wait for this line, as production logged it.
+            log::info!("control server listening on 127.0.0.1:{port}");
+            (rx, Some(listening), None)
+        }
         Err(why) => {
             log::warn!("control server disabled: {}", why.reason());
             let (_tx, rx) = channel();
