@@ -108,20 +108,46 @@ fn targets(s: &Session, p: &Value) -> Vec<ItemId> {
     out
 }
 
-/// Mono 16 kHz audio of a media item (None: no audio).
-fn item_audio(s: &Session, item: ItemId) -> Option<Vec<f32>> {
-    let dur = match &s.project.item(item)?.kind {
+/// The longest media item `transcript.generate` reads: 6 hours of mono 16 kHz audio is about 1.4 GB.
+const MAX_TRANSCRIBE_SECONDS: i64 = 6 * 3600;
+/// How much audio is decoded at a time. The whole of a long recording in one read is over the
+/// media layer's per-buffer limit (`MAX_AUDIO_BUFFER_BYTES`: a 70-minute stereo file at 16 kHz
+/// already is), so it is read in pieces and downmixed as it goes.
+const AUDIO_CHUNK_SECONDS: i64 = 300;
+
+/// Mono 16 kHz audio of a media item: `Ok(None)` when it has no audio, `Err` when its audio
+/// cannot be read (a decoding error, or longer than [`MAX_TRANSCRIBE_SECONDS`]).
+fn item_audio(s: &Session, item: ItemId) -> std::result::Result<Option<Vec<f32>>, String> {
+    let Some(project_item) = s.project.item(item) else { return Ok(None) };
+    let dur = match &project_item.kind {
         ItemKind::Media(m) => m.duration(),
-        _ => return None,
+        _ => return Ok(None),
     };
-    let src = s.source(item)?;
+    let Some(src) = s.source(item) else { return Ok(None) };
     if !src.info().has_audio() {
-        return None;
+        return Ok(None);
     }
+    let name = &project_item.name;
     let sr = filmcraft_speech::SAMPLE_RATE;
-    let len = dur.to_units_floor(sr as i64).max(0) as usize;
-    let buf = src.audio(0, len, sr).ok()?;
-    Some(filmcraft_speech::downmix(&buf.channels))
+    let rate = i64::from(sr);
+    let len = dur.to_units_floor(rate).max(0);
+    if len > MAX_TRANSCRIBE_SECONDS.saturating_mul(rate) {
+        return Err(format!("{name}: longer than {} hours, too long to transcribe in one go", MAX_TRANSCRIBE_SECONDS / 3600));
+    }
+    let chunk = AUDIO_CHUNK_SECONDS.saturating_mul(rate).max(1);
+    let mut out: Vec<f32> = Vec::new();
+    out.try_reserve_exact(usize::try_from(len).unwrap_or(0)).map_err(|e| format!("{name}: not enough memory for its audio ({e})"))?;
+    let mut start = 0i64;
+    while start < len {
+        let frames = usize::try_from(chunk.min(len - start)).unwrap_or(0);
+        if frames == 0 {
+            break;
+        }
+        let buf = src.audio(start, frames, sr).map_err(|e| format!("{name}: cannot read its audio: {e}"))?;
+        out.extend(filmcraft_speech::downmix(&buf.channels));
+        start = start.saturating_add(chunk);
+    }
+    Ok(Some(out))
 }
 
 fn speech_err(e: SpeechError) -> EngineError {
@@ -164,16 +190,30 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let mut done: Vec<(ItemId, Transcript)> = Vec::new();
     let mut skipped = Vec::new();
+    let mut unreadable: Vec<String> = Vec::new();
     for item in items {
-        let Some(audio) = item_audio(s, item) else {
-            skipped.push(item.0);
-            continue;
+        let audio = match item_audio(s, item) {
+            Ok(Some(audio)) => audio,
+            Ok(None) => {
+                skipped.push(item.0);
+                continue;
+            }
+            Err(e) => {
+                log::warn!("transcript.generate: {e}");
+                skipped.push(item.0);
+                unreadable.push(e);
+                continue;
+            }
         };
         let mut tr = t.transcribe(&audio, &opts, &mut |_, _| true).map_err(speech_err)?;
         tr.normalize();
         done.push((item, tr));
     }
     if done.is_empty() {
+        // say why a clip with audio could not be read, not that there was no audio
+        if let Some(e) = unreadable.first() {
+            return Err(EngineError::Other(e.clone()));
+        }
         return Err(EngineError::Other("none of the clips has audio to transcribe".into()));
     }
     let report: Vec<Value> = done
@@ -186,7 +226,7 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Ok(())
     })?;
-    Ok(json!({"items": report, "skipped": skipped}))
+    Ok(json!({"items": report, "skipped": skipped, "errors": unreadable}))
 }
 
 /// Enabled audio placements, including media inside nested sequences, without recursive walks.

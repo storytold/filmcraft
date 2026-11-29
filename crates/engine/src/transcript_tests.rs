@@ -179,3 +179,16 @@ fn generate_without_a_transcriber() {
     let r = s.execute("transcript.generate", json!({})).unwrap();
     assert!(r["items"].as_array().unwrap().len() >= 2, "{r}");
 }
+
+/// A recording longer than one audio read allows (the media layer caps a buffer at 512 MB; 75
+/// minutes of stereo at 16 kHz is 576 MB) is read in pieces: it used to fail as "none of the
+/// clips has audio to transcribe".
+#[test]
+fn generate_reads_a_long_recording_in_pieces() {
+    let (mut s, _, _) = session();
+    let r = s.execute("file.newBarsAndTone", json!({"seconds": 75.0 * 60.0})).unwrap();
+    let item = r["item"].as_u64().unwrap();
+    let r = s.execute("transcript.generate", json!({"items": [item]})).unwrap();
+    assert_eq!(r["items"][0]["item"], item, "{r}");
+    assert_eq!(r["skipped"], json!([]), "{r}");
+}
