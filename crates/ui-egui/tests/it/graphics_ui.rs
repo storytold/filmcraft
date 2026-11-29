@@ -262,9 +262,15 @@ fn stroke_colour_pickers_edit_only_the_type_tool_selection() {
         let red = d.harness.get_by_role_and_label(Role::SpinButton, "Red").rect().center();
         d.ok("ui.drag", json!({"from": {"x": red.x, "y": red.y}, "to": {"x": red.x + 120.0, "y": red.y}, "steps": 4}));
         let open = d.harness.query_all_by_role(Role::ComboBox).any(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("Color model")));
+        let focus = craft::ui::runtime::windows::WindowHost::of(&d.harness.ctx).access_tree_view(egui::ViewportId::ROOT).map(|t| {
+            let k = t.focused_key();
+            format!("{:?} {:?}", t.key_of(k), t.name_of(k))
+        });
         eprintln!(
-            "DIAG stroke_colour_pickers_edit_only_the_type_tool_selection: {id} picker open {open} after the Red drag, undo {}",
-            d.harness.state().session.history.undo.len()
+            "DIAG stroke_colour_pickers_edit_only_the_type_tool_selection: {id} picker open {open} after the Red drag, undo {}, focus {focus:?}, panel {:?}, text session {:?}",
+            d.harness.state().session.history.undo.len(),
+            d.harness.state().ui.focused,
+            d.harness.state().ui.gfx_edit.as_ref().map(|e| (e.focus, e.focus_passes))
         );
         d.frames(3);
         let after = styles(&mut d);
