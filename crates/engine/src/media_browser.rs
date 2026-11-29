@@ -599,12 +599,22 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(Value::Object(out))
 }
 
-/// The project item that already references a file.
+/// The project item that already references a file. Items loaded from a project file carry stored
+/// paths (relative to it), so the comparison is between the files they resolve to.
 pub fn item_for_path(s: &Session, path: &str) -> Option<ItemId> {
+    // A path that does not resolve on its own (on Windows, a rooted path without a drive) is
+    // compared as given, on both sides.
+    let file = |p: &str| crate::doc_path::resolve(p, None).unwrap_or_else(|_| p.to_string());
+    let path = file(path);
     s.project
         .items
         .values()
-        .find(|i| i.as_media().is_some_and(|m| matches!(&m.media, filmcraft_project::MediaRef::File { path: p } if p == path)))
+        .find(|i| {
+            i.as_media().is_some_and(|m| {
+                matches!(&m.media, filmcraft_project::MediaRef::File { path: p }
+                    if s.media.follow(p).ok().map(|f| file(&f)).as_deref() == Some(path.as_str()))
+            })
+        })
         .map(|i| i.id)
 }
 
@@ -752,8 +762,28 @@ fn probe_cmd(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 pub(crate) fn commands() -> Vec<CommandSpec> {
-    let c = |id, label, params, run| CommandSpec { id, label, menu: &[], shortcut: None, params, enabled: always, run, journal: true };
-    let q = |id, label, params, run| CommandSpec { id, label, menu: &[], shortcut: None, params, enabled: always, run, journal: false };
+    let c = |id, label, params, run| CommandSpec {
+        id,
+        label,
+        menu: &[],
+        shortcut: None,
+        params,
+        enabled: always,
+        run,
+        journal: true,
+        named: crate::commands::NamedKeys::NONE,
+    };
+    let q = |id, label, params, run| CommandSpec {
+        id,
+        label,
+        menu: &[],
+        shortcut: None,
+        params,
+        enabled: always,
+        run,
+        journal: false,
+        named: crate::commands::NamedKeys::NONE,
+    };
     vec![
         q("mediaBrowser.roots", "Media Browser Locations", "{}", roots),
         q("mediaBrowser.list", "List Directory", r#"{"path":str?,"fileTypes":str?}"#, list_cmd),
@@ -782,6 +812,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             enabled: always,
             run: open_in_source,
             journal: true,
+            named: crate::commands::NamedKeys::NONE,
         },
         q("mediaBrowser.probe", "Media File Properties", r#"{"path":str}"#, probe_cmd),
     ]
