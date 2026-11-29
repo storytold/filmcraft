@@ -47,6 +47,11 @@ impl Drop for GpuState {
 }
 
 impl FilmcraftApp {
+    #[cfg(test)]
+    pub(crate) fn rendered_scope_key(&self, slot: &str) -> Option<(u64, u64, bool)> {
+        self.gpu.as_ref()?.scopes.images.get(slot)?.rendered
+    }
+
     pub(crate) fn supports_gpu_scopes(&self) -> bool {
         if crate::panels::menu_dialogs::software_renderer(self) {
             return false;

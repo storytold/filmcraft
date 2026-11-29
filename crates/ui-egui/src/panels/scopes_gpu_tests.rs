@@ -15,6 +15,7 @@ fn resident_program_scopes_draw_native_texture_without_cpu_frame_requests() {
         app.set_wgpu(cc.wgpu_render_state.clone().expect("headless wgpu device"));
         app
     });
+    let dock_ctx = harness.ctx.clone();
     let app = harness.state_mut();
     assert!(app.supports_gpu_scopes(), "run this check on a supported hardware adapter");
     let target = Target::SequencePlan(app.session.state.active_sequence.expect("active sequence"), DeviceCaps::ALL);
@@ -47,4 +48,39 @@ fn resident_program_scopes_draw_native_texture_without_cpu_frame_requests() {
     assert!(draw(app, key.frame + 1, true).1 > 0, "reference requests its own frame at another time");
     app.playback.playing = false;
     assert!(draw(app, key.frame + 1, false).1 > 0, "a paused seek must not plot the previous frame");
+
+    // The Color workspace visits Scopes before Program. Check the first dock pass that
+    // actually presents each requested frame, so a one-pass lag cannot pass this check.
+    app.set_workspace("Color");
+    app.ui.panels.scopes.shown = vec![ScopeKind::Histogram];
+    let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1400.0, 900.0));
+    for frame in [0, 3] {
+        let time = app.session.sequence_rate().tick_of(frame);
+        app.session.execute("playhead.set", serde_json::json!({"time": time.0})).expect("seek");
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            let mut matched = false;
+            let mut out = dock_ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+                app.auto.begin_frame();
+                app.dock_area(ui, screen);
+                if let Some(shown) = app.program_picture()
+                    && matches!(shown.target, Target::SequencePlan(_, _))
+                    && shown.frame == frame
+                {
+                    let cell = app.auto.find_current("scopes.view.histogram").expect("visible Color scope");
+                    let rows = ((cell.rect[3] - 20.0) * ui.ctx().pixels_per_point()).clamp(64.0, 256.0) as usize;
+                    let source = hash_of(("preview", shown));
+                    let expected = hash_of((source, settings_key(&app.ui.panels.scopes), ScopeKind::Histogram, rows));
+                    assert_eq!(app.rendered_scope_key("scopes-histogram"), Some((app.session.document_epoch, expected, true)), "shown frame {frame}");
+                    matched = true;
+                }
+            });
+            out.textures_delta.clear();
+            if matched {
+                break;
+            }
+            assert!(std::time::Instant::now() < until, "Program never presented frame {frame}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
 }
