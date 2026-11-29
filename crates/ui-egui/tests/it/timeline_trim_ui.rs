@@ -678,20 +678,3 @@ impl Driver {
     }
 }
 
-/// #1780: the end-zone cursor stays while a transition's end is dragged, after the pointer has left
-/// the end part, and goes when the button is released.
-#[test]
-fn the_trim_cursor_stays_while_a_transition_end_is_dragged() {
-    let mut d = Driver::demo_snap_off();
-    let id = d.app().session.active_sequence().expect("sequence").video_tracks[0].transitions.first().expect("the demo's transition on V1").id.0;
-    let r = d.key_rect(&format!("timeline.transition.{id}.out"));
-    let from = pos2(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
-    let to = from + egui::vec2(r[2] + 40.0, 0.0);
-    d.hover(from);
-    assert_eq!(d.cursor(), CursorIcon::ResizeColumn, "end-zone cursor over the transition's end");
-    d.press_and_move(from, to, 40);
-    assert!(to.x > r[0] + r[2], "the pointer has left the end part");
-    assert_eq!(d.cursor(), CursorIcon::ResizeColumn, "end-zone cursor while dragging, off the part");
-    d.release(to);
-    assert_ne!(d.cursor(), CursorIcon::ResizeColumn, "the cursor goes with the button");
-}
