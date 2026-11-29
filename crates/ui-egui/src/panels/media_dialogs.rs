@@ -278,6 +278,11 @@ fn link_media(app: &mut FilmcraftApp, ctx: &egui::Context) {
         d.selected_key.clear();
     }
     d.observed_revision = Some(app.session.revision);
+    if d.pending_script_mark_relink.is_some() {
+        review_script_mark_relink(app, ctx, &mut d);
+        app.ui.link_media = Some(d);
+        return;
+    }
     let rows: Vec<_> = missing_list(app).into_iter().filter(|r| !d.skipped.contains(&r.item) && !d.skipped_components.contains(&r.key())).collect();
     if rows.is_empty() {
         cancel_component_search(app, &mut d);
@@ -906,16 +911,73 @@ fn relink_to(app: &mut FilmcraftApp, d: &mut LinkMediaDraft, row: &MissingRow, p
     } else {
         ("media.relink", p)
     };
-    match app.session.execute(command, params) {
+    match app.session.execute(command, params.clone()) {
         Ok(v) => {
-            d.message.clear();
             d.component_report = None;
             d.selected_key.clear();
+            if row.component.is_some() {
+                d.message.clear();
+                app.ui.status = tlf!("Linked {n} media component(s)", n = v["relinked"].as_array().map_or(0, Vec::len));
+            } else {
+                set_relink_result(app, d, &v);
+            }
             d.candidates.clear();
             d.candidate = None;
-            let n = v["relinked"].as_array().map_or(0, Vec::len);
-            app.ui.status = if row.component.is_some() { tlf!("Linked {n} media component(s)", n = n) } else { tlf!("Linked {n} clip(s)", n = n) };
+            d.pending_script_mark_relink = None;
         }
-        Err(e) => d.message = e.to_string(),
+        Err(e) => {
+            d.message = e.to_string();
+            if command == "media.relink" && d.message.contains(filmcraft_engine::relink::SCRIPT_MARKS_RELINK_REVIEW) {
+                d.pending_script_mark_relink = Some(params);
+            }
+        }
+    }
+}
+
+fn set_relink_result(app: &mut FilmcraftApp, d: &mut LinkMediaDraft, result: &Value) {
+    app.ui.status = tlf!("Linked {n} clip(s)", n = result["relinked"].as_array().map_or(0, Vec::len));
+    let review_count = result["needsReview"].as_array().map_or(0, Vec::len);
+    d.message = if review_count == 0 {
+        String::new()
+    } else {
+        tlf!("{n} Script-linked clip(s) still need review. Select each remaining source to relink.", n = review_count)
+    };
+}
+
+fn review_script_mark_relink(app: &mut FilmcraftApp, ctx: &egui::Context, d: &mut LinkMediaDraft) {
+    let Some(mut params) = d.pending_script_mark_relink.clone() else { return };
+    let path = params["path"].as_str().unwrap_or_default();
+    let mut confirm = false;
+    let mut cancel = false;
+    egui::Window::new(tl!("Review Script marks")).collapsible(false).resizable(false).show(ctx, |ui| {
+        ui.label(tl!("FilmCraft cannot confirm this is the same footage used by linked Script takes."));
+        ui.label(tl!("If it is the same footage, confirm the relink to preserve their marks. Otherwise cancel and replace the takes in Script."));
+        ui.label(path);
+        ui.horizontal(|ui| {
+            let no = ui.button(tl!("Cancel relink"));
+            app.auto.add("linkMedia.scriptMarks.cancel", no.rect, "Cancel relink");
+            cancel = no.clicked();
+            let yes = ui.button(tl!("Confirm Same Footage and Relink"));
+            app.auto.add("linkMedia.scriptMarks.confirm", yes.rect, "Confirm same footage and preserve Script marks");
+            confirm = yes.clicked();
+        });
+    });
+    if cancel || crate::widgets::escape_closes(ctx) {
+        d.pending_script_mark_relink = None;
+        d.message = tl!("Relink canceled; Script marks were preserved.").into();
+    } else if confirm {
+        params["confirmScriptSameFootage"] = json!(true);
+        match app.session.execute("media.relink", params) {
+            Ok(v) => {
+                d.pending_script_mark_relink = None;
+                set_relink_result(app, d, &v);
+                d.candidates.clear();
+                d.candidate = None;
+            }
+            Err(e) => {
+                d.pending_script_mark_relink = None;
+                d.message = e.to_string();
+            }
+        }
     }
 }
