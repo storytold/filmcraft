@@ -162,25 +162,7 @@ fn paste_in_the_project_panel_imports_an_image_without_touching_the_timeline() {
     d.ok("ui.set", json!({"focused": "Project"}));
     d.image();
     let (before, items) = (d.clips(), d.app().session.project.items.len());
-    d.frames(2);
-    let focus = |d: &mut Driver| {
-        let tree = craft::ui::runtime::windows::WindowHost::of(&d.harness.ctx).access_tree_view(egui::ViewportId::ROOT);
-        tree.map(|t| {
-            let k = t.focused_key();
-            format!("key {:?} name {:?} role {:?}", t.key_of(k), t.name_of(k), t.update().nodes.iter().find(|(id, _)| id.0 == k.raw()).map(|(_, n)| n.role()))
-        })
-    };
-    eprintln!(
-        "DIAG paste_in_the_project_panel_imports_an_image_without_touching_the_timeline: before the paste focus {:?} panel {:?}",
-        focus(&mut d),
-        d.app().ui.focused
-    );
     d.ctrl_v_without_text(egui::Modifiers::COMMAND);
-    let after_focus = focus(&mut d);
-    let (after_panel, after_status, after_items) = (d.app().ui.focused.clone(), d.app().ui.status.clone(), d.app().session.project.items.len());
-    eprintln!(
-        "DIAG paste_in_the_project_panel_imports_an_image_without_touching_the_timeline: after the paste focus {after_focus:?} panel {after_panel:?} status {after_status:?} items {items} -> {after_items}"
-    );
     assert_eq!(d.clips(), before);
     assert_eq!(d.app().session.project.items.len(), items + 1);
     assert!(d.app().session.project.items.values().any(|i| i.name == "Pasted Image 1.png"));
