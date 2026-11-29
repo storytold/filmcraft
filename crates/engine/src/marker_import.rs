@@ -143,7 +143,11 @@ fn from_csv(s: &Session, text: &str) -> Result<Vec<Draft>> {
             } else {
                 kind_named(kind_text).ok_or_else(|| bad(CMD, format!("row {line}: unknown marker kind `{kind_text}`")))?
             },
-            color: if color_text.trim().is_empty() { (Label::Green, None) } else { (color_named(s, &color_text).map_err(|e| bad(CMD, format!("row {line}: {e}")))?, None) },
+            color: if color_text.trim().is_empty() {
+                (Label::Green, None)
+            } else {
+                (color_named(s, &color_text).map_err(|e| bad(CMD, format!("row {line}: {e}")))?, None)
+            },
         });
     }
     Ok(out)
