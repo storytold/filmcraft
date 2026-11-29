@@ -110,8 +110,17 @@ fn checkbox_edits_apply_on_ok_and_not_on_cancel() {
     let buttons = d.ok("ui.elements", json!({"prefix": "settings."}));
     let buttons: Vec<&Value> =
         buttons.as_array().unwrap().iter().filter(|e| ["settings.ok", "settings.apply", "settings.cancel"].contains(&e["id"].as_str().unwrap_or(""))).collect();
-    eprintln!("DIAG checkbox_edits_apply_on_ok_and_not_on_cancel: footer before OK {buttons:?}");
+    let footer: Vec<String> = buttons.iter().map(|e| format!("{}={}", e["id"], e["enabled"])).collect();
+    eprintln!("DIAG checkbox_edits_apply_on_ok_and_not_on_cancel: footer before OK {}", footer.join(" "));
     d.click("settings.ok");
+    let after = d.inspect()["ui"]["settings"].clone();
+    eprintln!(
+        "DIAG checkbox_edits_apply_on_ok_and_not_on_cancel: after OK settings {} page {} rose {} ids {:?}",
+        !after.is_null(),
+        after["page"],
+        after["values"]["labels"]["colors"]["rose"],
+        d.ids("settings.").len()
+    );
     eprintln!("DIAG checkbox_edits_apply_on_ok_and_not_on_cancel: draft before OK {drafted} status {:?}", d.harness.state().ui.status);
     let menu = d.ok("ui.menu.list", json!({}));
     let rose = menu.as_array().unwrap().iter().find(|m| m["id"] == "edit.label.rose").unwrap();
