@@ -23,7 +23,7 @@ use craft::keymap::{CommandRef, Mods};
 use craft::menu::Node;
 use craft::theme::TypeRole;
 use craft::ui::contract::overlay::Anchor;
-use craft::ui::contract::{Bind, ColumnEvent, ColumnSort, ColumnSpec, ListDrag, PopupKind, Show as _, ShowContainer as _, Trigger};
+use craft::ui::contract::{Bind, ColumnEvent, ColumnSort, ColumnSpec, ListDrag, PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft::ui::display::{Picture, PictureSize, Shade, Text};
 use craft::ui::docking::{DockSizes, DragUnit, FloatSpace};
 use craft::ui::layout_components::{Row, Stack};
@@ -502,9 +502,10 @@ fn preview_of(app: &FilmcraftApp) -> Option<Preview> {
 }
 
 /// Preview Area: the selected item's picture, from the panel's thumbnails, and its properties.
-fn preview_area(ui: &mut egui::Ui, preview: Option<&Preview>, thumbnails: &Thumbnails<ProjectKey>, source: &dyn ThumbSource<ProjectKey>) {
+/// The Preview Area above the bin, keyed `<prefix>.previewArea` whether or not an item is selected.
+fn preview_area(ui: &mut egui::Ui, key: &str, preview: Option<&Preview>, thumbnails: &Thumbnails<ProjectKey>, source: &dyn ThumbSource<ProjectKey>) {
     let Some(preview) = preview else {
-        Text::new(tl!("Select an item to preview it")).shade(Shade::Faint).show(ui);
+        Text::new(tl!("Select an item to preview it")).shade(Shade::Faint).automation_key(key.to_owned()).show(ui);
         return;
     };
     Row::new().fill_width().show(ui, |ui, _| {
@@ -516,6 +517,7 @@ fn preview_area(ui: &mut egui::Ui, preview: Option<&Preview>, thumbnails: &Thumb
             }
         })
         .extent(PictureSize::Thumb(ThumbSize::Medium))
+        .automation_key(key.to_owned())
         .show(ui);
         Stack::new().show(ui, |ui, _| {
             Text::new(preview.name.clone()).role(TypeRole::Caption).show(ui);
@@ -672,12 +674,13 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel) {
         }
         if let Some(preview) = &preview {
             let (thumbnails, source) = (&thumbnails, &source);
-            bin = bin.header(move |ui| preview_area(ui, preview.as_ref(), thumbnails, source));
+            let key = format!("{prefix}.previewArea");
+            bin = bin.header(move |ui| preview_area(ui, &key, preview.as_ref(), thumbnails, source));
         }
         bin.show(ui)
     };
     let mut actions: Actions = Vec::new();
-    let selection_changed = out.events.iter().any(|event| matches!(event, BinEvent::Selection(_)));
+    let selection_changed =out.events.iter().any(|event| matches!(event, BinEvent::Selection(_)));
     apply_events(app, &ctx, panel, width, out.events, &mut actions);
     match panel {
         // the settings are the preferences', written through the events
