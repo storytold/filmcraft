@@ -206,21 +206,6 @@ fn stripe_spans(ranges: &[TimeRange], offset: Tick, axis: &Axis, body: Rect, vis
     spans.into_iter().map(|(x0, x1)| (x0.max(lo), x1.max(x0 + 1.0).min(hi))).filter(|(x0, x1)| x1 > x0).collect()
 }
 
-/// The through-edit mark: two small triangles pointing at the cut, centred on the track, with a
-/// dashed white line through the clip body.
-pub(super) fn paint_through_edit(p: &egui::Painter, x: f32, row: Rect) {
-    let cy = row.center().y.max(row.min.y + 10.0);
-    let (w, h) = (4.0, 4.0);
-    let col = Color32::from_white_alpha(230);
-    let mut y = row.min.y + 2.0;
-    while y < row.max.y - 2.0 {
-        p.line_segment([pos2(x, y), pos2(x, (y + 3.0).min(row.max.y - 2.0))], Stroke::new(1.0, Color32::from_white_alpha(140)));
-        y += 6.0;
-    }
-    p.add(Shape::convex_polygon(vec![pos2(x - w, cy - h), pos2(x, cy), pos2(x - w, cy + h)], col, Stroke::new(0.5, Color32::BLACK)));
-    p.add(Shape::convex_polygon(vec![pos2(x + w, cy - h), pos2(x + w, cy + h), pos2(x, cy)], col, Stroke::new(0.5, Color32::BLACK)));
-}
-
 /// 45° hatching over `r` (the empty end of a nested sequence clip).
 pub(super) fn paint_hatch(p: &egui::Painter, r: Rect) {
     let cp = p.with_clip_rect(r.intersect(p.clip_rect()));
@@ -331,13 +316,6 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
         if no_tail && w > 12.0 {
             let tr = pos2(body.max.x, body.min.y);
             cx.data_shapes([Shape::convex_polygon(vec![tr, tr + vec2(0.0, tri), tr - vec2(tri, 0.0)], white, Stroke::NONE)]);
-        }
-        // Show Through Edits: a bow-tie on the cut this clip continues from its left neighbour
-        if app.session.state.show_through_edits {
-            let at = tr.items.partition_point(|c| c.start < stored.start);
-            if at > 0 && tr.items.get(at).is_some_and(|c| c.id == stored.id) && filmcraft_edit::through::is_through_edit(&tr.items[at - 1], &tr.items[at]) {
-                paint_through_edit(&cx.painter, body.min.x, body);
-            }
         }
         let axis = Axis::of(info.range, body);
         // a nest that runs past the end of its sequence's contents: that part is empty
