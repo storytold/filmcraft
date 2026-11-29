@@ -320,6 +320,9 @@ pub struct FilmcraftApp {
     /// change of it (an access click or the keyboard moving focus into another group) focuses
     /// that panel, as a press in its body does.
     pub(crate) dock_key_focus: Option<PanelKind>,
+    /// Whether the current frame's first pass had input events: a key focus move in a later pass of
+    /// the frame came from that input.
+    pub(crate) dock_frame_input: bool,
     /// Explicit automation mode: native widget input and native menu commands are excluded.
     pub(crate) control_input_only: bool,
     /// Set while a control-channel `engine.execute` runs: a command whose menu form opens a

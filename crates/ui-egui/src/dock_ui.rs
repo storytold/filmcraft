@@ -370,8 +370,13 @@ impl FilmcraftApp {
         // left behind in another group is not a move to it.
         let focus_id = egui::Id::new("filmcraft-dock-last-focused");
         let app_moved_focus = ctx.data(|d| d.get_temp::<PanelKind>(focus_id)).is_some_and(|last| last != self.ui.focused);
-        // Only input moves it: a pass with no event leaves the focus where the app put it.
-        let has_input = ctx.input(|i| !i.events.is_empty());
+        // Only input moves it: a frame with no event leaves the focus where the app put it. The key focus
+        // an access click gives a part (a Timeline clip) arrives in the frame's next pass, which has no
+        // events of its own, so the frame's first pass answers for the frame.
+        if ctx.current_pass_index() == 0 {
+            self.dock_frame_input = ctx.input(|i| !i.events.is_empty());
+        }
+        let has_input = self.dock_frame_input;
         let moved = key_focus.filter(|panel| !app_moved_focus && has_input && self.dock_key_focus != key_focus && *panel != self.ui.focused);
         if let Some(name) = std::thread::current().name().and_then(|n| n.rsplit("::").next()).filter(|n| {
             matches!(*n, "opening_a_clip_in_source_reopens_a_closed_source_panel" | "clicking_the_timeline_brings_the_program_monitor_to_the_front")
