@@ -139,44 +139,29 @@ fn report_launch_profile_error(error: &str) {
 /// Returns the arguments the rest of the start parses, or `None` when this was a version query.
 fn prepare_launch() -> Option<Vec<std::ffi::OsString>> {
     let argv: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
-    // Plain `--version`/`-V`, or the Launcher's `--launch-profile nightly-v1 --profile-root <dir>
-    // --version`: answered before root validation, process identity, logging or any window.
-    if build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1 && (build_flavor::version_query(&argv) || launch_profile::version_query(&argv)) {
-        use std::io::Write as _;
-        let _ = writeln!(std::io::stdout(), "FilmCraft {}", build_flavor::version(build_flavor::COMPILED, version_text()));
-        return None;
-    }
     // The graphics test child is an internal re-entry of this same program
     // (`--test-graphics-start <mode>` [profile tokens]): its mode and root come from the parent,
     // never from the environment.
     let internal = argv.first().is_some_and(|arg| arg == graphics::probe::CHILD_ARG);
-    let early = if internal {
-        let tail = argv.get(2..).unwrap_or_default().to_vec();
-        launch_profile::parse(tail).unwrap_or_else(|error| {
-            report_launch_profile_error(&error);
-            std::process::exit(2)
-        })
-    } else {
-        let retry = std::env::var_os("FILMCRAFT_GRAPHICS_RELAUNCHED").is_some();
-        launch_profile::parse_startup(argv.clone(), retry).unwrap_or_else(|error| {
-            report_launch_profile_error(&error);
-            std::process::exit(2)
-        })
-    };
-    let early = build_flavor::require_profile(build_flavor::COMPILED, &early.profile)
-        .and_then(|()| initialize_nightly_process_identity().map_err(|error| error.to_string()))
-        .and_then(|()| {
-            launch_profile::prepare(early, |root| launch_profile::validate_root(root, |key| std::env::var_os(key), std::env::current_exe().ok().as_deref()))
-        })
-        .unwrap_or_else(|error| {
-            report_launch_profile_error(&error);
-            std::process::exit(2)
-        });
+    let startup_args = if internal { argv.get(2..).unwrap_or_default().to_vec() } else { argv.clone() };
+    let early = launch_profile::prepare_launch(build_flavor::COMPILED, startup_args).unwrap_or_else(|error| {
+        report_launch_profile_error(&error.to_string());
+        std::process::exit(2)
+    });
+    // Plain `--version`/`-V`, or the Launcher's `--launch-profile nightly-v1 --profile-root <dir>
+    // -- --version`: answered before process identity, logging or any window.
+    if build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1 && !internal && early.is_version_query() {
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout(), "FilmCraft {}", build_flavor::version(build_flavor::COMPILED, version_text()));
+        return None;
+    }
+    if let Err(error) = initialize_nightly_process_identity() {
+        report_launch_profile_error(&error.to_string());
+        std::process::exit(2);
+    }
     let identity =
         if early.profile.is_nightly() { filmcraft_ui_egui::os_window::LaunchIdentity::NightlyV1 } else { filmcraft_ui_egui::os_window::LaunchIdentity::Stable };
-    // Read the launch's own arguments before `install` takes the profile: `runnable_argv` borrows it.
-    let runnable = runnable_argv(internal, argv, &early);
-    if let Err(error) = launch_profile::install(early.profile).and_then(|()| filmcraft_ui_egui::os_window::select_identity(identity)) {
+    if let Err(error) = filmcraft_ui_egui::os_window::select_identity(identity) {
         report_launch_profile_error(&error);
         std::process::exit(2);
     }
@@ -192,16 +177,16 @@ fn prepare_launch() -> Option<Vec<std::ffi::OsString>> {
         build_flavor::BuildFlavor::Stable => version_text().to_owned(),
         build_flavor::BuildFlavor::NightlyV1 => build_flavor::version(build_flavor::COMPILED, version_text()),
     });
-    Some(runnable)
+    Some(runnable_argv(internal, argv, &early))
 }
 
-/// What `main` parses once the profile is selected. A Launcher start gets the profile's own tail
-/// (`--` and the file names): the raw argv still holds `--launch-profile`/`--profile-root`, which
+/// What `main` parses once the profile is selected. A Launcher start gets the profile's own
+/// passthrough arguments: the raw argv still holds `--launch-profile`/`--profile-root`, which
 /// `args::parse` refuses as unknown options, so every Nightly GUI start would exit 2. The graphics
 /// test child keeps its `--test-graphics-start <mode>` re-entry line, and ignores the tokens after
 /// it ([`graphics::probe::child_main`]).
 fn runnable_argv(internal: bool, argv: Vec<std::ffi::OsString>, launch: &launch_profile::Launch) -> Vec<std::ffi::OsString> {
-    if internal { argv } else { launch.args.clone() }
+    if internal { argv } else { launch.leading_flags.iter().cloned().chain(launch.passthrough_args.iter().cloned()).collect() }
 }
 
 fn main() -> eframe::Result {
@@ -247,6 +232,10 @@ fn main() -> eframe::Result {
     };
     if nightly && (launch.control_port.is_some() || launch.control_input_only) {
         eprintln!("filmcraft: a nightly-v1 start does not start the stable control server; drive FilmCraft Nightly through ArtCraft Launcher");
+        std::process::exit(2);
+    }
+    if nightly && launch.data_dir.is_some() {
+        eprintln!("filmcraft: nightly-v1 cannot be combined with --data-dir; use --launch-profile nightly-v1 --profile-root <dir>");
         std::process::exit(2);
     }
     let data_root = launch.data_dir.clone().or_else(default_data_dir);
@@ -916,21 +905,27 @@ mod tests {
         let os = |v: &[&str]| v.iter().map(std::ffi::OsString::from).collect::<Vec<_>>();
         let root = if cfg!(windows) { r"C:\NightlyData\profiles\filmcraft" } else { "/nightly-data/profiles/filmcraft" };
         let argv = os(&["--launch-profile", "nightly-v1", "--profile-root", root, "--", "cut.fcproj", "clip with spaces.mp4"]);
-        let launch = crate::launch_profile::parse(argv.clone()).unwrap();
+        let launch = crate::launch_profile::parse_startup(crate::build_flavor::BuildFlavor::NightlyV1, argv.clone()).unwrap();
         let tail = super::runnable_argv(false, argv.clone(), &launch);
-        assert_eq!(tail, launch.args);
+        assert_eq!(tail, launch.passthrough_args);
         match crate::args::parse(None, tail) {
             Ok(crate::args::Cli::Run(l)) => assert_eq!(l.files, ["cut.fcproj", "clip with spaces.mp4"]),
             other => panic!("a nightly launch should start the app, got {other:?}"),
         }
-        // A `--version` the Launcher appends after `--` stays a file name, as for stable.
+        // Launcher version queries are handled before startup; a direct `-- --version` stays a file name.
         let query = os(&["--launch-profile", "nightly-v1", "--profile-root", root, "--", "--version"]);
-        let launch = crate::launch_profile::parse(query.clone()).unwrap();
-        assert!(matches!(crate::args::parse(None, super::runnable_argv(false, query, &launch)), Ok(crate::args::Cli::Run(l)) if l.files == ["--version"]));
+        let launch = crate::launch_profile::parse_startup(crate::build_flavor::BuildFlavor::NightlyV1, query).unwrap();
+        assert!(launch.is_version_query());
+        let direct_file = os(&["--", "--version"]);
+        let launch = crate::launch_profile::parse_startup(crate::build_flavor::BuildFlavor::NightlyV1, direct_file.clone()).unwrap();
+        assert!(!launch.is_version_query());
+        assert!(
+            matches!(crate::args::parse(None, super::runnable_argv(false, direct_file, &launch)), Ok(crate::args::Cli::Run(l)) if l.files == ["--version"])
+        );
         // The graphics test child keeps its re-entry head (`--test-graphics-start <mode>` first);
         // the raw Launcher line stays what `args::parse` refuses.
         let child = os(&["--test-graphics-start", "default", "--launch-profile", "nightly-v1", "--profile-root", root, "--"]);
-        let launch = crate::launch_profile::parse(child[2..].to_vec()).unwrap();
+        let launch = crate::launch_profile::parse_startup(crate::build_flavor::BuildFlavor::NightlyV1, child[2..].to_vec()).unwrap();
         assert_eq!(super::runnable_argv(true, child.clone(), &launch), child);
         assert!(crate::args::parse(None, argv).is_err(), "the raw Launcher line is not a FilmCraft command line");
     }
