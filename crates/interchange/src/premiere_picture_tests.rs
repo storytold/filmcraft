@@ -175,11 +175,17 @@ fn plugin_blur_is_identified_and_not_silently_substituted() {
 #[test]
 fn a_color_component_no_imported_clip_reaches_is_reported_not_dropped_silently() {
     let unattached = "not on an imported timeline clip";
-    let (_, _, report) = import(lumetri("80").as_bytes(), &ImportOptions::default(), None).unwrap();
+    let clips = |p: &Imported| p.project.sequence(p.sequences[0]).unwrap().video_tracks[0].items.clone();
+    let (p, _, report) = import(lumetri("80").as_bytes(), &ImportOptions::default(), None).unwrap();
+    assert!(clips(&p).iter().any(|c| c.effect("lumetri").is_some()), "the attached grade imports");
     assert!(!report.mentions(unattached), "{report:?}");
-    // The same component, no longer in any clip's chain.
+    // The same component, no longer in any clip's chain; then also indexed only by ObjectUID.
     let detached = lumetri("80").replace(r#"<Component ObjectRef="fx"/>"#, "");
-    let (p, _, report) = import(detached.as_bytes(), &ImportOptions::default(), None).unwrap();
-    assert!(p.project.sequence(p.sequences[0]).unwrap().video_tracks[0].items.iter().all(|c| c.effect("lumetri").is_none()));
-    assert!(report.mentions(unattached), "{report:?}");
+    let uid_only = detached.replace(r#"<VideoFilterComponent ObjectID="fx">"#, r#"<VideoFilterComponent ObjectUID="fx">"#);
+    for xml in [detached, uid_only] {
+        let (p, _, report) = import(xml.as_bytes(), &ImportOptions::default(), None).unwrap();
+        let kept = clips(&p);
+        assert!(!kept.is_empty() && kept.iter().all(|c| c.effect("lumetri").is_none()));
+        assert_eq!(report.entries.iter().filter(|e| e.message.contains(unattached)).count(), 1, "{report:?}");
+    }
 }

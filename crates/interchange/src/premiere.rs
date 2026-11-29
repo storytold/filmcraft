@@ -558,7 +558,9 @@ pub fn read(bytes: &[u8], base_dir: Option<&str>, report: &mut Report) -> Result
     let Reader { skipped_items, unsupported_effects, color_components, mut markers, .. } = reader;
     // A color component that no imported timeline clip reaches is not
     // imported; say so rather than drop it silently.
-    let unattached = objects.ids.values().filter(|n| is_color_component(**n) && !color_components.contains(&n.id())).count();
+    // Every indexed color component once, whether it carries an ObjectID, an ObjectUID or both.
+    let indexed: std::collections::HashSet<_> = objects.ids.values().chain(objects.uids.values()).filter(|n| is_color_component(**n)).map(|n| n.id()).collect();
+    let unattached = indexed.difference(&color_components).count();
     if unattached > 0 {
         let components = if unattached == 1 { "component is" } else { "components are" };
         warning(report, format!("{unattached} Lumetri color {components} not on an imported timeline clip; not imported"));
@@ -1002,6 +1004,10 @@ impl<'a, 'i> Reader<'a, 'i, '_> {
     fn component(&mut self, c: Node<'a, 'i>, kind: &str, label: &str, parts: &mut Components) -> Result<()> {
         let effect = value(c, "DisplayName").or_else(|| child_text(c, "FilterMatchName")).unwrap_or("Unknown").to_string();
         let match_name = child_text(c, "MatchName").or_else(|| child_text(c, "FilterMatchName"));
+        if is_color_component(c) {
+            // Reached by a clip: on video it imports; elsewhere the unsupported-effect count reports it.
+            self.color_components.insert(c.id());
+        }
         let is_text = matches!(match_name, Some("AE.ADBE Text" | "ADBE Text"));
         let is_shape = matches!(match_name, Some("AE.ADBE Shape" | "ADBE Shape"));
         parts.graphic |= is_text || is_shape;
@@ -1017,7 +1023,6 @@ impl<'a, 'i> Reader<'a, 'i, '_> {
         if matches!(match_name, Some("AE.ADBE Motion" | "ADBE Motion")) {
             self.motion_params(c, parts)?;
         } else if kind == "video" && is_color_component(c) {
-            self.color_components.insert(c.id());
             parts.video_effects.push(color::read(c, &self.objects.ids, self.work, self.report)?);
         } else if kind == "audio" && match_name.is_some_and(|m| m.starts_with("Internal Volume") || m.starts_with("Internal Channel Volume")) {
             audio::read(c, match_name.unwrap_or_default(), &self.objects.ids, self.work, &mut parts.audio, self.report)?;

@@ -53,7 +53,8 @@ fn canonical_media_path(path: &str) -> std::io::Result<PathBuf> {
 /// share still canonicalizes outside that root and is checked as it is.
 fn keep_mapped_drive(canonical: PathBuf, resolved: &Path) -> PathBuf {
     let Some(std::path::Component::Prefix(prefix)) = resolved.components().next() else { return canonical };
-    if !matches!(prefix.kind(), std::path::Prefix::Disk(_)) {
+    // Only a drive-letter reference whose file resolved onto a share needs the drive's root.
+    if !on_share(&canonical) || !matches!(prefix.kind(), std::path::Prefix::Disk(_)) {
         return canonical;
     }
     let drive = PathBuf::from(prefix.as_os_str()).join(std::path::MAIN_SEPARATOR_STR);
@@ -66,13 +67,18 @@ fn keep_mapped_drive(canonical: PathBuf, resolved: &Path) -> PathBuf {
 /// `canonical` with the canonical `share` root replaced by `drive`, when that root is a network
 /// share and `canonical` lies under it.
 fn under_drive_letter(canonical: PathBuf, share: &Path, drive: &Path) -> PathBuf {
-    if !share.to_string_lossy().starts_with(r"\\?\UNC\") {
+    if !on_share(share) {
         return canonical;
     }
     match canonical.strip_prefix(share) {
         Ok(rest) => drive.join(rest),
         Err(_) => canonical,
     }
+}
+
+/// Whether a canonical path is on a network share (`\\?\UNC\server\share\…`).
+fn on_share(path: &Path) -> bool {
+    matches!(path.components().next(), Some(std::path::Component::Prefix(p)) if matches!(p.kind(), std::path::Prefix::VerbatimUNC(..)))
 }
 
 /// A document reference is not a file the user explicitly picked. Refuse it before filesystem
