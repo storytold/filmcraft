@@ -3429,3 +3429,24 @@
 	Line {current} of {total}	שורה {current} מתוך {total}
 	Final Draft export:\n    • macOS: File → Export → Script → Avid Script-Based Editing (.txt).\n    • Windows: File → Export → Document → Save as Type → Avid Script-Based Editing (.txt).	ייצוא מ-Final Draft:\n    • macOS: File → Export → Script → Avid Script-Based Editing (.txt).\n    • Windows: File → Export → Document → Save as Type → Avid Script-Based Editing (.txt).
 	Graphics	גרפיקה
+# Retained Hebrew FilmCraft rows from hrb9/craft-i18n PR #42, b89d0bc1b449b88ee0768fda891d5c2b578d01e6; attribution as recorded above.
+	pre 	לפני 
+	Animate zoom, scrolling and menus	הנפשת שינוי גודל התצוגה, גלילה ותפריטים
+	Audio output failed: playing without sound (check Settings > Audio Hardware)	פלט השמע נכשל: ההפעלה נמשכת ללא קול (יש לבדוק הגדרות > חומרת שמע)
+	Audio output is not responding: playing without sound (check Settings > Audio Hardware)	פלט השמע אינו מגיב: ההפעלה נמשכת ללא קול (יש לבדוק הגדרות > חומרת שמע)
+	AV1 needs a hardware encoder; none was found on this machine, and FilmCraft has no software AV1 encoder yet.	AV1 דורש מקודד חומרה; לא נמצא מקודד כזה במחשב הזה, ול־FilmCraft עדיין אין מקודד AV1 תוכנתי.
+	Delete Redoable Actions	מחיקת פעולות שאפשר לבצע מחדש
+	Delete the dimmed actions after the current state? They cannot be redone.	למחוק את הפעולות המעומעמות שאחרי המצב הנוכחי? לא ניתן יהיה לבצע אותן מחדש.
+	Duration: {tc}	משך: {tc}
+	End: {tc}	סיום: {tc}
+	H.265 (HEVC) needs a hardware encoder (NVENC on NVIDIA GPUs, VideoToolbox on macOS); none was found on this machine, and FilmCraft has no software H.265 encoder yet. Choose H.264 or ProRes instead.	H.265 (HEVC) דורש מקודד חומרה (NVENC בכרטיסי NVIDIA או VideoToolbox ב־macOS); לא נמצא מקודד כזה במחשב הזה, ול־FilmCraft עדיין אין מקודד H.265 תוכנתי. יש לבחור H.264 או ProRes במקום זאת.
+	No matching text.	לא נמצא טקסט תואם.
+	No text graphics in this sequence. Add text with the Type tool.	אין גרפיקת טקסט ברצף הזה. יש להוסיף טקסט באמצעות כלי הטקסט.
+	Open a sequence to search its graphics	יש לפתוח רצף כדי לחפש בגרפיקה שלו
+	Reset Interface Zoom	איפוס קנה המידה של הממשק
+	Start: {tc}	התחלה: {tc}
+	Transparency Grid	רשת שקיפות
+	Work Area Bar	סרגל אזור העבודה
+	10-bit color	צבע בעומק 10 סיביות
+	All Intra	קידוד תוך־תמונתי בלבד (All Intra)
+	Every frame a keyframe (edit-friendly, larger files)	כל פריים הוא פריים מפתח (נוח לעריכה, קבצים גדולים יותר)
