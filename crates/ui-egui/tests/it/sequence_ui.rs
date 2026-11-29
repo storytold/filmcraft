@@ -938,6 +938,8 @@ fn add_tracks_dialog_places_and_types_the_new_tracks() {
         d.ok("ui.dialog.set", json!({"dialog":"top", "field":field, "value":value}));
     }
     d.ok("ui.dialog.confirm", json!({"dialog":"top"}));
+    // The pass that takes the answer still draws the dialog; ui.elements reads that pass's tree.
+    d.frames(3);
     assert!(d.ids("addTracks.").is_empty(), "dialog closed");
     let [v, a, s] = d.tracks();
     assert_eq!(v, ["Video 1", "Video 2", "Video 3", "Video 4", "Video 5"]);
@@ -1233,6 +1235,7 @@ fn sequence_settings_dialog_applies_in_one_undo_step() {
     d.ok("ui.dialog.set", json!({"dialog":"top", "field":"height", "value":720}));
     d.ok("ui.dialog.set", json!({"dialog":"top", "field":"maxRenderQuality", "value":true}));
     d.ok("ui.dialog.confirm", json!({"dialog":"top"}));
+    d.frames(3);
     assert!(d.ids("sequenceSettings.").is_empty(), "dialog closed");
     let st = d.app().session.active_sequence().unwrap().settings.clone();
     assert_eq!((st.width, st.height, st.frame_rate), (1280, 720, filmcraft_engine::time::FrameRate::FPS_29_97));
@@ -1261,6 +1264,7 @@ fn sequence_settings_dialog_renames_the_sequence() {
     d.ok("ui.dialog.set", json!({"dialog":"top", "field":"maxRenderQuality", "value":true}));
     d.frames(2);
     d.ok("ui.dialog.confirm", json!({"dialog":"top"}));
+    d.frames(3);
     assert!(d.ids("sequenceSettings.").is_empty(), "dialog closed");
     assert_eq!(name(&mut d), "Rough Cut");
     assert!(d.app().session.active_sequence().unwrap().settings.max_render_quality);
@@ -1334,6 +1338,7 @@ fn new_sequence_opens_its_dialog() {
     }
     d.frames(2);
     d.ok("ui.dialog.confirm", json!({"dialog":"top"}));
+    d.frames(3);
     assert!(d.ids("sequenceSettings.").is_empty(), "dialog closed");
     assert_eq!(sequences(&mut d), n0 + 1);
     let id = d.app().session.state.active_sequence.unwrap();
