@@ -380,7 +380,10 @@ impl FilmcraftApp {
             self.dock_last_frame_input = now;
         }
         let has_input = self.dock_frame_input;
-        if std::thread::current().name().is_some_and(|n| n.ends_with("select_all_takes_only_the_shown_bin")) && self.dock_key_focus != key_focus && key_focus.is_some() {
+        if std::thread::current().name().is_some_and(|n| n.ends_with("select_all_takes_only_the_shown_bin"))
+            && self.dock_key_focus != key_focus
+            && key_focus.is_some()
+        {
             eprintln!(
                 "DIAG select_all_takes_only_the_shown_bin: key focus {key_focus:?} was {:?} focused {:?} pass {} input {has_input} app moved {app_moved_focus}",
                 self.dock_key_focus,
