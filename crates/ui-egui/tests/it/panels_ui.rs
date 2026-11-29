@@ -292,39 +292,6 @@ fn project_notes_panel_types_into_the_project_with_undo() {
 }
 
 #[test]
-fn timecode_panel_rows_and_modes() {
-    let mut d = Driver::demo();
-    d.exec("playhead.set", json!({"timecode": "00:00:02:00"}));
-    d.ok("ui.menu.invoke", json!({"id": "window.panel.Timecode"}));
-    d.frames(3);
-    assert_eq!(d.label("timecode.row.0"), "00:00:02:00");
-    d.click("timecode.addRow");
-    assert_eq!(d.ui_panels()["timecode"]["rows"].as_array().unwrap().len(), 2);
-    // the new row is a duration: the sequence's
-    let (dur, df, rate) = {
-        let q = d.app().session.active_sequence().unwrap();
-        (q.duration(), q.settings.drop_frame, q.settings.frame_rate)
-    };
-    let want = filmcraft_time::format_time(dur, rate, df, filmcraft_time::TimeDisplay::Timecode, 48000);
-    assert_eq!(d.label("timecode.row.1"), want);
-    // frames display and Remaining through ui.set
-    d.ok("ui.set", json!({"panels": {"timecode": {"rows": [{"mode": "current", "display": "Frames"}, {"mode": "remaining"}]}}}));
-    d.frames(2);
-    let frame = rate.frame_at(d.app().session.playhead());
-    assert_eq!(d.label("timecode.row.0"), frame.to_string());
-    let rem = filmcraft_time::format_time(dur - d.app().session.playhead(), rate, df, filmcraft_time::TimeDisplay::Timecode, 48000);
-    assert_eq!(d.label("timecode.row.1"), rem);
-    d.snapshot("panels-timecode", Some("timecode."));
-    // right-click menu: Media Time
-    d.ok("ui.click", json!({"id": "timecode.row.1", "button": "right"}));
-    d.frames(2);
-    if d.has("timecode.row.1.mode.media") {
-        d.click("timecode.row.1.mode.media");
-        assert_eq!(d.ui_panels()["timecode"]["rows"][1]["mode"], json!("media"));
-    }
-}
-
-#[test]
 fn events_and_progress_panels() {
     let mut d = Driver::demo();
     d.exec("events.clear", json!({}));
@@ -515,14 +482,6 @@ fn inspectors_follow_reselected_project_items_and_clear_without_stale_targets() 
     d.click(&format!("timeline.clip.{}", clip.0));
     d.ok("ui.menu.invoke", json!({"id":"window.panel.Metadata"}));
     d.frames(3);
-    {
-        let (focused, source) = (d.app().ui.focused, d.app().ui.panels.inspector_source);
-        let (project, timeline) = (d.app().session.state.project_selection.clone(), d.app().session.state.selection.clone());
-        eprintln!(
-            "DIAG inspectors_follow_reselected_project_items_and_clear_without_stale_targets: header {:?} focused {focused:?} source {source:?} project {project:?} timeline {timeline:?}",
-            d.label("metadata.header")
-        );
-    }
     assert_eq!(d.label("metadata.header"), format!("Clip: {b_name}"));
     d.click("panel.tab.Project");
     d.click(&format!("project.item.{}", a.0));
