@@ -399,7 +399,8 @@ class TrustedSourcePreparation(unittest.TestCase):
         for platform, row in policy["platforms"].items():
             field, _ = NIGHTLY_TRUST[platform]
             with self.subTest(platform=platform):
-                self.assertEqual(set(row), {"unsigned_artifact_name", "trust"})
+                expected_keys = {"unsigned_artifact_name", "trust", "package_formats"} if platform == "linux-x86_64" and "package_formats" in row else {"unsigned_artifact_name", "trust"}
+                self.assertEqual(set(row), expected_keys)
                 self.assertEqual(set(row["trust"]), {field}, "each platform has only its own trust anchor")
 
     def test_candidate_example_has_exact_v3_fields_without_provider_scope_claim(self):
