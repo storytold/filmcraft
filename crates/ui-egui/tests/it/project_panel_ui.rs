@@ -1315,14 +1315,16 @@ fn a_zoomed_freeform_canvas_aligns_the_cards_it_shows() {
     d.frames(3);
     let canvas = d.rect("project.freeform");
     let z = 396.0 / 110.0;
-    // where each card is drawn, on the unscaled canvas
-    let shown: Vec<(f32, f32)> = items
-        .iter()
-        .map(|i| {
-            let r = d.rect(&format!("project.item.{i}"));
-            ((r[0] - canvas[0]) / z, (r[1] - canvas[1]) / z)
-        })
-        .collect();
+    // where each card in view is drawn, on the unscaled canvas: the canvas lays out only the cards it shows
+    let mut cards = Vec::new();
+    let mut shown = Vec::new();
+    for i in &items {
+        if let Some(r) = d.element_rect(&format!("project.item.{i}")) {
+            cards.push(*i);
+            shown.push((((r[0] - f64::from(canvas[0])) / z) as f32, ((r[1] - f64::from(canvas[1])) / z) as f32));
+        }
+    }
+    assert!(shown.len() > 1, "the canvas shows several of the cards: {shown:?}");
     assert!(shown.iter().any(|s| s.1 > shown[0].1 + 1.0), "the zoomed canvas wraps the cards into rows: {shown:?}");
     // the canvas menu, on empty canvas to the right of the cards
     let panel = d.rect("panel.Project");
@@ -1330,7 +1332,7 @@ fn a_zoomed_freeform_canvas_aligns_the_cards_it_shows() {
     d.frames(2);
     d.click("project.canvasMenu.alignToGrid");
     d.frames(2);
-    for (i, (sx, sy)) in items.iter().zip(&shown) {
+    for (i, (sx, sy)) in cards.iter().zip(&shown) {
         let pos = d.app().session.project.item(ItemId(*i)).unwrap().metadata.get(FREEFORM_POS).cloned().expect("aligned");
         let (x, y, _) = filmcraft_engine::project_panel::parse_pos(&pos).unwrap();
         assert!((x - sx).abs() <= 20.0 && (y - sy).abs() <= 20.0, "item {i}: aligned to {x},{y}, shown at {sx},{sy}");
