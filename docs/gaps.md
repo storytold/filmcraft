@@ -378,3 +378,4 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 | 2026-11-08 | minor | G2: bins and markers now import; remaining gaps are smart bins, marker URLs, effect fidelity, reverse/time-remapped clips and export. Readiness scores and effort totals not re-measured. |
 | 2026-11-15 | minor | G2: Premiere web-link marker URLs now import; removed from the missing list. Readiness scores and effort totals not re-measured. |
 | 2026-11-09 | minor | G10: uncompressed and PackBits YCbCr TIFF stills turn upright by their Orientation tag |
+| 2026-10-24 | minor | G16: Program playback on a source slower than real time drops frames instead of freezing (#2696) |
