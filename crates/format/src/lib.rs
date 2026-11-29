@@ -41,7 +41,12 @@
 //!   would drop them when saving.
 //! - **v16**: marker authors, named project swatches, and exact marker/clip hex colors.
 //! - **v17**: optional marker URLs, independent of notes and retained across marker-type changes.
-//! - **v18**: linked-project descriptors; older readers must refuse files to avoid dropping links.
+//! - **v18**: camera raw Source Settings on media items (`Interpretation::raw`, #1078), defined in
+//!   storytold/craft-libs. This build does not have the settings yet. Builds from before the
+//!   craft-libs pin move also wrote Script items as v18; those files read as v18 here and upgrade.
+//! - **v19**: Script Project items with linked takes, marks, and independently positioned thumbnails
+//!   (#2726), defined in storytold/craft-libs.
+//! - **v20**: linked-project descriptors; older readers must refuse files to avoid dropping links.
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable))]
 
@@ -51,13 +56,13 @@ pub mod autosave;
 use filmcraft_project::{Project, ProjectView};
 use serde_json::Value;
 
-pub use atomic::{atomic_write, atomic_write_new};
+pub use atomic::{atomic_write, atomic_write_new, atomic_write_no_follow};
 
 pub use craft_fcproj_format::{FORMAT_ID, FormatError, Migration, OLDEST_SCHEMA, detect_version, migrate_with};
 
 // Keep all shipped migrations in the shared crate; only the linked-project no-op belongs here.
 const fn linked_migrations() -> [Migration; craft_fcproj_format::MIGRATIONS.len() + 1] {
-    let mut table = [v17_to_v18 as Migration; craft_fcproj_format::MIGRATIONS.len() + 1];
+    let mut table = [v19_to_v20 as Migration; craft_fcproj_format::MIGRATIONS.len() + 1];
     let mut i = 0;
     while i < craft_fcproj_format::MIGRATIONS.len() {
         table[i] = craft_fcproj_format::MIGRATIONS[i];
@@ -71,7 +76,7 @@ pub const MIGRATIONS: &[Migration] = &linked_migrations();
 /// Linked projects must not be silently discarded by readers of the preceding schema.
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32 + 1;
 
-fn v17_to_v18(doc: Value) -> Result<Value, String> {
+fn v19_to_v20(doc: Value) -> Result<Value, String> {
     Ok(doc)
 }
 
@@ -119,7 +124,7 @@ pub fn encode(project: &Project, pretty: bool) -> Vec<u8> {
 /// outside the schema's promises: builds that do not know it ignore it, and it is dropped rather
 /// than migrated when it cannot be read.
 pub fn encode_with_view(project: &Project, view: Option<&ProjectView>, pretty: bool) -> Vec<u8> {
-    // The shared envelope is reusable, but its convenience writer stamps schema 17.
+    // The shared envelope is reusable, but its convenience writer stamps the shared schema.
     let env = craft_fcproj_format::EnvelopeOut { format: FORMAT_ID, schema_version: SCHEMA_VERSION, generator: generator(), project, view };
     let result = if pretty { serde_json::to_vec_pretty(&env) } else { serde_json::to_vec(&env) };
     result.unwrap_or_default()
@@ -132,7 +137,7 @@ pub fn decode(bytes: &[u8]) -> Result<Loaded, FormatError> {
     }
     let (env, found) = match craft_fcproj_format::decode::<Project>(bytes) {
         Ok(file) => file,
-        // Schema 18 adds a defaulted map and needs no JSON transformation. Reuse the shared
+        // Schema 20 adds a defaulted map and needs no JSON transformation. Reuse the shared
         // decoder for all earlier shapes, and its typed envelope for current linked files.
         Err(FormatError::TooNew { found, .. }) if found == SCHEMA_VERSION => {
             let env = serde_json::from_slice(bytes).map_err(|e| FormatError::Corrupt(e.to_string()))?;
@@ -169,7 +174,9 @@ fn validate_loaded(mut loaded: Loaded) -> Result<Loaded, FormatError> {
         let name = item.name.clone();
         match &mut item.kind {
             filmcraft_project::ItemKind::Media(m) => {
-                if let Some(video) = &m.info.video {
+                if let Some(video) = &m.info.video
+                    && (video.width, video.height) != (0, 0)
+                {
                     filmcraft_project::validate_frame_size(video.width, video.height).map_err(|e| FormatError::Corrupt(format!("media `{name}`: {e}")))?;
                 }
                 if m.info.audio_streams.len() > max {
@@ -194,6 +201,37 @@ fn validate_loaded(mut loaded: Loaded) -> Result<Loaded, FormatError> {
             sequence.check_bounds().map_err(|e| FormatError::Corrupt(format!("sequence `{}`: {e}", item.name)))?;
         }
     }
+    for item in loaded.project.items.values() {
+        if let filmcraft_project::ItemKind::Script(doc) = &item.kind {
+            doc.validate().map_err(|e| FormatError::Corrupt(format!("script `{}`: {e}", item.name)))?;
+        }
+    }
+    // A missing linked clip must not make an otherwise sound project impossible to open.
+    let valid_take_sources: std::collections::HashSet<_> = loaded
+        .project
+        .items
+        .keys()
+        .copied()
+        .filter(|source| {
+            loaded.project.item(*source).is_some_and(|linked| match &linked.kind {
+                filmcraft_project::ItemKind::Media(_) => true,
+                filmcraft_project::ItemKind::Subclip { .. } => loaded.project.resolve_media(*source).is_some(),
+                filmcraft_project::ItemKind::Sequence(sequence) => sequence.multicam.is_some(),
+                _ => false,
+            })
+        })
+        .collect();
+    for item in loaded.project.items.values_mut() {
+        let name = item.name.clone();
+        if let Some(doc) = item.as_script_mut() {
+            for take in doc.slates.iter_mut().flat_map(|slate| &mut slate.takes) {
+                if take.source.is_some_and(|source| !valid_take_sources.contains(&source)) {
+                    log::warn!("script `{name}`: take {} lost its source, unlinked", take.id.0);
+                    take.source = None;
+                }
+            }
+        }
+    }
     // Every new id is `next_id`, read from the file as is. One that lags behind the ids in it (an
     // older build, a hand edit) would hand out an id in use, and the new item replace the old (#2809).
     let project = &mut loaded.project;
@@ -215,7 +253,7 @@ mod tests {
 
     #[test]
     fn schema_version_matches_table() {
-        assert_eq!(SCHEMA_VERSION, 18);
+        assert_eq!(SCHEMA_VERSION, 20);
     }
 
     #[test]
@@ -237,24 +275,31 @@ mod tests {
         );
         for pretty in [false, true] {
             let bytes = encode(&project, pretty);
-            assert!(matches!(craft_fcproj_format::decode::<Value>(&bytes), Err(FormatError::TooNew { found: 18, supported: 17 })));
+            assert!(matches!(craft_fcproj_format::decode::<Value>(&bytes), Err(FormatError::TooNew { found: 20, supported: 19 })));
             let loaded = decode(&bytes).unwrap();
-            assert_eq!(loaded.schema_version, 18);
+            assert_eq!(loaded.schema_version, 20);
             assert!(!loaded.migrated());
             assert_eq!(loaded.project.project_links, project.project_links);
+            // Earlier versions of this contribution wrote links as v18. Preserve
+            // those links while running the shared migrations through Script v19.
+            let mut old: Value = serde_json::from_slice(&bytes).unwrap();
+            old["schema_version"] = Value::from(18);
+            let upgraded = decode(&serde_json::to_vec(&old).unwrap()).unwrap();
+            assert!(upgraded.migrated());
+            assert_eq!(upgraded.project.project_links, project.project_links);
         }
     }
 
     #[test]
-    fn shared_schema_seventeen_loads_and_is_saved_as_link_capable() {
+    fn shared_schema_nineteen_loads_and_is_saved_as_link_capable() {
         let project = Project::new("Before links");
         let bytes = craft_fcproj_format::encode(&project, None::<&ProjectView>, "FilmCraft before links".into(), false);
         let loaded = decode(&bytes).unwrap();
-        assert_eq!(loaded.schema_version, 17);
+        assert_eq!(loaded.schema_version, 19);
         assert!(loaded.migrated());
         assert!(loaded.project.project_links.is_empty());
         let saved: Value = serde_json::from_slice(&encode(&loaded.project, false)).unwrap();
-        assert_eq!(saved["schema_version"], 18);
+        assert_eq!(saved["schema_version"], 20);
     }
 
     #[test]
@@ -333,6 +378,64 @@ mod tests {
             assert!(!l.migrated());
             assert_eq!(l.generator.as_deref(), Some(generator().as_str()));
         }
+    }
+
+    #[test]
+    fn damaged_script_ids_are_rejected_and_missing_links_are_unbound_on_load() {
+        use filmcraft_project::{ItemId, ItemKind, Label, ScriptColor, ScriptDocument, ScriptSlate, ScriptSlateId, ScriptTake, ScriptTakeId};
+        use std::sync::Arc;
+        let mut p = Project::new("script validation");
+        let doc = ScriptDocument::from_text("one\ntwo").unwrap();
+        let first = doc.lines[0].id;
+        let second = doc.lines[1].id;
+        let script = p.add_item("dialogue", Label::Blue, ItemKind::Script(Arc::new(doc)), None);
+        assert!(decode(&encode(&p, false)).is_ok());
+        // Earlier Script builds saved these items in schema 17, and builds before the shared Script
+        // step in schema 18. Shared migrations must keep them.
+        for version in [17, 18] {
+            let mut older: Value = serde_json::from_slice(&encode(&p, false)).unwrap();
+            older["schema_version"] = Value::from(version);
+            let loaded = decode(&serde_json::to_vec(&older).unwrap()).unwrap();
+            assert!(loaded.migrated());
+            assert_eq!(loaded.project, p);
+        }
+        let doc = p.item_mut(script).unwrap().as_script_mut().unwrap();
+        doc.lines[1].id = first;
+        assert!(matches!(decode(&encode(&p, false)), Err(FormatError::Corrupt(_))));
+        let doc = p.item_mut(script).unwrap().as_script_mut().unwrap();
+        doc.lines[1].id = second;
+        doc.next_id = second.0;
+        assert!(matches!(decode(&encode(&p, false)), Err(FormatError::Corrupt(_))));
+        let doc = p.item_mut(script).unwrap().as_script_mut().unwrap();
+        doc.next_id = 5;
+        doc.slates.push(ScriptSlate {
+            id: ScriptSlateId(3),
+            name: "setup".into(),
+            thumbnail_line: None,
+            thumbnail_x: None,
+            takes: vec![ScriptTake {
+                id: ScriptTakeId(4),
+                source: Some(ItemId(999)),
+                source_name: "gone".into(),
+                start_line: first,
+                end_line: second,
+                thumbnail_time: None,
+                color: ScriptColor::Blue,
+                line_colors: vec![],
+                offscreen_lines: vec![],
+                marks: vec![],
+                source_identity: None,
+            }],
+        });
+        // Both load repairs must apply together: stale project IDs and missing Script sources.
+        p.next_id = script.0;
+        let repaired = decode(&encode(&p, false)).unwrap();
+        assert!(repaired.project.next_id > script.0);
+        let take = &repaired.project.item(script).unwrap().as_script().unwrap().slates[0].takes[0];
+        assert_eq!(take.source, None);
+        assert_eq!(take.source_name, "gone");
+        p.item_mut(script).unwrap().as_script_mut().unwrap().slates[0].takes[0].source = None;
+        assert!(decode(&encode(&p, false)).is_ok(), "unlinked take slots remain valid");
     }
 
     #[test]

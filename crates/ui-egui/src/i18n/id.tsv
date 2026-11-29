@@ -171,7 +171,6 @@
 	Go to Previous Caption Segment	Ke Segmen Takarir Sebelumnya
 	Go to Previous Marker	Ke Penanda Sebelumnya
 	Go to Split	Ke Split
-	Graphics and Titles	Grafis dan Judul
 	Graphics…	Grafis…
 	Green	Hijau
 	Group	Grupkan
@@ -615,6 +614,11 @@
 	(gap)	(celah)
 	Out: {name}	Keluar: {name}
 	In: {name}	Masuk: {name}
+	Previous: {name}	Sebelumnya: {name}
+	Next: {name}	Berikutnya: {name}
+	Slip: {offset} frame	Slip: {offset} bingkai
+	Slip: {offset} frames	Slip: {offset} bingkai
+	at the media limit	di batas media
 	Play Around Edit (Space loops, Shift+K once)	Putar di Sekitar Edit (Space berulang, Shift+K sekali)
 	Trim Backward Many	Pangkas Mundur Banyak
 	Trim Backward	Pangkas Mundur
@@ -3592,6 +3596,7 @@
 	No matching text.	Tidak ada teks yang cocok.
 	Export blocked: enable the renderer for linked composition {name} in this session, or bake it to ordinary media.	Ekspor diblokir: aktifkan perender untuk komposisi tertaut {name} dalam sesi ini, atau ubah menjadi media biasa.
 	Configure linked projects…	Konfigurasikan proyek tertaut…
+	Set Playhead	Atur kepala putar
 	Enter a positive duration within the supported speed range.	Masukkan durasi positif dalam rentang kecepatan yang didukung.
 	Show Video Names	Tampilkan Nama Video
 	Show Audio Names	Tampilkan Nama Audio
