@@ -339,7 +339,8 @@ fn metadata_set(s: &mut Session, p: &Value) -> Result<Value> {
                         it.custom_label_color.is_none() && Label::from_color_name(v) == Some(it.label)
                     }
                 }
-                _ => it.metadata.get(k).map(String::as_str).unwrap_or("") == v.as_str(),
+                _ if v.is_empty() => !it.metadata.contains_key(k),
+                _ => it.metadata.get(k) == Some(v),
             }
         })
     };

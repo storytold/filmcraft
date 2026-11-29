@@ -454,6 +454,21 @@ fn metadata_identity_survives_columns_sort_edit_and_reload() {
 }
 
 #[test]
+fn metadata_clear_removes_a_stored_empty_value_once() {
+    let mut s = demo();
+    let id = media(&s)[0];
+    s.execute("metadata.set", json!({"item": id.0, "field": "metadata:Mood", "value": ""})).unwrap();
+    assert_eq!(s.project.item(id).unwrap().metadata["Mood"], "");
+
+    let clear = json!({"item": id.0, "field": "Mood", "value": ""});
+    assert_eq!(s.execute("metadata.set", clear.clone()).unwrap()["changed"], true);
+    assert!(!s.project.item(id).unwrap().metadata.contains_key("Mood"));
+    assert_eq!(s.execute("metadata.set", clear).unwrap()["changed"], false);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project.item(id).unwrap().metadata["Mood"], "");
+}
+
+#[test]
 fn explicit_metadata_rejects_invalid_keys_atomically() {
     let mut s = demo();
     let id = media(&s)[0];
