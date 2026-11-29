@@ -124,11 +124,10 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         craft_wingman::install(ui.ctx());
         let r = Rect::from_center_size(pos2(rx - 14.0, rect.center().y), vec2(28.0, 28.0));
         rx -= 38.0;
-        if ui
-            .put(r, egui::Button::image(egui::Image::new(craft_wingman::icon()).fit_to_exact_size(vec2(20.0, 20.0))).selected(app.wingman.open))
-            .on_hover_text("Wingman")
-            .clicked()
-        {
+        let button = egui::Button::image(egui::Image::new(craft_wingman::icon()).fit_to_exact_size(vec2(20.0, 20.0))).selected(app.wingman.open);
+        let response = ui.put(r, button).on_hover_text("Wingman");
+        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, response.enabled(), app.wingman.open, "Wingman"));
+        if response.clicked() {
             app.wingman.toggle();
         }
         app.auto.add("header.wingman", r, "Wingman");
