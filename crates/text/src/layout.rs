@@ -543,7 +543,7 @@ impl Para<'_> {
         let mut ranges: Vec<Range<usize>> = Vec::new();
         let mut start = 0usize;
         let mut last_ok: Option<usize> = None;
-        for (p, _) in unicode_linebreak::linebreaks(text) {
+        for p in break_offsets(text) {
             loop {
                 let r = start..p;
                 let (ce, _) = self.trailing_ws(&r);
@@ -1007,6 +1007,13 @@ pub fn layout_rich(text: &str, style: &TextStyle, runs: &[StyleRun], para: &Para
 pub fn measure(text: &str, style: &TextStyle) -> f32 {
     let l = layout(text, style, &ParagraphStyle::default());
     l.lines.iter().map(|l| l.width).fold(0.0, f32::max)
+}
+
+/// Where a line may break in `text`: byte offsets where the next line would start, the end
+/// included. The Unicode line-breaking rules (UAX #14), with the words of Thai, which is written
+/// without spaces between them, found by ICU4X's dictionary (craft-text's `thai` feature).
+pub fn break_offsets(text: &str) -> Vec<usize> {
+    craft_text::segment::line_breaks(text, &craft_text::segment::Options::default()).into_iter().map(|b| b.offset).collect()
 }
 
 #[cfg(test)]
