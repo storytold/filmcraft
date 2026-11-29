@@ -677,4 +677,3 @@ impl Driver {
         self.frames(2);
     }
 }
-

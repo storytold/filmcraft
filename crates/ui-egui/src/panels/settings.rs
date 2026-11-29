@@ -14,6 +14,7 @@
 // `widgets::color_picker::show_dialog` (widgets-w6, wd.A26).
 // PLAN: assumed `FilmcraftApp::pick_ui(PickRequest, impl FnOnce(&mut FilmcraftApp, Picked) + 'static)` (sh.A23, shell-w10).
 
+use craft::behavior::ColumnWidth;
 use craft::font_catalog::Catalog;
 use craft::font_manager::picker::FontPicker;
 use craft::host::{PickRequest, Picked};
@@ -22,7 +23,6 @@ use craft::theme_store::SelectionChange;
 use craft::theme_store::ui::AppearancePage;
 use craft::ui::buttons::Button;
 use craft::ui::choice::Swatch;
-use craft::behavior::ColumnWidth;
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::Text;
 use craft::ui::layout_components::Grid;
