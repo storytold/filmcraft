@@ -3,6 +3,11 @@ Copyright (c) 2026 ArtCraft Team and the FilmCraft contributors.
 Licensed under the MIT License or the Apache License, Version 2.0, at your option
 (LICENSE-MIT, LICENSE-APACHE).
 
+Wingman incorporates code from CommanderTurtle/gridcraft at 42556202 and original
+ribbon artwork by CommanderTurtle (MIT OR Apache-2.0). Copyright notices and
+license texts are preserved in vendor/craft-wingman/NOTICE, LICENSE-MIT-GridCraft,
+LICENSE-MIT and LICENSE-APACHE in that directory.
+
 The ArtCraft name, wordmark and logos in docs/brand/ are trademarks of the ArtCraft Team. They are
 not open source and are not covered by the license above; their terms are in
 docs/brand/LICENSE-brand.txt.
