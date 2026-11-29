@@ -71,7 +71,6 @@ fn norm(tr: &Track, key: &str, v: f64) -> f32 {
 
 /// The value of lane `key` at position `n` (0 bottom … 1 top): the inverse of [`norm`]. The bottom of the fader's scale
 /// is silence.
-#[allow(dead_code)] // P3(timeline-w11): the Line edits of a track lane turn the dragged position back into a value
 pub(crate) fn denorm(tr: &Track, key: &str, n: f32) -> f64 {
     if on_fader(key) {
         let db = FADER_SCALE.value_at(&FADER_RANGE, f64::from(n.clamp(0.0, 1.0)));

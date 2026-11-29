@@ -141,8 +141,13 @@ impl StackDialog for AddCustomColorDialog {
         }
         let key = self.key();
         let reason = self.held.refusal().map(|(reason, _)| reason.clone());
+        // A label takes the colour at once; a marker's dialog only selects it until that dialog's OK.
+        let (accept, accept_key) = match self.target {
+            ColorFor::Label(_) => (tl!("Add and apply"), "apply"),
+            ColorFor::Marker(_) => (tl!("Add color"), "add"),
+        };
         let buttons = [
-            FooterButton::new(tl!("Add and apply"), DialogRole::Accept).key("apply").enabled(self.edited && !self.held.is_waiting()).stays_open(true),
+            FooterButton::new(accept, DialogRole::Accept).key(accept_key).enabled(self.edited && !self.held.is_waiting()).stays_open(true),
             FooterButton::new(tl!("Cancel"), DialogRole::Cancel).key("cancel"),
         ];
         let shown = Dialog::new(tl!("Add Custom Color")).automation_key(key).buttons(buttons).refusal(move || reason.clone()).show(ui, |ui, _| {
@@ -168,17 +173,23 @@ pub(crate) fn open_add(app: &mut FilmcraftApp, ctx: &egui::Context, for_: ColorF
         ColorFor::Marker(id) => Some(*id),
         ColorFor::Label(_) => None,
     };
+    let host = super::dialogs::host(ctx);
+    // A marker's editor starts from the colour its dialog shows: its custom colour, else its label's.
+    let seed = parent
+        .and_then(|id| host.with(|h| h.get_by_id::<craft::timeline::ui::MarkerDialog>(id).map(|d| (d.draft_value().custom, d.draft_value().color))))
+        .and_then(|(custom, color)| custom.or_else(|| super::labels::label_of(color).map(|label| app.session.prefs.labels.rgb(label))))
+        .unwrap_or([128, 128, 128]);
     let dialog = AddCustomColorDialog {
         project: app.session.project_instance.clone(),
         target: for_,
-        color: color_picker::ColorDraft::new([128, 128, 128]).color,
+        color: color_picker::ColorDraft::new(seed).color,
         layout: app.color_panel.layout(),
         event: None,
         edited: false,
         held: HeldAnswer::new(),
     };
     let key = dialog.key();
-    super::dialogs::host(ctx).with(|host| match parent {
+    host.with(|host| match parent {
         Some(id) => host.open_child(dialog, id),
         None => host.open(dialog),
     });
