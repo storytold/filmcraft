@@ -176,13 +176,10 @@ fn paste_in_the_project_panel_imports_an_image_without_touching_the_timeline() {
         d.app().ui.focused
     );
     d.ctrl_v_without_text(egui::Modifiers::COMMAND);
+    let after_focus = focus(&mut d);
+    let (after_panel, after_status, after_items) = (d.app().ui.focused.clone(), d.app().ui.status.clone(), d.app().session.project.items.len());
     eprintln!(
-        "DIAG paste_in_the_project_panel_imports_an_image_without_touching_the_timeline: after the paste focus {:?} panel {:?} status {:?} items {} -> {}",
-        focus(&mut d),
-        d.app().ui.focused,
-        d.app().ui.status,
-        items,
-        d.app().session.project.items.len()
+        "DIAG paste_in_the_project_panel_imports_an_image_without_touching_the_timeline: after the paste focus {after_focus:?} panel {after_panel:?} status {after_status:?} items {items} -> {after_items}"
     );
     assert_eq!(d.clips(), before);
     assert_eq!(d.app().session.project.items.len(), items + 1);
