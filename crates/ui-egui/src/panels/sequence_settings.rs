@@ -239,9 +239,13 @@ impl FormOwner for Owner {
         let d = SettingsValues::from_fields(fields, &self.cur, self.bin);
         let result = if self.new_sequence {
             let (p, rest) = new_sequence_params(&d);
-            app.session
-                .execute("file.newSequence", Value::Object(p))
-                .and_then(|_| if rest.is_empty() { Ok(Value::Null) } else { app.session.execute("sequence.settings", Value::Object(rest)) })
+            // the settings `file.newSequence` has no parameter for go on the new sequence in the
+            // same undo step: one Undo takes the whole New Sequence back
+            app.session.edit_group("New Sequence", |session| {
+                session
+                    .execute("file.newSequence", Value::Object(p))
+                    .and_then(|_| if rest.is_empty() { Ok(Value::Null) } else { session.execute("sequence.settings", Value::Object(rest)) })
+            })
         } else {
             let p = changes(&d, &self.cur, &self.name);
             if p.is_empty() { Ok(Value::Null) } else { app.session.execute("sequence.settings", Value::Object(p)) }
