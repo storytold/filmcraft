@@ -393,18 +393,6 @@ fn metadata_display_dialog_and_view_presets() {
     d.ok("ui.dialog.confirm", json!({"dialog": dialog}));
     assert_eq!(d.app().session.prefs.project_panel.presets[0].as_ref().unwrap().name, "Logging");
     d.exec("project.view.set", json!({"view": "icon", "fontSize": "large"}));
-    if !d.has("panel.menu.Project") {
-        let dialogs = d.ok("ui.inspect", json!({}))["dialogs"].clone();
-        let panels = d.ids("panel.");
-        let menus: Vec<String> = craft::ui::runtime::windows::WindowHost::of(&d.harness.ctx)
-            .access_tree_view(egui::ViewportId::ROOT)
-            .map(|tree| tree.keys().into_iter().filter_map(|node| tree.key_of(node).filter(|k| k.contains("menu")).map(str::to_owned)).collect())
-            .unwrap_or_default();
-        eprintln!(
-            "DIAG metadata_display_dialog_and_view_presets: no panel menu after the preset save; dialogs {dialogs}; panel ids {panels:?}; menu keys {menus:?}; focused {:?}",
-            d.app().ui.focused
-        );
-    }
     d.click("panel.menu.Project");
     d.click("panel.menu.Project.manageViewPresets");
     // Manage's rows are keyed by their zero-based row, its Done button `close` (q598)

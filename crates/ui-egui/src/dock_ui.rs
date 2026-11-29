@@ -371,12 +371,23 @@ impl FilmcraftApp {
         let focus_id = egui::Id::new("filmcraft-dock-last-focused");
         let app_moved_focus = ctx.data(|d| d.get_temp::<PanelKind>(focus_id)).is_some_and(|last| last != self.ui.focused);
         // Only input moves it: a frame with no event leaves the focus where the app put it. The key focus
-        // an access click gives a part (a Timeline clip) arrives in the frame's next pass, which has no
-        // events of its own, so the frame's first pass answers for the frame.
+        // an access click gives a part arrives in the frame's next pass (a Timeline clip) or in the next
+        // frame (a row of a bin panel), neither with events of its own, so the first pass of this frame
+        // and of the one before answer for it.
         if ctx.current_pass_index() == 0 {
-            self.dock_frame_input = ctx.input(|i| !i.events.is_empty());
+            let now = ctx.input(|i| !i.events.is_empty());
+            self.dock_frame_input = now || self.dock_last_frame_input;
+            self.dock_last_frame_input = now;
         }
         let has_input = self.dock_frame_input;
+        if std::thread::current().name().is_some_and(|n| n.ends_with("select_all_takes_only_the_shown_bin")) && self.dock_key_focus != key_focus && key_focus.is_some() {
+            eprintln!(
+                "DIAG select_all_takes_only_the_shown_bin: key focus {key_focus:?} was {:?} focused {:?} pass {} input {has_input} app moved {app_moved_focus}",
+                self.dock_key_focus,
+                self.ui.focused,
+                ctx.current_pass_index()
+            );
+        }
         let moved = key_focus.filter(|panel| !app_moved_focus && has_input && self.dock_key_focus != key_focus && *panel != self.ui.focused);
         if let Some(name) = std::thread::current().name().and_then(|n| n.rsplit("::").next()).filter(|n| {
             matches!(*n, "opening_a_clip_in_source_reopens_a_closed_source_panel" | "clicking_the_timeline_brings_the_program_monitor_to_the_front")
