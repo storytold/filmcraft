@@ -248,8 +248,10 @@ impl Pipeline {
             RendererPool::new(list)
         };
         // what `finish` would do to a rendered frame besides encoding it to 8-bit over black: nothing
+        // (an encoder that codes more than 8 bits needs the float picture, not the renderer's RGBA8)
+        let float_frames = hdr_out || settings.encodes_above_8_bit();
         let name_overlay = effects.name_overlay.enabled && !effects.name_overlay.text.trim().is_empty();
-        let rgba8_direct = !hdr_out
+        let rgba8_direct = !float_frames
             && !settings.keeps_alpha()
             && overlay.is_none()
             && !name_overlay
@@ -271,7 +273,7 @@ impl Pipeline {
             geom,
             opts,
             hdr_out,
-            float_frames: hdr_out || settings.encodes_above_8_bit(),
+            float_frames,
             alpha: settings.keeps_alpha(),
             out_tf,
             effects,
