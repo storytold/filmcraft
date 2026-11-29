@@ -246,6 +246,8 @@ fn stroke_colour_pickers_edit_only_the_type_tool_selection() {
         let undo0 = d.exec("history.list", json!({}))["undo"].as_array().unwrap().len();
         d.ok("ui.click", json!({"id": format!("graphics.prop.{id}")}));
         d.frames(3);
+        let names: Vec<Option<String>> = d.harness.query_all_by_role(Role::SpinButton).map(|n| n.label()).collect();
+        eprintln!("DIAG stroke_colour_pickers_edit_only_the_type_tool_selection: spin buttons {names:?}");
         let red = d.harness.get_by_role_and_label(Role::SpinButton, "Red").rect().center();
         d.ok("ui.drag", json!({"from": {"x": red.x, "y": red.y}, "to": {"x": red.x + 120.0, "y": red.y}, "steps": 4}));
         d.frames(3);
