@@ -1,6 +1,6 @@
 //! Create many markers at once, from a JSON list or a CSV in the `markers.exportCsv` format, as one undo step.
 
-use filmcraft_project::{Label, Marker, MarkerId, MarkerKind};
+use filmcraft_project::{HexColor, Label, Marker, MarkerId, MarkerKind};
 use filmcraft_time::Tick;
 use serde_json::{Value, json};
 
@@ -27,7 +27,7 @@ struct Draft {
     name: String,
     comment: String,
     kind: MarkerKind,
-    color: Label,
+    color: (Label, Option<HexColor>),
 }
 
 fn kind_named(name: &str) -> Option<MarkerKind> {
@@ -143,7 +143,7 @@ fn from_csv(s: &Session, text: &str) -> Result<Vec<Draft>> {
             } else {
                 kind_named(kind_text).ok_or_else(|| bad(CMD, format!("row {line}: unknown marker kind `{kind_text}`")))?
             },
-            color: if color_text.trim().is_empty() { Label::Green } else { color_named(s, &color_text).map_err(|e| bad(CMD, format!("row {line}: {e}")))? },
+            color: if color_text.trim().is_empty() { (Label::Green, None) } else { (color_named(s, &color_text).map_err(|e| bad(CMD, format!("row {line}: {e}")))?, None) },
         });
     }
     Ok(out)
@@ -185,7 +185,7 @@ fn from_list(s: &Session, list: &[Value]) -> Result<Vec<Draft>> {
                 name: text("name")?,
                 comment: text("comment")?,
                 kind,
-                color: marker_color_p(m, CMD).map_err(|e| at(&e.to_string()))?.unwrap_or(Label::Green),
+                color: marker_color_p(m, CMD).map_err(|e| at(&e.to_string()))?.unwrap_or((Label::Green, None)),
             })
         })
         .collect()
@@ -230,7 +230,18 @@ pub(crate) fn import(s: &mut Session, p: &Value) -> Result<Value> {
         let mut ids = Vec::with_capacity(drafts.len());
         for d in drafts {
             let id = MarkerId(ctx.alloc());
-            q.markers.push(Marker { id, start: d.start, duration: d.duration, name: d.name, comment: d.comment, kind: d.kind, color: d.color });
+            q.markers.push(Marker {
+                url: String::new(),
+                author: String::new(),
+                custom_color: d.color.1,
+                id,
+                start: d.start,
+                duration: d.duration,
+                name: d.name,
+                comment: d.comment,
+                kind: d.kind,
+                color: d.color.0,
+            });
             ids.push(id.0);
         }
         q.markers.sort_by_key(|m| m.start);
