@@ -577,17 +577,17 @@ fn mixed_recording_cuts_preserve_audio_scope() {
         s.execute("multicam.cut", json!({"frame": frame, "camera": camera, "videoOnly": video_only})).unwrap();
     };
     cut(&mut s, 12, 3, true);
-    assert_eq!(a1(&s), [(0, 0)]);
+    assert_eq!(a1(&s), [(0, 0), (12, 0)]);
     cut(&mut s, 24, 2, false);
     cut(&mut s, 48, 3, true);
-    assert_eq!(a1(&s), [(0, 0), (24, 1)], "a video-only cut keeps the preceding audio live");
+    assert_eq!(a1(&s), [(0, 0), (12, 0), (24, 1), (48, 1)], "a video-only cut keeps the preceding audio live");
     cut(&mut s, 72, 3, false);
     cut(&mut s, 72, 2, true);
     s.execute("multicam.recordStop", json!({"frame": 84})).unwrap();
     assert_eq!(v1(&s), [(0, 0), (12, 2), (24, 1), (48, 2), (72, 1), (84, 0)]);
-    assert_eq!(a1(&s), [(0, 0), (24, 1), (72, 2), (84, 0)]);
+    assert_eq!(a1(&s), [(0, 0), (12, 0), (24, 1), (48, 1), (72, 2), (84, 0)]);
     let q = s.active_sequence().unwrap();
-    for frame in [24, 72, 84] {
+    for frame in [0, 12, 24, 48, 72, 84] {
         let t = q.settings.frame_rate.tick_of(frame);
         let video = q.video_tracks[0].item_at(t).unwrap();
         let audio = q.audio_tracks[0].item_at(t).unwrap();
@@ -595,6 +595,35 @@ fn mixed_recording_cuts_preserve_audio_scope() {
     }
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(s.project, before);
+}
+
+#[test]
+fn recorded_video_only_cut_keeps_audio_for_a_later_camera_edit() {
+    let (mut s, _, _, _) = mc_session("switch");
+    s.execute("multicam.audioFollowsVideo", json!({"enabled": true})).unwrap();
+    s.execute("multicam.recordStart", json!({"frame": 0})).unwrap();
+    s.execute("multicam.cut", json!({"frame": 24, "camera": 2})).unwrap();
+    s.execute("multicam.cut", json!({"frame": 48, "camera": 3, "videoOnly": true})).unwrap();
+    s.execute("multicam.recordStop", json!({"frame": 84})).unwrap();
+    s.execute("multicam.cutToCamera", json!({"frame": 60, "camera": 1})).unwrap();
+    assert_eq!(v1(&s), [(0, 0), (24, 1), (48, 2), (60, 0), (84, 0)]);
+    assert_eq!(a1(&s), [(0, 0), (24, 1), (48, 1), (60, 0), (84, 0)], "the later edit switches linked audio from frame 60");
+}
+
+#[test]
+fn recorded_audio_change_keeps_its_matching_picture_edit() {
+    let (mut s, _, _, _) = mc_session("switch");
+    s.execute("multicam.audioFollowsVideo", json!({"enabled": true})).unwrap();
+    s.execute("multicam.recordStart", json!({"frame": 0})).unwrap();
+    s.execute("multicam.cut", json!({"frame": 12, "camera": 2, "videoOnly": true})).unwrap();
+    s.execute("multicam.cut", json!({"frame": 24, "camera": 2})).unwrap();
+    s.execute("multicam.cut", json!({"frame": 36, "camera": 2})).unwrap();
+    s.execute("multicam.recordStop", json!({"frame": 84})).unwrap();
+    assert_eq!(v1(&s), [(0, 0), (12, 1), (24, 1), (84, 0)], "retain the audio change but heal the repeated switch");
+    assert_eq!(a1(&s), [(0, 0), (12, 0), (24, 1), (84, 0)]);
+    s.execute("multicam.switchAngle", json!({"frame": 30, "camera": 3})).unwrap();
+    assert_eq!(v1(&s), [(0, 0), (12, 1), (24, 2), (84, 0)]);
+    assert_eq!(a1(&s), [(0, 0), (12, 0), (24, 2), (84, 0)]);
 }
 
 #[test]
