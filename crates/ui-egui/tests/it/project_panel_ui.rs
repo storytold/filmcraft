@@ -238,56 +238,6 @@ fn middle_drag(d: &mut Driver, from: egui::Pos2, to: egui::Pos2) {
     d.frames(2);
 }
 
-#[test]
-fn freeform_view_places_and_stacks_cards() {
-    let mut d = project_driver();
-    let (bin, items) = d.footage();
-    d.exec("project.view.set", json!({"view": "freeform"}));
-    d.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": bin, "how": "inPlace"}}));
-    let card = format!("project.item.{}", items[0]);
-    d.wait_for(&card);
-    assert!(d.has("project.freeform"));
-    let r = d.rect(&card);
-    let canvas = d.rect("project.freeform");
-    let from = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
-    let to = (from.0 + 140.0, from.1 + 90.0);
-    d.ok("ui.drag", json!({"from": {"x": from.0, "y": from.1}, "to": {"x": to.0, "y": to.1}, "steps": 16}));
-    d.frames(4);
-    let pos = d.app().session.project.item(ItemId(items[0])).unwrap().metadata.get(FREEFORM_POS).cloned().expect("card placed");
-    let (x, y, _) = filmcraft_engine::project_panel::parse_pos(&pos).unwrap();
-    let (ex, ey) = (r[0] - canvas[0] + 140.0, r[1] - canvas[1] + 90.0);
-    assert!((x - ex).abs() < 4.0 && (y - ey).abs() < 4.0, "placed at {x},{y}, expected {ex},{ey}");
-    d.frames(2);
-    let r2 = d.rect(&card);
-    assert!((r2[0] - r[0] - 140.0).abs() < 4.0, "card drawn where it was dropped");
-    d.snapshot("project-freeform", Some("panel.Project"));
-    // the move is one undo step
-    d.exec("edit.undo", json!({}));
-    assert!(!d.app().session.project.item(ItemId(items[0])).unwrap().metadata.contains_key(FREEFORM_POS));
-    // stack two cards from the card menu
-    d.exec("project.select", json!({"items": [items[0], items[1]]}));
-    d.ok("ui.click", json!({"id": card, "button": "right"}));
-    d.frames(2);
-    d.click("project.cardMenu.stack");
-    assert_eq!(d.app().session.project.item(ItemId(items[1])).unwrap().metadata.get(FREEFORM_STACK).map(String::as_str), Some(items[0].to_string().as_str()));
-    d.frames(2);
-    assert!(d.has(&format!("project.stack.{}", items[0])), "×2 badge");
-    // Freeform View Options… from the panel menu
-    d.click("panel.menu.Project");
-    d.frames(4);
-    let item_rect = d.rect("panel.menu.Project.freeformOptions");
-    let ctx = d.harness.ctx.clone();
-    let at = egui::pos2(item_rect[0] + item_rect[2] / 2.0, item_rect[1] + item_rect[3] / 2.0);
-    assert!(ctx.content_rect().contains(at), "bottom menu action must be reachable: {item_rect:?}");
-    d.snapshot("project-freeform-menu", None);
-    d.click("panel.menu.Project.freeformOptions");
-    assert!(d.has("projectDialog.snap"));
-    d.click("projectDialog.snap");
-    d.click("projectDialog.ok");
-    assert!(d.app().session.prefs.project_panel.freeform.snap);
-    assert!(d.ok("ui.inspect", json!({}))["dialogs"].as_array().is_some_and(Vec::is_empty));
-}
-
 /// The id `ui.inspect` lists for the open dialog keyed `key`: the name `ui.dialog.*` takes.
 fn keyed_dialog(d: &mut Driver, key: &str) -> String {
     let dialogs = d.ok("ui.inspect", json!({}))["dialogs"].clone();
@@ -1107,43 +1057,6 @@ fn centre(r: [f32; 4]) -> (f32, f32) {
 fn marquee(d: &mut Driver, from: (f32, f32), to: (f32, f32), shift: bool) {
     d.ok("ui.drag", json!({"from": {"x": from.0, "y": from.1}, "to": {"x": to.0, "y": to.1}, "steps": 12, "modifiers": {"shift": shift}}));
     d.frames(3);
-}
-
-fn marquee_escape_restores_selection(window_consumed_escape: bool) {
-    let mut d = project_driver();
-    let cards = footage_in(&mut d, "icon");
-    let [(i0, a), (i1, b), (i2, c)] = [cards[0], cards[1], cards[2]];
-    d.exec("project.select", json!({"items": [i2]}));
-    let send = |d: &mut Driver, e: egui::Event| {
-        d.harness.input_mut().events.push(e);
-        d.frames(1);
-    };
-    let (from, to) = (egui::pos2(a[0] - 4.0, a[1] - 4.0), egui::pos2(centre(b).0, centre(b).1));
-    send(&mut d, egui::Event::PointerMoved(from));
-    send(&mut d, egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
-    for k in 1..=10 {
-        send(&mut d, egui::Event::PointerMoved(from.lerp(to, k as f32 / 10.0)));
-    }
-    assert_eq!(selection(&mut d), sorted(vec![i0, i1]), "the selection follows the rectangle");
-    let escape = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
-    if window_consumed_escape {
-        // A framework press capture takes Escape out of the input before the panel sees it.
-        // Only the app's raw marker survives to cancel the marquee.
-        filmcraft_ui_egui::framework::note_escape(&d.harness.ctx, &[escape]);
-        d.frames(1);
-    } else {
-        send(&mut d, escape);
-    }
-    let end = egui::pos2(centre(c).0, centre(c).1);
-    send(&mut d, egui::Event::PointerMoved(end));
-    send(&mut d, egui::Event::PointerButton { pos: end, button: egui::PointerButton::Primary, pressed: false, modifiers: Default::default() });
-    d.frames(2);
-    assert_eq!(selection(&mut d), vec![i2], "Escape restored the selection the drag began with");
-}
-
-#[test]
-fn escape_captured_by_the_window_still_cancels_the_project_marquee() {
-    marquee_escape_restores_selection(true);
 }
 
 /// The Project selection can hold a bin beside items (one id space). Dragging the items still

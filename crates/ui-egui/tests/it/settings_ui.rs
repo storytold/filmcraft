@@ -197,7 +197,7 @@ fn playhead_jumps_to_a_press_on_the_ruler() {
 }
 
 // The automation ids of the Label Color Presets row's buttons are the framework's (`NamedPresetRow` parts `import`,
-// `export`, `folder`, `delete`; its `save` is the new-preset name prompt, not the file Save…). `ui.pick {paths}`
+// `export`, `folder`, `delete`; its `save` is the new-preset name prompt, not the file Save…). `ui.pick {files}`
 // answers the host `Files` pick (sh.A22); `craft::ui::runtime::frame::take_output` reads `FrameOutput` (pf.C11k).
 const LOAD: &str = "settings.labelPresets.import";
 const SAVE: &str = "settings.labelPresets.export";
@@ -220,7 +220,7 @@ fn label_color_presets() {
         serde_json::to_vec(&json!({"name": name, "labels": labels})).unwrap()
     };
     let answer = |d: &mut Driver, path: &std::path::Path| {
-        d.ok("ui.pick", json!({"paths": [path.to_string_lossy()]}));
+        d.ok("ui.pick", json!({"files": [path.to_string_lossy()]}));
         d.frames(3);
     };
 

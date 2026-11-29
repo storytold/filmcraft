@@ -4,7 +4,7 @@
 //!
 //! With `FILMCRAFT_UI_SHOTS=<dir>` the tests also render the UI with wgpu and write PNGs there.
 
-use crate::support::{Drive, Launch, builder, demo_session, driver, save_shot, with_shots};
+use crate::support::{Drive, Launch, builder, demo_session, driver, reveal_in_effect_controls, save_shot, with_shots};
 use filmcraft_project::{ClipId, TrackItem};
 use serde_json::json;
 
@@ -70,8 +70,12 @@ fn effect_controls_show_the_audio_of_a_video_clip() {
     let motion = d.rect("effectControls.effect.motion");
     let volume = d.rect("effectControls.effect.volume");
     assert!(volume[1] > motion[1], "Audio comes after Video: {volume:?} {motion:?}");
-    d.rect("effectControls.effect.channel_volume");
-    d.rect("effectControls.effect.panner");
+    // The port lays out only the rows in view (production registered every row): scroll to them.
+    for fx in ["channel_volume", "panner"] {
+        let id = format!("effectControls.effect.{fx}");
+        reveal_in_effect_controls(&mut d, &id, Driver::rect);
+        d.rect(&id);
+    }
 
     // the audio rows edit the audio clip
     for fx in ["motion", "opacity", "time_remap"] {
@@ -96,9 +100,13 @@ fn effect_controls_show_audio_fx_on_a_linked_pair() {
     d.exec("timeline.select", json!({"clips": [pair.video]}));
     d.exec("effects.apply", json!({"clips": [pair.video], "effect": "parametric_eq"}));
     assert_eq!(d.item(pair.audio).effects.last().map(|e| e.effect.as_str()), Some("parametric_eq"));
+    // The port lays out only the rows in view (production registered every row): scroll to each.
     for fx in ["motion", "opacity", "time_remap", "volume", "channel_volume", "panner"] {
-        d.click(&format!("effectControls.effect.{fx}"));
+        let id = format!("effectControls.effect.{fx}");
+        reveal_in_effect_controls(&mut d, &id, Driver::rect);
+        d.click(&id);
     }
+    reveal_in_effect_controls(&mut d, "effectControls.effect.parametric_eq.edit", Driver::rect);
     d.rect("effectControls.effect.parametric_eq");
     d.rect("effectControls.effect.parametric_eq.edit");
 }
