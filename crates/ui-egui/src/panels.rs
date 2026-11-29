@@ -14,11 +14,13 @@ pub mod events;
 pub mod export_mode;
 pub mod file_dialogs;
 pub mod frame_export;
+pub mod frame_size;
 pub mod graphics;
 pub mod graphics_templates;
 pub mod import_mode;
 pub mod interchange_export;
 pub mod keyboard;
+pub mod local_ai;
 pub mod lumetri;
 pub mod masks;
 pub mod media_browser;
@@ -171,6 +173,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, p: PanelKind, rect: Rect)
         PanelKind::EssentialSound => essential_sound::show(app, ui, rect),
         PanelKind::TextToSpeech => tts::show(app, ui, rect),
         PanelKind::ProjectNotes => notes::show(app, ui, rect),
+        PanelKind::LocalAi => local_ai::show(app, ui, rect),
+        PanelKind::FrameSize => frame_size::show(app, ui, rect),
         other => crate::dock::placeholder(ui, rect, &app.tokens, &tlf!("{panel} — coming in a later milestone", panel = crate::i18n::t(other.title()))),
     }
 }

@@ -11,6 +11,7 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable))]
 
 pub mod aaf_omf;
+pub mod ai;
 pub mod autosave;
 pub mod captions;
 pub mod clip_ops;
@@ -20,6 +21,7 @@ pub mod demo;
 pub mod doc_path;
 pub mod essential_sound;
 pub mod export_tools;
+pub mod frame_size;
 pub mod graphic_templates;
 pub mod graphics;
 pub mod interchange;
@@ -585,6 +587,10 @@ pub struct Session {
     /// Speech recogniser for `transcript.generate` (None = the Whisper model named by the command,
     /// feature `whisper`). Hosts and tests install one here.
     pub transcriber: Option<Arc<dyn filmcraft_speech::Transcriber>>,
+    /// Language model for `ai.*` commands (None = the local Ollama server, feature `ai-ollama`).
+    pub llm: Option<Arc<dyn filmcraft_ai::Llm>>,
+    /// Answers of finished `ai.*` background jobs (see [`ai::AiCache`]).
+    pub ai_cache: ai::AiCache,
     /// The Events panel log: failed commands, job results, auto-save errors, messages.
     pub log: panels::EventLog,
     /// Media Browser navigation (directory, back / forward history, selected files).
@@ -688,6 +694,8 @@ impl Session {
             export_queue: Default::default(),
             stepped: Vec::new(),
             transcriber: None,
+            llm: None,
+            ai_cache: Default::default(),
             log: Default::default(),
             browser: Default::default(),
             exec_depth: 0,
@@ -1417,6 +1425,8 @@ const MAX_SUBCLIP_CHAIN: usize = 16;
 #[cfg(test)]
 mod aaf_omf_tests;
 #[cfg(test)]
+mod ai_tests;
+#[cfg(test)]
 mod animated_image_tests;
 #[cfg(test)]
 mod audio_effects_tests;
@@ -1440,6 +1450,8 @@ mod explicit_targets_tests;
 mod export_tests;
 #[cfg(test)]
 mod file_tests;
+#[cfg(test)]
+mod frame_size_tests;
 #[cfg(test)]
 mod gap_selection_tests;
 #[cfg(test)]

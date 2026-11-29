@@ -1,0 +1,20 @@
+[package]
+name = "filmcraft-ai"
+description = "FilmCraft local AI: the Llm trait, an Ollama client (Qwen by default, loopback only), and caption translation and transcript summary on top of it"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+# Talk to a local Ollama server over plain HTTP on the loopback interface. Off in wasm builds.
+ollama = ["dep:ureq"]
+
+[dependencies]
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+ureq = { version = "3", default-features = false, features = ["json"], optional = true }
