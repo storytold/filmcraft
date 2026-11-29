@@ -1122,7 +1122,7 @@
 	Export formats	تنسيقات التصدير
 	Export presets	تصدير الإعدادات المسبقة
 	Export the labels to a preset file…	تصدير التسميات إلى ملف محدد مسبقًا …
-	Export: no file chosen (agents: export.presets.export {path, names})	التصدير: لم يتم اختيار ملف (الوكلاء:export.presets.export {path,names})
+	Export: no file chosen (agents: export.presets.export {path, names})	التصدير: لم يتم اختيار ملف (الوكلاء:export.presets.export {path, names})
 	Export: no file chosen (agents: shortcuts.export {path})	التصدير: لم يتم اختيار ملف (الوكلاء: Shortcuts.export {path})
 	Exported graphics template to {path}	تم تصدير قالب الرسومات إلى {path}
 	Exported to {path}	تم التصدير إلى PXXYZ0END {path}

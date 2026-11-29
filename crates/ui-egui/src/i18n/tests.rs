@@ -532,6 +532,10 @@ fn language_commands_switch_and_persist_without_a_document() {
     ] {
         switch_and_check(&mut app, &ctx, name, lang, code, own, earlier);
     }
+    // Arabic needs an installed Arabic face; without one the command refuses and the interface stays as it was
+    if arabic_font_available() {
+        switch_and_check(&mut app, &ctx, "arabic", Language::Ar, "ar", "العربية", Some(("app.language.ukrainian", "Українська")));
+    }
     switch(&mut app, &ctx, "app.language.english");
     assert_eq!(app.ui.language, Language::En);
     set_current(Language::En);

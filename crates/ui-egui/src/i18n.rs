@@ -184,7 +184,7 @@ impl Language {
     /// only for Simplified locales (`zh`, `zh-CN`, `zh-SG`, `zh-Hans…`); Traditional ones (`zh-TW`,
     /// `zh-HK`, `zh-MO`, `zh-Hant…`) are skipped.
     pub fn from_locales(tags: &[String]) -> Self {
-        const PRIMARY: [(&str, Language); 17] = [
+        const PRIMARY: [(&str, Language); 18] = [
             ("en", Language::En),
             ("ja", Language::Ja),
             ("es", Language::Es),
@@ -503,7 +503,6 @@ pub fn korean_font_available() -> bool {
 pub fn arabic_font_available() -> bool {
     crate::rtl::arabic_font_available()
 }
-
 
 #[cfg(test)]
 mod tests;
