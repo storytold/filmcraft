@@ -1,4 +1,4 @@
-use super::*;
+use super::{AgentKey, Approval, Host, Mode, Wingman, compact, math_preview, mermaid, message_math, provider, transcript};
 use egui::{Key, RichText, Ui};
 
 fn literal(ui: &mut Ui, text: &str, refs: &[&str]) {
@@ -132,10 +132,10 @@ impl Wingman {
             }
         });
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Settings JSON").clicked() {
-                if let Err(e) = provider::open_config() {
-                    self.note = e
-                }
+            if ui.button("Settings JSON").clicked()
+                && let Err(e) = provider::open_config()
+            {
+                self.note = e;
             }
             if ui.add_enabled(idle, egui::Button::new("Reload")).clicked() {
                 self.reload();
@@ -330,10 +330,8 @@ impl Wingman {
             ui.toggle_value(&mut self.show_tools, "Tool details");
             ui.toggle_value(&mut self.show_thinking, "Thinking");
         });
-        if send {
-            if let Err(e) = self.submit(host, &ctx) {
-                self.note = e;
-            }
+        if send && let Err(e) = self.submit(host, &ctx) {
+            self.note = e;
         }
     }
 }

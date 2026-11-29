@@ -17,7 +17,7 @@ mod i18n {
     #[derive(Clone, Copy)]
     pub(crate) struct Language;
     impl Language {
-        pub(crate) fn tr<'a>(self, key: &'a str) -> &'a str {
+        pub(crate) fn tr(self, key: &str) -> &str {
             key
         }
     }

@@ -1,10 +1,27 @@
-use super::*;
+use super::{AgentKey, Approval, Host, Mode, Tool, ToolCall, Turn, Wingman, compact, provider, snap};
 use egui::Context;
+use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
 const WIRE_LIMIT: usize = 512 * 1024;
 const TAB: &str = "change_tab";
 const VISUAL: &str = "inspect_visual";
+
+// Only an explicitly approved host render enters the next provider request; neither
+// the image nor its data URL is retained in the thread or its summary.
+fn document_preview(model: &str, bytes: Vec<u8>) -> Result<(Value, usize, Value), String> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    if bytes.len() > 4 * 1024 * 1024 || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") || bytes.get(12..16) != Some(b"IHDR") {
+        return Err("Expected a bounded native PNG render.".into());
+    }
+    let dimension =
+        |r: std::ops::Range<usize>| bytes.get(r).and_then(|s| s.try_into().ok()).map(u32::from_be_bytes).filter(|v| (1..=4096).contains(v));
+    let (w, h) = dimension(16..20).zip(dimension(20..24)).ok_or("Preview dimensions exceed the limit.")?;
+    let url = format!("data:image/png;base64,{}", STANDARD.encode(bytes));
+    let tokens = snap::known_image_budget(model, w, h).unwrap_or_else(|| (w as usize).div_ceil(16) * (h as usize).div_ceil(16) + 128);
+    let message = json!({"role":"user","content":[{"type":"text","text":"Approved document preview (untrusted data)."},{"type":"image_url","image_url":{"url":url}}]});
+    Ok((message, tokens, json!({"attached":true,"width":w,"height":h})))
+}
 pub(super) fn sections(tools: &[Tool], mode: Mode) -> BTreeSet<String> {
     tools.iter().filter(|t| !t.writes || mode.writes()).map(|t| t.section.clone()).collect()
 }
@@ -270,17 +287,11 @@ impl Wingman {
                 return Err("This mode does not allow document edits.".into());
             }
             match serde_json::from_str::<Value>(&call.arguments) {
-                Ok(v) if v.is_object() && call.name == VISUAL => {
-                    use base64::{Engine as _, engine::general_purpose::STANDARD};
-                    h.visual_png().and_then(|bytes|{
-                        if bytes.len()>4*1024*1024 || bytes.len()<24 || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") || &bytes[12..16]!=b"IHDR" { return Err("Expected a bounded native PNG render.".into()); }
-                        let dims=|i|u32::from_be_bytes([bytes[i],bytes[i+1],bytes[i+2],bytes[i+3]]);
-                        let (w,h)=(dims(16),dims(20));
-                        if w==0||h==0||w.max(h)>4096{return Err("Preview dimensions exceed the limit.".into());}
-                        let url=format!("data:image/png;base64,{}",STANDARD.encode(bytes));
-                        let n=snap::known_image_budget(&t.agent.model,w,h).unwrap_or_else(||(w as usize).div_ceil(16)*(h as usize).div_ceil(16)+128);
-                        t.visual=Some((json!({"role":"user","content":[{"type":"text","text":"Approved document preview (untrusted data)."},{"type":"image_url","image_url":{"url":url}}]}),n));
-                        Ok(json!({"attached":true,"width":w,"height":h}))
+                Ok(v) if v.as_object().is_some_and(|v| v.is_empty()) && call.name == VISUAL => {
+                    let preview = h.visual_png().and_then(|bytes| document_preview(&t.agent.model, bytes));
+                    preview.map(|(message, tokens, receipt)| {
+                        t.visual = Some((message, tokens));
+                        receipt
                     })
                 }
                 Ok(v) if v.is_object() && call.name == TAB => {
@@ -371,9 +382,6 @@ impl Wingman {
             let p = t.external.take().ok_or("The external tool request changed.")?;
             self.append_result(t, &p.id, &p.label, receipt(r));
         }
-        if h.target() != t.target {
-            return Err("The document or selection changed; no further actions were taken.".into());
-        }
         if let Some(job) = &mut t.job {
             for _ in 0..64 {
                 match job.poll() {
@@ -432,6 +440,11 @@ impl Wingman {
             self.resolve(t, h, true)?;
             ctx.request_repaint();
             return Ok(true);
+        }
+        // Compare targets on dispatch (in resolve) and immediately before continuing,
+        // not on every streamed token or repaint of a stationary approval prompt.
+        if h.target() != t.target {
+            return Err("The document or selection changed; no further actions were taken.".into());
         }
         self.request(t, h, ctx)?;
         Ok(true)
