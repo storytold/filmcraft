@@ -277,7 +277,7 @@ fn open_project_save_waits_for_a_save_dialog_answered_later() {
 /// `open_prompt_pending` reports the prompt until it is answered.
 #[test]
 fn a_project_chosen_outside_the_menus_asks_first() {
-    let mut d = Driver::new();
+    let mut d = Driver::demo();
     let (dir, current, other) = projects(&mut d, "chosen");
     // nothing unsaved: it opens now
     assert!(!open_prompt_pending(d.app(), &other), "no prompt yet");
@@ -324,7 +324,7 @@ fn a_project_chosen_outside_the_menus_asks_first() {
 /// goes to the caller, and after Don't Save it goes to the status line with the changes kept.
 #[test]
 fn a_chosen_project_that_fails_to_open_keeps_the_open_project() {
-    let mut d = Driver::new();
+    let mut d = Driver::demo();
     let (dir, current, _) = projects(&mut d, "chosenFails");
     let missing = dir.join("missing.fcproj").to_string_lossy().into_owned();
     assert!(open_chosen_project(d.app(), &missing).is_err());
@@ -350,7 +350,7 @@ fn a_chosen_project_that_fails_to_open_keeps_the_open_project() {
 /// A replace prompt raised by another save is not the prompt for the chosen project.
 #[test]
 fn a_replace_prompt_from_another_save_is_not_the_open_prompt() {
-    let mut d = Driver::new();
+    let mut d = Driver::demo();
     let (dir, current, other) = projects(&mut d, "otherReplace");
     let answer = other.strip_suffix(".fcproj").unwrap().to_string();
     d.app().hooks.pick_save = Some(Box::new(move |_| Some(answer.clone())));
