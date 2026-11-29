@@ -246,8 +246,19 @@ fn stroke_colour_pickers_edit_only_the_type_tool_selection() {
         let undo0 = d.exec("history.list", json!({}))["undo"].as_array().unwrap().len();
         d.ok("ui.click", json!({"id": format!("graphics.prop.{id}")}));
         d.frames(3);
-        let names: Vec<String> = d.harness.query_all_by_role(Role::SpinButton).map(|n| format!("{n:?}")).collect();
-        eprintln!("DIAG stroke_colour_pickers_edit_only_the_type_tool_selection: spin buttons {names:?}");
+        // The picker shows the rows of one colour model, HSB at first: the user picks RGB in its model menu.
+        use egui_kittest::kittest::NodeT as _;
+        let model = d
+            .harness
+            .query_all_by_role(Role::ComboBox)
+            .find(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("Color model")))
+            .map(|n| n.rect().center())
+            .expect("the picker's colour model menu");
+        d.ok("ui.click", json!({"x": model.x, "y": model.y}));
+        d.frames(3);
+        let rgb = d.harness.query_all_by_label("RGB").next().map(|n| n.rect().center()).expect("RGB in the colour model menu");
+        d.ok("ui.click", json!({"x": rgb.x, "y": rgb.y}));
+        d.frames(3);
         let red = d.harness.get_by_role_and_label(Role::SpinButton, "Red").rect().center();
         d.ok("ui.drag", json!({"from": {"x": red.x, "y": red.y}, "to": {"x": red.x + 120.0, "y": red.y}, "steps": 4}));
         d.frames(3);
@@ -271,6 +282,12 @@ fn stroke_colour_pickers_edit_only_the_type_tool_selection() {
         d.ok("ui.drag", json!({"from": {"x": x, "y": y}, "to": {"x": x + 80.0, "y": y}, "steps": 6}));
         d.frames(3);
         let after = d.exec("graphics.list", json!({"clip": clip}))["layers"][0]["styles"].clone();
+        eprintln!(
+            "DIAG stroke_colour_pickers_edit_only_the_type_tool_selection: {id} field {r:?} inherited {inherited:?} styles {after} undo {} -> {} dialogs {}",
+            undo0,
+            d.exec("history.list", json!({}))["undo"].as_array().map_or(0, Vec::len),
+            d.ok("ui.inspect", json!({}))["dialogs"]
+        );
         assert!(after[0][key].as_f64().unwrap() > inherited.as_ref().and_then(|v| v.as_f64()).unwrap() + 1.0);
         assert_eq!((after[0]["start"].as_u64(), after[0]["end"].as_u64()), (Some(0), Some(2)));
         assert_eq!(text_param(&mut d, clip, id), inherited, "the other characters keep the layer width");

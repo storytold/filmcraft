@@ -59,8 +59,10 @@ fn the_reset_button_saves_the_default_mode_once_and_close_hides_the_notice() {
     assert!(!ids.iter().any(|i| i == "graphics.notice.reset"), "{ids:?}");
     assert!(ids.iter().any(|i| i == "graphics.notice"));
     {
-        use egui_kittest::kittest::Queryable as _;
-        assert!(d.harness.query_by_label("The default graphics are used from the next start.").is_some());
+        // The card shows its message as a text of its own under the title.
+        use egui_kittest::kittest::{By, Queryable as _};
+        let message = "The default graphics are used from the next start.";
+        assert!(d.harness.query_all(By::new().predicate(|a| a.value().as_deref() == Some(message))).next().is_some(), "the notice shows: {message}");
     }
 
     d.click("graphics.notice.close");
