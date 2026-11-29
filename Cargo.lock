@@ -2176,6 +2176,7 @@ dependencies = [
  "craft-ui",
  "egui",
  "hypher",
+ "icu_segmenter",
  "miniz_oxide 0.8.9",
  "serde",
  "serde_json",
@@ -3925,12 +3926,12 @@ name = "filmcraft-text"
 version = "0.21.1"
 dependencies = [
  "craft",
+ "craft-text",
  "filmcraft-color",
  "harfrust 0.12.0",
  "skrifa 0.44.0",
  "tempfile",
  "unicode-bidi",
- "unicode-linebreak",
  "unicode-segmentation",
 ]
 
@@ -5070,6 +5071,28 @@ dependencies = [
  "zerotrie",
  "zerovec",
 ]
+
+[[package]]
+name = "icu_segmenter"
+version = "2.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "82d07aafccd67af15d02512a6adf5896fbc5ed00f2e99b471d2efa14016db3db"
+dependencies = [
+ "icu_collections",
+ "icu_locale_fallback",
+ "icu_provider",
+ "icu_segmenter_data",
+ "potential_utf",
+ "smallvec",
+ "utf8_iter",
+ "zerovec",
+]
+
+[[package]]
+name = "icu_segmenter_data"
+version = "2.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ae293c039020f9ec10710af98d29ce6aa2051486638b49c9a6409f3b4a9e98ad"
 
 [[package]]
 name = "icu_time"
