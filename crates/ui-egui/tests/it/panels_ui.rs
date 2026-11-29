@@ -433,11 +433,6 @@ fn inspector_selection_driver() -> (Driver, filmcraft_project::ItemId, filmcraft
 fn metadata_keeps_the_timeline_item_when_its_tab_and_field_take_focus() {
     let (mut d, a, b, _) = inspector_selection_driver();
     let b_name = d.app().session.project.item(b).unwrap().name.clone();
-    if d.label("metadata.header") != format!("Clip: {b_name}") {
-        let focused = format!("{:?}", d.app().ui.focused);
-        let source = format!("{:?}", d.app().ui.panels.inspector_source);
-        eprintln!("DIAG metadata_keeps_the_timeline_item_when_its_tab_and_field_take_focus: after the clip click focused {focused} source {source}");
-    }
     assert_eq!(d.label("metadata.header"), format!("Clip: {b_name}"));
     d.click("panel.tab.Metadata");
     assert_eq!(d.label("metadata.header"), format!("Clip: {b_name}"), "inspector focus must not reactivate the old Project selection");
