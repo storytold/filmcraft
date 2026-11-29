@@ -8,7 +8,7 @@
 use std::io::Cursor;
 use std::sync::Arc;
 
-use filmcraft_aac::{AudioSpecificConfig, ProgramConfig};
+use craft_audio::aac::{AudioSpecificConfig, ProgramConfig};
 use filmcraft_isobmff::{Brand, Mp4Writer, SampleEntry, TrackConfig, WriteSample, WriterOptions};
 use filmcraft_media::MediaSource;
 
@@ -18,12 +18,15 @@ const RATE: u32 = 48_000;
 /// One tone per channel, in the encoder's element order: C, L R, Ls Rs, LFE.
 const TONES: [f32; 6] = [500.0, 300.0, 400.0, 700.0, 800.0, 60.0];
 
+/// The encoder's element order (C, L R, Ls Rs, LFE) as the WAV order the reader returns it in.
+const WAV_ORDER: [usize; 6] = [1, 2, 0, 5, 3, 4];
+
 /// A second of the six tones as AAC 5.1 (channel configuration 6).
 fn aac_51() -> (Vec<u8>, Vec<Vec<u8>>) {
     let chans: Vec<Vec<f32>> =
         TONES.iter().map(|&hz| (0..RATE as usize).map(|i| 0.25 * (std::f32::consts::TAU * hz * i as f32 / RATE as f32).sin()).collect()).collect();
     let refs: Vec<&[f32]> = chans.iter().map(Vec::as_slice).collect();
-    let mut enc = filmcraft_aac::Encoder::new(filmcraft_aac::EncoderConfig::cbr(RATE, 6, 384_000)).unwrap();
+    let mut enc = craft_audio::aac::Encoder::new(craft_audio::aac::EncoderConfig::cbr(RATE, 6, 384_000)).unwrap();
     let mut units = enc.encode(&refs);
     units.extend(enc.flush());
     (enc.audio_specific_config(), units)
@@ -43,7 +46,7 @@ fn as_pce(asc: &[u8]) -> Vec<u8> {
         ..Default::default()
     });
     c.channel_config = 0;
-    c.to_bytes()
+    c.to_bytes().unwrap()
 }
 
 /// An MP4 holding `units`, its sample entry claiming `entry_channels`.
@@ -74,10 +77,11 @@ fn a_pce_names_six_channels_whatever_the_sample_entry_says() {
     for entry in [2, 6] {
         let src = Mp4Source::open("pce.mp4", mp4(&pce, entry, &units)).unwrap();
         assert_eq!(src.info().audio_streams[0].channels, 6, "the PCE's six channels, not the sample entry's {entry}");
-        // Every channel is read, each holding its own tone, in the order the PCE names them.
+        // Every channel is read, each holding its own tone. A PCE in the shape of 5.1 (centre, front
+        // pair, surround pair, LFE) is put in WAV order like configuration 6: L R C LFE Ls Rs.
         let b = src.audio(4096, 16_384, RATE).unwrap();
         assert_eq!(b.channels.len(), 6);
-        for (c, &hz) in b.channels.iter().zip(&TONES) {
+        for (c, hz) in b.channels.iter().zip(WAV_ORDER.map(|i| TONES[i])) {
             assert!(level(c, hz) > 0.5, "the {hz} Hz channel is read (sample entry {entry})");
         }
     }
