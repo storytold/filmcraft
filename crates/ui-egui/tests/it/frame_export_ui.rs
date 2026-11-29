@@ -49,6 +49,10 @@ impl Driver {
         self.find_element(id).unwrap_or_else(|| panic!("missing {id}"))["label"].as_str().unwrap().to_owned()
     }
 
+    fn value_of(&mut self, id: &str) -> String {
+        self.find_element(id).unwrap_or_else(|| panic!("missing {id}"))["value"].as_str().unwrap_or_else(|| panic!("{id} has no value")).to_owned()
+    }
+
     fn folder(&mut self, path: Option<PathBuf>) {
         self.click("exportFrame.path.browse");
         assert!(self.files.requests().last().is_some(), "folder requested");
@@ -172,10 +176,10 @@ fn exported_frame_timecode_matches_each_monitor_and_stays_captured() {
         d.app().session.state.source_playhead = FrameRate::FPS_24.tick_of(67);
         d.frames(2);
         for monitor in ["source", "program"] {
-            let expected = d.label_of(&format!("{monitor}.timecode"));
+            let expected = d.value_of(&format!("{monitor}.timecode"));
             d.click(&format!("{monitor}.transport.exportFrame"));
             let displayed = d.label_of("exportFrame.timecode");
-            assert_eq!(displayed, expected, "{monitor}, {rate:?}, drop-frame {drop_frame}");
+            assert!(displayed.ends_with(&format!(" {expected}")), "{monitor}, {rate:?}, drop-frame {drop_frame}: {displayed:?} shows {expected:?}");
             if monitor == "source" {
                 d.app().session.state.source_playhead = Tick::ZERO;
             } else {

@@ -155,7 +155,7 @@ fn caption_export_writes_the_caption_track_chosen_in_the_dialog() {
     d.frames(3);
     d.ok("ui.click", json!({"id": "captionExport.track"}));
     d.frames(3);
-    d.ok("ui.click", json!({"id": "captionExport.track.option.2"}));
+    d.ok("ui.click", json!({"id": "captionExport.track.2"}));
     d.frames(3);
     d.ok("ui.click", json!({"id": "captionExport.ok"}));
     d.frames(4);
