@@ -326,23 +326,34 @@ pub fn first_media_item(v: &Value) -> Option<u64> {
 /// an element's `[x, y, w, h]`.
 pub fn reveal_in_effect_controls<D: Drive>(d: &mut D, id: &str, rect: impl Fn(&mut D, &str) -> [f64; 4]) {
     let p = rect(d, "panel.EffectControls");
-    d.frames(2);
-    if d.element_rect(id).is_none() {
-        // A row above the shown ones is not laid out either: search down from the top of the list.
-        d.ok("ui.scroll", json!({"x": p[0] + 40.0, "y": p[1] + p[3] / 2.0, "dy": 100_000.0}));
-        d.frames(3);
-    }
+    // The rows the list shows: unchanged after a scroll means the list is at that end.
+    let shown = |d: &mut D| -> Vec<Value> {
+        let elements = d.ok("ui.elements", json!({"prefix": "effectControls."}));
+        elements.as_array().into_iter().flatten().map(|e| e["rect"].clone()).collect()
+    };
+    // Rows out of view are not laid out, so the row has no element until the list reaches it:
+    // search down first, and up once the list stops at its end.
+    let mut step = -40.0;
     let mut last = None;
-    for _ in 0..30 {
+    let mut before = None;
+    for _ in 0..60 {
         d.frames(2);
-        // A row below the shown ones is not laid out, so it has no element until the list reaches it.
         if let Some(e) = d.element_rect(id) {
             if e[1] + e[3] <= p[1] + p[3] * 0.6 || last == Some(e[1]) {
                 return;
             }
             last = Some(e[1]);
+        } else {
+            let now = shown(d);
+            if before.as_ref() == Some(&now) {
+                if step > 0.0 {
+                    break;
+                }
+                step = 120.0;
+            }
+            before = Some(now);
         }
-        d.ok("ui.scroll", json!({"x": p[0] + 40.0, "y": p[1] + p[3] / 2.0, "dy": -40.0}));
+        d.ok("ui.scroll", json!({"x": p[0] + 40.0, "y": p[1] + p[3] / 2.0, "dy": step}));
         d.frames(3);
     }
     rect(d, id);
