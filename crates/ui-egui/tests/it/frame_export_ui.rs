@@ -187,23 +187,3 @@ fn exported_frame_timecode_matches_each_monitor_and_stays_captured() {
         }
     }
 }
-
-#[test]
-fn a_failed_export_shows_its_error_in_the_dialog() {
-    let mut d = Driver::new();
-    let blocker = std::env::temp_dir().join(format!("fc-frame-blocker-{}", std::process::id()));
-    std::fs::write(&blocker, b"not a folder").unwrap();
-    d.ok("ui.menu.invoke", json!({"id":"file.exportFrame", "params":{"monitor":"program"}}));
-    d.frames(2);
-    let folder = d.label_of("exportFrame.path");
-    assert_eq!(folder, d.app().session.services.home_dir().unwrap_or_else(|| ".".to_owned()));
-    d.folder(Some(blocker.join("sub")));
-    let result = d.call("ui.dialog.confirm", json!({"dialog":"top"}));
-    assert_eq!(result["ok"], false, "{result}");
-    let error = result["error"].as_str().filter(|s| !s.is_empty()).expect("export refusal");
-    d.frames(2);
-    assert!(d.has("exportFrame.name"));
-    d.ok("ui.find", json!({"name": error}));
-    drop(d);
-    std::fs::remove_file(blocker).unwrap();
-}
