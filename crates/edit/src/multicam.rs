@@ -4,9 +4,9 @@
 //! A multi-camera clip is a track item whose [`TrackItem::multicam`] is set; it refers to a
 //! multi-camera source sequence. Its angle is a camera index of that source.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
-use filmcraft_project::{ClipId, ItemId, MulticamSel, Sequence, Track, TrackId, TrackItem};
+use filmcraft_project::{ClipId, ItemId, MulticamSel, Sequence, Track, TrackId, TrackItem, TrackKind};
 use filmcraft_time::{Tick, TimeRange};
 
 use crate::{EditCtx, EditError, Result, remove_orphan_transitions, split_track_at};
@@ -105,39 +105,46 @@ pub fn heal_track(track: &mut Track, range: TimeRange) -> Vec<ClipId> {
 pub struct Cut {
     pub time: Tick,
     pub angle: u32,
+    /// Whether linked audio follows this particular switch.
+    pub switch_audio: bool,
 }
 
-/// Apply a recording pass: on `tracks`, the multi-camera clips of `source` get angle `cuts[i].angle` from
-/// `cuts[i].time` until the next cut, the last one until `end`. Clips are split at each cut and at
-/// `end`; afterwards through edits inside the recorded range are healed, so pressing the angle that
-/// is already showing adds no edit. Locked tracks are skipped. Returns the number of edit points
-/// in the recorded range after the pass.
-pub fn record(seq: &mut Sequence, tracks: &[TrackId], source: ItemId, cuts: &[Cut], end: Tick, ctx: &mut EditCtx) -> usize {
-    let mut cuts: Vec<Cut> = cuts.iter().copied().filter(|c| c.time < end).collect();
-    cuts.sort_by_key(|c| c.time);
-    // two presses at one time: the later wins
-    let mut dedup: Vec<Cut> = Vec::new();
-    for c in cuts {
-        match dedup.last_mut() {
-            Some(l) if l.time == c.time => *l = c,
-            _ => dedup.push(c),
-        }
+/// For simultaneous presses, keep the last one that applies to this track kind.
+fn track_cuts(cuts: impl Iterator<Item = Cut>) -> Vec<Cut> {
+    let mut by_time = BTreeMap::new();
+    for cut in cuts {
+        by_time.insert(cut.time, cut);
     }
-    let Some(first) = dedup.first().map(|c| c.time) else { return 0 };
-    let mut links = HashMap::new();
+    by_time.into_values().collect()
+}
+
+/// Apply a live pass to the source's video and linked audio tracks. Each eligible cut runs
+/// until the next eligible cut on that track, or until the pass ends. Locked tracks are skipped.
+/// Through edits are healed; returns the number of edit points inside the recorded range.
+pub fn record(seq: &mut Sequence, tracks: &[TrackId], source: ItemId, cuts: &[Cut], end: Tick, ctx: &mut EditCtx) -> usize {
+    let before_end = cuts.iter().copied().filter(|cut| cut.time < end);
+    let video = track_cuts(before_end.clone());
+    let audio = track_cuts(before_end.filter(|cut| cut.switch_audio));
+    let mut links_by_time = HashMap::new();
     let mut points = 0;
     for tr in seq.all_tracks_mut() {
         if tr.locked || !tracks.contains(&tr.id) {
             continue;
         }
-        let mc_at = |tr: &Track, t: Tick| tr.items.iter().any(|i| i.start < t && t < i.end() && is_multicam(i) && i.item == source);
-        for t in dedup.iter().map(|c| c.time).chain([end]) {
-            if mc_at(tr, t) {
-                split_track_at(tr, t, ctx, &mut links);
+        let cuts = match tr.kind {
+            TrackKind::Video => &video,
+            TrackKind::Audio => &audio,
+        };
+        let Some(first) = cuts.first().map(|c| c.time) else { continue };
+        // Split right to left so each boundary sees the original link group, even if
+        // the partner track skipped an earlier video-only cut.
+        for t in std::iter::once(end).chain(cuts.iter().rev().map(|c| c.time)) {
+            if tr.items.iter().any(|i| i.start < t && t < i.end() && is_multicam(i) && i.item == source) {
+                split_track_at(tr, t, ctx, links_by_time.entry(t).or_default());
             }
         }
-        for (k, c) in dedup.iter().enumerate() {
-            let r_end = dedup.get(k + 1).map_or(end, |n| n.time);
+        for (k, c) in cuts.iter().enumerate() {
+            let r_end = cuts.get(k + 1).map_or(end, |n| n.time);
             for it in tr.items.iter_mut().filter(|i| i.start >= c.time && i.end() <= r_end && i.item == source) {
                 if let Some(m) = &mut it.multicam {
                     m.angle = c.angle;

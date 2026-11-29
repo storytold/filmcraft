@@ -568,6 +568,36 @@ fn live_switch_recording_from_playback_clock() {
 }
 
 #[test]
+fn mixed_recording_cuts_preserve_audio_scope() {
+    let (mut s, _, _, _) = mc_session("switch");
+    s.execute("multicam.audioFollowsVideo", json!({"enabled": true})).unwrap();
+    let before = s.project.clone();
+    s.execute("multicam.recordStart", json!({"frame": 0})).unwrap();
+    let cut = |s: &mut Session, frame: i64, camera: u64, video_only: bool| {
+        s.execute("multicam.cut", json!({"frame": frame, "camera": camera, "videoOnly": video_only})).unwrap();
+    };
+    cut(&mut s, 12, 3, true);
+    assert_eq!(a1(&s), [(0, 0)]);
+    cut(&mut s, 24, 2, false);
+    cut(&mut s, 48, 3, true);
+    assert_eq!(a1(&s), [(0, 0), (24, 1)], "a video-only cut keeps the preceding audio live");
+    cut(&mut s, 72, 3, false);
+    cut(&mut s, 72, 2, true);
+    s.execute("multicam.recordStop", json!({"frame": 84})).unwrap();
+    assert_eq!(v1(&s), [(0, 0), (12, 2), (24, 1), (48, 2), (72, 1), (84, 0)]);
+    assert_eq!(a1(&s), [(0, 0), (24, 1), (72, 2), (84, 0)]);
+    let q = s.active_sequence().unwrap();
+    for frame in [24, 72, 84] {
+        let t = q.settings.frame_rate.tick_of(frame);
+        let video = q.video_tracks[0].item_at(t).unwrap();
+        let audio = q.audio_tracks[0].item_at(t).unwrap();
+        assert!(video.link.is_some() && video.link == audio.link, "paired splits remain linked at frame {frame}");
+    }
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project, before);
+}
+
+#[test]
 fn flatten_replaces_with_camera_clips() {
     let (mut s, items, _, _) = mc_session("switch");
     s.execute("multicam.audioFollowsVideo", json!({"enabled": true})).unwrap();
