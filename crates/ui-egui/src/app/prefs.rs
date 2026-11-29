@@ -155,7 +155,7 @@ impl FilmcraftApp {
         let show = |v: &mut state::TimelineView, s: filmcraft_engine::project::SequenceView| {
             v.time = craft::timeline::TimeView::new(filmcraft_time::Tick::from_seconds_f64(s.scroll), s.pps);
             (v.v_scroll, v.a_scroll, v.video_track_h, v.audio_track_h) = (s.v_scroll, s.a_scroll, s.video_track_h, s.audio_track_h);
-            v.fit_requested = false;
+            (v.fit_requested, v.fit_empty) = (false, None);
         };
         if self.timeline_view_of != Some(active) {
             self.timeline_view_of = Some(active);
@@ -167,7 +167,7 @@ impl FilmcraftApp {
                 None => {
                     let d = state::TimelineView::default();
                     (v.v_scroll, v.a_scroll, v.video_track_h, v.audio_track_h) = (0.0, 0.0, d.video_track_h, d.audio_track_h);
-                    v.fit_requested = true;
+                    (v.fit_requested, v.fit_empty) = (true, None);
                     self.timeline_view_last = None;
                 }
             }
