@@ -189,6 +189,20 @@ fn runnable_argv(internal: bool, argv: Vec<std::ffi::OsString>, launch: &launch_
     if internal { argv } else { launch.leading_flags.iter().cloned().chain(launch.passthrough_args.iter().cloned()).collect() }
 }
 
+fn reject_nightly_cli_overrides(nightly: bool, launch: &Launch) {
+    if !nightly {
+        return;
+    }
+    if launch.control_port.is_some() || launch.control_input_only {
+        eprintln!("filmcraft: a nightly-v1 start does not start the stable control server; drive FilmCraft Nightly through ArtCraft Launcher");
+        std::process::exit(2);
+    }
+    if launch.data_dir.is_some() {
+        eprintln!("filmcraft: nightly-v1 cannot be combined with --data-dir; use --launch-profile nightly-v1 --profile-root <dir>");
+        std::process::exit(2);
+    }
+}
+
 fn main() -> eframe::Result {
     let Some(arguments) = prepare_launch() else { return Ok(()) };
     let nightly = launch_profile::current().is_nightly();
@@ -230,14 +244,7 @@ fn main() -> eframe::Result {
             std::process::exit(2);
         }
     };
-    if nightly && (launch.control_port.is_some() || launch.control_input_only) {
-        eprintln!("filmcraft: a nightly-v1 start does not start the stable control server; drive FilmCraft Nightly through ArtCraft Launcher");
-        std::process::exit(2);
-    }
-    if nightly && launch.data_dir.is_some() {
-        eprintln!("filmcraft: nightly-v1 cannot be combined with --data-dir; use --launch-profile nightly-v1 --profile-root <dir>");
-        std::process::exit(2);
-    }
+    reject_nightly_cli_overrides(nightly, &launch);
     let data_root = launch.data_dir.clone().or_else(default_data_dir);
     let log_dir = data_root.as_ref().map(|d| d.join(logging::LOG_DIR));
     log::info!("{} {} ({} {})", filmcraft_ui_egui::os_window::name(), version_text(), std::env::consts::OS, std::env::consts::ARCH);
