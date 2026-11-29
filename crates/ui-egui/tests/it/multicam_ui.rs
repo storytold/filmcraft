@@ -11,9 +11,9 @@ use std::sync::Arc;
 use super::media_ui::{make_movie, tmp_dir};
 use crate::support::{Drive, Launch, builder, driver, save_snapshot, with_snapshots};
 use filmcraft_engine::Session;
-use filmcraft_engine::project::SequenceSettings;
+use filmcraft_engine::project::{SequenceSettings, TrackKind};
 use filmcraft_media::DemoScene;
-use filmcraft_time::FrameRate;
+use filmcraft_time::{FrameRate, Tick, TimeRange};
 use serde_json::json;
 
 const W: u32 = 320;
