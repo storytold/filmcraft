@@ -107,6 +107,10 @@ fn checkbox_edits_apply_on_ok_and_not_on_cancel() {
     d.menu("app.settings.labels");
     d.edit(json!({"labels.colors.rose.name": "Interview"}));
     let drafted = d.draft()["values"]["labels"]["colors"]["rose"].clone();
+    let buttons = d.ok("ui.elements", json!({"prefix": "settings."}));
+    let buttons: Vec<&Value> =
+        buttons.as_array().unwrap().iter().filter(|e| ["settings.ok", "settings.apply", "settings.cancel"].contains(&e["id"].as_str().unwrap_or(""))).collect();
+    eprintln!("DIAG checkbox_edits_apply_on_ok_and_not_on_cancel: footer before OK {buttons:?}");
     d.click("settings.ok");
     eprintln!("DIAG checkbox_edits_apply_on_ok_and_not_on_cancel: draft before OK {drafted} status {:?}", d.harness.state().ui.status);
     let menu = d.ok("ui.menu.list", json!({}));
@@ -176,10 +180,11 @@ fn playhead_jumps_to_a_press_on_the_ruler() {
     assert_eq!(d.harness.state().session.playhead(), ph, "the release leaves it there");
 }
 
-// PLAN: assumed automation ids of the Label Color Presets row's icon buttons, and `ui.pick {paths}` answering the
-// host `Files` pick (sh.A22); `craft::ui::runtime::frame::take_output` reads `FrameOutput` (pf.C11k).
-const LOAD: &str = "settings.labelPresets.load";
-const SAVE: &str = "settings.labelPresets.save";
+// The automation ids of the Label Color Presets row's buttons are the framework's (`NamedPresetRow` parts `import`,
+// `export`, `folder`, `delete`; its `save` is the new-preset name prompt, not the file Save…). `ui.pick {paths}`
+// answers the host `Files` pick (sh.A22); `craft::ui::runtime::frame::take_output` reads `FrameOutput` (pf.C11k).
+const LOAD: &str = "settings.labelPresets.import";
+const SAVE: &str = "settings.labelPresets.export";
 const FOLDER: &str = "settings.labelPresets.folder";
 const DELETE: &str = "settings.labelPresets.delete";
 
