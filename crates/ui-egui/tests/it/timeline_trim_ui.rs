@@ -126,9 +126,10 @@ fn right_of_a_cut_trims_the_right_clip() {
     assert_eq!(d.span(city), city0, "City_Night_Drive is untouched");
 }
 
-/// A click that wobbles 5.5 px (still a click to egui, under its 6 pt limit) selects the edit point
-/// that was pressed. It used to be hit-tested where the button came up, 8.5 px inside the clip and
-/// outside the edge zone, and selected the clip.
+/// A click that wobbles out of a clip's edge zone, by less than the framework's click slop (the
+/// theme's `size.hit.slop`, so still a click), selects the edit point that was pressed. It used to
+/// be hit-tested where the button came up, inside the clip and outside the edge zone, and selected
+/// the clip.
 #[test]
 fn a_wobbly_click_on_an_edge_selects_the_edit_point() {
     let mut d = Driver::demo_snap_off();
@@ -137,7 +138,21 @@ fn a_wobbly_click_on_an_edge_selects_the_edit_point() {
     st.selection.clear();
     st.edit_points.clear();
     let (_, x1, y) = d.edges(city);
-    d.drag(pos2(x1 - 3.0, y), pos2(x1 - 8.5, y), 3);
+    // Going in from the Out edge, the first point where a press grabs the clip rather than its edge.
+    let mut inner = None;
+    for i in 1..80 {
+        let x = x1 - i as f32 * 0.5;
+        if d.ok("ui.timeline.hit", json!({"x": x, "y": y}))["edge"].is_null() {
+            inner = Some(x);
+            break;
+        }
+    }
+    let inner = inner.expect("the Out edge zone ends inside City_Night_Drive");
+    // A 2 px wobble: under the 3 pt slop every craft theme sets.
+    let (press, release) = (inner + 1.0, inner - 1.0);
+    let hit = d.ok("ui.timeline.hit", json!({"x": press, "y": y}));
+    assert!(hit["clip"] == city && hit["edge"] == "Out", "the press is on City_Night_Drive's Out edge: {hit}");
+    d.drag(pos2(press, y), pos2(release, y), 3);
     let st = &d.app().session.state;
     assert!(st.edit_points.iter().any(|e| e.clip == ClipId(city) && e.out), "City_Night_Drive's Out edge is the edit point: {:?}", st.edit_points);
     assert!(!st.selection.contains(&ClipId(city)), "the clip is not selected");
