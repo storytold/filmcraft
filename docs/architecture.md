@@ -579,9 +579,12 @@ frame (Y'CbCr/RGB + metadata) ─► source colour space: Interpret Footage over
 - **Maths** in `filmcraft-color` (`transform`, `log`, `spaces`; formulas and sources in
   [crates/color/README.md](../crates/color/README.md)); the renderer side is `render::colorman`.
 - **Fast path.** A Rec. 709 sequence without wide gamut and media whose metadata says Rec. 709 /
-  sRGB decodes exactly as before, and its layers stay on the GPU. Log, HDR or wide-gamut media,
-  and every layer of an HDR/wide-gamut sequence, are converted on the CPU (the GPU path draws them
-  as pre-rendered images, like layers with effects).
+  sRGB decodes exactly as before, and its layers stay on the GPU. HDR, wide-gamut and camera-log
+  media on such a sequence stay on the GPU as well, with the input transform (decode curve,
+  HLG OOTF, gamut matrix, BT.2390 tone map, camera-gamut compression) run in the compositor's
+  shader (`render::colorman::gpu_input` → `GpuInputParams` → `composite.wgsl`). Every layer of an
+  HDR/wide-gamut sequence, and any pipeline the shader cannot express, is converted on the CPU
+  (the GPU path draws those as pre-rendered images, like layers with effects).
 - **Outputs.** `RenderOptions::working_output` returns working-space pixels (HDR exports,
   scopes); otherwise the top-level render is converted for an SDR monitor. The other colour
   effects work on display-encoded values clamped to 0..1 (they clip HDR highlights above

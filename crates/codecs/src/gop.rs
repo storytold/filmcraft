@@ -26,6 +26,15 @@ pub struct GopStats {
     pub misses: u64,
     /// Decoder restarts at a sync sample (seeks).
     pub seeks: u64,
+    /// Of those seeks: the wanted picture had been decoded already and evicted from the cache.
+    pub seeks_evicted: u64,
+    /// Of those seeks: the request asked for a picture behind the decoder, out of order.
+    pub seeks_back: u64,
+    /// Of those seeks: the decoder had never reached that position (first request, or a jump).
+    pub seeks_first: u64,
+    /// Caches built / dropped so far (a drop takes the decoder with it).
+    pub caches_made: u64,
+    pub caches_dropped: u64,
     /// Samples fed to decoders.
     pub decoded: u64,
     /// Decoded frames evicted from the cache.
@@ -57,12 +66,25 @@ impl GopStats {
 static HITS: AtomicU64 = AtomicU64::new(0);
 static MISSES: AtomicU64 = AtomicU64::new(0);
 static SEEKS: AtomicU64 = AtomicU64::new(0);
+/// Seeks a request asked for that the running decoder had already passed, because the frame it
+/// wanted had been evicted from the cache (a 6K frame is ~104 MB, less than one GOP fits).
+static SEEKS_EVICTED: AtomicU64 = AtomicU64::new(0);
+/// Seeks that went backwards: the request asked for a picture before the decoder's position, from
+/// another worker asking out of order.
+static SEEKS_BACK: AtomicU64 = AtomicU64::new(0);
+/// Seeks at a position the decoder had never reached (the first request of a clip, or a jump).
+static SEEKS_FIRST: AtomicU64 = AtomicU64::new(0);
 static DECODED: AtomicU64 = AtomicU64::new(0);
 static EVICTED: AtomicU64 = AtomicU64::new(0);
 static DECODE_NS: AtomicU64 = AtomicU64::new(0);
 static SKIPPED: AtomicU64 = AtomicU64::new(0);
 static DRAFT: AtomicU64 = AtomicU64::new(0);
 static FRAMES: AtomicU64 = AtomicU64::new(0);
+/// Caches built and dropped, process-wide. A cache that is dropped between frame requests takes its
+/// decoder with it, so the next request reopens the hardware session and decodes a GOP from the
+/// keyframe: the counters say whether playback keeps one cache per clip.
+static CACHES_MADE: AtomicU64 = AtomicU64::new(0);
+static CACHES_DROPPED: AtomicU64 = AtomicU64::new(0);
 
 /// Count pictures a decoder call output.
 fn count_frames<T>(out: &[T]) {
@@ -83,6 +105,11 @@ pub fn gop_stats() -> GopStats {
         hits: HITS.load(Ordering::Relaxed),
         misses: MISSES.load(Ordering::Relaxed),
         seeks: SEEKS.load(Ordering::Relaxed),
+        seeks_evicted: SEEKS_EVICTED.load(Ordering::Relaxed),
+        seeks_back: SEEKS_BACK.load(Ordering::Relaxed),
+        seeks_first: SEEKS_FIRST.load(Ordering::Relaxed),
+        caches_made: CACHES_MADE.load(Ordering::Relaxed),
+        caches_dropped: CACHES_DROPPED.load(Ordering::Relaxed),
         decoded: DECODED.load(Ordering::Relaxed),
         evicted: EVICTED.load(Ordering::Relaxed),
         decode_ns: DECODE_NS.load(Ordering::Relaxed),
@@ -99,6 +126,11 @@ impl std::ops::Sub for GopStats {
             hits: self.hits - o.hits,
             misses: self.misses - o.misses,
             seeks: self.seeks - o.seeks,
+            seeks_evicted: self.seeks_evicted - o.seeks_evicted,
+            seeks_back: self.seeks_back - o.seeks_back,
+            seeks_first: self.seeks_first - o.seeks_first,
+            caches_made: self.caches_made - o.caches_made,
+            caches_dropped: self.caches_dropped - o.caches_dropped,
             decoded: self.decoded - o.decoded,
             evicted: self.evicted - o.evicted,
             decode_ns: self.decode_ns - o.decode_ns,
@@ -326,6 +358,27 @@ const HARD_DECODERS: usize = 8;
 /// nobody was looking at.
 pub const FRAME_BUDGET: usize = 1 << 30;
 
+/// Hard cap for the decoded-frame cache of one source, whatever Settings ▸ Memory asks for.
+/// A 6K 4:2:2 10-bit frame is ~104 MB, so the ceiling has to scale past the old 384 MiB
+/// (three frames of 6K, which left nothing to prefetch into).
+pub const FRAME_CACHE_HARD_CAP: usize = 6 << 30;
+
+/// The budget in force: [`FRAME_BUDGET`] unless Settings ▸ Memory changes it.
+static FRAME_BUDGET_NOW: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(FRAME_BUDGET);
+
+/// The decoded-frame budget of the process (bytes).
+pub fn frame_cache_budget() -> usize {
+    FRAME_BUDGET_NOW.load(Ordering::Relaxed)
+}
+
+/// Set the decoded-frame budget of the process (bytes): the pool's total and each source's
+/// ceiling. Clamped to [128 MiB, `FRAME_CACHE_HARD_CAP`] — the floor has to keep a picture.
+pub fn set_frame_cache_budget(bytes: usize) {
+    let b = bytes.clamp(128 << 20, FRAME_CACHE_HARD_CAP);
+    FRAME_BUDGET_NOW.store(b, Ordering::Relaxed);
+    Pool::global().set_budget(b);
+}
+
 /// What the caches of a process share: the cap on live decoders and the frame budget.
 struct Pool {
     caches: Mutex<Vec<Weak<Shared>>>,
@@ -339,7 +392,8 @@ struct Pool {
     hard_decoders: usize,
     /// Bytes of the frames the caches hold.
     bytes: AtomicUsize,
-    budget: usize,
+    /// Total bytes of decoded frames the caches may hold (Settings ▸ Memory).
+    budget: AtomicUsize,
 }
 
 /// The part of a [`GopCache`] its pool reaches.
@@ -350,6 +404,7 @@ struct Shared {
 
 impl Drop for Shared {
     fn drop(&mut self) {
+        CACHES_DROPPED.fetch_add(1, Ordering::Relaxed);
         let st = self.state.get_mut().unwrap_or_else(PoisonError::into_inner);
         drop(st.release_decoder(&self.pool));
         self.pool.bytes.fetch_sub(st.bytes, Ordering::Relaxed);
@@ -375,8 +430,13 @@ impl Pool {
             recent: idle,
             hard_decoders: max_decoders,
             bytes: AtomicUsize::new(0),
-            budget,
+            budget: AtomicUsize::new(budget),
         }
+    }
+
+    /// Change the total budget ([`set_frame_cache_budget`]).
+    fn set_budget(&self, bytes: usize) {
+        self.budget.store(bytes, Ordering::Relaxed);
     }
 
     /// Caches idle for `recent` (< the idle time) are still trimmed, down to `hard_decoders`.
@@ -477,7 +537,7 @@ impl Pool {
     /// budget. Caches in use keep theirs (each within its own budget): a frame evicted before it is shown costs a
     /// re-decode from the keyframe.
     fn trim_frames(&self, me: &Shared) {
-        let over = || self.bytes.load(Ordering::Relaxed) > self.budget;
+        let over = || self.bytes.load(Ordering::Relaxed) > self.budget.load(Ordering::Relaxed);
         if !over() {
             return;
         }
@@ -523,14 +583,16 @@ pub struct GopCache {
     /// The container's clean aperture, cut from every frame before the rotation.
     crop: Option<Region>,
     budget: usize,
+    /// The most this cache may retain, whatever its budget (see [`FRAME_CACHE_HARD_CAP`]).
+    ceiling: usize,
 }
 
 /// The cache reserves room for this many small frames: a frame-threaded decoder runs up to ~2x
 /// its thread count ahead of the frame it returns, and playback prefetches ahead of the playhead.
 const MIN_FRAMES: usize = 64;
-/// A source cache never retains more decoded pixels than this, regardless of frame dimensions.
-/// In particular, untrusted VP9 `show_existing_frame` samples must not turn the small-frame
-/// reserve above into an unbounded number of full-resolution copies.
+/// A source cache never retains more decoded pixels than the configured budget, regardless of
+/// frame dimensions. In particular, untrusted VP9 `show_existing_frame` samples must not turn the
+/// small-frame reserve above into an unbounded number of full-resolution copies.
 const FRAME_CACHE_CEILING: usize = 384 << 20;
 
 /// A running decoder up to this many samples before the wanted sample's sync sample keeps going
@@ -633,6 +695,7 @@ fn random_access_at_or_before(s: &dyn VideoSamples, mut key: usize, mut is_ra: i
 
 impl GopCache {
     pub fn new(explicit_color: Option<ColorInfo>) -> Self {
+        CACHES_MADE.fetch_add(1, Ordering::Relaxed);
         // unit tests count decoder restarts: each of their caches gets a pool of its own
         let pool = if cfg!(test) { Arc::new(Pool::new(MAX_LIVE_DECODERS, IDLE, FRAME_BUDGET).tiered(RECENT, HARD_DECODERS)) } else { Pool::global() };
         Self::in_pool(explicit_color, pool)
@@ -659,7 +722,7 @@ impl GopCache {
             pool: pool.clone(),
         });
         pool.register(&shared);
-        Self { shared, explicit_color, rotation: 0, crop: None, budget: FRAME_CACHE_CEILING }
+        Self { shared, explicit_color, rotation: 0, crop: None, budget: frame_cache_budget(), ceiling: frame_cache_budget() }
     }
 
     /// Turn every decoded frame clockwise by `quarter_turns` × 90° (the container's display
@@ -734,9 +797,13 @@ impl GopCache {
     }
 
     /// The small-frame reserve may use the configured cache budget, but may never enlarge it.
+    /// Large frames (6K 4:2:2 10-bit is ~104 MB) get whatever the budget allows, up to the cap.
     fn cache_budget(&self, frame_bytes: usize) -> usize {
+        // The cap follows Settings ▸ Memory; the reserve below stays on the old fixed ceiling so
+        // that a hostile stream cannot turn it into unbounded full-resolution copies.
+        let cap = self.ceiling.min(FRAME_CACHE_HARD_CAP);
         let reserve = MIN_FRAMES.saturating_mul(frame_bytes).min(FRAME_CACHE_CEILING);
-        self.budget.min(FRAME_CACHE_CEILING).max(reserve)
+        self.budget.min(cap).max(reserve)
     }
 
     /// Cache a frame [`Self::finish`] has been applied to ([`Self::store`] marks a raw one after).
@@ -937,6 +1004,14 @@ impl GopCache {
         let continuing = running && (st.next > key || near) && (i >= st.next || (st.start <= i && want_pts > st.out_max));
         if !continuing {
             SEEKS.fetch_add(1, Ordering::Relaxed);
+            // why: the picture was decoded in this run and evicted, asked for behind the decoder, or
+            // never reached at all (a 6K frame is ~104 MB; less than one GOP fits the budget)
+            if st.next != usize::MAX && st.next <= n && key < st.next {
+                if st.start <= i && want_pts <= st.out_max { SEEKS_EVICTED.fetch_add(1, Ordering::Relaxed); }
+                else { SEEKS_BACK.fetch_add(1, Ordering::Relaxed); }
+            } else {
+                SEEKS_FIRST.fetch_add(1, Ordering::Relaxed);
+            }
             key = random_access_at_or_before(s, key, |data| st.decoder.as_ref().and_then(|d| d.is_random_access(data)))?;
             if let Some(d) = st.decoder.as_mut() {
                 d.reset();

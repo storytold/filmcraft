@@ -130,7 +130,7 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Re
         if app.texture_key(name).is_some_and(|old| old.target != key.target) {
             app.textures.remove(name);
         }
-        let (mut texture, mut shown) = crate::panels::monitor::cpu_texture(app, ui.ctx(), name, key, &asked, None, crate::state::DisplayMode::Composite);
+        let (mut texture, mut shown) = crate::panels::monitor::cpu_texture(app, ui.ctx(), name, key, &asked, None, crate::state::DisplayMode::Composite, crate::frames::Lookback::backward(6));
         // The shared monitor may fall back to an older cached frame. Playing or requesting
         // a frame within the range must not show an out-of-range stand-in. Preserve the
         // existing ability to inspect an explicitly positioned frame while paused.

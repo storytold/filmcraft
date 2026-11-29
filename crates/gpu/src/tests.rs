@@ -604,6 +604,83 @@ fn hdr_input_gpu_matches_cpu() {
     }
 }
 
+/// Camera-log Y'CbCr on a Rec. 709 sequence: the shader's log decode (each curve's published
+/// formula, on the signal normalised into that curve's own domain), the gamut matrix, the BT.2390
+/// tone mapping and the camera-gamut compression match the CPU running the same `InputTransform`.
+#[test]
+fn log_input_gpu_matches_cpu() {
+    use filmcraft_color::{ColorInfo, ColorPipeline, ColorSpace, InputTransform, Matrix, Primaries, Transfer};
+    let Some((dev, q)) = device() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let mut c = GpuCompositor::new(&dev, &q);
+    // a luma ramp from black to the top code, under neutral, saturated and extreme chroma (the
+    // last rows push colours out of the working gamut)
+    let (w, h) = (256u32, 6u32);
+    let ramp = |range: Range| {
+        let (lo, span, neutral, far) = match range {
+            Range::Limited => (64u32, 876u32, 512u16, 960u16),
+            Range::Full => (0u32, 1023u32, 512u16, 1023u16),
+        };
+        let chroma = [(neutral, neutral), (300, 760), (760, 300), (lo as u16, neutral), (far, far), (neutral, lo as u16)];
+        let y: Vec<u16> = (0..h).flat_map(|_| (0..w).map(|x| (lo + x * span / 255) as u16)).collect();
+        let cb: Vec<u16> = (0..h).flat_map(|r| std::iter::repeat_n(chroma[r as usize].0, w as usize)).collect();
+        let cr: Vec<u16> = (0..h).flat_map(|r| std::iter::repeat_n(chroma[r as usize].1, w as usize)).collect();
+        PixelData::Yuv16 { planes: [Arc::new(y), Arc::new(cb), Arc::new(cr)], chroma: Chroma::C444, bits: 10, alpha: None }
+    };
+    // camera log footage is BT.2020-signalled Y'CbCr; the log curve itself comes from the
+    // Interpret Footage colour space (there is no log transfer code in a container)
+    let color = |range| ColorInfo { matrix: Matrix::Bt2020Ncl, transfer: Transfer::Bt709, primaries: Primaries::Bt2020, range };
+    let check = |c: &mut GpuCompositor, name: &str, cs: ColorSpace, color: ColorInfo, data: PixelData| {
+        let frame = Arc::new(VideoFrame { width: w, height: h, data, color, par: (1, 1), pts: Default::default() });
+        let t = Arc::new(InputTransform::new(cs, color.range, &ColorPipeline::REC709, None));
+        assert!(t.gpu_params().is_some(), "{name}: log media must stay on the GPU path");
+        let layer = PlanLayer { input: Some(t), ..PlanLayer::new(frame.clone(), Affine::IDENTITY, 1.0, Blend::Normal) };
+        let plan = FramePlan::Layers { width: w as usize, height: h as usize, layers: vec![layer] };
+        let cpu = execute_cpu(&plan);
+        c.composite(&plan);
+        let (_, _, rgba8) = c.read_output().expect("readback");
+        let (_, _, linear) = c.read_accumulator().expect("accumulator readback");
+        // the working linear values are the real test of parity: an 8-bit compare alone could
+        // hide a shift below one code
+        let parity = cpu.px.iter().zip(&linear).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        let codes = cpu.over_black_rgba8().iter().zip(&rgba8).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+        // the stage does something: the default decode of the same frame is far off
+        let plain = FramePlan::Layers { width: w as usize, height: h as usize, layers: vec![PlanLayer::new(frame, Affine::IDENTITY, 1.0, Blend::Normal)] };
+        c.composite(&plain);
+        let (_, _, unmanaged) = c.read_output().expect("readback");
+        let apart = cpu.over_black_rgba8().iter().zip(&unmanaged).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+        eprintln!("{name}: max |cpu - gpu| = {parity:.2e} linear, {codes} codes; unmanaged differs by {apart} codes");
+        // One half-float step of the accumulator at 1.0 is 5e-4; the tables, `powf` and the
+        // shader's f32 all stay inside two of them.
+        assert!(parity <= 2e-3, "{name}: GPU differs from the CPU by {parity:.2e} in working linear");
+        assert!(codes <= 2, "{name}: GPU differs from the CPU by up to {codes} codes");
+        assert!(apart > 20, "{name}: colour management changed nothing ({apart})");
+    };
+    let cases = [
+        ("F-Log2", ColorSpace::FLog2FGamut),
+        ("F-Log", ColorSpace::FLogFGamut),
+        ("S-Log3 / S-Gamut3.Cine", ColorSpace::SLog3SGamut3Cine),
+        ("S-Log3 / S-Gamut3", ColorSpace::SLog3SGamut3),
+        ("V-Log / V-Gamut", ColorSpace::VLogVGamut),
+        ("C-Log2 / Cinema Gamut", ColorSpace::CLog2CinemaGamut),
+        ("C-Log3 / Cinema Gamut", ColorSpace::CLog3CinemaGamut),
+        ("LogC3 / AWG3", ColorSpace::LogC3Awg3),
+        ("LogC4 / AWG4", ColorSpace::LogC4Awg4),
+        ("Apple Log", ColorSpace::AppleLog),
+        ("D-Log / D-Gamut", ColorSpace::DLogDGamut),
+    ];
+    for (name, cs) in cases {
+        check(&mut c, name, cs, color(Range::Limited), ramp(Range::Limited));
+        if cs == ColorSpace::FLog2FGamut {
+            // full-range codes, as the real clip flags them: here the shader's signal *is* the
+            // decoder value, with no 876/1023 affine in between
+            check(&mut c, "F-Log2, full range", cs, color(Range::Full), ramp(Range::Full));
+        }
+    }
+}
+
 #[test]
 fn gpu_adjustment_step_matches_cpu_between_layers() {
     use filmcraft_project::ParamValue;

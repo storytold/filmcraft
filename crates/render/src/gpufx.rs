@@ -9,7 +9,9 @@
 //! op to the GPU when [`FxOp::gpu_ok`] says the shader covers it (finite numbers, no minifying
 //! resample), otherwise the clip is rendered on the CPU as before.
 
-use filmcraft_color::{hsl_to_rgb, linear_to_srgb, luma709, rgb_to_hsl};
+use std::sync::Arc;
+
+use filmcraft_color::{Lut, Lut3d, hsl_to_rgb, linear_to_srgb, luma709, rgb_to_hsl};
 use filmcraft_geom::Affine;
 use filmcraft_project::EffectInstance;
 use rayon::prelude::*;
@@ -27,6 +29,54 @@ pub struct Resample {
     pub rect: [u32; 4],
     /// Alpha scale applied afterwards (Transform's Opacity; 1 = none).
     pub opacity: f32,
+}
+
+/// A resolved Color Grading Input LUT (Color Grading ▸ Basic Correction ▸ Input LUT), shared with
+/// the project's LUT cache and carried in the evaluated op so the plan, the CPU reference
+/// ([`FxOp::apply`]) and the GPU stage all run the same table: the shader uploads it as a 3D
+/// texture, the CPU applies the parsed LUT. A none here means "no LUT" exactly as on the CPU —
+/// a reference that does not resolve (`crate::luts::resolve`) or a section that is off.
+#[derive(Clone)]
+pub struct InputLut(Arc<Lut>);
+
+impl InputLut {
+    pub fn new(lut: Arc<Lut>) -> Self {
+        Self(lut)
+    }
+
+    /// The parsed LUT, applied as the CPU applies it (a 1D table or a shaper included).
+    pub fn get(&self) -> &Lut {
+        &self.0
+    }
+
+    /// The 3D cube the GPU uploads: `None` for a LUT whose table is not a plain cube (a 1D-only
+    /// table, or a 1D shaper in front of the cube), which the shader does not reproduce.
+    pub fn cube(&self) -> Option<&Lut3d> {
+        match &self.0.shaper {
+            None => self.0.cube.as_ref(),
+            Some(_) => None,
+        }
+    }
+
+    /// Identity for caches that upload the table once (the `Arc`, kept alive by the holder, so a
+    /// freed table's address cannot alias a new one).
+    pub fn id(&self) -> usize {
+        Arc::as_ptr(&self.0) as *const () as usize
+    }
+}
+
+impl PartialEq for InputLut {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl std::fmt::Debug for InputLut {
+    /// (the table is megabytes of numbers: name its shape, do not dump it)
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let size = self.0.cube.as_ref().map_or(0, |c| c.size);
+        write!(f, "InputLut({:?}, {size}³)", self.0.title)
+    }
 }
 
 /// One evaluated effect.
@@ -217,6 +267,8 @@ pub enum FxOp {
         vround: f32,
         vfeather: f32,
         aspect: f32,
+        /// Input LUT, resolved at plan time (applied first, in the grade space).
+        lut: Option<InputLut>,
         gpu_capable: bool,
     },
 }
@@ -590,7 +642,14 @@ impl FxOp {
                 let (basic_on, creative_on, vignette_on) = (on(e, "basic_on"), on(e, "creative_on"), on(e, "vignette_on"));
                 let gs = grade_space(e, cx, "hdr_white");
                 let is_hdr = gs.is_hdr();
-                let has_input_lut = basic_on && !text(e, "input_lut").is_empty();
+                let spec = if basic_on { text(e, "input_lut") } else { "" };
+                let has_input_lut = !spec.is_empty();
+                // A reference that does not resolve (missing from the project, unknown id) applies
+                // nothing on the CPU, and one whose table is not a plain 3D cube (1D-only, or a 1D
+                // shaper in front) is not what the shader reproduces: both keep the clip on the CPU
+                // rather than drawing a picture the CPU reference does not.
+                let input_lut = if basic_on { crate::luts::resolve(cx.project, spec) } else { None };
+                let lut_gpu = !has_input_lut || input_lut.as_ref().is_some_and(|l| l.shaper.is_none() && l.cube.is_some());
                 let has_look_lut = creative_on && !text(e, "look_lut").is_empty();
                 let look = if creative_on && !has_look_lut { choice(e, "look") } else { 0 };
                 let sharpen = if creative_on { f(e, "sharpen", cx) / 100.0 } else { 0.0 };
@@ -613,7 +672,7 @@ impl FxOp {
 
                 let hsl_on = b(e, "hsl_on");
 
-                let gpu_capable = !is_hdr && !has_input_lut && !has_look_lut && look == 0 && sharpen.abs() <= 1e-3 && !has_curves && !has_wheels && !hsl_on;
+                let gpu_capable = !is_hdr && lut_gpu && !has_look_lut && look == 0 && sharpen.abs() <= 1e-3 && !has_curves && !has_wheels && !hsl_on;
 
                 let bf = |id: &str| if basic_on { f(e, id, cx) } else { 0.0 };
                 let temp = bf("temperature") / 100.0;
@@ -656,6 +715,7 @@ impl FxOp {
                     vround,
                     vfeather,
                     aspect,
+                    lut: input_lut.map(InputLut::new),
                     gpu_capable,
                 }
             }
@@ -706,13 +766,17 @@ impl FxOp {
             FxOp::AlphaAdjust { opacity, .. } => opacity.is_finite(),
             FxOp::Vignette { amount, midpoint, roundness, feather, target } => fin(&[*amount, *midpoint, *roundness, *feather]) && fin(target),
             FxOp::VideoLimiter { max, comp, axis, warning_color, .. } => *axis <= 3 && max.is_finite() && comp.is_finite() && fin(warning_color),
-            FxOp::Lumetri { gains, exposure, contrast, hl, sh, wh, bl, sat, faded, vib, st, ht, va, vmid, vround, vfeather, aspect, gpu_capable, .. } => {
+            FxOp::Lumetri {
+                gains, exposure, contrast, hl, sh, wh, bl, sat, faded, vib, st, ht, va, vmid, vround, vfeather, aspect, lut, gpu_capable, ..
+            } => {
                 *gpu_capable
                     && fin(gains)
                     && fin(&[*exposure, *contrast, *hl, *sh, *wh, *bl, *sat, *faded, *vib])
                     && fin(st)
                     && fin(ht)
                     && fin(&[*va, *vmid, *vround, *vfeather, *aspect])
+                    // (a cube the shader's `u32` indexing and 3D texture hold; `Lut3d` sizes are 2…256)
+                    && lut.as_ref().is_none_or(|l| l.cube().is_none_or(|c| (2..=256).contains(&c.size) && c.data.len() == c.size * c.size * c.size))
             }
         }
     }
@@ -1062,6 +1126,7 @@ impl FxOp {
                 vround,
                 vfeather,
                 aspect,
+                lut,
                 ..
             } => {
                 let gains = *gains;
@@ -1070,6 +1135,13 @@ impl FxOp {
                 let (vignette_on, va, vmid, vround, vfeather, aspect) = (*vignette_on, *va, *vmid, *vround, *vfeather, *aspect);
                 let (w, h) = (img.w as f32, img.h as f32);
                 img.map_rgb(|c, x, y| {
+                    // Input LUT first, in the grade space: the SDR signal (sRGB-encoded) is clamped
+                    // to 0…1 as `effects::lumetri`'s `within_unit` clamps it, and the table's output
+                    // goes back to linear light (`dec` clamps it to white)
+                    let c = match lut {
+                        Some(l) => dec(l.get().apply(enc(c).map(|q| q.clamp(0.0, 1.0)))),
+                        None => c,
+                    };
                     // white balance + exposure in linear light
                     let lin = [c[0] * gains[0] * exposure, c[1] * gains[1] * exposure, c[2] * gains[2] * exposure];
                     let mut v = enc(lin);
@@ -1299,5 +1371,69 @@ mod tests {
         e.params.get_mut("shutter_override").unwrap().value = ParamValue::Bool(false);
         e.params.get_mut("shutter_angle").unwrap().value = ParamValue::Float(360.0);
         assert!(on_gpu(&e), "the angle counts only with the override");
+    }
+
+    /// Color Grading's Input LUT from the project library runs on the GPU path, and the CPU
+    /// reference runs it first, in the grade space: the encoded signal goes through the cube and
+    /// back to linear light before white balance / exposure touch it.
+    #[test]
+    fn input_lut_runs_first_in_the_grade_space() {
+        let cx = FxCtx {
+            t: Tick::ZERO,
+            px_scale: 1.0,
+            mask_scale: 1.0,
+            seconds: 0.0,
+            timecode: "",
+            clip_name: "",
+            project: None,
+            env: None,
+            frame_rate: 24.0,
+            working: filmcraft_color::WorkingSpace::Rec709,
+        };
+        // a library LUT that halves the encoded signal (a look no grade reproduces by accident)
+        let cube = Lut3d::from_fn(9, |c| c.map(|v| v * 0.5));
+        let mut p = filmcraft_project::Project::new("lut");
+        p.luts.push(filmcraft_project::ProjectLut {
+            id: "lut1".into(),
+            name: "Half".into(),
+            source_path: None,
+            format: "cube".into(),
+            text: cube.to_cube().into(),
+        });
+        let cx = FxCtx { project: Some(&p), ..cx };
+        let mut e = find_effect("lumetri").unwrap().instance();
+        e.params.get_mut("input_lut").unwrap().value = ParamValue::Text("lib:lut1".into());
+        let op = FxOp::eval(&e, &cx, 3, 1).expect("lumetri op");
+        assert!(op.gpu_ok(), "a project 3D LUT runs on the GPU");
+
+        // neutral corrections: the picture is exactly the table's output in linear light
+        let src = [[0.1, 0.3, 0.7], [0.0, 0.5, 1.0], [0.02, 0.02, 0.02]];
+        let mut img = Image { w: 3, h: 1, px: src.iter().flat_map(|c| [c[0], c[1], c[2], 1.0]).collect() };
+        op.apply(&mut img);
+        for (got, c) in img.px.as_chunks::<4>().0.iter().zip(src) {
+            for k in 0..3 {
+                let want = filmcraft_color::srgb_to_linear(filmcraft_color::linear_to_srgb(c[k]) * 0.5);
+                assert!((got[k] - want).abs() < 1e-6, "{got:?} vs {want} for {c:?}");
+            }
+            assert_eq!(got[3], 1.0);
+        }
+
+        // a reference the project does not hold, and a table that is not a 3D cube, stay on the CPU
+        let mut missing = find_effect("lumetri").unwrap().instance();
+        missing.params.get_mut("input_lut").unwrap().value = ParamValue::Text("lib:nope".into());
+        assert!(FxOp::eval(&missing, &cx, 3, 1).is_some_and(|o| !o.gpu_ok()));
+        let mut one_d = filmcraft_project::Project::new("lut");
+        let table = filmcraft_color::Lut { title: String::new(), shaper: Some(filmcraft_color::Lut1d::identity(1024)), cube: None };
+        one_d.luts.push(filmcraft_project::ProjectLut {
+            id: "lut2".into(),
+            name: "Curve".into(),
+            source_path: None,
+            format: "cube".into(),
+            text: table.to_cube().into(),
+        });
+        let cx = FxCtx { project: Some(&one_d), ..cx };
+        let mut e = find_effect("lumetri").unwrap().instance();
+        e.params.get_mut("input_lut").unwrap().value = ParamValue::Text("lib:lut2".into());
+        assert!(FxOp::eval(&e, &cx, 3, 1).is_some_and(|o| !o.gpu_ok()), "a 1D table is not what the shader samples");
     }
 }
