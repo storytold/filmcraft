@@ -657,9 +657,16 @@ impl FrameServer {
         Self { shared, pool, services, previews, repaint }
     }
 
-    /// The default number of frame workers for this machine.
+    /// The default number of frame workers for this machine: one.
+    ///
+    /// A source decodes in one stream, and the hardware block behind 4:2:2 HEVC on an integrated
+    /// GPU is one engine too, so a second worker asking for a picture near the first does not add
+    /// throughput — it makes the decoder start over from a sync sample. Measured on a 6K 4:2:2 clip
+    /// played at Full: 127–145 pictures shown in 6 s with one worker, 100 with two, 38 with six.
+    /// `FILMCRAFT_FRAME_WORKERS` overrides it, for machines and clips where the decoder is not the
+    /// one bottleneck.
     pub fn default_workers() -> usize {
-        std::thread::available_parallelism().map(|n| n.get().clamp(2, 6)).unwrap_or(3)
+        std::env::var("FILMCRAFT_FRAME_WORKERS").ok().and_then(|v| v.parse::<usize>().ok()).map(|n| n.max(1)).unwrap_or(1)
     }
 
     pub fn set_context(&self, ctx: &egui::Context) {
@@ -684,6 +691,11 @@ impl FrameServer {
     /// Collect a [`JobRecord`] per finished job (benchmarks); `take_records` drains them.
     pub fn set_profiling(&self, on: bool) {
         self.shared.profiling.store(on, Ordering::Relaxed);
+    }
+
+    /// Whether per-job records are being collected ([`Self::set_profiling`]).
+    pub fn profiling_enabled(&self) -> bool {
+        self.shared.profiling.load(Ordering::Relaxed)
     }
 
     pub fn take_records(&self) -> Vec<JobRecord> {
@@ -858,6 +870,11 @@ impl FrameServer {
         let step = speed.abs().max(1.0) as i64;
         let fps = rate.as_f64() * speed.abs().max(1.0) / step as f64;
         let (lead, stride) = if preroll { (1, 1) } else { playback_plan(self.render_cost(), fps, self.shared.workers) };
+        // During preroll the clock has not started: only the frames that gate start, not a
+        // prefetch run that walks the rest of a LongGOP and evicts the playhead pictures.
+        // the frames the monitor shows per second: below 1x that is fewer than the frame rate
+        let shown_fps = rate.as_f64() * speed.abs() / step as f64;
+        let source_bound = !preroll && source_cannot_keep_up(self.source_cost(key.target), shown_fps);
         if lead <= 1 {
             // the frame due now; once the clock runs, the frames before it are late
             self.request_job(FrameRequest {
@@ -871,11 +888,6 @@ impl FrameServer {
                 view: 0,
             });
         }
-        // During preroll the clock has not started: only the frames that gate start, not a
-        // prefetch run that walks the rest of a LongGOP and evicts the playhead pictures.
-        // the frames the monitor shows per second: below 1x that is fewer than the frame rate
-        let shown_fps = rate.as_f64() * speed.abs() / step as f64;
-        let source_bound = !preroll && source_cannot_keep_up(self.source_cost(key.target), shown_fps);
         let ahead = if preroll {
             (PREROLL_FRAMES - 1).max(0)
         } else if source_bound {
