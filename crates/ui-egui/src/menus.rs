@@ -342,7 +342,12 @@ pub(crate) fn catalog(app: &FilmcraftApp) -> Result<craft::ui::runtime::commands
             defs.push(CommandDef::new(CommandRef::with_params("source.open", json!({"item": id.0, "ifDifferent": true})), item.name.clone(), Scope::app()));
         }
     }
-    Ok(AppCatalog::new(defs, catalog_generation(app))?.typing_rule(TypingRule::PlainKeysWait))
+    // The monitors' Zoom In keeps Cmd+= alone: the layout reads `+` as `=` too, so Cmd+Plus still zooms a focused
+    // monitor, and a focused panel's own Cmd+= (the Timeline's Increase Video Tracks Height) takes Cmd+Plus as it
+    // takes Cmd+=. A Cmd+Plus binding of its own outranked that panel's Cmd+= from the monitor last focused (#2253).
+    let zoom_in = craft::keymap::CommandRef::from(craft::ui::canvas::ViewCommands::ZoomIn).id;
+    let cmd_equals = craft::keymap::Binding::new(craft::keymap::Chord::new(craft::keymap::Mods::CMD, craft::keymap::Key::Equals));
+    Ok(AppCatalog::new(defs, catalog_generation(app))?.typing_rule(TypingRule::PlainKeysWait).replace_defaults(zoom_in, vec![cmd_equals]))
 }
 
 /// Whether a focused text field or the graphic text editor takes the Edit command `id` itself, so
