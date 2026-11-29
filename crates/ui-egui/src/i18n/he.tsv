@@ -108,7 +108,7 @@
 	Add Edit to All Tracks	הוספת חיתוך עריכה לכל הערוצים
 	Add Flash Cue Marker…	הוספת סמן אות Flash…
 	Add Frame Hold	הוספת הקפאת פריים
-	Add Guide	הוסף קו עזר
+	Add Guide	הוספת קו עזר
 	Add Guide…	הוספת קו עזר…
 	Add keyframe	הוספת פריים מפתח
 	Add Marker	הוספת סמן
@@ -119,7 +119,7 @@
 	Add Range Marker	הוספת סמן טווח
 	Add Range Marker to In and Out	הוספת סמן טווח לנקודות הכניסה והיציאה
 	Add to Favorites	הוספה למועדפים
-	Add to favorites	הוסף למועדפים
+	Add to favorites	הוספה למועדפים
 	Add Track	הוספת רצועה
 	Add Tracks	הוספת ערוצים
 	Add tracks automatically when editing source clips onto the Timeline	הוספת ערוצים אוטומטית בעת עריכת קליפי מקור אל ציר הזמן
@@ -177,9 +177,9 @@
 	Alpha Blurriness	טשטוש אלפא
 	Alpha Channel	ערוץ אלפא
 	Alpha Glow	זוהר אלפא
-	Always Deinterlace	בטל שזירה תמיד
-	Always import embedded CEA-708 closed captions with wide aspect.	ייבא תמיד כתוביות סמויות מוטמעות מסוג CEA-708 ביחס רחב.
-	Always override audio tags	דרוס תמיד תגי שמע
+	Always Deinterlace	ביטול שזירה תמיד
+	Always import embedded CEA-708 closed captions with wide aspect.	ייבוא תמיד של כתוביות סמויות מוטמעות מסוג CEA-708 ביחס רחב.
+	Always override audio tags	דריסת תגי שמע תמיד
 	Ambience	אווירה
 	Ambience Intensity	עוצמת אווירה
 	Ambience Light Color	צבע אור אווירה
@@ -332,9 +332,9 @@
 	Automatic Click Remover	מסיר נקישות אוטומטי
 	Automatically delete cache files older than	מחיקה אוטומטית של קובצי מטמון הישנים מ-
 	Automatically delete oldest cache files when cache exceeds	מחיקה אוטומטית של קובצי המטמון הישנים ביותר כאשר המטמון חורג מ-
-	Automatically Hide Dependent Clips	הסתר אוטומטית קליפים תלויים
-	Automatically refresh growing files	רענן אוטומטית קבצים מתפתחים
-	Automatically resume playback for growing files in Source Monitor	חדש ניגון אוטומטית עבור קבצים מתפתחים במוניטור המקור
+	Automatically Hide Dependent Clips	הסתרה אוטומטית של קליפים תלויים
+	Automatically refresh growing files	רענון אוטומטי של קבצים מתפתחים
+	Automatically resume playback for growing files in Source Monitor	המשך ניגון אוטומטי עבור קבצים מתפתחים במוניטור המקור
 	Automatically Save Every	שמירה אוטומטית כל
 	Automatically save projects	שמירת פרויקטים אוטומטית
 	Automatically transcribe clips	תמלל קליפים אוטומטית
@@ -498,10 +498,10 @@
 	Camera Names	שמות מצלמות
 	Camera Shake	רעידת מצלמה
 	Camera {n} — {name}	מצלמה {n} — {name}
-	Cameras shown in the Multi-Camera view (uncheck to hide).	מצלמות המוצגות בתצוגה מרובת-מצלמות (בטל סימון להסתרה).
+	Cameras shown in the Multi-Camera view (uncheck to hide).	מצלמות המוצגות בתצוגה מרובת-מצלמות (יש לבטל סימון להסתרה).
 	Cancel	ביטול
-	Cancel Dynamic Trim	בטל קיצוץ דינמי
-	Cancel Queued Export	בטל ייצוא בתור
+	Cancel Dynamic Trim	ביטול קיצוץ דינמי
+	Cancel Queued Export	ביטול ייצוא בתור
 	Cancelled	בוטל
 	Cannot open {dir}: {e}	לא ניתן לפתוח את {dir}: {e}
 	Capitalisation	אותיות רישיות
@@ -560,7 +560,7 @@
 	Chapter	פרק
 	Chapter Marker	סמן פרק
 	Chebyshev	צ'בישב (Chebyshev)
-	Check for Updates…	בדוק עדכונים…
+	Check for Updates…	בדיקת עדכונים…
 	Checker Wipe	מחיקת משבצות
 	Checkerboard	לוח שחמט
 	Checking for updates…	בודק עדכונים…
@@ -585,23 +585,23 @@
 	Clear	ניקוי
 	Clear (Delete)	ניקוי (מחיקה)
 	Clear All	ניקוי הכול
-	Clear All Events	נקה את כל האירועים
-	Clear Audio Type	נקה סוג שמע
-	Clear Edit Point Selection	נקה בחירת נקודת עריכה
-	Clear Finished	נקה משימות שהסתיימו
-	Clear Finished Exports	נקה ייצואים שהסתיימו
-	Clear Guides	נקה קווים מנחים
-	Clear History	נקה היסטוריה
-	Clear In	נקה נקודת כניסה
-	Clear In and Out	נקה נקודות כניסה ויציאה
-	Clear Markers	נקה סמנים
-	Clear Muddiness	נקה עמימות צליל
-	Clear Out	נקה נקודת יציאה
-	Clear Poster Frame	נקה פריים מייצג
-	Clear Recent Directories	נקה תיקיות אחרונות
-	Clear Recent Files	נקה קבצים אחרונים
-	Clear Selected Marker	נקה סמן נבחר
-	Clear Transition	נקה מעבר
+	Clear All Events	ניקוי כל האירועים
+	Clear Audio Type	ניקוי סוג שמע
+	Clear Edit Point Selection	ניקוי בחירת נקודת עריכה
+	Clear Finished	ניקוי משימות שהסתיימו
+	Clear Finished Exports	ניקוי ייצואים שהסתיימו
+	Clear Guides	ניקוי קווים מנחים
+	Clear History	ניקוי היסטוריה
+	Clear In	ניקוי נקודת כניסה
+	Clear In and Out	ניקוי נקודות כניסה ויציאה
+	Clear Markers	ניקוי סמנים
+	Clear Muddiness	ניקוי עמימות צליל
+	Clear Out	ניקוי נקודת יציאה
+	Clear Poster Frame	ניקוי פריים מייצג
+	Clear Recent Directories	ניקוי תיקיות אחרונות
+	Clear Recent Files	ניקוי קבצים אחרונים
+	Clear Selected Marker	ניקוי סמן נבחר
+	Clear Transition	ניקוי מעבר
 	Cleared {n} shortcut(s) of {command}	נוקו {n} קיצורי דרך של {command}
 	Click a command's Shortcut cell and press keys to assign it; + adds another shortcut.	לחץ על תא קיצור הדרך של פקודה והקש על מקשים להקצאה; + מוסיף קיצור דרך נוסף.
 	Click a key on the keyboard to see its shortcuts	לחץ על מקש במקלדת כדי לראות את קיצורי הדרך שלו
@@ -611,8 +611,8 @@
 	Click to select, or click in empty space and drag to marquee select. Use Shift, Alt, and Ctrl for other options.	לחץ לבחירה, או לחץ בשטח ריק וגרור לבחירת תיבה. השתמש ב-Shift, Alt ו-Ctrl לאפשרויות נוספות.
 	Click to select, or click in empty space and drag to marquee select. Use Shift, Opt, and Cmd for other options.	לחץ לבחירה, או לחץ בשטח ריק וגרור לבחירת תיבה. השתמש ב-Shift, Opt ו-Cmd לאפשרויות נוספות.
 	Click to split a clip. Shift-click to split all tracks.	לחץ לפיצול קליפ. Shift+לחיצה לפיצול כל הערוצים.
-	Click to zoom in; Alt-click to zoom out.	לחץ להתקרבות; Alt+לחיצה להתרחקות.
-	Click to zoom in; Opt-click to zoom out.	לחץ להתקרבות; Opt+לחיצה להתרחקות.
+	Click to zoom in; Alt-click to zoom out.	יש ללחוץ להתקרבות; Alt+לחיצה להתרחקות.
+	Click to zoom in; Opt-click to zoom out.	יש ללחוץ להתקרבות; Opt+לחיצה להתרחקות.
 	Client	לקוח
 	Clip	קליפ
 	Clip Channel Format:	תבנית ערוצי קליפ:
@@ -640,15 +640,15 @@
 	Clockwise	עם כיוון השעון
 	Clone	שכפול
 	Close	סגירה
-	Close All	סגור הכול
-	Close All Other Projects	סגור את כל הפרויקטים האחרים
-	Close All Projects	סגור את כל הפרויקטים
-	Close Bin	סגור סל
-	Close Gap	סגור מרווח
-	Close Other Timeline Panels	סגור חלוניות ציר זמן אחרות
-	Close Panel	סגור פאנל
-	Close Project	סגור פרויקט
-	Close Sequence	סגור רצף
+	Close All	סגירת הכול
+	Close All Other Projects	סגירת כל הפרויקטים האחרים
+	Close All Projects	סגירת כל הפרויקטים
+	Close Bin	סגירת סל
+	Close Gap	סגירת מרווח
+	Close Other Timeline Panels	סגירת חלוניות ציר זמן אחרות
+	Close Panel	סגירת פאנל
+	Close Project	סגירת פרויקט
+	Close Sequence	סגירת רצף
 	Closed Captions	כתוביות סמויות
 	Codec:	מקודד:
 	Codec: {codec}	מקודד: {codec}
@@ -741,7 +741,7 @@
 	Cool Blue	כחול קריר
 	Cool, desaturated and punchy	קריר, מופחת רוויה וחד
 	Copy	העתקה
-	Copy and Create Proxies	העתק וצור קובצי פרוקסי
+	Copy and Create Proxies	העתקה ויצירת קובצי פרוקסי
 	Copy Paste Includes Sequence Markers	העתקה והדבקה כוללות סמני רצף
 	Copyright	זכויות יוצרים
 	Core Width	רוחב ליבה
@@ -880,10 +880,10 @@
 	Delete files older than	מחיקת קבצים הישנים מ-
 	Delete Graphic Layer	מחיקת שכבה גרפית
 	Delete Guide Template	מחיקת תבנית קווי עזר
-	Delete Layer	מחק שכבה
+	Delete Layer	מחיקת שכבה
 	Delete Marker	מחיקת סמן
 	Delete Markers	מחיקת סמנים
-	Delete Mask	מחק מסכה
+	Delete Mask	מחיקת מסכה
 	Delete Media Cache Files	מחיקת קובצי מטמון מדיה
 	Delete oldest files when the cache exceeds	מחיקת הקבצים הישנים ביותר כאשר המטמון חורג מ-
 	Delete Preset	מחיקת הגדרה קבועה מראש
@@ -902,7 +902,7 @@
 	Delete Video Tracks	מחיקת ערוצי וידאו
 	Deleted preset “{active}”	נמחקה ההגדרה הקבועה מראש “{active}”
 	Deleted {n} file(s), {size}.	נמחקו {n} קבצים, {size}.
-	Delete…	מחק…
+	Delete…	מחיקה…
 	Demo Footage	חומר גלם להדגמה
 	Demo footage	חומר גלם להדגמה
 	Demo Project	פרויקט הדגמה
@@ -915,8 +915,8 @@
 	Descending	בסדר יורד
 	Description	תיאור
 	Description:	תיאור:
-	Deselect All	בטל בחירת הכול
-	Deselect All Project Items	בטל בחירת כל פריטי הפרויקט
+	Deselect All	ביטול בחירת הכול
+	Deselect All Project Items	ביטול בחירת כל פריטי הפרויקט
 	Destination	יעד
 	Destination Path	נתיב יעד
 	Destination:	יעד:
@@ -944,9 +944,9 @@
 	DirectX 12 only	DirectX 12 בלבד
 	Disable video output when in the background	השבת פלט וידאו כאשר היישום ברקע
 	Disabled clips	קליפים מושבתים
-	Discard	התעלמות
-	Discard take	בטל טייק
-	Discard Unsaved Changes	בטל שינויים שלא נשמרו
+	Discard	ביטול
+	Discard take	ביטול טייק
+	Discard Unsaved Changes	ביטול שינויים שלא נשמרו
 	Disk space: original {original} · resulting {result} ({n} files)	מקום בדיסק: מקורי {original} · סופי {result} ({n} קבצים)
 	Disk space: —	מקום בדיסק: —
 	Disperse	פיזור
@@ -982,7 +982,7 @@
 	Dot Color	צבע נקודה
 	Double-click	לחיצה כפולה
 	Double-click a sequence in the Project panel to open it here.	לחץ לחיצה כפולה על רצף בחלונית הפרויקט כדי לפתוח אותו כאן.
-	Download Speech Model	הורד מודל דיבור
+	Download Speech Model	הורדת מודל דיבור
 	DPX	DPX
 	DPX Sequence	רצף DPX
 	Draft decoding at reduced playback resolution (H.264: faster, some frames less filtered)	פענוח טיוטה ברזולוציית ניגון מופחתת (H.264: מהיר יותר, חלק מהפריימים מסוננים פחות)
@@ -1041,25 +1041,25 @@
 	Edge Type	סוג קצה
 	Edge Width	רוחב קצה
 	Edit	עריכה
-	Edit Cameras	ערוך מצלמות
-	Edit Cameras…	ערוך מצלמות…
-	Edit Caption Text	ערוך טקסט כתובית
+	Edit Cameras	עריכת מצלמות
+	Edit Cameras…	עריכת מצלמות…
+	Edit Caption Text	עריכת טקסט כתובית
 	Edit color	עריכת צבע
-	Edit Columns	ערוך עמודות
-	Edit Columns…	ערוך עמודות…
+	Edit Columns	עריכת עמודות
+	Edit Columns…	עריכת עמודות…
 	Edit Custom Color	עריכת צבע מותאם אישית
 	Edit Marker	עריכת סמן
 	Edit Markers	עריכת סמנים
 	Edit Marker…	עריכת סמן…
-	Edit Narration	ערוך קריינות
-	Edit Offline File	ערוך קובץ לא מקוון
-	Edit Offline…	ערוך קובץ לא מקוון…
+	Edit Narration	עריכת קריינות
+	Edit Offline File	עריכת קובץ לא מקוון
+	Edit Offline…	עריכת קובץ לא מקוון…
 	Edit Original	עריכת המקור
-	Edit Project Notes	ערוך הערות פרויקט
-	Edit Subclip	ערוך תת-קליפ
-	Edit Subclip…	ערוך תת-קליפ…
-	Edit Workspaces	ערוך סביבות עבודה
-	Edit Workspaces…	ערוך סביבות עבודה…
+	Edit Project Notes	עריכת הערות פרויקט
+	Edit Subclip	עריכת תת-קליפ
+	Edit Subclip…	עריכת תת-קליפ…
+	Edit Workspaces	עריכת סביבות עבודה
+	Edit Workspaces…	עריכת סביבות עבודה…
 	Editable properties:	מאפיינים הניתנים לעריכה:
 	Editing	עריכה
 	Editing Mode:	מצב עריכה:
@@ -1183,7 +1183,7 @@
 	Favorites	מועדפים
 	Favorites only	מועדפים בלבד
 	FCPXML…	FCPXML…
-	Feather	הכהיה (Feather)
+	Feather	ריכוך קצוות
 	Feedback	משוב (Feedback)
 	Feedback 1	משוב 1
 	Feedback 2	משוב 2
@@ -1492,10 +1492,10 @@
 	Hex	הקס
 	Hex color	צבע הקס
 	Hexagon	משושה
-	Hide All Caption Tracks	הסתר את כל ערוצי הכתוביות
-	Hide Back Face	הסתר פאה אחורית
-	Hide FilmCraft	הסתר את FilmCraft
-	Hide Others	הסתר אחרים
+	Hide All Caption Tracks	הסתרת כל ערוצי הכתוביות
+	Hide Back Face	הסתרת פאה אחורית
+	Hide FilmCraft	הסתרת FilmCraft
+	Hide Others	הסתרת אחרים
 	High	גבוה
 	High 10	High 10
 	High contrast with held highlights and deep shadows	ניגודיות גבוהה עם שמירה על אזורים בהירים וצללים עמוקים
@@ -1674,7 +1674,7 @@
 	Kaleidoscope	קליידוסקופ
 	Keep a recovery copy of unsaved changes	שמירת עותק שחזור של שינויים שלא נשמרו
 	Keep Existing Settings	שמירה על ההגדרות הקיימות
-	Keep:	שמור:
+	Keep:	שמירה:
 	Kerning	ריווח תווים (Kerning)
 	Key	מפתח
 	Key Color	צבע מפתח
@@ -2254,30 +2254,30 @@
 	Opacity 0 → 100 % over the first second	אטימות 0 → 100% במהלך השנייה הראשונה
 	Opacity 100 → 0 % over the last second	אטימות 100 → 0% במהלך השנייה האחרונה
 	Open	פתיחה
-	Open a sequence to export	פתח רצף לייצוא
+	Open a sequence to export	יש לפתוח רצף לייצוא
 	Open a sequence to search its graphics	פתח רצף כדי לחפש בגרפיקה שלו
 	Open a sequence to see its transcript	פתח רצף כדי לראות את התמלול שלו
 	Open a sequence to work with captions	פתח רצף כדי לעבוד עם כתוביות
 	Open Air	אוויר פתוח
-	Open Bin	פתח סל
-	Open Demo Project	פתח פרויקט הדגמה
-	Open in New Tab	פתח בכרטיסייה חדשה
-	Open in New Window	פתח בחלון חדש
-	Open in new window	פתח בחלון חדש
-	Open in Place	פתח במקום
-	Open in place	פתח במקום
-	Open In Source Monitor	פתח במוניטור המקור
-	Open in Source Monitor	פתח במוניטור המקור
-	Open in Timeline	פתח בציר הזמן
-	Open Ingest Settings	פתח הגדרות קליטת מדיה
+	Open Bin	פתיחת סל
+	Open Demo Project	פתיחת פרויקט הדגמה
+	Open in New Tab	פתיחה בכרטיסייה חדשה
+	Open in New Window	פתיחה בחלון חדש
+	Open in new window	פתיחה בחלון חדש
+	Open in Place	פתיחה במקום
+	Open in place	פתיחה במקום
+	Open In Source Monitor	פתיחה במוניטור המקור
+	Open in Source Monitor	פתיחה במוניטור המקור
+	Open in Timeline	פתיחה בציר הזמן
+	Open Ingest Settings	פתיחת הגדרות קליטת מדיה
 	Open Link	פתיחת קישור
-	Open Most Recent	פתח את האחרון ביותר
-	Open new tab	פתח כרטיסייה חדשה
+	Open Most Recent	פתיחת האחרון ביותר
+	Open new tab	פתיחת כרטיסייה חדשה
 	Open Presets Folder	פתיחת תיקיית הערכות
-	Open Project…	פתח פרויקט…
-	Open Recent	פתח אחרונים
-	Open Search	פתח חיפוש
-	Open this address in your browser yourself:	פתח כתובת זו בדפדפן שלך:
+	Open Project…	פתיחת פרויקט…
+	Open Recent	פתיחת אחרונים
+	Open Search	פתיחת חיפוש
+	Open this address in your browser yourself:	יש לפתוח כתובת זו בדפדפן:
 	Opened {url}	נפתח {url}
 	OpenEXR	OpenEXR
 	OpenEXR Sequence	רצף OpenEXR
@@ -2342,9 +2342,9 @@
 	Parametric Equalizer	אקולייזר פרמטרי
 	Passband Ripple	אדווה בפס המעבר
 	Paste	הדבקה
-	Paste Attributes	הדבק תכונות
-	Paste Attributes…	הדבק תכונות…
-	Paste Insert	הדבק בהכנסה
+	Paste Attributes	הדבקת תכונות
+	Paste Attributes…	הדבקת תכונות…
+	Paste Insert	הדבקה בהוספה
 	Path	נתיב
 	Path Points	נקודות נתיב
 	Path: {path}	נתיב: {path}
@@ -2456,7 +2456,7 @@
 	Prefix	קידומת
 	Preroll	הרצה מוקדמת
 	Presence Lift	הדגשת נוכחות
-	Preserve Luminosity	שמור על בהירות אור
+	Preserve Luminosity	שמירה על בהירות אור
 	Preserve Scale	שמירה על קנה מידה
 	Preset	ערכה קבועה מראש
 	Preset library is up to date	ספריית הערכות מעודכנת
@@ -2566,9 +2566,9 @@
 	Recorded {n} multi-camera cut(s)	הוקלטו {n} חיתוכים מרובי-מצלמות
 	Recording voice-over…	מקליט קריינות…
 	Recover	שחזור
-	Recover Unsaved Changes	שחזר שינויים שלא נשמרו
+	Recover Unsaved Changes	שחזור שינויים שלא נשמרו
 	Recover unsaved changes from {when}?	האם לשחזר שינויים שלא נשמרו מתוך {when}?
-	Recover Unsaved Changes…	שחזר שינויים שלא נשמרו…
+	Recover Unsaved Changes…	שחזור שינויים שלא נשמרו…
 	Recovery copy: {dir}	עותק שחזור: {dir}
 	Rectangle	מלבן
 	Rectangle Tool	כלי מלבן
@@ -2603,10 +2603,10 @@
 	Reframe Offset	היסט מיסגור מחדש
 	Reframe Zoom	זום מיסגור מחדש
 	Refresh	רענון
-	Refresh Changed Media	רענן מדיה שהשתנתה
-	Refresh growing Files Every	רענן קבצים מתפתחים כל
-	Refresh Project	רענן פרויקט
-	Refresh Sort Order	רענן סדר מיון
+	Refresh Changed Media	רענון מדיה שהשתנתה
+	Refresh growing Files Every	רענון קבצים מתפתחים כל
+	Refresh Project	רענון פרויקט
+	Refresh Sort Order	רענון סדר מיון
 	Rel	שחרור
 	Relaxed	מרווח
 	Release	שחרור (Release)
@@ -2630,7 +2630,7 @@
 	Remove filler words	הסרת מילות מילוי
 	Remove Fringe	הסרת שולי צבע
 	Remove from Favorites	הסרה מהמועדפים
-	Remove from favorites	הסר מהמועדפים
+	Remove from favorites	הסרה מהמועדפים
 	Remove keyframe	הסרת פריים מפתח
 	Remove Media Cache Files	הסרת קובצי מטמון מדיה
 	Remove Pauses	הסרת הפסקות
@@ -2654,12 +2654,12 @@
 	Repair	תיקון
 	Repeat Edge Pixels	חזור על פיקסלי קצה
 	Replace	החלפה
-	Replace Color	החלף צבע
+	Replace Color	החלפת צבע
 	Replace File	החלפת קובץ
-	Replace Fonts in Projects	החלף גופנים בפרויקטים
-	Replace Fonts in Projects…	החלף גופנים בפרויקטים…
-	Replace With Clip	החלף בקליפ
-	Replace With Clip From Source Monitor	החלף בקליפ ממוניטור המקור
+	Replace Fonts in Projects	החלפת גופנים בפרויקטים
+	Replace Fonts in Projects…	החלפת גופנים בפרויקטים…
+	Replace With Clip	החלפה בקליפ
+	Replace With Clip From Source Monitor	החלפה בקליפ ממוניטור המקור
 	Replace:	החלפה:
 	Replaced {n} font uses	הוחלפו {n} מופעי גופן
 	Replicate	שכפול תבנית
@@ -2678,24 +2678,24 @@
 	Responsive Design - Position	עיצוב רספונסיבי - מיקום
 	Responsive Design - Time	עיצוב רספונסיבי - זמן
 	Responsive Design – Time remaps the graphic's layer keyframes; clip effects like Opacity and Motion keep media time	עיצוב רספונסיבי – זמן ממפה מחדש את מפתחות ההנפשה של שכבות הגרפיקה; אפקטים של קליפ כגון אטימות ותנועה שומרים על זמן המדיה
-	Restore	שחזר
-	Restore Arrangement	שחזר סידור
-	Restore Captions from Source Clip	שחזר כתוביות מקליפ המקור
-	Restore Frame	שחזר מסגרת
+	Restore	שחזור
+	Restore Arrangement	שחזור סידור
+	Restore Captions from Source Clip	שחזור כתוביות מקליפ המקור
+	Restore Frame	שחזור מסגרת
 	Restore open sequences when opening projects	שחזר רצפים פתוחים בעת פתיחת פרויקטים
-	Restore Original	שחזר מקור
-	Restore View Preset	שחזר הגדרת תצוגה קבועה מראש
-	Restore Workspace	שחזר סביבת עבודה
+	Restore Original	שחזור מקור
+	Restore View Preset	שחזור הגדרת תצוגה קבועה מראש
+	Restore Workspace	שחזור סביבת עבודה
 	Restrict Trims To Subclip Boundaries	הגבל קיצוצים לגבולות תת-הקליפ
 	Result	תוצאה
 	Resulting Project	פרויקט סופי
 	Retro	רטרו
-	Reveal in Finder	הצג ב-Finder
+	Reveal in Finder	הצגה ב-Finder
 	Reveal in Project	חשוף בפרויקט
 	Reveal Log Files…	חשוף קובצי יומן…
 	Reveal Nested Sequence	חשוף רצף מקונן
 	Reveal Original Image	חשוף תמונה מקורית
-	Reveal Project in Finder…	הצג פרויקט ב-Finder…
+	Reveal Project in Finder…	הצגת פרויקט ב-Finder…
 	Reveal Sequence in Project	חשוף רצף בפרויקט
 	Reverb	הדהוד (Reverb)
 	Reverb Amount	כמות הדהוד
@@ -2705,7 +2705,7 @@
 	Reverse Speed	הפוך מהירות
 	Reverse the order	היפוך הסדר
 	Revert	חזור למצב השמור
-	Revert Remix	בטל רמיקס
+	Revert Remix	ביטול רמיקס
 	Revert to the preset's colors and names	חזור לצבעים ולשמות של ההגדרה הקבועה מראש
 	Review	סקירה
 	RGB	RGB
@@ -2763,7 +2763,7 @@
 	Saturation Min	רוויה מזערית
 	Save	שמירה
 	Save .cfa and .pek media cache files next to original media files when possible	שמירת קובצי מטמון מדיה מסוג .cfa ו-.pek לצד קובצי המדיה המקוריים כשניתן
-	Save a Copy…	שמור עותק…
+	Save a Copy…	שמירת עותק…
 	Save All	שמירת הכול
 	Save Arrangement	שמירת סידור
 	Save Arrangement…	שמירת סידור…
@@ -2771,7 +2771,7 @@
 	Save as New Workspace…	שמירה כסביבת עבודה חדשה…
 	Save as Template	שמירה כתבנית
 	Save as Template…	שמירה כתבנית…
-	Save As…	שמור בשם…
+	Save As…	שמירה בשם…
 	Save Changes to this Workspace	שמירת שינויים בסביבת עבודה זו
 	Save changes to “{project_name}” before closing?	האם לשמור את השינויים ב-“{project_name}” לפני הסגירה?
 	Save color	שמירת צבע
@@ -2781,7 +2781,7 @@
 	Save Guides as Template…	שמירת קווי עזר כתבנית…
 	Save Preset	שמירת הגדרה קבועה מראש
 	Save preset as:	שמירת הגדרה קבועה מראש בשם:
-	Save Preset…	שמור ערכה קבועה מראש…
+	Save Preset…	שמירת ערכה קבועה מראש…
 	Save Project	שמירת פרויקט
 	Saved as a FilmCraft graphics template (.fcgt) in your templates folder.	נשמר כתבנית גרפיקה של FilmCraft (.fcgt) בתיקיית התבניות שלך.
 	Saved preset “{name}”	נשמרה הגדרה קבועה מראש “{name}”
@@ -2833,47 +2833,47 @@
 	Segments	מקטעים
 	Segments:	מקטעים:
 	Select	בחירה
-	Select a clip to grade	בחר קליפ לדירוג צבע
+	Select a clip to grade	יש לבחור קליפ לדירוג צבע
 	Select a clip to see its properties	בחר קליפ כדי לראות את המאפיינים שלו
 	Select a clip to view its metadata.	בחר קליפ כדי להציג את המטא-נתונים שלו.
 	Select a graphic clip, or use the Type tool (T) on the Program monitor	בחר קליפ גרפי, או השתמש בכלי הטקסט (T) במוניטור התוכנית
 	Select a layer to edit its properties.	בחר שכבה כדי לערוך את המאפיינים שלה.
 	Select All	בחירת הכול
 	Select all	בחירת הכול
-	Select All Matching	בחר את כל התואמים
-	Select All Project Items	בחר את כל פריטי הפרויקט
+	Select All Matching	בחירת כל התואמים
+	Select All Project Items	בחירת כל פריטי הפרויקט
 	Select all visible markers	בחירת כל הסמנים הגלויים
-	Select an item to preview it	בחר פריט לתצוגה מקדימה
+	Select an item to preview it	יש לבחור פריט לתצוגה מקדימה
 	Select audio clips to edit them here	בחר קליפי שמע כדי לערוך אותם כאן
 	Select audio clips, then click a preset to apply it.	בחר קליפי שמע, ולאחר מכן לחץ על הגדרה קבועה מראש להחלתה.
-	Select Camera 1	בחר מצלמה 1
-	Select Camera 2	בחר מצלמה 2
-	Select Camera 3	בחר מצלמה 3
-	Select Camera 4	בחר מצלמה 4
-	Select Camera 5	בחר מצלמה 5
-	Select Camera 6	בחר מצלמה 6
-	Select Camera 7	בחר מצלמה 7
-	Select Camera 8	בחר מצלמה 8
-	Select Camera 9	בחר מצלמה 9
-	Select Clip at Playhead	בחר קליפ במיקום סמן הניגון
-	Select Find Box	בחר תיבת חיפוש
-	Select items to clear	בחר פריטים לניקוי
-	Select Label Group	בחר קבוצת תווית
-	Select Next Clip	בחר קליפ הבא
-	Select Next Graphic	בחר גרפיקה הבאה
-	Select Next Layer	בחר שכבה הבאה
-	Select Next Panel	בחר חלונית הבאה
+	Select Camera 1	בחירת מצלמה 1
+	Select Camera 2	בחירת מצלמה 2
+	Select Camera 3	בחירת מצלמה 3
+	Select Camera 4	בחירת מצלמה 4
+	Select Camera 5	בחירת מצלמה 5
+	Select Camera 6	בחירת מצלמה 6
+	Select Camera 7	בחירת מצלמה 7
+	Select Camera 8	בחירת מצלמה 8
+	Select Camera 9	בחירת מצלמה 9
+	Select Clip at Playhead	בחירת קליפ במיקום סמן הניגון
+	Select Find Box	בחירת תיבת חיפוש
+	Select items to clear	יש לבחור פריטים לניקוי
+	Select Label Group	בחירת קבוצת תווית
+	Select Next Clip	בחירת קליפ הבא
+	Select Next Graphic	בחירת גרפיקה הבאה
+	Select Next Layer	בחירת שכבה הבאה
+	Select Next Panel	בחירת חלונית הבאה
 	Select one clip (or a linked clip) in the Timeline, or one item in the Project panel, to rename	בחר קליפ אחד (או קליפ מקושר) בציר הזמן, או פריט אחד בחלונית הפרויקט, כדי לשנות שם
-	Select Previous Clip	בחר קליפ קודם
-	Select Previous Graphic	בחר גרפיקה קודמת
-	Select Previous Layer	בחר שכבה קודמת
-	Select Previous Panel	בחר חלונית קודמת
-	Select to Next Line	בחר עד השורה הבאה
-	Select to Next Word	בחר עד המילה הבאה
-	Select to Previous Line	בחר עד השורה הקודמת
-	Select to Previous Word	בחר עד המילה הקודמת
-	Select to Segment End	בחר עד סוף המקטע
-	Select to Segment Start	בחר עד התחלת המקטע
+	Select Previous Clip	בחירת קליפ קודם
+	Select Previous Graphic	בחירת גרפיקה קודמת
+	Select Previous Layer	בחירת שכבה קודמת
+	Select Previous Panel	בחירת חלונית קודמת
+	Select to Next Line	בחירה עד השורה הבאה
+	Select to Next Word	בחירה עד המילה הבאה
+	Select to Previous Line	בחירה עד השורה הקודמת
+	Select to Previous Word	בחירה עד המילה הקודמת
+	Select to Segment End	בחירה עד סוף המקטע
+	Select to Segment Start	בחירה עד התחלת המקטע
 	Selected: {command}	נבחר: {command}
 	Selection as FilmCraft Project…	הבחירה כפרויקט FilmCraft…
 	Selection Follows Playhead	הבחירה עוקבת אחר סמן הניגון
@@ -2883,8 +2883,8 @@
 	Semi-tones	חצאי טונים
 	Send Backward	העברה אחורה
 	Send exports here with Send to Queue, then start the queue.	שלח ייצואים לכאן באמצעות 'שלח לתור', ולאחר מכן הפעל את התור.
-	Send to Back	שלח לרקע
-	Send to Queue	שלח לתור
+	Send to Back	העברה לרקע
+	Send to Queue	שליחה לתור
 	Send {n} Level	רמת שליחה {n}
 	Sensitivity	רגישות
 	Sensitivity:	רגישות:
@@ -2957,51 +2957,51 @@
 	Shot/Take:	שוט/טייק:
 	Show	הצגה
 	Show "Project:" and "Bin:" in Project panel tab	הצג "פרויקט:" ו-"סל:" בכרטיסיית חלונית הפרויקט
-	Show Active Caption Tracks Only	הצג ערוצי כתוביות פעילים בלבד
-	Show All	הצג הכול
-	Show All Caption Tracks	הצג את כל ערוצי הכתוביות
-	Show All Marker Colors	הצג את כל צבעי הסמנים
+	Show Active Caption Tracks Only	הצגת ערוצי כתוביות פעילים בלבד
+	Show All	הצגת הכול
+	Show All Caption Tracks	הצגת כל ערוצי הכתוביות
+	Show All Marker Colors	הצגת כל צבעי הסמנים
 	Show Audio Names	הצגת שמות שמע
-	Show Audio Waveform	הצג צורת גל שמע
+	Show Audio Waveform	הצגת צורת גל שמע
 	Show Clip Mismatch Warning dialog	הצג תיבת דו-שיח של אזהרת אי-התאמת קליפ
-	Show clip names	הצג שמות קליפים
-	Show Dot	הצג נקודה
+	Show clip names	הצגת שמות קליפים
+	Show Dot	הצגת נקודה
 	Show Duplicate Frame Markers	הצגת סמני פריימים כפולים
-	Show durations	הצג משכים
-	Show Event Indicator	הצג מחוון אירועים
-	Show finished jobs	הצג משימות שהסתיימו
-	Show Focus Area	הצג אזור מיקוד
-	Show graphs	הצג גרפים
-	Show Guides	הצג קווים מנחים
-	Show Home	הצג מסך בית
-	Show in the Preset menu	הצג בתפריט ההגדרות הקבועות מראש
-	Show Keyframes	הצג פריימי מפתח
-	Show Mask	הצג מסכה
+	Show durations	הצגת משכים
+	Show Event Indicator	הצגת מחוון אירועים
+	Show finished jobs	הצגת משימות שהסתיימו
+	Show Focus Area	הצגת אזור מיקוד
+	Show graphs	הצגת גרפים
+	Show Guides	הצגת קווים מנחים
+	Show Home	הצגת מסך בית
+	Show in the Preset menu	הצגה בתפריט ההגדרות הקבועות מראש
+	Show Keyframes	הצגת פריימי מפתח
+	Show Mask	הצגת מסכה
 	Show Mask Tracker Preview	הצג תצוגה מקדימה של עוקב המסכה
-	Show Multi-Camera Preview Monitor	הצג מוניטור תצוגה מקדימה מרובה-מצלמות
-	Show Next Screen	הצג מסך הבא
-	Show Only Noise	הצג רעש בלבד
-	Show Open Dialog	הצג תיבת דו-שיח לפתיחה
+	Show Multi-Camera Preview Monitor	הצגת מוניטור תצוגה מקדימה מרובה-מצלמות
+	Show Next Screen	הצגת מסך הבא
+	Show Only Noise	הצגת רעש בלבד
+	Show Open Dialog	הצגת תיבת דו-שיח לפתיחה
 	Show or hide {color} markers	הצג או הסתר סמנים בצבע {color}
-	Show Previous Screen	הצג מסך קודם
-	Show Program Transcript	הצג תמלול תוכנית
+	Show Previous Screen	הצגת מסך קודם
+	Show Program Transcript	הצגת תמלול תוכנית
 	Show Project Load Error Dialog	הצג תיבת דו-שיח של שגיאת טעינת פרויקט
-	Show Rich Tool Tips	הצג תיאורי כלים עשירים
-	Show Role	הצג תפקיד
-	Show Rulers	הצג סרגלים
+	Show Rich Tool Tips	הצגת תיאורי כלים עשירים
+	Show Role	הצגת תפקיד
+	Show Rulers	הצגת סרגלים
 	Show system compatibility issues at startup	הצג בעיות תאימות מערכת בעת ההפעלה
 	Show the presets folder	הצג את תיקיית ההגדרות הקבועות מראש
-	Show Through Edits	הצג חיתוכים רציפים
-	Show Tool Tips	הצג תיאורי כלים (Tooltips)
-	Show Transport Controls	הצג פקדי ניגון
+	Show Through Edits	הצגת חיתוכים רציפים
+	Show Tool Tips	הצגת תיאורי כלים (Tooltips)
+	Show Transport Controls	הצגת פקדי ניגון
 	Show Video Names	הצגת שמות וידאו
-	Show Video Thumbnails	הצג תמונות ממוזערות של וידאו
+	Show Video Thumbnails	הצגת תמונות ממוזערות של וידאו
 	Show Workspace Reset Warning dialog on double click	הצג תיבת דו-שיח של אזהרת איפוס סביבת עבודה בלחיצה כפולה
-	Show {n}	הצג {n}
+	Show {n}	הצגת {n}
 	Show/Hide Effects and Sends	הצג/הסתר אפקטים ושליחות
 	Show/Hide Tracks	הצג/הסתר ערוצים
 	Show/Hide Tracks…	הצג/הסתר ערוצים…
-	Show:	הצג:
+	Show:	הצגה:
 	Shows a report on this computer.	מציג דוח על מחשב זה.
 	Shows the version, community links and credits in a FilmCraft window.	מציג את הגרסה, קישורי הקהילה והקרדיטים בחלון של FilmCraft.
 	Shrink	כיווץ
@@ -3081,7 +3081,7 @@
 	Solo safe	מוגן מסולו
 	Something went wrong while drawing the window. Your project is still open; save it to be safe.	משהו השתבש בעת ציור החלון. הפרויקט שלך עדיין פתוח; מומלץ לשמור אותו ליתר ביטחון.
 	Sort	מיון
-	Sort Icons	מיין סמלים
+	Sort Icons	מיון סמלים
 	Sort Order	סדר מיון
 	Source	מקור
 	Source channels the selected audio clips play:	ערוצי מקור שקליפי השמע הנבחרים מנגנים:
@@ -3234,9 +3234,9 @@
 	Surface Gloss	ברק משטח
 	Surface Material	חומר משטח
 	Surround Reverb	הדהוד היקפי (Surround)
-	Swap	החלף
-	Swap Channels	החלף ערוצים
-	Switch Audio	החלף שמע
+	Swap	החלפה
+	Swap Channels	החלפת ערוצים
+	Switch Audio	החלפת שמע
 	Swivel	סיבוב אופקי (Swivel)
 	Sync Voice-over Capture	סנכרן לכידת קריינות
 	Sync with system	סנכרן עם המערכת
@@ -3338,37 +3338,37 @@
 	Titles	כותרות
 	To	אל
 	To {name}	אל {name}
-	Toggle All Audio Targets	החלף מצב כל יעדי השמע
-	Toggle All Source Audio	החלף מצב כל שמע המקור
-	Toggle All Source Video	החלף מצב כל וידאו המקור
-	Toggle All Video Targets	החלף מצב כל יעדי הווידאו
+	Toggle All Audio Targets	החלפת מצב כל יעדי השמע
+	Toggle All Source Audio	החלפת מצב כל שמע המקור
+	Toggle All Source Video	החלפת מצב כל וידאו המקור
+	Toggle All Video Targets	החלפת מצב כל יעדי הווידאו
 	Toggle animation	הפעל/כבה הנפשה
 	Toggle Audio During Scrubbing	הפעל/כבה שמע בעת גרירת סמן הניגון
 	Toggle Color Grading Section	הצגה/הסתרה של מקטע דירוג צבע
-	Toggle Full Screen	החלף מצב מסך מלא
+	Toggle Full Screen	החלפת מצב מסך מלא
 	Toggle Mute for All Targeted Audio Tracks	החלף מצב השתקה עבור כל ערוצי השמע המיועדים
 	Toggle Proxies	הפעל/כבה קובצי פרוקסי
 	Toggle Solo for All Targeted Audio Tracks	החלף מצב סולו עבור כל ערוצי השמע המיועדים
 	Toggle Source/Program Monitor Focus	החלף מיקוד בין מוניטור המקור למוניטור התוכנית
-	Toggle Target Audio 1	החלף מצב יעד שמע 1
-	Toggle Target Audio 2	החלף מצב יעד שמע 2
-	Toggle Target Audio 3	החלף מצב יעד שמע 3
-	Toggle Target Audio 4	החלף מצב יעד שמע 4
-	Toggle Target Audio 5	החלף מצב יעד שמע 5
-	Toggle Target Audio 6	החלף מצב יעד שמע 6
-	Toggle Target Audio 7	החלף מצב יעד שמע 7
-	Toggle Target Audio 8	החלף מצב יעד שמע 8
-	Toggle Target Video 1	החלף מצב יעד וידאו 1
-	Toggle Target Video 2	החלף מצב יעד וידאו 2
-	Toggle Target Video 3	החלף מצב יעד וידאו 3
-	Toggle Target Video 4	החלף מצב יעד וידאו 4
-	Toggle Target Video 5	החלף מצב יעד וידאו 5
-	Toggle Target Video 6	החלף מצב יעד וידאו 6
-	Toggle Target Video 7	החלף מצב יעד וידאו 7
-	Toggle Target Video 8	החלף מצב יעד וידאו 8
+	Toggle Target Audio 1	החלפת מצב יעד שמע 1
+	Toggle Target Audio 2	החלפת מצב יעד שמע 2
+	Toggle Target Audio 3	החלפת מצב יעד שמע 3
+	Toggle Target Audio 4	החלפת מצב יעד שמע 4
+	Toggle Target Audio 5	החלפת מצב יעד שמע 5
+	Toggle Target Audio 6	החלפת מצב יעד שמע 6
+	Toggle Target Audio 7	החלפת מצב יעד שמע 7
+	Toggle Target Audio 8	החלפת מצב יעד שמע 8
+	Toggle Target Video 1	החלפת מצב יעד וידאו 1
+	Toggle Target Video 2	החלפת מצב יעד וידאו 2
+	Toggle Target Video 3	החלפת מצב יעד וידאו 3
+	Toggle Target Video 4	החלפת מצב יעד וידאו 4
+	Toggle Target Video 5	החלפת מצב יעד וידאו 5
+	Toggle Target Video 6	החלפת מצב יעד וידאו 6
+	Toggle Target Video 7	החלפת מצב יעד וידאו 7
+	Toggle Target Video 8	החלפת מצב יעד וידאו 8
 	Toggle Track Output for All Targeted Video Tracks	החלף מצב פלט ערוץ עבור כל ערוצי הווידאו המיועדים
-	Toggle Trim Type	החלף סוג קיצוץ
-	Toggle View	החלף תצוגה
+	Toggle Trim Type	החלפת סוג קיצוץ
+	Toggle View	החלפת תצוגה
 	Tolerance	סבילות (Tolerance)
 	Tone	צליל (Tone)
 	Tools	כלים
@@ -3469,8 +3469,8 @@
 	Unrendered: render to play back in real time	לא מרונדר: רנדר לניגון בזמן אמת
 	Unrendered: should play back in real time	לא מרונדר: אמור להתנגן בזמן אמת
 	Unsharp Mask	מסכת חידוד
-	Unstack	בטל הערמה
-	Unstack Clips	בטל הערמת קליפים
+	Unstack	ביטול הערמה
+	Unstack Clips	ביטול הערמת קליפים
 	Untagged	ללא תיוג
 	Untitled	ללא שם
 	Untitled Workspace	סביבת עבודה ללא שם
@@ -3574,7 +3574,7 @@
 	Vignette	החשכת פינות (Vignette)
 	Vimeo 1080p Full HD	Vimeo 1080p Full HD
 	Vimeo 2160p 4K Ultra HD	Vimeo 2160p 4K Ultra HD
-	Violet	סגלגל
+	Violet	סגול
 	Vivid Light	אור חזק (Vivid)
 	Vocal Booth	תא הקלטת שירה
 	Vocal Enhancer	משפר שירה וקול
