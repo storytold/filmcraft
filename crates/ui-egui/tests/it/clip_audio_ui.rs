@@ -6,7 +6,7 @@
 
 use crate::support::{Drive, Launch, builder, demo_session, driver, save_shot, with_shots};
 use filmcraft_project::{ClipId, TrackItem};
-use serde_json::json;
+use serde_json::{Value, json};
 
 driver!(Driver);
 
