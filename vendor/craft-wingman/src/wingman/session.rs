@@ -394,7 +394,13 @@ impl Wingman {
                 return Ok(true);
             };
             let p = t.external.take().ok_or("The external tool request changed.")?;
-            self.append_result(t, &p.id, &p.label, receipt(r));
+            let data = r.unwrap_or_else(|error| {
+                // An unavailable receipt is not a refusal. A potentially repeated
+                // external side effect needs fresh consent for the rest of this turn.
+                t.approval = Approval::Ask;
+                super::uncertain_external(error)
+            });
+            self.append_result(t, &p.id, &p.label, receipt(Ok(data)));
         }
         if let Some(job) = &mut t.job {
             for _ in 0..64 {

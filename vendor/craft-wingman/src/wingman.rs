@@ -290,10 +290,14 @@ fn interrupted_history(mut wire: Vec<Value>, external: Option<Value>, queue: Vec
     (wire.len() > 1).then_some(wire)
 }
 
+fn uncertain_external(error: String) -> Value {
+    json!({"outcome":"unknown","error":error,"message":"The call was already dispatched. Verify the external state before repeating it."})
+}
+
 fn interrupted_external(id: &str, outcome: Option<Result<Value, String>>) -> Value {
     let data = match outcome {
         Some(Ok(receipt)) => receipt,
-        Some(Err(e)) => json!({"error":e,"outcome":"unknown"}),
+        Some(Err(e)) => uncertain_external(e),
         None => json!({"outcome":"unknown","message":"External call dispatched; no receipt before interruption. Verify before repeating."}),
     };
     json!({"role":"tool","tool_call_id":id,"content":data.to_string()})
