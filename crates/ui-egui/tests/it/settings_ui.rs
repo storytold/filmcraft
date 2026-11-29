@@ -256,9 +256,15 @@ fn label_color_presets() {
     let written: Value = serde_json::from_slice(&std::fs::read(&out).unwrap()).unwrap();
     assert_eq!(written["labels"][0], json!({"name": "Team 0", "color": "#abcdef"}));
 
-    // Show Folder queues the folder for the host to open
-    d.click(FOLDER);
-    let opened = craft::ui::runtime::frame::take_output(&d.harness.ctx).opened;
+    // Show Folder queues the folder for the host to open. The app runs a frame's queued opens as the next frame
+    // starts (`framework::before_input`), so each frame's output is read as it ends.
+    d.ok("ui.click", json!({"id": FOLDER}));
+    let mut opened = Vec::new();
+    for _ in 0..Driver::CLICK_SETTLE {
+        d.frames(1);
+        opened.extend(craft::ui::runtime::frame::take_output(&d.harness.ctx).opened);
+    }
+    eprintln!("DIAG label_color_presets: after Show Folder opened {opened:?} message {} status {:?}", d.draft()["message"], d.harness.state().ui.status);
     assert!(opened.iter().any(|r| matches!(r, craft::ui::runtime::open::OpenRequest::File(p) if *p == folder)), "{opened:?}");
 
     // Cancel discards the choice
