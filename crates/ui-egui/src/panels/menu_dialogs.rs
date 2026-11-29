@@ -68,7 +68,7 @@ fn meta(command: &str) -> Option<(&'static str, &'static str, &'static str)> {
         "sequence.normalizeMixTrack" => (tl!("Normalize Mix Track"), "normalizeMix", tl!("OK")),
         "sequence.simplify" => (tl!("Simplify Sequence"), "simplify", tl!("Simplify")),
         "sequence.transcribe" => (tl!("Transcribe Sequence"), "transcribe", tl!("Transcribe")),
-        "audio.removeSilence" => ("Remove Silence", "removeSilence", "Apply Cuts"),
+        "audio.removeSilence" => (tl!("Remove Silence"), "removeSilence", tl!("Apply Cuts")),
         "file.saveAsTemplate" => (tl!("Save as Template"), "saveTemplate", tl!("Save")),
         "markers.addFlashCue" => (tl!("Flash Cue Marker"), "flashCue", tl!("OK")),
         "help.systemCompatibilityReport" => (tl!("System Compatibility Report"), "systemReport", tl!("Close")),
@@ -522,21 +522,29 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
         let p = &mut d.params;
         match d.command.as_str() {
             "audio.removeSilence" => {
-                ui.label("Analyze audio pauses and ripple-delete matching video and audio ranges.");
-                number(ui, &mut elems, pre, p, "thresholdDb", "Silence threshold:", NumberOptions { range: -120.0..=0.0, suffix: " dBFS" });
-                number(ui, &mut elems, pre, p, "minSeconds", "Minimum pause:", NumberOptions { range: 0.0..=60.0, suffix: " s" });
-                number(ui, &mut elems, pre, p, "paddingSeconds", "Keep padding:", NumberOptions { range: 0.0..=10.0, suffix: " s" });
-                if ui.button("Preview cuts").clicked() {
+                let before = p.clone();
+                ui.label(tl!("Analyze audio pauses and ripple-delete matching video and audio ranges."));
+                ui.label(tl!("Supports one unmuted audio track; speed-changed and reversed clips are not supported."));
+                number(ui, &mut elems, pre, p, "thresholdDb", tl!("Silence threshold:"), NumberOptions { range: -120.0..=0.0, suffix: " dBFS" });
+                number(ui, &mut elems, pre, p, "minSeconds", tl!("Minimum pause:"), NumberOptions { range: 0.0..=60.0, suffix: " s" });
+                number(ui, &mut elems, pre, p, "paddingSeconds", tl!("Keep padding:"), NumberOptions { range: 0.0..=10.0, suffix: " s" });
+                if *p != before {
+                    d.info = Value::Null;
+                    d.error.clear();
+                }
+                let r = ui.button(tl!("Preview cuts"));
+                push(&mut elems, format!("{pre}.preview"), &r, "Preview cuts");
+                if r.clicked() {
                     action = Some("preview");
                 }
                 if let Some(result) = d.info.get("result") {
                     let count = result["removed"].as_u64().unwrap_or(0);
-                    ui.label(format!("{count} cuts, {:.2} seconds to remove", result["seconds"].as_f64().unwrap_or(0.0)));
+                    ui.label(tlf!("{count} cuts, {seconds} seconds to remove", count = count, seconds = format!("{:.2}", result["seconds"].as_f64().unwrap_or(0.0))));
                     if count == 0 {
-                        ui.label("No matching silence found. Try -30 dBFS or a shorter minimum pause.");
+                        ui.label(tl!("No matching silence found. Try reducing padding, increasing the threshold, or shortening the minimum pause."));
                     }
                 }
-                ui.label("Apply Cuts edits the timeline. Save a test copy first; Undo reverses the edit.");
+                ui.label(tl!("Apply Cuts edits the timeline. Save a test copy first; Undo reverses the edit."));
             }
             "edit.find" => {
                 radios(ui, &mut elems, pre, p, "scope", tl!("Find in:"), &[("project", tl!("Project")), ("timeline", tl!("Timeline"))]);
@@ -894,7 +902,8 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
                     action = Some("cancel");
                 }
             }
-            let r = ui.button(ok_text);
+            let can_apply = d.command != "audio.removeSilence" || d.info.get("result").and_then(|r| r.get("removed")).and_then(Value::as_u64).unwrap_or(0) > 0;
+            let r = ui.add_enabled(can_apply, egui::Button::new(ok_text));
             push(&mut elems, format!("{pre}.ok"), &r, ok_text);
             if r.clicked() {
                 action = Some(if info_only { "cancel" } else { "ok" });
@@ -924,6 +933,7 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
             return;
         }
         Some("preview") => {
+            d.info = Value::Null;
             let mut params = d.params.clone();
             params["preview"] = json!(true);
             match app.session.execute("audio.removeSilence", params) {
@@ -957,7 +967,7 @@ fn run(app: &mut FilmcraftApp, d: &ClipDialogDraft) -> Result<Option<String>, St
             params["preview"] = json!(false);
             let result = s.execute("audio.removeSilence", params).map_err(|e| e.to_string())?;
             app.ui.status =
-                format!("Removed {} silence ranges ({:.2} seconds)", result["removed"].as_u64().unwrap_or(0), result["seconds"].as_f64().unwrap_or(0.0));
+                tlf!("Removed {count} silence ranges ({seconds} seconds)", count = result["removed"].as_u64().unwrap_or(0), seconds = format!("{:.2}", result["seconds"].as_f64().unwrap_or(0.0)));
             Ok(None)
         }
         "edit.find" => {
