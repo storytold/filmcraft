@@ -863,6 +863,9 @@ fn apply_events(app: &mut FilmcraftApp, ctx: &egui::Context, panel: Panel, width
 
 fn run(app: &mut FilmcraftApp, ctx: &egui::Context, actions: Actions) {
     for (cmd, p) in actions {
+        if std::thread::current().name().is_some_and(|n| n.ends_with("project_bin_events_reach_their_commands")) {
+            eprintln!("DIAG project_bin_events_reach_their_commands: bin action {cmd} {p}");
+        }
         if let Err(e) = crate::menus::invoke(app, ctx, &cmd, p) {
             app.ui.status = e;
         }
