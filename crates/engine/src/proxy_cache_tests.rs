@@ -60,7 +60,7 @@ fn missing_original_is_not_reopened_for_every_preview_request() {
     let (pool, media, mut files) = fixture();
     files.missing = true;
     let mut project = Project::default();
-    let item = project.add_item("generated", filmcraft_project::Label::Iris, filmcraft_project::ItemKind::Media(media), None);
+    let item = project.add_item("generated", filmcraft_project::Label::Iris, filmcraft_project::ItemKind::Media(Box::new(media)), None);
     pool.set_use_proxies(true);
     let first = pool.source_for(&project, item, &files).unwrap();
     let counts = (files.proxy_reads.load(Ordering::Relaxed), files.original_reads.load(Ordering::Relaxed));
