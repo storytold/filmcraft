@@ -463,9 +463,6 @@ impl<'a> SettingsModel<'a> {
             .events;
         let mut changed = false;
         for event in events {
-            if std::thread::current().name().is_some_and(|n| n.ends_with("label_color_presets")) {
-                eprintln!("DIAG label_color_presets: row event {event:?} pending pick {}", self.app.pending_pick());
-            }
             changed = true;
             match event {
                 NamedPresetEvent::Apply(name) => {
@@ -531,6 +528,10 @@ impl<'a> SettingsModel<'a> {
             }
             PresetFileRequest::RevealFolder { .. } => {
                 let Some(dir) = self.app.session.label_presets_dir() else { return };
+                if std::thread::current().name().is_some_and(|n| n.ends_with("label_color_presets")) {
+                    let measuring = craft::ui::runtime::measure::active(&self.ctx);
+                    eprintln!("DIAG label_color_presets: reveal folder {} measuring {measuring}", dir.display());
+                }
                 match std::fs::create_dir_all(&dir) {
                     Ok(()) => request_open(&self.ctx, OpenRequest::File(dir)),
                     Err(e) => self.draft.message = e.to_string(),
@@ -677,7 +678,6 @@ impl<'a> SettingsModel<'a> {
 
 /// A picked preset file imported into the presets folder and chosen in the draft.
 fn import_picked(app: &mut FilmcraftApp, picked: Picked) {
-    eprintln!("DIAG label_color_presets: import picked {picked:?} settings open {}", app.ui.settings.is_some());
     let Some(path) = picked.first_path() else { return };
     let imported = app.session.import_label_preset(&path);
     let Some(d) = app.ui.settings.as_mut() else { return };
