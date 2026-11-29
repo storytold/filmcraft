@@ -41,6 +41,18 @@ fn timeline_time_of(it: &TrackItem, m: Tick) -> Tick {
     it.start + Tick((offset.0 as f64 / it.speed.abs().max(1e-6)).round() as i64)
 }
 
+/// Where media time `m` sits across the clip's lane, 0 at its start and 1 at its end: the lane
+/// position of the keyframe's real timeline time, so a reversed clip draws it where a Shift
+/// scrub snaps to it. A forward clip keeps its direct media-to-lane mapping.
+fn lane_fraction(it: &TrackItem, m: Tick) -> f32 {
+    let dur = it.duration.0.max(1) as f64;
+    if it.reverse {
+        ((timeline_time_of(it, m) - it.start).0 as f64 / dur) as f32
+    } else {
+        ((m - it.source_in).0 as f64 / it.speed.abs().max(1e-6) / dur) as f32
+    }
+}
+
 // The press frame can include movement before the button went down. Start from the press
 // origin so that only gesture motion enters the preview, including same-frame movement.
 fn graph_drag_offset(ui: &egui::Ui, response: &egui::Response, previous: egui::Vec2) -> egui::Vec2 {
@@ -1459,7 +1471,10 @@ pub(crate) fn graph_rows(
     row_line(ui, velr, lane, &t);
     let speed = it.speed.abs().max(1e-6);
     let dur = it.duration.0.max(1) as f64;
-    let to_media = |f: f64| it.source_in + Tick((f * dur * speed) as i64);
+    // The media time shown at lane fraction `f`; a reversed clip runs backwards from its out point.
+    let to_media = |f: f64| {
+        if it.reverse { it.moving_source_time_at(it.start + Tick((f * dur) as i64)) } else { it.source_in + Tick((f * dur * speed) as i64) }
+    };
     let x_of = |f: f32| lane.min.x + f * lane.width();
     // samples: one row of curve values per sample (a point's NaN "auto" coordinate is skipped)
     let n = (lane.width() / 2.0).max(8.0) as usize;
@@ -1614,9 +1629,7 @@ fn draw_graph_keyframes(
     keys: &mut Interaction,
 ) {
     let t = app.tokens;
-    let speed = it.speed.abs().max(1e-6);
-    let dur = it.duration.0.max(1) as f64;
-    let to_f = |m: Tick| ((m - it.source_in).0 as f64 / speed / dur) as f32;
+    let to_f = |m: Tick| lane_fraction(it, m);
     let x_of = |f: f32| lane.min.x + f * lane.width();
     let y_of = |v: f64| area.max.y - ((v - lo) / (hi - lo)) as f32 * area.height();
     let v_of = |y: f32| lo + ((area.max.y - y) / area.height()) as f64 * (hi - lo);
@@ -2032,6 +2045,43 @@ mod graph_drag_tests {
         out.textures_delta.clear();
         let expected: Vec<Tick> = effect.params[d.param].keyframes.iter().map(|k| timeline_time_of(&it, k.time)).collect();
         assert_eq!(times, expected, "both graph keyframes are snap targets");
+    }
+
+    #[test]
+    fn a_reversed_clips_graph_keyframes_are_drawn_where_a_shift_scrub_snaps() {
+        let mut d = Driver::new();
+        let mut it = d.app.session.active_sequence().unwrap().find_item(d.clip).unwrap().1.clone();
+        it.reverse = true;
+        let index = it.effects.iter().position(|e| e.effect == "motion").unwrap();
+        let effect = it.effects[index].clone();
+        let pd = effect.def().unwrap().param(d.param).unwrap();
+        let lane = Rect::from_min_max(pos2(360.0, 8.0), pos2(760.0, 220.0));
+        let mut times = Vec::new();
+        let mut out = d.ctx.run_ui(egui::RawInput { time: Some(0.1), ..Default::default() }, |ui| {
+            let body = Rect::from_min_size(pos2(8.0, 8.0), vec2(320.0, 200.0));
+            let mut actions = Vec::new();
+            let mut keys = Interaction::begin(&mut d.app, ui, lane, d.clip.0);
+            graph_rows(&mut d.app, ui, body, d.clip, index, None, pd, &effect.params[d.param], &lane, &it, &mut actions, &mut keys);
+            times = keys.key_times().to_vec();
+        });
+        out.textures_delta.clear();
+        for (k, time) in effect.params[d.param].keyframes.iter().zip(&times) {
+            assert_eq!(*time, timeline_time_of(&it, k.time));
+            let id = format!("effectControls.scale.graph.keyframe.{}", k.time.0);
+            let [x, _, w, _] = d.app.auto.find(&id).expect("the keyframe is drawn").rect;
+            let snapped = lane.min.x + (*time - it.start).0 as f32 / it.duration.0 as f32 * lane.width();
+            assert!((x + w / 2.0 - snapped).abs() < 1.0, "drawn at {}, snaps at {snapped}", x + w / 2.0);
+        }
+    }
+
+    #[test]
+    fn a_forward_clips_graph_keyframes_keep_their_media_mapping() {
+        let mut d = Driver::new();
+        let it = d.app.session.active_sequence().unwrap().find_item(d.clip).unwrap().1.clone();
+        for k in &d.param().keyframes {
+            let direct = ((k.time - it.source_in).0 as f64 / it.speed.abs().max(1e-6) / it.duration.0.max(1) as f64) as f32;
+            assert_eq!(lane_fraction(&it, k.time), direct);
+        }
     }
 
     #[test]
