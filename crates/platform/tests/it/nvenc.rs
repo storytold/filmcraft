@@ -110,6 +110,7 @@ fn dropping_pictures_in_flight() {
     use std::process::Command;
     use std::time::{Duration, Instant};
 
+    let _one = crate::common::NVENC_SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     const CHILD: &str = "FILMCRAFT_TEST_NVENC_DROP";
     let cfg = config(256, 128);
     if let Some(input) = std::env::var_os(CHILD) {
@@ -180,12 +181,18 @@ fn dropping_pictures_in_flight() {
             "planar"
         }
     };
-    let mut child =
-        Command::new(std::env::current_exe().unwrap()).args(["--exact", "dropping_pictures_in_flight", "--nocapture"]).env(CHILD, input).spawn().unwrap();
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "nvenc::dropping_pictures_in_flight", "--nocapture"])
+        .env(CHILD, input)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
     let deadline = Instant::now() + Duration::from_secs(120);
     loop {
         if let Some(status) = child.try_wait().unwrap() {
             assert!(status.success(), "NVENC teardown failed: {status}");
+            let stdout = std::io::read_to_string(child.stdout.take().unwrap()).unwrap();
+            assert!(stdout.contains("1 passed"), "{stdout}");
             break;
         }
         if Instant::now() >= deadline {
