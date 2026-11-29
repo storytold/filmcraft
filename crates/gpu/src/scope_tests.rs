@@ -1,7 +1,6 @@
 use filmcraft_scopes::{self as sc, Matrix, ParadeType, Params, ScopeKind, Signal, WaveformType};
 
-use crate::scope_signal::SignalTexture;
-use crate::scopes::{GpuScopes, ScopeSettings, ScopeTexture};
+use filmcraft_scopes::gpu::{GpuScopes, ScopeSettings, ScopeTexture, SignalTexture};
 
 fn pixels(device: &wgpu::Device, queue: &wgpu::Queue, output: &ScopeTexture) -> Vec<u8> {
     let t = &output.texture;

@@ -1,7 +1,13 @@
 //! GPU-resident trace images for the Video Scopes and Reference panels.
 //! The numeric scope/automation API continues to use the count grids in `filmcraft_scopes`.
 
-use filmcraft_scopes::{BINS, MAX_H, MAX_W, ParadeType, Params, ScopeKind, VECTOR_EXTENT, WaveformType};
+mod signal;
+pub use signal::SignalTexture;
+
+/// The display-encoded premultiplied scope image registered with the UI renderer.
+pub const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
+use crate::{BINS, MAX_H, MAX_W, ParadeType, Params, ScopeKind, VECTOR_EXTENT, WaveformType};
 
 #[derive(Clone, Copy, Debug)]
 pub struct ScopeSettings {
@@ -43,7 +49,7 @@ impl GpuScopes {
         }
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("video scopes"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("scopes.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(include_str!("gpu/scopes.wgsl").into()),
         });
         let entry = |binding, ty| wgpu::BindGroupLayoutEntry { binding, ty, visibility: wgpu::ShaderStages::COMPUTE, count: None };
         let buffer = |ty| wgpu::BindingType::Buffer { ty, has_dynamic_offset: false, min_binding_size: None };
@@ -62,7 +68,7 @@ impl GpuScopes {
                     1,
                     wgpu::BindingType::StorageTexture {
                         access: wgpu::StorageTextureAccess::WriteOnly,
-                        format: super::OUTPUT_FORMAT,
+                        format: OUTPUT_FORMAT,
                         view_dimension: wgpu::TextureViewDimension::D2,
                     },
                 ),
@@ -169,7 +175,7 @@ impl GpuScopes {
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                format: super::OUTPUT_FORMAT,
+                format: OUTPUT_FORMAT,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
             });
@@ -179,7 +185,7 @@ impl GpuScopes {
         let Some(out) = output.as_ref() else { return false };
         let (kr, kb) = p.matrix.kr_kb();
         let (lo, hi) = p.range();
-        let (tint_r, tint_b) = filmcraft_scopes::Matrix::Bt709.kr_kb();
+        let (tint_r, tint_b) = crate::Matrix::Bt709.kr_kb();
         let settings_words = [
             sw,
             sh,
@@ -196,7 +202,7 @@ impl GpuScopes {
             kr.to_bits(),
             (1.0 - kr - kb).to_bits(),
             kb.to_bits(),
-            filmcraft_scopes::red_angle(p.matrix).to_bits(),
+            crate::red_angle(p.matrix).to_bits(),
             settings.gain.to_bits(),
             lo.to_bits(),
             hi.to_bits(),

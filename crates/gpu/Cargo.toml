@@ -15,7 +15,6 @@ filmcraft-frame = { workspace = true }
 filmcraft-geom = { workspace = true }
 filmcraft-project = { workspace = true }
 filmcraft-render = { workspace = true }
-filmcraft-scopes = { workspace = true }
 filmcraft-time = { workspace = true }
 wgpu = { version = "30", default-features = false, features = ["wgsl"] }
 bytemuck = "1"
@@ -25,6 +24,7 @@ tempfile = "3"
 rayon = { workspace = true }
 
 [dev-dependencies]
+filmcraft-scopes = { workspace = true, features = ["gpu"] }
 pollster = "1"
 tempfile = "3"
 filmcraft-export = { workspace = true }

@@ -18,15 +18,15 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use egui::{Align2, Color32, Rect, Sense, Stroke, TextureHandle, TextureOptions, pos2, vec2};
-use filmcraft_gpu::scopes::ScopeSettings;
+use filmcraft_scopes::gpu::ScopeSettings;
 use filmcraft_scopes::{self as sc, Brightness, ColorSpace, ParadeType, Params, Scale, ScopeKind, Signal, Targets, WaveformType};
 
-use crate::{FilmcraftApp, ScopeInput};
 use crate::frames::{FrameKey, Target};
 use crate::icons::{self, Icon};
 use crate::panels::panel_state::{SCOPE_PRESETS, ScopesState};
 use crate::scope_worker::Done;
 use crate::theme::Tokens;
+use crate::{FilmcraftApp, ScopeInput};
 
 const GRATICULE: Color32 = Color32::from_rgb(0x2a, 0x2a, 0x2a);
 const LABEL: Color32 = Color32::from_rgb(0xb0, 0xb0, 0xb0);
@@ -321,7 +321,15 @@ pub fn layout(area: Rect, n: usize) -> Vec<Rect> {
 
 /// Draw a resident monitor picture directly when the displayed frame and scope colour space
 /// match. A rejected GPU input falls through to the scope worker in the same UI pass.
-pub fn draw_live(app: &mut FilmcraftApp, ui: &mut egui::Ui, area: Rect, shown: &[ScopeKind], st: &ScopesState, frame: i64, reference: bool) -> Option<ColorSpace> {
+pub fn draw_live(
+    app: &mut FilmcraftApp,
+    ui: &mut egui::Ui,
+    area: Rect,
+    shown: &[ScopeKind],
+    st: &ScopesState,
+    frame: i64,
+    reference: bool,
+) -> Option<ColorSpace> {
     let hdr = app.session.active_sequence()?.settings.color.working.is_hdr();
     let space = st.color_space.resolve(hdr);
     let prefix = if reference { "reference.scopes" } else { "scopes" };
@@ -333,7 +341,13 @@ pub fn draw_live(app: &mut FilmcraftApp, ui: &mut egui::Ui, area: Rect, shown: &
         return Some(space);
     }
     let slot = if reference { "reference" } else { "program" };
-    let priority = if reference { 3 } else if app.playback.playing { 40 } else { 2 };
+    let priority = if reference {
+        3
+    } else if app.playback.playing {
+        40
+    } else {
+        2
+    };
     let sf = frame_signal(app, ui.ctx(), slot, frame, st, priority)?;
     draw(app, ui, area, shown, &sf, st, prefix);
     Some(sf.space)
@@ -368,7 +382,12 @@ fn draw_grid(app: &mut FilmcraftApp, ui: &mut egui::Ui, area: Rect, shown: &[Sco
         let rows = ((cell.height() - 20.0) * ui.ctx().pixels_per_point()).clamp(64.0, 256.0) as usize;
         let params = Params { matrix: space.matrix(), clamp: st.clamp, rows, ..Params::default() };
         let settings = ScopeSettings {
-            kind, waveform: st.waveform_type, parade: st.parade_type, params, gain: st.brightness.gain(), sdr_to_pq: st.scale == Scale::Hdr && !pq,
+            kind,
+            waveform: st.waveform_type,
+            parade: st.parade_type,
+            params,
+            gain: st.brightness.gain(),
+            sdr_to_pq: st.scale == Scale::Hdr && !pq,
         };
         let slot = format!("{prefix}-{}", kind.name());
         let key = hash_of((source_key, settings_hash, kind, rows));

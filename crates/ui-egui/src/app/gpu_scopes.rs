@@ -2,11 +2,8 @@ use std::collections::HashMap;
 use std::sync::{OnceLock, atomic::Ordering};
 
 use eframe::wgpu;
-use filmcraft_gpu::{
-    scope_signal::SignalTexture,
-    scopes::{GpuScopes, ScopeSettings, ScopeTexture},
-};
 use filmcraft_scopes::Signal;
+use filmcraft_scopes::gpu::{GpuScopes, ScopeSettings, ScopeTexture, SignalTexture};
 
 use crate::dock::{LayoutExt, PanelKind};
 use crate::frames::{FrameKey, Target};
@@ -64,7 +61,7 @@ impl FilmcraftApp {
                     .get_or_init(|| {
                         let rs = &gpu.render_state;
                         let caps = rs.adapter.get_downlevel_capabilities();
-                        let format = rs.adapter.get_texture_format_features(filmcraft_gpu::OUTPUT_FORMAT);
+                        let format = rs.adapter.get_texture_format_features(filmcraft_scopes::gpu::OUTPUT_FORMAT);
                         if !caps.flags.contains(wgpu::DownlevelFlags::COMPUTE_SHADERS) || !format.allowed_usages.contains(wgpu::TextureUsages::STORAGE_BINDING)
                         {
                             return None;

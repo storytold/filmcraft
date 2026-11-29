@@ -43,8 +43,6 @@ pub mod export_renderer;
 pub mod fx;
 pub mod lut;
 pub mod mask;
-pub mod scopes;
-pub mod scope_signal;
 mod transition;
 pub use export_renderer::ExportRenderer;
 pub use lut::GpuLut;

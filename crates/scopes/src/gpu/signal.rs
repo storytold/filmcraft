@@ -1,6 +1,6 @@
 //! Upload a scope worker's display-encoded or PQ signal when there is no matching monitor texture.
 
-use filmcraft_scopes::Signal;
+use crate::Signal;
 
 #[derive(Default)]
 pub struct SignalTexture {
