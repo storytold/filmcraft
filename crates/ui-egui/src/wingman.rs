@@ -197,6 +197,28 @@ impl Host for FilmcraftApp {
             )
             .section("Timeline"),
             Tool::new(
+                "list_transitions",
+                "Inspect transitions on a timeline track, including adjacent clip IDs, effect and exact timeline ticks.",
+                schema(&[("track", integer()), ("offset", integer())], &["track"]),
+                false,
+            )
+            .section("Transitions"),
+            Tool::new(
+                "apply_transition",
+                "Apply Cross Dissolve on a video clip or Constant Power on an audio clip. The edge and duration in sequence frames are explicit.",
+                schema(
+                    &[
+                        ("clip", integer()),
+                        ("effect", json!({"type":"string","enum":["cross_dissolve","constant_power"]})),
+                        ("edge", json!({"type":"string","enum":["in","out"]})),
+                        ("frames", json!({"type":"integer","minimum":1,"maximum":10000})),
+                    ],
+                    &["clip", "effect", "edge", "frames"],
+                ),
+                true,
+            )
+            .section("Transitions"),
+            Tool::new(
                 "split_all_tracks",
                 "Cut all editable timeline tracks at the supplied frame, as Add Edit to All Tracks.",
                 schema(&[("frame", json!({"type":"integer","minimum":0,"maximum":10000000}))], &["frame"]),
@@ -243,6 +265,29 @@ impl Host for FilmcraftApp {
                 let mode = p["mode"].as_str().filter(|s| matches!(*s, "regular" | "ripple")).ok_or("Expected regular or ripple trim mode")?;
                 let delta = p["delta_frames"].as_i64().filter(|d| (-1_000_000..=1_000_000).contains(d)).ok_or("Invalid trim length")?;
                 ("timeline.trim", json!({"clip":id(p,"clip")?,"edge":edge,"mode":mode,"deltaFrames":delta}))
+            }
+            "list_transitions" => {
+                let track = id(p, "track")?;
+                let t = q.all_tracks().find(|t| t.id.0 == track).ok_or("Unknown timeline track")?;
+                return Ok(
+                    json!({"total":t.transitions.len(),"transitions":t.transitions.iter().skip(skip).take(PAGE).map(|x|json!({"id":x.id,"effect":short(&x.effect.effect),"from":x.from,"to":x.to,"start":x.start,"duration":x.duration,"alignment":x.align})).collect::<Vec<_>>()}),
+                );
+            }
+            "apply_transition" => {
+                let clip = id(p, "clip")?;
+                let (track, _) = q.find_item(filmcraft_project::ClipId(clip)).ok_or("Unknown timeline clip")?;
+                let t = q.track(track).filter(|t| !t.locked).ok_or("Track is locked")?;
+                let edge = p["edge"].as_str().filter(|e| matches!(*e, "in" | "out")).ok_or("Specify in or out")?;
+                let frames = id(p, "frames")?;
+                if !(1..=10000).contains(&frames) {
+                    return Err("Duration must be 1–10000 frames".into());
+                }
+                let (cmd, effect) = match (t.kind, p["effect"].as_str()) {
+                    (filmcraft_project::TrackKind::Video, Some("cross_dissolve")) => ("sequence.applyVideoTransition", "cross_dissolve"),
+                    (filmcraft_project::TrackKind::Audio, Some("constant_power")) => ("sequence.applyAudioTransition", "constant_power"),
+                    _ => return Err("Effect does not match the clip's audio/video track".into()),
+                };
+                (cmd, json!({"clip":clip,"edge":edge,"effect":effect,"frames":frames}))
             }
             "split_all_tracks" => ("sequence.addEditAllTracks", json!({"frame":frame()?})),
             _ => return Err("Unknown FilmCraft tool".into()),
