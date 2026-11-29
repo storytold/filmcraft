@@ -4,7 +4,15 @@
 //!
 //! With `FILMCRAFT_UI_SHOTS=<dir>` the test also renders the UI with wgpu.
 
-use crate::support::{Drive, Launch, builder, demo_session, driver, with_shots};
+use std::sync::Arc;
+
+use crate::support::{Drive, Launch, builder, demo_session, driver, start, with_shots};
+use craft::host::ScriptedFiles;
+use craft::window::system::NoWindows;
+use filmcraft_ui_egui::{
+    FilmcraftApp,
+    framework::{HostServices, install_headless_with},
+};
 use serde_json::{Value, json};
 
 driver! {
@@ -15,6 +23,18 @@ driver! {
 impl Driver {
     fn demo() -> Self {
         Self::open(demo_session(), with_shots(builder()))
+    }
+    /// The demo with a host file service whose picks stay open until `ui.pick` answers them, as a
+    /// user with the file dialog on screen.
+    fn demo_picking() -> Self {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let session = demo_session();
+        let services = HostServices { files: Arc::new(ScriptedFiles::held()), ..HostServices::headless() };
+        let harness = with_shots(builder()).build_eframe(move |cc| {
+            install_headless_with(&cc.egui_ctx, Arc::new(NoWindows), services);
+            FilmcraftApp::new(session, &cc.egui_ctx).with_control(rx)
+        });
+        start(Driver { harness, tx })
     }
     fn inspect(&mut self) -> Value {
         self.ok("ui.inspect", json!({}))
@@ -106,38 +126,9 @@ fn checkbox_edits_apply_on_ok_and_not_on_cancel() {
     // label names show in Edit ▸ Label
     d.menu("app.settings.labels");
     d.edit(json!({"labels.colors.rose.name": "Interview"}));
-    let drafted = d.draft()["values"]["labels"]["colors"]["rose"].clone();
-    let buttons = d.ok("ui.elements", json!({"prefix": "settings."}));
-    let buttons: Vec<&Value> =
-        buttons.as_array().unwrap().iter().filter(|e| ["settings.ok", "settings.apply", "settings.cancel"].contains(&e["id"].as_str().unwrap_or(""))).collect();
-    let footer: Vec<String> = buttons.iter().map(|e| format!("{}={}", e["id"], e["enabled"])).collect();
-    eprintln!("DIAG checkbox_edits_apply_on_ok_and_not_on_cancel: footer before OK {}", footer.join(" "));
-    {
-        use egui_kittest::kittest::{By, NodeT as _, Queryable as _};
-        let focus = d.harness.query(By::new().predicate(|n| n.is_focused())).and_then(|n| n.accesskit_node().author_id().map(str::to_owned));
-        eprintln!("DIAG checkbox_edits_apply_on_ok_and_not_on_cancel: focus before OK {focus:?}");
-    }
     d.click("settings.ok");
-    eprintln!("DIAG checkbox_edits_apply_on_ok_and_not_on_cancel: open after first OK {}", !d.inspect()["ui"]["settings"].is_null());
-    d.click("settings.ok");
-    let after = d.inspect()["ui"]["settings"].clone();
-    eprintln!(
-        "DIAG checkbox_edits_apply_on_ok_and_not_on_cancel: after OK settings {} page {} rose {} ids {:?}",
-        !after.is_null(),
-        after["page"],
-        after["values"]["labels"]["colors"]["rose"],
-        d.ids("settings.").len()
-    );
-    eprintln!("DIAG checkbox_edits_apply_on_ok_and_not_on_cancel: draft before OK {drafted} status {:?}", d.harness.state().ui.status);
     let menu = d.ok("ui.menu.list", json!({}));
     let rose = menu.as_array().unwrap().iter().find(|m| m["id"] == "edit.label.rose").unwrap();
-    let pref = d.harness.state().session.prefs.labels.name(filmcraft_project::Label::Rose);
-    let open = d.ok("ui.inspect", json!({}))["dialogs"].clone();
-    let still = d.draft();
-    let seen = d.exec("prefs.get", json!({"key": "labels.colors.rose.name"}));
-    eprintln!(
-        "DIAG checkbox_edits_apply_on_ok_and_not_on_cancel: rose menu {rose} pref name {pref:?} prefs.get {seen} dialogs {open} settings still open: {still}"
-    );
     assert_eq!(rose["label"], "Interview");
 }
 
@@ -209,7 +200,7 @@ const DELETE: &str = "settings.labelPresets.delete";
 /// folder to open; Cancel reverts, a choice applies on OK.
 #[test]
 fn label_color_presets() {
-    let mut d = Driver::demo();
+    let mut d = Driver::demo_picking();
     let dir = std::env::temp_dir().join(format!("filmcraft-label-presets-ui-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -220,7 +211,9 @@ fn label_color_presets() {
         serde_json::to_vec(&json!({"name": name, "labels": labels})).unwrap()
     };
     let answer = |d: &mut Driver, path: &std::path::Path| {
-        d.ok("ui.pick", json!({"files": [path.to_string_lossy()]}));
+        eprintln!("DIAG label_color_presets: before pick pending {}", d.harness.state().pending_pick());
+        let r = d.ok("ui.pick", json!({"files": [path.to_string_lossy()]}));
+        eprintln!("DIAG label_color_presets: ui.pick {r}");
         d.frames(3);
     };
 
@@ -236,6 +229,7 @@ fn label_color_presets() {
     let before = d.draft()["values"]["labels"].clone();
     d.click(LOAD);
     answer(&mut d, &bad);
+    eprintln!("DIAG label_color_presets: after bad import message {}", d.draft()["message"]);
     assert_eq!(d.draft()["values"]["labels"], before);
     assert!(!folder.join("Bad.json").exists());
 
@@ -244,6 +238,13 @@ fn label_color_presets() {
     std::fs::write(&good, preset("Team", "#102030")).unwrap();
     d.click(LOAD);
     answer(&mut d, &good);
+    let listed: Vec<String> = std::fs::read_dir(&dir).map(|r| r.flatten().map(|e| e.path().display().to_string()).collect()).unwrap_or_default();
+    eprintln!(
+        "DIAG label_color_presets: after good import message {} preset {} dir {listed:?} status {:?}",
+        d.draft()["message"],
+        d.draft()["values"]["labels"]["preset"],
+        d.harness.state().ui.status
+    );
     assert!(folder.join("Team.json").is_file());
     assert_eq!(d.draft()["values"]["labels"]["colors"]["rose"], json!({"name": "Team 6", "color": "#102030"}));
 

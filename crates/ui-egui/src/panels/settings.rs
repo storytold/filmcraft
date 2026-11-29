@@ -22,8 +22,10 @@ use craft::theme_store::SelectionChange;
 use craft::theme_store::ui::AppearancePage;
 use craft::ui::buttons::Button;
 use craft::ui::choice::Swatch;
-use craft::ui::contract::{Bind, Entry, Props as _, Show as _};
+use craft::behavior::ColumnWidth;
+use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::Text;
+use craft::ui::layout_components::Grid;
 use craft::ui::patterns::form_dialogs::PathRow;
 use craft::ui::patterns::preferences::{
     GroupSpec, PageSpec, PrefValue, PreferencesDraft, PreferencesModel, PreferencesState, PreferencesWindow, RowKind, RowSpec,
@@ -392,7 +394,9 @@ impl<'a> SettingsModel<'a> {
         text_line(ui, tl!("Label Colors"));
         let mut changed = false;
         let prefs: settings::LabelPrefs = serde_json::from_value(get(&self.draft.values, "labels").clone()).unwrap_or_default();
-        egui::Grid::new("settings-label-colors").num_columns(2).show(ui, |ui| {
+        // Each label's name field, then its swatch.
+        const COLUMNS: &[ColumnWidth] = &[ColumnWidth::Content, ColumnWidth::Content];
+        Grid::new(COLUMNS).show(ui, |ui, _| {
             for l in Label::ALL.iter() {
                 let id = settings::label_id(*l);
                 let nk = format!("labels.colors.{id}.name");
@@ -412,7 +416,6 @@ impl<'a> SettingsModel<'a> {
                 if let Some(request) = swatch.pick_color {
                     self.draft.picking = Some(request);
                 }
-                ui.end_row();
             }
         });
         changed
@@ -460,6 +463,9 @@ impl<'a> SettingsModel<'a> {
             .events;
         let mut changed = false;
         for event in events {
+            if std::thread::current().name().is_some_and(|n| n.ends_with("label_color_presets")) {
+                eprintln!("DIAG label_color_presets: row event {event:?} pending pick {}", self.app.pending_pick());
+            }
             changed = true;
             match event {
                 NamedPresetEvent::Apply(name) => {
@@ -671,6 +677,7 @@ impl<'a> SettingsModel<'a> {
 
 /// A picked preset file imported into the presets folder and chosen in the draft.
 fn import_picked(app: &mut FilmcraftApp, picked: Picked) {
+    eprintln!("DIAG label_color_presets: import picked {picked:?} settings open {}", app.ui.settings.is_some());
     let Some(path) = picked.first_path() else { return };
     let imported = app.session.import_label_preset(&path);
     let Some(d) = app.ui.settings.as_mut() else { return };
@@ -771,18 +778,8 @@ impl PreferencesDraft for SettingsModel<'_> {
         }
         let mut changes = Map::new();
         diff("", &self.app.session.prefs.to_value(), &self.draft.values, &mut changes);
-        eprintln!(
-            "DIAG checkbox_edits_apply_on_ok_and_not_on_cancel: apply called with {} changes {:?}, rose draft {:?}",
-            changes.len(),
-            changes.keys().take(4).collect::<Vec<_>>(),
-            get(&self.draft.values, "labels.colors.rose.name")
-        );
         if !changes.is_empty() {
-            let done = self.app.session.execute("prefs.set", json!({ "values": changes })).map(|_| ()).map_err(|e| e.to_string());
-            if changes.keys().any(|k| k.starts_with("labels.")) {
-                eprintln!("DIAG checkbox_edits_apply_on_ok_and_not_on_cancel: apply changes {} -> {done:?}", Value::Object(changes.clone()));
-            }
-            done?;
+            self.app.session.execute("prefs.set", json!({ "values": changes })).map_err(|e| e.to_string())?;
         }
         let selection = std::mem::take(&mut self.draft.selection);
         if !selection.is_empty() {
@@ -815,17 +812,6 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut Ui) -> bool {
     let output = PreferencesWindow::new(Bind::bound(&mut state)).embedded().help(help_url()).automation_key("settings").show(ui, &mut model);
     let (closed, page, pick) = (output.closed.is_some(), output.page, output.pick_color);
     let mut draft = model.draft;
-    if get(&draft.values, "labels.colors.rose.name").as_str() == Some("Interview") {
-        thread_local!(static DIAG_SEEN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
-        if DIAG_SEEN.with(|n| n.replace(n.get() + 1)) < 12 {
-            eprintln!(
-                "DIAG checkbox_edits_apply_on_ok_and_not_on_cancel: show closed {closed} picking {} pick {} page {page:?} selected {:?}",
-                draft.picking.is_some(),
-                pick.is_some(),
-                state.selected
-            );
-        }
-    }
     draft.window = state;
     if let Some(page) = page {
         draft.page = page;
