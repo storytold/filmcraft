@@ -288,6 +288,18 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
     let mut source_double_click = false;
     let output = canvas
         .show_at(ui, area, |ui, body| {
+            if which == Which::Program
+                && std::thread::current().name().and_then(|name| name.rsplit("::").next())
+                    == Some("escape_keeps_delayed_guide_releases_from_adding_moving_or_removing")
+            {
+                eprintln!(
+                    "DIAG escape_keeps_delayed_guide_releases_from_adding_moving_or_removing: program body frame {} reference {reference} cinema {cinema} show_guides {} lock_guides {} guides {}",
+                    ui.ctx().cumulative_frame_nr(),
+                    mv.show_guides,
+                    mv.lock_guides,
+                    guides.len()
+                );
+            }
             if !reference && !cinema && mv.show_guides {
                 Guides::new(tl!("Guides"), canvas_id, Bind::bound(&mut guides)).automation_key(prefix).interactive(!mv.lock_guides).show_at(ui, body.rect);
             }
