@@ -11,16 +11,37 @@ use serde_json::{Value, json};
 pub(crate) struct Pane {
     chat: Wingman,
     pub(crate) open: bool,
+    launcher: Option<egui::Id>,
     document: Option<(u64, bool)>,
 }
 
 impl Pane {
+    pub(crate) fn composer_focused(&self, ctx: &egui::Context) -> bool {
+        self.open && self.chat.composer_focused(ctx)
+    }
+
     pub(crate) fn toggle(&mut self) {
         self.open = !self.open;
         if !self.open {
             self.chat.close();
         }
     }
+}
+
+pub(crate) fn header(app: &mut FilmcraftApp, ui: &mut egui::Ui, band: egui::Rect) -> egui::Rect {
+    if !app.session.prefs.general.show_wingman_pane || band.width() < 128.0 {
+        return band;
+    }
+    let mut tile = ui.new_child(
+        egui::UiBuilder::new().id_salt("wingman-ribbon").max_rect(band.shrink2(egui::vec2(2., 1.))).layout(egui::Layout::right_to_left(egui::Align::Center)),
+    );
+    let response = craft_wingman::commands::ribbon_tile(&mut tile, &mut app.wingman.open, tl!("Wingman"), true);
+    app.wingman.launcher = Some(response.id);
+    app.auto.add("header.wingman", response.rect, "Wingman");
+    if response.clicked() && !app.wingman.open {
+        app.wingman.chat.close();
+    }
+    egui::Rect::from_min_max(band.min, egui::pos2(response.rect.left() - 6., band.bottom()))
 }
 
 /// Cleanup cannot depend on painting a pane: fullscreen and hidden windows also receive document changes.
@@ -41,13 +62,22 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, body: egui::Rect) 
     if !app.wingman.open {
         return body;
     }
-    let mut frame = ui.new_child(egui::UiBuilder::new().max_rect(body));
+    let mut frame = ui.new_child(egui::UiBuilder::new().id_salt("wingman-dock").max_rect(body));
     let mut chat = std::mem::take(&mut app.wingman.chat);
-    let max = (body.width() * 0.75).max(1.);
-    egui::Panel::right("wingman").resizable(true).default_size(360.).size_range(200.0_f32.min(max)..=max).show(&mut frame, |ui| {
-        chat.show(ui, app);
-    });
+    let max = (body.width() * 0.65).max(1.);
+    let panel = egui::Panel::right("wingman")
+        .resizable(true)
+        .default_size(330.0_f32.min(max))
+        .size_range(195.0_f32.min(max)..=max)
+        .frame(egui::Frame::NONE.fill(ui.visuals().panel_fill).inner_margin(8))
+        .show(&mut frame, |ui| chat.show(ui, app));
     app.wingman.chat = chat;
+    if panel.inner {
+        app.wingman.open = false;
+        if let Some(id) = app.wingman.launcher {
+            ui.memory_mut(|m| m.request_focus(id));
+        }
+    }
     frame.available_rect_before_wrap()
 }
 

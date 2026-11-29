@@ -21,6 +21,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let p = ui.painter().clone();
     p.rect_filled(rect, 0.0, t.header_bg);
     p.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0, Color32::BLACK));
+    #[cfg(not(target_arch = "wasm32"))]
+    let rect = crate::wingman::header(app, ui, rect);
     let drag = ui.interact(rect, egui::Id::unique("header-drag"), Sense::click_and_drag());
     if drag.drag_started_by(egui::PointerButton::Primary) {
         ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
@@ -119,19 +121,6 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         crate::panels::settings::cycle_appearance(app, ui.ctx());
     }
     let ws_resp = btn(ui, Icon::Workspaces, "workspaces", tl!("Workspaces"), app);
-    #[cfg(not(target_arch = "wasm32"))]
-    if app.session.prefs.general.show_wingman_pane {
-        craft_wingman::install(ui.ctx());
-        let r = Rect::from_center_size(pos2(rx - 14.0, rect.center().y), vec2(28.0, 28.0));
-        rx -= 38.0;
-        let button = egui::Button::image(egui::Image::new(craft_wingman::icon()).fit_to_exact_size(vec2(20.0, 20.0))).selected(app.wingman.open);
-        let response = ui.put(r, button).on_hover_text("Wingman");
-        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, response.enabled(), app.wingman.open, "Wingman"));
-        if response.clicked() {
-            app.wingman.toggle();
-        }
-        app.auto.add("header.wingman", r, "Wingman");
-    }
     // workspace name (caps)
     let ws = crate::i18n::to_uppercase(crate::i18n::t(&app.ui.workspace));
     let wg = p.layout_no_wrap(ws.clone(), Tokens::ui(11.0), t.text_dim);

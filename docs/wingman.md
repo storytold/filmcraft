@@ -2,7 +2,7 @@
 
 [Command index](wingman-commands.md) · [Capability map](wingman-parity.md)
 
-Enable **Settings → General → Show Wingman pane**, then select the Wingman icon in the header. **Settings JSON** opens the current desktop profile’s configuration.
+Enable **Settings → General → Show Wingman pane**, then select the labeled **Wingman** tile at the right of the header. Drag the pane’s left edge to resize it. **Settings JSON** opens the current desktop profile’s configuration, including when running a self-isolated nightly.
 
 Use `@sequence` for frame rate, resolution, playhead and marks; use `@selection` for the selected timeline clip IDs. Tracks, clips, markers and transitions can be read in pages of 40. Timeline reads return **ticks** (254,016,000,000 per second). Editing tools take **sequence frames**: frame zero is the beginning of the timeline, and a transition duration is a count of frames, not milliseconds.
 
