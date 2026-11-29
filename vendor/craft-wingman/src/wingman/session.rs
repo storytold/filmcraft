@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 const WIRE_LIMIT: usize = 512 * 1024;
 const TAB: &str = "change_tab";
 const VISUAL: &str = "inspect_visual";
+const EXTERNAL: &str = "External tools";
 
 // Only an explicitly approved host render enters the next provider request; neither
 // the image nor its data URL is retained in the thread or its summary.
@@ -23,7 +24,11 @@ fn document_preview(model: &str, bytes: Vec<u8>) -> Result<(Value, usize, Value)
     Ok((message, tokens, json!({"attached":true,"width":w,"height":h})))
 }
 pub(super) fn sections(tools: &[Tool], mode: Mode) -> BTreeSet<String> {
-    tools.iter().filter(|t| !t.writes || mode.writes()).map(|t| t.section.clone()).collect()
+    let mut tabs: BTreeSet<_> = tools.iter().filter(|t| !t.writes || mode.writes()).map(|t| t.section.clone()).collect();
+    if mode == Mode::Mcp {
+        tabs.insert(EXTERNAL.to_owned());
+    }
+    tabs
 }
 fn receipt(result: Result<Value, String>) -> String {
     let v = result.unwrap_or_else(|e| json!({"error":e}));
@@ -128,8 +133,15 @@ impl Wingman {
             return Err("Selection is too large. Narrow it before sending.".into());
         }
         let manual = text == "/compact";
-        let menu = sections(&host.tools(), self.mode);
-        let section = menu.get("Inspect").or_else(|| menu.first()).cloned().unwrap_or_default();
+        let tools = host.tools();
+        let menu = sections(&tools, self.mode);
+        let section = menu
+            .get("Inspect")
+            .or_else(|| menu.get("Document"))
+            .or_else(|| tools.iter().find(|t| !t.writes).map(|t| &t.section))
+            .or_else(|| menu.first())
+            .cloned()
+            .unwrap_or_default();
         let mut turn = Turn {
             agent,
             target: host.target(),
@@ -208,7 +220,9 @@ impl Wingman {
                 );
                 t.native.insert(VISUAL.into(), false);
             }
-            if self.mode == Mode::Mcp {
+            // Like a native ribbon tab, the external catalog is opt-in per request.
+            // Merely connecting a server should not fill every editor prompt with schemas.
+            if self.mode == Mode::Mcp && t.section == EXTERNAL {
                 t.offered = self.mcp.offer(&mut schemas)?;
             }
         }

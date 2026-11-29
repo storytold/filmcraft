@@ -12,6 +12,7 @@ fn inspection_cannot_reveal_write_only_sections() {
     let tools = [Tool::new("inspect", "", json!({}), false).section("Document"), Tool::new("rename", "", json!({}), true).section("Edit")];
     assert_eq!(sections(&tools, Mode::Read).into_iter().collect::<Vec<_>>(), ["Document"]);
     assert_eq!(sections(&tools, Mode::Edit).into_iter().collect::<Vec<_>>(), ["Document", "Edit"]);
+    assert_eq!(sections(&tools, Mode::Mcp).into_iter().collect::<Vec<_>>(), ["Document", "Edit", "External tools"]);
 }
 #[test]
 fn stopping_records_denied_calls_without_running_them() {
