@@ -407,7 +407,7 @@ fn quitting_with_unsaved_changes_asks_to_save() {
 /// so it cannot be mistaken for one of the other centred windows.
 #[test]
 fn the_save_prompt_is_a_modal_like_the_revert_confirmation() {
-    let mut d = Driver::new();
+    let mut d = Driver::demo();
     d.edit();
     let modal_open = |d: &Driver| d.harness.ctx.memory(|m| m.top_modal_layer().is_some());
     assert!(!modal_open(&d));
