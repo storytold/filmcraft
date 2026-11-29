@@ -362,6 +362,9 @@ fn auto_reframe(s: &mut Session, p: &Value) -> Result<Value> {
     let (new_w, new_h) = (f64::from(w.max(1)), f64::from(h.max(1)));
     let cover = (new_w / old_w).max(new_h / old_h);
     let fit = (new_w / old_w).min(new_h / old_h);
+    // the copy keeps the sequence's pixel aspect ratio
+    let seq_par = filmcraft_project::sane_par(orig.settings.par);
+    let seq_q = filmcraft_project::par_ratio(seq_par);
     let name = str_p(p, "name").map(str::to_string).unwrap_or_else(|| format!("{} ({aspect})", src.name));
     let (id, reframed) = s.edit("Auto Reframe Sequence", |pr, st| {
         let mut q = (**orig).clone();
@@ -383,10 +386,24 @@ fn auto_reframe(s: &mut Session, p: &Value) -> Result<Value> {
                 if let Some(v) = inst.params.get_mut("aspect") {
                     v.value = filmcraft_project::ParamValue::Choice(target);
                 }
-                // a clip scaled to the frame is fitted inside the new frame first
-                let grow = if it.scale_to_frame { cover / fit } else { cover };
+                // the picture grows by `cover`. A clip scaled to the frame is first fitted into each
+                // frame from its own display size, as the renderer does, so its Scale also makes up
+                // for the change of fit (for a source shaped like the old frame, cover / fit).
+                let grow = if it.scale_to_frame {
+                    match (pr.source_size(it.item), pr.source_par(it.item)) {
+                        (Some((sw, sh)), par) => {
+                            let p = filmcraft_project::par_ratio(par.map_or(seq_par, filmcraft_project::sane_par));
+                            let (dw, dh) = (f64::from(sw.max(1)) * p, f64::from(sh.max(1)));
+                            let fit_in = |fw: f64, fh: f64| (fw * seq_q / dw).min(fh / dh);
+                            cover * fit_in(old_w, old_h) / fit_in(new_w, new_h)
+                        }
+                        (None, _) => cover / fit,
+                    }
+                } else {
+                    cover
+                };
                 if let Some(m) = it.effects.iter_mut().find(|e| e.effect == "motion") {
-                    reframe_motion(m, grow, (old_w / 2.0, old_h / 2.0), (new_w / 2.0, new_h / 2.0));
+                    reframe_motion(m, grow, cover, (old_w / 2.0, old_h / 2.0), (new_w / 2.0, new_h / 2.0));
                 }
                 it.effects.push(inst);
                 reframed += 1;
@@ -407,12 +424,13 @@ fn auto_reframe(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"sequence": id.0, "name": name, "width": w, "height": h, "reframed": reframed}))
 }
 
-/// Motion of a clip copied into a reframed sequence: its scale grows by `grow` and its position,
-/// taken from the old frame's centre, moves to the new one (offsets grow with the picture). Auto
-/// positions (NaN, "the centre") stay auto; every keyframe moves the same way.
-fn reframe_motion(m: &mut filmcraft_project::EffectInstance, grow: f64, old_c: (f64, f64), new_c: (f64, f64)) {
+/// Motion of a clip copied into a reframed sequence: its Scale grows by `grow` and its position,
+/// taken from the old frame's centre, moves to the new one, its offset growing by `offset_grow`
+/// (the picture's own growth: Position is in sequence pixels, which Scale to Frame Size does not
+/// touch). Auto positions (NaN, "the centre") stay auto; every keyframe moves the same way.
+fn reframe_motion(m: &mut filmcraft_project::EffectInstance, grow: f64, offset_grow: f64, old_c: (f64, f64), new_c: (f64, f64)) {
     use filmcraft_project::ParamValue;
-    if !grow.is_finite() || grow <= 0.0 {
+    if !grow.is_finite() || grow <= 0.0 || !offset_grow.is_finite() || offset_grow <= 0.0 {
         return;
     }
     let scale = |v: &mut ParamValue| {
@@ -425,8 +443,8 @@ fn reframe_motion(m: &mut filmcraft_project::EffectInstance, grow: f64, old_c: (
             && p.x.is_finite()
             && p.y.is_finite()
         {
-            p.x = (p.x - old_c.0) * grow + new_c.0;
-            p.y = (p.y - old_c.1) * grow + new_c.1;
+            p.x = (p.x - old_c.0) * offset_grow + new_c.0;
+            p.y = (p.y - old_c.1) * offset_grow + new_c.1;
         }
     };
     for (name, param) in &mut m.params {

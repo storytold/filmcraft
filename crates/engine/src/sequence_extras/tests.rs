@@ -406,3 +406,43 @@ fn auto_reframed_picture_fills_the_vertical_frame() {
     let (top, bottom) = (band(0, img.h / 8), band(img.h - img.h / 8, img.h));
     assert!(top > 0.05 && bottom > 0.05, "the picture reaches both ends of the frame (top {top}, bottom {bottom})");
 }
+
+/// The picture's size on screen and its centre's offset from the frame's centre, in sequence
+/// pixels, for the first clip of the active sequence.
+fn picture_on_screen(s: &Session) -> ((f64, f64), (f64, f64)) {
+    let q = s.active_sequence().unwrap();
+    let it = &q.video_tracks[0].items[0];
+    let src = s.project.source_size(it.item).unwrap();
+    let m = filmcraft_render::motion_matrix(q, it, src, s.project.source_par(it.item), it.effect_time_at(it.start));
+    let a = m.apply(filmcraft_geom::Vec2::new(0.0, 0.0));
+    let b = m.apply(filmcraft_geom::Vec2::new(src.0 as f64, src.1 as f64));
+    let (cw, ch) = (f64::from(q.settings.width) / 2.0, f64::from(q.settings.height) / 2.0);
+    (((b.x - a.x).abs(), (b.y - a.y).abs()), ((a.x + b.x) / 2.0 - cw, (a.y + b.y) / 2.0 - ch))
+}
+
+/// A clip whose source is not shaped like the sequence (a square picture fitted into 16:9 by Scale
+/// to Frame Size) fills the vertical copy exactly, not three times over, and a clip moved off
+/// centre keeps its place relative to its picture.
+#[test]
+fn auto_reframe_sizes_each_clip_from_its_own_source() {
+    let mut s = demo();
+    let media = s.active_sequence().unwrap().video_tracks[0].items[0].item;
+    let sq = s.execute("file.newSequence", json!({"name": "Square", "width": 1080, "height": 1080, "fromItem": media.0, "video": 1, "audio": 1})).unwrap();
+    s.execute("file.newSequence", json!({"name": "Wide", "width": 1920, "height": 1080, "fromItem": sq["sequence"], "video": 1, "audio": 1})).unwrap();
+    let clip = s.active_sequence().unwrap().video_tracks[0].items[0].clone();
+    s.execute("timeline.select", json!({"clips": [clip.id.0]})).unwrap();
+    if !clip.scale_to_frame {
+        s.execute("clip.scaleToFrameSize", json!({})).unwrap();
+    }
+    s.execute("effects.setParam", json!({"clip": clip.id.0, "effect": "motion", "param": "position", "value": [1060.0, 540.0]})).unwrap();
+    let (size0, off0) = picture_on_screen(&s);
+    s.execute("sequence.autoReframe", json!({"aspect": "9:16"})).unwrap();
+    let q = s.active_sequence().unwrap();
+    assert_eq!((q.settings.width, q.settings.height), (1080, 1920));
+    let (size, off) = picture_on_screen(&s);
+    // it covers the 1080 × 1920 frame, and only just: its tighter side matches the frame
+    let cover = (size.0 / 1080.0).min(size.1 / 1920.0);
+    assert!((cover - 1.0).abs() < 0.01, "the square picture is {size:?} for a 1080 × 1920 frame");
+    // the offset grows with the picture
+    assert!((off.0 / size.0 - off0.0 / size0.0).abs() < 1e-6, "offset {off:?} of {size:?} (was {off0:?} of {size0:?})");
+}
