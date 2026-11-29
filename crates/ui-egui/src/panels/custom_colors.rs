@@ -126,6 +126,10 @@ impl StackDialog for AddCustomColorDialog {
         dialog_id(self.key())
     }
 
+    fn key(&self) -> Option<&str> {
+        Some(AddCustomColorDialog::key(self))
+    }
+
     fn held_state(&self) -> Option<HeldOk> {
         self.held.state()
     }
