@@ -43,6 +43,8 @@ pub mod export_renderer;
 pub mod fx;
 pub mod lut;
 pub mod mask;
+pub mod scopes;
+pub mod scope_signal;
 mod transition;
 pub use export_renderer::ExportRenderer;
 pub use lut::GpuLut;
@@ -1671,5 +1673,7 @@ fn quad_bounds(l: &PlanLayer, w: u32, h: u32) -> Option<(u32, u32, u32, u32)> {
 mod blend_tests;
 #[cfg(test)]
 mod fx_tests;
+#[cfg(test)]
+mod scope_tests;
 #[cfg(test)]
 mod tests;

@@ -3159,6 +3159,7 @@ dependencies = [
  "filmcraft-media",
  "filmcraft-project",
  "filmcraft-render",
+ "filmcraft-scopes",
  "filmcraft-time",
  "image",
  "log",

@@ -8,6 +8,7 @@ mod control;
 mod files;
 mod frame;
 mod gpu;
+pub(crate) mod gpu_scopes;
 mod ime;
 mod input;
 mod keys;

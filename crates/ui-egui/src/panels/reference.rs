@@ -63,9 +63,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         RefDisplay::Scopes => {
             ui.painter().rect_filled(area, 0.0, Color32::BLACK);
             let sst = app.ui.panels.scopes.clone();
-            match crate::panels::scopes::frame_signal(app, &ctx, "reference", frame, &sst, 3) {
-                Some(sf) => crate::panels::scopes::draw(app, ui, area, &st.scopes, &sf, &sst, "reference.scopes"),
-                None => crate::dock::placeholder(ui, area, &t, "…"),
+            if crate::panels::scopes::draw_live(app, ui, area, &st.scopes, &sst, frame, true).is_none() {
+                crate::dock::placeholder(ui, area, &t, "…");
             }
             elems.push(("reference.picture".into(), area, "reference scopes".into()));
             let resp = ui.interact(area, egui::Id::unique("reference-area"), Sense::click());
