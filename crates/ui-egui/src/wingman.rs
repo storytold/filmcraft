@@ -1,0 +1,273 @@
+//! Wingman sees the active sequence. Edits pass through the same command history as the timeline.
+use crate::FilmcraftApp;
+use craft_wingman::{Host, Tool, Wingman};
+use serde_json::{Value, json};
+
+#[derive(Default)]
+pub(crate) struct Pane {
+    chat: Wingman,
+    pub(crate) open: bool,
+    document: Option<u64>,
+}
+
+impl Pane {
+    pub(crate) fn toggle(&mut self) {
+        self.open = !self.open;
+        if !self.open {
+            self.chat.close();
+        }
+    }
+}
+
+pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, body: egui::Rect) -> egui::Rect {
+    if !app.session.prefs.general.show_wingman_pane {
+        if app.wingman.open {
+            app.wingman.toggle();
+        }
+        return body;
+    }
+    if !app.wingman.open {
+        return body;
+    }
+    if app.wingman.document != Some(app.session.document_epoch) {
+        app.wingman.chat = Wingman::default();
+        app.wingman.document = Some(app.session.document_epoch);
+    }
+    let mut frame = ui.new_child(egui::UiBuilder::new().max_rect(body));
+    let mut chat = std::mem::take(&mut app.wingman.chat);
+    let max = (body.width() * 0.75).max(1.);
+    egui::Panel::right("wingman").resizable(true).default_size(360.).size_range(200.0_f32.min(max)..=max).show(&mut frame, |ui| {
+        chat.show(ui, app);
+    });
+    app.wingman.chat = chat;
+    frame.available_rect_before_wrap()
+}
+
+const PAGE: usize = 40;
+
+fn schema(fields: &[(&str, Value)], required: &[&str]) -> Value {
+    let props: serde_json::Map<String, Value> = fields.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
+    json!({"type":"object","properties":props,"required":required,"additionalProperties":false})
+}
+
+fn integer() -> Value {
+    json!({"type":"integer","minimum":0})
+}
+fn title() -> Value {
+    json!({"type":"string","minLength":1,"maxLength":255})
+}
+fn id(v: &Value, key: &str) -> Result<u64, String> {
+    v[key].as_u64().ok_or_else(|| format!("Expected a nonnegative integer for {key}"))
+}
+fn name_arg(v: &Value) -> Result<&str, String> {
+    v["name"].as_str().filter(|s| !s.trim().is_empty() && s.chars().count() <= 255).ok_or_else(|| "Expected a name of 1–255 characters".into())
+}
+fn offset(v: &Value) -> Result<usize, String> {
+    if v.get("offset").is_none() {
+        return Ok(0);
+    }
+    usize::try_from(id(v, "offset")?).map_err(|_| "Offset out of range".into())
+}
+fn short(s: &str) -> String {
+    s.chars().take(255).collect()
+}
+
+impl FilmcraftApp {
+    fn wingman_frame(&self) -> Option<std::sync::Arc<crate::frames::Rgba>> {
+        if self.playback.playing {
+            return None;
+        }
+        let active = crate::frames::Target::Sequence(self.session.state.active_sequence?);
+        let frame = self.session.sequence_rate().frame_at(self.session.playhead());
+        ["monitor-program", "monitor-program-grid"]
+            .iter()
+            .filter_map(|name| self.texture_key(name))
+            .filter(|key| key.target == active && key.revision == self.session.revision && key.frame == frame)
+            .find_map(|key| self.frames.get(&key))
+    }
+}
+
+impl Host for FilmcraftApp {
+    fn supports_visual(&self) -> bool {
+        self.wingman_frame().is_some()
+    }
+    fn visual_png(&self) -> Result<Vec<u8>, String> {
+        use image::ImageEncoder as _;
+        let f = self.wingman_frame().ok_or("No current CPU-rendered Program Monitor picture is available")?;
+        let pixels = f.w.checked_mul(f.h).and_then(|n| n.checked_mul(4)).filter(|_| f.w > 0 && f.h > 0).ok_or("Invalid monitor dimensions")?;
+        if pixels != f.px.len() {
+            return Err("Invalid monitor pixel buffer".into());
+        }
+        let scale = (f.w.max(f.h) as f64 / 960.0).max(1.0);
+        let w = (f.w as f64 / scale).round().max(1.0) as u32;
+        let h = (f.h as f64 / scale).round().max(1.0) as u32;
+        // The native preview stores its RGB over black. Sample straight into the bounded
+        // output; a 4K source does not require a second full-resolution allocation.
+        let image = image::RgbImage::from_fn(w, h, |x, y| {
+            let p = ((y as usize * f.h / h as usize) * f.w + x as usize * f.w / w as usize) * 4;
+            image::Rgb([f.px[p], f.px[p + 1], f.px[p + 2]])
+        });
+        let mut png = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut png).write_image(image.as_raw(), w, h, image::ExtendedColorType::Rgb8).map_err(|e| e.to_string())?;
+        Ok(png)
+    }
+    fn app_name(&self) -> &'static str {
+        "FilmCraft"
+    }
+    fn target(&self) -> String {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hash = DefaultHasher::new();
+        self.session.state.selection.hash(&mut hash);
+        let still_frame = (!self.playback.playing).then(|| self.session.sequence_rate().frame_at(self.session.playhead()));
+        format!("{}:{}:{:?}:{}:{still_frame:?}", self.session.document_epoch, self.session.revision, self.session.state.active_sequence, hash.finish())
+    }
+    fn references(&self) -> &'static [&'static str] {
+        &["sequence", "selection"]
+    }
+    fn reference(&self, name: &str) -> Option<Value> {
+        let session = &self.session;
+        match name {
+            "sequence" => {
+                let q = session.active_sequence()?;
+                Some(json!({"project":short(&session.project.name),"sequence":session.state.active_sequence,
+                    "width":q.settings.width,"height":q.settings.height,"frame_rate":q.settings.frame_rate,
+                    "ticks_per_second":filmcraft_time::TICKS_PER_SECOND,"playhead_ticks":session.playhead(),
+                    "mark_in":q.mark_in,"mark_out":q.mark_out,"video_tracks":q.video_tracks.len(),"audio_tracks":q.audio_tracks.len(),
+                    "markers":q.markers.len(),"caption_tracks":q.caption_tracks.len()}))
+            }
+            "selection" => Some(json!({"clips":session.state.selection.iter().take(PAGE).collect::<Vec<_>>(),"total":session.state.selection.len()})),
+            _ => None,
+        }
+    }
+    fn tools(&self) -> Vec<Tool> {
+        vec![
+            Tool::new("sequence_info", "Read the active film sequence, playhead and timebase.", schema(&[], &[]), false).section("Timeline"),
+            Tool::new(
+                "list_tracks",
+                "List video and audio tracks in pages of 40, including IDs and clip counts.",
+                schema(&[("offset", integer())], &[]),
+                false,
+            )
+            .section("Timeline"),
+            Tool::new(
+                "list_clips",
+                "List clips on one track in timeline ticks, in pages of 40.",
+                schema(&[("track", integer()), ("offset", integer())], &["track"]),
+                false,
+            )
+            .section("Timeline"),
+            Tool::new("list_markers", "Read sequence markers in pages of 40.", schema(&[("offset", integer())], &[]), false).section("Markers"),
+            Tool::new(
+                "add_marker",
+                "Add a named marker at an exact frame of the active sequence.",
+                schema(&[("frame", json!({"type":"integer","minimum":0,"maximum":10000000})), ("name", title())], &["frame", "name"]),
+                true,
+            )
+            .section("Markers"),
+            Tool::new(
+                "move_clip",
+                "Move a timeline clip to a track and frame with normal linked-selection behavior; native overwrite mode.",
+                schema(
+                    &[("clip", integer()), ("track", integer()), ("frame", json!({"type":"integer","minimum":0,"maximum":10000000}))],
+                    &["clip", "track", "frame"],
+                ),
+                true,
+            )
+            .section("Timeline"),
+            Tool::new(
+                "trim_clip",
+                "Trim a clip edge by a signed frame count with the native regular or ripple trim command; linked selection is respected.",
+                schema(
+                    &[
+                        ("clip", integer()),
+                        ("edge", json!({"enum":["in","out"]})),
+                        ("mode", json!({"enum":["regular","ripple"]})),
+                        ("delta_frames", json!({"type":"integer","minimum":-1000000,"maximum":1000000})),
+                    ],
+                    &["clip", "edge", "mode", "delta_frames"],
+                ),
+                true,
+            )
+            .section("Timeline"),
+            Tool::new(
+                "rename_clip",
+                "Rename one timeline clip by ID, leaving the project media name unchanged.",
+                schema(&[("clip", integer()), ("name", title())], &["clip", "name"]),
+                true,
+            )
+            .section("Timeline"),
+            Tool::new(
+                "split_all_tracks",
+                "Cut all editable timeline tracks at the supplied frame, as Add Edit to All Tracks.",
+                schema(&[("frame", json!({"type":"integer","minimum":0,"maximum":10000000}))], &["frame"]),
+                true,
+            )
+            .section("Timeline"),
+        ]
+    }
+    fn call(&mut self, name: &str, p: &Value) -> Result<Value, String> {
+        let q = self.session.active_sequence().ok_or("No active sequence")?;
+        let skip = offset(p)?;
+        let frame = || id(p, "frame").and_then(|n| if n <= 10_000_000 { Ok(n) } else { Err("Frame out of range".into()) });
+        let (cmd, args) = match name {
+            "sequence_info" => return self.reference("sequence").ok_or("No active sequence".into()),
+            "list_tracks" => {
+                return Ok(
+                    json!({"total":q.video_tracks.len()+q.audio_tracks.len(),"tracks":q.all_tracks().skip(skip).take(PAGE).map(|t| json!({"id":t.id,"name":short(&t.name),"kind":t.kind,"locked":t.locked,"clips":t.items.len()})).collect::<Vec<_>>()}),
+                );
+            }
+            "list_clips" => {
+                let track = id(p, "track")?;
+                let t = q.all_tracks().find(|t| t.id.0 == track).ok_or("Unknown timeline track")?;
+                return Ok(
+                    json!({"total":t.items.len(),"clips":t.items.iter().skip(skip).take(PAGE).map(|c|json!({"id":c.id,"name":short(&c.name),"start":c.start,"duration":c.duration,"source_in":c.source_in,"speed":c.speed,"enabled":c.enabled})).collect::<Vec<_>>()}),
+                );
+            }
+            "list_markers" => {
+                return Ok(
+                    json!({"total":q.markers.len(),"markers":q.markers.iter().skip(skip).take(PAGE).map(|m|json!({"id":m.id,"name":short(&m.name),"start":m.start,"duration":m.duration})).collect::<Vec<_>>()}),
+                );
+            }
+            "add_marker" => ("markers.add", json!({"target":"program","frame":frame()?,"name":name_arg(p)?})),
+            "rename_clip" => {
+                let clip = id(p, "clip")?;
+                let (t, _) = q.find_item(filmcraft_project::ClipId(clip)).ok_or("Unknown timeline clip")?;
+                if q.track(t).is_none_or(|track| track.locked) {
+                    return Err("Track is locked".into());
+                }
+                ("clip.rename", json!({"clip":clip,"name":name_arg(p)?}))
+            }
+            "move_clip" => ("timeline.move", json!({"moves":[{"clip":id(p,"clip")?,"track":id(p,"track")?,"time":{"frame":frame()?}}],"insert":false})),
+            "trim_clip" => {
+                let edge = p["edge"].as_str().filter(|s| matches!(*s, "in" | "out")).ok_or("Expected in or out edge")?;
+                let mode = p["mode"].as_str().filter(|s| matches!(*s, "regular" | "ripple")).ok_or("Expected regular or ripple trim mode")?;
+                let delta = p["delta_frames"].as_i64().filter(|d| (-1_000_000..=1_000_000).contains(d)).ok_or("Invalid trim length")?;
+                ("timeline.trim", json!({"clip":id(p,"clip")?,"edge":edge,"mode":mode,"deltaFrames":delta}))
+            }
+            "split_all_tracks" => ("sequence.addEditAllTracks", json!({"frame":frame()?})),
+            _ => return Err("Unknown FilmCraft tool".into()),
+        };
+        self.session.execute(cmd, args).map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn marker_uses_sequence_frames_and_native_history() {
+        let mut session = filmcraft_engine::Session::default();
+        let seq = std::sync::Arc::make_mut(&mut session.project).new_sequence("Cut", Default::default(), 1, 1, None);
+        session.state.active_sequence = Some(seq);
+        let mut app = FilmcraftApp::new(session);
+        let previous = app.target();
+        app.call("add_marker", &json!({"frame":25,"name":"Cutaway"})).unwrap();
+        let q = app.session.active_sequence().unwrap();
+        assert_eq!(q.markers[0].start, q.settings.frame_rate.tick_of(25));
+        assert_ne!(previous, app.target());
+        assert!(app.session.undo().is_some());
+        assert!(app.session.active_sequence().unwrap().markers.is_empty());
+        assert!(app.call("project.open", &json!({})).is_err());
+    }
+}

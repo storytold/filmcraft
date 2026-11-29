@@ -2391,6 +2391,7 @@
 	Show "Project:" and "Bin:" in Project panel tab	Afficher « Projet : » et « Chutier : » dans l'onglet du panneau Projet
 	Show Clip Mismatch Warning dialog	Afficher l'avertissement de non-concordance de clip
 	Show Event Indicator	Afficher l'indicateur d'événement
+	Show Wingman pane	Afficher le panneau Wingman
 	Show Focus Area	Afficher la zone de mise au point
 	Show Home	Afficher l'accueil
 	Show Mask Tracker Preview	Afficher l'aperçu du suivi de masque

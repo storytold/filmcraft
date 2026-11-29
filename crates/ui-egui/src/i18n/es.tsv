@@ -2402,6 +2402,7 @@
 	Show "Project:" and "Bin:" in Project panel tab	Mostrar "Proyecto:" y "Bandeja:" en la pestaña del panel Proyecto
 	Show Clip Mismatch Warning dialog	Mostrar el aviso de discrepancia de clip
 	Show Event Indicator	Mostrar el indicador de eventos
+	Show Wingman pane	Mostrar el panel de Wingman
 	Show Focus Area	Mostrar zona de enfoque
 	Show Home	Mostrar Inicio
 	Show Mask Tracker Preview	Mostrar la previsualización del seguimiento de máscara

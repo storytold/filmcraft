@@ -22,6 +22,7 @@ pub struct GeneralPrefs {
     /// Projects ▸ Double-click / + Opt.
     pub projects_double_click: String,
     pub projects_opt_double_click: String,
+    pub show_wingman_pane: bool,
     pub show_event_indicator: bool,
     pub show_tool_tips: bool,
     pub show_rich_tool_tips: bool,
@@ -45,6 +46,7 @@ impl Default for GeneralPrefs {
             bins_opt_double_click: "openNewWindow".into(),
             projects_double_click: "openNewTab".into(),
             projects_opt_double_click: "openNewWindow".into(),
+            show_wingman_pane: false,
             show_event_indicator: true,
             show_tool_tips: true,
             show_rich_tool_tips: true,

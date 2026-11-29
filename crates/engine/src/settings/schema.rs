@@ -260,6 +260,8 @@ pub(super) static CATEGORIES: &[Category] = &[
                     f("general.projectsOptDoubleClick", "+ Opt", Kind::Choice(PROJECT_OPEN), false),
                 ],
             ),
+            #[cfg(not(target_arch = "wasm32"))]
+            b("general.showWingmanPane", "Show Wingman pane", true),
             b("general.showEventIndicator", "Show Event Indicator", false),
             b("general.showToolTips", "Show Tool Tips", true),
             sub("general.showRichToolTips", "Show Rich Tool Tips", Kind::Bool, "general.showToolTips", false),

@@ -2393,6 +2393,7 @@
 	Show "Project:" and "Bin:" in Project panel tab	プロジェクトパネルのタブに「プロジェクト:」と「ビン:」を表示
 	Show Clip Mismatch Warning dialog	クリップの不一致警告ダイアログを表示
 	Show Event Indicator	イベントインジケーターを表示
+	Show Wingman pane	Wingman パネルを表示
 	Show Focus Area	フォーカス範囲を表示
 	Show Home	ホームを表示
 	Show Mask Tracker Preview	マスクトラッカーのプレビューを表示

@@ -20,6 +20,10 @@ impl FilmcraftApp {
     /// Build the app around one shared `FrameServer`, falling back to the default language on an unparsable preference, loading workspaces from the prefs
     /// directory and seeding IME epoch/sequence identity.
     pub fn new(mut session: Session) -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(dir) = session.prefs_path.as_deref().and_then(std::path::Path::parent) {
+            craft_wingman::set_config_dir(dir.to_owned());
+        }
         session.shortcuts.register_external(menus::external_commands());
         let recovery = !session.recovery_candidates().is_empty();
         let frames = Arc::new(FrameServer::new(session.media.clone(), session.services.clone(), session.previews.clone(), FrameServer::default_workers()));
@@ -100,6 +104,8 @@ impl FilmcraftApp {
             input_waiters: Vec::new(),
             styled: false,
             ui_error: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            wingman: Default::default(),
             panic_next_frame: false,
             quit_confirmed: false,
             fonts_ready: false,
