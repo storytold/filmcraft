@@ -33,8 +33,11 @@ mod grunge;
 mod legacy;
 mod lights;
 mod motion;
+mod motion_keys;
 mod special;
 pub mod wipe;
+
+pub(crate) use motion_keys::inputs;
 
 #[cfg(test)]
 mod tests;
