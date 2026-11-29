@@ -9,13 +9,25 @@ pub(super) fn text_of(spec: &LayerSpec) -> Option<&filmcraft_project::graphic::T
     }
 }
 
+/// The start of the character before `i`: a whole grapheme cluster, so the caret steps over a
+/// Thai letter with its vowel and tone mark (กี่), a combining accent or an emoji sequence at once.
 fn prev_boundary(s: &str, i: usize) -> usize {
-    s[..i.min(s.len())].char_indices().next_back().map_or(0, |(b, _)| b)
+    use unicode_segmentation::UnicodeSegmentation;
+    let i = i.min(s.len());
+    s[..i].grapheme_indices(true).next_back().map_or(0, |(b, _)| b)
 }
 
+/// The end of the character (grapheme cluster) at `i`: where Right and Delete go.
 fn next_boundary(s: &str, i: usize) -> usize {
+    use unicode_segmentation::UnicodeSegmentation;
     let i = i.min(s.len());
-    s[i..].chars().next().map_or(i, |c| i + c.len_utf8())
+    s[i..].graphemes(true).next().map_or(i, |g| i + g.len())
+}
+
+/// The start of the code point before `i`: what Backspace removes, so a mistyped Thai vowel or
+/// tone mark goes without its letter.
+fn prev_code_point(s: &str, i: usize) -> usize {
+    s[..i.min(s.len())].char_indices().next_back().map_or(0, |(b, _)| b)
 }
 
 /// Whether an event was fully handled or must skip the per-event IME destination update, which
@@ -286,7 +298,7 @@ fn apply_key_event(
         egui::Key::Backspace => {
             let mut did = state.delete_selection();
             if !did && state.ed.caret > 0 {
-                let p = if modifiers.alt || modifiers.command { word_left(&state.text, state.ed.caret) } else { prev_boundary(&state.text, state.ed.caret) };
+                let p = if modifiers.alt || modifiers.command { word_left(&state.text, state.ed.caret) } else { prev_code_point(&state.text, state.ed.caret) };
                 let end = state.ed.caret;
                 state.text.replace_range(p..end, "");
                 state.ed.caret = p;
@@ -697,4 +709,24 @@ fn word_right(s: &str, i: usize) -> usize {
         it.next();
     }
     it.peek().map_or(s.len(), |(b, _)| i + b)
+}
+
+#[cfg(test)]
+mod thai_caret_tests {
+    use super::{next_boundary, prev_boundary, prev_code_point};
+
+    /// The caret and Delete step over a Thai letter with its vowel and tone mark; Backspace
+    /// removes only the last mark.
+    #[test]
+    fn thai_letters_with_their_marks_are_one_step() {
+        let t = "กี่ปี น้ำ";
+        assert_eq!(next_boundary(t, 0), "กี่".len());
+        assert_eq!(next_boundary(t, "กี่".len()), "กี่ปี".len());
+        assert_eq!(prev_boundary(t, "กี่ปี".len()), "กี่".len());
+        assert_eq!(prev_boundary(t, "กี่".len()), 0);
+        assert_eq!(next_boundary(t, t.len()), t.len());
+        assert_eq!(prev_code_point(t, t.len()), "กี่ปี น้".len(), "Backspace takes only ำ");
+        // Latin steps one letter, as before.
+        assert_eq!((next_boundary("ab", 0), prev_boundary("ab", 2)), (1, 1));
+    }
 }
