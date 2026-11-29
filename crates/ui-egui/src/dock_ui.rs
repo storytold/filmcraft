@@ -382,14 +382,6 @@ impl FilmcraftApp {
                 self.ui.focused, output.picked, output.pressed, self.dock_key_focus
             );
         }
-        if std::thread::current().name().is_some_and(|n| n.ends_with("opening_a_clip_in_source_focuses_it_so_space_plays_it"))
-            && (output.picked.is_some() || output.pressed.is_some() || moved.is_some() || self.dock_key_focus != key_focus)
-        {
-            eprintln!(
-                "DIAG opening_a_clip_in_source_focuses_it_so_space_plays_it: focused {:?} picked {:?} pressed {:?} moved {moved:?} key_focus {key_focus:?} was {:?}",
-                self.ui.focused, output.picked, output.pressed, self.dock_key_focus
-            );
-        }
         // The key focus blinks off for a pass between two frames of the same control: only a group it
         // names is remembered, so it coming back to the same group is no move.
         if key_focus.is_some() {

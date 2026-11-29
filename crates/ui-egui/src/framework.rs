@@ -149,16 +149,6 @@ pub fn before_input(ctx: &Context, app: &mut FilmcraftApp) {
     let host = Host::try_of_ctx(ctx);
     let system = system_appearance(ctx);
     embed::before_input(ctx, |output| {
-        if let Some(name) = std::thread::current()
-            .name()
-            .and_then(|n| n.rsplit("::").next())
-            .filter(|n| n.starts_with("opening_a_clip_in_source") || n.starts_with("ctrl_plus_does"))
-        {
-            let ids: Vec<String> = output.fired.iter().map(|f| format!("{}:{:?}:{:?}", f.command.id, f.source, f.phase)).collect();
-            if !ids.is_empty() || craft::ui::runtime::keys::textless_paste(ctx) {
-                eprintln!("DIAG {name}: framework fired {ids:?} textless_paste {}", craft::ui::runtime::keys::textless_paste(ctx));
-            }
-        }
         app.fired.extend(output.fired);
         links::drain_open_requests(app, ctx, output.opened, output.open_failures);
         let mut commands = CommandInput::new();
