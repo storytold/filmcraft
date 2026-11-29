@@ -2052,6 +2052,7 @@ mod tests {
         assert!(!occupancy_cannot_keep_up(0.020, 0.010, 25.0));
     }
 
+    #[test]
     fn playback_plan_skips_frames_only_when_workers_cannot_keep_up() {
         // decode-only / light frames: every frame from the playhead on
         let light = playback_plan(0.15, 24.0, 6);
