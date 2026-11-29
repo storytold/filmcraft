@@ -3,7 +3,10 @@
 //! them, fit them (whole picture visible) or fill the frame (picture cropped). It only runs
 //! `sequence.setFrameSize`.
 //!
-//! Automation ids: `framesize.<preset>` and `framesize.clips.<keep|fit|fill>`.
+//! The panel also starts cropping: its Crop button (`clip.crop`) adds the Crop effect to the
+//! selected clip and shows drag handles on the Program monitor (`crop_handles`).
+//!
+//! Automation ids: `framesize.<preset>`, `framesize.clips.<keep|fit|fill>` and `framesize.crop`.
 
 use egui::{Rect, vec2};
 use filmcraft_engine::frame_size::PRESETS;
@@ -48,6 +51,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let current = app.session.active_sequence().map(|q| (q.settings.width, q.settings.height));
     let enabled = app.session.is_enabled("sequence.setFrameSize");
     let mut chosen: Option<&'static str> = None;
+    let mut crop = false;
+    let can_crop = app.session.is_enabled("clip.crop");
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(10.0, 6.0))).id_salt("frame-size-body"));
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut child, |ui| {
         ui.set_max_width(ui.available_width() - 6.0);
@@ -69,6 +74,13 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         }
 
         ui.add_space(8.0);
+        ui.label(egui::RichText::new(tl!("Crop the selected clip")).color(t.text).size(12.0));
+        ui.label(egui::RichText::new(tl!("Drag the handles on the Program monitor to cut the picture.")).color(t.text_dim).size(11.5));
+        let b = ui.add_enabled(can_crop, egui::Button::new(tl!("Crop")));
+        app.auto.add_response("framesize.crop", &b, tl!("Crop"));
+        crop = b.clicked();
+
+        ui.add_space(8.0);
         ui.label(egui::RichText::new(tl!("Frame size")).color(t.text).size(12.0));
         for p in &PRESETS {
             let on = current == Some((p.width, p.height));
@@ -80,6 +92,9 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             }
         }
     });
+    if crop && let Err(e) = app.session.execute("clip.crop", json!({})) {
+        app.ui.status = e.to_string();
+    }
     if let Some(preset) = chosen {
         let clips = app.ui.frame_size.clips.id();
         match app.session.execute("sequence.setFrameSize", json!({"preset": preset, "clips": clips})) {

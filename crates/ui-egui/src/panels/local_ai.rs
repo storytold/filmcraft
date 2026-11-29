@@ -4,7 +4,10 @@
 //! editor stays usable; when the job is done the same command runs again and applies the cached
 //! answer.
 //!
-//! Automation ids: `ai.check`, `ai.language`, `ai.translate`, `ai.summarize`, `ai.result`.
+//! The panel also removes noise from the selected clip's audio (`audio.denoise`, the RNNoise
+//! network run by FFmpeg on this computer): the cleaned audio is added on a new track.
+//!
+//! Automation ids: `ai.check`, `ai.language`, `ai.translate`, `ai.summarize`, `ai.result`, `ai.denoise`.
 
 use egui::{Rect, vec2};
 use serde_json::{Value, json};
@@ -64,7 +67,9 @@ fn start(app: &mut FilmcraftApp, cmd: &'static str, mut params: Value) {
 
 /// Use the answer of a finished `ai.*` command.
 fn finish(app: &mut FilmcraftApp, cmd: &str, r: Value) {
-    if cmd == "ai.translateCaptions" {
+    if cmd == "audio.denoise" {
+        app.ui.ai.message = tl!("Cleaned audio added on a new track; the original is switched off.").to_string();
+    } else if cmd == "ai.translateCaptions" {
         app.ui.ai.message = tlf!("Added {n} translated captions", n = r["captions"].as_u64().unwrap_or(0));
     } else if let Some(summary) = r["summary"].as_str() {
         let topics = r["topics"].as_array().map(|a| a.iter().filter_map(|t| t.as_str().map(str::to_string)).collect()).unwrap_or_default();
@@ -116,6 +121,9 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         .and_then(|p| app.session.jobs.iter().find(|j| j.id == p.job))
         .map(|j| j.progress.status.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone());
 
+    let can_denoise = !busy && app.session.is_enabled("audio.denoise");
+    let denoise_ready = filmcraft_engine::audio_denoise::model_installed();
+    let mut denoise = false;
     let mut check = false;
     let mut translate = false;
     let mut summarize = false;
@@ -152,6 +160,21 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         app.auto.add_response("ai.summarize", &b, tl!("Summarize transcript"));
         summarize = b.clicked();
 
+        heading(ui, tl!("Remove noise from audio"), &t);
+        ui.label(
+            egui::RichText::new(tl!(
+                "Cleans the selected clip's audio with a neural noise filter. The cleaned audio is added on a new track and the original is switched off."
+            ))
+            .color(t.text_dim)
+            .size(11.5),
+        );
+        if !denoise_ready {
+            ui.label(egui::RichText::new(tl!("The noise model is not installed. See docs/audio-denoise.md.")).color(t.text_dim).size(11.5));
+        }
+        let b = ui.add_enabled(can_denoise && denoise_ready, egui::Button::new(tl!("Remove noise")));
+        app.auto.add_response("ai.denoise", &b, tl!("Remove noise"));
+        denoise = b.clicked();
+
         if let Some(p) = &progress {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
@@ -181,6 +204,9 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     if translate {
         let to = app.ui.ai.language.trim().to_string();
         start(app, "ai.translateCaptions", json!({"to": to}));
+    }
+    if denoise {
+        start(app, "audio.denoise", json!({}));
     }
     if summarize {
         start(app, "ai.summarizeTranscript", json!({}));
