@@ -1,0 +1,28 @@
+[package]
+name = "craft-wingman"
+description = "Native, document-scoped Wingman agent panel for ArtCraft editors"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.95"
+repository = "https://github.com/storytold/craft-libs"
+
+[workspace]
+
+[dependencies]
+ratex-parser = "=0.1.14"
+ratex-layout = "=0.1.14"
+ratex-types = "=0.1.14"
+ratex-font = "=0.1.14"
+egui = { version = "0.37", default-features = false, features = ["default_fonts"] }
+egui_extras = { version = "0.37", default-features = false, features = ["image"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["png"] }
+sha2 = { version = "0.11", default-features = false }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+open = "5"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }
+rmcp = { version = "=3.12.0", default-features = false, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
+tokio = { version = "1", features = ["rt", "time", "net"] }
