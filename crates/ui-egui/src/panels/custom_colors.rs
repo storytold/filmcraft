@@ -71,7 +71,7 @@ pub(crate) fn items(app: &FilmcraftApp, params: &serde_json::Value, prefix: &str
 }
 
 /// A project-owned colour editor whose answer is checked by the engine before closing.
-pub(crate) struct AddCustomColorDialog {
+pub struct AddCustomColorDialog {
     project: Arc<()>,
     target: ColorFor,
     /// The value the editor and the app-held system panel share.
@@ -87,6 +87,11 @@ pub(crate) struct AddCustomColorDialog {
 impl AddCustomColorDialog {
     fn hex(&self) -> HexColor {
         color_picker::ColorDraft { color: self.color }.value()
+    }
+
+    /// The colour the editor holds now: what Add gives, which the marker or label does not have until then.
+    pub fn value(&self) -> HexColor {
+        self.hex()
     }
 
     fn key(&self) -> &'static str {

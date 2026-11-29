@@ -16,6 +16,12 @@ fn marker_draft(d: &Driver) -> craft::timeline::ui::MarkerDraft {
         .with(|host| host.get_by_id::<craft::timeline::ui::MarkerDialog>(id).unwrap().draft_value().clone())
 }
 
+/// The colour the open Add Custom Color dialog holds (production read its `color_editor`).
+fn color_dialog_value(d: &Driver) -> filmcraft_project::HexColor {
+    craft::ui::shell::WindowDialogs::of(&d.harness.ctx, &craft::ui::runtime::env::WindowKey::main())
+        .with(|host| host.get::<filmcraft_ui_egui::panels::custom_colors::AddCustomColorDialog>().expect("the Add Custom Color dialog is open").value())
+}
+
 fn dialog_open(d: &Driver, key: &str) -> bool {
     craft::ui::shell::WindowDialogs::of(&d.harness.ctx, &craft::ui::runtime::env::WindowKey::main())
         .with(|host| host.open_dialogs().iter().any(|dialog| dialog.key.as_deref() == Some(key)))
@@ -384,10 +390,12 @@ fn custom_marker_cancel_and_desaturation_do_not_edit_the_project() {
     d.right_marker(id, false);
     d.click("timeline.markerMenu.properties");
     d.click("markerProperties.addColor");
-    // Editing the colour previews only the draft until confirmation.
+    // Editing the colour changes only the colour dialog until Add: not the marker draft, not the project.
+    let original = marker_draft(&d).custom;
     d.set_text("markerColor.hex", "FF8080");
     d.frames(2);
-    assert_eq!(marker_draft(&d).custom, Some([255, 128, 128]));
+    assert_eq!(color_dialog_value(&d), filmcraft_project::HexColor([255, 128, 128]));
+    assert_eq!(marker_draft(&d).custom, original);
     assert_eq!(d.app().session.project.to_json(), before);
     d.click("markerColor.cancel");
     d.click("markerProperties.cancel");
@@ -690,7 +698,8 @@ fn shared_picker_preserves_exact_hex_and_incomplete_input_until_confirmation() {
     assert_eq!(d.app().session.project.to_json(), before);
     d.set_text("markerColor.hex", "12ABCD");
     d.frames(12);
-    assert_eq!(marker_draft(&d).custom, Some([18, 171, 205]));
+    assert_eq!(color_dialog_value(&d), filmcraft_project::HexColor([18, 171, 205]));
+    assert_eq!(marker_draft(&d).custom, original_color, "the marker takes the colour only on Add");
     d.click("markerColor.cancel");
     d.click("markerProperties.cancel");
     assert_eq!(d.app().session.project.to_json(), before);
