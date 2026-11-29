@@ -49,6 +49,139 @@ fn place(p: &mut Project, seq: ItemId, track: usize, item: ItemId, start_f: i64,
     id
 }
 
+/// A source that hands out one 10-bit 4:4:4 Y'CbCr frame (camera log footage as a decoder returns
+/// it) whatever time it is asked for.
+struct LogSource {
+    info: filmcraft_media::MediaInfo,
+    frame: Arc<VideoFrame>,
+}
+
+impl MediaSource for LogSource {
+    fn info(&self) -> &filmcraft_media::MediaInfo {
+        &self.info
+    }
+    fn video_frame(&self, _: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<VideoFrame>> {
+        Ok(self.frame.clone())
+    }
+    fn audio(&self, _: i64, _: usize, _: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        Err(filmcraft_media::MediaError::NoStream("audio"))
+    }
+}
+
+/// Camera log footage on a Rec. 709 sequence stays on the GPU path (#965): the plan keeps the
+/// Y'CbCr frame as a plain layer carrying its input transform, and draws what the CPU decode of
+/// the same frame draws.
+#[test]
+fn log_media_is_planned_on_the_gpu_path() {
+    use filmcraft_color::{ColorInfo, ColorSpace, Matrix, Primaries, Transfer};
+    // 10-bit limited-range Y'CbCr, as a HEVC 4:2:2 10-bit decoder returns it
+    let color = ColorInfo { matrix: Matrix::Bt2020Ncl, transfer: Transfer::Bt709, primaries: Primaries::Bt2020, range: filmcraft_color::Range::Limited };
+    let (w, h) = (8u32, 4u32);
+    let y: Vec<u16> = (0..h).flat_map(|_| (0..w).map(|x| (64 + x * 876 / (w - 1)) as u16)).collect();
+    let data = PixelData::Yuv16 {
+        planes: [Arc::new(y), Arc::new(vec![512; (w * h) as usize]), Arc::new(vec![512; (w * h) as usize])],
+        chroma: filmcraft_frame::Chroma::C444,
+        bits: 10,
+        alpha: None,
+    };
+    let frame = Arc::new(VideoFrame { width: w, height: h, data, color, par: (1, 1), pts: Default::default() });
+    let mut info = GeneratorSource::new(Generator::ColorMatte { color: [0.0; 4] }, w, h, FrameRate::FPS_24, Tick(10 * TICKS_PER_SECOND)).info().clone();
+    if let Some(v) = info.video.as_mut() {
+        v.color = color;
+    }
+    let mut p = Project::new("log");
+    let id = p.add_item(
+        "F-Log2.mov",
+        Label::Iris,
+        ItemKind::Media(Box::new(MediaClip {
+            media: MediaRef::File { path: "F-Log2.mov".into() },
+            info: info.clone(),
+            // Interpret Footage ▸ F-Log2 (the container does not signal a log transfer)
+            interpret: filmcraft_project::Interpretation { color_space: Some(ColorSpace::FLog2FGamut), ..Default::default() },
+            mark_in: None,
+            mark_out: None,
+            markers: vec![],
+            offline: false,
+            proxy: None,
+            identity: None,
+        })),
+        None,
+    );
+    let mut map = SourceMap::default();
+    map.0.insert(id, arc_source(LogSource { info, frame: frame.clone() }));
+    let seq = p.new_sequence("s", SequenceSettings { width: w, height: h, frame_rate: FrameRate::FPS_24, ..Default::default() }, 2, 2, None);
+    place(&mut p, seq, 0, id, 0, 24);
+    assert!(colorman::needs_management(&p.sequence(seq).unwrap().settings.color, ColorSpace::FLog2FGamut, &frame));
+    let plan = crate::plan::plan_frame(&p, seq, Tick(1000), RenderOptions::default(), crate::plan::DeviceCaps::ALL, &map);
+    let crate::plan::FramePlan::Layers { layers, .. } = &plan else { panic!("log media must plan as layers, not a CPU image") };
+    assert_eq!(layers.len(), 1);
+    let l = &layers[0];
+    assert!(l.fx.is_none());
+    let input = l.input.as_ref().expect("log media stays on the GPU path");
+    assert_eq!(input.source, ColorSpace::FLog2FGamut);
+    let params = input.gpu_params().unwrap();
+    assert!(matches!(params.curve, filmcraft_color::GpuCurve::Log(filmcraft_color::LogCurve::FLog2)));
+    assert!(params.matrix.is_some() && params.tone.is_some() && params.compress.is_some());
+    // and the planned frame is the CPU reference's picture of it
+    let planned = crate::plan::execute_cpu(&plan);
+    let cpu = colorman::decode(&p, id, &frame, 1, &p.sequence(seq).unwrap().settings.color);
+    assert_eq!((planned.w, planned.h), (cpu.w, cpu.h));
+    let diff = planned.px.iter().zip(&cpu.px).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+    assert!(diff < 1e-5, "plan draws {diff} away from the CPU decode");
+}
+
+/// Color Grading's Input LUT no longer sends the clip to the CPU: a clip graded with a project
+/// library LUT plans as a GPU layer whose effect stage carries the table, and the plan draws the
+/// same picture as the CPU render (which applies the table first, in the grade space).
+#[test]
+fn lumetri_input_lut_is_planned_on_the_gpu_path() {
+    let (mut p, _red, ocean, seq, map) = setup();
+    // a project library LUT with a look nothing else reproduces
+    let cube = filmcraft_color::Lut3d::from_fn(9, |c| [c[2] * 0.9, c[1].powf(0.8), c[0] * 0.8 + 0.05]);
+    p.luts.push(filmcraft_project::ProjectLut {
+        id: "lut20".into(),
+        name: "Lut 20".into(),
+        source_path: None,
+        format: "cube".into(),
+        text: cube.to_cube().into(),
+    });
+    place(&mut p, seq, 0, ocean, 0, 48);
+    let mut e = filmcraft_project::find_effect("lumetri").unwrap().instance();
+    e.params.get_mut("basic_on").unwrap().value = ParamValue::Bool(true);
+    e.params.get_mut("input_lut").unwrap().value = ParamValue::Text("lib:lut20".into());
+    e.params.get_mut("exposure").unwrap().value = ParamValue::Float(0.2);
+    p.sequence_mut(seq).unwrap().video_tracks[0].items[0].effects.push(e);
+
+    let t = Tick(1000);
+    let plan = crate::plan::plan_frame(&p, seq, t, RenderOptions::default(), crate::plan::DeviceCaps::ALL, &map);
+    let crate::plan::FramePlan::Layers { layers, .. } = &plan else { panic!("a clip graded with an Input LUT must plan as layers, not a CPU image") };
+    assert_eq!(layers.len(), 1);
+    let fx = layers[0].fx.as_ref().expect("the Input LUT runs on the GPU effect stage");
+    assert_eq!(fx.ops.len(), 1);
+    assert!(matches!(&fx.ops[0], crate::gpufx::FxOp::Lumetri { lut: Some(_), .. }), "the plan carries the resolved table");
+    assert!(fx.ops[0].gpu_ok());
+
+    // the plan's picture is the CPU render's, and the LUT is part of it
+    let planned = crate::plan::execute_cpu(&plan);
+    let cpu = render_sequence(&p, seq, t, RenderOptions::default(), &map);
+    assert_eq!((planned.w, planned.h), (cpu.w, cpu.h));
+    let diff = planned.px.iter().zip(&cpu.px).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+    assert!(diff < 1e-5, "the GPU plan draws {diff} away from the CPU render");
+    let plain = render_sequence(
+        &{
+            let mut q = p.clone();
+            q.sequence_mut(seq).unwrap().video_tracks[0].items[0].effects.clear();
+            q
+        },
+        seq,
+        t,
+        RenderOptions::default(),
+        &map,
+    );
+    let changed = planned.px.iter().zip(&plain.px).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+    assert!(changed > 0.01, "the LUT changed nothing ({changed})");
+}
+
 #[test]
 fn composites_tracks_and_opacity() {
     let (mut p, red, ocean, seq, map) = setup();

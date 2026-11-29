@@ -634,8 +634,9 @@ impl VideoSamples for Big {
 fn large_frames_cannot_enlarge_the_gop_cache_ceiling() {
     let mut c = GopCache::new(None);
     c.budget = usize::MAX;
-    assert_eq!(c.cache_budget(1), FRAME_CACHE_CEILING);
-    assert_eq!(c.cache_budget(FRAME_CACHE_CEILING), FRAME_CACHE_CEILING);
+    let ceiling = c.ceiling;
+    assert_eq!(c.cache_budget(1), ceiling, "a small frame may use the whole budget, never more");
+    assert_eq!(c.cache_budget(ceiling), ceiling);
     c.budget = 0;
     assert_eq!(c.cache_budget(4), MIN_FRAMES * 4, "small frames retain the playback reserve");
     assert_eq!(c.cache_budget(FRAME_CACHE_CEILING), FRAME_CACHE_CEILING, "large frames are capped instead of reserving 64 copies");
@@ -1119,7 +1120,8 @@ fn eviction_reaches_interior_frames_when_both_ends_are_protected() {
 #[test]
 fn two_frames_over_the_ceiling_keep_only_the_requested_one() {
     // two ~200 MiB RGBA frames (zeroed, never touched) are over the 384 MiB ceiling together
-    let c = GopCache::new(None);
+    let mut c = GopCache::new(None);
+    c.budget = FRAME_CACHE_CEILING;
     let mut st = c.shared.state.lock().unwrap();
     st.pin = 0;
     let big = || VideoFrame::rgba8(8192, 6400, vec![0; 8192 * 6400 * 4]);
@@ -1136,7 +1138,8 @@ fn two_frames_over_the_ceiling_keep_only_the_requested_one() {
 fn a_decode_whose_only_fallback_was_evicted_still_returns_it() {
     // two ~200 MiB frames around the pin: the cache keeps the newest one and drops the older, which is the
     // only frame at or before the wanted pts
-    let c = GopCache::new(None);
+    let mut c = GopCache::new(None);
+    c.budget = FRAME_CACHE_CEILING;
     let mut st = c.shared.state.lock().unwrap();
     st.pin = 1000;
     let big = |pts| crate::video::DecodedFrame { pts, frame: VideoFrame::rgba8(8192, 6400, vec![0; 8192 * 6400 * 4]), draft: false };

@@ -608,8 +608,11 @@ frame (Y'CbCr/RGB + metadata) ─► source colour space: Interpret Footage over
   sRGB decodes exactly as before, and its layers stay on the GPU. Display-referred HDR/wide-gamut
   Y'CbCr on a plain Rec. 709 sequence also stays on the GPU: `GpuInputParams` carries the curve,
   HLG OOTF, tone-map method, gamut matrix and desaturation. BT.2446 A runs in BT.2020 before the
-  matrix; BT.2390 retains its post-matrix stage. Log and HDR/wide-gamut sequences are converted
-  on the CPU and drawn as pre-rendered images.
+  matrix; BT.2390 retains its post-matrix stage. HDR, wide-gamut and camera-log media on such a
+  sequence stay on the GPU as well: the shader evaluates log curves from the curve's published
+  formula, takes the Input LUT and applies the camera-gamut compression. Every layer of an
+  HDR/wide-gamut sequence, and any pipeline the shader cannot express, is converted on the CPU
+  (the GPU path draws those as pre-rendered images, like layers with effects).
 - **HLG → SDR.** Sequence colour settings pick the conversion (`hlgSdr`): the default
   re-runs the BT.2100 OOTF at the SDR display's system gamma (≈ 0.846 at 100 cd/m², matching
   phones and Apple's own conversion, no second tone map); `bt2446` keeps the 1000-nit OOTF

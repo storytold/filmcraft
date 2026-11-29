@@ -14,7 +14,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use filmcraft_render::gpufx::FxOp;
+use filmcraft_render::gpufx::{FxOp, InputLut};
 use filmcraft_render::plan::LayerFx;
 
 /// Working texture format.
@@ -72,6 +72,13 @@ pub(crate) struct FxStage {
     frames: u32,
     /// Working textures created so far (a steady stream of frames creates none).
     created: u64,
+    /// Uploaded Input LUTs by [`InputLut::id`], each with its table (whose `Arc` keeps the address
+    /// unique). A clip's LUT does not change from frame to frame, so its texture is made once.
+    luts: HashMap<usize, (InputLut, wgpu::TextureView)>,
+    /// The largest LUT cube this device holds in a 3D texture.
+    max_lut: u32,
+    /// Bound to every pass that uses no LUT (`fx.wgsl` always declares the binding).
+    dummy_lut: wgpu::TextureView,
 }
 
 /// One compute pass of a job.
@@ -97,7 +104,7 @@ struct Step {
     run: bool,
     code: u32,
     i1: [u32; 4],
-    p: [f32; 24],
+    p: [f32; 32],
     /// Unsharp combine: reads the blurred image and the original.
     combine: bool,
     /// A blur pass of Unsharp Mask (the original stays untouched until the combine).
@@ -105,14 +112,16 @@ struct Step {
     /// Bokeh Blur's gather: its kernel (`filmcraft_render::vfx::bokeh_kernel`), read as the aux
     /// texture.
     kernel: Vec<(i32, i32, f32)>,
+    /// Color Grading's Input LUT, read as the 3D texture.
+    lut: Option<InputLut>,
 }
 
 fn step(code: u32, i1: [u32; 4], p: &[f32]) -> Step {
-    let mut q = [0.0; 24];
+    let mut q = [0.0; 32];
     for (d, s) in q.iter_mut().zip(p) {
         *d = *s;
     }
-    Step { run: false, code, i1, p: q, combine: false, unsharp_blur: false, kernel: Vec::new() }
+    Step { run: false, code, i1, p: q, combine: false, unsharp_blur: false, kernel: Vec::new(), lut: None }
 }
 
 /// Texels a row of a kernel texture holds.
@@ -282,6 +291,7 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
             vround,
             vfeather,
             aspect,
+            lut,
             ..
         } => {
             let ge = [gains[0] * exposure, gains[1] * exposure, gains[2] * exposure];
@@ -292,6 +302,8 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
             let vround_aspect = filmcraft_render::gpufx::lumetri_vignette_aspect(*aspect, *vround);
             let st_k = [(st[0] - 0.5) * 0.3, (st[1] - 0.5) * 0.3, (st[2] - 0.5) * 0.3];
             let ht_k = [(ht[0] - 0.5) * 0.3, (ht[1] - 0.5) * 0.3, (ht[2] - 0.5) * 0.3];
+            // (the cube the shader samples, and the domain its coordinates are normalised over)
+            let cube = lut.as_ref().and_then(InputLut::cube);
 
             let p = [
                 ge[0],
@@ -318,11 +330,39 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
                 ht_k[1],
                 ht_k[2],
                 0.0,
+                // p6/p7: the LUT's domain (unused without one)
+                cube.map_or(0.0, |c| c.domain_min[0]),
+                cube.map_or(0.0, |c| c.domain_min[1]),
+                cube.map_or(0.0, |c| c.domain_min[2]),
+                0.0,
+                cube.map_or(0.0, |c| c.domain_max[0]),
+                cube.map_or(0.0, |c| c.domain_max[1]),
+                cube.map_or(0.0, |c| c.domain_max[2]),
+                0.0,
             ];
-            out.push(step(OP_LUMETRI, [*creative_on as u32, *vignette_on as u32, 0, 0], &p));
+            let mut s = step(OP_LUMETRI, [*creative_on as u32, *vignette_on as u32, cube.is_some() as u32, cube.map_or(0, |c| c.size as u32)], &p);
+            s.lut = lut.clone();
+            out.push(s);
         }
     }
     out
+}
+
+/// A 1×1×1 3D texture for the passes that use no Input LUT: `fx.wgsl` always declares binding 4,
+/// so every bind group must bind something to it.
+fn dummy_3d(device: &wgpu::Device) -> wgpu::TextureView {
+    device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("fx-lut-dummy"),
+            size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D3,
+            format: wgpu::TextureFormat::Rgba32Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        })
+        .create_view(&Default::default())
 }
 
 impl FxStage {
@@ -373,6 +413,17 @@ impl FxStage {
                     count: None,
                 },
                 tex(3),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    // Color Grading's Input LUT: sampled with `textureLoad`, so unfilterable f32 is fine
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D3,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("fx"), bind_group_layouts: &[Some(&bgl)], immediate_size: 0 });
@@ -407,7 +458,19 @@ impl FxStage {
             multiview_mask: None,
             cache: None,
         });
-        Self { px: compute("fx_px"), run: compute("fx_run"), bgl, source, pool: HashMap::new(), used: HashSet::new(), frames: 0, created: 0 }
+        Self {
+            px: compute("fx_px"),
+            run: compute("fx_run"),
+            bgl,
+            source,
+            pool: HashMap::new(),
+            used: HashSet::new(),
+            frames: 0,
+            created: 0,
+            luts: HashMap::new(),
+            max_lut: device.limits().max_texture_dimension_3d.min(256),
+            dummy_lut: dummy_3d(device),
+        }
     }
 
     /// Start a frame: pooled textures of sizes no layer uses by [`end_frame`](Self::end_frame)
@@ -437,6 +500,61 @@ impl FxStage {
     #[cfg(test)]
     pub(crate) fn is_idle(&self) -> bool {
         self.pool.is_empty()
+    }
+
+    /// Whether this device runs every op of the layer. A Lumetri Input LUT larger than a 3D
+    /// texture here is the one effect the stage cannot draw, and the compositor renders such a
+    /// layer on the CPU (see `lib.rs`) rather than drawing it without the table.
+    pub(crate) fn can_run(&self, fx: &LayerFx) -> bool {
+        fx.ops.iter().all(|op| match op {
+            FxOp::Lumetri { lut: Some(l), .. } => l.cube().is_none_or(|c| (2..=self.max_lut).contains(&(c.size as u32))),
+            _ => true,
+        })
+    }
+
+    /// The Input LUT's cube as a 3D texture, uploaded on first use and kept for the frames that
+    /// follow (a clip's LUT does not change between them). None for a table this device cannot
+    /// hold, which [`can_run`](Self::can_run) keeps off the stage in the first place.
+    fn lut_view(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, lut: &InputLut) -> Option<&wgpu::TextureView> {
+        let id = lut.id();
+        if !self.luts.contains_key(&id) {
+            let cube = lut.cube()?;
+            let n = cube.size as u32;
+            if !(2..=self.max_lut).contains(&n) || cube.data.len() != cube.size * cube.size * cube.size {
+                return None;
+            }
+            let size = wgpu::Extent3d { width: n, height: n, depth_or_array_layers: n };
+            let t = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("fx-lut"),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D3,
+                format: wgpu::TextureFormat::Rgba32Float,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            // red fastest in memory and along the texture's x, as `Lut3d::at` indexes
+            let mut bytes = Vec::with_capacity(cube.data.len() * 16);
+            for c in &cube.data {
+                for v in [c[0], c[1], c[2], 1.0] {
+                    bytes.extend_from_slice(&v.to_le_bytes());
+                }
+            }
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo { texture: &t, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                &bytes,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(n * 16), rows_per_image: Some(n) },
+                size,
+            );
+            // (a project holds a handful of LUTs: past that the uploads are dropped and redone on
+            // the next frame rather than pinning every table ever graded with)
+            if self.luts.len() >= 16 {
+                self.luts.clear();
+            }
+            self.luts.insert(id, (lut.clone(), t.create_view(&Default::default())));
+        }
+        self.luts.get(&id).map(|(_, v)| v)
     }
 
     fn targets(&mut self, device: &wgpu::Device, size: (u32, u32), n: usize) -> Vec<Target> {
@@ -515,6 +633,12 @@ impl FxStage {
                 mapped_at_creation: false,
             });
             queue.write_buffer(&buf, 0, &bytes);
+            // (an op that needs its LUT and cannot have it here refuses the whole job: drawing it
+            // without the table would be a colour shift, not a fallback)
+            let lut = match &s.lut {
+                Some(l) => Some(self.lut_view(device, queue, l)?.clone()),
+                None => None,
+            };
             let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("fx"),
                 layout: &self.bgl,
@@ -523,6 +647,7 @@ impl FxStage {
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(views.get(cur)?) },
                     wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(views.get(dst)?) },
                     wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(aux) },
+                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(lut.as_ref().unwrap_or(&self.dummy_lut)) },
                 ],
             });
             let groups = if s.run {

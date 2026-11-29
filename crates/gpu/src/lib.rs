@@ -788,8 +788,8 @@ impl GpuCompositor {
         let footprint = (1.0 / sx.min(sy).max(1e-6)) as f32;
         let taps = if footprint > 1.25 { footprint.ceil().min(4.0) } else { 1.0 };
         let _ = Matrix::Bt709;
-        // colour management (q0..q6), stage by stage as `InputTransform::apply`
-        let q = src.input.map_or([0.0; 28], |p| {
+        // colour management (q0..q8), stage by stage as `InputTransform::apply`
+        let q = src.input.map_or([0.0; CFG_FLOATS], |p| {
             let curve = match p.curve {
                 filmcraft_color::GpuCurve::Sdr => 0.0,
                 filmcraft_color::GpuCurve::Linear => 1.0,
@@ -804,16 +804,22 @@ impl GpuCompositor {
                 Some(filmcraft_color::GpuToneMap::Bt2446A) => (2.0, 1000.0, 100.0),
             };
             let dl = p.desaturate.unwrap_or([0.0; 3]);
+            // (log media: the signal normalisation the CPU's table was sampled on, and the
+            // camera-gamut compression of the same name)
+            let (la, lb) = p.log_signal.unwrap_or((1.0, 0.0));
             let on = |b: bool| if b { 1.0 } else { 0.0 };
             #[rustfmt::skip]
             let q = [
-                1.0, curve, hk, filmcraft_color::REFERENCE_WHITE_NITS as f32,
+                1.0, p.curve.code(), hk, filmcraft_color::REFERENCE_WHITE_NITS as f32,
                 hl[0], hl[1], hl[2], on(p.matrix.is_some()),
                 mx[0][0], mx[0][1], mx[0][2], method,
                 mx[1][0], mx[1][1], mx[1][2], sp,
                 mx[2][0], mx[2][1], mx[2][2], dp,
                 dl[0], dl[1], dl[2], on(p.desaturate.is_some()),
                 he, 0.0, 0.0, 0.0,
+                la, lb, on(p.compress.is_some()), p.compress.unwrap_or(0.0),
+                // (the CPU tables' signal clamp: log tables span past the nominal 0..1 signal)
+                p.clamp.0, p.clamp.1, 0.0, 0.0,
             ];
             q
         });
@@ -905,14 +911,15 @@ impl GpuCompositor {
             None
         };
         let out_view = Self::target(&self.device, &mut self.output, w, h, OUTPUT_FORMAT, wgpu::TextureUsages::COPY_SRC);
-        // Layers whose effects the GPU stage can't run (no stage on this device, or a working image
-        // larger than a texture) are rendered on the CPU here and drawn as plain RGBA layers.
+        // Layers whose effects the GPU stage can't run (no stage on this device, a working image
+        // larger than a texture, an Input LUT larger than a 3D texture) are rendered on the CPU
+        // here and drawn as plain RGBA layers.
         let max_side = self.device.limits().max_texture_dimension_2d;
         let cpu_fx: Vec<Option<PlanLayer>> = layers
             .iter()
             .map(|l| {
                 let lfx = l.fx.as_ref()?;
-                if self.fx.is_some() && lfx.size.0.max(lfx.size.1) <= max_side {
+                if self.fx.as_ref().is_some_and(|f| f.can_run(lfx)) && lfx.size.0.max(lfx.size.1) <= max_side {
                     return None;
                 }
                 let img = filmcraft_render::plan::effect_image(&l.frame, lfx);
@@ -1298,7 +1305,8 @@ impl GpuCompositor {
 
     /// Run the effect stage of a layer alone: `frame` decoded into its working image and `fx`
     /// applied, read back as linear premultiplied RGBA f32 (what `LayerFx` ops produce on the
-    /// CPU from the same frame). None when the working image does not fit in a texture.
+    /// CPU from the same frame). None when the working image does not fit in a texture, or when an
+    /// op needs a table (an Input LUT) this device cannot hold.
     pub fn effect_image(&mut self, frame: &VideoFrame, fx: &filmcraft_render::plan::LayerFx) -> Option<(u32, u32, Vec<f32>)> {
         let key = self.upload(frame, None);
         let src = self.src_info(frame, key)?;
@@ -1673,8 +1681,11 @@ struct SrcInfo {
     input: Option<filmcraft_color::GpuInputParams>,
 }
 
-/// Floats in a layer's uniform block (`U` in `composite.wgsl`: 14 vec4).
-const UNIFORM_FLOATS: usize = 56;
+/// Floats in the colour-management block of a layer's uniforms (`q0..q8` in `composite.wgsl`).
+const CFG_FLOATS: usize = 36;
+
+/// Floats in a layer's uniform block (`U` in `composite.wgsl`: 16 vec4).
+const UNIFORM_FLOATS: usize = 64;
 
 /// Poll a future once: wgpu's native error scopes resolve immediately. `None` if it is still
 /// pending (then the caller assumes the worst).
