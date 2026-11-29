@@ -11,7 +11,7 @@ rust-version = "1.95"
 repository = "https://github.com/storytold/filmcraft"
 
 [workspace.dependencies]
-craft-wingman = { git = "https://github.com/CommanderTurtle/craft-libs", rev = "55b72e55030e93f8919be444034e2133874069bf", version = "=0.1.0" }
+craft-wingman = { git = "https://github.com/CommanderTurtle/craft-libs", rev = "0105efa1de76695db09d2e8aa5d5f378af3441bc", version = "=0.1.0" }
 craft-psd = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "a4db799563c9ccd7217e1731ec34c58f6ba57248" }
 # Shared bounded classic TIFF directory traversal.
 craft-tiff = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "a4db799563c9ccd7217e1731ec34c58f6ba57248" }
