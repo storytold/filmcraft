@@ -30,11 +30,11 @@ pub fn parse_startup(flavor: BuildFlavor, args: impl IntoIterator<Item = OsStrin
 #[cfg(test)]
 mod tests {
     use std::ffi::OsString;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use craft_nightly::{NIGHTLY_V1_CONTRACT, ProfileError, canonical_profile_root};
 
-    use super::{BuildFlavor, Launch, Profile, parse_startup};
+    use super::{BuildFlavor, Launch, Profile, current, launch_arguments, parse_startup};
 
     fn args(values: &[&str]) -> Vec<OsString> {
         values.iter().map(OsString::from).collect()
@@ -117,5 +117,15 @@ mod tests {
         let file_named_version = parse_startup(BuildFlavor::NightlyV1, args(&["--", "--version"])).unwrap();
         assert!(!file_named_version.is_version_query());
         assert_eq!(file_named_version.passthrough_args, args(&["--", "--version"]));
+    }
+
+    #[test]
+    fn current_defaults_to_stable_and_launch_arguments_round_trip() {
+        assert!(!current().is_nightly());
+        assert!(current().root().is_none());
+        let encoded = launch_arguments(Path::new(absolute()), &args(&["cut.fcproj"]));
+        let parsed = parse_startup(BuildFlavor::NightlyV1, encoded).unwrap();
+        assert_eq!(parsed.profile, Profile::NightlyV1(PathBuf::from(absolute())));
+        assert_eq!(parsed.passthrough_args, args(&["cut.fcproj"]));
     }
 }

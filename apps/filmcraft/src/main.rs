@@ -195,16 +195,22 @@ fn runnable_argv(internal: bool, argv: Vec<std::ffi::OsString>, launch: &launch_
     if internal { argv } else { launch.leading_flags.iter().cloned().chain(launch.passthrough_args.iter().cloned()).collect() }
 }
 
-fn reject_nightly_cli_overrides(nightly: bool, launch: &Launch) {
+fn nightly_cli_override_error(nightly: bool, launch: &Launch) -> Option<&'static str> {
     if !nightly {
-        return;
+        return None;
     }
     if launch.control_port.is_some() || launch.control_input_only {
-        eprintln!("filmcraft: a nightly-v1 start does not start the stable control server; drive FilmCraft Nightly through ArtCraft Launcher");
-        std::process::exit(2);
+        return Some("filmcraft: a nightly-v1 start does not start the stable control server; drive FilmCraft Nightly through ArtCraft Launcher");
     }
     if launch.data_dir.is_some() {
-        eprintln!("filmcraft: nightly-v1 cannot be combined with --data-dir; use --launch-profile nightly-v1 --profile-root <dir>");
+        return Some("filmcraft: nightly-v1 cannot be combined with --data-dir; use --launch-profile nightly-v1 --profile-root <dir>");
+    }
+    None
+}
+
+fn reject_nightly_cli_overrides(nightly: bool, launch: &Launch) {
+    if let Some(error) = nightly_cli_override_error(nightly, launch) {
+        eprintln!("{error}");
         std::process::exit(2);
     }
 }
@@ -941,6 +947,31 @@ mod tests {
         let launch = crate::launch_profile::parse_startup(crate::build_flavor::BuildFlavor::NightlyV1, child[2..].to_vec()).unwrap();
         assert_eq!(super::runnable_argv(true, child.clone(), &launch), child);
         assert!(crate::args::parse(None, argv).is_err(), "the raw Launcher line is not a FilmCraft command line");
+    }
+
+    #[test]
+    fn nightly_cli_overrides_are_refused_only_for_nightly_launches() {
+        let parse_run = |argv: &[&str]| match crate::args::parse(None, argv.iter().map(std::ffi::OsString::from)) {
+            Ok(crate::args::Cli::Run(launch)) => launch,
+            other => panic!("expected Run launch, got {other:?}"),
+        };
+        let plain = parse_run(&["--empty"]);
+        assert_eq!(super::nightly_cli_override_error(true, &plain), None);
+        super::reject_nightly_cli_overrides(true, &plain);
+
+        let stable_overrides = parse_run(&["--control", "9886", "--control-input-only", "--data-dir", "/tmp/stable"]);
+        assert_eq!(super::nightly_cli_override_error(false, &stable_overrides), None);
+        super::reject_nightly_cli_overrides(false, &stable_overrides);
+
+        let control = parse_run(&["--control", "9886"]);
+        assert!(super::nightly_cli_override_error(true, &control).unwrap().contains("control server"));
+
+        let mut input_only = plain.clone();
+        input_only.control_input_only = true;
+        assert!(super::nightly_cli_override_error(true, &input_only).unwrap().contains("control server"));
+
+        let data_dir = parse_run(&["--data-dir", "/tmp/custom"]);
+        assert!(super::nightly_cli_override_error(true, &data_dir).unwrap().contains("--data-dir"));
     }
 
     /// The new start after a graphics panic keeps the arguments and picks the next mode, replacing a

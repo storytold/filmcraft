@@ -138,7 +138,11 @@ mod tests {
 
     #[test]
     fn spec_preserves_filmcraft_security_fence_parameters() {
-        let spec = app_profile_spec_with_env(|_| None);
+        let spec = app_profile_spec_with_env(|key| match key {
+            "HOME" | "LOCALAPPDATA" => Some(OsString::from("")),
+            "XDG_DATA_HOME" | "ProgramFiles" => Some(OsString::from("relative/path")),
+            _ => None,
+        });
         assert_eq!(spec.app_id, APP_ID);
         assert_eq!(spec.display_name, DISPLAY_NAME);
         assert_eq!(spec.stable_dir_names, STABLE_DIR_NAMES);
