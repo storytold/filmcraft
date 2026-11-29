@@ -9,3 +9,5 @@ Use `@sequence` for frame rate, resolution, playhead and marks; use `@selection`
 - “Trim the tail of this clip back two frames using regular trim.” Specify **ripple** instead when later material should move.
 
 Edits appear in normal Undo history. A vision-capable model can request the current picture when playback is paused and an exact CPU-rendered Program Monitor preview is available. This sends the picture, not the desktop or source file. A GPU-only preview is not read back just to satisfy a request.
+
+**Film tools** searches the native command catalog. Start with project media IDs, place a clip on a named track, inspect its effect stack, add a mask, keyframe a color parameter, and add captions or mix automation. The catalog reports the arguments and time units for each operation. Use the normal picker to import footage; pause the transport before applying edits.

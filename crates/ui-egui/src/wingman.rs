@@ -1,4 +1,5 @@
 //! Wingman sees the active sequence. Edits pass through the same command history as the timeline.
+mod catalog;
 use crate::FilmcraftApp;
 use craft_wingman::{Host, Tool, Wingman};
 use serde_json::{Value, json};
@@ -123,6 +124,17 @@ impl Host for FilmcraftApp {
         let mut hash = DefaultHasher::new();
         self.session.state.selection.hash(&mut hash);
         // These switches change which other clips and markers move without editing the document.
+        let st = &self.session.state;
+        st.project_selection.hash(&mut hash);
+        st.graphic_layers.hash(&mut hash);
+        st.caption_selection.hash(&mut hash);
+        st.transition_selection.hash(&mut hash);
+        (st.source_item, st.source_playhead, st.sequences_as_clips, st.snapping, st.multicam_audio_follows_video).hash(&mut hash);
+        let targets = self.session.targeting();
+        (targets.targeted, targets.video_dest, targets.audio_dest).hash(&mut hash);
+        st.selected_mask.as_ref().map(|s| (s.clip, s.effect, s.mask)).hash(&mut hash);
+        st.selected_effect.as_ref().map(|s| (s.clip, &s.effect, s.instance)).hash(&mut hash);
+        format!("{:?}:{:?}", st.edit_points, st.gap_selection).hash(&mut hash);
         self.session.state.linked_selection.hash(&mut hash);
         self.session.state.ripple_sequence_markers.hash(&mut hash);
         let still_frame = (!self.playback.playing).then(|| self.session.sequence_rate().frame_at(self.session.playhead()));
@@ -233,8 +245,14 @@ impl Host for FilmcraftApp {
             )
             .section("Timeline"),
         ]
+        .into_iter()
+        .chain(catalog::tools())
+        .collect()
     }
     fn call(&mut self, name: &str, p: &Value) -> Result<Value, String> {
+        if matches!(name, "find_film_command" | "list_media" | "find_effect" | "inspect_clip_effect" | "read_film_command" | "edit_film_command") {
+            return catalog::call(self, name, p);
+        }
         let q = self.session.active_sequence().ok_or("No active sequence")?;
         let skip = offset(p)?;
         let frame = || id(p, "frame").and_then(|n| if n <= 10_000_000 { Ok(n) } else { Err("Frame out of range".into()) });
