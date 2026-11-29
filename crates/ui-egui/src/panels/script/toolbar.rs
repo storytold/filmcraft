@@ -15,6 +15,7 @@ enum CenterControl {
     SearchCount,
     Edit,
     Annotations,
+    Transport,
     FindSource(u64),
 }
 
@@ -68,7 +69,7 @@ pub(super) fn header(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, acti
         let measured = ui.painter().layout_no_wrap(text, egui::TextStyle::Body.resolve(ui.style()), t.text).size().x;
         controls.push((CenterControl::SearchCount, measured.ceil().min(width)));
     }
-    controls.extend([(CenterControl::Edit, BUTTON), (CenterControl::Annotations, 3.0 * BUTTON)]);
+    controls.extend([(CenterControl::Edit, BUTTON), (CenterControl::Annotations, 3.0 * BUTTON), (CenterControl::Transport, 2.0 * BUTTON)]);
     if let Some(source) = app.ui.script.find_source {
         controls.push((CenterControl::FindSource(source), 190.0_f32.min(width)));
     }
@@ -110,6 +111,7 @@ pub(super) fn header(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, acti
                 }
                 CenterControl::Edit => edit_button(app, &mut cell),
                 CenterControl::Annotations => annotation_buttons(app, &mut cell, doc, actions),
+                CenterControl::Transport => transport_buttons(app, &mut cell, doc),
                 CenterControl::FindSource(source) => find_source(app, &mut cell, *source),
             }
             x += w + gap;
@@ -135,6 +137,7 @@ impl CenterControl {
             Self::SearchCount => "count",
             Self::Edit => "edit",
             Self::Annotations => "annotations",
+            Self::Transport => "transport",
             Self::FindSource(_) => "source",
         }
     }
@@ -513,6 +516,41 @@ fn group(ui: &mut egui::Ui, total_width: f32, contents: impl FnOnce(&mut egui::U
     ui.allocate_ui_with_layout(vec2(total_width, 24.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         contents(ui);
+    });
+}
+
+fn transport_buttons(app: &mut FilmcraftApp, ui: &mut egui::Ui, doc: Option<&ScriptDocument>) {
+    let take = doc.and_then(|doc| take_by_id(doc, app.ui.script.selected_take));
+    let enabled = take.is_some_and(|take| !super::recovery::needs_rebind(app, take));
+    let hint = if take.is_some() { tl!("Reconnect the candle’s source first.") } else { tl!("Select a candle first.") };
+    let active = app.ui.script.screening;
+    group(ui, 2.0 * BUTTON, |ui| {
+        for (record, id, name, tooltip) in [
+            (false, "script.playTake", tl!("Play take"), tl!("Play the selected take in Source.")),
+            (true, "script.recordMarks", tl!("Record script marks"), tl!("Play the take and click candle rows to time script marks.")),
+        ] {
+            let on = active.is_some_and(|pass| pass.recording == record);
+            let response = ui
+                .add_enabled(enabled, segment("", BUTTON, !record, record).selected(on))
+                .on_hover_text(if on { tl!("Stop take playback") } else { tooltip })
+                .on_disabled_hover_text(hint);
+            response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, on, name));
+            app.auto.add_response(id, &response, name);
+            let center = response.rect.center();
+            let ink = if enabled { app.tokens.text } else { app.tokens.text_dim };
+            if on {
+                ui.painter().rect_filled(Rect::from_center_size(center, vec2(9.0, 9.0)), 1.0, ink);
+            } else if record {
+                ui.painter().circle_filled(center, 5.0, if enabled { app.tokens.danger } else { ink });
+            } else {
+                crate::icons::paint(ui.painter(), Rect::from_center_size(center, vec2(16.0, 16.0)), crate::icons::Icon::Play, ink);
+            }
+            if response.clicked()
+                && let Err(error) = crate::menus::invoke_command(app, ui.ctx(), id, json!({}))
+            {
+                app.ui.status = error;
+            }
+        }
     });
 }
 

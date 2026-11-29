@@ -29,6 +29,8 @@ Hold Cmd on macOS or Ctrl on Windows/Linux and drag a thumbnail to move its setu
 2. Click **Add script mark** (the split-circle button). Two half-circles appear beside the candle on that row.
 3. Mark the same line on another take. Double-click either mark and press **Space** to hear that reading. A single click cues Source and keeps keyboard focus in Lined Script.
 
+To mark as you watch, select a candle and use the joined **Play | Record** control. **Play** auditions the take in Source. **Record** plays it and lets you click the candle beside each line as you hear it. Each click saves the current Source frame. Clicking a marked row again updates its timing. You can switch between Play and Record mid-take. Click the active half again or press **Space** in Lined Script to stop. To see the picture while marking, dock Source beside Lined Script.
+
 By default, Source cues **half a second before** the marked frame. Open the wrench, **Lined Script Display Settings**, and adjust **Pre-Roll Playback** from 0 to 5 seconds in 0.1-second steps. Choose 0 to cue the marked frame exactly. The lead-in stops at the linked source’s start. Double-clicking between marks cues an estimated position with the same lead-in. A candle without marks cues the start of the source.
 
 Select candle rows and click **Mark offscreen** to toggle the zigzag for that passage. Click the **Color candle** swatch to color the selected rows. Right-click the swatch, or focus it and press Shift+F10, to pick a color. To use the current swatch by keyboard, assign **Apply Candle Color** in **Edit → Keyboard Shortcuts**.

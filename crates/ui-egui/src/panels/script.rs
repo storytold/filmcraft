@@ -43,7 +43,9 @@ mod practice;
 mod recovery;
 use practice::document;
 pub(crate) use practice::{Practice, close_example, example_monitor, example_visible, execute, history_enabled, with_example_monitor};
+mod playback;
 mod selection;
+pub(crate) use playback::{active_screening, toggle_screening};
 mod tabs;
 pub(crate) use tabs::activate as activate_tab;
 mod toolbar;
@@ -67,6 +69,8 @@ pub struct ScriptUi {
     pub selected_slate: Option<u64>,
     pub selected_take: Option<u64>,
     pub selected_mark: Option<u64>,
+    #[serde(skip)]
+    screening: Option<playback::Screening>,
     /// Thumbnail selection is distinct from its display take for delete routing.
     pub selected_thumbnail: Option<u64>,
     #[serde(skip)]
@@ -209,19 +213,18 @@ pub(crate) fn add_mark_at_selection(app: &mut FilmcraftApp) -> Result<Value, Str
         return Err("select a line within the candle".into());
     }
     let source = take.source.ok_or("reattach this candle's source first")?;
-    let selected_mark = app.ui.script.selected_mark.filter(|id| take.marks.iter().any(|mark| mark.id.0 == *id && mark.line == line.id));
+    let recording = active_screening(app).is_some_and(|pass| pass.recording);
+    let selected_mark = if recording {
+        take.marks.iter().find(|mark| mark.line == line.id).map(|mark| mark.id.0)
+    } else {
+        app.ui.script.selected_mark.filter(|id| take.marks.iter().any(|mark| mark.id.0 == *id && mark.line == line.id))
+    };
     let take_id = take.id.0;
     let line_id = line.id.0;
-    let time = if practice::examples(app, source).is_some() {
-        practice::open_example(app, source, None, false)?;
-        practice::example_monitor(app).ok_or(tl!("Open Help first"))?.session.state.source_playhead.0
-    } else {
-        practice::close_example(app);
-        if app.session.state.source_item != Some(source) {
-            execute(app, "source.open", json!({"item":source.0,"focus":false}))?;
-        }
-        app.session.state.source_playhead.0
-    };
+    if !recording {
+        playback::open_take_source(app, source)?;
+    }
+    let time = practice::visible_source(app).session.state.source_playhead.0;
     let (command, params) = if let Some(mark) = selected_mark {
         ("script.setMarkTime", json!({"item":item,"take":take_id,"mark":mark,"sourceTime":time}))
     } else {
@@ -723,6 +726,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     tabs::reconcile(app);
     let strip = Rect::from_min_max(rect.min, pos2(rect.right(), (rect.top() + t.tab_h).min(rect.bottom())));
     tabs::show(app, ui, strip);
+    app.ui.script.screening = active_screening(app);
     let mut actions = Vec::new();
     let body_top = toolbar::header(app, ui, Rect::from_min_max(strip.left_bottom(), rect.max), &mut actions);
     if let Some(doc) = document(app).cloned().as_ref() {
@@ -786,6 +790,7 @@ fn guide_contents(app: &mut FilmcraftApp, ui: &mut egui::Ui, prefix: &str) {
         app.auto.add(&format!("{prefix}.{key}"), text.rect, description);
         ui.add_space(12.0);
     }
+    ui.label(tl!("To mark during playback, select a candle and choose Record. Click its rows as you hear each line. Click Record again to stop."));
 }
 
 fn rebind_confirmation(app: &mut FilmcraftApp, ctx: &egui::Context) {

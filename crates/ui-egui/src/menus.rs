@@ -131,6 +131,8 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("window.workspace.captionsandgraphics", "Captions and Graphics", ["Window", "Workspaces"], Some("Alt+Shift+6")),
     uic!("script.openPanel", "Open in Lined Script", [], None),
     uic!("script.findInScript", "Find in Lined Script", [], None),
+    uic!("script.playTake", "Play Lined Script Take", [], None),
+    uic!("script.recordMarks", "Record Lined Script Marks", [], None),
     uic!("script.addMarkAtSelection", "Add Script Mark", [], None),
     uic!("script.toggleOffscreen", "Toggle Lined Script Offscreen", [], None),
     uic!("script.applyCandleColor", "Apply Candle Color", [], None),
@@ -245,6 +247,13 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
     }
     if matches!(id, "source.insert" | "source.overwrite") && crate::panels::script::example_visible(app) {
         return Err(tl!("Open a project clip in Source to insert or overwrite.").into());
+    }
+    if id == "playback.toggle"
+        && params.get("monitor").is_none()
+        && app.ui.focused == PanelKind::Script
+        && crate::panels::script::active_screening(app).is_some()
+    {
+        params["monitor"] = json!("source");
     }
     let source_target = targets_source(app, &params);
     let source_marker =
@@ -395,14 +404,12 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
             params.get("item").and_then(Value::as_u64).or_else(|| app.session.state.project_selection.first().map(|id| id.0)).ok_or("select a project clip")?;
         return crate::panels::script::find_source(app, filmcraft_project::ItemId(source));
     }
-    if id == "script.addMarkAtSelection" {
-        return crate::panels::script::add_mark_at_selection(app);
-    }
-    if id == "script.toggleOffscreen" {
-        return crate::panels::script::toggle_offscreen_selection(app);
-    }
-    if id == "script.applyCandleColor" {
-        return crate::panels::script::apply_candle_color(app);
+    match id {
+        "script.playTake" | "script.recordMarks" => return crate::panels::script::toggle_screening(app, ctx, id == "script.recordMarks"),
+        "script.addMarkAtSelection" => return crate::panels::script::add_mark_at_selection(app),
+        "script.toggleOffscreen" => return crate::panels::script::toggle_offscreen_selection(app),
+        "script.applyCandleColor" => return crate::panels::script::apply_candle_color(app),
+        _ => {}
     }
     if app.ui.focused == PanelKind::Script && id == "edit.clear" && params.as_object().is_none_or(|map| map.is_empty()) {
         if ctx.text_edit_focused() {

@@ -297,11 +297,19 @@ pub(super) fn source_session(app: &FilmcraftApp, source: ItemId) -> &Session {
     practice(app).filter(|help| help.examples.item(source).is_some()).map_or(&app.session, |help| &help.session)
 }
 
+pub(super) fn visible_source(app: &FilmcraftApp) -> &FilmcraftApp {
+    visible_example(app).unwrap_or(app)
+}
+
 pub(crate) fn example_visible(app: &FilmcraftApp) -> bool {
+    visible_example(app).is_some()
+}
+
+fn visible_example(app: &FilmcraftApp) -> Option<&FilmcraftApp> {
     app.script_practice
         .as_ref()
-        .and_then(|help| help.preview.as_ref())
-        .is_some_and(|preview| Arc::ptr_eq(&preview.session.project_instance, &app.session.project_instance))
+        .and_then(|help| help.preview.as_deref())
+        .filter(|preview| Arc::ptr_eq(&preview.session.project_instance, &app.session.project_instance))
 }
 
 pub(crate) fn example_monitor(app: &mut FilmcraftApp) -> Option<&mut FilmcraftApp> {
@@ -445,6 +453,32 @@ mod tests {
             assert_eq!(invoke_command(&mut app, &ctx, command, json!({})).unwrap_err(), tl!("Open a project clip in Source to insert or overwrite."));
             assert!(Arc::ptr_eq(&project, &app.session.project));
         }
+    }
+
+    #[test]
+    fn recording_help_uses_its_private_source_and_disarms_after_transport_restarts() {
+        let mut app = FilmcraftApp::new(Session::default());
+        open(&mut app);
+        let project = app.session.project.clone();
+        let doc = document(&app).unwrap().clone();
+        let take = &doc.slates[0].takes[0];
+        let mark = &take.marks[0];
+        app.ui.script.selected_take = Some(take.id.0);
+        app.ui.script.selected_lines = Some((mark.line.0, mark.line.0));
+        let ctx = egui::Context::default();
+        super::super::toggle_screening(&mut app, &ctx, true).unwrap();
+        let preview = example_monitor(&mut app).unwrap();
+        preview.session.execute("source.setPlayhead", json!({"seconds":1})).unwrap();
+        let time = preview.session.state.source_playhead;
+        super::super::add_mark_at_selection(&mut app).unwrap();
+        assert_eq!(document(&app).unwrap().take(take.id).unwrap().marks[0].source_time, time);
+        assert!(visible_source(&app).source_playback.clock.playing);
+        let preview = example_monitor(&mut app).unwrap();
+        preview.stop_source();
+        preview.play_source().unwrap();
+        assert!(super::super::active_screening(&app).is_none());
+        assert!(app.session.state.source_item.is_none());
+        assert!(Arc::ptr_eq(&app.session.project, &project));
     }
 
     #[test]

@@ -354,7 +354,7 @@ pub(super) fn content(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, doc
                         continue;
                     }
                     let (Some(&take_start), Some(&take_end)) = (line_indices.get(&take.start_line.0), line_indices.get(&take.end_line.0)) else { continue };
-                    if index != take_start && index != take_end {
+                    if app.ui.script.screening.is_some_and(|pass| pass.records(take.id.0)) || (index != take_start && index != take_end) {
                         continue;
                     }
                     let cx = body.min.x + column_centers[column] - app.ui.script.take_scroll;
@@ -808,11 +808,18 @@ fn row_view(
         let response = ui.interact(candle.intersect(draw_clip), egui::Id::unique(("script.candle", take.id.0, line.id.0)), Sense::click());
         app.auto.add(&format!("script.take.{}.line.{}", take.id.0, line.id.0), response.rect, "Take coverage");
         preview_focus(app, ui, &response, *slate, take.id.0);
+        let recording = app.ui.script.screening.is_some_and(|pass| pass.records(take.id.0));
+        if recording {
+            let name = tlf!("Record script mark on row {row}", row = index + 1);
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
+            response.clone().on_hover_text(name);
+        }
         if response.clicked() {
             response.request_focus();
             *foreground_click = true;
             *take_click = true;
-            let extend = shift_click(ui)
+            let extend = !recording
+                && shift_click(ui)
                 && app.ui.script.selected_take == Some(take.id.0)
                 && app.ui.script.selected_lines.is_some_and(|(anchor, _)| line_indices.get(&anchor).is_some_and(|at| (start..=end).contains(at)));
             let anchor = if extend { app.ui.script.selected_lines.map_or(line.id.0, |pair| pair.0) } else { line.id.0 };
@@ -821,8 +828,11 @@ fn row_view(
             app.ui.script.selected_take = Some(take.id.0);
             app.ui.script.selected_lines = Some((anchor, line.id.0));
             app.ui.script.selected_mark = None;
+            if recording {
+                actions.push(Action::AddMarkAtSelection);
+            }
         }
-        if response.double_clicked() && !shift_click(ui) {
+        if !recording && response.double_clicked() && !shift_click(ui) {
             response.surrender_focus();
             *clicked_candle = Some((take.id.0, line.id.0));
         }
@@ -849,6 +859,10 @@ fn row_view(
             let hit_size = vec2(gap + 2.0 * radius + 2.0, (2.0 * radius).max(18.0).min(draw_row.height()));
             let mark_rect = Rect::from_center_size(pos2(cx, mark_y), hit_size);
             crate::icons::paint_script_mark(&paint, mark_rect.center(), radius, gap, t.text_dim);
+            // During a recording pass the entire row, including the painted mark, accepts one timing click.
+            if recording {
+                continue;
+            }
             let response = ui
                 .interact(mark_rect.intersect(draw_clip), egui::Id::unique(("script.mark", mark.id.0)), Sense::click_and_drag())
                 .on_hover_text(tl!("Click to cue Source; Command/Ctrl-drag to move this mark to another script line"));

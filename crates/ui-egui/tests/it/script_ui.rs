@@ -666,6 +666,51 @@ fn wrapped_line_and_candle_share_height_and_find_chooses_a_take() {
 }
 
 #[test]
+fn live_candle_clicks_time_the_selected_take_without_interrupting_source() {
+    let mut d = Driver::new();
+    d.arrange_script_panels();
+    let source = d.harness.state().session.project.items.values().find(|it| it.as_media().is_some_and(|m| m.info.video.is_some())).unwrap().id.0;
+    let item = d.exec("script.importText", json!({"name":"Readings","text":"One\nTwo\nThree"}))["item"].as_u64().unwrap();
+    let doc = d.exec("script.inspect", json!({"item":item}));
+    let lines: Vec<_> = doc["document"]["lines"].as_array().unwrap().iter().map(|l| l["id"].as_u64().unwrap()).collect();
+    let take = d.exec("script.addTake", json!({"item":item,"source":source,"startLine":lines[0],"endLine":lines[2]}))["take"].as_u64().unwrap();
+    d.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":item}}));
+    d.assert_disabled_hint("script.recordMarks", "Select a candle first.");
+    let candle = |index: usize| format!("script.take.{take}.line.{}", lines[index]);
+    d.ok("ui.click", json!({"id":candle(0)}));
+    d.ok("ui.click", json!({"id":"script.playTake"}));
+    d.ok("ui.click", json!({"id":candle(1)}));
+    let marks = |d: &mut Driver| d.exec("script.inspect", json!({"item":item}))["document"]["slates"][0]["takes"][0]["marks"].clone();
+    assert!(marks(&mut d).as_array().is_none_or(Vec::is_empty));
+    d.ok("ui.click", json!({"id":"script.recordMarks"}));
+    d.frames(2);
+    assert_eq!(d.harness.get_by_label("Record script marks").accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
+    assert!(d.harness.query_by_label("Record script mark on row 2").is_some());
+    let before = d.harness.state().session.state.source_playhead.0;
+    d.ok("ui.click", json!({"id":candle(1)}));
+    let recorded = marks(&mut d);
+    let first = &recorded[0];
+    assert_eq!(first["line"], lines[1]);
+    let time = first["source_time"].as_i64().unwrap();
+    assert!((before..=d.harness.state().session.state.source_playhead.0).contains(&time));
+    d.frames(8);
+    d.ok("ui.click", json!({"id":candle(1)}));
+    d.ok("ui.click", json!({"id":candle(2),"fy":0.9}));
+    let recorded = marks(&mut d);
+    let recorded = recorded.as_array().unwrap();
+    assert_eq!(recorded.len(), 2);
+    assert_eq!(recorded[0]["id"], first["id"]);
+    assert!(recorded[0]["source_time"].as_i64().unwrap() > time);
+    assert_eq!(recorded[1]["line"], lines[2]);
+    d.snapshot("live-marks");
+    assert!(d.harness.state().source_playback.clock.playing);
+    d.ok("ui.key", json!({"key":"Space"}));
+    assert!(!d.harness.state().source_playback.clock.playing);
+    d.ok("ui.click", json!({"id":candle(0)}));
+    assert_eq!(marks(&mut d).as_array().unwrap(), recorded);
+}
+
+#[test]
 fn candle_range_color_offscreen_and_selected_mark_retime() {
     let mut driver = Driver::new();
     let source = driver.harness.state_mut().session.project.items.values().find(|item| matches!(item.kind, ItemKind::Media(_))).unwrap().id.0;
@@ -2385,7 +2430,7 @@ fn script_toolbar_wraps_controls_and_keeps_search_above_the_document() {
     let mut wrapped = false;
     let mut compact_single_row = false;
     let mut widest_search = 0.0_f64;
-    for width in [1600.0, 1100.0, 1060.0, 1020.0, 980.0, 940.0, 900.0, 800.0, 620.0] {
+    for width in [1600.0, 1320.0, 1280.0, 1240.0, 1200.0, 1160.0, 1120.0, 1100.0, 1060.0, 1020.0, 980.0, 940.0, 900.0, 800.0, 620.0] {
         driver.harness.set_size(egui::vec2(width, 980.0));
         driver.frames(4);
         let [x, y, w, h] = driver.rect("script.toolbar");
@@ -2406,6 +2451,8 @@ fn script_toolbar_wraps_controls_and_keeps_search_above_the_document() {
             "script.scene.caption",
             "script.page.caption",
             "script.editMode",
+            "script.playTake",
+            "script.recordMarks",
             "script.color.apply",
             "script.scene.add",
             "script.page.add",
@@ -2468,6 +2515,7 @@ fn script_toolbar_wraps_controls_and_keeps_search_above_the_document() {
 
 fn assert_joined_toolbar_buttons(driver: &mut Driver) {
     for (left, right) in [
+        ("script.playTake", "script.recordMarks"),
         ("script.search.previous", "script.search.next"),
         ("script.settings", "script.help"),
         ("script.import", "script.new"),
