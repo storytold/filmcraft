@@ -842,6 +842,10 @@ fn route(
             let owner = Owner::current(app, targets_source(app, &params)).ok_or("there is no marker list to open it from")?;
             let found = owner.details(app).and_then(|d| d.3.into_iter().find(|m| m.id.0 == marker)).ok_or("no such marker")?;
             open_owned(app, ctx, &found, owner);
+            // The label menu's Custom Color… opens the marker's dialog with its colour editor over it.
+            if params.get("customColor").and_then(Value::as_bool) == Some(true) {
+                crate::panels::marker_properties::open_color(app, ctx);
+            }
             return Ok(json!({"dialog": "markerProperties"}));
         }
         "mode.import" => {
