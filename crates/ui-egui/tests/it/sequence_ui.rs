@@ -577,7 +577,7 @@ fn marker_panel_search_selection_filters_and_palette_manager() {
         let held = d.app().ui.marker_properties.as_ref().map(|h| h.marker);
         let status = d.app().ui.status.clone();
         let selection = d.app().ui.markers_panel.selection.items.clone();
-        let modifiers = d.harness.input().modifiers;
+        let modifiers = d.harness.ctx.input(|i| i.modifiers);
         let keys: Vec<Option<String>> = craft::ui::shell::WindowDialogs::of(&d.harness.ctx, &craft::ui::runtime::env::WindowKey::main())
             .with(|host| host.open_dialogs().iter().map(|dialog| dialog.key.as_deref().map(str::to_owned)).collect());
         eprintln!(
