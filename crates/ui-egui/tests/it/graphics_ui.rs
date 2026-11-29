@@ -246,7 +246,7 @@ fn stroke_colour_pickers_edit_only_the_type_tool_selection() {
         let undo0 = d.exec("history.list", json!({}))["undo"].as_array().unwrap().len();
         d.ok("ui.click", json!({"id": format!("graphics.prop.{id}")}));
         d.frames(3);
-        let red = d.harness.get_by_role_and_label(Role::SpinButton, "R").rect().center();
+        let red = d.harness.get_by_role_and_label(Role::SpinButton, "Red").rect().center();
         d.ok("ui.drag", json!({"from": {"x": red.x, "y": red.y}, "to": {"x": red.x + 120.0, "y": red.y}, "steps": 4}));
         d.frames(3);
         let after = styles(&mut d);
@@ -504,13 +504,6 @@ fn a_graphics_tab_edit_writes_keyframed_text_where_it_is_shown() {
     assert_eq!(at(&mut d, late), filmcraft_project::ParamValue::Text("End".into()), "the end keeps its own");
 }
 
-/// Click the entry labelled `label` of the open drop-down list with the pointer.
-fn pick(d: &mut Driver, label: &str) {
-    let r = d.harness.get_by_label(label).rect();
-    d.ok("ui.click", json!({"x": (r.min.x + r.max.x) / 2.0, "y": (r.min.y + r.max.y) / 2.0}));
-    d.frames(3);
-}
-
 /// #3539: Effect Controls' Text rows for Font and Font Style are drop-downs of the installed
 /// families and styles (like the Text panel's), and picking one applies it to the text layer.
 #[test]
@@ -598,7 +591,10 @@ fn a_text_property_change_applies_to_every_selected_text_clip() {
         .expect("another family");
     d.ok("ui.click", json!({"id": "graphics.prop.font"}));
     d.frames(3);
-    pick(&mut d, &fam);
+    d.ok("ui.key", json!({"key": "Cmd+A"}));
+    d.ok("ui.type", json!({"text": fam}));
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(3);
     for clip in &clips[..2] {
         assert_eq!(text_param(&mut d, *clip, "font"), Some(filmcraft_project::ParamValue::Text(fam.clone())), "clip {clip} has the picked family");
     }
