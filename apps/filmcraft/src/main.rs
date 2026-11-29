@@ -139,6 +139,12 @@ fn report_launch_profile_error(error: &str) {
 /// Returns the arguments the rest of the start parses, or `None` when this was a version query.
 fn prepare_launch() -> Option<Vec<std::ffi::OsString>> {
     let argv: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    // Bare version queries do not resolve a profile or depend on HOME/LOCALAPPDATA.
+    if build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1 && matches!(argv.as_slice(), [arg] if arg == "--version" || arg == "-V") {
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout(), "FilmCraft {}", build_flavor::version(build_flavor::COMPILED, version_text()));
+        return None;
+    }
     // The graphics test child is an internal re-entry of this same program
     // (`--test-graphics-start <mode>` [profile tokens]): its mode and root come from the parent,
     // never from the environment.
