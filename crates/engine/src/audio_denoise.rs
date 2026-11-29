@@ -71,6 +71,9 @@ fn ffmpeg_args(p: &Piece, out: &Path) -> Vec<String> {
         format!("{:.6}", p.source_in.seconds()),
         "-t".into(),
         format!("{:.6}", p.duration.seconds()),
+        // a project file could name `http:` or `concat:` as the media path
+        "-protocol_whitelist".into(),
+        "file".into(),
         "-i".into(),
         p.source.clone(),
         "-vn".into(),
@@ -228,6 +231,8 @@ mod tests {
         assert_eq!(at("-t").as_deref(), Some("4.000000"));
         assert_eq!(at("-af").as_deref(), Some("arnndn=m=sh.rnnn"));
         assert!(a.contains(&"-vn".to_string()), "no video");
+        let (w, i) = (a.iter().position(|x| x == "-protocol_whitelist").unwrap(), a.iter().position(|x| x == "-i").unwrap());
+        assert!(w < i && a[w + 1] == "file", "only local files, set before the input");
         assert_eq!(a.last().map(String::as_str), Some("out.wav"));
     }
 

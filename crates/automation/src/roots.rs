@@ -86,6 +86,11 @@ fn looks_absolute(s: &str) -> bool {
     drive || s.starts_with("\\\\") || s.starts_with("file:") || s.starts_with("~/") || s == "~" || (s.starts_with('/') && !s.contains(char::is_whitespace))
 }
 
+/// A `..` folder step or a `./` start, under any parameter name (relative, so refused).
+fn escapes_up(s: &str) -> bool {
+    s.starts_with("./") || s.starts_with(".\\") || s.split(['/', '\\']).count() > 1 && s.split(['/', '\\']).any(|seg| seg == "..")
+}
+
 fn path_key(key: &str) -> bool {
     let k = key.to_ascii_lowercase();
     PATH_WORDS.iter().any(|w| k.contains(w))
@@ -122,7 +127,7 @@ impl Roots {
     fn walk(&self, cmd: &str, key: &str, v: &Value) -> Result<(), AutomationError> {
         match v {
             Value::String(s) => {
-                let is_path = looks_absolute(s) || (path_key(key) && has_path_shape(s));
+                let is_path = looks_absolute(s) || escapes_up(s) || (path_key(key) && has_path_shape(s));
                 if is_path {
                     let p = s.strip_prefix("file://").or_else(|| s.strip_prefix("file:")).unwrap_or(s);
                     let p = p.strip_prefix('/').filter(|r| r.as_bytes().get(1) == Some(&b':')).unwrap_or(p);
@@ -219,6 +224,14 @@ mod tests {
         assert!(r.check("lut.export", &json!({"lut": "builtin:x", "something": s(&d.outside.join("k"))})).is_err());
         assert!(r.check("file.projectSettings.scratchDisks", &json!({"captured": s(&d.outside)})).is_err());
         assert!(r.check("export.quick", &json!({"settings": {"destinations": [{"dir": s(&d.outside)}]}})).is_err());
+    }
+
+    #[test]
+    fn a_climbing_relative_path_is_refused_under_any_name() {
+        let (_, r) = dirs();
+        assert!(r.check("file.exportEdl", &json!({"foo": "..\\..\\secret.txt"})).is_err());
+        assert!(r.check("file.exportEdl", &json!({"x": ["a/../../b"]})).is_err());
+        assert!(r.check("captions.add", &json!({"text": "wait... what"})).is_ok());
     }
 
     #[test]

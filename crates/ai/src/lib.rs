@@ -100,6 +100,10 @@ pub fn pick_model(wanted: Option<&str>, installed: &[ModelInfo]) -> Result<Strin
 /// Whether `host` (with or without scheme and port) is the loopback interface.
 pub fn is_loopback(host: &str) -> bool {
     let h = host.trim().trim_start_matches("http://").split('/').next().unwrap_or("");
+    // `localhost:x@evil.com` has login info before `@`; the request would go to evil.com
+    if h.contains('@') || host.contains(['\\', '@']) {
+        return false;
+    }
     let name = match h.strip_prefix('[') {
         Some(rest) => rest.split(']').next().unwrap_or(""),
         None => h.split(':').next().unwrap_or(""),
@@ -135,7 +139,15 @@ mod tests {
         for ok in ["localhost:11434", "http://127.0.0.1:11434", "[::1]:11434", "http://localhost"] {
             assert!(is_loopback(ok), "{ok}");
         }
-        for bad in ["example.com", "http://192.168.1.5:11434", "localhost.evil.com", "127.0.0.1.evil.com"] {
+        for bad in [
+            "example.com",
+            "http://192.168.1.5:11434",
+            "localhost.evil.com",
+            "127.0.0.1.evil.com",
+            "localhost:x@evil.com",
+            "[::1]@evil.com",
+            "http://127.0.0.1:1@evil.com",
+        ] {
             assert!(!is_loopback(bad), "{bad}");
         }
     }
