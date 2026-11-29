@@ -218,6 +218,9 @@ pub enum FxOp {
         vfeather: f32,
         aspect: f32,
         gpu_capable: bool,
+        /// Creative ▸ Sharpen: the unsharp mask the CPU applies last (blur box radii along x and y,
+        /// amount). The GPU runs it as the steps of [`FxOp::Unsharp`] after the colour step.
+        sharpen: Option<(Vec<u32>, Vec<u32>, f32)>,
     },
 }
 
@@ -613,7 +616,12 @@ impl FxOp {
 
                 let hsl_on = b(e, "hsl_on");
 
-                let gpu_capable = !is_hdr && !has_input_lut && !has_look_lut && look == 0 && sharpen.abs() <= 1e-3 && !has_curves && !has_wheels && !hsl_on;
+                let gpu_capable = !is_hdr && !has_input_lut && !has_look_lut && look == 0 && !has_curves && !has_wheels && !hsl_on;
+                // as the CPU applies it (`effects::lumetri`): one unsharp mask over the graded picture
+                let sharpen_pass = (sharpen.abs() > 1e-3).then(|| {
+                    let (rx, ry) = gaussian_boxes(w, h, 1.2 * cx.px_scale.max(0.35), 1.2 * cx.px_scale.max(0.35));
+                    (rx, ry, sharpen.max(-1.0))
+                });
 
                 let bf = |id: &str| if basic_on { f(e, id, cx) } else { 0.0 };
                 let temp = bf("temperature") / 100.0;
@@ -657,6 +665,7 @@ impl FxOp {
                     vfeather,
                     aspect,
                     gpu_capable,
+                    sharpen: sharpen_pass,
                 }
             }
             _ => return None,
@@ -706,8 +715,30 @@ impl FxOp {
             FxOp::AlphaAdjust { opacity, .. } => opacity.is_finite(),
             FxOp::Vignette { amount, midpoint, roundness, feather, target } => fin(&[*amount, *midpoint, *roundness, *feather]) && fin(target),
             FxOp::VideoLimiter { max, comp, axis, warning_color, .. } => *axis <= 3 && max.is_finite() && comp.is_finite() && fin(warning_color),
-            FxOp::Lumetri { gains, exposure, contrast, hl, sh, wh, bl, sat, faded, vib, st, ht, va, vmid, vround, vfeather, aspect, gpu_capable, .. } => {
+            FxOp::Lumetri {
+                gains,
+                exposure,
+                contrast,
+                hl,
+                sh,
+                wh,
+                bl,
+                sat,
+                faded,
+                vib,
+                st,
+                ht,
+                va,
+                vmid,
+                vround,
+                vfeather,
+                aspect,
+                gpu_capable,
+                sharpen,
+                ..
+            } => {
                 *gpu_capable
+                    && sharpen.as_ref().is_none_or(|(_, _, amount)| amount.is_finite())
                     && fin(gains)
                     && fin(&[*exposure, *contrast, *hl, *sh, *wh, *bl, *sat, *faded, *vib])
                     && fin(st)
@@ -1062,6 +1093,7 @@ impl FxOp {
                 vround,
                 vfeather,
                 aspect,
+                sharpen,
                 ..
             } => {
                 let gains = *gains;
@@ -1122,6 +1154,9 @@ impl FxOp {
                     }
                     dec(v)
                 });
+                if let Some((rx, ry, amount)) = sharpen {
+                    crate::effects::unsharp_boxes(img, rx, ry, *amount, 0.0);
+                }
             }
         }
     }

@@ -282,6 +282,7 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
             vround,
             vfeather,
             aspect,
+            sharpen,
             ..
         } => {
             let ge = [gains[0] * exposure, gains[1] * exposure, gains[2] * exposure];
@@ -320,6 +321,18 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
                 0.0,
             ];
             out.push(step(OP_LUMETRI, [*creative_on as u32, *vignette_on as u32, 0, 0], &p));
+            // Creative ▸ Sharpen: an unsharp mask over the graded picture, the same passes as Unsharp
+            if let Some((rx, ry, amount)) = sharpen {
+                let first = out.len();
+                boxes(rx, false, true, &mut out);
+                boxes(ry, true, true, &mut out);
+                for s in &mut out[first..] {
+                    s.unsharp_blur = true;
+                }
+                let mut s = step(OP_UNSHARP, [0; 4], &[*amount, 0.0]);
+                s.combine = true;
+                out.push(s);
+            }
         }
     }
     out

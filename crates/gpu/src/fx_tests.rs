@@ -342,6 +342,24 @@ fn cases() -> Vec<(&'static str, Vec<(&'static str, ParamValue)>, bool)> {
             ],
             false,
         ),
+        // Creative ▸ Sharpen: colour step, then the unsharp mask over the graded picture
+        (
+            "lumetri",
+            vec![
+                ("temperature", fl(-25.0)),
+                ("exposure", fl(-0.225)),
+                ("contrast", fl(25.0)),
+                ("shadows", fl(-8.0)),
+                ("saturation", fl(80.0)),
+                ("vibrance", fl(43.0)),
+                ("faded_film", fl(36.5)),
+                ("sharpen", fl(69.0)),
+                ("vignette_on", ParamValue::Bool(true)),
+            ],
+            false,
+        ),
+        ("lumetri", vec![("sharpen", fl(100.0))], false),
+        ("lumetri", vec![("sharpen", fl(-60.0)), ("exposure", fl(0.4))], false),
         (
             "lumetri",
             vec![("exposure", fl(4.0)), ("contrast", fl(100.0)), ("temperature", fl(100.0)), ("tint", fl(100.0)), ("whites", fl(100.0)), ("blacks", fl(100.0))],
@@ -645,10 +663,11 @@ fn lumetri_unsupported_sections_fall_back() {
     let op = FxOp::eval(&e, &cx(Tick::ZERO, 1.0), w, h);
     assert!(op.as_ref().is_some_and(|o| !o.gpu_ok()), "sharpen > 0 and input_lut must fall back to CPU");
 
-    // sharpen alone
+    // sharpen alone runs on the GPU (an unsharp mask after the colour step; the parity cases of
+    // `cases()` compare it with the CPU)
     let e = effect("lumetri", &[("sharpen", fl(20.0))]);
     let op = FxOp::eval(&e, &cx(Tick::ZERO, 1.0), w, h);
-    assert!(op.as_ref().is_some_and(|o| !o.gpu_ok()));
+    assert!(op.as_ref().is_some_and(|o| o.gpu_ok()), "sharpen alone no longer falls back to the CPU");
 
     // input_lut alone
     let e = effect("lumetri", &[("input_lut", ParamValue::Text("test.cube".into()))]);
