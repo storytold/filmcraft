@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 pub(crate) struct Pane {
     chat: Wingman,
     pub(crate) open: bool,
-    document: Option<u64>,
+    document: Option<(u64, bool)>,
 }
 
 impl Pane {
@@ -19,19 +19,23 @@ impl Pane {
     }
 }
 
-pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, body: egui::Rect) -> egui::Rect {
-    if !app.session.prefs.general.show_wingman_pane {
-        if app.wingman.open {
-            app.wingman.toggle();
-        }
-        return body;
+/// Cleanup cannot depend on painting a pane: fullscreen and hidden windows also receive document changes.
+pub(crate) fn follow_document(app: &mut FilmcraftApp) {
+    let current = (app.session.document_epoch, app.session.state.active_sequence.is_some());
+    let replaced = app.wingman.document.replace(current).is_some_and(|(epoch, had_sequence)| epoch != current.0 || (had_sequence && !current.1));
+    if replaced {
+        app.wingman.chat.close();
+        app.wingman.chat = Wingman::default();
+        app.wingman.open = false;
+    } else if app.wingman.open && (!app.session.prefs.general.show_wingman_pane || app.ui.fullscreen_program) {
+        app.wingman.toggle();
     }
+}
+
+pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, body: egui::Rect) -> egui::Rect {
+    follow_document(app);
     if !app.wingman.open {
         return body;
-    }
-    if app.wingman.document != Some(app.session.document_epoch) {
-        app.wingman.chat = Wingman::default();
-        app.wingman.document = Some(app.session.document_epoch);
     }
     let mut frame = ui.new_child(egui::UiBuilder::new().max_rect(body));
     let mut chat = std::mem::take(&mut app.wingman.chat);

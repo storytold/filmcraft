@@ -340,6 +340,8 @@ impl FilmcraftApp {
         self.logic_background(ctx, now);
         self.logic_session_events();
         self.logic_command_inbox(ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::wingman::follow_document(self);
         self.advance_playback(ctx);
         self.advance_source_playback(ctx);
         self.poll_jobs(ctx);
