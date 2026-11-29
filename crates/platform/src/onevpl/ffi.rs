@@ -209,6 +209,7 @@ struct MfxVideoParam {
 
 /// `mfxVariant` with the U32 arm of its data union (all the filters set here).
 #[repr(C)]
+#[derive(Clone, Copy)]
 struct MfxVariant {
     version: u16,
     pad: u16,
@@ -281,11 +282,14 @@ fn check_layout() -> Result<(), String> {
 
 type LoadFn = unsafe extern "system" fn() -> *mut c_void;
 type CreateConfigFn = unsafe extern "system" fn(*mut c_void) -> *mut c_void;
-type SetFilterFn = unsafe extern "system" fn(*mut c_void, *const u8, *const MfxVariant) -> i32;
+/// `MFXSetConfigFilterProperty(mfxConfig, const mfxU8* name, mfxVariant value)`: the variant goes
+/// by value in mfxdispatcher.h, not by pointer.
+type SetFilterFn = unsafe extern "system" fn(*mut c_void, *const u8, MfxVariant) -> i32;
 type EnumImplFn = unsafe extern "system" fn(*mut c_void, u32, i32, *mut *mut c_void) -> i32;
 type ReleaseDescFn = unsafe extern "system" fn(*mut c_void, *mut c_void) -> i32;
 type CreateSessionFn = unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void) -> i32;
-type UnloadFn = unsafe extern "system" fn(*mut c_void) -> i32;
+/// `void MFXUnload(mfxLoader loader)`: no status comes back from it (mfxdispatcher.h).
+type UnloadFn = unsafe extern "system" fn(*mut c_void);
 type DecodeHeaderFn = unsafe extern "system" fn(*mut c_void, *mut MfxBitstream, *mut MfxVideoParam) -> i32;
 type DecodeInitFn = unsafe extern "system" fn(*mut c_void, *mut MfxVideoParam) -> i32;
 type DecodeFrameFn = unsafe extern "system" fn(*mut c_void, *mut MfxBitstream, *mut MfxFrameSurface1, *mut *mut MfxFrameSurface1, *mut *mut c_void) -> i32;
@@ -488,6 +492,10 @@ pub struct Session {
     param: Option<MfxVideoParam>,
     surfaces: Vec<*mut MfxFrameSurface1>,
     free: VecDeque<usize>,
+    /// Surfaces handed to the driver that it has not given back: `MFX_ERR_MORE_SURFACE` and a
+    /// picture that is not the surface it was asked to decode into both leave one behind. They
+    /// return to `free` when the driver unlocks them ([`Session::reclaim`]).
+    submitted: Vec<usize>,
     pending: VecDeque<Pending>,
     /// The aligned copy of the access unit currently being submitted.
     buf: Vec<u8>,
@@ -529,6 +537,7 @@ impl Session {
             param: None,
             surfaces: Vec::new(),
             free: VecDeque::new(),
+            submitted: Vec::new(),
             pending: VecDeque::new(),
             buf: Vec::new(),
             inited: false,
@@ -575,7 +584,7 @@ impl Session {
         let variant = MfxVariant { version: 0x0101, pad: 0, type_: MFX_VARIANT_TYPE_U32, data: u64::from(value) };
         // SAFETY: `config` comes from MFXCreateConfig; the name and the variant outlive the call,
         // which copies the value.
-        let status = unsafe { (self.api.set_filter)(config, c_name.as_ptr().cast(), &variant) };
+        let status = unsafe { (self.api.set_filter)(config, c_name.as_ptr().cast(), variant) };
         if status < 0 {
             return Err(status_error(&format!("MFXSetConfigFilterProperty({name})"), status));
         }
@@ -706,8 +715,12 @@ impl Session {
         let mut idle = 0;
         let mut busy: Option<Instant> = None;
         loop {
+            if self.free.is_empty() {
+                self.reclaim();
+            }
             if self.free.is_empty() || self.pending.len() >= IN_FLIGHT {
                 self.drain(&mut out, &mut convert)?;
+                self.reclaim();
             }
             let Some(free) = self.free.pop_front() else {
                 return Err("the decoder holds every surface".into());
@@ -732,8 +745,15 @@ impl Session {
                     continue;
                 }
                 MFX_ERR_MORE_SURFACE => {
-                    self.free.push_front(free);
+                    // the driver kept `work` for this access unit and wants another surface: give
+                    // it one it does not hold, never the same surface again (which is the same
+                    // answer for ever)
+                    self.submit(free);
                     self.drain(&mut out, &mut convert)?;
+                    self.reclaim();
+                    if self.free.is_empty() {
+                        return Err("the decoder asked for another surface while holding every one it was given".into());
+                    }
                     continue;
                 }
                 MFX_ERR_MORE_DATA => {
@@ -765,6 +785,12 @@ impl Session {
                 // a partial output: no picture to read out, the work surface stays free
                 self.free.push_front(free);
             } else {
+                // the picture is not always the surface it was decoded into: when it is another
+                // one, the driver kept `work` for a later access unit, and it returns to the pool
+                // when the driver unlocks it
+                if picture != work {
+                    self.submit(free);
+                }
                 self.take(picture, sync);
             }
             if bs.data_offset >= bs.data_length {
@@ -838,7 +864,11 @@ impl Session {
                 idle = 0;
             }
         }
-        if let Err(why) = self.drain_all(&mut out, &mut convert) {
+        // A session that wedged on a sync timeout has already been given up: asking the driver for
+        // the pictures after it stopped answering blocks in the same place.
+        if !self.wedged
+            && let Err(why) = self.drain_all(&mut out, &mut convert)
+        {
             log::warn!("oneVPL: {why} while flushing");
         }
         out
@@ -874,6 +904,33 @@ impl Session {
         self.release(p.surface);
         out.push(read?);
         Ok(())
+    }
+
+    /// Hand a surface to the driver and forget it until it comes back unlocked.
+    fn submit(&mut self, index: usize) {
+        if !self.submitted.contains(&index) {
+            self.submitted.push(index);
+        }
+    }
+
+    /// Take back the surfaces the driver has finished with: it clears `mfxFrameData::Locked` when it
+    /// stops using one, and a surface it kept for reordering or for a later access unit is exactly
+    /// what `MFX_ERR_MORE_SURFACE` asked for. Without this the pool loses a slot per such return
+    /// until `decode_au` can no longer find a surface.
+    fn reclaim(&mut self) {
+        let mut i = 0;
+        while i < self.submitted.len() {
+            let index = self.submitted[i];
+            // SAFETY: `index` is one of this session's surfaces, and the driver only writes the
+            // surface's data while it holds it: here it is being asked whether it still does.
+            let locked = unsafe { (*self.surfaces[index]).data.locked };
+            if locked == 0 {
+                self.free.push_back(index);
+                self.submitted.swap_remove(i);
+            } else {
+                i += 1;
+            }
+        }
     }
 
     fn release(&mut self, surface: *mut MfxFrameSurface1) {
@@ -925,23 +982,25 @@ impl Session {
     /// Map the surface, hand its packed rows to `convert`, unmap.
     fn read<R>(&mut self, surface: *mut MfxFrameSurface1, convert: &mut impl FnMut(&Frame<'_>) -> Result<R, String>) -> Result<R, String> {
         // SAFETY: the picture was synced before this call, and the surface is out of the free list
-        // while it is in flight, so this is the only access to it.
-        let s = unsafe { &*surface };
-        // SAFETY: `frame_interface` of a surface the session handed out is null or a live
-        // interface that belongs to the surface.
-        let Some(interface) = (unsafe { s.frame_interface.as_ref() }) else {
+        // while it is in flight, so this is the only access to it. The interface pointer is copied
+        // out and no reference to the surface is held across `Map`, which writes the surface's data
+        // pointers: a shared borrow alive over that write would be the aliasing the rules forbid.
+        let interface = unsafe { (*surface).frame_interface };
+        if interface.is_null() {
             return Err("the decoded surface has no frame interface".into());
-        };
-        // SAFETY: the interface belongs to this surface; Map fills its data pointers with the
-        // pixels of the picture, and the Unmap below runs before the surface goes back to the
-        // session.
-        let mapped = unsafe { (interface.map)(surface, MFX_MAP_READ) };
+        }
+        // SAFETY: `interface` belongs to this surface and is live for as long as it is; Map fills
+        // the surface's data pointers with the pixels of the picture, and the Unmap below runs
+        // before the surface goes back to the session.
+        let mapped = unsafe { ((*interface).map)(surface, MFX_MAP_READ) };
         if mapped < 0 {
             return Err(status_error("mfxFrameSurfaceInterface::Map", mapped));
         }
-        let read = self.pixels(s, convert);
+        // SAFETY: Map has returned, so the only access to the surface now is this read; the borrow
+        // it takes ends before Unmap, which is the next call to touch the surface.
+        let read = unsafe { self.pixels(&*surface, convert) };
         // SAFETY: unmapping the surface that was just mapped, once, before it is reused.
-        let unmapped = unsafe { (interface.unmap)(surface) };
+        let unmapped = unsafe { ((*interface).unmap)(surface) };
         if unmapped < 0 && read.is_ok() {
             return Err(status_error("mfxFrameSurfaceInterface::Unmap", unmapped));
         }
@@ -988,6 +1047,7 @@ impl Session {
             };
             if status >= 0 {
                 self.free.clear();
+                self.submitted.clear();
                 self.free.extend(0..self.surfaces.len());
                 return Ok(());
             }
@@ -1041,6 +1101,7 @@ impl Session {
         }
         self.surfaces.clear();
         self.free.clear();
+        self.submitted.clear();
         self.pending.clear();
     }
 }

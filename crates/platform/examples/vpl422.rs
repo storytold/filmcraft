@@ -197,6 +197,7 @@ mod windows_impl {
 
     /// `mfxVariant` with the U32 arm of its data union (all the probe sets).
     #[repr(C)]
+    #[derive(Clone, Copy)]
     struct MfxVariant {
         version: u16,
         pad: u16,
@@ -262,11 +263,11 @@ mod windows_impl {
 
     type LoadFn = unsafe extern "system" fn() -> *mut c_void;
     type CreateConfigFn = unsafe extern "system" fn(*mut c_void) -> *mut c_void;
-    type SetFilterFn = unsafe extern "system" fn(*mut c_void, *const u8, *const MfxVariant) -> i32;
+    type SetFilterFn = unsafe extern "system" fn(*mut c_void, *const u8, MfxVariant) -> i32;
     type EnumImplFn = unsafe extern "system" fn(*mut c_void, u32, i32, *mut *mut c_void) -> i32;
     type ReleaseDescFn = unsafe extern "system" fn(*mut c_void, *mut c_void) -> i32;
     type CreateSessionFn = unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void) -> i32;
-    type UnloadFn = unsafe extern "system" fn(*mut c_void) -> i32;
+    type UnloadFn = unsafe extern "system" fn(*mut c_void);
     type DecodeHeaderFn = unsafe extern "system" fn(*mut c_void, *mut MfxBitstream, *mut MfxVideoParam) -> i32;
     type DecodeInitFn = unsafe extern "system" fn(*mut c_void, *mut MfxVideoParam) -> i32;
     type DecodeFrameFn = unsafe extern "system" fn(*mut c_void, *mut MfxBitstream, *mut MfxFrameSurface1, *mut *mut MfxFrameSurface1, *mut *mut c_void) -> i32;
@@ -345,7 +346,7 @@ mod windows_impl {
             let variant = MfxVariant { version: 0x0101, pad: 0, type_: MFX_VARIANT_TYPE_U32, data: u64::from(value) };
             // SAFETY: `config` comes from MFXCreateConfig; the name and the variant outlive the
             // call (MFXSetConfigFilterProperty copies the value).
-            let status = unsafe { (self.set_filter)(config, c_name.as_ptr().cast(), &variant) };
+            let status = unsafe { (self.set_filter)(config, c_name.as_ptr().cast(), variant) };
             if status < 0 {
                 return Err(self.status(&format!("MFXSetConfigFilterProperty({name})"), status));
             }
@@ -926,6 +927,9 @@ mod windows_impl {
                 "note: the file ran out after {decoded} of the {limit} requested pictures; Intel's mfx-gen runtime keeps the last pictures in flight and does not release them when it is handed an empty bitstream"
             );
         }
+        // `Decoder::drop` closes the session through the loader, so it has to run first: unloading
+        // the loader under a live session is what the driver's own sample avoids.
+        drop(decoder);
         // SAFETY: the loader is no longer used; MFXUnload frees it.
         unsafe { (vpl.unload)(loader) };
         Ok(())
