@@ -390,8 +390,11 @@ fn handle_ui_set(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Resu
     if let Some(st) = p.get("settings") {
         crate::panels::settings::patch(app, st)?;
     }
+    // The focused panel's keys are the ones that apply: the dock's next pass moves the key focus into it, as a press
+    // in its body would.
     if let Some(f) = s("focused").and_then(PanelKind::from_name) {
         app.ui.focused = f;
+        app.dock_focus = Some(f);
     }
     if let Some(r) = s("playbackRes") {
         app.ui.program.res =
