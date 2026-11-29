@@ -609,8 +609,10 @@ pub struct GopCache {
     rotation: u8,
     /// The container's clean aperture, cut from every frame before the rotation.
     crop: Option<Region>,
-    budget: usize,
-    inherited_budget: usize,
+    /// A fixed budget for this cache, or `None` to follow Settings ▸ Memory as it is now (the
+    /// production case: a cache that copied the value once ignored a change until the project was
+    /// reopened, #5381).
+    budget: Option<usize>,
 }
 
 /// The cache reserves room for this many small frames: a frame-threaded decoder runs up to ~2x
@@ -748,8 +750,7 @@ impl GopCache {
             pool: pool.clone(),
         });
         pool.register(&shared);
-        let global = pool.cache_budget_val.load(Ordering::Relaxed);
-        Self { shared, explicit_color, rotation: 0, crop: None, budget: global, inherited_budget: global }
+        Self { shared, explicit_color, rotation: 0, crop: None, budget: None }
     }
 
     /// Turn every decoded frame clockwise by `quarter_turns` × 90° (the container's display
@@ -826,12 +827,14 @@ impl GopCache {
     /// The small-frame reserve may use the configured cache budget, but may never enlarge it.
     /// Large frames (6K 4:2:2 10-bit is ~104 MB) get whatever the budget allows, up to the cap.
     fn cache_budget(&self, frame_bytes: usize) -> usize {
-        // The cap follows Settings ▸ Memory; the reserve below stays on the old fixed ceiling so
-        // that a hostile stream cannot turn it into unbounded full-resolution copies.
-        let cap = self.ceiling.min(FRAME_CACHE_HARD_CAP);
+        // Read here, not copied when the cache was made: Settings ▸ Memory can change while this
+        // source is open, and a cache that kept the old number would ignore it until the project was
+        // reopened. The reserve below stays on the fixed ceiling so that a hostile stream cannot
+        // turn it into unbounded full-resolution copies.
+        let budget = self.budget.unwrap_or_else(|| self.shared.pool.cache_budget_val.load(Ordering::Relaxed));
+        let cap = budget.min(FRAME_CACHE_HARD_CAP);
         let reserve = MIN_FRAMES.saturating_mul(frame_bytes).min(FRAME_CACHE_CEILING);
-        let limit = if self.budget == self.inherited_budget { self.shared.pool.cache_budget_val.load(Ordering::Relaxed) } else { self.budget };
-        if limit == 0 { reserve } else { limit.min(FRAME_CACHE_HARD_CAP) }
+        budget.min(cap).max(reserve)
     }
 
     /// Cache a frame [`Self::finish`] has been applied to ([`Self::store`] marks a raw one after).
