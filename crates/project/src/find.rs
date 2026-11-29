@@ -89,7 +89,7 @@ pub struct SearchBin {
 }
 
 /// The columns offered by the Find dialog, in its order (metadata fields after the built-ins).
-pub const COLUMNS: [&str; 15] = [
+pub const COLUMNS: [&str; 18] = [
     "All",
     "Name",
     "Label",
@@ -105,6 +105,9 @@ pub const COLUMNS: [&str; 15] = [
     "Log Note",
     "Scene",
     "Shot",
+    "Take",
+    "Client",
+    "Camera Angle",
 ];
 
 /// An explicit stored-metadata selector. Strip exactly one prefix, so a key that itself
@@ -129,7 +132,7 @@ pub fn column_text(p: &Project, it: &ProjectItem, column: &str) -> String {
     };
     match column.to_ascii_lowercase().as_str() {
         "name" => it.name.clone(),
-        "label" => it.label.name().to_string(),
+        "label" => it.label_value(),
         "media type" | "type" => it.type_label().to_string(),
         "frame rate" => {
             if it.has_video() {

@@ -218,7 +218,7 @@ pub const DEFAULT_COLUMNS: [&str; 12] = [
 ];
 
 /// Every built-in column (Metadata Display ▸ Project Metadata), in display order.
-pub const BUILTIN_COLUMNS: [&str; 36] = [
+pub const BUILTIN_COLUMNS: [&str; 37] = [
     "Name",
     "Label",
     "Media Type",
@@ -250,6 +250,7 @@ pub const BUILTIN_COLUMNS: [&str; 36] = [
     "Description",
     "Scene",
     "Shot",
+    "Take",
     "Log Note",
     "Comment",
     "Tape Name",
@@ -277,14 +278,6 @@ pub fn metadata_column(key: &str) -> String {
         filmcraft_project::find::metadata_id(key)
     } else {
         key.to_string()
-    }
-}
-
-/// Presentation only; commands and saved preferences always use the original selector.
-pub fn column_label(column: &str) -> String {
-    match filmcraft_project::find::metadata_key(column) {
-        Some(key) => format!("{key} (metadata)"),
-        None => column.to_string(),
     }
 }
 
@@ -386,7 +379,7 @@ pub fn cell(p: &Project, it: &ProjectItem, column: &str) -> (String, SortKey) {
     };
     match column {
         "Name" => text(it.name.clone()),
-        "Label" => text(it.label.name().to_string()),
+        "Label" => text(it.label_value()),
         "Media Type" => text(it.type_label().to_string()),
         "Frame Rate" if has_v => (format!("{} fps", rate.label()), SortKey::Num(rate.num as f64 / rate.den.max(1) as f64)),
         "Frame Rate" => (String::new(), SortKey::Num(0.0)),
@@ -1088,7 +1081,7 @@ fn items(s: &mut Session, p: &Value) -> Result<Value> {
         for id in items {
             let Some(it) = pr.item(id) else { continue };
             let cells: serde_json::Map<String, Value> = view.columns.iter().map(|c| (c.name.clone(), json!(cell(pr, it, &c.name).0))).collect();
-            rows.push(json!({"item": id.0, "name": it.name, "label": it.label.name(), "depth": depth, "cells": cells}));
+            rows.push(json!({"item": id.0, "name": it.name, "label": it.label_value(), "depth": depth, "cells": cells}));
         }
     }
     walk(pr, bin, view, 0, recursive, &mut rows);
@@ -1252,8 +1245,28 @@ fn select_all(s: &mut Session, p: &Value) -> Result<Value> {
 // ------------------------------------------------------------------------------------ registry
 
 pub(crate) fn commands() -> Vec<CommandSpec> {
-    let c = |id, label, params, enabled, run| CommandSpec { id, label, menu: &[], shortcut: None, params, enabled, run, journal: true };
-    let q = |id, label, params, run| CommandSpec { id, label, menu: &[], shortcut: None, params, enabled: always, run, journal: false };
+    let c = |id, label, params, enabled, run| CommandSpec {
+        id,
+        label,
+        menu: &[],
+        shortcut: None,
+        params,
+        enabled,
+        run,
+        journal: true,
+        named: crate::commands::NamedKeys::NONE,
+    };
+    let q = |id, label, params, run| CommandSpec {
+        id,
+        label,
+        menu: &[],
+        shortcut: None,
+        params,
+        enabled: always,
+        run,
+        journal: false,
+        named: crate::commands::NamedKeys::NONE,
+    };
     vec![
         q("project.view.get", "Project Panel View", "{}", |s, _| Ok(view_json(s))),
         c(
@@ -1265,10 +1278,8 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         ),
         q("project.columns.list", "List Project Columns", "{}", |s, _| {
             let shown = &s.prefs.project_panel.view.columns;
-            let all: Vec<Value> = all_columns(&s.project)
-                .into_iter()
-                .map(|n| json!({"name": n, "label": column_label(&n), "shown": shown.iter().any(|c| c.name == n)}))
-                .collect();
+            let all: Vec<Value> =
+                all_columns(&s.project).into_iter().map(|n| json!({"name": n, "label": n, "shown": shown.iter().any(|c| c.name == n)})).collect();
             Ok(json!({"columns": shown, "available": all}))
         }),
         c("project.columns.set", "Metadata Display", r#"{"columns":[name|{"name":str,"width":f32}]}"#, always, columns_set),
@@ -1284,13 +1295,19 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         q("project.freeform.layout", "Freeform Layout", r#"{"bin":binId?,"width":f32?}"#, |s, p| {
             Ok(layout_json(s, bin_p(p), f64_p(p, "width").unwrap_or(800.0) as f32))
         }),
-        c("project.freeform.move", "Move Clip Cards", r#"{"items":[id]?,"x":f32,"y":f32,"snap":bool?} | {"positions":{"<id>":[x,y]}}"#, always, freeform_move),
-        c("project.freeform.resize", "Clip Size", r#"{"items":[id]?,"size":f32?,"step":1|-1?}"#, always, freeform_resize),
-        c("project.freeform.alignToGrid", "Align to Grid", r#"{"bin":binId?,"grid":f32?}"#, always, freeform_align),
+        c(
+            "project.freeform.move",
+            "Move Clip Cards",
+            r#"{"items":[id]?,"x":f32,"y":f32,"snap":bool?,"width":f32?} | {"positions":{"<id>":[x,y]},"width":f32?}"#,
+            always,
+            freeform_move,
+        ),
+        c("project.freeform.resize", "Clip Size", r#"{"items":[id]?,"size":f32?,"step":1|-1?,"width":f32?}"#, always, freeform_resize),
+        c("project.freeform.alignToGrid", "Align to Grid", r#"{"bin":binId?,"grid":f32?,"width":f32?}"#, always, freeform_align),
         c("project.freeform.reset", "Reset to Grid", r#"{"bin":binId?}"#, always, freeform_reset),
-        c("project.freeform.stack", "Stack Clips", r#"{"items":[id]?}"#, always, |s, p| freeform_stack(s, p, true)),
-        c("project.freeform.unstack", "Unstack Clips", r#"{"items":[id]?}"#, always, |s, p| freeform_stack(s, p, false)),
-        c("project.freeform.saveArrangement", "Save Arrangement", r#"{"name":str,"bin":binId?}"#, always, arrangement_save),
+        c("project.freeform.stack", "Stack Clips", r#"{"items":[id]?,"width":f32?}"#, always, |s, p| freeform_stack(s, p, true)),
+        c("project.freeform.unstack", "Unstack Clips", r#"{"items":[id]?,"width":f32?}"#, always, |s, p| freeform_stack(s, p, false)),
+        c("project.freeform.saveArrangement", "Save Arrangement", r#"{"name":str,"bin":binId?,"width":f32?}"#, always, arrangement_save),
         c("project.freeform.restoreArrangement", "Restore Arrangement", r#"{"name":str,"bin":binId?}"#, always, arrangement_restore),
         c("project.freeform.deleteArrangement", "Delete Arrangement", r#"{"name":str,"bin":binId?}"#, always, arrangement_delete),
         q("project.freeform.arrangements", "List Arrangements", r#"{"bin":binId?}"#, |s, p| {

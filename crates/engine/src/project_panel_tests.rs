@@ -406,13 +406,13 @@ fn metadata_identity_survives_columns_sort_edit_and_reload() {
             "metadata:Scene": "upper", "metadata:scene": "lower", "metadata:Name": "z custom",
             "metadata:Label": "not a label", "metadata:File Path": "original path",
             "metadata:Mood": "z", "metadata:mood": "a", "metadata:Blank": "",
-            "metadata:metadata:Name": "literal prefix", "metadata:résumé": "unicode"
+            "metadata:metadata:Name": "literal prefix", "metadata:Name (metadata)": "literal suffix", "metadata:résumé": "unicode"
         }}),
     )
     .unwrap();
     s.execute("metadata.set", json!({"item": b.0, "field": "metadata:Name", "value": "a custom"})).unwrap();
     let columns = project_panel::all_columns(&s.project);
-    for key in ["metadata:Name", "metadata:Label", "metadata:File Path", "metadata:scene", "Mood", "mood", "metadata:metadata:Name"] {
+    for key in ["metadata:Name", "metadata:Label", "metadata:File Path", "metadata:scene", "Mood", "mood", "metadata:metadata:Name", "Name (metadata)"] {
         assert!(columns.iter().any(|c| c == key), "missing {key}");
     }
     s.execute("project.columns.set", json!({"columns": ["Name", "metadata:Name", "Scene", "metadata:scene", "Mood", "mood"]})).unwrap();
@@ -430,6 +430,8 @@ fn metadata_identity_survives_columns_sort_edit_and_reload() {
     {
         assert_eq!(project_panel::cell(&s.project, it, key).0, expected);
     }
+    assert_eq!(project_panel::cell(&s.project, it, "Name (metadata)").0, "literal suffix");
+    assert_eq!(project_panel::cell(&s.project, it, "metadata:metadata:Name").0, "literal prefix");
     assert_eq!(FindQuery::simple(&metadata_id("Name"), FindOp::Matches, "z custom").find(&s.project), vec![a]);
     assert_eq!(FindQuery::simple("scene", FindOp::Matches, "lower").find(&s.project), vec![a]);
     assert_eq!(FindQuery::simple("SCENE", FindOp::Matches, "upper").find(&s.project), vec![]);
@@ -462,4 +464,42 @@ fn explicit_metadata_rejects_invalid_keys_atomically() {
     }
     assert!(s.execute("metadata.set", json!({"item": id.0, "field": format!("metadata:{FREEFORM_POS}"), "value": "x"})).is_err());
     assert!(s.execute("metadata.set", json!({"item": u64::MAX, "field": "metadata:Name", "value": "x"})).is_err());
+}
+
+/// New Item / File ▸ New take an optional `bin` and make the item there (#4093).
+#[test]
+fn new_items_land_in_the_given_bin() {
+    let mut s = Session::default();
+    let root = s.project.root.id.0;
+    let bin = s.execute("file.newBin", json!({"name": "Shots"})).unwrap()["bin"].as_u64().unwrap();
+    let cases = [
+        ("file.newSequence", json!({"name": "In bin", "bin": bin}), "sequence"),
+        ("file.newAdjustmentLayer", json!({"bin": bin}), "item"),
+        ("file.newBarsAndTone", json!({"bin": bin}), "item"),
+        ("file.newBlackVideo", json!({"seconds": 2.0, "bin": bin}), "item"),
+        ("file.newColorMatte", json!({"color": "#ff0000", "bin": bin}), "item"),
+        ("file.newCountingLeader", json!({"bin": bin}), "item"),
+        ("file.newTransparentVideo", json!({"bin": bin}), "item"),
+    ];
+    for (command, params, key) in cases {
+        let id = ItemId(s.execute(command, params).unwrap()[key].as_u64().unwrap());
+        assert_eq!(bin_of(&s, id), bin, "{command} lands in the bin");
+        // and not in the root, which only lists the bin itself
+        assert!(!s.project.root.children.iter().any(|c| matches!(c, BinEntry::Item(i) if *i == id)), "{command} is not in the root");
+    }
+    // without a bin, or with null, they still land in the project root
+    for params in [json!({}), json!({"bin": null})] {
+        let id = ItemId(s.execute("file.newBarsAndTone", params).unwrap()["item"].as_u64().unwrap());
+        assert_eq!(bin_of(&s, id), root);
+        let id = ItemId(s.execute("file.newSequence", json!({"bin": null})).unwrap()["sequence"].as_u64().unwrap());
+        assert_eq!(bin_of(&s, id), root);
+    }
+    // a bin that is not there is an error, and makes nothing
+    let (items, undo) = (s.project.items.len(), s.history.undo.len());
+    for (command, params) in
+        [("file.newSequence", json!({"bin": 987_654})), ("file.newBlackVideo", json!({"bin": 987_654})), ("file.newAdjustmentLayer", json!({"bin": "x"}))]
+    {
+        assert!(s.execute(command, params).is_err(), "{command} refuses an unknown bin");
+    }
+    assert_eq!((s.project.items.len(), s.history.undo.len()), (items, undo));
 }

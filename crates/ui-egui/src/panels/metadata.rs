@@ -79,7 +79,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                 if f.id == "Label" {
                     let cur = Label::from_name(&f.value).unwrap_or(Label::Violet);
                     let mut sel = cur;
-                    let r = craft_ui::ComboBox::from_id_salt(("md-label", item.0))
+                    let r = crate::legacy_dropdown::Dropdown::from_id_salt(("md-label", item.0))
                         .selected_text(crate::i18n::t(cur.name()))
                         .width(ui.available_width().min(200.0))
                         .show_ui(ui, |ui| {
@@ -125,7 +125,7 @@ fn text_field(ui: &mut egui::Ui, item: ItemId, f: &Field, elems: &mut Vec<(Strin
     let mut draft: String = ui.data(|d| d.get_temp(id)).unwrap_or_else(|| f.value.clone());
     let r = crate::widgets::accessible_name(
         ui.add(egui::TextEdit::singleline(&mut draft).desired_width(ui.available_width()).id_salt(("md-edit", item.0, f.id.clone()))),
-        f.name.clone(),
+        if f.section == "Metadata" { tlf!("{field} (metadata)", field = f.name) } else { crate::i18n::t(&f.name).to_string() },
     );
     elems.push((field_id(&f.id), r.rect, f.value.clone()));
     let mut out = None;

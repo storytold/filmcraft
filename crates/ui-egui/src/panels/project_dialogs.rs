@@ -72,14 +72,21 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
                     run = Some(("project.freeform.options".into(), json!({"grid": options.grid, "snap": options.snap, "showNames": options.show_names, "showDurations": options.show_durations, "cardSize": options.card_size})));
                 }
             }
-            ProjectDialog::SaveArrangement { name, bin } => {
+            ProjectDialog::SaveArrangement { name, bin, width } => {
                 ui.horizontal(|ui| {
                     ui.label(tl!("Name:"));
                     let r = crate::widgets::accessible_name(ui.add(egui::TextEdit::singleline(name).desired_width(240.0)), "Name");
                     push(app, "projectDialog.name", &r, "Name");
                 });
                 if ok_cancel(app, ui, &mut close) && !name.trim().is_empty() {
-                    run = Some(("project.freeform.saveArrangement".into(), json!({"name": name, "bin": bin})));
+                    // the bin may have been deleted while the dialog was open
+                    match bin.filter(|b| app.session.project.root.find_bin(filmcraft_project::BinId(*b)).is_none()) {
+                        Some(b) => {
+                            app.ui.status = format!("no bin {b}");
+                            close = true;
+                        }
+                        None => run = Some(("project.freeform.saveArrangement".into(), json!({"name": name, "bin": bin, "width": width}))),
+                    }
                 }
             }
         }
@@ -140,7 +147,7 @@ fn metadata_display(app: &mut FilmcraftApp, ui: &mut egui::Ui, columns: &mut Vec
                 for c in all.iter().filter(|c| f.is_empty() || c.to_ascii_lowercase().contains(&f)) {
                     let mut on = columns.contains(c);
                     let name_col = c == "Name";
-                    let r = ui.add_enabled(!name_col, egui::Checkbox::new(&mut on, crate::i18n::t(&filmcraft_engine::project_panel::column_label(c))));
+                    let r = ui.add_enabled(!name_col, egui::Checkbox::new(&mut on, crate::i18n::t(c)));
                     push(app, &format!("projectDialog.field.{c}"), &r, c);
                     if r.changed() {
                         if on {
@@ -175,7 +182,7 @@ fn metadata_display(app: &mut FilmcraftApp, ui: &mut egui::Ui, columns: &mut Vec
                         push(app, &format!("projectDialog.up.{c}"), &up, "Move up");
                         let down = ui.add_enabled(i > 0 && i + 1 < columns.len(), egui::Button::new("▼").small());
                         push(app, &format!("projectDialog.down.{c}"), &down, "Move down");
-                        ui.label(crate::i18n::t(&filmcraft_engine::project_panel::column_label(c)));
+                        ui.label(crate::i18n::t(c));
                         if up.clicked() {
                             mv = Some((i, -1));
                         }
