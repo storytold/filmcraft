@@ -118,6 +118,9 @@ impl Host for FilmcraftApp {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let mut hash = DefaultHasher::new();
         self.session.state.selection.hash(&mut hash);
+        // These switches change which other clips and markers move without editing the document.
+        self.session.state.linked_selection.hash(&mut hash);
+        self.session.state.ripple_sequence_markers.hash(&mut hash);
         let still_frame = (!self.playback.playing).then(|| self.session.sequence_rate().frame_at(self.session.playhead()));
         format!("{}:{}:{:?}:{}:{still_frame:?}", self.session.document_epoch, self.session.revision, self.session.state.active_sequence, hash.finish())
     }
@@ -299,6 +302,17 @@ impl Host for FilmcraftApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ripple_and_link_switches_invalidate_pending_edits() {
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default());
+        let before = app.target();
+        app.session.state.linked_selection = !app.session.state.linked_selection;
+        let after = app.target();
+        assert_ne!(before, after);
+        app.session.state.ripple_sequence_markers = !app.session.state.ripple_sequence_markers;
+        assert_ne!(after, app.target());
+    }
 
     #[test]
     fn marker_uses_sequence_frames_and_native_history() {
