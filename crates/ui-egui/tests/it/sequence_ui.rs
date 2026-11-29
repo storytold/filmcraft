@@ -101,6 +101,9 @@ fn marker_navigation_rejects_invalid_drafts_without_moving_or_mutating() {
     let time = marker_draft_text(&mut d, "time");
     for (field, invalid, reset) in [("time", "invalid".to_owned(), time), ("author", "x".repeat(1025), String::new())] {
         d.set_text(&format!("markerProperties.{field}"), &invalid);
+        let shown = keyed(&mut d, &format!("markerProperties.{field}"));
+        let start = marker_draft(&d).start;
+        eprintln!("DIAG marker_navigation_rejects_invalid_drafts_without_moving_or_mutating: {field} before Next {shown}, draft start {start:?}");
         d.click("markerProperties.next");
         let draft = d.app().ui.marker_properties.as_ref().unwrap();
         assert_eq!(draft.marker, first);
@@ -570,6 +573,17 @@ fn marker_panel_search_selection_filters_and_palette_manager() {
     d.frames(2);
     assert_eq!(d.app().ui.markers_panel.selection.items.len(), 2);
     d.double_click(&format!("markers.row.{a}"));
+    {
+        let held = d.app().ui.marker_properties.as_ref().map(|h| h.marker);
+        let status = d.app().ui.status.clone();
+        let selection = d.app().ui.markers_panel.selection.items.clone();
+        let modifiers = d.harness.ctx.input(|i| i.modifiers);
+        let keys: Vec<Option<String>> = craft::ui::shell::WindowDialogs::of(&d.harness.ctx, &craft::ui::runtime::env::WindowKey::main())
+            .with(|host| host.open_dialogs().iter().map(|dialog| dialog.key.as_deref().map(str::to_owned)).collect());
+        eprintln!(
+            "DIAG marker_panel_search_selection_filters_and_palette_manager: held {held:?} (a {a}), status {status:?}, selection {selection:?}, modifiers {modifiers:?}, dialogs {keys:?}"
+        );
+    }
     assert!(dialog_open(&d, "markerProperties"));
     d.click("markerProperties.cancel");
 
@@ -1123,27 +1137,8 @@ fn new_empty_sequence_fits_its_first_clip() {
     // an empty sequence fits its 1 s minimum; the clip placed into it afterwards is fitted again
     d.exec("file.newSequence", json!({"name": "Empty"}));
     d.frames(30);
-    {
-        let tv = &d.app().ui.timeline;
-        eprintln!(
-            "DIAG new_empty_sequence_fits_its_first_clip: empty pps {} fit_empty {:?} fit_requested {}",
-            tv.time.points_per_second, tv.fit_empty, tv.fit_requested
-        );
-    }
     let clip = d.exec("timeline.place", json!({"item": item, "track": "V1", "seconds": 0}))["clips"][0].as_u64().expect("clip");
-    d.frames(1);
-    {
-        let tv = &d.app().ui.timeline;
-        eprintln!(
-            "DIAG new_empty_sequence_fits_its_first_clip: placed+1 pps {} fit_empty {:?} fit_requested {}",
-            tv.time.points_per_second, tv.fit_empty, tv.fit_requested
-        );
-    }
-    d.frames(59);
-    {
-        let tv = &d.app().ui.timeline;
-        eprintln!("DIAG new_empty_sequence_fits_its_first_clip: placed+60 pps {} start {:?}", tv.time.points_per_second, tv.time.start);
-    }
+    d.frames(60);
     let (x_in, x_out) = clip_span(&mut d, clip);
     assert!(x_out < 1600.0 && x_out - x_in > 500.0, "clip spans x {x_in}..{x_out}: not fitted to the 1600 px window");
 
@@ -1466,6 +1461,13 @@ fn a_range_marker_band_opens_its_menu_and_keeps_the_marker_identity() {
     let target = d.exec("markers.addRange", json!({"frame":30,"durationFrames":48,"name":"Review range"}))["marker"].as_u64().unwrap();
     let before = d.app().session.active_sequence().unwrap().clone();
     d.right_marker(target, true);
+    {
+        let band = d.ok("ui.elements", json!({"prefix":format!("timeline.markerRange.{target}")}));
+        let flag = d.ok("ui.elements", json!({"prefix":format!("timeline.marker.{target}")}));
+        let menus = d.ids("timeline.");
+        let menus: Vec<&String> = menus.iter().filter(|id| id.contains("Menu.")).collect();
+        eprintln!("DIAG a_range_marker_band_opens_its_menu_and_keeps_the_marker_identity: band {band}, flag {flag}, menu rows {menus:?}");
+    }
     assert!(
         d.ids("timeline.markerMenu.").contains(&"timeline.markerMenu.markers.clearCurrent".into()),
         "right-clicking the range band must open the marker menu"
