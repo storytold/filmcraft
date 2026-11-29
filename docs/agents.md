@@ -445,6 +445,9 @@ Range markers split their flag vertically, placing the left half at the start an
 half at the end in the Timeline, Source, and Program rulers. Both ends retain the marker's
 identity for editing; `timeline.markerEnd.<id>`, `source.markerEnd.<id>`, and
 `program.markerEnd.<id>` expose the end flags to automation. Point markers keep their whole flag.
+A press on a flag puts the playhead on the marker's start; a press on the Timeline band between
+the flags scrubs like the rest of the ruler, as in the monitors' rulers, and the band still opens
+the marker's context menu and, on a double-click, its editor.
 
 On macOS, custom marker/clip colors and project-palette edits open the system Color panel.
 Its live selection updates only the draft; FilmCraft's Add/Save/Apply and Cancel actions keep
