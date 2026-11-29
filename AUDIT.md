@@ -5,14 +5,16 @@ UI was not run, and the whole workspace was not linted or tested (see "Not check
 
 ## Findings, most important first
 
-1. **MCP server has no file-access roots (security).** `AGENTS.md` rule 18 says `filmcraft-cli mcp`
-   must refuse to start without `--automation-read-root` and `--automation-write-root` and refuse
-   files outside them. `apps/filmcraft-cli/src/main.rs` (`cli_mcp`) accepts only `--bridge`,
-   `--project`, `--demo` and `--data-dir`, and the only mention of the root options in the code is a
-   test that treats them as *unknown*. An agent connected over MCP can therefore ask the engine to
-   read or write any path the process can. Fix: add both options, require them, and check every path
-   the automation layer receives. Not fixed here: it changes a public command line and needs a design
-   decision on how bridge mode behaves.
+1. **MCP server had no file-access roots (security): fixed, with a known gap.** `AGENTS.md` rule 18
+   says `filmcraft-cli mcp` must refuse to start without `--automation-read-root` and
+   `--automation-write-root` and refuse files outside them. It now does: `mcp` exits without both
+   options, and every path in a `command_run`, `command_batch`, `media_import` or control-channel
+   call is resolved (`..`, links, relative paths) and must be inside the read root (import, open,
+   probe, relink) or the write root (any other command with a path); see
+   `crates/automation/src/roots.rs`. Still open: file access the engine does later on its own is
+   not covered: saving a project to the path it was opened from, auto-save, caches and scratch
+   disks, and media a project file refers to. Closing that means routing the engine's 128 direct
+   `std::fs` uses through the roots.
 2. **`allow` attributes against the lint rule.** Rule 13 says to fix what a lint reports, not
    silence it. There are 88 `#[allow(...)]` outside `crates/platform`; 59 are
    `clippy::too_many_arguments` (functions that want a parameter struct), 10 `dead_code`, 4

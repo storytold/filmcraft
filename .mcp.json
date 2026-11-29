@@ -2,11 +2,11 @@
   "mcpServers": {
     "filmcraft": {
       "command": "target/release/filmcraft-cli",
-      "args": ["mcp", "--bridge", "127.0.0.1:9886"]
+      "args": ["mcp", "--bridge", "127.0.0.1:9886", "--automation-read-root", ".", "--automation-write-root", "target"]
     },
     "filmcraft-headless": {
       "command": "target/release/filmcraft-cli",
-      "args": ["mcp", "--demo"]
+      "args": ["mcp", "--demo", "--automation-read-root", ".", "--automation-write-root", "target"]
     }
   }
 }

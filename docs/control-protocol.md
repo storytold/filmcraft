@@ -223,7 +223,14 @@ Ctrl), `Ctrl` (macOS ⌃), `Alt`, `Shift`. The dialog (Edit ▸ Keyboard Shortcu
 
 ## MCP
 `filmcraft-cli mcp` serves MCP on stdio: headless (in-process session; `--demo` / `--project p.fcproj`)
-or `--bridge 127.0.0.1:9886` to drive the running app. Tools: `command_list`, `command_run`,
+or `--bridge 127.0.0.1:9886` to drive the running app. It refuses to start without
+`--automation-read-root <dir>` and `--automation-write-root <dir>`: every path an agent names in a
+call (found by parameter name such as `path`, `paths`, `dir`, `folder`, `destination`, or by being an
+absolute path) must resolve inside the read root for import / open / probe / relink commands, and
+inside the write root for every other command with a path; `..`, relative paths and links out of a
+root are refused. Not covered yet: what the engine writes by itself later (saving a project to
+the path it was opened from, auto-save, caches, scratch disks) and media a project file refers to
+([`crates/automation/src/roots.rs`](../crates/automation/src/roots.rs)). Tools: `command_list`, `command_run`,
 `command_batch`, `doc_inspect`, `render_preview`, `project_inspect`, `sequence_inspect`, `media_import`,
 `render_frame`, `ui_inspect`, `ui_elements`, `ui_click`, `ui_drag`, `ui_key`, `ui_type`, `ui_screenshot`,
 `ui_control`; resources `filmcraft://document` and `filmcraft://commands`. `.mcp.json` registers both.

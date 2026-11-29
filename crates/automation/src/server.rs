@@ -38,6 +38,8 @@ pub struct FilmcraftMcp {
     /// Bridge `render_frame` moves the app's one playhead and screenshots the one Program monitor, so
     /// calls (which MCP clients may send in parallel) take turns instead of seeing each other's frame.
     render_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Where agents may read and write files; `serve_stdio` refuses to start without it.
+    roots: Option<Arc<crate::Roots>>,
     tool_router: ToolRouter<Self>,
 }
 
@@ -200,13 +202,28 @@ fn wrap(r: Result<Value, AutomationError>) -> Result<CallToolResult, McpError> {
 
 impl FilmcraftMcp {
     pub fn headless(session: Session) -> Self {
-        Self { backend: Arc::new(Backend::Headless(Arc::new(Mutex::new(session)))), render_lock: Arc::default(), tool_router: Self::tool_router() }
+        Self { backend: Arc::new(Backend::Headless(Arc::new(Mutex::new(session)))), render_lock: Arc::default(), roots: None, tool_router: Self::tool_router() }
     }
     pub fn bridge(addr: &str) -> Result<Self, AutomationError> {
-        Ok(Self { backend: Arc::new(Backend::Bridge(Arc::new(BridgeClient::new(addr)?))), render_lock: Arc::default(), tool_router: Self::tool_router() })
+        Ok(Self {
+            backend: Arc::new(Backend::Bridge(Arc::new(BridgeClient::new(addr)?))),
+            render_lock: Arc::default(),
+            roots: None,
+            tool_router: Self::tool_router(),
+        })
     }
 
+    /// Limit the files agents can name in calls to these roots.
+    pub fn with_roots(mut self, roots: crate::Roots) -> Self {
+        self.roots = Some(Arc::new(roots));
+        self
+    }
+
+    /// Serve MCP on stdin and stdout. Refuses to start without [`FilmcraftMcp::with_roots`].
     pub async fn serve_stdio(self) -> Result<(), AutomationError> {
+        if self.roots.is_none() {
+            return Err(AutomationError::BadRequest("refusing to start without --automation-read-root and --automation-write-root".into()));
+        }
         self.serve_io(tokio::io::stdin(), tokio::io::stdout()).await
     }
 
@@ -233,6 +250,9 @@ impl FilmcraftMcp {
 
     /// Run an engine command on whichever backend.
     pub async fn run(&self, id: &str, params: Value) -> Result<Value, AutomationError> {
+        if let Some(r) = &self.roots {
+            r.check(id, &params)?;
+        }
         match &*self.backend {
             Backend::Headless(s) => {
                 let s = s.clone();
@@ -277,6 +297,11 @@ impl FilmcraftMcp {
     }
 
     async fn ui(&self, method: &str, params: Value) -> Result<CallToolResult, McpError> {
+        if let Some(r) = &self.roots
+            && let Err(e) = r.check(method, &params)
+        {
+            return Ok(fail(e));
+        }
         match self.bridge_client() {
             Some(b) => wrap(b.call(method, params).await),
             None => Ok(fail(

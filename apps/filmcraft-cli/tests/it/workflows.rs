@@ -100,8 +100,11 @@ impl Mcp {
     /// Start the headless server (an empty project) and initialise the session. `data_dir` keeps
     /// user presets away from the real data directory.
     fn start(data_dir: &str) -> Self {
+        // agents may read the generated media and write beside the data folder, nowhere else
+        let fixtures = filmcraft_testkit::fixtures_dir("cli/workflows");
+        let scratch = std::path::Path::new(data_dir).parent().unwrap().to_path_buf();
         let mut child = crate::filmcraft_command()
-            .args(["--data-dir", data_dir, "mcp"])
+            .args(["--data-dir", data_dir, "mcp", "--automation-read-root", fixtures.to_str().unwrap(), "--automation-write-root", scratch.to_str().unwrap()])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
