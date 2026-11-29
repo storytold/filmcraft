@@ -657,11 +657,12 @@ fn transcript(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let highlights = app.transcript_cache.highlights(&app.ui.transcript_search);
     let mut x = bar.min.x + sw + 10.0;
     let range = sel.map(|(a, b)| json!({"from": a.min(b), "to": a.max(b)}));
-    let tools: [(Icon, &str, &str, bool, &str, Value); 4] = [
+    let tools: [(Icon, &str, &str, bool, &str, Value); 5] = [
         (Icon::Razor, "text.transcript.extract", tl!("Extract selected text"), sel.is_some(), "transcript.extract", range.clone().unwrap_or_default()),
         (Icon::Trash, "text.transcript.lift", tl!("Lift selected text"), sel.is_some(), "transcript.lift", range.unwrap_or_default()),
         (Icon::Link, "text.transcript.removeFillers", tl!("Remove filler words"), true, "transcript.removeFillers", json!({})),
         (Icon::Captions, "text.transcript.createCaptions", tl!("Create captions"), true, "transcript.createCaptions", json!({})),
+        (Icon::Export, "text.transcript.export", tl!("Export transcript…"), true, "transcript.export", json!({})),
     ];
     for (icon, id, label, enabled, cmd, params) in tools {
         let r = Rect::from_min_size(pos2(x, bar.min.y), vec2(24.0, 24.0));
@@ -690,6 +691,7 @@ fn transcript(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         menu = menu.open_memory(egui::SetOpenCommand::Bool(true));
     }
     let can_copy = has_transcript_selection(app);
+    let mut export_requested = false;
     menu.show(|ui| {
         let copy = ui.add_enabled(can_copy, egui::Button::new(tl!("Copy")));
         app.auto.add_response("text.transcript.menu.copy", &copy, "Copy");
@@ -706,7 +708,17 @@ fn transcript(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             clear_transcript_label_selection(ui.ctx());
             ui.close();
         }
+        ui.separator();
+        let export = ui.button(tl!("Export transcript…"));
+        app.auto.add_response("text.transcript.menu.export", &export, "Export transcript…");
+        if export.clicked() {
+            export_requested = true;
+            ui.close();
+        }
     });
+    if export_requested {
+        actions.push(("transcript.export".into(), json!({})));
+    }
     let ph = app.session.playhead();
     let current = filmcraft_edit::transcript::word_at(words, ph);
     let paras = &content.paragraphs;
