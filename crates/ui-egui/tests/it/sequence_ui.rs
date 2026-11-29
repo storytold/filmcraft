@@ -1125,13 +1125,19 @@ fn new_empty_sequence_fits_its_first_clip() {
     d.frames(30);
     {
         let tv = &d.app().ui.timeline;
-        eprintln!("DIAG new_empty_sequence_fits_its_first_clip: empty pps {} fit_empty {:?} fit_requested {}", tv.time.points_per_second, tv.fit_empty, tv.fit_requested);
+        eprintln!(
+            "DIAG new_empty_sequence_fits_its_first_clip: empty pps {} fit_empty {:?} fit_requested {}",
+            tv.time.points_per_second, tv.fit_empty, tv.fit_requested
+        );
     }
     let clip = d.exec("timeline.place", json!({"item": item, "track": "V1", "seconds": 0}))["clips"][0].as_u64().expect("clip");
     d.frames(1);
     {
         let tv = &d.app().ui.timeline;
-        eprintln!("DIAG new_empty_sequence_fits_its_first_clip: placed+1 pps {} fit_empty {:?} fit_requested {}", tv.time.points_per_second, tv.fit_empty, tv.fit_requested);
+        eprintln!(
+            "DIAG new_empty_sequence_fits_its_first_clip: placed+1 pps {} fit_empty {:?} fit_requested {}",
+            tv.time.points_per_second, tv.fit_empty, tv.fit_requested
+        );
     }
     d.frames(59);
     {
