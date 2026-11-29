@@ -422,7 +422,10 @@ fn export_preview_plays_steps_and_scrubs_without_changing_settings() {
     d.click("export.preview.stepForward");
     assert_eq!(rate.frame_at(d.app().session.playhead()), rate.frame_at(filmcraft_engine::time::Tick::from_seconds_f64(2.0)) + 1);
     d.click("export.preview.stepBack");
-    d.click("export.preview");
+    // A press on the picture, which takes no click, leaves Space to the transport.
+    let picture = d.element_rect("export.preview").expect("the preview picture");
+    d.ok("ui.click", json!({"x": picture[0] + picture[2] / 2.0, "y": picture[1] + picture[3] / 2.0}));
+    d.frames(2);
     d.app().ui.focused = PanelKind::Source;
     d.ok("ui.key", json!({"key":"Space"}));
     assert!(d.app().playback.playing);
