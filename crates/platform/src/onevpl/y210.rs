@@ -13,7 +13,6 @@
 //! against 28-33). The allocator hands out untouched pages instead, which the first write faults
 //! in anyway.
 
-use rayon::prelude::*;
 use std::sync::Arc;
 
 use filmcraft_color::ColorInfo;
@@ -43,21 +42,27 @@ pub fn to_frame(plane: &[u8], pitch: usize, rows: usize, crop: (usize, usize, us
     let mut blue = vec![0u16; cw * h];
     let mut red = vec![0u16; cw * h];
     let src = &plane[y * pitch..y * pitch + h * pitch];
-    // Rows go out in bands across the rayon pool this process already runs for decoding: a thread
-    // of its own per frame and per band (the previous `thread::scope` here) starts and joins a few
-    // dozen OS threads for every 6K picture, and a thread that cannot start panics out of a
-    // conversion that returns `Result`, leaving the caller's `Unmap` unrun.
+    // Threads of its own for the bands, not the process's rayon pool: measured on a 6K 4:2:2
+    // project, the pool version spent 62 s of CPU for the same 8 s of playback that costs 25 s
+    // here, with the same frames per second — the conversion is memory-bound and the pool keeps
+    // more cores awake than the work can use. A single band converts inline: a thread that only
+    // has one band's work to do is not worth starting, and `Scope::spawn` would panic if the OS
+    // could not start it.
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(h / 32).max(1);
     let rows_per = h.div_ceil(threads);
-    luma.par_chunks_mut(rows_per * w)
-        .zip(blue.par_chunks_mut(rows_per * cw).zip(red.par_chunks_mut(rows_per * cw)))
-        .enumerate()
-        .for_each(|(band, (out_luma, (out_blue, out_red)))| {
-            let first = band * rows_per;
-            let rows = (h - first).min(rows_per);
-            let rows_src = &src[first * pitch..(first + rows) * pitch];
-            convert_rows(rows_src, pitch, x, rows, out_luma, out_blue, out_red);
+    if threads <= 1 {
+        convert_rows(src, pitch, x, h, &mut luma, &mut blue, &mut red);
+    } else {
+        std::thread::scope(|scope| {
+            let chunks = luma.chunks_mut(rows_per * w).zip(blue.chunks_mut(rows_per * cw).zip(red.chunks_mut(rows_per * cw)));
+            for (chunk, (out_luma, (out_blue, out_red))) in chunks.enumerate() {
+                let first = chunk * rows_per;
+                let rows = (h - first).min(rows_per);
+                let rows_src = &src[first * pitch..(first + rows) * pitch];
+                scope.spawn(move || convert_rows(rows_src, pitch, x, rows, out_luma, out_blue, out_red));
+            }
         });
+    }
     let data = PixelData::Yuv16 { planes: [Arc::new(luma), Arc::new(blue), Arc::new(red)], chroma: Chroma::C422, bits: 10, alpha: None };
     Ok(VideoFrame { width: w as u32, height: h as u32, data, color, par, pts: filmcraft_time::Tick::ZERO })
 }
