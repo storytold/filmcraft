@@ -950,10 +950,22 @@ fn worker(
             sh.stats.lock().unwrap_or_else(PoisonError::into_inner).failed += 1;
             log::error!("frame job {:?} panicked; the worker continues", job.key);
         }
-        if let Some(f) = repaint.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
+        if wakes_ui(job.prefetch, job.prio)
+            && let Some(f) = repaint.lock().unwrap_or_else(PoisonError::into_inner).as_ref()
+        {
             f();
         }
     }
+}
+
+/// Whether a finished job asks the UI for a refresh at once. A prefetched frame past the next one
+/// is not due yet: the playback clock's own refresh (`playback_repaint_interval`) shows it when it
+/// is. Waking the UI for each of them doubled the refreshes of 60 fps playback (52 of 53 jobs a
+/// second finished ahead of time) without putting any new picture on screen. The frame due now,
+/// the next one, and every request outside playback (a paused or scrubbed frame, thumbnails, the
+/// scopes) still wake it.
+fn wakes_ui(prefetch: bool, prio: u32) -> bool {
+    !prefetch || prio <= 1
 }
 
 /// Run one job and cache its result. Returns false when the job's media was still loading (an
@@ -1398,5 +1410,17 @@ mod tests {
             matches!(&all.plan, FramePlan::Composite { steps, .. } if steps.iter().any(|st| matches!(st, PlanStep::Adjust { .. }))),
             "an effect stage: the adjustment layer is a step of the plan"
         );
+    }
+
+    #[test]
+    fn only_frames_due_soon_wake_the_ui() {
+        use super::wakes_ui;
+        // the frame due now (not prefetch, priority 0), a paused / scrubbed frame, thumbnails
+        assert!(wakes_ui(false, 0));
+        assert!(wakes_ui(false, 50));
+        // playback prefetch: the next frame wakes it, frames further ahead wait for the clock
+        assert!(wakes_ui(true, 1));
+        assert!(!wakes_ui(true, 2));
+        assert!(!wakes_ui(true, 30));
     }
 }
