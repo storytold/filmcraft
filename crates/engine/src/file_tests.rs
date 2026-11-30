@@ -18,6 +18,30 @@ fn temp_dir(tag: &str) -> std::path::PathBuf {
 }
 
 #[test]
+fn default_bounded_read_reads_an_in_limit_host_file_once() {
+    struct ReadOnce {
+        reads: std::sync::atomic::AtomicUsize,
+        bytes: Vec<u8>,
+    }
+    impl Services for ReadOnce {
+        fn read_file(&self, _: &str) -> std::io::Result<Vec<u8>> {
+            self.reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Ok(self.bytes.clone())
+        }
+
+        fn write_file(&self, _: &str, _: &[u8]) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let service = ReadOnce { reads: std::sync::atomic::AtomicUsize::new(0), bytes: b"project".to_vec() };
+    assert_eq!(service.read_file_bounded("memory", 7).unwrap(), b"project");
+    assert_eq!(service.reads.load(std::sync::atomic::Ordering::Relaxed), 1);
+    assert!(service.read_file_bounded("memory", 6).is_err());
+    assert_eq!(service.reads.load(std::sync::atomic::Ordering::Relaxed), 2);
+}
+
+#[test]
 fn saved_file_is_versioned_and_save_copy_keeps_state() {
     let d = temp_dir("schema");
     let path = d.join("p.fcproj").to_string_lossy().to_string();

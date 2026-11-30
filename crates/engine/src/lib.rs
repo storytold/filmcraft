@@ -158,16 +158,12 @@ pub type Result<T> = std::result::Result<T, EngineError>;
 /// Host services (file access, clipboard…) injected by the frontend.
 pub trait Services: Send + Sync {
     fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>>;
-    /// Read at most `max` bytes, refusing larger files before allocating their contents when the
-    /// host can inspect file size without reading it.
+    /// Read at most `max` bytes. The default reads the host file once, then checks its size;
+    /// hosts that can inspect size without reading should override this to refuse before allocation.
     fn read_file_bounded(&self, path: &str, max: u64) -> std::io::Result<Vec<u8>> {
-        let size = self.file_size(path)?;
-        if size > max {
-            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("file is larger than the {max}-byte limit")));
-        }
         let bytes = self.read_file(path)?;
         if bytes.len() as u64 > max {
-            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("file grew beyond the {max}-byte limit while reading")));
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("file is larger than the {max}-byte limit")));
         }
         Ok(bytes)
     }

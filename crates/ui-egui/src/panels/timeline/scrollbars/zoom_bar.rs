@@ -1010,10 +1010,10 @@ pub(in crate::panels::timeline) fn zoom_scrollbar_with_layers(
     // The edge circles are click targets, so use the pointing hand while hovering them and during
     // their drag. Shift drags hide the cursor (it is pinned), so it stays hidden there.
     app.tl.zoombar_point_cursor = on_circle || edge_grab;
-    if app.tl.zoombar_resize_cursor && app.tl.zoombar_cursor_lock.is_none() {
-        ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
-    } else if app.tl.zoombar_point_cursor && app.tl.zoombar_cursor_lock.is_none() {
+    if app.tl.zoombar_point_cursor && app.tl.zoombar_cursor_lock.is_none() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    } else if app.tl.zoombar_resize_cursor && app.tl.zoombar_cursor_lock.is_none() {
+        ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
     }
     draw_overlay(app, ui, bar, view_w, seq, t);
     app.auto.add("timeline.zoomBar", thumb, "zoom scroll bar");
@@ -1137,32 +1137,30 @@ mod zoom_drag_scale_tests {
     use super::{shift_drag_base, shift_edge_speed_multiplier};
 
     #[test]
-    fn hovering_zoom_bar_edge_circle_uses_pointing_hand_cursor() {
+    fn dragging_either_zoom_bar_edge_circle_keeps_the_pointing_hand_cursor() {
         use egui::{Event, RawInput, Rect, pos2};
 
-        let mut session = filmcraft_engine::Session::default();
-        session.execute("file.openDemoProject", serde_json::json!({})).expect("open demo project");
-        let mut app = crate::FilmcraftApp::new(session);
-        app.session.state.timeline_ui.slider_minimap = false;
-        let sequence = app.session.state.active_sequence.and_then(|id| app.session.project.sequence(id)).expect("demo sequence").clone();
-        let bar = Rect::from_min_max(pos2(10.0, 100.0), pos2(990.0, 116.0));
-        let thumb = super::zoom_thumb(
-            bar,
-            bar.width(),
-            sequence.duration().seconds(),
-            app.ui.timeline.scroll,
-            app.ui.timeline.pps,
-            app.session.state.timeline_ui.max_zoom_secs(),
-        );
-        let edge_circles = [pos2(thumb.0 + bar.height() / 2.0, bar.center().y), pos2(thumb.0 + thumb.1 - bar.height() / 2.0, bar.center().y)];
-        let ctx = egui::Context::default();
-        let tokens = app.tokens;
-        for (side, edge_circle) in ["left", "right"].into_iter().zip(edge_circles) {
-            let input = RawInput {
-                screen_rect: Some(Rect::from_min_max(pos2(0.0, 0.0), pos2(1_000.0, 600.0))),
-                events: vec![Event::PointerMoved(edge_circle)],
-                ..Default::default()
-            };
+        for side in ["left", "right"] {
+            let mut session = filmcraft_engine::Session::default();
+            session.execute("file.openDemoProject", serde_json::json!({})).expect("open demo project");
+            let mut app = crate::FilmcraftApp::new(session);
+            app.session.state.timeline_ui.slider_minimap = false;
+            let sequence = app.session.state.active_sequence.and_then(|id| app.session.project.sequence(id)).expect("demo sequence").clone();
+            let bar = Rect::from_min_max(pos2(10.0, 100.0), pos2(990.0, 116.0));
+            let thumb = super::zoom_thumb(
+                bar,
+                bar.width(),
+                sequence.duration().seconds(),
+                app.ui.timeline.scroll,
+                app.ui.timeline.pps,
+                app.session.state.timeline_ui.max_zoom_secs(),
+            );
+            let edge_circle = if side == "left" { thumb.0 + bar.height() / 2.0 } else { thumb.0 + thumb.1 - bar.height() / 2.0 };
+            let edge_circle = pos2(edge_circle, bar.center().y);
+            let ctx = egui::Context::default();
+            let tokens = app.tokens;
+            let screen = Some(Rect::from_min_max(pos2(0.0, 0.0), pos2(1_000.0, 600.0)));
+            let input = RawInput { screen_rect: screen, events: vec![Event::PointerMoved(edge_circle)], ..Default::default() };
             let mut output = ctx.run_ui(input, |ui| {
                 super::zoom_scrollbar(&mut app, ui, bar, bar.width(), &sequence, 1.0 / 24.0, &tokens);
             });
@@ -1171,7 +1169,7 @@ mod zoom_drag_scale_tests {
             output.textures_delta.clear();
 
             let press = RawInput {
-                screen_rect: Some(Rect::from_min_max(pos2(0.0, 0.0), pos2(1_000.0, 600.0))),
+                screen_rect: screen,
                 events: vec![
                     Event::PointerMoved(edge_circle),
                     Event::PointerButton { pos: edge_circle, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() },
@@ -1184,7 +1182,24 @@ mod zoom_drag_scale_tests {
             assert!(app.tl.zoombar_point_cursor, "the {side} edge remains a pointer target after pressing it");
             assert_eq!(output.platform_output.cursor_icon, egui::CursorIcon::PointingHand, "pressing the {side} edge must not switch to a resize arrow");
             output.textures_delta.clear();
-            app.tl.drag = None;
+
+            // Move beyond egui's drag threshold, then keep dragging after the pointer has left
+            // the circle. This is the frame that previously replaced the pointer cursor with an
+            // arrow while the edge drag was active.
+            for x in [edge_circle.x + if side == "left" { 12.0 } else { -12.0 }, edge_circle.x + if side == "left" { 18.0 } else { -18.0 }] {
+                let drag = RawInput { screen_rect: screen, events: vec![Event::PointerMoved(pos2(x, edge_circle.y))], ..Default::default() };
+                let mut output = ctx.run_ui(drag, |ui| super::zoom_scrollbar(&mut app, ui, bar, bar.width(), &sequence, 1.0 / 24.0, &tokens));
+                assert!(
+                    matches!(app.tl.drag, Some(crate::panels::timeline::Drag::ZoomBar { mode: 1 | 2, .. })),
+                    "the {side} edge should stay in its edge-drag mode"
+                );
+                assert_eq!(
+                    output.platform_output.cursor_icon,
+                    egui::CursorIcon::PointingHand,
+                    "the cursor must remain a pointer while dragging the {side} zoom-bar edge"
+                );
+                output.textures_delta.clear();
+            }
         }
     }
 

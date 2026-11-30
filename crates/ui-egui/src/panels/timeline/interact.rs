@@ -467,10 +467,10 @@ fn hover_cursor(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, layou
         };
         let slider_cursor_hidden = app.tl.zoombar_cursor_lock.is_some() && (app.tl.track_slider_dragging || matches!(app.tl.drag, Some(Drag::ZoomBar { .. })));
         if !slider_cursor_hidden {
-            ctx.set_cursor_icon(if app.tl.zoombar_cursor_lock.is_none() && app.tl.zoombar_resize_cursor {
-                CursorIcon::ResizeHorizontal
-            } else if app.tl.zoombar_cursor_lock.is_none() && app.tl.zoombar_point_cursor {
+            ctx.set_cursor_icon(if app.tl.zoombar_cursor_lock.is_none() && app.tl.zoombar_point_cursor {
                 CursorIcon::PointingHand
+            } else if app.tl.zoombar_cursor_lock.is_none() && app.tl.zoombar_resize_cursor {
+                CursorIcon::ResizeHorizontal
             } else {
                 cur
             });
