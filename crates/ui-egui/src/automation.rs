@@ -25,8 +25,6 @@ pub struct Element {
     pub window: Option<usize>,
     #[serde(skip)]
     pub(crate) response_id: Option<egui::Id>,
-    #[serde(skip)]
-    pub(crate) viewport: egui::ViewportId,
 }
 
 #[derive(Default)]
@@ -56,7 +54,6 @@ impl Registry {
             focusable: None,
             window,
             response_id: None,
-            viewport,
         });
     }
     /// Observe the widget without changing its accessibility role or input behavior.

@@ -80,9 +80,6 @@ impl LayerView {
         let v = self.to_screen.inverse()?.apply(Vec2::new(p.x as f64, p.y as f64));
         Some((v.x as f32, v.y as f32))
     }
-    pub(crate) fn hit(&self, p: Pos2) -> bool {
-        self.within(p, 4.0)
-    }
     /// Whether `p` is on the layer's box grown by `pad`, both in the units `to_screen` maps to.
     fn within(&self, p: Pos2, pad: f32) -> bool {
         let pad = pad / screen_scale(&self.to_screen).max(1e-6);

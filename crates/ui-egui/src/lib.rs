@@ -263,10 +263,6 @@ pub struct FilmcraftApp {
     pub hooks: HostHooks,
     // owed by audio-w7, audio-w8, audio-w9, audio-w10, audio-w11, dialogs-w3, dialogs-w4, dialogs-w5, dialogs-w7, dialogs-w8, dialogs-w9, effects-w9, effects-w12, effects-w13, effects-w14, effects-w15, export-w3, export-w6, graphics-w2, graphics-w3, graphics-w4, monitors-w10, monitors-w11, monitors-w12, monitors-w13, monitors-w14, monitors-w15, monitors-w16, panels-w7, panels-w9, project-w6, project-w7, project-w8 (and the unowned notices.rs): app.auto; remove when its readers migrate
     pub auto: automation::Registry,
-    /// The edit the Clip Mismatch Warning asks about (command, parameters); it runs with
-    /// `matchSequence` once answered.
-    // owed by dialogs-w3: app.clip_mismatch; remove when its readers migrate
-    clip_mismatch: Option<(String, serde_json::Value)>,
     pub frames: Arc<FrameServer>,
     /// Video Scopes signals and images, computed off the UI pass.
     pub scope_worker: scope_worker::ScopeWorker,

@@ -109,7 +109,6 @@ pub(crate) fn info() -> AboutInfo {
 }
 
 /// The contributor and model credits baked in at build time.
-
 pub(crate) fn credits() -> &'static Credits {
     &CREDITS
 }
