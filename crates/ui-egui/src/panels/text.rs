@@ -31,6 +31,11 @@ pub(crate) fn clear_transcript_label_selection(ctx: &egui::Context) {
     let _ = ctx.with_plugin(|state: &mut egui::text_selection::LabelSelectionState| state.clear_selection());
 }
 
+/// Whether some transcript words are selected, without building their text (menus ask every frame).
+pub(crate) fn has_transcript_selection(app: &FilmcraftApp) -> bool {
+    app.ui.transcript_sel.is_some_and(|(a, b)| a.max(b) < app.transcript_cache.word_count())
+}
+
 pub(crate) fn selected_transcript_text(app: &mut FilmcraftApp) -> Option<String> {
     let content = app.transcript_cache.content(&app.session);
     let (a, b) = app.ui.transcript_sel?;
@@ -426,7 +431,6 @@ fn graphics(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     // list
     let list = Rect::from_min_max(pos2(rect.min.x + 6.0, bar.max.y + 8.0), pos2(rect.max.x - 6.0, rect.max.y - 4.0));
     ui.painter().rect_filled(list, 3.0, t.app_bg);
-    app.auto.add("text.transcript.body", list, "Transcript");
     let sel_clips = app.session.state.selection.clone();
     let sel_layers = app.session.state.graphic_layers.clone();
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list.shrink(4.0)).id_salt("graphics-text-list"));
@@ -674,6 +678,7 @@ fn transcript(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     // ---- paragraphs of words
     let list = Rect::from_min_max(pos2(rect.min.x + 6.0, bar.max.y + 8.0), pos2(rect.max.x - 6.0, rect.max.y - 4.0));
     ui.painter().rect_filled(list, 3.0, t.app_bg);
+    app.auto.add("text.transcript.body", list, "Transcript");
     let menu_resp = ui.interact(list, egui::Id::unique("text-transcript-context"), Sense::click());
     if ui.rect_contains_pointer(list) && ui.input(|input| input.pointer.primary_clicked() || input.pointer.secondary_clicked()) {
         app.ui.focused = crate::dock::PanelKind::Text;
@@ -682,7 +687,7 @@ fn transcript(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     if ui.input(|input| input.pointer.secondary_clicked()) && ui.rect_contains_pointer(list) {
         menu = menu.open_memory(egui::SetOpenCommand::Bool(true));
     }
-    let can_copy = selected_transcript_text(app).is_some();
+    let can_copy = has_transcript_selection(app);
     menu.show(|ui| {
         let copy = ui.add_enabled(can_copy, egui::Button::new(tl!("Copy")));
         app.auto.add_response("text.transcript.menu.copy", &copy, "Copy");

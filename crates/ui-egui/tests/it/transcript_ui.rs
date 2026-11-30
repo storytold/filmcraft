@@ -115,7 +115,14 @@ fn transcript_ctrl_a_and_c_copy_words_without_affecting_timeline() {
     let mut d = Driver::demo();
     show_transcript_with_words(&mut d);
     d.ok("ui.set", json!({"focused": "Text"}));
+    assert!(d.ids("text.transcript.body").iter().any(|id| id == "text.transcript.body"), "the transcript list is registered on the Transcript tab");
+    let copy_enabled = |d: &mut Driver| {
+        let items = d.ok("ui.menu.list", json!({}));
+        items.as_array().and_then(|a| a.iter().find(|i| i["id"] == "edit.copy")).map(|i| i["enabled"] == json!(true))
+    };
     d.ok("ui.click", json!({"id": "text.transcript.word.0"}));
+    d.frames(2);
+    assert_eq!(copy_enabled(&mut d), Some(true), "Edit > Copy is enabled for selected transcript words");
     d.ok("ui.key", json!({"key": "Cmd+A"}));
     d.frames(2);
     assert_eq!(d.harness.state().ui.transcript_sel, Some((0, 3)));

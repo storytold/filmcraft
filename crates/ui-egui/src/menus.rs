@@ -218,6 +218,17 @@ pub fn invoke(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: Val
 
 pub(crate) fn menu_items_with_focus(app: &FilmcraftApp, ctx: &egui::Context) -> Vec<MenuItem> {
     let mut items = menu_items(app);
+    if transcript_tab_has_focus(app, ctx) {
+        let copy = crate::panels::text::has_transcript_selection(app);
+        let words = app.transcript_cache.word_count() > 0;
+        for item in &mut items {
+            match item.id.as_str() {
+                "edit.copy" if copy => item.enabled = true,
+                "edit.selectAll" if words => item.enabled = true,
+                _ => {}
+            }
+        }
+    }
     if text_field_window(ctx).is_some() {
         for item in items.iter_mut().filter(|item| edits_text(&item.id)) {
             item.enabled = true;
@@ -244,10 +255,15 @@ fn export_preview_command<'a>(app: &FilmcraftApp, id: &'a str, params: &Value) -
     }
 }
 
+/// The Text panel's Transcript tab has focus and no text field is being edited.
+fn transcript_tab_has_focus(app: &FilmcraftApp, ctx: &egui::Context) -> bool {
+    app.ui.focused == PanelKind::Text && app.ui.text_tab == "Transcript" && !ctx.text_edit_focused()
+}
+
 /// Edit ▸ Select All and Copy act on the transcript words when the Text panel's Transcript tab has
 /// focus and no text field is being edited. True when the command was handled here.
 fn transcript_edit_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str) -> bool {
-    if app.ui.focused != PanelKind::Text || app.ui.text_tab != "Transcript" || ctx.text_edit_focused() {
+    if !transcript_tab_has_focus(app, ctx) {
         return false;
     }
     if id == "edit.selectAll" && crate::panels::text::select_all_transcript(app) {
