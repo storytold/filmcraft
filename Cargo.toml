@@ -151,7 +151,8 @@ opt-level = 3
 
 [profile.release]
 lto = "thin"
-codegen-units = 1
+# Give LLVM room to compile in parallel without dropping ThinLTO.
+codegen-units = 4
 
 # Keep the complete egui family and native event bridge on reviewed fork commits.
 [patch.crates-io]
