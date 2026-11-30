@@ -873,6 +873,29 @@ mod tests {
         assert_eq!(app.theme.shown().theme_dark, Some(dark));
     }
 
+    /// An app whose preferences are not persisted keeps its theme pick to itself: another such app opened
+    /// after it still shows its own selection, so parallel tests (and the user's suite apps) never see it.
+    #[test]
+    fn an_unpersisted_app_keeps_its_theme_pick_to_itself() {
+        let ctx = egui::Context::default();
+        let mut picker = FilmcraftApp::new(filmcraft_engine::Session::default(), &ctx);
+        set_theme(&mut picker, &ctx, "light");
+        let settle = |app: &mut FilmcraftApp, done: fn(&FilmcraftApp) -> bool| {
+            for _ in 0..200 {
+                app.theme.sync();
+                if done(app) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+        settle(&mut picker, |app| !app.theme.is_pending());
+        assert_eq!(picker.theme.shown().mode, Some(ModeChoice::Light));
+        let mut other = FilmcraftApp::new(filmcraft_engine::Session::default(), &ctx);
+        settle(&mut other, |app| app.theme.selection_read());
+        assert_ne!(other.theme.shown().mode, Some(ModeChoice::Light), "the other app took up the first one's pick");
+    }
+
     #[test]
     fn diff_lists_changed_leaves() {
         let a = json!({"timeline": {"x": 1, "y": "a"}, "labels": {"colors": {"rose": {"name": "Rose"}}}});
