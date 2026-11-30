@@ -46,8 +46,9 @@ impl FilmcraftApp {
         channel.captures.note_windows(&host, document);
         let finished = channel.captures.drain(motion::now(), document);
         channel.finish_captures(finished, &mut write_png);
-        if channel.captures.any_unissued() {
-            // An unissued capture needs real passes to settle and issue in, hidden window or not.
+        if channel.captures.any_pending() {
+            // A capture needs real passes, hidden window or not: to settle and issue in, and once issued for the
+            // frame whose submit reads its pixels back (`Captures::any_pending`).
             host.paint_while_hidden();
             ctx.request_repaint();
         }
