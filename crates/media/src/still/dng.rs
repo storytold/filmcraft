@@ -193,6 +193,8 @@ mod tests {
         let s = ImageSequenceSource::new("A_0000.dng", frames, FrameRate::FPS_25, loader).unwrap();
         let info = s.info();
         assert_eq!(info.kind, MediaKind::ImageSequence);
+        // every frame of a DNG sequence decodes to f32 RGBA
+        assert!(info.decodes_to_float());
         assert_eq!(info.frame_rate(), FrameRate::FPS_24);
         assert_eq!(info.duration, FrameRate::FPS_24.tick_of(3));
         assert_eq!(info.start_timecode, Some(10 * 3600 * 24 + 12));

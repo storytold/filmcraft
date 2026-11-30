@@ -342,6 +342,7 @@ mod tests {
         let frames = vec![Some("f0.png".to_string()), Some("f1.png".into()), None, Some("f3.png".into())];
         let s = ImageSequenceSource::new("f0.png", frames, FrameRate::FPS_25, loader).unwrap();
         assert_eq!(s.info().kind, MediaKind::ImageSequence);
+        assert!(!s.info().decodes_to_float(), "PNG frames decode to 8-bit RGBA");
         assert_eq!(s.info().duration, FrameRate::FPS_25.tick_of(4));
         assert_eq!(s.missing_frames(), vec![2]);
         let px = |i: i64| match &s.video_frame(FrameRequest::full(FrameRate::FPS_25.tick_of(i))).unwrap().data {

@@ -220,6 +220,14 @@ impl MediaInfo {
     pub fn has_audio(&self) -> bool {
         !self.audio_streams.is_empty()
     }
+    /// Whether its frames decode to 32-bit float RGBA, 16 bytes a pixel: OpenEXR, Radiance HDR and
+    /// DNG stills and image sequences. The other stills and frames decode to 8-bit RGBA and say so
+    /// in their pixel format; a still that says anything else counts as float, which overstates
+    /// its memory rather than understating it. Movies decode to Y'CbCr or 8-bit RGBA.
+    pub fn decodes_to_float(&self) -> bool {
+        matches!(self.kind, MediaKind::Still | MediaKind::ImageSequence)
+            && self.video.as_ref().is_some_and(|v| !matches!(v.pixel_format.as_str(), "RGBA 8-bit" | "RGB 8-bit"))
+    }
     /// The primary audio stream (stream 0), the one [`MediaSource::audio`] reads.
     pub fn audio(&self) -> Option<&AudioStreamInfo> {
         self.audio_streams.first()

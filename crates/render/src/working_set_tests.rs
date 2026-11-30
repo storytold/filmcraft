@@ -230,6 +230,21 @@ fn the_decoded_picture_covers_16_bit_4_4_4_with_alpha() {
 }
 
 #[test]
+fn a_float_image_sequence_counts_its_float_frames() {
+    // OpenEXR, Radiance HDR and DNG sequences decode every frame to f32 RGBA, 16 bytes a pixel
+    let (w, h) = (1080u32, 1920u32);
+    let held = filmcraft_frame::VideoFrame::transparent_f32(w, h).byte_size() as u64;
+    let (mut p, s) = project((w, h), 100.0);
+    let id = p.sequence(s).unwrap().video_tracks[0].items[0].item;
+    let Some(ItemKind::Media(m)) = p.item_mut(id).map(|i| &mut i.kind) else { panic!("media item") };
+    m.info.kind = MediaKind::ImageSequence;
+    m.info.video.as_mut().unwrap().pixel_format = "RGBA 16-bit float".into();
+    // the output as it is: the canvas, the decoded frame and its float image
+    let decoded = frame_working_set(&p, s, Tick::ZERO, RenderOptions::default()) - 2 * img(1080, 1920);
+    assert!(decoded >= held, "{decoded} < {held}");
+}
+
+#[test]
 fn an_adjustment_layer_motion_leaves_uncovered_counts_its_region() {
     let at = |scale: f64| {
         let (mut p, s) = project((1080, 1920), 100.0);

@@ -35,7 +35,12 @@ const IMAGE_PX: u64 = 16;
 /// Bytes of one source pixel as decoded, at most: the largest layout a decoder hands back is 16-bit
 /// 4:4:4 Y'CbCr with an alpha plane (four full-resolution `u16` planes). Without alpha it is 6, 8-bit
 /// RGBA 4 and 16-bit 4:2:0 3, so this overstates those a little rather than understate the largest.
+/// Float stills and image sequences take [`DECODED_FLOAT_PX`].
 const DECODED_PX: u64 = 8;
+
+/// Bytes of one decoded pixel of OpenEXR, Radiance HDR and DNG media (`f32` RGBA): an image
+/// sequence of them decodes a frame of this size for every frame.
+const DECODED_FLOAT_PX: u64 = 16;
 
 /// Bytes of one `w` x `h` working image (premultiplied linear `f32` RGBA), saturating.
 pub fn image_bytes(w: usize, h: usize) -> u64 {
@@ -90,7 +95,8 @@ fn item_bytes(project: &Project, seq: &Sequence, item: &TrackItem, t: Tick, opts
             let n = decimation(src.0 as f32, src.0 as f32 * want).max(1);
             let (lw, lh) = (sw.div_ceil(n), sh.div_ceil(n));
             let layer = image_bytes(lw, lh);
-            let decoded = u64::from(src.0).saturating_mul(u64::from(src.1)).saturating_mul(DECODED_PX);
+            let float = project.resolve_media(item.item).is_some_and(|(_, m, _)| m.info.decodes_to_float());
+            let decoded = u64::from(src.0).saturating_mul(u64::from(src.1)).saturating_mul(if float { DECODED_FLOAT_PX } else { DECODED_PX });
             // a working copy only for effects, opacity masks or a frame blend's second picture
             let blend = interpolation_blend(item, t, pi.frame_rate(), seq.settings.frame_rate).is_some();
             let worked = (opts.effects && item.has_standard_effects()) || item.has_opacity_masks() || blend;
