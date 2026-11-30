@@ -18,6 +18,22 @@ impl Driver {
     }
 }
 
+fn show_transcript_with_words(d: &mut Driver) {
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "text.tab.Transcript"}));
+    d.frames(3);
+    let probe = demo_session();
+    let a = probe.active_sequence().unwrap().audio_tracks[0].items[0].clone();
+    let words = ["Hello", "world."]
+        .iter()
+        .enumerate()
+        .map(|(i, w)| json!({"text": w, "start": a.source_in.0 + (i as i64 * filmcraft_time::TICKS_PER_SECOND / 2), "end": a.source_in.0 + (i as i64 * filmcraft_time::TICKS_PER_SECOND / 2) + 1000, "speaker": 0}))
+        .collect::<Vec<_>>();
+    d.ok("engine.execute", json!({"command": "transcript.set", "params": {"item": a.item.0, "transcript": {"language": "en", "words": words}}}));
+    d.frames(3);
+}
+
 #[test]
 fn transcript_tab_selects_and_extracts_words() {
     let mut d = Driver::demo();
@@ -128,4 +144,17 @@ fn long_transcript_runs_only_the_paragraphs_in_view() {
         }
     }
     assert!(headings(&mut d).contains(&last), "scrolling to the end brings the last paragraph in");
+}
+
+/// An agent's `engine.execute` without a `path` gets the engine's error; the menu opens the dialog.
+#[test]
+fn transcript_export_without_a_path_errors_for_agents_and_opens_the_dialog_from_the_menu() {
+    let mut d = Driver::demo();
+    show_transcript_with_words(&mut d);
+    let v = d.call("engine.execute", json!({"command": "transcript.export", "params": {}}));
+    assert_eq!(v["ok"], json!(false), "{v}");
+    assert!(d.ids("transcriptExport.ok").is_empty(), "no dialog for an agent call");
+    d.ok("ui.menu.invoke", json!({"id": "transcript.export", "params": {}}));
+    d.frames(2);
+    assert!(d.ids("transcriptExport.ok").iter().any(|id| id == "transcriptExport.ok"), "the menu opens the dialog");
 }
