@@ -641,7 +641,7 @@
 	Core Width	רוחב ליבה
 	Corner Pin	הצמדת פינות
 	Corner Radius	רדיוס פינה
-	Couldn't open your web browser	לא ניתן היה לפתוח את דפדפן האינטרנט שלך
+	Couldn't open your web browser	לא ניתן היה לפתוח את דפדפן האינטרנט
 	Count	ספירה
 	Countdown Sound Cues	צלילי ספירה לאחור
 	Counter-clockwise	נגד כיוון השעון
@@ -665,7 +665,7 @@
 	Create folder for imported projects	צור תיקייה עבור פרויקטים מיובאים
 	Create new caption track	צור ערוץ כתוביות חדש
 	Create new graphic	צור גרפיקה חדשה
-	Creating {n} proxy file(s)…	יוצר {n} קובצי פרוקסי…
+	Creating {n} proxy file(s)…	יצירת {n} קובצי פרוקסי…
 	Creative	יצירתי
 	Creator	יוצר
 	Credits	קרדיטים
@@ -970,7 +970,7 @@
 	Export: no file chosen (agents: shortcuts.export {path})	ייצוא: לא נבחר קובץ (סוכנים: shortcuts.export {path})
 	Exported graphics template to {path}	תבנית הגרפיקה יוצאה אל {path}
 	Exported {path}	הייצוא הושלם: {path}
-	Exporting	מייצא
+	Exporting	ייצוא
 	Exporting {path}	מייצא את {path}
 	Extend Next Edit To Playhead	הארך את העריכה הבאה עד סמן הניגון
 	Extend Previous Edit To Playhead	הארך את העריכה הקודמת עד סמן הניגון
@@ -1152,7 +1152,7 @@
 	Generate Timecode	צור קוד זמן
 	Generate waveforms and conform audio using multithreading	צור צורות גל והתאם שמע באמצעות ריבוי תהליכונים
 	Generate waveforms automatically during import	צור צורות גל אוטומטית במהלך הייבוא
-	Generating waveform…	יוצר צורת גל…
+	Generating waveform…	יצירת צורת גל…
 	Get Media File Properties for	קבל מאפייני קובץ מדיה עבור
 	Get Project Notes	קבל הערות פרויקט
 	Ghosts	דמויות רפאים
@@ -1500,7 +1500,7 @@
 	Link Media…	קשר מדיה…
 	Link to Media	קשר למדיה
 	Linked Selection	בחירה מקושרת
-	Linked {n} clip(s)	קושר/ו {n} קליפים
+	Linked {n} clip(s)	{n} קליפים קושרו
 	Liquid Distortion	עיוות נוזלי
 	List	רשימה
 	List Color Grading Presets	הצגת הגדרות גריידינג צבע
@@ -1934,7 +1934,7 @@
 	OpenEXR Sequence	רצף OpenEXR
 	OpenTimelineIO…	OpenTimelineIO…
 	Opened {url}	נפתח {url}
-	Opens in your web browser: {url}	נפתח בדפדפן האינטרנט שלך: {url}
+	Opens in your web browser: {url}	נפתח בדפדפן האינטרנט: {url}
 	Opens up the shadows	פותח ומבהיר את הצללים
 	Optical Flow	זרימה אופטית (Optical Flow)
 	Options	אפשרויות
@@ -2376,7 +2376,7 @@
 	Saved preset “{name}”	נשמרה הגדרה קבועה מראש “{name}”
 	Saved template {path}	נשמרה תבנית {path}
 	Saves the view, columns, sort, thumbnail and font size.	שומר את התצוגה, העמודות, המיון, התמונות הממוזערות וגודל הגופן.
-	Saves this session's log and shows it in your file manager.	שומר את יומן ההפעלה הנוכחית ומציג אותו במנהל הקבצים שלך.
+	Saves this session's log and shows it in your file manager.	שמירת יומן ההפעלה הנוכחית והצגתו במנהל הקבצים.
 	Scale	קנה מידה
 	Scale (Degrees)	קנה מידה (מעלות)
 	Scale Amount	כמות קנה מידה
