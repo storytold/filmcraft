@@ -224,10 +224,14 @@ fn saved_accepted(saved: &serde_json::Value) -> Accepted {
 /// Opens the suite theme store over the app's saved copy of its selection (`appearance.lastSuite`),
 /// which it shows until the suite folder has been read. The store's worker repaints `ctx` when the
 /// suite's selection changes, so a theme another suite app picks shows in an idle window too.
-pub fn open_store(saved: &serde_json::Value, ctx: &egui::Context) -> SuiteClient {
+///
+/// An `isolated` app (one whose preferences are not persisted, such as a test harness's) keeps its
+/// selection in memory: it neither follows the suite folder nor writes its own theme picks there,
+/// where every other suite app on the machine would take them up.
+pub fn open_store(saved: &serde_json::Value, ctx: &egui::Context, isolated: bool) -> SuiteClient {
     let options = StoreOptions::new(concat!("filmcraft ", env!("CARGO_PKG_VERSION"))).last_accepted(saved_accepted(saved));
     let ctx = ctx.clone();
-    SuiteClient::new(SuiteWatch::open(&SuiteDir::resolve(false), options, move || ctx.request_repaint()))
+    SuiteClient::new(SuiteWatch::open(&SuiteDir::resolve(isolated), options, move || ctx.request_repaint()))
 }
 
 /// The change that seeds a store with no choice from the old appearance prefs: `appearanceMode`
