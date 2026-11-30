@@ -166,7 +166,7 @@ pub fn properties_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::R
     let clips = selected_clips(app);
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt("props-clip"));
     let Some((clip, it, kind)) = clips.first().cloned() else {
-        Inspector::new(tl!("Properties")).empty(tl!("Select a clip to see its properties")).show(&mut child, |_, _| {});
+        crate::panels::empty_state(tl!("Select a clip to see its properties")).show(&mut child);
         return;
     };
     let ph = app.session.playhead();

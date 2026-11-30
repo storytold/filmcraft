@@ -52,20 +52,17 @@ impl ItemSource<filmcraft_project::ClipId> for CaptionRows<'_> {}
 pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let project = app.session.project.clone();
     let Some(seq) = app.session.state.active_sequence.and_then(|id| project.sequence(id)) else {
-        use craft::ui::display::{Shade, Text};
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-        Text::new(tl!("Open a sequence to work with captions")).shade(Shade::Faint).show(&mut child);
+        crate::panels::empty_state(tl!("Open a sequence to work with captions")).show(&mut child);
         return;
     };
     if seq.caption_tracks.is_empty() {
         use craft::behavior::IconId;
-        use craft::theme::variant::Tone;
-        use craft::ui::notices::{Notice, NoticeAction, NoticeIcon, NoticeLayout};
+        use craft::ui::notices::{NoticeAction, NoticeIcon};
         use craft::ui::primitives::IconSpec;
 
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-        Notice::new(Tone::Neutral, tl!("Create a caption track or import a caption file."))
-            .layout(NoticeLayout::Centred)
+        crate::panels::empty_state(tl!("Create a caption track or import a caption file."))
             .icon(NoticeIcon::Custom(IconSpec::svg(IconId::new("captions"))))
             .title(tl!("Add captions"))
             .action(NoticeAction::command("captions.newTrack").part("newTrack"))
