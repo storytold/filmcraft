@@ -180,7 +180,7 @@ fn exec(app: &mut FilmcraftApp, ctx: &egui::Context, cmd: &str, p: Value) -> Opt
 pub(crate) fn panel_rows(app: &FilmcraftApp) -> Vec<craft::ui::menu::PanelRow> {
     use craft::keymap::CommandRef;
     use craft::ui::menu::PanelRow;
-    // Each row keyed `panel.menu.MediaBrowser.<part>` under the panel menu's key.
+    // Each row keyed `mediaBrowser.menu.<part>`, the panel menu's rows key.
     let row = |part: &str, id: &str| PanelRow::keyed(part.to_owned(), PanelRow::Command(CommandRef::new(id)));
     let favorite = if app.session.prefs.media_browser.favorites.contains(&mb::current_dir(&app.session)) {
         "mediaBrowser.menu.removeFavorite"
