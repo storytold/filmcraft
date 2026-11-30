@@ -49,7 +49,8 @@ impl Script {
         if self.speakers
             && let Some(name) = p.speaker.as_deref().filter(|n| !n.trim().is_empty())
         {
-            s.push_str(name);
+            // a speaker name is one line: a renamed speaker could carry line breaks
+            s.push_str(&name.split(['\r', '\n']).filter(|part| !part.trim().is_empty()).collect::<Vec<_>>().join(" "));
             s.push_str(": ");
         }
         s
