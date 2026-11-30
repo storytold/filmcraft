@@ -1,163 +1,224 @@
-[CmdletBinding()]
 param(
-    [string] $CommitTitle = '',
-
-    [string] $CommitBody = '',
-
-    [string] $CommitMessage,
-
-    [string] $Branch = '',
-
-    [string] $ExpectedPushDestination = 'https://github.com/TheMiningPickaxe/filmcraft'
+    [Parameter(Mandatory = $true)]
+    [ValidateNotNullOrEmpty()]
+    [string]$ExpectedPushDestination
 )
 
 $ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $false
 
-function Invoke-GitText {
-    param([Parameter(Mandatory = $true)][string[]] $Arguments)
-    $output = & git -C $script:RepositoryRoot @Arguments 2>&1
-    if ($LASTEXITCODE -ne 0) {
-        throw "git $($Arguments -join ' ') failed: $($output -join [Environment]::NewLine)"
+$repo = $PSScriptRoot
+$expectedRemote = $ExpectedPushDestination
+$title = 'Timeline Slider Overhaul Part #1'
+$body = @'
+FIRST COMMIT WHOHOOOOOO! IT'S BEEN SO FUN VIBE CODING!! I CAN'T WAIT TO DO MORE!
+
+Known issues:
+
+- The Setting Sliders are not correctly centered.
+- The frame the menu opens, it glitches out then goes back to normal.
+- When the sliders are set on Custom, the window jolts.
+- The value: [Number] is not accurate the frame the sliders are set onto it, then it fixes itself.
+- Auto mode for the Slow Jolt mode has not tested or adjusted to be perfectly satisfying. For example, Simply dragging the slider when it's zoomed in all the way, it's still too fast. For a v1 it's good enough though.
+
+I'll fix these in future commits!
+
+Implementation summary:
+
+Timeline zoom controls
+- Added a right-click settings menu to the Timeline zoom slider.
+- Added Smooth Animations to control whether double-click fit and playhead-centering zoom animate or snap immediately.
+- Added double-click to fit the full Timeline extent.
+- Added triple-click to center the playhead with a configurable amount of visible footage on each side.
+- Added preset centering ranges of 3, 5, 10, and 30 seconds per side, plus a custom numeric value.
+- Fixed playhead centering to use the full slider width, including the area over the volume-meter side.
+
+Shift-drag sensitivity
+- Added Shift-drag speed presets: Auto, 10%, 25%, and 50%, plus a custom value from 0.1% to 100%.
+- Added exponential Auto sensitivity based on the visible Timeline duration: 50% at full view, 7.5% at 30 seconds, 2% at 10 seconds, and 0.1% at one frame or closer.
+- Set Auto as the default for new projects.
+- Renamed the setting to “Slow Drag Speed (Shift + Left Click).”
+
+Settings persistence and menu behavior
+- Stored Timeline interaction settings with the project view and recovery snapshots, so they persist with project saves and can be restored after a crash.
+- Improved custom numeric fields to accept numeric input while retaining click-and-drag adjustment.
+- Kept menu size stable while custom fields appear and disappear, and made repeated right-clicks reposition the menu.
+- Made menu sliders larger and centered within the compact settings menu.
+
+Verification
+- Formatting and whitespace checks passed.
+- Release build and app launch were previously verified using a separate Cargo target directory.
+'@
+
+function Assert-NoUnstagedChanges {
+    $unstaged = @(& git diff --name-only)
+    if ($LASTEXITCODE -ne 0) { throw 'Could not inspect unstaged changes. Nothing was committed or pushed.' }
+    $untracked = @(& git ls-files --others --exclude-standard)
+    if ($LASTEXITCODE -ne 0) { throw 'Could not inspect untracked files. Nothing was committed or pushed.' }
+    if (($unstaged.Count + $untracked.Count) -gt 0) {
+        throw 'Unstaged or untracked changes exist. Stage or remove them, then review the staged tree before publishing.'
     }
-    return ($output -join [Environment]::NewLine)
 }
 
-function Get-GitHubRepository {
-    param([Parameter(Mandatory = $true)][string] $Remote)
+function Get-ValidatedPushUrls {
+    $urls = @(& git remote get-url --push --all origin 2>$null)
+    if ($LASTEXITCODE -ne 0 -or $urls.Count -eq 0) {
+        throw 'Could not inspect origin push destinations. Nothing was committed or pushed.'
+    }
+    foreach ($url in $urls) {
+        if ((Normalize-Remote $url) -cne (Normalize-Remote $expectedRemote)) {
+            throw 'An origin push destination does not match the expected destination. Nothing was committed or pushed.'
+        }
+    }
+    return ,$urls
+}
 
-    $path = $null
-    if ($Remote -match '^https://github\.com/([^/]+)/([^/]+)/?$') {
-        $path = "$($Matches[1])/$($Matches[2])"
-    } elseif ($Remote -match '^git@github\.com:([^/]+)/([^/]+)/?$') {
-        $path = "$($Matches[1])/$($Matches[2])"
-    } elseif ($Remote -match '^ssh://git@github\.com/([^/]+)/([^/]+)/?$') {
-        $path = "$($Matches[1])/$($Matches[2])"
+function Normalize-Remote([string]$url) {
+    if ([string]::IsNullOrWhiteSpace($url)) {
+        throw 'Push destinations must be GitHub HTTPS or SSH remote URLs.'
+    }
+
+    $value = $url.Trim()
+    $owner = $null
+    $repository = $null
+    if ($value -match '^https://(?:[^/@]+(?::[^/@]*)?@)?github\.com/([^/?#]+)/([^/?#]+)/?$') {
+        $owner = $Matches[1]
+        $repository = $Matches[2]
+    } elseif ($value -match '^ssh://git@github\.com/([^/?#]+)/([^/?#]+)/?$') {
+        $owner = $Matches[1]
+        $repository = $Matches[2]
+    } elseif ($value -match '^git@github\.com:([^/:]+)/([^/]+)/?$') {
+        $owner = $Matches[1]
+        $repository = $Matches[2]
     } else {
-        throw "Not a GitHub HTTPS or SSH remote URL: $Remote"
+        throw 'Push destinations must be GitHub HTTPS or SSH remote URLs.'
     }
 
-    $path = $path -replace '\.git$', ''
-    if ($path -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') {
-        throw "Invalid GitHub owner/repository remote: $Remote"
+    $repository = $repository -replace '\.git$', ''
+    if ($owner -notmatch '^[A-Za-z0-9_.-]+$' -or $repository -notmatch '^[A-Za-z0-9_.-]+$' -or $owner -in @('.', '..') -or $repository -in @('.', '..')) {
+        throw 'Push destinations must name one GitHub owner and repository.'
     }
-    return $path.ToLowerInvariant()
+    return "github.com/$owner/$repository".ToLowerInvariant()
 }
 
 function Assert-NoMergeInProgress {
-    $mergeHead = & git -C $script:RepositoryRoot rev-parse --quiet --verify MERGE_HEAD 2>$null
-    if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrEmpty(($mergeHead -join ''))) {
+    $mergeHead = & git rev-parse --quiet --verify MERGE_HEAD 2>$null
+    $mergeHeadExit = $LASTEXITCODE
+    if ($mergeHeadExit -eq 0 -and -not [string]::IsNullOrWhiteSpace(($mergeHead -join ''))) {
         throw 'An unfinished merge is in progress. Complete or abort it before publishing.'
     }
-    $conflicts = Invoke-GitText @('diff', '--name-only', '--diff-filter=U')
-    if (-not [string]::IsNullOrWhiteSpace($conflicts)) {
-        throw "Unresolved merge conflicts remain:`n$conflicts"
+    $unmerged = @(& git diff --name-only --diff-filter=U 2>$null)
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Could not check for unresolved merge conflicts. Nothing was committed or pushed.'
+    }
+    if ($unmerged.Count -gt 0) {
+        throw 'Unresolved merge conflicts remain. Resolve them before publishing.'
     }
 }
 
-$RepositoryRoot = (& git -C $PSScriptRoot rev-parse --show-toplevel 2>$null | Select-Object -First 1)
-if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($RepositoryRoot)) {
-    throw 'Could not locate the Git checkout containing this script.'
+Push-Location -LiteralPath $repo
+try {
+$branchOutput = & git branch --show-current 2>$null
+if ($LASTEXITCODE -ne 0 -or $null -eq $branchOutput) {
+	throw 'Could not identify the current branch. No files were committed or pushed.'
 }
-$script:RepositoryRoot = [System.IO.Path]::GetFullPath($RepositoryRoot)
-
-$currentBranch = (Invoke-GitText @('branch', '--show-current'))
-if ([string]::IsNullOrEmpty($Branch)) {
-    $Branch = $currentBranch
+$branch = [string]$branchOutput
+if ([string]::IsNullOrWhiteSpace($branch) -or $branch -in @('main', 'master')) {
+	throw 'Publish from a named feature branch, not main or master. No files were committed or pushed.'
 }
-if ([string]::IsNullOrEmpty($Branch)) {
-    throw 'Publishing requires a named branch; detached HEAD is not allowed.'
-}
-if ($Branch -cne $currentBranch) {
-    throw "The requested branch '$Branch' is not the checked-out branch '$currentBranch'."
-}
-if ($Branch -in @('main', 'master')) {
-    throw "Refusing to publish protected branch '$Branch'."
-}
-$null = Invoke-GitText @('check-ref-format', '--branch', $Branch)
-Assert-NoMergeInProgress
-
-$expectedRepository = Get-GitHubRepository $ExpectedPushDestination
-$pushUrlsText = Invoke-GitText @('remote', 'get-url', '--push', '--all', 'origin')
-$pushUrls = @($pushUrlsText -split '\r?\n' | Where-Object { -not [string]::IsNullOrEmpty($_) })
-if ($pushUrls.Count -eq 0) {
-    throw 'The origin remote has no push URL.'
-}
-foreach ($pushUrl in $pushUrls) {
-    $repository = Get-GitHubRepository $pushUrl
-    if ($repository -cne $expectedRepository) {
-        throw "origin push URL '$pushUrl' does not match expected destination '$ExpectedPushDestination'."
-    }
-}
-
-$stagedText = & git -C $RepositoryRoot diff --cached --name-only --no-renames -z -- 2>&1
+& git check-ref-format --branch $branch 2>$null | Out-Null
 if ($LASTEXITCODE -ne 0) {
-    throw "Could not inspect the staged index: $($stagedText -join [Environment]::NewLine)"
+    throw 'The current branch name is not a valid Git branch. Nothing was committed or pushed.'
 }
-$stagedPaths = @((($stagedText -join '') -split "`0") | Where-Object { $_.Length -gt 0 })
-if ($stagedPaths.Count -eq 0) {
-    throw 'There are no staged files to publish.'
+Assert-NoMergeInProgress
+$pushUrlsBeforeConfirmation = Get-ValidatedPushUrls
+
+Assert-NoUnstagedChanges
+$headBeforeConfirmation = (& git rev-parse HEAD).Trim()
+if ($LASTEXITCODE -ne 0) { throw 'Could not identify HEAD before confirmation.' }
+$stagedTreeBeforeConfirmation = (& git write-tree).Trim()
+if ($LASTEXITCODE -ne 0) { throw 'Could not record the staged tree.' }
+$staged = @(& git -c core.quotePath=false diff-tree --no-commit-id --no-renames --name-only -r $headBeforeConfirmation $stagedTreeBeforeConfirmation)
+if ($LASTEXITCODE -ne 0) { throw 'Could not list changes from the recorded staged tree.' }
+if ($staged.Count -eq 0) {
+    throw 'There are no staged changes. Stage the Timeline files first; this script will not stage files automatically.'
 }
-foreach ($path in $stagedPaths) {
-    $leaf = [System.IO.Path]::GetFileName($path)
-    if ($leaf.Equals('AGENTS.md', [StringComparison]::OrdinalIgnoreCase)) {
-        throw "Refusing to publish staged contributor instructions: $path"
-    }
+if (@($staged | Where-Object { $_ -match '(^|/)AGENTS\.md"?$' }).Count -gt 0) {
+    throw 'AGENTS.md is staged. Unstage it before publishing; this script will not commit it.'
 }
 
-if (-not $PSBoundParameters.ContainsKey('CommitMessage') -and [string]::IsNullOrWhiteSpace($CommitTitle)) {
-    throw 'Commit title must not be empty.'
-}
-if ($PSBoundParameters.ContainsKey('CommitMessage')) {
-    if ([string]::IsNullOrWhiteSpace($CommitMessage)) {
-        throw 'A custom commit message must not be empty.'
-    }
-    $message = $CommitMessage
-} elseif ([string]::IsNullOrEmpty($CommitBody)) {
-    $message = $CommitTitle
-} else {
-    $message = "$CommitTitle`n`n$CommitBody"
-}
-
-$headBefore = Invoke-GitText @('rev-parse', 'HEAD')
-$treeBefore = Invoke-GitText @('write-tree')
-Write-Host "Repository: $RepositoryRoot"
-Write-Host "Branch: $Branch"
-Write-Host "Push destination: $ExpectedPushDestination"
-Write-Host 'Staged paths:'
-$stagedPaths | ForEach-Object { Write-Host "  $_" }
-Write-Host 'Commit message:'
-Write-Host $message
-Write-Host 'Run the required quality gates before publishing.'
-$confirmation = Read-Host 'Type YES to commit and push this staged snapshot'
+Write-Host 'Staged files to be committed:'
+$staged | ForEach-Object { Write-Host "  $_" }
+Write-Host ''
+Write-Host "Commit title: $title"
+Write-Host ''
+$confirmation = Read-Host "Type YES to commit these staged files and push $branch to your GitHub fork"
 if ($confirmation -cne 'YES') {
-    throw 'Publishing cancelled; no commit or push was made.'
+    Write-Host 'Cancelled. Nothing was committed or pushed.'
+    exit 0
 }
 
+$headNow = (& git rev-parse HEAD).Trim()
+if ($LASTEXITCODE -ne 0 -or $headNow -ne $headBeforeConfirmation) {
+    throw 'HEAD changed after confirmation. Review the repository before committing; nothing was pushed.'
+}
+$branchNow = (& git branch --show-current).Trim()
+if ($LASTEXITCODE -ne 0 -or $branchNow -cne $branch) {
+    throw 'The current branch changed after confirmation. Review the repository before committing; nothing was pushed.'
+}
+$treeNow = (& git write-tree).Trim()
+if ($LASTEXITCODE -ne 0 -or $treeNow -ne $stagedTreeBeforeConfirmation) {
+    throw 'The staged tree changed after confirmation. Review the repository before committing; nothing was pushed.'
+}
 Assert-NoMergeInProgress
-$branchNow = Invoke-GitText @('branch', '--show-current')
-$headNow = Invoke-GitText @('rev-parse', 'HEAD')
-$treeNow = Invoke-GitText @('write-tree')
-if ($branchNow -cne $Branch -or $headNow -cne $headBefore -or $treeNow -cne $treeBefore) {
-    throw 'The branch, HEAD, or staged snapshot changed while confirmation was pending; review it again.'
+Assert-NoUnstagedChanges
+$pushUrlsNow = Get-ValidatedPushUrls
+if ((@($pushUrlsNow) -join "`n") -cne (@($pushUrlsBeforeConfirmation) -join "`n")) {
+    throw 'Origin push destinations changed after confirmation. Review the repository before committing; nothing was pushed.'
 }
 
-if ($PSBoundParameters.ContainsKey('CommitMessage')) {
-    $commitOutput = & git -C $RepositoryRoot commit -m $CommitMessage 2>&1
-} else {
-    $commitArgs = @('commit', '-m', $CommitTitle)
-    if (-not [string]::IsNullOrEmpty($CommitBody)) {
-        $commitArgs += @('-m', $CommitBody)
+$commitBodyPath = Join-Path ([System.IO.Path]::GetTempPath()) ("filmcraft-commit-{0}.txt" -f [guid]::NewGuid())
+try {
+    $commitMessage = "$title`n`n$body"
+    [System.IO.File]::WriteAllText($commitBodyPath, $commitMessage, [System.Text.UTF8Encoding]::new($false))
+    $previousErrorActionPreference = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        & git commit --file $commitBodyPath
+        $commitExitCode = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $previousErrorActionPreference
     }
-    $commitOutput = & git -C $RepositoryRoot @commitArgs 2>&1
+    if ($commitExitCode -ne 0) { throw 'Commit failed; nothing was pushed.' }
+} finally {
+    Remove-Item -LiteralPath $commitBodyPath -Force -ErrorAction SilentlyContinue
 }
-if ($LASTEXITCODE -ne 0) {
-    throw "Commit failed before push: $($commitOutput -join [Environment]::NewLine)"
-}
-Write-Host ($commitOutput -join [Environment]::NewLine)
 
-$pushOutput = & git -C $RepositoryRoot push --no-follow-tags $ExpectedPushDestination "refs/heads/${Branch}:refs/heads/${Branch}" 2>&1
-if ($LASTEXITCODE -ne 0) {
-    throw "Push failed after the commit was created locally. The remote may have accepted it despite the error; verify the destination before retrying. $($pushOutput -join [Environment]::NewLine)"
+$commitId = (& git rev-parse HEAD).Trim()
+if ($LASTEXITCODE -ne 0) { throw 'Could not identify the new commit; nothing was pushed.' }
+$committedTree = (& git rev-parse "$commitId^{tree}").Trim()
+if ($LASTEXITCODE -ne 0) { throw 'Could not inspect the new commit tree; nothing was pushed.' }
+$commitParents = (& git rev-list --parents -n 1 $commitId 2>$null).Trim() -split '\s+'
+if ($LASTEXITCODE -ne 0 -or $committedTree -ne $stagedTreeBeforeConfirmation -or $commitParents.Count -ne 2 -or $commitParents[1] -ne $headBeforeConfirmation) {
+    throw 'The commit does not match the confirmed tree and parent. Review the local commit; nothing was pushed.'
 }
-Write-Host ($pushOutput -join [Environment]::NewLine)
-Write-Host "Published $Branch to $ExpectedPushDestination."
+
+$pushUrlsBeforePush = Get-ValidatedPushUrls
+if ((@($pushUrlsBeforePush) -join "`n") -cne (@($pushUrlsBeforeConfirmation) -join "`n")) {
+    throw 'Origin push destinations changed before push. The commit is local; nothing was pushed.'
+}
+$previousErrorActionPreference = $ErrorActionPreference
+try {
+    $ErrorActionPreference = 'Continue'
+    & git push --no-follow-tags --no-recurse-submodules origin "$($commitId):refs/heads/$branch"
+    $pushExitCode = $LASTEXITCODE
+} finally {
+    $ErrorActionPreference = $previousErrorActionPreference
+}
+if ($pushExitCode -ne 0) { throw 'Push returned a failure. The commit was created locally, but the remote may have accepted it despite the error; verify the destination before retrying.' }
+
+Write-Host ''
+Write-Host "Published the confirmed commit to the validated destination branch '$branch'."
+} finally {
+    Pop-Location
+}

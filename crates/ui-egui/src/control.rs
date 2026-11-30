@@ -166,6 +166,7 @@ fn handle_ui_set(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Outc
         app.ui.program.res =
             PlaybackRes::ALL.into_iter().find(|x| x.label().eq_ignore_ascii_case(r) || format!("{x:?}").eq_ignore_ascii_case(r)).unwrap_or(app.ui.program.res);
     }
+    app.sync_timeline_view();
     let timeline = p.get("timeline");
     let explicit_view =
         timeline.is_some_and(|tl| ["pps", "scroll", "videoTrackHeight", "audioTrackHeight"].iter().any(|key| tl.get(*key).and_then(Value::as_f64).is_some()));
@@ -1021,6 +1022,31 @@ mod input_bounds_tests {
         assert!(!app.session.state.timeline_pending_fits.contains(&active));
         let view = app.session.state.timeline_views.get(&active).unwrap();
         assert_eq!((view.pps, view.scroll), (120.0, 3.5));
+    }
+
+    #[test]
+    fn ui_set_height_only_patch_keeps_the_new_sequence_view() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        let first = session.state.active_sequence.unwrap();
+        let second = filmcraft_project::ItemId(session.execute("file.newSequence", json!({"name": "Second"})).unwrap()["sequence"].as_u64().unwrap());
+        let first_view =
+            filmcraft_engine::project::SequenceView { pps: 91.0, scroll: 27.0, v_scroll: 1.0, a_scroll: 2.0, video_track_h: 60.0, audio_track_h: 61.0 };
+        let second_view =
+            filmcraft_engine::project::SequenceView { pps: 160.0, scroll: 6.0, v_scroll: 3.0, a_scroll: 4.0, video_track_h: 80.0, audio_track_h: 81.0 };
+        session.state.timeline_views.insert(first, first_view);
+        session.state.timeline_views.insert(second, second_view);
+        let mut app = FilmcraftApp::new(session);
+        app.sync_timeline_view();
+        assert_eq!(app.ui.timeline.target_pps, second_view.pps, "the displayed Timeline starts on the second sequence");
+        app.session.execute("sequence.open", json!({"item": first.0})).unwrap();
+
+        let Outcome::Done(reply) = request(&mut app, "ui.set", json!({"timeline": {"videoTrackHeight": 64.0}})) else {
+            panic!("a valid height-only Timeline update should be acknowledged")
+        };
+        assert_eq!(reply["ok"], true);
+        let stored = app.session.state.timeline_views.get(&first).copied().expect("the active sequence view remains stored");
+        assert_eq!((stored.pps, stored.scroll, stored.video_track_h), (first_view.pps, first_view.scroll, 64.0));
     }
 
     #[test]
