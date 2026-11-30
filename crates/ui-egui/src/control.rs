@@ -418,7 +418,7 @@ fn handle_ui_set(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Resu
     if let Some(v) = p.get("gfxEdit") {
         crate::panels::graphics::session::set_from_control(app, v)?;
     }
-    set_chrome(app, p)?;
+    set_chrome(app, ctx, p)?;
     // The hold keys go last: a request that one of the app's own keys refuses applies no hold.
     crate::control_holds::set(app, p)
 }
@@ -426,7 +426,7 @@ fn handle_ui_set(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Resu
 /// The window chrome and notices a capture shows: the header, status and menu bars, the status
 /// line, the graphics-mode notice and the failed-link notice. These are the app's own state, not
 /// holds: what is set is what the window shows until something else changes it.
-fn set_chrome(app: &mut FilmcraftApp, p: &Value) -> Result<(), String> {
+fn set_chrome(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Result<(), String> {
     for (key, flag) in [("showHeader", &mut app.ui.show_header), ("showStatusBar", &mut app.ui.show_status_bar), ("showMenuBar", &mut app.ui.show_menu_bar)] {
         if let Some(v) = p.get(key) {
             *flag = v.as_bool().ok_or_else(|| format!("`{key}` must be a boolean"))?;
@@ -438,7 +438,7 @@ fn set_chrome(app: &mut FilmcraftApp, p: &Value) -> Result<(), String> {
     // `{mode?, resetFails?}` or null: the notice of a fallback graphics mode, whose reset succeeds
     // or fails as asked
     if let Some(v) = p.get("graphicsNotice") {
-        app.graphics_notice = match v {
+        let next = match v {
             Value::Null => None,
             v => {
                 let mode = v.get("mode").and_then(Value::as_str).unwrap_or("software rendering").to_string();
@@ -448,6 +448,7 @@ fn set_chrome(app: &mut FilmcraftApp, p: &Value) -> Result<(), String> {
                 Some(crate::graphics_notice::GraphicsNotice::new(mode, reset))
             }
         };
+        crate::graphics_notice::replace(app, ctx, next);
     }
     if let Some(v) = p.get("failedLink") {
         app.ui.failed_link = serde_json::from_value(v.clone()).map_err(|e| format!("`failedLink`: {e}"))?;
