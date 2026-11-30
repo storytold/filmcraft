@@ -17,7 +17,7 @@ impl Driver {
 
     /// A click on the middle of a track header's colour strip, which opens the label menu.
     fn open_strip(&mut self, track: &str) {
-        let r = self.expect_rect(&format!("timeline.track.{track}.strip"));
+        let r = self.expect_rect(&format!("timeline.track.{track}.color"));
         self.ok("ui.click", json!({"x": r[0] + r[2] / 2.0, "y": r[1] + r[3] / 2.0}));
         self.frames(3);
     }
@@ -38,11 +38,11 @@ fn the_track_header_strip_sets_a_colour_label() {
     let mut d = Driver::demo();
     assert_eq!(label(&mut d, "video", 0), json!(null));
     let ids = d.ids("timeline.track.");
-    for id in ["timeline.track.V1.strip", "timeline.track.A1.strip"] {
+    for id in ["timeline.track.V1.color", "timeline.track.A1.color"] {
         assert!(ids.iter().any(|i| i == id), "{id} missing from {ids:?}");
     }
     // the strip sits left of the source patch, inside the header
-    let strip = d.element("timeline.track.V1.strip").unwrap();
+    let strip = d.element("timeline.track.V1.color").unwrap();
     let patch = d.element("timeline.track.V1.sourcePatch").unwrap();
     assert!(strip[0] + strip[2] <= patch[0], "strip {strip:?} overlaps the source patch {patch:?}");
     d.open_strip("V1");
