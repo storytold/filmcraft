@@ -307,11 +307,15 @@ fn absolute(path: &str) -> String {
     std::path::absolute(path).ok().and_then(|p| p.into_os_string().into_string().ok()).unwrap_or_else(|| path.to_string())
 }
 
-#[tokio::main]
-async fn main() {
-    // Linux/glibc: start again with two malloc arenas (see the module); `exec` replaces the
-    // runtime's threads too
+fn main() {
+    // Linux/glibc: start again with two malloc arenas (see the module), before the runtime and
+    // its worker threads exist, so a restarted CLI starts them once
     filmcraft_engine::malloc_arenas::limit_and_restart();
+    run();
+}
+
+#[tokio::main]
+async fn run() {
     cli().await;
     if STDOUT_ERROR.load(Ordering::Relaxed) {
         std::process::exit(1);
