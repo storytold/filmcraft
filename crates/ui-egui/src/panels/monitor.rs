@@ -278,7 +278,7 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
         runtime_mut(app, which).drag_tool.payload = payload;
     }
     let path = if which == Which::Program && !reference && !cinema && !armed { crate::panels::motion_path::path(app) } else { None };
-    let dot = (which == Which::Program && !reference && !cinema && app.playback.playing).then_some(if app.playback.meter.counts().1 > 0 {
+    let dot = (which == Which::Program && !reference && !cinema && app.program_playing()).then_some(if app.playback.meter.counts().1 > 0 {
         Tone::Warn
     } else {
         Tone::Good
