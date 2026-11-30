@@ -32,8 +32,10 @@ use crate::{
 /// Bytes of one pixel of a working image (premultiplied linear `f32` RGBA).
 const IMAGE_PX: u64 = 16;
 
-/// Bytes of one source pixel as decoded, at most (16-bit 4:2:0 Y'CbCr is 3, 8-bit RGBA 4).
-const DECODED_PX: u64 = 4;
+/// Bytes of one source pixel as decoded, at most: the largest layout a decoder hands back is 16-bit
+/// 4:4:4 Y'CbCr with an alpha plane (four full-resolution `u16` planes). Without alpha it is 6, 8-bit
+/// RGBA 4 and 16-bit 4:2:0 3, so this overstates those a little rather than understate the largest.
+const DECODED_PX: u64 = 8;
 
 /// Bytes of one `w` x `h` working image (premultiplied linear `f32` RGBA), saturating.
 pub fn image_bytes(w: usize, h: usize) -> u64 {
@@ -132,7 +134,18 @@ fn item_bytes(project: &Project, seq: &Sequence, item: &TrackItem, t: Tick, opts
         }
         // a script has no picture: `source_size` is `None` for it, so it never gets here
         ItemKind::Script(_) => 0,
-        // the picture below, its adjusted copy and the opacity weight, all output-sized
-        ItemKind::AdjustmentLayer { .. } => placed.saturating_mul(3),
+        // the picture below, its adjusted copy and the opacity weight, all output-sized; a Motion
+        // that leaves part of the output uncovered adds the output-sized region, built from a
+        // frame-sized image and then read into one `f32` of coverage per pixel (`adjustment_region`)
+        ItemKind::AdjustmentLayer { .. } => {
+            let three = placed.saturating_mul(3);
+            if crate::adjustment_covers_output(seq, item, project, mt, opts.scale, w, h) {
+                return three;
+            }
+            let s = f64::from(opts.scale);
+            let (fw, fh) = (((f64::from(src.0) * s).round() as usize).max(1), ((f64::from(src.1) * s).round() as usize).max(1));
+            let coverage = placed / 4;
+            three.saturating_add(placed).saturating_add(image_bytes(fw, fh).max(coverage))
+        }
     }
 }

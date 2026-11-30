@@ -74,14 +74,15 @@ fn a_4k_clip_over_half_size_costs_full_resolution_float_images() {
         frame_working_set(&p, s, Tick::ZERO, RenderOptions::default())
     };
     let canvas = img(1080, 1920);
-    let decoded = 3840 * 2160 * 4;
+    let decoded = 3840 * 2160 * 8;
     // 50 %: decimated by two to 1920 x 1080, then placed on the output
     assert_eq!(at(50.0, false), canvas + decoded + img(1920, 1080) + canvas);
     // an effect works on a copy of the layer
     assert_eq!(at(50.0, true), canvas + decoded + 2 * img(1920, 1080) + canvas);
     // 55 %: 2112 px wanted, more than half of 3840, so the renderer keeps all of it
     assert_eq!(at(55.0, true), canvas + decoded + 2 * img(3840, 2160) + canvas);
-    assert!(at(55.0, true) > 2 * at(50.0, true));
+    // five per cent more scale, nearly twice the memory
+    assert!(10 * at(55.0, true) > 19 * at(50.0, true));
     // at a quarter the decimation is four
     assert_eq!(at(25.0, false), canvas + decoded + img(960, 540) + canvas);
 }
@@ -90,7 +91,7 @@ fn a_4k_clip_over_half_size_costs_full_resolution_float_images() {
 fn a_clip_that_is_the_output_as_it_is_needs_no_placed_copy() {
     // a 1080 x 1920 clip at 100 % on a 1080 x 1920 sequence: decoded and converted, nothing else
     let (p, s) = project((1080, 1920), 100.0);
-    assert_eq!(frame_working_set(&p, s, Tick::ZERO, RenderOptions::default()), img(1080, 1920) + 1080 * 1920 * 4 + img(1080, 1920));
+    assert_eq!(frame_working_set(&p, s, Tick::ZERO, RenderOptions::default()), img(1080, 1920) + 1080 * 1920 * 8 + img(1080, 1920));
 }
 
 #[test]
@@ -98,7 +99,7 @@ fn the_output_scale_shrinks_the_estimate_like_the_render() {
     let (p, s) = project((3840, 2160), 55.0);
     let half = RenderOptions { scale: 0.5, ..Default::default() };
     // a half-size output wants 1056 px of the 3840: decimation two
-    assert_eq!(frame_working_set(&p, s, Tick::ZERO, half), img(540, 960) + 3840 * 2160 * 4 + img(1920, 1080) + img(540, 960));
+    assert_eq!(frame_working_set(&p, s, Tick::ZERO, half), img(540, 960) + 3840 * 2160 * 8 + img(1920, 1080) + img(540, 960));
 }
 
 #[test]
@@ -154,7 +155,7 @@ fn a_frame_blend_counts_the_second_picture_and_optical_flow_its_frame() {
         frame_working_set(&p, s, FPS.tick_of(1), RenderOptions::default())
     };
     use filmcraft_project::TimeInterpolation as Ti;
-    let (canvas, decoded, layer) = (img(1080, 1920), 3840 * 2160 * 4, img(1920, 1080));
+    let (canvas, decoded, layer) = (img(1080, 1920), 3840 * 2160 * 8, img(1920, 1080));
     assert_eq!(at(Ti::FrameSampling), canvas + decoded + layer + canvas);
     // both decoded pictures and both converted ones
     assert_eq!(at(Ti::FrameBlending), canvas + 2 * decoded + 2 * layer + canvas);
@@ -180,7 +181,7 @@ fn a_multicam_clip_counts_its_angle_even_on_a_disabled_track() {
         frame_working_set(&p, outer, Tick::ZERO, RenderOptions::default())
     };
     let canvas = img(1080, 1920);
-    let clip = 3840 * 2160 * 4 + img(3840, 2160) + canvas;
+    let clip = 3840 * 2160 * 8 + img(3840, 2160) + canvas;
     // a plain nest leaves the disabled track out: the outer canvas, the nested one and its placement
     assert_eq!(at(None), canvas + canvas + canvas);
     // the multi-camera clip draws angle 1 whether or not its track is enabled
@@ -209,4 +210,46 @@ fn a_graphic_with_effects_counts_its_working_copy() {
     assert_eq!(at(false), canvas + canvas + canvas);
     // the blur works on a copy of the rasterised graphic, as it does on a media layer
     assert_eq!(at(true), canvas + 2 * canvas + canvas);
+}
+
+#[test]
+fn the_decoded_picture_covers_16_bit_4_4_4_with_alpha() {
+    // the largest picture a decoder hands back: four full-resolution u16 planes, 8 bytes a pixel
+    let (w, h) = (1080usize, 1920usize);
+    let plane = || std::sync::Arc::new(vec![0u16; w * h]);
+    let largest =
+        filmcraft_frame::PixelData::Yuv16 { planes: [plane(), plane(), plane()], chroma: filmcraft_frame::Chroma::C444, bits: 10, alpha: Some(plane()) };
+    let held = match largest {
+        filmcraft_frame::PixelData::Yuv16 { planes, alpha, .. } => (planes.iter().map(|p| p.len()).sum::<usize>() + alpha.map_or(0, |a| a.len())) * 2,
+        _ => 0,
+    };
+    // a clip that is the output as it is: the canvas, its decoded picture and its float image
+    let (p, s) = project((1080, 1920), 100.0);
+    let decoded = frame_working_set(&p, s, Tick::ZERO, RenderOptions::default()) - 2 * img(1080, 1920);
+    assert!(decoded >= held as u64, "{decoded} < {held}");
+}
+
+#[test]
+fn an_adjustment_layer_motion_leaves_uncovered_counts_its_region() {
+    let at = |scale: f64| {
+        let (mut p, s) = project((1080, 1920), 100.0);
+        let a = p.add_item(
+            "Adjustment Layer",
+            Label::Lavender,
+            ItemKind::AdjustmentLayer { width: 1080, height: 1920, rate: FPS, duration: FPS.tick_of(60) },
+            None,
+        );
+        let mut ti = p.make_track_item(a, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, FPS.tick_of(60)), FPS).unwrap();
+        ti.effect_mut("motion").unwrap().param_mut("scale").unwrap().value = ParamValue::Float(scale);
+        let seq = p.sequence_mut(s).unwrap();
+        seq.video_tracks[0].items.clear();
+        seq.video_tracks[0].items.push(ti);
+        frame_working_set(&p, s, Tick::ZERO, RenderOptions::default())
+    };
+    let canvas = img(1080, 1920);
+    // covering the output: the picture below, its adjusted copy and the opacity weight
+    assert_eq!(at(100.0), canvas + 3 * canvas);
+    // at half size it also holds the output-sized region and, while that is built, the
+    // frame-sized image it is transformed from (larger than the f32 coverage read from it)
+    assert_eq!(at(50.0), canvas + 3 * canvas + canvas + canvas);
 }
