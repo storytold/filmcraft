@@ -415,3 +415,22 @@ fn saving_the_project_says_where_in_the_status_bar() {
     assert!(status(&mut d).contains(&copy));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The header lays out as production's: the menus follow the Import / Edit / Export tabs at the
+/// bar's start, and the document title shows in the gap between the menus and the end controls.
+/// A mode tab strip that fills the row pushed the menus toward the end and left the title no room.
+#[test]
+fn the_menus_follow_the_mode_tabs_and_the_title_sits_between_them_and_the_end() {
+    use crate::support::egui_rect;
+    let mut d = Driver::new();
+    let export = egui_rect(d.expect_rect("header.mode.export"));
+    let file = egui_rect(d.expect_rect("menu.File"));
+    let help = egui_rect(d.expect_rect("menu.Help"));
+    let discord = egui_rect(d.expect_rect("header.discord"));
+    assert!(file.left() >= export.right(), "File {file:?} comes after Export {export:?}");
+    assert!(file.left() - export.right() < file.width(), "File {file:?} follows Export {export:?} with no room between");
+    let name = d.app().session.project.name.clone();
+    let shown = if d.app().session.is_dirty() { format!("{name} - Edited") } else { name };
+    let title = d.harness.query_by_label(&shown).unwrap_or_else(|| panic!("the title {shown} shows")).rect();
+    assert!(title.left() >= help.right() && title.right() <= discord.left(), "the title {title:?} lies between Help {help:?} and Discord {discord:?}");
+}

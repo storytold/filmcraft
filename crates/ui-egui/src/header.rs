@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use craft::behavior::{DisplayOrder, IconId, ItemSource, SelectionChange};
 use craft::menu::MenuBarUi;
 use craft::ui::buttons::{Button, IconButton};
-use craft::ui::contract::{BodyCx, CollectionEvent, Props as _, Show as _, ShowCollection as _, clicked};
+use craft::ui::contract::{BodyCx, CollectionEvent, Props as _, Show as _, ShowCollection as _, Sizing, clicked};
 use craft::ui::patterns::dock::{SwitcherActions, SwitcherKind, WorkspaceSwitcher};
 use craft::ui::runtime::commands::CommandRef;
 use craft::ui::shell::{Title, TitleBar};
@@ -70,7 +70,10 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
                 app.ui.mode = Mode::Import;
             }
             let current = MODES.iter().position(|mode| *mode == app.ui.mode).unwrap_or(1);
-            let tabs = TabStrip::new(tl!("Mode").to_string()).kind(TabKind::Text).shown(current).show_items(ui, &ModeTabs, &mut |at, _| {
+            // The mode tabs are as wide as their titles, so the menus follow them and the title
+            // keeps the rest of the bar.
+            let strip = TabStrip::new(tl!("Mode").to_string()).kind(TabKind::Text).sizing(Sizing::Content).shown(current);
+            let tabs = strip.show_items(ui, &ModeTabs, &mut |at, _| {
                 let mode = MODES[*at];
                 let label = match mode {
                     Mode::Import => tl!("Import"),
