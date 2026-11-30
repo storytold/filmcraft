@@ -41,7 +41,8 @@ impl BinModel<ProjectKey> for FilmBins<'_> {
             return;
         }
         let Some(bin) = project.root.find_bin(id) else { return };
-        let (bins, items) = pp::bin_children(project, bin, &self.app.session.prefs.project_panel.view.sort);
+        // The bin's own order (User Order): the view sorts it by its own column, the list's or Sort Icons'.
+        let (bins, items) = pp::bin_children(project, bin, &pp::SortSpec::default());
         out.extend(bins.into_iter().map(|bin| ModelEntry::Bin(ProjectKey::Bin(bin.0))));
         if parent.is_none() && self.search_bins {
             out.extend(project.search_bins.iter().map(|bin| ModelEntry::Bin(ProjectKey::Bin(bin.id.0))));
