@@ -187,6 +187,11 @@ impl Drop for Pipeline {
 }
 
 impl Pipeline {
+    /// The render scale the renderers use (output size relative to the sequence frame size).
+    pub(crate) fn render_scale(&self) -> f32 {
+        self.geom.render_scale
+    }
+
     /// Bound outer frame tasks before spawning them, not inside a Rayon job. A renderer can
     /// invoke nested parallel decoding/conversion; those joins may steal another frame task.
     /// With at most one active batch and no more tasks than the initial renderer capacity,

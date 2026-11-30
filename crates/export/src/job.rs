@@ -64,12 +64,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use filmcraft_isobmff::{Brand, Mp4Writer, PcmConfig, SampleEntry, TrackConfig, WriteSample, WriterOptions};
+use filmcraft_media::SharedSource;
 use filmcraft_project::{ItemId, Project};
 use filmcraft_render::SourceProvider;
 use filmcraft_time::FrameRate;
 use rayon::prelude::*;
 
 use crate::audio_out::AudioOut;
+use crate::lookahead::{self, Lookahead, planned_warms};
 use crate::mkv_out::{EncodedAudio, MkvMux};
 use crate::mxf_out::{MxfMux, MxfSetup};
 use crate::pipeline::Pipeline;
@@ -168,6 +170,8 @@ pub struct Exporter {
     budget: u64,
     /// The batch starting at `next`, already rendered.
     ahead: Option<Ahead>,
+    /// The cut-ahead lookahead (decoder warming for the clips that start just ahead).
+    lookahead: Option<Lookahead>,
     /// Steps that rendered a batch alongside the encoding of the previous one.
     overlapped_steps: u64,
     brand: Brand,
@@ -323,6 +327,9 @@ impl Exporter {
             _ => None,
         };
         let measured = !settings.effects.loudness.enabled || audio.is_none();
+        // the cut-ahead lookahead needs threads; the web app runs the export in one thread,
+        // where there is nothing to overlap a slow cut with
+        let lookahead = (!cfg!(target_arch = "wasm32")).then(|| lookahead::Lookahead::new(lookahead::enabled()));
         Ok(Self {
             pipe,
             f0,
@@ -332,6 +339,7 @@ impl Exporter {
             overlap: true,
             budget: IN_FLIGHT_BUDGET,
             ahead: None,
+            lookahead,
             overlapped_steps: 0,
             brand,
             venc,
@@ -377,6 +385,23 @@ impl Exporter {
     #[cfg(test)]
     pub(crate) fn set_budget(&mut self, bytes: u64) {
         self.budget = bytes;
+    }
+
+    /// Turn the cut-ahead lookahead on or off (the environment variable `FILMCRAFT_EXPORT_LOOKAHEAD=0`
+    /// turns it off too; the knob is for tests). The lookahead warms the decoders of the clips that
+    /// start just ahead and never changes what a frame shows.
+    #[cfg(test)]
+    pub(crate) fn set_lookahead(&mut self, on: bool) {
+        match &mut self.lookahead {
+            Some(la) => la.set_enabled(on),
+            None => self.lookahead = (!cfg!(target_arch = "wasm32") && on).then(|| lookahead::Lookahead::new(true)),
+        }
+    }
+
+    /// How many warm requests were queued (deduped per clip). Tests and diagnostics.
+    #[cfg(test)]
+    pub(crate) fn warms_scheduled(&self) -> usize {
+        self.lookahead.as_ref().map_or(0, Lookahead::enqueued)
     }
 
     /// Whether steps overlap rendering with encoding now: switched on, a pool with more than one
@@ -630,6 +655,61 @@ impl Exporter {
         }))
     }
 
+    /// Warm the decoder of every clip that starts just ahead of the render cursor (a cut), on a
+    /// background thread: the seek and pre-roll a cut costs happens while the current clip is
+    /// still being rendered, and the renderer later finds the frame in the cache and the decoder
+    /// positioned. The lookahead never changes what a frame shows, never blocks a renderer (a
+    /// renderer that reaches the frame first takes the request normally) and stops when the export
+    /// ends or is cancelled.
+    fn schedule_lookahead(&mut self, f: i64, end: i64, sources: &dyn SourceProvider, progress: &Progress) {
+        // The lookahead is best-effort: a panic in it (a flaky source, a corrupted project) never
+        // kills the export. A warm that fails is simply skipped.
+        let result = catch_unwind(AssertUnwindSafe(|| self.plan_lookahead(f, end, sources, progress)));
+        if result.is_err() {
+            log::warn!("filmcraft export lookahead: planning failed; continuing without it");
+        }
+    }
+
+    fn plan_lookahead(&mut self, f: i64, end: i64, sources: &dyn SourceProvider, progress: &Progress) {
+        let Some(la) = self.lookahead.as_ref() else { return };
+        if progress.cancel.load(Ordering::Relaxed) {
+            // an export that is being cancelled stops the lookahead at once
+            la.stop();
+            return;
+        }
+        let Some(q) = self.project.sequence(self.seq) else { return };
+        let rate = self.pipe.rate;
+        let from = rate.tick_of(f);
+        let to = rate.tick_of(end);
+        // the clips whose frames are being rendered right now: a lookahead seek to one of them
+        // would move its decoder off the current clip
+        let mut rendered: Vec<SharedSource> = Vec::new();
+        for track in &q.video_tracks {
+            if !track.enabled {
+                continue;
+            }
+            for item in &track.items {
+                if !item.enabled || item.end() <= from || item.start >= to {
+                    continue;
+                }
+                if let Some(src) = sources.source(item.item)
+                    && !rendered.iter().any(|s| Arc::ptr_eq(s, &src))
+                {
+                    rendered.push(src);
+                }
+            }
+        }
+        // nothing is requested past the end: clips starting at or after the last rendered frame
+        // are never warmed (window_end is exclusive).
+        let last = rate.tick_of(self.f1.saturating_sub(1));
+        let (window_start, window_end) = lookahead::window_for(to, last);
+        if window_end <= window_start {
+            return;
+        }
+        let warms = planned_warms(&self.project, self.seq, window_start, window_end, self.pipe.render_scale(), &rendered, sources);
+        la.enqueue(warms);
+    }
+
     /// Encode (and mux) the batch starting at `self.next`, rendering the one after it meanwhile.
     fn step_batch(&mut self, sources: &dyn SourceProvider, progress: &Progress) -> Result<Step> {
         let prepare = self.venc.prepare_ahead();
@@ -649,6 +729,7 @@ impl Exporter {
         if end <= f {
             return Err(ExportError::Encode("internal: an empty batch was rendered".into()));
         }
+        self.schedule_lookahead(f, end, sources, progress);
         // the batch after this one, when the pool can render it while this one is encoded
         let plan =
             (end < self.f1 && self.overlapping() && !progress.cancel.load(Ordering::Relaxed)).then(|| (end, end.saturating_add(self.batch_len()).min(self.f1)));
