@@ -142,7 +142,7 @@ pub fn install_headless_with(ctx: &Context, system: Arc<dyn WindowSystem>, servi
 
 /// From `raw_input_hook`, before each frame: the app's theme mode and interface scale, its host and the bindings it
 /// keeps for itself. The interface scale is egui's zoom factor as the app last set it (Settings ▸ Appearance ▸ UI
-/// Scale, View ▸ Reset Interface Zoom, [`zoom_keys`]); the runtime writes it back unchanged. With
+/// Scale, View ▸ Increase, Decrease and Reset Interface Zoom); the runtime writes it back unchanged. With
 /// `--control-input-only` the runtime drops the window system's input of the OS windows it hosts (a floated panel);
 /// the app's `raw_input_hook` drops the main window's.
 pub fn before_input(ctx: &Context, app: &mut FilmcraftApp) {
@@ -479,27 +479,3 @@ pub fn app_style(ui: &mut Ui) {
     ui.set_style(ui.ctx().global_style());
 }
 
-/// Cmd+Plus (or Cmd+=), Cmd+Minus and Cmd+0 zoom the interface, at the end of the app's UI so its own shortcuts
-/// take those chords first. The runtime turns egui's own keyboard zoom off; these are its steps. They read the keys
-/// nothing took (`keys::leftover_events`), so a press a command fired for (the Timeline's Ctrl+Plus track height)
-/// scales nothing.
-pub fn zoom_keys(ctx: &Context) {
-    use egui::gui_zoom::kb_shortcuts::{ZOOM_IN, ZOOM_IN_SECONDARY, ZOOM_OUT, ZOOM_RESET};
-    let left = craft::ui::runtime::keys::leftover_events(ctx);
-    let pressed = |shortcut: &egui::KeyboardShortcut| {
-        left.iter().any(|event| {
-            matches!(event, egui::Event::Key { key, pressed: true, modifiers, .. }
-                if *key == shortcut.logical_key && modifiers.matches_logically(shortcut.modifiers))
-        })
-    };
-    if pressed(&ZOOM_RESET) {
-        ctx.set_zoom_factor(1.0);
-        return;
-    }
-    if pressed(&ZOOM_IN) || pressed(&ZOOM_IN_SECONDARY) {
-        egui::gui_zoom::zoom_in(ctx);
-    }
-    if pressed(&ZOOM_OUT) {
-        egui::gui_zoom::zoom_out(ctx);
-    }
-}

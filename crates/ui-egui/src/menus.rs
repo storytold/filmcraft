@@ -79,6 +79,10 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("view.zoomIn", "Zoom In", ["View"], Some("=")),
     uic!("view.zoomOut", "Zoom Out", ["View"], Some("-")),
     uic!("view.zoomToSequence", "Zoom to Sequence", ["View"], Some("\\")),
+    // Cmd+= (which takes Cmd+Plus too) and Cmd+- at app scope, so a focused panel's own Cmd+= (the Timeline's track
+    // height, a monitor's zoom) outranks them; Cmd+0 is Toggle All Video Targets, so the reset has no key of its own.
+    uic!("view.interfaceZoomIn", "Increase Interface Zoom", ["View"], Some("Cmd+=")),
+    uic!("view.interfaceZoomOut", "Decrease Interface Zoom", ["View"], Some("Cmd+-")),
     uic!("view.resetInterfaceZoom", "Reset Interface Zoom", ["View"], None),
     uic!("view.playbackRes.full", "Full", ["View", "Playback Resolution"], None),
     uic!("view.playbackRes.half", "1/2", ["View", "Playback Resolution"], None),
@@ -823,6 +827,15 @@ fn route(
         "view.resetInterfaceZoom" => {
             let zoom = app.reset_ui_zoom(ctx);
             return Ok(json!({"zoom": zoom}));
+        }
+        // egui's own interface zoom steps, as registered commands so the dispatcher owns their keys under any focus
+        "view.interfaceZoomIn" | "view.interfaceZoomOut" => {
+            if id == "view.interfaceZoomIn" {
+                egui::gui_zoom::zoom_in(ctx);
+            } else {
+                egui::gui_zoom::zoom_out(ctx);
+            }
+            return Ok(json!({"zoom": ctx.zoom_factor()}));
         }
         "timeline.videoThumbnails" | "timeline.audioWaveforms" | "timeline.videoNames" | "timeline.audioNames" => {
             let field = match id {

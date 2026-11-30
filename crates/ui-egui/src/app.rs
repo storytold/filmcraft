@@ -452,13 +452,10 @@ impl eframe::App for FilmcraftApp {
         crate::exit_hook::run_once();
     }
 
-    /// Eframe's UI entry: hand the runtime the root's native window, draw `ui_inner`, then the
-    /// interface zoom keys.
+    /// Eframe's UI entry: hand the runtime the root's native window, then draw `ui_inner`.
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
         #[cfg(not(target_arch = "wasm32"))]
-        crate::framework::before_ui(&ctx, frame);
+        crate::framework::before_ui(&ui.ctx().clone(), frame);
         self.ui_inner(ui, frame);
-        crate::framework::zoom_keys(&ctx);
     }
 }
