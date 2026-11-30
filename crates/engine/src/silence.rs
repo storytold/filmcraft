@@ -172,9 +172,7 @@ pub fn preview_result(merged: &[TimeRange]) -> Value {
 fn apply(s: &mut Session, merged: Vec<TimeRange>) -> Result<Value> {
     let count = merged.len();
     if count == 0 {
-        return Err(EngineError::Other(
-            "no silence ranges matched these settings; try reducing padding, increasing the threshold, or shortening the minimum pause".into(),
-        ));
+        return Ok(json!({"preview": false, "removed": 0, "seconds": 0.0}));
     }
     let ticks = s.edit_sequence("Remove Silence", |q, ctx, st| {
         if st.ripple_sequence_markers {
