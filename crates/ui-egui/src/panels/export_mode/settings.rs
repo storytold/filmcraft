@@ -9,7 +9,7 @@ use craft::ui::choice::Checkbox;
 use craft::ui::contract::clicked;
 use craft::ui::contract::{Bind, Entry, LabelKind, Props as _, Show as _, ShowContainer as _, SideLabel};
 use craft::ui::display::Text;
-use craft::ui::form::Field;
+use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout_components::Row;
 use craft::ui::patterns::form_dialogs::PathRow;
 use craft::ui::patterns::presets::{PickerField, PresetFns, PresetKey, PresetPicker, PresetRow, PresetSource};
@@ -196,8 +196,9 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         PresetInputs { entries: all_presets.iter().map(|p| (p.name.clone(), p.category.clone(), app.session.export_presets.is_favorite(&p.name))).collect() };
     let source = PresetSource::new(inputs, PresetFns::new(preset_rows));
     let ex = &mut app.ui.export;
-    {
-        Text::new(tl!("Media File")).role(TypeRole::Title).show(ui);
+    Text::new(tl!("Media File")).role(TypeRole::Title).show(ui);
+    // One label column down the page, through every section, as production's settings grid had.
+    FieldGroup::new(tl!("Media File")).show(ui, |ui, _| {
         Field::new(tl!("File Name")).show(ui, |ui, _| {
             TextField::with_codec(tl!("File Name"), Bind::bound(&mut ex.file_name), super::NonBlank)
                 .placeholder(tl!("Sequence name"))
@@ -339,7 +340,7 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                 }
             });
         }
-    }
+    });
     if let Some(name) = chosen_preset {
         apply_preset(app, &name);
     }
@@ -420,8 +421,11 @@ fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u
         });
     }
     if s.supports_alpha() {
+        // in a row, the check box shows its own text beside the field's label, as production's did
         Field::new(tl!("Alpha")).show(ui, |ui, _| {
-            Checkbox::new(Bind::bound(&mut s.alpha)).label(tl!("Include Alpha Channel")).automation_key("export.video.alpha").show(ui);
+            Row::new().show(ui, |ui, _| {
+                Checkbox::new(Bind::bound(&mut s.alpha)).label(tl!("Include Alpha Channel")).automation_key("export.video.alpha").show(ui);
+            });
         });
         if s.format == Format::Gif {
             unlabelled(tl!("When enabled, GIF transparency is on/off: alpha below 128 is transparent; 128 and above is opaque.")).show(ui, |ui, _| {
@@ -466,10 +470,12 @@ fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u
                     }
                 });
                 Field::new(tl!("All Intra")).show(ui, |ui, _| {
-                    Checkbox::new(Bind::bound(&mut s.h264_intra_only))
-                        .label(tl!("Every frame a keyframe (edit-friendly, larger files)"))
-                        .automation_key("export.video.intraOnly")
-                        .show(ui);
+                    Row::new().show(ui, |ui, _| {
+                        Checkbox::new(Bind::bound(&mut s.h264_intra_only))
+                            .label(tl!("Every frame a keyframe (edit-friendly, larger files)"))
+                            .automation_key("export.video.intraOnly")
+                            .show(ui);
+                    });
                 });
                 Field::new(tl!("Level")).show(ui, |ui, _| {
                     let levels: [Option<u8>; 13] =
@@ -570,15 +576,17 @@ fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u
             // H.265 and AV1 have only hardware encoders: choosing the format is the opt-in.
             if !hevc {
                 Field::new("Hardware Encoding").show(ui, |ui, _| {
-                    if let Some(on) = Checkbox::new(Bind::given(s.hardware_encoding == HardwareEncoding::Auto))
-                        .label("Use the hardware encoder when available")
-                        .automation_key("export.video.hardwareEncoding")
-                        .show(ui)
-                        .value()
-                        .copied()
-                    {
-                        s.hardware_encoding = if on { HardwareEncoding::Auto } else { HardwareEncoding::Off };
-                    }
+                    Row::new().show(ui, |ui, _| {
+                        if let Some(on) = Checkbox::new(Bind::given(s.hardware_encoding == HardwareEncoding::Auto))
+                            .label("Use the hardware encoder when available")
+                            .automation_key("export.video.hardwareEncoding")
+                            .show(ui)
+                            .value()
+                            .copied()
+                        {
+                            s.hardware_encoding = if on { HardwareEncoding::Auto } else { HardwareEncoding::Off };
+                        }
+                    });
                 });
             }
         }
@@ -646,15 +654,17 @@ fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u
     // Composite the picture on the GPU (filmcraft-gpu) instead of the CPU reference renderer;
     // Auto falls back to the CPU wherever the GPU cannot render the frame.
     Field::new(tl!("GPU Rendering")).show(ui, |ui, _| {
-        if let Some(on) = Checkbox::new(Bind::given(s.gpu_rendering == GpuRendering::Auto))
-            .label(tl!("Composite on the GPU when available"))
-            .automation_key("export.gpuRendering")
-            .show(ui)
-            .value()
-            .copied()
-        {
-            s.gpu_rendering = if on { GpuRendering::Auto } else { GpuRendering::Off };
-        }
+        Row::new().show(ui, |ui, _| {
+            if let Some(on) = Checkbox::new(Bind::given(s.gpu_rendering == GpuRendering::Auto))
+                .label(tl!("Composite on the GPU when available"))
+                .automation_key("export.gpuRendering")
+                .show(ui)
+                .value()
+                .copied()
+            {
+                s.gpu_rendering = if on { GpuRendering::Auto } else { GpuRendering::Off };
+            }
+        });
     });
     // a check box row of a form starts in the control column on its own
     Checkbox::new(Bind::bound(&mut s.render_at_max_depth)).label(tl!("Render at Maximum Depth")).automation_key("export.video.maxDepth").show(ui);

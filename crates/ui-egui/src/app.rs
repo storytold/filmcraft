@@ -36,7 +36,9 @@ impl FilmcraftApp {
         // falls back to English when none cover it, on the first logic pass.
         let language = i18n::code(i18n::lang_for_pref(&session.prefs.general.interface_language, &[])).to_owned();
         // PLAN: assumed appearance::open_store(saved: &Value, ctx: &egui::Context) -> SuiteClient (shell-w16 finding 2: the wake repaints `ctx`)
-        let theme = appearance::open_store(&session.prefs.appearance.last_suite, ctx);
+        // A session whose preferences are not persisted (tests, a run with no data folder) keeps its theme
+        // selection to itself rather than sharing the suite folder with every suite app on the machine.
+        let theme = appearance::open_store(&session.prefs.appearance.last_suite, ctx, session.prefs_path.is_none());
         Self {
             session,
             fired: Vec::new(),

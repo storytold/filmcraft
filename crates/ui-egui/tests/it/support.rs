@@ -85,6 +85,19 @@ pub fn step(h: &mut AppHarness, edit: impl FnOnce(&mut egui::RawInput)) {
     eframe::App::raw_input_hook(h.state_mut(), &ctx, &mut raw);
     *h.input_mut() = raw;
     h.step();
+    answer_paste_request(h);
+}
+
+/// eframe answers a window's `RequestPaste` with a `Paste` of the system clipboard's text in the next frame; the
+/// harness answers it from the installed clipboard, which stands in for the system's.
+fn answer_paste_request(h: &mut AppHarness) {
+    let asked = h.output().viewport_output.values().any(|viewport| viewport.commands.contains(&egui::ViewportCommand::RequestPaste));
+    if !asked {
+        return;
+    }
+    if let Some(text) = craft::ui::runtime::commands::ClipboardHandle::of(&h.ctx).read_text().ok().flatten() {
+        h.input_mut().events.push(egui::Event::Paste(text));
+    }
 }
 
 /// [`step`] with a repaint requested: direct engine edits in a harness do not wake the event loop.
@@ -95,6 +108,7 @@ pub fn step_repaint(h: &mut AppHarness) {
     *h.input_mut() = raw;
     ctx.request_repaint();
     h.step();
+    answer_paste_request(h);
 }
 
 /// The `[x, y, w, h]` rect of a `ui.elements` entry.

@@ -431,6 +431,7 @@ fn params_for(command: &str, info: &Value, _fields: &DialogFields) -> Vec<Param>
                 }
             }
             if command == "edit.pasteAttributes" {
+                p.push(Param::separator("scaleTimesRule"));
                 p.push(bool_row("scaleTimes", tl!("Scale Attribute Times")));
             }
         }
@@ -470,7 +471,7 @@ fn params_for(command: &str, info: &Value, _fields: &DialogFields) -> Vec<Param>
         "clip.audioChannels" => {
             let n = info["channels"].as_u64().unwrap_or(2).max(1) as u16;
             if info["items"].as_bool().unwrap_or(false) {
-                p.push(radio("format", tl!("Clip Channel Format:"), choices(formats())).options_in_row());
+                p.push(radio("format", tl!("Clip Channel Format:"), choices(formats())).options_after_caption());
                 p.push(Param::new("count", tl!("Number of Audio Clips:"), ParamKind::int(Some(1), Some(n as i64), 1)));
                 p.push(clips_row(n));
             } else {
