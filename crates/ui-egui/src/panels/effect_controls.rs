@@ -228,7 +228,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
     let heading_key = |clip: ClipId, kind: TrackKind| rows::row_key(clip, &rows::RowContent::Heading(kind));
     for ((clip, _, kind), build) in clips.iter().zip(&builds) {
         let heading = if *kind == TrackKind::Video { tl!("Video") } else { tl!("Audio") };
-        infos.push(PropertyRowInfo::new(heading_key(*clip, *kind), RowKind::Plain, heading));
+        infos.push(PropertyRowInfo::new(heading_key(*clip, *kind), RowKind::Heading, heading));
         infos.extend(build.infos.iter().zip(&build.lanes).map(|(row, lane)| with_keys(row, &lane.marks)));
     }
     let refs: Vec<_> = builds.iter().flat_map(|b| &b.lanes).flat_map(|l| l.refs.iter().cloned()).collect();

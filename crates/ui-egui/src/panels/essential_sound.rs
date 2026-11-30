@@ -105,7 +105,14 @@ impl Shown {
 
 fn slider(ui: &mut egui::Ui, actions: &Actions, label: &str, key: &str, value: f64, shown: Shown, enabled: bool) {
     let Shown { range, scale, unit } = shown;
-    let mut field = SliderField::new(label.to_string(), Bind::given(value), range).step(0.1).enabled(enabled).automation_key(format!("essentialSound.{key}"));
+    // The value as text in the value colour with one decimal at the row's end, framed only while edited.
+    let mut field = SliderField::new(label.to_string(), Bind::given(value), range)
+        .step(0.1)
+        .field_look(FieldLook::Inline)
+        .field_decimals(craft::ui::form::FieldDecimals::Fixed(1))
+        .field_sizing(craft::ui::contract::Sizing::Content)
+        .enabled(enabled)
+        .automation_key(format!("essentialSound.{key}"));
     match unit {
         Some(Unit::Kind(kind)) => field = field.unit_kind(kind),
         Some(Unit::Text(text)) => field = field.unit(text),
@@ -127,7 +134,8 @@ fn pick(ui: &mut egui::Ui, actions: &Actions, key: &str, value: &str, names: &[&
 }
 
 fn choice(ui: &mut egui::Ui, actions: &Actions, key: &str, value: u32, entries: &[Entry<u32>], enabled: bool) {
-    let out = Segmented::new(key.to_string(), Bind::given(value), entries).enabled(enabled).automation_key(format!("essentialSound.{key}")).show(ui);
+    // The segments share the column's width, as production's two-segment choices do.
+    let out = Segmented::new(key.to_string(), Bind::given(value), entries).sizing(craft::ui::contract::Sizing::FillWidth).enabled(enabled).automation_key(format!("essentialSound.{key}")).show(ui);
     edits(actions, key, out.events, 1.0);
 }
 
@@ -421,6 +429,7 @@ fn footer(ui: &mut egui::Ui, actions: &Actions, st: &EssentialSound) {
             let field = NumberField::new(tl!("Clip Volume"), Bind::given(Some(st.volume.level_db)))
                 .look(FieldLook::Inline)
                 .unit_kind(UnitKind::Decibels)
+                .fixed_decimals(1)
                 .range(-24.0..=15.0)
                 .step(0.1)
                 .enabled(st.volume.on)

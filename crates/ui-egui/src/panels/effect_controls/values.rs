@@ -13,7 +13,7 @@ use craft::ui::layout_components::Row;
 use craft::ui::pickers::Select;
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::UnitKind;
-use craft::ui::text::{FieldLook, NumberField, TextField};
+use craft::ui::text::{FieldLook, NumberField, NumberFit, TextField};
 use filmcraft_project::{ClipId, ParamDef, ParamKind, ParamValue, TransitionId};
 use serde_json::{Value, json};
 
@@ -76,7 +76,9 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
                 .step(10_f64.powi(-i32::from(*decimals)))
                 .scrub_step(((soft_max - soft_min) / 400.0).max(0.01))
                 .unit(*unit)
+                .fixed_decimals(usize::from(*decimals))
                 .look(FieldLook::Inline)
+                .fit(NumberFit::Value)
                 .automation_key(key)
                 .show(ui)
                 .edit
@@ -89,7 +91,9 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
                 .step(0.1)
                 .scrub_step(0.5)
                 .unit_kind(UnitKind::Degrees)
+                .fixed_decimals(1)
                 .look(FieldLook::Inline)
+                .fit(NumberFit::Value)
                 .automation_key(key)
                 .show(ui)
                 .edit
@@ -103,7 +107,9 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
                         .range(-100_000.0..=100_000.0)
                         .step(0.1)
                         .scrub_step(1.0)
+                        .fixed_decimals(1)
                         .look(FieldLook::Inline)
+                        .fit(NumberFit::Value)
                         .automation_key(format!("{key}.{axis}"))
                         .show(ui)
                         .edit
@@ -126,7 +132,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
         (ParamKind::Choice(options), ParamValue::Choice(v)) => {
             let entries: Vec<_> =
                 options.iter().enumerate().map(|(i, name)| Entry::new(i as u32, crate::i18n::t(name).to_owned()).key(format!("option.{i}"))).collect();
-            let events = Select::new(label, Bind::given(*v), &entries).sizing(Sizing::Content).automation_key(key).show(ui).events;
+            let events = Select::new(label, Bind::given(*v), &entries).look(craft::ui::pickers::SelectLook::Fitted).sizing(Sizing::Content).automation_key(key).show(ui).events;
             apply(app, target, pd.id, events.map(|v| json!(v)), json!(v));
         }
         (ParamKind::Color, ParamValue::Color(c)) => {

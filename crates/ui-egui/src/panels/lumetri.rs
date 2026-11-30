@@ -404,9 +404,10 @@ fn param_slider(
     target: (ClipId, usize),
 ) -> Rect {
     use craft::imaging::ui::ToneRamp;
-    use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
-    use craft::ui::form::{Field, SliderField, SliderFieldLayout};
+    use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, Sizing};
+    use craft::ui::form::{FieldDecimals, Field, SliderField, SliderFieldLayout};
     use craft::ui::style::DataColor;
+    use craft::ui::text::FieldLook;
     use craft::ui::value_drag::TrackFace;
 
     let (e, mt) = effect;
@@ -436,6 +437,10 @@ fn param_slider(
                 .layout(SliderFieldLayout::Inline)
                 .typed_range(min..=max)
                 .typed_decimals(decimals as usize)
+                // The value as text in the value colour with one decimal at the row's end, framed only while edited.
+                .field_look(FieldLook::Inline)
+                .field_decimals(FieldDecimals::Fixed(1))
+                .field_sizing(Sizing::Content)
                 .automation_key(format!("lumetri.param.{id}"));
             if !stops.is_empty() {
                 field = field.track_face(TrackFace::new(ToneRamp::new(&stops)));

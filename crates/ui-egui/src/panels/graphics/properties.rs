@@ -201,6 +201,7 @@ impl Ctx<'_> {
         let current = self.value(id).as_f64().unwrap_or(0.0);
         let out = CraftNumberField::new(label.to_owned(), Bind::given(Some(current)))
             .look(FieldLook::Inline)
+            .fit(craft::ui::text::NumberFit::Value)
             .range(range.0..=range.1)
             .step(speed)
             .fixed_decimals(decimals)
@@ -219,6 +220,7 @@ impl Ctx<'_> {
                 for (axis, current, other) in [("x", point.x, point.y), ("y", point.y, point.x)] {
                     let out = CraftNumberField::new(format!("{label} {axis}"), Bind::given(Some(current)))
                         .look(FieldLook::Inline)
+                        .fit(craft::ui::text::NumberFit::Value)
                         .range(-100_000.0..=100_000.0)
                         .fixed_decimals(1)
                         .unit(axis.to_uppercase())

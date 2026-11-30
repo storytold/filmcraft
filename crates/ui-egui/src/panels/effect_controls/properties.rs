@@ -10,7 +10,7 @@ use craft::ui::patterns::panels::Inspector;
 use craft::ui::primitives::IconSpec;
 use craft::ui::sections::Section;
 use craft::ui::style::DataColor;
-use craft::ui::text::{FieldLook, NumberField};
+use craft::ui::text::{FieldLook, NumberField, NumberFit};
 use filmcraft_project::{ClipId, ParamValue, TrackItem, TrackKind};
 use filmcraft_time::Tick;
 use serde_json::json;
@@ -81,6 +81,7 @@ fn number(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackIte
     let out = NumberField::new(label.to_string(), Bind::bound(&mut shown))
         .automation_key(key)
         .look(FieldLook::Inline)
+        .fit(NumberFit::Value)
         .range(range.0..=range.1)
         .scrub_step(step)
         .fixed_decimals(decimals)
