@@ -818,8 +818,10 @@ impl Session {
         let view = (dirty || view_changed).then(|| self.project_view());
         let Some(p) = self.persistence.as_mut() else { return };
         if let Some(view) = view {
-            let fence = self.project_file_fence.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            let fingerprint = (!dirty).then_some(fence.fingerprint).flatten();
+            // Dirty snapshots do not depend on the saved-file fingerprint. In particular, do
+            // not make a per-frame dirty-view handoff wait behind a worker writing the current
+            // project file under this fence.
+            let fingerprint = if dirty { None } else { self.project_file_fence.lock().unwrap_or_else(std::sync::PoisonError::into_inner).fingerprint };
             if !dirty && (self.path.is_none() || fingerprint.is_none()) {
                 p.send_clean();
             } else {

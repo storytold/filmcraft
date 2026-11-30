@@ -140,6 +140,34 @@ fn dirty_view_change_updates_recovery_view_without_rewriting_project_snapshot() 
 }
 
 #[test]
+fn dirty_view_handoff_does_not_wait_for_a_project_file_write() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut session = Session::default();
+    start(&mut session, temp.path());
+    session.execute("project.setNotes", json!({"text": "unsaved content"})).unwrap();
+    assert!(session.is_dirty());
+
+    let fence = session.project_file_fence.clone();
+    let held_fence = fence.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (finished_tx, finished_rx) = std::sync::mpsc::channel();
+    let handoff = std::thread::spawn(move || {
+        started_tx.send(()).unwrap();
+        session.project_view_changed();
+        finished_tx.send(()).unwrap();
+        session
+    });
+
+    started_rx.recv_timeout(std::time::Duration::from_secs(1)).expect("handoff thread started");
+    let completed_before_unlock = finished_rx.recv_timeout(std::time::Duration::from_secs(1)).is_ok();
+    drop(held_fence);
+    let mut session = handoff.join().unwrap();
+    session.shutdown();
+
+    assert!(completed_before_unlock, "a dirty view snapshot must be handed to the worker without waiting for a project-file write");
+}
+
+#[test]
 fn changed_project_does_not_turn_a_clean_view_journal_into_recovery() {
     let temp = tempfile::tempdir().unwrap();
     let data = temp.path();
