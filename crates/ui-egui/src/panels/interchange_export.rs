@@ -30,14 +30,14 @@ pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str) -> Result<Val
         } else {
             vec![("embedded".into(), tl!("Embed").into()), ("separate".into(), tl!("Separate Files").into()), ("linked".into(), tl!("Link to Media").into())]
         };
-        rows.push(Param::new("audio", tl!("Audio:"), ParamKind::radio(audio, Some("embedded".into()))).options_in_row());
+        rows.push(Param::new("audio", tl!("Audio:"), ParamKind::radio(audio, Some("embedded".into()))).options_after_caption());
         let mut formats = vec![("wav".into(), "Broadcast Wave".into()), ("aiff".into(), "AIFF".into())];
         if !omf {
             formats.push(("mxf".into(), "OP-Atom MXF".into()));
         }
         rows.push(
             Param::new("audioFormat", tl!("Audio File Format:"), ParamKind::radio(formats, Some("wav".into())))
-                .options_in_row()
+                .options_after_caption()
                 .enabled_when("audio", "separate"),
         );
         rows.push(
@@ -46,7 +46,7 @@ pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str) -> Result<Val
                 tl!("Sample Rate:"),
                 ParamKind::radio(RATES.into_iter().map(|r| (r.to_string(), r.to_string().into())).collect(), Some(sr.to_string())),
             )
-            .options_in_row(),
+            .options_after_caption(),
         );
         rows.push(
             Param::new(
@@ -54,7 +54,7 @@ pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str) -> Result<Val
                 tl!("Bits per Sample:"),
                 ParamKind::radio([16, 24].into_iter().map(|b| (b.to_string(), b.to_string().into())).collect(), Some("16".into())),
             )
-            .options_in_row(),
+            .options_after_caption(),
         );
         rows.push(Param::new("trimAudio", tl!("Trim audio files"), ParamKind::bool(omf)).enabled_when_in("audio", ["embedded", "separate"]));
         let mut handles =
