@@ -1,6 +1,6 @@
 //! Timecode readouts for the active, program and source monitors.
 
-use craft::timeline::ui::{TimecodePanel, TimecodePanelSettings, TimecodeShown, TimecodeText};
+use craft::timeline::ui::{TimecodePanel, TimecodePanelSettings, TimecodeShown, TimecodeSource, TimecodeText};
 use craft::ui::contract::Bind;
 use egui::Rect;
 use filmcraft_project::ItemKind;
@@ -69,8 +69,11 @@ pub fn row_text(app: &FilmcraftApp, row: &TimecodeRow) -> TimecodeShown {
         }),
     };
     let Some(v) = view else {
-        return TimecodeShown::new("--:--:--:--").subject(if source == TcSource::Source { tl!("no clip") } else { tl!("no sequence") });
+        // Nothing to read: an Active row names no monitor, only what is missing.
+        let shown = TimecodeShown::new("--:--:--:--").subject(if source == TcSource::Source { tl!("no clip") } else { tl!("no sequence") });
+        return if row.source == TcSource::Active { shown.monitor(None) } else { shown };
     };
+    let monitor = if source == TcSource::Source { TimecodeSource::Source } else { TimecodeSource::Program };
     let display = row.display.unwrap_or_else(|| s.active_sequence().map_or(TimeDisplay::Timecode, |q| q.settings.display));
     let fmt = |t: Tick, rate: FrameRate, df: bool| format_time(t, rate, df, display, v.sample_rate);
     let (a, b) = (v.marks.0.unwrap_or(Tick::ZERO), v.marks.1.unwrap_or(v.dur));
@@ -81,7 +84,7 @@ pub fn row_text(app: &FilmcraftApp, row: &TimecodeRow) -> TimecodeShown {
         TcMode::InOut => fmt((b - a).max(Tick::ZERO), v.rate, v.df),
         TcMode::Remaining => fmt((b - v.t).max(Tick::ZERO), v.rate, v.df),
     };
-    TimecodeShown::new(value).subject(v.name)
+    TimecodeShown::new(value).subject(v.name).monitor(Some(monitor))
 }
 
 /// Shows and saves the timecode panel's settings.
