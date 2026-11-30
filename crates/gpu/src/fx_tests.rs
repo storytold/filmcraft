@@ -274,6 +274,43 @@ fn cases() -> Vec<(&'static str, Vec<(&'static str, ParamValue)>, bool)> {
         ("noise", vec![("amount", fl(80.0)), ("color", ParamValue::Bool(false)), ("clip", ParamValue::Bool(false)), ("grain_size", fl(3.0))], true),
         ("noise", vec![("amount", fl(30.0)), ("grain_size", fl(1.5))], true),
         ("noise_legacy", vec![("amount", fl(50.0))], true),
+        (
+            "sticker_border",
+            vec![
+                ("width", fl(6.0)),
+                ("wobble", fl(2.0)),
+                ("line_width", fl(1.5)),
+                ("line_inset", fl(3.0)),
+                ("radius", fl(4.0)),
+                ("wobble_size", fl(10.0)),
+                ("shadow", fl(0.0)),
+            ],
+            true,
+        ),
+        (
+            "sticker_border",
+            vec![
+                ("width", fl(5.0)),
+                ("wobble", fl(1.5)),
+                ("shadow", fl(40.0)),
+                ("shadow_distance", fl(2.0)),
+                ("color", col(0.9, 0.8, 0.2)),
+                ("line_color", col(0.1, 0.3, 0.9)),
+                ("seed", fl(7.0)),
+            ],
+            true,
+        ),
+        ("sticker_border", vec![("width", fl(0.2))], false),
+        (
+            "torn_paper",
+            vec![("width", fl(8.0)), ("roughness", fl(2.0)), ("tear_size", fl(8.0)), ("rim", fl(3.0)), ("shadow", fl(0.0)), ("radius", fl(0.0))],
+            true,
+        ),
+        (
+            "torn_paper",
+            vec![("width", fl(6.0)), ("roughness", fl(1.0)), ("grain", fl(100.0)), ("shadow", fl(35.0)), ("shadow_distance", fl(2.0)), ("seed", fl(3.0))],
+            true,
+        ),
         ("video_limiter", vec![("axis", ch(0)), ("clip_level", ch(0)), ("compression", ch(0))], false),
         ("video_limiter", vec![("axis", ch(1)), ("clip_level", ch(9)), ("compression", ch(4))], false),
         ("video_limiter", vec![("axis", ch(2)), ("clip_level", ch(5)), ("compression", ch(2))], false),
@@ -469,6 +506,20 @@ fn gpu_strobe_and_noise_follow_the_frame_time() {
         for (id, params, steps) in [
             ("strobe", vec![("period", fl(0.5)), ("duration", fl(0.15)), ("blend", fl(20.0)), ("color", col(0.2, 0.9, 0.4))], false),
             ("noise", vec![("amount", fl(60.0)), ("color", ParamValue::Bool(true)), ("clip", ParamValue::Bool(true))], true),
+            ("sticker_border", vec![("width", fl(5.0)), ("wobble", fl(2.0)), ("speed", fl(8.0)), ("shadow", fl(0.0)), ("wobble_size", fl(9.0))], true),
+            (
+                "sticker_border",
+                vec![
+                    ("width", fl(5.0)),
+                    ("wobble", fl(2.0)),
+                    ("speed", fl(8.0)),
+                    ("smooth", ParamValue::Bool(true)),
+                    ("shadow", fl(0.0)),
+                    ("wobble_size", fl(9.0)),
+                ],
+                true,
+            ),
+            ("torn_paper", vec![("width", fl(7.0)), ("roughness", fl(1.5)), ("speed", fl(6.0)), ("shadow", fl(0.0)), ("tear_size", fl(8.0))], true),
         ] {
             let e = effect(id, &params);
             let ctx = FxCtx { seconds, ..cx(Tick(ticks as i64), 1.0) };

@@ -232,6 +232,10 @@ pub enum FxOp {
         grain: f32,
         frame: u64,
     },
+    /// Sticker Border (Custom Effects): see [`crate::vfx::stylize::StickerParams`].
+    StickerBorder(crate::vfx::stylize::StickerParams),
+    /// Torn Paper (Custom Effects): see [`crate::vfx::stylize::TornParams`].
+    TornPaper(crate::vfx::stylize::TornParams),
     Lumetri {
         gains: [f32; 3],
         exposure: f32,
@@ -303,6 +307,8 @@ pub const GPU_EFFECTS: &[&str] = &[
     "rgb_split",
     "noise",
     "noise_legacy",
+    "sticker_border",
+    "torn_paper",
 ];
 
 /// `Image::transformed` without the mip path: the destination rectangle it writes and the inverse.
@@ -669,6 +675,8 @@ impl FxOp {
                     frame: crate::effects::noise_frame_seed(cx),
                 }
             }
+            "sticker_border" => FxOp::StickerBorder(crate::vfx::stylize::StickerParams::eval(e, cx)),
+            "torn_paper" => FxOp::TornPaper(crate::vfx::stylize::TornParams::eval(e, cx)),
             "lumetri" => {
                 use crate::effects::{curve_param, is_identity_curve, wheel_rgb};
                 let (basic_on, creative_on, vignette_on) = (on(e, "basic_on"), on(e, "creative_on"), on(e, "vignette_on"));
@@ -787,6 +795,10 @@ impl FxOp {
                 r.rect[0] != u32::MAX
                     && r.opacity.is_finite()
                     && r.inv.as_ref().is_none_or(|m| [m.a, m.b, m.c, m.d, m.e, m.f].iter().all(|v| v.is_finite() && v.abs() < 1e7))
+            }
+            FxOp::StickerBorder(p) => fin(&[p.band, p.line_w, p.line_in, p.wob, p.size, p.shadow, p.sh_d, p.radius, p.z]) && fin(&p.fill) && fin(&p.line),
+            FxOp::TornPaper(p) => {
+                fin(&[p.band, p.rough, p.size, p.rim, p.grain, p.shadow, p.sh_d, p.radius, p.edge_w, p.z]) && fin(&p.paper) && fin(&p.rim_col)
             }
             FxOp::Strobe { color, blend, .. } => fin(color) && blend.is_finite(),
             FxOp::Mosaic { soft, .. } => soft.is_finite(),
@@ -1080,6 +1092,8 @@ impl FxOp {
                     img.map_rgb(|o, _, _| [lc[0] + (o[0] - lc[0]) * blend, lc[1] + (o[1] - lc[1]) * blend, lc[2] + (o[2] - lc[2]) * blend]);
                 }
             }
+            FxOp::StickerBorder(p) => crate::vfx::stylize::sticker_border_px(img, p),
+            FxOp::TornPaper(p) => crate::vfx::stylize::torn_paper_px(img, p),
             FxOp::Mosaic { bx, by, soft } => crate::vfx::distort::mosaic_px(img, *bx as usize, *by as usize, *soft),
             FxOp::RgbSplit { radial, ox, oy, cx, cy, amt, maxd, blend } => {
                 crate::vfx::lights::rgb_split_px(img, *radial, (*ox, *oy), (*cx, *cy), *amt, *maxd, *blend)

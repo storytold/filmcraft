@@ -61,6 +61,8 @@ const OP_STROBE: u32 = 37;
 const OP_MOSAIC: u32 = 38;
 const OP_RGB_SPLIT: u32 = 39;
 const OP_NOISE: u32 = 40;
+const OP_STICKER: u32 = 41;
+const OP_TORN: u32 = 42;
 
 type Target = (wgpu::Texture, wgpu::TextureView);
 
@@ -249,6 +251,53 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
             }
         }
         FxOp::Mosaic { bx, by, soft } => out.push(step(OP_MOSAIC, [*bx, *by, 0, 0], &[*soft])),
+        FxOp::StickerBorder(p) => {
+            if p.active(w as usize, h as usize) {
+                let g = p.geom(w as usize, h as usize);
+                out.push(step(
+                    OP_STICKER,
+                    [p.seed as u32, (p.seed >> 32) as u32, 0, 0],
+                    &[
+                        g.s, g.hx, g.hy, g.r, g.blur, g.d_in, g.d_out, p.band, p.line_w, p.line_in, p.wob, p.size, p.shadow, p.sh_d, p.z, 0.0, p.fill[0],
+                        p.fill[1], p.fill[2], 0.0, p.line[0], p.line[1], p.line[2],
+                    ],
+                ));
+            }
+        }
+        FxOp::TornPaper(p) => {
+            if p.active(w as usize, h as usize) {
+                let g = p.geom(w as usize, h as usize);
+                out.push(step(
+                    OP_TORN,
+                    [p.seed as u32, (p.seed >> 32) as u32, 0, 0],
+                    &[
+                        g.s,
+                        g.hx,
+                        g.hy,
+                        g.r,
+                        g.blur,
+                        g.d_out,
+                        g.reach,
+                        p.band,
+                        p.size,
+                        p.rim,
+                        p.grain,
+                        p.shadow,
+                        p.sh_d,
+                        p.z,
+                        p.edge_w,
+                        0.0,
+                        p.paper[0],
+                        p.paper[1],
+                        p.paper[2],
+                        0.0,
+                        p.rim_col[0],
+                        p.rim_col[1],
+                        p.rim_col[2],
+                    ],
+                ));
+            }
+        }
         FxOp::RgbSplit { radial, ox, oy, cx, cy, amt, maxd, blend } => {
             if amt.abs() >= 1e-3 {
                 out.push(step(OP_RGB_SPLIT, [*radial as u32, 0, 0, 0], &[*ox, *oy, *amt, *blend, *cx, *cy, *maxd]));
