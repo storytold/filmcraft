@@ -10,9 +10,17 @@ use std::sync::{Arc, LazyLock};
 
 use craft::theme::{AppDefaults, AppSizes, ComponentSet, ContrastChoice, Mode, ModeChoice, MotionChoice, Rgba, Size, ThemeId, ThemePair};
 use craft::theme_store::{Accepted, SelectionChange, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
+use craft::ui::buttons::PushButtonLook;
+use craft::ui::choice::ChoiceLook;
+use craft::ui::controls::disclosure::DropdownArrow;
+use craft::ui::dialog::DialogTitleAlign;
 use craft::ui::fonts::{EmbeddedFace, Family, FontRef, I18nScripts, SEMIBOLD, UiFonts};
+use craft::ui::list::{ChosenOption, CommandHighlight};
 use craft::ui::runtime::env::{RootEnv, SystemState};
+use craft::ui::sections::DialogButtonLook;
+use craft::ui::style::ModalBackdrop;
 use craft::ui::tabs::DocumentTabLook;
+use craft::ui::text::NumberLook;
 use filmcraft_engine::settings::{AppearancePrefs, DEFAULT_HIGHLIGHT};
 use serde::Deserialize as _;
 
@@ -88,6 +96,19 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.sizes = Arc::clone(&SIZES);
     env.shortcuts_repeat = true;
     env.values.set(DocumentTabLook::Underline);
+    // Production's controls: check boxes and radio buttons a dark well whose mark alone shows the state, small filled
+    // buttons, numbers written with their unit in the interface face, the filled dropdown triangle, a grey menu
+    // highlight, the chosen entry of an open choice list filled with the accent (egui's selection) where a list's
+    // selected rows stay grey, and dialogs with a centred title over an undimmed window.
+    env.values.set(ChoiceLook::Well);
+    env.values.set(ChosenOption::Accent);
+    env.values.set(PushButtonLook::Filled);
+    env.values.set(DialogButtonLook::Filled);
+    env.values.set(NumberLook::Inline);
+    env.values.set(DropdownArrow::Triangle);
+    env.values.set(CommandHighlight::Hover);
+    env.values.set(DialogTitleAlign::Centre);
+    env.values.set(ModalBackdrop::Clear);
     env
 }
 

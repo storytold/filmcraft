@@ -54,6 +54,8 @@ fn install_runtime(ctx: &Context, spec: InstallSpec) {
         Ok(_) | Err(craft::ui::InstallError::AlreadyInstalled) => {}
         Err(error) => log::warn!("the UI runtime could not be installed: {error}"),
     }
+    // Production's dialogs have no close x in their title: Escape and Cancel close them.
+    craft::ui::dialog::set_close_button(ctx, false);
 }
 
 /// The file and clipboard services a window is handed: on the desktop, the web and in harnesses.
