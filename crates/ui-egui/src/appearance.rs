@@ -11,10 +11,19 @@ use std::sync::{Arc, LazyLock};
 use craft::theme::{AppDefaults, AppSizes, ComponentSet, ContrastChoice, Mode, ModeChoice, MotionChoice, Rgba, Size, ThemeId, ThemePair};
 use craft::theme_store::{Accepted, SelectionChange, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
 use craft::timeline::ui::MarkerNames;
+use craft::ui::buttons::PushButtonLook;
+use craft::ui::choice::ChoiceLook;
+use craft::ui::contract::UncaptionedRows;
+use craft::ui::controls::disclosure::DropdownArrow;
+use craft::ui::dialog::DialogTitleAlign;
 use craft::ui::fonts::{EmbeddedFace, Family, FontRef, I18nScripts, SEMIBOLD, UiFonts};
+use craft::ui::list::{ChosenOption, CommandHighlight};
+use craft::ui::patterns::form_dialogs::FormLook;
 use craft::ui::runtime::env::{RootEnv, SystemState};
+use craft::ui::sections::DialogButtonLook;
+use craft::ui::style::ModalBackdrop;
 use craft::ui::tabs::DocumentTabLook;
-use craft::ui::text::NumberPrecision;
+use craft::ui::text::{NumberLook, NumberPrecision};
 use filmcraft_engine::settings::{AppearancePrefs, DEFAULT_HIGHLIGHT};
 use serde::Deserialize as _;
 
@@ -94,6 +103,22 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(DocumentTabLook::Underline);
     env.values.set(NumberPrecision::Stepped);
     env.values.set(MarkerNames::Tooltip);
+    // Production's controls: check boxes and radio buttons a dark well whose mark alone shows the state, small filled
+    // buttons, numbers written with their unit in the interface face, the filled dropdown triangle, a grey menu
+    // highlight, the chosen entry of an open choice list filled with the accent (egui's selection) where a list's
+    // selected rows stay grey, dialogs with a centred title over an undimmed window, form headings in plain text with
+    // their notes muted, and a form's check boxes and uncaptioned rows at the row start, under the captions.
+    env.values.set(ChoiceLook::Well);
+    env.values.set(ChosenOption::Accent);
+    env.values.set(PushButtonLook::Filled);
+    env.values.set(DialogButtonLook::Filled);
+    env.values.set(NumberLook::Inline);
+    env.values.set(DropdownArrow::Triangle);
+    env.values.set(CommandHighlight::Hover);
+    env.values.set(DialogTitleAlign::Centre);
+    env.values.set(ModalBackdrop::Clear);
+    env.values.set(FormLook::Plain);
+    env.values.set(UncaptionedRows::Start);
     env
 }
 
@@ -204,10 +229,14 @@ fn saved_accepted(saved: &serde_json::Value) -> Accepted {
 /// Opens the suite theme store over the app's saved copy of its selection (`appearance.lastSuite`),
 /// which it shows until the suite folder has been read. The store's worker repaints `ctx` when the
 /// suite's selection changes, so a theme another suite app picks shows in an idle window too.
-pub fn open_store(saved: &serde_json::Value, ctx: &egui::Context) -> SuiteClient {
+///
+/// An `isolated` app (one whose preferences are not persisted, such as a test harness's) keeps its
+/// selection in memory: it neither follows the suite folder nor writes its own theme picks there,
+/// where every other suite app on the machine would take them up.
+pub fn open_store(saved: &serde_json::Value, ctx: &egui::Context, isolated: bool) -> SuiteClient {
     let options = StoreOptions::new(concat!("filmcraft ", env!("CARGO_PKG_VERSION"))).last_accepted(saved_accepted(saved));
     let ctx = ctx.clone();
-    SuiteClient::new(SuiteWatch::open(&SuiteDir::resolve(false), options, move || ctx.request_repaint()))
+    SuiteClient::new(SuiteWatch::open(&SuiteDir::resolve(isolated), options, move || ctx.request_repaint()))
 }
 
 /// The change that seeds a store with no choice from the old appearance prefs: `appearanceMode`
@@ -289,6 +318,16 @@ mod tests {
         assert_eq!(accent(&DEFAULT_HIGHLIGHT.to_uppercase()), None, "in any case");
         assert_eq!(accent("not a colour"), None);
         assert!(accent("#e0457b").is_some(), "a colour of one's own is an accent");
+    }
+
+    /// The control channel's `dark` is production's Darkest look, not the saved name `dark` (the medium
+    /// Dark look), and a name it does not know is refused.
+    #[test]
+    fn control_theme_names_are_productions() {
+        assert_eq!(theme_for(saved_theme_name("dark").unwrap_or_default()), theme_for("darkest"));
+        assert_eq!(theme_for(saved_theme_name("Gray").unwrap_or_default()), theme_for("dark"));
+        assert_ne!(theme_for("darkest"), theme_for("dark"), "the two dark looks differ");
+        assert_eq!(saved_theme_name("sepia"), None);
     }
 
     /// A build without craft-fonts still leads every family with FilmCraft's own face.
