@@ -83,6 +83,12 @@ mod tests {
     }
 
     #[test]
+    fn native_rate_preserves_peaks_between_downsampled_positions() {
+        let samples: Vec<f32> = [0.0, 0.5, 0.5, 0.0, -0.5, -0.5].repeat(8000);
+        assert!(detect_silence(&samples, 1, 48_000, -40.0, 0.1, 0.0).is_empty());
+    }
+
+    #[test]
     fn respects_minimum_duration() {
         let samples = [0.8, 0.0, 0.0, 0.8];
         assert!(detect_silence(&samples, 1, 10, -40.0, 0.3, 0.0).is_empty());

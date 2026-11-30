@@ -535,7 +535,7 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
             "audio.removeSilence" => {
                 let before = p.clone();
                 ui.label(tl!("Analyze audio pauses and ripple-delete matching video and audio ranges."));
-                ui.label(tl!("Supports one unmuted audio track; speed-changed and reversed clips are not supported."));
+                ui.label(tl!("Supports one unmuted audio track; speed-changed, reversed and remixed clips are not supported."));
                 number(ui, &mut elems, pre, p, "thresholdDb", tl!("Silence threshold:"), NumberOptions { range: -120.0..=0.0, suffix: " dBFS" });
                 number(ui, &mut elems, pre, p, "minSeconds", tl!("Minimum pause:"), NumberOptions { range: 0.0..=60.0, suffix: " s" });
                 number(ui, &mut elems, pre, p, "paddingSeconds", tl!("Keep padding:"), NumberOptions { range: 0.0..=10.0, suffix: " s" });

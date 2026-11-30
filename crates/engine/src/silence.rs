@@ -71,11 +71,15 @@ impl SilenceAnalysis {
         if clips.is_empty() {
             return Err(EngineError::Other("no eligible audio clips in the sequence".into()));
         }
-        let sr = 16_000_u32;
+        if clips.iter().any(|(clip, _)| filmcraft_render::remix::is_remixed(clip)) {
+            return Err(EngineError::Other("remixed audio clips are not supported for silence detection".into()));
+        }
         let mut ranges = Vec::new();
         for (clip, width) in &clips {
             check_cancel(cancel)?;
             let source = self.media.analysis_source(&self.project, clip.item, &*self.services).map_err(|e| EngineError::Other(format!("cannot open audio for silence analysis: {e}")))?;
+            let sr = source.info().audio_streams.get(clip.audio_stream).map(|stream| stream.sample_rate)
+                .filter(|&rate| rate > 0).ok_or_else(|| EngineError::Other("audio stream has no valid sample rate".into()))?;
             let frames = clip.duration.to_units_floor(i64::from(sr)).max(0) as usize;
             let offset = clip.source_in.to_units_floor(i64::from(sr));
             // Chunk reads to keep decoding memory bounded for long recordings.
@@ -87,7 +91,7 @@ impl SilenceAnalysis {
             let settings = CutSettings { minimum: limit, padding: pad, sr, rate };
             while frame < frames {
                 check_cancel(cancel)?;
-                let count = (frames - frame).min(sr as usize * 10);
+                let count = (frames - frame).min((sr as usize).saturating_mul(10).min(480_000));
                 let start = offset.saturating_add(i64::try_from(frame).unwrap_or(i64::MAX));
                 let audio = source.audio_stream(clip.audio_stream, start, count, sr).map_err(|e| EngineError::Other(format!("cannot decode audio: {e}")))?;
                 if audio.channels.is_empty() || audio.channels.iter().any(|ch| ch.len() < count) {
