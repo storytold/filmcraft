@@ -457,8 +457,8 @@ fn set_chrome(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Result<
     Ok(())
 }
 
-/// The `timeline` part of a `ui.set` payload: zoom and scroll, fit, track heights, clip names and
-/// the thumbnail mode.
+/// The `timeline` part of a `ui.set` payload: zoom and scroll, fit, track heights, clip names, the
+/// waveforms and the thumbnail mode.
 fn set_timeline(app: &mut FilmcraftApp, p: &Value) -> Result<(), String> {
     let Some(tl) = p.get("timeline") else { return Ok(()) };
     if let Some(v) = tl.get("pps").and_then(Value::as_f64) {
@@ -481,6 +481,9 @@ fn set_timeline(app: &mut FilmcraftApp, p: &Value) -> Result<(), String> {
     }
     if let Some(v) = tl.get("showAudioNames").and_then(Value::as_bool) {
         app.ui.timeline.show_audio_names = v;
+    }
+    if let Some(v) = tl.get("showWaveforms").and_then(Value::as_bool) {
+        app.ui.timeline.show_waveforms = v;
     }
     // Show Video Thumbnails: "off" or a mode. The names are the control protocol's; the saved
     // names are the framework enum's own, and its `Off` is `show_thumbnails` here.
