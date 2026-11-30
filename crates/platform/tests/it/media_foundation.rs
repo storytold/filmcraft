@@ -111,6 +111,26 @@ fn bit_exact_with_the_software_decoders() {
 /// Pictures playback does not show (`set_hidden`) come back only as presentation times, without
 /// the copy to system memory; every other picture is still the software decoder's, together they
 /// are every picture of the stream, and without the interval every picture is handed out again.
+/// `FILMCRAFT_MF_CLIPS` lists MP4 / MOV paths (separated by the platform's path separator): each
+/// must pass [`parity`] as the fixtures do. For camera and screen recordings, for example H.264
+/// without reordering, which decodes in the low-latency mode. Every picture is held twice in
+/// memory: keep the clips short (a thousand 720p pictures take about 2.8 GB).
+#[test]
+fn listed_clips_are_bit_exact_with_the_software_decoder() {
+    let Some(list) = std::env::var_os("FILMCRAFT_MF_CLIPS") else {
+        eprintln!("SKIPPED: FILMCRAFT_MF_CLIPS is not set");
+        return;
+    };
+    for path in std::env::split_paths(&list) {
+        let s = read_stream(&path);
+        let name = path.display().to_string();
+        if let Some(Ok(info)) = NalStreamInfo::from_entry(&s.entry) {
+            eprintln!("{name}: reorder {}", info.reorder);
+        }
+        parity(&name, &s);
+    }
+}
+
 #[test]
 fn hidden_pictures_are_reported_and_the_rest_stay_bit_exact() {
     let ff = filmcraft_testkit::require_ffmpeg!();

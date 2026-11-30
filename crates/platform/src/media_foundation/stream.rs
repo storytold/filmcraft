@@ -137,7 +137,15 @@ impl Stream {
             Self::Nal(info) => {
                 let (_, _, w, h) = info.crop;
                 match info.codec {
-                    NalCodec::H264 => Spec { subtype: MFVideoFormat_H264, label: "H.264", missing: "", size: (w, h), format, attrs: Vec::new() },
+                    NalCodec::H264 => Spec {
+                        subtype: MFVideoFormat_H264,
+                        label: "H.264",
+                        missing: "",
+                        size: (w, h),
+                        format,
+                        attrs: Vec::new(),
+                        low_latency: info.reorder == 0,
+                    },
                     NalCodec::Hevc => Spec {
                         subtype: MFVideoFormat_HEVC,
                         label: "HEVC",
@@ -147,6 +155,7 @@ impl Stream {
                         // the HEVC decoder lists P010 output only when told the stream is Main 10
                         // (eAVEncH265VProfile_Main_420_8 = 1, eAVEncH265VProfile_Main_420_10 = 2)
                         attrs: vec![(MF_MT_MPEG2_PROFILE, Attr::U32(if format == SurfaceFormat::P010 { 2 } else { 1 }))],
+                        low_latency: info.reorder == 0,
                     },
                 }
             }
@@ -158,6 +167,7 @@ impl Stream {
                     size: info.size,
                     format,
                     attrs: Vec::new(),
+                    low_latency: false,
                 },
                 FrameCodec::Av1 => Spec {
                     subtype: MFVideoFormat_AV1,
@@ -166,6 +176,7 @@ impl Stream {
                     size: info.size,
                     format,
                     attrs: Vec::new(),
+                    low_latency: false,
                 },
             },
         }
