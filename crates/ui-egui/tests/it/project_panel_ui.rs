@@ -1034,7 +1034,9 @@ fn zoom_commit_and_cancel() {
         let (was, is) = (parse(&disk_before), parse(&now));
         let changed: Vec<String> = is.as_object().into_iter().flatten().filter(|(k, v)| was.get(k.as_str()) != Some(*v)).map(|(k, _)| k.clone()).collect();
         let size = d.app().session.prefs.project_panel.view.icon_size;
-        let focus = craft::ui::runtime::windows::WindowHost::of(&d.harness.ctx).access_tree_view(egui::ViewportId::ROOT).map(|t| format!("{:?}", t.key_of(t.focused_key())));
+        let focus = craft::ui::runtime::windows::WindowHost::of(&d.harness.ctx)
+            .access_tree_view(egui::ViewportId::ROOT)
+            .map(|t| format!("{:?}", t.key_of(t.focused_key())));
         eprintln!("DIAG project_bin_events_reach_their_commands: after {shown} written {written} changed keys {changed:?} icon size {size} focus {focus:?}");
     }
     d.frames(3);
