@@ -238,6 +238,20 @@ fn audio_track_mixer_keys_open_show_hide_and_toggle_meter_input_only() {
     assert!(d.app().ui.mixer_meter_input_only);
 }
 
+/// The Audio Track Mixer's menu button keeps production's key, `mixer.menu`: a click on it opens the menu, whose rows
+/// are keyed under it.
+#[test]
+fn the_mixer_menu_opens_by_productions_key() {
+    let mut d = Driver::new();
+    d.ok("ui.set", json!({"workspace": "Audio"}));
+    d.frames(2);
+    let rows = |d: &mut Driver| d.ok("ui.elements", json!({"prefix": "mixer.menu."})).as_array().map_or(0, Vec::len);
+    assert_eq!(rows(&mut d), 0, "the menu starts closed");
+    d.click("mixer.menu");
+    d.frames(2);
+    assert!(rows(&mut d) > 0, "mixer.menu opens the mixer's menu");
+}
+
 /// `mixer.meterInputOnly` refuses parameters that are not an object and leaves the option as it
 /// was; null parameters toggle it.
 #[test]

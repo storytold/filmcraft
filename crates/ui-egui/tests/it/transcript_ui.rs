@@ -38,18 +38,18 @@ fn transcript_tab_selects_and_extracts_words() {
         .collect();
     d.ok("engine.execute", json!({"command": "transcript.set", "params": {"item": a.item.0, "transcript": {"language": "en", "words": words}}}));
     d.frames(3);
-    let ids = d.ids("text.transcript.paragraph.0.word.");
+    let ids = d.ids("text.transcript.word.");
     assert_eq!(ids.len(), 4, "{ids:?}");
     d.snapshot("words");
 
-    d.ok("ui.click", json!({"id": "text.transcript.paragraph.0.word.1"}));
+    d.ok("ui.click", json!({"id": "text.transcript.word.1"}));
     d.frames(3);
     d.ok("ui.click", json!({"id": "text.transcript.extract"}));
     d.frames(3);
     let r = d.ok("engine.execute", json!({"command": "transcript.inspect", "params": {}}));
     let left: Vec<&str> = r["words"].as_array().unwrap().iter().filter_map(|w| w["text"].as_str()).collect();
     assert_eq!(left, ["Hello", "there", "friend."]);
-    assert_eq!(d.ids("text.transcript.paragraph.0.word.").len(), 3);
+    assert_eq!(d.ids("text.transcript.word.").len(), 3);
 }
 
 /// #2402: when speech-to-text is unavailable, Transcribe is disabled.
