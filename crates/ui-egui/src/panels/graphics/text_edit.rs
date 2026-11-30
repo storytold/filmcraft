@@ -17,11 +17,13 @@ fn prev_boundary(s: &str, i: usize) -> usize {
     s[..i].grapheme_indices(true).next_back().map_or(0, |(b, _)| b)
 }
 
-/// The end of the character (grapheme cluster) at `i`: where Right and Delete go.
+/// The end of the character (grapheme cluster) at `i`: where Right and Delete go. The clusters are
+/// those of the whole text, so a caret that Backspace left inside one (between two regional
+/// indicators of a flag) goes to the end of it.
 fn next_boundary(s: &str, i: usize) -> usize {
     use unicode_segmentation::UnicodeSegmentation;
     let i = i.min(s.len());
-    s[i..].graphemes(true).next().map_or(i, |g| i + g.len())
+    s.grapheme_indices(true).map(|(b, g)| b + g.len()).find(|&end| end > i).unwrap_or(i)
 }
 
 /// The start of the code point before `i`: what Backspace removes, so a mistyped Thai vowel or
@@ -728,5 +730,14 @@ mod thai_caret_tests {
         assert_eq!(prev_code_point(t, t.len()), "กี่ปี น้".len(), "Backspace takes only ำ");
         // Latin steps one letter, as before.
         assert_eq!((next_boundary("ab", 0), prev_boundary("ab", 2)), (1, 1));
+    }
+
+    /// After Backspace takes the second flag letter the caret sits between `A` and `C`, which now
+    /// pair up: Right and Delete go to the end of the pair, as the whole text segments.
+    #[test]
+    fn next_boundary_uses_the_whole_text() {
+        let t = "\u{1F1E6}\u{1F1E8}\u{1F1E9}";
+        assert_eq!(next_boundary(t, "\u{1F1E6}".len()), "\u{1F1E6}\u{1F1E8}".len());
+        assert_eq!(next_boundary(t, 0), "\u{1F1E6}\u{1F1E8}".len());
     }
 }
