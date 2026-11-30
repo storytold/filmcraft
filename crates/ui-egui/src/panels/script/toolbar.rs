@@ -155,8 +155,7 @@ fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                     state.thumbnail_width = Some(width.round() as f32);
                 }
             });
-            for (key, label, range, left) in
-                [("leftMargin", tl!("Left margin"), 54.0..=600.0, true), ("wrapMargin", tl!("Wrap margin"), 180.0..=1600.0, false)]
+            for (key, label, range, left) in [("leftMargin", tl!("Left margin"), 54.0..=600.0, true), ("wrapMargin", tl!("Wrap margin"), 180.0..=1600.0, false)]
             {
                 let stored = if left { state.text_inset } else { state.text_column_width };
                 let mut value = stored.map(f64::from);
@@ -325,11 +324,8 @@ fn search_row(app: &mut FilmcraftApp, ui: &mut egui::Ui, doc: Option<&Arc<Script
                     app.ui.script.scroll_to_line = Some(line.id.0);
                 }
             }
-            let status = if count == 0 {
-                tl!("No matches").to_owned()
-            } else {
-                tlf!("{current} of {count}", current = app.ui.script.search_result_index + 1, count)
-            };
+            let status =
+                if count == 0 { tl!("No matches").to_owned() } else { tlf!("{current} of {count}", current = app.ui.script.search_result_index + 1, count) };
             Text::new(status).automation_key("script.search.count").show(ui);
         }
     }
@@ -338,7 +334,8 @@ fn search_row(app: &mut FilmcraftApp, ui: &mut egui::Ui, doc: Option<&Arc<Script
         let entries: Vec<Entry<usize>> =
             matches.iter().enumerate().map(|(at, entry)| Entry::new(at, entry.label.clone()).key(format!("{}.{}", entry.item.0, entry.take))).collect();
         let name = tlf!("Choose linked take ({count})", count = matches.len());
-        let picked = Select::new(name.clone(), Bind::given(usize::MAX), &entries).placeholder(name).automation_key("script.findSource").show(ui).value().copied();
+        let picked =
+            Select::new(name.clone(), Bind::given(usize::MAX), &entries).placeholder(name).automation_key("script.findSource").show(ui).value().copied();
         if let Some(entry) = picked.and_then(|at| matches.get(at)) {
             select_source_match(&mut app.ui.script, entry);
             app.ui.script.find_source = None;

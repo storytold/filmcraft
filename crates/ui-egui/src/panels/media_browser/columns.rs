@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 
 use craft::behavior::{ColumnKey, ColumnWidth, DisplayOrder, ItemSource};
-use craft::ui::contract::{Bind, CollectionEvent, ColumnSpec, Props as _, SelectMode, ShowCollection as _, ToggleColumn};
+use craft::ui::contract::{Bind, CollectionEvent, ColumnSpec, SelectMode, ShowCollection as _, ToggleColumn};
 use craft::ui::dialog::{DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 use craft::ui::list::{ListRow, RowEvent, ToggleCell, ToggleState};
 use craft::ui::patterns::form_dialogs::FormDialog;
@@ -141,9 +141,9 @@ pub(crate) fn open(app: &mut FilmcraftApp, ctx: &egui::Context) {
 /// Apply an accepted column selection.
 pub(crate) fn pump(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let columns = dialogs::host(ctx).with(|host| host.take::<EditColumnsDialog>().and_then(DialogResult::ok));
-    if let Some(columns) = columns {
-        if let Err(error) = app.session.execute("mediaBrowser.settings", json!({"columns": columns})) {
-            app.ui.status = error.to_string();
-        }
+    if let Some(columns) = columns
+        && let Err(error) = app.session.execute("mediaBrowser.settings", json!({"columns": columns}))
+    {
+        app.ui.status = error.to_string();
     }
 }

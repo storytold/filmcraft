@@ -35,11 +35,6 @@ pub(super) fn current_layer_text(session: &Session, clip: u64, layer: usize) -> 
     effect.params.get("text")?.text_ref_at(it.source_time_at(t))
 }
 
-/// Stable uid of the enabled layer, or zero when it has no uid.
-pub(super) fn current_layer_uid(session: &Session, clip: u64, layer: usize) -> Option<u64> {
-    current_layer_effect(session, clip, layer).map(|effect| effect.layer.as_ref().map_or(0, |x| x.uid))
-}
-
 /// Identity excluding editable text and animated values, for layers without a uid.
 pub(super) fn layer_fingerprint(effect: &EffectInstance) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;

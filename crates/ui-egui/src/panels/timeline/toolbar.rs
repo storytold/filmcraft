@@ -68,7 +68,7 @@ pub(crate) fn settings(app: &mut FilmcraftApp, ui: &mut Ui, opener: &Response) {
     let sizes = TrackSizes::of(&Env::of(ui).tokens);
     // `opened_by` hangs the popover from the button but never opens it: the button's click toggles the open flag the
     // popover is bound to, and an outside press, Escape or a track-height action write it false.
-    let open_id = egui::Id::new("timeline.settings.open");
+    let open_id = egui::Id::unique("timeline.settings.open");
     let mut open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
     if opener.clicked() {
         open = !open;

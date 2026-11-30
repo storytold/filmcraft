@@ -231,10 +231,7 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
         }
         // PLAN: project-w4 routes `viewList`, `viewIcon`, `toggleView` and `hoverScrub` in `project::route`: the
         // fallback of this file for them goes with `project_panel`.
-        _ if id.starts_with("projectPanel.") => match crate::panels::project::route(app, ctx, &id["projectPanel.".len()..], params) {
-            Some(r) => r,
-            None => return None,
-        },
+        _ if id.starts_with("projectPanel.") => crate::panels::project::route(app, ctx, &id["projectPanel.".len()..], params)?,
         _ if id.starts_with("textPanel.") => text_panel(app, &id["textPanel.".len()..]),
         _ => return None,
     };

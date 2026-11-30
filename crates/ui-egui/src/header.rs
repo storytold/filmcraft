@@ -130,8 +130,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
             };
             let tip = format!("{}: {mode}", tl!("Appearance Mode"));
             let appearance = IconButton::new(IconId::new(icon)).label(tip.clone()).tooltip(tip).automation_key("header.appearance").show(ui);
-            let _ = craft::ui::menu::Menu::context(tl!("Appearance Mode"), &appearance)
-                .show(ui, |ui, _| crate::panels::settings::appearance_context_menu(app, ui));
+            let _ =
+                craft::ui::menu::Menu::context(tl!("Appearance Mode"), &appearance).show(ui, |ui, _| crate::panels::settings::appearance_context_menu(app, ui));
             if clicked(&appearance) {
                 crate::panels::settings::cycle_appearance(app, &ctx);
             }

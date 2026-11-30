@@ -137,10 +137,10 @@ fn finish(app: &mut FilmcraftApp, ctx: &egui::Context, after: After) {
             }
         }
         After::Quit => {
-            if app.session.is_dirty() {
-                if let Err(e) = app.session.execute("file.closeProject", json!({"force": true})) {
-                    app.ui.status = e.to_string();
-                }
+            if app.session.is_dirty()
+                && let Err(e) = app.session.execute("file.closeProject", json!({"force": true}))
+            {
+                app.ui.status = e.to_string();
             }
             app.quit_confirmed = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -233,10 +233,10 @@ pub(crate) fn pump(app: &mut FilmcraftApp, ctx: &egui::Context) {
             Err(e) => retry(app, ctx, prompt, Some(e.to_string())),
         },
         GuardStep::Discard(_) => {
-            if prompt.after == After::Revert {
-                if let Err(e) = app.session.execute("file.revert", json!({})) {
-                    app.ui.status = e.to_string();
-                }
+            if prompt.after == After::Revert
+                && let Err(e) = app.session.execute("file.revert", json!({}))
+            {
+                app.ui.status = e.to_string();
             }
             prompt.guard.discarded();
             finish(app, ctx, prompt.after);

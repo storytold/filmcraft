@@ -153,10 +153,10 @@ pub fn quick_export(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui::Re
         app.ui.export.quick_path =
             if name.contains(['/', '\\']) { name } else { std::path::Path::new(&folder).join(name.trim()).to_string_lossy().to_string() };
     }
-    if let Some(name) = chosen {
-        if preset_key(&name) != preset_key(&app.ui.export.quick_preset) {
-            app.ui.export.quick_preset = name;
-        }
+    if let Some(name) = chosen
+        && preset_key(&name) != preset_key(&app.ui.export.quick_preset)
+    {
+        app.ui.export.quick_preset = name;
     }
     if browse && !busy {
         let path = std::path::Path::new(&app.ui.export.quick_path);

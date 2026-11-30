@@ -6,7 +6,7 @@ use std::{cell::RefCell, rc::Rc};
 
 use craft::color_ui::ui::{ColorPicker, ColorPickerLayout, ColorPickerOutput, PanelSession, PickedColor, SystemPanel};
 use craft::theme::{Rgba, Srgba};
-use craft::ui::contract::{Bind, Props as _};
+use craft::ui::contract::Bind;
 use craft::ui::runtime::windows::WindowHost;
 use filmcraft_project::HexColor;
 

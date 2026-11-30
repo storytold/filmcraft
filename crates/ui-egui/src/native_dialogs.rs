@@ -241,15 +241,4 @@ impl FilmcraftApp {
     pub fn pick_ui_file_dialog(&mut self, dialog: FileDialog, then: impl FnOnce(&mut FilmcraftApp, Vec<String>) + Send + 'static) {
         self.pick_ui(dialog.request(), move |app, picked| then(app, path_strings(&picked)));
     }
-
-    /// The file an app-side replace prompt asks about: never one, since the host's file service
-    /// asks before a save replaces a file (`ReplaceGuard`).
-    pub fn overwrite_prompt_path(&self) -> Option<&str> {
-        None
-    }
-
-    /// Answers the app-side replace prompt, which never shows (see [`Self::overwrite_prompt_path`]).
-    pub(crate) fn answer_overwrite(&mut self, replace: bool) {
-        let _ = replace;
-    }
 }

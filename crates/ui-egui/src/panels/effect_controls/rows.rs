@@ -3,11 +3,12 @@
 use craft::timeline::ui::RowEvent;
 use craft::timeline::ui::{NavigatorState, PropertyRowInfo, PropertyRowsOutput, RowKey, RowKind};
 use craft::ui::contract::CollectionEvent;
-use filmcraft_project::{ClipId, EffectInstance, ParamDef, ParamValue, TrackItem, TrackKind};
+use filmcraft_project::{ClipId, ParamValue, TrackItem, TrackKind};
 use filmcraft_time::Tick;
 use serde_json::json;
 use std::hash::{Hash, Hasher};
 
+use super::ParamAt;
 use super::keys::LaneKeys;
 use crate::FilmcraftApp;
 
@@ -85,7 +86,7 @@ pub(crate) fn effect_rows(app: &mut FilmcraftApp, b: &mut RowsBuild, clip: ClipI
             b.lanes.push(LaneKeys::default());
         }
         for pd in &def.params {
-            param_row(app, b, clip, it, idx, e, None, pd, mt);
+            param_row(app, b, ParamAt { clip, it, idx, e, mask: None, pd }, mt);
         }
         if crate::panels::masks::maskable(e) {
             crate::panels::masks::mask_rows(app, b, clip, it, idx, e, mt);
@@ -93,18 +94,9 @@ pub(crate) fn effect_rows(app: &mut FilmcraftApp, b: &mut RowsBuild, clip: ClipI
     }
 }
 
-/// Adds the row of parameter `pd` of effect `idx` (`e`, or its mask `mask`) to `b`.
-pub(crate) fn param_row(
-    app: &mut FilmcraftApp,
-    b: &mut RowsBuild,
-    clip: ClipId,
-    it: &TrackItem,
-    idx: usize,
-    e: &EffectInstance,
-    mask: Option<usize>,
-    pd: &ParamDef,
-    mt: Tick,
-) {
+/// Adds the row of parameter `at` to `b`.
+pub(crate) fn param_row(app: &mut FilmcraftApp, b: &mut RowsBuild, at: ParamAt<'_>, mt: Tick) {
+    let ParamAt { clip, it, idx, e, mask, pd } = at;
     let param = match mask {
         Some(m) => e.masks.get(m).and_then(|m| m.param(pd.id)),
         None => e.params.get(pd.id),
@@ -175,10 +167,8 @@ pub(crate) fn effect_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipI
         Menu::context(tl!("Mask"), &out.items.response).show(ui, |ui, _| {
             remove = MenuItem::new(tl!("Delete Mask")).show(ui).ran;
         });
-        if remove {
-            if let Err(err) = app.session.execute("masks.remove", json!({"clip": clip.0, "effect": effect, "mask": mask})) {
-                app.ui.status = err.to_string();
-            }
+        if remove && let Err(err) = app.session.execute("masks.remove", json!({"clip": clip.0, "effect": effect, "mask": mask})) {
+            app.ui.status = err.to_string();
         }
         return;
     }
@@ -196,10 +186,8 @@ pub(crate) fn effect_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipI
     if save {
         crate::panels::presets::open_save(app, ui.ctx(), clip.0, vec![*idx], def.name);
     }
-    if clear {
-        if let Err(err) = app.session.execute("effects.remove", json!({"clip": clip.0, "index": idx})) {
-            app.ui.status = err.to_string();
-        }
+    if clear && let Err(err) = app.session.execute("effects.remove", json!({"clip": clip.0, "index": idx})) {
+        app.ui.status = err.to_string();
     }
 }
 
@@ -279,10 +267,10 @@ pub(crate) fn handle_events(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: Cli
             }
             _ => None,
         };
-        if let Some((name, args)) = command {
-            if let Err(err) = app.session.execute(name, args) {
-                app.ui.status = err.to_string();
-            }
+        if let Some((name, args)) = command
+            && let Err(err) = app.session.execute(name, args)
+        {
+            app.ui.status = err.to_string();
         }
     }
 }

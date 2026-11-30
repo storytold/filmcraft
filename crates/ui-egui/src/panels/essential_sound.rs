@@ -88,17 +88,23 @@ fn switch(ui: &mut egui::Ui, actions: &Actions, label: &str, key: &str, value: b
     edits(actions, key, out.events, 1.0);
 }
 
-fn slider(
-    ui: &mut egui::Ui,
-    actions: &Actions,
-    label: &str,
-    key: &str,
-    value: f64,
+/// How a slider shows its value: the range it shows, the factor that turns a shown value into the stored one, and the
+/// unit.
+struct Shown {
     range: std::ops::RangeInclusive<f64>,
-    enabled: bool,
     scale: f64,
     unit: Option<Unit>,
-) {
+}
+
+impl Shown {
+    /// The stored value as it is, with no unit.
+    fn plain(range: std::ops::RangeInclusive<f64>) -> Self {
+        Self { range, scale: 1.0, unit: None }
+    }
+}
+
+fn slider(ui: &mut egui::Ui, actions: &Actions, label: &str, key: &str, value: f64, shown: Shown, enabled: bool) {
+    let Shown { range, scale, unit } = shown;
     let mut field = SliderField::new(label.to_string(), Bind::given(value), range).step(0.1).enabled(enabled).automation_key(format!("essentialSound.{key}"));
     match unit {
         Some(Unit::Kind(kind)) => field = field.unit_kind(kind),
@@ -111,7 +117,7 @@ fn slider(
 
 fn slot(ui: &mut egui::Ui, actions: &Actions, label: &str, key: &str, value: Slot, enabled: bool) {
     switch(ui, actions, label, &format!("{key}.on"), value.on, enabled);
-    slider(ui, actions, "", &format!("{key}.amount"), value.amount, 0.0..=10.0, enabled && value.on, 1.0, None);
+    slider(ui, actions, "", &format!("{key}.amount"), value.amount, Shown::plain(0.0..=10.0), enabled && value.on);
 }
 
 fn pick(ui: &mut egui::Ui, actions: &Actions, key: &str, value: &str, names: &[&str], enabled: bool) {
@@ -137,8 +143,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let tab = usize::from(app.ui.essential_sound_tab != "Browse");
     let mut next_tab = tab;
     let actions = Actions::default();
-    let collapsed = RefCell::new(app.ui.collapsed_fx.clone());
-    let expanded = RefCell::new(app.ui.expanded_fx.clone());
+    let disclosure = Disclosure { collapsed: RefCell::new(app.ui.collapsed_fx.clone()), expanded: RefCell::new(app.ui.expanded_fx.clone()) };
     let footer_state = typed.clone();
     let mut preset_state = std::mem::take(&mut app.ui.essential_sound_presets);
     Panel::new(tl!("Essential Sound"))
@@ -169,7 +174,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                 let title = if items.len() > 1 { tl!("Multiple Clips Selected").to_string() } else { items[0].name.clone() };
                 TitleRow::new(title).show(ui);
                 if same_type && let Some(st) = &typed {
-                    typed_body(ui, &actions, st, &items, &presets, &mut preset_state, &collapsed, &expanded);
+                    typed_body(ui, &actions, st, &items, &presets, &mut preset_state, &disclosure);
                 } else {
                     Text::new(tl!("Assign an audio type to the selection:")).shade(Shade::Muted).show(ui);
                     for kind in AudioType::ALL {
@@ -187,8 +192,8 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         });
     app.ui.essential_sound_presets = preset_state;
     app.ui.essential_sound_tab = if next_tab == 0 { "Browse" } else { "Edit" }.to_string();
-    app.ui.collapsed_fx = collapsed.into_inner();
-    app.ui.expanded_fx = expanded.into_inner();
+    app.ui.collapsed_fx = disclosure.collapsed.into_inner();
+    app.ui.expanded_fx = disclosure.expanded.into_inner();
     for action in actions.into_inner() {
         let result = match action {
             Action::Command(name, mut params) => {
@@ -249,6 +254,13 @@ fn preset_row(ui: &mut egui::Ui, actions: &Actions, state: &mut PresetState<Stri
     }
 }
 
+/// The sections whose open state differs from their default: collapsed ones that open by default, and expanded ones
+/// that start closed.
+struct Disclosure {
+    collapsed: RefCell<Vec<String>>,
+    expanded: RefCell<Vec<String>>,
+}
+
 fn typed_body(
     ui: &mut egui::Ui,
     actions: &Actions,
@@ -256,9 +268,9 @@ fn typed_body(
     items: &[TrackItem],
     presets: &[es::Preset],
     state: &mut PresetState<String>,
-    collapsed: &RefCell<Vec<String>>,
-    expanded: &RefCell<Vec<String>>,
+    disclosure: &Disclosure,
 ) {
+    let Disclosure { collapsed, expanded } = disclosure;
     TitleRow::new(crate::i18n::t(st.kind.label()).to_string()).icon(icon(st.kind).into()).show(ui);
     if Button::new(tl!("Clear Audio Type")).automation_key("essentialSound.clearType").show(ui).clicked() {
         command(actions, "essentialSound.clearType", json!({}));
@@ -300,17 +312,25 @@ fn typed_body(
                     switch(ui, actions, tl!("EQ"), "clarity.eq.on", st.clarity.eq.on, on);
                     let names: Vec<_> = es::EQ_PRESETS.iter().map(|p| p.name).collect();
                     pick(ui, actions, "clarity.eqPreset", &st.clarity.eq_preset, &names, on && st.clarity.eq.on);
-                    slider(ui, actions, tl!("Amount"), "clarity.eq.amount", st.clarity.eq.amount, 0.0..=10.0, on && st.clarity.eq.on, 1.0, None);
+                    slider(ui, actions, tl!("Amount"), "clarity.eq.amount", st.clarity.eq.amount, Shown::plain(0.0..=10.0), on && st.clarity.eq.on);
                     switch(ui, actions, tl!("Enhance Speech"), "clarity.enhance.on", st.clarity.enhance.on, on);
                     let entries = [Entry::new(0, tl!("Low Tone")), Entry::new(1, tl!("High Tone"))];
                     choice(ui, actions, "clarity.enhanceTone", st.clarity.enhance_tone, &entries, on && st.clarity.enhance.on);
-                    slider(ui, actions, tl!("Mix"), "clarity.enhance.amount", st.clarity.enhance.amount, 0.0..=10.0, on && st.clarity.enhance.on, 1.0, None);
+                    slider(ui, actions, tl!("Mix"), "clarity.enhance.amount", st.clarity.enhance.amount, Shown::plain(0.0..=10.0), on && st.clarity.enhance.on);
                 }
                 Section::Creative => {
                     switch(ui, actions, tl!("Reverb"), "creative.reverb.on", st.creative.reverb.on, on);
                     let names: Vec<_> = es::REVERB_PRESETS.iter().map(|p| p.name).collect();
                     pick(ui, actions, "creative.reverbPreset", &st.creative.reverb_preset, &names, on && st.creative.reverb.on);
-                    slider(ui, actions, tl!("Amount"), "creative.reverb.amount", st.creative.reverb.amount, 0.0..=10.0, on && st.creative.reverb.on, 1.0, None);
+                    slider(
+                        ui,
+                        actions,
+                        tl!("Amount"),
+                        "creative.reverb.amount",
+                        st.creative.reverb.amount,
+                        Shown::plain(0.0..=10.0),
+                        on && st.creative.reverb.on,
+                    );
                     if st.kind == AudioType::Ambience {
                         slot(ui, actions, tl!("Stereo Width"), "creative.width", st.creative.width, on);
                     }
@@ -321,7 +341,7 @@ fn typed_body(
                         .shade(Shade::Muted)
                         .show(ui);
                 }
-                Section::Pan => slider(ui, actions, tl!("Pan"), "pan.value", st.pan.value, -100.0..=100.0, on, 1.0, None),
+                Section::Pan => slider(ui, actions, tl!("Pan"), "pan.value", st.pan.value, Shown::plain(-100.0..=100.0), on),
             }
         });
         if open != was_open {
@@ -380,9 +400,11 @@ fn ducking(ui: &mut egui::Ui, actions: &Actions, st: &EssentialSound, enabled: b
             .show(ui);
         edits(actions, "ducking.againstUntyped", out.events, 1.0);
     });
-    slider(ui, actions, tl!("Sensitivity"), "ducking.sensitivity", st.ducking.sensitivity, 0.0..=10.0, enabled, 1.0, None);
-    slider(ui, actions, tl!("Reduce By"), "ducking.reduceDb", st.ducking.reduce_db, -40.0..=0.0, enabled, 1.0, Some(Unit::Kind(UnitKind::Decibels)));
-    slider(ui, actions, tl!("Fades"), "ducking.fadeS", st.ducking.fade_s * 1000.0, 0.0..=5000.0, enabled, 0.001, Some(Unit::Text("ms")));
+    slider(ui, actions, tl!("Sensitivity"), "ducking.sensitivity", st.ducking.sensitivity, Shown::plain(0.0..=10.0), enabled);
+    let decibels = Shown { range: -40.0..=0.0, scale: 1.0, unit: Some(Unit::Kind(UnitKind::Decibels)) };
+    slider(ui, actions, tl!("Reduce By"), "ducking.reduceDb", st.ducking.reduce_db, decibels, enabled);
+    let milliseconds = Shown { range: 0.0..=5000.0, scale: 0.001, unit: Some(Unit::Text("ms")) };
+    slider(ui, actions, tl!("Fades"), "ducking.fadeS", st.ducking.fade_s * 1000.0, milliseconds, enabled);
     if Button::new(tl!("Generate Keyframes")).enabled(enabled).automation_key("essentialSound.generateDucking").show(ui).clicked() {
         command(actions, "essentialSound.generateDucking", json!({}));
     }

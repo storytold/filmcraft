@@ -297,8 +297,8 @@ fn toolbar(app: &mut FilmcraftApp, ui: &mut egui::Ui, ctx: &egui::Context, dir: 
             let button =
                 IconButton::new(IconId::new(icon)).label(tip).size(ControlSize::Sm).enabled(enabled).automation_key(format!("mediaBrowser.{id}")).show(ui);
             if button.clicks > 0 {
-                exec(app, &ctx, "mediaBrowser.navigate", json!({(id): true}));
-                refresh(&ctx);
+                exec(app, ctx, "mediaBrowser.navigate", json!({(id): true}));
+                refresh(ctx);
             }
         }
         let path = TextField::new(tl!("Path"), Bind::given(dir.clone()).policy(EditPolicy::OnCommit))
@@ -306,8 +306,8 @@ fn toolbar(app: &mut FilmcraftApp, ui: &mut egui::Ui, ctx: &egui::Context, dir: 
             .automation_key("mediaBrowser.path")
             .show(ui);
         if let Some(path) = path.events.committed().filter(|path| **path != dir) {
-            exec(app, &ctx, "mediaBrowser.navigate", json!({"path": path}));
-            refresh(&ctx);
+            exec(app, ctx, "mediaBrowser.navigate", json!({"path": path}));
+            refresh(ctx);
         }
         let label =
             mb::FILE_TYPES.iter().find(|f| f.0 == prefs.file_types).map(|f| crate::i18n::t(f.1).to_owned()).unwrap_or_else(|| format!(".{}", prefs.file_types));
@@ -329,7 +329,7 @@ fn toolbar(app: &mut FilmcraftApp, ui: &mut egui::Ui, ctx: &egui::Context, dir: 
         rows.push(MenuRow::Submenu(tl!("File Extension").into(), extensions));
         let picked = Menu::new(tl!("File Types Displayed")).opened_by(&opener.response, Trigger::Click).show(ui, |ui, _| menu_rows(ui, &rows));
         if let Some(kind) = picked.inner.flatten() {
-            exec(app, &ctx, "mediaBrowser.settings", json!({"fileTypes": kind}));
+            exec(app, ctx, "mediaBrowser.settings", json!({"fileTypes": kind}));
         }
         let views = [
             MenuEntry::new("list".to_owned(), tl!("List View")).icon(IconId::new("list")).full_key("mediaBrowser.view.list"),
@@ -337,14 +337,14 @@ fn toolbar(app: &mut FilmcraftApp, ui: &mut egui::Ui, ctx: &egui::Context, dir: 
         ];
         let view = Segmented::new(tl!("View"), Bind::given(prefs.view.clone()), &views).show(ui);
         if let Some(view) = view.value() {
-            exec(app, &ctx, "mediaBrowser.settings", json!({"view": view}));
+            exec(app, ctx, "mediaBrowser.settings", json!({"view": view}));
         }
     });
     Row::new().fill_width().wrap(true).show(ui, |ui, _| {
         let mut ingest = app.session.project.settings.ingest.enabled;
         let edit = Checkbox::new(Bind::bound(&mut ingest)).label(tl!("Ingest")).automation_key("mediaBrowser.ingest").show(ui);
         if edit.value().is_some() {
-            exec(app, &ctx, "project.ingestSettings", json!({"enabled": ingest}));
+            exec(app, ctx, "project.ingestSettings", json!({"enabled": ingest}));
         }
         let settings = IconButton::new(IconId::new("settings"))
             .label(tl!("Open Ingest Settings"))
@@ -352,13 +352,13 @@ fn toolbar(app: &mut FilmcraftApp, ui: &mut egui::Ui, ctx: &egui::Context, dir: 
             .automation_key("mediaBrowser.ingestSettings")
             .show(ui);
         if settings.clicks > 0 {
-            exec(app, &ctx, "project.ingestSettings", json!({}));
+            exec(app, ctx, "project.ingestSettings", json!({}));
         }
         let mut sequence = prefs.import_as_image_sequence;
         let edit =
             Checkbox::new(Bind::bound(&mut sequence)).label(tl!("Import as Image Sequence")).automation_key("mediaBrowser.importAsImageSequence").show(ui);
         if edit.value().is_some() {
-            exec(app, &ctx, "mediaBrowser.settings", json!({"importAsImageSequence": sequence}));
+            exec(app, ctx, "mediaBrowser.settings", json!({"importAsImageSequence": sequence}));
         }
     });
 }

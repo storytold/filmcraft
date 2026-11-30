@@ -3,11 +3,11 @@
 use craft::timeline::ui::{Cell, DragEvent, GraphCurve, GraphEditor, GraphKey, GraphLayout, GraphMode, HandleSide, KeyframeId};
 use craft::ui::contract::{Bind, Props as _, Show as _};
 use craft::ui::display::Text;
-use filmcraft_project::{ClipId, EffectInstance, Interpolation, ParamDef, ParamKind, ParamValue, TrackItem};
+use filmcraft_project::{ClipId, Interpolation, ParamDef, ParamKind, ParamValue};
 use filmcraft_time::{TICKS_PER_SECOND, Tick};
 use serde_json::{Value, json};
 
-use super::{keys, rows, timeline_time_of};
+use super::{ParamAt, keys, rows, timeline_time_of};
 use crate::{FilmcraftApp, state::KeyframeRef};
 
 fn components(value: &ParamValue) -> Vec<f64> {
@@ -30,18 +30,8 @@ fn setter(clip: ClipId, idx: usize, pd: &ParamDef, mask: Option<usize>, time: Ti
 }
 
 /// Fills one detail cell with the parameter's inline graph or its range labels.
-pub(crate) fn show(
-    app: &mut FilmcraftApp,
-    ui: &mut egui::Ui,
-    cell: Cell,
-    clip: ClipId,
-    it: &TrackItem,
-    idx: usize,
-    e: &EffectInstance,
-    mask: Option<usize>,
-    pd: &ParamDef,
-    speed: bool,
-) {
+pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: ParamAt<'_>, speed: bool) {
+    let ParamAt { clip, it, idx, e, mask, pd } = at;
     let param = match mask {
         Some(m) => e.masks.get(m).and_then(|m| m.param(pd.id)),
         None => e.params.get(pd.id),

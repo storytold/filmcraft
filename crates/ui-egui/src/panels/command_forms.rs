@@ -1,7 +1,7 @@
 //! The one held-OK loop of every hosted form dialog.
 
 use craft::ui::dialog::{DialogResult, PromptChoice, StackDialog, StandardPrompt};
-use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, ParamResult};
+use craft::ui::patterns::form_dialogs::{HostedParamDialog, ParamResult};
 use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
@@ -16,7 +16,7 @@ pub(crate) enum Accepted {
     /// Enable OK again and show the message until a value changes; the form stays open.
     Refused(String),
     /// Ask a confirmation before closing.
-    Confirm(StandardPrompt),
+    Confirm(Box<StandardPrompt>),
 }
 
 /// What a form's owner answers to an action button.
@@ -119,10 +119,11 @@ pub(crate) fn pump(app: &mut FilmcraftApp, ctx: &egui::Context) {
                         (request, current)
                     });
                 }
-                if !action_close && entry.confirmation.is_none() {
-                    if let Some(result) = form.take_ok() {
-                        filed = Some(result);
-                    }
+                if !action_close
+                    && entry.confirmation.is_none()
+                    && let Some(result) = form.take_ok()
+                {
+                    filed = Some(result);
                 }
             }
         });
@@ -183,21 +184,20 @@ pub(crate) fn pump(app: &mut FilmcraftApp, ctx: &egui::Context) {
                 });
             }
         }
-        if let Some((prompt, _)) = &entry.confirmation {
-            if let Some(answer) = dialogs.with(|host| host.take_by_id::<StandardPrompt>(*prompt)) {
-                if let Some((_, result)) = entry.confirmation.take() {
-                    let choice = match answer {
-                        DialogResult::Ok(answer) => answer.choice,
-                        _ => PromptChoice::Cancel,
-                    };
-                    accepted = Some((entry.owner.confirmed(app, ctx, &result, choice), result));
-                }
-            }
+        if let Some((prompt, _)) = &entry.confirmation
+            && let Some(answer) = dialogs.with(|host| host.take_by_id::<StandardPrompt>(*prompt))
+            && let Some((_, result)) = entry.confirmation.take()
+        {
+            let choice = match answer {
+                DialogResult::Ok(answer) => answer.choice,
+                _ => PromptChoice::Cancel,
+            };
+            accepted = Some((entry.owner.confirmed(app, ctx, &result, choice), result));
         }
         if let Some((answer, result)) = accepted {
             match answer {
                 Accepted::Confirm(prompt) => {
-                    let id = dialogs.with(|host| host.open_child(prompt.instance(entry.id), entry.id));
+                    let id = dialogs.with(|host| host.open_child((*prompt).instance(entry.id), entry.id));
                     entry.confirmation = Some((id, result));
                 }
                 other => dialogs.with(|host| {
@@ -317,7 +317,7 @@ pub(crate) fn colors(app: &mut FilmcraftApp, ctx: &egui::Context) {
     });
     while let Some((parent, request)) = dialogs.with(|host| host.take_color_request()) {
         app.forms.serial = app.forms.serial.wrapping_add(1);
-        let id = egui::Id::new(("formColor", app.forms.serial));
+        let id = egui::Id::unique(("formColor", app.forms.serial));
         let color = request.color.unwrap_or(craft::theme::Srgba::BLACK);
         let editor = ColorEditor {
             id,
@@ -336,7 +336,7 @@ pub(crate) fn colors(app: &mut FilmcraftApp, ctx: &egui::Context) {
 mod tests {
     use super::*;
     use craft::ui::contract::Bind;
-    use craft::ui::patterns::form_dialogs::{Param, ParamDialog};
+    use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog};
     use craft::ui::testing::Fixture;
     use std::cell::RefCell;
     use std::rc::Rc;
@@ -359,7 +359,7 @@ mod tests {
             match self.answer {
                 0 => Accepted::KeepOpen("waiting".into()),
                 1 => Accepted::Refused("invalid".into()),
-                2 => Accepted::Confirm(StandardPrompt::custom("Continue?").button(PromptChoice::Proceed, "Continue")),
+                2 => Accepted::Confirm(Box::new(StandardPrompt::custom("Continue?").button(PromptChoice::Proceed, "Continue"))),
                 _ => Accepted::Close,
             }
         }

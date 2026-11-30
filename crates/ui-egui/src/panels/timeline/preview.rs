@@ -37,11 +37,10 @@ struct ClipGesture {
     new_tracks: Vec<(ClipId, TrackKind, Tick, Tick)>,
 }
 
-/// What a running value-line drag shows.
+/// What a running value-line drag shows: its tip. The drag runs its command live, so the line
+/// itself needs no preview (q746).
 #[derive(Clone)]
 struct LineGesture {
-    owner: LineOwner,
-    edit: ValueLineEdit,
     tip: Option<String>,
 }
 
@@ -64,11 +63,6 @@ pub(super) fn shift_track(seq: &Sequence, tid: TrackId, delta: i32) -> Option<Tr
 /// The app's id of a framework clip id: both wrap the same number.
 fn app_clip(c: FwClip) -> ClipId {
     ClipId(c.0)
-}
-
-/// The framework's id of an app clip id.
-fn fw_clip(c: ClipId) -> FwClip {
-    FwClip(c.0)
 }
 
 fn engine_edge(edge: ClipEdge) -> filmcraft_edit::Edge {
@@ -111,11 +105,6 @@ impl Preview {
     /// The text `next` stored as the tip of the running gesture.
     pub(crate) fn tip(&self) -> Option<String> {
         self.clip.tip.clone().or_else(|| self.line.as_ref().and_then(|l| l.tip.clone()))
-    }
-
-    /// The running value-line edit of `clip`'s line.
-    pub(crate) fn lines(&self, clip: ClipId) -> Option<&ValueLineEdit> {
-        self.line.as_ref().filter(|l| l.owner == LineOwner::Clip(fw_clip(clip))).map(|l| &l.edit)
     }
 
     /// The previewed clip `clip`.
@@ -167,7 +156,7 @@ impl LineGesture {
             let db = format!("{:+.1}", FADER_SCALE.value_at(&FADER_RANGE, f64::from(p)));
             tlf!("{db} dB", db)
         });
-        LineGesture { owner, edit: edit.clone(), tip }
+        LineGesture { tip }
     }
 }
 
@@ -329,6 +318,11 @@ mod tests {
     use filmcraft_time::TICKS_PER_SECOND;
 
     use super::*;
+
+    /// The framework's id of an app clip id.
+    fn fw_clip(c: ClipId) -> FwClip {
+        FwClip(c.0)
+    }
 
     fn demo() -> (FilmcraftApp, Sequence) {
         let mut s = filmcraft_engine::Session::default();

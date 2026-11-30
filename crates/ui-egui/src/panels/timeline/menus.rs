@@ -3,7 +3,7 @@ use craft::menu::{Item, Node};
 use craft::timeline::ui::{ContextTarget, LineOwner, TimelineEdit};
 use craft::timeline::{ClipEdge, TrimKind};
 use craft::ui::contract::overlay::Anchor;
-use craft::ui::contract::{Bind, Props as _, ShowContainer as _, Trigger};
+use craft::ui::contract::{Bind, ShowContainer as _, Trigger};
 use craft::ui::menu::Menu;
 
 use super::FilmcraftApp;
@@ -124,10 +124,10 @@ fn context_target(app: &mut FilmcraftApp, track: Option<TrackId>, target: Option
 
 /// A right click on a clip's body selects an unselected clip first, then opens the clip menu.
 fn clip_target(app: &mut FilmcraftApp, clip: ClipId) -> MenuTarget {
-    if !app.session.state.selection.contains(&clip) {
-        if let Err(e) = app.session.execute("timeline.select", json!({"clips": [clip.0]})) {
-            app.ui.status = e.to_string();
-        }
+    if !app.session.state.selection.contains(&clip)
+        && let Err(e) = app.session.execute("timeline.select", json!({"clips": [clip.0]}))
+    {
+        app.ui.status = e.to_string();
     }
     MenuTarget::Clip(Some(clip))
 }

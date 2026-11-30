@@ -140,7 +140,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let viewer: &FilmcraftApp = app;
     let mut footer_picks = Vec::new();
     let body = Stack::new().fill().gap(Gap::None).footer(|ui, _| footer_picks = footer(ui, &st, space)).show_at(ui, rect, |ui, _| {
-        let scopes = show_scopes(viewer, ui, "program", "scopes", &st.shown, sf.as_ref(), &st, None);
+        let view = ScopesView { slot: "program", key: "scopes", outline: None };
+        let scopes = show_scopes(viewer, ui, view, &st.shown, sf.as_ref(), &st);
         // right-click anywhere on the scopes: the settings menu
         Menu::context(tl!("Video Scopes"), &scopes).show(ui, |ui, _| settings_menu(&st, ui)).inner.flatten()
     });
@@ -397,20 +398,20 @@ fn video_scope(k: ScopeKind) -> VideoScope {
     }
 }
 
-/// The scopes `shown` of `sf` under the automation key `key` (`scopes`, `reference.scopes`),
-/// counted on the scope worker in the panel's `slot`. Until the counts of this frame and these
-/// settings land, the slot's last counts stay; with no frame the cells show they have no data. `outline` is the focus border (the ganged
-/// Reference view passes `Tone::Accent`).
-pub fn show_scopes(
-    app: &FilmcraftApp,
-    ui: &mut egui::Ui,
-    slot: &str,
-    key: &str,
-    shown: &[ScopeKind],
-    sf: Option<&ScopeFrame>,
-    st: &ScopesState,
-    outline: Option<Tone>,
-) -> Response {
+/// Which panel's scopes these are.
+pub struct ScopesView<'a> {
+    /// The panel's slot on the scope worker.
+    pub slot: &'a str,
+    /// The automation key (`scopes`, `reference.scopes`).
+    pub key: &'a str,
+    /// The focus border (the ganged Reference view passes `Tone::Accent`).
+    pub outline: Option<Tone>,
+}
+
+/// The scopes `shown` of `sf` in `view`, counted on the scope worker in the view's slot. Until the counts of this
+/// frame and these settings land, the slot's last counts stay; with no frame the cells show they have no data.
+pub fn show_scopes(app: &FilmcraftApp, ui: &mut egui::Ui, view: ScopesView<'_>, shown: &[ScopeKind], sf: Option<&ScopeFrame>, st: &ScopesState) -> Response {
+    let ScopesView { slot, key, outline } = view;
     let wslot = format!("counts-{slot}");
     let done = sf.and_then(|sf| {
         let want = hash_of((sf.key, sf.space, shown, st.waveform_type, st.parade_type, st.scale, st.clamp));

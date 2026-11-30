@@ -118,15 +118,40 @@ enum Action {
     Create,
     Import,
     FindInProject(ItemId),
-    Rebind { take: u64, source: u64 },
-    CueMark { take: u64, mark: u64, focus_source: bool },
-    CueLine { take: u64, line: u64 },
-    CueThumbnail { source: ItemId, time: Option<Tick> },
+    Rebind {
+        take: u64,
+        source: u64,
+    },
+    CueMark {
+        take: u64,
+        mark: u64,
+        focus_source: bool,
+    },
+    CueLine {
+        take: u64,
+        line: u64,
+    },
+    CueThumbnail {
+        source: ItemId,
+        time: Option<Tick>,
+    },
     /// Splits `line` at the byte offset `at` of `text`.
-    SplitLine { line: u64, text: String, at: usize },
-    MergeWithPrevious { line: u64, text: String },
+    SplitLine {
+        line: u64,
+        text: String,
+        at: usize,
+    },
+    MergeWithPrevious {
+        line: u64,
+        text: String,
+    },
     /// Pastes `text` over the bytes `start..end` of the row editor's text.
-    PasteText { line: u64, text: String, start: usize, end: usize },
+    PasteText {
+        line: u64,
+        text: String,
+        start: usize,
+        end: usize,
+    },
     AddMarkAtSelection,
     ToggleOffscreenSelection,
 }
@@ -417,7 +442,7 @@ fn run_actions(app: &mut FilmcraftApp, ctx: &egui::Context, actions: Vec<Action>
                     }
                     Err(error) if error.to_string().contains(REBIND_WARNING) || error.to_string().contains(REBIND_SPAN_WARNING) => {
                         app.ui.script.pending_rebind = Some((take, source));
-                        if let Ok(id) = crate::panels::dialogs::host(ctx).with(|host| host.open_unless_open(rebind_prompt())) {
+                        if let Some(id) = crate::panels::dialogs::host(ctx).with(|host| host.open_unless_open(rebind_prompt()).ok()) {
                             app.ui.script.rebind_prompt = Some(id);
                         }
                     }

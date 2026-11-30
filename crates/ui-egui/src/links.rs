@@ -147,7 +147,6 @@ pub fn show_failed(app: &mut crate::FilmcraftApp, ui: &mut egui::Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use craft::platform::clipboard::ClipboardBackend as _;
 
     #[test]
     fn urls_follow_the_artcraft_scheme() {

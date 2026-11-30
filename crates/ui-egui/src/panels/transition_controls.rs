@@ -180,10 +180,10 @@ fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId) {
                 Divider::horizontal().show(ui);
             }
         });
-        if Button::new(tl!("Reset")).automation_key("effectControls.transition.reset").show(ui).clicks > 0 {
-            if let Err(error) = app.session.execute("sequence.setTransition", json!({"transition": id.0, "reset": true})) {
-                app.ui.status = error.to_string();
-            }
+        if Button::new(tl!("Reset")).automation_key("effectControls.transition.reset").show(ui).clicks > 0
+            && let Err(error) = app.session.execute("sequence.setTransition", json!({"transition": id.0, "reset": true}))
+        {
+            app.ui.status = error.to_string();
         }
     });
 }

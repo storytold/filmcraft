@@ -1,5 +1,5 @@
-//! The page host mode's pure rules (open names, project or media). They run
-//! natively even though the rest of the crate is wasm32-only.
+//! The page host mode's pure `saveAs` rule. It runs natively even though the rest of
+//! the crate is wasm32-only.
 
 #[path = "../../src/hostmode.rs"]
 mod rules;

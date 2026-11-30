@@ -146,14 +146,14 @@ fn open_new(app: &mut FilmcraftApp, ctx: &egui::Context) -> Result<Value, String
     let mut value = NewWorkspace::default();
     value.name = tl!("Untitled Workspace").into();
     let dialog = HostedNewWorkspace::new(&app.workspaces).offered(WorkspaceKeeps::NONE).value(value).automation_key("workspaces.save");
-    let _ = super::dialogs::host(ctx).with(|host| host.open_unless_open(dialog));
+    let _ = super::dialogs::host(ctx).with(|host| host.open_unless_open(dialog).ok());
     Ok(json!({"dialog": "saveWorkspace"}))
 }
 
 /// Open Edit Workspaces on the window's dialog host.
 fn open_edit(app: &mut FilmcraftApp, ctx: &egui::Context) -> Result<Value, String> {
     let dialog = HostedEditWorkspaces::new(&app.workspaces).automation_key("workspaces.edit");
-    let _ = super::dialogs::host(ctx).with(|host| host.open_unless_open(dialog));
+    let _ = super::dialogs::host(ctx).with(|host| host.open_unless_open(dialog).ok());
     Ok(json!({"dialog": "editWorkspaces", "workspaces": dock::names(&app.workspaces)}))
 }
 

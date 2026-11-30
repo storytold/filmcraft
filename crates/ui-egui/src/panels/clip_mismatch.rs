@@ -28,9 +28,9 @@ pub(crate) fn ask(app: &mut FilmcraftApp, ctx: &egui::Context, command: &str, pa
     let Some(item) = clip_of(app, command, params) else { return false };
     let Some(clip) = filmcraft_engine::commands::clip_mismatch(&app.session, item) else { return false };
     let Some(seq) = app.session.active_sequence() else { return false };
-    let key = egui::Id::new("filmcraft.clipMismatch");
+    let key = egui::Id::unique("filmcraft.clipMismatch");
     let mut ids = ctx.data(|data| data.get_temp::<Vec<egui::Id>>(key)).unwrap_or_default();
-    let instance = egui::Id::new(("filmcraft.clipMismatch", ctx.cumulative_pass_nr(), ids.len()));
+    let instance = egui::Id::unique(("filmcraft.clipMismatch", ctx.cumulative_pass_nr(), ids.len()));
     let prompt = StandardPrompt::custom(tl!("This clip does not match the sequence settings."))
         .title(tl!("Clip Mismatch Warning"))
         .paragraph(tlf!("Clip: {settings}", settings = describe(&clip)))
@@ -57,7 +57,7 @@ pub(crate) fn execute(app: &mut FilmcraftApp, ctx: &egui::Context, command: &str
 
 /// Take the question's answer and recheck that the edit still has a mismatch.
 pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
-    let key = egui::Id::new("filmcraft.clipMismatch");
+    let key = egui::Id::unique("filmcraft.clipMismatch");
     let mut ids = ctx.data(|data| data.get_temp::<Vec<egui::Id>>(key)).unwrap_or_default();
     let mut results = Vec::new();
     ids.retain(|id| {

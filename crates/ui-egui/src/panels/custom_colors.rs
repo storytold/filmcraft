@@ -7,7 +7,7 @@ use craft::ui::contract::{Props as _, ShowContainer as _};
 use craft::ui::dialog::{Dialog, DialogId, DialogResult, DialogStack, HeldAnswer, HeldOk, StackDialog, dialog_id};
 use craft::ui::sections::{DialogRole, FooterButton};
 use filmcraft_project::HexColor;
-use serde_json::{Value, json};
+use serde_json::json;
 use std::sync::Arc;
 
 /// Saved project swatches first, then custom colors already used in this sequence.

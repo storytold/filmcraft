@@ -48,7 +48,6 @@ pub use canvas::visible_layers;
 
 pub(crate) use canvas::unscale;
 use canvas::{screen_scale, sp};
-pub(crate) use layer_identity::current_layer_identity;
 pub(crate) use overlay::{canvas_controls, deselect_on_monitor};
 pub(crate) use properties::color_hex;
 pub use properties::properties;
@@ -80,9 +79,6 @@ impl LayerView {
     fn to_local(&self, p: Pos2) -> Option<(f32, f32)> {
         let v = self.to_screen.inverse()?.apply(Vec2::new(p.x as f64, p.y as f64));
         Some((v.x as f32, v.y as f32))
-    }
-    pub(crate) fn hit(&self, p: Pos2) -> bool {
-        self.within(p, 4.0)
     }
     /// Whether `p` is on the layer's box grown by `pad`, both in the units `to_screen` maps to.
     fn within(&self, p: Pos2, pad: f32) -> bool {

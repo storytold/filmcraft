@@ -74,7 +74,7 @@ pub struct ExportUi {
     pub(super) manager_dialog: Option<egui::Id>,
     /// The preset picker's state (ex.A4).
     #[serde(skip)]
-    pub(super) picker: craft::ui::patterns::presets::PresetState<craft::ui::patterns::presets::PresetKey<settings::PresetCopy>>,
+    picker: craft::ui::patterns::presets::PresetState<craft::ui::patterns::presets::PresetKey<settings::PresetCopy>>,
 }
 /// A text value that cannot be committed blank.
 #[derive(Clone)]

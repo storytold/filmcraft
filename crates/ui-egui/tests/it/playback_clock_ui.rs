@@ -66,6 +66,40 @@ fn a_stalled_audio_device_does_not_freeze_playback() {
     assert!(!audio_clock, "the stalled device no longer drives the clock");
 }
 
+crate::support::driver!(Driver);
+
+/// q747: a playback hold set over automation shows in the Program monitor as playback does: its
+/// playing badge appears and its Play-Stop toggle shows pressed (q750), and the hold being taken
+/// away takes both with it.
+#[test]
+fn a_playback_hold_shows_the_program_monitor_playing() {
+    use crate::support::{Drive as _, Launch as _};
+    use egui_kittest::kittest::{By, NodeT as _, Queryable as _};
+    use serde_json::json;
+    fn badge(d: &Driver) -> bool {
+        d.harness
+            .query_all(By::new())
+            .any(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("Playing in time") || l.starts_with("Dropping frames")))
+    }
+    fn play_pressed(d: &Driver) -> bool {
+        let play = d.harness.get(By::new().predicate(|n| n.author_id() == Some("program.transport.playback.toggle")));
+        play.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+    }
+    let mut d = Driver::demo();
+    d.frames(3);
+    assert!(!badge(&d), "a stopped Program monitor shows no playing badge");
+    assert!(!play_pressed(&d), "nor a pressed Play-Stop");
+    d.ok("ui.set", json!({"playback": {"hold": true}}));
+    d.frames(3);
+    assert!(!d.app().playback.playing, "the hold plays nothing");
+    assert!(badge(&d), "the held Program monitor shows as playing");
+    assert!(play_pressed(&d), "and its Play-Stop toggle pressed");
+    d.ok("ui.set", json!({"playback": null}));
+    d.frames(3);
+    assert!(!badge(&d), "the badge goes with the hold");
+    assert!(!play_pressed(&d), "and Play-Stop is released");
+}
+
 /// Control: a device that plays keeps driving the clock (0.1 s of audio per poll).
 #[test]
 fn a_playing_audio_device_drives_the_clock() {

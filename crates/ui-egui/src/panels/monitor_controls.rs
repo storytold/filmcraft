@@ -6,7 +6,7 @@ use craft::timeline::ui::TimecodeField;
 use craft::ui::bars::{Bar, BarKind};
 use craft::ui::buttons::IconButton;
 use craft::ui::contract::RowAlign;
-use craft::ui::contract::{Bind, Entry, Outcome as _, Props as _, Show as _, ShowContainer as _, Trigger};
+use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft::ui::display::{Divider, Shade, Text};
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::pickers::Select;
@@ -32,22 +32,22 @@ fn dispatch(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, command: 
     }
 }
 
-fn menu_command(
-    app: &mut FilmcraftApp,
-    ui: &mut egui::Ui,
-    which: Which,
-    key: &str,
-    label: &str,
+/// A row of the settings menu: its automation key under the monitor's `settings`, its label, its check, and whether
+/// the menu stays open when it runs.
+struct SettingsItem<'a> {
+    key: &'a str,
+    label: &'a str,
     checked: bool,
     toggle: bool,
-    command: &str,
-    params: serde_json::Value,
-) {
+}
+
+fn menu_command(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, item: SettingsItem<'_>, command: &str, params: serde_json::Value) {
+    let SettingsItem { key, label, checked, toggle } = item;
     let prefix = monitor_view::prefix(which);
-    if MenuItem::new(label.to_string()).check(checked).keep_open(toggle).automation_key(format!("{prefix}.settings.{key}")).show(ui).ran {
-        if let Err(error) = crate::menus::invoke(app, ui.ctx(), command, params) {
-            app.ui.status = error;
-        }
+    if MenuItem::new(label.to_string()).check(checked).keep_open(toggle).automation_key(format!("{prefix}.settings.{key}")).show(ui).ran
+        && let Err(error) = crate::menus::invoke(app, ui.ctx(), command, params)
+    {
+        app.ui.status = error;
     }
 }
 
@@ -124,7 +124,8 @@ fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which) {
         Divider::horizontal().show(ui);
         let looping = if which == Which::Source { app.source_playback.clock.looping } else { app.playback.looping };
         let label = if which == Which::Source { tl!("Loop marked range") } else { tl!("Loop") };
-        menu_command(app, ui, which, "loop", label, looping, true, "playback.loop", json!({"monitor": prefix}));
+        let item = SettingsItem { key: "loop", label, checked: looping, toggle: true };
+        menu_command(app, ui, which, item, "playback.loop", json!({"monitor": prefix}));
         if which == Which::Program {
             Divider::horizontal().show(ui);
             let multicam = app.session.state.multicam_view.clone();
@@ -138,24 +139,17 @@ fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which) {
                 ("multicam.autoAdjustQuality", tl!("Auto-Adjust Multi-Camera Playback Quality"), multicam.auto_quality, "multicam.autoAdjustQuality"),
                 ("multicam.transmitView", tl!("Transmit Multi-Camera View"), multicam.transmit, "multicam.transmitView"),
             ] {
-                menu_command(app, ui, which, key, label, on, true, command, json!({"enabled": !on}));
+                menu_command(app, ui, which, SettingsItem { key, label, checked: on, toggle: true }, command, json!({"enabled": !on}));
             }
             Menu::submenu_row(ui, tl!("Multi-Camera Layout"), |ui, _| {
                 for (layout, label) in [("auto", tl!("Automatic")), ("2x2", "2 × 2"), ("3x3", "3 × 3"), ("4x4", "4 × 4")] {
-                    menu_command(
-                        app,
-                        ui,
-                        which,
-                        &format!("multicam.gridLayout.{layout}"),
-                        label,
-                        multicam.layout_name() == layout,
-                        false,
-                        "multicam.gridLayout",
-                        json!({"layout": layout}),
-                    );
+                    let key = format!("multicam.gridLayout.{layout}");
+                    let item = SettingsItem { key: &key, label, checked: multicam.layout_name() == layout, toggle: false };
+                    menu_command(app, ui, which, item, "multicam.gridLayout", json!({"layout": layout}));
                 }
             });
-            menu_command(app, ui, which, "multicam.editCamerasDialog", tl!("Edit Cameras…"), false, false, "multicam.editCamerasDialog", json!({}));
+            let item = SettingsItem { key: "multicam.editCamerasDialog", label: tl!("Edit Cameras…"), checked: false, toggle: false };
+            menu_command(app, ui, which, item, "multicam.editCamerasDialog", json!({}));
         }
     });
 }
@@ -189,10 +183,9 @@ fn choices(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, source_drag:
         .show(ui)
         .value()
         .copied()
+        && let Some((key, _)) = monitor_view::RES_NAMES.iter().find(|(_, resolution)| *resolution == pick)
     {
-        if let Some((key, _)) = monitor_view::RES_NAMES.iter().find(|(_, resolution)| *resolution == pick) {
-            dispatch(app, ui.ctx(), which, &format!("playbackRes.{key}"));
-        }
+        dispatch(app, ui.ctx(), which, &format!("playbackRes.{key}"));
     }
     settings(app, ui, which);
 }

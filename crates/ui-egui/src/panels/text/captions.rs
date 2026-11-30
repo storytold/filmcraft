@@ -1,7 +1,7 @@
 //! The Captions tab: the caption list with editable times and text, the tool bar, the track choice, the
 //! empty state and the track style strip.
 
-use super::*;
+use super::{FilmcraftApp, Rect, Value, json, run};
 use craft::behavior::{DisplayOrder, EditEvent, ItemSource, Selection, SelectionChange};
 use craft::font_catalog::Catalog;
 use craft::font_manager::picker::FontPicker;

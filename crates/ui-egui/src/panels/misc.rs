@@ -123,7 +123,7 @@ pub fn route_history(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, para
         .button(PromptChoice::Cancel, tl!("Cancel"))
         .automation_key("history.deleteRedoable")
         .instance("history.deleteRedoable");
-    if let Ok(id) = super::dialogs::host(ctx).with(|host| host.open_unless_open(prompt)) {
+    if let Some(id) = super::dialogs::host(ctx).with(|host| host.open_unless_open(prompt).ok()) {
         app.history_prompt = Some(id);
     }
     Some(Ok(serde_json::json!({"dialog": "deleteRedoable"})))

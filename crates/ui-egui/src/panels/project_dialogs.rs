@@ -31,7 +31,7 @@ impl DisplayOrder<usize> for Rows<'_> {
 impl ItemSource<usize> for Rows<'_> {}
 
 /// Show ordering rows and apply the part pressed in this pass.
-fn order_rows(ui: &mut egui::Ui, columns: &mut Vec<String>) {
+fn order_rows(ui: &mut egui::Ui, columns: &mut [String]) {
     let rows = Rows(columns);
     // the dialog's body does not scroll (`collection_body`): the list owns its scroll, as the field table does
     let out = List::<usize>::new(tl!("Column order")).show_items(ui, &rows, &mut |_, cx| {
@@ -186,31 +186,31 @@ pub(crate) fn open_manage_presets(app: &mut FilmcraftApp, ctx: &egui::Context) {
 pub(crate) fn pump(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let host = dialogs::host(ctx);
     let columns = host.with(|host| host.take::<MetadataDisplayDialog>().and_then(DialogResult::ok));
-    if let Some(columns) = columns {
-        if let Err(error) = app.session.execute("project.columns.set", json!({"columns": columns})) {
-            app.ui.status = error.to_string();
-        }
+    if let Some(columns) = columns
+        && let Err(error) = app.session.execute("project.columns.set", json!({"columns": columns}))
+    {
+        app.ui.status = error.to_string();
     }
     let choice = host.with(|host| host.get_mut_by_id::<HostedListManager>(dialog_id("projectDialog")).and_then(HostedListManager::take_choice));
-    if let Some(choice) = choice {
-        if let Some(slot) = choice.entry.as_deref().and_then(|id| id.parse::<usize>().ok()) {
-            let command = match choice.action.as_str() {
-                "rename" => "project.viewPreset.rename",
-                "restore" => "project.viewPreset.restore",
-                "delete" => "project.viewPreset.delete",
-                "overwrite" => "project.viewPreset.saveAs",
-                _ => return,
-            };
-            let name = if choice.action == "overwrite" && choice.name.trim().is_empty() { Value::Null } else { json!(choice.name) };
-            if let Err(error) = app.session.execute(command, json!({"slot": slot, "name": name})) {
-                app.ui.status = error.to_string();
-            }
-            let entries = preset_entries(app);
-            host.with(|host| {
-                if let Some(dialog) = host.get_mut_by_id::<HostedListManager>(dialog_id("projectDialog")) {
-                    dialog.set_entries(entries);
-                }
-            });
+    if let Some(choice) = choice
+        && let Some(slot) = choice.entry.as_deref().and_then(|id| id.parse::<usize>().ok())
+    {
+        let command = match choice.action.as_str() {
+            "rename" => "project.viewPreset.rename",
+            "restore" => "project.viewPreset.restore",
+            "delete" => "project.viewPreset.delete",
+            "overwrite" => "project.viewPreset.saveAs",
+            _ => return,
+        };
+        let name = if choice.action == "overwrite" && choice.name.trim().is_empty() { Value::Null } else { json!(choice.name) };
+        if let Err(error) = app.session.execute(command, json!({"slot": slot, "name": name})) {
+            app.ui.status = error.to_string();
         }
+        let entries = preset_entries(app);
+        host.with(|host| {
+            if let Some(dialog) = host.get_mut_by_id::<HostedListManager>(dialog_id("projectDialog")) {
+                dialog.set_entries(entries);
+            }
+        });
     }
 }

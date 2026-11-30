@@ -48,9 +48,7 @@ fn clip_to_doc(app: &FilmcraftApp, item: &TrackItem, time: Tick) -> Option<craft
     let seq = app.session.active_sequence()?;
     let size = filmcraft_render::source_size(&app.session.project, item.item).unwrap_or(frame);
     let m = filmcraft_render::motion_matrix(seq, item, size, filmcraft_render::source_par(&app.session.project, item.item), time);
-    if m.inverse().is_none() {
-        return None;
-    }
+    m.inverse()?;
     Some(Affine::scale_non_uniform(par, 1.0) * Affine::new([m.a, m.b, m.c, m.d, m.e, m.f]))
 }
 
@@ -129,7 +127,7 @@ pub(crate) fn canvas_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         indices.sort_unstable();
         indices.dedup();
         // one Delete of several anchors is one undo step
-        let removed = app.session.edit_group(&tl!("Delete Mask Vertices"), |session| {
+        let removed = app.session.edit_group(tl!("Delete Mask Vertices"), |session| {
             for index in indices.into_iter().rev() {
                 let mut params = target.clone();
                 params["vertex"] = json!(index);
@@ -216,6 +214,23 @@ pub(crate) fn canvas_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
 /// The pen tool while `app.mask_pen` is `Some`: the `ToolHost::run` candidate between the eyedropper and the graphics tools.
 pub(crate) fn pen_tool(app: &mut FilmcraftApp) -> Option<&mut craft::draw::ui::pen::PenTool> {
     app.mask_pen.as_mut().map(|pen| &mut pen.tool)
+}
+
+/// While the armed pen has a point to take back, its Delete and Backspace win over the focused panel's own (the
+/// Timeline's Clear), as production's take-back ran before the shortcuts (prod masks.rs:764); a focused text field
+/// keeps them. Captured for the pen's canvas `canvas` after `ToolHost::run`, so the host hands them to the pen as its
+/// claimed deletes; the capture lapses with the pen's claim.
+pub(crate) fn pen_holds_deletes(app: &mut FilmcraftApp, ctx: &egui::Context, canvas: egui::Id) {
+    use craft::keymap::{Chord, Key, Mods};
+    use craft::ui::canvas::CanvasTool as _;
+
+    let Some(pen) = app.mask_pen.as_ref() else { return };
+    if !pen.tool.claims().deletes || ctx.text_edit_focused() {
+        return;
+    }
+    for key in [Key::Delete, Key::Backspace] {
+        craft::ui::runtime::keys::capture(ctx, canvas, Chord::new(Mods::NONE, key));
+    }
 }
 
 /// Undo the last anchor of the pen in progress; false when there is none.
@@ -310,6 +325,7 @@ pub(crate) fn mask_rows(
     mt: Tick,
 ) {
     use crate::panels::effect_controls::{
+        ParamAt,
         keys::LaneKeys,
         rows::{self, RowContent},
     };
@@ -345,7 +361,7 @@ pub(crate) fn mask_rows(
             continue;
         }
         for pd in filmcraft_project::mask::mask_param_defs() {
-            rows::param_row(app, b, clip, it, idx, e, Some(k), pd, mt);
+            rows::param_row(app, b, ParamAt { clip, it, idx, e, mask: Some(k), pd }, mt);
         }
         let content = RowContent::MaskInverted { effect: idx, mask: k };
         b.infos.push(PropertyRowInfo::new(rows::row_key(clip, &content), RowKind::Plain, tl!("Inverted")).depth(2));

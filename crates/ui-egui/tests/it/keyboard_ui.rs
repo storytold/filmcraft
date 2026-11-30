@@ -54,7 +54,7 @@ fn premiere_table_has_no_dangling_ids_or_new_conflicts() {
         assert!(known(id), "Premiere table: `{id}` ({keys} {panel}) is not a command");
     }
     for (id, _, _) in presets::FILMCRAFT_PANEL.iter().chain(presets::PREMIERE_PANEL) {
-        assert!(known(*id), "panel table: `{id}` is not a command");
+        assert!(known(id), "panel table: `{id}` is not a command");
     }
 }
 

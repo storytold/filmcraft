@@ -56,21 +56,22 @@ fn properties_nav(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &
     }
 }
 
-fn number(
-    app: &mut FilmcraftApp,
-    ui: &mut egui::Ui,
-    clip: ClipId,
-    it: &TrackItem,
-    effect: &str,
-    param: &str,
-    label: &str,
-    value: f64,
-    other: Option<(usize, f64)>,
+/// One number of the inspector: parameter `param` of effect `effect`, shown as `label` with its field's range, scrub
+/// step, decimals and unit.
+#[derive(Clone, Copy)]
+struct Prop<'a> {
+    effect: &'a str,
+    param: &'a str,
+    label: &'a str,
     range: (f64, f64),
     step: f64,
     decimals: usize,
-    unit: &str,
-) {
+    unit: &'a str,
+}
+
+/// The field of `prop` showing `value`; `other` is the index and value of the other half of a two-number value.
+fn number(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackItem, prop: Prop<'_>, value: f64, other: Option<(usize, f64)>) {
+    let Prop { effect, param, label, range, step, decimals, unit } = prop;
     let mut shown = Some(value);
     let key = match other {
         Some((0, _)) => format!("properties.{effect}.{param}.value.x"),
@@ -106,29 +107,18 @@ fn number(
     }
 }
 
-fn row(
-    app: &mut FilmcraftApp,
-    ui: &mut egui::Ui,
-    clip: ClipId,
-    it: &TrackItem,
-    mt: Tick,
-    effect: &str,
-    param: &str,
-    label: &str,
-    range: (f64, f64),
-    step: f64,
-    decimals: usize,
-    unit: &str,
-    nav: bool,
-) {
+/// The labelled row of `prop` at media time `mt`, with its keyframe navigator when `nav`.
+fn row(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackItem, mt: Tick, prop: Prop<'_>, nav: bool) {
+    let Prop { effect, param, label, .. } = prop;
     let value = it.effect(effect).and_then(|e| e.param(param)).map(|p| p.value_at(mt)).unwrap_or(ParamValue::Float(0.0));
     Field::new(label.to_string()).show(ui, |ui, _| {
         Row::new().show(ui, |ui, _| {
             match &value {
-                ParamValue::Float(v) => number(app, ui, clip, it, effect, param, label, *v, None, range, step, decimals, unit),
+                ParamValue::Float(v) => number(app, ui, clip, it, prop, *v, None),
                 ParamValue::Vec2(v) => {
-                    number(app, ui, clip, it, effect, param, &format!("{label} X"), v.x, Some((0, v.y)), range, step, 0, " X");
-                    number(app, ui, clip, it, effect, param, &format!("{label} Y"), v.y, Some((1, v.x)), range, step, 0, " Y");
+                    let (x, y) = (format!("{label} X"), format!("{label} Y"));
+                    number(app, ui, clip, it, Prop { label: &x, decimals: 0, unit: " X", ..prop }, v.x, Some((0, v.y)));
+                    number(app, ui, clip, it, Prop { label: &y, decimals: 0, unit: " Y", ..prop }, v.y, Some((1, v.x)));
                 }
                 _ => {}
             }
@@ -193,21 +183,24 @@ pub fn properties_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::R
                         (tl!("Scale"), "scale", " %", 0.5, (0.0, 10000.0), 0),
                         (tl!("Rotation"), "rotation", " °", 0.5, (-36000.0, 36000.0), 1),
                     ] {
-                        row(app, ui, clip, &it, mt, "motion", param, label, range, step, decimals, unit, true);
+                        row(app, ui, clip, &it, mt, Prop { effect: "motion", param, label, range, step, decimals, unit }, true);
                     }
-                    row(app, ui, clip, &it, mt, "opacity", "opacity", tl!("Opacity"), (0.0, 100.0), 0.5, 0, " %", true);
+                    let opacity = Prop { effect: "opacity", param: "opacity", label: tl!("Opacity"), range: (0.0, 100.0), step: 0.5, decimals: 0, unit: " %" };
+                    row(app, ui, clip, &it, mt, opacity, true);
                 });
                 section(app, ui, "Crop", clip, &it, "crop", |app, ui| {
                     for (label, param) in [(tl!("Left"), "left"), (tl!("Top"), "top"), (tl!("Right"), "right"), (tl!("Bottom"), "bottom")] {
-                        row(app, ui, clip, &it, mt, "crop", param, label, (0.0, 100.0), 0.2, 1, " %", true);
+                        row(app, ui, clip, &it, mt, Prop { effect: "crop", param, label, range: (0.0, 100.0), step: 0.2, decimals: 1, unit: " %" }, true);
                     }
                 });
             }
             if let Some((ac, audio, _)) = clips.iter().find(|c| c.2 == TrackKind::Audio) {
                 let amt = effect_time_now(audio, ph);
                 section(app, ui, "Audio", *ac, audio, "volume", |app, ui| {
-                    row(app, ui, *ac, audio, amt, "volume", "level", tl!("Level"), (-96.0, 15.0), 0.1, 1, " dB", true);
-                    row(app, ui, *ac, audio, amt, "panner", "balance", tl!("Pan"), (-100.0, 100.0), 0.5, 0, "", false);
+                    let level = Prop { effect: "volume", param: "level", label: tl!("Level"), range: (-96.0, 15.0), step: 0.1, decimals: 1, unit: " dB" };
+                    row(app, ui, *ac, audio, amt, level, true);
+                    let pan = Prop { effect: "panner", param: "balance", label: tl!("Pan"), range: (-100.0, 100.0), step: 0.5, decimals: 0, unit: "" };
+                    row(app, ui, *ac, audio, amt, pan, false);
                 });
             }
             if clicked(&Button::new(tlf!("Speed {n}%", n = format!("{:.0}", it.speed * 100.0))).automation_key("properties.speed").show(ui))

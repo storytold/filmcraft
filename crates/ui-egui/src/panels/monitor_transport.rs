@@ -82,7 +82,9 @@ pub(crate) fn row(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which) {
     let source = which == Which::Source;
     let output = TransportBar::new(tl!("Transport"), &buttons)
         .settings(Bind::bound(&mut edited))
-        .playing(if source { app.source_playback.clock.playing } else { app.playback.playing })
+        .playing(if source { app.source_playback.clock.playing } else { app.program_playing() })
+        // q750: the Program's Play-Stop shows pressed while it plays (production's playback.toggle state)
+        .play_pressed(!source)
         .looping(loop_on(app, which))
         .toggled(&toggled)
         .reset_to(reset)

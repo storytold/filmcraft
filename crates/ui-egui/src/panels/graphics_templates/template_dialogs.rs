@@ -71,13 +71,12 @@ impl FormOwner for ExportForm {
             .controls
             .iter()
             .enumerate()
-            .filter_map(|(index, control)| {
-                fields.bool(&format!("control.{index}.on")).unwrap_or(false).then(|| {
-                    json!({
-                        "layer": control.layer,
-                        "param": control.param,
-                        "name": fields.text(&format!("control.{index}.name")).unwrap_or(&control.name),
-                    })
+            .filter(|(index, _)| fields.bool(&format!("control.{index}.on")).unwrap_or(false))
+            .map(|(index, control)| {
+                json!({
+                    "layer": control.layer,
+                    "param": control.param,
+                    "name": fields.text(&format!("control.{index}.name")).unwrap_or(&control.name),
                 })
             })
             .collect();

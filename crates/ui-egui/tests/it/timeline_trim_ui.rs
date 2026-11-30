@@ -652,28 +652,3 @@ fn alt_dragging_an_edge_trims_only_that_side_of_a_link() {
         }
     }
 }
-
-impl Driver {
-    /// Press at `from` and move to `to` over `steps` frames, the button still down.
-    fn press_and_move(&mut self, from: Pos2, to: Pos2, steps: usize) {
-        let push = |d: &mut Self, e: egui::Event| d.harness.input_mut().events.push(e);
-        push(self, egui::Event::PointerMoved(from));
-        self.frames(1);
-        push(self, egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
-        self.frames(1);
-        for i in 1..=steps {
-            push(self, egui::Event::PointerMoved(from + (to - from) * (i as f32 / steps as f32)));
-            self.frames(1);
-        }
-    }
-
-    fn release(&mut self, at: Pos2) {
-        self.harness.input_mut().events.push(egui::Event::PointerButton {
-            pos: at,
-            button: egui::PointerButton::Primary,
-            pressed: false,
-            modifiers: Default::default(),
-        });
-        self.frames(2);
-    }
-}

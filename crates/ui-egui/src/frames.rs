@@ -1198,7 +1198,6 @@ fn worker(
 
 /// Run one job and cache its result. Returns false when the job's media was still loading (an
 /// asynchronous web read): nothing was cached and the job should be retried.
-
 fn run_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Services>, previews: &PreviewStore) -> bool {
     {
         let mut in_flight = sh.in_flight.lock().unwrap_or_else(PoisonError::into_inner);

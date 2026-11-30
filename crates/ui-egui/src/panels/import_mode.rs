@@ -45,7 +45,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             let result = grid.show_items(ui, &source, &mut |key, _| {
                 let card = cards.iter().find(|card| card.0 == *key);
                 if let Some((cmd, title, detail, icon)) = card {
-                    Tile::new(*title).icon(IconSpec::svg(IconId::new(*icon))).detail(*detail).automation_key(format!("import.{cmd}"))
+                    Tile::new(*title).icon(IconSpec::svg(IconId::new(icon))).detail(*detail).automation_key(format!("import.{cmd}"))
                 } else {
                     Tile::new("")
                 }

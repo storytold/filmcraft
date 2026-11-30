@@ -1,6 +1,6 @@
 //! Hosted forms for sequence settings and new sequences.
 
-use craft::ui::contract::{Bind, Props as _};
+use craft::ui::contract::Bind;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult, ParamTab};
 use craft::ui::runtime::env::UnitKind;
 use filmcraft_color::WorkingSpace;

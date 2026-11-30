@@ -71,7 +71,6 @@ impl FilmcraftApp {
             // owed by the readers listed at these fields in `FilmcraftApp`; remove when its readers migrate
             hooks: HostHooks::default(),
             auto: Default::default(),
-            clip_mismatch: None,
             frames,
             scope_worker: scope_worker::ScopeWorker::new(),
             playback: Playback { speed: 1.0, ..Default::default() },
@@ -426,7 +425,6 @@ impl eframe::App for FilmcraftApp {
         self.native_window_focused = Some(raw_input.focused);
         crate::framework::restore_dropped_paste_press(ctx, raw_input);
         crate::framework::note_press_suffix(ctx, &raw_input.events);
-        crate::framework::note_ctrl_wheels(ctx, &raw_input.events);
         crate::framework::note_escape(ctx, &raw_input.events);
     }
 

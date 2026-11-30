@@ -277,7 +277,7 @@ mod tests {
     fn works_without_craft_fonts() {
         let stack = fonts_with(&I18nScripts, "en", &[]).system_fonts(SystemFonts::Off).stack();
         for family in [FontRef::proportional(), FontRef::named(MEDIUM), FontRef::named(SEMIBOLD), FontRef::monospace()] {
-            assert!(stack.chain(&family).first().is_some(), "a family has no face to lead with");
+            assert!(!stack.chain(&family).is_empty(), "a family has no face to lead with");
         }
     }
 

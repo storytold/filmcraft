@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use crate::drag::DragPayload;
 use craft::behavior::DropOperation;
 use craft::timeline::ui::{
-    LinedScript, ScriptEditor, ScriptEvent, ScriptField, ScriptGeometry, ScriptHit, ScriptMargins, ScriptMarkInfo, ScriptMenu, ScriptRowInfo,
-    ScriptSelection, ScriptSetupInfo, ScriptTakeInfo, ScriptTarget as MenuOn, ScriptView,
+    LinedScript, ScriptEditor, ScriptEvent, ScriptField, ScriptGeometry, ScriptHit, ScriptMargins, ScriptMarkInfo, ScriptMenu, ScriptRowInfo, ScriptSelection,
+    ScriptSetupInfo, ScriptTakeInfo, ScriptTarget as MenuOn, ScriptView,
 };
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::Divider;
@@ -151,12 +151,8 @@ pub(super) fn content(app: &mut FilmcraftApp, ui: &mut egui::Ui, doc: &Arc<Scrip
         app.ui.script.selected_mark = None;
     }
     let pages: Vec<Option<String>> = doc.lines.iter().map(|line| line.page.as_deref().map(|page| truncate(page, 3))).collect();
-    let rows: Vec<ScriptRowInfo<'_>> = doc
-        .lines
-        .iter()
-        .zip(&pages)
-        .map(|(line, page)| ScriptRowInfo::new(line.id.0, &line.text).scene(line.scene.as_deref()).page(page.as_deref()))
-        .collect();
+    let rows: Vec<ScriptRowInfo<'_>> =
+        doc.lines.iter().zip(&pages).map(|(line, page)| ScriptRowInfo::new(line.id.0, &line.text).scene(line.scene.as_deref()).page(page.as_deref())).collect();
     let setup_data = setup_rows(app, doc, &indices);
     let setups: Vec<ScriptSetupInfo<'_>> = setup_data
         .iter()
@@ -660,7 +656,7 @@ fn project_drop(app: &FilmcraftApp, ui: &egui::Ui, doc: &ScriptDocument, geometr
         Some(ScriptDrop::Rows(source, first, last, x, rect))
     });
     let item = app.ui.script.item;
-    match zone_target::<DragPayload, _>(ui, ui.id().with("script-project-drop"), DropZone::new(ui.layer_id(), body), &target) {
+    match zone_target::<DragPayload, _>(ui, ui.scope_id().with("script-project-drop"), DropZone::new(ui.layer_id(), body), &target) {
         Some(ScriptDrop::Object(source, ProjectDropTarget::Rebind(take), _)) => actions.push(Action::Rebind { take, source: source.0 }),
         Some(ScriptDrop::Object(source, ProjectDropTarget::Thumbnail { slate, start, end }, _)) => {
             let (start, end) = range.and_then(|(a, b)| doc.lines.get(a).zip(doc.lines.get(b))).map_or((start, end), |(a, b)| (a.id.0, b.id.0));
