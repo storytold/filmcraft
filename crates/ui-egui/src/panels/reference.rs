@@ -161,13 +161,16 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     }
     let r = &mut app.ui.panels.reference;
     r.display = display;
+    // the click that sets Gang can also commit a typed time, so Gang toggles from what the button showed
+    let shown_ganged = r.ganged;
+    let committed = matches!(typed, Some(Ok(_)));
     if let Some(Ok(time)) = typed {
         r.ganged = false;
         r.time = time.0;
     }
     if gang {
-        r.ganged = !r.ganged;
-        if !r.ganged {
+        r.ganged = !shown_ganged;
+        if !r.ganged && !committed {
             r.time = rate.tick_of(frame).0;
         }
     }

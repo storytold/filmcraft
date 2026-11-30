@@ -258,3 +258,23 @@ fn the_reference_monitor_timecode_scrubs_and_types_its_own_frame() {
     d.drag_by("reference.timecode", -300.0);
     assert_eq!(d.harness.state().ui.panels.reference.time, 0, "never before the start");
 }
+
+/// Clicking Gang to Program while a typed time is still in the Reference Monitor's timecode
+/// commits the time and sets Gang to the opposite of what the button showed.
+#[test]
+fn gang_to_program_turns_off_when_clicked_with_a_typed_time_pending() {
+    let mut d = Driver::demo();
+    d.ok("ui.menu.invoke", json!({"id": "window.panel.ReferenceMonitor"}));
+    d.frames(3);
+    d.set_frame(30);
+    d.harness.state_mut().ui.panels.reference.ganged = true;
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "reference.timecode"}));
+    d.ok("ui.type", json!({"text": "+10"}));
+    d.ok("ui.click", json!({"id": "reference.gang"}));
+    d.frames(2);
+    let r = &d.harness.state().ui.panels.reference;
+    assert!(!r.ganged, "Gang showed on, so the click turns it off");
+    let rate = d.harness.state().session.sequence_rate();
+    assert_eq!(rate.frame_at(filmcraft_time::Tick(r.time)), 40, "the typed time is kept");
+}
