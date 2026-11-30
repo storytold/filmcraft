@@ -215,6 +215,13 @@ pub struct TimelineView {
     /// (`volume`, `pan`, `mute`, `send.<i>.level`, `fx.<slot>.<param>`).
     #[serde(default)]
     pub track_lanes: std::collections::BTreeMap<u64, String>,
+    /// Track groups folded into one row (`timeline.toggleGroup`): (sequence id, group number).
+    #[serde(default)]
+    pub collapsed_groups: std::collections::BTreeSet<(u64, u32)>,
+    /// Track headers picked with a click (Ctrl / Cmd + click adds or removes one), for the header
+    /// menu's Group Tracks.
+    #[serde(skip)]
+    pub selected_tracks: Vec<u64>,
 }
 
 impl TimelineView {
@@ -238,7 +245,7 @@ impl Default for TimelineView {
             audio_track_h: 56.0,
             header_w: 204.0,
             show_thumbnails: true,
-            thumbnail_mode: ThumbnailMode::Head,
+            thumbnail_mode: ThumbnailMode::Continuous,
             show_waveforms: true,
             show_video_names: true,
             show_audio_names: true,
@@ -247,6 +254,8 @@ impl Default for TimelineView {
             seen_playhead: None,
             fit_empty: None,
             track_lanes: Default::default(),
+            collapsed_groups: Default::default(),
+            selected_tracks: Vec::new(),
         }
     }
 }
@@ -255,11 +264,11 @@ impl Default for TimelineView {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ThumbnailMode {
     /// The clip's first frame at its head.
-    #[default]
     Head,
     /// The first frame at the head and the last one at the tail.
     HeadAndTail,
     /// Frames side by side across the whole clip.
+    #[default]
     Continuous,
 }
 
@@ -453,6 +462,13 @@ pub struct UiState {
     pub language: crate::i18n::Language,
     pub tool: Tool,
     pub mode: Mode,
+    /// The start screen shows: Home over the whole window, without Home and the mode tabs in the
+    /// header, until a project is started, opened or imported into (set by the desktop app at launch).
+    #[serde(skip)]
+    pub start_screen: bool,
+    /// The New Project window over Home, while it is open.
+    #[serde(skip)]
+    pub new_project: Option<crate::panels::import_mode::NewProjectDraft>,
     pub workspace: String,
     /// The panel arrangement in use: craft-ui's frame tree and floating windows.
     pub dock: crate::dock::Layout,
@@ -1020,6 +1036,8 @@ impl Default for UiState {
             language: crate::i18n::Language::default(),
             tool: Tool::Selection,
             mode: Mode::Edit,
+            start_screen: false,
+            new_project: None,
             workspace: "Editing".into(),
             closed_floating: vec![],
             dock: crate::dock::workspace("Editing"),

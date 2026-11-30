@@ -63,6 +63,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("playback.playAround", "Play Around", [], None),
     uic!("playback.inToOut", "Play In to Out", [], Some("Alt+K")),
     uic!("playback.loop", "Loop", [], None),
+    uic!("timeline.toggleGroup", "Collapse or Expand Track Group", [], None),
     uic!("view.zoomIn", "Zoom In", ["View"], Some("=")),
     uic!("view.zoomOut", "Zoom Out", ["View"], Some("-")),
     uic!("view.zoomToSequence", "Zoom to Sequence", ["View"], Some("\\")),
@@ -562,6 +563,12 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
             let s = if app.playback.playing && app.playback.speed < 0.0 { (app.playback.speed * 2.0).max(-8.0) } else { -1.0 };
             app.play(s);
             return Ok(json!({"speed": app.playback.speed}));
+        }
+        "timeline.toggleGroup" => {
+            // {"group": n, "collapsed": bool?}: fold the group into one row, unfold it, or toggle
+            let g = params.get("group").and_then(Value::as_u64).and_then(|g| u32::try_from(g).ok()).ok_or("need `group`")?;
+            let folded = crate::panels::timeline::fold_group(app, g, params.get("collapsed").and_then(Value::as_bool))?;
+            return Ok(json!({"group": g, "collapsed": folded}));
         }
         "playback.stop" => {
             if targets_source(app, &params) {

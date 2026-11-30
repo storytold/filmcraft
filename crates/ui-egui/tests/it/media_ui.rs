@@ -61,7 +61,7 @@ pub(super) fn make_movie(path: &Path, scene: DemoScene, w: u32, h: u32, frames: 
     filmcraft_engine::export::export(&Arc::new(p), seq, &settings, &provider, &Default::default()).unwrap();
 }
 
-/// `<root>/p.fcproj` with a sequence of `<root>/Media/{Harbour,Night}.mov`; the media folder is
+/// `<root>/Project/p.fcproj` with a sequence of `<root>/Media/{Harbour,Night}.mov`; the media folder is
 /// then moved to `<root>/Moved/Media`.
 fn moved_project(root: &Path) -> String {
     let media = root.join("Media");
@@ -87,7 +87,10 @@ fn moved_project(root: &Path) -> String {
         at += d;
     }
     s.project = Arc::new(p);
-    let path = root.join("p.fcproj").to_string_lossy().into_owned();
+    // the project in a folder of its own, the media moved outside it: opening it does not find
+    // them by itself (it looks under the project's folder), so Link Media asks
+    std::fs::create_dir_all(root.join("Project")).unwrap();
+    let path = root.join("Project").join("p.fcproj").to_string_lossy().into_owned();
     s.execute("file.save", json!({"path": path})).unwrap();
     drop(s); // Close decoder files before moving their directory on Windows.
     std::fs::create_dir_all(root.join("Moved")).unwrap();

@@ -998,3 +998,25 @@ fn a_floating_panel_stays_out_of_the_integrated_titlebar() {
     let drawn = h.ctx.memory(|memory| memory.area_rect(window_layer(&h, PanelKind::Info).id)).expect("Info is drawn floating");
     assert!(drawn.min.y >= filmcraft_ui_egui::header::HEIGHT, "drawn at {drawn:?}");
 }
+
+/// A floating window's As Tab button puts its panel back as a tab in the group of the docked panel last
+/// in use, and its Dock button puts it beside that group.
+#[test]
+fn floating_window_buttons_dock_the_panel_as_a_tab_or_beside_the_group() {
+    for (button, together) in [("asTab", true), ("dock", false)] {
+        let mut app = FilmcraftApp::new(Session::default());
+        app.ui.dock = layout();
+        app.ui.focused = PanelKind::Program;
+        let ctx = context();
+        menus::invoke(&mut app, &ctx, "window.floatPanel", json!({"panel": "Info", "rect": [120, 140, 420, 320]})).unwrap();
+        assert!(!app.ui.dock.docked(PanelKind::Info));
+        let mut h = harness(egui::vec2(1400.0, 900.0), app);
+        for _ in 0..4 {
+            step(&mut h);
+        }
+        click(&mut h, &format!("panel.float.0.{button}"));
+        let dock = &h.state().ui.dock;
+        assert!(dock.docked(PanelKind::Info), "{button}: docked again");
+        assert_eq!(same_group(dock, PanelKind::Info, PanelKind::Program), together, "{button}");
+    }
+}

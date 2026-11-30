@@ -5,7 +5,7 @@
 //! unknown option is an error (exit code 2), not a file to open.
 //!
 //! Without a project, `--demo` or `--empty`, Settings ▸ General ▸ At Startup decides: Show Home
-//! (the demo project), Open Most Recent, or an empty project.
+//! (the start screen, over an empty project), Open Most Recent, or an empty project.
 //!
 //! `--control <port>` (or `FILMCRAFT_CONTROL_PORT`) starts a localhost JSON-lines control server;
 //! `FILMCRAFT_CONTROL_TOKEN` is required (see `docs/control-protocol.md`).
@@ -540,6 +540,7 @@ fn app_creator(
         // voice-over recording reads the microphone through cpal
         session.voiceover.input = Some(Box::new(audio_in::CpalIn::new(&session.prefs.audio_hardware.device_class)));
         let (project, media) = args::project_and_media(&files);
+        let show_home = project.is_none() && media.is_empty() && !startup_flag && session.prefs.general.at_startup == "showHome";
         if let Some(p) = project {
             if let Err(e) = session.execute("file.open", json!({"path": p})) {
                 log::error!("{e}");
@@ -558,6 +559,8 @@ fn app_creator(
                 }
             }
         } else if !startup_flag && session.prefs.general.at_startup == "emptyProject" {
+        } else if !startup_flag && media.is_empty() {
+            // Settings ▸ General ▸ At Startup ▸ Show Home: the start screen (`start_screen` below)
         } else if demo {
             let _ = session.execute("file.openDemoProject", json!({}));
         }
@@ -572,6 +575,10 @@ fn app_creator(
             }
         }
         let mut app = FilmcraftApp::new(session);
+        if show_home && recover != Some(true) {
+            app.ui.start_screen = true;
+            app.ui.mode = filmcraft_ui_egui::state::Mode::Import;
+        }
         app.set_startup_update_check(session_notice.is_none());
         if let Some(health) = session_notice {
             // Updated by ArtCraft Launcher, never by the stable updater.

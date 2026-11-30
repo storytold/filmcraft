@@ -10,8 +10,11 @@ pub(super) fn queue_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect
     let p = ui.painter();
     p.text(rect.min + vec2(14.0, 20.0), Align2::LEFT_CENTER, tl!("Destinations"), Tokens::semibold(13.0), t.text);
     let mf = Rect::from_min_size(rect.min + vec2(8.0, 38.0), vec2(rect.width() - 16.0, 26.0));
-    p.rect_filled(mf, 4.0, t.row_selected);
-    p.text(pos2(mf.min.x + 10.0, mf.center().y), Align2::LEFT_CENTER, tl!("Media File"), Tokens::ui(12.5), t.text);
+    // the chosen destination: an accent-washed card with the film icon
+    p.rect_filled(mf, 6.0, t.accent.gamma_multiply(0.22));
+    p.rect_stroke(mf, 6.0, egui::Stroke::new(1.0, t.accent.gamma_multiply(0.7)), egui::StrokeKind::Inside);
+    crate::icons::paint(p, Rect::from_center_size(pos2(mf.min.x + 16.0, mf.center().y), vec2(14.0, 14.0)), crate::icons::Icon::Film, t.accent);
+    p.text(pos2(mf.min.x + 30.0, mf.center().y), Align2::LEFT_CENTER, tl!("Media File"), Tokens::ui(12.5), t.text);
     reg.add("export.destination.mediaFile", mf, "Media File");
     let qtop = mf.max.y + 18.0;
     let n = app.session.export_queue.items.len();

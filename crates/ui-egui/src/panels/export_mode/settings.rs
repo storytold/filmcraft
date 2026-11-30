@@ -8,7 +8,24 @@ use super::{
 // middle: settings
 // ---------------------------------------------------------------------------------------------
 
-const LABEL_W: f32 = 132.0;
+// wide enough for the longer translated labels ("Velocidad de fotogramas") without cutting them
+const LABEL_W: f32 = 212.0;
+
+/// A group of settings on its own card, so the column reads as a few blocks rather than one list.
+fn card<R>(ui: &mut egui::Ui, t: &Tokens, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let inner = egui::Frame::new()
+        .fill(t.tl_header_bg)
+        .stroke(egui::Stroke::new(1.0, t.separator))
+        .corner_radius(8)
+        .inner_margin(egui::Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui)
+        })
+        .inner;
+    ui.add_space(10.0);
+    inner
+}
 
 /// A labelled settings row.
 fn row<R>(ui: &mut egui::Ui, t: &Tokens, label: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
@@ -261,90 +278,104 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: R
     let ex = &mut app.ui.export;
     egui::ScrollArea::vertical().id_salt("export-settings-scroll").auto_shrink([false, false]).show(&mut child, |ui| {
         ui.add_enabled_ui(!busy, |ui| {
-            ui.label(egui::RichText::new(tl!("Media File")).strong().size(14.0));
-            ui.add_space(6.0);
-            row(ui, &t, tl!("File Name"), |ui| {
-                if let Some(v) = draft_text(ui, &mut reg, "export.fileName", &ex.file_name, tl!("Sequence name")) {
-                    ex.file_name = v;
-                }
-            });
-            row(ui, &t, tl!("Location"), |ui| {
-                let r = ui.small_button("…");
-                reg.add("export.location.browse", r.rect, "Choose folder");
-                pick_folder = r.clicked();
-                if let Some(v) = draft_text(ui, &mut reg, "export.location", &ex.location, tl!("Folder")) {
-                    ex.location = v;
-                }
-            });
-            // Preset: favourites, then every preset by category, then More presets…
-            row(ui, &t, tl!("Preset"), |ui| {
-                let r = crate::legacy_dropdown::Dropdown::from_id_salt("export.preset")
-                    .selected_text(crate::i18n::t(&ex.preset))
-                    .width(ui.available_width() - 4.0)
-                    .show_ui(ui, |ui| {
-                        if !favs.is_empty() {
-                            ui.label(egui::RichText::new(tl!("Favorites")).color(t.text_dim).size(11.0));
-                            for f in &favs {
-                                if ui.selectable_label(*f == ex.preset, crate::i18n::t(f)).clicked() {
-                                    chosen_preset = Some(f.clone());
+            card(ui, &t, |ui| {
+                // the card's title: the film icon on a lit accent tile, then the name
+                ui.horizontal(|ui| {
+                    let (tile, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
+                    crate::metal::lit(ui.painter(), tile, 7, t.accent);
+                    crate::icons::paint(ui.painter(), tile.shrink(6.0), crate::icons::Icon::Film, egui::Color32::WHITE);
+                    ui.add_space(4.0);
+                    ui.label(egui::RichText::new(tl!("Media File")).strong().size(15.0));
+                });
+                ui.add_space(4.0);
+                ui.separator();
+                ui.add_space(6.0);
+                row(ui, &t, tl!("File Name"), |ui| {
+                    if let Some(v) = draft_text(ui, &mut reg, "export.fileName", &ex.file_name, tl!("Sequence name")) {
+                        ex.file_name = v;
+                    }
+                });
+                row(ui, &t, tl!("Location"), |ui| {
+                    let r = ui.small_button("…");
+                    reg.add("export.location.browse", r.rect, "Choose folder");
+                    pick_folder = r.clicked();
+                    if let Some(v) = draft_text(ui, &mut reg, "export.location", &ex.location, tl!("Folder")) {
+                        ex.location = v;
+                    }
+                });
+                // Preset: favourites, then every preset by category, then More presets…
+                row(ui, &t, tl!("Preset"), |ui| {
+                    let r = crate::legacy_dropdown::Dropdown::from_id_salt("export.preset")
+                        .selected_text(crate::i18n::t(&ex.preset))
+                        .width(ui.available_width() - 4.0)
+                        .show_ui(ui, |ui| {
+                            if !favs.is_empty() {
+                                ui.label(egui::RichText::new(tl!("Favorites")).color(t.text_dim).size(11.0));
+                                for f in &favs {
+                                    if ui.selectable_label(*f == ex.preset, crate::i18n::t(f)).clicked() {
+                                        chosen_preset = Some(f.clone());
+                                    }
+                                }
+                                ui.separator();
+                            }
+                            let mut cat = String::new();
+                            for p in &all_presets {
+                                if p.category != cat {
+                                    cat = p.category.clone();
+                                    ui.label(egui::RichText::new(crate::i18n::t(&cat)).color(t.text_dim).size(11.0));
+                                }
+                                if ui.selectable_label(p.name == ex.preset, crate::i18n::t(&p.name)).clicked() {
+                                    chosen_preset = Some(p.name.clone());
                                 }
                             }
                             ui.separator();
-                        }
-                        let mut cat = String::new();
-                        for p in &all_presets {
-                            if p.category != cat {
-                                cat = p.category.clone();
-                                ui.label(egui::RichText::new(crate::i18n::t(&cat)).color(t.text_dim).size(11.0));
+                            if ui.button(tl!("More presets…")).clicked() {
+                                open_manager = true;
                             }
-                            if ui.selectable_label(p.name == ex.preset, crate::i18n::t(&p.name)).clicked() {
-                                chosen_preset = Some(p.name.clone());
-                            }
-                        }
-                        ui.separator();
-                        if ui.button(tl!("More presets…")).clicked() {
-                            open_manager = true;
-                        }
-                    });
-                reg.add("export.preset", r.response.rect, ex.preset.clone());
-            });
-            ui.horizontal(|ui| {
-                ui.add_space(LABEL_W + 8.0);
-                let r = ui.link(tl!("More presets…"));
-                reg.add("export.preset.more", r.rect, "More presets…");
-                if r.clicked() {
-                    open_manager = true;
-                }
-            });
-            row(ui, &t, tl!("Format"), |ui| {
-                // a format without an encoder here says why: H.265 and AV1 have hardware encoders only
-                let labels: Vec<(String, Option<&str>)> = Format::ALL.iter().map(|f| (f.label().to_string(), unavailable_why(*f))).collect();
-                if let Some(i) = combo_why(ui, &mut reg, "export.format", ex.settings.format.label(), &labels, ui.available_width() - 4.0) {
-                    let f = Format::ALL[i];
-                    if f != ex.settings.format {
-                        // a format switch starts from that format's defaults (keeping size / rate / range)
-                        let keep = ex.settings.clone();
-                        ex.settings = ExportSettings {
-                            format: f,
-                            frame_size: keep.frame_size,
-                            frame_rate: keep.frame_rate,
-                            effects: keep.effects,
-                            metadata: keep.metadata,
-                            ..Default::default()
-                        };
+                        });
+                    reg.add("export.preset", r.response.rect, ex.preset.clone());
+                });
+                ui.horizontal(|ui| {
+                    ui.add_space(LABEL_W + 8.0);
+                    let r = ui.link(tl!("More presets…"));
+                    reg.add("export.preset.more", r.rect, "More presets…");
+                    if r.clicked() {
+                        open_manager = true;
                     }
+                });
+                row(ui, &t, tl!("Format"), |ui| {
+                    // a format without an encoder here says why: H.265 and AV1 have hardware encoders only
+                    let labels: Vec<(String, Option<&str>)> = Format::ALL.iter().map(|f| (f.label().to_string(), unavailable_why(*f))).collect();
+                    if let Some(i) = combo_why(ui, &mut reg, "export.format", ex.settings.format.label(), &labels, ui.available_width() - 4.0) {
+                        let f = Format::ALL[i];
+                        if f != ex.settings.format {
+                            // a format switch starts from that format's defaults (keeping size / rate / range)
+                            let keep = ex.settings.clone();
+                            ex.settings = ExportSettings {
+                                format: f,
+                                frame_size: keep.frame_size,
+                                frame_rate: keep.frame_rate,
+                                effects: keep.effects,
+                                metadata: keep.metadata,
+                                ..Default::default()
+                            };
+                        }
+                    }
+                });
+                // a preset can name a format this machine cannot encode (an H.265 preset without a hardware
+                // encoder): say so where the format is chosen, before the export fails
+                if let Some(why) = unavailable_why(ex.settings.format) {
+                    let r = ui.label(egui::RichText::new(why).color(t.danger).small());
+                    reg.add("export.format.unavailable", r.rect, why);
                 }
             });
-            // a preset can name a format this machine cannot encode (an H.265 preset without a hardware
-            // encoder): say so where the format is chosen, before the export fails
-            if let Some(why) = unavailable_why(ex.settings.format) {
-                let r = ui.label(egui::RichText::new(why).color(t.danger).small());
-                reg.add("export.format.unavailable", r.rect, why);
-            }
-            ui.add_space(8.0);
             let s = &mut ex.settings;
-            if s.has_video() && section(ui, &mut reg, &mut ex.open_sections, "video", tl!("Video"), &t) {
-                video_section(ui, &mut reg, s, &t, seq_w, seq_h, seq_hdr);
+            if s.has_video() {
+                card(ui, &t, |ui| {
+                    if section(ui, &mut reg, &mut ex.open_sections, "video", tl!("Video"), &t) {
+                        video_section(ui, &mut reg, s, &t, seq_w, seq_h, seq_hdr);
+                    }
+                });
             }
             if (s.has_audio()
                 || !s.has_video()
@@ -353,62 +384,77 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: R
                 || s.format.is_mxf())
                 && !s.is_image_sequence()
                 && s.format != Format::Gif
-                && section(ui, &mut reg, &mut ex.open_sections, "audio", tl!("Audio"), &t)
             {
-                audio_section(ui, &mut reg, s, &t, seq_sr);
-            }
-            if s.format.is_h26x() && section(ui, &mut reg, &mut ex.open_sections, "multiplexer", tl!("Multiplexer"), &t) {
-                row(ui, &t, tl!("Multiplexer"), |ui| {
-                    let cur = if s.multiplexer == Multiplexer::Mp4 { "MP4" } else { "QuickTime" };
-                    if let Some(i) = combo(ui, &mut reg, "export.multiplexer", cur, &opts(&["MP4", "QuickTime"]), 160.0) {
-                        s.multiplexer = if i == 0 { Multiplexer::Mp4 } else { Multiplexer::Mov };
+                card(ui, &t, |ui| {
+                    if section(ui, &mut reg, &mut ex.open_sections, "audio", tl!("Audio"), &t) {
+                        audio_section(ui, &mut reg, s, &t, seq_sr);
                     }
                 });
             }
-            if s.has_video() && section(ui, &mut reg, &mut ex.open_sections, "captions", tl!("Captions"), &t) {
-                if !has_captions {
-                    ui.label(egui::RichText::new(tl!("The sequence has no caption track.")).color(t.text_dim).size(11.5));
-                }
-                row(ui, &t, tl!("Export Options"), |ui| {
-                    let modes = [tl!("None"), tl!("Burn Captions Into Video"), tl!("Create Sidecar File")];
-                    let cur = if s.burn_captions {
-                        modes[1]
-                    } else if s.caption_sidecar.is_some() {
-                        modes[2]
-                    } else {
-                        modes[0]
-                    };
-                    if let Some(i) = combo(ui, &mut reg, "export.captions.mode", cur, &opts(&modes), 220.0) {
-                        s.burn_captions = i == 1;
-                        s.caption_sidecar = (i == 2).then(|| s.caption_sidecar.clone().unwrap_or_else(|| "srt".into()));
+            if s.format.is_h26x() {
+                card(ui, &t, |ui| {
+                    if section(ui, &mut reg, &mut ex.open_sections, "multiplexer", tl!("Multiplexer"), &t) {
+                        row(ui, &t, tl!("Multiplexer"), |ui| {
+                            let cur = if s.multiplexer == Multiplexer::Mp4 { "MP4" } else { "QuickTime" };
+                            if let Some(i) = combo(ui, &mut reg, "export.multiplexer", cur, &opts(&["MP4", "QuickTime"]), 160.0) {
+                                s.multiplexer = if i == 0 { Multiplexer::Mp4 } else { Multiplexer::Mov };
+                            }
+                        });
                     }
                 });
-                if let Some(kind) = s.caption_sidecar.clone() {
-                    row(ui, &t, tl!("File Format"), |ui| {
-                        let formats = [tl!("SubRip Subtitle (.srt)"), tl!("WebVTT (.vtt)")];
-                        let cur = if kind == "vtt" { formats[1] } else { formats[0] };
-                        if let Some(i) = combo(ui, &mut reg, "export.captions.format", cur, &opts(&formats), 220.0) {
-                            s.caption_sidecar = Some(if i == 0 { "srt" } else { "vtt" }.into());
+            }
+            if s.has_video() {
+                card(ui, &t, |ui| {
+                    if section(ui, &mut reg, &mut ex.open_sections, "captions", tl!("Captions"), &t) {
+                        if !has_captions {
+                            ui.label(egui::RichText::new(tl!("The sequence has no caption track.")).color(t.text_dim).size(11.5));
                         }
-                    });
-                }
+                        row(ui, &t, tl!("Export Options"), |ui| {
+                            let modes = [tl!("None"), tl!("Burn Captions Into Video"), tl!("Create Sidecar File")];
+                            let cur = if s.burn_captions {
+                                modes[1]
+                            } else if s.caption_sidecar.is_some() {
+                                modes[2]
+                            } else {
+                                modes[0]
+                            };
+                            if let Some(i) = combo(ui, &mut reg, "export.captions.mode", cur, &opts(&modes), 220.0) {
+                                s.burn_captions = i == 1;
+                                s.caption_sidecar = (i == 2).then(|| s.caption_sidecar.clone().unwrap_or_else(|| "srt".into()));
+                            }
+                        });
+                        if let Some(kind) = s.caption_sidecar.clone() {
+                            row(ui, &t, tl!("File Format"), |ui| {
+                                let formats = [tl!("SubRip Subtitle (.srt)"), tl!("WebVTT (.vtt)")];
+                                let cur = if kind == "vtt" { formats[1] } else { formats[0] };
+                                if let Some(i) = combo(ui, &mut reg, "export.captions.format", cur, &opts(&formats), 220.0) {
+                                    s.caption_sidecar = Some(if i == 0 { "srt" } else { "vtt" }.into());
+                                }
+                            });
+                        }
+                    }
+                });
             }
-            if section(ui, &mut reg, &mut ex.open_sections, "effects", tl!("Effects"), &t) {
-                pick_overlay = effects_section(ui, &mut reg, s, &t);
-            }
-            if matches!(s.format, Format::H264 | Format::Hevc | Format::Av1 | Format::ProRes | Format::DnxHr | Format::Apv | Format::Mjpeg)
-                && section(ui, &mut reg, &mut ex.open_sections, "metadata", tl!("Metadata"), &t)
-            {
-                let m = &mut s.metadata;
-                for (key, label, v) in [
-                    ("title", tl!("Title"), &mut m.title),
-                    ("creator", tl!("Creator"), &mut m.creator),
-                    ("copyright", tl!("Copyright"), &mut m.copyright),
-                    ("description", tl!("Description"), &mut m.description),
-                    ("comment", tl!("Comment"), &mut m.comment),
-                ] {
-                    row(ui, &t, label, |ui| text(ui, &mut reg, &format!("export.metadata.{key}"), v, ""));
+            card(ui, &t, |ui| {
+                if section(ui, &mut reg, &mut ex.open_sections, "effects", tl!("Effects"), &t) {
+                    pick_overlay = effects_section(ui, &mut reg, s, &t);
                 }
+            });
+            if matches!(s.format, Format::H264 | Format::Hevc | Format::Av1 | Format::ProRes | Format::DnxHr | Format::Apv | Format::Mjpeg) {
+                card(ui, &t, |ui| {
+                    if section(ui, &mut reg, &mut ex.open_sections, "metadata", tl!("Metadata"), &t) {
+                        let m = &mut s.metadata;
+                        for (key, label, v) in [
+                            ("title", tl!("Title"), &mut m.title),
+                            ("creator", tl!("Creator"), &mut m.creator),
+                            ("copyright", tl!("Copyright"), &mut m.copyright),
+                            ("description", tl!("Description"), &mut m.description),
+                            ("comment", tl!("Comment"), &mut m.comment),
+                        ] {
+                            row(ui, &t, label, |ui| text(ui, &mut reg, &format!("export.metadata.{key}"), v, ""));
+                        }
+                    }
+                });
             }
             let _ = seq_rate;
         });

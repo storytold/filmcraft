@@ -29,21 +29,45 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         let max = ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false));
         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!max));
     }
+    let x = mode_tabs(app, ui, &p, rect, &t);
+    let mut left_end = x;
+    // In-window menus when there is no native menu bar.
+    if app.ui.show_menu_bar {
+        let menu_rect = Rect::from_min_max(pos2(x + 6.0, rect.min.y + 7.0), pos2(x + 520.0, rect.max.y - 7.0));
+        let mut mu = ui.new_child(egui::UiBuilder::new().max_rect(menu_rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        mu.style_mut().visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+        mu.style_mut().visuals.widgets.inactive.bg_stroke = Stroke::NONE;
+        mu.style_mut().visuals.override_text_color = Some(t.text_dim);
+        crate::menus::menu_bar(app, &mut mu);
+        left_end = mu.min_rect().max.x;
+    }
+    right_cluster(app, ui, &p, rect, &t, left_end);
+}
+
+/// Home and the Import / Edit / Export tabs at the header's left, none over the start screen;
+/// returns where the next item starts.
+fn mode_tabs(app: &mut FilmcraftApp, ui: &mut egui::Ui, p: &egui::Painter, rect: Rect, t: &Tokens) -> f32 {
     let mut x = rect.min.x + if app.integrated_titlebar { 104.0 } else { 14.0 };
+    // The start screen is the app's own front door: no Home and no mode tabs over it.
+    let start = app.ui.start_screen;
     // Home
     let home = Rect::from_center_size(pos2(x + 10.0, rect.center().y), vec2(26.0, 26.0));
-    let hresp = ui.interact(home, egui::Id::unique("hdr-home"), Sense::click()).on_hover_text(tl!("Home"));
-    app.auto.add("header.home", home, "Home");
-    if hresp.hovered() {
-        p.rect_filled(home, 4.0, t.hover);
+    if !start {
+        let hresp = ui.interact(home, egui::Id::unique("hdr-home"), Sense::click()).on_hover_text(tl!("Home"));
+        app.auto.add("header.home", home, "Home");
+        if hresp.hovered() {
+            p.rect_filled(home, 4.0, t.hover);
+        }
+        icons::paint(p, home.shrink(5.0), Icon::Home, if hresp.hovered() { t.text } else { t.text_dim });
+        if hresp.clicked() {
+            app.ui.mode = Mode::Import;
+        }
+        x = home.max.x + 16.0;
     }
-    icons::paint(&p, home.shrink(5.0), Icon::Home, if hresp.hovered() { t.text } else { t.text_dim });
-    if hresp.clicked() {
-        app.ui.mode = Mode::Import;
-    }
-    x = home.max.x + 16.0;
     // Mode tabs (14 pt; active = primary text with a 2 pt underline under the label)
-    for (m, label, shown) in [(Mode::Import, "Import", tl!("Import")), (Mode::Edit, "Edit", tl!("Edit")), (Mode::Export, "Export", tl!("Export"))] {
+    let tabs: &[(Mode, &str, &str)] =
+        if start { &[] } else { &[(Mode::Import, "Import", tl!("Import")), (Mode::Edit, "Edit", tl!("Edit")), (Mode::Export, "Export", tl!("Export"))] };
+    for &(m, label, shown) in tabs {
         let active = app.ui.mode == m;
         let galley = p.layout_no_wrap(shown.to_string(), Tokens::ui(14.0), if active { t.tab_text_active } else { t.tab_text });
         let r = Rect::from_min_size(pos2(x - 6.0, rect.min.y + 6.0), vec2(galley.size().x + 12.0, rect.height() - 12.0));
@@ -60,17 +84,13 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         }
         x += gw + 24.0;
     }
-    let mut left_end = x;
-    // In-window menus when there is no native menu bar.
-    if app.ui.show_menu_bar {
-        let menu_rect = Rect::from_min_max(pos2(x + 6.0, rect.min.y + 7.0), pos2(x + 520.0, rect.max.y - 7.0));
-        let mut mu = ui.new_child(egui::UiBuilder::new().max_rect(menu_rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
-        mu.style_mut().visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
-        mu.style_mut().visuals.widgets.inactive.bg_stroke = Stroke::NONE;
-        mu.style_mut().visuals.override_text_color = Some(t.text_dim);
-        crate::menus::menu_bar(app, &mut mu);
-        left_end = mu.min_rect().max.x;
-    }
+    x
+}
+
+/// The document title, centred in the room left of the right cluster, and the right cluster:
+/// quick actions, the workspace name and its menu, and Discord.
+fn right_cluster(app: &mut FilmcraftApp, ui: &mut egui::Ui, p: &egui::Painter, rect: Rect, t: &Tokens, left_end: f32) {
+    let t = *t;
     // Document title, centred
     let title = if app.session.is_dirty() { tlf!("{name} - Edited", name = app.session.project.name) } else { app.session.project.name.clone() };
     // Right cluster: icons at ~38 pt pitch, then workspace name in caps.

@@ -202,7 +202,8 @@ fn maximize_under_cursor_ignores_native_window_rects() {
     // otherwise takes the session for Wayland and keeps floating windows in-window.
     d.harness.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().outer_rect =
         Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0)));
-    d.ok("ui.menu.invoke", json!({"id": "window.floatPanel", "params": {"panel": "Info", "rect": [0, 0, 700, 500]}}));
+    // Program: a viewer, which floats in an OS window of its own (tool panels float in the app window).
+    d.ok("ui.menu.invoke", json!({"id": "window.floatPanel", "params": {"panel": "Program", "rect": [0, 0, 700, 500]}}));
     d.frames(4);
     let elements = d.ok("ui.elements", json!({"prefix": "panel."}));
     let elements = elements.as_array().unwrap();
@@ -210,7 +211,7 @@ fn maximize_under_cursor_ignores_native_window_rects() {
         let r: Vec<f32> = e["rect"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap() as f32).collect();
         egui::Rect::from_min_size(egui::pos2(r[0], r[1]), egui::vec2(r[2], r[3]))
     };
-    let floated = elements.iter().find(|e| e["id"] == "panel.Info").unwrap();
+    let floated = elements.iter().find(|e| e["id"] == "panel.Program").unwrap();
     assert!(floated["window"].is_u64(), "the native window's body carries its window: {floated}");
     let (under, pos) = elements
         .iter()

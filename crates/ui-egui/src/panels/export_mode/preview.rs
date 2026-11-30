@@ -8,6 +8,9 @@ use super::{
 // right: preview, range, summary, buttons
 // ---------------------------------------------------------------------------------------------
 
+/// The corner radius of the export preview's screen.
+const PREVIEW_RADIUS: f32 = 12.0;
+
 pub(crate) const RANGES: [(&str, &str); 4] = [("entire", "Entire Source"), ("inOut", "Source In/Out"), ("workArea", "Work Area"), ("custom", "Custom")];
 
 /// First and last visible frames in the export range; invalid ranges still clamp safely.
@@ -56,6 +59,31 @@ pub(crate) fn preview_command(app: &mut FilmcraftApp, command: &str, params: &Va
     app.session.execute("playhead.set", json!({"frame": frame})).map_err(|e| e.to_string())
 }
 
+/// The export scrubber's look over egui's slider in `r`: a recessed groove with ticks, lit in the
+/// accent from the range's start to `at`, and a metal handle at `at`.
+fn paint_scrubber(p: &egui::Painter, r: Rect, at: i64, (first, last): (i64, i64), resp: &egui::Response, t: &Tokens) {
+    let groove = Rect::from_min_max(pos2(r.min.x + 6.0, r.center().y - 3.0), pos2(r.max.x - 6.0, r.center().y + 3.0));
+    let span = (last - first).max(1) as f32;
+    let x = groove.min.x + groove.width() * ((at - first) as f32 / span).clamp(0.0, 1.0);
+    for i in 0..=20 {
+        let tx = groove.min.x + groove.width() * i as f32 / 20.0;
+        let h = if i % 5 == 0 { 6.0 } else { 3.0 };
+        p.line_segment([pos2(tx, groove.max.y + 3.0), pos2(tx, groove.max.y + 3.0 + h)], egui::Stroke::new(1.0, t.text_faint));
+    }
+    crate::metal::well(p, groove, 3, Color32::BLACK);
+    let lit = Rect::from_min_max(groove.min, pos2(x, groove.max.y)).shrink(1.0);
+    if lit.width() > 0.0 {
+        p.rect_filled(lit.expand(1.5), 3.0, t.accent.gamma_multiply(0.18));
+        crate::metal::gradient(p, lit, egui::CornerRadius::same(2), crate::metal::mix(t.accent, Color32::WHITE, 0.3), t.accent);
+    }
+    let handle = Rect::from_center_size(pos2(x, r.center().y), vec2(12.0, 22.0));
+    crate::metal::raised(p, handle, 4, t.control_handle_bg, resp.hovered(), resp.dragged());
+    p.line_segment([pos2(x, handle.min.y + 5.0), pos2(x, handle.max.y - 5.0)], egui::Stroke::new(2.0, t.accent));
+    if resp.has_focus() {
+        p.rect_stroke(handle.expand(2.0), 5.0, egui::Stroke::new(1.0, t.focus), egui::StrokeKind::Outside);
+    }
+}
+
 /// Render the export transport and bounded scrubber with stable automation IDs.
 fn preview_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let Some((first, last)) = preview_bounds(app) else { return };
@@ -63,15 +91,34 @@ fn preview_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let frame = rate.frame_at(app.session.playhead());
     let drop = app.session.active_sequence().is_some_and(|q| q.settings.drop_frame);
     let tc = |f| filmcraft_time::format_timecode_frames(f, rate, drop);
-    let response = ui.label(egui::RichText::new(format!("{} / {}", tc(frame), tc(last))).monospace());
+    let t = app.tokens;
+    // the timecode on a small lit display
+    let response = egui::Frame::new()
+        .fill(t.meter_readout_bg)
+        .corner_radius(6)
+        .inner_margin(egui::Margin::symmetric(10, 4))
+        .show(ui, |ui| ui.label(egui::RichText::new(format!("{} / {}", tc(frame), tc(last))).monospace().color(t.timecode).size(13.0)))
+        .inner;
     app.auto.add_response("export.preview.timecode", &response, &format!("{} / {}", tc(frame), tc(last)));
     let mut at = frame.clamp(first, last);
+    // egui's slider keeps the keyboard and the accessibility; it is drawn here as a recessed groove,
+    // lit up to the playhead, under a small metal handle
     let response = ui
         .scope(|ui| {
+            let v = &mut ui.style_mut().visuals;
+            for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.noninteractive] {
+                w.bg_fill = Color32::TRANSPARENT;
+                w.weak_bg_fill = Color32::TRANSPARENT;
+                w.bg_stroke = egui::Stroke::NONE;
+                w.fg_stroke = egui::Stroke::NONE;
+            }
+            v.selection.bg_fill = Color32::TRANSPARENT;
             ui.spacing_mut().slider_width = ui.available_width().max(40.0);
+            ui.spacing_mut().interact_size.y = 26.0;
             ui.add(egui::Slider::new(&mut at, first..=last).show_value(false))
         })
         .inner;
+    paint_scrubber(ui.painter(), response.rect, at, (first, last), &response, &t);
     app.auto.add_response("export.preview.scrub", &response, "Preview");
     if response.changed()
         && let Err(e) = crate::menus::invoke(app, ui.ctx(), "export.preview.seek", json!({"frame": at}))
@@ -111,7 +158,9 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Re
     let r = app.ui.export.settings.resolve(q.settings.width, q.settings.height, rate, q.settings.sample_rate);
     let pv_area = Rect::from_min_size(rect.min + vec2(14.0, 14.0), vec2(rect.width() - 28.0, (rect.height() * 0.42).max(160.0)));
     let pic = crate::panels::monitor::fit(pv_area, r.width as f32, r.height as f32);
-    ui.painter().rect_filled(pic, 0.0, Color32::BLACK);
+    // the picture on a rounded screen that floats a little off the panel
+    ui.painter().rect_filled(pic.translate(vec2(0.0, 5.0)).expand(3.0), 14.0, Color32::from_black_alpha(110));
+    ui.painter().rect_filled(pic, PREVIEW_RADIUS, Color32::BLACK);
     if app.ui.export.settings.has_video() {
         let frame = rate.frame_at(app.session.playhead());
         let key = FrameKey { target: Target::Sequence(seq_id), frame, size: 500, revision: app.session.revision, draft: false };
@@ -154,12 +203,20 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Re
                     Rect::from_center_size(pic.center(), vec2(q.settings.width as f32 * s, q.settings.height as f32 * s))
                 }
             };
-            ui.painter().with_clip_rect(pic).image(tex, inner, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            // rounded where the picture meets the screen's corners
+            let inner_pic = inner.intersect(pic);
+            let uv = Rect::from_min_max(
+                pos2((inner_pic.min.x - inner.min.x) / inner.width(), (inner_pic.min.y - inner.min.y) / inner.height()),
+                pos2((inner_pic.max.x - inner.min.x) / inner.width(), (inner_pic.max.y - inner.min.y) / inner.height()),
+            );
+            let corners = if inner_pic == pic { egui::CornerRadius::same(PREVIEW_RADIUS as u8) } else { egui::CornerRadius::ZERO };
+            egui::Image::new(egui::load::SizedTexture::new(tex, inner_pic.size())).uv(uv).corner_radius(corners).paint_at(ui, inner_pic);
         }
     } else {
         app.playback.preroll_ready = true;
         ui.painter().text(pic.center(), Align2::CENTER_CENTER, tl!("Audio only"), Tokens::ui(13.0), t.text_dim);
     }
+    crate::metal::glass(ui.painter(), pic, PREVIEW_RADIUS as u8, t.tl_header_bg, false);
     reg.add("export.preview", pic, "Preview");
     let busy = is_export_busy(app);
     let active_job = active_export_job(app);
@@ -230,13 +287,16 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Re
         let range = range_ticks(ex, &q);
         let sum = ex.settings.summary(q.settings.width, q.settings.height, rate, q.settings.sample_rate, range.1 - range.0);
         child.add_space(8.0);
+        // the summary is a pane of neutral glass in the panels' own grey: a soft sheen across its
+        // top, a lit edge and a dark rim, with no tint of its own
         let resp = egui::Frame::NONE
-            .fill(t.field_bg)
-            .corner_radius(4.0)
-            .inner_margin(egui::Margin::same(10))
+            .fill(t.tl_header_bg)
+            .corner_radius(10.0)
+            .inner_margin(egui::Margin::same(14))
             .show(child, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(egui::RichText::new(tl!("Summary")).strong());
+                ui.label(egui::RichText::new(tl!("Summary")).strong().size(14.0).color(t.text));
+                ui.add_space(6.0);
                 egui::Grid::new("export-summary-grid").num_columns(2).spacing(vec2(10.0, 3.0)).show(ui, |ui| {
                     let line = |ui: &mut egui::Ui, k: &str, v: &str| {
                         ui.label(egui::RichText::new(crate::i18n::t(k)).color(t.text_dim).size(11.5));
@@ -270,6 +330,7 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Re
                 });
             })
             .response;
+        crate::metal::glass(child.painter(), resp.rect, 10, t.tl_header_bg, false);
         reg.add("export.summary", resp.rect, sum.video.clone());
         child.add_space(4.0);
         let est = child.label(egui::RichText::new(tlf!("Estimated file size: {size}", size = format_bytes(sum.estimated_bytes))).color(t.text_dim));

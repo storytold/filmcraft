@@ -130,6 +130,8 @@ impl FilmcraftApp {
             steady_texts: Default::default(),
             applied_prefs: None,
             applied_ui_scale: None,
+            fit_zoom: None,
+            fit_zoom_off: false,
             workspace_restored: false,
             engine_call: false,
             workspaces,

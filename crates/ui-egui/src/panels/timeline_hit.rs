@@ -161,6 +161,10 @@ fn hit_with_outer_edges(seq: &Sequence, layout: &Layout, pos: Pos2, allow_outer:
         return Hit::None;
     }
     let Some(row) = layout.row_at(pos.y) else { return Hit::None };
+    // a folded track group shows its members' clips without editing them: unfold it to edit
+    if row.folded.is_some() {
+        return Hit::None;
+    }
     let Some(tr) = seq.track(row.track) else { return Hit::None };
     for trn in &tr.transitions {
         let x0 = layout.x_of(trn.start);
@@ -410,7 +414,7 @@ pub(crate) mod tests {
         let layout = Layout {
             content: row,
             ruler: Rect::from_min_max(pos2(0.0, 0.0), pos2(2000.0, 40.0)),
-            rows: vec![Row { track, kind: TrackKind::Video, index: 0, rect: row, lane: false }],
+            rows: vec![Row { track, kind: TrackKind::Video, index: 0, rect: row, lane: false, folded: None }],
             pps: 100.0,
             scroll: 0.0,
             split_y: TOP + 60.0,
@@ -475,6 +479,16 @@ pub(crate) mod tests {
         assert_eq!(hit(&seq, &l, at(804.5)), Hit::Clip { track: tr, clip: ClipId(4), edge: None });
         // 4 px outside it is beyond its 3 px zone
         assert_eq!(hit(&seq, &l, at(796.0)), Hit::Empty { track: tr });
+    }
+
+    /// A folded group's row shows its members' clips but grabs none: the clip under the pointer
+    /// may belong to a track the row hides, so it is edited once the group is unfolded.
+    #[test]
+    fn a_folded_group_row_grabs_no_clip() {
+        let (seq, mut l, _) = fixture(vec![clip(5, 100.0, 600.0)]);
+        assert!(matches!(hit(&seq, &l, at(300.0)), Hit::Clip { .. }));
+        l.rows[0].folded = Some(1);
+        assert_eq!(hit(&seq, &l, at(300.0)), Hit::None);
     }
 
     #[test]

@@ -209,6 +209,58 @@ fn track_header_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, label: &str, tra
     ui.separator();
     item(ui, "deleteTrack", tl!("Delete Track"), "sequence.deleteTrack", json!({"track": track.0}));
     item(ui, "deleteTracks", tl!("Delete Tracks…"), "sequence.deleteTracks", json!({}));
+    ui.separator();
+    // Group Tracks: the headers picked with Ctrl / Cmd + click, and this one; Ungroup Tracks: this
+    // one's group, all of it
+    let mut picked_tracks = app.ui.timeline.selected_tracks.clone();
+    if !picked_tracks.contains(&track.0) {
+        picked_tracks.push(track.0);
+    }
+    let grouped = app.session.active_sequence().and_then(|q| q.track(track)).and_then(|t| t.group).is_some();
+    let group = ui.add_enabled(picked_tracks.len() >= 2, egui::Button::new(tl!("Group Tracks")));
+    let group = if picked_tracks.len() < 2 {
+        group.on_disabled_hover_text(tl!("Ctrl-click (Cmd-click on macOS) other track headers to pick them first"))
+    } else {
+        group
+    };
+    app.auto.add(&format!("timeline.track.{label}.menu.groupTracks"), group.rect, "Group Tracks");
+    if group.clicked() {
+        *picked = Some(("timeline.groupTracks".into(), json!({ "tracks": picked_tracks })));
+        app.ui.timeline.selected_tracks.clear();
+        ui.close();
+    }
+    let ungroup = ui.add_enabled(grouped, egui::Button::new(tl!("Ungroup Tracks")));
+    app.auto.add(&format!("timeline.track.{label}.menu.ungroupTracks"), ungroup.rect, "Ungroup Tracks");
+    if ungroup.clicked() {
+        *picked = Some(("timeline.ungroupTracks".into(), json!({ "tracks": [track.0] })));
+        ui.close();
+    }
+    // Collapse / Expand Group: the group as one row, or its tracks (also the arrow in the header)
+    if let Some(g) = app.session.active_sequence().and_then(|q| q.track(track)).and_then(|t| t.group) {
+        let folded = app.session.state.active_sequence.is_some_and(|s| app.ui.timeline.collapsed_groups.contains(&(s.0, g)));
+        let what = if folded { tl!("Expand Group") } else { tl!("Collapse Group") };
+        let fold = ui.button(what);
+        app.auto.add(&format!("timeline.track.{label}.menu.foldGroup"), fold.rect, what);
+        if fold.clicked() {
+            *picked = Some(("timeline.toggleGroup".into(), json!({ "group": g })));
+            ui.close();
+        }
+    }
+}
+
+/// A click on a track header: it picks that header alone; with Ctrl (Cmd on macOS) it adds the
+/// header to the picked ones, or takes it out (for the header menu's Group Tracks).
+pub(super) fn pick_track(app: &mut FilmcraftApp, ui: &egui::Ui, track: TrackId) {
+    let sel = &mut app.ui.timeline.selected_tracks;
+    if ui.input(|i| i.modifiers.command) {
+        if let Some(i) = sel.iter().position(|t| *t == track.0) {
+            sel.remove(i);
+        } else {
+            sel.push(track.0);
+        }
+    } else {
+        *sel = vec![track.0];
+    }
 }
 
 /// Opens the track header menu on a right-click anywhere on `visible`, a header, even over its
@@ -223,6 +275,9 @@ pub(super) fn track_header_popup(
     picked: &mut Option<(String, Value)>,
 ) {
     let menu_resp = ui.interact(visible, egui::Id::unique(("hdr-menu", track.0)), Sense::click());
+    if menu_resp.clicked() {
+        pick_track(app, ui, track);
+    }
     let mut menu = egui::Popup::context_menu(&menu_resp);
     if ui.input(|i| i.pointer.secondary_clicked()) && ui.rect_contains_pointer(visible) {
         menu = menu.open_memory(egui::SetOpenCommand::Bool(true));
@@ -232,10 +287,18 @@ pub(super) fn track_header_popup(
 
 /// Runs the command picked in a track header's menu, if any.
 pub(super) fn run_track_menu(app: &mut FilmcraftApp, ui: &egui::Ui, picked: Option<(String, Value)>) {
-    if let Some((cmd, params)) = picked
-        && let Err(e) = crate::menus::invoke(app, &ui.ctx().clone(), &cmd, params)
-    {
-        app.ui.status = e;
+    let Some((cmd, params)) = picked else { return };
+    match crate::menus::invoke(app, &ui.ctx().clone(), &cmd, params) {
+        // tracks grouped from the header become one row at once, its arrow there to open it
+        Ok(r) if cmd == "timeline.groupTracks" => {
+            if let Some(g) = r.get("group").and_then(Value::as_u64).and_then(|g| u32::try_from(g).ok())
+                && let Err(e) = super::fold_group(app, g, Some(true))
+            {
+                app.ui.status = e;
+            }
+        }
+        Ok(_) => {}
+        Err(e) => app.ui.status = e,
     }
 }
 

@@ -303,3 +303,22 @@ fn a_save_prompt_closes_when_a_script_replaces_its_project() {
     assert!(d.app().session.is_dirty());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Home's New Project window: the format and track counts chosen there make the new project's first
+/// sequence, and Create goes to editing it.
+#[test]
+fn new_project_window_makes_the_project_with_the_chosen_format() {
+    let mut d = Driver::demo();
+    d.app().ui.mode = Mode::Import;
+    d.frames(2);
+    d.click("home.file.newProject");
+    assert!(d.app().ui.new_project.is_some(), "the window opens");
+    d.click("home.newProject.aspect.0");
+    d.app().ui.new_project.as_mut().unwrap().resolution = 3;
+    d.frames(1);
+    d.click("home.newProject.create");
+    assert!(d.app().ui.new_project.is_none(), "Create closes the window");
+    assert_eq!(d.app().ui.mode, Mode::Edit);
+    let q = d.app().session.active_sequence().expect("the new project's sequence is open");
+    assert_eq!((q.settings.width, q.settings.height), (3840, 2160));
+}

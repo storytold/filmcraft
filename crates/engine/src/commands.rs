@@ -488,6 +488,19 @@ pub(crate) fn target_clips_p(s: &Session, p: &Value, cmd: &str) -> Result<Option
 /// `Ok(None)` when the parameter is absent. Naming a track the active sequence does not have is
 /// an error (bad parameters of `cmd`): callers fall back to a default track only when no track
 /// was asked for.
+/// The tracks `p.tracks` names ("V1" or an id each), without repeats, in the order named.
+fn tracks_p(s: &Session, p: &Value, cmd: &str) -> Result<Vec<TrackId>> {
+    let list = p.get("tracks").and_then(Value::as_array).ok_or_else(|| bad(cmd, "need `tracks`"))?;
+    let mut out = Vec::new();
+    for v in list {
+        let tr = track_p(s, &json!({ "track": v }), "track", cmd)?.ok_or_else(|| bad(cmd, format!("no track {v}")))?;
+        if !out.contains(&tr) {
+            out.push(tr);
+        }
+    }
+    Ok(out)
+}
+
 pub(crate) fn track_p(s: &Session, p: &Value, k: &str, cmd: &str) -> Result<Option<TrackId>> {
     let v = match p.get(k) {
         None | Some(Value::Null) => return Ok(None),
@@ -3663,23 +3676,31 @@ fn build() -> Vec<CommandSpec> {
                     Some(v) => Some(Some(v.as_str().and_then(Label::from_name).ok_or_else(|| bad("timeline.setTrack", format!("unknown label {v}")))?)),
                 };
                 let p = p.clone();
-                s.edit_sequence("Track Settings", |q, _, _| {
-                    let t = q.track_mut(tr).ok_or(filmcraft_edit::EditError::NoTrack(tr))?;
-                    if let Some(v) = bool_p(&p, "locked") {
+                // the switches and the colour a track group shares
+                let linked = |t: &mut filmcraft_project::Track, p: &Value| {
+                    if let Some(v) = bool_p(p, "locked") {
                         t.locked = v;
                     }
-                    if let Some(v) = bool_p(&p, "syncLock") {
+                    if let Some(v) = bool_p(p, "syncLock") {
                         t.sync_lock = v;
                     }
-                    if let Some(v) = bool_p(&p, "enabled") {
+                    if let Some(v) = bool_p(p, "enabled") {
                         t.enabled = v;
                     }
-                    if let Some(v) = bool_p(&p, "muted") {
+                    if let Some(v) = bool_p(p, "muted") {
                         t.muted = v;
                     }
-                    if let Some(v) = bool_p(&p, "solo") {
+                    if let Some(v) = bool_p(p, "solo") {
                         t.solo = v;
                     }
+                    if let Some(l) = label {
+                        t.label = l;
+                    }
+                };
+                s.edit_sequence("Track Settings", |q, _, _| {
+                    let t = q.track_mut(tr).ok_or(filmcraft_edit::EditError::NoTrack(tr))?;
+                    linked(t, &p);
+                    let group = t.group;
                     if let Some(v) = str_p(&p, "name") {
                         t.name = v.to_string();
                     }
@@ -3689,14 +3710,45 @@ fn build() -> Vec<CommandSpec> {
                     if let Some(v) = f64_p(&p, "pan") {
                         t.pan = v.clamp(-100.0, 100.0);
                     }
-                    if let Some(l) = label {
-                        t.label = l;
+                    // the rest of its group follows the shared switches and colour
+                    if let Some(g) = group {
+                        for o in q.video_tracks.iter_mut().chain(q.audio_tracks.iter_mut()).filter(|o| o.group == Some(g) && o.id != tr) {
+                            linked(o, &p);
+                        }
                     }
                     Ok(())
                 })?;
                 Ok(Value::Null)
             }
         ),
+        cmd!("timeline.groupTracks", "Group Tracks", [], None, r#"{"tracks":["V1"|id,…]}"#, has_seq, |s, p| {
+            let tracks = tracks_p(s, p, "timeline.groupTracks")?;
+            if tracks.len() < 2 {
+                return Err(bad("timeline.groupTracks", "a group needs at least two tracks"));
+            }
+            let g = s.edit_sequence("Group Tracks", |q, _, _| {
+                let g = q.video_tracks.iter().chain(q.audio_tracks.iter()).filter_map(|t| t.group).max().map_or(1, |m| m.saturating_add(1));
+                for tr in &tracks {
+                    q.track_mut(*tr).ok_or(filmcraft_edit::EditError::NoTrack(*tr))?.group = Some(g);
+                }
+                Ok(g)
+            })?;
+            Ok(json!({"group": g}))
+        }),
+        cmd!("timeline.ungroupTracks", "Ungroup Tracks", [], None, r#"{"tracks":["V1"|id,…]}"#, has_seq, |s, p| {
+            let tracks = tracks_p(s, p, "timeline.ungroupTracks")?;
+            let n = s.edit_sequence("Ungroup Tracks", |q, _, _| {
+                // every group a named track is in comes apart, all of its members
+                let groups: Vec<u32> = tracks.iter().filter_map(|tr| q.track(*tr).and_then(|t| t.group)).collect();
+                let mut n = 0;
+                for t in q.video_tracks.iter_mut().chain(q.audio_tracks.iter_mut()).filter(|t| t.group.is_some_and(|g| groups.contains(&g))) {
+                    t.group = None;
+                    n += 1;
+                }
+                Ok(n)
+            })?;
+            Ok(json!({"ungrouped": n}))
+        }),
         cmd!("timeline.setTargeting", "Track Targeting", [], None, r#"{"track":"V1"|id,"targeted":bool?,"sourcePatch":bool?}"#, has_seq, |s, p| {
             let tr = track_p(s, p, "track", "timeline.setTargeting")?.ok_or_else(|| bad("timeline.setTargeting", "need `track`"))?;
             let seq_id = s.state.active_sequence.ok_or(EngineError::NoSequence)?;

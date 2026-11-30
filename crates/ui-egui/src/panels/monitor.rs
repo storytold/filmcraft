@@ -51,6 +51,10 @@ fn draw_picture(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, mv: &cr
     let display = mv.display_mode().unwrap_or(DisplayMode::Composite);
     let display_w = (frame_size.0 as f64 * monitor_view::pixel_aspect(app, which)) as f32;
     let ppp = ctx.pixels_per_point();
+    // the picture floats a little off the panel: a soft shadow and a dark rim, its corners square so
+    // the whole frame stays in view
+    ui.painter().rect_filled(pic.translate(vec2(0.0, 4.0)).expand(3.0), 8.0, Color32::from_black_alpha(90));
+    ui.painter().rect_stroke(pic, 0.0, Stroke::new(1.0, Color32::from_black_alpha(200)), StrokeKind::Outside);
     if mv.transparency_grid {
         monitor_view::transparency_grid(ui.painter(), pic, ui.clip_rect());
     } else {
@@ -853,14 +857,8 @@ fn time_zoom_bar(app: &mut FilmcraftApp, ui: &mut egui::Ui, bar: Rect, which: Wh
     let left = bar.min.x + if range > 0.0 { (s / range).clamp(0.0, 1.0) as f32 * travel } else { 0.0 };
     let per_point = if travel > 0.5 { range / travel as f64 } else { 0.0 };
     let thumb = Rect::from_min_max(pos2(left, bar.min.y), pos2(left + w, bar.max.y));
-    let p = ui.painter();
-    p.rect_filled(bar, bar.height() / 2.0, t.separator);
     let hover = ui.rect_contains_pointer(thumb);
-    p.rect_filled(thumb, thumb.height() / 2.0, if hover { t.scroll_thumb_hover } else { t.scroll_thumb });
-    for x in [thumb.min.x + thumb.height() / 2.0, thumb.max.x - thumb.height() / 2.0] {
-        p.circle_filled(pos2(x, thumb.center().y), 4.5, t.panel_bg);
-        p.circle_stroke(pos2(x, thumb.center().y), 4.5, Stroke::new(1.5, t.icon_active));
-    }
+    crate::widgets::paint_zoom_bar(ui.painter(), bar, thumb, hover, &t);
     app.auto.add(&format!("{prefix}.zoomBar"), thumb, "zoom scroll bar");
     app.auto.add(&format!("{prefix}.zoomBar.track"), bar, "zoom scroll bar track");
     let resp = ui.interact(bar, egui::Id::unique((prefix, "zoomBar")), Sense::click_and_drag());
@@ -945,6 +943,17 @@ fn mini_timeline(
     app.auto.add(if which == Which::Program { "program.scrubBar" } else { "source.scrubBar" }, bar, "scrub bar");
     let interaction = crate::panels::source_range::interact(app, ui, bar, which, shown);
     let p = ui.painter();
+    // the ruler sits in a recessed groove, lit along its foot from the start up to the playhead
+    crate::metal::well(p, bar.expand2(vec2(3.0, 1.0)), 5, t.meter_bg);
+    if shows(time) || time > shown.1 {
+        let x0 = xof(origin.max(shown.0));
+        let x1 = xof(time);
+        if x1 > x0 {
+            let lit = Rect::from_min_max(pos2(x0, bar.max.y - 2.0), pos2(x1, bar.max.y));
+            p.rect_filled(lit.expand(1.5), 2.0, t.accent.gamma_multiply(0.15));
+            p.rect_filled(lit, 1.0, t.accent.gamma_multiply(0.8));
+        }
+    }
     // ticks: minor 3.5 pt high, major 8 pt, on whole frames chosen as on the Timeline's ruler (minor
     // at least 12 pt apart, major at least 110 pt), so they spread out and fill in as the ruler zooms
     let frame_px = rate.frame_duration().0 as f64 / dur * f64::from(bar.width());
@@ -962,8 +971,8 @@ fn mini_timeline(
             break;
         }
         if x >= bar.min.x - 0.5 {
-            let h = if f % major == 0 { 8.0 } else { 3.5 };
-            p.line_segment([pos2(x, bar.max.y - h), pos2(x, bar.max.y)], Stroke::new(1.0, t.text_faint));
+            let (h, col) = if f % major == 0 { (8.0, t.text_dim) } else { (3.5, t.text_faint) };
+            p.line_segment([pos2(x, bar.max.y - h), pos2(x, bar.max.y)], Stroke::new(1.0, col));
         }
         f = f.saturating_add(minor);
     }
@@ -973,7 +982,7 @@ fn mini_timeline(
     let a = xof(a_t);
     let b = xof(b_t).max(a);
     if mark_in.is_some() || mark_out.is_some() {
-        p.rect_filled(Rect::from_min_max(pos2(a, bar.min.y + 8.0), pos2(b, bar.max.y)), 0.0, Color32::from_rgba_unmultiplied(0x5c, 0x5c, 0x5c, 128));
+        p.rect_filled(Rect::from_min_max(pos2(a, bar.min.y + 8.0), pos2(b, bar.max.y)), 2.0, t.accent.gamma_multiply(0.22));
     }
     if mark_in.is_some() || mark_out.is_some() {
         // Curly braces sit inside the gray band, with their waist at its exact range edge.
@@ -1019,9 +1028,9 @@ fn mini_timeline(
         p.add(egui::Shape::convex_polygon(
             vec![pos2(x - 5.5, hy), pos2(x + 5.5, hy), pos2(x + 5.5, hy + 5.0), pos2(x, hy + 9.0), pos2(x - 5.5, hy + 5.0)],
             t.playhead,
-            Stroke::NONE,
+            Stroke::new(1.0, Color32::from_black_alpha(150)),
         ));
-        p.line_segment([pos2(x, hy + 8.0), pos2(x, bar.max.y)], Stroke::new(1.0, t.playhead));
+        p.line_segment([pos2(x, hy + 8.0), pos2(x, bar.max.y)], Stroke::new(1.5, t.playhead));
     }
     if interaction.in_hot {
         crate::panels::source_range::trim_cue(p, a, bar, 4.0);
@@ -1261,19 +1270,27 @@ fn transport_button(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, prefi
     let t = app.tokens;
     let response = ui.interact(rect, egui::Id::unique((prefix, command)), Sense::click()).on_hover_text(label);
     app.auto.add_response(&format!("{prefix}.transport.{command}"), &response, label);
-    if response.hovered() {
-        ui.painter().rect_filled(rect, 4.0, t.hover);
-    }
-    let size = if matches!(command, "playback.toggle" | "source.playback.toggle") { 20.0 } else { 18.0 };
+    let play = matches!(command, "playback.toggle" | "source.playback.toggle");
+    let size = if play { 18.0 } else { 16.0 };
     // Loop shows as active (accent) while looping is on; both monitors use this command id, so check the prefix.
     let loop_enabled = transport_loop_on(app, prefix.starts_with("source"));
-    let color = if transport_is_lit(command, app.session.media.use_proxies(), loop_enabled) {
-        t.accent
+    let lit = transport_is_lit(command, app.session.media.use_proxies(), loop_enabled);
+    // Each control is a small rounded key: Play / Stop on the accent, a lit toggle on a soft accent wash,
+    // the others on the control fill with a hairline edge; the pointer lightens them.
+    let key = rect.shrink(1.0);
+    let (fill, color) = if play {
+        (if response.hovered() { t.accent_hover } else { t.accent }, egui::Color32::WHITE)
+    } else if lit {
+        (t.accent.gamma_multiply(0.25), t.accent)
     } else if response.hovered() {
-        t.tab_text_active
+        (t.hover, t.tab_text_active)
     } else {
-        t.icon
+        (t.tl_header_bg, t.icon)
     };
+    ui.painter().rect_filled(key, 6.0, fill);
+    if !play {
+        ui.painter().rect_stroke(key, 6.0, Stroke::new(1.0, t.separator), StrokeKind::Inside);
+    }
     icons::paint(ui.painter(), Rect::from_center_size(rect.center(), vec2(size, size)), icon, color);
     response.clicked()
 }

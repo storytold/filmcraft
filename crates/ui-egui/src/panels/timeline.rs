@@ -286,6 +286,48 @@ fn label_color(app: &FilmcraftApp, l: filmcraft_project::Label) -> Color32 {
     crate::panels::settings::label_color(app, l)
 }
 
+/// The tracks of one kind that get a row, in order, as (track index, folded group): every track,
+/// except that a group folded in `collapsed` ((sequence, group) pairs) shows once, at its first
+/// member.
+fn shown_tracks(tracks: &[filmcraft_project::Track], seq: ItemId, collapsed: &std::collections::BTreeSet<(u64, u32)>) -> Vec<(usize, Option<u32>)> {
+    let mut seen = Vec::new();
+    tracks
+        .iter()
+        .enumerate()
+        .filter_map(|(i, t)| match t.group.filter(|g| collapsed.contains(&(seq.0, *g))) {
+            None => Some((i, None)),
+            Some(g) if seen.contains(&g) => None,
+            Some(g) => {
+                seen.push(g);
+                Some((i, Some(g)))
+            }
+        })
+        .collect()
+}
+
+/// The members of `group` among `tracks`, lowest first.
+fn group_members(tracks: &[filmcraft_project::Track], group: u32) -> impl Iterator<Item = &filmcraft_project::Track> {
+    tracks.iter().filter(move |t| t.group == Some(group))
+}
+
+/// Fold or unfold track group `group` of the active sequence (`timeline.toggleGroup`); `fold`
+/// `None` toggles. Returns whether it is folded now.
+pub(crate) fn fold_group(app: &mut FilmcraftApp, group: u32, fold: Option<bool>) -> Result<bool, String> {
+    let seq_id = app.session.state.active_sequence.ok_or("no active sequence")?;
+    let seq = app.session.project.sequence(seq_id).ok_or("no active sequence")?;
+    if !seq.video_tracks.iter().chain(&seq.audio_tracks).any(|t| t.group == Some(group)) {
+        return Err(format!("no track group {group}"));
+    }
+    let set = &mut app.ui.timeline.collapsed_groups;
+    let fold = fold.unwrap_or(!set.contains(&(seq_id.0, group)));
+    if fold {
+        set.insert((seq_id.0, group));
+    } else {
+        set.remove(&(seq_id.0, group));
+    }
+    Ok(fold)
+}
+
 /// Draw the Timeline and run its interaction. A missing or damaged active sequence shows the empty state; `stable_dt` is capped, and a project snapshot is kept
 /// while commands mutate the session.
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
@@ -329,19 +371,31 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let vh = app.ui.timeline.video_track_h;
     let ah = app.ui.timeline.audio_track_h;
     let mut rows = Vec::new();
+    // a folded group shows as one row, at its first member of each kind; groups that are gone
+    // (ungrouped) are forgotten
+    app.ui.timeline.collapsed_groups.retain(|&(s, g)| s != seq_id.0 || seq.video_tracks.iter().chain(&seq.audio_tracks).any(|t| t.group == Some(g)));
+    let video_shown = shown_tracks(&seq.video_tracks, seq_id, &app.ui.timeline.collapsed_groups);
+    let audio_shown = shown_tracks(&seq.audio_tracks, seq_id, &app.ui.timeline.collapsed_groups);
     let nv = seq.video_tracks.len();
-    let (video_tops, max_vs) = video_row_tops(video_area, nv, vh, &mut app.ui.timeline.v_scroll);
-    for ((i, tr), top) in seq.video_tracks.iter().enumerate().zip(video_tops) {
+    let (video_tops, max_vs) = video_row_tops(video_area, video_shown.len(), vh, &mut app.ui.timeline.v_scroll);
+    for (&(i, folded), top) in video_shown.iter().zip(video_tops) {
         let rect = Rect::from_min_max(pos2(content.min.x, top), pos2(content.max.x, top + vh));
-        rows.push(Row { track: tr.id, kind: TrackKind::Video, index: i, rect, lane: false });
+        rows.push(Row { track: seq.video_tracks[i].id, kind: TrackKind::Video, index: i, rect, lane: false, folded });
     }
-    let na = seq.audio_tracks.len();
-    let max_as = (na as f32 * ah - audio_area.height()).max(0.0);
+    let max_as = (audio_shown.len() as f32 * ah - audio_area.height()).max(0.0);
     app.ui.timeline.a_scroll = app.ui.timeline.a_scroll.clamp(0.0, max_as);
-    for (i, tr) in seq.audio_tracks.iter().enumerate() {
-        let top = audio_area.min.y + i as f32 * ah - app.ui.timeline.a_scroll;
+    for (n, &(i, folded)) in audio_shown.iter().enumerate() {
+        let tr = &seq.audio_tracks[i];
+        let top = audio_area.min.y + n as f32 * ah - app.ui.timeline.a_scroll;
         let rect = Rect::from_min_max(pos2(content.min.x, top), pos2(content.max.x, top + ah));
-        rows.push(Row { track: tr.id, kind: TrackKind::Audio, index: i, rect, lane: app.ui.timeline.track_lanes.contains_key(&tr.id.0) });
+        rows.push(Row {
+            track: tr.id,
+            kind: TrackKind::Audio,
+            index: i,
+            rect,
+            lane: folded.is_none() && app.ui.timeline.track_lanes.contains_key(&tr.id.0),
+            folded,
+        });
     }
     let (v_scroll, a_scroll) = (app.ui.timeline.v_scroll, app.ui.timeline.a_scroll);
     let layout = Layout { content, ruler, rows: rows.clone(), pps, scroll, split_y, v_scroll, a_scroll };
@@ -357,8 +411,21 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         if row.height() <= 0.0 {
             continue;
         }
-        let bg = if r.index % 2 == 0 { t.tl_track_bg } else { t.tl_track_bg_alt };
+        let bg = match r.kind {
+            TrackKind::Audio => t.tl_audio_track_bg,
+            TrackKind::Video if r.index % 2 == 0 => t.tl_track_bg,
+            TrackKind::Video => t.tl_track_bg_alt,
+        };
         painter.rect_filled(row, 0.0, bg);
+        if let Some(g) = r.folded {
+            // a folded group: a faint wash of its colour, hairlines above and below
+            let c = headers::group_color(g);
+            painter.rect_filled(row, 0.0, c.gamma_multiply(0.06));
+            for y in [r.rect.min.y + 0.5, r.rect.max.y - 0.5] {
+                painter.line_segment([pos2(row.min.x, y), pos2(row.max.x, y)], Stroke::new(1.0, c.gamma_multiply(0.55)));
+            }
+            continue;
+        }
         // a track's colour label tints its lane (#1186)
         if let Some(l) = seq.track(r.track).and_then(|tr| tr.label) {
             painter.rect_filled(row, 0.0, label_color(app, l).gamma_multiply(TRACK_LANE_TINT));
@@ -369,6 +436,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             painter.line_segment([pos2(row.min.x, r.rect.min.y + 0.5), pos2(row.max.x, r.rect.min.y + 0.5)], Stroke::new(1.0, t.separator));
         }
     }
+    // time grid down through the tracks, under the clips
+    ruler::draw_grid(&painter, &layout, seq, content, &t);
     // in/out shading across tracks
     if seq.mark_in.is_some() || seq.mark_out.is_some() {
         let a = layout.x_of(seq.mark_in.unwrap_or(Tick::ZERO)).max(content.min.x);
@@ -435,7 +504,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         // a short head on the tick row, as in Effect Controls, so it leaves the markers and timecodes clear
         let (top, tip) = (ruler.max.y - 13.0, ruler.max.y);
         let head = [pos2(px - 5.0, top), pos2(px + 5.0, top), pos2(px + 5.0, tip - 5.0), pos2(px, tip), pos2(px - 5.0, tip - 5.0)];
-        painter.add(egui::Shape::convex_polygon(head.to_vec(), t.playhead, Stroke::NONE));
+        painter.add(egui::Shape::convex_polygon(head.to_vec(), t.playhead, Stroke::new(1.0, Color32::from_black_alpha(150))));
         // a path, not a line segment: egui rounds line segments to whole pixels, so while playing
         // the line would move in uneven pixel steps and part from its head
         painter.add(egui::Shape::line(vec![pos2(px, tip), pos2(px, content.max.y)], Stroke::new(1.0, t.playhead)));
@@ -627,6 +696,10 @@ fn draw_clips(
             continue;
         }
         let p = painter.with_clip_rect(Rect::from_min_max(pos2(content.min.x, row.min.y), pos2(content.max.x, row.max.y)));
+        if let Some(g) = r.folded {
+            paint_folded_group(app, &p, r, seq, g, layout, content, visible, &selection, &t);
+            continue;
+        }
         let volume_line = r.kind == TrackKind::Audio && !r.lane;
         // the selected gap (#648, #668): a light block across the empty time, as in Premiere Pro
         if let Some(g) = app.session.state.gap_selection.filter(|g| g.track == r.track) {
@@ -702,6 +775,55 @@ fn draw_clips(
     }
 }
 
+/// A folded group's row: a thin strip per member track (the upper tracks above, as in the
+/// timeline), each clip a rounded bar in its colour, so the row reads as tracks gathered into one.
+/// Nothing here is edited; unfolding the group brings the tracks back.
+#[allow(clippy::too_many_arguments)]
+fn paint_folded_group(
+    app: &mut FilmcraftApp,
+    p: &egui::Painter,
+    r: &Row,
+    seq: &Sequence,
+    g: u32,
+    layout: &Layout,
+    content: Rect,
+    visible: (Tick, Tick),
+    selection: &[ClipId],
+    t: &Tokens,
+) {
+    let tracks = if r.kind == TrackKind::Video { &seq.video_tracks } else { &seq.audio_tracks };
+    let members: Vec<&filmcraft_project::Track> = group_members(tracks, g).collect();
+    let n = members.len().max(1) as f32;
+    let area = r.rect.shrink2(vec2(0.0, 5.0));
+    let gap = 2.0;
+    let lane_h = ((area.height() - gap * (n - 1.0)) / n).max(2.0);
+    for (k, m) in members.iter().enumerate() {
+        // video stacks upward (V1 lowest), audio downward (A1 highest), as their rows do
+        let slot = if r.kind == TrackKind::Video { members.len() - 1 - k } else { k };
+        let y0 = area.min.y + slot as f32 * (lane_h + gap);
+        let lane = Rect::from_min_max(pos2(content.min.x, y0), pos2(content.max.x, y0 + lane_h));
+        p.rect_filled(lane, 2.0, Color32::from_black_alpha(40));
+        for it in m.items.iter().filter(|it| it.start + it.duration >= visible.0 && it.start <= visible.1) {
+            let (x0, x1) = (layout.x_of(it.start), layout.x_of(it.start + it.duration));
+            let bar = Rect::from_min_max(pos2(x0 + 0.5, lane.min.y), pos2((x1 - 0.5).max(x0 + 1.5), lane.max.y));
+            let c = clips::clip_color(app, it, r.kind, t);
+            let c = if it.enabled { c } else { c.gamma_multiply(0.45) };
+            let rad = if bar.height() >= 6.0 { 3.0 } else { 1.0 };
+            crate::metal::gradient(p, bar, egui::CornerRadius::same(rad as u8), clips::lighten(c, 0.10), crate::metal::mix(c, Color32::BLACK, 0.20));
+            if bar.height() >= 5.0 {
+                p.line_segment(
+                    [pos2(bar.min.x + rad, bar.min.y + 0.5), pos2(bar.max.x - rad, bar.min.y + 0.5)],
+                    Stroke::new(1.0, Color32::from_white_alpha(45)),
+                );
+            }
+            if selection.contains(&it.id) {
+                p.rect_stroke(bar, rad, Stroke::new(1.5, t.clip_selected_border), StrokeKind::Inside);
+            }
+            app.auto.add(&format!("timeline.clip.{}.folded", it.id.0), bar.intersect(content), &it.name);
+        }
+    }
+}
+
 /// Per-track details over the clips: through-edit bow-ties, the selected edit points, the
 /// transitions (including the ones a drag carries) and the locked-track hatch.
 #[allow(clippy::too_many_arguments)]
@@ -729,7 +851,8 @@ fn paint_track_edits(
             }
         }
     }
-    for r in rows {
+    // a folded group's row shows clips only: its edits belong to rows it hides
+    for r in rows.iter().filter(|r| r.folded.is_none()) {
         let Some(tr) = seq.track(r.track) else { continue };
         let clip = if r.kind == TrackKind::Video { vclip } else { aclip };
         let row = r.rect.intersect(clip);
@@ -838,11 +961,13 @@ fn empty_state(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         let hint = tl!("Double-click a sequence in the Project panel to open it here.");
         ui.painter().text(rect.center() + vec2(0.0, 50.0), Align2::CENTER_CENTER, hint, Tokens::ui(12.0), t.text_dim);
     }
-    let b = Rect::from_center_size(rect.center() + vec2(0.0, 20.0), vec2(170.0, 26.0));
+    // As wide as its label needs: translations run longer than the English.
+    let label = ui.painter().layout_no_wrap(tl!("Open Demo Project").to_string(), Tokens::semibold(12.0), Color32::WHITE);
+    let b = Rect::from_center_size(rect.center() + vec2(0.0, 20.0), vec2((label.size().x + 32.0).max(170.0), 26.0));
     let resp = ui.interact(b, egui::Id::unique("tl-open-demo"), Sense::click());
     app.auto.add("timeline.openDemo", b, "Open Demo Project");
     ui.painter().rect_filled(b, 13.0, if resp.hovered() { t.accent_hover } else { t.accent });
-    ui.painter().text(b.center(), Align2::CENTER_CENTER, tl!("Open Demo Project"), Tokens::semibold(12.0), Color32::WHITE);
+    ui.painter().galley(b.center() - label.size() / 2.0, label, Color32::WHITE);
     if resp.clicked() {
         let _ = app.session.execute("file.openDemoProject", json!({}));
     }
@@ -1093,6 +1218,28 @@ mod waveform_drag_anchor_tests {
 mod reveal_tests {
     use super::scroll_to_reveal;
 
+    /// A folded group takes one row, at its first member, even when its members are not
+    /// neighbours; the tracks between them keep theirs, and a fold in another sequence changes
+    /// nothing here.
+    #[test]
+    fn a_folded_group_shows_once_at_its_first_member() {
+        use super::shown_tracks;
+        use filmcraft_project::{ItemId, TrackId, TrackKind};
+        let tracks: Vec<filmcraft_project::Track> = [None, Some(1), Some(2), Some(1), Some(1)]
+            .iter()
+            .enumerate()
+            .map(|(i, &group)| filmcraft_project::Track {
+                group,
+                ..filmcraft_project::Track::new(TrackId(i as u64 + 1), TrackKind::Video, format!("V{}", i + 1))
+            })
+            .collect();
+        let seq = ItemId(7);
+        let all = |c: &std::collections::BTreeSet<(u64, u32)>| shown_tracks(&tracks, seq, c);
+        assert_eq!(all(&Default::default()), [(0, None), (1, None), (2, None), (3, None), (4, None)]);
+        assert_eq!(all(&[(7, 1)].into()), [(0, None), (1, Some(1)), (2, None)]);
+        assert_eq!(all(&[(8, 1)].into()), all(&Default::default()), "another sequence's fold");
+    }
+
     #[test]
     fn home_scrolls_back_to_the_start() {
         assert_eq!(scroll_to_reveal(0.0, 120.0, 40.0, 800.0), Some(0.0));
@@ -1219,6 +1366,7 @@ mod new_track_tests {
             index: 0,
             rect: Rect::from_min_max(pos2(0.0, y0), pos2(800.0, y0 + 50.0)),
             lane: false,
+            folded: None,
         };
         let layout = Layout {
             content: Rect::from_min_max(pos2(0.0, 0.0), pos2(800.0, 500.0)),
@@ -1249,6 +1397,7 @@ mod new_track_tests {
             index: 0,
             rect: Rect::from_min_max(pos2(0.0, y0), pos2(1000.0, y1)),
             lane: false,
+            folded: None,
         };
         let layout = Layout {
             content,
@@ -1298,6 +1447,7 @@ mod new_track_tests {
                 index,
                 rect: Rect::from_min_max(pos2(0.0, y0), pos2(800.0, y0 + 50.0)),
                 lane: false,
+                folded: None,
             })
             .collect();
         let layout = Layout {

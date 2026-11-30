@@ -107,6 +107,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let prefs = app.session.prefs.media_browser.clone();
     // ---- toolbar: back, forward, up, path, file types, view, Ingest, Import as Image Sequence
     let bar = Rect::from_min_size(rect.min + vec2(6.0, 4.0), vec2(rect.width() - 12.0, 24.0));
+    // both toolbar rows sit on one metal plate
+    crate::metal::plate(ui.painter(), Rect::from_min_max(bar.min - vec2(3.0, 3.0), pos2(bar.max.x + 3.0, bar.max.y + 27.0)), 7, t.tl_header_bg);
     let mut x = bar.min.x;
     let nav = [
         (Icon::ChevronLeft, "back", tl!("Go Back"), !app.session.browser.back.is_empty()),
@@ -117,8 +119,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         let r = Rect::from_min_size(pos2(x, bar.min.y), vec2(24.0, 24.0));
         let resp = ui.interact(r, egui::Id::unique(("mb-nav", id)), Sense::click()).on_hover_text(tip);
         app.auto.add(&format!("mediaBrowser.{id}"), r, tip);
-        if resp.hovered() && enabled {
-            ui.painter().rect_filled(r, 3.0, t.hover);
+        if enabled {
+            crate::metal::raised(ui.painter(), r.shrink(1.0), 5, t.control_handle_bg, resp.hovered(), resp.is_pointer_button_down_on());
         }
         icons::paint(ui.painter(), r.shrink(5.0), icon, if enabled { t.icon } else { t.text_faint });
         if resp.clicked() && enabled {
@@ -176,12 +178,9 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         let r = Rect::from_min_size(pos2(x, bar.min.y), vec2(24.0, 24.0));
         let resp = ui.interact(r, egui::Id::unique(("mb-view", v)), Sense::click()).on_hover_text(tip);
         app.auto.add(&format!("mediaBrowser.view.{v}"), r, tip);
-        if prefs.view == v {
-            ui.painter().rect_filled(r, 3.0, t.pressed);
-        } else if resp.hovered() {
-            ui.painter().rect_filled(r, 3.0, t.hover);
-        }
-        icons::paint(ui.painter(), r.shrink(5.0), icon, if prefs.view == v { t.icon_active } else { t.icon });
+        // the shown view stays pressed in, its icon in the accent
+        crate::metal::raised(ui.painter(), r.shrink(1.0), 5, t.control_handle_bg, resp.hovered(), prefs.view == v);
+        icons::paint(ui.painter(), r.shrink(5.0), icon, if prefs.view == v { t.accent } else { t.icon });
         if resp.clicked() {
             exec(app, &ctx, "mediaBrowser.settings", json!({"view": v}));
         }
@@ -220,6 +219,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         app.ui.media_browser.tree_width = (tw + sresp.drag_delta().x).clamp(100.0, (rect.width() * 0.7).max(100.0));
     }
     ui.painter().line_segment([split.center_top(), split.center_bottom()], Stroke::new(1.0, t.separator));
+    // the places sit in a recessed side well
+    crate::metal::well(ui.painter(), tree_r.shrink2(vec2(3.0, 0.0)), 7, t.field_bg);
     tree(app, ui, tree_r, &dir);
     let entries = listing(app, &ctx, &dir, &prefs.file_types);
     match entries {
@@ -317,10 +318,11 @@ fn node(
     let t = app.tokens;
     let open = app.ui.media_browser.expanded.iter().any(|p| p == path);
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::click());
+    // the open place: an accent-washed pill; the one under the pointer: a soft one
     if path == cur {
-        ui.painter().rect_filled(r, 2.0, t.row_selected);
+        ui.painter().rect_filled(r.shrink2(vec2(4.0, 1.0)), 5.0, t.accent.gamma_multiply(0.25));
     } else if resp.hovered() {
-        ui.painter().rect_filled(r, 2.0, t.hover);
+        ui.painter().rect_filled(r.shrink2(vec2(4.0, 1.0)), 5.0, t.hover);
     }
     let x = r.min.x + 2.0 + depth as f32 * 12.0;
     let tri = Rect::from_center_size(pos2(x + 5.0, r.center().y), vec2(12.0, 12.0));
@@ -539,7 +541,9 @@ fn list(app: &mut FilmcraftApp, ui: &mut egui::Ui, r: Rect, entries: &[Entry], c
             let (rr, resp) = ui.allocate_exact_size(vec2(total.max(body.width()), ROW_H), Sense::click_and_drag());
             let sel = app.session.browser.selection.contains(&e.path);
             if sel {
-                ui.painter().rect_filled(rr, 0.0, t.row_selected);
+                ui.painter().rect_filled(rr.shrink2(vec2(2.0, 1.0)), 5.0, t.accent.gamma_multiply(0.25));
+            } else if resp.hovered() {
+                ui.painter().rect_filled(rr.shrink2(vec2(2.0, 1.0)), 5.0, t.hover);
             } else if i % 2 == 1 {
                 ui.painter().rect_filled(rr, 0.0, t.row_alt);
             }

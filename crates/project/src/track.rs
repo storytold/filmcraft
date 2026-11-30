@@ -322,6 +322,10 @@ pub struct Track {
     /// Colour label tinting the track's header and lane background (`None` = no colour).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<Label>,
+    /// The track group it belongs to (`None` = none): tracks sharing a number lock, mute, solo,
+    /// show and take a colour together (`timeline.groupTracks`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<u32>,
 }
 
 impl Track {
@@ -343,6 +347,7 @@ impl Track {
             effects: Vec::new(),
             mixer: MixerStrip::default(),
             label: None,
+            group: None,
         }
     }
     pub fn end(&self) -> Tick {

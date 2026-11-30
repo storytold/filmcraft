@@ -21,6 +21,25 @@ pub fn ruler_steps(frame_px: f64, base: i64) -> (i64, i64) {
     (minor, label_step)
 }
 
+/// The grid behind the clips: a line down through `area` under each of the ruler's major
+/// divisions, and a fainter one under each mid division, so time reads across every track.
+pub(super) fn draw_grid(p: &egui::Painter, layout: &Layout, seq: &Sequence, area: Rect, t: &Tokens) {
+    let rate = seq.settings.frame_rate;
+    let (minor, label_step) = ruler_steps(layout.pps / rate.as_f64(), rate.timecode_base());
+    let mid_step = if (label_step / minor) % 2 == 0 { label_step / 2 } else { label_step };
+    let clip = p.with_clip_rect(area.intersect(p.clip_rect()));
+    let (major_col, mid_col) = (t.tl_ruler_tick.gamma_multiply(0.38), t.tl_ruler_tick.gamma_multiply(0.16));
+    let f0 = rate.frame_at(layout.tick_at(area.min.x)).max(0);
+    let f1 = rate.frame_at(layout.tick_at(area.max.x)) + 1;
+    let mut f = (f0 / mid_step) * mid_step;
+    while f <= f1 {
+        let x = layout.x_of(rate.tick_of(f)) + 0.5;
+        let col = if f % label_step == 0 { major_col } else { mid_col };
+        clip.line_segment([pos2(x, area.min.y), pos2(x, area.max.y)], Stroke::new(1.0, col));
+        f += mid_step;
+    }
+}
+
 /// Draw editable timecode, the timeline toolbar and ruler. Rejected timecode edits report a status message; toolbar command errors are ignored.
 pub(super) fn draw_top(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, seq: &Sequence, layout: &Layout, t: &Tokens, seq_id: ItemId) {
     let p = ui.painter().clone();
@@ -29,6 +48,10 @@ pub(super) fn draw_top(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, se
     let ruler = layout.ruler;
     // background of the whole top block
     p.rect_filled(Rect::from_min_max(rect.min, pos2(rect.max.x, ruler.max.y)), 0.0, t.panel_bg);
+    // the ruler is its own band, set off from the timecode and toolbar by a divider, so it reads as a scale
+    p.rect_filled(ruler, 0.0, t.tl_ruler_bg);
+    p.line_segment([pos2(ruler.min.x, ruler.min.y + 0.5), pos2(ruler.max.x, ruler.min.y + 0.5)], Stroke::new(1.0, t.separator));
+    p.line_segment([pos2(ruler.min.x, ruler.max.y - 0.5), pos2(ruler.max.x, ruler.max.y - 0.5)], Stroke::new(1.0, t.separator));
     // current timecode: Premiere's big blue timecode
     let tc = format_time(app.session.playhead(), rate, seq.settings.drop_frame, seq.settings.display, seq.settings.sample_rate as i64);
     let tc_rect = Rect::from_min_size(pos2(rect.min.x + 14.0, rect.min.y + 4.0), vec2(hw - 20.0, 20.0));
@@ -66,15 +89,13 @@ pub(super) fn draw_top(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, se
         (Icon::Wrench, "settings", false, false, tl!("Timeline Display Settings")),
     ];
     for (icon, key, on, toggle, tip) in toggles {
-        let r = Rect::from_min_size(pos2(x, y), vec2(28.0, 28.0));
+        let r = Rect::from_min_size(pos2(x, y), vec2(26.0, 26.0));
         let resp = ui.interact(r, egui::Id::unique(("tl-toggle", key)), Sense::click()).on_hover_text(tip);
         app.auto.add(&format!("timeline.toggle.{key}"), r, tip);
-        if toggle && on {
-            p.rect_filled(r, 4.0, t.pressed);
-        } else if resp.hovered() {
-            p.rect_filled(r, 4.0, t.hover);
-        }
-        icons::paint(&p, r.shrink(7.0), icon, if toggle && on { t.text } else { t.text_dim });
+        // machined keys: a toggle that is on stays pressed in, with its icon in the accent colour
+        let pressed = (toggle && on) || resp.is_pointer_button_down_on();
+        crate::metal::raised(&p, r, 5, t.control_handle_bg, resp.hovered(), pressed);
+        icons::paint(&p, r.shrink(6.5), icon, if toggle && on { t.accent } else { t.text_dim });
         if resp.clicked() {
             let _ = match key {
                 "nest" => app.session.execute("sequence.nestSequences", json!({})),
@@ -120,15 +141,30 @@ pub(super) fn draw_top(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, se
     }
     let f0 = rate.frame_at(layout.tick_at(ruler.min.x)).max(0);
     let f1 = rate.frame_at(layout.tick_at(ruler.max.x)) + 1;
+    // three tick levels: a labelled major division that runs up beside its label, a mid division
+    // halfway between majors when the minor stride divides it, and faint minor subdivisions
+    let mid_step = if (label_step / minor) % 2 == 0 { label_step / 2 } else { label_step };
+    // under an hour the leading "00:" says nothing; dropping it keeps labels short and unclipped
+    let short_hours = seq.duration().seconds() < 3600.0;
     let mut f = (f0 / minor) * minor;
     while f <= f1 {
         let x = layout.x_of(rate.tick_of(f));
         let major = f % label_step == 0;
-        let h = if major { 10.0 } else { 4.0 };
-        clip.line_segment([pos2(x, tick_base - h), pos2(x, tick_base)], Stroke::new(1.0, t.tl_ruler_tick));
+        let (h, col) = if major {
+            (tick_base - (label_y - 7.0), t.tl_ruler_text)
+        } else if f % mid_step == 0 {
+            (8.0, t.tl_ruler_tick)
+        } else {
+            (4.0, t.tl_ruler_tick.gamma_multiply(0.6))
+        };
+        clip.line_segment([pos2(x + 0.5, tick_base - h), pos2(x + 0.5, tick_base)], Stroke::new(1.0, col));
         if major {
-            let label = format_time(rate.tick_of(f), rate, seq.settings.drop_frame, seq.settings.display, 48000);
-            clip.text(pos2(x + 1.0, label_y), Align2::CENTER_CENTER, label, Tokens::ui(11.0), t.tl_ruler_text);
+            let full = format_time(rate.tick_of(f), rate, seq.settings.drop_frame, seq.settings.display, 48000);
+            let label = match full.strip_prefix("00:") {
+                Some(rest) if short_hours && rest.len() >= 8 => rest.to_string(),
+                _ => full,
+            };
+            clip.text(pos2(x + 4.0, label_y), Align2::LEFT_CENTER, label, Tokens::ui(10.5), t.tl_ruler_text);
         }
         f += minor;
     }

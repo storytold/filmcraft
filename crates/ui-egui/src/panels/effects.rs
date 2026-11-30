@@ -112,7 +112,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                 for d in items.iter().filter(|d| sub(d) == s) {
                     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::click_and_drag());
                     if resp.hovered() {
-                        ui.painter().rect_filled(r, 0.0, t.hover);
+                        ui.painter().rect_filled(r.shrink2(egui::vec2(2.0, 1.0)), 5.0, t.hover);
                     }
                     // inside the top folder, or inside its sub-folder
                     let x = r.min.x + tree_x(if s.is_empty() { 1 } else { 2 }) + 30.0;
@@ -187,7 +187,7 @@ fn presets_folder_row(app: &mut FilmcraftApp, ui: &mut egui::Ui, key: &str, dept
     let mut open = !filter.is_empty() || app.ui.expanded_fx.iter().any(|k| k == key);
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::click());
     if resp.hovered() {
-        ui.painter().rect_filled(r, 0.0, t.hover);
+        ui.painter().rect_filled(r.shrink2(egui::vec2(2.0, 1.0)), 5.0, t.hover);
     }
     let x = r.min.x + tree_x(depth);
     icons::paint(
@@ -246,7 +246,7 @@ fn folder_row(app: &mut FilmcraftApp, ui: &mut egui::Ui, key: &str, depth: usize
     let open = !filter.is_empty() || app.ui.expanded_fx.iter().any(|saved| folder_key_matches(saved, key));
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::click());
     if resp.hovered() {
-        ui.painter().rect_filled(r, 0.0, t.hover);
+        ui.painter().rect_filled(r.shrink2(egui::vec2(2.0, 1.0)), 5.0, t.hover);
     }
     let x = r.min.x + tree_x(depth);
     icons::paint(
@@ -359,7 +359,7 @@ fn lumetri_rows(app: &mut FilmcraftApp, ui: &mut egui::Ui, filter: &str) -> Opti
         for p in items {
             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click_and_drag());
             if resp.hovered() {
-                ui.painter().rect_filled(r, 0.0, t.hover);
+                ui.painter().rect_filled(r.shrink2(egui::vec2(2.0, 1.0)), 5.0, t.hover);
             }
             let tex = preset_texture(app, ui.ctx(), p, 64);
             // inside a Color Grading Presets sub-folder: one level deeper than it
