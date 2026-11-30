@@ -346,6 +346,9 @@ fn timed_source_of<R>(item: Option<ItemId>, f: impl FnOnce() -> R) -> R {
 struct TimedSource(filmcraft_media::SharedSource, ItemId);
 
 impl filmcraft_media::MediaSource for TimedSource {
+    fn audio_channel_mask(&self, stream: usize) -> Option<u32> {
+        self.0.audio_channel_mask(stream)
+    }
     fn info(&self) -> &filmcraft_media::MediaInfo {
         self.0.info()
     }
