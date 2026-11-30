@@ -7,7 +7,7 @@ use craft::ui::buttons::{Button, ToggleButton};
 use craft::ui::choice::{Segmented, Switch};
 use craft::ui::contract::{Bind, CollectionEvent, Entry, LabelKind, Props as _, Show as _, ShowCollection as _, ShowContainer as _, SideLabel, Sizing};
 use craft::ui::display::{Shade, Text};
-use craft::ui::form::{Field, SliderField};
+use craft::ui::form::{Field, FieldDecimals, SliderField, SliderFieldLayout};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::list::ListRow;
 use craft::ui::patterns::presets::{NamedPresetEvent, NamedPresetRow, NamedPresetStyle, PickerField, PresetPicker, PresetRow, PresetSource, PresetState};
@@ -105,10 +105,13 @@ impl Shown {
 
 fn slider(ui: &mut egui::Ui, actions: &Actions, label: &str, key: &str, value: f64, shown: Shown, enabled: bool) {
     let Shown { range, scale, unit } = shown;
-    // The value as text in the value colour at the row's end, framed only while edited; its decimals are its step's
-    // (FilmCraft's root NumberPrecision::Stepped).
+    // The value as text in the value colour at the row's end, framed only while edited, with its step's decimals
+    // ("5.0"); a slot's slider, whose switch above names it, has its value on its own line, as production's.
+    let layout = if label.is_empty() { SliderFieldLayout::Inline } else { SliderFieldLayout::Stacked };
     let mut field = SliderField::new(label.to_string(), Bind::given(value), range)
         .step(0.1)
+        .layout(layout)
+        .field_decimals(FieldDecimals::Step)
         .field_look(FieldLook::Inline)
         .field_sizing(craft::ui::contract::Sizing::Content)
         .enabled(enabled)
