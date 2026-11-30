@@ -480,17 +480,26 @@ pub fn app_style(ui: &mut Ui) {
 }
 
 /// Cmd+Plus (or Cmd+=), Cmd+Minus and Cmd+0 zoom the interface, at the end of the app's UI so its own shortcuts
-/// take those chords first. The runtime turns egui's own keyboard zoom off; these are its steps.
+/// take those chords first. The runtime turns egui's own keyboard zoom off; these are its steps. They read the keys
+/// nothing took (`keys::leftover_events`), so a press a command fired for (the Timeline's Ctrl+Plus track height)
+/// scales nothing.
 pub fn zoom_keys(ctx: &Context) {
     use egui::gui_zoom::kb_shortcuts::{ZOOM_IN, ZOOM_IN_SECONDARY, ZOOM_OUT, ZOOM_RESET};
-    if ctx.input_mut(|input| input.consume_shortcut(&ZOOM_RESET)) {
+    let left = craft::ui::runtime::keys::leftover_events(ctx);
+    let pressed = |shortcut: &egui::KeyboardShortcut| {
+        left.iter().any(|event| {
+            matches!(event, egui::Event::Key { key, pressed: true, modifiers, .. }
+                if *key == shortcut.logical_key && modifiers.matches_logically(shortcut.modifiers))
+        })
+    };
+    if pressed(&ZOOM_RESET) {
         ctx.set_zoom_factor(1.0);
         return;
     }
-    if ctx.input_mut(|input| input.consume_shortcut(&ZOOM_IN) || input.consume_shortcut(&ZOOM_IN_SECONDARY)) {
+    if pressed(&ZOOM_IN) || pressed(&ZOOM_IN_SECONDARY) {
         egui::gui_zoom::zoom_in(ctx);
     }
-    if ctx.input_mut(|input| input.consume_shortcut(&ZOOM_OUT)) {
+    if pressed(&ZOOM_OUT) {
         egui::gui_zoom::zoom_out(ctx);
     }
 }
