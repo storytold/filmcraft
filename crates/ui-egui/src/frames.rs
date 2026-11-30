@@ -148,6 +148,9 @@ struct Job {
     scale: f32,
     project: Arc<Project>,
     prio: u32,
+    /// When playback needs the frame, for a prefetch job queued while the clock runs: a finished
+    /// one wakes the UI only when it is due soon ([`job_wakes_ui`]).
+    due: Option<Instant>,
 }
 
 struct Shared {
@@ -429,6 +432,8 @@ struct FrameRequest<'a> {
     priority: u32,
     prefetch: bool,
     catch_up: Option<Tick>,
+    /// When playback needs the frame (prefetch while the clock runs); None otherwise.
+    due: Option<Instant>,
 }
 
 /// Frames queued ahead of the playhead while playing (and how far ahead a queued job may be
@@ -627,11 +632,11 @@ impl FrameServer {
     /// non-reference pictures, while nearby frames stay decoded (and cached) for scrubbing back.
     pub fn request(&self, key: FrameKey, time: Tick, scale: f32, project: &Arc<Project>, prio: u32) {
         let late = (prio == 0).then(|| Tick::from_seconds_f64(SCRUB_KEEP_S));
-        self.request_job(FrameRequest { key, time, scale, project, priority: prio, prefetch: false, catch_up: late });
+        self.request_job(FrameRequest { key, time, scale, project, priority: prio, prefetch: false, catch_up: late, due: None });
     }
 
     fn request_job(&self, request: FrameRequest<'_>) {
-        let FrameRequest { key, time, scale, project, priority: prio, prefetch, catch_up } = request;
+        let FrameRequest { key, time, scale, project, priority: prio, prefetch, catch_up, due } = request;
         let hit = || self.shared.stats.lock().unwrap_or_else(PoisonError::into_inner).request_hits += 1;
         if self.shared.done.lock().unwrap_or_else(PoisonError::into_inner).map.contains_key(&key)
             || self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).map.contains_key(&key)
@@ -674,7 +679,7 @@ impl FrameServer {
                 }
             }
         }
-        q.push_back(Job { key, queued: Instant::now(), cancel: Default::default(), prefetch, catch_up, time, scale, project: project.clone(), prio });
+        q.push_back(Job { key, queued: Instant::now(), cancel: Default::default(), prefetch, catch_up, time, scale, project: project.clone(), prio, due });
         drop(q);
         self.shared.cv.notify_one();
     }
@@ -701,6 +706,7 @@ impl FrameServer {
                 priority: 0,
                 prefetch: false,
                 catch_up: (!preroll && dir > 0).then_some(Tick::ZERO),
+                due: None,
             });
         }
         // During preroll the clock has not started: only the frames that gate start, not a
@@ -719,6 +725,8 @@ impl FrameServer {
                     priority: i as u32 + 1,
                     prefetch: true,
                     catch_up: late,
+                    // when the clock reaches this frame (not while prerolling: the clock waits)
+                    due: (!preroll).then(|| due_after(lead + i * stride, step, rate, speed)).flatten(),
                 });
             }
         }
@@ -950,7 +958,7 @@ fn worker(
             sh.stats.lock().unwrap_or_else(PoisonError::into_inner).failed += 1;
             log::error!("frame job {:?} panicked; the worker continues", job.key);
         }
-        if wakes_ui(job.prefetch, job.prio)
+        if job_wakes_ui(job.prefetch, job.prio, job.due, Instant::now())
             && let Some(f) = repaint.lock().unwrap_or_else(PoisonError::into_inner).as_ref()
         {
             f();
@@ -958,14 +966,28 @@ fn worker(
     }
 }
 
-/// Whether a finished job asks the UI for a refresh at once. A prefetched frame past the next one
-/// is not due yet: the playback clock's own refresh (`playback_repaint_interval`) shows it when it
-/// is. Waking the UI for each of them doubled the refreshes of 60 fps playback (52 of 53 jobs a
-/// second finished ahead of time) without putting any new picture on screen. The frame due now,
-/// the next one, and every request outside playback (a paused or scrubbed frame, thumbnails, the
+/// How much before a prefetched frame is due its finished job still wakes the UI: more than one
+/// refresh of the playback clock at its fastest usual rate (120 Hz for 60 fps footage).
+const WAKE_AHEAD: Duration = Duration::from_millis(10);
+
+/// When playback needs the frame `frames_ahead` shown frames (each `step` source frames) past the
+/// playhead, at `speed`: now plus that much media time. None for a rate or speed that gives no
+/// sensible time.
+fn due_after(frames_ahead: i64, step: i64, rate: filmcraft_time::FrameRate, speed: f64) -> Option<Instant> {
+    let per_second = rate.as_f64() * speed.abs();
+    let secs = (frames_ahead.max(0) * step.max(1)) as f64 / per_second;
+    (secs.is_finite() && (0.0..=600.0).contains(&secs)).then(|| Instant::now() + Duration::from_secs_f64(secs))
+}
+
+/// Whether a finished job asks the UI for a refresh at once. A prefetched frame that is not due
+/// yet doesn't need one: the playback clock's own refresh (`playback_repaint_interval`) shows it
+/// when it is. Waking the UI for each of them nearly doubled the refreshes of 60 fps playback (462
+/// of 466 jobs finished ahead of time) without putting a new picture on screen. The frame due now,
+/// the next one, a prefetched frame due within [`WAKE_AHEAD`] or already late (a decoder near its
+/// limit), and every request outside playback (a paused or scrubbed frame, thumbnails, the
 /// scopes) still wake it.
-fn wakes_ui(prefetch: bool, prio: u32) -> bool {
-    !prefetch || prio <= 1
+fn job_wakes_ui(prefetch: bool, prio: u32, due: Option<Instant>, now: Instant) -> bool {
+    !prefetch || prio <= 1 || due.is_none_or(|d| now + WAKE_AHEAD >= d)
 }
 
 /// Run one job and cache its result. Returns false when the job's media was still loading (an
@@ -1340,6 +1362,7 @@ mod tests {
             scale: 0.1,
             project: Arc::new(filmcraft_project::Project::new("Frames")),
             prio: 0,
+            due: None,
         };
         // what `Drop` sets before it cancels the jobs in flight
         server.shared.stop.store(true, Ordering::Relaxed);
@@ -1414,13 +1437,34 @@ mod tests {
 
     #[test]
     fn only_frames_due_soon_wake_the_ui() {
-        use super::wakes_ui;
-        // the frame due now (not prefetch, priority 0), a paused / scrubbed frame, thumbnails
-        assert!(wakes_ui(false, 0));
-        assert!(wakes_ui(false, 50));
-        // playback prefetch: the next frame wakes it, frames further ahead wait for the clock
-        assert!(wakes_ui(true, 1));
-        assert!(!wakes_ui(true, 2));
-        assert!(!wakes_ui(true, 30));
+        use super::{Instant, job_wakes_ui};
+        use std::time::Duration;
+        let now = Instant::now();
+        let later = |ms| Some(now + Duration::from_millis(ms));
+        // the frame due now, a paused / scrubbed frame, thumbnails: always
+        assert!(job_wakes_ui(false, 0, None, now));
+        assert!(job_wakes_ui(false, 50, later(500), now));
+        // playback prefetch: the next frame always
+        assert!(job_wakes_ui(true, 1, later(500), now));
+        // further ahead: only when due within a refresh or already late (decoder behind)
+        assert!(!job_wakes_ui(true, 5, later(80), now));
+        assert!(job_wakes_ui(true, 5, later(5), now));
+        assert!(job_wakes_ui(true, 5, Some(now - Duration::from_millis(3)), now));
+        // no known due time (prerolling): wakes, as before
+        assert!(job_wakes_ui(true, 5, None, now));
+    }
+
+    #[test]
+    fn due_times_follow_the_frame_rate_and_speed() {
+        use super::due_after;
+        use filmcraft_time::FrameRate;
+        let r = FrameRate { num: 60, den: 1 };
+        let at = |n, step, speed| due_after(n, step, r, speed).map(|d| d.saturating_duration_since(super::Instant::now()).as_secs_f64());
+        let close = |a: Option<f64>, b: f64| a.is_some_and(|a| (a - b).abs() < 0.01);
+        assert!(close(at(6, 1, 1.0), 0.1), "6 frames at 60 fps");
+        assert!(close(at(6, 2, 2.0), 0.1), "every 2nd frame at 2x");
+        assert!(close(at(6, 1, -1.0), 0.1), "reverse play");
+        assert_eq!(due_after(6, 1, r, 0.0), None, "a stopped clock gives no time");
+        assert_eq!(due_after(6, 1, FrameRate { num: 60, den: 1 }, f64::NAN), None);
     }
 }
