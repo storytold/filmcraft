@@ -371,7 +371,7 @@ pub(crate) fn finish_edit_on_click_away(app: &mut FilmcraftApp, ctx: &egui::Cont
     if let Some((command, params)) = params
         && let Err(error) = app.session.execute(command, params)
     {
-        app.ui.status = error.to_string();
+        app.ui.fail(error.to_string());
         return;
     }
     app.ui.script.edit_line = None;
@@ -404,7 +404,7 @@ fn command(app: &mut FilmcraftApp, id: &str, params: Value) -> Option<Value> {
     match app.session.execute(id, params) {
         Ok(value) => Some(value),
         Err(error) => {
-            app.ui.status = error.to_string();
+            app.ui.fail(error.to_string());
             None
         }
     }
@@ -437,12 +437,12 @@ fn run_actions(app: &mut FilmcraftApp, actions: Vec<Action>) {
             Action::Import => import_text(app),
             Action::AddMarkAtSelection => {
                 if let Err(error) = add_mark_at_selection(app) {
-                    app.ui.status = error;
+                    app.ui.fail(error);
                 }
             }
             Action::ToggleOffscreenSelection => {
                 if let Err(error) = toggle_offscreen_selection(app) {
-                    app.ui.status = error;
+                    app.ui.fail(error);
                 }
             }
             Action::FinishSlateDrag => {
@@ -468,7 +468,7 @@ fn run_actions(app: &mut FilmcraftApp, actions: Vec<Action>) {
                     Err(error) if error.to_string().contains(REBIND_WARNING) || error.to_string().contains(REBIND_SPAN_WARNING) => {
                         app.ui.script.pending_rebind = Some((take, source));
                     }
-                    Err(error) => app.ui.status = error.to_string(),
+                    Err(error) => app.ui.fail(error.to_string()),
                 }
             }
             Action::CueMark { take, mark, focus_source } => {
