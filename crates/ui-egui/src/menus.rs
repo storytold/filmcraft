@@ -208,6 +208,11 @@ pub(crate) fn menu_items_with_focus(app: &FilmcraftApp, ctx: &egui::Context) -> 
 
 /// Execute a UI or engine command by id.
 pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut params: Value) -> Result<Value, String> {
+    // Save commands may arrive after Timeline drawing changed the view but before the next normal
+    // sync pass. Checkpoint geometry for UI and automation callers before either route executes.
+    if matches!(id, "file.autoSaveNow" | "file.save" | "file.saveAs" | "file.saveCopy" | "file.saveAll") {
+        app.sync_timeline_view();
+    }
     // The control channel's engine.execute endpoint runs an engine command directly. Menu
     // invocations still pass through the UI routes below, where commands without parameters can
     // open their parameter dialogs.
@@ -686,11 +691,6 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
         next.general.recent_projects.clear();
         app.session.set_prefs(next).map_err(|e| e.to_string())?;
         return Ok(Value::Null);
-    }
-    // A command can arrive after Timeline drawing changed the view but before the next normal
-    // sync pass. Save commands must checkpoint that geometry before serializing ProjectView.
-    if matches!(id, "file.autoSaveNow" | "file.save" | "file.saveAs" | "file.saveCopy" | "file.saveAll") {
-        app.sync_timeline_view();
     }
     // File dialogs for commands that need a path.
     if (id == "file.import" && params.get("paths").is_none() && params.get("path").is_none())
@@ -1263,9 +1263,9 @@ pub fn external_commands() -> Vec<filmcraft_engine::shortcuts::CommandInfo> {
         ("timeline.trackSliderMirror", "Track Sliders: Mirror", Some("Double Click")),
         ("timeline.trackSliderExplode", "Track Sliders: Explode", Some("Shift+Double Click")),
         ("timeline.trackSliderAlternate", "Track Sliders: Alternate Drag Speed", Some("Shift+Drag")),
-        ("timeline.adjustTrackHeight", "Track Sliders: Adjust Track Height", None),
-        ("timeline.fastScroll", "Timeline: Fast Scroll", Some("Shift+Scroll")),
-        ("timeline.scrollTrackRows", "Track Sliders: Scroll Track Rows", Some("Cmd+Scroll")),
+        ("timeline.adjustTrackHeight", "Track Sliders: Adjust Track Height", Some("Shift+Scroll")),
+        ("timeline.fastScroll", "Timeline: Fast Scroll", None),
+        ("timeline.scrollTrackRows", "Track Sliders: Scroll Track Rows", Some("Ctrl+Scroll")),
         ("timeline.zoomScroll", "Timeline: Zoom", Some("Alt+Scroll")),
     ] {
         v.push(CommandInfo::new(id, label, &["Timeline"], default));
@@ -1584,6 +1584,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn hidden_slider_restore_is_not_registered_as_a_global_command() {
+        assert!(!external_commands().iter().any(|command| command.id == "timeline.showHiddenSliders"));
+    }
+
+    #[test]
+    fn fast_timeline_scroll_has_no_default_binding() {
+        let command = external_commands().into_iter().find(|command| command.id == "timeline.fastScroll").expect("Fast Timeline Scroll command");
+        assert!(command.defaults.is_empty());
+    }
+
+    #[test]
     fn a_pending_slider_setting_change_prompts_before_closing_the_project() {
         let mut session = filmcraft_engine::Session::default();
         session.execute("file.openDemoProject", json!({})).unwrap();
@@ -1633,6 +1644,14 @@ mod tests {
         assert!(result.is_err(), "the test session has no auto-save worker");
         assert_eq!(app.session.state.timeline_views.get(&active).map(|view| (view.pps, view.scroll)), Some((140.0, 6.0)));
         assert_eq!(app.session.view_epoch, before_epoch + 1, "the unsaved geometry reaches the checkpoint before auto-save is requested");
+
+        app.engine_call = true;
+        app.ui.timeline.target_pps = 175.0;
+        let before_epoch = app.session.view_epoch;
+        let result = invoke_command(&mut app, &egui::Context::default(), "file.autoSaveNow", json!({}));
+        assert!(result.is_err(), "the test session has no auto-save worker");
+        assert_eq!(app.session.state.timeline_views.get(&active).map(|view| view.pps), Some(175.0));
+        assert_eq!(app.session.view_epoch, before_epoch + 1, "automation checkpoints geometry before its engine-command early return");
     }
 
     #[test]
