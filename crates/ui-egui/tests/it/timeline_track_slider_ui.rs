@@ -2,7 +2,7 @@
 //! including the outer edges: the top of the highest video track and the bottom of the last audio
 //! track.
 
-use crate::support::{Drive, Launch, builder, demo_session, driver};
+use crate::support::{Drive, Launch, builder, demo_session, driver, screenshot};
 use filmcraft_ui_egui::FilmcraftApp;
 use serde_json::json;
 
@@ -79,6 +79,74 @@ fn the_bottom_edge_of_the_last_audio_track_resizes_the_audio_tracks_from_either_
     // and back outward to make them shorter again
     d.drag("timeline.trackSlider.audio.bottomCircle", 0.5, 15.0);
     assert!(d.heights().1 < a1 - 5.0);
+}
+
+#[test]
+fn shift_drag_hides_the_track_slider_cursor_while_track_height_changes() {
+    let mut d = Driver::demo();
+    d.harness.state_mut().session.state.timeline_ui.track_control_alternate_drag_speed = "Shift + Drag".into();
+    let handle = rect_of(&mut d, "timeline.trackSlider.video.topCircle");
+    let start_height = d.heights().0;
+    let start = handle.center();
+    d.pointer_event(egui::Event::PointerMoved(start));
+    d.pointer_event(egui::Event::PointerButton { pos: start, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
+    d.harness.input_mut().events.push(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
+    let pin = start + egui::vec2(0.0, 8.0);
+    d.harness.input_mut().events.push(egui::Event::PointerMoved(pin));
+    d.frames(1);
+
+    assert!(d.app().tl.zoombar_cursor_lock.is_some(), "the active drag keeps its cursor capture pin");
+    let moved = pin + egui::vec2(0.0, 40.0);
+    d.harness.input_mut().events.push(egui::Event::PointerMoved(moved));
+    d.frames(1);
+    assert_eq!(d.harness.output().platform_output.cursor_icon, egui::CursorIcon::None, "the runtime hides the system pointer for the active Shift drag");
+    assert!(d.harness.output().platform_output.cursor_image.is_none(), "the hidden runtime cursor does not depend on a custom bitmap");
+    assert!(d.heights().0 > start_height + 0.5, "the video tracks resize while the pointer is hidden: {start_height} -> {}", d.heights().0);
+
+    d.harness.input_mut().events.push(egui::Event::ModifiersChanged(egui::Modifiers::default()));
+    d.harness.input_mut().events.push(egui::Event::PointerButton {
+        pos: moved,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: Default::default(),
+    });
+    d.frames(2);
+    assert!(d.app().tl.zoombar_cursor_lock.is_none(), "releasing the drag relinquishes cursor capture");
+}
+
+#[test]
+fn track_slider_shift_drag_uses_the_timeline_speed_setting() {
+    fn height_change(timeline_speed: f64, unused_track_speed: f64) -> f32 {
+        let mut d = Driver::demo();
+        {
+            let settings = &mut d.harness.state_mut().session.state.timeline_ui;
+            settings.shift_drag_speed = timeline_speed;
+            settings.track_slider_shift_drag_speed = unused_track_speed;
+            settings.track_control_alternate_drag_speed = "Shift + Drag".into();
+        }
+        let handle = rect_of(&mut d, "timeline.trackSlider.video.topCircle");
+        let start_height = d.heights().0;
+        let start = handle.center();
+        d.pointer_event(egui::Event::PointerMoved(start));
+        d.pointer_event(egui::Event::PointerButton { pos: start, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
+        d.harness.input_mut().events.push(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
+        let pin = start + egui::vec2(0.0, 8.0);
+        d.harness.input_mut().events.push(egui::Event::PointerMoved(pin));
+        d.frames(1);
+        let moved = pin + egui::vec2(0.0, 40.0);
+        d.harness.input_mut().events.push(egui::Event::PointerMoved(moved));
+        d.frames(1);
+        d.heights().0 - start_height
+    }
+
+    let slow = height_change(0.5, 10.0);
+    let fast_with_slow_legacy_value = height_change(2.0, 0.1);
+    let fast_with_fast_legacy_value = height_change(2.0, 10.0);
+    assert!(slow > 0.0 && slow < fast_with_slow_legacy_value, "Timeline speed controls Shift-drag sensitivity: {slow} < {fast_with_slow_legacy_value}");
+    assert!(
+        (fast_with_slow_legacy_value - fast_with_fast_legacy_value).abs() < 0.1,
+        "the retired track-specific speed value has no effect: {fast_with_slow_legacy_value} vs {fast_with_fast_legacy_value}"
+    );
 }
 
 #[test]
@@ -245,7 +313,7 @@ fn audio_outer_edge_snaps_without_moving_the_rendered_inner_boundary() {
             assert_eq!(after, before, "A2 header control must not move during an outer-edge snap");
         }
         let view = &d.app().ui.timeline;
-        let snapped_edge = (audio_window + view.a_scroll + 1.0) / view.audio_track_h;
+        let snapped_edge = (audio_window + view.a_scroll + 2.0) / view.audio_track_h;
         assert!(
             (snapped_edge - detent).abs() < 0.02,
             "outer edge reaches detent {detent} without an in-between position: {snapped_edge}; target height {target_height}, actual height {}, scroll {}, target thumb {target_thumb_height}, available thumb {available_thumb}",
@@ -253,7 +321,7 @@ fn audio_outer_edge_snaps_without_moving_the_rendered_inner_boundary() {
             view.a_scroll
         );
         let outer_line_offset = audio_window + view.a_scroll - detent * view.audio_track_h;
-        assert!((outer_line_offset + 1.0).abs() < 0.1, "audio outer white line matches video's one-point inset: {outer_line_offset}");
+        assert!((outer_line_offset + 2.0).abs() < 0.1, "audio outer white line clears the physical timeline edge by two points: {outer_line_offset}");
     }
 }
 
@@ -300,6 +368,42 @@ fn repeated_audio_outer_snaps_keep_a1_a2_and_its_header_controls_pinned_with_man
         fixed_boundary = boundary;
         fixed_controls = controls;
     }
+
+    // Now move the inner edge to a different row after both outer detents. The A3/A4 line is
+    // the physical separator at the opposite edge of the edit area and must stay at that same
+    // screen position. Read it from the rendered timeline row layout, not slider values.
+    let outer_separator_y = d
+        .app()
+        .tl
+        .layout
+        .as_ref()
+        .expect("timeline layout before the final inner snap")
+        .rows
+        .iter()
+        .find(|row| row.kind == filmcraft_project::TrackKind::Audio && row.index == 3)
+        .expect("A3/A4 physical separator")
+        .rect
+        .min
+        .y;
+    let current = rect_of(&mut d, "timeline.trackSlider.audio");
+    let target_height = window + 1.0;
+    let target_thumb = track_slider_thumb_height(target_height, bar.height(), window / slots);
+    d.drag("timeline.trackSlider.audio.topCircle", 0.5, current.height() - target_thumb + 2.0);
+    let row = d
+        .app()
+        .tl
+        .layout
+        .as_ref()
+        .expect("timeline layout after the final inner snap")
+        .rows
+        .iter()
+        .find(|row| row.kind == filmcraft_project::TrackKind::Audio && row.index == 3)
+        .expect("A3/A4 physical separator after snap");
+    let separator_after = row.rect.min.y;
+    assert!(
+        (separator_after - outer_separator_y).abs() < 0.01,
+        "the final inner snap moved the opposite physical A3/A4 timeline divider: {outer_separator_y} -> {separator_after}"
+    );
 }
 
 #[test]
@@ -317,18 +421,26 @@ fn actual_inner_then_outer_audio_snaps_keep_rendered_boundary_fixed() {
         // Begin away from either scroll endpoint so the inner-edge snap has a stable viewport
         // anchor and can snap to the A1/A2 separator through the real handle interaction.
         app.ui.timeline.audio_track_h = 120.0;
-        app.ui.timeline.a_scroll = 2.5 * 120.0 - window - 0.5;
+        app.ui.timeline.a_scroll = 2.5 * 120.0 - window;
     }
     d.frames(4);
 
-    let inner_anchor = (d.app().ui.timeline.a_scroll + window + 0.5) / d.app().ui.timeline.audio_track_h;
-    let first_height = (window + 1.5) / (inner_anchor - 1.0);
+    // The inner handle is about to snap while A3's physical row stays pinned at the opposite
+    // viewport edge. Measure the rendered source-patch control in the timeline edit area.
+    let outer_row_y_before = rect_of(&mut d, "timeline.track.A3.sourcePatch").center().y;
+    let inner_anchor = (d.app().ui.timeline.a_scroll + window) / d.app().ui.timeline.audio_track_h;
+    let first_height = (window + 1.0) / (inner_anchor - 1.0);
     let thumb = rect_of(&mut d, "timeline.trackSlider.audio");
     let first_len = track_slider_thumb_height(first_height, bar.height(), window / slots);
     d.drag("timeline.trackSlider.audio.topCircle", 0.5, thumb.height() - first_len + 2.0);
-    let inner_view = &d.app().ui.timeline;
-    let inner_detent = (inner_view.a_scroll - 1.0) / inner_view.audio_track_h;
+    let (inner_scroll, inner_height) = (d.app().ui.timeline.a_scroll, d.app().ui.timeline.audio_track_h);
+    let inner_detent = (inner_scroll - 1.0) / inner_height;
     assert!((inner_detent - 1.0).abs() < 0.02, "inner handle really snaps to A1/A2: {inner_detent}");
+    let outer_row_y_after = rect_of(&mut d, "timeline.track.A3.sourcePatch").center().y;
+    assert!(
+        (outer_row_y_after - outer_row_y_before).abs() < 0.01,
+        "inner-edge snap moved the opposite physical timeline row in the edit area: {outer_row_y_before} -> {outer_row_y_after}"
+    );
 
     let mut fixed_boundary = audio_a1_a2_divider_y(&mut d);
     let mut fixed_controls =
@@ -502,6 +614,9 @@ fn video_inner_edge_keeps_a_midrow_anchor_and_can_resize_across_detents() {
         app.session.state.timeline_ui.track_slider_snap = true;
         app.session.state.timeline_ui.track_slider_smooth = false;
         app.ui.timeline.video_track_h = 100.0;
+        // Pin the opposite visible edge half a point below the Vn divider so this real outer
+        // edge drag reaches the final one-third reveal detent.
+        app.ui.timeline.v_scroll = 99.5;
         // The captured opposite visible edge lies halfway through a track. It must remain at
         // that exact screen position without rounding to a nearby divider and limiting resize.
         app.ui.timeline.v_scroll = 5.5 * 100.0 - window;
@@ -520,6 +635,285 @@ fn video_inner_edge_keeps_a_midrow_anchor_and_can_resize_across_detents() {
     let moved_edge = (after.v_scroll - 1.0) / after.video_track_h;
     assert!((moved_edge - moved_edge.round()).abs() < 0.05, "the moved edge settles on a white-line detent: {moved_edge}");
     assert!(after.v_scroll <= (slots * after.video_track_h - window).max(0.0) + 0.01);
+}
+
+#[test]
+fn video_and_audio_inner_snaps_keep_the_opposite_physical_track_row_pinned() {
+    for (kind, handle, track_kind) in [
+        ("video", "timeline.trackSlider.video.bottomCircle", filmcraft_project::TrackKind::Video),
+        ("audio", "timeline.trackSlider.audio.topCircle", filmcraft_project::TrackKind::Audio),
+    ] {
+        let mut d = Driver::demo();
+        // Exactly four rows on each side, matching the physical track count used by the
+        // divider visibility regression. A taller row height puts the opposite row in view.
+        d.add_many_tracks(1);
+        let window = if kind == "video" {
+            let layout = d.app().tl.layout.as_ref().expect("timeline layout");
+            layout.split_y - layout.content.min.y
+        } else {
+            audio_window_height(&d)
+        };
+        {
+            let app = d.harness.state_mut();
+            app.session.state.timeline_ui.track_slider_decouple = true;
+            app.session.state.timeline_ui.track_slider_snap = true;
+            app.session.state.timeline_ui.track_slider_smooth = false;
+            if kind == "video" {
+                app.ui.timeline.video_track_h = 600.0;
+                app.ui.timeline.v_scroll = 3.5 * 600.0 - window;
+            } else {
+                app.ui.timeline.audio_track_h = 600.0;
+                app.ui.timeline.a_scroll = 3.5 * 600.0 - window;
+            }
+        }
+        d.frames(4);
+
+        // Measure the physical track control drawn in the edit area. The opposite viewport
+        // edge passes through this row's center and must stay pinned while the inner edge snaps.
+        let row_y_before = d
+            .app()
+            .tl
+            .layout
+            .as_ref()
+            .expect("timeline layout")
+            .rows
+            .iter()
+            .find(|row| row.kind == track_kind && row.index == 3)
+            .expect("the anchored physical row")
+            .rect
+            .center()
+            .y;
+        let initial_height = if kind == "video" { d.app().ui.timeline.video_track_h } else { d.app().ui.timeline.audio_track_h };
+        let initial_scroll = if kind == "video" { d.app().ui.timeline.v_scroll } else { d.app().ui.timeline.a_scroll };
+        let initial_detent = (initial_scroll - 1.0) / initial_height;
+        let height_before = if kind == "video" { d.app().ui.timeline.video_track_h } else { d.app().ui.timeline.audio_track_h };
+        let anchor = 3.5;
+        let target_detent = 2.0;
+        let target_height = (window + 1.0) / (anchor - target_detent);
+        let bar = rect_of(&mut d, &format!("timeline.trackSlider.{kind}.track"));
+        let thumb = rect_of(&mut d, &format!("timeline.trackSlider.{kind}"));
+        let target_thumb = track_slider_thumb_height(target_height, bar.height(), window / (4.0 + 1.0 / 3.0));
+        let drag_distance = if kind == "video" { target_thumb - thumb.height() + 2.0 } else { thumb.height() - target_thumb + 2.0 };
+        d.drag(handle, 0.5, drag_distance);
+        let (scroll_after, height_after) = if kind == "video" {
+            (d.app().ui.timeline.v_scroll, d.app().ui.timeline.video_track_h)
+        } else {
+            (d.app().ui.timeline.a_scroll, d.app().ui.timeline.audio_track_h)
+        };
+        let snapped_edge = (scroll_after - 1.0) / height_after;
+        let row_y_after = d
+            .app()
+            .tl
+            .layout
+            .as_ref()
+            .expect("timeline layout after snap")
+            .rows
+            .iter()
+            .find(|row| row.kind == track_kind && row.index == 3)
+            .expect("the anchored physical row after snap")
+            .rect
+            .center()
+            .y;
+        assert!((height_after - height_before).abs() > 1.0, "the {kind} inner edge actually resizes its tracks: {height_before} -> {height_after}");
+        assert!((snapped_edge - initial_detent).abs() > 0.1, "the {kind} inner edge snaps to a different row boundary: {initial_detent} -> {snapped_edge}");
+        assert!((snapped_edge - target_detent).abs() < 0.02, "the {kind} inner edge reaches requested detent {target_detent}: {snapped_edge}");
+        assert!((snapped_edge - snapped_edge.round()).abs() < 0.02, "the moved physical {kind} timeline edge actually snaps to a row boundary: {snapped_edge}");
+        assert!(
+            (row_y_after - row_y_before).abs() < 0.01,
+            "the opposite physical {kind} track row moved in the timeline edit area: {row_y_before} -> {row_y_after}"
+        );
+    }
+}
+
+#[test]
+fn audio_outer_edge_keeps_the_visible_a4_separator_pinned_through_the_live_snap() {
+    let mut d = Driver::open(demo_session(), builder().with_size(egui::vec2(1600.0, 1400.0)));
+    d.add_many_tracks(1);
+    let window = audio_window_height(&d);
+    let count = d.app().session.active_sequence().unwrap().audio_tracks.len();
+    assert_eq!(count, 4, "the physical timeline check uses four audio tracks");
+    {
+        let app = d.harness.state_mut();
+        app.session.state.timeline_ui.track_slider_decouple = true;
+        app.session.state.timeline_ui.track_slider_snap = true;
+        app.session.state.timeline_ui.track_slider_smooth = false;
+        app.ui.timeline.audio_track_h = 600.0;
+        // The visible A3/A4 separator is 1.5 points from the captured audio viewport edge.
+        app.ui.timeline.a_scroll = 3.0 * 600.0 - 1.5;
+    }
+    d.frames(4);
+
+    let boundary_y = |d: &Driver| {
+        d.app()
+            .tl
+            .layout
+            .as_ref()
+            .expect("timeline layout")
+            .rows
+            .iter()
+            .find(|row| row.kind == filmcraft_project::TrackKind::Audio && row.index == 3)
+            .expect("the visible A3/A4 physical separator")
+            .rect
+            .min
+            .y
+            - 0.5 // timeline.rs paints the audio separator on the preceding row's lower edge
+    };
+    let before = boundary_y(&d);
+    let pane_top = d.app().tl.layout.as_ref().unwrap().split_y + 5.0;
+    assert!((before - pane_top - 1.0).abs() < 0.01, "the painted A3/A4 separator is visible one point inside the audio pane");
+
+    let bar = rect_of(&mut d, "timeline.trackSlider.audio.track");
+    let thumb = rect_of(&mut d, "timeline.trackSlider.audio");
+    let target_detent = 4.0;
+    let target_height = window + 0.5;
+    let target_thumb = track_slider_thumb_height(target_height, bar.height(), window / (count as f32 + 1.0 / 3.0));
+    let circle = rect_of(&mut d, "timeline.trackSlider.audio.bottomCircle");
+    let start = circle.center();
+    let drag_distance = target_thumb - thumb.height() + 2.0;
+    d.pointer_event(egui::Event::PointerMoved(start));
+    d.pointer_event(egui::Event::PointerButton { pos: start, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+    let mut maximum_boundary_drift = 0.0_f32;
+    for step in 1..=12 {
+        let y = start.y + drag_distance * step as f32 / 12.0;
+        d.pointer_event(egui::Event::PointerMoved(egui::pos2(start.x, y)));
+        maximum_boundary_drift = maximum_boundary_drift.max((boundary_y(&d) - before).abs());
+    }
+
+    let view = &d.app().ui.timeline;
+    let actual_detent = (window + view.a_scroll + 2.0) / view.audio_track_h;
+    assert!(view.audio_track_h < 599.0, "the audio outer edge reaches a new track-size detent");
+    assert!((actual_detent - target_detent).abs() < 0.02, "the audio side actually reaches detent {target_detent}: {actual_detent}");
+    let after = boundary_y(&d);
+    assert!(
+        maximum_boundary_drift < 0.01,
+        "dragging the opposite audio edge visibly moved the physical A3/A4 separator: {before} -> max drift {maximum_boundary_drift}"
+    );
+    assert!((after - before).abs() < 0.01, "snapping the opposite audio edge moved the physical A3/A4 separator: {before} -> {after}");
+    d.pointer_event(egui::Event::PointerButton {
+        pos: egui::pos2(start.x, start.y + drag_distance),
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    assert!((boundary_y(&d) - before).abs() < 0.01, "releasing the audio edge drag moved the physical A3/A4 separator");
+}
+
+#[test]
+fn video_outer_edge_keeps_the_mirrored_v1_separator_pinned_through_the_live_snap() {
+    let mut d = Driver::open(demo_session(), builder().with_size(egui::vec2(1600.0, 1400.0)));
+    d.add_many_tracks(1);
+    let layout = d.app().tl.layout.as_ref().expect("timeline layout");
+    let split_y = layout.split_y;
+    let window = split_y - layout.content.min.y;
+    let count = d.app().session.active_sequence().unwrap().video_tracks.len();
+    assert_eq!(count, 4, "the physical timeline check uses four video tracks");
+    {
+        let app = d.harness.state_mut();
+        app.session.state.timeline_ui.track_slider_decouple = true;
+        app.session.state.timeline_ui.track_slider_snap = true;
+        app.session.state.timeline_ui.track_slider_smooth = false;
+        app.ui.timeline.video_track_h = 600.0;
+        // Video rows stack in the opposite direction; V1's lower separator mirrors A4's upper.
+        app.ui.timeline.v_scroll = 0.0;
+    }
+    d.frames(4);
+
+    let boundary_y = |d: &Driver| {
+        d.app()
+            .tl
+            .layout
+            .as_ref()
+            .expect("timeline layout")
+            .rows
+            .iter()
+            .find(|row| row.kind == filmcraft_project::TrackKind::Video && row.index == 0)
+            .expect("the visible V1 physical separator")
+            .rect
+            .max
+            .y
+            - 0.5 // timeline.rs paints the video separator on the row's lower edge
+    };
+    let before = boundary_y(&d);
+    assert!((before - (split_y - 0.5)).abs() < 0.01, "the painted V1 separator is visible at the video pane's lower edge");
+
+    let bar = rect_of(&mut d, "timeline.trackSlider.video.track");
+    let thumb = rect_of(&mut d, "timeline.trackSlider.video");
+    let target_detent = 2.0;
+    let target_height = (window + 1.0) / target_detent;
+    let target_thumb = track_slider_thumb_height(target_height, bar.height(), window / (count as f32 + 1.0 / 3.0));
+    let circle = rect_of(&mut d, "timeline.trackSlider.video.topCircle");
+    let start = circle.center();
+    let drag_distance = thumb.height() - target_thumb - 2.0;
+    d.pointer_event(egui::Event::PointerMoved(start));
+    d.pointer_event(egui::Event::PointerButton { pos: start, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+    let mut maximum_boundary_drift = 0.0_f32;
+    for step in 1..=12 {
+        let y = start.y + drag_distance * step as f32 / 12.0;
+        d.pointer_event(egui::Event::PointerMoved(egui::pos2(start.x, y)));
+        maximum_boundary_drift = maximum_boundary_drift.max((boundary_y(&d) - before).abs());
+    }
+
+    let view = &d.app().ui.timeline;
+    let actual_detent = (window + view.v_scroll + 1.0) / view.video_track_h;
+    assert!(view.video_track_h < 599.0, "the mirrored video outer edge reaches a new track-size detent");
+    assert!((actual_detent - target_detent).abs() < 0.02, "the video side actually reaches detent {target_detent}: {actual_detent}");
+    let after = boundary_y(&d);
+    assert!(
+        maximum_boundary_drift < 0.01,
+        "dragging the opposite video edge visibly moved the physical V1 separator: {before} -> max drift {maximum_boundary_drift}"
+    );
+    assert!((after - before).abs() < 0.01, "snapping the opposite video edge moved the physical V1 separator: {before} -> {after}");
+    d.pointer_event(egui::Event::PointerButton {
+        pos: egui::pos2(start.x, start.y + drag_distance),
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    assert!((boundary_y(&d) - before).abs() < 0.01, "releasing the video edge drag moved the physical V1 separator");
+}
+
+#[test]
+fn audio_inner_edge_keeps_the_opposite_physical_row_at_the_same_screen_position_across_detents() {
+    for (anchor, detent) in [(2.5_f32, 1.0_f32), (3.5, 1.0), (4.5, 2.0), (5.5, 3.0)] {
+        let mut d = Driver::demo();
+        d.add_many_tracks(8);
+        let window = audio_window_height(&d);
+        let row_index = (anchor - 0.5) as usize;
+        {
+            let app = d.harness.state_mut();
+            app.session.state.timeline_ui.track_slider_decouple = true;
+            app.session.state.timeline_ui.track_slider_snap = true;
+            app.session.state.timeline_ui.track_slider_smooth = false;
+            app.ui.timeline.audio_track_h = 600.0;
+            app.ui.timeline.a_scroll = anchor * 600.0 - window;
+        }
+        d.frames(4);
+        let row_y = |d: &Driver| {
+            d.app()
+                .tl
+                .layout
+                .as_ref()
+                .expect("timeline layout")
+                .rows
+                .iter()
+                .find(|row| row.kind == filmcraft_project::TrackKind::Audio && row.index == row_index)
+                .expect("the physical row at the fixed outer edge")
+                .rect
+                .center()
+                .y
+        };
+        let before = row_y(&d);
+        let bar = rect_of(&mut d, "timeline.trackSlider.audio.track");
+        let thumb = rect_of(&mut d, "timeline.trackSlider.audio");
+        let target_height = (window + 1.0) / (anchor - detent);
+        let target_thumb = track_slider_thumb_height(target_height, bar.height(), window / 9.333_333);
+        d.drag("timeline.trackSlider.audio.topCircle", 0.5, thumb.height() - target_thumb + 2.0);
+        let (height, scroll) = (d.app().ui.timeline.audio_track_h, d.app().ui.timeline.a_scroll);
+        let actual_detent = (scroll - 1.0) / height;
+        assert!((actual_detent - detent).abs() < 0.02, "the audio inner edge reaches detent {detent} from opposite row anchor {anchor}: {actual_detent}");
+        let after = row_y(&d);
+        assert!((after - before).abs() < 0.01, "audio snap moved the opposite physical row at anchor {anchor}, detent {detent}: {before} -> {after}");
+    }
 }
 
 #[test]
@@ -575,6 +969,180 @@ fn video_outer_edge_drag_updates_the_visible_range_before_release() {
     assert!(
         (thumb_released.min.y - thumb_held.min.y).abs() < 0.01 && (thumb_released.max.y - thumb_held.max.y).abs() < 0.01,
         "releasing the drag must not reconcile the visible thumb to a different position: {thumb_held:?} -> {thumb_released:?}"
+    );
+}
+
+#[test]
+fn video_empty_slot_snap_hides_its_divider_from_the_timeline_edit_area() {
+    let mut d = Driver::open(demo_session(), builder().with_size(egui::vec2(1600.0, 1400.0)).with_pixels_per_point(1.0).wgpu());
+    d.add_many_tracks(6);
+    {
+        let app = d.harness.state_mut();
+        app.session.state.timeline_ui.track_slider_decouple = true;
+        app.session.state.timeline_ui.track_slider_snap = true;
+        app.session.state.timeline_ui.track_slider_smooth = false;
+        app.ui.timeline.video_track_h = 100.0;
+    }
+    d.frames(4);
+    let layout = d.app().tl.layout.as_ref().expect("timeline layout");
+    let window = layout.split_y - layout.content.min.y;
+    let track_count = d.app().session.active_sequence().unwrap().video_tracks.len() as f32;
+    let slots = track_count + 1.0 / 3.0;
+    let target_height = (window + 1.5) / (slots - 1.0);
+    let bar = rect_of(&mut d, "timeline.trackSlider.video.track");
+    let thumb = rect_of(&mut d, "timeline.trackSlider.video");
+    let target_thumb = track_slider_thumb_height(target_height, bar.height(), window / slots);
+    let drag_up = thumb.height() - target_thumb + 2.0;
+    assert!(drag_up.abs() > 2.0, "the endpoint requires an actual outer-edge resize: {drag_up}");
+
+    d.drag("timeline.trackSlider.video.topCircle", 0.5, drag_up - 48.0);
+    let view = &d.app().ui.timeline;
+    assert!((view.video_track_h - 100.0).abs() > 1.0, "video rows resized through the visible handle: {}", view.video_track_h);
+    let snap_coordinate = (window + view.v_scroll + 1.0) / view.video_track_h;
+    assert!((snap_coordinate - slots).abs() < 0.02, "the final video row snaps to the empty one-third slot: {snap_coordinate} vs {slots}");
+
+    let layout = d.app().tl.layout.as_ref().expect("timeline layout after snap");
+    let last_video = layout.rows.iter().filter(|row| row.kind == filmcraft_project::TrackKind::Video).max_by_key(|row| row.index).unwrap();
+    let boundary_y = last_video.rect.min.y;
+    let edit_x = layout.content.min.x + 180.0;
+    let image_path = screenshot(&mut d, "video-empty-slot-snap");
+    let image = image::open(&image_path).expect("rendered timeline screenshot").to_rgba8();
+    let scale = image.width() as f32 / 1600.0;
+    let x = (edit_x * scale).floor().clamp(0.0, image.width().saturating_sub(1) as f32) as u32;
+    let y = (boundary_y * scale).round().clamp(0.0, image.height().saturating_sub(1) as f32) as u32;
+    let pixels = [-1i32, 0, 1].map(|dy| {
+        let py = (y as i32 + dy).clamp(0, image.height().saturating_sub(1) as i32) as u32;
+        image.get_pixel(x, py).0
+    });
+    assert!(
+        pixels.iter().all(|pixel| !(pixel[0] > 180 && pixel[1] > 180 && pixel[2] > 180)),
+        "the video divider is not visibly white in the edit area around ({x}, {y}): {pixels:?}; screenshot {image_path:?}"
+    );
+}
+
+#[test]
+fn four_track_outer_snap_hides_the_physical_video_and_audio_dividers_without_cutting_audio_headers() {
+    fn white_pixel_near(d: &mut Driver, name: &str, x: f32, y: f32, clip: egui::Rect) -> bool {
+        let path = screenshot(d, name);
+        let image = image::open(path).expect("rendered timeline screenshot").to_rgba8();
+        let scale = image.width() as f32 / 1600.0;
+        let px = (x * scale).round().clamp(0.0, image.width().saturating_sub(1) as f32) as u32;
+        let py = (y * scale).round() as i32;
+        (-1..=1).any(|dy| {
+            let sample_f = (py + dy) as f32 / scale;
+            if sample_f < clip.min.y || sample_f >= clip.max.y {
+                return false;
+            }
+            let sample_y = (py + dy).clamp(0, image.height().saturating_sub(1) as i32) as u32;
+            let pixel = image.get_pixel(px, sample_y).0;
+            pixel[0] > 220 && pixel[1] > 220 && pixel[2] > 220
+        })
+    }
+
+    // The demo has three tracks of each kind. Add one so both rendered panes contain exactly four.
+    let mut video = Driver::open(demo_session(), builder().with_size(egui::vec2(1600.0, 1400.0)).with_pixels_per_point(1.0).wgpu());
+    video.add_many_tracks(1);
+    {
+        let app = video.harness.state_mut();
+        app.session.state.timeline_ui.track_slider_decouple = true;
+        app.session.state.timeline_ui.track_slider_snap = true;
+        app.session.state.timeline_ui.track_slider_smooth = false;
+        app.ui.timeline.video_track_h = 100.0;
+    }
+    video.frames(4);
+    let video_count = video.app().session.active_sequence().unwrap().video_tracks.len();
+    assert_eq!(video_count, 4);
+    let layout = video.app().tl.layout.as_ref().unwrap();
+    let video_window = layout.split_y - layout.content.min.y;
+    let video_slots = video_count as f32 + 1.0 / 3.0;
+    let target_height = (video_window + 1.5) / (video_slots - 1.0);
+    let bar = rect_of(&mut video, "timeline.trackSlider.video.track");
+    let thumb = rect_of(&mut video, "timeline.trackSlider.video");
+    let target_thumb = track_slider_thumb_height(target_height, bar.height(), video_window / video_slots);
+    video.drag("timeline.trackSlider.video.topCircle", 0.5, thumb.height() - target_thumb - 46.0);
+    let (video_edge, video_x, video_clip) = {
+        let layout = video.app().tl.layout.as_ref().unwrap();
+        let row = layout.rows.iter().filter(|row| row.kind == filmcraft_project::TrackKind::Video).max_by_key(|row| row.index).unwrap();
+        (row.rect.min.y + 0.5, layout.content.min.x + 180.0, egui::Rect::from_min_max(layout.content.min, egui::pos2(layout.content.max.x, layout.split_y)))
+    };
+    assert!(
+        !white_pixel_near(&mut video, "four-video-outer-edge", video_x, video_edge, video_clip),
+        "the physical video row divider is hidden inside the video timeline clip after the four-track snap"
+    );
+
+    let mut audio = Driver::open(demo_session(), builder().with_size(egui::vec2(1600.0, 1400.0)).with_pixels_per_point(1.0).wgpu());
+    audio.add_many_tracks(1);
+    let audio_count = audio.app().session.active_sequence().unwrap().audio_tracks.len();
+    assert_eq!(audio_count, 4);
+    let audio_window = audio_window_height(&audio);
+    let target_height = (audio_window + 0.5) / 4.0;
+    {
+        let app = audio.harness.state_mut();
+        app.session.state.timeline_ui.track_slider_decouple = true;
+        app.session.state.timeline_ui.track_slider_snap = true;
+        app.session.state.timeline_ui.track_slider_smooth = false;
+        app.ui.timeline.audio_track_h = target_height + 6.0;
+        app.ui.timeline.a_scroll = 0.5;
+    }
+    audio.frames(4);
+    let bar = rect_of(&mut audio, "timeline.trackSlider.audio.track");
+    let thumb = rect_of(&mut audio, "timeline.trackSlider.audio");
+    let target_thumb = track_slider_thumb_height(target_height, bar.height(), audio_window / (audio_count as f32 + 1.0 / 3.0));
+    audio.drag("timeline.trackSlider.audio.bottomCircle", 0.5, target_thumb - thumb.height() + 2.0);
+    let (audio_edge, audio_x, audio_top, audio_bottom, audio_clip) = {
+        let layout = audio.app().tl.layout.as_ref().unwrap();
+        let row = layout.rows.iter().filter(|row| row.kind == filmcraft_project::TrackKind::Audio).max_by_key(|row| row.index).unwrap();
+        let top = layout.split_y + 5.0;
+        let bottom = layout.content.max.y - 34.0;
+        (
+            row.rect.max.y,
+            layout.content.min.x + 180.0,
+            top,
+            bottom,
+            egui::Rect::from_min_max(egui::pos2(layout.content.min.x, top), egui::pos2(layout.content.max.x, bottom)),
+        )
+    };
+    assert!(
+        audio_edge >= audio_bottom + 1.5,
+        "the rendered A4 bottom divider must clear the physical timeline edge: row edge {audio_edge}, timeline bottom {audio_bottom}"
+    );
+    assert!(
+        !white_pixel_near(&mut audio, "four-audio-outer-edge", audio_x, audio_edge - 0.5, audio_clip),
+        "the physical audio row divider is hidden inside the audio timeline clip after the four-track snap"
+    );
+    for id in ["timeline.track.A1.sourcePatch", "timeline.track.A2.sourcePatch"] {
+        let rect = rect_of(&mut audio, id);
+        assert!(rect.height() > 0.0 && rect.min.y >= audio_top && rect.max.y <= audio_bottom, "{id} remains fully visible with the outer-edge snap: {rect:?}");
+    }
+
+    // Regrab the opposite inner handle and snap to another row. Keep the A4 boundary's
+    // physical screen position pinned while the inner edge changes detent.
+    let fixed_audio_row_edge = audio_edge;
+    let audio_anchor = (audio.app().ui.timeline.a_scroll + audio_window) / audio.app().ui.timeline.audio_track_h;
+    let inner_detent = 3.0;
+    let inner_target_height = (audio_window + 1.0) / (audio_anchor - inner_detent);
+    let inner_target_thumb = track_slider_thumb_height(inner_target_height, bar.height(), audio_window / (audio_count as f32 + 1.0 / 3.0));
+    let inner_thumb = rect_of(&mut audio, "timeline.trackSlider.audio");
+    audio.drag("timeline.trackSlider.audio.topCircle", 0.5, inner_thumb.height() - inner_target_thumb + 2.0);
+    let inner_actual = (audio.app().ui.timeline.a_scroll - 1.0) / audio.app().ui.timeline.audio_track_h;
+    assert!((inner_actual - inner_detent).abs() < 0.02, "the inner audio edge reaches A3/A4 after the outer snap: {inner_actual}");
+    let audio_row_edge_after = audio
+        .app()
+        .tl
+        .layout
+        .as_ref()
+        .unwrap()
+        .rows
+        .iter()
+        .filter(|row| row.kind == filmcraft_project::TrackKind::Audio)
+        .max_by_key(|row| row.index)
+        .unwrap()
+        .rect
+        .max
+        .y;
+    assert!(
+        (audio_row_edge_after - fixed_audio_row_edge).abs() < 0.01,
+        "snapping the inner audio edge moved the opposite physical A4 timeline boundary: {fixed_audio_row_edge} -> {audio_row_edge_after}"
     );
 }
 
