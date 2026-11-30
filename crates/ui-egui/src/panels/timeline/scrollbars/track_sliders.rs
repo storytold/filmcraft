@@ -1383,6 +1383,81 @@ mod track_detent_tests {
 }
 
 #[cfg(test)]
+mod edge_cursor_tests {
+    use super::vertical_scrollbar;
+    use crate::panels::timeline::TlState;
+    use egui::{CursorIcon, Event, PointerButton, RawInput, Rect, pos2, vec2};
+
+    #[test]
+    fn dragging_each_video_and_audio_track_slider_end_keeps_the_pointing_hand_cursor() {
+        let screen = Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, 600.0)));
+        for (id, side) in [("vs", "top"), ("vs", "bottom"), ("as", "top"), ("as", "bottom")] {
+            let ctx = egui::Context::default();
+            let mut tl = TlState::default();
+            let bar = Rect::from_min_max(pos2(100.0, 20.0), pos2(116.0, 520.0));
+            let (mut value, mut track_h) = (100.0, 75.0);
+            let bindings: [String; 5] = std::array::from_fn(|_| String::new());
+            let tokens = crate::FilmcraftApp::new(filmcraft_engine::Session::default()).tokens;
+
+            let mut thumb = Rect::NOTHING;
+            let mut output = ctx.run_ui(RawInput { screen_rect: screen, ..Default::default() }, |ui| {
+                let (_, rendered_thumb, _) =
+                    vertical_scrollbar(ui, &mut tl, bar, &mut value, 300.0, 8.0, &mut track_h, false, false, false, false, 1.0, false, &bindings, &tokens, id);
+                thumb = rendered_thumb;
+            });
+            output.textures_delta.clear();
+
+            let circle_y = if side == "top" { thumb.min.y + thumb.width() / 2.0 } else { thumb.max.y - thumb.width() / 2.0 };
+            let press_pos = pos2(thumb.center().x, circle_y);
+            let mut output = ctx.run_ui(
+                RawInput {
+                    screen_rect: screen,
+                    events: vec![
+                        Event::PointerMoved(press_pos),
+                        Event::PointerButton { pos: press_pos, button: PointerButton::Primary, pressed: true, modifiers: Default::default() },
+                    ],
+                    ..Default::default()
+                },
+                |ui| {
+                    vertical_scrollbar(ui, &mut tl, bar, &mut value, 300.0, 8.0, &mut track_h, false, false, false, false, 1.0, false, &bindings, &tokens, id);
+                },
+            );
+            output.textures_delta.clear();
+
+            for y in [press_pos.y + if side == "top" { 12.0 } else { -12.0 }, press_pos.y + if side == "top" { 18.0 } else { -18.0 }] {
+                let mut output =
+                    ctx.run_ui(RawInput { screen_rect: screen, events: vec![Event::PointerMoved(pos2(press_pos.x, y))], ..Default::default() }, |ui| {
+                        vertical_scrollbar(
+                            ui,
+                            &mut tl,
+                            bar,
+                            &mut value,
+                            300.0,
+                            8.0,
+                            &mut track_h,
+                            false,
+                            false,
+                            false,
+                            false,
+                            1.0,
+                            false,
+                            &bindings,
+                            &tokens,
+                            id,
+                        );
+                    });
+                assert_eq!(
+                    output.platform_output.cursor_icon,
+                    CursorIcon::PointingHand,
+                    "the cursor must remain a pointer while dragging the {side} end of the {id} track slider"
+                );
+                output.textures_delta.clear();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 mod controls_popup_tests {
     use super::super::route_slider_shortcut;
     use super::super::slider_controls::{controls_listen_document_epoch_key, controls_listen_key, controls_listen_track_key, controls_listening};
