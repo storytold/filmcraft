@@ -217,9 +217,11 @@ fn label_color_presets() {
     };
 
     d.menu("app.settings.labels");
-    let refused = d.call("ui.click", json!({"id": DELETE}));
-    assert_eq!(refused["ok"], false, "Delete is disabled on a built-in preset: {refused}");
-    d.frames(3);
+    // Delete is reported disabled on a built-in, and a click on it reaches the button, which refuses it (q733)
+    let found = d.ok("ui.elements", json!({"prefix": DELETE}));
+    let delete = found.as_array().and_then(|els| els.iter().find(|e| e["id"] == DELETE)).cloned();
+    assert_eq!(delete.as_ref().map(|e| e["enabled"].clone()), Some(json!(false)), "Delete is disabled on a built-in preset: {found}");
+    d.click(DELETE);
     assert_eq!(d.draft()["values"]["labels"]["preset"], "Default", "built-ins can't be deleted");
 
     // a bad file: nothing changes, nothing is copied
