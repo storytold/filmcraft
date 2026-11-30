@@ -26,7 +26,7 @@ pub fn events(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     state.min_level = super::panel_state::event_level(&app.ui.panels.events.level);
     let mut selection = app.ui.panels.events.selected.map_or_else(Selection::default, Selection::single);
     let now = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    let mut child = super::padded_body(ui, rect);
     let env = Env::of(&child);
     let out = EventsPanel::new(tl!("Events"), &entries, Bind::bound(&mut state), Bind::bound(&mut selection), move |time| {
         env.relative_age(now.saturating_sub(time) / 1000, AgeStyle::Short)
@@ -51,7 +51,7 @@ pub fn progress(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let items = crate::jobs::render_items(&views);
     let mut selection = Selection::default();
     let mut finished = app.ui.panels.progress.show_finished;
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    let mut child = super::padded_body(ui, rect);
     let out = RenderQueueList::new(tl!("Progress"), &items, Bind::bound(&mut selection))
         .style(RenderQueueStyle::Jobs)
         .show_finished(Bind::bound(&mut finished))

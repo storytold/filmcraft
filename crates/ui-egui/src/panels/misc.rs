@@ -94,7 +94,7 @@ pub fn history(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                 .automation_key(format!("history.row.{n}")),
         );
     }
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    let mut child = super::padded_body(ui, rect);
     let output = HistoryPanel::new(&rows, Some(HistoryKey::State(current as u64))).can_delete(|_| false).show(&mut child);
     for event in output.events {
         if let HistoryEvent::Select(HistoryKey::State(n)) = event {
