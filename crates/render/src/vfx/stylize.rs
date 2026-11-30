@@ -309,6 +309,107 @@ pub fn stroke(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     });
 }
 
+/// Sticker Border (Custom Effects): the picture shrinks a little and a wobbly band with a thin
+/// coloured line inside it grows around the picture, like a hand-cut sticker. The edges are
+/// redrawn `speed` times a second (a "boiling" outline), or drift smoothly. Effects run on the
+/// clip's own frame, so the band has to fit inside it: the picture gives up room for it, and
+/// stays whole (it is not cropped). Only a ring around the edge needs the noise; the middle is a
+/// plain resample.
+pub fn sticker_border(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
+    let (w, h) = (img.w, img.h);
+    let ps = cx.px_scale;
+    let band = fv(e, "width", cx) * ps;
+    if w < 2 || h < 2 || band.is_nan() || band < 0.5 {
+        return;
+    }
+    let line_w = fv(e, "line_width", cx) * ps;
+    let line_in = fv(e, "line_inset", cx) * ps;
+    let wob = (fv(e, "wobble", cx) * ps).max(0.0);
+    let size = (fv(e, "wobble_size", cx) * ps).max(4.0);
+    let speed = fv(e, "speed", cx).max(0.0);
+    let shadow = (fv(e, "shadow", cx) / 100.0).clamp(0.0, 1.0);
+    let sh_d = fv(e, "shadow_distance", cx).max(0.0) * ps;
+    let fill = lin(cv(e, "color", cx));
+    let line = lin(cv(e, "line_color", cx));
+    let seed = fv(e, "seed", cx).max(0.0) as u64;
+    // stepped: a new shape every 1/speed s; smooth: the same noise drifting through time
+    let secs = cx.seconds as f32;
+    let z = if bv(e, "smooth") { secs * speed * 0.35 } else { (secs * speed).floor() * 1.37 };
+
+    let blur = band * 0.4 + 1.0;
+    let margin = wob + 1.0 + if shadow > 0.0 { sh_d + blur } else { 0.0 };
+    let side = w.min(h) as f32;
+    let s = ((side - 2.0 * (margin + band)) / side).clamp(0.15, 1.0);
+    let (cxp, cyp) = (w as f32 / 2.0, h as f32 / 2.0);
+    let (hx, hy) = (w as f32 * s / 2.0, h as f32 * s / 2.0);
+    let r = (fv(e, "radius", cx) * ps).clamp(0.0, hx.min(hy));
+    // signed distance to the picture's rounded rectangle: negative inside
+    let sdf = |x: f32, y: f32| {
+        let (qx, qy) = ((x - cxp).abs() - (hx - r), (y - cyp).abs() - (hy - r));
+        qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r
+    };
+    let noise = |x: f32, y: f32, sd: u64| {
+        let n = noise3(x / size, y / size, z, seed.wrapping_add(sd)) * 1.4 + noise3(x / size * 2.3, y / size * 2.3, z + 9.1, seed.wrapping_add(sd + 7)) * 0.4;
+        n.clamp(-1.0, 1.0) * wob
+    };
+    let cov = |d: f32| (0.5 - d).clamp(0.0, 1.0);
+    let src = img.px.clone();
+    // bilinear sample of the original at (u, v) in pixels
+    let sample = |u: f32, v: f32| -> [f32; 4] {
+        let (u, v) = ((u - 0.5).clamp(0.0, (w - 1) as f32), (v - 0.5).clamp(0.0, (h - 1) as f32));
+        let (x0, y0) = (u as usize, v as usize);
+        let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
+        let (fx, fy) = (u - x0 as f32, v - y0 as f32);
+        let at = |x: usize, y: usize, k: usize| src[(y * w + x) * 4 + k];
+        [0, 1, 2, 3].map(|k| {
+            let top = at(x0, y0, k) + (at(x1, y0, k) - at(x0, y0, k)) * fx;
+            let bot = at(x0, y1, k) + (at(x1, y1, k) - at(x0, y1, k)) * fx;
+            top + (bot - top) * fy
+        })
+    };
+    // beyond these distances from the picture edge there is nothing but picture, or nothing
+    let (d_in, d_out) = (-(wob + 1.0), band + wob + 1.0 + if shadow > 0.0 { sh_d + blur } else { 0.0 });
+    img.px.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
+        for x in 0..w {
+            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+            let (u, v) = ((px - cxp) / s + cxp, (py - cyp) / s + cyp);
+            let d = sdf(px, py);
+            let mut o = [0.0f32; 4];
+            if d > d_out {
+                row[x * 4..x * 4 + 4].copy_from_slice(&o);
+                continue;
+            }
+            if d < d_in {
+                row[x * 4..x * 4 + 4].copy_from_slice(&sample(u, v));
+                continue;
+            }
+            let n2 = noise(px, py, 2);
+            let dout = d + n2 - band;
+            if shadow > 0.0 {
+                let ds = sdf(px - sh_d * 0.7, py - sh_d) + n2 - band;
+                let ks = (1.0 - smoothstep(0.0, blur, ds)) * shadow;
+                if ks > 0.0 {
+                    over(&mut o, [0.0, 0.0, 0.0, ks]);
+                }
+            }
+            let kb = cov(dout);
+            if kb > 0.0 {
+                over(&mut o, [fill[0] * kb, fill[1] * kb, fill[2] * kb, kb]);
+                let kl = if line_w > 0.0 { cov((dout + line_in).abs() - line_w * 0.5) * kb } else { 0.0 };
+                if kl > 0.0 {
+                    over(&mut o, [line[0] * kl, line[1] * kl, line[2] * kl, kl]);
+                }
+            }
+            let kp = cov(d + noise(px, py, 1) * 0.6);
+            if kp > 0.0 {
+                let p = sample(u, v);
+                over(&mut o, [p[0] * kp, p[1] * kp, p[2] * kp, p[3] * kp]);
+            }
+            row[x * 4..x * 4 + 4].copy_from_slice(&o);
+        }
+    });
+}
+
 /// Gradient (26.2): linear / radial / reflected / diamond ramp with midpoint and scatter.
 pub fn gradient(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let s = pv(e, "start", cx, img);

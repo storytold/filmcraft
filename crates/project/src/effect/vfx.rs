@@ -19,6 +19,8 @@ pub(super) const UTILITY: &[&str] = &["Video Effects", "Utility"];
 pub(super) const OBSOLETE: &[&str] = &["Video Effects", "Obsolete"];
 /// The Effects panel's Legacy bin.
 pub(super) const LEGACY: &[&str] = &["Legacy", "Video Effects"];
+/// Our own effects, in a top-level bin of their own so the reference editor's folders stay as they are.
+pub(super) const CUSTOM: &[&str] = &["Custom Effects"];
 
 /// Track choices for effects that read another video track (Track Matte Key, Compound Blur…).
 pub const TRACK_CHOICES: &[&str] = &["None", "Video 1", "Video 2", "Video 3", "Video 4", "Video 5", "Video 6", "Video 7", "Video 8"];
@@ -793,6 +795,27 @@ pub(super) fn defs() -> Vec<EffectDef> {
                 b("only", "Stroke Only", false),
             ],
         ),
+        // ---- Custom Effects ----
+        video(
+            "sticker_border",
+            "Sticker Border",
+            CUSTOM,
+            vec![
+                px("width", "Border Width", 70.0, 400.0, 120.0),
+                col("color", "Border Color", [1.0, 1.0, 1.0, 1.0]),
+                px("line_width", "Line Width", 10.0, 60.0, 20.0),
+                px("line_inset", "Line Inset", 28.0, 300.0, 80.0),
+                col("line_color", "Line Color", [0.94, 0.80, 0.80, 1.0]),
+                px("radius", "Corner Radius", 60.0, 400.0, 100.0),
+                px("wobble", "Wobble", 14.0, 100.0, 30.0),
+                px("wobble_size", "Wobble Size", 300.0, 1000.0, 400.0),
+                fs("speed", "Wobble Speed", 8.0, (0.0, 60.0), (0.0, 30.0), "", 1),
+                b("smooth", "Smooth Motion", false),
+                pct("shadow", "Shadow", 25.0),
+                px("shadow_distance", "Shadow Distance", 16.0, 100.0, 40.0),
+                seed(),
+            ],
+        ),
         // ---- Video ----
         video(
             "metadata_burnin",
@@ -1160,7 +1183,7 @@ pub(super) fn apply_badges(v: &mut [EffectDef]) {
         let accel = match e.category.first().copied() {
             Some("Legacy") => !matches!(id, "camera_blur"),
             _ if folder == "Obsolete" => false,
-            _ => !matches!(id, "clone" | "stroke"),
+            _ => !matches!(id, "clone" | "stroke" | "sticker_border"),
         };
         e.accelerated = accel;
         e.float32 = a32;

@@ -19,7 +19,7 @@ pub fn effect_folder_label(key: &str) -> &str {
 
 /// Top-level Effects panel keys, in their established order.
 pub const EFFECT_TOP_FOLDERS: &[&str] =
-    &["Presets", COLOR_PRESETS_FOLDER_KEY, "Audio Effects", "Audio Transitions", "Video Effects", "Video Transitions", "Legacy"];
+    &["Presets", COLOR_PRESETS_FOLDER_KEY, "Audio Effects", "Audio Transitions", "Video Effects", "Video Transitions", "Custom Effects", "Legacy"];
 
 /// The ten `Video Transitions` sub-folders, in panel order.
 pub const VIDEO_TRANSITION_FOLDERS: &[&str] =
