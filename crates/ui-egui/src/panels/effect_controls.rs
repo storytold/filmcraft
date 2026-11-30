@@ -1322,23 +1322,27 @@ pub(crate) fn row_fill(r: Rect) -> Rect {
 /// press begins (#201); typed values and clicks stay separate steps. A drag value only changes once
 /// the mouse moves, after the press frame, so the press that already began a step is remembered by
 /// its start time. That memory is refreshed on every frame the button stays down — including frames
-/// with no value change — so a Scale scrub that pauses between percents is still one undo (#887). A
-/// change that brings its own `merge` key (a Program monitor handle changing several parameters)
-/// keeps it.
+/// with no value change — so a Scale scrub that pauses between percents is still one undo (#887).
+/// The release frame still belongs to the press, since a checkbox the sweep reaches as the button
+/// comes up changes then. A change that brings its own `merge` key (a Program monitor handle
+/// changing several parameters) keeps it.
 pub(crate) fn run(app: &mut FilmcraftApp, ctx: &egui::Context, actions: Vec<(String, Value)>) {
-    let (down, press) = ctx.input(|i| (i.pointer.any_down(), i.pointer.press_start_time()));
+    let (down, released, press) = ctx.input(|i| (i.pointer.any_down(), i.pointer.any_released(), i.pointer.press_start_time()));
     let key = egui::Id::unique("effect-controls-drag-step");
     let begun = ctx.data(|d| d.get_temp::<Option<f64>>(key)).flatten();
     let mut wrote = false;
+    // whether this press has already begun its undo step; the release frame has no press time
+    let mut started = if down { begun.is_some() && begun == press } else { begun.is_some() };
     for (cmd, mut p) in actions {
-        if cmd == "effects.setParam" && down {
+        if cmd == "effects.setParam" && (down || released) {
             if p.get("merge").is_none() {
                 // one key for the whole press, so a sweep across several parameters is one step
                 p["merge"] = json!("press");
             }
-            // only the first write of a frame begins the step: a handle that changes several
-            // parameters at once (position and anchor point) sends them together
-            p["begin"] = json!(begun != press && !wrote);
+            // only the first write begins the step: a handle that changes several parameters at
+            // once (position and anchor point) sends them together
+            p["begin"] = json!(!started);
+            started = true;
             wrote = true;
         }
         if let Err(e) = app.session.execute(&cmd, p) {
@@ -1748,6 +1752,49 @@ mod drag_undo_tests {
         assert_eq!(values(&app), [150.0, 20.0], "one undo takes back the whole second press");
         app.session.undo();
         assert_eq!(values(&app), start, "and one more the first");
+    }
+
+    /// A sweep that reaches a checkbox as the button comes up changes it on the release frame,
+    /// alone or with the last move; that change still joins the press's undo step.
+    #[test]
+    fn a_change_on_the_release_frame_joins_the_press_undo_step() {
+        for release_with_the_move in [false, true] {
+            let mut s = filmcraft_engine::Session::default();
+            s.execute("file.openDemoProject", json!({})).unwrap();
+            let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id.0;
+            let mut app = crate::FilmcraftApp::new(s);
+            let ctx = egui::Context::default();
+            let values = |app: &crate::FilmcraftApp| {
+                let q = app.session.active_sequence().unwrap();
+                let motion = q.find_item(filmcraft_project::ClipId(clip)).unwrap().1.effects.iter().find(|e| e.effect == "motion").unwrap().clone();
+                ["scale", "rotation"].map(|p| motion.params[p].value.as_f64().unwrap())
+            };
+            let start = values(&app);
+            let pos = egui::pos2(10.0, 10.0);
+            let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            let mut time = 0.0;
+            let mut frame = |app: &mut crate::FilmcraftApp, events: Vec<egui::Event>, change: Option<(&str, f64)>| {
+                time += 0.1;
+                let raw = egui::RawInput { time: Some(time), events, ..Default::default() };
+                let mut out = ctx.run_ui(raw, |ui| {
+                    let actions =
+                        change.map(|(param, v)| ("effects.setParam".to_string(), json!({"clip": clip, "effect": "motion", "param": param, "value": v})));
+                    super::run(app, ui.ctx(), actions.into_iter().collect());
+                });
+                out.textures_delta.clear();
+            };
+            frame(&mut app, vec![egui::Event::PointerMoved(pos), button(true)], None);
+            frame(&mut app, vec![egui::Event::PointerMoved(pos)], Some(("scale", 150.0)));
+            if release_with_the_move {
+                frame(&mut app, vec![egui::Event::PointerMoved(pos), button(false)], Some(("rotation", 20.0)));
+            } else {
+                frame(&mut app, vec![egui::Event::PointerMoved(pos)], None);
+                frame(&mut app, vec![button(false)], Some(("rotation", 20.0)));
+            }
+            assert_eq!(values(&app), [150.0, 20.0]);
+            app.session.undo();
+            assert_eq!(values(&app), start, "one undo takes back the whole press (release with the move: {release_with_the_move})");
+        }
     }
 }
 
