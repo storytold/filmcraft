@@ -20,7 +20,7 @@ use craft::ui::list::{ChosenOption, CommandHighlight};
 use craft::ui::patterns::form_dialogs::FormLook;
 use craft::ui::runtime::env::{RootEnv, SystemState};
 use craft::ui::sections::DialogButtonLook;
-use craft::ui::style::ModalBackdrop;
+use craft::ui::style::{InlineHover, ModalBackdrop};
 use craft::ui::tabs::DocumentTabLook;
 use craft::ui::text::NumberLook;
 use filmcraft_engine::settings::{AppearancePrefs, DEFAULT_HIGHLIGHT};
@@ -114,6 +114,8 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(ModalBackdrop::Clear);
     env.values.set(FormLook::Plain);
     env.values.set(UncaptionedRows::Start);
+    // Production's hot numbers took no hover fill: the pointer lit their text and underlined it (L-sync7a).
+    env.values.set(InlineHover::Plain);
     env
 }
 

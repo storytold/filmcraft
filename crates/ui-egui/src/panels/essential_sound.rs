@@ -381,7 +381,7 @@ fn ducking(ui: &mut egui::Ui, actions: &Actions, st: &EssentialSound, enabled: b
                 .enabled(enabled)
                 .automation_key(format!("essentialSound.ducking.against.{}", kind.label()))
                 .show(ui);
-            for event in out.events {
+            for event in out.edit.events {
                 if let Some(value) = event.value() {
                     let mut against = st.ducking.against.clone();
                     against.retain(|k| *k != kind);
@@ -398,7 +398,7 @@ fn ducking(ui: &mut egui::Ui, actions: &Actions, st: &EssentialSound, enabled: b
             .enabled(enabled)
             .automation_key("essentialSound.ducking.against.Untagged")
             .show(ui);
-        edits(actions, "ducking.againstUntyped", out.events, 1.0);
+        edits(actions, "ducking.againstUntyped", out.edit.events, 1.0);
     });
     slider(ui, actions, tl!("Sensitivity"), "ducking.sensitivity", st.ducking.sensitivity, Shown::plain(0.0..=10.0), enabled);
     let decibels = Shown { range: -40.0..=0.0, scale: 1.0, unit: Some(Unit::Kind(UnitKind::Decibels)) };

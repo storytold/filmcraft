@@ -150,7 +150,7 @@ fn hosted_toggle(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>, pid:
     let value = view.inst.f64_at(pid, view.mt) >= 0.5;
     let key = format!("fxEditor.{}.toggle.{pid}", view.inst.effect);
     let events = if button {
-        ToggleButton::new(label.to_owned(), Bind::given(value)).automation_key(key).show(ui).events
+        ToggleButton::new(label.to_owned(), Bind::given(value)).automation_key(key).show(ui).edit.events
     } else {
         Switch::new(Bind::given(value)).label(label.to_owned()).automation_key(key).show(ui).events
     };
@@ -446,7 +446,7 @@ fn hosted_parametric(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) 
             for (label, band, _) in PEQ_NODES {
                 let pid = format!("{band}_on");
                 let out = ToggleButton::new(label, Bind::given(value(&pid) >= 0.5)).automation_key(format!("{prefix}.toggle.{pid}")).show(ui);
-                edits.extend(out.events.into_iter().map(|event| FxEdit {
+                edits.extend(out.edit.events.into_iter().map(|event| FxEdit {
                     pid: pid.clone(),
                     event: event.map(|on| f64::from(on as u8)),
                     lane: false,
