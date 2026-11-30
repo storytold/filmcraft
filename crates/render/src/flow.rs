@@ -52,6 +52,9 @@ const AGREE_PX: f32 = 1.0;
 /// Luma change (square-root luma) below which a pixel counts as unchanged between the frames;
 /// the motion-compensated result fades in over the next `STILL_LUMA`.
 const STILL_LUMA: f32 = 0.004;
+/// Pixels the plain-cross-fade shortcut accepts: well below f32::MAX, so a difference of two
+/// samples (bilinear `(b - a) * t`, `warped - plain`) never overflows.
+const SHORTCUT_BOUND: f32 = f32::MAX / 8.0;
 /// Hole-filling passes after splatting (remaining holes keep zero motion).
 const FILL_PASSES: usize = 64;
 
@@ -271,6 +274,8 @@ fn refine(a: &Gray, b: &Gray, flow: &mut Flow) {
     let mut tensor = vec![[0.0f32; 3]; n];
     let mut tensor_scratch = BoxSumScratch::<3>::new();
     box_sum_into(w, h, &products, WIN, &mut tensor, &mut tensor_scratch);
+    drop(tensor_scratch);
+    drop(products);
     let mut mismatch = vec![[0.0f32; 2]; n];
     let mut bsum = vec![[0.0f32; 2]; n];
     let mut bsum_scratch = BoxSumScratch::<2>::new();
@@ -547,9 +552,11 @@ pub fn interpolate(a: &Image, b: &Image, t: f32) -> Image {
     };
     let ft = flow_at(ga, gb, &f01, &f10, t);
     let sf = s as f32;
-    // One scan per frame: if no pixel is inf/NaN, every sampled/fetched value below is finite.
-    // That is what makes the plain-cross-fade shortcut bit-identical (see it below).
-    let all_finite = a.px.iter().chain(b.px.iter()).all(|v| v.is_finite());
+    // One scan per frame: if every pixel is finite and well below f32::MAX, every sampled/fetched
+    // value below and every difference of two of them is finite (a bilinear sample computes
+    // `(b - a) * t`, which overflows for neighbours near +/-f32::MAX). That is what makes the
+    // plain-cross-fade shortcut bit-identical (see it below).
+    let all_bounded = a.px.iter().chain(b.px.iter()).all(|v| v.abs() <= SHORTCUT_BOUND);
     let mut out = Image::new(a.w, a.h);
     out.px.par_chunks_mut(a.w * 4).enumerate().for_each(|(y, row)| {
         let py = y as f32 + 0.5;
@@ -562,9 +569,9 @@ pub fn interpolate(a: &Image, b: &Image, t: f32) -> Image {
             // a pixel that looks the same in both frames needs no motion compensation (static
             // content, flat interiors): the cross-fade is right there and immune to flow errors
             let changed_raw = (luma([pa[0], pa[1], pa[2], 0.0]) - luma([pb[0], pb[1], pb[2], 0.0])).abs().max((pa[3] - pb[3]).abs());
-            if all_finite && changed_raw <= STILL_LUMA {
+            if all_bounded && changed_raw <= STILL_LUMA {
                 // changed == 0.0, so conf == +0.0 (ka/kb are finite and >= 0): o[k] = plain + (warped - plain) * +0.0.
-                // Every fetched/sampled value is finite, so warped - plain is finite and (warped - plain) * +0.0 is +/-0.0;
+                // Every fetched/sampled value is bounded, so warped - plain is finite and (warped - plain) * +0.0 is +/-0.0;
                 // plain + (+/-0.0) == plain bit-for-bit unless plain == -0.0 (-0.0 + +0.0 == +0.0), so take the general
                 // path only for that rare component-wise case.
                 let plain = [pa[0] + (pb[0] - pa[0]) * t, pa[1] + (pb[1] - pa[1]) * t, pa[2] + (pb[2] - pa[2]) * t, pa[3] + (pb[3] - pa[3]) * t];
@@ -1254,6 +1261,21 @@ mod tests {
     #[test]
     fn interpolate_bit_identical_identical_frames() {
         let (a, b) = identical_frames();
+        for t in [0.1, 0.5, 0.9] {
+            assert_same_bits(&a, &b, t);
+        }
+    }
+
+    /// Identical frames whose neighbouring pixels sit near +/-f32::MAX: the bilinear sampler
+    /// overflows there, so the plain-cross-fade shortcut must not be taken.
+    #[test]
+    fn interpolate_bit_identical_near_f32_max() {
+        let mut a = Image::new(8, 8);
+        for (i, p) in a.px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let v = if i % 2 == 0 { f32::MAX } else { -f32::MAX };
+            p.copy_from_slice(&[v, 0.0, 0.0, 1.0]);
+        }
+        let b = a.clone();
         for t in [0.1, 0.5, 0.9] {
             assert_same_bits(&a, &b, t);
         }
