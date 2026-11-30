@@ -41,6 +41,7 @@
 //!   would drop them when saving.
 //! - **v16**: marker authors, named project swatches, and exact marker/clip hex colors.
 //! - **v17**: optional marker URLs, independent of notes and retained across marker-type changes.
+//! - **v18**: camera raw Source Settings, including white balance and exposure.
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable))]
 
@@ -48,50 +49,19 @@ pub mod atomic;
 pub mod autosave;
 
 use filmcraft_project::{Project, ProjectView};
-use serde::{Deserialize, Serialize};
+use serde::Deserializer;
+use serde::de::{IgnoredAny, MapAccess, Visitor};
+#[cfg(test)]
 use serde_json::Value;
+use std::fmt;
 
 pub use atomic::{atomic_write, atomic_write_new};
+pub use craft_fcproj_format::{FORMAT_ID, FormatError, MIGRATIONS, Migration, OLDEST_SCHEMA, SCHEMA_VERSION, detect_version, migrate_with};
 
-/// The `format` tag written in every envelope.
-pub const FORMAT_ID: &str = "filmcraft.project";
-
-/// A migration upgrades a whole document from schema `n` to `n + 1`.
-pub type Migration = fn(Value) -> Result<Value, String>;
-
-/// `MIGRATIONS[i]` upgrades schema `i + 1` to `i + 2`. Append one function per schema bump; never
-/// edit a shipped one.
-pub const MIGRATIONS: &[Migration] = &[
-    v1_to_v2, v2_to_v3, v3_to_v4, v4_to_v5, v5_to_v6, v6_to_v7, v7_to_v8, v8_to_v9, v9_to_v10, v10_to_v11, v11_to_v12, v12_to_v13, v13_to_v14, v14_to_v15,
-    v15_to_v16, v16_to_v17,
-];
-
-/// The schema version this build writes (and the newest it reads).
-pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32 + 1;
-
-/// Largest project document accepted from disk. Projects contain references and metadata, not media.
-pub const MAX_PROJECT_FILE_BYTES: u64 = 256 * 1024 * 1024;
-
-/// Oldest schema this build can still upgrade.
-pub const OLDEST_SCHEMA: u32 = 1;
-
-#[derive(Debug, thiserror::Error)]
-pub enum FormatError {
-    #[error("not a FilmCraft project: {0}")]
-    NotAProject(String),
-    #[error(
-        "this project was saved by a newer version of FilmCraft (project schema v{found}); this build reads up to v{supported}. Update FilmCraft to open it."
-    )]
-    TooNew { found: u32, supported: u32 },
-    #[error("project schema v{found} is too old for this build (oldest supported: v{oldest})")]
-    TooOld { found: u32, oldest: u32 },
-    #[error("upgrading project from schema v{from} to v{}: {msg}", from + 1)]
-    Migration { from: u32, msg: String },
-    #[error("project file is damaged: {0}")]
-    Corrupt(String),
-    #[error("project file is too large (limit: {limit} bytes)")]
-    TooLarge { limit: u64 },
-}
+/// Largest project file this build reads (256 MiB). Project JSON is read whole before validation.
+pub const MAX_PROJECT_BYTES: u64 = 256 << 20;
+/// Explicit size-bound name used by project and recovery readers.
+pub const MAX_PROJECT_FILE_BYTES: u64 = MAX_PROJECT_BYTES;
 
 /// A project read from disk.
 #[derive(Debug)]
@@ -118,53 +88,12 @@ pub fn generator() -> String {
     format!("FilmCraft {}", env!("CARGO_PKG_VERSION"))
 }
 
-#[derive(Serialize)]
-struct EnvelopeOut<'a> {
-    format: &'static str,
-    schema_version: u32,
-    generator: String,
-    project: &'a Project,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    view: Option<&'a ProjectView>,
-}
-
-#[derive(Deserialize)]
-struct EnvelopeIn {
-    #[serde(default)]
-    generator: Option<String>,
-    project: Project,
-    /// Kept as JSON until the project itself has loaded: a view that cannot be read is dropped,
-    /// it never stops a project from opening.
-    #[serde(default)]
-    view: Option<Value>,
-}
-
-impl EnvelopeIn {
-    fn loaded(self, schema_version: u32) -> Loaded {
-        // everything a file carries is hostile until checked(): sanitise the slider settings
-        // here as well, so every consumer of a decoded view sees sane values
-        let view = self.view.and_then(|v| serde_json::from_value(v).ok()).map(|mut v: filmcraft_project::ProjectView| {
-            v.timeline_ui = v.timeline_ui.checked();
-            v
-        });
-        Loaded { project: self.project, schema_version, generator: self.generator, view }
-    }
-}
-
-/// Just enough of a document to know which schema it is.
-#[derive(Deserialize)]
-struct Probe {
-    #[serde(default)]
-    format: Option<String>,
-    #[serde(default)]
-    schema_version: Option<u32>,
-    /// Bare (pre-envelope) project: its `version` field.
-    #[serde(default)]
-    version: Option<u32>,
-    #[serde(default)]
-    items: Option<serde::de::IgnoredAny>,
-    #[serde(default)]
-    root: Option<serde::de::IgnoredAny>,
+fn loaded(env: craft_fcproj_format::EnvelopeIn<Project>, schema_version: u32) -> Loaded {
+    let view = env.view.and_then(|v| serde_json::from_value(v).ok()).map(|mut view: ProjectView| {
+        view.timeline_ui = view.timeline_ui.checked();
+        view
+    });
+    Loaded { project: env.project, schema_version, generator: env.generator, view }
 }
 
 /// Serialize a project in the current schema. `pretty` = indented (human-diffable; used for the
@@ -177,57 +106,60 @@ pub fn encode(project: &Project, pretty: bool) -> Vec<u8> {
 /// outside the schema's promises: builds that do not know it ignore it, and it is dropped rather
 /// than migrated when it cannot be read.
 pub fn encode_with_view(project: &Project, view: Option<&ProjectView>, pretty: bool) -> Vec<u8> {
-    let env = EnvelopeOut { format: FORMAT_ID, schema_version: SCHEMA_VERSION, generator: generator(), project, view };
-    let r = if pretty { serde_json::to_vec_pretty(&env) } else { serde_json::to_vec(&env) };
-    // Serializing plain data (string keys, finite numbers or null) cannot fail.
-    r.unwrap_or_default()
+    craft_fcproj_format::encode(project, view, generator(), pretty)
 }
 
-/// Detect the schema version of a parsed document.
-pub fn detect_version(doc: &Value) -> Result<u32, FormatError> {
-    let probe: Probe = serde_json::from_value(doc.clone()).map_err(|e| FormatError::NotAProject(e.to_string()))?;
-    probe_version(&probe)
+#[derive(Default)]
+struct EnvelopeHeader {
+    has_format: bool,
+    schema_version: Option<u32>,
 }
 
-fn probe_version(p: &Probe) -> Result<u32, FormatError> {
-    if let Some(v) = p.schema_version {
-        if let Some(f) = &p.format
-            && f != FORMAT_ID
-        {
-            return Err(FormatError::NotAProject(format!("format is `{f}`, expected `{FORMAT_ID}`")));
+impl<'de> serde::Deserialize<'de> for EnvelopeHeader {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct HeaderVisitor;
+        impl<'de> Visitor<'de> for HeaderVisitor {
+            type Value = EnvelopeHeader;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a project object")
+            }
+
+            fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+                let mut header = EnvelopeHeader::default();
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "format" => {
+                            header.has_format = true;
+                            map.next_value::<IgnoredAny>()?;
+                        }
+                        "schema_version" => {
+                            header.schema_version = map.next_value()?;
+                        }
+                        _ => {
+                            map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(header)
+            }
         }
-        return Ok(v);
+
+        deserializer.deserialize_map(HeaderVisitor)
     }
-    // Before the envelope (v1) a file was the bare Project object with `version`.
-    // Its `version` was 1, or 2 on builds that briefly bumped it when caption tracks were added
-    // (same shape; the new field loads with its default). Anything higher is from the future.
-    if p.items.is_some() && p.root.is_some() {
-        return Ok(match p.version.unwrap_or(1) {
-            0..=2 => 1,
-            v => v,
-        });
-    }
-    Err(FormatError::NotAProject("no `schema_version` and not a legacy project".into()))
 }
 
 /// Read a project file (any supported schema).
 pub fn decode(bytes: &[u8]) -> Result<Loaded, FormatError> {
     if bytes.len() as u64 > MAX_PROJECT_FILE_BYTES {
-        return Err(FormatError::TooLarge { limit: MAX_PROJECT_FILE_BYTES });
+        return Err(FormatError::Corrupt(format!("project file is {} bytes, over the {MAX_PROJECT_FILE_BYTES} byte limit", bytes.len())));
     }
-    let probe: Probe = serde_json::from_slice(bytes)
-        .map_err(|e| if e.is_syntax() || e.is_eof() { FormatError::Corrupt(e.to_string()) } else { FormatError::NotAProject(e.to_string()) })?;
-    let found = probe_version(&probe)?;
-    check_supported(found)?;
-    if found == SCHEMA_VERSION {
-        // Fast path: deserialize straight into the model.
-        let env: EnvelopeIn = serde_json::from_slice(bytes).map_err(|e| FormatError::Corrupt(e.to_string()))?;
-        return validate_loaded(env.loaded(found));
+    let header: EnvelopeHeader = serde_json::from_slice(bytes).map_err(|error| FormatError::Corrupt(error.to_string()))?;
+    if header.has_format && header.schema_version.is_none() {
+        return Err(FormatError::NotAProject("project envelope is missing schema_version".into()));
     }
-    let doc: Value = serde_json::from_slice(bytes).map_err(|e| FormatError::Corrupt(e.to_string()))?;
-    let doc = migrate_with(MIGRATIONS, doc, found)?;
-    let env: EnvelopeIn = serde_json::from_value(doc).map_err(|e| FormatError::Corrupt(format!("after upgrading from schema v{found}: {e}")))?;
-    validate_loaded(env.loaded(found))
+    let (env, schema_version) = craft_fcproj_format::decode::<Project>(bytes)?;
+    validate_loaded(loaded(env, schema_version))
 }
 
 /// Refuse only values that would overflow or exhaust memory later (`Sequence::check_bounds`);
@@ -297,137 +229,13 @@ fn validate_loaded(mut loaded: Loaded) -> Result<Loaded, FormatError> {
     Ok(loaded)
 }
 
-fn check_supported(found: u32) -> Result<(), FormatError> {
-    if found > SCHEMA_VERSION {
-        return Err(FormatError::TooNew { found, supported: SCHEMA_VERSION });
-    }
-    if found < OLDEST_SCHEMA {
-        return Err(FormatError::TooOld { found, oldest: OLDEST_SCHEMA });
-    }
-    Ok(())
-}
-
-/// Run `table` from schema `from` up to `table.len() + 1`, stamping `schema_version` after each step.
-pub fn migrate_with(table: &[Migration], mut doc: Value, from: u32) -> Result<Value, FormatError> {
-    let target = table.len() as u32 + 1;
-    if from > target {
-        return Err(FormatError::TooNew { found: from, supported: target });
-    }
-    if from == 0 {
-        return Err(FormatError::TooOld { found: 0, oldest: 1 });
-    }
-    for v in from..target {
-        let step = table[(v - 1) as usize];
-        doc = step(doc).map_err(|msg| FormatError::Migration { from: v, msg })?;
-        match doc.as_object_mut() {
-            Some(o) => {
-                o.insert("schema_version".into(), Value::from(v + 1));
-            }
-            None => return Err(FormatError::Migration { from: v, msg: "migration produced a non-object document".into() }),
-        }
-    }
-    Ok(doc)
-}
-
-/// v1 → v2: wrap the bare project in the envelope and drop the per-project `version` field.
-fn v1_to_v2(doc: Value) -> Result<Value, String> {
-    let Value::Object(mut project) = doc else { return Err("expected a JSON object".into()) };
-    project.remove("version");
-    Ok(serde_json::json!({
-        "format": FORMAT_ID,
-        "schema_version": 2,
-        "generator": "FilmCraft (schema v1)",
-        "project": Value::Object(project),
-    }))
-}
-
-/// v2 → v3: graphic clips added; existing data needs no change.
-fn v2_to_v3(doc: Value) -> Result<Value, String> {
-    Ok(doc)
-}
-
-/// v3 → v4: Essential Sound fields added; existing data needs no change.
-fn v3_to_v4(doc: Value) -> Result<Value, String> {
-    Ok(doc)
-}
-
-/// v4 → v5: colour-management fields added; existing data needs no change.
-fn v4_to_v5(doc: Value) -> Result<Value, String> {
-    Ok(doc)
-}
-
-/// v5 → v6: media identity and ingest settings added; existing data needs no change.
-fn v5_to_v6(doc: Value) -> Result<Value, String> {
-    Ok(doc)
-}
-
-/// v6 → v7: effect masks (Bézier mask paths as keyframable parameters); existing data needs no change.
-fn v6_to_v7(doc: Value) -> Result<Value, String> {
-    Ok(doc)
-}
-
-/// v7 → v8: multi-camera source sequences / clips and merged clips added; existing data needs no
-/// change.
-fn v7_to_v8(doc: Value) -> Result<Value, String> {
-    Ok(doc)
-}
-
-/// v8 → v9: per-media-item transcripts (`project.transcripts`) added; existing data needs no change.
-fn v8_to_v9(doc: Value) -> Result<Value, String> {
-    Ok(doc)
-}
-
-/// v9 → v10: clip time interpolation, Hold Filters, Field Options and audio source channels; the
-/// Modify ▸ Audio Channels map; subclips' Restrict Trims flag. Existing data needs no change.
-fn v9_to_v10(doc: Value) -> Result<Value, String> {
-    Ok(doc)
-}
-
-/// v10 → v11: search bins (`project.search_bins`), Flash Cue markers, Project Settings safe areas,
-/// capture format and scratch disks. Existing data needs no change.
-fn v10_to_v11(doc: Value) -> Result<Value, String> {
-    Ok(doc)
-}
-
-/// v11 → v12: graphics templates, rolls / crawls, responsive design and per-character text styles
-/// on graphic clips, and source graphics. Existing data needs no change.
-fn v11_to_v12(doc: Value) -> Result<Value, String> {
-    Ok(doc)
-}
-
-/// v12 → v13: container audio streams and per-clip stream selection. `MediaInfo` reads the old
-/// `audio` field as stream zero; `TrackItem::audio_stream` defaults to zero.
-fn v12_to_v13(doc: Value) -> Result<Value, String> {
-    Ok(doc)
-}
-
-/// v13 → v14: narrations (Text to Speech). Existing data needs no change.
-fn v13_to_v14(doc: Value) -> Result<Value, String> {
-    Ok(doc)
-}
-
-/// v14 → v15: project notes. Existing data needs no change.
-fn v14_to_v15(doc: Value) -> Result<Value, String> {
-    Ok(doc)
-}
-
-/// v15 → v16: existing colors remain presets; authors and the named custom palette default empty.
-fn v15_to_v16(doc: Value) -> Result<Value, String> {
-    Ok(doc)
-}
-
-/// v16 → v17: marker URLs default empty. Older builds must not silently drop saved URLs.
-fn v16_to_v17(doc: Value) -> Result<Value, String> {
-    Ok(doc)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn schema_version_matches_table() {
-        assert_eq!(SCHEMA_VERSION, 17);
+        assert_eq!(SCHEMA_VERSION as usize, MIGRATIONS.len() + 1);
     }
 
     #[test]
@@ -571,7 +379,7 @@ mod tests {
         let l = decode(&serde_json::to_vec(&doc).unwrap()).unwrap();
         let v = l.view.expect("the view survives one bad slider setting");
         assert_eq!(v.open_sequences, view.open_sequences);
-        assert_eq!(v.timeline_ui.max_zoom_seconds, 0.4, "the damaged block falls back to the defaults");
+        assert_eq!(v.timeline_ui, TimelineUiSettings::default(), "the damaged block falls back to the defaults");
         // unknown ids are not this crate's business (the editor checks them against the project)
         doc["view"] = serde_json::json!({"open_sequences": [424242]});
         assert_eq!(decode(&serde_json::to_vec(&doc).unwrap()).unwrap().view.unwrap().open_sequences, [ItemId(424242)]);
@@ -633,6 +441,23 @@ mod tests {
         assert!(matches!(decode(br#"{"format":"other","schema_version":1}"#), Err(FormatError::NotAProject(_))));
         let b = encode(&Project::new("x"), false);
         assert!(matches!(decode(&b[..b.len() / 2]), Err(FormatError::Corrupt(_))));
+    }
+
+    #[test]
+    fn current_envelope_cannot_fall_back_to_a_legacy_version_field() {
+        for missing_schema in [true, false] {
+            let mut value: Value = serde_json::from_slice(&encode(&Project::new("x"), false)).unwrap();
+            if missing_schema {
+                value.as_object_mut().unwrap().remove("schema_version");
+            } else {
+                value["schema_version"] = Value::Null;
+            }
+            value["version"] = Value::from(SCHEMA_VERSION);
+            value["format"] = Value::from("other");
+            value["items"] = serde_json::json!({});
+            value["root"] = serde_json::json!({});
+            assert!(matches!(decode(&serde_json::to_vec(&value).unwrap()), Err(FormatError::NotAProject(_))));
+        }
     }
 
     #[test]
