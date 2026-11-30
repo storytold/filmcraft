@@ -501,11 +501,17 @@ fn route(
     if app.ui.focused == PanelKind::Script && id == "edit.undo" && crate::panels::script::has_text_paste_undo(app) {
         return crate::panels::script::undo_text_paste(app);
     }
-    if app.ui.focused == PanelKind::Script
-        && params.as_object().is_none_or(|map| map.is_empty())
-        && matches!(id, "edit.copy" | "edit.paste")
-        && !ctx.text_edit_focused()
-    {
+    if app.ui.focused == PanelKind::Script && params.as_object().is_none_or(|map| map.is_empty()) && matches!(id, "edit.copy" | "edit.paste") {
+        // An open row or label editor copies and pastes its own text, as its ⌘C and ⌘V do: the menu's click and an
+        // automation client's invoke reach the field, not the panel behind it.
+        if ctx.text_edit_focused() {
+            let host = craft::ui::runtime::windows::WindowHost::of(ctx);
+            let key = if id == "edit.copy" { craft::keymap::Key::C } else { craft::keymap::Key::V };
+            let chord = craft::keymap::Chord::new(craft::keymap::Mods::CMD, key);
+            host.key_equivalent(host.key_window(), craft::ui::runtime::windows::KeyEquivalent::Tap(chord));
+            ctx.request_repaint();
+            return Ok(Value::Null);
+        }
         if id == "edit.copy" {
             let result = crate::panels::script::copy_paste_section(app, true)?;
             if let Some(text) = crate::panels::script::copied_plain_text(app) {
