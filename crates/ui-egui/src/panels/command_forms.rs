@@ -16,7 +16,7 @@ pub(crate) enum Accepted {
     /// Enable OK again and show the message until a value changes; the form stays open.
     Refused(String),
     /// Ask a confirmation before closing.
-    Confirm(StandardPrompt),
+    Confirm(Box<StandardPrompt>),
 }
 
 /// What a form's owner answers to an action button.
@@ -197,7 +197,7 @@ pub(crate) fn pump(app: &mut FilmcraftApp, ctx: &egui::Context) {
         if let Some((answer, result)) = accepted {
             match answer {
                 Accepted::Confirm(prompt) => {
-                    let id = dialogs.with(|host| host.open_child(prompt.instance(entry.id), entry.id));
+                    let id = dialogs.with(|host| host.open_child((*prompt).instance(entry.id), entry.id));
                     entry.confirmation = Some((id, result));
                 }
                 other => dialogs.with(|host| {
@@ -359,7 +359,7 @@ mod tests {
             match self.answer {
                 0 => Accepted::KeepOpen("waiting".into()),
                 1 => Accepted::Refused("invalid".into()),
-                2 => Accepted::Confirm(StandardPrompt::custom("Continue?").button(PromptChoice::Proceed, "Continue")),
+                2 => Accepted::Confirm(Box::new(StandardPrompt::custom("Continue?").button(PromptChoice::Proceed, "Continue"))),
                 _ => Accepted::Close,
             }
         }

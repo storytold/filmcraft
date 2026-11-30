@@ -536,7 +536,7 @@ pub(crate) fn open(app: &mut FilmcraftApp, ctx: &egui::Context, skipped: Vec<u64
     let rows = missing_rows(app, &skipped);
     let dialog = LinkMediaDialog::new(rows, skipped, Arc::clone(&app.session.media), Arc::clone(&app.session.services));
     // An open dialog stays as it is.
-    let _ = host(ctx).with(|h| h.open_unless_open_in(ctx, dialog));
+    let _ = host(ctx).with(|h| h.open_unless_open_in(ctx, dialog).ok());
 }
 
 /// Every frame: open the dialog when a project asks for it, keep its rows current, close it when

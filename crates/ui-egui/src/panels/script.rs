@@ -442,7 +442,7 @@ fn run_actions(app: &mut FilmcraftApp, ctx: &egui::Context, actions: Vec<Action>
                     }
                     Err(error) if error.to_string().contains(REBIND_WARNING) || error.to_string().contains(REBIND_SPAN_WARNING) => {
                         app.ui.script.pending_rebind = Some((take, source));
-                        if let Ok(id) = crate::panels::dialogs::host(ctx).with(|host| host.open_unless_open(rebind_prompt())) {
+                        if let Some(id) = crate::panels::dialogs::host(ctx).with(|host| host.open_unless_open(rebind_prompt()).ok()) {
                             app.ui.script.rebind_prompt = Some(id);
                         }
                     }
