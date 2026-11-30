@@ -88,6 +88,13 @@ pub(crate) fn empty_state<'a>(message: impl Into<craft::ui::runtime::env::Label>
         .sizing(craft::ui::contract::Sizing::Fill)
 }
 
+/// A child `Ui` for a list panel's body in `rect` (History, Events, Progress), inset on every side by the theme's
+/// padding inside panels (`space.pad.regular`), as production inset those panels' content from the panel's edge.
+pub(crate) fn padded_body(ui: &mut egui::Ui, rect: egui::Rect) -> egui::Ui {
+    let pad = craft::ui::runtime::env::Env::of(ui).tokens.tokens().space.pad.regular;
+    ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(pad)))
+}
+
 /// The texts and values of running jobs elsewhere (an export queue item, a row of the Progress
 /// panel) as last shown, by key: each changes at most every [`SteadyTexts::EVERY`] seconds.
 #[derive(Default)]

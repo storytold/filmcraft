@@ -60,7 +60,7 @@ impl craft::behavior::ItemSource<usize> for TextTabs {}
 
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     use craft::behavior::SelectionChange;
-    use craft::ui::contract::{CollectionEvent, Props as _, ShowCollection as _, ShowContainer as _};
+    use craft::ui::contract::{CollectionEvent, Pad, Props as _, ShowCollection as _, ShowContainer as _};
     use craft::ui::layout_components::Stack;
     use craft::ui::tabs::{Tab, TabKind, TabStrip};
 
@@ -68,16 +68,20 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let current = TEXT_TABS.iter().position(|tab| *tab == shown).unwrap_or(2);
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
     Stack::new().fill().show(&mut child, |ui, _| {
-        let tabs = TabStrip::new(tl!("Text").to_string()).kind(TabKind::Ribbon).shown(current).show_items(ui, &TextTabs, &mut |at, _| {
-            let tab = TEXT_TABS[*at];
-            let label = match tab {
-                TextTab::Transcript => tl!("Transcript"),
-                TextTab::Captions => tl!("Captions"),
-                TextTab::Graphics => tl!("Graphics"),
-            };
-            Tab::new(label.to_string()).automation_key(format!("text.tab.{}", tab.name()))
+        // The panel's inner tabs read as text tabs, inset by a panel's regular padding as a `Panel` body insets its
+        // strip (Essential Sound); the tab bodies below keep the panel's full width.
+        let tabs = Stack::new().pad(Pad::Regular).fill_width().show(ui, |ui, _| {
+            TabStrip::new(tl!("Text").to_string()).kind(TabKind::Text).shown(current).show_items(ui, &TextTabs, &mut |at, _| {
+                let tab = TEXT_TABS[*at];
+                let label = match tab {
+                    TextTab::Transcript => tl!("Transcript"),
+                    TextTab::Captions => tl!("Captions"),
+                    TextTab::Graphics => tl!("Graphics"),
+                };
+                Tab::new(label.to_string()).automation_key(format!("text.tab.{}", tab.name()))
+            })
         });
-        for event in tabs.response.events {
+        for event in tabs.inner.into_iter().flat_map(|tabs| tabs.response.events) {
             if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
                 && let Some(tab) = keys.into_iter().last().and_then(|at| TEXT_TABS.get(at))
             {
