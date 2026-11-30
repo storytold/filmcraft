@@ -18,7 +18,9 @@ impl ScriptUi {
     }
 
     /// IDs belong to one script. Retain view preferences and the cross-script clipboard,
-    /// but never carry an edit, drag or replacement confirmation into another document.
+    /// but never carry an edit or replacement confirmation into another document. The content
+    /// version keeps counting, so another script never shows under the version of the last one;
+    /// the open review prompt's id stays only so the panel cancels it, as nothing is pending.
     pub(crate) fn open_document(&mut self, item: Option<u64>) {
         if self.item == item {
             return;
@@ -27,6 +29,10 @@ impl ScriptUi {
         *self = Self {
             item,
             project: previous.project,
+            // PLAN: the sheet has `open_document` cancel the prompt by id, but it has no `Context`; it keeps the id and
+            // `rebind_answer` cancels a prompt whose rebind is no longer pending.
+            rebind_prompt: previous.rebind_prompt,
+            shown_revision: previous.shown_revision,
             paint_color: previous.paint_color,
             section_clipboard: previous.section_clipboard,
             text_column_width: previous.text_column_width,

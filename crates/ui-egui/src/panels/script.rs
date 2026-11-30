@@ -1,91 +1,35 @@
 //! Lined Script panel. The document is project data; this file keeps only view state.
 //! Rows, take coverage and script marks share one vertical scroll coordinate.
 
-use craft::ui::runtime::env::Env;
-use craft::ui::style::StyleCx;
-use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, pos2, vec2};
+use craft::theme::color::Srgba;
+use craft::ui::contract::{Props as _, RowAlign, Scroll, Show as _, ShowContainer as _, WrapWidth};
+use craft::ui::dialog::{DialogId, DialogResult, PromptChoice, StandardPrompt};
+use craft::ui::display::{Shade, Text};
+use craft::ui::layout_components::{Row, Stack};
+use craft::ui::style::TypeRole;
+use egui::Rect;
 use filmcraft_project::{ItemId, ItemKind, ScriptColor, ScriptDocument, ScriptLine, ScriptTake};
 use filmcraft_time::{TICKS_PER_SECOND, Tick};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::FilmcraftApp;
 use crate::dock::PanelKind;
 use crate::native_dialogs::FileDialog;
 
-const MIN_ROW_H: f32 = 20.0;
-const MAX_VISUAL_LINES: f32 = 12.0;
-const SCRIPT_FONT_SIZE: f32 = 12.5;
-const TAKE_W: f32 = 27.0;
 const DEFAULT_THUMB_W: f32 = 96.0;
 const MIN_THUMB_W: f32 = 64.0;
 const MAX_THUMB_W: f32 = 192.0;
-const THUMB_CHIN_H: f32 = 16.0;
-const TAKE_NUMBER_H: f32 = 15.0;
-const TAKE_HEADER_H: f32 = TAKE_NUMBER_H + 2.0;
-const CANDLE_CAP_H: f32 = 4.0;
-const SLATE_GAP: f32 = 14.0;
 const IMPORT_LEADING_LINES: &str = "\n\n\n\n\n";
-const DEFAULT_TEXT_INSET: f32 = 64.0;
 const REBIND_WARNING: &str = "replacement is not identity-confirmed as the same footage;";
 const REBIND_SPAN_WARNING: &str = "replacement source span excludes existing marks;";
 
-/// The theme colours the Script panel paints with, read from the framework theme roles of the scope it paints in.
-#[derive(Clone, Copy)]
-struct ScriptColors {
-    /// The panel surface.
-    panel_bg: Color32,
-    /// The sunken well behind a field.
-    field_bg: Color32,
-    /// The fill under the pointer.
-    hover: Color32,
-    /// The accent.
-    accent: Color32,
-    /// Divider lines and the take scroll track.
-    separator: Color32,
-    /// The take scroll thumb at rest: a docked scroll bar's thumb.
-    scroll_thumb: Color32,
-    /// The take scroll thumb under the pointer or dragged.
-    scroll_thumb_hover: Color32,
-    /// Normal text.
-    text: Color32,
-    /// Muted text and marks.
-    text_dim: Color32,
-}
-
-impl ScriptColors {
-    fn of(ui: &egui::Ui) -> Self {
-        let env = Env::of(ui);
-        let style = StyleCx::of_env(ui.ctx(), &env);
-        let c = &env.tokens.color;
-        ScriptColors {
-            panel_bg: style.color(c.surface.panel).egui(),
-            field_bg: style.color(c.surface.sunken).egui(),
-            hover: style.color(c.state.hover).egui(),
-            accent: style.color(c.accent.solid).egui(),
-            separator: style.color(c.line.divider).egui(),
-            scroll_thumb: style.color(c.line.control_edge).egui(),
-            scroll_thumb_hover: style.color(c.text.faint).egui(),
-            text: style.color(c.text.normal).egui(),
-            text_dim: style.color(c.text.muted).egui(),
-        }
-    }
-}
-
-/// The proportional face of the panel's painted text at `size` points.
-fn ui_font(size: f32) -> FontId {
-    FontId::proportional(size)
-}
-
 mod canvas;
-mod layout;
 mod recovery;
 mod selection;
 mod toolbar;
 
-use layout::{candle_row_bounds, coverage_rows, first_visible, row_layout, thumbnail_height, thumbnail_width};
 use selection::{current_line, select_line, selected_range, take_by_id};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -113,44 +57,24 @@ pub struct ScriptUi {
     pub selected_section_slates: Vec<u64>,
     #[serde(skip)]
     pub section_clipboard: Option<Value>,
-    #[serde(skip)]
-    lasso_start: Option<egui::Pos2>,
-    #[serde(skip)]
-    lasso_end: Option<egui::Pos2>,
     pub paint_color: ScriptColor,
     pub edit_line: Option<u64>,
     pub edit_text: String,
+    /// The row editor's caret as a byte offset into `edit_text`, bound to the field's caret; `None` puts it at the end.
     #[serde(skip)]
-    pub edit_caret: Option<usize>,
+    edit_caret_byte: Option<usize>,
+    /// The editor opened since the last pass that showed it: that pass sends it the focus, once.
+    // PLAN: the sheet's sc.A2 field list has no flag for "the editor opened"; `ScriptEditor::focus` must be set only in
+    // the pass the editor opens, so this one-shot flag carries the request from the event that opens it to that pass.
+    #[serde(skip)]
+    focus_editor: bool,
     pub label_line: Option<u64>,
     pub scene_text: String,
     pub page_text: String,
     #[serde(skip)]
-    pub label_focus: Option<u8>,
-    #[serde(skip)]
     pub edit_scene: Option<u64>,
     #[serde(skip)]
     pub edit_page: Option<u64>,
-    #[serde(skip)]
-    pub drag_endpoint: Option<(u64, bool)>,
-    #[serde(skip)]
-    pub drag_mark: Option<(u64, u64)>,
-    #[serde(skip)]
-    pub drag_mark_target: Option<usize>,
-    #[serde(skip)]
-    pub drag_target: Option<usize>,
-    #[serde(skip)]
-    pub drag_slate: Option<u64>,
-    #[serde(skip)]
-    pub drag_slate_target: Option<usize>,
-    #[serde(skip)]
-    pub drag_slate_group: bool,
-    #[serde(skip)]
-    drag_slate_delta: egui::Vec2,
-    #[serde(skip)]
-    drag_slate_grab_y: f32,
-    #[serde(skip)]
-    drag_slate_origin_x: f32,
     /// Script view margins in panel points. They affect wrapping, not stored line text.
     pub text_column_width: Option<f32>,
     pub text_inset: Option<f32>,
@@ -163,34 +87,29 @@ pub struct ScriptUi {
     search_results: Vec<u64>,
     #[serde(skip)]
     search_result_index: usize,
-    #[serde(skip)]
-    search_cache_item: Option<u64>,
-    #[serde(skip)]
-    search_cache_doc: Option<Arc<ScriptDocument>>,
-    #[serde(skip)]
-    search_cache_query: String,
     /// Only the take columns move horizontally; script text stays in view.
     pub take_scroll: f32,
+    /// The points of rows above the view.
+    #[serde(skip)]
+    rows_scroll: f32,
     pub pending_rebind: Option<(u64, u64)>,
+    /// The open review prompt of `pending_rebind`.
+    #[serde(skip)]
+    rebind_prompt: Option<DialogId>,
     /// Source selected by Project ▸ Find in Script; a chooser is shown for multiple matches.
     pub find_source: Option<u64>,
     /// Request to bring this logical line into the viewport on the next frame.
     #[serde(skip)]
     pub scroll_to_line: Option<u64>,
+    /// The settings popover is open.
     #[serde(skip)]
-    layout_item: Option<u64>,
+    settings_open: bool,
+    /// The document last shown; a different one is a new content version.
     #[serde(skip)]
-    layout_doc: Option<Arc<ScriptDocument>>,
+    shown_doc: Option<Arc<ScriptDocument>>,
+    /// The content version of the shown document, which the canvas measures its rows by.
     #[serde(skip)]
-    layout_width: u32,
-    #[serde(skip)]
-    layout_inset: u32,
-    #[serde(skip)]
-    layout_font_size: u32,
-    #[serde(skip)]
-    layout_thumbnail_width: u32,
-    #[serde(skip)]
-    row_tops: Vec<f32>,
+    shown_revision: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -203,12 +122,34 @@ enum Action {
     CueMark { take: u64, mark: u64, focus_source: bool },
     CueLine { take: u64, line: u64 },
     CueThumbnail { source: ItemId, time: Option<Tick> },
+    /// Splits `line` at the byte offset `at` of `text`.
     SplitLine { line: u64, text: String, at: usize },
     MergeWithPrevious { line: u64, text: String },
+    /// Pastes `text` over the bytes `start..end` of the row editor's text.
     PasteText { line: u64, text: String, start: usize, end: usize },
     AddMarkAtSelection,
     ToggleOffscreenSelection,
-    FinishSlateDrag,
+}
+
+/// What a row of one of the canvas's context menus does.
+#[derive(Clone, Debug, PartialEq)]
+enum MenuAct {
+    EditLine(u64),
+    InsertBelow(u64),
+    DeleteLine(u64),
+    MoveTake(u64, i8),
+    FindInProject(ItemId),
+    RebindSelected(u64),
+    Color(u64, ScriptColor),
+    Offscreen(u64),
+    DeleteMark { take: u64, mark: u64 },
+    AddCandle(u64),
+}
+
+/// The thumbnails' width the settings ask for, inside the range the slider offers.
+fn thumbnail_width(state: &ScriptUi) -> f32 {
+    let width = state.thumbnail_width.unwrap_or(DEFAULT_THUMB_W);
+    if width.is_finite() { width.clamp(MIN_THUMB_W, MAX_THUMB_W) } else { DEFAULT_THUMB_W }
 }
 
 pub(crate) fn add_mark_at_selection(app: &mut FilmcraftApp) -> Result<Value, String> {
@@ -309,6 +250,11 @@ pub(crate) fn shuttle_thumbnail(app: &mut FilmcraftApp, ctx: &egui::Context, dir
     app.session.execute("script.setThumbnailTime", json!({"item":item,"take":take_id,"time":target.0})).map_err(|error| error.to_string())
 }
 
+/// The id of the row at `index`, or the error a stale selection gives.
+fn line_id_at(doc: &ScriptDocument, index: usize) -> Result<u64, String> {
+    doc.lines.get(index).map(|line| line.id.0).ok_or_else(|| String::from("the selected script rows are no longer in the script"))
+}
+
 /// Route the ordinary Edit menu shortcuts to Script when this panel has focus.
 /// Text fields keep their native clipboard handling before shortcuts reach here.
 pub(crate) fn copy_paste_section(app: &mut FilmcraftApp, copy: bool) -> Result<Value, String> {
@@ -316,20 +262,18 @@ pub(crate) fn copy_paste_section(app: &mut FilmcraftApp, copy: bool) -> Result<V
     if copy {
         let doc = app.session.project.item(ItemId(item)).and_then(|item| item.as_script()).ok_or("open a script first")?;
         let (a, b) = selected_range(doc, app.ui.script.selected_lines).ok_or("select script rows to copy")?;
-        let params = json!({"item":item,"startLine":doc.lines[a].id.0,
-            "endLine":doc.lines[b].id.0,"slates":app.ui.script.selected_section_slates});
+        let params = json!({"item":item,"startLine":line_id_at(doc, a)?,
+            "endLine":line_id_at(doc, b)?,"slates":app.ui.script.selected_section_slates});
         let section = app.session.execute("script.copySection", params).map_err(|error| error.to_string())?;
         app.ui.script.section_clipboard = Some(section);
         app.ui.status = tl!("Script section copied").into();
         Ok(Value::Null)
     } else {
         let section = app.ui.script.section_clipboard.clone().ok_or("copy a script section first")?;
-        let after = app
-            .session
-            .project
-            .item(ItemId(item))
-            .and_then(|item| item.as_script())
-            .and_then(|doc| selected_range(doc, app.ui.script.selected_lines).map(|(_, b)| doc.lines[b].id.0));
+        let after = match app.session.project.item(ItemId(item)).and_then(|item| item.as_script()) {
+            Some(doc) => selected_range(doc, app.ui.script.selected_lines).map(|(_, b)| line_id_at(doc, b)).transpose()?,
+            None => None,
+        };
         let result = app.session.execute("script.pasteSection", json!({"item":item,"afterLine":after,"section":section})).map_err(|error| error.to_string())?;
         if let (Some(first), Some(last)) = (result["startLine"].as_u64(), result["endLine"].as_u64()) {
             app.ui.script.selected_lines = Some((first, last));
@@ -359,7 +303,7 @@ pub(crate) fn paste_plain_text(app: &mut FilmcraftApp, text: &str) -> Result<Val
     }
     let result = if let Some(item) = app.ui.script.item {
         let doc = app.session.project.item(ItemId(item)).and_then(|item| item.as_script()).ok_or("open a script first")?;
-        let after = selected_range(doc, app.ui.script.selected_lines).map(|(_, last)| doc.lines[last].id.0);
+        let after = selected_range(doc, app.ui.script.selected_lines).map(|(_, last)| line_id_at(doc, last)).transpose()?;
         app.session.execute("script.pasteText", json!({"item":item,"text":text,"afterLine":after})).map_err(|e| e.to_string())?
     } else {
         let result = app
@@ -377,74 +321,18 @@ pub(crate) fn paste_plain_text(app: &mut FilmcraftApp, text: &str) -> Result<Val
     Ok(result)
 }
 
-/// Finish Script fields before another panel/tab can hide them. Plain canvas clicks
-/// do not necessarily focus a new egui widget, so explicitly release the old field.
-pub(crate) fn finish_edit_on_click_away(app: &mut FilmcraftApp, ctx: &egui::Context) {
-    // Opening an editor and giving it keyboard focus are separate egui events.
-    // The editor must also close if it never received focus or already lost it.
-    let editor = app
-        .ui
-        .script
-        .edit_line
-        .map(|line| format!("script.line.{line}.edit"))
-        .or_else(|| app.ui.script.edit_scene.map(|line| format!("script.scene.{line}.edit")))
-        .or_else(|| app.ui.script.edit_page.map(|line| format!("script.page.{line}.edit")));
-    let id = editor
-        .as_deref()
-        .and_then(|editor| app.auto.find(editor))
-        .and_then(|element| element.response_id)
-        .or_else(|| (app.ui.focused == PanelKind::Script && ctx.text_edit_focused()).then(|| ctx.memory(|memory| memory.focused())).flatten());
-    let Some(id) = id else { return };
-    let Some(response) = ctx.read_response(id) else { return };
-    let outside = ctx.input(|input| input.pointer.primary_pressed() && input.pointer.interact_pos().is_some_and(|pos| !response.interact_rect.contains(pos)));
-    if !outside {
-        return;
-    }
-    let params = app.ui.script.item.and_then(|item| {
-        let doc = app.session.project.item(ItemId(item))?.as_script()?;
-        if let Some(line) = app.ui.script.edit_line {
-            let row = doc.lines.iter().find(|row| row.id.0 == line)?;
-            return (row.text != app.ui.script.edit_text).then(|| ("script.editLine", json!({"item":item,"line":line,"text":app.ui.script.edit_text})));
-        }
-        if let Some(line) = app.ui.script.edit_scene.or(app.ui.script.edit_page) {
-            let row = doc.lines.iter().find(|row| row.id.0 == line)?;
-            let label = if app.ui.script.edit_scene.is_some() { app.ui.script.scene_text.trim() } else { app.ui.script.page_text.trim() };
-            let label = (!label.is_empty()).then_some(label);
-            let (scene, page) = if app.ui.script.edit_scene.is_some() { (label, row.page.as_deref()) } else { (row.scene.as_deref(), label) };
-            return (scene != row.scene.as_deref() || page != row.page.as_deref())
-                .then(|| ("script.setLabel", json!({"item":item,"line":line,"scene":scene,"page":page})));
-        }
-        None
-    });
-    if let Some((command, params)) = params
-        && let Err(error) = app.session.execute(command, params)
-    {
-        app.ui.status = error.to_string();
-        return;
-    }
-    app.ui.script.edit_line = None;
-    app.ui.script.edit_caret = None;
-    app.ui.script.edit_scene = None;
-    app.ui.script.edit_page = None;
-    ctx.memory_mut(|memory| memory.surrender_focus(id));
-}
-
 pub(crate) fn has_text_paste_undo(app: &FilmcraftApp) -> bool {
     app.ui.script.edit_line.is_some() && app.ui.script.text_paste_revision == Some(app.session.revision)
 }
 
-pub(crate) fn undo_text_paste(app: &mut FilmcraftApp, ctx: &egui::Context) -> Result<Value, String> {
+/// Undoes the row editor's last paste and closes the editor, whose field gives up the focus as it goes.
+pub(crate) fn undo_text_paste(app: &mut FilmcraftApp) -> Result<Value, String> {
     let result = app.session.execute("edit.undo", json!({})).map_err(|error| error.to_string())?;
     app.ui.script.text_paste_revision = None;
     app.ui.script.edit_line = None;
     app.ui.script.edit_text.clear();
-    app.ui.script.edit_caret = None;
+    app.ui.script.edit_caret_byte = None;
     app.ui.script.selected_lines = None;
-    ctx.memory_mut(|memory| {
-        if let Some(id) = memory.focused() {
-            memory.surrender_focus(id);
-        }
-    });
     Ok(result)
 }
 
@@ -458,7 +346,28 @@ fn command(app: &mut FilmcraftApp, id: &str, params: Value) -> Option<Value> {
     }
 }
 
-fn run_actions(app: &mut FilmcraftApp, actions: Vec<Action>) {
+/// The count of characters of `text` before the byte offset `at`; `None` for an offset inside a character or past the
+/// end. The script commands count characters; the field's caret counts bytes.
+fn chars_before(text: &str, at: usize) -> Option<usize> {
+    text.get(..at).map(|head| head.chars().count())
+}
+
+/// The byte offset of character `at` of `text`; the end for a count past the last character.
+fn byte_of_char(text: &str, at: usize) -> usize {
+    text.char_indices().nth(at).map_or(text.len(), |(byte, _)| byte)
+}
+
+/// Opens the row editor on `line` with `text`, its caret at byte `caret` (the end without one), taking the focus.
+fn open_editor(state: &mut ScriptUi, line: u64, text: String, caret: Option<usize>) {
+    state.edit_line = Some(line);
+    state.edit_text = text;
+    state.edit_caret_byte = caret;
+    state.edit_scene = None;
+    state.edit_page = None;
+    state.focus_editor = true;
+}
+
+fn run_actions(app: &mut FilmcraftApp, ctx: &egui::Context, actions: Vec<Action>) {
     for action in actions {
         match action {
             Action::Command(id, params) => {
@@ -474,11 +383,10 @@ fn run_actions(app: &mut FilmcraftApp, actions: Vec<Action>) {
                         .and_then(|id| app.session.project.item(ItemId(id)))
                         .and_then(|item| item.as_script())
                         .and_then(|doc| doc.lines.first())
+                        .map(|line| line.id.0)
                     {
-                        app.ui.script.selected_lines = Some((line.id.0, line.id.0));
-                        app.ui.script.edit_line = Some(line.id.0);
-                        app.ui.script.edit_text.clear();
-                        app.ui.script.edit_caret = Some(0);
+                        app.ui.script.selected_lines = Some((line, line));
+                        open_editor(&mut app.ui.script, line, String::new(), Some(0));
                     }
                 }
             }
@@ -492,12 +400,6 @@ fn run_actions(app: &mut FilmcraftApp, actions: Vec<Action>) {
                 if let Err(error) = toggle_offscreen_selection(app) {
                     app.ui.status = error;
                 }
-            }
-            Action::FinishSlateDrag => {
-                app.ui.script.drag_slate = None;
-                app.ui.script.drag_slate_target = None;
-                app.ui.script.drag_slate_group = false;
-                app.ui.script.drag_slate_delta = egui::Vec2::ZERO;
             }
             Action::FindInProject(source) => {
                 if command(app, "project.select", json!({"items": [source.0]})).is_some() {
@@ -515,6 +417,9 @@ fn run_actions(app: &mut FilmcraftApp, actions: Vec<Action>) {
                     }
                     Err(error) if error.to_string().contains(REBIND_WARNING) || error.to_string().contains(REBIND_SPAN_WARNING) => {
                         app.ui.script.pending_rebind = Some((take, source));
+                        if let Ok(id) = crate::panels::dialogs::host(ctx).with(|host| host.open_unless_open(rebind_prompt())) {
+                            app.ui.script.rebind_prompt = Some(id);
+                        }
                     }
                     Err(error) => app.ui.status = error.to_string(),
                 }
@@ -535,6 +440,7 @@ fn run_actions(app: &mut FilmcraftApp, actions: Vec<Action>) {
                 }
             }
             Action::SplitLine { line, text, at } => {
+                let Some(at) = chars_before(&text, at) else { continue };
                 if let Some(value) = command(app, "script.splitLine", json!({"item": app.ui.script.item, "line": line, "text": text, "at": at}))
                     && let Some(created) = value["line"].as_u64()
                 {
@@ -549,9 +455,7 @@ fn run_actions(app: &mut FilmcraftApp, actions: Vec<Action>) {
                         .and_then(|doc| doc.lines.iter().find(|line| line.id.0 == created))
                         .map(|line| line.text.clone())
                     {
-                        app.ui.script.edit_line = Some(created);
-                        app.ui.script.edit_text = new_text;
-                        app.ui.script.edit_caret = Some(0);
+                        open_editor(&mut app.ui.script, created, new_text, Some(0));
                     }
                 }
             }
@@ -560,6 +464,8 @@ fn run_actions(app: &mut FilmcraftApp, actions: Vec<Action>) {
                     app.ui.status = tl!("Pasted text exceeds the 4 MiB limit.").into();
                     continue;
                 }
+                let base = app.ui.script.edit_text.clone();
+                let (Some(start), Some(end)) = (chars_before(&base, start), chars_before(&base, end)) else { continue };
                 // Keep typing before this paste as its own edit, so one Undo removes
                 // only the paste instead of also discarding the pending typed text.
                 let pending = app
@@ -569,20 +475,19 @@ fn run_actions(app: &mut FilmcraftApp, actions: Vec<Action>) {
                     .and_then(|item| app.session.project.item(ItemId(item)))
                     .and_then(|item| item.as_script())
                     .and_then(|doc| doc.lines.iter().find(|row| row.id.0 == line))
-                    .is_some_and(|row| row.text != app.ui.script.edit_text);
-                if pending && command(app, "script.editLine", json!({"item":app.ui.script.item,"line":line,"text":app.ui.script.edit_text})).is_none() {
+                    .is_some_and(|row| row.text != base);
+                if pending && command(app, "script.editLine", json!({"item":app.ui.script.item,"line":line,"text":base})).is_none() {
                     continue;
                 }
                 if let Some(value) = command(
                     app,
                     "script.pasteText",
-                    json!({"item":app.ui.script.item,"line":line,"baseText":app.ui.script.edit_text,"text":text,"start":start,"end":end}),
+                    json!({"item":app.ui.script.item,"line":line,"baseText":base,"text":text,"start":start.min(end),"end":start.max(end)}),
                 ) && let (Some(last), Some(text), Some(at)) = (value["endLine"].as_u64(), value["text"].as_str(), value["at"].as_u64())
                 {
                     app.ui.script.text_paste_revision = Some(app.session.revision);
-                    app.ui.script.edit_line = Some(last);
-                    app.ui.script.edit_text = text.to_owned();
-                    app.ui.script.edit_caret = usize::try_from(at).ok();
+                    let caret = usize::try_from(at).ok().map(|at| byte_of_char(text, at));
+                    open_editor(&mut app.ui.script, last, text.to_owned(), caret);
                     app.ui.script.selected_lines = Some((last, last));
                     app.ui.script.scroll_to_line = Some(last);
                 }
@@ -591,9 +496,8 @@ fn run_actions(app: &mut FilmcraftApp, actions: Vec<Action>) {
                 if let Some(value) = command(app, "script.mergeWithPrevious", json!({"item": app.ui.script.item, "line": line, "text": text}))
                     && let (Some(previous), Some(merged), Some(caret)) = (value["line"].as_u64(), value["text"].as_str(), value["at"].as_u64())
                 {
-                    app.ui.script.edit_line = Some(previous);
-                    app.ui.script.edit_text = merged.to_owned();
-                    app.ui.script.edit_caret = usize::try_from(caret).ok();
+                    let caret = usize::try_from(caret).ok().map(|at| byte_of_char(merged, at));
+                    open_editor(&mut app.ui.script, previous, merged.to_owned(), caret);
                     app.ui.script.selected_lines = Some((previous, previous));
                     app.ui.script.scroll_to_line = Some(previous);
                 }
@@ -648,67 +552,79 @@ fn import_text(app: &mut FilmcraftApp) {
     });
 }
 
-fn shift_click(ui: &egui::Ui) -> bool {
-    ui.input(|input| {
-        input.modifiers.shift
-            || input.events.iter().any(|event| matches!(event, egui::Event::PointerButton { pressed: true, modifiers, .. } if modifiers.shift))
+/// The open script document, if its item is still a script.
+fn document(app: &FilmcraftApp) -> Option<Arc<ScriptDocument>> {
+    app.ui.script.item.and_then(|id| app.session.project.item(ItemId(id))).and_then(|item| match &item.kind {
+        ItemKind::Script(doc) => Some(Arc::clone(doc)),
+        _ => None,
     })
 }
 
+/// The ids of the rows of `doc` whose text holds `query`, ignoring case; none for an empty query.
+fn search_matches(doc: &ScriptDocument, query: &str) -> Vec<u64> {
+    let query = query.to_lowercase();
+    if query.is_empty() {
+        return Vec::new();
+    }
+    doc.lines.iter().filter(|line| line.text.to_lowercase().contains(&query)).map(|line| line.id.0).collect()
+}
+
+/// Turns the shown document's identity into the content version the canvas measures by: a document that is not the
+/// one shown last (another script, or an edit, which replaces the shared document) bumps `shown_revision` and rescans
+/// the search results. This is the one place a document change is noticed; the session's revision does not move on an
+/// in-place edit, so it cannot say this.
+fn note_shown(state: &mut ScriptUi, doc: Option<&Arc<ScriptDocument>>) {
+    let same = match (&state.shown_doc, doc) {
+        (Some(shown), Some(doc)) => Arc::ptr_eq(shown, doc),
+        (None, None) => true,
+        _ => false,
+    };
+    if same {
+        return;
+    }
+    state.shown_doc = doc.cloned();
+    state.shown_revision = state.shown_revision.wrapping_add(1);
+    state.search_results = doc.map(|doc| search_matches(doc, &state.search)).unwrap_or_default();
+    state.search_result_index = state.search_result_index.min(state.search_results.len().saturating_sub(1));
+}
+
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
-    let t = ScriptColors::of(ui);
-    ui.painter().rect_filled(rect, 0.0, t.panel_bg);
     let scripts: Vec<(ItemId, String)> =
         app.session.project.items.values().filter(|item| item.as_script().is_some()).map(|item| (item.id, item.name.clone())).collect();
     if app.ui.script.item.is_none_or(|id| !scripts.iter().any(|entry| entry.0.0 == id)) {
         app.ui.script.open_document(scripts.first().map(|entry| entry.0.0));
     }
-    let document = |app: &FilmcraftApp| {
-        app.ui.script.item.and_then(|id| app.session.project.item(ItemId(id))).and_then(|item| match &item.kind {
-            ItemKind::Script(doc) => Some(std::sync::Arc::clone(doc)),
-            _ => None,
-        })
-    };
-    let mut doc = document(app);
-    let item_before_header = app.ui.script.item;
     let mut actions = Vec::new();
-    let body_top = toolbar::header(app, ui, rect, &scripts, doc.as_ref(), &mut actions);
-    // The document chooser can change the active script during this frame.
-    if app.ui.script.item != item_before_header {
-        doc = document(app);
-    }
-    if let Some(doc) = doc.as_ref() {
-        toolbar::coverage_hotkeys(app, ui, doc, &mut actions);
-        let body = Rect::from_min_max(pos2(rect.min.x, body_top), rect.max);
-        if body.is_positive() {
-            canvas::content(app, ui, body, doc, &mut actions);
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    Stack::new().fill().show(&mut child, |ui, _| {
+        let doc = document(app);
+        note_shown(&mut app.ui.script, doc.as_ref());
+        toolbar::toolbar(app, ui, &scripts, doc.as_ref(), &mut actions);
+        // The document chooser can change the open script in this pass.
+        let doc = document(app);
+        note_shown(&mut app.ui.script, doc.as_ref());
+        match doc {
+            Some(doc) => canvas::content(app, ui, &doc, &mut actions),
+            None => getting_started(ui),
         }
-    } else {
-        getting_started(app, ui, Rect::from_min_max(pos2(rect.min.x, body_top), rect.max));
-    }
-    run_actions(app, actions);
-    rebind_confirmation(app, ui.ctx());
+    });
+    run_actions(app, ui.ctx(), actions);
+    rebind_answer(app, ui.ctx());
 }
 
-fn getting_started(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
-    let available = rect.shrink2(vec2(20.0, 12.0));
-    if !available.is_positive() {
-        return;
-    }
-    let width = available.width().min(640.0);
-    let top = available.top() + (available.height() - 320.0).max(0.0) * 0.4;
-    let guide = Rect::from_min_max(pos2(available.center().x - width * 0.5, top), pos2(available.center().x + width * 0.5, available.bottom()));
-    let mut guide_ui = ui.new_child(egui::UiBuilder::new().max_rect(guide).layout(egui::Layout::top_down(egui::Align::LEFT)));
-    egui::ScrollArea::vertical().id_salt("script.getStarted").auto_shrink([false, false]).show(&mut guide_ui, |ui| {
-        guide_contents(app, ui, "script.getStarted");
+/// The empty state: the guide in the middle of the panel, its lines at a readable length.
+fn getting_started(ui: &mut egui::Ui) {
+    Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
+        Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
+            Stack::new().wrap_width(WrapWidth::Dialog).show(ui, |ui, _| guide(ui, "script.getStarted"));
+        });
     });
 }
 
-fn guide_contents(app: &mut FilmcraftApp, ui: &mut egui::Ui, prefix: &str) {
-    let t = ScriptColors::of(ui);
-    let title = ui.label(egui::RichText::new(tl!("Get started with Script")).size(19.0).strong().color(t.text));
-    app.auto.add(prefix, title.rect, "Get started with Script");
-    ui.add_space(12.0);
+/// The five steps of getting started, each a heading and its description, keyed `<prefix>.<step>` under the title
+/// keyed `prefix`: the empty state and the help popover show the same guide.
+fn guide(ui: &mut egui::Ui, prefix: &str) {
+    Text::new(tl!("Get started with Script")).role(TypeRole::Heading).automation_key(prefix.to_owned()).show(ui);
     for (key, heading, description) in [
         (
             "export",
@@ -730,46 +646,53 @@ fn guide_contents(app: &mut FilmcraftApp, ui: &mut egui::Ui, prefix: &str) {
             tl!("Select a candle row, find the matching frame in Source, then click the diamond Mark button in Script. Click a mark to return to that frame."),
         ),
     ] {
-        ui.label(egui::RichText::new(heading).strong().color(t.text));
-        let text = ui.add(egui::Label::new(egui::RichText::new(description).color(t.text_dim)).wrap());
-        app.auto.add(&format!("{prefix}.{key}"), text.rect, description);
-        ui.add_space(12.0);
+        Text::new(heading).role(TypeRole::BodyStrong).show(ui);
+        Text::new(description).shade(Shade::Muted).automation_key(format!("{prefix}.{key}")).show(ui);
     }
 }
 
-fn rebind_confirmation(app: &mut FilmcraftApp, ctx: &egui::Context) {
-    let Some((take, source)) = app.ui.script.pending_rebind else { return };
-    egui::Window::new(tl!("Replace take?")).collapsible(false).resizable(false).show(ctx, |ui| {
-        ui.label(tl!("This replacement could be different footage. Old script marks would point to the wrong frames."));
-        ui.label(tl!("This updates every matching candle in all scripts."));
-        ui.label(tl!("Replace matching candles and clear their marks?"));
-        ui.horizontal(|ui| {
-            let cancel = ui.button(tl!("Cancel"));
-            app.auto.add("script.rebind.cancel", cancel.rect, "Cancel take replacement");
-            if cancel.clicked() {
-                app.ui.script.pending_rebind = None;
-            }
-            let replace = ui.button(tl!("Replace and Clear Marks"));
-            app.auto.add("script.rebind.confirm", replace.rect, "Replace take and clear marks");
-            if replace.clicked() {
-                let item = app.ui.script.item;
-                if command(app, "script.rebindTake", json!({"item": item, "take": take, "source": source, "discardMarks": true, "allMatching": true})).is_some()
-                {
-                    app.ui.script.pending_rebind = None;
-                }
-            }
+/// The review of a rebind whose replacement may be other footage.
+fn rebind_prompt() -> StandardPrompt {
+    StandardPrompt::custom(tl!("This replacement could be different footage. Old script marks would point to the wrong frames."))
+        .title(tl!("Replace take?"))
+        .paragraph(tl!("This updates every matching candle in all scripts."))
+        .paragraph(tl!("Replace matching candles and clear their marks?"))
+        .button(PromptChoice::Proceed, tl!("Replace and Clear Marks"))
+        .button(PromptChoice::Cancel, tl!("Cancel"))
+        .answer_key(PromptChoice::Proceed, "confirm")
+        .automation_key("script.rebind")
+        .instance("script.rebind")
+}
+
+/// Applies the rebind review's answer: Replace runs the rebind that drops the marks; Cancel or a closed prompt drops
+/// the pending rebind. A prompt whose rebind is no longer pending (another script opened) is cancelled.
+fn rebind_answer(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    let Some(id) = app.ui.script.rebind_prompt else { return };
+    let host = crate::panels::dialogs::host(ctx);
+    if app.ui.script.pending_rebind.is_none() {
+        host.with(|host| {
+            host.cancel_by_id(ctx, id);
         });
-    });
+    }
+    let Some(answer) = host.with(|host| host.take_by_id::<StandardPrompt>(id)) else { return };
+    app.ui.script.rebind_prompt = None;
+    let pending = app.ui.script.pending_rebind.take();
+    if let (DialogResult::Ok(answer), Some((take, source))) = (answer, pending)
+        && answer.choice == PromptChoice::Proceed
+    {
+        let item = app.ui.script.item;
+        command(app, "script.rebindTake", json!({"item": item, "take": take, "source": source, "discardMarks": true, "allMatching": true}));
+    }
 }
 
 /// Reveal the first script take using a selected Project item; exposed as a UI-only command.
 pub fn find_source(app: &mut FilmcraftApp, source: ItemId) -> Result<Value, String> {
     let matches = source_matches(app, source);
-    if matches.is_empty() {
+    let Some(first) = matches.first() else {
         return Err("This clip is not linked to a script".into());
-    }
+    };
     if matches.len() == 1 {
-        select_source_match(&mut app.ui.script, &matches[0]);
+        select_source_match(&mut app.ui.script, first);
     } else {
         app.ui.script.find_source = Some(source.0);
     }
@@ -827,16 +750,14 @@ fn selected_take_lines(doc: &ScriptDocument, state: &ScriptUi, take: &ScriptTake
     if start > end { Vec::new() } else { doc_ids(doc, (start, end)).collect() }
 }
 
-fn script_color(app: &FilmcraftApp, t: &ScriptColors, color: ScriptColor) -> Color32 {
+/// The colour a candle of `color` shows; `None` is the panel surface.
+fn script_color(app: &FilmcraftApp, color: ScriptColor) -> Option<Srgba> {
+    let rgb = |r: u8, g: u8, b: u8| Srgba::rgb(f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0);
     match color {
-        ScriptColor::Default => t.panel_bg,
-        ScriptColor::White => Color32::from_rgb(238, 238, 238),
-        ScriptColor::Gray => Color32::from_rgb(126, 129, 135),
-        other => {
-            let Some(label) = other.label() else { return Color32::WHITE };
-            let rgb = app.session.prefs.labels.rgb(label);
-            Color32::from_rgb(rgb[0], rgb[1], rgb[2])
-        }
+        ScriptColor::Default => None,
+        ScriptColor::White => Some(rgb(238, 238, 238)),
+        ScriptColor::Gray => Some(rgb(126, 129, 135)),
+        other => Some(other.label().map_or_else(|| rgb(255, 255, 255), |label| crate::panels::labels::rgba(&app.session.prefs.labels, label, None))),
     }
 }
 
@@ -880,30 +801,27 @@ mod tests {
         app.ui.script.search = "needle".into();
         let ctx = egui::Context::default();
         let draw = |app: &mut FilmcraftApp| {
-            let mut output =
-                ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1600.0, 980.0))), ..Default::default() }, |ui| {
+            let mut output = ctx.run_ui(
+                egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 980.0))), ..Default::default() },
+                |ui| {
                     show(app, ui, ui.max_rect());
-                });
+                },
+            );
             output.textures_delta.clear();
         };
         draw(&mut app);
-        let tops = app.ui.script.row_tops.as_ptr();
+        let revision = app.ui.script.shown_revision;
         let results = app.ui.script.search_results.as_ptr();
-        let first_height = app.ui.script.row_tops[1];
         assert_eq!(app.ui.script.search_results.len(), 1);
         app.session.execute("script.importText", json!({"name":"Unrelated","text":"Another document"})).unwrap();
         draw(&mut app);
-        assert_eq!(app.ui.script.row_tops.as_ptr(), tops, "unrelated edits must not remeasure the script");
+        assert_eq!(app.ui.script.shown_revision, revision, "an unrelated edit is no new version of the shown script");
         assert_eq!(app.ui.script.search_results.as_ptr(), results, "unrelated edits must not rescan the script");
-        let cached = Arc::clone(app.ui.script.layout_doc.as_ref().unwrap());
-        assert!(Arc::ptr_eq(&cached, app.ui.script.search_cache_doc.as_ref().unwrap()));
-        let revision = app.session.revision;
-        Arc::make_mut(&mut app.session.project).item_mut(ItemId(item)).unwrap().as_script_mut().unwrap().lines[0].text = "Long wrapping dialogue ".repeat(50);
-        assert_eq!(app.session.revision, revision, "document identity must work independently of the global revision");
+        let session_revision = app.session.revision;
+        Arc::make_mut(&mut app.session.project).item_mut(ItemId(item)).unwrap().as_script_mut().unwrap().lines[0].text = "Thread".into();
+        assert_eq!(app.session.revision, session_revision, "document identity must work independently of the global revision");
         draw(&mut app);
-        assert!(!Arc::ptr_eq(&cached, app.ui.script.layout_doc.as_ref().unwrap()));
-        assert_eq!(cached.lines[0].text, "Needle", "the retained cache document stays immutable");
-        assert!(app.ui.script.row_tops[1] > first_height);
+        assert_ne!(app.ui.script.shown_revision, revision, "an in-place edit of the same length is a new version");
         assert!(app.ui.script.search_results.is_empty());
     }
 }
