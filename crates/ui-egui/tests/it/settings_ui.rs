@@ -11,6 +11,7 @@ use craft::host::ScriptedFiles;
 use craft::window::system::NoWindows;
 use filmcraft_ui_egui::{
     FilmcraftApp,
+    control::ControlRequest,
     framework::{HostServices, install_headless_with},
 };
 use serde_json::{Value, json};
@@ -211,9 +212,7 @@ fn label_color_presets() {
         serde_json::to_vec(&json!({"name": name, "labels": labels})).unwrap()
     };
     let answer = |d: &mut Driver, path: &std::path::Path| {
-        eprintln!("DIAG label_color_presets: before pick pending {}", d.harness.state().pending_pick());
-        let r = d.ok("ui.pick", json!({"files": [path.to_string_lossy()]}));
-        eprintln!("DIAG label_color_presets: ui.pick {r}");
+        d.ok("ui.pick", json!({"files": [path.to_string_lossy()]}));
         d.frames(3);
     };
 
@@ -229,7 +228,6 @@ fn label_color_presets() {
     let before = d.draft()["values"]["labels"].clone();
     d.click(LOAD);
     answer(&mut d, &bad);
-    eprintln!("DIAG label_color_presets: after bad import message {}", d.draft()["message"]);
     assert_eq!(d.draft()["values"]["labels"], before);
     assert!(!folder.join("Bad.json").exists());
 
@@ -238,13 +236,6 @@ fn label_color_presets() {
     std::fs::write(&good, preset("Team", "#102030")).unwrap();
     d.click(LOAD);
     answer(&mut d, &good);
-    let listed: Vec<String> = std::fs::read_dir(&dir).map(|r| r.flatten().map(|e| e.path().display().to_string()).collect()).unwrap_or_default();
-    eprintln!(
-        "DIAG label_color_presets: after good import message {} preset {} dir {listed:?} status {:?}",
-        d.draft()["message"],
-        d.draft()["values"]["labels"]["preset"],
-        d.harness.state().ui.status
-    );
     assert!(folder.join("Team.json").is_file());
     assert_eq!(d.draft()["values"]["labels"]["colors"]["rose"], json!({"name": "Team 6", "color": "#102030"}));
 
@@ -257,14 +248,29 @@ fn label_color_presets() {
     assert_eq!(written["labels"][0], json!({"name": "Team 0", "color": "#abcdef"}));
 
     // Show Folder queues the folder for the host to open. The app runs a frame's queued opens as the next frame
-    // starts (`framework::before_input`), so each frame's output is read as it ends.
-    d.ok("ui.click", json!({"id": FOLDER}));
+    // starts (`framework::before_input`), and the click can act a frame before `ui.click` answers, so every frame's
+    // output is read as it ends, from the request on.
+    let (request, reply) = ControlRequest::new("ui.click", json!({"id": FOLDER}));
+    d.tx.send(request).unwrap();
     let mut opened = Vec::new();
-    for _ in 0..Driver::CLICK_SETTLE {
+    let mut answered = None;
+    let mut settle = Driver::CLICK_SETTLE;
+    for _ in 0..600 {
         d.frames(1);
         opened.extend(craft::ui::runtime::frame::take_output(&d.harness.ctx).opened);
+        if answered.is_none() {
+            answered = reply.try_recv().ok();
+        } else if settle == 0 {
+            break;
+        } else {
+            settle -= 1;
+        }
     }
-    eprintln!("DIAG label_color_presets: after Show Folder opened {opened:?} message {} status {:?}", d.draft()["message"], d.harness.state().ui.status);
+    let answered = answered.unwrap_or_default();
+    assert_eq!(answered["ok"], true, "Show Folder: {answered}");
+    let message = d.draft()["message"].clone();
+    let status = d.harness.state().ui.status.clone();
+    eprintln!("DIAG label_color_presets: after Show Folder opened {opened:?} message {message} status {status:?}");
     assert!(opened.iter().any(|r| matches!(r, craft::ui::runtime::open::OpenRequest::File(p) if *p == folder)), "{opened:?}");
 
     // Cancel discards the choice
