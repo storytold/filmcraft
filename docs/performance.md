@@ -30,8 +30,10 @@ Each `pass` line also lists `causes=[file:line …]`, egui's record of what aske
 ### Refresh rate while playing
 
 While playing, the window refreshes 60 times a second, or twice the rate frames come at when that is
-faster (60 fps footage: 120; fast shuttle: more), plus once per finished frame job, instead of at
-every display refresh. The Audio Meters and Track Mixer meters ask for 60 Hz too; their ballistics
+faster (60 fps footage: 120; fast shuttle: more), instead of at every display refresh. A finished
+frame job wakes it at once only when its frame is due now, is the next one, is due within 10 ms
+or is late (a decoder near its limit); prefetched frames that finish early wait for the clock's
+refresh. Requests outside playback (a paused or scrubbed frame, thumbnails) always wake it. The Audio Meters and Track Mixer meters ask for 60 Hz too; their ballistics
 are in dB per second, so only smoothness depends on it. `FILMCRAFT_PLAYBACK_MAX_HZ=<hz>` changes the
 floor; `0` refreshes the playback clock at every display refresh as before (for comparisons).
 
@@ -46,6 +48,22 @@ GPUs), demo project, 5 s of playback, two alternating runs each:
 | GPU copy engine | 14.5–15.0 % | 6.5–6.7 % |
 | process CPU (one core = 100 %) | 476–485 % | 380–420 % |
 | dropped frames | 0 | 0 |
+
+Waking the UI for every finished job nearly doubled the refreshes of 60 fps playback: of 466
+jobs in about 9 s of the 59.94 fps DJI clip, 462 were prefetched frames finishing ahead of time.
+Same laptop, 2026-11-29, with its displays reconfigured since the table above (the built-in
+panel on the RTX, an external 1080p 240 Hz monitor on the Intel GPU), so compare within this
+table only:
+
+| | Every job wakes the UI | Only due / late jobs |
+|---|---|---|
+| demo, refreshes / s | 88 (2 runs) | 56 (4 runs) |
+| demo, GPU 3D / copy engine | 17–19 % / 35 % | 7–13 % / 25 % |
+| DJI 59.94 fps, refreshes / s | 160 (2 runs) | 106 (5 runs) |
+| DJI, dropped frames per ~6 s | 0, 1 | 0, 0, 0, 2, 1 |
+
+Leaving every prefetch job to the clock (no due time) measured 104 refreshes / s on the DJI clip
+but dropped 0–25 frames per run, because late frames then waited for the next refresh.
 
 ### Which GPU decodes (Windows hybrid graphics)
 
