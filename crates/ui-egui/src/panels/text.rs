@@ -586,6 +586,7 @@ fn transcript(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         child.add(egui::ProgressBar::new(frac).show_percentage());
         let cancel_rect = Rect::from_center_size(c + vec2(0.0, 44.0), vec2(100.0, 24.0));
         let cancel_resp = ui.interact(cancel_rect, egui::Id::unique("text.transcript.cancel"), Sense::click());
+        app.auto.add("text.transcript.cancel", cancel_resp.rect, tl!("Cancel"));
         let fill = if cancel_resp.hovered() { t.hover } else { t.panel_bg };
         ui.painter().rect_filled(cancel_rect, 12.0, fill);
         ui.painter().rect_stroke(cancel_rect, 12.0, egui::Stroke::new(1.0, t.separator), egui::StrokeKind::Inside);
