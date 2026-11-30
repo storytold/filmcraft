@@ -395,6 +395,10 @@ pub(crate) fn state_of(app: &FilmcraftApp, id: &str) -> (bool, Option<bool>) {
         // Files or an image on the system clipboard paste in the Timeline and the Project panel (#611); the engine's
         // own clipboard says nothing about them, so the key must still fire the command there.
         "edit.paste" | "edit.pasteInsert" if matches!(app.ui.focused, PanelKind::Timeline | PanelKind::Project) => true,
+        // The Script panel copies its selected rows as a section and pastes text or a section (`route`); the engine's
+        // clipboard says nothing about either.
+        "edit.copy" if app.ui.focused == PanelKind::Script => app.ui.script.selected_lines.is_some(),
+        "edit.paste" if app.ui.focused == PanelKind::Script => true,
         _ if filmcraft_engine::find_command(id).is_some() => app.session.is_enabled(id),
         _ => true,
     };
