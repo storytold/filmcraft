@@ -2027,6 +2027,17 @@ fn build() -> Vec<CommandSpec> {
             let path = str_p(p, "path").ok_or_else(|| bad("file.open", "need `path`"))?.to_string();
             open_project(s, &path)
         }),
+        // Cloud Open: the cloud UI stages the decoded bytes on the host VFS (the same `services`
+        // every command reads/writes through) and calls this instead of `open_project_bytes`
+        // directly, so a cloud open goes through the journal, exec_depth accounting,
+        // command-failure logging and sync_persistence exactly like `file.open` does. No
+        // category: this is an internal plumbing command, not something a person picks from a
+        // menu or the command palette.
+        cmd!("file.openCloud", "Open from Cloud", [], None, r#"{"path":str}"#, always, |s, p| {
+            let path = str_p(p, "path").ok_or_else(|| bad("file.openCloud", "need `path`"))?.to_string();
+            let bytes = s.services.read_file_bounded(&path, filmcraft_format::MAX_PROJECT_BYTES).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+            open_project_bytes(s, &bytes)
+        }),
         cmd!("file.recover", "Recover Unsaved Changes…", ["File"], None, r#"{"id":str?}"#, has_recovery, |s, p| recover(s, str_p(p, "id"))),
         cmd!("file.discardRecovery", "Discard Unsaved Changes", [], None, r#"{"id":str?,"all":bool?}"#, has_recovery, |s, p| {
             let all = bool_p(p, "all").unwrap_or(false);
@@ -5507,7 +5518,11 @@ pub fn project_bytes(s: &Session) -> Vec<u8> {
 /// Open a project from bytes already in memory (a cloud Open: no disk path, so no previews
 /// directory and no Recent Projects entry; a project opened this way is addressed by its cloud
 /// origin, tracked by the host, not by a path on this machine).
-pub fn open_project_bytes(s: &mut Session, bytes: &[u8]) -> Result<Value> {
+///
+/// Kept as the low-level primitive; the user-visible entry point is the `file.openCloud`
+/// command below, dispatched through `Session::execute` like every other project-lifecycle
+/// operation (journal, exec_depth accounting, command-failure logging, sync_persistence).
+fn open_project_bytes(s: &mut Session, bytes: &[u8]) -> Result<Value> {
     let loaded = filmcraft_format::decode(bytes).map_err(|e| EngineError::Other(e.to_string()))?;
     let (from, migrated) = (loaded.schema_version, loaded.migrated());
     crate::masks::discard_jobs(s);

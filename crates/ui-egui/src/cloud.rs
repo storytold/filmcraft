@@ -128,9 +128,16 @@ impl CloudApp for FilmcraftApp {
     }
 
     fn open_bytes(&mut self, _name: &str, bytes: Vec<u8>) -> Result<Option<u64>, String> {
-        // Decoded directly from memory, with no disk path: a cloud Open must not adopt a local
-        // temp path as the project's path, and must not add one to Recent Projects.
-        filmcraft_engine::commands::open_project_bytes(&mut self.session, &bytes).map_err(|e| e.to_string())?;
+        // Stage the decoded bytes on the host VFS (the same path "file.exportFcpxml" /
+        // "file.saveCopy" use below for the reverse direction) and open them through the
+        // registered "file.openCloud" command, so a cloud Open goes through "Session::execute"
+        // like every other project-lifecycle operation instead of mutating the session directly.
+        // "file.openCloud" never adopts the temp path as the project's path and never adds one
+        // to Recent Projects: both stay specific to a disk "file.open".
+        let stamp = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+        let path = filmcraft_engine::temp_dir().join(format!("filmcraft-cloud-open-{stamp}.fcproj")).to_string_lossy().to_string();
+        self.session.services.write_file(&path, &bytes).map_err(|e| format!("could not stage the shared project: {e}"))?;
+        self.session.execute("file.openCloud", serde_json::json!({"path": path})).map_err(|e| e.to_string())?;
         self.cloud_page = None;
         Ok(Some(1u64))
     }
@@ -357,6 +364,25 @@ mod tests {
     fn unavailable_without_a_connected_backend() {
         let app = FilmcraftApp::new(filmcraft_engine::Session::default());
         assert!(!available(&app));
+    }
+
+    /// A cloud Open goes through the registered `file.openCloud` command (see
+    /// `crates/engine/src/commands.rs`), not a direct call into the engine, so it gets the
+    /// journal, exec_depth accounting and sync_persistence every other project open gets. This
+    /// also pins the two guarantees the command exists to keep: no disk path is adopted and no
+    /// Recent Projects entry is added.
+    #[test]
+    fn open_bytes_installs_the_project_through_the_registered_command() {
+        let source = FilmcraftApp::new(filmcraft_engine::Session::default());
+        let bytes = filmcraft_engine::commands::project_bytes(&source.session);
+
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default());
+        app.cloud.connect(Noop);
+        let uid = CloudApp::open_bytes(&mut app, "shared.fcproj", bytes).unwrap();
+
+        assert_eq!(uid, Some(1));
+        assert!(app.session.path.is_none(), "a cloud open must not adopt the staging temp path");
+        assert!(app.session.prefs.general.recent_projects.is_empty(), "a cloud open must not add a Recent Projects entry");
     }
 
     /// An in-process mock [`CloudBackend`]: answers `Job::List` and `Job::Account` so the Open
