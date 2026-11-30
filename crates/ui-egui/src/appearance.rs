@@ -192,14 +192,17 @@ pub fn covers_language(ctx: &egui::Context, code: &str) -> bool {
 /// each name's suite theme and mode.
 pub const COLOR_THEMES: [(&str, &str, &str); 3] = [("dark", "darkest", "Darkest"), ("medium", "dark", "Dark"), ("light", "light", "Light")];
 
-/// The saved Color Theme name the control channel's `ui.set {theme}` names, in any case: a control
-/// name of [`COLOR_THEMES`] (`dark` the Darkest look, `medium`, also `grey` or `gray`, the Dark one,
-/// `light`) or a saved name (`darkest`); any other name is none.
-pub fn saved_theme_named(name: &str) -> Option<&'static str> {
+/// The saved Color Theme name a theme's given name stands for: a [`COLOR_THEMES`] command suffix
+/// (`dark`, `medium`, `light`, as the control channel's `ui.set {theme}` and `view.theme.<suffix>`
+/// name them), or one of production's other names for them (`darkest`, `grey`, `gray`), in any case.
+pub fn saved_theme_name(name: &str) -> Option<&'static str> {
     let name = name.to_ascii_lowercase();
-    let name = if matches!(name.as_str(), "grey" | "gray") { "medium" } else { name.as_str() };
-    let row = COLOR_THEMES.iter().find(|(control, _, _)| *control == name).or_else(|| COLOR_THEMES.iter().find(|(_, saved, _)| *saved == name));
-    row.map(|(_, saved, _)| *saved)
+    let suffix = match name.as_str() {
+        "darkest" => "dark",
+        "grey" | "gray" => "medium",
+        other => other,
+    };
+    COLOR_THEMES.iter().find(|(command, ..)| *command == suffix).map(|(_, saved, _)| *saved)
 }
 
 /// The suite theme and mode a saved Color Theme name of [`COLOR_THEMES`] stands for; any other
@@ -312,10 +315,10 @@ mod tests {
     /// Dark look), and a name it does not know is refused.
     #[test]
     fn control_theme_names_are_productions() {
-        assert_eq!(theme_for(saved_theme_named("dark").unwrap_or_default()), theme_for("darkest"));
-        assert_eq!(theme_for(saved_theme_named("Gray").unwrap_or_default()), theme_for("dark"));
+        assert_eq!(theme_for(saved_theme_name("dark").unwrap_or_default()), theme_for("darkest"));
+        assert_eq!(theme_for(saved_theme_name("Gray").unwrap_or_default()), theme_for("dark"));
         assert_ne!(theme_for("darkest"), theme_for("dark"), "the two dark looks differ");
-        assert_eq!(saved_theme_named("sepia"), None);
+        assert_eq!(saved_theme_name("sepia"), None);
     }
 
     /// A build without craft-fonts still leads every family with FilmCraft's own face.

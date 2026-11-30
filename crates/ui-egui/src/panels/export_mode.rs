@@ -185,9 +185,8 @@ pub(super) fn is_export_busy(app: &FilmcraftApp) -> bool {
 
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     use craft::behavior::ColumnWidth;
-    use craft::ui::contract::{Gap, Props as _, RowAlign, Show as _, ShowContainer as _};
-    use craft::ui::display::{Shade, Text};
-    use craft::ui::layout_components::{Grid, Row};
+    use craft::ui::contract::{Gap, Props as _, Show as _, ShowContainer as _};
+    use craft::ui::layout_components::Grid;
     use craft::ui::sections::Panel;
 
     let sequence = app.session.state.active_sequence;
@@ -203,9 +202,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             if sequence.is_some() {
                 settings_column(app, ui);
             } else {
-                Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
-                    Text::new(tl!("Open a sequence to export")).shade(Shade::Muted).show(ui);
-                });
+                super::empty_state(tl!("Open a sequence to export")).show(ui);
             }
         });
         Panel::new(tl!("Preview")).show(ui, |ui, _| {

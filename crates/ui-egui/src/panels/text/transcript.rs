@@ -3,12 +3,11 @@
 use craft::behavior::IconId;
 use craft::behavior::fit::FitKeep;
 use craft::keymap::CommandRef;
-use craft::theme::variant::Tone;
 use craft::ui::bars::{Bar, BarItem, BarItems, BarKind};
 use craft::ui::contract::{Bind, Lazy, Props as _, Scroll, Show as _, ShowContainer as _};
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::Stack;
-use craft::ui::notices::{Notice, NoticeAction, NoticeIcon, NoticeLayout};
+use craft::ui::notices::{NoticeAction, NoticeIcon};
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::Env as UiEnv;
 use craft::ui::style::{Span, TypeRole};
@@ -28,7 +27,7 @@ pub(crate) fn filmcraft_speech_available(app: &FilmcraftApp) -> bool {
 pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt("text-transcript"));
     if app.session.active_sequence().is_none() {
-        Text::new(tl!("Open a sequence to see its transcript")).shade(Shade::Faint).show(&mut child);
+        crate::panels::empty_state(tl!("Open a sequence to see its transcript")).show(&mut child);
         return;
     }
     let content = app.transcript_cache.content(&app.session);
@@ -39,10 +38,9 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
         } else {
             tl!("This build has no speech-to-text; import a transcript with transcript.set.")
         };
-        Notice::new(Tone::Neutral, note)
+        crate::panels::empty_state(note)
             .icon(NoticeIcon::Custom(IconSpec::svg(IconId::new("captions"))))
             .title(tl!("Transcribe sequence"))
-            .layout(NoticeLayout::Centred)
             .action(NoticeAction::command("transcript.generate").part("generate"))
             .automation_key("text.transcript")
             .show(&mut child);

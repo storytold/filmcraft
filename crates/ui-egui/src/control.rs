@@ -357,7 +357,9 @@ fn handle_ui_set(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Resu
         app.set_mode(mode);
     }
     if let Some(th) = s("theme") {
-        let saved = crate::appearance::saved_theme_named(th).ok_or("unknown theme (dark, medium, light)")?;
+        // The key names a Color Theme as its menu command does (`dark` is Darkest, `medium` is Dark), not by its
+        // saved name.
+        let saved = crate::appearance::saved_theme_name(th).ok_or_else(|| format!("unknown theme `{th}` (dark, medium, light)"))?;
         crate::panels::settings::set_theme(app, ctx, saved);
     }
     // the open Settings dialog: page and draft values (`{"page": id, "values": {key: value}}`)

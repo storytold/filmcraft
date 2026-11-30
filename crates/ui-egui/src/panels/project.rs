@@ -535,7 +535,11 @@ fn columns_of(app: &FilmcraftApp) -> Vec<ColumnSpec> {
     let name = saved.iter().find(|c| c.name == "Name");
     name.into_iter()
         .chain(saved.iter().filter(|c| c.name != "Name"))
-        .map(|c| ColumnSpec::new(column_key(&c.name), I18N.t(lang(), &c.name).to_string(), ColumnWidth::Fixed(c.width)).sortable().resizable())
+        .map(|c| {
+            let spec = ColumnSpec::new(column_key(&c.name), I18N.t(lang(), &c.name).to_string(), ColumnWidth::Fixed(c.width)).sortable().resizable();
+            // The bin's own name column key is `name`; its header keeps production's `<prefix>.list.header.Name`.
+            if column_key(&c.name) == NAME { spec.automation_part("Name") } else { spec }
+        })
         .collect()
 }
 

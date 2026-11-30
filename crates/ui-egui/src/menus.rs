@@ -1000,7 +1000,7 @@ fn route(
         return Ok(json!({"appearanceMode": app.session.prefs.appearance.appearance_mode}));
     }
     if let Some(th) = id.strip_prefix("view.theme.") {
-        let (_, saved, _) = crate::appearance::COLOR_THEMES.iter().find(|(name, ..)| *name == th).ok_or("unknown theme")?;
+        let saved = crate::appearance::saved_theme_name(th).ok_or("unknown theme")?;
         crate::panels::settings::set_theme(app, ctx, saved);
         return Ok(Value::Null);
     }

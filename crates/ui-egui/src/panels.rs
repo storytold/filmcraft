@@ -78,6 +78,16 @@ pub mod workspaces;
 use crate::FilmcraftApp;
 use crate::dock::PanelKind;
 
+/// A panel's empty state (no sequence, nothing selected): the framework's empty-state notice saying
+/// `message`, filling the room it is shown in, so it stands in the middle of the panel's body as
+/// production's did. The caller adds its actions and shows it.
+pub(crate) fn empty_state<'a>(message: impl Into<craft::ui::runtime::env::Label>) -> craft::ui::notices::Notice<'a> {
+    use craft::ui::contract::Props as _;
+    craft::ui::notices::Notice::new(craft::theme::variant::Tone::Neutral, message)
+        .layout(craft::ui::notices::NoticeLayout::Centred)
+        .sizing(craft::ui::contract::Sizing::Fill)
+}
+
 /// The texts and values of running jobs elsewhere (an export queue item, a row of the Progress
 /// panel) as last shown, by key: each changes at most every [`SteadyTexts::EVERY`] seconds.
 #[derive(Default)]
@@ -181,7 +191,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, p: PanelKind, rect: egui:
         other => {
             let text = tlf!("{panel} — coming in a later milestone", panel = crate::i18n::I18N.t(crate::i18n::lang(), other.title()));
             use craft::ui::contract::Show as _;
-            craft::ui::display::Text::new(text).shade(craft::ui::display::Shade::Faint).show(ui);
+            empty_state(text).show(ui);
         }
     }
 }

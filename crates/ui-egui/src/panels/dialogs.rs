@@ -56,7 +56,8 @@ pub(crate) fn open_audio_gain(app: &mut FilmcraftApp, ctx: &egui::Context) -> Re
         ];
         let mut rows = vec![
             Param::new("mode", "", ParamKind::radio(options.iter().map(|(id, label)| ((*id).into(), (*label).into())).collect(), Some("adjust".into())))
-                .stacked_options(),
+                .stacked_options()
+                .options_keyed_by_dialog(),
         ];
         for (id, _) in options {
             rows.push(

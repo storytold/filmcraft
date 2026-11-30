@@ -338,9 +338,13 @@ impl FilmcraftApp {
         let specs = std::mem::replace(&mut self.dock_specs, Tracked::new(FilmSpecs::default()));
         // FilmCraft's window is all groups: drops on all four window edges, Ctrl/Cmd-drag undocks,
         // a release over no target cancels, and a floating window's title bar only moves it. The
-        // groups' tabs are FilmCraft's: labels on the panel surface, the shown one underlined.
+        // groups' tabs are FilmCraft's: labels on the panel surface, the shown one underlined, and
+        // the panel menu button is production's ≡. The focused panel's group is outlined, as
+        // production framed it.
         let config = DockConfig::default()
             .tab_look(PanelTabLook::Underline)
+            .panel_menu_icon(craft::behavior::IconId::new("menu"))
+            .current_outline(true)
             .side_edge_zones(true)
             .new_dock_zones(false)
             .maximize_item(true)
@@ -351,8 +355,9 @@ impl FilmcraftApp {
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body).id_salt("filmcraft-dock-area"));
         child.set_clip_rect(body.intersect(ui.clip_rect()));
         let focus = self.dock_focus_pass;
+        let focused = self.ui.focused;
         let mut panels = FilmPanels { app: self, open, active, seq_events: Vec::new() };
-        let mut area = DockArea::new(DOCK_KEY, Bind::given(workspace), &specs, &mut panels, config);
+        let mut area = DockArea::new(DOCK_KEY, Bind::given(workspace), &specs, &mut panels, config).current_panel(focused);
         if let Some(panel) = maximized {
             area = area.maximized(panel);
         }
@@ -559,6 +564,16 @@ impl DockPanels<PanelKind> for FilmPanels<'_> {
             return Some("mixer.menu".into());
         }
         Some(format!("panel.menu.{}", panel.id()).into())
+    }
+
+    /// Production keyed the Project and Media Browser panels' own menu rows `project.menu.<row>` and
+    /// `mediaBrowser.menu.<row>`, apart from the button (L-18); the other panels' rows stay under the button's key.
+    fn menu_rows_key(&self, panel: &PanelKind) -> Option<Arc<str>> {
+        match panel {
+            PanelKind::Project => Some("project.menu".into()),
+            PanelKind::MediaBrowser => Some("mediaBrowser.menu".into()),
+            _ => self.menu_key(panel),
+        }
     }
 
     /// `panel.<id>`: the group showing the panel, what `ui.screenshot {panel}` and scripts find it by.
