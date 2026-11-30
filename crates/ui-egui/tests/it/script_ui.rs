@@ -711,6 +711,44 @@ fn live_candle_clicks_time_the_selected_take_without_interrupting_source() {
 }
 
 #[test]
+fn selecting_another_candle_keeps_space_on_the_running_take() {
+    let mut d = Driver::new();
+    d.arrange_script_panels();
+    let source = d.harness.state().session.project.items.values().find(|it| it.as_media().is_some_and(|m| m.info.video.is_some())).unwrap().id.0;
+    let item = d.exec("script.importText", json!({"name":"Readings","text":"One\nTwo\nThree"}))["item"].as_u64().unwrap();
+    let doc = d.exec("script.inspect", json!({"item":item}));
+    let lines: Vec<_> = doc["document"]["lines"].as_array().unwrap().iter().map(|l| l["id"].as_u64().unwrap()).collect();
+    let first = d.exec("script.addTake", json!({"item":item,"source":source,"startLine":lines[0],"endLine":lines[2]}))["take"].as_u64().unwrap();
+    let second = d.exec("script.addTake", json!({"item":item,"source":source,"startLine":lines[0],"endLine":lines[2]}))["take"].as_u64().unwrap();
+    let marks_of = |d: &mut Driver, take: u64| {
+        let doc = d.exec("script.inspect", json!({"item":item}));
+        let slates = doc["document"]["slates"].as_array().unwrap();
+        slates.iter().flat_map(|slate| slate["takes"].as_array().unwrap()).find(|t| t["id"] == take).unwrap()["marks"].clone()
+    };
+    d.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":item}}));
+    d.ok("ui.click", json!({"id":format!("script.take.{first}.line.{}", lines[0])}));
+    d.ok("ui.click", json!({"id":"script.recordMarks"}));
+    d.frames(2);
+    assert!(d.harness.state().source_playback.clock.playing);
+    d.ok("ui.click", json!({"id":format!("script.take.{second}.line.{}", lines[1])}));
+    d.frames(2);
+    let marks = marks_of(&mut d, second);
+    assert!(marks.as_array().is_none_or(Vec::is_empty), "a candle outside the pass must not be marked");
+    let toggled = |d: &mut Driver| d.harness.get_by_label("Record script marks").accesskit_node().toggled();
+    assert_eq!(toggled(&mut d), Some(egui::accesskit::Toggled::False), "Record offers to start the newly selected take");
+    d.ok("ui.key", json!({"key":"Space"}));
+    assert!(!d.harness.state().source_playback.clock.playing, "Space must stop the running Source pass");
+    assert!(!d.harness.state().playback.playing, "Program must stay stopped");
+    // Record on the newly selected candle starts a pass for that take.
+    d.ok("ui.click", json!({"id":"script.recordMarks"}));
+    d.frames(2);
+    assert_eq!(toggled(&mut d), Some(egui::accesskit::Toggled::True));
+    d.ok("ui.click", json!({"id":format!("script.take.{second}.line.{}", lines[1])}));
+    let marks = marks_of(&mut d, second);
+    assert_eq!(marks.as_array().map(Vec::len), Some(1));
+}
+
+#[test]
 fn candle_range_color_offscreen_and_selected_mark_retime() {
     let mut driver = Driver::new();
     let source = driver.harness.state_mut().session.project.items.values().find(|item| matches!(item.kind, ItemKind::Media(_))).unwrap().id.0;

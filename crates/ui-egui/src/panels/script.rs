@@ -213,7 +213,7 @@ pub(crate) fn add_mark_at_selection(app: &mut FilmcraftApp) -> Result<Value, Str
         return Err("select a line within the candle".into());
     }
     let source = take.source.ok_or("reattach this candle's source first")?;
-    let recording = active_screening(app).is_some_and(|pass| pass.recording);
+    let recording = active_screening(app).is_some_and(|pass| pass.records(take.id.0));
     let selected_mark = if recording {
         take.marks.iter().find(|mark| mark.line == line.id).map(|mark| mark.id.0)
     } else {

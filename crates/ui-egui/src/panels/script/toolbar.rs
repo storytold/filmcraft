@@ -523,7 +523,8 @@ fn transport_buttons(app: &mut FilmcraftApp, ui: &mut egui::Ui, doc: Option<&Scr
     let take = doc.and_then(|doc| take_by_id(doc, app.ui.script.selected_take));
     let enabled = take.is_some_and(|take| !super::recovery::needs_rebind(app, take));
     let hint = if take.is_some() { tl!("Reconnect the candle’s source first.") } else { tl!("Select a candle first.") };
-    let active = app.ui.script.screening;
+    // A pass for another candle keeps running; these buttons start the selected take.
+    let active = app.ui.script.screening.filter(|pass| take.is_some_and(|take| take.id.0 == pass.take()));
     group(ui, 2.0 * BUTTON, |ui| {
         for (record, id, name, tooltip) in [
             (false, "script.playTake", tl!("Play take"), tl!("Play the selected take in Source.")),

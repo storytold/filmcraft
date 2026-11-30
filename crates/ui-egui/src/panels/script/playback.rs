@@ -12,6 +12,10 @@ pub(crate) struct Screening {
 }
 
 impl Screening {
+    pub(super) fn take(self) -> u64 {
+        self.take
+    }
+
     pub(super) fn records(self, take: u64) -> bool {
         self.recording && self.take == take
     }
@@ -24,11 +28,18 @@ pub(crate) fn active_screening(app: &FilmcraftApp) -> Option<Screening> {
     if !playback.clock.playing || playback.run_id != pass.run || monitor.session.state.source_item != Some(pass.source) {
         return None;
     }
-    let take = take_by_id(document(app)?, app.ui.script.selected_take)?;
-    (take.id.0 == pass.take && take.source == Some(pass.source)).then_some(pass)
+    // The pass owns the transport until it stops, even after another candle is selected.
+    let take = take_by_id(document(app)?, Some(pass.take))?;
+    (take.source == Some(pass.source)).then_some(pass)
 }
 
 pub(crate) fn toggle_screening(app: &mut FilmcraftApp, ctx: &egui::Context, recording: bool) -> Result<Value, String> {
+    let selected = app.ui.script.selected_take;
+    if active_screening(app).is_some_and(|pass| selected != Some(pass.take)) {
+        // Play or Record on a different candle hands the pass over to that take.
+        invoke_command(app, ctx, "source.playback.stop", json!({}))?;
+        app.ui.script.screening = None;
+    }
     if let Some(pass) = active_screening(app) {
         if pass.recording == recording {
             invoke_command(app, ctx, "source.playback.stop", json!({}))?;
