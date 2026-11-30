@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use craft::behavior::{DisplayOrder, IconId, ItemSource, SelectionChange};
 use craft::menu::MenuBarUi;
 use craft::ui::buttons::{Button, IconButton};
-use craft::ui::contract::{BodyCx, CollectionEvent, Props as _, Show as _, ShowCollection as _, Sizing, clicked};
+use craft::ui::contract::{BodyCx, CollectionEvent, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing, clicked};
 use craft::ui::patterns::dock::{SwitcherActions, SwitcherKind, WorkspaceSwitcher};
 use craft::ui::runtime::commands::CommandRef;
 use craft::ui::shell::{Title, TitleBar};
@@ -130,7 +130,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
             };
             let tip = format!("{}: {mode}", tl!("Appearance Mode"));
             let appearance = IconButton::new(IconId::new(icon)).label(tip.clone()).tooltip(tip).automation_key("header.appearance").show(ui);
-            appearance.context_menu(|ui| crate::panels::settings::appearance_context_menu(app, ui));
+            let _ = craft::ui::menu::Menu::context(tl!("Appearance Mode"), &appearance)
+                .show(ui, |ui, _| crate::panels::settings::appearance_context_menu(app, ui));
             if clicked(&appearance) {
                 crate::panels::settings::cycle_appearance(app, &ctx);
             }

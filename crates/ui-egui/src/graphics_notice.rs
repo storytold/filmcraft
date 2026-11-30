@@ -85,6 +85,15 @@ pub(crate) fn ends(app: &mut FilmcraftApp, ctx: &egui::Context, ends: &[NoticeEn
     }
 }
 
+/// Puts `next` in place of the notice; the card of the notice it replaces goes with it, so the
+/// window never shows two.
+pub(crate) fn replace(app: &mut FilmcraftApp, ctx: &egui::Context, next: Option<GraphicsNotice>) {
+    if let Some(id) = app.graphics_notice.as_ref().and_then(|notice| notice.posted) {
+        craft::ui::runtime::toast::dismiss(ctx, id);
+    }
+    app.graphics_notice = next;
+}
+
 /// Posts the notice once, while it is neither posted nor closed. The card stays until it is
 /// closed; [`ends`] acts on how it ended.
 pub(crate) fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
