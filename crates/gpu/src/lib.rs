@@ -348,6 +348,15 @@ fn fs_export(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 }
 ";
 
+/// Whether the transition pass draws this Transition step: an effect it has a shader for, with
+/// the parameters the planner accepts ([`filmcraft_render::plan::gpu_transition`]). The simple
+/// dissolves are planned as layers, never as a Transition step, so the pass has no shader for
+/// them; a caller-supplied step of one goes to the CPU.
+fn transition_pass_draws(effect: &filmcraft_project::EffectInstance, progress: f32, scale: f32, has_fx: bool) -> bool {
+    !matches!(effect.effect.as_str(), "cross_dissolve" | "dip_to_black" | "dip_to_white")
+        && filmcraft_render::plan::gpu_transition(effect, progress, scale, has_fx)
+}
+
 impl GpuCompositor {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -1107,7 +1116,7 @@ impl GpuCompositor {
         };
         if steps
             .iter()
-            .any(|s| matches!(s, PlanStep::Transition { effect, .. } if effect.effect != "push" && effect.effect != "lens_blur" && effect.effect != "blur_dissolve" && effect.effect != "flare" && effect.effect != "zoom_blur" && effect.effect != "directional_blur_transition" && effect.effect != "cross_zoom" && effect.effect != "glow" && effect.effect != "whip" && effect.effect != "radial_blur" && effect.effect != "earthquake"))
+            .any(|s| matches!(s, PlanStep::Transition { effect, progress, scale, .. } if !transition_pass_draws(effect, *progress, *scale, self.fx.is_some())))
         {
             self.cpu_transitions += 1;
             return cpu(self);

@@ -593,8 +593,9 @@ mod tests {
         let mut p = Project::new("x");
         let mut m = SourceMap::default();
         let mut clips = Vec::new();
-        for (i, color) in [[0.9, 0.2, 0.1, 1.0], [0.1, 0.4, 0.95, 1.0]].into_iter().enumerate() {
-            let g = GeneratorSource::new(Generator::ColorMatte { color }, 320, 180, rate, Tick(4 * TICKS_PER_SECOND));
+        for (i, scene) in [filmcraft_media::DemoScene::OceanSunset, filmcraft_media::DemoScene::Forest].into_iter().enumerate() {
+            // textured sources: a wrong radius, offset or sampling coordinate shows up in the parity check
+            let g = GeneratorSource::new(Generator::Demo(scene), 320, 180, rate, Tick(4 * TICKS_PER_SECOND));
             let info = g.info().clone();
             let media = MediaClip {
                 media: MediaRef::Generator(g.generator.clone()),
@@ -658,8 +659,9 @@ mod tests {
         let mut p = Project::new("x");
         let mut m = SourceMap::default();
         let mut clips = Vec::new();
-        for (i, color) in [[0.9, 0.2, 0.1, 1.0], [0.1, 0.4, 0.95, 1.0]].into_iter().enumerate() {
-            let g = GeneratorSource::new(Generator::ColorMatte { color }, 320, 180, rate, Tick(4 * TICKS_PER_SECOND));
+        for (i, scene) in [filmcraft_media::DemoScene::OceanSunset, filmcraft_media::DemoScene::Forest].into_iter().enumerate() {
+            // textured sources: a wrong radius, offset or sampling coordinate shows up in the parity check
+            let g = GeneratorSource::new(Generator::Demo(scene), 320, 180, rate, Tick(4 * TICKS_PER_SECOND));
             let info = g.info().clone();
             let media = MediaClip {
                 media: MediaRef::Generator(g.generator.clone()),
@@ -736,8 +738,9 @@ mod tests {
         let mut p = Project::new("x");
         let mut m = SourceMap::default();
         let mut clips = Vec::new();
-        for (i, color) in [[0.9, 0.2, 0.1, 1.0], [0.1, 0.4, 0.95, 1.0]].into_iter().enumerate() {
-            let g = GeneratorSource::new(Generator::ColorMatte { color }, 320, 180, rate, Tick(4 * TICKS_PER_SECOND));
+        for (i, scene) in [filmcraft_media::DemoScene::OceanSunset, filmcraft_media::DemoScene::Forest].into_iter().enumerate() {
+            // textured sources: a wrong radius, offset or sampling coordinate shows up in the parity check
+            let g = GeneratorSource::new(Generator::Demo(scene), 320, 180, rate, Tick(4 * TICKS_PER_SECOND));
             let info = g.info().clone();
             let media = MediaClip {
                 media: MediaRef::Generator(g.generator.clone()),
@@ -800,8 +803,9 @@ mod tests {
         let mut p = Project::new("x");
         let mut m = SourceMap::default();
         let mut clips = Vec::new();
-        for (i, color) in [[0.9, 0.2, 0.1, 1.0], [0.1, 0.4, 0.95, 1.0]].into_iter().enumerate() {
-            let g = GeneratorSource::new(Generator::ColorMatte { color }, 320, 180, rate, Tick(4 * TICKS_PER_SECOND));
+        for (i, scene) in [filmcraft_media::DemoScene::OceanSunset, filmcraft_media::DemoScene::Forest].into_iter().enumerate() {
+            // textured sources: a wrong radius, offset or sampling coordinate shows up in the parity check
+            let g = GeneratorSource::new(Generator::Demo(scene), 320, 180, rate, Tick(4 * TICKS_PER_SECOND));
             let info = g.info().clone();
             let media = MediaClip {
                 media: MediaRef::Generator(g.generator.clone()),
@@ -864,8 +868,9 @@ mod tests {
         let mut p = Project::new("x");
         let mut m = SourceMap::default();
         let mut clips = Vec::new();
-        for (i, color) in [[0.9, 0.2, 0.1, 1.0], [0.1, 0.4, 0.95, 1.0]].into_iter().enumerate() {
-            let g = GeneratorSource::new(Generator::ColorMatte { color }, 320, 180, rate, Tick(4 * TICKS_PER_SECOND));
+        for (i, scene) in [filmcraft_media::DemoScene::OceanSunset, filmcraft_media::DemoScene::Forest].into_iter().enumerate() {
+            // textured sources: a wrong radius, offset or sampling coordinate shows up in the parity check
+            let g = GeneratorSource::new(Generator::Demo(scene), 320, 180, rate, Tick(4 * TICKS_PER_SECOND));
             let info = g.info().clone();
             let media = MediaClip {
                 media: MediaRef::Generator(g.generator.clone()),
@@ -928,8 +933,9 @@ mod tests {
         let mut p = Project::new("x");
         let mut m = SourceMap::default();
         let mut clips = Vec::new();
-        for (i, color) in [[0.9, 0.2, 0.1, 1.0], [0.1, 0.4, 0.95, 1.0]].into_iter().enumerate() {
-            let g = GeneratorSource::new(Generator::ColorMatte { color }, 320, 180, rate, Tick(4 * TICKS_PER_SECOND));
+        for (i, scene) in [filmcraft_media::DemoScene::OceanSunset, filmcraft_media::DemoScene::Forest].into_iter().enumerate() {
+            // textured sources: a wrong radius, offset or sampling coordinate shows up in the parity check
+            let g = GeneratorSource::new(Generator::Demo(scene), 320, 180, rate, Tick(4 * TICKS_PER_SECOND));
             let info = g.info().clone();
             let media = MediaClip {
                 media: MediaRef::Generator(g.generator.clone()),
@@ -993,8 +999,9 @@ mod tests {
         let mut p = Project::new("x");
         let mut m = SourceMap::default();
         let mut clips = Vec::new();
-        for (i, color) in [[0.9, 0.2, 0.1, 1.0], [0.1, 0.4, 0.95, 1.0]].into_iter().enumerate() {
-            let g = GeneratorSource::new(Generator::ColorMatte { color }, 320, 180, rate, Tick(4 * TICKS_PER_SECOND));
+        for (i, scene) in [filmcraft_media::DemoScene::OceanSunset, filmcraft_media::DemoScene::Forest].into_iter().enumerate() {
+            // textured sources: a wrong radius, offset or sampling coordinate shows up in the parity check
+            let g = GeneratorSource::new(Generator::Demo(scene), 320, 180, rate, Tick(4 * TICKS_PER_SECOND));
             let info = g.info().clone();
             let media = MediaClip {
                 media: MediaRef::Generator(g.generator.clone()),
@@ -1123,8 +1130,9 @@ mod tests {
         let mut p = Project::new("x");
         let mut m = SourceMap::default();
         let mut clips = Vec::new();
-        for (i, color) in [[0.9, 0.2, 0.1, 1.0], [0.1, 0.4, 0.95, 1.0]].into_iter().enumerate() {
-            let g = GeneratorSource::new(Generator::ColorMatte { color }, 320, 180, rate, Tick(4 * TICKS_PER_SECOND));
+        for (i, scene) in [filmcraft_media::DemoScene::OceanSunset, filmcraft_media::DemoScene::Forest].into_iter().enumerate() {
+            // textured sources: a wrong radius, offset or sampling coordinate shows up in the parity check
+            let g = GeneratorSource::new(Generator::Demo(scene), 320, 180, rate, Tick(4 * TICKS_PER_SECOND));
             let info = g.info().clone();
             let media = MediaClip {
                 media: MediaRef::Generator(g.generator.clone()),
@@ -1187,8 +1195,9 @@ mod tests {
         let mut p = Project::new("x");
         let mut m = SourceMap::default();
         let mut clips = Vec::new();
-        for (i, color) in [[0.9, 0.2, 0.1, 1.0], [0.1, 0.4, 0.95, 1.0]].into_iter().enumerate() {
-            let g = GeneratorSource::new(Generator::ColorMatte { color }, 320, 180, rate, Tick(4 * TICKS_PER_SECOND));
+        for (i, scene) in [filmcraft_media::DemoScene::OceanSunset, filmcraft_media::DemoScene::Forest].into_iter().enumerate() {
+            // textured sources: a wrong radius, offset or sampling coordinate shows up in the parity check
+            let g = GeneratorSource::new(Generator::Demo(scene), 320, 180, rate, Tick(4 * TICKS_PER_SECOND));
             let info = g.info().clone();
             let media = MediaClip {
                 media: MediaRef::Generator(g.generator.clone()),
@@ -1251,8 +1260,9 @@ mod tests {
         let mut p = Project::new("x");
         let mut m = SourceMap::default();
         let mut clips = Vec::new();
-        for (i, color) in [[0.9, 0.2, 0.1, 1.0], [0.1, 0.4, 0.95, 1.0]].into_iter().enumerate() {
-            let g = GeneratorSource::new(Generator::ColorMatte { color }, 320, 180, rate, Tick(4 * TICKS_PER_SECOND));
+        for (i, scene) in [filmcraft_media::DemoScene::OceanSunset, filmcraft_media::DemoScene::Forest].into_iter().enumerate() {
+            // textured sources: a wrong radius, offset or sampling coordinate shows up in the parity check
+            let g = GeneratorSource::new(Generator::Demo(scene), 320, 180, rate, Tick(4 * TICKS_PER_SECOND));
             let info = g.info().clone();
             let media = MediaClip {
                 media: MediaRef::Generator(g.generator.clone()),

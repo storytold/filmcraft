@@ -4,6 +4,23 @@ use filmcraft_media::{DemoScene, Generator, MediaSource};
 use filmcraft_project::{Label, MediaClip, MediaRef, SequenceSettings, TrackKind};
 use filmcraft_time::{FrameRate, TICKS_PER_SECOND, TimeRange};
 
+/// The largest per-channel difference of two pixel buffers: infinite when their lengths differ or
+/// any difference is not finite (`f32::max` would skip a NaN), so a tolerance check fails on it.
+fn max_px_diff(a: &[f32], b: &[f32]) -> f32 {
+    if a.len() != b.len() {
+        return f32::INFINITY;
+    }
+    let mut max = 0.0f32;
+    for (x, y) in a.iter().zip(b) {
+        let d = (x - y).abs();
+        if !d.is_finite() {
+            return f32::INFINITY;
+        }
+        max = max.max(d);
+    }
+    max
+}
+
 fn setup() -> (Project, ItemId, ItemId, ItemId, SourceMap) {
     let mut p = Project::new("r");
     let mut map = SourceMap::default();
@@ -291,7 +308,7 @@ fn cross_zoom_plan_matches_reference_at_progress_fractions() {
         let got = plan::execute_cpu(&plan);
         let reference = render_sequence(&p, seq, t, opts, &map);
         assert_eq!((got.w, got.h), (reference.w, reference.h), "progress {progress}");
-        let max = got.px.iter().zip(&reference.px).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        let max = max_px_diff(&got.px, &reference.px);
         assert!(max < 1e-5, "progress {progress}: max diff {max}");
     }
 }
@@ -324,7 +341,7 @@ fn lens_blur_plan_matches_reference_at_progress_fractions() {
         let got = plan::execute_cpu(&plan);
         let reference = render_sequence(&p, seq, t, opts, &map);
         assert_eq!((got.w, got.h), (reference.w, reference.h), "progress {progress}");
-        let max = got.px.iter().zip(&reference.px).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        let max = max_px_diff(&got.px, &reference.px);
         assert!(max < 1e-5, "progress {progress}: max diff {max}");
     }
 }
@@ -357,7 +374,7 @@ fn directional_blur_plan_matches_reference_at_progress_fractions() {
         let got = plan::execute_cpu(&plan);
         let reference = render_sequence(&p, seq, t, opts, &map);
         assert_eq!((got.w, got.h), (reference.w, reference.h), "progress {progress}");
-        let max = got.px.iter().zip(&reference.px).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        let max = max_px_diff(&got.px, &reference.px);
         assert!(max < 1e-5, "progress {progress}: max diff {max}");
     }
 }
@@ -393,7 +410,7 @@ fn blur_dissolve_plan_matches_reference_at_progress_fractions() {
         let got = plan::execute_cpu(&plan);
         let reference = render_sequence(&p, seq, t, opts, &map);
         assert_eq!((got.w, got.h), (reference.w, reference.h), "progress {progress}");
-        let max = got.px.iter().zip(&reference.px).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        let max = max_px_diff(&got.px, &reference.px);
         assert!(max < 1e-5, "progress {progress}: max diff {max}");
     }
 }
@@ -424,6 +441,34 @@ fn blur_dissolve_with_a_real_blur_stays_on_the_cpu_without_an_effect_stage() {
     assert!(plan::is_cpu_frame(&p, seq, t, opts, plan::DeviceCaps::NONE), "no effect stage: blur_dissolve stays a CPU frame");
     let plan = plan::plan_frame(&p, seq, t, opts, plan::DeviceCaps::NONE, &SourceMap::default());
     assert!(matches!(plan, plan::FramePlan::Image(_)), "expected a CPU image without an effect stage");
+}
+
+/// At the first frame of a Blur Dissolve only one side is blended and its sigma is 0 (or the
+/// other side is not blended at all), so no blur runs: a device without the effect stage still
+/// plans it on the GPU, forward and reversed. The midpoint stays a CPU frame there.
+#[test]
+fn blur_dissolve_without_an_active_blur_plans_on_the_gpu_without_an_effect_stage() {
+    for reverse in [false, true] {
+        let (mut p, red, ocean, seq, _map) = setup();
+        place(&mut p, seq, 0, ocean, 0, 48);
+        let a = place(&mut p, seq, 1, red, 0, 24);
+        let b = place(&mut p, seq, 1, ocean, 24, 24);
+        let rate = FrameRate::FPS_24;
+        let effect = filmcraft_project::find_effect("blur_dissolve").unwrap().instance();
+        p.sequence_mut(seq).unwrap().video_tracks[1].transitions.push(filmcraft_project::Transition {
+            id: filmcraft_project::TransitionId(996),
+            effect,
+            start: rate.tick_of(18),
+            duration: rate.tick_of(12),
+            from: Some(a),
+            to: Some(b),
+            align: Default::default(),
+            reverse,
+        });
+        let opts = RenderOptions::default();
+        assert!(!plan::is_cpu_frame(&p, seq, rate.tick_of(18), opts, plan::DeviceCaps::NONE), "reverse={reverse}: no blur at the first frame");
+        assert!(plan::is_cpu_frame(&p, seq, rate.tick_of(24), opts, plan::DeviceCaps::NONE), "reverse={reverse}: the midpoint blurs");
+    }
 }
 
 #[test]
@@ -481,7 +526,7 @@ fn flare_plan_matches_reference_at_progress_fractions() {
         let got = plan::execute_cpu(&plan);
         let reference = render_sequence(&p, seq, t, opts, &map);
         assert_eq!((got.w, got.h), (reference.w, reference.h), "progress {progress}");
-        let max = got.px.iter().zip(&reference.px).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        let max = max_px_diff(&got.px, &reference.px);
         assert!(max < 1e-5, "progress {progress}: max diff {max}");
     }
 }
@@ -542,7 +587,7 @@ fn zoom_blur_plan_matches_reference_at_progress_fractions() {
         let got = plan::execute_cpu(&plan);
         let reference = render_sequence(&p, seq, t, opts, &map);
         assert_eq!((got.w, got.h), (reference.w, reference.h), "progress {progress}");
-        let max = got.px.iter().zip(&reference.px).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        let max = max_px_diff(&got.px, &reference.px);
         assert!(max < 1e-5, "progress {progress}: max diff {max}");
     }
 }
@@ -578,7 +623,7 @@ fn glow_plan_matches_reference_at_progress_fractions() {
         let got = plan::execute_cpu(&plan);
         let reference = render_sequence(&p, seq, t, opts, &map);
         assert_eq!((got.w, got.h), (reference.w, reference.h), "progress {progress}");
-        let max = got.px.iter().zip(&reference.px).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        let max = max_px_diff(&got.px, &reference.px);
         assert!(max < 1e-5, "progress {progress}: max diff {max}");
     }
 }
@@ -635,7 +680,7 @@ fn whip_plan_matches_reference_at_progress_fractions() {
         let got = plan::execute_cpu(&plan);
         let reference = render_sequence(&p, seq, t, opts, &map);
         assert_eq!((got.w, got.h), (reference.w, reference.h), "progress {progress}");
-        let max = got.px.iter().zip(&reference.px).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        let max = max_px_diff(&got.px, &reference.px);
         assert!(max < 1e-5, "progress {progress}: max diff {max}");
     }
 }
@@ -667,7 +712,7 @@ fn whip_plan_matches_reference_reversed() {
         assert!(matches!(plan, plan::FramePlan::Composite { .. }), "progress {progress}: expected a GPU composite, got a CPU image");
         let got = plan::execute_cpu(&plan);
         let reference = render_sequence(&p, seq, t, opts, &map);
-        let max = got.px.iter().zip(&reference.px).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        let max = max_px_diff(&got.px, &reference.px);
         assert!(max < 1e-5, "progress {progress}: max diff {max}");
     }
 }
@@ -829,10 +874,7 @@ fn whip_shader_mirror_matches_cpu_at_several_progress() {
             let blur_frac = 0.8;
             let mine = whip_shader_mirror(&a, &b, direction, blur_frac, p);
             assert_eq!((cpu.w, cpu.h), (mine.w, mine.h), "progress {p} choice {choice}");
-            let mut max = 0.0f32;
-            for k in 0..cpu.px.len() {
-                max = max.max((cpu.px[k] - mine.px[k]).abs());
-            }
+            let max = max_px_diff(&cpu.px, &mine.px);
             assert!(max < 1e-4, "progress {p} choice {choice}: max diff {max}");
         }
     }
@@ -866,7 +908,7 @@ fn radial_blur_plan_matches_reference_at_progress_fractions() {
         let got = plan::execute_cpu(&plan);
         let reference = render_sequence(&p, seq, t, opts, &map);
         assert_eq!((got.w, got.h), (reference.w, reference.h), "progress {progress}");
-        let max = got.px.iter().zip(&reference.px).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        let max = max_px_diff(&got.px, &reference.px);
         assert!(max < 1e-5, "progress {progress}: max diff {max}");
     }
 }
@@ -923,7 +965,7 @@ fn earthquake_plan_matches_reference_at_progress_fractions() {
         let got = plan::execute_cpu(&plan);
         let reference = render_sequence(&p, seq, t, opts, &map);
         assert_eq!((got.w, got.h), (reference.w, reference.h), "progress {progress}");
-        let max = got.px.iter().zip(&reference.px).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        let max = max_px_diff(&got.px, &reference.px);
         assert!(max < 1e-5, "progress {progress}: max diff {max}");
     }
 }
