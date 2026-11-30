@@ -199,6 +199,24 @@ fn catching_up_keeps_back_late_pictures_but_not_one_another_request_waits_for() 
 }
 
 #[test]
+fn catching_up_decodes_a_late_non_reference_picture_another_request_waits_for() {
+    let s = samples(300, 250, 2, false);
+    let c = GopCache::new(None);
+    // as above, but the waiting request wants 41, a non-reference picture catching up skips unread
+    c.shared.wanted.lock().unwrap().push((41_000, None));
+    assert_eq!(index_of(&c.frame_late(&s, 160_000, Some(160_000), Some(128_000)).expect("frame")), 160);
+    {
+        let st = c.shared.state.lock().unwrap();
+        let below: Vec<i64> = st.frames.keys().copied().filter(|&p| p < 160_000).collect();
+        assert_eq!(below, vec![41_000], "the waited-for picture is decoded and cached; the other late ones are not");
+    }
+    c.shared.wanted.lock().unwrap().clear();
+    let resets = s.resets.load(Ordering::Relaxed);
+    assert_eq!(index_of(&c.frame(&s, 41_000).expect("frame")), 41);
+    assert_eq!(s.resets.load(Ordering::Relaxed), resets, "served from the cache, without restarting the decoder");
+}
+
+#[test]
 fn a_run_keeps_back_the_gap_of_another_playback_request_waiting() {
     let s = samples(300, 250, 2, false);
     let c = GopCache::new(None);

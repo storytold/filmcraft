@@ -985,6 +985,13 @@ impl GopCache {
         }
     }
 
+    /// Whether a request of this cache is waiting for the picture presented at `pts`
+    /// ([`Shared::wanted`]). Read when it is asked: requests register before taking the state's
+    /// lock, so one that arrives during a decode run is seen too.
+    fn waited_for(&self, pts: i64) -> bool {
+        self.shared.wanted.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|&(want, _)| want == pts)
+    }
+
     /// Advance `out_max` over the pictures the decoder kept back ([`VideoDecoder::take_hidden`]):
     /// they were output as far as the decoder's position is concerned.
     fn note_hidden(st: &mut State) {
@@ -1057,7 +1064,8 @@ impl GopCache {
             }
             let k = st.next;
             let data = s.read(k)?;
-            if k != i && s.pts(k) < late && st.decoder.as_ref().is_some_and(|d| d.is_disposable(&data)) {
+            // a late non-reference picture is skipped unread, unless a request of this cache waits for it
+            if k != i && s.pts(k) < late && st.decoder.as_ref().is_some_and(|d| d.is_disposable(&data)) && !self.waited_for(s.pts(k)) {
                 st.next += 1;
                 SKIPPED.fetch_add(1, Ordering::Relaxed);
                 continue;
