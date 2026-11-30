@@ -101,9 +101,6 @@ fn marker_navigation_rejects_invalid_drafts_without_moving_or_mutating() {
     let time = marker_draft_text(&mut d, "time");
     for (field, invalid, reset) in [("time", "invalid".to_owned(), time), ("author", "x".repeat(1025), String::new())] {
         d.set_text(&format!("markerProperties.{field}"), &invalid);
-        let shown = keyed(&mut d, &format!("markerProperties.{field}"));
-        let start = marker_draft(&d).start;
-        eprintln!("DIAG marker_navigation_rejects_invalid_drafts_without_moving_or_mutating: {field} before Next {shown}, draft start {start:?}");
         d.click("markerProperties.next");
         let draft = d.app().ui.marker_properties.as_ref().unwrap();
         assert_eq!(draft.marker, first);
