@@ -53,7 +53,6 @@ pub mod dock;
 mod dock_ui;
 mod drag;
 pub mod exit_hook;
-mod legacy_dropdown;
 /// Thumbnail textures kept before the least recently used are freed (each is up to 320 px wide).
 const MAX_THUMB_TEXTURES: usize = 512;
 

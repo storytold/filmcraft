@@ -491,7 +491,7 @@ fn route(
         return crate::panels::script::shuttle_thumbnail(app, ctx, if id == "script.thumbnailBack" { -1 } else { 1 });
     }
     if app.ui.focused == PanelKind::Script && id == "edit.undo" && crate::panels::script::has_text_paste_undo(app) {
-        return crate::panels::script::undo_text_paste(app, ctx);
+        return crate::panels::script::undo_text_paste(app);
     }
     if app.ui.focused == PanelKind::Script
         && params.as_object().is_none_or(|map| map.is_empty())
