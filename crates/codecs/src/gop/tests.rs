@@ -336,6 +336,32 @@ fn is_draft(f: &VideoFrame) -> bool {
     }
 }
 
+/// A scrub's quick look deep into a long group of pictures decodes up to the keyframe only and
+/// shows it; the exact request that follows goes on from there to the exact frame without
+/// restarting; a quick look into frames already decoded shows the nearest one without decoding.
+#[test]
+fn a_quick_look_shows_the_keyframe_and_the_exact_frame_follows_on() {
+    let s = samples(300, 250, 3, false);
+    let c = GopCache::new(None);
+    let before = gop_stats().previews;
+    let quick = filmcraft_media::cancel::with_preview(true, || c.frame(&s, 200_000)).expect("quick look");
+    assert_eq!(index_of(&quick), 0, "the keyframe of frame 200's group");
+    let quick_decodes = s.decodes.load(Ordering::Relaxed);
+    assert!(quick_decodes < 10, "a quick look decodes the keyframe, not the group: {quick_decodes}");
+    assert!(gop_stats().previews > before);
+    // the exact frame, from where the quick look left the decoder
+    let exact = c.frame(&s, 200_000).expect("exact");
+    assert_eq!(index_of(&exact), 200);
+    assert_eq!(s.resets.load(Ordering::Relaxed), 1, "no second restart at the keyframe");
+    // frames of the group already decoded answer a quick look without decoding
+    let decodes = s.decodes.load(Ordering::Relaxed);
+    let near = filmcraft_media::cancel::with_preview(true, || c.frame(&s, 230_000)).expect("quick look");
+    assert!(index_of(&near) <= 230 && index_of(&near) >= 190, "a decoded frame near 230: {}", index_of(&near));
+    assert_eq!(s.decodes.load(Ordering::Relaxed), decodes, "nothing decoded for it");
+    // without the hint, a request is always exact
+    assert_eq!(index_of(&c.frame(&s, 230_000).expect("exact")), 230);
+}
+
 #[test]
 fn draft_frames_are_served_to_draft_requests_only() {
     let s = samples(300, 250, 3, false);
@@ -457,14 +483,16 @@ fn background_requests_leave_no_decoders_behind() {
     let n = 24;
     let s: Vec<Samples> = (0..n).map(|_| samples(300, 250, 3, false)).collect();
     let c: Vec<GopCache> = (0..n).map(|_| GopCache::in_pool(None, pool.clone())).collect();
+    // every live decoder: the caches' own and their thumbnail decoders
+    let live = || pool.decoders.load(Ordering::Relaxed) + c.iter().map(|c| c.shared.state.lock().unwrap().thumbs.len()).sum::<usize>();
     // a clip in use by a monitor
     assert_eq!(index_of(&c[0].frame(&s[0], 10_000).expect("frame")), 10);
     for k in 1..n {
         assert_eq!(index_of(&with_background(true, || c[k].frame(&s[k], 10_000)).expect("frame")), 10);
-        assert!(pool.decoders.load(Ordering::Relaxed) <= 2, "{} live decoders after thumbnail {k}", pool.decoders.load(Ordering::Relaxed));
+        assert!(live() <= 2, "{} live decoders after thumbnail {k}", live());
     }
     // the monitor's clip and the last thumbnail keep theirs and carry on without a seek
-    assert_eq!(pool.decoders.load(Ordering::Relaxed), 2);
+    assert_eq!(live(), 2);
     assert_eq!(index_of(&c[0].frame(&s[0], 11_000).expect("frame")), 11);
     assert_eq!(s[0].resets.load(Ordering::Relaxed), 1);
     assert_eq!(index_of(&with_background(true, || c[n - 1].frame(&s[n - 1], 12_000)).expect("frame")), 12);
@@ -478,6 +506,36 @@ fn background_requests_leave_no_decoders_behind() {
     assert!(c[n - 1].shared.state.lock().unwrap().decoder.is_some(), "the thumbnails left its decoder");
     // a cache that lost its decoder still decodes (from the sync sample)
     assert_eq!(index_of(&with_background(true, || c[1].frame(&s[1], 30_000)).expect("frame")), 30);
+}
+
+/// Thumbnails of a clip a monitor is playing must not move the monitor's decoder: each one sent it
+/// to another GOP, so the next playback frame had to seek back (a 4K hardware session per seek),
+/// and playback with the timeline's thumbnails loading dropped nearly every frame.
+#[test]
+fn thumbnails_leave_a_playing_monitors_decoder_where_it_is() {
+    use filmcraft_media::cancel::with_background;
+    let (s, c) = (samples(600, 12, 2, false), GopCache::new(None));
+    assert_eq!(index_of(&c.frame(&s, 30_000).expect("frame")), 30);
+    let run = || c.shared.state.lock().unwrap().start;
+    let start = run();
+    for (thumb, next) in [(400, 31), (250, 32), (520, 33)] {
+        assert_eq!(index_of(&with_background(true, || c.frame(&s, thumb * 1000)).expect("thumbnail")), thumb as usize);
+        assert_eq!(run(), start, "the thumbnail moved the monitor's decoder");
+        assert_eq!(index_of(&c.frame(&s, next * 1000).expect("frame")), next as usize);
+    }
+    assert_eq!(run(), start, "the monitor's run never restarts");
+}
+
+/// A thumbnail decoder kept for the clip's next thumbnails answers each with its own frame:
+/// carrying on ahead, and starting again for a frame that has already left it.
+#[test]
+fn a_kept_thumbnail_decoder_answers_frames_behind_it() {
+    use filmcraft_media::cancel::with_background;
+    let (s, c) = (samples(300, 250, 3, false), GopCache::new(None));
+    for want in [12, 11, 40, 13, 41] {
+        assert_eq!(index_of(&with_background(true, || c.frame(&s, want * 1000)).expect("thumbnail")), want as usize);
+    }
+    assert!(!c.shared.state.lock().unwrap().thumbs.is_empty(), "the decoder was kept for the next thumbnail");
 }
 
 #[test]

@@ -39,6 +39,9 @@ pub struct GopStats {
     /// Pictures decoders output (hardware and software; [`crate::hw::hw_stats`] counts the
     /// hardware ones).
     pub frames: u64,
+    /// Scrub quick looks answered with a nearby picture instead of decoding forward to the wanted
+    /// one ([`filmcraft_media::cancel::with_preview`]).
+    pub previews: u64,
 }
 
 impl GopStats {
@@ -63,6 +66,7 @@ static DECODE_NS: AtomicU64 = AtomicU64::new(0);
 static SKIPPED: AtomicU64 = AtomicU64::new(0);
 static DRAFT: AtomicU64 = AtomicU64::new(0);
 static FRAMES: AtomicU64 = AtomicU64::new(0);
+static PREVIEWS: AtomicU64 = AtomicU64::new(0);
 
 /// Count pictures a decoder call output.
 fn count_frames<T>(out: &[T]) {
@@ -89,6 +93,7 @@ pub fn gop_stats() -> GopStats {
         skipped: SKIPPED.load(Ordering::Relaxed),
         draft: DRAFT.load(Ordering::Relaxed),
         frames: FRAMES.load(Ordering::Relaxed),
+        previews: PREVIEWS.load(Ordering::Relaxed),
     }
 }
 
@@ -105,6 +110,7 @@ impl std::ops::Sub for GopStats {
             skipped: self.skipped - o.skipped,
             draft: self.draft - o.draft,
             frames: self.frames - o.frames,
+            previews: self.previews - o.previews,
         }
     }
 }
@@ -216,6 +222,9 @@ struct State {
     /// used the decoder since it was made: it is given up as soon as another background request
     /// is done, whatever the caches' recency.
     background: bool,
+    /// Idle thumbnail decoders (see [`THUMB_DECODERS`]) with the next sample each would decode and
+    /// the highest pts it has output.
+    thumbs: Vec<(Box<dyn VideoDecoder>, usize, i64)>,
 }
 
 impl State {
@@ -223,6 +232,7 @@ impl State {
     /// makes a new one and restarts at a sync sample. Returned so they are dropped off the lock.
     fn release_decoder(&mut self, pool: &Pool) -> Vec<Box<dyn VideoDecoder>> {
         let mut out = std::mem::take(&mut self.spare);
+        out.extend(self.thumbs.drain(..).map(|(d, ..)| d));
         if let Some(d) = self.decoder.take() {
             pool.decoders.fetch_sub(1, Ordering::Relaxed);
             out.push(d);
@@ -320,6 +330,12 @@ const RECENT: Duration = Duration::from_millis(500);
 /// Most decoders caches idle for [`RECENT`] to [`IDLE`] keep together (a composite of a few
 /// layers plus the clips just left behind).
 const HARD_DECODERS: usize = 8;
+
+/// Small decoders a cache keeps for thumbnails ([`filmcraft_media::cancel::with_background`]),
+/// each with its own position: the thumbnails of one clip decode side by side off the cache's lock
+/// instead of queueing for its one decoder, and the next thumbnail reuses a decoder (no new
+/// hardware session per thumbnail). Given up as soon as a thumbnail of another clip is done.
+const THUMB_DECODERS: usize = 3;
 
 /// Decoded frames all caches may hold together before idle ones give theirs up. Each cache also
 /// has its own budget, which alone let every clip on a timeline keep hundreds of MB of frames
@@ -448,11 +464,14 @@ impl Pool {
         let all: Vec<Arc<Shared>> = self.caches.lock().unwrap_or_else(PoisonError::into_inner).iter().filter_map(Weak::upgrade).collect();
         let mut released = Vec::new();
         for c in all.iter().filter(|c| !std::ptr::eq(Arc::as_ptr(c), me)) {
-            if let Some(mut st) = try_state(c)
-                && st.background
-                && st.decoder.is_some()
-            {
-                released.extend(st.release_decoder(self));
+            if let Some(mut st) = try_state(c) {
+                if st.background && st.decoder.is_some() {
+                    released.extend(st.release_decoder(self));
+                } else {
+                    // thumbnails moved on to another clip: idle thumbnail decoders go too (those
+                    // running are not in the list and come back for that clip's next thumbnails)
+                    released.extend(st.thumbs.drain(..).map(|(d, ..)| d));
+                }
             }
         }
         released
@@ -655,6 +674,7 @@ impl GopCache {
                 last_used: Instant::now(),
                 pin: i64::MIN,
                 background: false,
+                thumbs: Vec::new(),
             }),
             pool: pool.clone(),
         });
@@ -891,6 +911,19 @@ impl GopCache {
             return Ok(Taken { pts: want_pts, frame, raw: st.raw.contains(&want_pts) });
         }
         MISSES.fetch_add(1, Ordering::Relaxed);
+        if background {
+            // A thumbnail: one of the cache's thumbnail decoders, off the lock. A monitor's decoder
+            // stays where it is (sent to the thumbnail's GOP, the monitor's next frame had to seek
+            // back, and playback with thumbnails loading dropped nearly every frame), and the
+            // thumbnails of a clip decode side by side instead of one after another.
+            if filmcraft_media::cancel::cancelled() {
+                return Err(CodecError::Cancelled);
+            }
+            let spare = st.thumbs.pop();
+            drop(_decoding);
+            drop(st);
+            return Ok(Taken { pts: want_pts, frame: self.thumb_frame(spare, s, i, want_pts, n)?, raw: false });
+        }
         if !background {
             st.background = false;
         } else if st.decoder.is_none() {
@@ -918,6 +951,22 @@ impl GopCache {
         }
         // with the lock held: see `isolated`
         let st = &mut *st;
+        if filmcraft_media::cancel::preview() {
+            // A scrub's quick look: rather than decoding forward through the group of pictures,
+            // answer with a picture of this group already decoded, nearest at or before the wanted
+            // one, or else decode just its keyframe. The decoder stays there, so the exact request
+            // that follows goes on from it.
+            let key = decode_start(s, i);
+            let key_pts = s.pts(key);
+            if let Some(t) = st.at_or_before(want_pts, draft).filter(|t| t.pts >= key_pts) {
+                PREVIEWS.fetch_add(1, Ordering::Relaxed);
+                return Ok(t);
+            }
+            if key != i {
+                PREVIEWS.fetch_add(1, Ordering::Relaxed);
+                return isolated(|| self.decode_until(st, s, key, key_pts, None, draft));
+            }
+        }
         isolated(|| self.decode_until(st, s, i, want_pts, late_before, draft))
     }
 
@@ -996,6 +1045,46 @@ impl GopCache {
             (None, Some(m)) => Ok(m),
             (None, None) => Err(CodecError::Decode("frame not produced".into())),
         }
+    }
+
+    /// A thumbnail's frame with `spare` (an idle thumbnail decoder and its position) or a new
+    /// decoder, without the cache's lock; the decoder goes back to the cache for the next one.
+    fn thumb_frame(
+        &self,
+        spare: Option<(Box<dyn VideoDecoder>, usize, i64)>,
+        s: &dyn VideoSamples,
+        i: usize,
+        want_pts: i64,
+        n: usize,
+    ) -> crate::Result<Arc<VideoFrame>> {
+        let (mut d, mut next, out_max) = match spare {
+            Some(x) => x,
+            None => (s.make_decoder()?, usize::MAX, i64::MIN),
+        };
+        if want_pts <= out_max {
+            // pictures leave in pts order: this one has already left (and was not kept)
+            next = usize::MAX;
+        }
+        // a decoder that failed is in no known state: it is dropped, not kept
+        let out = Self::decode_to(s, d.as_mut(), &mut next, i, want_pts, n)?;
+        let out_max = out.iter().map(|p| p.pts).max().unwrap_or(i64::MIN);
+        let mut st = self.shared.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let extra = if st.thumbs.len() < THUMB_DECODERS {
+            st.thumbs.push((d, next, out_max));
+            None
+        } else {
+            Some(d)
+        };
+        drop(st);
+        // dropped with no lock held: a hardware session waits for its frames in flight
+        drop(extra);
+        let f = out
+            .into_iter()
+            .filter(|p| p.pts <= want_pts)
+            .max_by_key(|p| p.pts)
+            .map(|p| p.frame)
+            .ok_or_else(|| CodecError::Decode("frame not produced".into()))?;
+        Ok(Arc::new(self.finish(f)))
     }
 
     /// A nested request (see [`Self::frame`]): decode from the sync sample with a fresh decoder,
