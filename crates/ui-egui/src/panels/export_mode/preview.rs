@@ -76,7 +76,7 @@ fn preview_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     if response.changed()
         && let Err(e) = crate::menus::invoke(app, ui.ctx(), "export.preview.seek", json!({"frame": at}))
     {
-        app.ui.status = e;
+        app.ui.fail(e);
     }
     ui.horizontal(|ui| {
         use crate::icons::{self, Icon};
@@ -96,7 +96,7 @@ fn preview_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             if response.clicked()
                 && let Err(e) = crate::menus::invoke(app, ui.ctx(), id, json!({}))
             {
-                app.ui.status = e;
+                app.ui.fail(e);
             }
         }
     });

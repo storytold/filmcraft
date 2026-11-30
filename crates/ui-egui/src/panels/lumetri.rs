@@ -303,7 +303,7 @@ pub fn panel_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui) -> bool {
     app.auto.add_response("panel.menu.LumetriColor.exportCube", &r, "Export .cube…");
     if let (true, Some(clip)) = (r.clicked(), shown) {
         if let Err(e) = crate::menus::invoke(app, ui.ctx(), "lumetri.exportCube", json!({"clip": clip.0})) {
-            app.ui.status = e;
+            app.ui.fail(e);
         }
         return true;
     }
