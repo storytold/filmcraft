@@ -338,9 +338,11 @@ impl FilmcraftApp {
         let specs = std::mem::replace(&mut self.dock_specs, Tracked::new(FilmSpecs::default()));
         // FilmCraft's window is all groups: drops on all four window edges, Ctrl/Cmd-drag undocks,
         // a release over no target cancels, and a floating window's title bar only moves it. The
-        // groups' tabs are FilmCraft's: labels on the panel surface, the shown one underlined.
+        // groups' tabs are FilmCraft's: labels on the panel surface, the shown one underlined, and
+        // the panel menu button is production's ≡.
         let config = DockConfig::default()
             .tab_look(PanelTabLook::Underline)
+            .panel_menu_icon(craft::behavior::IconId::new("menu"))
             .side_edge_zones(true)
             .new_dock_zones(false)
             .maximize_item(true)
