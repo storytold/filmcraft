@@ -595,9 +595,6 @@ pub struct UiState {
     /// Effect Controls: the keyframe drag in progress, as a time offset.
     #[serde(skip)]
     pub key_drag: filmcraft_time::Tick,
-    /// Effect Controls: the effect just applied (clip, index), scrolled into view the next time the panel shows its clip.
-    #[serde(skip)]
-    pub reveal_effect: Option<(filmcraft_project::ClipId, usize)>,
     /// Effect Controls: the graph editor's value range per panel (ef.A3).
     #[serde(skip)]
     pub graph_ranges: std::collections::HashMap<String, craft::timeline::ui::GraphRange>,
@@ -774,7 +771,6 @@ impl Default for UiState {
             caption_search: String::new(),
             transcript_sel: None,
             key_drag: filmcraft_time::Tick::ZERO,
-            reveal_effect: None,
             graph_ranges: Default::default(),
             mask_vertices: Default::default(),
             lumetri: LumetriView::default(),
