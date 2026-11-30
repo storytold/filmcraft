@@ -417,6 +417,62 @@ pub fn font_families() -> Vec<FontFamily> {
 /// Install the Latin UI fonts, Chinese fallback (craft-fonts or an installed face), Japanese
 /// craft-fonts, Arabic and Hebrew fallbacks (craft-fonts or installed faces, `crate::rtl`) and
 /// egui visuals. Document names keep their glyphs in every interface language.
+/// The craft suite's theme pinned to FilmCraft's palette.
+///
+/// The dock's panes, tab strips and headers are drawn by craft-ui against its own token set, while
+/// the panels' bodies draw FilmCraft's (`Tokens::panel_bg`). Left to the suite's defaults the two
+/// disagree, and every panel shows the suite's grey card inside the app's panel — a box inside a
+/// box. Pinning the suite's surfaces to the app's colours makes the pane and its body one block.
+///
+/// The set is keyed on the theme kind: resolving a fresh definition every pass would give craft a
+/// new token set each frame and lose its caches. `None` (no suite theme to pin) leaves the suite's
+/// own defaults in force.
+pub fn craft_theme(t: &Tokens) -> Option<Arc<craft_theme::ThemeDef>> {
+    use std::sync::{Mutex, OnceLock};
+    static THEMES: OnceLock<Mutex<Vec<(ThemeKind, Arc<craft_theme::ThemeDef>)>>> = OnceLock::new();
+    let themes = THEMES.get_or_init(|| Mutex::new(Vec::new()));
+    let mut themes = themes.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((_, theme)) = themes.iter().find(|(kind, _)| *kind == t.kind) {
+        return Some(Arc::clone(theme));
+    }
+    let theme = Arc::new(craft_theme_of(t)?);
+    themes.push((t.kind, Arc::clone(&theme)));
+    Some(theme)
+}
+
+fn craft_theme_of(t: &Tokens) -> Option<craft_theme::ThemeDef> {
+    use craft_theme::{ColorToken, Pins, Rgba};
+    let builtins = craft_theme::builtins();
+    let mut def = builtins.iter().find(|def| def.id.as_str() == craft_theme::SUITE_DEFAULT).or_else(|| builtins.first())?.clone();
+    // Not `craft.`, which is the built-ins' namespace.
+    if let Ok(id) = craft_theme::ThemeId::parse("filmcraft.app") {
+        def.id = id;
+    }
+    def.name = "FilmCraft".to_owned();
+    let rgba = |c: Color32| Rgba([c.r(), c.g(), c.b(), c.a()]);
+    let pins: Pins = [
+        (ColorToken::SurfaceBackground, t.app_bg),
+        (ColorToken::SurfaceCanvas, t.plot_bg),
+        // The tab strip and the panels' headers sit on the window chrome.
+        (ColorToken::SurfaceChrome, t.tab_bg),
+        (ColorToken::SurfacePanel, t.panel_bg),
+        (ColorToken::SurfaceRaised, t.control_surface),
+        (ColorToken::SurfaceControl, t.control_surface),
+        (ColorToken::SurfaceSunken, t.field_bg),
+        (ColorToken::SurfaceKnob, t.control_well),
+        (ColorToken::LineBorder, t.separator),
+        (ColorToken::LineControlEdge, t.control_border),
+        (ColorToken::TextNormal, t.text),
+        (ColorToken::TextMuted, t.text_dim),
+        (ColorToken::TextFaint, t.text_faint),
+    ]
+    .into_iter()
+    .map(|(token, color)| (token, rgba(color)))
+    .collect();
+    def.pins = craft_theme::ModePins { light: pins.clone(), dark: pins };
+    Some(def)
+}
+
 pub fn install(ctx: &egui::Context, t: &Tokens) {
     let mut fonts = FontDefinitions::default();
     fonts.font_data.insert("inter".into(), Arc::new(FontData::from_static(filmcraft_text::fonts::INTER_REGULAR)));
