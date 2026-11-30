@@ -56,6 +56,7 @@ impl BinModel<ProjectKey> for FilmBins<'_> {
             ProjectKey::Bin(id) => {
                 if let Some(bin) = project.root.find_bin(BinId(*id)) {
                     item.name.clone_from(&bin.name);
+                    item.hue = Some(super::labels::FOLDER);
                 } else if let Some(bin) = project.search_bins.iter().find(|bin| bin.id.0 == *id) {
                     item.name = format!("{} ({})", bin.name, bin.query.find(project).len());
                     item.icon = Some(IconId::new("search"));
@@ -84,7 +85,7 @@ impl BinModel<ProjectKey> for FilmBins<'_> {
                     (sequence, "sequence", tl!("Sequence")),
                 ] {
                     if present {
-                        item.badges.push(TileBadge::new(BadgeSlot::EndBottom, BadgeKind::Glyph(IconId::new(glyph)), Tone::Neutral, Some(name.into())));
+                        item.tile_badges.push(TileBadge::new(BadgeSlot::EndBottom, BadgeKind::Glyph(IconId::new(glyph)), Tone::Neutral, Some(name.into())));
                     }
                 }
                 let duration = source.duration();
