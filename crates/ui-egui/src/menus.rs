@@ -429,6 +429,7 @@ pub(crate) fn command_states(app: &FilmcraftApp) -> craft::ui::runtime::commands
         states.set(CommandRef::new(id), state);
     }
     crate::panels::media_browser::command_states(app, &mut states);
+    crate::panels::project::command_states(app, &mut states);
     for id in &app.session.state.source_history {
         if app.session.project.item(*id).is_some() {
             let command = CommandRef::with_params("source.open", json!({"item": id.0, "ifDifferent": true}));
