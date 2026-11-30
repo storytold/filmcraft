@@ -503,14 +503,22 @@ fn route(
         return crate::panels::script::undo_text_paste(app);
     }
     if app.ui.focused == PanelKind::Script && params.as_object().is_none_or(|map| map.is_empty()) && matches!(id, "edit.copy" | "edit.paste") {
-        // An open row or label editor copies and pastes its own text, as its ⌘C and ⌘V do: the menu's click and an
-        // automation client's invoke reach the field, not the panel behind it.
-        if ctx.text_edit_focused() {
+        // An open row or label editor copies and pastes its own text: the menu's click and an automation client's
+        // invoke reach the field, not the panel behind it. Copy is its ⌘C. Paste is the framework's edit command,
+        // which asks the platform for the clipboard and hands the field its content; a ⌘V press alone carries none.
+        // A paste the board gives back with content (no field took it) pastes below.
+        if ctx.text_edit_focused() && id == "edit.copy" {
             let host = craft::ui::runtime::windows::WindowHost::of(ctx);
-            let key = if id == "edit.copy" { craft::keymap::Key::C } else { craft::keymap::Key::V };
-            let chord = craft::keymap::Chord::new(craft::keymap::Mods::CMD, key);
+            let chord = craft::keymap::Chord::new(craft::keymap::Mods::CMD, craft::keymap::Key::C);
             host.key_equivalent(host.key_window(), craft::ui::runtime::windows::KeyEquivalent::Tap(chord));
             ctx.request_repaint();
+            return Ok(Value::Null);
+        }
+        if ctx.text_edit_focused() && pasted.is_none() {
+            use craft::ui::runtime::commands::{EditCommands, FireSource, fire};
+            if !fire(ctx, EditCommands::Paste, FireSource::Menu) {
+                return Err("the focused field cannot paste now".into());
+            }
             return Ok(Value::Null);
         }
         if id == "edit.copy" {
@@ -1001,7 +1009,7 @@ fn route(
         return Ok(json!({"appearanceMode": app.session.prefs.appearance.appearance_mode}));
     }
     if let Some(th) = id.strip_prefix("view.theme.") {
-        let (_, saved, _) = crate::appearance::COLOR_THEMES.iter().find(|(name, ..)| *name == th).ok_or("unknown theme")?;
+        let saved = crate::appearance::saved_theme_name(th).ok_or("unknown theme")?;
         crate::panels::settings::set_theme(app, ctx, saved);
         return Ok(Value::Null);
     }

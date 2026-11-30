@@ -174,7 +174,7 @@ pub(crate) fn track_mixer(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
 
     let project = app.session.project.clone();
     let Some(seq) = app.session.state.active_sequence.and_then(|id| project.sequence(id)) else {
-        craft::ui::display::Text::new(tl!("(no sequence)")).shade(craft::ui::display::Shade::Faint).show(ui);
+        super::empty_state(tl!("(no sequence)")).show(ui);
         return;
     };
     let mut cx = Ctx { seq, now: app.session.playhead(), recording: app.session.mixrec.active(), acts: Actions::default() };
@@ -635,7 +635,7 @@ pub(crate) fn clip_mixer(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let project = app.session.project.clone();
     let Some(seq) = app.session.state.active_sequence.and_then(|id| project.sequence(id)) else {
         use craft::ui::contract::Show as _;
-        craft::ui::display::Text::new(tl!("(no sequence)")).shade(craft::ui::display::Shade::Faint).show(ui);
+        super::empty_state(tl!("(no sequence)")).show(ui);
         return;
     };
     let ids: Vec<_> = seq.audio_tracks.iter().map(|track| track.id.0).collect();

@@ -166,6 +166,19 @@ pub fn covers_language(ctx: &egui::Context, code: &str) -> bool {
 /// each name's suite theme and mode.
 pub const COLOR_THEMES: [(&str, &str, &str); 3] = [("dark", "darkest", "Darkest"), ("medium", "dark", "Dark"), ("light", "light", "Light")];
 
+/// The saved Color Theme name a theme's given name stands for: a [`COLOR_THEMES`] command suffix
+/// (`dark`, `medium`, `light`, as the control channel's `ui.set {theme}` and `view.theme.<suffix>`
+/// name them), or one of production's other names for them (`darkest`, `grey`, `gray`), in any case.
+pub fn saved_theme_name(name: &str) -> Option<&'static str> {
+    let name = name.to_ascii_lowercase();
+    let suffix = match name.as_str() {
+        "darkest" => "dark",
+        "grey" | "gray" => "medium",
+        other => other,
+    };
+    COLOR_THEMES.iter().find(|(command, ..)| *command == suffix).map(|(_, saved, _)| *saved)
+}
+
 /// The suite theme and mode a saved Color Theme name of [`COLOR_THEMES`] stands for; any other
 /// value is the default Color Theme, `darkest`.
 pub fn theme_for(saved: &str) -> (ThemeId, Mode) {

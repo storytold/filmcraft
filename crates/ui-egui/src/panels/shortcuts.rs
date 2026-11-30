@@ -11,12 +11,12 @@ use serde_json::Value;
 
 use crate::FilmcraftApp;
 
-/// How the dialog looks: the table with the drawn keyboard, and the shortcut files FilmCraft reads.
-// PLAN: the sheet lists `areas` from `PANELS`, but `Area::rows` is a plain `fn` pointer that cannot carry a panel
-// name, and the dialog already lists one area per panel scope of the catalog.
+/// How the dialog looks: the table with the drawn keyboard, Show listing Application and each panel as production's
+/// Commands list did, and the shortcut files FilmCraft reads.
 fn options() -> Options {
     Options::default().with(|o| {
         o.layout = Layout::Table;
+        o.scope_areas = true;
         o.keyboard = true;
         o.import_formats = vec![Format::new("filmcraft", "FilmCraft shortcuts", &["json"]), Format::new("premiere", "Premiere Pro shortcuts", &["kys"])];
     })

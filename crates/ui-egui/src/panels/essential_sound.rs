@@ -169,7 +169,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             if tab == 0 {
                 browse(ui, &actions, &presets, !items.is_empty());
             } else if items.is_empty() {
-                craft::ui::display::Text::new(tl!("Select audio clips to edit them here")).shade(craft::ui::display::Shade::Faint).show(ui);
+                super::empty_state(tl!("Select audio clips to edit them here")).show(ui);
             } else {
                 let title = if items.len() > 1 { tl!("Multiple Clips Selected").to_string() } else { items[0].name.clone() };
                 TitleRow::new(title).show(ui);

@@ -152,8 +152,8 @@ fn audio_gain_dialog_normalizes_the_selection() {
     d.exec("timeline.select", json!({"clips": [clip]}));
     d.ok("ui.menu.invoke", json!({"id": "clip.audioGain"}));
     d.frames(3);
-    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "mode", "value": "normalizeMax"}));
-    d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
+    d.click("audioGain.normalizeMax");
+    d.click("audioGain.ok");
     d.frames(2);
     let pk = d.exec("clip.audioPeak", json!({"clips": [clip]}));
     assert!(pk["peakDb"].as_f64().unwrap().abs() < 0.05, "normalized to 0 dB: {pk}");
