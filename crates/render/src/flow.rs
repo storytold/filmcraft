@@ -1558,7 +1558,7 @@ mod tests {
     /// The final warp loop of the OPTIMISED `interpolate` (timed copy).
     fn warp_only_new(a: &Image, b: &Image, ft: &Flow, f01: &Flow, f10: &Flow, t: f32, s: usize) -> Image {
         let sf = s as f32;
-        let all_finite = a.px.iter().chain(b.px.iter()).all(|v| v.is_finite());
+        let all_bounded = a.px.iter().chain(b.px.iter()).all(|v| v.abs() <= SHORTCUT_BOUND);
         let mut out = Image::new(a.w, a.h);
         out.px.par_chunks_mut(a.w * 4).enumerate().for_each(|(y, row)| {
             let py = y as f32 + 0.5;
@@ -1569,7 +1569,7 @@ mod tests {
                 let pa = &a.px[i..i + 4];
                 let pb = &b.px[i..i + 4];
                 let changed_raw = (luma([pa[0], pa[1], pa[2], 0.0]) - luma([pb[0], pb[1], pb[2], 0.0])).abs().max((pa[3] - pb[3]).abs());
-                if all_finite && changed_raw <= STILL_LUMA {
+                if all_bounded && changed_raw <= STILL_LUMA {
                     let plain = [pa[0] + (pb[0] - pa[0]) * t, pa[1] + (pb[1] - pa[1]) * t, pa[2] + (pb[2] - pa[2]) * t, pa[3] + (pb[3] - pa[3]) * t];
                     if plain.iter().all(|&v| v.to_bits() != (-0.0f32).to_bits()) {
                         o[0] = plain[0];
