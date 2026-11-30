@@ -27,8 +27,9 @@ impl FilmcraftApp {
 
     /// The logic pass's control step: run every queued request through the method table and
     /// settle its reply, answer held access-tree requests, then collect finished screenshots.
-    /// It runs once a frame, outside the UI passes, so a request reads the layout of the frame
-    /// last presented and its injected input reaches the passes that follow.
+    /// The integration runs it at the start of every pass, before the UI, so a frame egui runs
+    /// again runs it again. A request reads the layout of the pass that ran last; the input it
+    /// injects is handed to the next frame's first pass, since this pass already took its input.
     pub(super) fn drain_control(&mut self, ctx: &egui::Context) {
         let Some(mut channel) = self.control.take() else { return };
         let host = WindowHost::of(ctx);

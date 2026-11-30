@@ -180,7 +180,6 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
     use craft::ui::buttons::IconButton;
     use craft::ui::choice::Segmented;
     use craft::ui::contract::{Bind, Entry, Show as _};
-    use craft::ui::display::{Shade, Text};
     use craft::ui::layout_components::Stack;
     use craft::ui::sections::Panel;
 
@@ -190,14 +189,12 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
         if let Some(id) = crate::panels::transition_controls::selected(app) {
             crate::panels::transition_controls::effect_controls(app, ui, id);
         } else {
-            craft::ui::notices::Notice::new(craft::theme::variant::Tone::Neutral, tl!("(no clip selected)"))
-                .layout(craft::ui::notices::NoticeLayout::Centred)
-                .show(ui);
+            super::empty_state(tl!("(no clip selected)")).show(ui);
         }
         return;
     };
     let Some(seq) = app.session.active_sequence() else {
-        Text::new(tl!("(no sequences)")).shade(Shade::Faint).show(ui);
+        super::empty_state(tl!("(no sequences)")).show(ui);
         return;
     };
     let format = TimeFormat::timecode(seq.settings.frame_rate.sane()).drop_frame(seq.settings.drop_frame);

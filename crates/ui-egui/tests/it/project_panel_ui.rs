@@ -122,11 +122,9 @@ fn twirl(d: &mut Driver, bin: u64) {
     d.ok("ui.click", at);
 }
 
-/// The key of the List view's header cell over the saved column `column`: the Name column is the
-/// bin's own name column, keyed `name`; the others go by their saved names.
+/// The key of the List view's header cell over the saved column `column`, which goes by its saved name.
 fn header_key(column: &str) -> String {
-    let part = if column == "Name" { "name" } else { column };
-    format!("project.list.header.{part}")
+    format!("project.list.header.{column}")
 }
 
 fn bin_expanded(d: &Driver, bin: u64) -> Option<bool> {
@@ -264,25 +262,25 @@ fn metadata_display_dialog_and_view_presets() {
     // the panel menu lists Premiere's items
     d.click("panel.menu.Project");
     for id in [
-        "panel.menu.Project.closeProject",
-        "panel.menu.Project.newBin",
-        "panel.menu.Project.newSearchBin",
-        "panel.menu.Project.rename",
-        "panel.menu.Project.automateToSequence",
-        "panel.menu.Project.view.List",
-        "panel.menu.Project.view.Freeform",
-        "panel.menu.Project.previewArea",
-        "panel.menu.Project.hoverScrub",
-        "panel.menu.Project.fontSize",
-        "panel.menu.Project.refreshSortOrder",
-        "panel.menu.Project.metadataDisplay",
-        "panel.menu.Project.saveViewPresetAs",
-        "panel.menu.Project.restoreViewPreset",
-        "panel.menu.Project.freeformOptions",
+        "project.menu.closeProject",
+        "project.menu.newBin",
+        "project.menu.newSearchBin",
+        "project.menu.rename",
+        "project.menu.automateToSequence",
+        "project.menu.view.List",
+        "project.menu.view.Freeform",
+        "project.menu.previewArea",
+        "project.menu.hoverScrub",
+        "project.menu.fontSize",
+        "project.menu.refreshSortOrder",
+        "project.menu.metadataDisplay",
+        "project.menu.saveViewPresetAs",
+        "project.menu.restoreViewPreset",
+        "project.menu.freeformOptions",
     ] {
         assert!(d.has(id), "{id}");
     }
-    d.click("panel.menu.Project.metadataDisplay");
+    d.click("project.menu.metadataDisplay");
     d.frames(4);
     assert!(d.ok("ui.inspect", json!({}))["dialogs"].as_array().is_some_and(|dialogs| !dialogs.is_empty()));
     press_field_check(&mut d, "projectDialog.field.Label");
@@ -336,7 +334,7 @@ fn metadata_display_dialog_and_view_presets() {
 
     // Save As New View Preset (named), change the view, restore it from Manage
     d.click("panel.menu.Project");
-    d.click("panel.menu.Project.saveViewPresetAs");
+    d.click("project.menu.saveViewPresetAs");
     let dialog = keyed_dialog(&mut d, "projectDialog");
     d.ok("ui.dialog.set", json!({"dialog": dialog, "field": "name", "value": "Logging"}));
     d.frames(2);
@@ -344,7 +342,7 @@ fn metadata_display_dialog_and_view_presets() {
     assert_eq!(d.app().session.prefs.project_panel.presets[0].as_ref().unwrap().name, "Logging");
     d.exec("project.view.set", json!({"view": "icon", "fontSize": "large"}));
     d.click("panel.menu.Project");
-    d.click("panel.menu.Project.manageViewPresets");
+    d.click("project.menu.manageViewPresets");
     // Manage's rows keep production's keys, `projectDialog.preset.<slot>` from 1 (L-18), its Done button `close` (q598)
     assert!(!d.has("projectDialog.row.0"), "a slot row is keyed by its slot, not its position");
     d.click("projectDialog.preset.1");
@@ -695,7 +693,7 @@ fn media_browser_navigation_import_and_columns() {
     d.wait_for("mediaBrowser.entry.b-roll.wav");
     // Favorites and Recent Directories in the tree
     d.click("panel.menu.MediaBrowser");
-    d.click("panel.menu.MediaBrowser.favorite");
+    d.click("mediaBrowser.menu.favorite");
     assert_eq!(d.app().session.prefs.media_browser.favorites, std::slice::from_ref(&d0));
     d.frames(2);
     let fav_name = dir.file_name().unwrap().to_string_lossy().to_string();
@@ -712,7 +710,7 @@ fn media_browser_navigation_import_and_columns() {
     d.snapshot("media-browser-list", Some("panel.MediaBrowser"));
     d.click("panel.menu.MediaBrowser");
     d.frames(4);
-    d.click("panel.menu.MediaBrowser.import");
+    d.click("mediaBrowser.menu.import");
     assert_eq!(d.app().session.project.items.len(), 2);
     // Shift+O opens the selection in the Source monitor (already imported: no duplicate)
     d.click("mediaBrowser.entry.b-roll.wav");
@@ -727,7 +725,7 @@ fn media_browser_navigation_import_and_columns() {
     d.frames(2);
     // Edit Columns…
     d.click("panel.menu.MediaBrowser");
-    d.click("panel.menu.MediaBrowser.editColumns");
+    d.click("mediaBrowser.menu.editColumns");
     d.click("mediaBrowser.columns.Audio Info");
     d.click("mediaBrowser.columns.ok");
     assert!(d.app().session.prefs.media_browser.columns.contains(&"Audio Info".to_string()));
@@ -1005,7 +1003,7 @@ fn project_bin_events_reach_their_commands() {
     d.click(&format!("{prefix}.sortIcons.name"));
     assert_eq!(d.app().session.prefs.project_panel.view, saved_view, "the bin panel does not change the main panel's preferences");
     d.wait_for(&format!("{prefix}.item.{item}"));
-    assert!(!d.has(&format!("{prefix}.list.header.name")), "the bin panel shows Icon view");
+    assert!(!d.has(&format!("{prefix}.list.header.Name")), "the bin panel shows Icon view");
 }
 
 fn zoom_commit_and_cancel() {

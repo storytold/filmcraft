@@ -93,7 +93,7 @@ impl Driver {
     /// A point outside the top-right corner of the box `key`, past the handle's reach, where a
     /// press rotates the box.
     fn beside_top_right(&mut self, key: &str) -> (f64, f64) {
-        let (x, y) = self.center(&format!("{key}.handle.ne"));
+        let (x, y) = self.center(&format!("{key}.handle.1"));
         (x + 16.0, y - 16.0)
     }
 }
@@ -103,21 +103,21 @@ fn near(a: (f64, f64), b: (f64, f64)) -> bool {
 }
 
 /// The box's corner handles, clockwise from the top left.
-const CORNERS: [&str; 4] = ["nw", "ne", "se", "sw"];
+const CORNERS: [&str; 4] = ["0", "1", "2", "3"];
 
 const HANDLES: [&str; 12] = [
     "program.transform",
-    "program.transform.body",
+    "program.transform.box",
     "program.transform.anchor",
-    "program.transform.rotate",
-    "program.transform.handle.nw",
-    "program.transform.handle.ne",
-    "program.transform.handle.se",
-    "program.transform.handle.sw",
-    "program.transform.handle.n",
-    "program.transform.handle.e",
-    "program.transform.handle.s",
-    "program.transform.handle.w",
+    "program.transform.rotate.1",
+    "program.transform.handle.0",
+    "program.transform.handle.1",
+    "program.transform.handle.2",
+    "program.transform.handle.3",
+    "program.transform.handle.4",
+    "program.transform.handle.5",
+    "program.transform.handle.6",
+    "program.transform.handle.7",
 ];
 
 #[test]
@@ -138,7 +138,7 @@ fn motion_handles_move_scale_rotate_and_move_the_anchor() {
     // a drag inside the box (away from the anchor point) moves the picture: one undo step
     let undo = d.undo_len();
     let p0 = d.point(clip, "motion", "position");
-    let b = d.rect("program.transform.body");
+    let b = d.rect("program.transform.box");
     let pic = d.rect("program.picture");
     d.drag_from((b[0] + b[2] * 0.3, b[1] + b[3] * 0.3), 40.0, 20.0);
     let p1 = d.point(clip, "motion", "position");
@@ -151,7 +151,7 @@ fn motion_handles_move_scale_rotate_and_move_the_anchor() {
     // a corner scales both axes about the anchor point (Uniform Scale is on); a press a few points
     // beside the handle's square, outside the box, still takes it
     let undo = d.undo_len();
-    let (hx, hy) = d.center("program.transform.handle.se");
+    let (hx, hy) = d.center("program.transform.handle.2");
     d.drag_from((hx + 4.0, hy + 4.0), 30.0, 30.0);
     let s = d.num(clip, "motion", "scale");
     assert!(s > 55.0, "scale {s}");
@@ -188,20 +188,20 @@ fn motion_handles_move_scale_rotate_and_move_the_anchor() {
     d.exec("effects.setParam", json!({"clip": clip, "effect": "motion", "param": "scale_width", "value": 50.0}));
     d.exec("effects.setParam", json!({"clip": clip, "effect": "motion", "param": "scale", "value": 50.0}));
     d.frames(2);
-    d.drag("program.transform.handle.e", 30.0, 10.0);
+    d.drag("program.transform.handle.5", 30.0, 10.0);
     assert!(d.num(clip, "motion", "scale_width") > 55.0);
     assert_eq!(d.num(clip, "motion", "scale"), 50.0);
     let w = d.num(clip, "motion", "scale_width");
-    d.drag("program.transform.handle.n", 10.0, -30.0);
+    d.drag("program.transform.handle.4", 10.0, -30.0);
     assert!(d.num(clip, "motion", "scale") > 55.0);
     assert_eq!(d.num(clip, "motion", "scale_width"), w);
     // a corner changes both, each by its own side
-    d.drag("program.transform.handle.se", 30.0, 0.0);
+    d.drag("program.transform.handle.2", 30.0, 0.0);
     assert!(d.num(clip, "motion", "scale_width") > w + 3.0);
     d.shot("transform-motion-non-uniform");
 
     // a click outside the box lets go of it
-    let b = d.rect("program.transform.body");
+    let b = d.rect("program.transform.box");
     d.ok("ui.click", json!({"x": b[0] - 40.0, "y": b[1] + b[3] / 2.0}));
     d.frames(2);
     assert_eq!(d.selected_effect(), Value::Null);
@@ -226,7 +226,7 @@ fn a_drag_keys_the_playhead_and_headers_select_while_arrows_twirl() {
     assert_eq!(d.selected_effect(), json!({"clip": clip, "effect": "motion", "instance": 0}));
     let p0 = d.point(clip, "motion", "position");
     let undo = d.undo_len();
-    let b = d.rect("program.transform.body");
+    let b = d.rect("program.transform.box");
     d.drag_from((b[0] + b[2] * 0.3, b[1] + b[3] * 0.3), -30.0, 15.0);
     let (moved, keys) = d.param(clip, "motion", "position");
     assert_eq!(keys.len(), 2, "a keyframe at the playhead: {keys:?}");
@@ -273,12 +273,12 @@ fn transform_effect_handles_and_double_click_selection() {
     d.shot("transform-effect-selected");
     let motion = d.point(clip, "motion", "position");
     let p0 = d.point(clip, "transform", "position");
-    let b = d.rect("program.transform.body");
+    let b = d.rect("program.transform.box");
     d.drag_from((b[0] + b[2] * 0.3, b[1] + b[3] * 0.3), 40.0, 0.0);
     let p1 = d.point(clip, "transform", "position");
     assert!(p1.0 > p0.0 + 20.0 && (p1.1 - p0.1).abs() < 1e-6, "{p0:?} → {p1:?}");
     assert_eq!(d.point(clip, "motion", "position"), motion, "Motion is left alone");
-    d.drag("program.transform.handle.se", 30.0, 30.0);
+    d.drag("program.transform.handle.2", 30.0, 30.0);
     assert!(d.num(clip, "transform", "scale_height") > 55.0);
     let at = d.beside_top_right("program.transform");
     d.drag_from(at, 0.0, 60.0);
@@ -288,7 +288,7 @@ fn transform_effect_handles_and_double_click_selection() {
     d.exec("effects.setParam", json!({"clip": clip, "effect": "transform", "param": "scale_width", "value": 50.0}));
     d.exec("effects.setParam", json!({"clip": clip, "effect": "transform", "param": "scale_height", "value": 50.0}));
     d.frames(2);
-    d.drag("program.transform.handle.w", -30.0, 0.0);
+    d.drag("program.transform.handle.7", -30.0, 0.0);
     assert!(d.num(clip, "transform", "scale_width") > 55.0);
     assert_eq!(d.num(clip, "transform", "scale_height"), 50.0);
     let corners: Vec<(f64, f64)> = CORNERS.iter().map(|n| d.center(&format!("program.transform.handle.{n}"))).collect();
@@ -608,9 +608,9 @@ fn corner_pin_handles_move_its_corners() {
 
     let others: Vec<(f64, f64)> = ["upper_right", "lower_right", "lower_left"].iter().map(|p| d.point(clip, "corner_pin", p)).collect();
     let undo = d.undo_len();
-    let at = d.center("program.cornerPin.handle.nw");
-    d.drag("program.cornerPin.handle.nw", 40.0, 20.0);
-    assert!(near(d.center("program.cornerPin.handle.nw"), (at.0 + 40.0, at.1 + 20.0)), "the handle follows the pointer");
+    let at = d.center("program.cornerPin.handle.0");
+    d.drag("program.cornerPin.handle.0", 40.0, 20.0);
+    assert!(near(d.center("program.cornerPin.handle.0"), (at.0 + 40.0, at.1 + 20.0)), "the handle follows the pointer");
     let ul = d.point(clip, "corner_pin", "upper_left");
     assert!(ul.0 > 1.0 && ul.1 > 1.0, "the upper-left corner moves in: {ul:?}");
     let now: Vec<(f64, f64)> = ["upper_right", "lower_right", "lower_left"].iter().map(|p| d.point(clip, "corner_pin", p)).collect();
@@ -621,12 +621,12 @@ fn corner_pin_handles_move_its_corners() {
     d.shot("corner-pin-dragged");
     d.exec("edit.undo", json!({}));
     d.frames(2);
-    assert!(near(d.center("program.cornerPin.handle.nw"), at), "undo puts the corner back");
+    assert!(near(d.center("program.cornerPin.handle.0"), at), "undo puts the corner back");
 
     // a drag inside the outline (away from the handles) moves every corner by the same amount
     let before: Vec<(f64, f64)> = CORNERS.iter().map(|n| d.center(&format!("program.cornerPin.handle.{n}"))).collect();
     let undo = d.undo_len();
-    let b = d.rect("program.cornerPin.body");
+    let b = d.rect("program.cornerPin.box");
     d.drag_from((b[0] + b[2] * 0.4, b[1] + b[3] * 0.4), 30.0, -15.0);
     for (n, c) in CORNERS.iter().zip(&before) {
         let now = d.center(&format!("program.cornerPin.handle.{n}"));
@@ -636,7 +636,7 @@ fn corner_pin_handles_move_its_corners() {
     d.shot("corner-pin-moved");
     // a drag beside the outline (outside the picture) moves nothing
     let pins: Vec<(f64, f64)> = ["upper_left", "upper_right", "lower_right", "lower_left"].iter().map(|p| d.point(clip, "corner_pin", p)).collect();
-    let b = d.rect("program.cornerPin.body");
+    let b = d.rect("program.cornerPin.box");
     d.drag_from((b[0] - 40.0, b[1] + b[3] / 2.0), 20.0, 0.0);
     let after: Vec<(f64, f64)> = ["upper_left", "upper_right", "lower_right", "lower_left"].iter().map(|p| d.point(clip, "corner_pin", p)).collect();
     assert_eq!(after, pins);
