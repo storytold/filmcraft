@@ -357,9 +357,8 @@ fn handle_ui_set(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Resu
         app.set_mode(mode);
     }
     if let Some(th) = s("theme") {
-        // PLAN: `appearance::theme_for` (shell-w16) maps every name and refuses none, so an unknown saved name is
-        // not reported here; a fallible lookup there would let this key refuse it.
-        crate::panels::settings::set_theme(app, ctx, th);
+        let saved = crate::appearance::saved_theme_named(th).ok_or("unknown theme (dark, medium, light)")?;
+        crate::panels::settings::set_theme(app, ctx, saved);
     }
     // the open Settings dialog: page and draft values (`{"page": id, "values": {key: value}}`)
     if let Some(st) = p.get("settings") {

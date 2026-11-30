@@ -12,10 +12,12 @@ use craft::theme::{AppDefaults, AppSizes, ComponentSet, ContrastChoice, Mode, Mo
 use craft::theme_store::{Accepted, SelectionChange, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
 use craft::ui::buttons::PushButtonLook;
 use craft::ui::choice::ChoiceLook;
+use craft::ui::contract::UncaptionedRows;
 use craft::ui::controls::disclosure::DropdownArrow;
 use craft::ui::dialog::DialogTitleAlign;
 use craft::ui::fonts::{EmbeddedFace, Family, FontRef, I18nScripts, SEMIBOLD, UiFonts};
 use craft::ui::list::{ChosenOption, CommandHighlight};
+use craft::ui::patterns::form_dialogs::FormLook;
 use craft::ui::runtime::env::{RootEnv, SystemState};
 use craft::ui::sections::DialogButtonLook;
 use craft::ui::style::ModalBackdrop;
@@ -99,7 +101,8 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     // Production's controls: check boxes and radio buttons a dark well whose mark alone shows the state, small filled
     // buttons, numbers written with their unit in the interface face, the filled dropdown triangle, a grey menu
     // highlight, the chosen entry of an open choice list filled with the accent (egui's selection) where a list's
-    // selected rows stay grey, and dialogs with a centred title over an undimmed window.
+    // selected rows stay grey, dialogs with a centred title over an undimmed window, form headings in plain text with
+    // their notes muted, and a form's check boxes and uncaptioned rows at the row start, under the captions.
     env.values.set(ChoiceLook::Well);
     env.values.set(ChosenOption::Accent);
     env.values.set(PushButtonLook::Filled);
@@ -109,6 +112,8 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(CommandHighlight::Hover);
     env.values.set(DialogTitleAlign::Centre);
     env.values.set(ModalBackdrop::Clear);
+    env.values.set(FormLook::Plain);
+    env.values.set(UncaptionedRows::Start);
     env
 }
 
@@ -186,6 +191,16 @@ pub fn covers_language(ctx: &egui::Context, code: &str) -> bool {
 /// English label. View ▸ Appearance and Settings ▸ Appearance list this table; [`theme_for`] gives
 /// each name's suite theme and mode.
 pub const COLOR_THEMES: [(&str, &str, &str); 3] = [("dark", "darkest", "Darkest"), ("medium", "dark", "Dark"), ("light", "light", "Light")];
+
+/// The saved Color Theme name the control channel's `ui.set {theme}` names, in any case: a control
+/// name of [`COLOR_THEMES`] (`dark` the Darkest look, `medium`, also `grey` or `gray`, the Dark one,
+/// `light`) or a saved name (`darkest`); any other name is none.
+pub fn saved_theme_named(name: &str) -> Option<&'static str> {
+    let name = name.to_ascii_lowercase();
+    let name = if matches!(name.as_str(), "grey" | "gray") { "medium" } else { name.as_str() };
+    let row = COLOR_THEMES.iter().find(|(control, _, _)| *control == name).or_else(|| COLOR_THEMES.iter().find(|(_, saved, _)| *saved == name));
+    row.map(|(_, saved, _)| *saved)
+}
 
 /// The suite theme and mode a saved Color Theme name of [`COLOR_THEMES`] stands for; any other
 /// value is the default Color Theme, `darkest`.
@@ -291,6 +306,16 @@ mod tests {
         assert_eq!(accent(&DEFAULT_HIGHLIGHT.to_uppercase()), None, "in any case");
         assert_eq!(accent("not a colour"), None);
         assert!(accent("#e0457b").is_some(), "a colour of one's own is an accent");
+    }
+
+    /// The control channel's `dark` is production's Darkest look, not the saved name `dark` (the medium
+    /// Dark look), and a name it does not know is refused.
+    #[test]
+    fn control_theme_names_are_productions() {
+        assert_eq!(theme_for(saved_theme_named("dark").unwrap_or_default()), theme_for("darkest"));
+        assert_eq!(theme_for(saved_theme_named("Gray").unwrap_or_default()), theme_for("dark"));
+        assert_ne!(theme_for("darkest"), theme_for("dark"), "the two dark looks differ");
+        assert_eq!(saved_theme_named("sepia"), None);
     }
 
     /// A build without craft-fonts still leads every family with FilmCraft's own face.

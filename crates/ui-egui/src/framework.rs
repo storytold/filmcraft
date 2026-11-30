@@ -54,7 +54,11 @@ fn install_runtime(ctx: &Context, spec: InstallSpec) {
         Ok(_) | Err(craft::ui::InstallError::AlreadyInstalled) => {}
         Err(error) => log::warn!("the UI runtime could not be installed: {error}"),
     }
-    // Production's dialogs have no close x in their title: Escape and Cancel close them.
+    dialog_look(ctx);
+}
+
+/// Production's dialogs have no close x in their title: Escape and Cancel close them.
+fn dialog_look(ctx: &Context) {
     craft::ui::dialog::set_close_button(ctx, false);
 }
 
@@ -89,7 +93,9 @@ pub fn install(ctx: &Context, app_id: &str, services: HostServices) -> Result<()
         .system(SystemReader::start(move || wake.request_repaint()))
         .clipboard(clipboard)
         .app_id(app_id);
-    embed::install(ctx, spec, &UiFonts::new(&I18nScripts)).map(drop)
+    embed::install(ctx, spec, &UiFonts::new(&I18nScripts))?;
+    dialog_look(ctx);
+    Ok(())
 }
 
 /// Installs the runtime on the web page's context, with the files and clipboard of the browser.
