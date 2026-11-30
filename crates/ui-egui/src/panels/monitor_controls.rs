@@ -6,7 +6,7 @@ use craft::timeline::ui::TimecodeField;
 use craft::ui::bars::{Bar, BarKind};
 use craft::ui::buttons::IconButton;
 use craft::ui::contract::RowAlign;
-use craft::ui::contract::{Bind, Entry, Outcome as _, Props as _, Show as _, ShowContainer as _, Trigger};
+use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft::ui::display::{Divider, Shade, Text};
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::pickers::Select;

@@ -1,7 +1,7 @@
 //! The information dialogs: properties, source settings and reports.
 
 use craft::theme::variant::Tone;
-use craft::ui::contract::{Bind, Props as _, Show as _};
+use craft::ui::contract::{Bind, Show as _};
 use craft::ui::display::{Shade, Text};
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, HostedReport, Param, ParamDialog, ParamResult, ReportGroup, ReportNote};
 use craft::ui::runtime::commands::{ClipItem, ClipboardHandle};

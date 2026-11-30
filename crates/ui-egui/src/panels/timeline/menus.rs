@@ -3,7 +3,7 @@ use craft::menu::{Item, Node};
 use craft::timeline::ui::{ContextTarget, LineOwner, TimelineEdit};
 use craft::timeline::{ClipEdge, TrimKind};
 use craft::ui::contract::overlay::Anchor;
-use craft::ui::contract::{Bind, Props as _, ShowContainer as _, Trigger};
+use craft::ui::contract::{Bind, ShowContainer as _, Trigger};
 use craft::ui::menu::Menu;
 
 use super::FilmcraftApp;

@@ -53,7 +53,7 @@ fn db_text(db: f64) -> String {
 
 /// The volume fader of a strip, track or clip.
 fn fader<'a>(label: &'static str, value: f64, key: String) -> craft::audio::ui::controls::Fader<'a> {
-    use craft::ui::contract::{Bind, Props as _};
+    use craft::ui::contract::Bind;
     craft::audio::ui::controls::Fader::new(label, Bind::given(value), FADER_RANGE)
         .scale(FADER_SCALE)
         .marks(FADER_MARKS.to_vec())
@@ -576,7 +576,7 @@ fn pan51_panner(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx, tr: &Tr
 
 fn transport(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx) {
     use craft::timeline::ui::transport::{TransportBar, TransportButton};
-    use craft::ui::contract::{Props as _, Show as _};
+    use craft::ui::contract::Show as _;
     use craft::ui::display::Text;
     use craft::ui::runtime::env::{WordsOverride, with_env};
     use craft::ui::style::TypeRole;

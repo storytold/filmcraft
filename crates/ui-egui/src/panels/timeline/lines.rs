@@ -8,7 +8,6 @@ use crate::FilmcraftApp;
 use crate::i18n::{I18N, lang};
 use crate::panels::{timeline_automation, timeline_volume};
 
-pub(crate) use crate::panels::timeline_automation::header_menu;
 
 /// The most points one line is sampled at: a damaged file with thousands of keyframes must not size the line.
 const MAX_POINTS: usize = 4096;

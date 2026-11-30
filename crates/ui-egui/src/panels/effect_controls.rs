@@ -408,7 +408,7 @@ mod graph_drag_tests {
     use super::*;
     use craft::timeline::ui::{Cell, TimelineView};
     use craft::timeline::{TimeFormat, TimeRange, TimeView};
-    use craft::ui::contract::{Bind, ShowContainer as _};
+    use craft::ui::contract::Bind;
     use egui_kittest::kittest::Queryable as _;
     use filmcraft_geom::Vec2;
     use filmcraft_project::{Interpolation, Keyframe, Param};
@@ -530,7 +530,6 @@ mod frame_hold_tests {
         use craft::behavior::{CanvasView, kurbo::Point};
         use craft::ui::canvas::Canvas;
         use craft::ui::contract::ShowContainer as _;
-        use egui_kittest::kittest::Queryable as _;
 
         let seq = app.session.active_sequence().unwrap();
         let frame = (seq.settings.width, seq.settings.height);

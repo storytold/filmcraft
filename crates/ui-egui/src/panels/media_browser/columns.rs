@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 
 use craft::behavior::{ColumnKey, ColumnWidth, DisplayOrder, ItemSource};
-use craft::ui::contract::{Bind, CollectionEvent, ColumnSpec, Props as _, SelectMode, ShowCollection as _, ToggleColumn};
+use craft::ui::contract::{Bind, CollectionEvent, ColumnSpec, SelectMode, ShowCollection as _, ToggleColumn};
 use craft::ui::dialog::{DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 use craft::ui::list::{ListRow, RowEvent, ToggleCell, ToggleState};
 use craft::ui::patterns::form_dialogs::FormDialog;

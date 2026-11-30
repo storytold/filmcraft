@@ -1,7 +1,7 @@
 //! The one held-OK loop of every hosted form dialog.
 
 use craft::ui::dialog::{DialogResult, PromptChoice, StackDialog, StandardPrompt};
-use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, ParamResult};
+use craft::ui::patterns::form_dialogs::{HostedParamDialog, ParamResult};
 use serde_json::{Value, json};
 
 use crate::FilmcraftApp;

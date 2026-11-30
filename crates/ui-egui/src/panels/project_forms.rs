@@ -1,6 +1,5 @@
 //! Command-backed forms for the Project panel.
 
-use craft::ui::contract::Props as _;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::UnitKind;
 use serde_json::{Value, json};
