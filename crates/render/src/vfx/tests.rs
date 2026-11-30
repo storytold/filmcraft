@@ -1548,9 +1548,10 @@ fn a_cancelled_request_leaves_the_analysis_to_the_next() {
     // cancelled after 120 of its 240 frames
     let env = CountingEnv(clip, &reads, Some((120, stop.clone())));
     let r = filmcraft_media::cancel::with_cancel(&stop, || stabilizer_path(&env, 0.0, filmcraft_project::TrackMethod::Position, false));
-    assert!(r.is_none(), "a cancelled request gets no path");
     let first = reads.load(Ordering::SeqCst);
-    assert!((120..240).contains(&first), "stopped after {first} reads");
+    // the analysis sees the cancel before its next frame, however quickly frames are read
+    assert_eq!(first, 120, "stopped after {first} reads");
+    assert!(r.is_none(), "a cancelled request gets no path");
     let env = CountingEnv(clip, &reads, None);
     assert!(stabilizer_path(&env, 0.0, filmcraft_project::TrackMethod::Position, false).is_some());
     let most = 240 + super::temporal::ANALYSIS_BLOCK + 1;

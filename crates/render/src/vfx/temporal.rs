@@ -959,9 +959,14 @@ fn analyse_on(pool: &rayon::ThreadPool, env: &dyn FxEnv, method: TrackMethod, de
     let stop = AtomicBool::new(false);
     let gave_way = AtomicBool::new(false);
     let started = AtomicBool::new(false);
+    // The request's cancel flag lives in this thread's locals. The analysis checks it before each
+    // frame: the loop below only notices it every `WAIT_POLL`, and small frames analyse a whole
+    // clip in that time. Only the check sees it: decoders run under it would give up part way
+    // through a frame, and the analysis would keep the unread frame as no motion.
+    let request = filmcraft_media::cancel::Context::current();
     let run = || {
         started.store(true, Ordering::Relaxed);
-        let stopped = || stop.load(Ordering::Relaxed);
+        let stopped = || stop.load(Ordering::Relaxed) || request.clone().run(filmcraft_media::cancel::cancelled);
         // a panic in the analysis loses it, not the frame that asked: the frame is not stabilised
         let report = Some(&RUNNING_DONE);
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pool.install(|| analyse(env, method, detailed, todo, &stopped, report)))).ok()
