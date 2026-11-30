@@ -276,6 +276,7 @@ pub fn scrub(o: &Opts) -> Vec<Value> {
             let row = json!({
                 "scenario": scenario,
                 "seek_p50_ms": pct(&r.seek_ms, 0.5), "seek_p95_ms": pct(&r.seek_ms, 0.95), "seek_max_ms": pct(&r.seek_ms, 1.0),
+                "first_p50_ms": pct(&r.first_ms, 0.5), "first_p95_ms": pct(&r.first_ms, 0.95), "quick_looks": r.gop.previews,
                 "settle_p50_ms": pct(&r.settle_ms, 0.5), "settle_p95_ms": pct(&r.settle_ms, 0.95),
                 "drag_shown_pct": 100.0 * r.drag_shown as f64 / r.drag_steps.max(1) as f64,
                 "timeouts": r.timeouts, "gop_seeks": r.gop.seeks, "decoded": r.gop.decoded, "skipped": r.gop.skipped,

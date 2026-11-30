@@ -34,6 +34,30 @@ the before/after comparison relies on. Each milestone below alternated base / af
 each); the most load-independent figure is the decoder's own cycle count (`proc_pid_rusage`
 instructions and cycles of a process, all threads summed).
 
+## Results (development build, frame loading, before → after)
+
+Measured in the development profile (the build `cargo run -p filmcraft` makes) on a MacBook (8 GB,
+8 cores, macOS, Metal through wgpu), load average 5–20. Wall-clock figures depend on load.
+
+1. **Scrub quick look.** The frame on screen also asks for its quick look (`FrameKey::preview`,
+   `filmcraft_media::cancel::with_preview`): a source answers with its group's keyframe, or a frame
+   of the group already decoded, within one decode, and the monitor shows it until the exact frame
+   is ready. The exact frame decodes as before, from where the quick look left the decoder. New
+   scrub columns in `cargo run -p filmcraft-ui-egui --example bench`, "first picture" and "quick
+   looks": first picture p50 H.264 2160p 1320 → 97 ms, HEVC 2160p 424 → 54 ms (the exact frame
+   still takes the GOP's decode).
+2. **Timeline thumbnails while playing, and side by side.** Playback no longer holds every
+   thumbnail until it stops: one runs at a time beside it. A clip's thumbnails decode with up to
+   three small thumbnail decoders of their own, off the cache's lock and kept for the clip's next
+   thumbnails, instead of queueing for the cache's one decoder or opening a hardware session per
+   thumbnail while a monitor holds it. 1080p H.264 (0.5 s GOP) playing in a loop, timeline zoomed
+   in: no frames after 6 s → all frames within 2 s, no frames dropped either way.
+3. **Thumbnails a zoom left behind no longer block the ones on screen.** A zoom animation (the
+   fit after a clip is added) asks for the tiles of every step it passes through; they queued
+   ahead of the tiles of the view it ends on. Thumbnails now go newest asked first and are dropped
+   after 2 s unasked. Adding a 2:37 1080p H.264 clip: 3 s after, 333 jobs queued and no frames on
+   the clip → queue empty and every frame shown; hardware sessions over 15 s 302 → 19.
+
 ## Memory of clips on a timeline (MEM1–MEM3)
 
 Measured on the desktop release build with `footprint`, `heap` and `malloc_history`
