@@ -192,3 +192,17 @@ fn generate_reads_a_long_recording_in_pieces() {
     assert_eq!(r["items"][0]["item"], item, "{r}");
     assert_eq!(r["skipped"], json!([]), "{r}");
 }
+
+#[test]
+fn generate_refuses_offline_audio_without_replacing_its_transcript() {
+    let (mut s, _, _) = session();
+    let item =
+        s.execute("file.newOfflineFile", json!({"name": "Offline Take", "seconds": 4, "video": false, "audio": true})).unwrap()["item"].as_u64().unwrap();
+    let old = Transcript { language: "en".into(), words: vec![Word::new("keep", Tick::ZERO, Tick::from_seconds_f64(0.5))], ..Default::default() };
+    s.execute("transcript.set", json!({"item": item, "transcript": old})).unwrap();
+
+    let error = s.execute("transcript.generate", json!({"items": [item]})).unwrap_err().to_string();
+
+    assert!(error.contains("Offline Take") && error.contains("offline"), "{error}");
+    assert_eq!(s.project.transcripts[&ItemId(item)].words[0].text, "keep");
+}
