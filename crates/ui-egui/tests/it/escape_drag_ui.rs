@@ -20,7 +20,7 @@ impl Driver {
         self.harness.input_mut().events.push(e);
         self.frames(1);
     }
-    /// A left-button drag in 12 steps, with Escape pressed half way when `escape`.
+    /// A left-button drag in 12 steps, with Escape pressed half way (and released a step later) when `escape`.
     fn drag(&mut self, from: egui::Pos2, to: egui::Pos2, escape: bool) {
         let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
         self.send(egui::Event::PointerMoved(from));
@@ -29,6 +29,11 @@ impl Driver {
             self.send(egui::Event::PointerMoved(from.lerp(to, k as f32 / 12.0)));
             if escape && k == 6 {
                 self.send(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() });
+            }
+            // A user releases Escape before pressing it again (q742): without the release, the next drag's
+            // Escape is a held key's repeat, as egui and the runtime count it.
+            if escape && k == 7 {
+                self.send(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: false, repeat: false, modifiers: Default::default() });
             }
         }
         self.send(button(to, false));
