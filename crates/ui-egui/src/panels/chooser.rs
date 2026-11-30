@@ -24,7 +24,7 @@ pub(crate) fn order_parts<'a>(row: ListRow<'a>, at: usize, len: usize, up_key: i
 }
 
 /// Apply an enabled ordering action to the chosen columns.
-pub(crate) fn apply_move(chosen: &mut Vec<String>, at: usize, part: TrailingPart) {
+pub(crate) fn apply_move(chosen: &mut [String], at: usize, part: TrailingPart) {
     let (up, down) = move_allowed(at, chosen.len());
     if part == UP && up {
         chosen.swap(at, at - 1);

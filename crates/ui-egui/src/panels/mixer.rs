@@ -387,10 +387,9 @@ fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: TrackI
             let input = InputMap::ALL.iter().position(|map| *map == tr.mixer.input_map).unwrap_or_default() as u32;
             if let Some(value) =
                 Select::new("Input channel mapping", Bind::given(input), &inputs).automation_key(format!("{key}.input")).show(ui).value().copied()
+                && let Some(map) = InputMap::ALL.get(value as usize)
             {
-                if let Some(map) = InputMap::ALL.get(value as usize) {
-                    state.borrow_mut().1.cmd("mixer.setStrip", json!({"strip": id.0, "inputMap": map.label()}));
-                }
+                state.borrow_mut().1.cmd("mixer.setStrip", json!({"strip": id.0, "inputMap": map.label()}));
             }
             let mut outputs = vec![Entry::new(MASTER_STRIP.0, "Mix").key("Mix")];
             for target in targets(seq, id) {
@@ -420,10 +419,9 @@ fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: TrackI
             let entries: Vec<_> = AutomationMode::ALL.iter().enumerate().map(|(i, mode)| Entry::new(i as u32, mode.label()).key(mode.label())).collect();
             let current = AutomationMode::ALL.iter().position(|mode| *mode == tr.mixer.mode).unwrap_or_default() as u32;
             if let Some(index) = Select::new("Automation mode", Bind::given(current), &entries).automation_key(format!("{key}.mode")).show(ui).value().copied()
+                && let Some(mode) = AutomationMode::ALL.get(index as usize)
             {
-                if let Some(mode) = AutomationMode::ALL.get(index as usize) {
-                    state.borrow_mut().1.cmd("mixer.setStrip", json!({"strip": id.0, "mode": mode.label()}));
-                }
+                state.borrow_mut().1.cmd("mixer.setStrip", json!({"strip": id.0, "mode": mode.label()}));
             }
         })
         .switches(|ui, _| {
@@ -704,10 +702,9 @@ fn clip_strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, acts: &std::cell::RefCe
             let selected = AutomationMode::ALL.iter().position(|candidate| *candidate == mode).unwrap_or_default() as u32;
             if let Some(index) =
                 Select::new("Clip automation mode", Bind::given(selected), &entries).automation_key(format!("{key}.mode")).show(ui).value().copied()
+                && let Some(mode) = AutomationMode::ALL.get(index as usize)
             {
-                if let Some(mode) = AutomationMode::ALL.get(index as usize) {
-                    acts.borrow_mut().cmd("clipMixer.setMode", json!({"track": tr.id.0, "mode": mode.label()}));
-                }
+                acts.borrow_mut().cmd("clipMixer.setMode", json!({"track": tr.id.0, "mode": mode.label()}));
             }
         })
         .switches(|ui, _| {

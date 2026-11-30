@@ -133,9 +133,9 @@ pub(crate) fn open_report(app: &mut FilmcraftApp, ctx: &egui::Context) {
 /// Every pass: offer any copied report text to the clipboard.
 pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let copied = super::dialogs::host(ctx).with(|host| host.get_mut::<HostedReport>().and_then(HostedReport::take_copied));
-    if let Some(text) = copied {
-        if let Err(error) = ClipboardHandle::of(ctx).offer(&[ClipItem::Text(text.into())]) {
-            app.ui.status = error.to_string();
-        }
+    if let Some(text) = copied
+        && let Err(error) = ClipboardHandle::of(ctx).offer(&[ClipItem::Text(text.into())])
+    {
+        app.ui.status = error.to_string();
     }
 }

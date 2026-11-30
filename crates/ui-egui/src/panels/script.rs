@@ -118,15 +118,40 @@ enum Action {
     Create,
     Import,
     FindInProject(ItemId),
-    Rebind { take: u64, source: u64 },
-    CueMark { take: u64, mark: u64, focus_source: bool },
-    CueLine { take: u64, line: u64 },
-    CueThumbnail { source: ItemId, time: Option<Tick> },
+    Rebind {
+        take: u64,
+        source: u64,
+    },
+    CueMark {
+        take: u64,
+        mark: u64,
+        focus_source: bool,
+    },
+    CueLine {
+        take: u64,
+        line: u64,
+    },
+    CueThumbnail {
+        source: ItemId,
+        time: Option<Tick>,
+    },
     /// Splits `line` at the byte offset `at` of `text`.
-    SplitLine { line: u64, text: String, at: usize },
-    MergeWithPrevious { line: u64, text: String },
+    SplitLine {
+        line: u64,
+        text: String,
+        at: usize,
+    },
+    MergeWithPrevious {
+        line: u64,
+        text: String,
+    },
     /// Pastes `text` over the bytes `start..end` of the row editor's text.
-    PasteText { line: u64, text: String, start: usize, end: usize },
+    PasteText {
+        line: u64,
+        text: String,
+        start: usize,
+        end: usize,
+    },
     AddMarkAtSelection,
     ToggleOffscreenSelection,
 }

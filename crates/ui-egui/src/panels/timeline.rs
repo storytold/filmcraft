@@ -31,7 +31,6 @@ mod probe;
 mod toolbar;
 mod waveforms;
 
-
 #[cfg(test)]
 pub(crate) use menus::{CLIP_MENU, EDIT_POINT_TYPES};
 pub(crate) use probe::{hit_json, locate};

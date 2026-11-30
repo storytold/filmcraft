@@ -150,15 +150,15 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             _ => None,
         })
         .show(&mut child);
-    if let Some((side, DragEvent::Commit(n))) = out.shift {
-        if n != 0 {
-            let which = match side {
-                TrimSide::Outgoing => "out",
-                TrimSide::Incoming => "in",
-                _ => "roll",
-            };
-            drag_trim(app, which, n);
-        }
+    if let Some((side, DragEvent::Commit(n))) = out.shift
+        && n != 0
+    {
+        let which = match side {
+            TrimSide::Outgoing => "out",
+            TrimSide::Incoming => "in",
+            _ => "roll",
+        };
+        drag_trim(app, which, n);
     }
     if let Some(button) = out.button {
         // A click on a trim button leaves the transport keys (Space, J, K, L) with the Program monitor, as production's
@@ -170,18 +170,18 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         });
         let cmd = match button {
             TrimButton::PlayAround => Some(("trim.playAround", json!({"clock": app.now(), "toggle": true}))),
-            TrimButton::Back(n) if n == 1 => Some(("trim.backward", json!({}))),
+            TrimButton::Back(1) => Some(("trim.backward", json!({}))),
             TrimButton::Back(_) => Some(("trim.backwardMany", json!({}))),
-            TrimButton::Forward(n) if n == 1 => Some(("trim.forward", json!({}))),
+            TrimButton::Forward(1) => Some(("trim.forward", json!({}))),
             TrimButton::Forward(_) => Some(("trim.forwardMany", json!({}))),
             TrimButton::DefaultTransitions => Some(("trim.applyDefaultTransition", json!({}))),
             TrimButton::Exit => Some(("trim.clear", json!({}))),
             _ => None,
         };
-        if let Some((cmd, params)) = cmd {
-            if let Err(e) = app.session.execute(cmd, params) {
-                app.ui.status = e.to_string();
-            }
+        if let Some((cmd, params)) = cmd
+            && let Err(e) = app.session.execute(cmd, params)
+        {
+            app.ui.status = e.to_string();
         }
     }
 }

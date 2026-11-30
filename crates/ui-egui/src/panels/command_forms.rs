@@ -119,10 +119,11 @@ pub(crate) fn pump(app: &mut FilmcraftApp, ctx: &egui::Context) {
                         (request, current)
                     });
                 }
-                if !action_close && entry.confirmation.is_none() {
-                    if let Some(result) = form.take_ok() {
-                        filed = Some(result);
-                    }
+                if !action_close
+                    && entry.confirmation.is_none()
+                    && let Some(result) = form.take_ok()
+                {
+                    filed = Some(result);
                 }
             }
         });
@@ -183,16 +184,15 @@ pub(crate) fn pump(app: &mut FilmcraftApp, ctx: &egui::Context) {
                 });
             }
         }
-        if let Some((prompt, _)) = &entry.confirmation {
-            if let Some(answer) = dialogs.with(|host| host.take_by_id::<StandardPrompt>(*prompt)) {
-                if let Some((_, result)) = entry.confirmation.take() {
-                    let choice = match answer {
-                        DialogResult::Ok(answer) => answer.choice,
-                        _ => PromptChoice::Cancel,
-                    };
-                    accepted = Some((entry.owner.confirmed(app, ctx, &result, choice), result));
-                }
-            }
+        if let Some((prompt, _)) = &entry.confirmation
+            && let Some(answer) = dialogs.with(|host| host.take_by_id::<StandardPrompt>(*prompt))
+            && let Some((_, result)) = entry.confirmation.take()
+        {
+            let choice = match answer {
+                DialogResult::Ok(answer) => answer.choice,
+                _ => PromptChoice::Cancel,
+            };
+            accepted = Some((entry.owner.confirmed(app, ctx, &result, choice), result));
         }
         if let Some((answer, result)) = accepted {
             match answer {
@@ -336,7 +336,7 @@ pub(crate) fn colors(app: &mut FilmcraftApp, ctx: &egui::Context) {
 mod tests {
     use super::*;
     use craft::ui::contract::Bind;
-    use craft::ui::patterns::form_dialogs::{Param, ParamDialog};
+    use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog};
     use craft::ui::testing::Fixture;
     use std::cell::RefCell;
     use std::rc::Rc;

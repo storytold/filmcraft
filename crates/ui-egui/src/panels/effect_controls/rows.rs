@@ -175,10 +175,8 @@ pub(crate) fn effect_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipI
         Menu::context(tl!("Mask"), &out.items.response).show(ui, |ui, _| {
             remove = MenuItem::new(tl!("Delete Mask")).show(ui).ran;
         });
-        if remove {
-            if let Err(err) = app.session.execute("masks.remove", json!({"clip": clip.0, "effect": effect, "mask": mask})) {
-                app.ui.status = err.to_string();
-            }
+        if remove && let Err(err) = app.session.execute("masks.remove", json!({"clip": clip.0, "effect": effect, "mask": mask})) {
+            app.ui.status = err.to_string();
         }
         return;
     }
@@ -196,10 +194,8 @@ pub(crate) fn effect_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipI
     if save {
         crate::panels::presets::open_save(app, ui.ctx(), clip.0, vec![*idx], def.name);
     }
-    if clear {
-        if let Err(err) = app.session.execute("effects.remove", json!({"clip": clip.0, "index": idx})) {
-            app.ui.status = err.to_string();
-        }
+    if clear && let Err(err) = app.session.execute("effects.remove", json!({"clip": clip.0, "index": idx})) {
+        app.ui.status = err.to_string();
     }
 }
 
@@ -279,10 +275,10 @@ pub(crate) fn handle_events(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: Cli
             }
             _ => None,
         };
-        if let Some((name, args)) = command {
-            if let Err(err) = app.session.execute(name, args) {
-                app.ui.status = err.to_string();
-            }
+        if let Some((name, args)) = command
+            && let Err(err) = app.session.execute(name, args)
+        {
+            app.ui.status = err.to_string();
         }
     }
 }

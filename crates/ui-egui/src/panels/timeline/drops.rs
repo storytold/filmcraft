@@ -148,7 +148,7 @@ fn item_preview(app: &FilmcraftApp, seq: &Sequence, spot: &Spot, item: ItemId, s
     let (dur, range) = spans(app, seq, item, source);
     let lanes = app.session.placement_lanes(item, range, source.is_none_or(|s| s.video), source.is_none_or(|s| s.audio));
     let bands = bands(seq, &dest, lanes, TimeRange::new(spot.at, dur), spot.cmd);
-    (!bands.is_empty()).then(|| DropPreview::Bands(bands))
+    (!bands.is_empty()).then_some(DropPreview::Bands(bands))
 }
 
 /// The video track under the drop, for a template.
@@ -390,7 +390,7 @@ fn place_browser_files(app: &mut FilmcraftApp, ctx: &egui::Context, spot: &Spot,
         let session = &app.session;
         let known = |path: &String| filmcraft_engine::media_browser::item_for_path(session, path.as_str());
         let items: Vec<ItemId> = paths.iter().filter_map(known).collect();
-        let fresh: Vec<String> = paths.iter().filter(|p| known(*p).is_none()).cloned().collect();
+        let fresh: Vec<String> = paths.iter().filter(|p| known(p).is_none()).cloned().collect();
         (items, fresh)
     };
     if !fresh.is_empty() {

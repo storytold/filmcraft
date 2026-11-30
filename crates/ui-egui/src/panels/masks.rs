@@ -48,9 +48,7 @@ fn clip_to_doc(app: &FilmcraftApp, item: &TrackItem, time: Tick) -> Option<craft
     let seq = app.session.active_sequence()?;
     let size = filmcraft_render::source_size(&app.session.project, item.item).unwrap_or(frame);
     let m = filmcraft_render::motion_matrix(seq, item, size, filmcraft_render::source_par(&app.session.project, item.item), time);
-    if m.inverse().is_none() {
-        return None;
-    }
+    m.inverse()?;
     Some(Affine::scale_non_uniform(par, 1.0) * Affine::new([m.a, m.b, m.c, m.d, m.e, m.f]))
 }
 
@@ -129,7 +127,7 @@ pub(crate) fn canvas_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         indices.sort_unstable();
         indices.dedup();
         // one Delete of several anchors is one undo step
-        let removed = app.session.edit_group(&tl!("Delete Mask Vertices"), |session| {
+        let removed = app.session.edit_group(tl!("Delete Mask Vertices"), |session| {
             for index in indices.into_iter().rev() {
                 let mut params = target.clone();
                 params["vertex"] = json!(index);

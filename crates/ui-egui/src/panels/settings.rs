@@ -143,10 +143,10 @@ pub fn cycle_appearance(app: &mut FilmcraftApp, ctx: &egui::Context) {
 
 /// The favourite themes as a context menu, in a stable light-then-dark order.
 pub fn appearance_context_menu(app: &mut FilmcraftApp, ui: &mut Ui) {
-    if MenuItem::new(tl!("Appearance Settings…")).show(ui).ran {
-        if let Err(error) = open(app, "appearance") {
-            app.ui.status = error;
-        }
+    if MenuItem::new(tl!("Appearance Settings…")).show(ui).ran
+        && let Err(error) = open(app, "appearance")
+    {
+        app.ui.status = error;
     }
     let favorites = app.session.prefs.appearance.favorite_themes.clone();
     let shown = app.theme.shown();

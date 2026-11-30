@@ -289,10 +289,12 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
         if tr.kind == TrackKind::Video && app.ui.timeline.show_thumbnails && w > 20.0 && it.enabled {
             thumbnails(app, cx, face, it, rate, visible);
         }
-        if tr.kind == TrackKind::Audio && app.ui.timeline.show_waveforms && w > 3.0 {
-            if let Some(peaks) = app.tl.peaks.peaks_for(app, Some(cx.painter.ctx()), it.item, it.audio_stream) {
-                waveforms::paint(cx, face, visible, it, peaks, app.ui.extras.dynamic_waveforms);
-            }
+        if tr.kind == TrackKind::Audio
+            && app.ui.timeline.show_waveforms
+            && w > 3.0
+            && let Some(peaks) = app.tl.peaks.peaks_for(app, Some(cx.painter.ctx()), it.item, it.audio_stream)
+        {
+            waveforms::paint(cx, face, visible, it, peaks, app.ui.extras.dynamic_waveforms);
         }
         let sx = cx.style_cx();
         let tokens = &sx.tokens;

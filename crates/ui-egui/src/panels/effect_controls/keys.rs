@@ -164,10 +164,10 @@ pub(crate) fn key_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui:
     // only, the interpolation rows act on all.
     let selected = if app.ui.keyframe_selection.contains(target) { json!({"keyframes": app.ui.keyframe_selection}) } else { params.clone() };
     Menu::context(tl!("Keyframe"), opener).show(ui, |ui, _| {
-        if MenuItem::new(tl!("Clear")).automation_key("effectControls.keyframeMenu.clear").show(ui).ran {
-            if let Err(e) = app.session.execute("effects.deleteKeyframe", params.clone()) {
-                app.ui.status = e.to_string();
-            }
+        if MenuItem::new(tl!("Clear")).automation_key("effectControls.keyframeMenu.clear").show(ui).ran
+            && let Err(e) = app.session.execute("effects.deleteKeyframe", params.clone())
+        {
+            app.ui.status = e.to_string();
         }
         Divider::horizontal().show(ui);
         for (label, name, interpolation) in [

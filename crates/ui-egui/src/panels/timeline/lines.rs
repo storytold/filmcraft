@@ -8,7 +8,6 @@ use crate::FilmcraftApp;
 use crate::i18n::{I18N, lang};
 use crate::panels::{timeline_automation, timeline_volume};
 
-
 /// The most points one line is sampled at: a damaged file with thousands of keyframes must not size the line.
 const MAX_POINTS: usize = 4096;
 /// The most pieces one stretch between two key times is cut into, so the straight segments follow the interpolation.

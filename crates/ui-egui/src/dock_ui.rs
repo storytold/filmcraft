@@ -69,7 +69,7 @@ impl PanelSpecs<PanelKind> for FilmSpecs {
         };
         // A panel the shortcut presets give shortcuts of its own is an instance of its scope: they match while focus
         // is in it, over the application's.
-        let scope = filmcraft_engine::shortcuts::PANELS.iter().find(|name| **name == panel.title()).map(|name| CommandScope::new(*name));
+        let scope = filmcraft_engine::shortcuts::PANELS.iter().find(|name| **name == panel.title()).map(|name| CommandScope::new(name));
         PanelSpec::new(title).window_kind(kind).allow_native(true).host_body().command_scope(scope)
     }
 }

@@ -44,10 +44,10 @@ fn menu_command(
     params: serde_json::Value,
 ) {
     let prefix = monitor_view::prefix(which);
-    if MenuItem::new(label.to_string()).check(checked).keep_open(toggle).automation_key(format!("{prefix}.settings.{key}")).show(ui).ran {
-        if let Err(error) = crate::menus::invoke(app, ui.ctx(), command, params) {
-            app.ui.status = error;
-        }
+    if MenuItem::new(label.to_string()).check(checked).keep_open(toggle).automation_key(format!("{prefix}.settings.{key}")).show(ui).ran
+        && let Err(error) = crate::menus::invoke(app, ui.ctx(), command, params)
+    {
+        app.ui.status = error;
     }
 }
 
@@ -189,10 +189,9 @@ fn choices(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, source_drag:
         .show(ui)
         .value()
         .copied()
+        && let Some((key, _)) = monitor_view::RES_NAMES.iter().find(|(_, resolution)| *resolution == pick)
     {
-        if let Some((key, _)) = monitor_view::RES_NAMES.iter().find(|(_, resolution)| *resolution == pick) {
-            dispatch(app, ui.ctx(), which, &format!("playbackRes.{key}"));
-        }
+        dispatch(app, ui.ctx(), which, &format!("playbackRes.{key}"));
     }
     settings(app, ui, which);
 }

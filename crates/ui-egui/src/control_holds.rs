@@ -350,7 +350,7 @@ pub fn set_tts_hold(app: &mut FilmcraftApp, v: &Value) -> Result<(), String> {
     if let Some(fraction) = download {
         app.session.jobs.push(held_job(
             TTS_DOWNLOAD_JOB,
-            &tl!("Downloading natural voices").to_string(),
+            tl!("Downloading natural voices"),
             JobKind::Other,
             1_000_000,
             (fraction.clamp(0.0, 1.0) * 1_000_000.0) as u64,
@@ -358,7 +358,7 @@ pub fn set_tts_hold(app: &mut FilmcraftApp, v: &Value) -> Result<(), String> {
         app.ui.tts.download_job = Some(TTS_DOWNLOAD_JOB);
     }
     if synth {
-        app.session.jobs.push(held_job(TTS_SYNTH_JOB, &tl!("Synthesizing speech").to_string(), JobKind::Other, 100, 40));
+        app.session.jobs.push(held_job(TTS_SYNTH_JOB, tl!("Synthesizing speech"), JobKind::Other, 100, 40));
         app.ui.tts.pending = Some(Pending { cmd: "tts.preview".into(), params: Value::Null, play: false, job: TTS_SYNTH_JOB });
     }
     Ok(())

@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    ClipId, EffectInstance, FilmcraftApp, ParamValue, Rect, Tick, TrackItem, Value, graphic, is_graphic_clip, json, layer_display_name, layer_indices,
+    selected_graphic, session,
+};
 use craft::behavior::{ColumnKey, ColumnWidth, DisplayOrder, EditEvent, IconId, ItemSource, Selection};
 use craft::color_ui::ui::{ColorPopover, PickedColor};
 use craft::font_catalog::Catalog;
@@ -775,6 +778,7 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
 
 #[cfg(test)]
 mod tests {
+    use filmcraft_geom::Vec2;
     use filmcraft_project::graphic_design::{CharStyle, LayerExtra, apply_char_style};
 
     use super::*;

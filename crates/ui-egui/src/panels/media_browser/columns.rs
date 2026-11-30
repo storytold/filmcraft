@@ -141,9 +141,9 @@ pub(crate) fn open(app: &mut FilmcraftApp, ctx: &egui::Context) {
 /// Apply an accepted column selection.
 pub(crate) fn pump(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let columns = dialogs::host(ctx).with(|host| host.take::<EditColumnsDialog>().and_then(DialogResult::ok));
-    if let Some(columns) = columns {
-        if let Err(error) = app.session.execute("mediaBrowser.settings", json!({"columns": columns})) {
-            app.ui.status = error.to_string();
-        }
+    if let Some(columns) = columns
+        && let Err(error) = app.session.execute("mediaBrowser.settings", json!({"columns": columns}))
+    {
+        app.ui.status = error.to_string();
     }
 }
