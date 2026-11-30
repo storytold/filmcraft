@@ -63,7 +63,9 @@ fn panel_body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     use craft::ui::primitives::IconSpec;
 
     let Some((clip, it)) = selected(app) else {
-        Text::new(tl!("(no clip selected)")).shade(Shade::Faint).show(ui);
+        craft::ui::notices::Notice::new(craft::theme::variant::Tone::Neutral, tl!("(no clip selected)"))
+            .layout(craft::ui::notices::NoticeLayout::Centred)
+            .show(ui);
         return;
     };
     let Some(idx) = it.effects.iter().position(|e| e.effect == "lumetri") else {
@@ -242,7 +244,8 @@ fn grade_section(
     mut body: impl FnMut(&mut egui::Ui, &mut FilmcraftApp),
 ) {
     use craft::ui::choice::Switch;
-    use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
+    use craft::ui::contract::{Bind, LabelKind, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing};
+    use craft::ui::form::Field;
     use craft::ui::sections::Section;
 
     let (name, param, engine_name) = names;
@@ -255,12 +258,18 @@ fn grade_section(
         .open(Bind::bound(&mut open))
         .automation_key(format!("lumetri.section.{name}"))
         .controls(|ui, _| {
-            Switch::new(Bind::bound(&mut on))
-                .label(tlf!("{name} on/off", name = crate::i18n::t(name)))
-                .automation_key(format!("lumetri.switch.{name}"))
-                .show(ui);
+            // The section's heading is the switch's visible label: the switch names itself without showing it again.
+            Field::new(tlf!("{name} on/off", name = crate::i18n::t(name)))
+                .side(SideLabel::new().kind(LabelKind::Hidden))
+                .sizing(Sizing::Content)
+                .show(ui, |ui, _| Switch::new(Bind::bound(&mut on)).automation_key(format!("lumetri.switch.{name}")).show(ui));
         })
-        .show(ui, |ui, _| body(ui, app));
+        // The section's rows share one label column, so its sliders and pickers start at one edge.
+        .show(ui, |ui, _| {
+            craft::ui::form::FieldGroup::new(crate::i18n::t(name).to_string())
+                .labels(craft::ui::contract::LabelScheme::Inspector)
+                .show(ui, |ui, _| body(ui, app));
+        });
     if open != original {
         if open {
             app.ui.collapsed_fx.retain(|k| k != &key);

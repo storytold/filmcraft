@@ -5,9 +5,9 @@ use std::cell::RefCell;
 use craft::behavior::{DisplayOrder, EditEvent, IconId, ItemSource, Mixed, SelectionChange};
 use craft::ui::buttons::{Button, ToggleButton};
 use craft::ui::choice::{Segmented, Switch};
-use craft::ui::contract::{Bind, CollectionEvent, Entry, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
+use craft::ui::contract::{Bind, CollectionEvent, Entry, LabelKind, Props as _, Show as _, ShowCollection as _, ShowContainer as _, SideLabel, Sizing};
 use craft::ui::display::{Shade, Text};
-use craft::ui::form::SliderField;
+use craft::ui::form::{Field, SliderField};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::list::ListRow;
 use craft::ui::patterns::presets::{NamedPresetEvent, NamedPresetRow, NamedPresetStyle, PickerField, PresetPicker, PresetRow, PresetSource, PresetState};
@@ -287,11 +287,14 @@ fn typed_body(
             .automation_key(format!("essentialSound.section.{}", sec.label()));
         if let (Some(on), Some(key)) = (enabled, sec.key()) {
             section = section.controls(move |ui, _| {
-                let out = Switch::new(Bind::given(on))
-                    .label(crate::i18n::t(sec.label()).to_string())
-                    .automation_key(format!("essentialSound.section.{}.toggle", sec.label()))
-                    .show(ui);
-                edits(actions, key, out.events, 1.0);
+                // The section's heading is the switch's visible label: the switch names itself without showing it again.
+                let shown = Field::new(crate::i18n::t(sec.label()).to_string())
+                    .side(SideLabel::new().kind(LabelKind::Hidden))
+                    .sizing(Sizing::Content)
+                    .show(ui, |ui, _| Switch::new(Bind::given(on)).automation_key(format!("essentialSound.section.{}.toggle", sec.label())).show(ui).events);
+                if let Some(events) = shown.inner {
+                    edits(actions, key, events, 1.0);
+                }
             });
         }
         section.show(ui, |ui, _| {

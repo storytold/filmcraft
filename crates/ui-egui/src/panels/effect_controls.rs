@@ -190,7 +190,9 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
         if let Some(id) = crate::panels::transition_controls::selected(app) {
             crate::panels::transition_controls::effect_controls(app, ui, id);
         } else {
-            Text::new(tl!("(no clip selected)")).shade(Shade::Faint).show(ui);
+            craft::ui::notices::Notice::new(craft::theme::variant::Tone::Neutral, tl!("(no clip selected)"))
+                .layout(craft::ui::notices::NoticeLayout::Centred)
+                .show(ui);
         }
         return;
     };
