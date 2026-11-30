@@ -82,7 +82,7 @@ fn program_export_ignores_source_focus_and_imports_the_saved_still() {
     d.click("exportFrame.format.bmp");
     d.folder(Some(folder.clone()));
     d.click("exportFrame.import");
-    d.click("exportFrame.ok");
+    d.click("exportFrame.export");
     assert!(path.exists(), "{}", d.app().ui.status);
     assert_eq!(d.app().session.project.items.len(), before + 1);
     let bytes = std::fs::read(&path).unwrap();
@@ -112,7 +112,7 @@ fn focused_source_command_captures_the_frame_and_save_cancel_keeps_the_dialog() 
     std::fs::create_dir_all(&folder).unwrap();
     let path = folder.join("Source clip.png");
     d.folder(Some(folder.clone()));
-    d.click("exportFrame.ok");
+    d.click("exportFrame.export");
     assert!(path.exists(), "{}", d.app().ui.status);
     assert_eq!(d.app().session.state.source_playhead, Tick::ZERO);
     assert_eq!(std::fs::read(&path).unwrap(), expected);
@@ -133,13 +133,13 @@ fn depth_dropdown_is_format_aware_and_existing_files_require_confirmation() {
     let path = folder.join("Source clip.png");
     std::fs::write(&path, b"keep me").unwrap();
     d.folder(Some(folder.clone()));
-    d.click("exportFrame.ok");
+    d.click("exportFrame.export");
     assert_eq!(std::fs::read(&path).unwrap(), b"keep me");
     d.ok("ui.dialog.cancel", json!({"dialog":"top"}));
     d.frames(2);
     assert!(d.has("exportFrame.name"));
     assert_eq!(std::fs::read(&path).unwrap(), b"keep me");
-    d.click("exportFrame.ok");
+    d.click("exportFrame.export");
     d.ok("ui.dialog.confirm", json!({"dialog":"top", "choice":"proceed"}));
     d.frames(2);
     assert_eq!(std::fs::read(&path).unwrap()[24], 16);
