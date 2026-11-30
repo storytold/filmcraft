@@ -308,6 +308,7 @@ pub(crate) fn mask_rows(
     mt: Tick,
 ) {
     use crate::panels::effect_controls::{
+        ParamAt,
         keys::LaneKeys,
         rows::{self, RowContent},
     };
@@ -343,7 +344,7 @@ pub(crate) fn mask_rows(
             continue;
         }
         for pd in filmcraft_project::mask::mask_param_defs() {
-            rows::param_row(app, b, clip, it, idx, e, Some(k), pd, mt);
+            rows::param_row(app, b, ParamAt { clip, it, idx, e, mask: Some(k), pd }, mt);
         }
         let content = RowContent::MaskInverted { effect: idx, mask: k };
         b.infos.push(PropertyRowInfo::new(rows::row_key(clip, &content), RowKind::Plain, tl!("Inverted")).depth(2));

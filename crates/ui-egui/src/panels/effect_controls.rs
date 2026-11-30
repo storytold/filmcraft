@@ -5,7 +5,7 @@ use craft::ui::sections::DropAction;
 use egui::Rect;
 #[cfg(test)]
 use egui::vec2;
-use filmcraft_project::{ClipId, ParamValue, TrackItem, TrackKind};
+use filmcraft_project::{ClipId, EffectInstance, ParamDef, ParamValue, TrackItem, TrackKind};
 use filmcraft_time::Tick;
 use serde_json::json;
 
@@ -18,6 +18,18 @@ mod properties;
 pub(crate) use properties::properties_panel;
 pub(crate) mod rows;
 pub(crate) mod values;
+
+/// One parameter of one effect on a clip: parameter `pd` of effect `idx` (`e`) on clip `clip` (`it`), or of that
+/// effect's mask `mask`.
+#[derive(Clone, Copy)]
+pub(crate) struct ParamAt<'a> {
+    pub(crate) clip: ClipId,
+    pub(crate) it: &'a TrackItem,
+    pub(crate) idx: usize,
+    pub(crate) e: &'a EffectInstance,
+    pub(crate) mask: Option<usize>,
+    pub(crate) pd: &'a ParamDef,
+}
 
 /// Clamps the shared list width while leaving room for the keyframe lane.
 pub(crate) fn list_width(requested: f32, width: f32) -> f32 {
@@ -296,7 +308,8 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                                     let value = p.value_at(effect_time_now(item, playhead));
                                     values::show(app, ui, &values::ParamTarget::Effect { clip: *clip, idx: *effect, mask: *mask }, pd, &value);
                                 } else if let rows::RowContent::Detail { speed, .. } = content {
-                                    graphs::show(app, ui, cell, *clip, item, *effect, e, *mask, pd, *speed);
+                                    let at = ParamAt { clip: *clip, it: item, idx: *effect, e, mask: *mask, pd };
+                                    graphs::show(app, ui, cell, at, *speed);
                                 }
                             }
                             _ => {}
@@ -437,7 +450,8 @@ mod graph_drag_tests {
             let range = TimeRange::new(item.start, Tick(item.duration.0.max(1)));
             let view = TimeView::fit(range, ui.available_width(), 0.0);
             TimelineView::new("Graph", Bind::given(view), format, range.end()).show(ui, |ui, _| {
-                graphs::show(app, ui, Cell::DetailLane, clip, &item, index, effect, None, definition, false);
+                let at = ParamAt { clip, it: &item, idx: index, e: effect, mask: None, pd: definition };
+                graphs::show(app, ui, Cell::DetailLane, at, false);
             });
         });
         let ctx = harness.ctx.clone();

@@ -26,7 +26,7 @@ use crate::FilmcraftApp;
 use crate::frames::{FrameKey, Target};
 use crate::panels::monitor::{fit, quantize_scale};
 use crate::panels::panel_state::RefDisplay;
-use crate::panels::scopes::{frame_signal, show_scopes};
+use crate::panels::scopes::{ScopesView, frame_signal, show_scopes};
 
 /// The frame the Reference Monitor shows (None without a sequence).
 pub fn frame(app: &FilmcraftApp) -> Option<i64> {
@@ -109,7 +109,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                 None
             }
             RefDisplay::Scopes => {
-                let scopes = show_scopes(app, ui, "reference", "reference.scopes", &st.scopes, sf.as_ref(), &sst, st.ganged.then_some(Tone::Accent));
+                let view = ScopesView { slot: "reference", key: "reference.scopes", outline: st.ganged.then_some(Tone::Accent) };
+                let scopes = show_scopes(app, ui, view, &st.scopes, sf.as_ref(), &sst);
                 Menu::context(tl!("Video Scopes"), &scopes).show(ui, |ui, _| scope_checks(ui, &st.scopes)).inner.flatten()
             }
         });
