@@ -105,11 +105,11 @@ impl Shown {
 
 fn slider(ui: &mut egui::Ui, actions: &Actions, label: &str, key: &str, value: f64, shown: Shown, enabled: bool) {
     let Shown { range, scale, unit } = shown;
-    // The value as text in the value colour with one decimal at the row's end, framed only while edited.
+    // The value as text in the value colour at the row's end, framed only while edited; its decimals are its step's
+    // (FilmCraft's root NumberPrecision::Stepped).
     let mut field = SliderField::new(label.to_string(), Bind::given(value), range)
         .step(0.1)
         .field_look(FieldLook::Inline)
-        .field_decimals(craft::ui::form::FieldDecimals::Fixed(1))
         .field_sizing(craft::ui::contract::Sizing::Content)
         .enabled(enabled)
         .automation_key(format!("essentialSound.{key}"));
@@ -429,7 +429,6 @@ fn footer(ui: &mut egui::Ui, actions: &Actions, st: &EssentialSound) {
             let field = NumberField::new(tl!("Clip Volume"), Bind::given(Some(st.volume.level_db)))
                 .look(FieldLook::Inline)
                 .unit_kind(UnitKind::Decibels)
-                .fixed_decimals(1)
                 .range(-24.0..=15.0)
                 .step(0.1)
                 .enabled(st.volume.on)

@@ -3792,6 +3792,12 @@ fn build() -> Vec<CommandSpec> {
                 }
                 Ok(applied)
             })?;
+            // Effect Controls scrolls to the first instance applied
+            if let Some(first) = applied.first()
+                && let (Some(clip), Some(index)) = (first["clip"].as_u64(), first["index"].as_u64())
+            {
+                s.events.push(crate::Event::RevealEffect { clip: ClipId(clip), index: index as usize });
+            }
             Ok(json!({"applied": applied}))
         }),
         cmd!("effects.remove", "Remove Effect", [], None, r#"{"clip":id,"index":n}"#, has_seq, |s, p| {

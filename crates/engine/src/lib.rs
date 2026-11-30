@@ -517,6 +517,8 @@ pub enum Event {
     CueSource(ItemId),
     /// Show this item in the Project panel (Reveal in Project).
     RevealInProject(ItemId),
+    /// Bring an effect just applied into view in Effect Controls: the clip and the effect's index.
+    RevealEffect { clip: ClipId, index: usize },
 }
 
 pub struct Session {

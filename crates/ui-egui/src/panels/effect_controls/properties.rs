@@ -112,8 +112,17 @@ fn number(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackIte
 fn row(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackItem, mt: Tick, prop: Prop<'_>, nav: bool) {
     let Prop { effect, param, label, .. } = prop;
     let value = it.effect(effect).and_then(|e| e.param(param)).map(|p| p.value_at(mt)).unwrap_or(ParamValue::Float(0.0));
-    Field::new(label.to_string()).show(ui, |ui, _| {
+    // The body and the trailing navigator run one after the other, each borrowing the app in turn.
+    let app = std::cell::RefCell::new(app);
+    let mut field = Field::new(label.to_string());
+    if nav {
+        // The keyframe navigator at the row's end, so the navigators of a section stand in one column.
+        field = field.trailing(|ui, _| properties_nav(&mut app.borrow_mut(), ui, clip, it, mt, effect, param));
+    }
+    field.show(ui, |ui, _| {
         Row::new().show(ui, |ui, _| {
+            let mut guard = app.borrow_mut();
+            let app: &mut FilmcraftApp = &mut guard;
             match &value {
                 ParamValue::Float(v) => number(app, ui, clip, it, prop, *v, None),
                 ParamValue::Vec2(v) => {
@@ -122,9 +131,6 @@ fn row(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackItem, 
                     number(app, ui, clip, it, Prop { label: &y, decimals: 0, unit: " Y", ..prop }, v.y, Some((1, v.x)));
                 }
                 _ => {}
-            }
-            if nav {
-                properties_nav(app, ui, clip, it, mt, effect, param);
             }
         });
     });
@@ -151,7 +157,10 @@ fn section(
                 reset = clicked(&IconButton::new(IconId::new("reset")).label(tl!("Reset")).show(ui));
             }
         })
-        .show(ui, |ui, _| body(app, ui));
+        // The rows stand under the title, past the disclosure, as production indented a section's content.
+        .show(ui, |ui, _| {
+            Stack::new().indent(2).fill_width().show(ui, |ui, _| body(app, ui));
+        });
     if open {
         app.ui.collapsed_fx.retain(|k| k != &key);
     } else if !app.ui.collapsed_fx.contains(&key) {
@@ -177,7 +186,8 @@ pub fn properties_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::R
     Inspector::new(tl!("Properties")).target(clip.0).header(it.name.clone()).icon(icon).show(&mut child, |ui, _| {
         Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| {
             // One label column for every section, so the values line up down the inspector.
-            FieldGroup::new(tl!("Properties")).labels(LabelScheme::Inspector).show(ui, |ui, _| {
+            // Production's rows stand well apart (a 36 px pitch): the section gap between them.
+            FieldGroup::new(tl!("Properties")).labels(LabelScheme::Inspector).gap(craft::ui::contract::Gap::Section).show(ui, |ui, _| {
                 if kind == TrackKind::Video {
                     section(app, ui, "Transform", clip, &it, "motion", |app, ui| {
                         for (label, param, unit, step, range, decimals) in [

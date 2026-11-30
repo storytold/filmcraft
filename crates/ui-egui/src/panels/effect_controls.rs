@@ -238,6 +238,15 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
         .find(|(_, item, kind)| *kind == TrackKind::Video && item.graphic.as_deref().is_some_and(|graphic| graphic.has_responsive_time()))
         .map(|(clip, _, kind)| heading_key(*clip, *kind));
     let mut drag = app.ui.key_drag;
+    // An effect just applied to a shown clip scrolls into view once, as production brings it in.
+    let reveal = app
+        .ui
+        .reveal_effect
+        .filter(|(clip, _)| clips.iter().any(|(shown, _, _)| shown == clip))
+        .map(|(clip, effect)| rows::row_key(clip, &rows::RowContent::Group { effect }));
+    if reveal.is_some() {
+        app.ui.reveal_effect = None;
+    }
     Panel::new(tl!("Effect Controls"))
         .collection_body()
         .footer(|ui, _| {
@@ -270,6 +279,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
             let output = PropertyRows::new(tl!("Effect properties"), &infos, &selection, Bind::bound(&mut drag), Bind::given(view), format, end)
                 .playhead(playhead)
                 .list_width(list)
+                .reveal(reveal)
                 .show(ui, |ui, key, cell| {
                     if video_hint_row.as_ref() == Some(&key) && matches!(cell, Cell::Content) {
                         let hint = tl!("Responsive Design – Time remaps the graphic's layer keyframes; clip effects like Opacity and Motion keep media time");
