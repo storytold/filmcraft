@@ -60,17 +60,22 @@ impl Driver {
         }
     }
 
-    fn ok(&mut self, method: &str, params: Value) -> Value {
+    fn call(&mut self, method: &str, params: Value) -> Value {
         let (request, reply) = ControlRequest::new(method, params.clone());
         self.tx.send(request).expect("control channel");
         for _ in 0..600 {
             self.frames(1);
             if let Ok(value) = reply.try_recv() {
-                assert_eq!(value["ok"], true, "{method} {params}: {value}");
-                return value["result"].clone();
+                return value;
             }
         }
         panic!("no reply to {method} {params}");
+    }
+
+    fn ok(&mut self, method: &str, params: Value) -> Value {
+        let value = self.call(method, params.clone());
+        assert_eq!(value["ok"], true, "{method} {params}: {value}");
+        value["result"].clone()
     }
 
     fn exec(&mut self, command: &str, params: Value) -> Value {
@@ -734,6 +739,11 @@ fn selecting_another_candle_keeps_space_on_the_running_take() {
     d.frames(2);
     let marks = marks_of(&mut d, second);
     assert!(marks.as_array().is_none_or(Vec::is_empty), "a candle outside the pass must not be marked");
+    d.assert_disabled_hint("script.mark.add", "Stop the running take before marking another candle.");
+    let refused = d.call("ui.menu.invoke", json!({"id":"script.addMarkAtSelection"}));
+    assert_eq!(refused["ok"], false, "Add Mark outside the pass must report its refusal: {refused}");
+    assert!(marks_of(&mut d, second).as_array().is_none_or(Vec::is_empty), "Add Mark must not mark a candle outside the pass");
+    assert!(d.harness.state().source_playback.clock.playing, "a refused Add Mark must leave the pass running");
     let toggled = |d: &mut Driver| d.harness.get_by_label("Record script marks").accesskit_node().toggled();
     assert_eq!(toggled(&mut d), Some(egui::accesskit::Toggled::False), "Record offers to start the newly selected take");
     d.ok("ui.key", json!({"key":"Space"}));

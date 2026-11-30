@@ -562,10 +562,14 @@ fn annotation_buttons(app: &mut FilmcraftApp, ui: &mut egui::Ui, doc: Option<&Sc
         let button = |left, right| segment(" ", width, left, right).stroke(Stroke::new(1.0, t.separator));
         let take = doc.and_then(|doc| take_by_id(doc, app.ui.script.selected_take));
         let ids = doc.zip(take).map_or_else(Vec::new, |(doc, take)| selected_take_lines(doc, &app.ui.script, take));
-        let can_mark =
-            take.is_some_and(|take| take.source.is_some()) && doc.and_then(|doc| current_line(doc, &app.ui.script)).is_some_and(|line| ids.contains(&line.id));
+        let other_pass = app.ui.script.screening.is_some_and(|pass| take.is_some_and(|take| take.id.0 != pass.take()));
+        let can_mark = !other_pass
+            && take.is_some_and(|take| take.source.is_some())
+            && doc.and_then(|doc| current_line(doc, &app.ui.script)).is_some_and(|line| ids.contains(&line.id));
         let label = tl!("Add script mark");
-        let mark_hint = if take.is_some_and(|take| take.source.is_none()) {
+        let mark_hint = if other_pass {
+            tl!("Stop the running take before marking another candle.")
+        } else if take.is_some_and(|take| take.source.is_none()) {
             tl!("Drag the source clip from Project onto this candle to reconnect it.")
         } else {
             tl!("Click a candle on the row where you want to add a script mark.")

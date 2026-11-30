@@ -213,7 +213,12 @@ pub(crate) fn add_mark_at_selection(app: &mut FilmcraftApp) -> Result<Value, Str
         return Err("select a line within the candle".into());
     }
     let source = take.source.ok_or("reattach this candle's source first")?;
-    let recording = active_screening(app).is_some_and(|pass| pass.records(take.id.0));
+    let pass = active_screening(app);
+    // A running pass owns the Source playhead; marking another candle would take that frame or swap the clip.
+    if pass.is_some_and(|pass| pass.take() != take.id.0) {
+        return Err(tl!("Stop the running take before marking another candle.").into());
+    }
+    let recording = pass.is_some_and(|pass| pass.records(take.id.0));
     let selected_mark = if recording {
         take.marks.iter().find(|mark| mark.line == line.id).map(|mark| mark.id.0)
     } else {
