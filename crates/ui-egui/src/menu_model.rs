@@ -313,4 +313,19 @@ mod tests {
         let french = generation(&app);
         assert_ne!(french, edited, "a language change");
     }
+
+    /// The Tools panel shows each tool's command icon and falls back to an ellipsis without one:
+    /// every tool's command, whether the shortcuts catalog or the tool table defines it, carries
+    /// a glyph the icon set has.
+    #[test]
+    fn every_tool_command_carries_a_glyph_of_the_icon_set() {
+        use craft::behavior::IconId;
+        use craft::ui::primitives::has_icon;
+        let catalog = menus::catalog(&default_app()).expect("the catalog builds");
+        for tool in crate::state::Tool::ALL {
+            let def = catalog.defs().iter().find(|def| def.command.id == tool.command_id()).expect("every tool has a command");
+            let icon = def.icon.clone().unwrap_or_else(|| panic!("{tool:?}'s command has no icon"));
+            assert!(has_icon(&IconId::from(icon.clone())), "{tool:?}'s icon {icon} is in the icon set");
+        }
+    }
 }

@@ -317,11 +317,17 @@ pub(crate) fn catalog(app: &FilmcraftApp) -> Result<craft::ui::runtime::commands
             def.paths = vec![menu.iter().map(|s| (*s).to_string()).collect()];
         }
     }
+    // A tool's command carries the tool's glyph, which the Tools panel shows; most tools are in the
+    // shortcuts catalog already, the rest are added here.
     for tool in Tool::ALL {
-        // PLAN: assumed `Tool::command_id() -> Option<&'static str>` and `Tool::icon() -> IconId` that converts into the icon name (wd.A24, shell-w12)
         let id = tool.command_id();
-        if known.insert(id.to_string()) {
-            defs.push(CommandDef::new(CommandRef::new(id), tool.label(), Scope::app()).with_icon(tool.icon().name().to_owned()));
+        let icon = tool.icon().name().to_owned();
+        match defs.iter_mut().find(|def| def.command.id == id) {
+            Some(def) => def.icon = Some(icon.into()),
+            None => {
+                known.insert(id.to_string());
+                defs.push(CommandDef::new(CommandRef::new(id), tool.label(), Scope::app()).with_icon(icon));
+            }
         }
     }
     for &(id, label) in crate::panels::media_browser::COMMANDS {

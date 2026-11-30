@@ -92,28 +92,28 @@ impl Tool {
             Tool::VerticalType => "tool.verticalType",
         }
     }
-    /// The tool's glyph in the icon catalog.
-    // PLAN: the catalog keys are widgets-w5's; assumed one `tool.<name>` glyph per tool
+    /// The tool's glyph in the framework's icon set: its command's icon, which the Tools panel's
+    /// buttons, their flyout rows and the History panel's rows show.
     pub fn icon(self) -> craft::behavior::cursor::IconId {
         use craft::behavior::cursor::IconId;
-        match self {
-            Tool::Selection => IconId::new("tool.selection"),
-            Tool::TrackSelectForward => IconId::new("tool.trackSelectForward"),
-            Tool::TrackSelectBackward => IconId::new("tool.trackSelectBackward"),
-            Tool::Ripple => IconId::new("tool.ripple"),
-            Tool::Rolling => IconId::new("tool.rolling"),
-            Tool::RateStretch => IconId::new("tool.rateStretch"),
-            Tool::Remix => IconId::new("tool.remix"),
-            Tool::Razor => IconId::new("tool.razor"),
-            Tool::Slip => IconId::new("tool.slip"),
-            Tool::Slide => IconId::new("tool.slide"),
-            Tool::Pen => IconId::new("tool.pen"),
-            Tool::Rectangle => IconId::new("tool.rectangle"),
-            Tool::Ellipse => IconId::new("tool.ellipse"),
-            Tool::Hand => IconId::new("tool.hand"),
-            Tool::Zoom => IconId::new("tool.zoom"),
-            Tool::Type | Tool::VerticalType => IconId::new("tool.type"),
-        }
+        IconId::new(match self {
+            Tool::Selection => "mouse_pointer_2",
+            Tool::TrackSelectForward => "track_select_forward",
+            Tool::TrackSelectBackward => "track_select_backward",
+            Tool::Ripple => "ripple_edit",
+            Tool::Rolling => "rolling_edit",
+            Tool::RateStretch => "rate_stretch",
+            Tool::Remix => "remix",
+            Tool::Razor => "razor",
+            Tool::Slip => "slip",
+            Tool::Slide => "slide",
+            Tool::Pen => "pen_tool",
+            Tool::Rectangle => "rectangle",
+            Tool::Ellipse => "circle",
+            Tool::Hand => "hand",
+            Tool::Zoom => "zoom_in",
+            Tool::Type | Tool::VerticalType => "text",
+        })
     }
     pub fn from_name(s: &str) -> Option<Tool> {
         let n = s.to_ascii_lowercase().replace([' ', '_', '-'], "").replace("tool", "");
