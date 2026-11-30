@@ -1460,19 +1460,27 @@ fn a_request_arriving_during_a_cancellable_warm_of_its_frame_takes_the_warmed_fr
                 g = cv.wait(g).unwrap();
             }
         }
-        let render = sc.spawn(|| {
-            let f = c.frame(&s, gate as i64 * 1000);
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (c, s, renderer_done) = (&c, &s, &renderer_done);
+        let render = sc.spawn(move || {
+            started_tx.send(()).unwrap();
+            let f = c.frame(s, gate as i64 * 1000);
             renderer_done.store(true, Ordering::SeqCst);
             f
         });
+        // the renderer is running and making its request; give it time to finish if it could
+        started_rx.recv().unwrap();
         std::thread::sleep(Duration::from_millis(100));
-        assert!(!renderer_done.load(Ordering::SeqCst), "the renderer waits for the warm instead of decoding on its own");
+        let waited = !renderer_done.load(Ordering::SeqCst);
+        // open the gate before asserting, so a failure is reported instead of hanging the scope
         {
             let (m, cv) = &*s.state;
             m.lock().unwrap().1 = true;
             cv.notify_all();
         }
-        (warm.join().unwrap().expect("warmed"), render.join().unwrap().expect("rendered"))
+        let joined = (warm.join().unwrap().expect("warmed"), render.join().unwrap().expect("rendered"));
+        assert!(waited, "the renderer waits for the warm instead of decoding on its own");
+        joined
     });
     assert_eq!(index_of(&warmed), gate);
     assert_eq!(index_of(&rendered), gate);
