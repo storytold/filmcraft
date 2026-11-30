@@ -259,7 +259,10 @@ fn simple_transition(id: &str) -> bool {
 /// shader reproduces exactly), Whip (the shader reproduces the CPU's sigmoid ease + bell-curve
 /// line blur exactly, so any finite parameter the CPU accepts is reproduced too) and Radial Blur /
 /// Earthquake when their parameters are finite (the same honest fallback as Lens Blur's radius).
-fn gpu_transition(effect: &filmcraft_project::EffectInstance, scale: f32, has_fx: bool) -> bool {
+///
+/// `progress` is the frame's effective progress (after Reverse): Blur Dissolve needs the effect
+/// stage only while a side it still blends is blurred past the CPU's 0.3 skip.
+pub fn gpu_transition(effect: &filmcraft_project::EffectInstance, progress: f32, scale: f32, has_fx: bool) -> bool {
     let id = effect.effect.as_str();
     if simple_transition(id) || id == "push" || id == "halftone_wipe" {
         return true;
@@ -275,11 +278,18 @@ fn gpu_transition(effect: &filmcraft_project::EffectInstance, scale: f32, has_fx
         }
         let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
         let sigma = v.max(0.0) * scale * 0.5;
-        // A blur the device cannot run (no effect stage) is not a GPU frame.
-        if sigma.is_finite() && sigma > 0.3 && !has_fx {
+        if !sigma.is_finite() {
             return false;
         }
-        return sigma.is_finite();
+        // the CPU's side sigmas and lerp factor at this progress (transitions/dissolve.rs): a
+        // side is blurred only while it takes part in the blend and its sigma passes 0.3
+        let p = if progress.is_finite() { progress.clamp(0.0, 1.0) } else { 0.0 };
+        let k = crate::transitions::smoothstep(0.25, 0.75, p);
+        let sa = sigma * crate::transitions::smoothstep(0.0, 0.6, p);
+        let sb = sigma * (1.0 - crate::transitions::smoothstep(0.4, 1.0, p));
+        let blurs = (k < 1.0 && sa > 0.3) || (k > 0.0 && sb > 0.3);
+        // A blur the device cannot run (no effect stage) is not a GPU frame.
+        return has_fx || !blurs;
     }
     if id == "lens_blur" {
         let v = effect.f64_at("radius", filmcraft_time::Tick::ZERO) as f32;
@@ -489,6 +499,12 @@ fn adjustment_ops(project: &Project, seq: &Sequence, it: &TrackItem, t: Tick, sc
         .collect()
 }
 
+/// The progress a transition step at `t` is drawn at: Reverse plays it from B back to A.
+fn effective_progress(trn: &filmcraft_project::Transition, t: Tick) -> f32 {
+    let p = trn.progress(t) as f32;
+    if trn.reverse { 1.0 - p } else { p }
+}
+
 /// Whether the frame of `seq` at `t` and render `scale` can be planned as layers for a device that
 /// runs `caps`: no adjustment layer it can't run ([`adjustment_ops`]) and no transition the
 /// compositor cannot mix itself is showing (a transition into or out of an adjustment layer counts,
@@ -500,7 +516,7 @@ pub(crate) fn layered_at(project: &Project, seq: &Sequence, t: Tick, scale: f32,
             continue;
         }
         if let Some(trn) = tr.transitions.iter().find(|x| x.range().contains(t)) {
-            if !gpu_transition(&trn.effect, scale, caps.adjust_side > 0) {
+            if !gpu_transition(&trn.effect, effective_progress(trn, t), scale, caps.adjust_side > 0) {
                 return false;
             }
             if [trn.from, trn.to].into_iter().flatten().filter_map(|c| tr.item(c)).any(adjustment) {
@@ -574,7 +590,7 @@ fn push_tracks(sc: Scene, layers: &mut PlanStack) {
                         }
                     }
                     // A one-sided Halftone Wipe retains the visible clip's blend over lower tracks.
-                    let blend = if id == "halftone_wipe" {
+                    let blend = if trn.effect.effect == "halftone_wipe" {
                         match present {
                             [Some(item), None] | [None, Some(item)] => crate::opacity_blend(item, item.effect_time_at(t)).1,
                             _ => Blend::Normal,
@@ -582,12 +598,10 @@ fn push_tracks(sc: Scene, layers: &mut PlanStack) {
                     } else {
                         Blend::Normal
                     };
-                    let progress = if trn.reverse {
+                    if trn.reverse {
                         inputs.swap(0, 1);
-                        1.0 - p
-                    } else {
-                        p
-                    };
+                    }
+                    let progress = effective_progress(trn, t);
                     layers.push_transition(inputs, trn.effect.clone(), progress, opts.scale, blend);
                 }
                 "dip_to_black" | "dip_to_white" => {
@@ -635,10 +649,10 @@ fn nest_is_plain(project: &Project, seq: &Sequence, nested: &Sequence, ft: Tick,
         && (nested.settings.width, nested.settings.height) == (seq.settings.width, seq.settings.height)
         && layered_at(project, nested, ft, scale, caps)
         && !nested.video_tracks.iter().any(|tr| tr.enabled && tr.item_at(ft).is_some_and(|i| i.enabled && is_adjustment(project, i)))
-        && !nested
-            .video_tracks
-            .iter()
-            .any(|tr| tr.enabled && tr.transitions.iter().any(|t| t.range().contains(ft) && !gpu_transition(&t.effect, scale, caps.adjust_side > 0)))
+        && !nested.video_tracks.iter().any(|tr| {
+            tr.enabled
+                && tr.transitions.iter().any(|t| t.range().contains(ft) && !gpu_transition(&t.effect, effective_progress(t, ft), scale, caps.adjust_side > 0))
+        })
         && nested.video_tracks.iter().filter(|tr| tr.enabled).all(|tr| {
             tr.transitions.iter().any(|x| x.range().contains(ft))
                 || tr.item_at(ft).filter(|i| i.enabled).is_none_or(|i| crate::opacity_blend(i, i.effect_time_at(ft)).1 == Blend::Normal)
