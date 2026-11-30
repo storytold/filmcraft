@@ -93,8 +93,7 @@ impl Driver {
     /// Centre of handle `n` of the layer's box: 0-3 the corners from the top left, clockwise;
     /// 4-7 the edges from the top, clockwise.
     fn handle(&mut self, pre: &str, n: usize) -> (f64, f64) {
-        const HANDLES: [&str; 8] = ["nw", "ne", "se", "sw", "n", "e", "s", "w"];
-        self.at(pre, &format!("handle.{}", HANDLES[n]))
+        self.at(pre, &format!("handle.{n}"))
     }
 
     fn drag(&mut self, from: (f64, f64), by: (f64, f64)) {
