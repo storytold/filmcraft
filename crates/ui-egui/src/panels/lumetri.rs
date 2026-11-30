@@ -405,7 +405,7 @@ fn param_slider(
 ) -> Rect {
     use craft::imaging::ui::ToneRamp;
     use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, Sizing};
-    use craft::ui::form::{FieldDecimals, Field, SliderField, SliderFieldLayout};
+    use craft::ui::form::{Field, FieldDecimals, SliderField, SliderFieldLayout};
     use craft::ui::style::DataColor;
     use craft::ui::text::FieldLook;
     use craft::ui::value_drag::TrackFace;

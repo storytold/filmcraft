@@ -135,7 +135,11 @@ fn pick(ui: &mut egui::Ui, actions: &Actions, key: &str, value: &str, names: &[&
 
 fn choice(ui: &mut egui::Ui, actions: &Actions, key: &str, value: u32, entries: &[Entry<u32>], enabled: bool) {
     // The segments share the column's width, as production's two-segment choices do.
-    let out = Segmented::new(key.to_string(), Bind::given(value), entries).sizing(craft::ui::contract::Sizing::FillWidth).enabled(enabled).automation_key(format!("essentialSound.{key}")).show(ui);
+    let out = Segmented::new(key.to_string(), Bind::given(value), entries)
+        .sizing(craft::ui::contract::Sizing::FillWidth)
+        .enabled(enabled)
+        .automation_key(format!("essentialSound.{key}"))
+        .show(ui);
     edits(actions, key, out.events, 1.0);
 }
 

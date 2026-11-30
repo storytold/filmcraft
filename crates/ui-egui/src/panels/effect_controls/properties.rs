@@ -157,9 +157,10 @@ fn section(
                 reset = clicked(&IconButton::new(IconId::new("reset")).label(tl!("Reset")).show(ui));
             }
         })
-        // The rows stand under the title, past the disclosure, as production indented a section's content.
+        // The rows stand under the title, past the disclosure, as production indented a section's content, and well
+        // apart (production's 36 px pitch): the section gap between them.
         .show(ui, |ui, _| {
-            Stack::new().indent(2).fill_width().show(ui, |ui, _| body(app, ui));
+            Stack::new().indent(2).fill_width().gap(craft::ui::contract::Gap::Section).show(ui, |ui, _| body(app, ui));
         });
     if open {
         app.ui.collapsed_fx.retain(|k| k != &key);
@@ -186,7 +187,6 @@ pub fn properties_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::R
     Inspector::new(tl!("Properties")).target(clip.0).header(it.name.clone()).icon(icon).show(&mut child, |ui, _| {
         Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| {
             // One label column for every section, so the values line up down the inspector.
-            // Production's rows stand well apart (a 36 px pitch): the section gap between them.
             FieldGroup::new(tl!("Properties")).labels(LabelScheme::Inspector).gap(craft::ui::contract::Gap::Section).show(ui, |ui, _| {
                 if kind == TrackKind::Video {
                     section(app, ui, "Transform", clip, &it, "motion", |app, ui| {
