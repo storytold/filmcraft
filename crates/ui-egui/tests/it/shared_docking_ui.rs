@@ -593,7 +593,7 @@ fn tab_menu(h: &mut Harness<'_, FilmcraftApp>, tab: &str, item: &str) {
     click_at(h, item, PointerButton::Primary);
 }
 
-/// Close Tab Group (Close Panel Group before the port) on a group holding the Timeline closes the
+/// Close Panel Group on a group holding the Timeline closes the
 /// active sequence and the group's other panels; the Timeline stays.
 #[test]
 fn close_panel_group_keeps_the_timeline_and_closes_the_sequence() {
@@ -605,7 +605,7 @@ fn close_panel_group_keeps_the_timeline_and_closes_the_sequence() {
     }
     assert!(same_group(&h.state().ui.dock, PanelKind::Info, PanelKind::Timeline));
     let active = h.state().session.state.active_sequence.unwrap();
-    tab_menu(&mut h, "panel.tab.Info", "Close Tab Group");
+    tab_menu(&mut h, "panel.tab.Info", "Close Panel Group");
     let state = h.state();
     assert!(!state.session.state.open_sequences.contains(&active), "the sequence stays open");
     assert!(state.ui.dock.is_visible(PanelKind::Timeline), "the Timeline closed");
