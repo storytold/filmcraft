@@ -23,7 +23,11 @@ struct Samples {
     intra: bool,
     resets: Arc<AtomicUsize>,
     decodes: Arc<AtomicUsize>,
+    /// The first read of this sample pauses: it says so on the first channel, then waits for the second.
+    pause: std::sync::Mutex<Option<Pause>>,
 }
+
+type Pause = (usize, std::sync::mpsc::SyncSender<()>, std::sync::mpsc::Receiver<()>);
 
 /// Outputs each picture `delay` samples late, like a frame-threaded decoder.
 struct Dec {
@@ -118,6 +122,14 @@ impl VideoSamples for Samples {
         (i < self.n).then_some(i)
     }
     fn read(&self, i: usize) -> crate::Result<Vec<u8>> {
+        let pause = {
+            let mut p = self.pause.lock().unwrap();
+            if p.as_ref().is_some_and(|(at, _, _)| *at == i) { p.take() } else { None }
+        };
+        if let Some((_, reached, resume)) = pause {
+            reached.send(()).expect("test waits");
+            resume.recv_timeout(Duration::from_secs(10)).expect("resumed");
+        }
         Ok(vec![i as u8])
     }
     fn make_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>> {
@@ -136,7 +148,7 @@ impl VideoSamples for Samples {
 }
 
 fn samples(n: usize, gop: usize, delay: usize, intra: bool) -> Samples {
-    Samples { n, gop, delay, intra, resets: Default::default(), decodes: Default::default() }
+    Samples { n, gop, delay, intra, resets: Default::default(), decodes: Default::default(), pause: Default::default() }
 }
 
 fn index_of(f: &VideoFrame) -> usize {
@@ -209,6 +221,34 @@ fn catching_up_decodes_a_late_non_reference_picture_another_request_waits_for() 
         let st = c.shared.state.lock().unwrap();
         let below: Vec<i64> = st.frames.keys().copied().filter(|&p| p < 160_000).collect();
         assert_eq!(below, vec![41_000], "the waited-for picture is decoded and cached; the other late ones are not");
+    }
+    c.shared.wanted.lock().unwrap().clear();
+    let resets = s.resets.load(Ordering::Relaxed);
+    assert_eq!(index_of(&c.frame(&s, 41_000).expect("frame")), 41);
+    assert_eq!(s.resets.load(Ordering::Relaxed), resets, "served from the cache, without restarting the decoder");
+}
+
+#[test]
+fn catching_up_sees_a_request_for_a_late_non_reference_picture_made_during_the_run() {
+    let s = samples(300, 250, 2, false);
+    let (reached_tx, reached) = std::sync::mpsc::sync_channel(1);
+    let (resume, resume_rx) = std::sync::mpsc::sync_channel(1);
+    *s.pause.lock().unwrap() = Some((41, reached_tx, resume_rx));
+    let c = GopCache::new(None);
+    // catching up to 160 (no playback picture hints, so only the skip decides); the run pauses
+    // at sample 41, before deciding whether to skip it, while a request for 41 registers
+    std::thread::scope(|scope| {
+        let run = scope.spawn(|| c.frame_late(&s, 160_000, Some(160_000), None).map(|f| index_of(&f)));
+        reached.recv_timeout(Duration::from_secs(10)).expect("the run reaches sample 41");
+        c.shared.wanted.lock().unwrap().push((41_000, None));
+        resume.send(()).expect("run waits");
+        assert_eq!(run.join().expect("run").expect("frame"), 160);
+    });
+    {
+        let st = c.shared.state.lock().unwrap();
+        let below: Vec<i64> = st.frames.keys().copied().filter(|&p| p < 160_000).collect();
+        assert!(below.contains(&41_000), "the picture requested during the run is decoded and cached: {below:?}");
+        assert!(!below.contains(&43_000), "an unrequested late non-reference picture is still skipped: {below:?}");
     }
     c.shared.wanted.lock().unwrap().clear();
     let resets = s.resets.load(Ordering::Relaxed);
