@@ -172,7 +172,7 @@ pub fn take_dropped(app: &mut FilmcraftApp, files: Vec<craft::platform::open::Dr
         relink_file(files.remove(0), command, params);
     }
     wasm_bindgen_futures::spawn_local(async move {
-        let (projects, media): (Vec<_>, Vec<_>) = files.into_iter().partition(|f| crate::hostmode::is_project(&f.name()));
+        let (projects, media): (Vec<_>, Vec<_>) = files.into_iter().partition(|f| crate::host::is_project(&f.name()));
         for p in projects {
             if let Err(e) = open_project_file(p).await {
                 crate::post(move |w, _| w.app.status(e));
