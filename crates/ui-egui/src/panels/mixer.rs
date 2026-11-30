@@ -512,7 +512,7 @@ fn pan_knob(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx, id: TrackId
     let ap = format!("mixer.{label}");
     let sid = json!(id.0);
     let pan = shown(app, &tr, LANE_PAN, cx.now);
-    let output = PanKnob::new("Pan", Bind::given(pan)).automation_key(format!("{ap}.pan")).show(ui);
+    let output = PanKnob::new("Pan", Bind::given(pan)).automation_key(format!("{ap}.pan")).value_key(format!("{ap}.panValue")).show(ui);
     for event in &output.edit.events {
         track_edit(&mut cx.acts, id, LANE_PAN, cx.now, pan, event);
     }

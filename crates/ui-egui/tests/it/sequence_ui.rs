@@ -570,17 +570,6 @@ fn marker_panel_search_selection_filters_and_palette_manager() {
     d.frames(2);
     assert_eq!(d.app().ui.markers_panel.selection.items.len(), 2);
     d.double_click(&format!("markers.row.{a}"));
-    {
-        let held = d.app().ui.marker_properties.as_ref().map(|h| h.marker);
-        let status = d.app().ui.status.clone();
-        let selection = d.app().ui.markers_panel.selection.items.clone();
-        let modifiers = d.harness.ctx.input(|i| i.modifiers);
-        let keys: Vec<Option<String>> = craft::ui::shell::WindowDialogs::of(&d.harness.ctx, &craft::ui::runtime::env::WindowKey::main())
-            .with(|host| host.open_dialogs().iter().map(|dialog| dialog.key.as_deref().map(str::to_owned)).collect());
-        eprintln!(
-            "DIAG marker_panel_search_selection_filters_and_palette_manager: held {held:?} (a {a}), status {status:?}, selection {selection:?}, modifiers {modifiers:?}, dialogs {keys:?}"
-        );
-    }
     assert!(dialog_open(&d, "markerProperties"));
     d.click("markerProperties.cancel");
 

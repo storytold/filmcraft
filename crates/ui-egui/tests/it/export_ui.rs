@@ -359,6 +359,13 @@ fn sample_size_lists_every_size_and_greys_out_what_the_format_cannot_store() {
             d.click("export.audio.bits");
         }
     };
+    // a greyed-out size is reported disabled, and a click on it reaches the list, which refuses it (q733)
+    let click_greyed = |d: &mut Driver, id: &str| {
+        let found = d.ok("ui.elements", json!({"prefix": id}));
+        let entry = found.as_array().and_then(|els| els.iter().find(|e| e["id"] == id)).cloned();
+        assert_eq!(entry.as_ref().map(|e| e["enabled"].clone()), Some(json!(false)), "{id} is greyed out: {found}");
+        d.click(id);
+    };
 
     // WAV: all four; pick 32 bit float
     open_sizes(&mut d);
@@ -374,7 +381,7 @@ fn sample_size_lists_every_size_and_greys_out_what_the_format_cannot_store() {
     assert_eq!(d.app().ui.export.settings.audio.sample_format(), SampleFormat::Int32);
     open_sizes(&mut d);
     d.snapshot("export-sample-size-flac");
-    assert_eq!(d.call("ui.click", json!({"id":"export.audio.bits.option.3"}))["ok"], false);
+    click_greyed(&mut d, "export.audio.bits.option.3");
     assert_eq!(d.app().ui.export.settings.audio.sample_format(), SampleFormat::Int32, "32 bit float is not available for FLAC");
     if d.has("export.audio.bits.option.0") {
         d.click("export.audio.bits");
@@ -388,7 +395,7 @@ fn sample_size_lists_every_size_and_greys_out_what_the_format_cannot_store() {
     d.frames(4);
     open_sizes(&mut d);
     d.snapshot("export-sample-size-mxf");
-    assert_eq!(d.call("ui.click", json!({"id":"export.audio.bits.option.3"}))["ok"], false);
+    click_greyed(&mut d, "export.audio.bits.option.3");
     assert!(!d.app().ui.export.settings.audio.float, "32 bit float is not available for MXF");
     if d.has("export.audio.bits.option.0") {
         d.click("export.audio.bits");
