@@ -242,10 +242,6 @@ impl HardwareEncoder {
 }
 
 impl VideoEncoder for HardwareEncoder {
-    fn name(&self) -> &'static str {
-        "VideoToolbox"
-    }
-
     fn id(&self) -> &'static str {
         "videotoolbox"
     }
