@@ -138,7 +138,7 @@ fn thumbnails(app: &mut FilmcraftApp, ui: &mut egui::Ui, entries: &[Entry]) {
     use craft::ui::list::ThumbAspect;
     use craft::ui::primitives::IconSpec;
     use craft::ui::runtime::env::Env;
-    use craft::ui::tile_grid::{GridZoom, Tile, TileGrid, TilePartEvent};
+    use craft::ui::tile_grid::{CaptionPlace, GridZoom, Tile, TileGrid, TilePartEvent};
 
     let ctx = ui.ctx().clone();
     let mut selection = held_selection(app);
@@ -162,6 +162,7 @@ fn thumbnails(app: &mut FilmcraftApp, ui: &mut egui::Ui, entries: &[Entry]) {
         .allow_empty(true)
         .can_drag(|path| files.contains(path))
         .carry(carry)
+        .caption(CaptionPlace::BelowInline)
         .aspect(16.0 / 9.0)
         .zoom(GridZoom::Fixed(zoom));
     let out = grid.show_items(ui, &rows, &mut |path, _| {
