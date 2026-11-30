@@ -78,9 +78,10 @@ fn bytes(color: PickedColor) -> [u8; 3] {
 /// so no Choose Color button shows when no panel is offered). `panel` lends a system panel slot to the picker; a
 /// hosted dialog passes `None`: the app holds the panel, offered where the layout is `SystemPanel`, and the dialog
 /// keeps the output's Choose press and edits as its next `ColorEditorEvent`, and the panel reaches it through
-/// `poll_hosted`.
+/// `poll_hosted`. Incomplete hex digits stay in the hex field and the colour stays the last valid one, as production's
+/// editor kept them, so a Choose press with half-typed digits opens the panel on that colour.
 pub fn show(ui: &mut egui::Ui, prefix: &str, value: &mut PickedColor, panel: Option<&mut SystemPanel>, layout: ColorPickerLayout) -> ColorPickerOutput {
-    let picker = ColorPicker::new(tl!("Color"), Bind::bound(value)).layout(layout).automation_key(prefix);
+    let picker = ColorPicker::new(tl!("Color"), Bind::bound(value)).layout(layout).automation_key(prefix).keeps_incomplete_hex(true);
     match panel {
         Some(panel) => picker.system_panel(panel).show(ui),
         None => picker.hosted_panel(layout == ColorPickerLayout::SystemPanel).show(ui),
