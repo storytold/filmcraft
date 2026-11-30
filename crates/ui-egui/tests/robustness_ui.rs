@@ -32,7 +32,7 @@ struct PanicsOnRead {
 
 impl PanicsOnRead {
     fn fault(&self) {
-        if self.faults.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok() {
+        if self.faults.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok() {
             panic!("injected decode fault");
         }
     }

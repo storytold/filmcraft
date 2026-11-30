@@ -70,214 +70,226 @@ impl Driver {
     }
 }
 
+/// What the form rows of [`command_forms_open_from_their_menu_and_send_the_cleaned_command`] share.
+struct Forms {
+    source: filmcraft_engine::project::TrackItem,
+    target: filmcraft_engine::project::TrackItem,
+    ocean: u64,
+    rate: filmcraft_time::FrameRate,
+}
+
+/// One form row: opens the form from `menu`, checks the dialog `key` is open, fills it and checks the command it sent.
+type FormRow = fn(&mut Driver, &Forms, &str, &str);
+
 #[test]
 fn command_forms_open_from_their_menu_and_send_the_cleaned_command() {
     let mut d = Driver::demo();
     let (source, target) = (d.v1(0), d.v1(2));
     let ocean = d.item_named("Ocean_Sunset.mp4");
-    let rate = filmcraft_time::FrameRate::FPS_23_976;
-    let rows = [
-        ("edit.pasteAttributes", "pasteAttributes"),
-        ("file.newOfflineFile", "offlineFile"),
-        ("clip.makeSubclip", "makeSubclip"),
-        ("clip.modifyTimecode", "timecode"),
-        ("clip.frameHoldOptions", "frameHold"),
-        ("timeline.clipMenu.clip.speedDuration", "speedDuration"),
-        ("sequence.transcribe", "transcribe"),
-        ("clip.sceneEditDetection", "sceneDetect"),
-        ("markers.addFlashCue", "flashCue"),
-        ("sequence.normalizeMixTrack", "normalizeMix"),
-        ("sequence.simplify", "simplify"),
-        ("clip.automateToSequence", "automate"),
+    let f = Forms { source, target, ocean, rate: filmcraft_time::FrameRate::FPS_23_976 };
+    let rows: [(&str, &str, FormRow); 12] = [
+        ("edit.pasteAttributes", "pasteAttributes", paste_attributes),
+        ("file.newOfflineFile", "offlineFile", new_offline_file),
+        ("clip.makeSubclip", "makeSubclip", make_subclip),
+        ("clip.modifyTimecode", "timecode", modify_timecode),
+        ("clip.frameHoldOptions", "frameHold", frame_hold),
+        ("timeline.clipMenu.clip.speedDuration", "speedDuration", speed_duration),
+        ("sequence.transcribe", "transcribe", transcribe),
+        ("clip.sceneEditDetection", "sceneDetect", scene_detect),
+        ("markers.addFlashCue", "flashCue", flash_cue),
+        ("sequence.normalizeMixTrack", "normalizeMix", normalize_mix),
+        ("sequence.simplify", "simplify", simplify),
+        ("clip.automateToSequence", "automate", automate),
     ];
-    for (menu, key) in rows {
-        match menu {
-            "edit.pasteAttributes" => {
-                d.exec("effects.setParam", json!({"clip": source.id.0, "effect": "motion", "param": "rotation", "value": 45.0}));
-                d.exec("effects.setParam", json!({"clip": source.id.0, "effect": "opacity", "param": "opacity", "value": 25.0}));
-                d.exec("effects.apply", json!({"clips": [source.id.0], "effect": "gaussian_blur"}));
-                d.exec("timeline.select", json!({"clips": [source.id.0]}));
-                d.exec("edit.copy", json!({}));
-                d.exec("timeline.select", json!({"clips": [target.id.0]}));
-                d.menu(menu);
-                assert!(d.dialog_open(key));
-                d.ok(
-                    "ui.dialog.set",
-                    json!({"dialog": "top", "fields": [{"field": "opacity", "value": false}, {"field": "effect.gaussian_blur", "value": false}]}),
-                );
-                d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
-                d.frames(3);
-                let pasted = d.v1(2);
-                assert_eq!(pasted.effect("motion").unwrap().param("rotation").unwrap().value.as_f64(), Some(45.0));
-                assert_eq!(pasted.effect("opacity").unwrap().param("opacity").unwrap().value.as_f64(), Some(100.0));
-                assert!(pasted.effect("gaussian_blur").is_none());
-            }
-            "file.newOfflineFile" => {
-                d.menu(menu);
-                assert!(d.dialog_open(key));
-                d.ok("ui.dialog.set", json!({"dialog": "top", "fields": [{"field": "fileName", "value": "Missing.mov"}, {"field": "name", "value": ""}]}));
-                d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
-                d.frames(3);
-                assert!(d.app().session.project.items.values().any(|item| item.name == "Missing.mov"));
-            }
-            "clip.makeSubclip" => {
-                d.exec("source.open", json!({"item": ocean}));
-                d.exec("project.setMarks", json!({"item": ocean, "in": rate.tick_of(24).0}));
-                d.menu(menu);
-                assert!(d.dialog_open(key));
-                assert_eq!(d.dialog_fields("makeSubclip")["startFrame"], 24);
-                d.ok("ui.dialog.set", json!({"dialog": "top", "fields": [{"field": "name", "value": "Waves"}, {"field": "endFrame", "value": 48}]}));
-                d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
-                d.frames(3);
-                let sub = d.app().session.project.items.values().find(|i| i.name == "Waves").cloned().expect("subclip made");
-                let ItemKind::Subclip { range, .. } = sub.kind else { panic!("expected subclip") };
-                assert_eq!(range.duration, rate.tick_of(24));
-            }
-            "clip.modifyTimecode" => {
-                d.exec("project.select", json!({"items": [ocean]}));
-                d.exec("clip.modifyTimecode", json!({"timecode": "01:00:00:00"}));
-                d.menu(menu);
-                assert!(d.dialog_open(key));
-                d.ok("ui.dialog.set", json!({"dialog": "top", "fields": [{"field": "reset", "value": true}, {"field": "timecode", "value": "invalid"}]}));
-                d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
-                d.frames(3);
-                assert!(d.app().session.project.item(filmcraft_engine::project::ItemId(ocean)).unwrap().as_media().unwrap().info.start_timecode.is_none());
-            }
-            "clip.frameHoldOptions" => {
-                let clip = d.v1(1);
-                d.exec("timeline.select", json!({"clips": [clip.id.0]}));
-                d.exec("playhead.set", json!({"time": (clip.start + rate.tick_of(5)).0}));
-                d.menu(menu);
-                assert!(d.dialog_open(key));
-                // a timecode typed under Source Timecode is left out once the hold is on the playhead
-                d.ok(
-                    "ui.dialog.set",
-                    json!({"dialog": "top", "fields": [{"field": "enabled", "value": true}, {"field": "holdOn", "value": "sourceTimecode"}]}),
-                );
-                d.frames(2);
-                d.ok("ui.dialog.set", json!({"dialog": "top", "field": "timecode", "value": "invalid"}));
-                d.ok("ui.dialog.set", json!({"dialog": "top", "fields": [{"field": "holdOn", "value": "playhead"}, {"field": "holdFilters", "value": true}]}));
-                d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
-                d.frames(3);
-                let held = d.v1(1);
-                assert_eq!(held.frame_hold, Some(clip.source_in + rate.tick_of(5)));
-                assert!(held.hold_filters);
-            }
-            "timeline.clipMenu.clip.speedDuration" => {
-                d.exec("timeline.select", json!({"clips": [source.id.0]}));
-                d.ok("ui.click", json!({"id": format!("timeline.clip.{}", source.id.0), "button": "right"}));
-                d.frames(3);
-                d.click(menu);
-                assert!(d.dialog_open(key));
-                d.ok("ui.dialog.cancel", json!({"dialog": "top"}));
-                // the frames after Cancel draw the timeline without the dialog over it, as a click on
-                // the dialog's Cancel button settles
-                d.frames(3);
-                assert!(!d.dialog_open(key));
-                assert_eq!(d.v1(0).speed, source.speed);
-                d.ok("ui.click", json!({"id": format!("timeline.clip.{}", source.id.0), "button": "right"}));
-                d.frames(3);
-                d.click(menu);
-                assert!(d.dialog_open(key));
-                d.ok(
-                    "ui.dialog.set",
-                    json!({"dialog": "top", "fields": [{"field": "speed", "value": 200.0}, {"field": "interpolation", "value": "frameBlending"}]}),
-                );
-                d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
-                d.frames(3);
-                assert_eq!(d.v1(0).speed, 2.0);
-                assert_eq!(d.v1(0).time_interpolation, filmcraft_project::TimeInterpolation::FrameBlending);
-            }
-            "sequence.transcribe" => {
-                // Auto is omitted by the form, leaving the engine to use the user's language preference.
-                struct RecordingTranscriber(Arc<std::sync::Mutex<Vec<Option<String>>>>);
-                impl filmcraft_speech::Transcriber for RecordingTranscriber {
-                    fn id(&self) -> String {
-                        "test".into()
-                    }
-                    fn transcribe(
-                        &self,
-                        _: &[f32],
-                        options: &filmcraft_speech::Options,
-                        _: filmcraft_speech::ProgressFn<'_>,
-                    ) -> Result<filmcraft_project::Transcript, filmcraft_speech::SpeechError> {
-                        self.0.lock().unwrap().push(options.language.clone());
-                        Ok(filmcraft_project::Transcript::default())
-                    }
-                }
-                let languages = Arc::new(std::sync::Mutex::new(Vec::new()));
-                d.app().session.transcriber = Some(Arc::new(RecordingTranscriber(languages.clone())));
-                d.app().session.prefs.media_analysis.language_auto_detect = false;
-                d.app().session.prefs.media_analysis.default_language = "fr".into();
-                let before_transcripts = d.app().session.project.transcripts.len();
-                d.menu(menu);
-                assert!(d.dialog_open(key));
-                d.ok("ui.dialog.set", json!({"dialog": "top", "field": "language", "value": "auto"}));
-                d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
-                d.frames(3);
-                assert!(d.app().session.project.transcripts.len() > before_transcripts);
-                let observed = languages.lock().unwrap();
-                assert!(!observed.is_empty() && observed.iter().all(|language| language.as_deref() == Some("fr")));
-                drop(observed);
-            }
-            "clip.sceneEditDetection" => {
-                let before_jobs = d.app().session.jobs.len();
-                d.exec("timeline.select", json!({"clips": [target.id.0]}));
-                d.menu(menu);
-                assert!(d.dialog_open(key));
-                d.ok(
-                    "ui.dialog.set",
-                    json!({"dialog": "top", "fields": [{"field": "applyCuts", "value": false}, {"field": "generateMarkers", "value": true}]}),
-                );
-                d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
-                d.frames(3);
-                assert!(d.app().session.jobs.len() > before_jobs, "Scene Edit starts a job");
-            }
-            "markers.addFlashCue" => {
-                let markers = d.app().session.active_sequence().unwrap().markers.len();
-                d.menu(menu);
-                assert!(d.dialog_open(key));
-                d.ok("ui.dialog.set", json!({"dialog": "top", "field": "name", "value": ""}));
-                d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
-                d.frames(3);
-                let sequence = d.app().session.active_sequence().unwrap();
-                assert_eq!(sequence.markers.len(), markers + 1);
-                assert!(!sequence.markers.last().unwrap().name.is_empty(), "blank names use the engine default");
-            }
-            "sequence.normalizeMixTrack" => {
-                d.menu(menu);
-                assert!(d.dialog_open(key));
-                d.ok("ui.dialog.set", json!({"dialog": "top", "field": "db", "value": -6.0}));
-                d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
-                d.frames(3);
-                assert_ne!(d.app().session.active_sequence().unwrap().master_volume_db, 0.0);
-            }
-            "sequence.simplify" => {
-                let count = d.app().session.project.items.len();
-                d.menu(menu);
-                assert!(d.dialog_open(key));
-                d.ok("ui.dialog.set", json!({"dialog": "top", "field": "closeGaps", "value": true}));
-                d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
-                d.frames(3);
-                assert_eq!(d.app().session.project.items.len(), count + 1);
-            }
-            "clip.automateToSequence" => {
-                d.exec("file.newSequence", json!({"name": "Auto"}));
-                let ids: Vec<u64> = ["Ocean_Sunset.mp4", "Misty_Forest.mp4"].iter().map(|name| d.item_named(name)).collect();
-                d.exec("project.select", json!({"items": ids}));
-                d.menu(menu);
-                assert!(d.dialog_open(key));
-                d.ok(
-                    "ui.dialog.set",
-                    json!({"dialog": "top", "fields": [{"field": "method", "value": "overwrite"}, {"field": "ordering", "value": "selection"}]}),
-                );
-                d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
-                d.frames(3);
-                assert_eq!(d.app().session.active_sequence().unwrap().video_tracks[0].items.iter().map(|i| i.item.0).collect::<Vec<_>>(), ids);
-            }
-            _ => unreachable!("unknown form row"),
+    for (menu, key, row) in rows {
+        row(&mut d, &f, menu, key);
+    }
+}
+
+fn paste_attributes(d: &mut Driver, f: &Forms, menu: &str, key: &str) {
+    let (source, target) = (&f.source, &f.target);
+    d.exec("effects.setParam", json!({"clip": source.id.0, "effect": "motion", "param": "rotation", "value": 45.0}));
+    d.exec("effects.setParam", json!({"clip": source.id.0, "effect": "opacity", "param": "opacity", "value": 25.0}));
+    d.exec("effects.apply", json!({"clips": [source.id.0], "effect": "gaussian_blur"}));
+    d.exec("timeline.select", json!({"clips": [source.id.0]}));
+    d.exec("edit.copy", json!({}));
+    d.exec("timeline.select", json!({"clips": [target.id.0]}));
+    d.menu(menu);
+    assert!(d.dialog_open(key));
+    d.ok("ui.dialog.set", json!({"dialog": "top", "fields": [{"field": "opacity", "value": false}, {"field": "effect.gaussian_blur", "value": false}]}));
+    d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
+    d.frames(3);
+    let pasted = d.v1(2);
+    assert_eq!(pasted.effect("motion").unwrap().param("rotation").unwrap().value.as_f64(), Some(45.0));
+    assert_eq!(pasted.effect("opacity").unwrap().param("opacity").unwrap().value.as_f64(), Some(100.0));
+    assert!(pasted.effect("gaussian_blur").is_none());
+}
+
+fn new_offline_file(d: &mut Driver, _: &Forms, menu: &str, key: &str) {
+    d.menu(menu);
+    assert!(d.dialog_open(key));
+    d.ok("ui.dialog.set", json!({"dialog": "top", "fields": [{"field": "fileName", "value": "Missing.mov"}, {"field": "name", "value": ""}]}));
+    d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
+    d.frames(3);
+    assert!(d.app().session.project.items.values().any(|item| item.name == "Missing.mov"));
+}
+
+fn make_subclip(d: &mut Driver, f: &Forms, menu: &str, key: &str) {
+    let (ocean, rate) = (f.ocean, f.rate);
+    d.exec("source.open", json!({"item": ocean}));
+    d.exec("project.setMarks", json!({"item": ocean, "in": rate.tick_of(24).0}));
+    d.menu(menu);
+    assert!(d.dialog_open(key));
+    assert_eq!(d.dialog_fields("makeSubclip")["startFrame"], 24);
+    d.ok("ui.dialog.set", json!({"dialog": "top", "fields": [{"field": "name", "value": "Waves"}, {"field": "endFrame", "value": 48}]}));
+    d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
+    d.frames(3);
+    let sub = d.app().session.project.items.values().find(|i| i.name == "Waves").cloned().expect("subclip made");
+    let ItemKind::Subclip { range, .. } = sub.kind else { panic!("expected subclip") };
+    assert_eq!(range.duration, rate.tick_of(24));
+}
+
+fn modify_timecode(d: &mut Driver, f: &Forms, menu: &str, key: &str) {
+    let ocean = f.ocean;
+    d.exec("project.select", json!({"items": [ocean]}));
+    d.exec("clip.modifyTimecode", json!({"timecode": "01:00:00:00"}));
+    d.menu(menu);
+    assert!(d.dialog_open(key));
+    d.ok("ui.dialog.set", json!({"dialog": "top", "fields": [{"field": "reset", "value": true}, {"field": "timecode", "value": "invalid"}]}));
+    d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
+    d.frames(3);
+    assert!(d.app().session.project.item(filmcraft_engine::project::ItemId(ocean)).unwrap().as_media().unwrap().info.start_timecode.is_none());
+}
+
+fn frame_hold(d: &mut Driver, f: &Forms, menu: &str, key: &str) {
+    let rate = f.rate;
+    let clip = d.v1(1);
+    d.exec("timeline.select", json!({"clips": [clip.id.0]}));
+    d.exec("playhead.set", json!({"time": (clip.start + rate.tick_of(5)).0}));
+    d.menu(menu);
+    assert!(d.dialog_open(key));
+    // a timecode typed under Source Timecode is left out once the hold is on the playhead
+    d.ok("ui.dialog.set", json!({"dialog": "top", "fields": [{"field": "enabled", "value": true}, {"field": "holdOn", "value": "sourceTimecode"}]}));
+    d.frames(2);
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "timecode", "value": "invalid"}));
+    d.ok("ui.dialog.set", json!({"dialog": "top", "fields": [{"field": "holdOn", "value": "playhead"}, {"field": "holdFilters", "value": true}]}));
+    d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
+    d.frames(3);
+    let held = d.v1(1);
+    assert_eq!(held.frame_hold, Some(clip.source_in + rate.tick_of(5)));
+    assert!(held.hold_filters);
+}
+
+fn speed_duration(d: &mut Driver, f: &Forms, menu: &str, key: &str) {
+    let source = &f.source;
+    d.exec("timeline.select", json!({"clips": [source.id.0]}));
+    d.ok("ui.click", json!({"id": format!("timeline.clip.{}", source.id.0), "button": "right"}));
+    d.frames(3);
+    d.click(menu);
+    assert!(d.dialog_open(key));
+    d.ok("ui.dialog.cancel", json!({"dialog": "top"}));
+    // the frames after Cancel draw the timeline without the dialog over it, as a click on
+    // the dialog's Cancel button settles
+    d.frames(3);
+    assert!(!d.dialog_open(key));
+    assert_eq!(d.v1(0).speed, source.speed);
+    d.ok("ui.click", json!({"id": format!("timeline.clip.{}", source.id.0), "button": "right"}));
+    d.frames(3);
+    d.click(menu);
+    assert!(d.dialog_open(key));
+    d.ok("ui.dialog.set", json!({"dialog": "top", "fields": [{"field": "speed", "value": 200.0}, {"field": "interpolation", "value": "frameBlending"}]}));
+    d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
+    d.frames(3);
+    assert_eq!(d.v1(0).speed, 2.0);
+    assert_eq!(d.v1(0).time_interpolation, filmcraft_project::TimeInterpolation::FrameBlending);
+}
+
+fn transcribe(d: &mut Driver, _: &Forms, menu: &str, key: &str) {
+    // Auto is omitted by the form, leaving the engine to use the user's language preference.
+    struct RecordingTranscriber(Arc<std::sync::Mutex<Vec<Option<String>>>>);
+    impl filmcraft_speech::Transcriber for RecordingTranscriber {
+        fn id(&self) -> String {
+            "test".into()
+        }
+        fn transcribe(
+            &self,
+            _: &[f32],
+            options: &filmcraft_speech::Options,
+            _: filmcraft_speech::ProgressFn<'_>,
+        ) -> Result<filmcraft_project::Transcript, filmcraft_speech::SpeechError> {
+            self.0.lock().unwrap().push(options.language.clone());
+            Ok(filmcraft_project::Transcript::default())
         }
     }
+    let languages = Arc::new(std::sync::Mutex::new(Vec::new()));
+    d.app().session.transcriber = Some(Arc::new(RecordingTranscriber(languages.clone())));
+    d.app().session.prefs.media_analysis.language_auto_detect = false;
+    d.app().session.prefs.media_analysis.default_language = "fr".into();
+    let before_transcripts = d.app().session.project.transcripts.len();
+    d.menu(menu);
+    assert!(d.dialog_open(key));
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "language", "value": "auto"}));
+    d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
+    d.frames(3);
+    assert!(d.app().session.project.transcripts.len() > before_transcripts);
+    let observed = languages.lock().unwrap();
+    assert!(!observed.is_empty() && observed.iter().all(|language| language.as_deref() == Some("fr")));
+    drop(observed);
+}
+
+fn scene_detect(d: &mut Driver, f: &Forms, menu: &str, key: &str) {
+    let target = &f.target;
+    let before_jobs = d.app().session.jobs.len();
+    d.exec("timeline.select", json!({"clips": [target.id.0]}));
+    d.menu(menu);
+    assert!(d.dialog_open(key));
+    d.ok("ui.dialog.set", json!({"dialog": "top", "fields": [{"field": "applyCuts", "value": false}, {"field": "generateMarkers", "value": true}]}));
+    d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
+    d.frames(3);
+    assert!(d.app().session.jobs.len() > before_jobs, "Scene Edit starts a job");
+}
+
+fn flash_cue(d: &mut Driver, _: &Forms, menu: &str, key: &str) {
+    let markers = d.app().session.active_sequence().unwrap().markers.len();
+    d.menu(menu);
+    assert!(d.dialog_open(key));
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "name", "value": ""}));
+    d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
+    d.frames(3);
+    let sequence = d.app().session.active_sequence().unwrap();
+    assert_eq!(sequence.markers.len(), markers + 1);
+    assert!(!sequence.markers.last().unwrap().name.is_empty(), "blank names use the engine default");
+}
+
+fn normalize_mix(d: &mut Driver, _: &Forms, menu: &str, key: &str) {
+    d.menu(menu);
+    assert!(d.dialog_open(key));
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "db", "value": -6.0}));
+    d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
+    d.frames(3);
+    assert_ne!(d.app().session.active_sequence().unwrap().master_volume_db, 0.0);
+}
+
+fn simplify(d: &mut Driver, _: &Forms, menu: &str, key: &str) {
+    let count = d.app().session.project.items.len();
+    d.menu(menu);
+    assert!(d.dialog_open(key));
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "closeGaps", "value": true}));
+    d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
+    d.frames(3);
+    assert_eq!(d.app().session.project.items.len(), count + 1);
+}
+
+fn automate(d: &mut Driver, _: &Forms, menu: &str, key: &str) {
+    d.exec("file.newSequence", json!({"name": "Auto"}));
+    let ids: Vec<u64> = ["Ocean_Sunset.mp4", "Misty_Forest.mp4"].iter().map(|name| d.item_named(name)).collect();
+    d.exec("project.select", json!({"items": ids}));
+    d.menu(menu);
+    assert!(d.dialog_open(key));
+    d.ok("ui.dialog.set", json!({"dialog": "top", "fields": [{"field": "method", "value": "overwrite"}, {"field": "ordering", "value": "selection"}]}));
+    d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
+    d.frames(3);
+    assert_eq!(d.app().session.active_sequence().unwrap().video_tracks[0].items.iter().map(|i| i.item.0).collect::<Vec<_>>(), ids);
 }
 
 #[test]

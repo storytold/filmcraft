@@ -4,7 +4,7 @@
 //!
 //! With `FILMCRAFT_UI_SHOTS=<dir>` the tests also render the UI with wgpu and save PNGs there.
 
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::channel;
 
 use crate::support::{Drive, builder, demo_session, driver, save_shot, start, step, with_shots};
 use filmcraft_ui_egui::FilmcraftApp;
@@ -106,15 +106,6 @@ impl Driver {
             "modifiers": {"shift":m.shift,"alt":m.alt,"ctrl":m.ctrl,"command":m.command}}),
         );
         self.frames(4);
-    }
-
-    fn hover(&mut self, at: (f64, f64)) {
-        self.harness.input_mut().events.push(egui::Event::PointerMoved(egui::pos2(at.0 as f32, at.1 as f32)));
-        self.frames(2);
-    }
-
-    fn cursor(&self) -> egui::CursorIcon {
-        self.harness.output().platform_output.cursor_icon
     }
 
     fn hold_shift(&mut self, from: (f64, f64), by: (f64, f64)) {

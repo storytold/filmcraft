@@ -99,107 +99,120 @@ fn s(p: &Path) -> String {
 
 #[test]
 fn file_commands_run_with_the_picked_path() {
-    const ROWS: [&str; 7] = ["import", "export folder", "second pick", "closed settings", "open", "save as", "media"];
-    for row in ROWS {
-        let mut d = Driver::new();
-        match row {
-            "import" | "second pick" => {
-                let before = d.items();
-                assert_eq!(d.ok("ui.menu.invoke", json!({"id": "file.import"})), json!({"dialog": "open"}));
-                d.frames(2);
-                assert!(d.app().pending_pick());
-                assert_eq!(d.files.requests()[0].kind, PickKind::OpenMany);
-                if row == "second pick" {
-                    let count = d.files.requests().len();
-                    let result = d.call("ui.menu.invoke", json!({"id": "file.open"}));
-                    assert_eq!(result["ok"], false);
-                    d.frames(2);
-                    assert_eq!(d.files.requests().len(), count);
-                }
-                for _ in 0..5 {
-                    d.ok("ui.inspect", json!({}));
-                }
-                d.frames(10);
-                assert_eq!(d.items(), before);
-                d.answer(Picked::Paths(vec![wav()]));
-                assert!(!d.app().pending_pick());
-                assert_eq!(d.items(), before + 1);
-                assert!(d.app().session.project.items.values().any(|item| item.name == "tone.wav"));
-                d.frames(3);
-                assert_eq!(d.items(), before + 1);
-            }
-            "export folder" => {
-                d.ok("ui.set", json!({"mode": "export"}));
-                d.frames(3);
-                d.click("export.location.browse");
-                assert_eq!(d.files.requests().last().unwrap().kind, PickKind::Folder);
-                d.answer(Picked::Paths(vec![PathBuf::from("/tmp/exports-a")]));
-                assert_eq!(d.app().ui.export.location, "/tmp/exports-a");
-                d.frames(3);
-                assert_eq!(d.files.requests().len(), 1);
-            }
-            "closed settings" => {
-                d.ok("ui.menu.invoke", json!({"id": "app.settings.mediaCache"}));
-                d.frames(3);
-                d.harness.get_by_role_and_label(egui::accesskit::Role::Group, "Media Cache Files").get_by_label("Browse…").click();
-                d.frames(3);
-                assert_eq!(d.files.requests().last().unwrap().kind, PickKind::Folder);
-                d.answer(Picked::Paths(vec![PathBuf::from("/tmp/filmcraft-cache-test")]));
-                assert_eq!(d.app().ui.settings.as_ref().unwrap().values.pointer("/mediaCache/location"), Some(&json!("/tmp/filmcraft-cache-test")));
-                d.harness.get_by_role_and_label(egui::accesskit::Role::Group, "Media Cache Files").get_by_label("Browse…").click();
-                d.frames(3);
-                let count = d.files.requests().len();
-                d.harness.get_by_label("Cancel").click();
-                d.frames(3);
-                assert!(d.app().ui.settings.is_none());
-                let before = d.app().session.prefs.to_value().pointer("/mediaCache/location").cloned();
-                d.answer(Picked::Paths(vec![PathBuf::from("/tmp/elsewhere")]));
-                assert_eq!(d.app().session.prefs.to_value().pointer("/mediaCache/location").cloned(), before);
-                assert_eq!(d.files.requests().len(), count);
-            }
-            "save as" => {
-                let path = fresh_dir("save-as").join("project.fcproj");
-                assert_eq!(d.ok("ui.menu.invoke", json!({"id": "file.saveAs"})), json!({"dialog": "open"}));
-                d.frames(2);
-                let requests = d.files.requests();
-                let request = requests.last().unwrap();
-                assert_eq!(request.kind, PickKind::Save);
-                assert_eq!(request.suggested_extension.as_deref(), Some("fcproj"));
-                assert!(request.filters.iter().any(|f| f.extensions.iter().any(|e| e == "fcproj")));
-                d.answer(Picked::Saved { path: path.clone(), file_type: None });
-                assert!(path.is_file());
-                assert_eq!(d.app().session.path.as_deref(), Some(s(&path).as_str()));
-                d.frames(3);
-                assert_eq!(d.files.requests().len(), 1);
-            }
-            "open" => {
-                let path = fresh_dir("open").join("project.fcproj");
-                d.ok("engine.execute", json!({"command": "file.saveAs", "params": {"path": s(&path)}}));
-                d.ok("engine.execute", json!({"command": "file.newProject", "params": {"force": true}}));
-                assert_eq!(d.ok("ui.menu.invoke", json!({"id": "file.open"})), json!({"dialog": "open"}));
-                d.frames(2);
-                assert_eq!(d.files.requests().last().unwrap().kind, PickKind::Open);
-                d.answer(Picked::Paths(vec![path.clone()]));
-                assert_eq!(d.app().session.path.as_deref(), Some(s(&path).as_str()));
-                d.frames(3);
-                assert_eq!(d.files.requests().len(), 1);
-            }
-            "media" => {
-                let path = fresh_dir("media").join("picked.png");
-                image::RgbaImage::from_pixel(16, 9, image::Rgba([20, 100, 200, 255])).save(&path).unwrap();
-                let before = d.items();
-                assert_eq!(d.ok("ui.menu.invoke", json!({"id": "graphics.newFromFile"})), json!({"dialog": "open"}));
-                d.frames(2);
-                assert_eq!(d.files.requests().last().unwrap().kind, PickKind::Open);
-                d.answer(Picked::Paths(vec![path]));
-                assert_eq!(d.items(), before + 1);
-                assert!(d.app().session.project.items.values().any(|item| item.name == "picked.png"));
-                d.frames(3);
-                assert_eq!(d.items(), before + 1);
-            }
-            _ => unreachable!(),
-        }
+    // each row on a fresh app: (name, the picks it makes and checks)
+    let rows: [(&str, fn(&mut Driver)); 7] = [
+        ("import", |d| import(d, false)),
+        ("export folder", export_folder),
+        ("second pick", |d| import(d, true)),
+        ("closed settings", closed_settings),
+        ("open", open),
+        ("save as", save_as),
+        ("media", media),
+    ];
+    for (_, row) in rows {
+        row(&mut Driver::new());
     }
+}
+
+/// Import through the file picker; with `second_pick`, a second file command while the pick is open is refused.
+fn import(d: &mut Driver, second_pick: bool) {
+    let before = d.items();
+    assert_eq!(d.ok("ui.menu.invoke", json!({"id": "file.import"})), json!({"dialog": "open"}));
+    d.frames(2);
+    assert!(d.app().pending_pick());
+    assert_eq!(d.files.requests()[0].kind, PickKind::OpenMany);
+    if second_pick {
+        let count = d.files.requests().len();
+        let result = d.call("ui.menu.invoke", json!({"id": "file.open"}));
+        assert_eq!(result["ok"], false);
+        d.frames(2);
+        assert_eq!(d.files.requests().len(), count);
+    }
+    for _ in 0..5 {
+        d.ok("ui.inspect", json!({}));
+    }
+    d.frames(10);
+    assert_eq!(d.items(), before);
+    d.answer(Picked::Paths(vec![wav()]));
+    assert!(!d.app().pending_pick());
+    assert_eq!(d.items(), before + 1);
+    assert!(d.app().session.project.items.values().any(|item| item.name == "tone.wav"));
+    d.frames(3);
+    assert_eq!(d.items(), before + 1);
+}
+
+fn export_folder(d: &mut Driver) {
+    d.ok("ui.set", json!({"mode": "export"}));
+    d.frames(3);
+    d.click("export.location.browse");
+    assert_eq!(d.files.requests().last().unwrap().kind, PickKind::Folder);
+    d.answer(Picked::Paths(vec![PathBuf::from("/tmp/exports-a")]));
+    assert_eq!(d.app().ui.export.location, "/tmp/exports-a");
+    d.frames(3);
+    assert_eq!(d.files.requests().len(), 1);
+}
+
+fn closed_settings(d: &mut Driver) {
+    d.ok("ui.menu.invoke", json!({"id": "app.settings.mediaCache"}));
+    d.frames(3);
+    d.harness.get_by_role_and_label(egui::accesskit::Role::Group, "Media Cache Files").get_by_label("Browse…").click();
+    d.frames(3);
+    assert_eq!(d.files.requests().last().unwrap().kind, PickKind::Folder);
+    d.answer(Picked::Paths(vec![PathBuf::from("/tmp/filmcraft-cache-test")]));
+    assert_eq!(d.app().ui.settings.as_ref().unwrap().values.pointer("/mediaCache/location"), Some(&json!("/tmp/filmcraft-cache-test")));
+    d.harness.get_by_role_and_label(egui::accesskit::Role::Group, "Media Cache Files").get_by_label("Browse…").click();
+    d.frames(3);
+    let count = d.files.requests().len();
+    d.harness.get_by_label("Cancel").click();
+    d.frames(3);
+    assert!(d.app().ui.settings.is_none());
+    let before = d.app().session.prefs.to_value().pointer("/mediaCache/location").cloned();
+    d.answer(Picked::Paths(vec![PathBuf::from("/tmp/elsewhere")]));
+    assert_eq!(d.app().session.prefs.to_value().pointer("/mediaCache/location").cloned(), before);
+    assert_eq!(d.files.requests().len(), count);
+}
+
+fn save_as(d: &mut Driver) {
+    let path = fresh_dir("save-as").join("project.fcproj");
+    assert_eq!(d.ok("ui.menu.invoke", json!({"id": "file.saveAs"})), json!({"dialog": "open"}));
+    d.frames(2);
+    let requests = d.files.requests();
+    let request = requests.last().unwrap();
+    assert_eq!(request.kind, PickKind::Save);
+    assert_eq!(request.suggested_extension.as_deref(), Some("fcproj"));
+    assert!(request.filters.iter().any(|f| f.extensions.iter().any(|e| e == "fcproj")));
+    d.answer(Picked::Saved { path: path.clone(), file_type: None });
+    assert!(path.is_file());
+    assert_eq!(d.app().session.path.as_deref(), Some(s(&path).as_str()));
+    d.frames(3);
+    assert_eq!(d.files.requests().len(), 1);
+}
+
+fn open(d: &mut Driver) {
+    let path = fresh_dir("open").join("project.fcproj");
+    d.ok("engine.execute", json!({"command": "file.saveAs", "params": {"path": s(&path)}}));
+    d.ok("engine.execute", json!({"command": "file.newProject", "params": {"force": true}}));
+    assert_eq!(d.ok("ui.menu.invoke", json!({"id": "file.open"})), json!({"dialog": "open"}));
+    d.frames(2);
+    assert_eq!(d.files.requests().last().unwrap().kind, PickKind::Open);
+    d.answer(Picked::Paths(vec![path.clone()]));
+    assert_eq!(d.app().session.path.as_deref(), Some(s(&path).as_str()));
+    d.frames(3);
+    assert_eq!(d.files.requests().len(), 1);
+}
+
+fn media(d: &mut Driver) {
+    let path = fresh_dir("media").join("picked.png");
+    image::RgbaImage::from_pixel(16, 9, image::Rgba([20, 100, 200, 255])).save(&path).unwrap();
+    let before = d.items();
+    assert_eq!(d.ok("ui.menu.invoke", json!({"id": "graphics.newFromFile"})), json!({"dialog": "open"}));
+    d.frames(2);
+    assert_eq!(d.files.requests().last().unwrap().kind, PickKind::Open);
+    d.answer(Picked::Paths(vec![path]));
+    assert_eq!(d.items(), before + 1);
+    assert!(d.app().session.project.items.values().any(|item| item.name == "picked.png"));
+    d.frames(3);
+    assert_eq!(d.items(), before + 1);
 }
 
 #[test]
