@@ -122,11 +122,9 @@ fn twirl(d: &mut Driver, bin: u64) {
     d.ok("ui.click", at);
 }
 
-/// The key of the List view's header cell over the saved column `column`: the Name column is the
-/// bin's own name column, keyed `name`; the others go by their saved names.
+/// The key of the List view's header cell over the saved column `column`, which goes by its saved name.
 fn header_key(column: &str) -> String {
-    let part = if column == "Name" { "name" } else { column };
-    format!("project.list.header.{part}")
+    format!("project.list.header.{column}")
 }
 
 fn bin_expanded(d: &Driver, bin: u64) -> Option<bool> {
@@ -1005,7 +1003,7 @@ fn project_bin_events_reach_their_commands() {
     d.click(&format!("{prefix}.sortIcons.name"));
     assert_eq!(d.app().session.prefs.project_panel.view, saved_view, "the bin panel does not change the main panel's preferences");
     d.wait_for(&format!("{prefix}.item.{item}"));
-    assert!(!d.has(&format!("{prefix}.list.header.name")), "the bin panel shows Icon view");
+    assert!(!d.has(&format!("{prefix}.list.header.Name")), "the bin panel shows Icon view");
 }
 
 fn zoom_commit_and_cancel() {
