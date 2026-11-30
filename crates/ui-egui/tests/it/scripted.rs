@@ -355,11 +355,18 @@ fn keyboard_shortcuts_dialog_assigns_live_and_cancel_restores() {
             let k = t.focused_key();
             format!("key {:?} name {:?} role {:?}", t.key_of(k), t.name_of(k), t.update().nodes.iter().find(|(id, _)| id.0 == k.raw()).map(|(_, n)| n.role()))
         });
-        eprintln!("DIAG keyboard_shortcuts_dialog_assigns_live_and_cancel_restores: Timeline Left from focus {focus:?} panel {:?} playhead {ph}", d.app().ui.focused);
+        eprintln!(
+            "DIAG keyboard_shortcuts_dialog_assigns_live_and_cancel_restores: Timeline Left from focus {focus:?} panel {:?} playhead {ph}",
+            d.app().ui.focused
+        );
     }
     d.ok("ui.key", json!({"key": "Left"}));
     d.frames(2);
-    eprintln!("DIAG keyboard_shortcuts_dialog_assigns_live_and_cancel_restores: after Left playhead {:?} status {:?}", d.sequence()["playhead"], d.app().ui.status);
+    eprintln!(
+        "DIAG keyboard_shortcuts_dialog_assigns_live_and_cancel_restores: after Left playhead {:?} status {:?}",
+        d.sequence()["playhead"],
+        d.app().ui.status
+    );
     assert!(d.sequence()["playhead"].as_i64().unwrap() < ph, "Timeline ▸ Left steps back");
     assert_eq!(track_clips(&d.sequence(), 0).len(), n0 + 1);
 }

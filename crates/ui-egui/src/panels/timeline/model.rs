@@ -489,7 +489,7 @@ impl ct::TimelineModel for SequenceModel<'_> {
     }
 
     fn allows(&self, edit: &ClipEdit) -> bool {
-        let locked =|t: TrackId| self.seq.track(t).is_some_and(|t| t.locked);
+        let locked = |t: TrackId| self.seq.track(t).is_some_and(|t| t.locked);
         let home_locked = |c: ClipId| self.seq.find_item(c).is_some_and(|(t, _)| locked(t));
         match edit {
             ClipEdit::Move { clips, track_delta, .. } => {
