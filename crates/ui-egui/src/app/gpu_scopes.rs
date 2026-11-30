@@ -6,7 +6,7 @@ use filmcraft_scopes::Signal;
 use filmcraft_scopes::gpu::{GpuScopes, ScopeSettings, ScopeTexture, SignalTexture};
 
 use crate::dock::{LayoutExt, PanelKind};
-use crate::frames::{FrameKey, Target};
+use crate::frames::{FrameKey, PLAYING_REVISION_LAG, Target};
 use crate::{FilmcraftApp, GpuState};
 
 pub(crate) enum ScopeInput<'a> {
@@ -41,6 +41,17 @@ impl Drop for GpuState {
             }
         }
     }
+}
+
+/// Whether the scopes may plot the Program picture `shown` for `frame` at project `revision`.
+/// Forward or backward playback follows whatever the monitor shows, including the stand-in of an
+/// earlier revision (within [`PLAYING_REVISION_LAG`]) it keeps up while the edited frame
+/// renders; anything else needs the current revision, and the frame asked for.
+fn follows_monitor(shown: FrameKey, revision: u64, frame: i64, reference: bool, playing: bool) -> bool {
+    let follows_playback = playing && !reference;
+    let current =
+        shown.revision == revision || (follows_playback && shown.revision < revision && shown.revision.saturating_add(PLAYING_REVISION_LAG) >= revision);
+    current && (follows_playback || shown.frame == frame)
 }
 
 impl FilmcraftApp {
@@ -82,9 +93,8 @@ impl FilmcraftApp {
         let shown = self.program_picture()?;
         if gpu.last_key != Some(shown)
             || self.session.document_epoch != gpu.presented_epoch
-            || shown.revision != self.session.revision
             || !matches!(shown.target, Target::SequencePlan(id,_) if Some(id)==self.session.state.active_sequence)
-            || ((reference || !self.playback.playing) && shown.frame != frame)
+            || !follows_monitor(shown, self.session.revision, frame, reference, self.playback.playing)
         {
             return None;
         }
@@ -136,5 +146,33 @@ impl FilmcraftApp {
         image.registered = Some((id, view.clone()));
         image.rendered = Some(cache_key);
         Some(id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use filmcraft_project::ItemId;
+
+    fn shown(revision: u64, frame: i64) -> FrameKey {
+        FrameKey { target: Target::Item(ItemId(1)), frame, size: 250, revision, draft: false }
+    }
+
+    #[test]
+    fn scopes_follow_the_stand_in_the_monitor_keeps_up_during_playback() {
+        let lag = PLAYING_REVISION_LAG;
+        // playing: an earlier revision within the lag is what the monitor shows, so it is plotted
+        assert!(follows_monitor(shown(100 - lag, 9), 100, 7, false, true));
+        assert!(follows_monitor(shown(99, 9), 100, 7, false, true));
+        // beyond the lag the monitor does not keep it up either
+        assert!(!follows_monitor(shown(99 - lag, 9), 100, 7, false, true));
+        // a picture of a revision not yet reached is no stand-in
+        assert!(!follows_monitor(shown(101, 9), 100, 7, false, true));
+        // paused, or the reference (another time): only the current revision, only the asked frame
+        assert!(!follows_monitor(shown(99, 7), 100, 7, false, false));
+        assert!(!follows_monitor(shown(99, 7), 100, 7, true, true));
+        assert!(follows_monitor(shown(100, 7), 100, 7, false, false));
+        assert!(!follows_monitor(shown(100, 9), 100, 7, false, false));
+        assert!(follows_monitor(shown(100, 9), 100, 7, false, true));
     }
 }

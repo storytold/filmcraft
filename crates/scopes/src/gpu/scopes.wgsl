@@ -62,17 +62,20 @@ fn quantize(c: vec4<f32>) -> vec4<f32> {
     return floor(clamp(c, vec4(0.0), vec4(1.0)) * 255.0 + 0.5) / 255.0;
 }
 
+// One return at the end: DirectX's FXC compiler rejects a switch whose every case returns
+// ("Not all control paths return a value").
 fn trace_color(channel: u32) -> vec3<f32> {
+    var color = WHITE;
     switch cfg.plot.x {
-        case WAVE_LUMA: { return WHITE; }
-        case WAVE_Y_ONLY: { return LUMA; }
-        case WAVE_YC: { return select(BLUE, LUMA, channel == 0u); }
-        case PARADE_YUV: { return array(WHITE, BLUE, vec3(1.0, 0.45, 0.45))[channel]; }
+        case WAVE_LUMA: { color = WHITE; }
+        case WAVE_Y_ONLY: { color = LUMA; }
+        case WAVE_YC: { color = select(BLUE, LUMA, channel == 0u); }
+        case PARADE_YUV: { color = array(WHITE, BLUE, vec3(1.0, 0.45, 0.45))[channel]; }
         default: {
-            if channel == 3u { return WHITE; }
-            return RGB[channel];
+            if channel != 3u { color = RGB[channel]; }
         }
     }
+    return color;
 }
 
 fn add_level(channel: u32, v: f32) {
