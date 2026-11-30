@@ -1,6 +1,6 @@
 //! Headless UI tests of the Timeline zoom bar: thumb scrolling, edge zooming, custom Controls bindings, and cursor feedback.
 
-use crate::support::{Drive, builder, demo_session, driver, f32x4, launch, start};
+use crate::support::{Drive, builder, demo_session, driver, f32x4, launch, screenshot, start};
 use egui::CursorIcon;
 use filmcraft_ui_egui::panels::timeline::max_scroll;
 use serde_json::json;
@@ -89,6 +89,132 @@ impl Driver {
     fn cursor(&self) -> CursorIcon {
         self.harness.output().platform_output.cursor_icon
     }
+
+    fn shift(&mut self, down: bool) {
+        self.harness.input_mut().events.push(egui::Event::ModifiersChanged(if down { egui::Modifiers::SHIFT } else { egui::Modifiers::default() }));
+    }
+}
+
+#[test]
+fn shift_drag_hides_the_zoom_bar_cursor_while_the_view_still_moves() {
+    let mut d = Driver::tall();
+    d.app().session.state.timeline_ui.control_alternate_drag_speed = "Shift + Drag".into();
+    d.ok("ui.set", json!({"timeline": {"scroll": 0.0}}));
+    d.frames(3);
+    let thumb = d.rect("timeline.zoomBar");
+    let start = egui::pos2(thumb[0] + thumb[2] * 0.6, thumb[1] + thumb[3] * 0.5);
+    d.press(start.x, start.y);
+    d.shift(true);
+    d.frames(1);
+    assert!(d.harness.ctx.input(|input| input.modifiers.shift), "the headless drag holds Shift");
+    let pin = start + egui::vec2(8.0, 0.0);
+    d.harness.input_mut().events.push(egui::Event::PointerMoved(pin));
+    d.frames(1);
+
+    assert!(d.app().tl.zoombar_cursor_lock.is_some(), "the active drag takes the cursor capture pin");
+    let moved = pin + egui::vec2(24.0, 0.0);
+    d.harness.input_mut().events.push(egui::Event::PointerMoved(moved));
+    d.frames(1);
+    assert_eq!(d.harness.output().platform_output.cursor_icon, CursorIcon::None, "the runtime hides the cursor for the active Shift drag");
+    assert!(d.view().0 > 0.0, "the zoom slider continues to move the timeline while the pointer is hidden");
+
+    d.shift(false);
+    d.release(moved.x, moved.y);
+    assert!(d.app().tl.zoombar_cursor_lock.is_none(), "releasing the drag relinquishes cursor capture");
+}
+
+#[test]
+fn shift_drag_speed_presets_change_visible_timeline_motion() {
+    let mut results = Vec::new();
+    for (name, index, custom) in [("0.5x", 1, false), ("1x", 2, false), ("10x", 4, true)] {
+        let (harness, tx) = launch(demo_session(), builder().with_pixels_per_point(1.5));
+        let mut d = start(Driver { harness, tx, pointer: egui::Pos2::ZERO });
+        d.ok("ui.set", json!({"timeline": {"pps": 50.0, "scroll": 0.0}}));
+        d.frames(4);
+        d.ok("ui.click", json!({"id": "timeline.zoomBar", "button": "right"}));
+        let speed_slider = d.rect("timeline.zoomBar.settings.shiftDragSpeed.slider");
+        let margin = (speed_slider[2] * 0.09).max(18.0);
+        let left = speed_slider[0] + margin;
+        let right = speed_slider[0] + speed_slider[2] - margin;
+        let choice_x = left + (right - left) * index as f32 / 4.0;
+        d.ok("ui.click", json!({"x": choice_x, "y": speed_slider[1] + 16.0}));
+        if custom {
+            d.ok("ui.click", json!({"id": "timeline.zoomBar.settings.shiftDragSpeed"}));
+            d.ok("ui.type", json!({"text": "10"}));
+            d.ok("ui.key", json!({"key": "Enter"}));
+        }
+        d.ok("ui.click", json!({"x": 300.0, "y": 500.0}));
+        d.ok("ui.set", json!({"timeline": {"scroll": 0.0}}));
+        d.frames(4);
+        let thumb = d.rect("timeline.zoomBar");
+        let from = egui::pos2(thumb[0] + thumb[2] * 0.6, thumb[1] + thumb[3] * 0.5);
+        let to = from + egui::vec2(20.0, 0.0);
+        d.ok("ui.drag", json!({"from": {"x": from.x, "y": from.y}, "to": {"x": to.x, "y": to.y}, "steps": 12, "modifiers": {"shift": true}}));
+        let moved_to = d.view().0;
+        results.push(json!({"speed": name, "startScroll": 0.0, "scroll": moved_to, "zoomBarRect": thumb}));
+    }
+
+    let slow = results[0]["scroll"].as_f64().unwrap_or_default();
+    let normal = results[1]["scroll"].as_f64().unwrap_or_default();
+    let fast = results[2]["scroll"].as_f64().unwrap_or_default();
+    assert!(slow > 0.0 && slow < normal && normal < fast, "Shift drag motion scales with the UI speed choices: {results:?}");
+    if let Some(directory) = std::env::var_os("FILMCRAFT_UI_SNAPSHOT_DIR") {
+        let path = std::path::PathBuf::from(directory).join("shift-drag-speed-results.json");
+        let artifact = json!({"build": "current source", "project": "Demo", "window": [1600.0, 980.0], "pixelsPerPoint": 1.5, "pps": 50.0, "dragPoints": 20.0, "modifier": "Shift", "results": results});
+        std::fs::write(path, serde_json::to_vec_pretty(&artifact).expect("serialize Shift-drag comparison")).expect("write Shift-drag comparison artifact");
+    }
+}
+
+#[test]
+fn disabled_playhead_centering_keeps_both_edge_zooms_anchored_at_the_view_center() {
+    let mut d = Driver::tall();
+    d.app().session.state.timeline_ui.playhead_centering = false;
+    d.ok("ui.set", json!({"timeline": {"pps": 50.0, "scroll": 60.0}}));
+    d.exec("playhead.set", json!({"timecode": "00:01:05:00"}));
+    d.frames(4);
+    assert!(!d.app().session.state.timeline_ui.playhead_centering, "the test has playhead centering disabled");
+
+    let view_width = f64::from(d.rect("timeline.tracks")[2]);
+    let (scroll_before, pps_before, ..) = d.view();
+    let center_before = scroll_before + view_width / (2.0 * pps_before);
+    let thumb = d.rect("timeline.zoomBar");
+    let y = thumb[1] + thumb[3] / 2.0;
+    d.ok("ui.drag", json!({"from": {"x": thumb[0] + thumb[2] - 3.0, "y": y}, "to": {"x": thumb[0] + thumb[2] + 60.0, "y": y}, "steps": 8}));
+    let (scroll_after_right, pps_after_right, ..) = d.view();
+    assert!(!d.app().session.state.timeline_ui.playhead_centering, "playhead centering remains disabled during the edge drag");
+    assert!(pps_after_right < pps_before, "the right edge zooms out");
+    let center_after_right = scroll_after_right + view_width / (2.0 * pps_after_right);
+    assert!((center_after_right - center_before).abs() < 1e-6, "right-edge zoom keeps the viewport center fixed: {center_before} -> {center_after_right}");
+
+    let thumb = d.rect("timeline.zoomBar");
+    let y = thumb[1] + thumb[3] / 2.0;
+    d.ok("ui.drag", json!({"from": {"x": thumb[0] + 3.0, "y": y}, "to": {"x": thumb[0] + 60.0, "y": y}, "steps": 8}));
+    let (scroll_after_left, pps_after_left, ..) = d.view();
+    assert!(pps_after_left > pps_after_right, "the left edge zooms back in");
+    let center_after_left = scroll_after_left + view_width / (2.0 * pps_after_left);
+    assert!((center_after_left - center_before).abs() < 1e-6, "left-edge zoom keeps the viewport center fixed: {center_before} -> {center_after_left}");
+}
+
+#[test]
+fn minimap_color_picker_is_visible_and_interactive_above_its_flyout() {
+    let mut d = Driver::demo();
+    d.app().session.state.timeline_ui.alternate_slider_position = true;
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "timeline.zoomBar", "button": "right"}));
+    let minimap_row = d.rect("timeline.zoomBar.settings.sliderMinimap");
+    d.move_to(minimap_row[0] + minimap_row[2] / 2.0, minimap_row[1] + minimap_row[3] / 2.0);
+    let swatch = d.rect("timeline.zoomBar.settings.positionIndicatorColor.swatch");
+    d.ok("ui.click", json!({"x": swatch[0] + swatch[2] / 2.0, "y": swatch[1] + swatch[3] / 2.0}));
+    d.frames(2);
+
+    let wheel = d.rect("timeline.zoomBar.settings.positionIndicatorColor.wheel");
+    let screen = d.harness.ctx.content_rect();
+    assert!(wheel[0] >= screen.left() && wheel[1] >= screen.top(), "picker starts inside the window: {wheel:?}, {screen:?}");
+    assert!(wheel[0] + wheel[2] <= screen.right() && wheel[1] + wheel[3] <= screen.bottom(), "picker stays inside the window: {wheel:?}, {screen:?}");
+    let before = d.app().session.state.timeline_ui.position_indicator_color.clone();
+    d.ok("ui.click", json!({"x": wheel[0] + wheel[2] / 2.0, "y": wheel[1] + wheel[3] / 2.0}));
+    d.frames(2);
+    assert_ne!(d.app().session.state.timeline_ui.position_indicator_color, before, "the wheel receives clicks above the flyout");
 }
 
 #[test]
@@ -229,6 +355,74 @@ fn each_conflicting_controls_binding_shows_its_own_warning() {
 
     d.rect("timeline.zoomBar.settings.controlsFlyout.conflict0");
     d.rect("timeline.zoomBar.settings.controlsFlyout.conflict1");
+}
+
+#[test]
+fn recording_zoom_timeline_triple_click_shows_both_conflict_warnings() {
+    let (harness, tx) = launch(demo_session(), builder().wgpu());
+    let mut d = start(Driver { harness, tx, pointer: egui::Pos2::ZERO });
+    d.ok("ui.click", json!({"id": "timeline.zoomBar", "button": "right"}));
+    d.frames(3);
+
+    let controls = d.rect("timeline.zoomBar.settings.controls");
+    d.ok("ui.move", json!({"x": controls[0] + controls[2] / 2.0, "y": controls[1] + controls[3] / 2.0}));
+    d.frames(3);
+    let zoom_binding = d.rect("timeline.zoomBar.settings.controlsFlyout.box4");
+    d.ok("ui.click", json!({"x": zoom_binding[0] + zoom_binding[2] / 2.0, "y": zoom_binding[1] + zoom_binding[3] / 2.0}));
+    d.frames(2);
+    assert_eq!(
+        d.harness.ctx.data(|data| data.get_temp::<Option<usize>>(egui::Id::unique("tl-controls-listening")).flatten()),
+        Some(7),
+        "clicking Zoom Timeline's binding row starts UI capture"
+    );
+    // A triple click is three pointer gestures delivered through the same UI control path as a
+    // user clicking Zoom Timeline's binding row; no capture state or shortcut is assigned here.
+    // Record three distinct native pointer clicks on the noninteractive label beside the binding
+    // box: this keeps Controls open and cannot restart capture on the binding button.
+    let y = zoom_binding[1] + zoom_binding[3] / 2.0;
+    let start_time = d.harness.ctx.input(|input| input.time);
+    for (index, offset) in [0.0, 2.0, 4.0].into_iter().enumerate() {
+        let pos = egui::pos2(zoom_binding[0] - 40.0 - offset, y);
+        let events = &mut d.harness.input_mut().events;
+        events.push(egui::Event::PointerMoved(pos));
+        events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+        events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+        d.harness.input_mut().time = Some(start_time + index as f64 * 0.1);
+        d.frames(1);
+    }
+
+    let captured = d.app().session.state.timeline_ui.timeline_control_bindings.get(3).cloned();
+    assert_eq!(
+        captured.as_deref(),
+        Some("Triple Click"),
+        "UI capture stored {captured:?}; listen state {:?}; pending {:?}; status {:?}",
+        d.harness.ctx.data(|data| data.get_temp::<Option<usize>>(egui::Id::unique("tl-controls-listening")).flatten()),
+        d.harness.ctx.data(|data| data.get_temp::<(String, u8, f64)>(egui::Id::unique("tl-controls-pending-click"))),
+        d.app().ui.status
+    );
+
+    assert_eq!(d.app().session.shortcuts.primary("timeline.zoomScroll").as_deref(), Some("Triple Click"));
+    let first = d.rect("timeline.zoomBar.settings.controlsFlyout.conflict1");
+    let second = d.rect("timeline.zoomBar.settings.controlsFlyout.conflict4");
+    let path = screenshot(&mut d, "zoom-timeline-triple-click-conflicts");
+    let image = image::open(&path).expect("rendered Controls flyout screenshot").to_rgba8();
+    let has_warning_pixels = |rect: [f32; 4]| {
+        let ppp = image.width() as f32 / 1600.0;
+        let (x0, y0, x1, y1) = (
+            (rect[0] * ppp).floor().max(0.0) as u32,
+            (rect[1] * ppp).floor().max(0.0) as u32,
+            ((rect[0] + rect[2]) * ppp).ceil().min(image.width() as f32) as u32,
+            ((rect[1] + rect[3]) * ppp).ceil().min(image.height() as f32) as u32,
+        );
+        (y0..y1).any(|y| {
+            (x0..x1).any(|x| {
+                let pixel = image.get_pixel(x, y).0;
+                pixel[0] > 200 && (100..230).contains(&pixel[1]) && pixel[2] < 150
+            })
+        })
+    };
+    assert!(has_warning_pixels(first), "the Explode Slider conflict has a visible warning in {path:?}");
+    assert!(has_warning_pixels(second), "Zoom Timeline's own conflict has a visible warning in {path:?}");
 }
 
 /// A handle drag goes on whatever the pointer is over: it zooms from anywhere, so the arrow stays
