@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 use filmcraft_edit as edit;
 use filmcraft_edit::transcript::{self as tx, CaptionRules, SeqWord};
-use filmcraft_project::{CaptionFormat, CaptionTrack, ClipId, ItemId, ItemKind, Project, TrackId, Transcript};
+use filmcraft_project::{CaptionFormat, CaptionTrack, ClipId, ItemId, ItemKind, MediaRef, Project, TrackId, Transcript};
 use filmcraft_speech::{Options, SpeechError, Transcriber};
 use filmcraft_time::{TICKS_PER_SECOND, Tick, TimeRange};
 
@@ -140,7 +140,7 @@ fn item_audio(s: &Session, item: ItemId) -> std::result::Result<Option<Vec<f32>>
     let name = &project_item.name;
     // The pending flag is thread-local and may have been left by another media request.
     let _ = filmcraft_media::pending::take();
-    let Some(src) = s.source(item) else {
+    let Some(mut src) = s.source(item) else {
         if filmcraft_media::pending::take() {
             return Err(format!("{name}: media is still loading"));
         }
@@ -150,7 +150,21 @@ fn item_audio(s: &Session, item: ItemId) -> std::result::Result<Option<Vec<f32>>
         return Err(format!("{name}: media is still loading"));
     }
     if let Some(offline) = s.media.offline_status(item) {
-        return Err(format!("{name}: media is offline: {}", offline.error));
+        if offline.reason != filmcraft_render::offline::OfflineReason::Unreadable {
+            return Err(format!("{name}: media is offline: {}", offline.error));
+        }
+        // Unreadable is also recorded when a readable file's video decoder fails. Re-open the
+        // original to distinguish that wrapper (which forwards audio) from a silent SlateSource.
+        let Some(MediaRef::File { path }) = project_item.as_media().map(|media| &media.media) else {
+            return Err(format!("{name}: media is offline: {}", offline.error));
+        };
+        let path = s.media.follow(path).map_err(|e| format!("{name}: media is offline: {e}"))?;
+        let _ = filmcraft_media::pending::take();
+        let reopened = s.media.open_file(&path, &*s.services);
+        if filmcraft_media::pending::take() {
+            return Err(format!("{name}: media is still loading"));
+        }
+        src = reopened.map_err(|e| format!("{name}: cannot read its audio source: {e}"))?;
     }
     if !src.info().has_audio() {
         return Ok(None);
