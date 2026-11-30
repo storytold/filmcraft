@@ -348,7 +348,7 @@ fn mixer_slots(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: 
 fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: TrackId) {
     use craft::audio::ui::meter::{ChannelLevel, MeterBridge};
     use craft::audio::ui::mixer::{ChannelStrip, fader_meter};
-    use craft::ui::buttons::ToggleButton;
+    use craft::ui::buttons::{SwitchMeaning, ToggleButton};
     use craft::ui::contract::{Bind, Entry, Props as _, Show as _};
     use craft::ui::pickers::Select;
     use std::cell::RefCell;
@@ -428,8 +428,13 @@ fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: TrackI
             if master {
                 return;
             }
-            if let Some(value) =
-                ToggleButton::new("M", Bind::given(muted)).spoken("Mute Track".into()).automation_key(format!("{key}.mute")).show(ui).value().copied()
+            if let Some(value) = ToggleButton::new("M", Bind::given(muted))
+                .spoken("Mute Track".into())
+                .meaning(SwitchMeaning::Mute)
+                .automation_key(format!("{key}.mute"))
+                .show(ui)
+                .value()
+                .copied()
             {
                 let mut state = state.borrow_mut();
                 let (_, cx) = &mut *state;
@@ -440,8 +445,13 @@ fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: TrackI
                     cx.cmd("mixer.setStrip", json!({"strip": id.0, "muted": !tr.muted}));
                 }
             }
-            if let Some(value) =
-                ToggleButton::new("S", Bind::given(tr.solo)).spoken("Solo Track".into()).automation_key(format!("{key}.solo")).show(ui).value().copied()
+            if let Some(value) = ToggleButton::new("S", Bind::given(tr.solo))
+                .spoken("Solo Track".into())
+                .meaning(SwitchMeaning::Solo)
+                .automation_key(format!("{key}.solo"))
+                .show(ui)
+                .value()
+                .copied()
             {
                 state.borrow_mut().1.cmd("mixer.setStrip", json!({"strip": id.0, "solo": value}));
             }
@@ -451,9 +461,9 @@ fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: TrackI
             } else {
                 ("R", "record", "recordArm", tr.mixer.record_arm, "Enable Track for Recording")
             };
-            if let Some(value) =
-                ToggleButton::new(face, Bind::given(on)).spoken(spoken.into()).automation_key(format!("{key}.{part}")).show(ui).value().copied()
-            {
+            let third = ToggleButton::new(face, Bind::given(on)).spoken(spoken.into()).automation_key(format!("{key}.{part}"));
+            let third = if submix { third } else { third.meaning(SwitchMeaning::Record) };
+            if let Some(value) = third.show(ui).value().copied() {
                 state.borrow_mut().1.cmd("mixer.setStrip", json!({"strip": id.0, (field): value}));
             }
         })
@@ -655,7 +665,7 @@ fn clip_strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, acts: &std::cell::RefCe
     use craft::audio::ui::meter::{ChannelLevel, MeterBridge};
     use craft::audio::ui::mixer::{ChannelStrip, StripKind, fader_meter};
     use craft::behavior::{EditEvent, IconId, Mixed};
-    use craft::ui::buttons::ToggleButton;
+    use craft::ui::buttons::{SwitchMeaning, ToggleButton};
     use craft::ui::contract::{Bind, Entry, Props as _, Show as _};
     use craft::ui::pickers::Select;
     use craft::ui::runtime::env::{Overrides, with_env};
@@ -708,9 +718,16 @@ fn clip_strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, acts: &std::cell::RefCe
             }
         })
         .switches(|ui, _| {
-            for (face, name, on, field, spoken) in [("M", "mute", tr.muted, "muted", "Mute Track"), ("S", "solo", tr.solo, "solo", "Solo Track")] {
-                if let Some(value) =
-                    ToggleButton::new(face, Bind::given(on)).spoken(spoken.into()).automation_key(format!("{key}.{name}")).show(ui).value().copied()
+            let switches =
+                [("M", "mute", tr.muted, "muted", "Mute Track", SwitchMeaning::Mute), ("S", "solo", tr.solo, "solo", "Solo Track", SwitchMeaning::Solo)];
+            for (face, name, on, field, spoken, meaning) in switches {
+                if let Some(value) = ToggleButton::new(face, Bind::given(on))
+                    .spoken(spoken.into())
+                    .meaning(meaning)
+                    .automation_key(format!("{key}.{name}"))
+                    .show(ui)
+                    .value()
+                    .copied()
                 {
                     acts.borrow_mut().cmd("mixer.setStrip", json!({"strip": tr.id.0, (field): value}));
                 }

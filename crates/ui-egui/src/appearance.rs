@@ -10,7 +10,8 @@ use std::sync::{Arc, LazyLock};
 
 use craft::theme::{AppDefaults, AppSizes, ComponentSet, ContrastChoice, Mode, ModeChoice, MotionChoice, Rgba, Size, ThemeId, ThemePair};
 use craft::theme_store::{Accepted, SelectionChange, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
-use craft::ui::buttons::PushButtonLook;
+use craft::timeline::ui::{MarkerNames, SwitchFaces};
+use craft::ui::buttons::{PushButtonLook, SwitchTones};
 use craft::ui::choice::ChoiceLook;
 use craft::ui::contract::UncaptionedRows;
 use craft::ui::controls::disclosure::DropdownArrow;
@@ -22,7 +23,7 @@ use craft::ui::runtime::env::{RootEnv, SystemState};
 use craft::ui::sections::DialogButtonLook;
 use craft::ui::style::ModalBackdrop;
 use craft::ui::tabs::DocumentTabLook;
-use craft::ui::text::NumberLook;
+use craft::ui::text::{NumberLook, NumberPrecision};
 use filmcraft_engine::settings::{AppearancePrefs, DEFAULT_HIGHLIGHT};
 use serde::Deserialize as _;
 
@@ -80,8 +81,10 @@ fn defaults() -> AppDefaults {
 /// saved highlight colour (`appearance.highlightColor`): the chosen fields over FilmCraft's
 /// defaults, the theme of the mode shown (a `System` mode with no answer from the OS shows light,
 /// as `RootEnv::resolved_for` resolves it), the highlight as the accent ([`accent`]), the app's
-/// sizes, held shortcut keys that repeat, and FilmCraft's document tabs (the Timeline's sequence
-/// tabs): labels on the panel surface, the shown one underlined, as production drew them.
+/// sizes, held shortcut keys that repeat, FilmCraft's document tabs (the Timeline's sequence
+/// tabs): labels on the panel surface, the shown one underlined, as production drew them, and
+/// number fields that write their step's decimals in full ("0.0", "1.00"), and marker flags whose
+/// names show in their tooltips, as production did.
 pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> RootEnv {
     let defaults = defaults();
     let chosen = selection.suite.with_defaults(&defaults);
@@ -98,6 +101,12 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.sizes = Arc::clone(&SIZES);
     env.shortcuts_repeat = true;
     env.values.set(DocumentTabLook::Underline);
+    env.values.set(NumberPrecision::Stepped);
+    env.values.set(MarkerNames::Tooltip);
+    // Mute lights green, Solo yellow and Record red, as production's track headers, mixer strips and transport did, and
+    // the track headers letter Mute and Solo (M, S).
+    env.values.set(SwitchTones::Status);
+    env.values.set(SwitchFaces::Letters);
     // Production's controls: check boxes and radio buttons a dark well whose mark alone shows the state, small filled
     // buttons, numbers written with their unit in the interface face, the filled dropdown triangle, a grey menu
     // highlight, the chosen entry of an open choice list filled with the accent (egui's selection) where a list's
