@@ -276,13 +276,13 @@ pub fn track_mixer(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let mut show_hide: bool = ui.data(|d| d.get_temp(show_hide_id)).unwrap_or(false);
     let (show_hide_key, meter_input_key) = (panel_key(app, "mixer.showHideTracks"), panel_key(app, "mixer.meterInputOnly"));
     egui::Popup::menu(&mresp).show(|ui| {
-        let r = ui.add(egui::Button::new(tl!("Show/Hide Tracks…")).shortcut_text(show_hide_key));
+        let r = crate::menus::menu_row(ui, tl!("Show/Hide Tracks…"), Some(show_hide_key.as_str()).filter(|k| !k.is_empty()), true);
         app.auto.add("mixer.menu.showHide", r.rect, "Show/Hide Tracks…");
         if r.clicked() {
             show_hide = true;
         }
         let on = app.ui.mixer_meter_input_only;
-        let r = ui.add(egui::Button::selectable(on, tl!("Meter Input(s) Only")).shortcut_text(meter_input_key));
+        let r = crate::menus::menu_row_selectable(ui, tl!("Meter Input(s) Only"), Some(meter_input_key.as_str()).filter(|k| !k.is_empty()), on, true);
         app.auto.add("mixer.menu.meterInputOnly", r.rect, "Meter Input(s) Only");
         if r.clicked() {
             app.ui.mixer_meter_input_only = !on;

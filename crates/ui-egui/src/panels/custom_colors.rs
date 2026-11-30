@@ -60,7 +60,7 @@ pub fn menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, params: Value, prefix: &s
                     let [r, g, b] = color.0;
                     ui.painter().rect_filled(rect, 2.0, Color32::from_rgb(r, g, b));
                     ui.painter().rect_stroke(rect, 2.0, Stroke::new(1.0, ui.visuals().text_color()), egui::StrokeKind::Inside);
-                    swatch.union(ui.button(name(app, color)))
+                    swatch.union(crate::menus::menu_row(ui, name(app, color), None, true))
                 })
                 .inner;
             app.auto.add_response(&format!("{prefix}.custom.{hex}"), &response, &hex);
@@ -74,13 +74,13 @@ pub fn menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, params: Value, prefix: &s
             }
         }
     });
-    let response = ui.button(tl!("Manage Colors…"));
+    let response = crate::menus::menu_row(ui, tl!("Manage Colors…"), None, true);
     app.auto.add_response(&format!("{prefix}.manageColors"), &response, tl!("Manage Colors"));
     if response.clicked() {
         super::palette_manager::open(app);
         ui.close();
     }
-    let response = ui.button(tl!("Add custom color…"));
+    let response = crate::menus::menu_row(ui, tl!("Add custom color…"), None, true);
     app.auto.add_response(&format!("{prefix}.addColor"), &response, tl!("Add custom color"));
     if response.clicked() {
         app.ui.custom_label_color =

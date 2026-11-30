@@ -287,16 +287,16 @@ pub(super) fn item_interactions(app: &mut FilmcraftApp, ui: &egui::Ui, actions: 
 }
 
 fn script_and_source_menu(ui: &mut egui::Ui, id: ItemId, kind: &ItemKind, actions: &mut Actions) {
-    if !matches!(kind, ItemKind::Script(_)) && ui.button(tl!("Open in Source Monitor")).clicked() {
+    if !matches!(kind, ItemKind::Script(_)) && crate::menus::menu_row(ui, tl!("Open in Source Monitor"), None, true).clicked() {
         actions.push(("source.open".into(), json!({"item": id.0})));
         ui.close();
     }
     if matches!(kind, ItemKind::Script(_)) {
-        if ui.button(tl!("Open Script")).clicked() {
+        if crate::menus::menu_row(ui, tl!("Open Script"), None, true).clicked() {
             actions.push(("script.openPanel".into(), json!({"item": id.0})));
             ui.close();
         }
-    } else if ui.button(tl!("Find in Script")).clicked() {
+    } else if crate::menus::menu_row(ui, tl!("Find in Script"), None, true).clicked() {
         actions.push(("script.findInScript".into(), json!({"item": id.0})));
         ui.close();
     }
@@ -304,17 +304,17 @@ fn script_and_source_menu(ui: &mut egui::Ui, id: ItemId, kind: &ItemKind, action
 
 fn item_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: ItemId, kind: &ItemKind, actions: &mut Actions) {
     let sel = || json!({"items": [id.0]});
-    if ui.button(tl!("Rename")).clicked() {
+    if crate::menus::menu_row(ui, tl!("Rename"), None, true).clicked() {
         actions.push(("projectPanel.rename".into(), json!({"item": id.0})));
         ui.close();
     }
     script_and_source_menu(ui, id, kind, actions);
-    if matches!(kind, ItemKind::Sequence(_)) && ui.button(tl!("Open in Timeline")).clicked() {
+    if matches!(kind, ItemKind::Sequence(_)) && crate::menus::menu_row(ui, tl!("Open in Timeline"), None, true).clicked() {
         actions.push(("sequence.open".into(), json!({"item": id.0})));
         ui.close();
     }
     if matches!(kind, ItemKind::Sequence(_)) {
-        let b = ui.button(tl!("Sequence Settings…"));
+        let b = crate::menus::menu_row(ui, tl!("Sequence Settings…"), None, true);
         app.auto.add("project.itemMenu.sequenceSettings", b.rect, "Sequence Settings…");
         if b.clicked() {
             // the dialog edits the active sequence: open the clicked one first, as Premiere does
@@ -323,16 +323,16 @@ fn item_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: ItemId, kind: &ItemK
             ui.close();
         }
     }
-    if !matches!(kind, ItemKind::Script(_)) && ui.button(tl!("New Sequence From Clip")).clicked() {
+    if !matches!(kind, ItemKind::Script(_)) && crate::menus::menu_row(ui, tl!("New Sequence From Clip"), None, true).clicked() {
         actions.push(("file.newSequence".into(), json!({"fromItem": id.0})));
         ui.close();
     }
-    if ui.button(tl!("Duplicate")).clicked() {
+    if crate::menus::menu_row(ui, tl!("Duplicate"), None, true).clicked() {
         actions.push(("project.select".into(), sel()));
         actions.push(("edit.duplicate".into(), json!({})));
         ui.close();
     }
-    if !matches!(kind, ItemKind::Script(_)) && ui.button(tl!("Set Poster Frame")).clicked() {
+    if !matches!(kind, ItemKind::Script(_)) && crate::menus::menu_row(ui, tl!("Set Poster Frame"), None, true).clicked() {
         // the hover-scrubbed time when there is one
         let h = app.ui.project_panel.hover.filter(|h| h.item == id.0);
         actions.push(("project.select".into(), sel()));
@@ -340,7 +340,7 @@ fn item_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: ItemId, kind: &ItemK
         ui.close();
     }
     if !matches!(kind, ItemKind::Script(_)) {
-        let b = ui.button(tl!("Interpret Footage…"));
+        let b = crate::menus::menu_row(ui, tl!("Interpret Footage…"), None, true);
         app.auto.add("project.itemMenu.interpretFootage", b.rect, tl!("Interpret Footage…"));
         if b.clicked() {
             let items = menu_targets(&app.session.state.project_selection, id);
@@ -357,7 +357,7 @@ fn item_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: ItemId, kind: &ItemK
         _ => Vec::new(),
     };
     for (key, label, cmd) in &subclip_items {
-        let b = ui.button(*label);
+        let b = crate::menus::menu_row(ui, *label, None, true);
         app.auto.add(&format!("project.itemMenu.{key}"), b.rect, label);
         if b.clicked() {
             actions.push(("project.select".into(), sel()));
@@ -380,7 +380,7 @@ fn item_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: ItemId, kind: &ItemK
     });
     app.auto.add("project.itemMenu.label", r.response.rect, tl!("Label"));
     let can_reveal = app.session.project.resolve_media(id).is_some_and(|(_, m, _)| matches!(m.media, filmcraft_project::MediaRef::File { .. }));
-    let b = ui.add_enabled(can_reveal, egui::Button::new(tl!("Reveal in Finder")));
+    let b = crate::menus::menu_row(ui, tl!("Reveal in Finder"), None, can_reveal);
     app.auto.add("project.itemMenu.file.reveal", b.rect, "Reveal in Finder");
     if b.clicked() {
         actions.push(("file.reveal".into(), json!({"items": [id.0]})));
@@ -389,7 +389,7 @@ fn item_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: ItemId, kind: &ItemK
     if matches!(kind, ItemKind::Media(m) if matches!(m.media, filmcraft_project::MediaRef::File { .. })) {
         ui.separator();
         for (label, cmd) in [(tl!("Link Media…"), "media.linkMedia"), (tl!("Make Offline…"), "media.makeOffline")] {
-            if ui.button(label).clicked() {
+            if crate::menus::menu_row(ui, label, None, true).clicked() {
                 actions.push(("project.select".into(), sel()));
                 actions.push((cmd.into(), json!({})));
                 ui.close();
@@ -405,7 +405,7 @@ fn item_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: ItemId, kind: &ItemK
                 ("reconnect", tl!("Reconnect Full Resolution Media…"), "media.reconnectFullRes", vec![id.0]),
                 ("detach", tl!("Detach Proxies"), "media.detachProxies", many.clone()),
             ] {
-                let b = ui.button(label);
+                let b = crate::menus::menu_row(ui, label, None, true);
                 app.auto.add(&format!("project.itemMenu.proxy.{key}"), b.rect, label);
                 if b.clicked() {
                     actions.push(("project.select".into(), json!({"items": items})));
@@ -417,7 +417,7 @@ fn item_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: ItemId, kind: &ItemK
         app.auto.add("project.itemMenu.proxy", r.response.rect, tl!("Proxy"));
     }
     ui.separator();
-    if ui.button(tl!("Clear")).clicked() {
+    if crate::menus::menu_row(ui, tl!("Clear"), None, true).clicked() {
         actions.push(("project.delete".into(), json!({"items": [id.0]})));
         ui.close();
     }
@@ -425,7 +425,7 @@ fn item_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: ItemId, kind: &ItemK
 
 fn bin_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, v: &View, bin: u64, actions: &mut Actions) {
     for (label, how) in [(tl!("Open in Place"), "inPlace"), (tl!("Open in New Tab"), "newTab"), (tl!("Open in New Window"), "newWindow")] {
-        let b = ui.button(label);
+        let b = crate::menus::menu_row(ui, label, None, true);
         app.auto.add(&format!("{}.binMenu.{how}", v.prefix), b.rect, label);
         if b.clicked() {
             let r = open_bin(app, v.inst, bin, Some(&format!("open{}{}", how[..1].to_uppercase(), &how[1..])), egui::Modifiers::NONE);
@@ -436,16 +436,16 @@ fn bin_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, v: &View, bin: u64, actio
         }
     }
     ui.separator();
-    if ui.button(tl!("Rename")).clicked() {
+    if crate::menus::menu_row(ui, tl!("Rename"), None, true).clicked() {
         actions.push(("projectPanel.rename".into(), json!({"bin": bin})));
         ui.close();
     }
-    if ui.button(tl!("New Bin")).clicked() {
+    if crate::menus::menu_row(ui, tl!("New Bin"), None, true).clicked() {
         actions.push(("file.newBin".into(), json!({"parent": bin, "panel": v.prefix})));
         ui.close();
     }
     ui.separator();
-    if ui.button(tl!("Clear")).clicked() {
+    if crate::menus::menu_row(ui, tl!("Clear"), None, true).clicked() {
         actions.push(("project.delete".into(), json!({"items": [bin]})));
         ui.close();
     }
@@ -793,7 +793,7 @@ fn background_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, v: &View, bin: Opt
         (tl!("Automate to Sequence…"), "clip.automateToSequence"),
         (tl!("Import…"), "file.import"),
     ] {
-        if ui.button(label).clicked() {
+        if crate::menus::menu_row(ui, label, None, true).clicked() {
             let p = if cmd == "file.newBin" { json!({"parent": bin, "panel": v.prefix}) } else { json!({}) };
             actions.push((cmd.into(), p));
             ui.close();
@@ -1350,14 +1350,14 @@ fn card_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, v: &View, item: u64, wid
     // the selection's cards in this bin: its width lays them out, not another bin's cards
     let here = |i: &u64| app.session.project.root.parent_of(ItemId(*i)) == Some(v.bin);
     let items: Vec<u64> = if sel.contains(&item) { sel.iter().copied().filter(here).collect() } else { vec![item] };
-    let b = ui.add_enabled(items.len() > 1, egui::Button::new(tl!("Stack")));
+    let b = crate::menus::menu_row(ui, tl!("Stack"), None, items.len() > 1);
     app.auto.add(&format!("{}.cardMenu.stack", v.prefix), b.rect, "Stack");
     if b.clicked() {
         actions.push(("project.freeform.stack".into(), json!({"items": items, "width": width})));
         ui.close();
     }
     let stacked = app.session.project.item(ItemId(item)).is_some_and(|i| i.metadata.contains_key(pp::FREEFORM_STACK));
-    let b = ui.add_enabled(stacked, egui::Button::new(tl!("Unstack")));
+    let b = crate::menus::menu_row(ui, tl!("Unstack"), None, stacked);
     app.auto.add(&format!("{}.cardMenu.unstack", v.prefix), b.rect, "Unstack");
     if b.clicked() {
         actions.push(("project.freeform.unstack".into(), json!({"items": items, "width": width})));
@@ -1365,12 +1365,12 @@ fn card_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, v: &View, item: u64, wid
     }
     ui.menu_button(tl!("Clip Size"), |ui| {
         for (label, step) in [(tl!("Larger"), 1), (tl!("Smaller"), -1)] {
-            if ui.button(label).clicked() {
+            if crate::menus::menu_row(ui, label, None, true).clicked() {
                 actions.push(("project.freeform.resize".into(), json!({"items": items, "step": step, "width": width})));
                 ui.close();
             }
         }
-        if ui.button(tl!("Default")).clicked() {
+        if crate::menus::menu_row(ui, tl!("Default"), None, true).clicked() {
             actions
                 .push(("project.freeform.resize".into(), json!({"items": items, "size": app.session.prefs.project_panel.freeform.card_size, "width": width})));
             ui.close();
@@ -1385,7 +1385,7 @@ fn card_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, v: &View, item: u64, wid
 
 fn canvas_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, v: &View, bin: Option<u64>, width: f32, actions: &mut Actions) {
     fn entry(app: &mut FilmcraftApp, ui: &mut egui::Ui, v: &View, actions: &mut Actions, id: &str, label: &str, (cmd, p): (&str, serde_json::Value)) {
-        let b = ui.button(label);
+        let b = crate::menus::menu_row(ui, label, None, true);
         app.auto.add(&format!("{}.canvasMenu.{id}", v.prefix), b.rect, label);
         if b.clicked() {
             actions.push((cmd.into(), p));
@@ -1405,7 +1405,7 @@ fn canvas_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, v: &View, bin: Option<
     ui.add_enabled_ui(!names.is_empty(), |ui| {
         ui.menu_button(tl!("Restore Arrangement"), |ui| {
             for n in &names {
-                if ui.button(n).clicked() {
+                if crate::menus::menu_row(ui, n, None, true).clicked() {
                     actions.push(("project.freeform.restoreArrangement".into(), json!({"name": n, "bin": bin})));
                     ui.close();
                 }
@@ -1413,7 +1413,7 @@ fn canvas_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, v: &View, bin: Option<
         });
         ui.menu_button(tl!("Delete Arrangement"), |ui| {
             for n in &names {
-                if ui.button(n).clicked() {
+                if crate::menus::menu_row(ui, n, None, true).clicked() {
                     actions.push(("project.freeform.deleteArrangement".into(), json!({"name": n, "bin": bin})));
                     ui.close();
                 }

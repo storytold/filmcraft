@@ -1304,7 +1304,7 @@ pub fn source_panel_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui) -> bool {
         app.session.state.source_history.iter().filter_map(|i| app.session.project.item(*i).map(|it| (i.0, it.name.clone()))).collect();
     for (id, name) in &recent {
         let shown = current.is_some_and(|c| c.0 == *id);
-        let r = ui.button(if shown { format!("✓ {name}") } else { name.clone() });
+        let r = crate::menus::menu_row(ui, if shown { format!("✓ {name}") } else { name.clone() }, None, true);
         app.auto.add(&format!("panel.menu.Source.recent.{id}"), r.rect, name);
         if r.clicked() {
             if !shown && let Err(e) = app.session.execute("source.open", json!({"item": id})) {
@@ -1317,7 +1317,7 @@ pub fn source_panel_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui) -> bool {
         ui.separator();
     }
     for (cmd, id, label) in [("source.close", "close", tl!("Close")), ("source.closeAll", "closeAll", tl!("Close All"))] {
-        let r = ui.add_enabled(current.is_some(), egui::Button::new(label));
+        let r = crate::menus::menu_row(ui, label, None, current.is_some());
         app.auto.add(&format!("panel.menu.Source.{id}"), r.rect, label);
         if r.clicked() {
             if let Err(e) = app.session.execute(cmd, json!({})) {

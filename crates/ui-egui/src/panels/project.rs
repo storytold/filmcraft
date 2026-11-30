@@ -712,7 +712,7 @@ pub fn bin_only(params: &Value) -> Option<Option<u64>> {
 /// names that bin, so a floating bin panel does not make its items in the main panel's bin.
 pub fn new_item_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, pre: &str, bin: Option<u64>, actions: &mut Actions) {
     for (label, c) in NEW_ITEMS {
-        let b = ui.button(crate::i18n::t(label));
+        let b = crate::menus::menu_row(ui, crate::i18n::t(label), None, true);
         app.auto.add(&format!("{pre}.newItem.{c}"), b.rect, label);
         if b.clicked() {
             // Demo Footage has no bin
@@ -731,7 +731,7 @@ fn sort_icons_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, pre: &str, actions
     }
     for (col, label) in entries {
         let on = cur.column == col;
-        let r = ui.selectable_label(on, &label);
+        let r = crate::menus::menu_row_selectable(ui, &label, None, on, true);
         app.auto.add(&format!("{pre}.sortIcons.{}", if col.is_empty() { "userOrder" } else { col.as_str() }), r.rect, &label);
         if r.clicked() {
             actions.push(("project.view.set".into(), json!({"iconSort": {"column": col, "descending": false}})));
@@ -739,7 +739,7 @@ fn sort_icons_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, pre: &str, actions
         }
     }
     ui.separator();
-    let r = ui.selectable_label(cur.descending, tl!("Descending"));
+    let r = crate::menus::menu_row_selectable(ui, tl!("Descending"), None, cur.descending, true);
     app.auto.add(&format!("{pre}.sortIcons.descending"), r.rect, "Descending");
     if r.clicked() {
         actions.push(("project.view.set".into(), json!({"iconSort": {"descending": !cur.descending}})));
@@ -763,11 +763,7 @@ pub fn panel_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui) -> bool {
     let (s_close, s_save, s_bin, s_find) = (sc("file.closeProject"), sc("file.save"), sc("file.newBin"), sc("edit.find"));
     {
         let mut item = |ui: &mut egui::Ui, id: &str, label: &str, enabled: bool, shortcut: Option<&str>| -> bool {
-            let mut b = egui::Button::new(label);
-            if let Some(s) = shortcut {
-                b = b.shortcut_text(s);
-            }
-            let r = ui.add_enabled(enabled, b);
+            let r = crate::menus::menu_row(ui, label, shortcut, enabled);
             app.auto.add(&format!("project.menu.{id}"), r.rect, label);
             r.clicked()
         };
@@ -813,7 +809,7 @@ pub fn panel_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui) -> bool {
     for (mode, label, key) in
         [(ViewMode::List, tl!("List"), "Cmd+PageUp"), (ViewMode::Icon, tl!("Icon"), "Cmd+PageDown"), (ViewMode::Freeform, tl!("Freeform"), "")]
     {
-        let r = ui.add(egui::Button::selectable(v.mode == mode, label).shortcut_text(key));
+        let r = crate::menus::menu_row_selectable(ui, label, Some(key).filter(|k| !k.is_empty()), v.mode == mode, true);
         app.auto.add(&format!("project.menu.view.{mode:?}"), r.rect, label);
         if r.clicked() {
             set_mode(app, inst, mode, &mut actions);
@@ -828,7 +824,7 @@ pub fn panel_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui) -> bool {
         ("hoverScrub", tl!("Hover Scrub"), pp.hover_scrub, "Shift+H"),
         ("thumbnailControlsAllDevices", tl!("Thumbnail controls for all pointing devices"), pp.thumbnail_controls_all_devices, ""),
     ] {
-        let r = ui.add(egui::Button::selectable(on, label).shortcut_text(shortcut));
+        let r = crate::menus::menu_row_selectable(ui, label, Some(shortcut).filter(|k| !k.is_empty()), on, true);
         app.auto.add(&format!("project.menu.{key}"), r.rect, label);
         if r.clicked() {
             actions.push(("project.view.set".into(), json!({key: !on})));

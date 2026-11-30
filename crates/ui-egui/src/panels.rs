@@ -374,6 +374,9 @@ pub fn panel_menu_area(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let mut close = false;
     let area = egui::Area::new(id.with("area")).order(egui::Order::Foreground).fixed_pos(pos).show(ui.ctx(), |ui| {
         egui::Frame::popup(ui.style()).show(ui, |ui| {
+            // The bar's menus take the suite's menu style through their config; this one is an area
+            // of its own, so it takes it here: rows are flat until hovered, as a native menu's are.
+            crate::theme::menu_style(ui.style_mut());
             let scroll =
                 egui::ScrollArea::vertical().id_salt("panel-menu-scroll").max_height((ui.ctx().content_rect().height() - 16.0).max(0.0)).show(ui, |ui| {
                     // a small window (a floated panel can be narrower than the menu) takes the menu at its width
@@ -383,36 +386,36 @@ pub fn panel_menu_area(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                     // the Timeline's tabs are its open sequences: Close Panel closes the active one and
                     // keeps the panel (Premiere's wording and behaviour)
                     if p == PanelKind::Timeline && app.session.state.active_sequence.is_some() {
-                        let r = ui.button(tl!("Close Panel"));
+                        let r = crate::menus::menu_row(ui, tl!("Close Panel"), None, true);
                         app.auto.add("panel.menu.Timeline.close", r.rect, "Close Panel");
                         if r.clicked() {
                             let _ = app.session.execute("sequence.close", serde_json::json!({}));
                             close = true;
                         }
-                        let r = ui.add_enabled(app.session.state.open_sequences.len() > 1, egui::Button::new(tl!("Close Other Timeline Panels")));
+                        let r = crate::menus::menu_row(ui, tl!("Close Other Timeline Panels"), None, app.session.state.open_sequences.len() > 1);
                         app.auto.add("panel.menu.Timeline.closeOthers", r.rect, "Close Other Timeline Panels");
                         if r.clicked() {
                             let _ = app.session.execute("sequence.closeOthers", serde_json::json!({}));
                             close = true;
                         }
-                    } else if ui.button(tl!("Close Panel")).clicked() {
+                    } else if crate::menus::menu_row(ui, tl!("Close Panel"), None, true).clicked() {
                         let _ = crate::menus::invoke(app, ui.ctx(), "window.closePanel", serde_json::json!({"panel": p.id()}));
                         close = true;
                     }
-                    let undock = ui.button(tl!("Undock Panel"));
+                    let undock = crate::menus::menu_row(ui, tl!("Undock Panel"), None, true);
                     app.auto.add_response(&format!("panel.menu.{}.undock", p.id()), &undock, "Undock Panel");
                     if undock.clicked() {
                         let _ = crate::menus::invoke(app, ui.ctx(), "window.floatPanel", serde_json::json!({"panel": p.id()}));
                         close = true;
                     }
                     let maximized = app.ui.keys.maximized.is_some_and(|q| crate::dock::LayoutExt::is_docked(&app.ui.dock, q));
-                    let r = ui.button(if maximized { tl!("Restore Frame") } else { tl!("Maximize Frame") });
+                    let r = crate::menus::menu_row(ui, if maximized { tl!("Restore Frame") } else { tl!("Maximize Frame") }, None, true);
                     app.auto.add(&format!("panel.menu.{}.maximize", p.id()), r.rect, if maximized { "Restore Frame" } else { "Maximize Frame" });
                     if r.clicked() {
                         keyboard::toggle_maximize(app, p);
                         close = true;
                     }
-                    if ui.button(tl!("Restore Workspace")).clicked() {
+                    if crate::menus::menu_row(ui, tl!("Restore Workspace"), None, true).clicked() {
                         let w = app.ui.workspace.clone();
                         app.set_workspace(&w);
                         close = true;

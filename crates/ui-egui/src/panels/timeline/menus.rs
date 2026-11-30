@@ -10,7 +10,7 @@ pub(super) fn marker_menu(app: &mut FilmcraftApp, ctx: &egui::Context, ui: &mut 
         return;
     };
     let label = crate::i18n::t("Edit Marker…");
-    let r = ui.button(label);
+    let r = crate::menus::menu_row(ui, label, None, true);
     app.auto.add("timeline.markerMenu.markers.edit", r.rect, label);
     if r.clicked() {
         super::super::marker_properties::open(app, &marker);
@@ -20,7 +20,7 @@ pub(super) fn marker_menu(app: &mut FilmcraftApp, ctx: &egui::Context, ui: &mut 
     ui.separator();
     for (label, cmd) in [("Clear Selected Marker", "markers.clearCurrent"), ("Clear Markers", "markers.clearAll")] {
         let label = crate::i18n::t(label);
-        let r = ui.button(label);
+        let r = crate::menus::menu_row(ui, label, None, true);
         app.auto.add(&format!("timeline.markerMenu.{cmd}"), r.rect, label);
         if r.clicked() {
             if let Err(e) = crate::menus::invoke(app, ctx, cmd, json!({"target":"program"})) {
@@ -112,7 +112,7 @@ pub(super) fn edit_point_menu(app: &mut FilmcraftApp, ctx: &egui::Context, ui: &
         let current = selected.is_some_and(|ep| Some(ep.clip) == clip && ep.out == out && serde_json::to_value(ep.kind).ok() == Some(json!(kind)));
         let label = crate::i18n::t(label);
         let text = if current { format!("✓ {label}") } else { label.to_string() };
-        let r = ui.add_enabled(clip.is_some(), egui::Button::new(text));
+        let r = crate::menus::menu_row(ui, text, None, clip.is_some());
         app.auto.add(&format!("timeline.editPointMenu.{id}"), r.rect, label);
         if r.clicked()
             && let Some(c) = clip
@@ -126,7 +126,7 @@ pub(super) fn edit_point_menu(app: &mut FilmcraftApp, ctx: &egui::Context, ui: &
     }
     ui.separator();
     let label = tl!("Apply Default Transitions");
-    let r = ui.add_enabled(app.session.is_enabled("trim.applyDefaultTransition"), egui::Button::new(label));
+    let r = crate::menus::menu_row(ui, label, None, app.session.is_enabled("trim.applyDefaultTransition"));
     app.auto.add("timeline.editPointMenu.applyDefaultTransitions", r.rect, label);
     if r.clicked() {
         if let Err(e) = crate::menus::invoke(app, ctx, "trim.applyDefaultTransition", json!({})) {
@@ -137,7 +137,7 @@ pub(super) fn edit_point_menu(app: &mut FilmcraftApp, ctx: &egui::Context, ui: &
     // only this cut (and its linked partners), and only when it is a through edit
     let through = filmcraft_edit::through::through_edits(seq).iter().any(|e| Some(e.left) == target.left && Some(e.right) == target.right);
     let label = tl!("Join Through Edits");
-    let r = ui.add_enabled(through, egui::Button::new(label));
+    let r = crate::menus::menu_row(ui, label, None, through);
     app.auto.add("timeline.editPointMenu.joinThroughEdits", r.rect, label);
     if r.clicked()
         && let (Some(left), Some(right)) = (target.left, target.right)
@@ -154,7 +154,7 @@ pub(super) fn edit_point_menu(app: &mut FilmcraftApp, ctx: &egui::Context, ui: &
 pub(super) fn track_column_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, picked: &mut Option<(String, Value)>) {
     for (key, text, command) in [("addTracks", tl!("Add Tracks…"), "sequence.addTracks"), ("deleteTracks", tl!("Delete Tracks…"), "sequence.deleteTracks")]
     {
-        let button = ui.add_enabled(app.session.is_enabled(command), egui::Button::new(text));
+        let button = crate::menus::menu_row(ui, text, None, app.session.is_enabled(command));
         app.auto.add(&format!("timeline.tracks.menu.{key}"), button.rect, text);
         if button.clicked() {
             *picked = Some((command.to_string(), json!({})));
@@ -179,7 +179,7 @@ pub(super) fn ruler_menu(app: &mut FilmcraftApp, ctx: &egui::Context, ui: &mut e
         }
         for &(label, cmd) in *group {
             let label = crate::i18n::t(label);
-            let r = ui.add_enabled(app.session.is_enabled(cmd), egui::Button::new(label));
+            let r = crate::menus::menu_row(ui, label, None, app.session.is_enabled(cmd));
             app.auto.add(&format!("timeline.rulerMenu.{cmd}"), r.rect, label);
             if r.clicked() {
                 if let Err(e) = crate::menus::invoke(app, ctx, cmd, json!({})) {
@@ -196,7 +196,7 @@ pub(super) fn ruler_menu(app: &mut FilmcraftApp, ctx: &egui::Context, ui: &mut e
 /// ids `timeline.track.<V1|A1…>.menu.<item>`.
 fn track_header_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, label: &str, track: TrackId, video: bool, picked: &mut Option<(String, Value)>) {
     let mut item = |ui: &mut egui::Ui, key: &str, text: &str, command: &str, params: Value| {
-        let button = ui.add_enabled(app.session.is_enabled(command), egui::Button::new(text));
+        let button = crate::menus::menu_row(ui, text, None, app.session.is_enabled(command));
         app.auto.add(&format!("timeline.track.{label}.menu.{key}"), button.rect, text);
         if button.clicked() {
             *picked = Some((command.to_string(), params));
