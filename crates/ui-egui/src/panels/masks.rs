@@ -216,6 +216,23 @@ pub(crate) fn pen_tool(app: &mut FilmcraftApp) -> Option<&mut craft::draw::ui::p
     app.mask_pen.as_mut().map(|pen| &mut pen.tool)
 }
 
+/// While the armed pen has a point to take back, its Delete and Backspace win over the focused panel's own (the
+/// Timeline's Clear), as production's take-back ran before the shortcuts (prod masks.rs:764); a focused text field
+/// keeps them. Captured for the pen's canvas `canvas` after `ToolHost::run`, so the host hands them to the pen as its
+/// claimed deletes; the capture lapses with the pen's claim.
+pub(crate) fn pen_holds_deletes(app: &mut FilmcraftApp, ctx: &egui::Context, canvas: egui::Id) {
+    use craft::keymap::{Chord, Key, Mods};
+    use craft::ui::canvas::CanvasTool as _;
+
+    let Some(pen) = app.mask_pen.as_ref() else { return };
+    if !pen.tool.claims().deletes || ctx.text_edit_focused() {
+        return;
+    }
+    for key in [Key::Delete, Key::Backspace] {
+        craft::ui::runtime::keys::capture(ctx, canvas, Chord::new(Mods::NONE, key));
+    }
+}
+
 /// Undo the last anchor of the pen in progress; false when there is none.
 pub(crate) fn pen_undo(app: &mut FilmcraftApp) -> bool {
     app.mask_pen.as_mut().is_some_and(|pen| pen.tool.remove_last())

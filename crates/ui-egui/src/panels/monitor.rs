@@ -319,6 +319,7 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
                         if let Some(tool) = crate::panels::masks::pen_tool(app) {
                             hosted = Some(ToolHost::new().run(ui, &pass, tool));
                         }
+                        crate::panels::masks::pen_holds_deletes(app, ui.ctx(), pass.id);
                     } else if app.ui.tool == crate::state::Tool::Hand {
                         let tool = runtime_mut(app, which).hand_tool.get_or_insert_with(|| HandTool::new(navigation));
                         hosted = Some(ToolHost::new().run(ui, &pass, tool));
