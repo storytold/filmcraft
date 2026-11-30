@@ -494,12 +494,8 @@ pub fn range_draft(app: &FilmcraftApp, which: Which) -> Option<filmcraft_time::T
 }
 
 pub(crate) fn empty_monitor(ui: &mut egui::Ui, rect: Rect, text: &str) {
-    use craft::ui::contract::RowAlign;
-    use craft::ui::layout_components::Row;
-
-    Row::new().fill().align(RowAlign::Center).show_at(ui, rect, |ui, _| {
-        Text::new(text.to_owned()).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
-    });
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    super::empty_state(text.to_owned()).show(&mut child);
 }
 
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, which: Which) {
