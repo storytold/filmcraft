@@ -167,7 +167,16 @@ fn speech_err(e: SpeechError) -> EngineError {
 pub struct PendingTranscript {
     pub job: u64,
     pub epoch: u64,
+    pub baseline: Vec<(ItemId, Option<Arc<Transcript>>)>,
     pub results: Arc<Mutex<Option<Vec<(ItemId, Transcript)>>>>,
+}
+
+fn transcript_unchanged(current: Option<&Arc<Transcript>>, baseline: Option<&Arc<Transcript>>) -> bool {
+    match (current, baseline) {
+        (Some(cur), Some(prev)) => Arc::ptr_eq(cur, prev),
+        (None, None) => true,
+        _ => false,
+    }
 }
 
 /// Apply finished background transcription jobs (one undo step each).
@@ -199,9 +208,21 @@ pub fn poll(s: &mut Session) {
             s.toast("No audio found to transcribe");
             continue;
         }
-        let n = done.len();
+        let baseline = pj.baseline;
+        let unchanged: Vec<(ItemId, Transcript)> = done
+            .into_iter()
+            .filter(|(id, _)| {
+                let base = baseline.iter().find(|(b_id, _)| b_id == id).and_then(|(_, tr)| tr.as_ref());
+                transcript_unchanged(s.project.transcripts.get(id), base)
+            })
+            .collect();
+        if unchanged.is_empty() {
+            s.toast("Transcribe: transcripts were updated while transcribing; kept newer versions");
+            continue;
+        }
+        let n = unchanged.len();
         if let Err(e) = s.edit("Transcribe", move |pr, _| {
-            for (id, tr) in done {
+            for (id, tr) in unchanged {
                 pr.transcripts.insert(id, Arc::new(tr));
             }
             Ok(())
@@ -252,10 +273,12 @@ fn load_transcriber(src: TranscriberSource) -> Result<Arc<dyn Transcriber>> {
 
 fn spawn_generate(s: &mut Session, items: Vec<ItemId>, src_spec: TranscriberSource, opts: Options) -> Result<Value> {
     let mut work = Vec::new();
+    let mut baseline = Vec::new();
     for item in items {
         let Some(ItemKind::Media(m)) = s.project.item(item).map(|it| &it.kind) else { continue };
         let Some(src) = s.source(item) else { continue };
         if src.info().has_audio() {
+            baseline.push((item, s.project.transcripts.get(&item).cloned()));
             work.push((item, m.duration(), src));
         }
     }
@@ -308,7 +331,10 @@ fn spawn_generate(s: &mut Session, items: Vec<ItemId>, src_spec: TranscriberSour
                         tr.normalize();
                         done.push((item, tr));
                     }
-                    Err(SpeechError::Cancelled) => break,
+                    Err(SpeechError::Cancelled) => {
+                        prog.cancel.store(true, Ordering::Relaxed);
+                        break;
+                    }
                     Err(e) => {
                         err_msg = Some(e.to_string());
                         break;
@@ -339,7 +365,7 @@ fn spawn_generate(s: &mut Session, items: Vec<ItemId>, src_spec: TranscriberSour
     };
     let run = crate::export_tools::guard_job(job.progress.clone(), job.result.clone(), run);
     s.jobs.push(job);
-    s.transcript_jobs.push(PendingTranscript { job: id, epoch: s.document_epoch, results });
+    s.transcript_jobs.push(PendingTranscript { job: id, epoch: s.document_epoch, baseline, results });
     #[cfg(not(target_arch = "wasm32"))]
     std::thread::spawn(run);
     #[cfg(target_arch = "wasm32")]
