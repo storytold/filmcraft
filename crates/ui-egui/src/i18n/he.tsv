@@ -3461,3 +3461,34 @@
 	Edit color	עריכת צבע
 	Edit Custom Color	עריכת צבע מותאם אישית
 	Editing or removing a swatch leaves assigned colors unchanged.	עריכה או הסרה של דוגמית צבע משאירה צבעים שכבר הוקצו ללא שינוי.
+	Add color	הוספת צבע
+	Add media to your project. Drop files or folders anywhere in the window, or choose a source below.	הוספת מדיה לפרויקט. ניתן לשחרר קבצים או תיקיות בכל מקום בחלון, או לבחור מקור למטה.
+	Center at Cut	מרכוז בחיתוך
+	Chapter	פרק
+	Choose color with system picker	בחירת צבע בעזרת בורר המערכת
+	Custom Color…	צבע מותאם אישית…
+	Custom Start	התחלה מותאמת אישית
+	End at Cut	סיום בחיתוך
+	Enter a positive duration within the supported speed range.	יש להזין משך זמן חיובי בטווח המהירות הנתמך.
+	Enter six hex digits, for example FF80C0.	יש להזין שש ספרות הקסדצימליות, למשל FF80C0.
+	Hex	הקס
+	Hex color	צבע הקס
+	In:	כניסה:
+	integrated GPU	מעבד גרפי משולב
+	Invalid duration: {error}	משך לא תקין: {error}
+	Manage Colors…	ניהול צבעים…
+	Marker owner is unavailable	בעל הסמן אינו זמין
+	MP3	MP3
+	MP3 48 kHz 320 kbps	MP3 48 kHz 320 kbps
+	MPEG audio (.mp3), joint stereo 48 kHz at 320 kbps	שמע MPEG (.mp3), סטריאו משותף 48 kHz בקצב 320 kbps
+	Options:	אפשרויות:
+	Remove Custom Color	הסרת צבע מותאם אישית
+	Search name, notes, author	חיפוש שם, הערות, מחבר
+	Select all	בחירת הכול
+	Select one clip (or a linked clip) in the Timeline, or one item in the Project panel, to rename	יש לבחור קליפ אחד (או קליפ מקושר) בציר הזמן, או פריט אחד בחלונית הפרויקט, כדי לשנות שם
+	Start at Cut	התחלה בחיתוך
+	System color picker unavailable: {error}	בורר הצבעים של המערכת אינו זמין: {error}
+	The control server is disabled: FILMCRAFT_CONTROL_TOKEN must contain 64 random hex characters (see docs/control-protocol.md)	שרת הבקרה מושבת: על FILMCRAFT_CONTROL_TOKEN להכיל 64 תווים הקסדצימליים אקראיים (ראו docs/control-protocol.md)
+	Time is outside the supported range	הזמן מחוץ לטווח הנתמך
+	URL	URL
+	“{file}” already exists in “{folder}”. Do you want to replace it?	"{file}" כבר קיים בתיקייה "{folder}". להחליף אותו?
