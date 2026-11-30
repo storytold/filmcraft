@@ -419,6 +419,53 @@ fn effects_match_cpu_exactly(dev: &wgpu::Device, q: &wgpu::Queue) {
     assert!(failures.is_empty(), "GPU effects differ from the CPU:\n{}", failures.join("\n"));
 }
 
+/// Wonder Glow: both blending modes, the tint on and off, small and large radius, on the
+/// working image (which carries transparent and half-transparent bands). The GPU runs the same
+/// box passes the Gaussian effect runs; the additive and screen sums are the same arithmetic.
+#[test]
+fn gpu_wonder_glow_matches_cpu() {
+    let Some((dev, q)) = device() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let mut c = GpuCompositor::new(&dev, &q);
+    assert!(c.fx.is_some(), "the effect stage did not build on this device");
+    let (w, h) = (67u32, 41u32);
+    let px = picture(w, h);
+    let frame = VideoFrame::rgba_f32(w, h, px.clone());
+    let mut failures = Vec::new();
+    for screen in [false, true] {
+        for use_color in [false, true] {
+            for radius in [4.0, 500.0] {
+                let e = effect(
+                    "wonder_glow",
+                    &[
+                        ("threshold", fl(40.0)),
+                        ("radius", fl(radius)),
+                        ("intensity", fl(80.0)),
+                        ("saturation", fl(120.0)),
+                        ("use_color", ParamValue::Bool(use_color)),
+                        ("color", col(0.9, 0.3, 0.8)),
+                        ("mode", ch(if screen { 1 } else { 0 })),
+                    ],
+                );
+                let op = FxOp::eval(&e, &cx(Tick::ZERO, 1.0), w as usize, h as usize).unwrap();
+                assert!(op.gpu_ok(), "wonder_glow radius={radius}: not GPU-capable");
+                let mut cpu = filmcraft_render::Image { w: w as usize, h: h as usize, px: px.clone() };
+                op.apply(&mut cpu);
+                let fx = LayerFx { size: (w, h), decimation: 1, turns: 0, ops: vec![op] };
+                let (_, _, gpu) = c.effect_image(&frame, &fx).expect("effect image");
+                let (worst, flips) = compare(&cpu.px, &gpu);
+                eprintln!("screen={screen}, tint={use_color}, radius={radius}: max rel diff {worst:.2e}, {:.3}% flipped", flips * 100.0);
+                if worst > EXACT || flips > 0.0 {
+                    failures.push(format!("screen={screen}, tint={use_color}, radius={radius}: {worst:.2e}, flips {flips:.4}"));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "Wonder Glow differs from the CPU:\n{}", failures.join("\n"));
+}
+
 /// #3465 review: a neutral Three-Way Color Corrector leaves every value alone on both paths,
 /// negative and HDR channels included.
 #[test]

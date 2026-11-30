@@ -37,6 +37,7 @@ use crate::effects::FxCtx;
 use crate::image::Image;
 use crate::{RenderOptions, SourceProvider};
 
+pub(crate) use lights::{WonderGlowParams, wonder_glow_run};
 pub use temporal::{StabilizerPath, analysis_usable, cached_stabilizer_path, clear_stabilizer_cache, stabilizer_path};
 pub(crate) use text::film_time_format;
 

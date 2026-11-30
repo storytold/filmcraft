@@ -3,7 +3,9 @@
 //! A layer with effects is first drawn from its source (YUV planes or RGBA, through the
 //! compositor's own `fs` shader, so decoding is the same as for a plain layer) into a working
 //! texture of the size the CPU decodes it at; each [`FxOp`] then runs as compute passes that
-//! ping-pong between two working textures (three for Unsharp Mask, which keeps the original);
+//! ping-pong between two working textures (three for Unsharp Mask, which keeps the original; six
+//! for Wonder Glow, which keeps the original while its combine reads it and blurs three copies of
+//! the highlights);
 //! the last one is drawn into the accumulator with the layer's matrix, opacity and blend mode
 //! like any RGBA layer. Working textures are `Rgba32Float` (the CPU reference's precision) and
 //! pooled per size; layers without effects never touch any of this.
@@ -57,6 +59,9 @@ const OP_BOKEH_BOOST: u32 = 33;
 const OP_BOKEH: u32 = 34;
 const OP_BOKEH_UP: u32 = 35;
 const OP_THREE_WAY: u32 = 36;
+const OP_GLOW_HIGHLIGHT: u32 = 37;
+const OP_GLOW_ACCUMULATE: u32 = 38;
+const OP_GLOW_COMBINE: u32 = 39;
 
 type Target = (wgpu::Texture, wgpu::TextureView);
 
@@ -92,6 +97,19 @@ pub(crate) struct FxJob {
     pub(crate) result_texture: wgpu::Texture,
 }
 
+/// One Wonder Glow chain's phase. Routing is decided by [`route`], which keeps the passes
+/// distinct from the targets they read (a storage write cannot share one with a read) — the
+/// highlight writes a fresh target, the blur passes ping-pong between two scratch targets, and
+/// the weighted sum alternates between two accumulators, so an accumulate never writes where it
+/// reads.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum GlowPhase {
+    Highlight,
+    Blur,
+    Accumulate,
+    Combine,
+}
+
 /// One pass before texture routing: entry point, op code, integer and float parameters.
 struct Step {
     run: bool,
@@ -105,6 +123,8 @@ struct Step {
     /// Bokeh Blur's gather: its kernel (`filmcraft_render::vfx::bokeh_kernel`), read as the aux
     /// texture.
     kernel: Vec<(i32, i32, f32)>,
+    /// A Wonder Glow chain's phase (routing decided by `route()`), or None for any other pass.
+    glow: Option<GlowPhase>,
 }
 
 fn step(code: u32, i1: [u32; 4], p: &[f32]) -> Step {
@@ -112,7 +132,110 @@ fn step(code: u32, i1: [u32; 4], p: &[f32]) -> Step {
     for (d, s) in q.iter_mut().zip(p) {
         *d = *s;
     }
-    Step { run: false, code, i1, p: q, combine: false, unsharp_blur: false, kernel: Vec::new() }
+    Step { run: false, code, i1, p: q, combine: false, unsharp_blur: false, kernel: Vec::new(), glow: None }
+}
+
+/// One pass's routing: the texture indices it reads and the index it writes. The source is target 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PassRoute {
+    /// The texture this pass reads.
+    src: usize,
+    /// The optional second texture it reads (the combine of an Unsharp reads the original; a
+    /// glow combine reads the weighted sum). `None`: none (a kernel texture or the dummy).
+    aux: Option<usize>,
+    /// The texture this pass writes.
+    dst: usize,
+}
+
+/// Route every pass of a chain to its target indices — the same routing [`job`] uses, as a pure
+/// function so the index arithmetic is checkable without a device. Returns `(n, routes)`: the
+/// number of targets the chain needs and one route per pass. `None` if the target set cannot
+/// hold the chain.
+fn route(all: &[Step]) -> Option<(usize, Vec<PassRoute>)> {
+    // Wonder Glow needs six targets: the original (kept while the combine reads it), the highlights,
+    // two scratch targets for the ping-pong blur passes and two accumulators (an accumulate never
+    // writes where it reads); an Unsharp combine needs three; anything else needs two.
+    let n = if all.iter().any(|s| s.glow.is_some()) {
+        6
+    } else if all.iter().any(|s| s.combine) {
+        3
+    } else {
+        2
+    };
+    let mut cur = 0usize;
+    // Unsharp: the image its blur started from (kept until the combine)
+    let mut orig: Option<usize> = None;
+    // Wonder Glow routing
+    let mut glow_source: Option<usize> = None;
+    let mut glow_hi: Option<usize> = None;
+    let mut glow_scratch = [0usize; 2];
+    let mut glow_acc = [0usize; 2];
+    let mut glow_acc_write = 0usize;
+    let mut glow_final_acc: Option<usize> = None;
+    let mut glow_scratch_next = 0usize;
+    // whether the next blur pass (or the next empty-group accumulate) starts from the highlights
+    // image: every radii group is an independent blurred copy of the same highlights
+    let mut glow_expect_hi = false;
+    let mut routes = Vec::with_capacity(all.len());
+    for s in all {
+        // (an Unsharp without blur passes, radius 0, combines the original with itself)
+        if (s.unsharp_blur || s.combine) && orig.is_none() {
+            orig = Some(cur);
+        }
+        let (src, dst, aux) = match s.glow {
+            Some(GlowPhase::Highlight) => {
+                let hi = (0..n).find(|k| *k != cur)?;
+                let rest: Vec<usize> = (0..n).filter(|k| *k != cur && *k != hi).collect();
+                glow_scratch = [rest[0], rest[1]];
+                glow_acc = [rest[2], rest[3]];
+                glow_acc_write = 0;
+                glow_final_acc = None;
+                glow_source = Some(cur);
+                glow_hi = Some(hi);
+                glow_scratch_next = glow_scratch[0];
+                glow_expect_hi = true;
+                (cur, hi, None)
+            }
+            Some(GlowPhase::Blur) => {
+                // the first blur pass of a group reads the highlights image, the rest read the
+                // pass before them
+                let src = if glow_expect_hi { glow_hi? } else { cur };
+                glow_expect_hi = false;
+                let dst = glow_scratch_next;
+                glow_scratch_next = if glow_scratch_next == glow_scratch[0] { glow_scratch[1] } else { glow_scratch[0] };
+                (src, dst, None)
+            }
+            Some(GlowPhase::Accumulate) => {
+                let write = glow_acc_write;
+                let dst = glow_acc[write];
+                let aux = if s.i1[0] == 0 { Some(glow_acc[1 - write]) } else { None };
+                // the first accumulate initialises the sum; later ones read the previous
+                // accumulator; either way the next group starts from the highlights again
+                let src = if glow_expect_hi { glow_hi? } else { cur };
+                glow_expect_hi = true;
+                glow_final_acc = Some(dst);
+                glow_acc_write = 1 - write;
+                (src, dst, aux)
+            }
+            Some(GlowPhase::Combine) => {
+                let src = glow_source?;
+                let acc = glow_final_acc?;
+                let dst = glow_scratch_next;
+                (src, dst, Some(acc))
+            }
+            None => {
+                let keep = if s.unsharp_blur || s.combine { orig } else { None };
+                let aux = if s.combine { keep } else { None };
+                (cur, (0..n).find(|k| *k != cur && Some(*k) != keep)?, aux)
+            }
+        };
+        routes.push(PassRoute { src, aux, dst });
+        cur = dst;
+        if s.combine {
+            orig = None;
+        }
+    }
+    Some((n, routes))
 }
 
 /// Texels a row of a kernel texture holds.
@@ -261,6 +384,38 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
         }
         FxOp::VideoLimiter { max, comp, axis, warn, warning_color } => {
             out.push(step(OP_VIDEO_LIMITER, [*axis, *warn as u32, 0, 0], &[*max, *comp, warning_color[0], warning_color[1], warning_color[2]]));
+        }
+        FxOp::WonderGlow { threshold, intensity, saturation, use_color, color, screen, radii, .. } => {
+            // one pointwise pass (highlights + saturation + optional tint) into a temporary
+            // target, then three blurred copies — the radii the op was evaluated with, through the
+            // same box passes the Gaussian effect runs, radius 0 being a no-op there too — then a
+            // combine pass (weighted sum, then additive or screen). The target routing is decided
+            // in `route()` (it depends on where this op sits in the chain).
+            let mut hi = step(OP_GLOW_HIGHLIGHT, [*use_color as u32, 0, 0, 0], &[*threshold, *saturation, color[0], color[1], color[2]]);
+            hi.glow = Some(GlowPhase::Highlight);
+            out.push(hi);
+            let mut first = true;
+            for ((rx, ry), wgt) in radii.iter().zip([0.45f32, 0.35, 0.2]) {
+                for &r in rx.iter().filter(|&r| *r > 0) {
+                    let mut s = step(OP_BOX, [r, 0, 0, 0], &[]);
+                    s.run = r > BOX_PER_PIXEL_MAX;
+                    s.glow = Some(GlowPhase::Blur);
+                    out.push(s);
+                }
+                for &r in ry.iter().filter(|&r| *r > 0) {
+                    let mut s = step(OP_BOX, [r, 0, 1, 0], &[]);
+                    s.run = r > BOX_PER_PIXEL_MAX;
+                    s.glow = Some(GlowPhase::Blur);
+                    out.push(s);
+                }
+                let mut acc = step(OP_GLOW_ACCUMULATE, [first as u32, 0, 0, 0], &[wgt]);
+                acc.glow = Some(GlowPhase::Accumulate);
+                out.push(acc);
+                first = false;
+            }
+            let mut combine = step(OP_GLOW_COMBINE, [*screen as u32, 0, 0, 0], &[*intensity * 1.5]);
+            combine.glow = Some(GlowPhase::Combine);
+            out.push(combine);
         }
         FxOp::Lumetri {
             gains,
@@ -481,25 +636,26 @@ impl FxStage {
             return None;
         }
         let all: Vec<Step> = fx.ops.iter().flat_map(|op| steps(op, w, h)).collect();
-        let n = if all.iter().any(|s| s.combine) { 3 } else { 2 };
+        let (n, routes) = route(&all)?;
         let targets = self.targets(device, (w, h), n);
         let views: Vec<wgpu::TextureView> = targets.iter().map(|t| t.1.clone()).collect();
         let mut dispatches = Vec::with_capacity(all.len());
-        let mut cur = 0usize;
-        // Unsharp: the image its blur started from (kept while its blur passes run)
-        let mut orig: Option<usize> = None;
-        for s in &all {
-            // (an Unsharp without blur passes, radius 0, combines the original with itself)
-            if (s.unsharp_blur || s.combine) && orig.is_none() {
-                orig = Some(cur);
+        for (s, r) in all.iter().zip(&routes) {
+            // A storage write cannot share a texture with a read in one dispatch (binding 2 is
+            // STORAGE_WRITE_ONLY). The routing must not do it — and must not be able to.
+            debug_assert!(r.dst != r.src, "fx pass writes to the texture it reads");
+            if let Some(a) = r.aux {
+                debug_assert!(r.dst != a, "fx pass writes to the texture it reads as aux");
             }
-            let keep = if s.unsharp_blur || s.combine { orig } else { None };
-            let dst = (0..n).find(|k| *k != cur && Some(*k) != keep)?;
+            let src_view = r.src;
+            let (dst, aux_view) = (r.dst, r.aux);
             let kernel = (!s.kernel.is_empty()).then(|| kernel_texture(device, queue, &s.kernel));
-            let aux = match (s.combine, orig, &kernel) {
-                (true, Some(o), _) => views.get(o)?,
-                (_, _, Some(k)) => k,
-                _ => dummy,
+            let aux = match aux_view {
+                Some(a) => views.get(a)?,
+                None => match &kernel {
+                    Some(k) => k,
+                    None => dummy,
+                },
             };
             let mut bytes = Vec::with_capacity(128);
             for v in [s.code, w, h, 0].iter().chain(&s.i1) {
@@ -520,7 +676,7 @@ impl FxStage {
                 layout: &self.bgl,
                 entries: &[
                     wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(views.get(cur)?) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(views.get(src_view)?) },
                     wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(views.get(dst)?) },
                     wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(aux) },
                 ],
@@ -532,17 +688,14 @@ impl FxStage {
                 (w.div_ceil(16), h.div_ceil(16))
             };
             dispatches.push(Dispatch { run: s.run, bg, groups });
-            cur = dst;
-            if s.combine {
-                orig = None;
-            }
         }
+        let result = routes.last().map(|r| r.dst).unwrap_or(0);
         Some(FxJob {
             source_bg,
             source_target: views.first()?.clone(),
             dispatches,
-            result: views.get(cur)?.clone(),
-            result_texture: targets.get(cur)?.0.clone(),
+            result: views.get(result)?.clone(),
+            result_texture: targets.get(result)?.0.clone(),
         })
     }
 
@@ -575,5 +728,94 @@ impl FxStage {
             pass.set_bind_group(0, &d.bg, &[]);
             pass.dispatch_workgroups(d.groups.0, d.groups.1, 1);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use filmcraft_render::gpufx::FxOp;
+
+    fn glow_op(radii: [(Vec<u32>, Vec<u32>); 3]) -> FxOp {
+        FxOp::WonderGlow { threshold: 0.3, radius: 40.0, intensity: 0.5, saturation: 1.2, use_color: true, color: [0.9, 0.3, 0.8], screen: false, radii }
+    }
+
+    fn assert_route_ok(all: &[Step]) {
+        let (n, routes) = route(all).expect("routing is possible");
+        // a glow chain needs its six targets; a plain one two or three
+        let glow = all.iter().any(|s| s.glow.is_some());
+        assert_eq!(n, if glow { 6 } else { 2 });
+        assert_eq!(routes.len(), all.len());
+        for (i, r) in routes.iter().enumerate() {
+            assert!(r.dst != r.src, "pass {i} writes the texture it reads");
+            if let Some(a) = r.aux {
+                assert!(r.dst != a, "pass {i} writes the texture it reads as aux");
+            }
+        }
+    }
+
+    fn unsharp_op(rx: Vec<u32>, ry: Vec<u32>) -> FxOp {
+        FxOp::Unsharp { rx, ry, amount: 1.0, threshold: 0.0 }
+    }
+
+    /// [Unsharp Mask]: the original kept while the box passes run, the combine reading it.
+    #[test]
+    fn route_matches_base_unsharp_mask() {
+        let all = steps(&unsharp_op(vec![3], vec![5]), 64, 64);
+        let (n, routes) = route(&all).unwrap();
+        assert_eq!(n, 3);
+        assert_eq!(routes, vec![PassRoute { src: 0, aux: None, dst: 1 }, PassRoute { src: 1, aux: None, dst: 2 }, PassRoute { src: 2, aux: Some(0), dst: 1 },]);
+    }
+
+    /// Every ordered pair of {Wonder Glow, Unsharp Mask, Gaussian Blur}: no pass
+    /// writes the texture it reads or the texture it reads as aux, and every route stays within
+    /// the targets the route asked for.
+    #[test]
+    fn paired_ops_route_without_a_shared_target() {
+        let gaussian = || FxOp::Gaussian { rx: vec![3], ry: vec![5], repeat: true };
+        let ops: [(&str, fn() -> FxOp); 3] = [
+            ("wonder_glow", || glow_op([(vec![3], vec![5]), (vec![], vec![12]), (vec![40], vec![32])])),
+            ("unsharp_mask", || unsharp_op(vec![3], vec![5])),
+            ("gaussian_blur", gaussian),
+        ];
+        for (name_a, op_a) in ops.iter() {
+            for (name_b, op_b) in ops.iter() {
+                let mut all = steps(&op_a(), 64, 64);
+                all.extend(steps(&op_b(), 64, 64));
+                let (n, routes) = route(&all).expect("routing is possible");
+                assert_eq!(routes.len(), all.len());
+                let glow = all.iter().any(|s| s.glow.is_some());
+                let need = if glow {
+                    6
+                } else if all.iter().any(|s| s.combine) {
+                    3
+                } else {
+                    2
+                };
+                assert_eq!(n, need, "{name_a} + {name_b}: the targets are sufficient");
+                for (i, r) in routes.iter().enumerate() {
+                    assert!(r.src < n && r.dst < n && r.aux.is_none_or(|a| a < n), "{name_a} + {name_b} pass {i}: route within the targets");
+                    assert_ne!(r.dst, r.src, "{name_a} + {name_b} pass {i}: dst == src");
+                    if let Some(a) = r.aux {
+                        assert_ne!(r.dst, a, "{name_a} + {name_b} pass {i}: dst == aux");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The glow chain routes without a destination that equals a source or aux.
+    #[test]
+    fn glow_routing_reads_and_writes_disjoint_targets() {
+        let build = |radii: [(Vec<u32>, Vec<u32>); 3]| steps(&glow_op(radii), 67, 41);
+        // (a) all three groups blurred, each with several passes
+        assert_route_ok(&build([(vec![24, 48], vec![16]), (vec![12], vec![12]), (vec![40], vec![32])]));
+        // (b) a tiny radius: the group whose sigma is <= 0.3 has no blur passes at all
+        assert_route_ok(&build([(vec![], vec![]), (vec![3, 9], vec![5]), (vec![], vec![])]));
+        // (c) the op not first in the chain: a plain op runs ahead of it
+        let brightness = FxOp::BrightnessContrast { br: 0.1, co: 0.0 };
+        let mut all = steps(&brightness, 67, 41);
+        all.extend(build([(vec![24], vec![16]), (vec![12], vec![12]), (vec![40], vec![32])]));
+        assert_route_ok(&all);
     }
 }

@@ -278,21 +278,51 @@ pub fn volumetric_rays(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     add_image(img, &rays, col.map(|v| v * inten * 2.5), false);
 }
 
-/// Wonder Glow: a rich multi-scale glow (three radii) with saturation and colour controls.
-pub fn wonder_glow(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
-    let mut hi = highlights(img, fv(e, "threshold", cx) / 100.0, 0.15);
-    saturate_image(&mut hi, fv(e, "saturation", cx) / 100.0);
-    if bv(e, "use_color") {
-        tint(&mut hi, lin(cv(e, "color", cx)), 1.0);
+/// The evaluated Wonder Glow parameters — the same ones the CPU effect, the GPU op's reference
+/// (`FxOp::WonderGlow::apply`) and the GPU all read, so all three produce the same picture.
+/// `radius` already includes `px_scale` and the 0.5 factor; `intensity` and `saturation` are
+/// already scaled to 0–1.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct WonderGlowParams {
+    pub threshold: f32,
+    pub radius: f32,
+    pub intensity: f32,
+    pub saturation: f32,
+    pub use_color: bool,
+    pub color: [f32; 3],
+    pub screen: bool,
+}
+
+/// Wonder Glow, shared by the CPU effect and the GPU op's `FxOp::apply`. Keeping the arithmetic
+/// in one function is what guarantees the CPU path and the op's reference agree exactly.
+pub(crate) fn wonder_glow_run(img: &mut Image, p: &WonderGlowParams) {
+    let mut hi = highlights(img, p.threshold, 0.15);
+    saturate_image(&mut hi, p.saturation);
+    if p.use_color {
+        tint(&mut hi, p.color, 1.0);
     }
-    let r = fv(e, "radius", cx) * cx.px_scale * 0.5;
-    let inten = fv(e, "intensity", cx) / 100.0;
-    let parts: Vec<(Image, f32)> = [(0.25f32, 0.45f32), (1.0, 0.35), (3.0, 0.2)].par_iter().map(|&(k, wgt)| (blurred(&hi, r * k), wgt)).collect();
+    let parts: Vec<(Image, f32)> = [(0.25f32, 0.45f32), (1.0, 0.35), (3.0, 0.2)].par_iter().map(|&(k, wgt)| (blurred(&hi, p.radius * k), wgt)).collect();
     let mut acc = Image::new(img.w, img.h);
     for (p, wgt) in &parts {
         acc.px.par_iter_mut().zip(p.px.par_iter()).for_each(|(a, b)| *a += b * wgt);
     }
-    add_image(img, &acc, [inten * 1.5; 3], chv(e, "mode") == 1);
+    add_image(img, &acc, [p.intensity * 1.5; 3], p.screen);
+}
+
+/// Wonder Glow: a rich multi-scale glow (three radii) with saturation and colour controls.
+pub fn wonder_glow(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
+    wonder_glow_run(
+        img,
+        &WonderGlowParams {
+            threshold: fv(e, "threshold", cx) / 100.0,
+            radius: fv(e, "radius", cx) * cx.px_scale * 0.5,
+            intensity: fv(e, "intensity", cx) / 100.0,
+            saturation: fv(e, "saturation", cx) / 100.0,
+            use_color: bv(e, "use_color"),
+            color: lin(cv(e, "color", cx)),
+            screen: chv(e, "mode") == 1,
+        },
+    );
 }
 
 /// Lens Flare (26.5 rebuild): core glow, halo, ghosts along the line through the frame centre and

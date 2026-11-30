@@ -197,6 +197,22 @@ pub enum FxOp {
         warn: bool,
         warning_color: [f32; 3],
     },
+    /// Wonder Glow: a highlights-extraction (a smoothstep on encoded luma), saturation, optional
+    /// colour tint, three box-blur passes (weights 0.45/0.35/0.2) and an additive or screen sum.
+    /// `radius` already includes `px_scale` and the 0.5 factor; `intensity`/`saturation` are
+    /// already scaled to 0–1. `radii` are the per-pass box radii `gaussian_boxes` yields for
+    /// `radius`, `radius * 1.0` and `radius * 3.0` (the GPU's passes — radius 0: a no-op there
+    /// too), as with [`Gaussian`](FxOp::Gaussian).
+    WonderGlow {
+        threshold: f32,
+        radius: f32,
+        intensity: f32,
+        saturation: f32,
+        use_color: bool,
+        color: [f32; 3],
+        screen: bool,
+        radii: [(Vec<u32>, Vec<u32>); 3],
+    },
     Lumetri {
         gains: [f32; 3],
         exposure: f32,
@@ -258,6 +274,7 @@ pub const GPU_EFFECTS: &[&str] = &[
     "alpha_adjust",
     "vignette",
     "video_limiter",
+    "wonder_glow",
     "lumetri",
 ];
 
@@ -585,6 +602,24 @@ impl FxOp {
                 let wc = dec([c[0], c[1], c[2]]);
                 FxOp::VideoLimiter { max: 1.0 + clip_level / 100.0, comp: comp_val, axis, warn, warning_color: wc }
             }
+            "wonder_glow" => {
+                use crate::vfx::{bv, chv, cv, fv, lin};
+                let radius = fv(e, "radius", cx) * cx.px_scale * 0.5;
+                let radii = [0.25f32, 1.0f32, 3.0f32].map(|k| {
+                    let sigma = radius * k;
+                    gaussian_boxes(w, h, sigma, sigma)
+                });
+                FxOp::WonderGlow {
+                    threshold: fv(e, "threshold", cx) / 100.0,
+                    radius,
+                    intensity: fv(e, "intensity", cx) / 100.0,
+                    saturation: fv(e, "saturation", cx) / 100.0,
+                    use_color: bv(e, "use_color"),
+                    color: lin(cv(e, "color", cx)),
+                    screen: chv(e, "mode") == 1,
+                    radii,
+                }
+            }
             "lumetri" => {
                 use crate::effects::{curve_param, is_identity_curve, wheel_rgb};
                 let (basic_on, creative_on, vignette_on) = (on(e, "basic_on"), on(e, "creative_on"), on(e, "vignette_on"));
@@ -706,6 +741,15 @@ impl FxOp {
             FxOp::AlphaAdjust { opacity, .. } => opacity.is_finite(),
             FxOp::Vignette { amount, midpoint, roundness, feather, target } => fin(&[*amount, *midpoint, *roundness, *feather]) && fin(target),
             FxOp::VideoLimiter { max, comp, axis, warning_color, .. } => *axis <= 3 && max.is_finite() && comp.is_finite() && fin(warning_color),
+            FxOp::WonderGlow { threshold, radius, intensity, saturation, color, .. } => {
+                fin(&[*threshold, *radius, *intensity, *saturation])
+                    && fin(color)
+                    // both box paths in the shader cast the radius to `i32`; a base sigma past
+                    // 2^31/3 would wrap for the 3.0× pass, which is what "radii the GPU box blur
+                    // does not support" means here. (In practice `gaussian_boxes` caps the radii
+                    // at ~2× the working image side, far below this.)
+                    && *radius < (0x7FFF_FFFFu32 as f32) / 3.0
+            }
             FxOp::Lumetri { gains, exposure, contrast, hl, sh, wh, bl, sat, faded, vib, st, ht, va, vmid, vround, vfeather, aspect, gpu_capable, .. } => {
                 *gpu_capable
                     && fin(gains)
@@ -1042,6 +1086,20 @@ impl FxOp {
                     out.map(enc_to_linear)
                 });
             }
+            FxOp::WonderGlow { threshold, radius, intensity, saturation, use_color, color, screen, .. } => {
+                crate::vfx::wonder_glow_run(
+                    img,
+                    &crate::vfx::WonderGlowParams {
+                        threshold: *threshold,
+                        radius: *radius,
+                        intensity: *intensity,
+                        saturation: *saturation,
+                        use_color: *use_color,
+                        color: *color,
+                        screen: *screen,
+                    },
+                );
+            }
             FxOp::Lumetri {
                 gains,
                 exposure,
@@ -1266,6 +1324,69 @@ mod tests {
                         let value = if inside != invert { alpha } else { 0.0 };
                         assert_eq!(*pixel, [value, value, value, alpha], "softness={softness}, invert={invert}");
                     }
+                }
+            }
+        }
+    }
+
+    /// Wonder Glow: the GPU op's CPU reference (`FxOp::WonderGlow::apply`) must be bit-for-bit
+    /// the original effect path (`effects::apply` → `vfx::wonder_glow`), for both blending modes
+    /// and with and without the tint. The two share one implementation — this test is what proves it.
+    #[test]
+    fn wonder_glow_op_matches_the_cpu_path_bit_for_bit() {
+        let cx = FxCtx {
+            t: Tick::ZERO,
+            px_scale: 1.0,
+            mask_scale: 1.0,
+            seconds: 0.0,
+            timecode: "",
+            clip_name: "",
+            project: None,
+            env: None,
+            frame_rate: 24.0,
+            working: filmcraft_color::WorkingSpace::Rec709,
+        };
+        // A textured test image with transparent and half-transparent bands.
+        let (w, h) = (47usize, 31usize);
+        let mut img = Image::new(w, h);
+        for y in 0..h {
+            for x in 0..w {
+                let fx = x as f32 / (w - 1) as f32;
+                let fy = y as f32 / (h - 1) as f32;
+                let c = filmcraft_color::hsl_to_rgb(fx, 0.6, 0.1 + 0.8 * fy).map(filmcraft_color::srgb_to_linear);
+                let a = match y % 7 {
+                    0 => 0.0,
+                    1 => 0.5,
+                    3 => 0.25,
+                    _ => 1.0,
+                };
+                let i = (y * w + x) * 4;
+                img.px[i..i + 4].copy_from_slice(&[c[0] * a, c[1] * a, c[2] * a, a]);
+            }
+        }
+        for screen in [false, true] {
+            for use_color in [false, true] {
+                for radius in [4.0, 300.0] {
+                    let mut e = find_effect("wonder_glow").unwrap().instance();
+                    for (key, value) in [
+                        ("threshold", ParamValue::Float(40.0)),
+                        ("radius", ParamValue::Float(radius)),
+                        ("intensity", ParamValue::Float(80.0)),
+                        ("saturation", ParamValue::Float(120.0)),
+                        ("use_color", ParamValue::Bool(use_color)),
+                        ("color", ParamValue::Color([0.9, 0.3, 0.8, 1.0])),
+                        ("mode", ParamValue::Choice(if screen { 1 } else { 0 })),
+                    ] {
+                        e.params.get_mut(key).unwrap().value = value;
+                    }
+                    let op = FxOp::eval(&e, &cx, w, h).unwrap_or_else(|| panic!("wonder_glow: no op"));
+                    assert!(matches!(op, FxOp::WonderGlow { .. }), "wonder_glow: expected the glow op, got {op:?}");
+                    assert!(op.gpu_ok());
+                    let mut orig = img.clone();
+                    crate::effects::apply(&mut orig, &e, &cx);
+                    let mut copy = img.clone();
+                    op.apply(&mut copy);
+                    assert_eq!(orig, copy, "screen={screen}, use_color={use_color}, radius={radius}");
                 }
             }
         }
