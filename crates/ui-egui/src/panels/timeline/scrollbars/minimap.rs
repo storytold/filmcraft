@@ -1,9 +1,12 @@
+use std::collections::HashMap;
+
 use super::super::layout::timeline_extent;
-use super::{Color32, FilmcraftApp, Pos2, Project, Rect, Sequence, Stroke, StrokeKind, Tokens, parse_hex_color, pos2};
+use super::{Color32, FilmcraftApp, Pos2, Project, Rect, Sequence, Stroke, Tokens, parse_hex_color, pos2};
 use super::{
     ColorSetting, Sense, color_rect_key, color_setting, controls_arrow, family_contains_prev, family_push, flyout_to_the_right, grace_key, open_pointer_key,
     pill_switch, settings_pill_row,
 };
+use filmcraft_time::Tick;
 
 /// Default minimap indicator colours, used when stored values are missing or malformed.
 pub(super) const DEFAULT_POS_COLOR: Color32 = Color32::from_rgb(0x58, 0x95, 0xec);
@@ -195,7 +198,10 @@ pub(super) fn settings_rows(
     }
     ui.data_mut(|d| d.insert_temp(flyout_id.with("open"), open));
     if open {
-        let panel = egui::Area::new(flyout_id).order(egui::Order::Foreground).fixed_pos(pos2(x, y)).fade_in(false).interactable(true).show(ui.ctx(), |ui| {
+        // This flyout may overlap its parent when neither side has enough room. Keep it above
+        // both the settings popup and any Timeline surface underneath so a switch click cannot
+        // leak through to the slider or menu below.
+        let panel = egui::Area::new(flyout_id).order(egui::Order::Debug).fixed_pos(pos2(x, y)).fade_in(false).interactable(true).show(ui.ctx(), |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.set_min_width(CONTENT_W + 16.0);
                 ui.set_max_width(CONTENT_W + 16.0);
@@ -231,8 +237,15 @@ pub(super) fn settings_rows(
                 // Position Indicator: the "you are here" line on the slider. Off: hidden.
                 let c = settings_pill_row(ui, t, CONTENT_W, tl!("Position Indicator"), egui::Id::unique("timeline-zoombar-minimap-pos-ind"), pos_ind, None);
                 auto.add("timeline.zoomBar.settings.positionIndicator", c.rect, "Position Indicator");
-                if c.clicked() {
+                // A click routed to the parent layer must still operate the visible switch.
+                let switch_clicked_at = ui.input(|input| {
+                    input.pointer.button_clicked(egui::PointerButton::Primary) && input.pointer.interact_pos().is_some_and(|pointer| c.rect.contains(pointer))
+                });
+                if c.clicked() || switch_clicked_at {
                     pos_ind = !pos_ind;
+                    // Keep the containing settings popup and this flyout alive through the click.
+                    family_push(ui, c.rect);
+                    ui.data_mut(|data| data.insert_temp(grace_key(), now));
                 }
                 // Fill Clips: on, the minimap's clips are filled in; off (default), outlines.
                 ui.separator();
@@ -365,14 +378,38 @@ pub(super) fn draw_position_indicator(app: &FilmcraftApp, ui: &egui::Ui, bar: Re
         // never moves at the very end -- so zooming at an end cannot make it creep either way.
         let x0 = (a + 1.0).min(bar.max.x - 2.0).max(bar.min.x);
         let x1 = ((b - 1.0).max(x0 + 2.0)).min(bar.max.x);
-        // The configured position colour distinguishes the view marker from clip indicators. The
-        // theme text outline keeps this narrow marker visible on both light and dark surfaces.
-        let marker = parse_hex_color(&app.session.state.timeline_ui.position_indicator_color, DEFAULT_POS_COLOR);
-        let (my0, my1) =
-            if app.session.state.timeline_ui.alternate_slider_position { (bar.max.y + 1.0, bar.max.y + 3.0) } else { (bar.min.y - 3.0, bar.min.y - 1.0) };
-        let marker_rect = Rect::from_min_max(pos2(x0, my0), pos2(x1, my1));
-        p.rect_filled(marker_rect, 0.0, marker);
-        p.rect_stroke(marker_rect, 0.0, Stroke::new(1.0 / ui.ctx().pixels_per_point().max(1.0), t.text), StrokeKind::Outside);
+        // At the default colour, match the Timeline playhead (including the Appearance highlight).
+        // A user-selected colour still takes precedence.
+        let marker = if app.session.state.timeline_ui.position_indicator_color.eq_ignore_ascii_case("#5895ec") {
+            t.playhead
+        } else {
+            parse_hex_color(&app.session.state.timeline_ui.position_indicator_color, DEFAULT_POS_COLOR)
+        };
+        let alternate = app.session.state.timeline_ui.alternate_slider_position;
+        p.rect_filled(position_indicator_rect(bar, x0, x1, alternate), 0.0, marker);
+    }
+}
+
+fn position_indicator_rect(bar: Rect, x0: f32, x1: f32, alternate: bool) -> Rect {
+    let (top, bottom) = if alternate { (bar.max.y + 1.0, bar.max.y + 3.0) } else { (bar.min.y - 3.0, bar.min.y - 1.0) };
+    Rect::from_min_max(pos2(x0, top), pos2(x1, bottom))
+}
+
+#[cfg(test)]
+mod position_indicator_tests {
+    use super::position_indicator_rect;
+    use egui::{Rect, pos2};
+
+    #[test]
+    fn viewport_marker_tracks_the_alternate_slider_side() {
+        let bar = Rect::from_min_max(pos2(10.0, 40.0), pos2(110.0, 48.0));
+        let above = position_indicator_rect(bar, 20.0, 80.0, false);
+        let below = position_indicator_rect(bar, 20.0, 80.0, true);
+
+        assert!(above.max.y < bar.min.y, "the default blue marker must sit above the minimap track");
+        assert!(below.min.y > bar.max.y, "the alternate blue marker must sit below the top-positioned minimap track");
+        assert_eq!(above.height(), 2.0);
+        assert_eq!(below.height(), 2.0);
     }
 }
 
@@ -389,7 +426,17 @@ pub(super) fn draw_minimap_clips(app: &FilmcraftApp, ui: &egui::Ui, bar: Rect, s
         // clips never disappear behind the slider.
         let cols = bar.width().max(1.0).ceil() as usize;
         let pri_audio = app.session.state.timeline_ui.prioritise_audio;
-        let (class, cuts) = super::minimap::minimap_coverage(&app.session.project, seq, minimap_span, bar.min.x, bar.width(), cols, pri_audio);
+        let mut previews = HashMap::new();
+        let mut edited = HashMap::new();
+        if !matches!(app.tl.drag, Some(super::super::Drag::Move { copy: true, .. })) {
+            super::super::preview_drag(app, seq, &mut previews, &mut edited);
+        }
+        let (class, cuts) = super::minimap::minimap_coverage(
+            &app.session.project,
+            seq,
+            super::minimap::MinimapCoverageLayout { span_seconds: minimap_span, left: bar.min.x, width: bar.width(), cols, prioritise_audio: pri_audio },
+            &previews,
+        );
         // Everything on the device pixel grid: one solid, continuous shape per rectangle, the
         // same height whatever the width.
         let ppp = ui.ctx().pixels_per_point().max(1.0);
@@ -627,15 +674,21 @@ pub(super) fn minimap_classes(boundaries: &[[i64; 3]]) -> Vec<u8> {
 /// Return the minimap's priority class per column and the visible edit cuts for a sequence.
 /// Keeping clip-to-column mapping and cut suppression together lets the regression exercise the
 /// same coverage path that the Timeline paints.
+pub(super) struct MinimapCoverageLayout {
+    pub(super) span_seconds: f64,
+    pub(super) left: f32,
+    pub(super) width: f32,
+    pub(super) cols: usize,
+    pub(super) prioritise_audio: bool,
+}
+
 pub(super) fn minimap_coverage(
     project: &Project,
     seq: &Sequence,
-    span_seconds: f64,
-    minimap_left: f32,
-    minimap_width: f32,
-    cols: usize,
-    prioritise_audio: bool,
+    layout: MinimapCoverageLayout,
+    previews: &HashMap<filmcraft_project::ClipId, (Tick, Tick, Option<filmcraft_project::TrackId>)>,
 ) -> (Vec<u8>, Vec<bool>) {
+    let MinimapCoverageLayout { span_seconds, left: minimap_left, width: minimap_width, cols, prioritise_audio } = layout;
     let cols = cols.max(1);
     let span_seconds = if span_seconds.is_finite() && span_seconds > 0.0 { span_seconds } else { 1e-9 };
     let mut boundaries = vec![[0i64; 3]; cols.saturating_add(1)];
@@ -655,8 +708,9 @@ pub(super) fn minimap_coverage(
                     let seconds = if seconds.is_finite() { seconds.clamp(0.0, span_seconds) } else { 0.0 };
                     (minimap_left as f64 + (seconds / span_seconds) * f64::from(minimap_width)) as f32
                 };
-                let a = minimap_x(item.start.seconds());
-                let b = minimap_x(item.end().seconds());
+                let (start, duration) = previews.get(&item.id).map_or((item.start, item.duration), |(start, duration, _)| (*start, *duration));
+                let a = minimap_x(start.seconds());
+                let b = minimap_x((start + duration).seconds());
                 let c0 = ((a - minimap_left).floor() as isize).max(0) as usize;
                 let c1 = ((b - minimap_left).ceil() as isize).clamp(0, cols as isize) as usize;
                 minimap_add_span(&mut boundaries, &mut endpoints, c0, c1, priority, usize::from(is_audio));
@@ -697,18 +751,8 @@ pub(super) fn minimap_pattern_segments(rect: Rect, class: u8, prioritise_audio: 
         return lines;
     }
 
-    let is_audio = !((class == 2) != prioritise_audio);
-    if !is_audio {
-        return Vec::new();
-    }
-    let spacing = 4.0 * pixel;
-    let mut x = left + pixel;
-    let mut lines = Vec::new();
-    while x < right {
-        lines.push([pos2(x, top), pos2(x, bottom)]);
-        x += spacing;
-    }
-    lines
+    let _ = prioritise_audio;
+    Vec::new()
 }
 
 /// Pick black or white hatch ink with at least 4.5:1 contrast against any opaque clip colour.
@@ -756,16 +800,15 @@ mod tests {
     }
 
     #[test]
-    fn minimap_audio_and_offline_clips_have_non_colour_patterns() {
+    fn minimap_audio_stays_solid_and_offline_clips_are_hatched() {
         let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(24.0, 7.0));
         let video = minimap_pattern_segments(rect, 2, false, 1.0);
         let audio = minimap_pattern_segments(rect, 1, false, 1.0);
         let audio_when_prioritised = minimap_pattern_segments(rect, 2, true, 1.0);
         let offline = minimap_pattern_segments(rect, 3, false, 1.0);
         assert!(video.is_empty(), "video stays an uninterrupted bar");
-        assert!(!audio.is_empty(), "audio has visible ticks");
-        assert!(!audio_when_prioritised.is_empty(), "prioritised audio keeps the same cue");
-        assert!(audio.iter().all(|line| (line[0].x - line[1].x).abs() < f32::EPSILON));
+        assert!(audio.is_empty(), "audio indicators have no intrusive vertical ticks");
+        assert!(audio_when_prioritised.is_empty(), "audio stays solid when it is prioritised");
         assert!(!offline.is_empty(), "offline media has visible hatching");
         assert!(offline.iter().all(|line| (line[0].x - line[1].x).abs() > f32::EPSILON));
         for line in audio.iter().chain(offline.iter()) {
@@ -823,6 +866,7 @@ mod tests {
                 .expect("the fixture clip is valid")
         };
         let left = clip(TrackKind::Video, 0, 5);
+        let left_id = left.id;
         let right = clip(TrackKind::Video, 5, 10);
         let crossing_audio = clip(TrackKind::Audio, 3, 7);
         let touching_video = clip(TrackKind::Video, 3, 5);
@@ -831,16 +875,40 @@ mod tests {
         sequence.video_tracks[0].items = vec![left, right];
         sequence.audio_tracks[0].items = vec![crossing_audio];
 
-        let (classes, cuts) = minimap_coverage(&project, project.sequence(sequence_id).unwrap(), 10.0, 0.0, 10.0, 10, false);
+        let (classes, cuts) = minimap_coverage(
+            &project,
+            project.sequence(sequence_id).unwrap(),
+            MinimapCoverageLayout { span_seconds: 10.0, left: 0.0, width: 10.0, cols: 10, prioritise_audio: false },
+            &HashMap::new(),
+        );
         assert!(classes.iter().all(|class| *class > 0), "both video clips cover the map");
         assert!(cuts[5], "a clip on another kind of track crossing the edit point does not hide the cut");
 
+        let previews = HashMap::from([(left_id, (Tick(TICKS_PER_SECOND), Tick(5 * TICKS_PER_SECOND), None))]);
+        let (_, preview_cuts) = minimap_coverage(
+            &project,
+            project.sequence(sequence_id).unwrap(),
+            MinimapCoverageLayout { span_seconds: 10.0, left: 0.0, width: 10.0, cols: 10, prioritise_audio: false },
+            &previews,
+        );
+        assert!(!preview_cuts[5], "the minimap follows a clip's live drag position before it is committed");
+
         project.sequence_mut(sequence_id).unwrap().video_tracks[1].items.push(touching_video);
-        let (_, cuts) = minimap_coverage(&project, project.sequence(sequence_id).unwrap(), 10.0, 0.0, 10.0, 10, false);
+        let (_, cuts) = minimap_coverage(
+            &project,
+            project.sequence(sequence_id).unwrap(),
+            MinimapCoverageLayout { span_seconds: 10.0, left: 0.0, width: 10.0, cols: 10, prioritise_audio: false },
+            &HashMap::new(),
+        );
         assert!(cuts[5], "a later same-kind track that only touches the edit point does not hide the cut");
 
         project.sequence_mut(sequence_id).unwrap().video_tracks[1].items = vec![crossing_video];
-        let (_, cuts) = minimap_coverage(&project, project.sequence(sequence_id).unwrap(), 10.0, 0.0, 10.0, 10, false);
+        let (_, cuts) = minimap_coverage(
+            &project,
+            project.sequence(sequence_id).unwrap(),
+            MinimapCoverageLayout { span_seconds: 10.0, left: 0.0, width: 10.0, cols: 10, prioritise_audio: false },
+            &HashMap::new(),
+        );
         assert!(!cuts[5], "a clip on a later video track crossing the edit point hides the cut");
     }
 
