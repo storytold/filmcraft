@@ -163,12 +163,12 @@ fn preset_entries(app: &FilmcraftApp) -> Vec<ListManagerEntry> {
 
 /// Open the saved view preset manager.
 pub(crate) fn open_manage_presets(app: &mut FilmcraftApp, ctx: &egui::Context) {
-    let on_filled = ActionEnabled::on_entry(Some(FILLED));
+    let on_filled = ActionEnabled::on_entry_of_kind(FILLED);
     let actions = vec![
         ListManagerAction::new("rename", tl!("Rename"), on_filled).keeps_open(),
         ListManagerAction::new("restore", tl!("Restore"), on_filled).keeps_open(),
         ListManagerAction::new("delete", tl!("Delete"), on_filled).keeps_open(),
-        ListManagerAction::new("overwrite", tl!("Overwrite with Current View"), ActionEnabled::on_entry(None)).keeps_open(),
+        ListManagerAction::new("overwrite", tl!("Overwrite with Current View"), ActionEnabled::on_entry()).keeps_open(),
     ];
     let first = app.session.prefs.project_panel.presets.iter().position(Option::is_some).unwrap_or(0);
     let mut dialog = HostedListManager::new("projectDialog", tl!("Manage Saved View Presets"), tl!("Name"), actions)
