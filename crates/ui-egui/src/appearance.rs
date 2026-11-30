@@ -10,6 +10,7 @@ use std::sync::{Arc, LazyLock};
 
 use craft::theme::{AppDefaults, AppSizes, ComponentSet, ContrastChoice, Mode, ModeChoice, MotionChoice, Rgba, Size, ThemeId, ThemePair};
 use craft::theme_store::{Accepted, SelectionChange, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
+use craft::ui::bars::BreadcrumbLook;
 use craft::ui::buttons::PushButtonLook;
 use craft::ui::choice::ChoiceLook;
 use craft::ui::contract::UncaptionedRows;
@@ -98,6 +99,8 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.sizes = Arc::clone(&SIZES);
     env.shortcuts_repeat = true;
     env.values.set(DocumentTabLook::Underline);
+    // Production's path names its current place in the plain text of its ancestors.
+    env.values.set(BreadcrumbLook::Plain);
     // Production's controls: check boxes and radio buttons a dark well whose mark alone shows the state, small filled
     // buttons, numbers written with their unit in the interface face, the filled dropdown triangle, a grey menu
     // highlight, the chosen entry of an open choice list filled with the accent (egui's selection) where a list's

@@ -7,6 +7,7 @@ use craft::browse::ui::bin::{BinEntry as ModelEntry, BinItem, BinModel, BinView}
 use craft::keymap::CommandRef;
 use craft::menu::{Item, Node};
 use craft::theme::{color::Srgba, variant::Tone};
+use craft::ui::display::BadgeShape;
 use craft::ui::primitives::textures::{Revision, ThumbRender, ThumbRequest, ThumbSource};
 use craft::ui::tile_grid::{BadgeKind, BadgeSlot, TileBadge, TileStatus};
 use filmcraft_engine::project_panel as pp;
@@ -76,7 +77,9 @@ impl BinModel<ProjectKey> for FilmBins<'_> {
                 }
                 if badge.proxy {
                     let tone = if badge.proxy_on { Tone::Accent } else { Tone::Neutral };
-                    item.badges.push(TileBadge::new(BadgeSlot::EndTop, BadgeKind::Text("P".into()), tone, Some(tl!("Proxy").into())).keyed("proxy"));
+                    // Production's proxy chip: a small-cornered tag, not a pill.
+                    let proxy = TileBadge::new(BadgeSlot::EndTop, BadgeKind::Text("P".into()), tone, Some(tl!("Proxy").into()));
+                    item.badges.push(proxy.shape(BadgeShape::Tag).keyed("proxy"));
                 }
                 let sequence = matches!(source.kind, ItemKind::Sequence(_));
                 for (present, glyph, name) in [
