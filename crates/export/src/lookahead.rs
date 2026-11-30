@@ -204,9 +204,20 @@ impl Lookahead {
         self.enabled.store(false, Ordering::Relaxed);
         #[cfg(not(target_arch = "wasm32"))]
         {
-            self.state.cancel.store(true, Ordering::Relaxed);
+            // set under the queue's lock: the worker checks the flag and starts waiting under the
+            // same lock, so it either sees the flag or is already waiting for this notification
+            {
+                let _pending = lock(&self.state.pending);
+                self.state.cancel.store(true, Ordering::Relaxed);
+            }
             self.state.notify.notify_all();
         }
+    }
+
+    /// Whether [`Lookahead::stop`] ran (or the lookahead was switched off). Tests.
+    #[cfg(test)]
+    pub(crate) fn stopped(&self) -> bool {
+        !self.enabled.load(Ordering::Relaxed)
     }
 
     /// Queue warms (deduped per clip, bounded by [`MAX_LIVE`]). Synchronous and non-blocking;
@@ -457,6 +468,26 @@ mod tests {
         la.enqueue(vec![Warm { clip: ClipId(7), src: Arc::clone(&src), time: Tick::ZERO, scale: 1.0 }]);
         la.enqueue(vec![Warm { clip: ClipId(7), src: Arc::clone(&src), time: Tick::ZERO, scale: 1.0 }]);
         assert_eq!(la.enqueued(), 1, "the clip is queued once");
+    }
+
+    /// `stop` on a worker that is idle (or about to wait) wakes it: the drop that joins it returns.
+    /// Run many times, so a stop landing between the worker's flag check and its wait is covered.
+    #[test]
+    fn stopping_an_idle_worker_lets_the_drop_return() {
+        let src: SharedSource =
+            Arc::new(GeneratorSource::new(Generator::ColorMatte { color: [0.5, 0.5, 0.5, 1.0] }, 16, 16, FrameRate::FPS_24, Tick(TICKS_PER_SECOND)));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let src2 = Arc::clone(&src);
+        std::thread::spawn(move || {
+            for _ in 0..500 {
+                let la = Lookahead::new(true);
+                la.enqueue(vec![Warm { clip: ClipId(1), src: Arc::clone(&src2), time: Tick::ZERO, scale: 1.0 }]);
+                la.stop();
+                drop(la);
+            }
+            let _ = tx.send(());
+        });
+        assert!(rx.recv_timeout(std::time::Duration::from_secs(30)).is_ok(), "a stopped worker was never woken; the drop hung in join");
     }
 
     #[test]

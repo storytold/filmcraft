@@ -404,6 +404,12 @@ impl Exporter {
         self.lookahead.as_ref().map_or(0, Lookahead::enqueued)
     }
 
+    /// Whether the lookahead was stopped (or never ran). Tests.
+    #[cfg(test)]
+    pub(crate) fn lookahead_stopped(&self) -> bool {
+        self.lookahead.as_ref().is_none_or(Lookahead::stopped)
+    }
+
     /// Whether steps overlap rendering with encoding now: switched on, a pool with more than one
     /// thread, and not on wasm.
     pub fn overlapping(&self) -> bool {
@@ -559,6 +565,18 @@ impl Exporter {
 
     /// Render, encode and mux the next batch (or finish the file).
     pub fn step(&mut self, sources: &dyn SourceProvider, progress: &Progress) -> Result<Step> {
+        let step = self.advance(sources, progress);
+        // a cancelled, failed or finished export leaves no warm running behind it, even when the
+        // caller keeps the exporter
+        if matches!(step, Err(_) | Ok(Step::Done(_)))
+            && let Some(la) = self.lookahead.as_ref()
+        {
+            la.stop();
+        }
+        step
+    }
+
+    fn advance(&mut self, sources: &dyn SourceProvider, progress: &Progress) -> Result<Step> {
         if progress.cancel.load(Ordering::Relaxed) {
             self.ahead = None;
             return Err(ExportError::Cancelled);

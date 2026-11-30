@@ -287,6 +287,7 @@ fn cancelling_drops_the_batch_rendered_ahead() {
         assert_eq!(prog.done.load(Ordering::Relaxed), 4);
         prog.cancel.store(true, Ordering::Relaxed);
         assert!(matches!(ex.step(&m, &prog), Err(ExportError::Cancelled)));
+        assert!(ex.lookahead_stopped(), "a cancelled export stops its lookahead");
         assert_eq!(ex.frames_ahead(), 0);
         assert_eq!(prog.done.load(Ordering::Relaxed), 4, "nothing more was encoded");
     });
@@ -306,6 +307,7 @@ fn a_panic_while_rendering_ahead_is_an_error() {
         flaky.panic_from.store(flaky.calls.load(Ordering::SeqCst), Ordering::SeqCst);
         let r = ex.step(&flaky, &prog);
         assert!(matches!(r, Err(ExportError::Encode(_))), "{:?}", r.map(|_| ()));
+        assert!(ex.lookahead_stopped(), "a failed export stops its lookahead");
     });
 }
 
@@ -452,6 +454,7 @@ fn export_reel(lookahead: bool, threads: usize, batch: i64, name: &str) -> (Vec<
         ex.set_batch(batch);
         ex.set_lookahead(lookahead);
         while !matches!(ex.step(&m, &prog).unwrap(), Step::Done(_)) {}
+        assert!(ex.lookahead_stopped(), "a finished export stops its lookahead");
         (std::fs::read(&settings.path).unwrap(), ex.warms_scheduled())
     })
 }
