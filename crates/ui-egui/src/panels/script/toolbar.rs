@@ -8,7 +8,7 @@ use craft::timeline::ui::ScriptView;
 use craft::ui::bars::{Bar, BarKind};
 use craft::ui::buttons::{Button, IconButton, ToggleButton};
 use craft::ui::choice::{Checkbox, Swatch};
-use craft::ui::contract::{Bind, Entry, Props as _, Scroll, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, Entry, Props as _, Scroll, Show as _, ShowContainer as _, Trigger};
 use craft::ui::display::Text;
 use craft::ui::form::Field;
 use craft::ui::layout_components::{Row, Stack};
@@ -29,7 +29,8 @@ use super::{
 /// The toolbar: a first row of the document and candle controls with the help button at its end, and a second row of
 /// the search group; a pick in the document chooser opens that script in this pass.
 pub(super) fn toolbar(app: &mut FilmcraftApp, ui: &mut egui::Ui, scripts: &[(ItemId, String)], doc: Option<&Arc<ScriptDocument>>, actions: &mut Vec<Action>) {
-    Bar::new(tl!("Script toolbar"), BarKind::Tool).rows(NonZeroU8::MIN.saturating_add(1)).automation_key("script.toolbar").show(ui, |ui, _| {
+    // The bar wraps instead of scrolling, so its first row continues on a new line in a narrow panel, as production's.
+    Bar::new(tl!("Script toolbar"), BarKind::Tool).rows(NonZeroU8::MIN.saturating_add(1)).wrap().automation_key("script.toolbar").show(ui, |ui, _| {
         Row::new().fill_width().show(ui, |ui, _| {
             Row::new().wrap(true).fill().show(ui, |ui, _| controls(app, ui, scripts, doc, actions));
             help(ui);
@@ -269,10 +270,12 @@ fn row_label(line: &ScriptLine, scene: bool) -> Option<&str> {
     if scene { line.scene.as_deref() } else { line.page.as_deref() }.map(str::trim).filter(|value| !value.is_empty())
 }
 
-/// The help button at the first row's end and its popover of the guide, which its button opens and closes.
+/// The help button at the first row's end and its popover of the guide, which its button opens and closes: the
+/// popover keeps its own open state, toggled by the button's click trigger.
 fn help(ui: &mut egui::Ui) {
     let button = Button::new("?").tooltip(tl!("Script help")).automation_key("script.help").show(ui);
-    let _ = Popover::new(tl!("Script help"), Bind::kept()).opened_by(&button.response).show(ui, |ui, _| {
+    let popover = Popover::new(tl!("Script help"), Bind::kept()).overlay(|overlay| overlay.opened_by(&button.response, Trigger::Click));
+    let _ = popover.show(ui, |ui, _| {
         Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| guide(ui, "script.help.guide"));
     });
 }
