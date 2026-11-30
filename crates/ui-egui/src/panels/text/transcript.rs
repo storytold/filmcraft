@@ -115,6 +115,8 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
                     let out = WordRun::new(tl!("Transcript words"), &run, Bind::bound(&mut range))
                         .current(current)
                         .automation_key(format!("text.transcript.paragraph.{pi}"))
+                        // production's word keys, by the word's place in the whole transcript (L-18)
+                        .word_keys("text.transcript.word")
                         .show(ui);
                     match out.edit.value() {
                         Some(Some(picked)) => {

@@ -345,8 +345,9 @@ fn metadata_display_dialog_and_view_presets() {
     d.exec("project.view.set", json!({"view": "icon", "fontSize": "large"}));
     d.click("panel.menu.Project");
     d.click("panel.menu.Project.manageViewPresets");
-    // Manage's rows are keyed by their zero-based row, its Done button `close` (q598)
-    d.click("projectDialog.row.0");
+    // Manage's rows keep production's keys, `projectDialog.preset.<slot>` from 1 (L-18), its Done button `close` (q598)
+    assert!(!d.has("projectDialog.row.0"), "a slot row is keyed by its slot, not its position");
+    d.click("projectDialog.preset.1");
     d.click("projectDialog.restore");
     assert_eq!(d.app().session.prefs.project_panel.view.mode, ViewMode::List);
     d.click("projectDialog.close");

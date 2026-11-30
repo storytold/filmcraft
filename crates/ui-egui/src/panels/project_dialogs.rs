@@ -144,7 +144,8 @@ pub(crate) fn open_save_preset(app: &mut FilmcraftApp, ctx: &egui::Context) {
 const FILLED: u32 = 0;
 const EMPTY: u32 = 1;
 
-/// One row per slot, labelled `{n}. {name}`; the entry's id is the 1-based slot.
+/// One row per slot, labelled `{n}. {name}`; the entry's id is the 1-based slot, and the row is keyed
+/// `projectDialog.preset.<slot>`, production's key (L-18).
 fn preset_entries(app: &FilmcraftApp) -> Vec<ListManagerEntry> {
     (0..filmcraft_engine::project_panel::PRESET_SLOTS)
         .map(|i| {
@@ -153,7 +154,9 @@ fn preset_entries(app: &FilmcraftApp) -> Vec<ListManagerEntry> {
                 Some(p) => format!("{}. {}", i + 1, p.name),
                 None => tlf!("{n}. (empty)", n = i + 1),
             };
-            let entry = ListManagerEntry::new((i + 1).to_string(), label).edit_name(preset.map_or("", |p| p.name.as_str()));
+            let entry = ListManagerEntry::new((i + 1).to_string(), label)
+                .edit_name(preset.map_or("", |p| p.name.as_str()))
+                .key_tail(format!("preset.{}", i + 1));
             entry.kind(if preset.is_some() { FILLED } else { EMPTY })
         })
         .collect()
