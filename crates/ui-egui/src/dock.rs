@@ -179,8 +179,12 @@ pub const WORKSPACES: [&str; 11] =
 pub const WORKSPACES_FILE: &str = "workspaces.json";
 
 /// Where a bin panel first floats, as `[x, y, width, height]`: the one rule for its window.
-// PLAN: shell-w11's `PanelSpec` for `Bin(_)` reads this instead of its own `float_size` literal
 pub const BIN_WINDOW: [f32; 4] = [120.0, 120.0, 520.0, 360.0];
+
+/// The size a bin panel floats at ([`BIN_WINDOW`]'s).
+pub fn bin_float_size() -> egui::Vec2 {
+    egui::vec2(BIN_WINDOW[2], BIN_WINDOW[3])
+}
 
 /// Window ▸ Workspaces: the user's own workspaces and saved changes to the built-in ones, and the
 /// workspace in use (reopened at launch).

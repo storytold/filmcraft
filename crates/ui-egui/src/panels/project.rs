@@ -25,7 +25,7 @@ use craft::theme::TypeRole;
 use craft::ui::contract::overlay::Anchor;
 use craft::ui::contract::{Bind, ColumnEvent, ColumnSort, ColumnSpec, ListDrag, PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft::ui::display::{Picture, PictureSize, Shade, Text};
-use craft::ui::docking::{DockSizes, DragUnit, FloatSpace};
+use craft::ui::docking::{DockSizes, FloatSpace};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::list::{OpenSet, ThumbAspect, ThumbSize};
 use craft::ui::menu::{Menu, PanelRow};
@@ -353,7 +353,8 @@ pub(crate) fn open_bin(app: &mut FilmcraftApp, ctx: &egui::Context, from: Panel,
     let panel = PanelKind::Bin(n);
     let mut actions = vec![Action::open(panel, Some(PanelKind::Project))];
     if floating {
-        // the dock's own float size: the panel comes from no group, so the float space's default
+        // a bin window's own size (its spec's float size), which the float space held from the last
+        // pass cannot know for a panel that did not exist then
         let fallback;
         let space = match &app.dock_float_space {
             Some(space) => space,
@@ -362,7 +363,7 @@ pub(crate) fn open_bin(app: &mut FilmcraftApp, ctx: &egui::Context, from: Panel,
                 &fallback
             }
         };
-        actions.push(Action::float(panel, space.place(space.size_of(&DragUnit::Panel(panel), None))));
+        actions.push(Action::float(panel, space.place(crate::dock::bin_float_size())));
     }
     dock(app, ctx, actions)?;
     Ok(json!({"opened": opened, "bin": bin, "panel": panel.id()}))
@@ -785,11 +786,6 @@ fn apply_events(app: &mut FilmcraftApp, ctx: &egui::Context, panel: Panel, width
             // a drag's in-flight value is its gesture's: the preference is written once, when it
             // commits, and not at all when it is cancelled
             BinEvent::Zoom(edit) if main => {
-                if std::thread::current().name().is_some_and(|n| n.ends_with("project_bin_events_reach_their_commands")) {
-                    let phase = edit.phase();
-                    let value = edit.value();
-                    eprintln!("DIAG project_bin_events_reach_their_commands: zoom edit phase {phase:?} value {value:?}");
-                }
                 if let (None | Some(GesturePhase::Commit), Some(zoom)) = (edit.phase(), edit.value()) {
                     actions.push(("project.view.set".into(), json!({"iconSize": zoom * card_side()})));
                 }
@@ -863,9 +859,6 @@ fn apply_events(app: &mut FilmcraftApp, ctx: &egui::Context, panel: Panel, width
 
 fn run(app: &mut FilmcraftApp, ctx: &egui::Context, actions: Actions) {
     for (cmd, p) in actions {
-        if std::thread::current().name().is_some_and(|n| n.ends_with("project_bin_events_reach_their_commands")) {
-            eprintln!("DIAG project_bin_events_reach_their_commands: bin action {cmd} {p}");
-        }
         if let Err(e) = crate::menus::invoke(app, ctx, &cmd, p) {
             app.ui.status = e;
         }
