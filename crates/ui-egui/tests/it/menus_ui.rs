@@ -431,6 +431,7 @@ fn the_menus_follow_the_mode_tabs_and_the_title_sits_between_them_and_the_end() 
     assert!(file.left() - export.right() < file.width(), "File {file:?} follows Export {export:?} with no room between");
     let name = d.app().session.project.name.clone();
     let shown = if d.app().session.is_dirty() { format!("{name} - Edited") } else { name };
+    use egui_kittest::kittest::{NodeT as _, Queryable as _};
     let title = d.harness.query_by_label(&shown).unwrap_or_else(|| panic!("the title {shown} shows")).rect();
     assert!(title.left() >= help.right() && title.right() <= discord.left(), "the title {title:?} lies between Help {help:?} and Discord {discord:?}");
 }
