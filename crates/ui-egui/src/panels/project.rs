@@ -479,6 +479,27 @@ pub(crate) fn panel_rows(app: &FilmcraftApp, panel: Panel) -> Vec<PanelRow> {
     rows
 }
 
+/// The labels and checks of the panel menu's view rows: each runs `project.view.set` with its own
+/// parameters, so each names its setting and shows whether it is on, as production's rows did.
+pub(crate) fn command_states(app: &FilmcraftApp, states: &mut craft::ui::runtime::commands::CommandStates) {
+    use craft::ui::runtime::commands::CommandState;
+    let prefs = &app.session.prefs.project_panel;
+    for (key, label, on) in [
+        ("previewArea", tl!("Preview Area"), prefs.preview_area),
+        ("thumbnails", tl!("Thumbnails"), prefs.thumbnails),
+        ("thumbnailsShowEffects", tl!("Thumbnails show effects applied"), prefs.thumbnails_show_effects),
+        ("thumbnailControlsAllDevices", tl!("Thumbnail controls for all pointing devices"), prefs.thumbnail_controls_all_devices),
+    ] {
+        let state = CommandState::new().enabled(true).title(label.to_string()).checked(on);
+        states.set(CommandRef::with_params("project.view.set", json!({key: !on})), state);
+    }
+    for size in FontSize::ALL {
+        let state = CommandState::new().enabled(true).title(I18N.t(lang(), size.label()).to_string()).checked(prefs.view.font_size == size);
+        states.set(CommandRef::with_params("project.view.set", json!({"fontSize": size})), state);
+    }
+    states.set(CommandRef::new("projectPanel.hoverScrub"), CommandState::new().enabled(true).checked(prefs.hover_scrub));
+}
+
 /// What the Preview Area shows of the selected item.
 struct Preview {
     key: ProjectKey,

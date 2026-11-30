@@ -138,7 +138,8 @@ fn thumbnails(app: &mut FilmcraftApp, ui: &mut egui::Ui, entries: &[Entry]) {
     use craft::ui::list::ThumbAspect;
     use craft::ui::primitives::IconSpec;
     use craft::ui::runtime::env::Env;
-    use craft::ui::tile_grid::{GridZoom, Tile, TileGrid, TilePartEvent};
+    use craft::ui::style::DataColor;
+    use craft::ui::tile_grid::{CaptionPlace, GridZoom, Tile, TileGrid, TilePartEvent};
 
     let ctx = ui.ctx().clone();
     let mut selection = held_selection(app);
@@ -162,13 +163,15 @@ fn thumbnails(app: &mut FilmcraftApp, ui: &mut egui::Ui, entries: &[Entry]) {
         .allow_empty(true)
         .can_drag(|path| files.contains(path))
         .carry(carry)
+        .caption(CaptionPlace::BelowInline)
         .aspect(16.0 / 9.0)
         .zoom(GridZoom::Fixed(zoom));
     let out = grid.show_items(ui, &rows, &mut |path, _| {
         let Some(entry) = entries.iter().find(|entry| &entry.path == path) else { return Tile::new("") };
         let mut tile = Tile::new(entry.name.clone()).automation_key(format!("mediaBrowser.entry.{}", entry.name));
         if entry.is_dir {
-            return tile.folder();
+            let hue = DataColor::new(egui::Color32::from(crate::panels::labels::FOLDER));
+            return tile.folder().hue(hue).icon_zoom(zoom as f32 * craft::browse::ui::bin::FOLDER_ZOOM);
         }
         let fraction = match &scrubbed {
             Some((held, fraction)) if held == path => {

@@ -4,6 +4,10 @@ use craft::theme::color::Srgba;
 use filmcraft_engine::settings::LabelPrefs;
 use filmcraft_project::{HexColor, Label};
 
+/// The orange of a bin's folder glyph on its tile, in the Project panel and in the Media Browser: data, the one colour
+/// every folder shows in, not a theme surface.
+pub(crate) const FOLDER: Srgba = Srgba::rgb(237.0 / 255.0, 150.0 / 255.0, 58.0 / 255.0); // design: allow[raw-colour/const](the folder glyph's colour is data that every theme shows alike)
+
 /// The colour of `label`, or of `custom` when it overrides the label's own.
 pub(crate) fn rgba(labels: &LabelPrefs, label: Label, custom: Option<HexColor>) -> Srgba {
     let [r, g, b] = custom.map_or_else(|| labels.rgb(label), |c| c.0);
