@@ -10,8 +10,8 @@ use std::sync::{Arc, LazyLock};
 
 use craft::theme::{AppDefaults, AppSizes, ComponentSet, ContrastChoice, Mode, ModeChoice, MotionChoice, Rgba, Size, ThemeId, ThemePair};
 use craft::theme_store::{Accepted, SelectionChange, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
-use craft::timeline::ui::MarkerNames;
-use craft::ui::buttons::PushButtonLook;
+use craft::timeline::ui::{MarkerNames, SwitchFaces};
+use craft::ui::buttons::{PushButtonLook, SwitchTones};
 use craft::ui::choice::ChoiceLook;
 use craft::ui::contract::UncaptionedRows;
 use craft::ui::controls::disclosure::DropdownArrow;
@@ -103,6 +103,10 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(DocumentTabLook::Underline);
     env.values.set(NumberPrecision::Stepped);
     env.values.set(MarkerNames::Tooltip);
+    // Mute lights green, Solo yellow and Record red, as production's track headers, mixer strips and transport did, and
+    // the track headers letter Mute and Solo (M, S).
+    env.values.set(SwitchTones::Status);
+    env.values.set(SwitchFaces::Letters);
     // Production's controls: check boxes and radio buttons a dark well whose mark alone shows the state, small filled
     // buttons, numbers written with their unit in the interface face, the filled dropdown triangle, a grey menu
     // highlight, the chosen entry of an open choice list filled with the accent (egui's selection) where a list's
