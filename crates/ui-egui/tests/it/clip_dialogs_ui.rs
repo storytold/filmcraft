@@ -404,18 +404,25 @@ fn quitting_with_unsaved_changes_asks_to_save() {
 }
 
 /// The Save changes? prompt is a modal like the Revert confirmation: it dims and blocks the app,
-/// so it cannot be mistaken for one of the other centred windows.
+/// so it cannot be mistaken for one of the other centred windows. Quit, Close Project and Open all
+/// ask with it.
 #[test]
 fn the_save_prompt_is_a_modal_like_the_revert_confirmation() {
     let mut d = Driver::demo();
     d.edit();
+    let picked = std::env::temp_dir().join("fc-save-prompt-modal.fcproj").to_string_lossy().into_owned();
+    d.app().hooks.pick_open_project = Some(Box::new(move || Some(picked.clone())));
     let modal_open = |d: &Driver| d.harness.ctx.memory(|m| m.top_modal_layer().is_some());
     assert!(!modal_open(&d));
-    for (open, id) in [(0, "quit"), (1, "closeProject")] {
-        if open == 0 {
-            d.request_close();
-        } else {
-            d.menu("file.closeProject");
+    for id in ["quit", "closeProject", "openProject"] {
+        match id {
+            "quit" => d.request_close(),
+            "closeProject" => {
+                d.menu("file.closeProject");
+            }
+            _ => {
+                d.menu("file.open");
+            }
         }
         d.frames(2);
         assert!(d.has(&format!("{id}.cancel")));
