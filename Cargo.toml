@@ -149,6 +149,43 @@ opt-level = 3
 [profile.dev.package.filmcraft-audio-dsp]
 opt-level = 3
 
+# The per-pixel and per-sample work of an editing session: compositing, colour conversion, frame
+# planes, the frame cache and demuxers, export, scopes. At level 1 a development build plays,
+# scrubs and exports far below what the code does, which is the build interactive editing runs
+# day to day; the editor's UI and engine stay at level 1 so rebuilding them stays quick.
+[profile.dev.package.filmcraft-render]
+opt-level = 3
+
+[profile.dev.package.filmcraft-frame]
+opt-level = 3
+
+[profile.dev.package.filmcraft-color]
+opt-level = 3
+
+[profile.dev.package.filmcraft-codecs]
+opt-level = 3
+
+[profile.dev.package.filmcraft-media]
+opt-level = 3
+
+[profile.dev.package.filmcraft-export]
+opt-level = 3
+
+[profile.dev.package.filmcraft-gpu]
+opt-level = 3
+
+[profile.dev.package.filmcraft-isobmff]
+opt-level = 3
+
+[profile.dev.package.filmcraft-matroska]
+opt-level = 3
+
+[profile.dev.package.filmcraft-bitstream]
+opt-level = 3
+
+[profile.dev.package.filmcraft-scopes]
+opt-level = 3
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
