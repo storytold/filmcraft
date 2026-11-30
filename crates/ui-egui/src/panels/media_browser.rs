@@ -288,14 +288,14 @@ fn toolbar(app: &mut FilmcraftApp, ui: &mut egui::Ui, ctx: &egui::Context, dir: 
     use craft::ui::text::TextField;
 
     let dir = dir.to_owned();
-    Row::new().fill_width().wrap(true).show(ui, |ui, _| {
+    // The first row never wraps: the path field gives way to the controls after it.
+    Row::new().fill_width().show(ui, |ui, _| {
         for (icon, id, tip, enabled) in [
             ("chevron_left", "back", tl!("Go Back"), !app.session.browser.back.is_empty()),
             ("chevron_right", "forward", tl!("Go Forward"), !app.session.browser.forward.is_empty()),
             ("arrow_up", "up", tl!("Up One Level"), mb::parent(&dir).is_some()),
         ] {
-            let button =
-                IconButton::new(IconId::new(icon)).label(tip).size(ControlSize::Sm).enabled(enabled).automation_key(format!("mediaBrowser.{id}")).show(ui);
+            let button = IconButton::new(IconId::new(icon)).label(tip).enabled(enabled).automation_key(format!("mediaBrowser.{id}")).show(ui);
             if button.clicks > 0 {
                 exec(app, ctx, "mediaBrowser.navigate", json!({(id): true}));
                 refresh(ctx);
