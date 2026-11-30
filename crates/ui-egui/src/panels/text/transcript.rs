@@ -97,7 +97,8 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
                         first.speaker.as_deref().unwrap_or(tl!("Speaker")),
                         format_time(first.start, rate, df, TimeDisplay::Timecode, 48_000)
                     );
-                    Text::styled(vec![Span::new(heading).strong()])
+                    // The speaker line reads muted, not bold, as production drew it.
+                    Text::styled(vec![Span::new(heading)])
                         .role(TypeRole::Caption)
                         .shade(Shade::Muted)
                         .automation_key(format!("text.transcript.paragraph.{pi}.heading"))
