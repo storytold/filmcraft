@@ -58,7 +58,9 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
     // The start and the end of the bar run one after the other inside one bar pass, never nested,
     // and both edit the app.
     let app = RefCell::new(app);
-    TitleBar::new().show_titled(
+    // The project title shows under a native window frame too, as production's header always
+    // showed it.
+    TitleBar::new().title_when_native().show_titled(
         ui,
         title,
         |ui, _| {
