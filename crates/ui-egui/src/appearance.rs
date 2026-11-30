@@ -10,6 +10,7 @@ use std::sync::{Arc, LazyLock};
 
 use craft::theme::{AppDefaults, AppSizes, ComponentSet, ContrastChoice, Mode, ModeChoice, MotionChoice, Rgba, Size, ThemeId, ThemePair};
 use craft::theme_store::{Accepted, SelectionChange, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
+use craft::ui::buttons::ActiveLook;
 use craft::ui::fonts::{EmbeddedFace, Family, FontRef, I18nScripts, SEMIBOLD, UiFonts};
 use craft::ui::runtime::env::{RootEnv, SystemState};
 use craft::ui::tabs::DocumentTabLook;
@@ -88,6 +89,9 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.sizes = Arc::clone(&SIZES);
     env.shortcuts_repeat = true;
     env.values.set(DocumentTabLook::Underline);
+    // An icon toggle or a segment that is on shows the pressed fill with its glyph in the text colour, as most of
+    // FilmCraft's toggles and switchers did.
+    env.values.set(ActiveLook::Pressed);
     env
 }
 
