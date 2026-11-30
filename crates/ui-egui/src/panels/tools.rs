@@ -1,6 +1,7 @@
 //! The Tools panel: the framework's tool rail over the app's tool groups. A grouped tool's slot shows
 //! one tool; a held press, a drag off the button or a right click opens the group to pick another.
 
+use craft::ui::buttons::ActiveLook;
 use craft::ui::contract::{Props as _, Tracked};
 use craft::ui::rails::{LastUsed, RailTool, ToolRail, ToolSlot};
 
@@ -36,8 +37,12 @@ pub fn tool_slots() -> Vec<ToolSlot<Tool>> {
         .collect()
 }
 
-/// Shows the Tools panel in the room `ui` has. Picking a tool runs its command, which sets `app.ui.tool`.
+/// Shows the Tools panel in the room `ui` has. Picking a tool runs its command, which sets `app.ui.tool`. The
+/// current tool is a solid accent square with a light glyph, as production drew it.
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let rail = &app.ui.tool_rail;
-    ToolRail::new(tl!("Tools"), &rail.slots, &app.ui.tool, &rail.last_used).automation_key("tools").show_rail(ui, |_, _| {});
+    ToolRail::new(tl!("Tools"), &rail.slots, &app.ui.tool, &rail.last_used)
+        .automation_key("tools")
+        .active_look(ActiveLook::Solid)
+        .show_rail(ui, |_, _| {});
 }
