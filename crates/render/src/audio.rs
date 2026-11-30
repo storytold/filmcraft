@@ -107,15 +107,18 @@ pub(crate) fn track_input_at(
     let live =
         ClipLive { vol: ovs.get(&(track.id, CLIP_LANE_VOLUME.to_string())).copied(), pan: ovs.get(&(track.id, CLIP_LANE_PAN.to_string())).copied(), depth };
     let range = TimeRange::from_bounds(Tick::from_units(start, sr as i64), Tick::from_units(start + frames as i64, sr as i64));
-    let mut tbuf = AudioBuffer::silence(sr, w, frames);
+    let mut dry = AudioBuffer::silence(sr, w, frames);
     for item in track.items.iter().filter(|i| i.enabled && i.range().overlaps(&range)) {
-        mix_item(project, item, item, win, sources, &mut tbuf, &live);
+        mix_item(project, item, item, win, sources, &mut dry, &live);
     }
-    // audio transitions: attenuate the covered region of each side
+    // Each transition replaces its span in track order. Keep the underlying clip mix
+    // available so an overlapping fade always starts from the audio of the active piece.
+    let mut transitioned = None;
     for tr in &track.transitions {
         if !tr.range().overlaps(&range) {
             continue;
         }
+        let output = transitioned.get_or_insert_with(|| dry.clone());
         // A one-sided fade across multicamera edits follows what each piece actually
         // plays. Reading only the anchor's handles would play its angle over later cuts.
         if let Some(span) = track.multicam_fade_span(tr) {
@@ -126,8 +129,9 @@ pub(crate) fn track_input_at(
             for sample in first..end {
                 let (outgoing, incoming) = transitions::audio_gains(&tr.effect.effect, (sample - fade_start) as f32 / duration);
                 let gain = if tr.to.is_some() { incoming } else { outgoing };
-                for channel in &mut tbuf.channels {
-                    channel[(sample - start) as usize] *= gain;
+                let i = (sample - start) as usize;
+                for (dst, src) in output.channels.iter_mut().zip(&dry.channels) {
+                    dst[i] = src[i] * gain;
                 }
             }
             continue;
@@ -145,9 +149,6 @@ pub(crate) fn track_input_at(
         }
         let n = (s1 - s0) as usize;
         let off = (s0 - start) as usize;
-        for ch in tbuf.channels.iter_mut() {
-            ch[off..off + n].fill(0.0);
-        }
         let mut a = AudioBuffer::silence(sr, w, n);
         let mut b = AudioBuffer::silence(sr, w, n);
         if let (Some(f), Some(orig)) = (&from, from_src) {
@@ -162,11 +163,11 @@ pub(crate) fn track_input_at(
             let p = (base + i as f32) / dur;
             let (ga, gb) = transitions::audio_gains(&tr.effect.effect, p);
             for c in 0..w {
-                tbuf.channels[c][off + i] += a.channels[c][i] * ga + b.channels[c][i] * gb;
+                output.channels[c][off + i] = a.channels[c][i] * ga + b.channels[c][i] * gb;
             }
         }
     }
-    tbuf
+    transitioned.unwrap_or(dry)
 }
 
 /// `item` lengthened to cover `[t0, t1)` with its media timing unchanged: the part before its in

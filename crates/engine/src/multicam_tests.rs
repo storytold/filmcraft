@@ -676,6 +676,33 @@ fn video_only_recording_preserves_the_rendered_audio_fades() {
 }
 
 #[test]
+fn overlapping_multicam_fades_use_the_later_transition_in_the_overlap() {
+    let (mut s, _, _, _) = mc_session("switch");
+    let clip = s.active_sequence().unwrap().audio_tracks[0].items[0].id.0;
+    s.execute("sequence.applyAudioTransition", json!({"clip": clip, "edge": "in", "frames": 12})).unwrap();
+    s.execute("sequence.applyAudioTransition", json!({"clip": clip, "edge": "out", "frames": 48})).unwrap();
+    let fade_in = s.active_sequence().unwrap().audio_tracks[0].transitions[0].id.0;
+    // Frames 52..60 of a 96-frame clip initially contain only the fade-out.
+    let render_overlap = |s: &Session| {
+        let provider = s.media.provider(s.project.clone(), s.services.clone());
+        filmcraft_render::audio::mix_sequence(&s.project, s.active_sequence().unwrap(), 52 * 2000, 8 * 2000, &provider).channels
+    };
+    let fade_out_alone = render_overlap(&s);
+    assert!(fade_out_alone[0].iter().any(|sample| sample.abs() > 1e-3));
+    s.execute("sequence.setTransition", json!({"transition": fade_in, "frames": 72})).unwrap();
+    let check = |s: &Session| {
+        for (actual, expected) in render_overlap(s).iter().flatten().zip(fade_out_alone.iter().flatten()) {
+            assert!((actual - expected).abs() < 1e-5, "overlapping an earlier fade changed the fade-out: {actual} vs {expected}");
+        }
+    };
+    check(&s);
+    s.execute("multicam.recordStart", json!({"frame": 0})).unwrap();
+    s.execute("multicam.cut", json!({"frame": 56, "camera": 2, "videoOnly": true})).unwrap();
+    s.execute("multicam.recordStop", json!({"frame": 84})).unwrap();
+    check(&s);
+}
+
+#[test]
 fn flatten_replaces_with_camera_clips() {
     let (mut s, items, _, _) = mc_session("switch");
     s.execute("multicam.audioFollowsVideo", json!({"enabled": true})).unwrap();
