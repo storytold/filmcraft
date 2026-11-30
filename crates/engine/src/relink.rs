@@ -497,7 +497,8 @@ pub fn auto_relink(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
     } else if let Some(folder) = str_p(p, "folder") {
-        let index = index_folder(Path::new(folder), 20_000);
+        let limit = u64_p(p, "limit").and_then(|n| usize::try_from(n).ok()).unwrap_or(20_000);
+        let index = index_folder(Path::new(folder), limit);
         for m in &missing {
             let key = m.file_name.to_ascii_lowercase();
             let mut best: Option<Candidate> = None;
@@ -848,6 +849,9 @@ fn offline_all(s: &mut Session, _: &Value) -> Result<Value> {
 }
 
 /// After a project opens: find missing files and ask for them.
+/// How many files opening a project looks through, under its folder, for its missing media.
+const OPEN_SEARCH_LIMIT: u64 = 3_000;
+
 pub fn on_open(s: &mut Session) -> usize {
     let list = refresh(s);
     let refused: Vec<String> =
@@ -857,7 +861,20 @@ pub fn on_open(s: &mut Session) -> usize {
         s.toast(format!("Not opening {} media file(s) the project names on another computer or device; File > Link Media… reconnects them", refused.len()));
     }
     // Items made offline on purpose (Make Offline / Offline All) don't ask again.
-    let missing = list.iter().filter(|m| m.status == "missing").count();
+    let mut missing = list.iter().filter(|m| m.status == "missing").count();
+    // A project received from someone else usually brings its media in its own folder: look there
+    // first (bounded, so opening stays quick), linking only files that pass the same checks as Link
+    // Media (name, fingerprint, duration, streams); what is still missing asks as before.
+    if missing > 0
+        && let Some(dir) = s.path.as_deref().and_then(|p| Path::new(p).parent()).map(|d| d.to_string_lossy().into_owned())
+        && let Ok(found) = auto_relink(s, &serde_json::json!({"folder": dir, "limit": OPEN_SEARCH_LIMIT}))
+    {
+        let linked = found["relinked"].as_array().map_or(0, Vec::len);
+        if linked > 0 {
+            s.toast(format!("Reconnected {linked} media file(s) found in the project's folder"));
+        }
+        missing = s.offline.missing.len();
+    }
     s.offline.prompt = missing > 0;
     if missing > 0 {
         s.toast(format!("{missing} media file(s) are missing; File > Link Media… reconnects them"));
