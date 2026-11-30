@@ -70,6 +70,35 @@ pub(crate) fn field_wipe(t: &Tx, st: WipeStyle, field: impl Fn(f32, f32) -> f32 
     paint(t.w, t.h, |x, y| wipe_px(&st, t.pa(x, y), t.pb(x, y), field(x, y) - thr))
 }
 
+/// What the GPU needs to run a straight wipe (Linear Wipe, Soft Wipe) exactly as [`field_wipe`]
+/// does: B where `x·dir.x + y·dir.y − thr < 0` at pixel centres, through a smoothstep of half-width
+/// `soft` and a border band of `border` pixels in `border_color` (linear RGBA).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LinearWipeGpu {
+    pub dir: [f32; 2],
+    pub thr: f32,
+    pub soft: f32,
+    pub border: f32,
+    pub border_color: [f32; 4],
+}
+
+/// [`LinearWipeGpu`] for transition `e` on a `w`×`h` working image at progress `p` (clamped as
+/// [`super::apply_scaled`] clamps it) and pixel `scale`; None for another transition.
+pub fn linear_wipe_gpu(e: &filmcraft_project::EffectInstance, (w, h): (usize, usize), p: f32, scale: f32) -> Option<LinearWipeGpu> {
+    if !matches!(e.effect.as_str(), "linear_wipe" | "soft_wipe") {
+        return None;
+    }
+    let p = if p.is_finite() { p.clamp(0.0, 1.0) } else { 0.0 };
+    let empty = Image::new(0, 0);
+    let t = Tx { e, a: &empty, b: &empty, p, w, h, wf: w as f32, hf: h as f32, scale: if scale.is_finite() && scale > 0.0 { scale } else { 1.0 } };
+    let st = WipeStyle::of(&t);
+    let (dx, dy) = angle_dir(t.num("angle"));
+    let (lo, hi) = field_range(t.wf, t.hf, &move |x: f32, y: f32| x * dx + y * dy);
+    let m = st.margin() + (hi - lo) * 0.01;
+    let thr = lo - m + p * (hi - lo + 2.0 * m);
+    Some(LinearWipeGpu { dir: [dx, dy], thr, soft: (st.feather + st.aa) * 0.5, border: st.border, border_color: st.border_color })
+}
+
 /// Unit vector of travel for an angle param (0° = up, 90° = right).
 pub(crate) fn angle_dir(deg: f32) -> (f32, f32) {
     let r = deg.to_radians();

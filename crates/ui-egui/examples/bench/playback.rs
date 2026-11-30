@@ -727,6 +727,22 @@ pub fn scenario_session(name: &str) -> Option<(Session, ItemId)> {
             }
             seq
         }
+        // stack3 with a transition the GPU compositor does not mix itself, on V1's first 4 s
+        "stack3-wipe" => {
+            let (a, b, c) = (fixture("a1080.mp4")?, fixture("b1080.mp4")?, fixture("c1080.mp4")?);
+            let (a, b, c) = (import(&mut s, &a), import(&mut s, &b), import(&mut s, &c));
+            let seq = build_sequence(
+                &mut s,
+                1920,
+                1080,
+                &[(a, 100.0, None, 0.0, 100.0), (b, 60.0, Some((700.0, 420.0)), 0.0, 70.0), (c, 40.0, Some((1450.0, 760.0)), 12.0, 85.0)],
+                &[],
+                20.0,
+            );
+            let clip = s.project.sequence(seq)?.video_tracks[0].items[0].id.0;
+            s.execute("sequence.applyVideoTransition", json!({"clip": clip, "effect": "linear_wipe", "frames": 192, "edge": "in", "align": "start"})).ok()?;
+            seq
+        }
         "h264-2160" | "seek-storm-2160" => {
             let a = import(&mut s, &fixture("a2160.mp4")?);
             build_sequence(&mut s, 3840, 2160, &[(a, 100.0, None, 0.0, 100.0)], &[], 10.0)
