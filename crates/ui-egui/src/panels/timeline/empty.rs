@@ -33,7 +33,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut Ui) {
         app.ui.status = e.to_string();
     }
     // the zones are named every pass the body shows, so a drop released over it always has a target
-    let owner = ui.id().with("timeline-empty-drops");
+    let owner = ui.scope_id().with("timeline-empty-drops");
     let zone = || DropZone::new(ui.layer_id(), room);
     let target = drops::empty_rule(room, app.session.prefs.timeline.drop_import_to_timeline);
     let items: Option<EmptyDrop> = zone_target::<DragPayload, _>(ui, owner.with("items"), zone(), &target);

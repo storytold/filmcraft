@@ -370,7 +370,7 @@ impl FilmcraftApp {
         let key_focus = output.focused;
         // A focus the app set itself since the last pass (Source after `source.open`) stays: the key focus
         // left behind in another group is not a move to it.
-        let focus_id = egui::Id::new("filmcraft-dock-last-focused");
+        let focus_id = egui::Id::unique("filmcraft-dock-last-focused");
         let app_moved_focus = ctx.data(|d| d.get_temp::<PanelKind>(focus_id)).is_some_and(|last| last != self.ui.focused);
         // Only input moves it: a frame with no event leaves the focus where the app put it. The key focus
         // an access click gives a part arrives in the frame's next pass (a Timeline clip) or in the next

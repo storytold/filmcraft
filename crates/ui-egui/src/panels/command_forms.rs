@@ -317,7 +317,7 @@ pub(crate) fn colors(app: &mut FilmcraftApp, ctx: &egui::Context) {
     });
     while let Some((parent, request)) = dialogs.with(|host| host.take_color_request()) {
         app.forms.serial = app.forms.serial.wrapping_add(1);
-        let id = egui::Id::new(("formColor", app.forms.serial));
+        let id = egui::Id::unique(("formColor", app.forms.serial));
         let color = request.color.unwrap_or(craft::theme::Srgba::BLACK);
         let editor = ColorEditor {
             id,

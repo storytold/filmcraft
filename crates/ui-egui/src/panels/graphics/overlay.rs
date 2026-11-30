@@ -142,7 +142,7 @@ impl SelectedLayer<'_> {
         // keeps its anchor point on its spot, so its reference point differs from the proposal:
         // hand the proposal back while the corners are the proposal's, or the drag reads as the app
         // changing the box and is cancelled after its first update.
-        let kept_id = egui::Id::new(("graphics-box-proposal", &self.key));
+        let kept_id = egui::Id::unique(("graphics-box-proposal", &self.key));
         let kept: Option<BoxState> = ui.ctx().data(|d| d.get_temp(kept_id));
         let same = |a: Point, b: Point| (a.x - b.x).abs() < 1e-2 && (a.y - b.y).abs() < 1e-2;
         let shown = match kept {
@@ -223,7 +223,7 @@ impl SelectedLayer<'_> {
         // The radius the widget proposed last, while the engine holds its f32 rounding: the widget
         // compares its bound value with its own proposal, and a rebuilt radius differing in the
         // last bits would read as the app changing the value under the drag.
-        let kept_id = egui::Id::new(("graphics-corner-radius", &self.key));
+        let kept_id = egui::Id::unique(("graphics-corner-radius", &self.key));
         let kept: Option<(f32, f64)> = ui.ctx().data(|d| d.get_temp(kept_id));
         let shown_radius = match kept {
             Some((stored, screen)) if stored == shape.corner_radius => screen,

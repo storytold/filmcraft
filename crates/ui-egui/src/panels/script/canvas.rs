@@ -660,7 +660,7 @@ fn project_drop(app: &FilmcraftApp, ui: &egui::Ui, doc: &ScriptDocument, geometr
         Some(ScriptDrop::Rows(source, first, last, x, rect))
     });
     let item = app.ui.script.item;
-    match zone_target::<DragPayload, _>(ui, ui.id().with("script-project-drop"), DropZone::new(ui.layer_id(), body), &target) {
+    match zone_target::<DragPayload, _>(ui, ui.scope_id().with("script-project-drop"), DropZone::new(ui.layer_id(), body), &target) {
         Some(ScriptDrop::Object(source, ProjectDropTarget::Rebind(take), _)) => actions.push(Action::Rebind { take, source: source.0 }),
         Some(ScriptDrop::Object(source, ProjectDropTarget::Thumbnail { slate, start, end }, _)) => {
             let (start, end) = range.and_then(|(a, b)| doc.lines.get(a).zip(doc.lines.get(b))).map_or((start, end), |(a, b)| (a.id.0, b.id.0));
