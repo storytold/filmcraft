@@ -558,13 +558,18 @@ fn raster_cache() -> &'static Cache {
     C.get_or_init(Default::default)
 }
 
-/// [`raster_layer`] through a small cache (static titles re-composite without re-rasterising).
-pub fn raster_layer_cached(spec: &LayerSpec, m: &Xform, cw: usize, ch: usize) -> Option<Arc<LayerRaster>> {
+/// The key of [`raster_layer_cached`]'s cache: everything a layer's raster depends on.
+fn raster_key(spec: &LayerSpec, m: &Xform, cw: usize, ch: usize) -> u64 {
     let mut hs = std::collections::hash_map::DefaultHasher::new();
     format!("{spec:?}").hash(&mut hs);
     m.iter().for_each(|v| v.to_bits().hash(&mut hs));
     (cw, ch).hash(&mut hs);
-    let key = hs.finish();
+    hs.finish()
+}
+
+/// [`raster_layer`] through a small cache (static titles re-composite without re-rasterising).
+pub fn raster_layer_cached(spec: &LayerSpec, m: &Xform, cw: usize, ch: usize) -> Option<Arc<LayerRaster>> {
+    let key = raster_key(spec, m, cw, ch);
     static CLOCK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let now = CLOCK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if let Some(e) = raster_cache().lock().unwrap_or_else(|e| e.into_inner()).get_mut(&key) {
@@ -758,6 +763,47 @@ pub fn render_graphic_tight(item: &TrackItem, mt: Tick, canvas: (u32, u32), m: &
         composite_raster(&mut img, r, -x0, -y0);
     }
     Some((img, x0, y0))
+}
+
+type TightCache = Mutex<HashMap<u64, (u64, Option<(Arc<filmcraft_frame::VideoFrame>, i32, i32)>)>>;
+
+/// [`render_graphic_tight`] as a frame for the compositor, through a small cache keyed by what its
+/// layers' rasters depend on: a graphic that does not change from one frame to the next (a title
+/// standing still) hands back the very same pixels, so the compositor reuses the texture it
+/// uploaded instead of copying, converting and uploading the picture again every frame. Anything
+/// that changes a layer (text, style, an animated transform, the output size) is another key.
+pub fn render_graphic_tight_frame(
+    item: &TrackItem,
+    mt: Tick,
+    canvas: (u32, u32),
+    m: &Affine,
+    w: usize,
+    h: usize,
+) -> Option<(Arc<filmcraft_frame::VideoFrame>, i32, i32)> {
+    static CACHE: OnceLock<TightCache> = OnceLock::new();
+    static CLOCK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let mut hs = std::collections::hash_map::DefaultHasher::new();
+    for (_, spec) in item_layer_specs(item, mt, canvas).iter() {
+        raster_key(spec, &xform(&m.then_apply(&layer_matrix(spec))), w, h).hash(&mut hs);
+    }
+    (w, h).hash(&mut hs);
+    let key = hs.finish();
+    let now = CLOCK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some(e) = cache.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&key) {
+        e.0 = now;
+        return e.1.clone();
+    }
+    let made = render_graphic_tight(item, mt, canvas, m, w, h)
+        .map(|(img, x, y)| (Arc::new(filmcraft_frame::VideoFrame::rgba_f32(img.w as u32, img.h as u32, img.px)), x, y));
+    let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if c.len() >= 32
+        && let Some(k) = c.iter().min_by_key(|(_, v)| v.0).map(|(k, _)| *k)
+    {
+        c.remove(&k);
+    }
+    c.insert(key, (now, made.clone()));
+    made
 }
 
 #[cfg(test)]
