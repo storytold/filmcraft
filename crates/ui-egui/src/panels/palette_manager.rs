@@ -106,6 +106,10 @@ impl StackDialog for PaletteManagerDialog {
         dialog_id("palette")
     }
 
+    fn key(&self) -> Option<&str> {
+        Some("palette")
+    }
+
     fn show(&mut self, ui: &mut egui::Ui, _: &DialogStack) -> Option<DialogResult<()>> {
         let was_editing = self.editing;
         let buttons = if was_editing {
