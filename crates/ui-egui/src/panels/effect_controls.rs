@@ -271,6 +271,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
             let output = PropertyRows::new(tl!("Effect properties"), &infos, &selection, Bind::bound(&mut drag), Bind::given(view), format, end)
                 .playhead(playhead)
                 .list_width(list)
+                .divider_key("effectControls.divider")
                 .show(ui, |ui, key, cell| {
                     if video_hint_row.as_ref() == Some(&key) && matches!(cell, Cell::Content) {
                         let hint = tl!("Responsive Design – Time remaps the graphic's layer keyframes; clip effects like Opacity and Motion keep media time");
