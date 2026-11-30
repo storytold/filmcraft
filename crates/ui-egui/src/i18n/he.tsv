@@ -3450,3 +3450,8 @@
 	10-bit color	צבע בעומק 10 סיביות
 	All Intra	קידוד תוך־תמונתי בלבד (All Intra)
 	Every frame a keyframe (edit-friendly, larger files)	כל פריים הוא פריים מפתח (נוח לעריכה, קבצים גדולים יותר)
+	High 10	High 10
+	H.264 High 10 Master	מאסטר H.264 High 10
+	H.264 High 10 Intra	H.264 High 10 Intra
+	H.264 High 10 (10-bit 4:2:0) at the sequence's size, constant quality CRF 16, AAC 320 kbps; a 10-bit master	H.264 High 10 (10-bit 4:2:0) בגודל הרצף, איכות קבועה CRF 16, שמע AAC 320 kbps; מאסטר 10 סיביות
+	H.264 High 10 Intra (10-bit 4:2:0, every frame a keyframe), CRF 12, AAC 320 kbps; an edit-friendly intermediate	H.264 High 10 Intra (10-bit 4:2:0, כל פריים הוא פריים מפתח), CRF 12, שמע AAC 320 kbps; קובץ ביניים נוח לעריכה
