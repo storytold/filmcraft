@@ -544,7 +544,7 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
                     d.error.clear();
                 }
                 let r = ui.button(tl!("Preview cuts"));
-                push(&mut elems, format!("{pre}.preview"), &r, "Preview cuts");
+                push(&mut elems, format!("{pre}.preview"), &r, tl!("Preview cuts"));
                 if r.clicked() {
                     action = Some("preview");
                 }
