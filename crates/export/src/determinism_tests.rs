@@ -435,3 +435,34 @@ fn max_threads_is_a_setting_of_the_json_interface() {
     assert_eq!(ExportSettings::default().max_threads, 0, "all cores unless asked");
     assert_eq!(serde_json::to_value(&s).unwrap()["maxThreads"], serde_json::json!(2));
 }
+
+// -------------------------------------------------------------------------------------------------
+// the cut-ahead lookahead (job.rs, "warms the decoder of the clips that start just ahead of the
+// render cursor")
+// -------------------------------------------------------------------------------------------------
+
+/// Render the reel (four 1-second clips, a cut every second) with the lookahead on or off; returns
+/// the file and how many warm requests were queued.
+fn export_reel(lookahead: bool, threads: usize, batch: i64, name: &str) -> (Vec<u8>, usize) {
+    let (p, seq, m) = crate::tests::reel_project();
+    let settings = ExportSettings { format: Format::H264, path: tmp(name), ..Default::default() };
+    pool(threads).install(|| {
+        let prog = Progress::default();
+        let mut ex = Exporter::new(p, seq, &settings, &prog).unwrap();
+        ex.set_batch(batch);
+        ex.set_lookahead(lookahead);
+        while !matches!(ex.step(&m, &prog).unwrap(), Step::Done(_)) {}
+        (std::fs::read(&settings.path).unwrap(), ex.warms_scheduled())
+    })
+}
+
+#[test]
+fn the_lookahead_never_changes_the_file() {
+    for (batch, threads) in [(1, 2), (8, 3)] {
+        let (reference, warms) = export_reel(false, threads, batch, "lookahead-ref.mp4");
+        assert_eq!(warms, 0, "the lookahead is off");
+        let (other, warms) = export_reel(true, threads, batch, "lookahead-on.mp4");
+        assert!(warms > 0, "the lookahead warmed the next clips");
+        assert!(reference == other, "the lookahead gives a different file (batch {batch})");
+    }
+}

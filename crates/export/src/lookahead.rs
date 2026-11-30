@@ -1,0 +1,489 @@
+//! The export lookahead: warms the decoder of every clip that starts just ahead of the render
+//! cursor, on a background thread, so the seek and the pre-roll a cut would cost happens while
+//! the current clip is still being rendered. The renderers later find the frame in the frame
+//! cache and the decoder positioned, so the cut costs no stall.
+//!
+//! It only warms caches and decoder state — it never changes what a frame shows: a warm requests
+//! the exact frame and scale the planner would request for the clip's first frame, through the
+//! same path. An export therefore stays byte-identical with or without it.
+//!
+//! The window ahead of the render cursor is ~2 s ([`WINDOW_TICKS`]), the requests are bounded by
+//! [`MAX_LIVE`] (queued plus being processed), and the worker thread is stopped the moment the
+//! export ends or is cancelled. The warm runs on a plain thread next to the export's renderers,
+//! never inside them, and a renderer never waits on it: if the renderer reaches a cut first it
+//! takes the request normally, and the same frame is never decoded twice for one source.
+//!
+//! A clip whose source is the same as a clip being rendered now is never warmed: a lookahead seek
+//! would move that decoder off the current clip (and the renderers would re-seek to it). The
+//! bounds are only about how many warms are live, never about the frame cache budget — one warm
+//! inserts exactly one frame, and the caches trim themselves to their own budget.
+
+#[cfg(not(target_arch = "wasm32"))]
+use std::collections::{HashSet, VecDeque};
+#[cfg(not(target_arch = "wasm32"))]
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::{Condvar, Mutex, MutexGuard};
+
+#[cfg(not(target_arch = "wasm32"))]
+use filmcraft_media::FrameRequest;
+use filmcraft_media::SharedSource;
+#[cfg(not(target_arch = "wasm32"))]
+use filmcraft_media::cancel;
+use filmcraft_project::{ClipId, ItemId, Project};
+use filmcraft_render::{SourceProvider, motion_matrix, source_par, source_size, video_source_time};
+use filmcraft_time::{TICKS_PER_SECOND, Tick};
+
+/// The environment variable that turns the lookahead off: `FILMCRAFT_EXPORT_LOOKAHEAD=0`.
+pub(crate) const ENV_VAR: &str = "FILMCRAFT_EXPORT_LOOKAHEAD";
+
+/// `FILMCRAFT_EXPORT_LOOKAHEAD=0` turns the lookahead off; anything else (including unset) leaves
+/// it on. Spaces around the value are ignored.
+pub(crate) fn parse_enabled(value: Option<&str>) -> bool {
+    !matches!(value.unwrap_or_default().trim(), "0")
+}
+
+/// Whether the lookahead runs for this export (the environment variable, read fresh per export).
+pub(crate) fn enabled() -> bool {
+    parse_enabled(std::env::var(ENV_VAR).ok().as_deref())
+}
+
+/// How far ahead of the render cursor the lookahead looks: ~2 s (the 48 frames it is at 24 fps).
+pub(crate) const WINDOW_TICKS: i64 = 2 * TICKS_PER_SECOND;
+
+/// The window of clip starts the lookahead covers: clips starting in `[first_unrendered,
+/// window_end)`, where `window_end` is the cursor plus [`WINDOW_TICKS`], capped at the last
+/// rendered frame of the export — so a clip that starts at or after the end of the export is
+/// never warmed and nothing is decoded past the end.
+pub(crate) fn window_for(first_unrendered: Tick, last_rendered: Tick) -> (Tick, Tick) {
+    let window_start = first_unrendered;
+    let window_end = last_rendered.saturating_add(Tick(1)).min(window_start.saturating_add(Tick(WINDOW_TICKS)));
+    (window_start, window_end)
+}
+
+/// At most this many warm requests are live (queued plus being processed) at once. One request
+/// is never more than the frame cache budget allows: it inserts a single frame.
+pub(crate) const MAX_LIVE: usize = 2;
+
+/// One cut's first needed source frame, to be warmed on a background thread.
+#[derive(Clone)]
+pub(crate) struct Warm {
+    /// The clip whose start is warmed (deduped per export).
+    pub clip: ClipId,
+    /// The source to request on (the same source the renderers use).
+    pub src: SharedSource,
+    /// Media time of the frame the clip shows first.
+    pub time: Tick,
+    /// The scale the planner would request for that frame.
+    pub scale: f32,
+}
+
+impl Warm {
+    #[cfg(not(target_arch = "wasm32"))]
+    fn request(&self) -> FrameRequest {
+        FrameRequest { time: self.time, scale: self.scale }
+    }
+}
+
+/// The warms for every clip whose `start` is inside `[window_start, window_end)`, in track order,
+/// one warm per clip. A clip is skipped when it is disabled, on a disabled track, empty, its source
+/// does not resolve (graphics, nested sequences), or its source is shared with a clip being
+/// rendered right now — a lookahead seek would move that decoder off the current clip and the
+/// renderers would re-seek to it. `window_end` is the cap the caller puts on the window (nothing
+/// is requested past the end), so clips starting at or past it are never warmed.
+pub(crate) fn planned_warms(
+    project: &Project,
+    seq_id: ItemId,
+    window_start: Tick,
+    window_end: Tick,
+    render_scale: f32,
+    rendered_sources: &[SharedSource],
+    sources: &dyn SourceProvider,
+) -> Vec<Warm> {
+    if window_end <= window_start {
+        return Vec::new();
+    }
+    let Some(seq) = project.sequence(seq_id) else { return Vec::new() };
+    let mut warms = Vec::new();
+    for track in &seq.video_tracks {
+        if !track.enabled {
+            continue;
+        }
+        for item in &track.items {
+            if !item.enabled || item.duration.0 <= 0 {
+                continue;
+            }
+            if item.start < window_start || item.start >= window_end {
+                continue;
+            }
+            let Some(src) = sources.source(item.item) else { continue };
+            if rendered_sources.iter().any(|s| Arc::ptr_eq(s, &src)) {
+                continue;
+            }
+            let Some(size) = source_size(project, item.item) else { continue };
+            // the planner's own request: the same time, the same scale
+            let motion = motion_matrix(seq, item, size, source_par(project, item.item), item.effect_time_at(item.start));
+            let lin = ((motion.a * motion.a + motion.b * motion.b).sqrt()).max((motion.c * motion.c + motion.d * motion.d).sqrt());
+            let scale = (lin * render_scale as f64).clamp(1.0 / 64.0, 1.0) as f32;
+            let time = video_source_time(item, item.start, src.info().frame_rate());
+            warms.push(Warm { clip: item.id, src, time, scale });
+        }
+    }
+    warms
+}
+
+/// The queue and flags of one lookahead, used by the worker thread (which only exists off the web
+/// app). `None` on the web app: the lookahead is a no-op there (the web export never overlaps, so
+/// there is no render cursor ahead of it to warm).
+#[cfg(not(target_arch = "wasm32"))]
+struct State {
+    pending: Mutex<VecDeque<Warm>>,
+    /// Clips already warmed or queued this export (per-export dedup).
+    requested: Mutex<HashSet<ClipId>>,
+    /// Warms ever enqueued (diagnostic/test).
+    enqueued: AtomicUsize,
+    /// Live warms (queued plus being processed), bounded by [`MAX_LIVE`].
+    live: AtomicUsize,
+    /// Set on export end: the worker drains the queue and exits. Shared with the request itself,
+    /// so an in-flight decode aborts immediately.
+    cancel: Arc<AtomicBool>,
+    notify: Condvar,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A background warm for the export: a bounded queue of cut-ahead requests, processed by one
+/// worker thread (spawned lazily, on the first warm). Dropped with the export: the queue is
+/// drained and the worker is joined, so a cancelled or finished export leaves nothing behind.
+pub(crate) struct Lookahead {
+    #[cfg(not(target_arch = "wasm32"))]
+    state: Arc<State>,
+    #[cfg(not(target_arch = "wasm32"))]
+    worker: Mutex<Option<std::thread::JoinHandle<()>>>,
+    enabled: AtomicBool,
+}
+
+impl Lookahead {
+    /// A lookahead whose warms run on a background thread. `enabled` gates the queue (the
+    /// environment variable and `Exporter::set_lookahead`); the worker thread is spawned lazily.
+    pub(crate) fn new(enabled: bool) -> Self {
+        // the web app has no threads for the warm: the lookahead is a no-op there
+        let enabled = enabled && !cfg!(target_arch = "wasm32");
+        Self {
+            #[cfg(not(target_arch = "wasm32"))]
+            state: Arc::new(State {
+                pending: Mutex::new(VecDeque::new()),
+                requested: Mutex::new(HashSet::new()),
+                enqueued: AtomicUsize::new(0),
+                live: AtomicUsize::new(0),
+                cancel: Arc::new(AtomicBool::new(false)),
+                notify: Condvar::new(),
+            }),
+            #[cfg(not(target_arch = "wasm32"))]
+            worker: Mutex::new(None),
+            enabled: AtomicBool::new(enabled),
+        }
+    }
+
+    /// Turn the lookahead on or off. Off means the queue never receives a warm.
+    #[cfg(test)]
+    pub(crate) fn set_enabled(&self, on: bool) {
+        self.enabled.store(on, Ordering::Relaxed);
+    }
+
+    /// Stop the worker at once: the queue is drained and any in-flight decode gives up, so a
+    /// cancelled or finished export leaves nothing behind.
+    pub(crate) fn stop(&self) {
+        self.enabled.store(false, Ordering::Relaxed);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.state.cancel.store(true, Ordering::Relaxed);
+            self.state.notify.notify_all();
+        }
+    }
+
+    /// Queue warms (deduped per clip, bounded by [`MAX_LIVE`]). Synchronous and non-blocking;
+    /// the decode happens on the worker thread. A renderer reaching the frame first takes the
+    /// request normally — the warm never blocks it.
+    pub(crate) fn enqueue(&self, warms: Vec<Warm>) {
+        if !self.enabled.load(Ordering::Relaxed) {
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.enqueue_on_worker_thread(warms);
+        #[cfg(target_arch = "wasm32")]
+        let _ = warms;
+    }
+
+    /// The queue and the worker thread: off the web app only.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn enqueue_on_worker_thread(&self, warms: Vec<Warm>) {
+        let mut added = 0usize;
+        {
+            let mut pending = lock(&self.state.pending);
+            let mut requested = lock(&self.state.requested);
+            for w in warms {
+                if requested.contains(&w.clip) {
+                    continue;
+                }
+                if self.state.live.load(Ordering::Relaxed) >= MAX_LIVE {
+                    // not yet warmed: leave it for a later step to retry
+                    continue;
+                }
+                requested.insert(w.clip);
+                pending.push_back(w);
+                self.state.live.fetch_add(1, Ordering::Relaxed);
+                added += 1;
+            }
+        }
+        if added == 0 {
+            return;
+        }
+        self.state.enqueued.fetch_add(added, Ordering::Relaxed);
+        let mut worker = lock(&self.worker);
+        if worker.is_none() {
+            let state = Arc::clone(&self.state);
+            match std::thread::Builder::new().name("filmcraft-export-lookahead".into()).spawn(move || {
+                crate::registry::background_thread_start();
+                Self::worker(&state);
+            }) {
+                Ok(handle) => *worker = Some(handle),
+                Err(e) => log::warn!("filmcraft export lookahead: could not spawn the worker thread: {e}"),
+            }
+        }
+        self.state.notify.notify_all();
+    }
+
+    /// Warms ever enqueued (tests and diagnostics).
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(crate) fn enqueued(&self) -> usize {
+        self.state.enqueued.load(Ordering::Relaxed)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn worker(state: &State) {
+        loop {
+            let warm = {
+                let mut pending = lock(&state.pending);
+                loop {
+                    if state.cancel.load(Ordering::Relaxed) {
+                        pending.clear();
+                        return;
+                    }
+                    if let Some(w) = pending.pop_front() {
+                        break w;
+                    }
+                    pending = state.notify.wait(pending).unwrap_or_else(|e| e.into_inner());
+                }
+            };
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                cancel::with_cancel(&state.cancel, || {
+                    let _ = warm.src.video_frame(warm.request());
+                });
+            }));
+            if result.is_err() {
+                log::warn!("filmcraft export lookahead: warm failed for clip {:?}", warm.clip);
+            }
+            state.live.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+}
+
+impl Drop for Lookahead {
+    fn drop(&mut self) {
+        self.stop();
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(worker) = lock(&self.worker).take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::reel_project;
+    use filmcraft_media::generators::GeneratorSource;
+    use filmcraft_media::{Generator, MediaSource};
+    use filmcraft_time::FrameRate;
+
+    /// Collect the clip ids of the reel's first track in track order.
+    fn reel_clips(p: &Project, seq: ItemId) -> Vec<ClipId> {
+        p.sequence(seq).unwrap().video_tracks[0].items.iter().map(|i| i.id).collect()
+    }
+
+    fn reel_items(p: &Project, seq: ItemId) -> Vec<ItemId> {
+        p.sequence(seq).unwrap().video_tracks[0].items.iter().map(|i| i.item).collect()
+    }
+
+    #[test]
+    fn warms_the_clips_starting_in_the_window() {
+        let (p, seq, m) = reel_project();
+        let r = FrameRate::FPS_24;
+        // a 2 s window starting after the first clip: it covers clips 2 and 3
+        let warms = planned_warms(&p, seq, r.tick_of(24), r.tick_of(72), 1.0, &[], &m);
+        let ids: Vec<ClipId> = warms.iter().map(|w| w.clip).collect();
+        let clips = reel_clips(&p, seq);
+        assert_eq!(ids, vec![clips[1], clips[2]], "clips 2 and 3 start in the window");
+    }
+
+    #[test]
+    fn an_empty_window_warms_nothing() {
+        let (p, seq, m) = reel_project();
+        let r = FrameRate::FPS_24;
+        let warms = planned_warms(&p, seq, r.tick_of(24), r.tick_of(24), 1.0, &[], &m);
+        assert!(warms.is_empty());
+        let warms = planned_warms(&p, seq, r.tick_of(96), r.tick_of(96), 1.0, &[], &m);
+        assert!(warms.is_empty());
+    }
+
+    #[test]
+    fn a_cut_sharing_a_running_source_is_not_warmed() {
+        let (p, seq, m) = reel_project();
+        let r = FrameRate::FPS_24;
+        let clips = reel_clips(&p, seq);
+        let items = reel_items(&p, seq);
+        let running = m.0.get(&items[0]).cloned().expect("clip 1 has a source");
+        // clip 2 shares clip 1's source (a cut inside one file): the same source must not be warmed
+        let mut shared = m.clone();
+        shared.0.insert(items[1], Arc::clone(&running));
+        let warms = planned_warms(&p, seq, r.tick_of(24), r.tick_of(96), 1.0, &[running], &shared);
+        assert!(warms.iter().all(|w| w.clip != clips[1]), "clip 2 shares the running source, so it is skipped");
+        assert!(warms.iter().any(|w| w.clip == clips[2]), "clips on other sources are warmed");
+    }
+
+    #[test]
+    fn disabled_tracks_and_clips_are_skipped() {
+        let (p, seq, m) = reel_project();
+        let r = FrameRate::FPS_24;
+        // a disabled track warms nothing
+        let mut q = Arc::unwrap_or_clone(Arc::clone(&p));
+        q.sequence_mut(seq).unwrap().video_tracks[0].enabled = false;
+        assert!(planned_warms(&q, seq, r.tick_of(24), r.tick_of(96), 1.0, &[], &m).is_empty());
+        // a disabled clip is skipped, the others are warmed
+        let mut p2 = Arc::unwrap_or_clone(Arc::clone(&p));
+        let target = reel_clips(&p2, seq)[1];
+        p2.sequence_mut(seq).unwrap().video_tracks[0].items.iter_mut().find(|i| i.id == target).unwrap().enabled = false;
+        let warms = planned_warms(&p2, seq, r.tick_of(24), r.tick_of(96), 1.0, &[], &m);
+        assert!(warms.iter().all(|w| w.clip != target));
+        assert_eq!(warms.len(), 2, "clips 3 and 4 are warmed");
+    }
+
+    #[test]
+    fn nothing_is_requested_past_the_end_of_the_export() {
+        let (p, seq, m) = reel_project();
+        let r = FrameRate::FPS_24;
+        // a fifth clip, starting at the end of the (96-frame) export: the export must never warm it
+        let mut p5 = Arc::unwrap_or_clone(Arc::clone(&p));
+        let g = GeneratorSource::new(Generator::BlackVideo, 320, 180, r, r.tick_of(24));
+        let info = g.info().clone();
+        let item = p5.add_item(
+            &info.name.clone(),
+            filmcraft_project::Label::Iris,
+            filmcraft_project::ItemKind::Media(Box::new(filmcraft_project::MediaClip {
+                media: filmcraft_project::MediaRef::Generator(g.generator.clone()),
+                info,
+                interpret: Default::default(),
+                mark_in: None,
+                mark_out: None,
+                markers: vec![],
+                offline: false,
+                proxy: None,
+                identity: None,
+            })),
+            None,
+        );
+        let v =
+            p5.make_track_item(item, filmcraft_project::TrackKind::Video, r.tick_of(96), filmcraft_time::TimeRange::new(Tick::ZERO, r.tick_of(24)), r).unwrap();
+        p5.sequence_mut(seq).unwrap().video_tracks[0].items.push(v);
+        let mut m5 = m.clone();
+        m5.0.insert(item, Arc::new(g));
+        let last = r.tick_of(95);
+        // the window capped at the end of the export: the fifth clip is never warmed
+        let (start, end) = window_for(r.tick_of(60), last);
+        assert!(end <= r.tick_of(96), "the window never runs past the end of the export");
+        assert!(end > start, "the window is not empty in the middle of the export");
+        let warms = planned_warms(&p5, seq, start, end, 1.0, &[], &m5);
+        let clips = reel_clips(&p5, seq);
+        assert!(warms.iter().all(|w| w.clip != clips[4]), "the clip past the end is never warmed");
+        assert!(warms.iter().any(|w| w.clip == clips[3]), "the clip in the window is warmed");
+        // a window starting at the end covers nothing
+        let (start, end) = window_for(r.tick_of(96), last);
+        assert!(end <= start, "the window is empty at the end of the export");
+        assert!(planned_warms(&p5, seq, start, end, 1.0, &[], &m5).is_empty());
+    }
+
+    #[test]
+    fn the_window_runs_ahead_of_the_cursor_by_the_window_ticks() {
+        let r = FrameRate::FPS_24;
+        let first_unrendered = r.tick_of(10);
+        let last = r.tick_of(95);
+        let (start, end) = window_for(first_unrendered, last);
+        assert_eq!(start, first_unrendered);
+        assert_eq!(end, first_unrendered + Tick(WINDOW_TICKS));
+    }
+
+    #[test]
+    fn the_env_var_turns_the_lookahead_off() {
+        assert!(parse_enabled(None), "default is on");
+        assert!(parse_enabled(Some("1")));
+        assert!(parse_enabled(Some("true")));
+        assert!(!parse_enabled(Some("0")));
+        assert!(!parse_enabled(Some(" 0 ")));
+    }
+
+    #[test]
+    fn warms_are_queued_at_most_two_at_a_time() {
+        let la = Lookahead::new(true);
+        let src: SharedSource =
+            Arc::new(GeneratorSource::new(Generator::ColorMatte { color: [0.5, 0.5, 0.5, 1.0] }, 16, 16, FrameRate::FPS_24, Tick(TICKS_PER_SECOND)));
+        let warm = |id: u64| Warm { clip: ClipId(id), src: Arc::clone(&src), time: Tick::ZERO, scale: 1.0 };
+        la.enqueue(vec![warm(1), warm(2), warm(3), warm(4)]);
+        assert_eq!(la.enqueued(), 2, "at most two warms are live at once");
+    }
+
+    #[test]
+    fn a_clip_is_warmed_once_per_export() {
+        let la = Lookahead::new(true);
+        let src: SharedSource =
+            Arc::new(GeneratorSource::new(Generator::ColorMatte { color: [0.5, 0.5, 0.5, 1.0] }, 16, 16, FrameRate::FPS_24, Tick(TICKS_PER_SECOND)));
+        la.enqueue(vec![Warm { clip: ClipId(7), src: Arc::clone(&src), time: Tick::ZERO, scale: 1.0 }]);
+        la.enqueue(vec![Warm { clip: ClipId(7), src: Arc::clone(&src), time: Tick::ZERO, scale: 1.0 }]);
+        assert_eq!(la.enqueued(), 1, "the clip is queued once");
+    }
+
+    #[test]
+    fn the_off_knob_queues_nothing() {
+        let la = Lookahead::new(false);
+        let src: SharedSource =
+            Arc::new(GeneratorSource::new(Generator::ColorMatte { color: [0.5, 0.5, 0.5, 1.0] }, 16, 16, FrameRate::FPS_24, Tick(TICKS_PER_SECOND)));
+        la.enqueue(vec![Warm { clip: ClipId(1), src, time: Tick::ZERO, scale: 1.0 }]);
+        assert_eq!(la.enqueued(), 0, "the disabled lookahead queues nothing");
+    }
+
+    #[test]
+    fn the_warm_asks_for_exactly_what_the_planner_asks_for() {
+        let (p, seq, m) = reel_project();
+        let r = FrameRate::FPS_24;
+        let start = r.tick_of(48);
+        let warms = planned_warms(&p, seq, start, r.tick_of(96), 1.0, &[], &m);
+        assert!(!warms.is_empty());
+        let seq_ref = p.sequence(seq).unwrap();
+        let clip = seq_ref.video_tracks[0].items.iter().find(|i| i.id == warms[0].clip).unwrap();
+        let src = m.0.get(&clip.item).cloned().unwrap();
+        let expected_time = video_source_time(clip, clip.start, src.info().frame_rate());
+        let size = source_size(&p, clip.item).unwrap();
+        let motion = motion_matrix(seq_ref, clip, size, source_par(&p, clip.item), clip.effect_time_at(clip.start));
+        let lin = ((motion.a * motion.a + motion.b * motion.b).sqrt()).max((motion.c * motion.c + motion.d * motion.d).sqrt());
+        let expected_scale = (lin * 1.0_f64).clamp(1.0 / 64.0, 1.0) as f32;
+        assert_eq!(warms[0].time, expected_time);
+        assert!((warms[0].scale - expected_scale).abs() <= f32::EPSILON);
+    }
+}
