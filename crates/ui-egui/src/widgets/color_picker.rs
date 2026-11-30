@@ -76,13 +76,14 @@ fn bytes(color: PickedColor) -> [u8; 3] {
 
 /// Shows the editor over `value`, which takes its edits, in `layout` (`ColorPanelSource::layout` of the app's source,
 /// so no Choose Color button shows when no panel is offered). `panel` lends a system panel slot to the picker; a
-/// hosted dialog passes `None`, keeps the output's Choose press and edits as its next `ColorEditorEvent`, and the
-/// panel reaches it through `poll_hosted`.
+/// hosted dialog passes `None`: the app holds the panel, offered where the layout is `SystemPanel`, and the dialog
+/// keeps the output's Choose press and edits as its next `ColorEditorEvent`, and the panel reaches it through
+/// `poll_hosted`.
 pub fn show(ui: &mut egui::Ui, prefix: &str, value: &mut PickedColor, panel: Option<&mut SystemPanel>, layout: ColorPickerLayout) -> ColorPickerOutput {
     let picker = ColorPicker::new(tl!("Color"), Bind::bound(value)).layout(layout).automation_key(prefix);
     match panel {
         Some(panel) => picker.system_panel(panel).show(ui),
-        None => picker.show(ui),
+        None => picker.hosted_panel(layout == ColorPickerLayout::SystemPanel).show(ui),
     }
 }
 
