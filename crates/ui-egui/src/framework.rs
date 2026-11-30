@@ -478,4 +478,3 @@ pub fn field_focused(ctx: &Context, except: Option<Id>) -> bool {
 pub fn app_style(ui: &mut Ui) {
     ui.set_style(ui.ctx().global_style());
 }
-

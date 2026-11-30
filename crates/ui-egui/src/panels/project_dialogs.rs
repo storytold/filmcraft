@@ -154,9 +154,8 @@ fn preset_entries(app: &FilmcraftApp) -> Vec<ListManagerEntry> {
                 Some(p) => format!("{}. {}", i + 1, p.name),
                 None => tlf!("{n}. (empty)", n = i + 1),
             };
-            let entry = ListManagerEntry::new((i + 1).to_string(), label)
-                .edit_name(preset.map_or("", |p| p.name.as_str()))
-                .key_tail(format!("preset.{}", i + 1));
+            let entry =
+                ListManagerEntry::new((i + 1).to_string(), label).edit_name(preset.map_or("", |p| p.name.as_str())).key_tail(format!("preset.{}", i + 1));
             entry.kind(if preset.is_some() { FILLED } else { EMPTY })
         })
         .collect()
