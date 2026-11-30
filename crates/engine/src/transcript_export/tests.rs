@@ -117,3 +117,15 @@ fn text_only_export_has_no_times_or_speakers() {
     let text = String::from_utf8(std::fs::read(&path).unwrap()[3..].to_vec()).unwrap();
     assert_eq!(text.matches("\r\n[").count(), 2, "{text}");
 }
+
+#[test]
+fn a_speaker_name_with_line_breaks_stays_on_one_line() {
+    let s = Script {
+        title: String::new(),
+        paragraphs: vec![Paragraph { start: Tick::ZERO, speaker: Some("Ann\r\nLee\n".into()), text: "Hi.".into() }],
+        timecodes: false,
+        speakers: true,
+    };
+    assert_eq!(s.prefix(&s.paragraphs[0]), "Ann Lee: ");
+    assert_eq!(String::from_utf8(txt(&s)).unwrap(), "\u{FEFF}Ann Lee: Hi.\r\n");
+}

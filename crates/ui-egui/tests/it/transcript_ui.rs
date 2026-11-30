@@ -179,3 +179,16 @@ fn transcribe_is_disabled_without_speech_to_text() {
     d.frames(3);
     assert_eq!(d.harness.state().session.history.undo.len(), undo, "nothing ran");
 }
+
+/// An agent's `engine.execute` without a `path` gets the engine's error; the menu opens the dialog.
+#[test]
+fn transcript_export_without_a_path_errors_for_agents_and_opens_the_dialog_from_the_menu() {
+    let mut d = Driver::demo();
+    show_transcript_with_words(&mut d);
+    let v = d.call("engine.execute", json!({"command": "transcript.export", "params": {}}));
+    assert_eq!(v["ok"], json!(false), "{v}");
+    assert!(d.ids("transcriptExport.ok").is_empty(), "no dialog for an agent call");
+    d.ok("ui.menu.invoke", json!({"id": "transcript.export", "params": {}}));
+    d.frames(2);
+    assert!(d.ids("transcriptExport.ok").iter().any(|id| id == "transcriptExport.ok"), "the menu opens the dialog");
+}
