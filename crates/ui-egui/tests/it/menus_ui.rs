@@ -432,6 +432,12 @@ fn the_menus_follow_the_mode_tabs_and_the_title_sits_between_them_and_the_end() 
     let name = d.app().session.project.name.clone();
     let shown = if d.app().session.is_dirty() { format!("{name} - Edited") } else { name };
     use egui_kittest::kittest::{NodeT as _, Queryable as _};
-    let title = d.harness.query_by_label(&shown).unwrap_or_else(|| panic!("the title {shown} shows")).rect();
+    // The bar itself is named with the title too; the title's text is the narrower node.
+    let title = d
+        .harness
+        .query_all_by_label(&shown)
+        .map(|node| node.rect())
+        .min_by(|a, b| a.width().total_cmp(&b.width()))
+        .unwrap_or_else(|| panic!("the title {shown} shows apart from the bar"));
     assert!(title.left() >= help.right() && title.right() <= discord.left(), "the title {title:?} lies between Help {help:?} and Discord {discord:?}");
 }

@@ -12,6 +12,7 @@ use craft::theme::{AppDefaults, AppSizes, ComponentSet, ContrastChoice, Mode, Mo
 use craft::theme_store::{Accepted, SelectionChange, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
 use craft::ui::fonts::{EmbeddedFace, Family, FontRef, I18nScripts, SEMIBOLD, UiFonts};
 use craft::ui::runtime::env::{RootEnv, SystemState};
+use craft::ui::tabs::DocumentTabLook;
 use filmcraft_engine::settings::{AppearancePrefs, DEFAULT_HIGHLIGHT};
 use serde::Deserialize as _;
 
@@ -69,7 +70,8 @@ fn defaults() -> AppDefaults {
 /// saved highlight colour (`appearance.highlightColor`): the chosen fields over FilmCraft's
 /// defaults, the theme of the mode shown (a `System` mode with no answer from the OS shows light,
 /// as `RootEnv::resolved_for` resolves it), the highlight as the accent ([`accent`]), the app's
-/// sizes, and held shortcut keys that repeat.
+/// sizes, held shortcut keys that repeat, and FilmCraft's document tabs (the Timeline's sequence
+/// tabs): labels on the panel surface, the shown one underlined, as production drew them.
 pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> RootEnv {
     let defaults = defaults();
     let chosen = selection.suite.with_defaults(&defaults);
@@ -85,6 +87,7 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.text_size = chosen.text_size;
     env.sizes = Arc::clone(&SIZES);
     env.shortcuts_repeat = true;
+    env.values.set(DocumentTabLook::Underline);
     env
 }
 
