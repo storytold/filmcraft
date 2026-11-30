@@ -579,7 +579,7 @@ pub(crate) fn item_layer_ex(
         && !item.effect("opacity").is_some_and(|e| e.enabled && !e.masks.is_empty());
     let mut fetched = None;
     if allow_region && plain_media {
-        let (src, frame, n) = media_frame(item, t, sources, want, src_size)?;
+        let (src, frame, n) = media_frame(item, t, sources, want, src_size, seq.settings.frame_rate)?;
         let (lw, lh) = frame.decimated_size(n);
         let px_scale = lw as f32 / src_size.0.max(1) as f32;
         let m =
@@ -660,11 +660,18 @@ fn plain_layer(frame: &Arc<VideoFrame>, n: usize, opacity: f32, blend: Blend) ->
 
 /// The source frame of a media clip at timeline `t` (at `want` of its size), and the decimation to
 /// convert it with.
-fn media_frame(item: &TrackItem, t: Tick, sources: &dyn SourceProvider, want: f32, src_size: (u32, u32)) -> Option<(SharedSource, Arc<VideoFrame>, usize)> {
+fn media_frame(
+    item: &TrackItem,
+    t: Tick,
+    sources: &dyn SourceProvider,
+    want: f32,
+    src_size: (u32, u32),
+    seq_rate: filmcraft_time::FrameRate,
+) -> Option<(SharedSource, Arc<VideoFrame>, usize)> {
     let src = sources.source(item.item)?;
     let rate = src.info().frame_rate();
     let request = FrameRequest { time: video_source_time(item, t, rate), scale: want };
-    let frame = filmcraft_media::cancel::with_previous_shown(previous_shown_media(item, t, rate), || src.video_frame(request)).ok()?;
+    let frame = filmcraft_media::cancel::with_previous_shown(previous_shown_media(item, t, &src, seq_rate), || src.video_frame(request)).ok()?;
     let n = decimation(frame.width as f32, src_size.0 as f32 * want);
     Some((src, frame, n))
 }
@@ -677,10 +684,18 @@ fn media_frame(item: &TrackItem, t: Tick, sources: &dyn SourceProvider, want: f3
 /// The media time of the picture playback shows of `item` right before the one at timeline `t`
 /// ([`filmcraft_media::cancel::with_previous_shown`]): `None` unless this thread renders the
 /// playback frame at `t` ([`filmcraft_media::cancel::with_playback_previous`]) and the previous
-/// one lies before it.
-pub(crate) fn previous_shown_media(item: &TrackItem, t: Tick, media_rate: filmcraft_time::FrameRate) -> Option<Tick> {
+/// one lies before it. When the previous frame blends two source pictures (Frame Blending /
+/// Optical Flow), the later of the two: the decoder must not keep it back while it decodes on
+/// towards `t`, as that frame's request for it may come after.
+pub(crate) fn previous_shown_media(item: &TrackItem, t: Tick, src: &SharedSource, seq_rate: filmcraft_time::FrameRate) -> Option<Tick> {
     let (now, prev) = filmcraft_media::cancel::playback_previous()?;
-    (now == t && prev < t).then(|| video_source_time(item, prev, media_rate))
+    if now != t || prev >= t {
+        return None;
+    }
+    Some(match media_interpolation(item, prev, src, seq_rate) {
+        Some((next, _)) => next,
+        None => video_source_time(item, prev, src.info().frame_rate()),
+    })
 }
 
 /// Run `f`, which renders the nested sequence of `item` at its time for timeline `t`, with the
@@ -744,7 +759,7 @@ pub(crate) fn base_layer(
     let pi = project.item(item.item)?;
     Some(match &pi.kind {
         ItemKind::Media(_) | ItemKind::Subclip { .. } => {
-            let (src, frame, n) = media_frame(item, t, sources, want, src_size)?;
+            let (src, frame, n) = media_frame(item, t, sources, want, src_size, seq.settings.frame_rate)?;
             media_image(project, seq, item, t, MediaFrame { src: &src, frame: &frame, n }, want)
         }
         ItemKind::Sequence(nested) => {

@@ -584,7 +584,7 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
         let want = (lin * opts.scale as f64).clamp(1.0 / 64.0, 1.0) as f32;
         let rate = src.info().frame_rate();
         let time = crate::video_source_time(item, t, rate);
-        let previous = crate::previous_shown_media(item, t, rate);
+        let previous = crate::previous_shown_media(item, t, &src, seq.settings.frame_rate);
         // The GPU turns the frame as decoded, the container's display rotation folded into the
         // layer's matrix or its effect stage: turning a 4K frame on the CPU is too slow to play (#3467).
         let Ok((frame, turns)) = filmcraft_media::cancel::with_previous_shown(previous, || src.video_frame_unturned(FrameRequest { time, scale: want })) else {
