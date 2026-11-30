@@ -566,6 +566,9 @@ pub struct UiState {
     /// first the next time.
     #[serde(default)]
     pub caption_export_format: Option<String>,
+    /// File ▸ Export ▸ Transcript…: the format and options chosen last, offered the next time.
+    #[serde(default)]
+    pub transcript_export: TranscriptExportChoice,
     /// Sequence Settings dialog draft.
     #[serde(default)]
     pub sequence_settings: SequenceSettingsDraft,
@@ -1060,6 +1063,7 @@ impl Default for UiState {
             add_tracks: AddTracksDraft::default(),
             delete_tracks: DeleteTracksDraft::default(),
             caption_export_format: None,
+            transcript_export: TranscriptExportChoice::default(),
             sequence_settings: SequenceSettingsDraft::default(),
             transition_duration: TransitionDurationDraft::default(),
             gfx_edit: None,
@@ -1089,5 +1093,22 @@ impl Default for UiState {
             cinema_was_fullscreen: false,
             cinema_prev_focus: None,
         }
+    }
+}
+
+/// The transcript export dialog's last choices (`transcript.export`'s `format`, `timecodes` and
+/// `speakers`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TranscriptExportChoice {
+    /// The format's extension (`txt`, `docx`, `hwpx`); none offers Word.
+    pub format: Option<String>,
+    pub timecodes: bool,
+    pub speakers: bool,
+}
+
+impl Default for TranscriptExportChoice {
+    fn default() -> Self {
+        Self { format: None, timecodes: false, speakers: true }
     }
 }

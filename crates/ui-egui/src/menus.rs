@@ -218,6 +218,17 @@ pub fn invoke(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: Val
 
 pub(crate) fn menu_items_with_focus(app: &FilmcraftApp, ctx: &egui::Context) -> Vec<MenuItem> {
     let mut items = menu_items(app);
+    if transcript_tab_has_focus(app, ctx) {
+        let copy = crate::panels::text::has_transcript_selection(app);
+        let words = app.transcript_cache.word_count() > 0;
+        for item in &mut items {
+            match item.id.as_str() {
+                "edit.copy" if copy => item.enabled = true,
+                "edit.selectAll" if words => item.enabled = true,
+                _ => {}
+            }
+        }
+    }
     if text_field_window(ctx).is_some() {
         for item in items.iter_mut().filter(|item| edits_text(&item.id)) {
             item.enabled = true;
@@ -244,11 +255,38 @@ fn export_preview_command<'a>(app: &FilmcraftApp, id: &'a str, params: &Value) -
     }
 }
 
+/// The Text panel's Transcript tab has focus and no text field is being edited.
+fn transcript_tab_has_focus(app: &FilmcraftApp, ctx: &egui::Context) -> bool {
+    app.ui.focused == PanelKind::Text && app.ui.text_tab == "Transcript" && !ctx.text_edit_focused()
+}
+
+/// Edit ▸ Select All and Copy act on the transcript words when the Text panel's Transcript tab has
+/// focus and no text field is being edited. True when the command was handled here.
+fn transcript_edit_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str) -> bool {
+    if !transcript_tab_has_focus(app, ctx) {
+        return false;
+    }
+    if id == "edit.selectAll" && crate::panels::text::select_all_transcript(app) {
+        crate::panels::text::clear_transcript_label_selection(ctx);
+        return true;
+    }
+    if id == "edit.copy"
+        && let Some(text) = crate::panels::text::selected_transcript_text(app)
+    {
+        ctx.copy_text(text);
+        return true;
+    }
+    false
+}
+
 /// Execute a UI or engine command by id.
 pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut params: Value) -> Result<Value, String> {
     app.ui.script.sync_project(&app.session.project_instance);
     if let Some(command) = export_preview_command(app, id, &params) {
         return crate::panels::export_mode::preview_command(app, command, &params);
+    }
+    if transcript_edit_command(app, ctx, id) {
+        return Ok(Value::Null);
     }
     // Select All / Deselect All act on the Project panel's items when it has focus (#168), only
     // what the shown bin lists (#456). Here and not in the key handling: on macOS the native menu
@@ -652,6 +690,12 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
         "captions.export" if menu && params.get("path").is_none() => {
             filmcraft_engine::find_command(id).map_or(Ok(()), |c| (c.enabled)(&app.session))?;
             return crate::panels::caption_export::open(app, ctx, &params);
+        }
+        // File ▸ Export ▸ Transcript… (and the Transcript tab's Export transcript…) opens the transcript
+        // export settings; with a path it exports directly.
+        "transcript.export" if menu && params.get("path").is_none() => {
+            filmcraft_engine::find_command(id).map_or(Ok(()), |c| (c.enabled)(&app.session))?;
+            return crate::panels::transcript_export::open(app, ctx, &params);
         }
         // File ▸ Export ▸ Media… opens the Export mode, like ⌘M (#382); with a path it exports directly.
         "file.exportMedia" if menu && params.get("path").is_none() => {
