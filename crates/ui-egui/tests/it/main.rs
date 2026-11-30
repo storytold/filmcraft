@@ -40,6 +40,7 @@ mod marker_edit_ui;
 mod mask_roundness_ui;
 mod masks_ui;
 mod media_ui;
+mod menu_layout_ui;
 mod menus_ui;
 mod meters_ui;
 mod mixer_ui;

@@ -156,7 +156,7 @@ pub fn history_panel_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui) -> bool {
     let mut close = false;
     for (id, label, command) in [("deleteRedoable", tl!("Delete Redoable Actions"), "history.deleteRedoable"), ("clear", tl!("Clear History"), "history.clear")]
     {
-        let r = ui.add_enabled(app.session.is_enabled(command), egui::Button::new(label));
+        let r = crate::menus::menu_row(ui, label, None, app.session.is_enabled(command));
         app.auto.add_response(&format!("panel.menu.History.{id}"), &r, label);
         if r.clicked() {
             if let Err(e) = crate::menus::invoke(app, &ctx, command, serde_json::json!({})) {
@@ -243,7 +243,7 @@ pub(crate) fn marker_owned_menu(
     let menu = ui.menu_button(label, |ui| {
         for color in filmcraft_project::Label::ALL {
             let name = crate::i18n::t(color.name());
-            let r = ui.selectable_label(marker.custom_color.is_none() && color == marker.color, name);
+            let r = crate::menus::menu_row_selectable(ui, name, None, marker.custom_color.is_none() && color == marker.color, true);
             app.auto.add_response(&format!("{prefix}.color.{}", color.name()), &r, name);
             if r.clicked() {
                 if let Err(error) = app.session.execute("markers.edit", params(color.name())) {
@@ -263,7 +263,13 @@ pub(crate) fn marker_owned_menu(
                         let (rect, swatch) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::click());
                         ui.painter().rect_filled(rect, 2.0, Color32::from_rgb(r, g, b));
                         ui.painter().rect_stroke(rect, 2.0, egui::Stroke::new(1.0, ui.visuals().text_color()), egui::StrokeKind::Inside);
-                        swatch.union(ui.selectable_label(marker.custom_color == Some(*color), super::custom_colors::name(app, *color)))
+                        swatch.union(crate::menus::menu_row_selectable(
+                            ui,
+                            super::custom_colors::name(app, *color),
+                            None,
+                            marker.custom_color == Some(*color),
+                            true,
+                        ))
                     })
                     .inner;
                 app.auto.add_response(&format!("{prefix}.custom.{hex}"), &response, &hex);
@@ -275,7 +281,7 @@ pub(crate) fn marker_owned_menu(
                 }
             }
         });
-        let response = ui.button(tl!("Custom Color…"));
+        let response = crate::menus::menu_row(ui, tl!("Custom Color…"), None, true);
         app.auto.add_response(&format!("{prefix}.customColor"), &response, tl!("Custom Color"));
         if response.clicked() {
             super::marker_properties::open_owned(app, marker, owner);
@@ -288,13 +294,13 @@ pub(crate) fn marker_owned_menu(
         }
     });
     app.auto.add_response(&format!("{prefix}.label"), &menu.response, label);
-    let response = ui.button(tl!("Edit Marker…"));
+    let response = crate::menus::menu_row(ui, tl!("Edit Marker…"), None, true);
     app.auto.add_response(&format!("{prefix}.properties"), &response, tl!("Edit Marker"));
     if response.clicked() {
         super::marker_properties::open_owned(app, marker, owner);
         ui.close();
     }
-    let response = ui.button(tl!("Delete Marker"));
+    let response = crate::menus::menu_row(ui, tl!("Delete Marker"), None, true);
     app.auto.add_response(&format!("{prefix}.delete"), &response, tl!("Delete Marker"));
     if response.clicked() {
         let mut p = owner.params();

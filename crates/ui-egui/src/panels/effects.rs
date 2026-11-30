@@ -281,7 +281,7 @@ fn folder_row(app: &mut FilmcraftApp, ui: &mut egui::Ui, key: &str, depth: usize
 fn transition_menu(app: &mut FilmcraftApp, resp: &egui::Response) -> bool {
     let mut chosen = false;
     resp.context_menu(|ui| {
-        let b = ui.button(tl!("Set as Default Transition"));
+        let b = crate::menus::menu_row(ui, tl!("Set as Default Transition"), None, true);
         app.auto.add("effects.itemMenu.setDefaultTransition", b.rect, "Set as Default Transition");
         if b.clicked() {
             chosen = true;
@@ -296,7 +296,7 @@ fn transition_menu(app: &mut FilmcraftApp, resp: &egui::Response) -> bool {
 fn apply_menu(app: &mut FilmcraftApp, resp: &egui::Response) -> bool {
     let mut chosen = false;
     resp.context_menu(|ui| {
-        let b = ui.button(tl!("Apply to Selected Clips"));
+        let b = crate::menus::menu_row(ui, tl!("Apply to Selected Clips"), None, true);
         app.auto.add("effects.presetMenu.apply", b.rect, "Apply to Selected Clips");
         if b.clicked() {
             chosen = true;

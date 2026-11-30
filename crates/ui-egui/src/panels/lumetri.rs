@@ -299,7 +299,7 @@ fn open_section(
 /// True when the menu should close.
 pub fn panel_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui) -> bool {
     let shown = selected(app).filter(|(_, it)| it.effects.iter().any(|e| e.enabled && e.effect == "lumetri")).map(|(c, _)| c);
-    let r = ui.add_enabled(shown.is_some(), egui::Button::new(tl!("Export .cube…")));
+    let r = crate::menus::menu_row(ui, tl!("Export .cube…"), None, shown.is_some());
     app.auto.add_response("panel.menu.LumetriColor.exportCube", &r, "Export .cube…");
     if let (true, Some(clip)) = (r.clicked(), shown) {
         if let Err(e) = crate::menus::invoke(app, ui.ctx(), "lumetri.exportCube", json!({"clip": clip.0})) {
@@ -365,14 +365,14 @@ pub(crate) fn lut_menu(
     let mut pick = None;
     let r = crate::legacy_dropdown::Dropdown::from_id_salt(salt).selected_text(shown).truncate().width(width).show_ui(ui, |ui| {
         for (r, name) in &entries {
-            let b = ui.selectable_label(r == cur, name);
+            let b = crate::menus::menu_row_selectable(ui, name, None, r == cur, true);
             app.auto.add(&format!("{auto_id}.lut.{}", if r.is_empty() { "none" } else { r }), b.rect, name);
             if b.clicked() && r != cur {
                 pick = Some(LutPick::Lut(r.clone()));
             }
         }
         ui.separator();
-        let b = ui.selectable_label(false, tl!("Browse…"));
+        let b = crate::menus::menu_row_selectable(ui, tl!("Browse…"), None, false, true);
         app.auto.add(&format!("{auto_id}.browse"), b.rect, tl!("Browse…"));
         if b.clicked() {
             pick = Some(LutPick::Browse);

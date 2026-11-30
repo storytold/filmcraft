@@ -350,17 +350,17 @@ fn node(
     resp.context_menu(|ui| {
         let fav = app.session.prefs.media_browser.favorites.iter().any(|f| f == path);
         let label = if fav { tl!("Remove from Favorites") } else { tl!("Add to Favorites") };
-        let b = ui.button(label);
+        let b = crate::menus::menu_row(ui, label, None, true);
         app.auto.add("mediaBrowser.treeMenu.favorite", b.rect, label);
         if b.clicked() {
             exec(app, ctx, "mediaBrowser.favorite", json!({"path": path, "remove": fav}));
             ui.close();
         }
-        if ui.button(tl!("Import")).clicked() {
+        if crate::menus::menu_row(ui, tl!("Import"), None, true).clicked() {
             exec(app, ctx, "mediaBrowser.import", json!({"paths": [path]}));
             ui.close();
         }
-        if section == "recent" && ui.button(tl!("Clear Recent Directories")).clicked() {
+        if section == "recent" && crate::menus::menu_row(ui, tl!("Clear Recent Directories"), None, true).clicked() {
             exec(app, ctx, "mediaBrowser.clearRecent", json!({}));
             ui.close();
         }
@@ -420,14 +420,14 @@ fn entry_interactions(app: &mut FilmcraftApp, ui: &egui::Ui, resp: &egui::Respon
     }
     resp.context_menu(|ui| {
         let paths: Vec<String> = if app.session.browser.selection.contains(&e.path) { app.session.browser.selection.clone() } else { vec![e.path.clone()] };
-        let b = ui.button(tl!("Import"));
+        let b = crate::menus::menu_row(ui, tl!("Import"), None, true);
         app.auto.add("mediaBrowser.entryMenu.import", b.rect, "Import");
         if b.clicked() {
             exec(app, &ctx, "mediaBrowser.import", json!({"paths": paths, "imageSequence": false}));
             ui.close();
         }
         if !e.is_dir {
-            let b = ui.button(tl!("Open In Source Monitor"));
+            let b = crate::menus::menu_row(ui, tl!("Open In Source Monitor"), None, true);
             app.auto.add("mediaBrowser.entryMenu.openInSource", b.rect, "Open In Source Monitor");
             if b.clicked() {
                 exec(app, &ctx, "mediaBrowser.openInSource", json!({"path": e.path}));
@@ -435,7 +435,7 @@ fn entry_interactions(app: &mut FilmcraftApp, ui: &egui::Ui, resp: &egui::Respon
             }
         }
         if e.numbered {
-            let b = ui.button(tl!("Import as Image Sequence"));
+            let b = crate::menus::menu_row(ui, tl!("Import as Image Sequence"), None, true);
             app.auto.add("mediaBrowser.entryMenu.importSequence", b.rect, "Import as Image Sequence");
             if b.clicked() {
                 exec(app, &ctx, "mediaBrowser.import", json!({"paths": [e.path], "imageSequence": true}));
@@ -444,12 +444,12 @@ fn entry_interactions(app: &mut FilmcraftApp, ui: &egui::Ui, resp: &egui::Respon
         }
         if e.is_dir {
             let fav = app.session.prefs.media_browser.favorites.contains(&e.path);
-            if ui.button(if fav { tl!("Remove from Favorites") } else { tl!("Add to Favorites") }).clicked() {
+            if crate::menus::menu_row(ui, if fav { tl!("Remove from Favorites") } else { tl!("Add to Favorites") }, None, true).clicked() {
                 exec(app, &ctx, "mediaBrowser.favorite", json!({"path": e.path, "remove": fav}));
                 ui.close();
             }
         }
-        if ui.button(tl!("Reveal in Finder")).clicked() {
+        if crate::menus::menu_row(ui, tl!("Reveal in Finder"), None, true).clicked() {
             let _ = crate::panels::menu_dialogs::open_path(app, &ctx, &e.path, true);
             ui.close();
         }
@@ -592,7 +592,7 @@ fn list(app: &mut FilmcraftApp, ui: &mut egui::Ui, r: Rect, entries: &[Entry], c
             let resp = ui.interact(cr.intersect(header), egui::Id::unique(("mb-col", c)), Sense::click());
             app.auto.add(&format!("mediaBrowser.header.{c}"), cr.intersect(header), c);
             resp.context_menu(|ui| {
-                if ui.button(tl!("Edit Columns…")).clicked() {
+                if crate::menus::menu_row(ui, tl!("Edit Columns…"), None, true).clicked() {
                     app.ui.media_browser.edit_columns = Some(columns.to_vec());
                     ui.close();
                 }
@@ -780,11 +780,11 @@ pub fn panel_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui) -> bool {
     let has_sel = !app.session.browser.selection.is_empty();
     let mut close = false;
     let item = |app: &mut FilmcraftApp, ui: &mut egui::Ui, id: &str, label: &str, enabled: bool, checked: Option<bool>, shortcut: &str| -> bool {
-        let b = match checked {
-            Some(c) => egui::Button::selectable(c, label),
-            None => egui::Button::new(label),
+        let shortcut = Some(shortcut).filter(|k| !k.is_empty());
+        let r = match checked {
+            Some(c) => crate::menus::menu_row_selectable(ui, label, shortcut, c, enabled),
+            None => crate::menus::menu_row(ui, label, shortcut, enabled),
         };
-        let r = ui.add_enabled(enabled, b.shortcut_text(shortcut));
         app.auto.add(&format!("mediaBrowser.menu.{id}"), r.rect, label);
         r.clicked()
     };

@@ -1435,22 +1435,61 @@ fn menu_level(
     auto: &mut crate::automation::Registry,
     labels: &filmcraft_engine::settings::LabelPrefs,
 ) {
+    enum Row<'a> {
+        /// A deeper path segment, opened as a submenu.
+        Sub(&'a str),
+        /// The command at this depth, run on click.
+        Entry(&'a MenuItem),
+    }
     let mut subs: Vec<&str> = Vec::new();
+    let mut rows: Vec<Row<'_>> = Vec::new();
     for it in items {
         if let Some(sub) = it.path.get(depth).map(String::as_str) {
             if subs.contains(&sub) {
                 continue;
             }
             subs.push(sub);
-            let inner: Vec<&MenuItem> = items.iter().copied().filter(|x| x.path.get(depth).map(String::as_str) == Some(sub)).collect();
-            let language = ui.ctx().data(|d| d.get_temp::<crate::i18n::Language>(egui::Id::unique("interface-language"))).unwrap_or_default();
-            ui.menu_button(language.tr(sub), |ui| {
-                ui.set_min_width(220.0);
-                menu_level(ui, &inner, depth + 1, clicked, auto, labels);
-            });
-        } else if menu_entry(ui, it, auto, labels) {
-            *clicked = Some(it.id.clone());
-            ui.close();
+            rows.push(Row::Sub(sub));
+        } else {
+            rows.push(Row::Entry(it));
+        }
+    }
+    // The level is measured before it is drawn: every row then fills that width, which is what
+    // puts the label on the left edge and the shortcut on the right one, as a native menu does.
+    // Without it each row is only as wide as its own text and the shortcuts wander down the middle.
+    let language = ui.ctx().data(|d| d.get_temp::<crate::i18n::Language>(egui::Id::unique("interface-language"))).unwrap_or_default();
+    let mut width = ROW_MIN_WIDTH;
+    for row in &rows {
+        let need = match row {
+            Row::Sub(sub) => text_width(ui, language.tr(sub)) + ROW_ARROW + 2.0 * ROW_PAD,
+            Row::Entry(it) => {
+                let mut need = text_width(ui, &menu_label(it, labels)) + 2.0 * ROW_PAD;
+                if let Some(s) = &it.shortcut {
+                    need += ROW_GAP + text_width(ui, &shortcut_text(s));
+                }
+                need
+            }
+        };
+        width = width.max(need.ceil());
+    }
+    ui.set_min_width(width);
+    let row_height = ui.spacing().interact_size.y;
+    for row in rows {
+        match row {
+            Row::Sub(sub) => {
+                let inner: Vec<&MenuItem> = items.iter().copied().filter(|x| x.path.get(depth).map(String::as_str) == Some(sub)).collect();
+                let button = egui::Button::new(language.tr(sub)).min_size(egui::vec2(width, row_height));
+                let arrow = egui::containers::menu::SubMenuButton::arrow_atom(None);
+                egui::containers::menu::SubMenuButton::from_button(button.right_text(arrow)).ui(ui, |ui| {
+                    menu_level(ui, &inner, depth + 1, clicked, auto, labels);
+                });
+            }
+            Row::Entry(it) => {
+                if menu_entry(ui, it, auto, labels, egui::vec2(width, row_height)) {
+                    *clicked = Some(it.id.clone());
+                    ui.close();
+                }
+            }
         }
     }
 }
@@ -1472,6 +1511,68 @@ pub fn label_color(labels: &filmcraft_engine::settings::LabelPrefs, l: filmcraft
 /// row's left edge. The two agree at the default font and size; one constant keeps every gutter
 /// (menu bar, right-click menus) the same width.
 const GUTTER: &str = "      ";
+
+/// Padding a menu row keeps on each side, and the room left of a shortcut. The level's width is the
+/// widest row plus these, so a shortcut ends where the row ends.
+const ROW_PAD: f32 = 12.0;
+const ROW_GAP: f32 = 28.0;
+/// The room a submenu's disclosure arrow needs on the right of its row.
+const ROW_ARROW: f32 = 16.0;
+/// The least a menu level is wide, so a menu of short labels does not become a sliver.
+const ROW_MIN_WIDTH: f32 = 220.0;
+
+/// The width of `text` in the menu text style.
+fn text_width(ui: &egui::Ui, text: &str) -> f32 {
+    let font = ui.style().text_styles.get(&egui::TextStyle::Button).cloned().unwrap_or_else(|| egui::FontId::proportional(13.0));
+    ui.painter().layout_no_wrap(text.to_owned(), font, egui::Color32::PLACEHOLDER).size().x
+}
+
+/// The width a row of the menu level in `ui` takes, given what that row needs.
+///
+/// A menu level cannot know its widest row before it has drawn it, so the width is remembered on
+/// the level's own id and only grows: every row then fills the level, which puts its label on the
+/// left edge and its shortcut on the right one as a native menu does, and a menu reopened later is
+/// already the width it settled on.
+fn level_width(ui: &egui::Ui, need: f32) -> f32 {
+    // a level squeezed into a smaller window (a floated panel can be narrower than its menu) keeps
+    // its rows inside: the level only ever widens up to what the window has room for
+    let room = (ui.ctx().content_rect().width() - 16.0).max(0.0);
+    let need = need.min(room);
+    let key = ui.scope_id().with("menu-row-width");
+    ui.data_mut(|d| {
+        let width = d.get_temp_mut_or_insert_with(key, || ROW_MIN_WIDTH.min(room));
+        *width = width.max(need.ceil()).min(room.max(ROW_MIN_WIDTH.min(room)));
+        *width
+    })
+}
+
+/// A row of a menu drawn anywhere (the menu bar's menus, right-click menus, panel menus): as wide
+/// as its level, its label on the left, its shortcut on the right, greyed when disabled.
+pub fn menu_row(ui: &mut egui::Ui, label: impl Into<egui::WidgetText>, shortcut: Option<&str>, enabled: bool) -> egui::Response {
+    let label = label.into();
+    menu_row_button(ui, egui::Button::new(label.clone()), &label, shortcut, enabled)
+}
+
+/// [`menu_row`] for a row that toggles or picks one of a set, drawn with the selected state.
+pub fn menu_row_selectable(ui: &mut egui::Ui, label: impl Into<egui::WidgetText>, shortcut: Option<&str>, selected: bool, enabled: bool) -> egui::Response {
+    let label = label.into();
+    menu_row_button(ui, egui::Button::selectable(selected, label.clone()), &label, shortcut, enabled)
+}
+
+fn menu_row_button(ui: &mut egui::Ui, mut b: egui::Button<'_>, label: &egui::WidgetText, shortcut: Option<&str>, enabled: bool) -> egui::Response {
+    let mut need = text_width(ui, label.text()) + 2.0 * ROW_PAD;
+    if let Some(s) = shortcut {
+        need += ROW_GAP + text_width(ui, s);
+        b = b.shortcut_text(s.to_owned());
+    }
+    let size = egui::vec2(level_width(ui, need), ui.spacing().interact_size.y);
+    ui.add_enabled(enabled, b.min_size(size))
+}
+
+/// A row's label, with the left gutter a checkmark or a label swatch needs.
+fn menu_label(it: &MenuItem, labels: &filmcraft_engine::settings::LabelPrefs) -> String {
+    if it.checked.is_some() || label_menu_swatch(&it.id, labels).is_some() { format!("{GUTTER}{}", it.label) } else { it.label.clone() }
+}
 
 /// A label choice in a right-click Label menu (Project panel items, Timeline clips; #786), drawn
 /// as Edit ▸ Label draws it: the user's name for the label with a swatch of its colour in the
@@ -1528,11 +1629,17 @@ fn hint_at_pointer(ui: &egui::Ui, r: &egui::Response, hint: String) {
     });
 }
 
-fn menu_entry(ui: &mut egui::Ui, it: &MenuItem, auto: &mut crate::automation::Registry, labels: &filmcraft_engine::settings::LabelPrefs) -> bool {
+fn menu_entry(
+    ui: &mut egui::Ui,
+    it: &MenuItem,
+    auto: &mut crate::automation::Registry,
+    labels: &filmcraft_engine::settings::LabelPrefs,
+    size: egui::Vec2,
+) -> bool {
     // Checkmarks and label swatches each occupy the same left gutter.
     let swatch = label_menu_swatch(&it.id, labels);
-    let label = if it.checked.is_some() || swatch.is_some() { format!("{GUTTER}{}", it.label) } else { it.label.clone() };
-    let mut b = egui::Button::new(label);
+    let label = menu_label(it, labels);
+    let mut b = egui::Button::new(label).min_size(size);
     if let Some(s) = &it.shortcut {
         b = b.shortcut_text(shortcut_text(s));
     }
