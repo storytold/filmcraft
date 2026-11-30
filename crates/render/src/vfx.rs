@@ -532,6 +532,7 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) -> bool {
         "long_shadow" => stylize::long_shadow(img, e, cx),
         "stroke" => stylize::stroke(img, e, cx),
         "sticker_border" => stylize::sticker_border(img, e, cx),
+        "torn_paper" => stylize::torn_paper(img, e, cx),
         "gradient" => stylize::gradient(img, e, cx),
         "block_dissolve" => stylize::block_dissolve(img, e, cx),
         "gradient_wipe_legacy" => stylize::gradient_wipe(img, e, cx),

@@ -816,6 +816,25 @@ pub(super) fn defs() -> Vec<EffectDef> {
                 seed(),
             ],
         ),
+        video(
+            "torn_paper",
+            "Torn Paper",
+            CUSTOM,
+            vec![
+                px("width", "Paper Margin", 100.0, 400.0, 120.0),
+                col("color", "Paper Color", [0.96, 0.95, 0.92, 1.0]),
+                px("rim", "Torn Edge Width", 26.0, 120.0, 40.0),
+                col("rim_color", "Torn Edge Color", [1.0, 1.0, 1.0, 1.0]),
+                px("roughness", "Roughness", 32.0, 100.0, 40.0),
+                px("tear_size", "Tear Size", 55.0, 600.0, 200.0),
+                pct("grain", "Paper Grain", 60.0),
+                px("radius", "Picture Corner Radius", 0.0, 200.0, 50.0),
+                fs("speed", "Tear Speed", 0.0, (0.0, 60.0), (0.0, 30.0), "", 1),
+                pct("shadow", "Shadow", 30.0),
+                px("shadow_distance", "Shadow Distance", 14.0, 100.0, 40.0),
+                seed(),
+            ],
+        ),
         // ---- Video ----
         video(
             "metadata_burnin",
@@ -1183,7 +1202,7 @@ pub(super) fn apply_badges(v: &mut [EffectDef]) {
         let accel = match e.category.first().copied() {
             Some("Legacy") => !matches!(id, "camera_blur"),
             _ if folder == "Obsolete" => false,
-            _ => !matches!(id, "clone" | "stroke" | "sticker_border"),
+            _ => !matches!(id, "clone" | "stroke" | "sticker_border" | "torn_paper"),
         };
         e.accelerated = accel;
         e.float32 = a32;

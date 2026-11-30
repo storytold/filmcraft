@@ -309,6 +309,110 @@ pub fn stroke(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     });
 }
 
+/// Signed distance from (`x`, `y`), relative to the centre, to a rounded rectangle with half
+/// sizes `hx`, `hy` and corner radius `r`: negative inside.
+fn rrect_sdf(x: f32, y: f32, hx: f32, hy: f32, r: f32) -> f32 {
+    let (qx, qy) = (x.abs() - (hx - r), y.abs() - (hy - r));
+    qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r
+}
+
+/// Bilinear sample of a `w`×`h` premultiplied RGBA buffer at (`u`, `v`) in pixels (edges clamp).
+fn bilinear(src: &[f32], w: usize, h: usize, u: f32, v: f32) -> [f32; 4] {
+    let (u, v) = ((u - 0.5).clamp(0.0, (w - 1) as f32), (v - 0.5).clamp(0.0, (h - 1) as f32));
+    let (x0, y0) = (u as usize, v as usize);
+    let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
+    let (fx, fy) = (u - x0 as f32, v - y0 as f32);
+    let at = |x: usize, y: usize, k: usize| src[(y * w + x) * 4 + k];
+    [0, 1, 2, 3].map(|k| {
+        let top = at(x0, y0, k) + (at(x1, y0, k) - at(x0, y0, k)) * fx;
+        let bot = at(x0, y1, k) + (at(x1, y1, k) - at(x0, y1, k)) * fx;
+        top + (bot - top) * fy
+    })
+}
+
+/// Torn Paper (Custom Effects): the picture shrinks a little and sits on a sheet of paper whose
+/// edge is torn: ragged, with a lighter fibrous rim and a paper grain. The tear is redrawn
+/// `speed` times a second (0 holds it still). As with Sticker Border the sheet is drawn inside the
+/// clip's own frame, so the picture gives up room for it and is not cropped.
+pub fn torn_paper(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
+    let (w, h) = (img.w, img.h);
+    let ps = cx.px_scale;
+    let band = fv(e, "width", cx) * ps;
+    if w < 2 || h < 2 || band.is_nan() || band < 0.5 {
+        return;
+    }
+    let rough = (fv(e, "roughness", cx) * ps).max(0.0);
+    let size = (fv(e, "tear_size", cx) * ps).max(3.0);
+    let rim = (fv(e, "rim", cx) * ps).max(0.0);
+    let grain = (fv(e, "grain", cx) / 100.0).clamp(0.0, 1.0);
+    let shadow = (fv(e, "shadow", cx) / 100.0).clamp(0.0, 1.0);
+    let sh_d = fv(e, "shadow_distance", cx).max(0.0) * ps;
+    let paper = lin(cv(e, "color", cx));
+    let rim_col = lin(cv(e, "rim_color", cx));
+    let seed = fv(e, "seed", cx).max(0.0) as u64;
+    let speed = fv(e, "speed", cx).max(0.0);
+    let z = (cx.seconds as f32 * speed).floor() * 1.37;
+
+    let blur = band * 0.3 + 1.0;
+    let reach = rough * 1.5; // the furthest the tear moves the edge
+    let margin = reach + 1.0 + if shadow > 0.0 { sh_d + blur } else { 0.0 };
+    let side = w.min(h) as f32;
+    let s = ((side - 2.0 * (margin + band)) / side).clamp(0.15, 1.0);
+    let (cxp, cyp) = (w as f32 / 2.0, h as f32 / 2.0);
+    let (hx, hy) = (w as f32 * s / 2.0, h as f32 * s / 2.0);
+    let r = (fv(e, "radius", cx) * ps).clamp(0.0, hx.min(hy));
+    let sdf = |x: f32, y: f32| rrect_sdf(x - cxp, y - cyp, hx, hy, r);
+    // the tear: four octaves, so it is ragged at every scale
+    let tear = |x: f32, y: f32| fbm(x / size, y / size, z, 4.0, seed) * reach;
+    let cov = |d: f32| (0.5 - d).clamp(0.0, 1.0);
+    let src = img.px.clone();
+    let d_out = band + reach + 1.0 + if shadow > 0.0 { sh_d + blur } else { 0.0 };
+    img.px.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
+        for x in 0..w {
+            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+            let d = sdf(px, py);
+            let mut o = [0.0f32; 4];
+            if d > d_out {
+                row[x * 4..x * 4 + 4].copy_from_slice(&o);
+                continue;
+            }
+            if d < -1.0 {
+                // inside the picture: nothing of the sheet shows here
+                row[x * 4..x * 4 + 4].copy_from_slice(&bilinear(&src, w, h, (px - cxp) / s + cxp, (py - cyp) / s + cyp));
+                continue;
+            }
+            let t = tear(px, py);
+            let dout = d + t - band; // <= 0 inside the torn outer edge
+            if shadow > 0.0 {
+                let ds = sdf(px - sh_d * 0.7, py - sh_d) + t - band;
+                let ks = (1.0 - smoothstep(0.0, blur, ds)) * shadow;
+                if ks > 0.0 {
+                    over(&mut o, [0.0, 0.0, 0.0, ks]);
+                }
+            }
+            let kb = cov(dout);
+            if kb > 0.0 {
+                // fibres: fine, fixed noise (the paper does not crawl); grain darkens a little
+                let fib = noise3(px / 1.7, py / 1.7, 0.0, seed.wrapping_add(31));
+                let fine = noise3(px / 5.0, py / 5.0, 3.0, seed.wrapping_add(47));
+                let speck = if hash01(x as i64, y as i64, 0, seed.wrapping_add(5)) > 0.9985 { 0.25 } else { 0.0 };
+                let tone = 1.0 - grain * (0.10 * fib.abs() + 0.07 * fine + speck + 0.05);
+                // lighter, fibrous rim along the tear, darkening to a thin crisp edge
+                let rt = if rim > 0.0 { smoothstep(-rim, -rim * 0.3, dout) * (0.7 + 0.3 * fib.abs()) } else { 0.0 };
+                let edge = 1.0 - 0.18 * smoothstep(-1.5 * ps.max(0.5), 0.0, dout);
+                let c: [f32; 3] = std::array::from_fn(|k| (paper[k] + (rim_col[k] - paper[k]) * rt) * tone * edge);
+                over(&mut o, [c[0] * kb, c[1] * kb, c[2] * kb, kb]);
+            }
+            let kp = cov(d);
+            if kp > 0.0 {
+                let p = bilinear(&src, w, h, (px - cxp) / s + cxp, (py - cyp) / s + cyp);
+                over(&mut o, [p[0] * kp, p[1] * kp, p[2] * kp, p[3] * kp]);
+            }
+            row[x * 4..x * 4 + 4].copy_from_slice(&o);
+        }
+    });
+}
+
 /// Sticker Border (Custom Effects): the picture shrinks a little and a wobbly band with a thin
 /// coloured line inside it grows around the picture, like a hand-cut sticker. The edges are
 /// redrawn `speed` times a second (a "boiling" outline), or drift smoothly. Effects run on the
@@ -343,30 +447,14 @@ pub fn sticker_border(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let (cxp, cyp) = (w as f32 / 2.0, h as f32 / 2.0);
     let (hx, hy) = (w as f32 * s / 2.0, h as f32 * s / 2.0);
     let r = (fv(e, "radius", cx) * ps).clamp(0.0, hx.min(hy));
-    // signed distance to the picture's rounded rectangle: negative inside
-    let sdf = |x: f32, y: f32| {
-        let (qx, qy) = ((x - cxp).abs() - (hx - r), (y - cyp).abs() - (hy - r));
-        qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r
-    };
+    let sdf = |x: f32, y: f32| rrect_sdf(x - cxp, y - cyp, hx, hy, r);
     let noise = |x: f32, y: f32, sd: u64| {
         let n = noise3(x / size, y / size, z, seed.wrapping_add(sd)) * 1.4 + noise3(x / size * 2.3, y / size * 2.3, z + 9.1, seed.wrapping_add(sd + 7)) * 0.4;
         n.clamp(-1.0, 1.0) * wob
     };
     let cov = |d: f32| (0.5 - d).clamp(0.0, 1.0);
     let src = img.px.clone();
-    // bilinear sample of the original at (u, v) in pixels
-    let sample = |u: f32, v: f32| -> [f32; 4] {
-        let (u, v) = ((u - 0.5).clamp(0.0, (w - 1) as f32), (v - 0.5).clamp(0.0, (h - 1) as f32));
-        let (x0, y0) = (u as usize, v as usize);
-        let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
-        let (fx, fy) = (u - x0 as f32, v - y0 as f32);
-        let at = |x: usize, y: usize, k: usize| src[(y * w + x) * 4 + k];
-        [0, 1, 2, 3].map(|k| {
-            let top = at(x0, y0, k) + (at(x1, y0, k) - at(x0, y0, k)) * fx;
-            let bot = at(x0, y1, k) + (at(x1, y1, k) - at(x0, y1, k)) * fx;
-            top + (bot - top) * fy
-        })
-    };
+    let sample = |u: f32, v: f32| bilinear(&src, w, h, u, v);
     // beyond these distances from the picture edge there is nothing but picture, or nothing
     let (d_in, d_out) = (-(wob + 1.0), band + wob + 1.0 + if shadow > 0.0 { sh_d + blur } else { 0.0 });
     img.px.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {

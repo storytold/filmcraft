@@ -1672,3 +1672,56 @@ fn sticker_border_is_a_no_op_without_width_and_survives_tiny_frames() {
         assert!(out.px.iter().all(|v| v.is_finite()), "{w}x{h}");
     }
 }
+
+// ---- Torn Paper (Custom Effects)
+
+fn torn() -> EffectInstance {
+    let mut e = inst("torn_paper");
+    for (k, v) in [("width", 14.0), ("roughness", 3.0), ("tear_size", 12.0), ("rim", 4.0), ("shadow", 0.0), ("speed", 0.0)] {
+        setf(&mut e, k, v);
+    }
+    e
+}
+
+#[test]
+fn torn_paper_puts_a_ragged_paper_sheet_around_a_smaller_picture() {
+    let img = picture(160, 120);
+    let out = run("torn_paper", &torn(), &img, &cx());
+    let (a, b) = (px_at(&out, 80, 60), px_at(&img, 80, 60));
+    assert!(a.iter().zip(b).all(|(x, y)| (x - y).abs() < 0.05), "the picture stays in the middle: {a:?} vs {b:?}");
+    // paper: opaque and light, between the picture and the frame edge
+    let paper = px_at(&out, 16, 60);
+    assert!(paper[3] > 0.99 && paper[..3].iter().all(|c| *c > 0.6), "paper {paper:?}");
+    assert!(px_at(&out, 0, 0)[3] < 0.01, "the corner is empty");
+    // the tear is ragged: the outer edge is not the same distance from the frame along the left side
+    let edge_x: Vec<usize> = (20..100).map(|y| (0..40).find(|&x| px_at(&out, x, y)[3] > 0.5).unwrap_or(40)).collect();
+    let (lo, hi) = (edge_x.iter().min().unwrap(), edge_x.iter().max().unwrap());
+    assert!(hi - lo >= 2, "the edge wanders: {lo}..{hi}");
+}
+
+#[test]
+fn torn_paper_holds_still_at_speed_zero_and_redraws_with_speed() {
+    let img = picture(160, 120);
+    let at = |secs: f64, speed: f64| {
+        let mut e = torn();
+        setf(&mut e, "speed", speed);
+        run("torn_paper", &e, &img, &FxCtx { seconds: secs, ..cx() })
+    };
+    assert_eq!(max_diff(&at(0.0, 0.0), &at(5.0, 0.0)), 0.0);
+    assert!(max_diff(&at(0.0, 8.0), &at(0.5, 8.0)) > 0.1);
+}
+
+#[test]
+fn torn_paper_is_a_no_op_without_margin_and_survives_tiny_frames() {
+    let img = picture(40, 30);
+    let mut e = torn();
+    setf(&mut e, "width", 0.0);
+    assert_eq!(max_diff(&run("torn_paper", &e, &img, &cx()), &img), 0.0);
+    let mut wide = torn();
+    setf(&mut wide, "width", 400.0);
+    setf(&mut wide, "roughness", 90.0);
+    setf(&mut wide, "shadow", 50.0);
+    for (w, h) in [(1, 1), (2, 2), (3, 9), (6, 4), (40, 30)] {
+        assert!(run("torn_paper", &wide, &picture(w, h), &cx()).px.iter().all(|v| v.is_finite()), "{w}x{h}");
+    }
+}
