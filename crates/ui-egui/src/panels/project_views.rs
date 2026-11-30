@@ -348,6 +348,20 @@ fn item_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: ItemId, kind: &ItemK
             ui.close();
         }
     }
+    let can_transcribe_item = match kind {
+        ItemKind::Media(m) => m.info.has_audio(),
+        ItemKind::Subclip { .. } | ItemKind::Sequence(_) => true,
+        _ => false,
+    };
+    if can_transcribe_item {
+        let b = ui.button(tl!("Transcribe…"));
+        app.auto.add("project.itemMenu.transcribe", b.rect, tl!("Transcribe…"));
+        if b.clicked() {
+            let items = menu_targets(&app.session.state.project_selection, id);
+            actions.push(("transcript.generate".into(), json!({"items": items.iter().map(|i| i.0).collect::<Vec<_>>(), "dialog": true})));
+            ui.close();
+        }
+    }
     // subclips: Make Subclip (media), Edit Subclip and Convert to Master Clip (subclips)
     let subclip_items: Vec<(&str, &str, &str)> = match kind {
         ItemKind::Media(_) => vec![("makeSubclip", tl!("Make Subclip…"), "clip.makeSubclip")],

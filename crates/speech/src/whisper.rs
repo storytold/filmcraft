@@ -279,7 +279,8 @@ impl Transcriber for Whisper {
         if trace {
             eprintln!("mel {:.3}s", clock.elapsed().as_secs_f64());
         }
-        let mut language = opts.language.clone().filter(|l| !l.is_empty() && l != "auto");
+        let explicit_lang = opts.language.clone().filter(|l| !l.is_empty() && l != "auto");
+        let mut language = explicit_lang.clone();
         if language.as_deref().is_some_and(|l| self.tok.multilingual() && self.tok.language_token(l).is_none()) {
             return Err(SpeechError::Model(format!("the model does not know the language `{}`", language.unwrap_or_default())));
         }
@@ -338,6 +339,9 @@ impl Transcriber for Whisper {
                     let b = (offset + e * SAMPLES_PER_FRAME).min(limit).max(a);
                     words.push(Word::new(wtext, sample_tick(a as i64), sample_tick(b as i64)));
                 }
+            } else if explicit_lang.is_none() {
+                // Don't lock an auto-detected language from a silent / no-speech window.
+                language = None;
             }
             if trace {
                 eprintln!("align {:.3}s", clock.elapsed().as_secs_f64());
