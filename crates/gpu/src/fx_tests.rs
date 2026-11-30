@@ -261,6 +261,19 @@ fn cases() -> Vec<(&'static str, Vec<(&'static str, ParamValue)>, bool)> {
         ),
         ("vignette", vec![("amount", fl(40.0)), ("midpoint", fl(90.0)), ("roundness", fl(100.0)), ("feather", fl(100.0))], false),
         ("video_limiter", vec![], false),
+        ("strobe", vec![("period", fl(2.0)), ("duration", fl(0.5)), ("blend", fl(30.0)), ("color", col(0.9, 0.2, 0.1))], false),
+        ("strobe", vec![("duration", fl(0.0))], false),
+        ("mosaic", vec![("horizontal", fl(7.0)), ("vertical", fl(5.0)), ("softness", fl(0.0))], false),
+        ("mosaic", vec![("horizontal", fl(9.0)), ("vertical", fl(13.0)), ("softness", fl(60.0))], false),
+        ("mosaic", vec![("horizontal", fl(4000.0)), ("vertical", fl(1.0)), ("softness", fl(100.0))], false),
+        ("mosaic_legacy", vec![("horizontal", fl(6.0)), ("vertical", fl(6.0))], false),
+        ("rgb_split", vec![("mode", ch(0)), ("amount", fl(6.0)), ("angle", fl(30.0)), ("blend", fl(0.0))], false),
+        ("rgb_split", vec![("mode", ch(1)), ("amount", fl(14.0)), ("center", pt(20.0, 12.0)), ("blend", fl(25.0))], false),
+        ("rgb_split", vec![("mode", ch(0)), ("amount", fl(0.0))], false),
+        ("noise", vec![("amount", fl(40.0)), ("color", ParamValue::Bool(true)), ("clip", ParamValue::Bool(true))], true),
+        ("noise", vec![("amount", fl(80.0)), ("color", ParamValue::Bool(false)), ("clip", ParamValue::Bool(false)), ("grain_size", fl(3.0))], true),
+        ("noise", vec![("amount", fl(30.0)), ("grain_size", fl(1.5))], true),
+        ("noise_legacy", vec![("amount", fl(50.0))], true),
         ("video_limiter", vec![("axis", ch(0)), ("clip_level", ch(0)), ("compression", ch(0))], false),
         ("video_limiter", vec![("axis", ch(1)), ("clip_level", ch(9)), ("compression", ch(4))], false),
         ("video_limiter", vec![("axis", ch(2)), ("clip_level", ch(5)), ("compression", ch(2))], false),
@@ -435,6 +448,53 @@ fn effects_match_cpu_exactly(dev: &wgpu::Device, q: &wgpu::Queue) {
         }
     }
     assert!(failures.is_empty(), "GPU effects differ from the CPU:\n{}", failures.join("\n"));
+}
+
+/// Strobe and Noise depend on the frame's time: the same effect on the GPU and the CPU for several
+/// clip times and frame ticks, including ticks above 2^32 (the GPU hashes them as two words) and
+/// one where adding the seed offsets carries into the high word.
+#[test]
+fn gpu_strobe_and_noise_follow_the_frame_time() {
+    let Some((dev, q)) = device() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let mut c = GpuCompositor::new(&dev, &q);
+    let (w, h) = (67u32, 41u32);
+    let px = picture(w, h);
+    let frame = VideoFrame::rgba_f32(w, h, px.clone());
+    let mut failures = Vec::new();
+    let mut strobe_on = 0;
+    for (ticks, seconds) in [(0u64, 0.0f64), (1, 0.2), (4_294_967_195, 0.6), (987_654_321_987, 3.2), (254_016_000_000 * 7, 9.99)] {
+        for (id, params, steps) in [
+            ("strobe", vec![("period", fl(0.5)), ("duration", fl(0.15)), ("blend", fl(20.0)), ("color", col(0.2, 0.9, 0.4))], false),
+            ("noise", vec![("amount", fl(60.0)), ("color", ParamValue::Bool(true)), ("clip", ParamValue::Bool(true))], true),
+        ] {
+            let e = effect(id, &params);
+            let ctx = FxCtx { seconds, ..cx(Tick(ticks as i64), 1.0) };
+            let op = FxOp::eval(&e, &ctx, w as usize, h as usize).unwrap_or_else(|| panic!("{id} has no GPU op"));
+            assert!(op.gpu_ok());
+            strobe_on += matches!(op, FxOp::Strobe { on: true, .. }) as u32;
+            let mut cpu = filmcraft_render::Image { w: w as usize, h: h as usize, px: px.clone() };
+            op.apply(&mut cpu);
+            let fx = LayerFx { size: (w, h), decimation: 1, turns: 0, ops: vec![op] };
+            let (_, _, gpu) = c.effect_image(&frame, &fx).expect("effect image");
+            let (worst, flips) = compare(&cpu.px, &gpu);
+            if worst > EXACT || flips > if steps { FLIPS } else { 0.0 } {
+                failures.push(format!("{id} at tick {ticks}, {seconds} s: {worst:.2e}, flips {flips:.4}"));
+            }
+        }
+    }
+    assert!(strobe_on > 0 && strobe_on < 5, "the cases cover the strobe both on and off ({strobe_on} of 5 on)");
+    assert!(
+        failures.is_empty(),
+        "GPU differs from the CPU:
+{}",
+        failures.join(
+            "
+"
+        )
+    );
 }
 
 /// #3465 review: a neutral Three-Way Color Corrector leaves every value alone on both paths,

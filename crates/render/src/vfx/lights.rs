@@ -202,26 +202,24 @@ pub fn light_leaks(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
 }
 
 /// RGB Split: red and blue sampled from opposite offsets (linear or radial from a centre).
-pub fn rgb_split(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
-    let amt = fv(e, "amount", cx) * cx.px_scale;
+///
+/// The evaluated parameters (`gpufx::FxOp::eval`, shared with the GPU): `amt` the shift in working
+/// pixels, `(ox, oy)` the shift of a linear split, `(cx, cy)` the radial centre, `maxd` half the
+/// diagonal, `blend` 0..1.
+pub(crate) fn rgb_split_px(img: &mut Image, radial: bool, (ox, oy): (f32, f32), (cx, cy): (f32, f32), amt: f32, maxd: f32, blend: f32) {
     if amt.abs() < 1e-3 {
         return;
     }
-    let radial = chv(e, "mode") == 1;
-    let ang = fv(e, "angle", cx).to_radians();
-    let c = pv(e, "center", cx, img);
-    let blend = fv(e, "blend", cx) / 100.0;
-    let maxd = ((img.w as f64).hypot(img.h as f64) / 2.0) as f32;
     let src = img.clone();
     let w = img.w;
     img.px.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
         for x in 0..w {
             let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
             let (ox, oy) = if radial {
-                let (dx, dy) = (px - c.x as f32, py - c.y as f32);
+                let (dx, dy) = (px - cx, py - cy);
                 (dx / maxd * amt, dy / maxd * amt)
             } else {
-                (ang.cos() * amt, ang.sin() * amt)
+                (ox, oy)
             };
             let r = src.sample_bilinear(px - ox, py - oy);
             let g = src.get(x, y);

@@ -55,6 +55,10 @@ const OP_BOKEH_BOOST: u32 = 33u;
 const OP_BOKEH: u32 = 34u;
 const OP_BOKEH_UP: u32 = 35u;
 const OP_THREE_WAY: u32 = 36u;
+const OP_STROBE: u32 = 37u;
+const OP_MOSAIC: u32 = 38u;
+const OP_RGB_SPLIT: u32 = 39u;
+const OP_NOISE: u32 = 40u;
 
 fn size() -> vec2<i32> {
     return vec2<i32>(i32(u.i0.y), i32(u.i0.z));
@@ -517,6 +521,11 @@ fn color_op(op: u32, c: vec3<f32>) -> vec3<f32> {
             let e = enc(c) * n;
             return dec(vec3(round_away(e.x), round_away(e.y), round_away(e.z)) / n);
         }
+        case OP_STROBE: {
+            // (the flash colour arrives linear; the CPU skips the frames the strobe is off)
+            let lc = u.p0.xyz;
+            return lc + (c - lc) * u.p0.w;
+        }
         case OP_ASC_CDL: {
             let e = enc(c);
             let s = u.p0.xyz; let o = u.p1.xyz; let pw = max(u.p2.xyz, vec3(0.0)); let sat = u.p0.w;
@@ -646,6 +655,45 @@ fn lumetri_op(c: vec3<f32>, p: vec2<i32>) -> vec3<f32> {
 }
 
 // One output pixel of every op but the running-sum box blur.
+// ---- Noise: the CPU's 64-bit hash (`effects::hash3`) on (lo, hi) pairs of u32
+
+// Wrapping 64-bit product.
+fn mul64(a: vec2<u32>, b: vec2<u32>) -> vec2<u32> {
+    let a0 = a.x & 0xFFFFu; let a1 = a.x >> 16u;
+    let b0 = b.x & 0xFFFFu; let b1 = b.x >> 16u;
+    let p00 = a0 * b0; let p01 = a0 * b1; let p10 = a1 * b0; let p11 = a1 * b1;
+    let mid = (p00 >> 16u) + (p01 & 0xFFFFu) + (p10 & 0xFFFFu);
+    let lo = (p00 & 0xFFFFu) | (mid << 16u);
+    let hi = p11 + (p01 >> 16u) + (p10 >> 16u) + (mid >> 16u) + a.x * b.y + a.y * b.x;
+    return vec2(lo, hi);
+}
+
+// h ^ (h >> n) for 0 < n < 32.
+fn xor_shr64(h: vec2<u32>, n: u32) -> vec2<u32> {
+    return h ^ vec2((h.x >> n) | (h.y << (32u - n)), h.y >> n);
+}
+
+fn add64(a: vec2<u32>, c: u32) -> vec2<u32> {
+    let lo = a.x + c;
+    return vec2(lo, a.y + select(0u, 1u, lo < a.x));
+}
+
+// `effects::hash3(x, y, z)`: uniform in 0..1 from 24 bits.
+fn hash3(x: u32, y: u32, z: vec2<u32>) -> f32 {
+    var h = mul64(vec2(x, 0u), vec2(0x7F4A7C15u, 0x9E3779B9u))
+        ^ mul64(vec2(y, 0u), vec2(0x27D4EB4Fu, 0xC2B2AE3Du))
+        ^ mul64(z, vec2(0x9E3779F9u, 0x165667B1u));
+    h = xor_shr64(h, 31u);
+    h = mul64(h, vec2(0x1CE4E5B9u, 0xBF58476Du));
+    h = xor_shr64(h, 29u);
+    return f32(h.y >> 8u) / 16777216.0;
+}
+
+// Mosaic's block colour (i, j): the picture sampled at the middle of the block.
+fn mosaic_cell(i: i32, j: i32, bw: f32, bh: f32) -> vec4<f32> {
+    return sample_clamped((f32(i) + 0.5) * bw, (f32(j) + 0.5) * bh);
+}
+
 fn pixel(op: u32, p: vec2<i32>) -> vec4<f32> {
     let s = size();
     let pc = vec2<f32>(p) + 0.5;
@@ -768,6 +816,70 @@ fn pixel(op: u32, p: vec2<i32>) -> vec4<f32> {
             let q = sample_clamped(uu, vv);
             let o = ld(p);
             return q + (o - q) * u.p0.z;
+        }
+        case OP_MOSAIC: {
+            // `distort::mosaic_px`: blocks of w / bx by h / by; the block colours are the
+            // picture sampled at the block centres, optionally blended with their bilinear
+            // interpolation
+            let w = f32(s.x); let h = f32(s.y);
+            let bw = max(w / f32(u.i1.x), 1.0);
+            let bh = max(h / f32(u.i1.y), 1.0);
+            let nx = max(i32(ceil(w / bw)), 1);
+            let ny = max(i32(ceil(h / bh)), 1);
+            let ti = min(i32(f32(p.x) / bw), nx - 1);
+            let tj = min(i32(f32(p.y) / bh), ny - 1);
+            let sharp = mosaic_cell(ti, tj, bw, bh);
+            let soft = u.p0.x;
+            if soft > 0.0 {
+                let fx = clamp((pc.x / bw) - 0.5, 0.0, f32(nx) - 1.0);
+                let fy = clamp((pc.y / bh) - 0.5, 0.0, f32(ny) - 1.0);
+                let x0 = i32(floor(fx)); let y0 = i32(floor(fy));
+                let x1 = min(x0 + 1, nx - 1); let y1 = min(y0 + 1, ny - 1);
+                let tx = fx - f32(x0); let ty = fy - f32(y0);
+                let a = mosaic_cell(x0, y0, bw, bh); let b = mosaic_cell(x1, y0, bw, bh);
+                let c = mosaic_cell(x0, y1, bw, bh); let d = mosaic_cell(x1, y1, bw, bh);
+                let top = a + (b - a) * tx; let bot = c + (d - c) * tx;
+                let sm = top + (bot - top) * ty;
+                return sharp + (sm - sharp) * soft;
+            }
+            return sharp;
+        }
+        case OP_RGB_SPLIT: {
+            // `lights::rgb_split_px`: red and blue sampled either side of the pixel
+            let g = ld(p);
+            let amt = u.p0.z;
+            var off = u.p0.xy;
+            if u.i1.x != 0u {
+                let d = pc - u.p1.xy;
+                off = vec2(d.x / u.p1.z * amt, d.y / u.p1.z * amt);
+            }
+            let r = sample_bilinear(pc.x - off.x, pc.y - off.y);
+            let b = sample_bilinear(pc.x + off.x, pc.y + off.y);
+            let o = vec4(r.x, g.y, b.z, max(max(r.w, g.w), b.w));
+            return o + (g - o) * u.p0.w;
+        }
+        case OP_NOISE: {
+            // `color::noise_px`
+            let o = ld(p);
+            let a = o.a;
+            if a <= 0.0 {
+                return o;
+            }
+            let amt = u.p0.x;
+            let grain = u.p0.y;
+            let frame = vec2(u.i1.x, u.i1.y);
+            let gx = u32(f32(p.x) / grain);
+            let gy = u32(f32(p.y) / grain);
+            let n0 = hash3(gx, gy, frame) - 0.5;
+            var ns = vec3(n0);
+            if u.i1.z != 0u {
+                ns = vec3(n0, hash3(gx, gy, add64(frame, 7777u)) - 0.5, hash3(gx, gy, add64(frame, 99991u)) - 0.5);
+            }
+            var q = enc(o.rgb / a) + ns * amt;
+            if u.i1.w != 0u {
+                q = clamp(q, vec3(0.0), vec3(1.0));
+            }
+            return vec4(dec(q) * a, a);
         }
         case OP_VIGNETTE: {
             let o = ld(p);

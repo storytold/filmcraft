@@ -57,6 +57,10 @@ const OP_BOKEH_BOOST: u32 = 33;
 const OP_BOKEH: u32 = 34;
 const OP_BOKEH_UP: u32 = 35;
 const OP_THREE_WAY: u32 = 36;
+const OP_STROBE: u32 = 37;
+const OP_MOSAIC: u32 = 38;
+const OP_RGB_SPLIT: u32 = 39;
+const OP_NOISE: u32 = 40;
 
 type Target = (wgpu::Texture, wgpu::TextureView);
 
@@ -239,6 +243,22 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
         }
         FxOp::HFlip => out.push(step(OP_HFLIP, [0; 4], &[])),
         FxOp::VFlip => out.push(step(OP_VFLIP, [0; 4], &[])),
+        FxOp::Strobe { on, color, blend } => {
+            if *on {
+                out.push(step(OP_STROBE, [0; 4], &[color[0], color[1], color[2], *blend]));
+            }
+        }
+        FxOp::Mosaic { bx, by, soft } => out.push(step(OP_MOSAIC, [*bx, *by, 0, 0], &[*soft])),
+        FxOp::RgbSplit { radial, ox, oy, cx, cy, amt, maxd, blend } => {
+            if amt.abs() >= 1e-3 {
+                out.push(step(OP_RGB_SPLIT, [*radial as u32, 0, 0, 0], &[*ox, *oy, *amt, *blend, *cx, *cy, *maxd]));
+            }
+        }
+        FxOp::Noise { amt, colored, clip, grain, frame } => {
+            if *amt > 0.0 {
+                out.push(step(OP_NOISE, [*frame as u32, (*frame >> 32) as u32, *colored as u32, *clip as u32], &[*amt, *grain]));
+            }
+        }
         FxOp::Mirror { cx, cy, nx, ny } => out.push(step(OP_MIRROR, [0; 4], &[*cx, *cy, *nx, *ny])),
         FxOp::Offset { dx, dy, blend } => out.push(step(OP_OFFSET, [0; 4], &[*dx, *dy, *blend])),
         FxOp::AscCdl { slope: s, offset: o, power: p, sat } => {
