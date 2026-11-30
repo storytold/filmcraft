@@ -93,8 +93,12 @@ impl Warm {
 /// one warm per clip. A clip is skipped when it is disabled, on a disabled track, empty, its source
 /// does not resolve (graphics, nested sequences), or its source is shared with a clip being
 /// rendered right now — a lookahead seek would move that decoder off the current clip and the
-/// renderers would re-seek to it. `window_end` is the cap the caller puts on the window (nothing
-/// is requested past the end), so clips starting at or past it are never warmed.
+/// renderers would re-seek to it. Only the earliest cut of each source is warmed: a warm of a
+/// later cut would seek that decoder past the earlier one, which the next batch renders first, so
+/// the renderer would wait on a speculative decode and seek back (the later cut is warmed by a
+/// later step, once the earlier clip is being rendered and the window has moved on). The warms
+/// are in start order. `window_end` is the cap the caller puts on the window (nothing is requested
+/// past the end), so clips starting at or past it are never warmed.
 pub(crate) fn planned_warms(
     project: &Project,
     seq_id: ItemId,
@@ -108,7 +112,7 @@ pub(crate) fn planned_warms(
         return Vec::new();
     }
     let Some(seq) = project.sequence(seq_id) else { return Vec::new() };
-    let mut warms = Vec::new();
+    let mut warms: Vec<(Tick, Warm)> = Vec::new();
     for track in &seq.video_tracks {
         if !track.enabled {
             continue;
@@ -130,10 +134,16 @@ pub(crate) fn planned_warms(
             let lin = ((motion.a * motion.a + motion.b * motion.b).sqrt()).max((motion.c * motion.c + motion.d * motion.d).sqrt());
             let scale = (lin * render_scale as f64).clamp(1.0 / 64.0, 1.0) as f32;
             let time = video_source_time(item, item.start, src.info().frame_rate());
-            warms.push(Warm { clip: item.id, src, time, scale });
+            let warm = Warm { clip: item.id, src, time, scale };
+            match warms.iter_mut().find(|(_, w)| Arc::ptr_eq(&w.src, &warm.src)) {
+                Some(slot) if item.start < slot.0 => *slot = (item.start, warm),
+                Some(_) => {}
+                None => warms.push((item.start, warm)),
+            }
         }
     }
-    warms
+    warms.sort_by_key(|(start, _)| *start);
+    warms.into_iter().map(|(_, w)| w).collect()
 }
 
 /// The queue and flags of one lookahead, used by the worker thread (which only exists off the web
@@ -368,6 +378,25 @@ mod tests {
         let warms = planned_warms(&p, seq, r.tick_of(24), r.tick_of(96), 1.0, &[running], &shared);
         assert!(warms.iter().all(|w| w.clip != clips[1]), "clip 2 shares the running source, so it is skipped");
         assert!(warms.iter().any(|w| w.clip == clips[2]), "clips on other sources are warmed");
+    }
+
+    #[test]
+    fn only_the_earliest_cut_of_a_source_is_warmed() {
+        let (p, seq, m) = reel_project();
+        let r = FrameRate::FPS_24;
+        let clips = reel_clips(&p, seq);
+        let items = reel_items(&p, seq);
+        // clips 2 and 4 cut into one file; clip 2 (rendered first) is warmed, clip 4 is left for a
+        // later step so its seek never moves the decoder past clip 2's frames
+        let mut shared = m.clone();
+        let src = m.0.get(&items[1]).cloned().expect("clip 2 has a source");
+        shared.0.insert(items[3], src);
+        let warms = planned_warms(&p, seq, r.tick_of(24), r.tick_of(96), 1.0, &[], &shared);
+        let ids: Vec<ClipId> = warms.iter().map(|w| w.clip).collect();
+        assert_eq!(ids, vec![clips[1], clips[2]], "clip 4 shares clip 2's source and starts later");
+        // once clip 2 is being rendered, the window has moved on and clip 4 is no longer blocked by it
+        let warms = planned_warms(&p, seq, r.tick_of(72), r.tick_of(96), 1.0, &[], &shared);
+        assert_eq!(warms.iter().map(|w| w.clip).collect::<Vec<_>>(), vec![clips[3]]);
     }
 
     #[test]
