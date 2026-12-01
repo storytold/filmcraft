@@ -93,6 +93,7 @@ const PAGE: usize = 40;
 fn ensure_can_edit(app: &FilmcraftApp) -> Result<(), String> {
     if app.playback.playing
         || app.source_playback.clock.playing
+        || app.session.trim_play.active()
         || app.dialog.is_some()
         || app.ui.clip_dialog.is_some()
         || app.native_dialog_open()
