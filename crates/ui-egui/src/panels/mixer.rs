@@ -254,6 +254,7 @@ fn mixer_slots(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: 
     use craft::ui::buttons::Button;
     use craft::ui::contract::Trigger;
     use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
+    use craft::ui::display::Divider;
     use craft::ui::menu::{Menu, MenuItem};
     use craft::ui::value_drag::Slider;
 
@@ -325,19 +326,20 @@ fn mixer_slots(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: 
             .map(|send| format!("{}{} {}", if send.pre_fader { "pre " } else { "" }, strip_label(seq, send.target), db_text(send.level_db)))
             .unwrap_or_else(|| format!("Send slot {}", slot + 1));
         let opener = empty_face(Button::new(name), send.is_none()).automation_key(slot_key.clone()).show(ui);
-        Menu::new("Send slot").opened_by(&opener.response, Trigger::Click).show(ui, |ui, _| {
+        Menu::new(tl!("Send slot")).opened_by(&opener.response, Trigger::Click).show(ui, |ui, _| {
             if let Some(send) = send {
-                let level = Slider::new(Bind::given(send.level_db), FADER_RANGE).label("Send level").automation_key(format!("{slot_key}.level")).show(ui);
+                let level = Slider::new(Bind::given(send.level_db), FADER_RANGE).label(tl!("Send level")).automation_key(format!("{slot_key}.level")).show(ui);
                 if let Some(value) = level.value() {
                     cx.cmd("mixer.setSend", json!({"strip": id.0, "send": slot, "levelDb": value}));
                 }
-                if MenuItem::new("Pre-Fader").check(send.pre_fader).automation_key(format!("{slot_key}.preFader")).show(ui).ran {
+                if MenuItem::new(tl!("Pre-Fader")).check(send.pre_fader).automation_key(format!("{slot_key}.preFader")).show(ui).ran {
                     cx.cmd("mixer.setSend", json!({"strip": id.0, "send": slot, "preFader": !send.pre_fader}));
                 }
-                if MenuItem::new("Mute Send").check(send.muted).automation_key(format!("{slot_key}.mute")).show(ui).ran {
+                if MenuItem::new(tl!("Mute Send")).check(send.muted).automation_key(format!("{slot_key}.mute")).show(ui).ran {
                     cx.cmd("mixer.setSend", json!({"strip": id.0, "send": slot, "muted": !send.muted}));
                 }
-                if MenuItem::new("Remove Send").automation_key(format!("{slot_key}.remove")).show(ui).ran {
+                Divider::horizontal().show(ui);
+                if MenuItem::new(tl!("Remove Send")).automation_key(format!("{slot_key}.remove")).show(ui).ran {
                     cx.cmd("mixer.removeSend", json!({"strip": id.0, "send": slot}));
                 }
             } else if slot == tr.mixer.sends.len() {
@@ -537,7 +539,7 @@ fn pan_knob(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx, id: TrackId
     let ap = format!("mixer.{label}");
     let sid = json!(id.0);
     let pan = shown(app, &tr, LANE_PAN, cx.now);
-    let output = PanKnob::new("Pan", Bind::given(pan)).automation_key(format!("{ap}.pan")).value_key(format!("{ap}.panValue")).show(ui);
+    let output = PanKnob::new(tl!("Pan"), Bind::given(pan)).automation_key(format!("{ap}.pan")).value_key(format!("{ap}.panValue")).show(ui);
     for event in &output.edit.events {
         track_edit(&mut cx.acts, id, LANE_PAN, cx.now, pan, event);
     }

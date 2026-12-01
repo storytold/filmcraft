@@ -182,7 +182,7 @@ pub(crate) fn key_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui:
             if name == "easeIn" {
                 Divider::horizontal().show(ui);
             }
-            if MenuItem::new(label).automation_key(format!("effectControls.keyframeMenu.{name}")).radio_mark(current == interpolation).show(ui).ran {
+            if MenuItem::new(label).automation_key(format!("effectControls.keyframeMenu.{name}")).check(current == interpolation).show(ui).ran {
                 let mut p = selected.clone();
                 p["interpolation"] = json!(name);
                 if let Err(e) = app.session.execute("effects.setInterpolation", p) {
