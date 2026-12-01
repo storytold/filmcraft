@@ -86,6 +86,17 @@ fn parametric_eq_editor_from_effect_controls() {
     let g = num(&d.clip_param(clip, "parametric_eq", "mid_gain"));
     assert!(g > 3.0, "mid gain after drag: {g}");
     assert_eq!(d.undo_len(), undo0 + 1, "frequency and gain share one gesture");
+    // the node follows the pointer to the end of a drag over many frames: the band's rounding of the dragged value to
+    // whole hertz and tenths of a decibel does not end the drag after its first step
+    let before = d.element("fxEditor.parametric_eq.node.mid").expect("node");
+    d.drag("fxEditor.parametric_eq.node.mid", 0.0, 30.0, 12);
+    d.frames(2);
+    let after = d.element("fxEditor.parametric_eq.node.mid").expect("node");
+    let target = before[1] + before[3] / 2.0 + 30.0;
+    assert!(
+        (after[1] + after[3] / 2.0 - target).abs() <= after[3] / 2.0,
+        "the node ends under the pointer: {after:?}, pointer at y {target}"
+    );
     d.snapshot("fx-editor-parametric-eq");
     d.click("fxEditor.parametric_eq.close");
     assert!(d.ids("fxEditor.parametric_eq.").is_empty(), "window closed");

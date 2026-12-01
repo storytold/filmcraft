@@ -270,7 +270,7 @@ fn hosted_multiband(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) {
 fn hosted_crossovers(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) {
     use craft::behavior::Mixed;
     use craft::ui::contract::{Bind, Props as _, Show as _};
-    use craft::ui::value_drag::{Order, SliderScale, SpanEnd, SpanInk, Thumb, ThumbRow, ThumbSpan};
+    use craft::ui::value_drag::{Order, SliderScale, SpanEnd, SpanFace, SpanInk, Thumb, ThumbRow, ThumbSpan};
 
     let values = std::array::from_fn(|i| view.inst.f64_at(&format!("xo{}", i + 1), view.mt));
     let thumbs = [
@@ -278,15 +278,18 @@ fn hosted_crossovers(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) 
         Thumb::new(tl!("Crossover 2")).order(Order::between(Some(0), Some(2), 0.0)),
         Thumb::new(tl!("Crossover 3")).order(Order::between(Some(1), None, 0.0)),
     ];
+    // production's bands run blue, green, olive and red: data series 5, 3, 2 and 0
     let spans = [
-        ThumbSpan::between(SpanEnd::Start, SpanEnd::Thumb(0), SpanInk::Series(0)).caption(tlf!("Band {n}", n = 1).into()),
-        ThumbSpan::between(SpanEnd::Thumb(0), SpanEnd::Thumb(1), SpanInk::Series(1)).caption(tlf!("Band {n}", n = 2).into()),
+        ThumbSpan::between(SpanEnd::Start, SpanEnd::Thumb(0), SpanInk::Series(5)).caption(tlf!("Band {n}", n = 1).into()),
+        ThumbSpan::between(SpanEnd::Thumb(0), SpanEnd::Thumb(1), SpanInk::Series(3)).caption(tlf!("Band {n}", n = 2).into()),
         ThumbSpan::between(SpanEnd::Thumb(1), SpanEnd::Thumb(2), SpanInk::Series(2)).caption(tlf!("Band {n}", n = 3).into()),
-        ThumbSpan::between(SpanEnd::Thumb(2), SpanEnd::End, SpanInk::Series(3)).caption(tlf!("Band {n}", n = 4).into()),
+        ThumbSpan::between(SpanEnd::Thumb(2), SpanEnd::End, SpanInk::Series(0)).caption(tlf!("Band {n}", n = 4).into()),
     ];
     let out = ThumbRow::new(Bind::given(Mixed::each(values)), 20.0..=20000.0)
         .thumbs(thumbs)
         .spans(&spans)
+        // production's bands are tall blocks split by the crossovers, each value at the top beside its line
+        .span_face(SpanFace::Blocks)
         .scale(SliderScale::Log)
         .step(1.0)
         .value_texts(values.map(|value| format!("{value:.0} Hz").into()))
@@ -386,7 +389,9 @@ fn hosted_parametric(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) 
                 let level = if *gain { value(&format!("{band}_gain")) } else { 0.0 };
                 let node = PlotNode::new(*band, *label, Bind::given(Mixed::each([frequency, level])))
                     .automation_key(format!("{prefix}.node.{band}"))
-                    .on(value(&format!("{band}_on")) >= 0.5);
+                    .on(value(&format!("{band}_on")) >= 0.5)
+                    // a drag stores whole hertz and tenths of a decibel, as production's
+                    .step(1.0, 0.1);
                 if *gain { node } else { node.fixed_y() }
             })
             .collect();
