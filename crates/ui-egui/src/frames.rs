@@ -539,6 +539,18 @@ pub fn start_buffer_frames(fps: f64) -> i64 {
     PREROLL_FRAMES.max(frames.min(MAX_START_BUFFER as f64) as i64)
 }
 
+/// [`start_buffer_frames`] for frames of `frame_bytes` in a cache that keeps `budget` bytes: at
+/// most what half of it holds (the rest keeps the frames shown and asked for ahead), at least
+/// [`PREROLL_FRAMES`]. A start buffer the cache cannot hold at once is never complete: its first
+/// frames are evicted while the last decode, and every start waited for the preroll timeout.
+pub fn start_frames_within(fps: f64, frame_bytes: usize, budget: usize) -> i64 {
+    let want = start_buffer_frames(fps);
+    if frame_bytes == 0 {
+        return want;
+    }
+    want.min(i64::try_from(budget / 2 / frame_bytes).unwrap_or(i64::MAX)).max(PREROLL_FRAMES)
+}
+
 /// What [`FrameServer::request_ahead`] asks for: from `key` (a sequence at `rate`, rendered at
 /// `scale`), the frames `lead + i * stride` frames away, `step` timeline frames each, in direction
 /// `dir` (`spacing`); `ahead` of them that are not ready, scanning at most `scan`. `grace`: the
@@ -1062,14 +1074,14 @@ impl FrameServer {
         let estimate = self.source_estimate_now(key.target);
         let sample_cost = self.shared.pace.lock().unwrap_or_else(PoisonError::into_inner).update(Instant::now(), filmcraft_engine::perf::decoder_time());
         let source_bound = !preroll && source_bound(estimate.map_or(0.0, |(cost, _)| cost), sample_cost, shown_fps);
+        let buffer = self.start_frames(&key, shown_fps);
         let ahead = if preroll {
-            (start_buffer_frames(shown_fps) - 1).max(0)
+            (buffer - 1).max(0)
         } else if source_bound {
             SOURCE_BOUND_AHEAD
         } else {
             playback_ahead(speed, shown_fps, estimate.map(|(_, latency)| latency))
         };
-        let buffer = start_buffer_frames(shown_fps);
         self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).want(usize::try_from(ahead.saturating_add(buffer.saturating_mul(2))).unwrap_or(0));
         let furthest = self.request_ahead(Ahead {
             key,
@@ -1141,26 +1153,43 @@ impl FrameServer {
         furthest
     }
 
+    /// The start buffer for frames like `key` at `fps` shown frames a second
+    /// ([`start_frames_within`] its cache), sized by `key`'s own frame once that is cached;
+    /// [`PREROLL_FRAMES`] until then. [`Self::preroll_ready`], [`Self::prefetch_paused`] and
+    /// preroll's requests all use it, so the frames prefetched are the frames waited for.
+    fn start_frames(&self, key: &FrameKey, fps: f64) -> i64 {
+        let sized = match key.target {
+            Target::SequencePlan(..) => self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).map.get(key).map(|(_, _, b)| (*b, PlanCache::BUDGET)),
+            _ => {
+                let c = self.shared.done.lock().unwrap_or_else(PoisonError::into_inner);
+                // the image cache evicts down to 80 % of its budget once over it
+                c.map.get(key).map(|(v, _)| (v.px.len(), c.budget / 10 * 8))
+            }
+        };
+        sized.map_or(PREROLL_FRAMES, |(bytes, budget)| start_frames_within(fps, bytes, budget))
+    }
+
     /// Whether playback can start at `key` (a sequence at `rate`): the next
-    /// [`start_buffer_frames`] frames (up to `last`) are ready.
+    /// [`Self::start_frames`] frames (up to `last`) are ready.
     pub fn preroll_ready(&self, key: FrameKey, rate: filmcraft_time::FrameRate, speed: f64, last: i64) -> bool {
         let n = speed.abs().max(1.0) as i64;
         let step = n * if speed < 0.0 { -1 } else { 1 };
-        let frames = start_buffer_frames(rate.as_f64() * speed.abs() / n as f64);
+        let frames = self.start_frames(&key, rate.as_f64() * speed.abs() / n as f64);
         (0..frames).map(|i| key.frame + i * step).filter(|f| *f >= 0 && *f <= last).all(|f| self.is_ready(&FrameKey { frame: f, ..key }))
     }
 
     /// While paused on `shown` (a sequence at `rate`), once its frame is ready: decode the first
-    /// [`start_buffer_frames`] frames playback will ask for (`key`: the same frame at the playback
+    /// [`Self::start_frames`] frames playback will ask for (`key`: the same frame at the playback
     /// resolution, `scale`) at low priority, so Play starts on decoded frames (and the GPU has
-    /// clocked up) instead of on a decoder starting cold. Queued frames of this view outside that
+    /// clocked up) instead of on a decoder starting cold. Until `key`'s own frame is cached (its
+    /// size says how many fit) that is [`PREROLL_FRAMES`]. Queued frames of this view outside that
     /// range (the playhead moved) are dropped. Nothing at ordinary frame rates, whose start buffer
     /// is [`PREROLL_FRAMES`].
     pub fn prefetch_paused(&self, shown: FrameKey, key: FrameKey, rate: filmcraft_time::FrameRate, scale: f32, project: &Arc<Project>) {
-        let n = start_buffer_frames(rate.as_f64());
-        if n <= PREROLL_FRAMES || !self.is_ready(&shown) {
+        if start_buffer_frames(rate.as_f64()) <= PREROLL_FRAMES || !self.is_ready(&shown) {
             return;
         }
+        let n = self.start_frames(&key, rate.as_f64());
         self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).want(usize::try_from(n.saturating_mul(2)).unwrap_or(0));
         for i in 0..n {
             let frame = key.frame.saturating_add(i);
@@ -1902,8 +1931,10 @@ mod tests {
         use super::{FrameKey, FrameRequest, FrameServer, PAUSED_PREFETCH_PRIORITY};
         use std::sync::Arc;
         let s = filmcraft_engine::Session::default();
-        // no workers: the jobs stay queued
-        let server = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+        let server = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 1);
+        // the worker stops before taking a job: it checks this under the queue lock, which every
+        // request below takes after it is set, so the jobs stay queued
+        server.shared.stop.store(true, std::sync::atomic::Ordering::Relaxed);
         let project = Arc::new(filmcraft_project::Project::new("Frames"));
         let target = Target::Sequence(ItemId(7));
         let ask = |frame: i64, priority: u32, prefetch: bool, view: u32| {
@@ -1932,6 +1963,57 @@ mod tests {
         assert!(queued.contains(&100), "another request's frame stays: {queued:?}");
         assert!(queued.contains(&410), "a frame another request shares stays: {queued:?}");
         assert_eq!(queued.len(), 2, "the prefetch's own frames go: {queued:?}");
+    }
+
+    #[test]
+    fn the_start_buffer_fits_half_its_cache() {
+        use super::{PREROLL_FRAMES, start_buffer_frames, start_frames_within};
+        let budget = 768 << 20;
+        // small frames: the whole start buffer
+        assert_eq!(start_frames_within(960.0, 1 << 20, budget), start_buffer_frames(960.0));
+        // 1080p RGBA: fewer frames, and those fit in half the cache
+        let hd = 1920 * 1080 * 4;
+        let n = start_frames_within(960.0, hd, budget);
+        assert!(n < start_buffer_frames(960.0) && n as usize * hd <= budget / 2, "{n}");
+        // larger frames never get more; frames too large for the buffer keep the preroll frames
+        assert!(start_frames_within(960.0, hd * 2, budget) <= n);
+        assert_eq!(start_frames_within(960.0, budget, budget), PREROLL_FRAMES);
+        // ordinary rates are unchanged
+        assert_eq!(start_frames_within(30.0, hd, budget), start_buffer_frames(30.0));
+    }
+
+    #[test]
+    fn the_paused_prefetch_decodes_the_frames_preroll_waits_for_and_they_fit() {
+        use super::{FrameKey, FrameServer, Rgba, start_buffer_frames, start_frames_within};
+        use std::sync::Arc;
+        let s = filmcraft_engine::Session::default();
+        let server = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 1);
+        // the jobs stay queued (see a_paused_prefetch_drops_only_its_own_jobs)
+        server.shared.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let budget = 16 << 20;
+        server.set_cache_budget(budget);
+        let project = Arc::new(filmcraft_project::Project::new("Frames"));
+        let rate = filmcraft_time::FrameRate { num: 960, den: 1 };
+        let target = Target::Sequence(ItemId(7));
+        let shown = FrameKey { target, frame: 500, size: 250, revision: 0, draft: false };
+        let key = FrameKey { size: 500, ..shown };
+        let bytes = 256 << 10;
+        let put = |k: FrameKey, len: usize| server.shared.done.lock().unwrap().insert(k, Arc::new(Rgba { w: 1, h: len / 4, px: vec![0; len] }));
+        // paused: the monitor's frame and the playback-resolution frame at the playhead are cached
+        put(shown, 4);
+        put(key, bytes);
+        server.prefetch_paused(shown, key, rate, 0.5, &project);
+        let n = start_frames_within(960.0, bytes, budget / 10 * 8);
+        assert!(n < start_buffer_frames(960.0), "this frame size limits the buffer: {n}");
+        let mut queued: Vec<i64> = server.shared.queue.lock().unwrap().iter().map(|j| j.key.frame).collect();
+        queued.sort_unstable();
+        assert_eq!(queued, (501..500 + n).collect::<Vec<_>>(), "the prefetch asks for the start buffer that fits");
+        assert!(!server.preroll_ready(key, rate, 1.0, i64::MAX));
+        // once they are decoded, preroll has every frame it waits for: none was evicted
+        for f in queued {
+            put(FrameKey { frame: f, ..key }, bytes);
+        }
+        assert!(server.preroll_ready(key, rate, 1.0, i64::MAX), "playback starts on the prefetched frames");
     }
 
     #[test]
