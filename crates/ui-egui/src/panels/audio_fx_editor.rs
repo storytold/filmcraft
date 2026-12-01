@@ -123,11 +123,7 @@ impl craft::ui::dialog::StackDialog for FxEditorDialog {
 
 /// An editor's parameter row on one line, as production's: the parameter's name in the form's label column, then the
 /// slider and its number field.
-fn slider_row<'a>(
-    ui: &mut egui::Ui,
-    label: &str,
-    field: impl Fn() -> craft::ui::form::SliderField<'a>,
-) -> Option<craft::ui::contract::EditResponse<f64>> {
+fn slider_row<'a>(ui: &mut egui::Ui, label: &str, field: impl Fn() -> craft::ui::form::SliderField<'a>) -> Option<craft::ui::contract::EditResponse<f64>> {
     use craft::ui::contract::{Show as _, ShowContainer as _};
     use craft::ui::form::{Field, SliderFieldLayout};
     Field::new(label.to_owned()).show(ui, |ui, _| field().layout(SliderFieldLayout::Inline).show(ui).edit).inner

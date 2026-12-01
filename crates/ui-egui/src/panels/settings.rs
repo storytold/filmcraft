@@ -814,7 +814,9 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut Ui) -> bool {
     let output = PreferencesWindow::new(Bind::bound(&mut state))
         .layout(PreferencesLayout::ClassicFooter)
         .embedded()
-        .help(help_url()).automation_key("settings").show(ui, &mut model);
+        .help(help_url())
+        .automation_key("settings")
+        .show(ui, &mut model);
     let (closed, page, pick) = (output.closed.is_some(), output.page, output.pick_color);
     let mut draft = model.draft;
     draft.window = state;
