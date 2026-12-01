@@ -16,6 +16,13 @@ pub(crate) struct Pane {
 }
 
 impl Pane {
+    pub(crate) fn new(prefs_path: Option<&std::path::Path>) -> Self {
+        if let Some(dir) = prefs_path.and_then(std::path::Path::parent) {
+            craft_wingman::set_config_dir(dir.to_owned());
+        }
+        Self::default()
+    }
+
     pub(crate) fn composer_focused(&self, ctx: &egui::Context) -> bool {
         self.open && self.chat.composer_focused(ctx)
     }

@@ -215,6 +215,7 @@ pub struct FilmcraftApp {
     #[cfg(not(target_arch = "wasm32"))]
     wingman: wingman::Pane,
     pub session: Session,
+    pub(crate) script_practice: Option<panels::script::Practice>,
     pub ui: UiState,
     pub tokens: Tokens,
     pub frames: Arc<FrameServer>,
