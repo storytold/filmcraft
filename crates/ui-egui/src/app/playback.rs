@@ -554,6 +554,43 @@ mod smooth_playhead_tests {
         }
     }
 
+    /// The frame the Program monitor shows is the frame of the device clock's reading at each
+    /// pass. With a clock that runs on between device callbacks, a 119.88 fps sequence drawn 240
+    /// times a second shows every frame; with one that moves once per 480-frame buffer (100 times
+    /// a second) it cannot, whatever the display does (#5421).
+    #[test]
+    fn on_the_audio_clock_a_120_fps_sequence_shows_every_frame_the_clock_reaches() {
+        let frames_shown = |device_step: u64| {
+            let mut session = Session::default();
+            session.execute("file.openDemoProject", json!({})).unwrap();
+            session.execute("sequence.settings", json!({"fps": 119.88})).unwrap();
+            let mut app = FilmcraftApp::new(session);
+            let played = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+            app.audio = Some(Box::new(BufferedDevice(played.clone())));
+            app.playback.playing = true;
+            app.playback.speed = 1.0;
+            app.playback.audio_clock = true;
+            app.playback.anchor_tick = Tick::ZERO;
+            let ctx = egui::Context::default();
+            let rate = app.session.sequence_rate();
+            let mut shown = std::collections::BTreeSet::new();
+            for pass in 0..240 {
+                let now = f64::from(pass) / 240.0;
+                played.store((now * 48_000.0) as u64 / device_step * device_step, std::sync::atomic::Ordering::Relaxed);
+                app.set_now_for_test(now);
+                app.advance_playback(&ctx);
+                shown.insert(rate.frame_at(app.session.playhead()));
+            }
+            assert!(app.playback.playing && app.playback.audio_clock, "still playing on the device clock");
+            shown
+        };
+        let (running_on, per_buffer) = (frames_shown(1), frames_shown(480));
+        let last = running_on.last().copied().unwrap_or(0);
+        let missed: Vec<i64> = (0..last).filter(|f| !running_on.contains(f)).collect();
+        assert!(last > 100 && missed.is_empty(), "frames never shown up to {last}: {missed:?}");
+        assert!(per_buffer.len() < running_on.len(), "a clock stepping once per buffer shows fewer frames: {} against {}", per_buffer.len(), running_on.len());
+    }
+
     /// Stopped, the drawn playhead is the session playhead.
     #[test]
     fn stopped_it_is_the_session_playhead() {
