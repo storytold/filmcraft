@@ -289,6 +289,7 @@ impl CpalOut {
         }
         self.rate = cfg.sample_rate().0;
         self.channels = cfg.channels();
+        self.clock.set_rate(self.rate);
         let stream = stream_for(&dev, &config, cfg.sample_format(), fill, self.clock.clone(), self.health.clone())?;
         stream.play().map_err(|e| e.to_string())?;
         self.stream = Some(stream);
@@ -335,31 +336,38 @@ impl Health {
 ///
 /// The device asks for a whole buffer at a time (480 frames every 10 ms is a common WASAPI
 /// period), so a bare counter moves only 100 times a second, and a 119.88 fps sequence shown at
-/// those positions skips one frame in six. The audio thread therefore also records when it last
-/// handed frames over and the largest piece the device has taken, and [`PlayClock::estimate`]
-/// reads the clock as that many frames behind the count, running on at the sample rate until it
-/// reaches the count.
+/// those positions skips one frame in six. This clock instead keeps a position that runs at the
+/// sample rate, the way the device plays, and holds it between two bounds:
 ///
-/// The largest piece stands for the device's buffer. A device that is topped up at every callback
-/// (WASAPI's shared mode) takes its whole buffer first and afterwards what it has played out, so
-/// what was just handed over is heard a whole buffer later, however long that last piece was: the
-/// reading is then the frames the device has played out, and an early or late callback does not
-/// move it. A device that takes the same number of frames every time reads as before: through
-/// the last piece, from the moment it was handed over.
+/// - it never passes the frames handed over: a device that is not given frames stops, and the
+///   clock waits on the count with it, so the UI's stall check still sees a stalled device;
+/// - it is never more than two of the device's largest pieces behind them. If it would be, it is
+///   moved up to that bound.
 ///
-/// The reading is continuous, never ahead of what the device was given nor more than its largest
-/// piece behind, and stops on the count when the device stops calling back, so the UI's stall
-/// check still sees a stalled device.
+/// A callback only raises what the position may run to. It does not move the position, so one
+/// that comes early or late (or several at once) leaves the reading where it was: continuous, at
+/// the sample rate. A device that is topped up at every callback (WASAPI's shared mode) takes its
+/// whole buffer first and afterwards what it has played out; there the position is the frames
+/// the device has played out. A device that takes the same number of frames every time reads
+/// from zero to one piece behind the start of the piece it took last, depending on how early its
+/// callbacks have come.
 struct PlayClock {
     /// Time base for `last_at`.
     epoch: Instant,
-    /// Odd while the audio thread updates `played`, `buffer` and `last_at`. A reader that sees it
-    /// odd or changed reads them again (a sequence lock: the audio thread never waits for the UI).
+    /// The stream's sample rate, set before the stream starts.
+    rate: AtomicU64,
+    /// Odd while the audio thread updates `played`, `position`, `fraction` and `last_at`. A reader
+    /// that sees it odd or changed reads them again (a sequence lock: the audio thread never
+    /// waits for the UI).
     seq: AtomicU64,
     /// Frames handed to the device since `start`.
     played: AtomicU64,
-    /// The largest number of frames the stream's device has taken in one callback.
+    /// The largest number of frames the stream's device has taken in one callback (audio thread).
     buffer: AtomicU64,
+    /// Where the clock was when frames were last handed over: whole frames, and the rest of a
+    /// frame in frame-nanoseconds, so that nothing is lost from one callback to the next.
+    position: AtomicU64,
+    fraction: AtomicU64,
     /// When frames were last handed over, in nanoseconds since `epoch`.
     last_at: AtomicU64,
     /// The highest reading given out since `start`: the clock never steps back, and this is the
@@ -368,17 +376,41 @@ struct PlayClock {
 }
 
 /// Tries a reader makes for a consistent [`PlayClock`] snapshot before it repeats its last
-/// reading. The writer's update is three stores, so the first or second try almost always holds;
+/// reading. The writer's update is a few stores, so the first or second try almost always holds;
 /// it fails when the audio thread is descheduled in the middle of one.
 const CLOCK_READ_TRIES: u32 = 64;
+
+const NS_PER_S: u128 = 1_000_000_000;
+
+/// What the audio thread publishes at each callback.
+#[derive(Clone, Copy)]
+struct ClockState {
+    played: u64,
+    position: u64,
+    fraction: u64,
+    at: u64,
+}
+
+impl ClockState {
+    /// Where the clock is at `now_ns`: run on from the last callback at `rate`, up to the frames
+    /// handed over. Returns whole frames and the rest of a frame.
+    fn run_to(self, now_ns: u64, rate: u64) -> (u64, u64) {
+        let ran = u128::from(now_ns.saturating_sub(self.at)) * u128::from(rate) + u128::from(self.fraction);
+        let frames = self.position.saturating_add(u64::try_from(ran / NS_PER_S).unwrap_or(u64::MAX));
+        if frames >= self.played { (self.played, 0) } else { (frames, u64::try_from(ran % NS_PER_S).unwrap_or(0)) }
+    }
+}
 
 impl PlayClock {
     fn new() -> Self {
         Self {
             epoch: Instant::now(),
+            rate: AtomicU64::new(0),
             seq: AtomicU64::new(0),
             played: AtomicU64::new(0),
             buffer: AtomicU64::new(0),
+            position: AtomicU64::new(0),
+            fraction: AtomicU64::new(0),
             last_at: AtomicU64::new(0),
             reading: AtomicU64::new(0),
         }
@@ -389,21 +421,22 @@ impl PlayClock {
         u64::try_from(self.epoch.elapsed().as_nanos()).unwrap_or(u64::MAX)
     }
 
+    /// The sample rate of the stream about to start. Only called with no stream running.
+    fn set_rate(&self, rate: u32) {
+        self.rate.store(u64::from(rate), Ordering::SeqCst);
+    }
+
     /// Back to zero, for a new `start`. Only called with no stream running.
     fn reset(&self) {
-        self.write(|c| {
-            c.played.store(0, Ordering::SeqCst);
-            c.buffer.store(0, Ordering::SeqCst);
-        });
+        self.buffer.store(0, Ordering::SeqCst);
+        self.publish(ClockState { played: 0, position: 0, fraction: 0, at: 0 });
         self.reading.store(0, Ordering::SeqCst);
     }
 
-    /// A new stream replaces a dropped one (no stream is running): the frame count goes on, and
-    /// the new stream's device shows its own buffer.
+    /// A new stream replaces a dropped one (no stream is running): the frame count and the
+    /// position go on, and the new stream's device shows its own largest piece.
     fn restarted(&self) {
-        self.write(|c| {
-            c.buffer.store(0, Ordering::SeqCst);
-        });
+        self.buffer.store(0, Ordering::SeqCst);
     }
 
     /// The device took a buffer of `frames` (audio thread).
@@ -412,18 +445,35 @@ impl PlayClock {
     }
 
     fn advance_at(&self, frames: u64, at_ns: u64) {
-        self.write(|c| {
-            c.played.fetch_add(frames, Ordering::SeqCst);
-            c.buffer.fetch_max(frames, Ordering::SeqCst);
-            c.last_at.store(at_ns, Ordering::SeqCst);
-        });
+        // The audio thread is the only writer while a stream runs, so it reads its own state
+        // without the sequence lock.
+        let before = self.state();
+        let (position, fraction) = before.run_to(at_ns, self.rate.load(Ordering::SeqCst));
+        let played = before.played.saturating_add(frames);
+        let buffer = self.buffer.fetch_max(frames, Ordering::SeqCst).max(frames);
+        // no further behind than two of the device's largest pieces
+        let floor = played.saturating_sub(buffer.saturating_mul(2));
+        let (position, fraction) = if position < floor { (floor, 0) } else { (position, fraction) };
+        self.publish(ClockState { played, position, fraction, at: at_ns });
     }
 
-    /// Run `update` as one write of the sequence lock. There is one writer at a time: the running
+    fn state(&self) -> ClockState {
+        ClockState {
+            played: self.played.load(Ordering::SeqCst),
+            position: self.position.load(Ordering::SeqCst),
+            fraction: self.fraction.load(Ordering::SeqCst),
+            at: self.last_at.load(Ordering::SeqCst),
+        }
+    }
+
+    /// Store `state` as one write of the sequence lock. There is one writer at a time: the running
     /// stream's callback, or the UI thread while no stream runs.
-    fn write(&self, update: impl FnOnce(&Self)) {
+    fn publish(&self, state: ClockState) {
         self.seq.fetch_add(1, Ordering::SeqCst);
-        update(self);
+        self.played.store(state.played, Ordering::SeqCst);
+        self.position.store(state.position, Ordering::SeqCst);
+        self.fraction.store(state.fraction, Ordering::SeqCst);
+        self.last_at.store(state.at, Ordering::SeqCst);
         self.seq.fetch_add(1, Ordering::SeqCst);
     }
 
@@ -432,30 +482,28 @@ impl PlayClock {
         self.played.load(Ordering::SeqCst)
     }
 
-    /// The clock now, for a device running at `rate` (see the type's description).
-    fn estimate(&self, rate: u32) -> u64 {
-        self.estimate_at(self.now_ns(), rate)
+    /// The clock now (see the type's description).
+    fn estimate(&self) -> u64 {
+        self.estimate_at(self.now_ns())
     }
 
-    fn estimate_at(&self, now_ns: u64, rate: u32) -> u64 {
-        let Some((played, buffer, at)) = self.snapshot() else {
+    fn estimate_at(&self, now_ns: u64) -> u64 {
+        let Some(state) = self.snapshot() else {
             // The audio thread is in the middle of an update. The bare counter may already hold
-            // the new buffer, a whole buffer ahead of the readings around it, so the clock
-            // repeats its last reading for this pass.
+            // the new buffer, ahead of the readings around it, so the clock repeats its last
+            // reading for this pass.
             return self.reading.load(Ordering::SeqCst);
         };
-        let ran = u128::from(now_ns.saturating_sub(at)) * u128::from(rate) / 1_000_000_000;
-        let reading = played.saturating_sub(buffer) + u64::try_from(ran).unwrap_or(u64::MAX).min(buffer);
+        let (reading, _) = state.run_to(now_ns, self.rate.load(Ordering::SeqCst));
         self.reading.fetch_max(reading, Ordering::SeqCst).max(reading)
     }
 
-    /// `(played, buffer, last_at)` from one write of the audio thread, or None if it kept
-    /// changing.
-    fn snapshot(&self) -> Option<(u64, u64, u64)> {
+    /// The state from one write of the audio thread, or None if it kept changing.
+    fn snapshot(&self) -> Option<ClockState> {
         for _ in 0..CLOCK_READ_TRIES {
             let before = self.seq.load(Ordering::SeqCst);
             if before.is_multiple_of(2) {
-                let read = (self.played.load(Ordering::SeqCst), self.buffer.load(Ordering::SeqCst), self.last_at.load(Ordering::SeqCst));
+                let read = self.state();
                 if self.seq.load(Ordering::SeqCst) == before {
                     return Some(read);
                 }
@@ -603,7 +651,7 @@ impl AudioOut for CpalOut {
         self.channels as usize
     }
     fn played_frames(&self) -> Option<u64> {
-        self.stream.as_ref().filter(|_| !self.health.failed.load(Ordering::SeqCst)).map(|_| self.clock.estimate(self.rate))
+        self.stream.as_ref().filter(|_| !self.health.failed.load(Ordering::SeqCst)).map(|_| self.clock.estimate())
     }
     fn devices(&self) -> AudioDevices {
         let h = host(&self.hw.device_class);
@@ -987,7 +1035,7 @@ mod tests {
     fn between_device_callbacks_the_clock_runs_on_and_reaches_every_frame() {
         let (rate, period_ns, len) = (48_000_u32, 10_000_000_u64, 480_u64);
         let fps = 120_000.0 / 1001.0;
-        let clock = PlayClock::new();
+        let clock = clock_at(rate);
         let (mut next_callback, mut last) = (0_u64, 0_u64);
         let mut reached = std::collections::BTreeSet::new();
         for pass in 0..2 * 240_u64 {
@@ -996,7 +1044,7 @@ mod tests {
                 clock.advance_at(len, next_callback);
                 next_callback += period_ns;
             }
-            let reading = clock.estimate_at(now, rate);
+            let reading = clock.estimate_at(now);
             assert!(reading >= last, "pass {pass}: stepped back {last} -> {reading}");
             assert!(reading <= clock.frames(), "pass {pass}: {reading} is ahead of the {} frames handed over", clock.frames());
             last = reading;
@@ -1008,17 +1056,23 @@ mod tests {
 
         // The device stops calling back: the clock stops where its last buffer ends, so the UI's
         // stall check still sees the device stall.
-        let stopped = clock.estimate_at(next_callback + NS, rate);
-        assert_eq!(stopped, clock.estimate_at(next_callback + 2 * NS, rate), "a stopped device stops the clock");
+        let stopped = clock.estimate_at(next_callback + NS);
+        assert_eq!(stopped, clock.estimate_at(next_callback + 2 * NS), "a stopped device stops the clock");
         assert!(stopped <= clock.frames());
     }
 
     const NS: u64 = 1_000_000_000;
 
+    fn clock_at(rate: u32) -> PlayClock {
+        let clock = PlayClock::new();
+        clock.set_rate(rate);
+        clock
+    }
+
     /// One second of a device that takes `len` frames every `len / rate` seconds, with the clock
     /// read `refresh` times a second: the frames of an `fps` sequence those readings land on.
     fn frames_reached(rate: u32, len: u64, fps: f64, refresh: u64) -> std::collections::BTreeSet<u64> {
-        let clock = PlayClock::new();
+        let clock = clock_at(rate);
         let mut callbacks = 0_u64;
         (0..refresh)
             .map(|pass| {
@@ -1027,7 +1081,7 @@ mod tests {
                     clock.advance_at(len, callbacks * len * NS / u64::from(rate));
                     callbacks += 1;
                 }
-                (clock.estimate_at(now, rate) as f64 / f64::from(rate) * fps) as u64
+                (clock.estimate_at(now) as f64 / f64::from(rate) * fps) as u64
             })
             .collect()
     }
@@ -1072,13 +1126,13 @@ mod tests {
 
     /// Callbacks that come early, late, in bursts and with buffers of changing length, in no
     /// pattern a real device has: the reading never steps back, is never ahead of the frames
-    /// handed over nor more than the largest buffer behind them, and between callbacks it advances
+    /// handed over nor more than two of the largest buffers behind them, and between callbacks it advances
     /// no faster than the sample rate. Left alone it ends on the count of frames handed over and
     /// stays there.
     #[test]
-    fn with_irregular_callbacks_the_clock_stays_within_the_largest_buffer_and_never_steps_back() {
+    fn with_irregular_callbacks_the_clock_stays_within_two_of_the_largest_buffer_and_never_steps_back() {
         let rate = 48_000_u32;
-        let clock = PlayClock::new();
+        let clock = clock_at(rate);
         let mut seed = 0x5421_u64;
         let mut random = |below: u64| {
             seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
@@ -1099,11 +1153,11 @@ mod tests {
             let mut previous_read = None;
             for read in 0..3 {
                 let at = now + wait * read / 3;
-                let reading = clock.estimate_at(at, rate);
+                let reading = clock.estimate_at(at);
                 assert!(reading >= last, "callback {callback}: stepped back {last} -> {reading}");
                 assert!(
-                    reading <= clock.frames() && reading + largest >= clock.frames(),
-                    "callback {callback}: {reading} is outside the last {largest} of {} frames",
+                    reading <= clock.frames() && reading + 2 * largest >= clock.frames(),
+                    "callback {callback}: {reading} is outside the last two buffers of {largest} of {} frames",
                     clock.frames()
                 );
                 if let Some((before, value)) = previous_read {
@@ -1115,12 +1169,8 @@ mod tests {
             }
             now += wait;
         }
-        let settled = clock.estimate_at(now + NS, rate);
-        assert_eq!(
-            (settled, clock.estimate_at(now + 10 * NS, rate)),
-            (clock.frames(), clock.frames()),
-            "a stopped device stops the clock on the frames handed over"
-        );
+        let settled = clock.estimate_at(now + NS);
+        assert_eq!((settled, clock.estimate_at(now + 10 * NS)), (clock.frames(), clock.frames()), "a stopped device stops the clock on the frames handed over");
     }
 
     /// A device whose buffer of `capacity` frames is topped up at every callback, as WASAPI's
@@ -1136,7 +1186,7 @@ mod tests {
 
     impl ToppedUp {
         fn new(rate: u32, capacity: u64) -> Self {
-            Self { clock: PlayClock::new(), rate, capacity, out: (0, 0, 0) }
+            Self { clock: clock_at(rate), rate, capacity, out: (0, 0, 0) }
         }
 
         /// The frames the device has played out by `now`: it plays at its rate until it runs out.
@@ -1156,7 +1206,7 @@ mod tests {
         }
 
         fn reading(&self, now: u64) -> u64 {
-            self.clock.estimate_at(now, self.rate)
+            self.clock.estimate_at(now)
         }
     }
 
@@ -1208,39 +1258,39 @@ mod tests {
     #[test]
     fn read_in_the_middle_of_a_device_callback_the_clock_does_not_jump_ahead_and_back() {
         let (rate, ms) = (48_000_u32, 1_000_000_u64);
-        let clock = PlayClock::new();
-        assert_eq!(clock.estimate_at(5 * ms, rate), 0, "nothing was handed over yet");
+        let clock = clock_at(rate);
+        assert_eq!(clock.estimate_at(5 * ms), 0, "nothing was handed over yet");
         clock.advance_at(480, 0);
-        let before = clock.estimate_at(9 * ms, rate);
+        let before = clock.estimate_at(9 * ms);
         // the next callback's update, one store at a time
         clock.seq.fetch_add(1, Ordering::SeqCst);
-        let during = clock.estimate_at(10 * ms, rate);
+        let during = clock.estimate_at(10 * ms);
         assert_eq!(during, before, "the lock is taken");
-        clock.played.fetch_add(480, Ordering::SeqCst);
-        assert_eq!(clock.estimate_at(10 * ms, rate), before, "the buffer is counted");
-        clock.buffer.fetch_max(480, Ordering::SeqCst);
-        assert_eq!(clock.estimate_at(10 * ms, rate), before, "its length is stored");
+        clock.played.store(960, Ordering::SeqCst);
+        assert_eq!(clock.estimate_at(10 * ms), before, "the buffer is counted");
+        clock.position.store(480, Ordering::SeqCst);
+        assert_eq!(clock.estimate_at(10 * ms), before, "the clock's position is stored");
         clock.last_at.store(10 * ms, Ordering::SeqCst);
-        assert_eq!(clock.estimate_at(10 * ms, rate), before, "its time is stored");
+        assert_eq!(clock.estimate_at(10 * ms), before, "its time is stored");
         clock.seq.fetch_add(1, Ordering::SeqCst);
         // one millisecond (48 frames) into the second 480-frame buffer
-        let after = clock.estimate_at(11 * ms, rate);
+        let after = clock.estimate_at(11 * ms);
         assert_eq!(after, 480 + 48);
         // a new `start` begins from zero again, whatever was read before
         clock.reset();
-        assert_eq!(clock.estimate_at(12 * ms, rate), 0);
+        assert_eq!(clock.estimate_at(12 * ms), 0);
     }
 
     /// With the audio thread writing while another thread reads: every snapshot the reader gets is
-    /// from one update (the buffer's time and the largest length belong to its frame count), and the readings
+    /// from one update (the buffer's time and the clock's position belong to its frame count), and the readings
     /// never step back or run ahead of the frames handed over. No timing is asserted.
     #[test]
     fn a_reader_racing_the_audio_thread_sees_whole_updates_and_a_clock_that_never_steps_back() {
-        // Each update is recognisable: the buffer's time is the frame count before it, and its
-        // length follows from that count.
+        // Each update is recognisable: the buffer's time is the frame count before it, its length
+        // follows from that count, and the clock, which runs a frame a nanosecond, is on that count.
         let len_after = |played: u64| 64 * (1 + (played / 64) % 7);
         let rate = 1_000_000_000_u32; // one frame a nanosecond, so times are frame counts
-        let clock = PlayClock::new();
+        let clock = clock_at(rate);
         let done = AtomicBool::new(false);
         std::thread::scope(|scope| {
             scope.spawn(|| {
@@ -1255,15 +1305,16 @@ mod tests {
             let (mut last, mut reads) = (0_u64, 0_u64);
             loop {
                 let finished = done.load(Ordering::SeqCst);
-                if let Some((played, buffer, at)) = clock.snapshot() {
+                if let Some(state) = clock.snapshot() {
+                    let ClockState { played, position, at, .. } = state;
                     assert!(
-                        played == 0 || (at < played && played - at == len_after(at) && (played - at..=448).contains(&buffer)),
-                        "a torn snapshot: {played} frames, largest buffer {buffer}, the last one at {at}"
+                        played == 0 || (at < played && played - at == len_after(at) && position == at),
+                        "a torn snapshot: {played} frames, the last buffer at {at}, the clock then at {position}"
                     );
                 }
                 // read at the end of the newest buffer and at points inside it
                 reads += 1;
-                let reading = clock.estimate_at(clock.frames().saturating_sub(reads % 3 * 100), rate);
+                let reading = clock.estimate_at(clock.frames().saturating_sub(reads % 3 * 100));
                 assert!(reading >= last, "stepped back {last} -> {reading}");
                 assert!(reading <= clock.frames(), "{reading} is ahead of the {} frames handed over", clock.frames());
                 last = reading;
@@ -1271,23 +1322,80 @@ mod tests {
                     break;
                 }
             }
-            assert_eq!(clock.estimate_at(clock.frames() + 448, rate), clock.frames(), "read after the last update, once the largest buffer has run out");
+            assert_eq!(clock.estimate_at(clock.frames() + 448), clock.frames(), "read after the last update, once the largest buffer has run out");
         });
     }
 
     /// A stream restarted on another device keeps the frame count, and from its first callback
-    /// the clock runs behind the count by the new device's buffer, not by the old one's.
+    /// the clock is held within two of the new device's pieces of the count, not of the old one's.
     #[test]
     fn a_restarted_stream_keeps_the_count_and_reads_by_its_own_devices_buffer() {
         let (rate, ms) = (48_000_u32, 1_000_000_u64);
-        let clock = PlayClock::new();
+        let clock = clock_at(rate);
         clock.advance_at(4096, 0);
-        let before = clock.estimate_at(10 * ms, rate);
+        let before = clock.estimate_at(10 * ms);
         clock.restarted();
         clock.advance_at(480, 20 * ms);
-        let resumed = clock.estimate_at(20 * ms, rate);
+        let resumed = clock.estimate_at(20 * ms);
         assert!(resumed >= before && resumed <= clock.frames(), "{before} -> {resumed} of {}", clock.frames());
-        assert_eq!(clock.estimate_at(30 * ms, rate), clock.frames(), "the new device's 480 frames have run out");
+        assert!(resumed + 2 * 480 >= clock.frames(), "{resumed} is more than two 480-frame pieces behind {}", clock.frames());
+    }
+
+    /// A callback that comes early does not move the clock (the review's case: 480 frames at
+    /// 45.5 ms instead of 50 ms, on a device that takes 480 frames every time). The reading goes on
+    /// at the sample rate through it, so no frame of a 119.88 fps sequence is jumped over.
+    #[test]
+    fn a_callback_that_comes_early_does_not_move_the_clock() {
+        let (rate, len) = (48_000_u32, 480_u64);
+        let clock = clock_at(rate);
+        let callback_at = |n: u64| if n == 5 { 45_500_000 } else { n * 10_000_000 };
+        let (mut next, mut previous) = (0_u64, None);
+        let mut reached = std::collections::BTreeSet::new();
+        for pass in 0..48_u64 {
+            let now = pass * NS / 240;
+            while callback_at(next) <= now {
+                clock.advance_at(len, callback_at(next));
+                next += 1;
+            }
+            let reading = clock.estimate_at(now);
+            if let Some((before, value)) = previous {
+                let most = (now - before) * u64::from(rate) / NS + 1;
+                assert!(reading >= value && reading - value <= most, "pass {pass}: {value} -> {reading} in {} ns", now - before);
+            }
+            previous = Some((now, reading));
+            reached.insert((reading as f64 / f64::from(rate) * (120_000.0 / 1001.0)) as u64);
+        }
+        assert!(reached.len() > 20 && missed(&reached).is_empty(), "never reached {:?}", missed(&reached));
+    }
+
+    /// A device whose own clock runs a little fast or slow against the computer's (its callbacks
+    /// come every 9.95 ms or 10.05 ms, for ten seconds, far more than a real device is off): the
+    /// reading stays within two pieces of the count, never moves by more than a few frames beyond
+    /// the sample rate, and misses no frame. Nothing accumulates.
+    #[test]
+    fn a_device_clock_that_runs_fast_or_slow_does_not_carry_the_reading_away() {
+        let (rate, len) = (48_000_u32, 480_u64);
+        for period in [9_950_000_u64, 10_050_000] {
+            let clock = clock_at(rate);
+            let (mut next, mut previous) = (0_u64, None);
+            let mut reached = std::collections::BTreeSet::new();
+            for pass in 0..10 * 240_u64 {
+                let now = pass * NS / 240;
+                while next * period <= now {
+                    clock.advance_at(len, next * period);
+                    next += 1;
+                }
+                let reading = clock.estimate_at(now);
+                assert!(reading <= clock.frames() && reading + 2 * len >= clock.frames(), "{period} ns, pass {pass}: {reading} of {}", clock.frames());
+                if let Some((before, value)) = previous {
+                    let most = (now - before) * u64::from(rate) / NS + 4;
+                    assert!(reading >= value && reading - value <= most, "{period} ns, pass {pass}: {value} -> {reading}");
+                }
+                previous = Some((now, reading));
+                reached.insert((reading as f64 / f64::from(rate) * (120_000.0 / 1001.0)) as u64);
+            }
+            assert!(reached.len() > 1000 && missed(&reached).is_empty(), "{period} ns: never reached {:?}", missed(&reached));
+        }
     }
 
     #[test]
