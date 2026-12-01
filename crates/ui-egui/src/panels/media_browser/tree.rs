@@ -7,6 +7,7 @@ use craft::ui::contract::{ActivateOn, Bind, CollectionEvent, Entry, Props as _, 
 use craft::ui::list::{List, ListRow, RowInk};
 use craft::ui::menu::Menu;
 use craft::ui::primitives::IconSpec;
+use craft::ui::style::TypeRole;
 use egui::Ui;
 use serde_json::json;
 
@@ -138,9 +139,11 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut Ui, current_dir: &str) {
             if !row.key.is_empty() {
                 line = line.automation_key(row.key.clone());
             }
-            // A section's title is a heading over its places; its "(none)" is a dimmed line.
+            // A section's title is a small dim caption over its places, as the framework's places list draws its
+            // headings; its "(none)" is a disabled line: there is nothing in it to choose, and production drew it in
+            // the disabled ink.
             if row.path.is_none() {
-                return if row.key.is_empty() { line.ink(RowInk::Dimmed) } else { line.heading() };
+                return if row.key.is_empty() { line.ink(RowInk::Dimmed).enabled(false) } else { line.heading().role(TypeRole::Caption).ink(RowInk::Dimmed) };
             }
             // A section's places carry their glyph; the folders opened under them show only their names.
             if row.depth == 0 {

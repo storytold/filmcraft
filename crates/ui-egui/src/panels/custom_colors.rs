@@ -65,8 +65,9 @@ pub(crate) fn items(app: &FilmcraftApp, params: &serde_json::Value, prefix: &str
         let swatch = egui::Color32::from_rgb(r, g, b);
         nodes.push(Item::new(CommandRef::with_params("edit.label", command), name(app, color)).swatch(swatch).key(format!("{prefix}.custom.{hex}")).into());
     }
-    nodes.push(Item::new(CommandRef::with_params("colors.addCustomColor", params.clone()), tl!("Add custom color…")).key(format!("{prefix}.addColor")).into());
+    // Manage Colors… comes before Add custom color…, as production's menu orders them.
     nodes.push(Item::new("colors.manageColors", tl!("Manage Colors…")).key(format!("{prefix}.manageColors")).into());
+    nodes.push(Item::new(CommandRef::with_params("colors.addCustomColor", params.clone()), tl!("Add custom color…")).key(format!("{prefix}.addColor")).into());
     nodes
 }
 
