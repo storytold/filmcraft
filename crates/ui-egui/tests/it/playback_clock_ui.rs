@@ -77,9 +77,7 @@ fn a_playback_hold_shows_the_program_monitor_playing() {
     use egui_kittest::kittest::{By, NodeT as _, Queryable as _};
     use serde_json::json;
     fn badge(d: &Driver) -> bool {
-        d.harness
-            .query_all(By::new())
-            .any(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("Playing in time") || l.starts_with("Dropping frames")))
+        d.harness.query_all(By::new()).any(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("Playing in time") || l.starts_with("Dropping frames")))
     }
     fn play_pressed(d: &Driver) -> bool {
         let play = d.harness.get(By::new().predicate(|n| n.author_id() == Some("program.transport.playback.toggle")));

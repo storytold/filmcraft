@@ -6,13 +6,14 @@ use craft::font_manager::{Catalog, picker::FontPicker};
 use craft::theme::Srgba;
 use craft::ui::buttons::ToggleButton;
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, Entry, LabelKind, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing};
 use craft::ui::display::Text;
+use craft::ui::form::Field;
 use craft::ui::layout_components::Row;
 use craft::ui::pickers::Select;
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::UnitKind;
-use craft::ui::text::{FieldLook, NumberField, TextField};
+use craft::ui::text::{FieldLook, NumberField, NumberFit, TextField};
 use filmcraft_project::{ClipId, ParamDef, ParamKind, ParamValue, TransitionId};
 use serde_json::{Value, json};
 
@@ -76,6 +77,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
                 .scrub_step(((soft_max - soft_min) / 400.0).max(0.01))
                 .unit(*unit)
                 .look(FieldLook::Inline)
+                .fit(NumberFit::Value)
                 .automation_key(key)
                 .show(ui)
                 .edit
@@ -89,6 +91,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
                 .scrub_step(0.5)
                 .unit_kind(UnitKind::Degrees)
                 .look(FieldLook::Inline)
+                .fit(NumberFit::Value)
                 .automation_key(key)
                 .show(ui)
                 .edit
@@ -103,6 +106,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
                         .step(0.1)
                         .scrub_step(1.0)
                         .look(FieldLook::Inline)
+                        .fit(NumberFit::Value)
                         .automation_key(format!("{key}.{axis}"))
                         .show(ui)
                         .edit
@@ -113,13 +117,24 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
             });
         }
         (ParamKind::Bool, ParamValue::Bool(v)) => {
-            let events = Checkbox::new(Bind::given(*v)).label(label).automation_key(key).show(ui).events;
-            apply(app, target, pd.id, events.map(|v| json!(v)), json!(v));
+            // The row's name is the check box's visible label: the box names itself without showing it again.
+            let shown = Field::new(label)
+                .side(SideLabel::new().kind(LabelKind::Hidden))
+                .sizing(Sizing::Content)
+                .show(ui, |ui, _| Checkbox::new(Bind::given(*v)).automation_key(key.clone()).show(ui).events);
+            if let Some(events) = shown.inner {
+                apply(app, target, pd.id, events.map(|v| json!(v)), json!(v));
+            }
         }
         (ParamKind::Choice(options), ParamValue::Choice(v)) => {
             let entries: Vec<_> =
                 options.iter().enumerate().map(|(i, name)| Entry::new(i as u32, crate::i18n::t(name).to_owned()).key(format!("option.{i}"))).collect();
-            let events = Select::new(label, Bind::given(*v), &entries).automation_key(key).show(ui).events;
+            let events = Select::new(label, Bind::given(*v), &entries)
+                .look(craft::ui::pickers::SelectLook::Fitted)
+                .sizing(Sizing::Content)
+                .automation_key(key)
+                .show(ui)
+                .events;
             apply(app, target, pd.id, events.map(|v| json!(v)), json!(v));
         }
         (ParamKind::Color, ParamValue::Color(c)) => {

@@ -23,7 +23,7 @@ use craft::keymap::{CommandRef, Mods};
 use craft::menu::Node;
 use craft::theme::TypeRole;
 use craft::ui::contract::overlay::Anchor;
-use craft::ui::contract::{Bind, ColumnEvent, ColumnSort, ColumnSpec, ListDrag, PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
+use craft::ui::contract::{Bind, ColumnEvent, ColumnSort, ColumnSpec, Gap, ListDrag, Pad, PopupKind, RowAlign, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft::ui::display::{Picture, PictureSize, Shade, Text};
 use craft::ui::docking::{DockSizes, FloatSpace};
 use craft::ui::layout_components::{Row, Stack};
@@ -32,6 +32,7 @@ use craft::ui::menu::{Menu, PanelRow};
 use craft::ui::primitives::IconSpec;
 use craft::ui::primitives::textures::{Priority, ThumbPaint, ThumbRequest, ThumbSource, ThumbnailOptions, Thumbnails};
 use craft::ui::sections::FooterAction;
+use craft::ui::style::Span;
 use egui::vec2;
 use filmcraft_engine::project_panel::{self as pp, FontSize, ViewMode};
 use filmcraft_project::{BinId, ItemId};
@@ -126,7 +127,7 @@ pub struct ProjectPanelUi {
 
 pub type Actions = Vec<(String, Value)>;
 
-/// The footer's host actions, in the order given to `MediaBin` (from the end edge, after New Bin).
+/// The footer's host actions, by their place as `MediaBin` counts them: the end actions, then the others.
 const CLEAR: usize = 0;
 const NEW_ITEM: usize = 1;
 const FIND: usize = 2;
@@ -527,10 +528,16 @@ fn preview_of(app: &FilmcraftApp) -> Option<Preview> {
 /// The Preview Area above the bin, keyed `<prefix>.previewArea` whether or not an item is selected.
 fn preview_area(ui: &mut egui::Ui, key: &str, preview: Option<&Preview>, thumbnails: &Thumbnails<ProjectKey>, source: &dyn ThumbSource<ProjectKey>) {
     let Some(preview) = preview else {
-        Text::new(tl!("Select an item to preview it")).shade(Shade::Faint).automation_key(key.to_owned()).show(ui);
+        // Production keeps the area as tall as its picture with nothing selected, the quiet caption in its middle.
+        let picture = craft::ui::runtime::env::Env::of(ui).tokens.size.thumb.lg;
+        Row::new().fill_width().pad(Pad::Regular).align(RowAlign::Center).least_height(picture).show(ui, |ui, _| {
+            Text::new(tl!("Select an item to preview it")).role(TypeRole::Caption).shade(Shade::Faint).automation_key(key.to_owned()).show(ui);
+        });
         return;
     };
-    Row::new().fill_width().show(ui, |ui, _| {
+    // Production's preview: a large picture inset from the panel's edges, the name in the caption's strong face over
+    // the muted detail lines.
+    Row::new().fill_width().pad(Pad::Regular).show(ui, |ui, _| {
         Picture::painter(preview.name.clone(), ThumbAspect::new(16, 9), |cx, rect| {
             let request = ThumbRequest::for_cell(rect.width().max(rect.height()), cx.pixels_per_point());
             let state = thumbnails.state(cx.painter.ctx(), source, &preview.key, &request, Priority::VISIBLE);
@@ -538,11 +545,14 @@ fn preview_area(ui: &mut egui::Ui, key: &str, preview: Option<&Preview>, thumbna
                 cx.icon(rect, &IconSpec::svg(preview.icon.clone()));
             }
         })
-        .extent(PictureSize::Thumb(ThumbSize::Medium))
+        .extent(PictureSize::Thumb(ThumbSize::Large))
         .automation_key(key.to_owned())
         .show(ui);
-        Stack::new().show(ui, |ui, _| {
-            Text::new(preview.name.clone()).role(TypeRole::Caption).show(ui);
+        // The detail lines stand one caption line apart, with no gap between them.
+        Stack::new().gap(Gap::None).show(ui, |ui, _| {
+            let mut name = Span::new(preview.name.clone());
+            name.strong = true;
+            Text::styled(vec![name]).role(TypeRole::Caption).show(ui);
             for line in preview.lines.iter().filter(|line| !line.is_empty()) {
                 Text::new(line.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
             }
@@ -564,22 +574,26 @@ fn columns_of(app: &FilmcraftApp) -> Vec<ColumnSpec> {
         .collect()
 }
 
-/// The footer's host actions: Clear, New Item (a menu, and a drop target that makes a sequence
-/// from the dropped clips, #2855), Find and Automate to Sequence.
-fn footer_actions(app: &FilmcraftApp) -> Vec<FooterAction> {
+/// The footer's host actions, as production orders them from the end edge: Clear and New Item (a menu, and a drop
+/// target that makes a sequence from the dropped clips, #2855) between New Bin and the end edge, then Find and
+/// Automate to Sequence past New Bin. Returns the end actions and the others.
+fn footer_actions(app: &FilmcraftApp) -> ([FooterAction; 2], [FooterAction; 2]) {
     let clear = crate::panels::project_views::clear_params(&app.session.state.project_selection, app.ui.project_panel.selected_bin);
-    // in the order of CLEAR, NEW_ITEM, FIND and AUTOMATE
-    vec![
+    // in the order of CLEAR and NEW_ITEM, then FIND and AUTOMATE
+    let end = [
         FooterAction::new(IconId::new("trash"), tl!("Clear (Delete)")).key("button.project.delete").enabled(clear.is_some()),
         FooterAction::new(IconId::new("new_file"), tl!("New Item"))
             .key("button.new-item")
             .popup(PopupKind::Menu)
             .accepts_drops::<ListDrag<ProjectKey>>(|drag| drag.keys.iter().any(|key| matches!(key, ProjectKey::Item(_)))),
+    ];
+    let others = [
         FooterAction::new(IconId::new("search"), tl!("Find")).key("button.find"),
         FooterAction::new(IconId::new("automate"), tl!("Automate to Sequence"))
             .key("button.clip.automateToSequence")
             .enabled(app.session.is_enabled("clip.automateToSequence")),
-    ]
+    ];
+    (end, others)
 }
 
 /// What a drag of the panel's rows carries to other panels: the dragged items, else the bins.
@@ -671,12 +685,14 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel) {
         let model = FilmBins { app, top, search_bins: panel == Panel::Main && state.settings.view == BinView::List };
         let source = FilmThumbs { app };
         let label = if panel == Panel::Main { tl!("Project") } else { tl!("Bin") };
+        let (end_actions, other_actions) = footer_actions(app);
         let mut bin = MediaBin::new(label, Bind::bound(&mut state), &model)
             .selection(Bind::bound(&mut selection))
             .thumbnails(&thumbnails, &source)
             .columns(columns_of(app))
             .hover_scrub(prefs.hover_scrub)
-            .footer_actions(footer_actions(app))
+            .footer_end_actions(end_actions)
+            .footer_actions(other_actions)
             .freeform(&cards)
             .snap(snap)
             .freeform_grid(snap)

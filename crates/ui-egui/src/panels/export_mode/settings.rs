@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 // ---------------------------------------------------------------------------------------------
 
 /// A row with no visible label whose content starts in the control column; `name` still names it.
-fn unlabelled(name: &str) -> Field {
+fn unlabelled(name: &str) -> Field<'static> {
     Field::new(name.to_owned()).side(SideLabel::new().kind(LabelKind::Hidden))
 }
 

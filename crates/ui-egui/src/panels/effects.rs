@@ -3,7 +3,7 @@
 use crate::FilmcraftApp;
 use craft::behavior::{DisplayOrder, IconId, ItemSource, SelectionChange, keyed};
 use craft::theme::variant::Tone;
-use craft::ui::contract::{Bind, CollectionEvent, LeadSource, ListDrag, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
+use craft::ui::contract::{Bind, CollectionEvent, LeadSource, ListDrag, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing};
 use craft::ui::layout_components::{Row as LayoutRow, Stack};
 use craft::ui::list::{List, ListRow, RowInk, ThumbAspect, ThumbSize};
 use craft::ui::menu::{Menu, MenuItem};
@@ -290,7 +290,12 @@ const WIDE_PANEL: f32 = 640.0;
 
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, _rect: Rect) {
     Stack::new().fill().show(ui, |ui, _| {
-        TextField::search(tl!("Search effects"), Bind::bound(&mut app.ui.effects_search)).automation_key("effects.search").show(ui);
+        // Production's search spans the panel and says what it searches while it is empty.
+        TextField::search(tl!("Search effects"), Bind::bound(&mut app.ui.effects_search))
+            .placeholder(tl!("Search effects"))
+            .sizing(Sizing::FillWidth)
+            .automation_key("effects.search")
+            .show(ui);
         let filter = app.ui.effects_search.trim().to_string();
         // the tree fills the panel; a wide panel shows the open Color Grading folder's grid beside it
         if ui.available_width() > WIDE_PANEL {

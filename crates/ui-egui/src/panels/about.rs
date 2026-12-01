@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 
 use craft::behavior::IconId;
 use craft::ui::contract::Bind;
-use craft::ui::patterns::form_dialogs::{AboutDialog, AboutImage, AboutInfo, AboutLink, Contributor, Credits, ModelCredit};
+use craft::ui::patterns::form_dialogs::{AboutDialog, AboutImage, AboutInfo, AboutLayout, AboutLink, Contributor, Credits, ModelCredit};
 
 use crate::FilmcraftApp;
 use crate::links;
@@ -76,7 +76,11 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) -> bool {
     let info = info();
     let credits = if app.holds.credits_empty { &*NO_CREDITS } else { credits() };
     let mut open = true;
-    let out = AboutDialog::new(&info, credits).opened(Bind::bound(&mut open)).show(ui);
+    let out = AboutDialog::new(&info, credits)
+        // production's About: a narrow column from the start edge, the Discord button across it, the links one to a line
+        .layout(AboutLayout::Column)
+        .opened(Bind::bound(&mut open))
+        .show(ui);
     open && out.closed.is_none()
 }
 
