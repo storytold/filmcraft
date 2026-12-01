@@ -3103,12 +3103,15 @@ name = "filmcraft-format"
 version = "0.21.0"
 dependencies = [
  "chrono",
+ "craft-docpath",
  "craft-fcproj-format",
  "filmcraft-media",
  "filmcraft-project",
  "filmcraft-time",
  "log",
+ "serde",
  "serde_json",
+ "sha2",
  "tempfile",
 ]
 
