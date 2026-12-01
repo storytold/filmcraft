@@ -69,6 +69,7 @@ fn fader<'a>(label: &'static str, value: f64, key: String) -> craft::audio::ui::
         .marks(FADER_MARKS.to_vec())
         .thin_marks(FADER_THIN_MARKS.to_vec())
         .floor_text(FLOOR_LABEL.into())
+        .unit("dB".into())
         .reset(0.0)
         .automation_key(key)
 }
