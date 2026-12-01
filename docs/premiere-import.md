@@ -97,6 +97,7 @@ is not read: it imports black, with a warning; unknown codes stay offline placeh
 layers (a video clip whose `SubClip/MasterClip` has `IsAdjustmentLayer`, over generated black video) as
 one FilmCraft adjustment layer per master clip, exact tick ranges, constant positive speed, nested
 sequences, still media, caption text, plain text graphics, editable Motion scale/position/rotation,
+static clip opacity and three blend modes (see "Clip opacity and blend mode"),
 intrinsic audio controls, scalar Lumetri controls, and named native transitions. Legacy transition
 records without absolute timing retain clip-edge fades. Unknown effects remain
 in the original snapshot and are reported once per distinct effect name with an occurrence count,
@@ -166,6 +167,27 @@ come from `CurrentValue` or the static `StartKeyframe` record. Bounded source-ti
 for these controls are imported with linear/hold interpolation; original easing remains approximate.
 Other Motion parameter IDs are not mapped. These fixes address the name/reference defects discussed in
 [issue #978](https://github.com/storytold/filmcraft/issues/978#issuecomment-6254913542). See the fidelity sections below for audio and animation limits.
+
+### Clip opacity and blend mode
+
+A video clip's Opacity component (`MatchName` `AE.ADBE Opacity`; clips left at 100% and normal
+blending store none) gives the clip's opacity from ParameterID 1 (percent, 0 to 100) and its blend
+mode from ParameterID 3, read from `CurrentValue` or the static `StartKeyframe` record. Parameter
+names are in the user's language and are not matched; ParameterID 2 holds a second numbering whose
+meaning is not established and is not read. Three blend mode numbers are mapped:
+
+| Stored number | FilmCraft blend mode | Basis |
+|---|---|---|
+| 10 | Screen | observed: a user-owned clip that stores 10 shows Screen |
+| 0 | Normal | inferred |
+| 15 | Overlay | inferred |
+
+The inferred numbers come from the order of Adobe's public help page "Blend mode options":
+numbering its modes from 0 and leaving one number unused between its groups puts Screen at 10, as
+observed, and the last mode at the parameter's stored upper bound, 31. Any other number is
+reported and the clip keeps normal blending; its opacity still applies. An animated opacity or
+blend mode is reported and not imported (none was seen in a user-owned project), as is an opacity
+outside 0 to 100. This rests on 25 Opacity components in two projects from one contributor.
 
 Text graphics match the text component's `MatchName` and Source Text ParameterID 1, then decode
 the static base64 `StartKeyframeValue`: as a little-endian u64 byte count followed by UTF-16LE JSON

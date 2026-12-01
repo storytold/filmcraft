@@ -195,3 +195,52 @@ fn a_color_component_no_imported_clip_reaches_is_reported_not_dropped_silently()
     assert!(report.mentions("clip skipped"), "{report:?}");
     assert_eq!(report.entries.iter().filter(|e| e.message.contains(unattached)).count(), 1, "{report:?}");
 }
+
+/// A clip's Opacity component. Hand-written: the names stand for text in the user's language, and
+/// ParameterID 2 for a second numbering the importer does not read.
+fn opacity(percent: &str, mode: &str, extra: &str) -> String {
+    fixture(
+        r#"<VideoFilterComponent ObjectID="fx"><MatchName>AE.ADBE Opacity</MatchName><Component><DisplayName>Localized</DisplayName><Params><Param ObjectRef="o1"/><Param ObjectRef="o2"/><Param ObjectRef="o3"/></Params></Component></VideoFilterComponent>"#,
+        &format!(
+            r#"<VideoComponentParam ObjectID="o1"><ParameterID>1</ParameterID><Name>Label</Name>{extra}<StartKeyframe>-100,{percent},0,0</StartKeyframe></VideoComponentParam>
+<VideoComponentParam ObjectID="o2"><ParameterID>2</ParameterID><Name>Label</Name><StartKeyframe>-100,22,0,0</StartKeyframe></VideoComponentParam>
+<VideoComponentParam ObjectID="o3"><ParameterID>3</ParameterID><Name>Label</Name><StartKeyframe>-100,{mode},0,0</StartKeyframe></VideoComponentParam>"#
+        ),
+    )
+}
+
+#[test]
+fn a_clip_keeps_its_opacity_and_mapped_blend_mode() {
+    let (p, tree, report) = import(opacity("62", "10", "").as_bytes(), &ImportOptions::default(), None).unwrap();
+    assert_eq!((tree.sequences[0].tracks[0].items[0].opacity, tree.sequences[0].tracks[0].items[0].blend_mode), (Some(62.0), Some(10)));
+    let items = &p.project.sequence(p.sequences[0]).unwrap().video_tracks[0].items;
+    let e = items[0].effect("opacity").expect("the clip's opacity effect");
+    assert_eq!(e.param("opacity").unwrap().value, ParamValue::Float(62.0));
+    let screen = filmcraft_project::effect::BLEND_MODES.iter().position(|m| *m == "Screen").unwrap() as u32;
+    assert_eq!(e.param("blend").unwrap().value, ParamValue::Choice(screen));
+    // The clip without the component is untouched, and nothing is reported as lost.
+    assert!(items[1].effect("opacity").is_none_or(|e| e.param("blend").is_none_or(|b| b.value == ParamValue::Choice(0))));
+    assert!(!report.entries.iter().any(|e| e.message.contains("Opacity") || e.message.contains("Localized") || e.message.contains("blend")), "{report:?}");
+}
+
+#[test]
+fn an_unmapped_blend_number_and_animated_or_out_of_range_opacity_are_reported_not_guessed() {
+    let default = |xml: String, said: &str| {
+        let (p, _, report) = import(xml.as_bytes(), &ImportOptions::default(), None).unwrap();
+        assert!(report.mentions(said), "{said}: {report:?}");
+        let clip = p.project.sequence(p.sequences[0]).unwrap().video_tracks[0].items[0].clone();
+        let value = |param: &str| clip.effect("opacity").and_then(|e| e.param(param)).map(|p| p.value.clone());
+        (value("opacity"), value("blend"))
+    };
+    let (full, normal) = (Some(ParamValue::Float(100.0)), Some(ParamValue::Choice(0)));
+    // The opacity still applies beside a number with no mapping.
+    let (percent, blend) = default(opacity("62", "19", ""), "blend mode number 19 is not mapped");
+    assert_eq!(percent, Some(ParamValue::Float(62.0)));
+    assert!(blend.is_none() || blend == normal);
+    let (percent, _) = default(opacity("62", "0", "<IsTimeVarying>true</IsTimeVarying>"), "animated Opacity is not imported");
+    assert!(percent.is_none() || percent == full);
+    for bad in ["250", "-1", "NaN", "half"] {
+        let (percent, _) = default(opacity(bad, "0", ""), "Opacity");
+        assert!(percent.is_none() || percent == full, "{bad}");
+    }
+}

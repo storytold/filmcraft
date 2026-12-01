@@ -245,6 +245,12 @@ pub struct Item {
     /// Animated Motion controls, with their source-time keyframes.
     #[serde(default)]
     pub motion_keys: BTreeMap<String, Param>,
+    /// Its static Opacity in percent, as stored; none when the clip has no Opacity component.
+    #[serde(default)]
+    pub opacity: Option<f64>,
+    /// Its stored blend mode number ([`blend_mode`]); none when the clip has no Opacity component.
+    #[serde(default)]
+    pub blend_mode: Option<u32>,
     /// Its head and tail transitions.
     pub transitions: Vec<SourceTransition>,
 }
@@ -452,6 +458,25 @@ fn motion_parameter(n: Node<'_, '_>) -> Option<&'static str> {
 /// A parameter's static value: `CurrentValue`, else the value in its `StartKeyframe` record.
 fn static_parameter_value<'a>(n: Node<'a, '_>) -> Option<&'a str> {
     child_text(n, "CurrentValue").or_else(|| child_text(n, "StartKeyframe")?.split(',').nth(1).map(str::trim))
+}
+
+/// The index in FilmCraft's blend modes of a clip's stored blend mode number (Opacity's
+/// ParameterID 3), for the numbers that are mapped:
+/// - 10 is Screen: an observation note records one user-owned clip that stores 10 and shows Screen.
+/// - 0 (Normal) and 15 (Overlay) are inferred, not observed. Adobe's public help page "Blend mode
+///   options" lists the modes in groups; numbering them from 0 and leaving one number unused
+///   between groups puts Screen at 10, as observed, and the last mode at the parameter's stored
+///   upper bound, 31.
+///
+/// Every other number is reported and left as normal blending rather than guessed.
+fn blend_mode(number: u32) -> Option<u32> {
+    let name = match number {
+        0 => "Normal",
+        10 => "Screen",
+        15 => "Overlay",
+        _ => return None,
+    };
+    filmcraft_project::effect::BLEND_MODES.iter().position(|mode| *mode == name).and_then(|index| u32::try_from(index).ok())
 }
 
 /// Premiere stores ticks per frame, not frames per second. Compare rational fps distances
@@ -793,6 +818,8 @@ struct Components {
     effects: Vec<String>,
     motion: BTreeMap<String, String>,
     motion_keys: BTreeMap<String, Param>,
+    opacity: Option<f64>,
+    blend_mode: Option<u32>,
     audio: BTreeMap<String, Param>,
     video_effects: Vec<filmcraft_project::EffectInstance>,
     graphic: bool,
@@ -1065,6 +1092,8 @@ impl<'a, 'i> Reader<'a, 'i, '_> {
             graphic: parts.graphic,
             disabled,
             motion_keys: parts.motion_keys,
+            opacity: parts.opacity,
+            blend_mode: parts.blend_mode,
             media_path: source.media_path,
             synthetic: source.synthetic,
             adjustment_layer: source.adjustment_layer,
@@ -1123,6 +1152,8 @@ impl<'a, 'i> Reader<'a, 'i, '_> {
         }
         if matches!(match_name, Some("AE.ADBE Motion" | "ADBE Motion")) {
             self.motion_params(c, parts)?;
+        } else if kind == "video" && match_name == Some("AE.ADBE Opacity") {
+            self.opacity_params(c, label, parts)?;
         } else if kind == "video" && is_color_component(c) {
             parts.video_effects.push(color::read(c, &self.objects.ids, self.work, self.report)?);
         } else if kind == "audio" && match_name.is_some_and(|m| m.starts_with("Internal Volume") || m.starts_with("Internal Channel Volume")) {
@@ -1177,6 +1208,37 @@ impl<'a, 'i> Reader<'a, 'i, '_> {
                         parts.motion.insert(key.to_string(), v.to_string());
                     }
                 }
+            }
+        }
+        Ok(())
+    }
+
+    /// Opacity's percent (ParameterID 1) and blend mode number (ParameterID 3), when static. The
+    /// parameters' names are in the user's language and are not matched. An animated one is
+    /// reported and left at FilmCraft's default: no user-owned project seen animates it.
+    fn opacity_params(&mut self, c: Node<'a, 'i>, label: &str, parts: &mut Components) -> Result<()> {
+        for ptr in c.descendants().filter(|n| n.has_tag_name("Param")) {
+            let Some(p) = referred(Some(ptr), &self.objects.ids, "ObjectRef") else { continue };
+            spend(self.work, p)?;
+            let control = match child_text(p, "ParameterID") {
+                Some("1") => "Opacity",
+                Some("3") => "blend mode",
+                _ => continue,
+            };
+            if child_text(p, "IsTimeVarying").is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1") {
+                warning(self.report, format!("{label}: animated {control} is not imported"));
+                continue;
+            }
+            let Some(value) = static_parameter_value(p).and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite()) else {
+                warning(self.report, format!("{label}: {control} could not be read; not applied"));
+                continue;
+            };
+            if control == "Opacity" {
+                parts.opacity = Some(value);
+            } else if value.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&value) {
+                parts.blend_mode = Some(value as u32);
+            } else {
+                warning(self.report, format!("{label}: {control} could not be read; not applied"));
             }
         }
         Ok(())
@@ -1563,6 +1625,19 @@ impl SequenceImport<'_> {
             }
         }
         clip.effects.extend(item.video_effects.iter().cloned());
+        if let Some(opacity) = item.opacity {
+            if (0.0..=100.0).contains(&opacity) {
+                set_param(&mut clip, "opacity", "opacity", Param::new(ParamValue::Float(opacity)));
+            } else {
+                warning(self.report, format!("{}: Opacity {opacity} is outside 0 to 100; not applied", item.label));
+            }
+        }
+        if let Some(number) = item.blend_mode {
+            match blend_mode(number) {
+                Some(mode) => set_param(&mut clip, "opacity", "blend", Param::new(ParamValue::Choice(mode))),
+                None => warning(self.report, format!("{}: blend mode number {number} is not mapped; the clip uses normal blending", item.label)),
+            }
+        }
         if let Some(text) = &item.text {
             clip.effects.push(filmcraft_project::graphic::new_text_layer(text, Vec2::new(self.src.width as f64 / 2.0, self.src.height as f64 / 2.0), 54.0));
         }
@@ -2229,6 +2304,8 @@ mod tests {
             effects: vec![],
             motion: BTreeMap::new(),
             motion_keys: BTreeMap::new(),
+            opacity: None,
+            blend_mode: None,
             transitions: vec![],
         };
         let mut seqs = Vec::new();
