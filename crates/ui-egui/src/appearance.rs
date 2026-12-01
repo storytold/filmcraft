@@ -11,6 +11,7 @@ use std::sync::{Arc, LazyLock};
 use craft::theme::{AppDefaults, AppSizes, ComponentSet, ContrastChoice, Mode, ModeChoice, MotionChoice, Rgba, Size, ThemeId, ThemePair};
 use craft::theme_store::{Accepted, SelectionChange, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
 use craft::timeline::ui::{MarkerNames, SwitchFaces};
+use craft::ui::bars::BreadcrumbLook;
 use craft::ui::buttons::{PushButtonLook, SwitchTones};
 use craft::ui::choice::ChoiceLook;
 use craft::ui::contract::{FormControls, UncaptionedRows};
@@ -19,6 +20,7 @@ use craft::ui::dialog::DialogTitleAlign;
 use craft::ui::fonts::{EmbeddedFace, Family, FontRef, I18nScripts, SEMIBOLD, UiFonts};
 use craft::ui::list::{ChosenOption, CommandHighlight};
 use craft::ui::patterns::form_dialogs::FormLook;
+use craft::ui::patterns::panels::InspectorEmptyLook;
 use craft::ui::runtime::env::{RootEnv, SystemState};
 use craft::ui::sections::DialogButtonLook;
 use craft::ui::style::ModalBackdrop;
@@ -107,6 +109,10 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     // the track headers letter Mute and Solo (M, S).
     env.values.set(SwitchTones::Status);
     env.values.set(SwitchFaces::Letters);
+    // Production's path names its current place in the plain text of its ancestors.
+    env.values.set(BreadcrumbLook::Plain);
+    // Production's inspectors with nothing selected show only their quiet message in the middle, with no header.
+    env.values.set(InspectorEmptyLook::Caption);
     // Production's controls: check boxes and radio buttons a dark well whose mark alone shows the state, small filled
     // buttons, numbers written with their unit in the interface face, the filled dropdown triangle, a grey menu
     // highlight, the chosen entry of an open choice list filled with the accent (egui's selection) where a list's

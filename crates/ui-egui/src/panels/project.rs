@@ -126,7 +126,7 @@ pub struct ProjectPanelUi {
 
 pub type Actions = Vec<(String, Value)>;
 
-/// The footer's host actions, in the order given to `MediaBin` (from the end edge, after New Bin).
+/// The footer's host actions, by their place as `MediaBin` counts them: the end actions, then the others.
 const CLEAR: usize = 0;
 const NEW_ITEM: usize = 1;
 const FIND: usize = 2;
@@ -564,22 +564,26 @@ fn columns_of(app: &FilmcraftApp) -> Vec<ColumnSpec> {
         .collect()
 }
 
-/// The footer's host actions: Clear, New Item (a menu, and a drop target that makes a sequence
-/// from the dropped clips, #2855), Find and Automate to Sequence.
-fn footer_actions(app: &FilmcraftApp) -> Vec<FooterAction> {
+/// The footer's host actions, as production orders them from the end edge: Clear and New Item (a menu, and a drop
+/// target that makes a sequence from the dropped clips, #2855) between New Bin and the end edge, then Find and
+/// Automate to Sequence past New Bin. Returns the end actions and the others.
+fn footer_actions(app: &FilmcraftApp) -> ([FooterAction; 2], [FooterAction; 2]) {
     let clear = crate::panels::project_views::clear_params(&app.session.state.project_selection, app.ui.project_panel.selected_bin);
-    // in the order of CLEAR, NEW_ITEM, FIND and AUTOMATE
-    vec![
+    // in the order of CLEAR and NEW_ITEM, then FIND and AUTOMATE
+    let end = [
         FooterAction::new(IconId::new("trash"), tl!("Clear (Delete)")).key("button.project.delete").enabled(clear.is_some()),
         FooterAction::new(IconId::new("new_file"), tl!("New Item"))
             .key("button.new-item")
             .popup(PopupKind::Menu)
             .accepts_drops::<ListDrag<ProjectKey>>(|drag| drag.keys.iter().any(|key| matches!(key, ProjectKey::Item(_)))),
+    ];
+    let others = [
         FooterAction::new(IconId::new("search"), tl!("Find")).key("button.find"),
         FooterAction::new(IconId::new("automate"), tl!("Automate to Sequence"))
             .key("button.clip.automateToSequence")
             .enabled(app.session.is_enabled("clip.automateToSequence")),
-    ]
+    ];
+    (end, others)
 }
 
 /// What a drag of the panel's rows carries to other panels: the dragged items, else the bins.
@@ -671,12 +675,14 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel) {
         let model = FilmBins { app, top, search_bins: panel == Panel::Main && state.settings.view == BinView::List };
         let source = FilmThumbs { app };
         let label = if panel == Panel::Main { tl!("Project") } else { tl!("Bin") };
+        let (end_actions, other_actions) = footer_actions(app);
         let mut bin = MediaBin::new(label, Bind::bound(&mut state), &model)
             .selection(Bind::bound(&mut selection))
             .thumbnails(&thumbnails, &source)
             .columns(columns_of(app))
             .hover_scrub(prefs.hover_scrub)
-            .footer_actions(footer_actions(app))
+            .footer_end_actions(end_actions)
+            .footer_actions(other_actions)
             .freeform(&cards)
             .snap(snap)
             .freeform_grid(snap)
