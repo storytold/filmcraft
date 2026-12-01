@@ -196,7 +196,13 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
         (ParamKind::Text, ParamValue::Text(current)) if pd.id.ends_with("_lut") => {
             let entries = crate::panels::lumetri::lut_entries(app, pd.id == "input_lut");
             let selected = crate::panels::lumetri::LutPick::Lut(current.clone());
-            let events = Select::new(label, Bind::given(selected), &entries).automation_key(key).show(ui).events;
+            // Fitted to the choice it shows, as the other menus of the rows, so the row keeps its name beside it.
+            let events = Select::new(label, Bind::given(selected), &entries)
+                .look(craft::ui::pickers::SelectLook::Fitted)
+                .sizing(Sizing::Content)
+                .automation_key(key)
+                .show(ui)
+                .events;
             for event in events {
                 match event.value() {
                     Some(crate::panels::lumetri::LutPick::Browse) => browse_lut(app, target, pd),
