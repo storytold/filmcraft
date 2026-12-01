@@ -344,9 +344,11 @@ impl Health {
 /// - it is never more than two of the device's largest pieces behind them. If it would be, it is
 ///   moved up to that bound.
 ///
-/// A callback only raises what the position may run to. It does not move the position, so one
-/// that comes early or late (or several at once) leaves the reading where it was: continuous, at
-/// the sample rate. A device that is topped up at every callback (WASAPI's shared mode) takes its
+/// A callback only raises what the position may run to. It does not move the position unless the
+/// second bound does: one that comes early or late leaves the reading where it was, continuous
+/// and at the sample rate, while callbacks that hand over more than two of the largest pieces
+/// ahead of the position (three or more at once, or a device whose clock runs fast) move it up
+/// to that bound. A device that is topped up at every callback (WASAPI's shared mode) takes its
 /// whole buffer first and afterwards what it has played out; there the position is the frames
 /// the device has played out. A device that takes the same number of frames every time reads
 /// from zero to one piece behind the start of the piece it took last, depending on how early its
