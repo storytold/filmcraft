@@ -124,9 +124,10 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
             }
             // PLAN: the Workspaces icon opens the same list as the name once `WorkspaceSwitcher::icon(..)` lands (shell-w3, ruling on shell-w8 #3); `.icon(workspaces)` goes on the switcher then.
             // Appearance Mode: click for the next one (Auto, Light, Dark); the icon shows the current one.
-            let (icon, mode) = match app.session.prefs.appearance.appearance_mode.as_str() {
-                "auto" => ("monitor", tl!("Sync with system")),
-                "light" => ("sun", tl!("Light")),
+            // The mode the theme selection shows, which a theme picked from any surface sets, not the saved preference.
+            let (icon, mode) = match app.theme.shown().mode {
+                Some(craft::theme::ModeChoice::System) => ("monitor", tl!("Sync with system")),
+                Some(craft::theme::ModeChoice::Light) => ("sun", tl!("Light")),
                 _ => ("moon", tl!("Dark")),
             };
             let tip = format!("{}: {mode}", tl!("Appearance Mode"));

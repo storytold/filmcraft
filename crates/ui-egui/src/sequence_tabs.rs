@@ -1,7 +1,7 @@
 //! Sequence tabs in the Timeline group header (tl.A9).
 
 use craft::ui::docking;
-use craft::ui::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent, TabCloses};
+use craft::ui::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent, TabAlign, TabCloses};
 use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
@@ -11,9 +11,13 @@ use crate::dock::PanelKind;
 pub fn show(ui: &mut egui::Ui, _app: &FilmcraftApp, open: &[(u64, String)], active: Option<u64>) -> Vec<DocumentTabsEvent<u64>> {
     let tabs: Vec<DocumentTab<u64>> =
         open.iter().map(|(id, name)| DocumentTab::new(*id, name.clone()).closable(true).key(format!("timeline.tab.{id}")).list_key(id.to_string())).collect();
-    // The shown tab alone shows its ×, before its name, as production's did.
-    let strip =
-        DocumentTabs::new(tl!("Sequences"), &tabs).automation_key("timeline.tabs").reorderable(true).wheel_selects(true).closes(TabCloses::ShownBeforeTitle);
+    // The tabs sit at the header's end and the shown tab alone shows its ×, before its name, as production's did.
+    let strip = DocumentTabs::new(tl!("Sequences"), &tabs)
+        .automation_key("timeline.tabs")
+        .reorderable(true)
+        .wheel_selects(true)
+        .closes(TabCloses::ShownBeforeTitle)
+        .align(TabAlign::End);
     match active {
         Some(active) => strip.selected(active),
         None => strip,
