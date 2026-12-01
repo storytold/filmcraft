@@ -2,6 +2,7 @@
 //! mapping of the framework buttons' responses to engine commands, and the display settings popover.
 
 use craft::behavior::IconId;
+use craft::theme::Variant;
 use craft::timeline::ui::stack::TrackSizes;
 use craft::timeline::ui::{ThumbnailMode, TimelineToolbar};
 use craft::ui::buttons::{Button, ToggleButton};
@@ -117,13 +118,14 @@ pub(crate) fn settings(app: &mut FilmcraftApp, ui: &mut Ui, opener: &Response) {
                 run(app, "sequence.showDuplicateFrameMarkers", json!({"on": duplicates}));
             }
             Divider::horizontal().show(ui);
-            let expand = Button::new(tl!("Expand All Tracks")).automation_key("timeline.settings.expandAll").show(ui);
+            // The track-height actions read as plain menu rows, as production's.
+            let expand = Button::new(tl!("Expand All Tracks")).variant(Variant::GHOST).automation_key("timeline.settings.expandAll").show(ui);
             if expand.clicks > 0 {
                 app.ui.timeline.video_track_h = sizes.video;
                 app.ui.timeline.audio_track_h = sizes.video;
                 body.request_close();
             }
-            let minimize = Button::new(tl!("Minimize All Tracks")).automation_key("timeline.settings.minimizeAll").show(ui);
+            let minimize = Button::new(tl!("Minimize All Tracks")).variant(Variant::GHOST).automation_key("timeline.settings.minimizeAll").show(ui);
             if minimize.clicks > 0 {
                 app.ui.timeline.video_track_h = sizes.least;
                 app.ui.timeline.audio_track_h = sizes.least;
