@@ -10,7 +10,7 @@ use craft::ui::buttons::{Button, IconButton};
 use craft::ui::contract::{BodyCx, CollectionEvent, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing, clicked};
 use craft::ui::patterns::dock::{SwitcherActions, SwitcherKind, WorkspaceSwitcher};
 use craft::ui::runtime::commands::CommandRef;
-use craft::ui::shell::{Title, TitleBar};
+use craft::ui::shell::{Title, TitleBar, TitleCentre};
 use craft::ui::style::Variant;
 use craft::ui::tabs::{Tab, TabKind, TabStrip};
 
@@ -60,7 +60,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
     let app = RefCell::new(app);
     // The project title shows under a native window frame too, as production's header always
     // showed it.
-    TitleBar::new().title_when_native().show_titled(
+    // Production centred the title in the room between the menus and the end controls, not on the window.
+    TitleBar::new().title_when_native().title_centre(TitleCentre::Gap).show_titled(
         ui,
         title,
         |ui, _| {
