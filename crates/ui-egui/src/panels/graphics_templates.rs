@@ -317,7 +317,8 @@ pub(crate) fn template_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip:
                         let row = field.show(ui, |ui, _| {
                             let mut input = TextField::new(label.clone(), Bind::bound(&mut value)).automation_key(id.clone());
                             if multiline {
-                                input = input.lines(2).max_lines(8);
+                                // grows with its text, as production showed every line of a template's text
+                                input = input.lines(2).max_lines(usize::MAX);
                             }
                             input.show(ui)
                         });

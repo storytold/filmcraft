@@ -11,10 +11,11 @@ use craft::timeline::ui::keyframes::AnimationToggle;
 use craft::ui::buttons::{IconButton, ToggleButton};
 use craft::ui::choice::{Checkbox, Segmented};
 use craft::ui::contract::{
-    Bind, CollectionEvent, ColumnSpec, Entry, LabelScheme, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, ToggleColumn,
+    Bind, CollectionEvent, ColumnSpec, Entry, LabelKind, LabelScheme, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, SideLabel,
+    Sizing, ToggleColumn,
 };
 use craft::ui::form::{Field, FieldGroup};
-use craft::ui::layout_components::Row;
+use craft::ui::layout_components::{Row, Stack};
 use craft::ui::list::{List, ListRow, ToggleCell};
 use craft::ui::notices::NoticeAction;
 use craft::ui::patterns::panels::Inspector;
@@ -240,11 +241,25 @@ impl Ctx<'_> {
 
     fn check(&mut self, ui: &mut egui::Ui, id: &str, label: &str) -> bool {
         let before = self.value(id).as_bool().unwrap_or(false);
-        let name = if label.is_empty() { id } else { label };
-        let out = Checkbox::new(Bind::given(before)).label(name.to_owned()).automation_key(format!("graphics.prop.{id}")).show(ui);
-        let after = out.value().copied().unwrap_or(before);
-        for event in out.events {
-            self.edit(id, event.map(Value::from), json!(before));
+        let key = format!("graphics.prop.{id}");
+        let mut after = before;
+        if label.is_empty() {
+            // A check in a labelled row (Fill, Stroke): the row's name is its visible label, so the box names itself
+            // by its parameter without showing it again, as production's bare check in the value column.
+            let name = self.e.def().and_then(|d| d.param(id)).map_or(id, |d| crate::i18n::I18N.t(crate::i18n::lang(), d.label)).to_owned();
+            Field::new(name).side(SideLabel::new().kind(LabelKind::Hidden)).sizing(Sizing::Content).show(ui, |ui, _| {
+                let out = Checkbox::new(Bind::given(before)).automation_key(key.clone()).show(ui);
+                after = out.value().copied().unwrap_or(before);
+                for event in out.events {
+                    self.edit(id, event.map(Value::from), json!(before));
+                }
+            });
+        } else {
+            let out = Checkbox::new(Bind::given(before)).label(label.to_owned()).automation_key(key).show(ui);
+            after = out.value().copied().unwrap_or(before);
+            for event in out.events {
+                self.edit(id, event.map(Value::from), json!(before));
+            }
         }
         after
     }
@@ -291,7 +306,10 @@ fn show_section(ui: &mut egui::Ui, app: &mut FilmcraftApp, name: &str, mut body:
         .strength(craft::ui::sections::HeaderStrength::Strong)
         .automation_key(format!("graphics.section.{}", name.replace(' ', "")))
         .open(Bind::bound(&mut open))
-        .show(ui, |ui, _| body(ui));
+        // The rows stand under the title, past the disclosure, as production lined a section's labels up with its title.
+        .show(ui, |ui, _| {
+            Stack::new().indent(2).fill_width().show(ui, |ui, _| body(ui));
+        });
     if open {
         app.ui.collapsed_fx.retain(|item| item != &key);
     } else if !app.ui.collapsed_fx.contains(&key) {
@@ -551,6 +569,7 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                         let mut open = !app.ui.collapsed_fx.contains(&key);
                         let mut wrench = false;
                         Section::new(tl!("Text"))
+                            .strength(craft::ui::sections::HeaderStrength::Strong)
                             .automation_key("graphics.section.Text")
                             .open(Bind::bound(&mut open))
                             .controls(|ui, _| {
@@ -562,124 +581,137 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                                     .show(ui)
                                     .clicked();
                             })
+                            // the rows under the title, past the disclosure, as the other sections' (show_section)
                             .show(ui, |ui, _| {
-                                // source text (multi-line), committed as it is typed
-                                let s = match pv(e, "text", mt) {
-                                    ParamValue::Text(s) => s,
-                                    _ => String::new(),
-                                };
-                                let text = TextField::new(tl!("Source Text"), Bind::given(s.clone())).lines(2).automation_key("graphics.sourceText").show(ui);
-                                for event in text.events {
-                                    let value = event.value().cloned().unwrap_or_else(|| s.clone());
-                                    cx.edits.push((event.map(Value::from), "graphics.setText".into(), json!({"clip": clip.0, "layer": l, "text": value})));
-                                }
-                                let family = match cx.value("font") {
-                                    ParamValue::Text(f) => f,
-                                    _ => String::new(),
-                                };
-                                let style = match cx.value("font_style") {
-                                    ParamValue::Text(f) => f,
-                                    _ => String::new(),
-                                };
-                                Field::new(tl!("Font")).show(ui, |ui, _| {
-                                    let out = FontPicker::new(tl!("Font"), Bind::given(family.clone()), Catalog::global())
-                                        .automation_key("graphics.prop.font")
+                                Stack::new().indent(2).fill_width().show(ui, |ui, _| {
+                                    // source text (multi-line), committed as it is typed; it spans the section and grows
+                                    // with its text, as production's
+                                    let s = match pv(e, "text", mt) {
+                                        ParamValue::Text(s) => s,
+                                        _ => String::new(),
+                                    };
+                                    let text = TextField::new(tl!("Source Text"), Bind::given(s.clone()))
+                                        .lines(2)
+                                        .max_lines(usize::MAX)
+                                        .sizing(craft::ui::contract::Sizing::FillWidth)
+                                        .automation_key("graphics.sourceText")
                                         .show(ui);
-                                    for event in out.edit.events {
-                                        cx.edit("font", event.map(Value::from), json!(family));
+                                    for event in text.events {
+                                        let value = event.value().cloned().unwrap_or_else(|| s.clone());
+                                        cx.edits.push((event.map(Value::from), "graphics.setText".into(), json!({"clip": clip.0, "layer": l, "text": value})));
                                     }
-                                });
-                                let mut styles = Vec::new();
-                                for name in Catalog::global()
-                                    .styles(&family)
-                                    .into_iter()
-                                    .map(|face| face.style)
-                                    .chain(["Bold", "Italic", "Bold Italic"].into_iter().map(String::from))
-                                {
-                                    if !styles.contains(&name) {
-                                        styles.push(name);
-                                    }
-                                }
-                                let entries: Vec<_> = styles.into_iter().map(|name| Entry::new(name.clone(), name)).collect();
-                                Field::new(tl!("Font Style")).show(ui, |ui, _| {
-                                    let out = Select::new(tl!("Font Style"), Bind::given(style.clone()), &entries)
-                                        .automation_key("graphics.prop.font_style")
-                                        .show(ui);
-                                    for event in out.events {
-                                        cx.edit("font_style", event.map(Value::from), json!(style));
-                                    }
-                                });
-                                cx.number(ui, tl!("Font Size"), NumericSpec { id: "size", speed: 0.5, range: (1.0, 2000.0), decimals: 0, unit: "" });
-                                let align = match pv(e, "align", mt) {
-                                    ParamValue::Choice(c) => c,
-                                    _ => 0,
-                                };
-                                let alignments = [
-                                    Entry::new(0_u32, tl!("Left Align Text")).icon(IconId::new("align_left")).key("0"),
-                                    Entry::new(1_u32, tl!("Center Align Text")).icon(IconId::new("align_center")).key("1"),
-                                    Entry::new(2_u32, tl!("Right Align Text")).icon(IconId::new("align_right")).key("2"),
-                                    Entry::new(3_u32, tl!("Justify")).icon(IconId::new("align_justify")).key("3"),
-                                ];
-                                Field::new(tl!("Alignment")).show(ui, |ui, _| {
-                                    let out = Segmented::new(tl!("Alignment"), Bind::given(align), &alignments)
-                                        .size(ControlSize::Sm)
-                                        .automation_key("graphics.prop.align")
-                                        .show(ui);
-                                    for event in out.events {
-                                        cx.edit("align", event.map(Value::from), json!(align));
-                                    }
-                                });
-                                cx.number(ui, tl!("Tracking"), NumericSpec { id: "tracking", speed: 1.0, range: (-1000.0, 10_000.0), decimals: 0, unit: "" });
-                                cx.number(ui, tl!("Leading"), NumericSpec { id: "leading", speed: 0.5, range: (-5000.0, 5000.0), decimals: 0, unit: "" });
-                                cx.number(
-                                    ui,
-                                    tl!("Baseline Shift"),
-                                    NumericSpec { id: "baseline_shift", speed: 0.5, range: (-5000.0, 5000.0), decimals: 0, unit: "" },
-                                );
-                                Field::new(tl!("Orientation")).show(ui, |ui, _| {
-                                    cx.check(ui, "vertical", tl!("Vertical Text"));
-                                });
-                                cx.number(
-                                    ui,
-                                    tl!("Text Box Width"),
-                                    NumericSpec { id: "box_width", speed: 2.0, range: (0.0, 100_000.0), decimals: 0, unit: "" },
-                                );
-                                cx.number(
-                                    ui,
-                                    tl!("Text Box Height"),
-                                    NumericSpec { id: "box_height", speed: 2.0, range: (0.0, 100_000.0), decimals: 0, unit: "" },
-                                );
-                                let caps = cx.caps();
-                                Field::new(tl!("Style")).show(ui, |ui, _| {
-                                    Row::new().show(ui, |ui, _| {
-                                        for (id, node, glyph, label, on, cap) in [
-                                            ("faux_bold", "faux_bold", "text_bold", tl!("Faux Bold"), cx.flag("faux_bold"), 0),
-                                            ("faux_italic", "faux_italic", "text_italic", tl!("Faux Italic"), cx.flag("faux_italic"), 0),
-                                            ("caps", "all_caps", "text_all_caps", tl!("All Caps"), caps == 1, 1),
-                                            ("caps", "small_caps", "text_small_caps", tl!("Small Caps"), caps == 2, 2),
-                                            ("underline", "underline", "text_underline", tl!("Underline"), cx.flag("underline"), 0),
-                                            ("strikethrough", "strikethrough", "text_strikethrough", tl!("Strikethrough"), cx.flag("strikethrough"), 0),
-                                        ] {
-                                            let out = ToggleButton::new(label, Bind::given(on))
-                                                .icon(IconSpec::svg(IconId::new(glyph)))
-                                                .icon_only()
-                                                .size(ControlSize::Sm)
-                                                .automation_key(format!("graphics.prop.{node}"))
-                                                .show(ui);
-                                            for event in out.edit.events {
-                                                if cap == 0 {
-                                                    cx.edit(id, event.map(Value::from), json!(on));
-                                                } else {
-                                                    cx.edit(id, event.map(|value| json!(if value { cap } else { 0 })), json!(caps));
-                                                }
-                                            }
+                                    let family = match cx.value("font") {
+                                        ParamValue::Text(f) => f,
+                                        _ => String::new(),
+                                    };
+                                    let style = match cx.value("font_style") {
+                                        ParamValue::Text(f) => f,
+                                        _ => String::new(),
+                                    };
+                                    Field::new(tl!("Font")).show(ui, |ui, _| {
+                                        let out = FontPicker::new(tl!("Font"), Bind::given(family.clone()), Catalog::global())
+                                            .automation_key("graphics.prop.font")
+                                            .show(ui);
+                                        for event in out.edit.events {
+                                            cx.edit("font", event.map(Value::from), json!(family));
                                         }
                                     });
-                                });
-                                Field::new(tl!("OpenType")).show(ui, |ui, _| {
-                                    Row::new().show(ui, |ui, _| {
-                                        cx.check(ui, "kerning", tl!("Kerning"));
-                                        cx.check(ui, "ligatures", tl!("Ligatures"));
+                                    let mut styles = Vec::new();
+                                    for name in Catalog::global()
+                                        .styles(&family)
+                                        .into_iter()
+                                        .map(|face| face.style)
+                                        .chain(["Bold", "Italic", "Bold Italic"].into_iter().map(String::from))
+                                    {
+                                        if !styles.contains(&name) {
+                                            styles.push(name);
+                                        }
+                                    }
+                                    let entries: Vec<_> = styles.into_iter().map(|name| Entry::new(name.clone(), name)).collect();
+                                    Field::new(tl!("Font Style")).show(ui, |ui, _| {
+                                        let out = Select::new(tl!("Font Style"), Bind::given(style.clone()), &entries)
+                                            .automation_key("graphics.prop.font_style")
+                                            .show(ui);
+                                        for event in out.events {
+                                            cx.edit("font_style", event.map(Value::from), json!(style));
+                                        }
+                                    });
+                                    cx.number(ui, tl!("Font Size"), NumericSpec { id: "size", speed: 0.5, range: (1.0, 2000.0), decimals: 0, unit: "" });
+                                    let align = match pv(e, "align", mt) {
+                                        ParamValue::Choice(c) => c,
+                                        _ => 0,
+                                    };
+                                    let alignments = [
+                                        Entry::new(0_u32, tl!("Left Align Text")).icon(IconId::new("align_left")).key("0"),
+                                        Entry::new(1_u32, tl!("Center Align Text")).icon(IconId::new("align_center")).key("1"),
+                                        Entry::new(2_u32, tl!("Right Align Text")).icon(IconId::new("align_right")).key("2"),
+                                        Entry::new(3_u32, tl!("Justify")).icon(IconId::new("align_justify")).key("3"),
+                                    ];
+                                    Field::new(tl!("Alignment")).show(ui, |ui, _| {
+                                        let out = Segmented::new(tl!("Alignment"), Bind::given(align), &alignments)
+                                            .size(ControlSize::Sm)
+                                            .automation_key("graphics.prop.align")
+                                            .show(ui);
+                                        for event in out.events {
+                                            cx.edit("align", event.map(Value::from), json!(align));
+                                        }
+                                    });
+                                    cx.number(
+                                        ui,
+                                        tl!("Tracking"),
+                                        NumericSpec { id: "tracking", speed: 1.0, range: (-1000.0, 10_000.0), decimals: 0, unit: "" },
+                                    );
+                                    cx.number(ui, tl!("Leading"), NumericSpec { id: "leading", speed: 0.5, range: (-5000.0, 5000.0), decimals: 0, unit: "" });
+                                    cx.number(
+                                        ui,
+                                        tl!("Baseline Shift"),
+                                        NumericSpec { id: "baseline_shift", speed: 0.5, range: (-5000.0, 5000.0), decimals: 0, unit: "" },
+                                    );
+                                    Field::new(tl!("Orientation")).show(ui, |ui, _| {
+                                        cx.check(ui, "vertical", tl!("Vertical Text"));
+                                    });
+                                    cx.number(
+                                        ui,
+                                        tl!("Text Box Width"),
+                                        NumericSpec { id: "box_width", speed: 2.0, range: (0.0, 100_000.0), decimals: 0, unit: "" },
+                                    );
+                                    cx.number(
+                                        ui,
+                                        tl!("Text Box Height"),
+                                        NumericSpec { id: "box_height", speed: 2.0, range: (0.0, 100_000.0), decimals: 0, unit: "" },
+                                    );
+                                    let caps = cx.caps();
+                                    Field::new(tl!("Style")).show(ui, |ui, _| {
+                                        Row::new().show(ui, |ui, _| {
+                                            for (id, node, glyph, label, on, cap) in [
+                                                ("faux_bold", "faux_bold", "text_bold", tl!("Faux Bold"), cx.flag("faux_bold"), 0),
+                                                ("faux_italic", "faux_italic", "text_italic", tl!("Faux Italic"), cx.flag("faux_italic"), 0),
+                                                ("caps", "all_caps", "text_all_caps", tl!("All Caps"), caps == 1, 1),
+                                                ("caps", "small_caps", "text_small_caps", tl!("Small Caps"), caps == 2, 2),
+                                                ("underline", "underline", "text_underline", tl!("Underline"), cx.flag("underline"), 0),
+                                                ("strikethrough", "strikethrough", "text_strikethrough", tl!("Strikethrough"), cx.flag("strikethrough"), 0),
+                                            ] {
+                                                let out = ToggleButton::new(label, Bind::given(on))
+                                                    .icon(IconSpec::svg(IconId::new(glyph)))
+                                                    .icon_only()
+                                                    .size(ControlSize::Sm)
+                                                    .automation_key(format!("graphics.prop.{node}"))
+                                                    .show(ui);
+                                                for event in out.edit.events {
+                                                    if cap == 0 {
+                                                        cx.edit(id, event.map(Value::from), json!(on));
+                                                    } else {
+                                                        cx.edit(id, event.map(|value| json!(if value { cap } else { 0 })), json!(caps));
+                                                    }
+                                                }
+                                            }
+                                        });
+                                    });
+                                    Field::new(tl!("OpenType")).show(ui, |ui, _| {
+                                        Row::new().show(ui, |ui, _| {
+                                            cx.check(ui, "kerning", tl!("Kerning"));
+                                            cx.check(ui, "ligatures", tl!("Ligatures"));
+                                        });
                                     });
                                 });
                             });
