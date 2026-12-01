@@ -208,7 +208,12 @@ fn motion_box(app: &mut FilmcraftApp, ui: &mut egui::Ui, room: egui::Rect, sel: 
         run_changes(app, event.map(|_| ()), &target, changes, MERGE);
     }
     match out.apply {
-        Some(ApplyBy::ClickOutside { .. }) => execute(app, "effects.select", json!({"none": true})),
+        Some(ApplyBy::ClickOutside { .. }) => {
+            execute(app, "effects.select", json!({"none": true}));
+            // The box drew this pass before it let go: the pass runs again without it, so a press in the next frame (the
+            // second click of a double click) reaches the picture under it, not the box's last shapes.
+            ui.ctx().request_discard("the transform box let go");
+        }
         Some(ApplyBy::DoubleClick) => {
             if app.ui.gfx_edit.is_none()
                 && let Some((_, at)) = out.clicked
