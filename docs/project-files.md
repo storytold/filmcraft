@@ -24,10 +24,12 @@ writing them is `crates/format` (`filmcraft-format`); the engine's `file.*` comm
   order, the active one, each sequence's zoom, scroll and track heights, and each sequence's
   playhead (`filmcraft_project::ProjectView`). It is beside the project, not in it: it is not part of the
   edit, never an undo step, and changing it does not mark the project as changed. Opening a
-  project restores it when the Timeline preference "Restore open sequences when opening projects"
-  is on. It is outside the schema version: older builds ignore it, ids that are not sequences and
-  numbers out of range are dropped or clamped (a playhead also snaps to a frame of its sequence), and a `view` that cannot be read is ignored (the
-  project opens on its first sequence, as it does without one or with no open sequence in it).
+  project restores its sequence view when the Timeline preference "Restore open sequences when opening projects"
+  is on. Lined Script independently restores its open tabs in order and its active tab. In
+  `script_tabs`, a null tab ID represents Help. Help edits live only in memory. Older builds
+  ignore unfamiliar view fields. On load, FilmCraft drops missing or mismatched tab IDs, clamps
+  view values to their supported ranges, and snaps each playhead to a frame of its sequence.
+  A project with an unreadable or missing view opens on its first sequence and the Help script.
 - A coordinate of an effect's point parameter may be `null`. Point parameters use NaN for "auto"
   (the frame centre, or the source centre for `anchor`), and JSON writes NaN as `null`; it reads back
   as "auto". Placing a clip resolves these points at once. An interchange import resolves them
@@ -352,7 +354,7 @@ its original file preserves Script marks and candles. If a relink candidate cann
 the same file and a linked Script take has marks, the command stops before changing any media.
 The Link Media dialog asks for an explicit same-footage confirmation; command clients may pass
 `confirmScriptSameFootage: true` after review. This preserves the marks; to use different footage,
-replace the take in the Script window instead.
+replace the take in the Lined Script window instead.
 
 Link Media dialog automation ids: `linkMedia.row.<n>`,
 `linkMedia.match.<fileName|extension|clipId|duration|mediaStart|metadata>`, `linkMedia.alignTimecode`,
