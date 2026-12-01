@@ -242,8 +242,9 @@ fn list(app: &mut FilmcraftApp, ui: &mut egui::Ui, entries: &[Entry], columns: &
     use craft::behavior::{ColumnKey, ColumnWidth};
     use craft::keymap::CommandRef;
     use craft::ui::contract::{Bind, CollectionEvent, ColumnEvent, ColumnSpec, DragPayload as Carry, ListDrag, Props as _, ShowCollection as _};
-    use craft::ui::list::ListRow;
+    use craft::ui::list::{HueTarget, ListRow};
     use craft::ui::primitives::IconSpec;
+    use craft::ui::style::DataColor;
     use craft::ui::table::Table;
 
     let ctx = ui.ctx().clone();
@@ -293,6 +294,10 @@ fn list(app: &mut FilmcraftApp, ui: &mut egui::Ui, entries: &[Entry], columns: &
                 .striped(icx.row.striped)
                 .icon(IconSpec::svg(IconId::new(icon)))
                 .automation_key(format!("mediaBrowser.entry.{}", entry.name));
+            // Folders take production's folder orange, as in the thumbnails and the Project panel's tiles.
+            if entry.is_dir {
+                row = row.hue(DataColor::new(egui::Color32::from(crate::panels::labels::FOLDER)), HueTarget::Icon);
+            }
             let info = if needs_probe && !entry.is_dir {
                 mb::probe_background(&mut app.session, &entry.path).unwrap_or_else(|| {
                     ctx.request_repaint_after(super::PROBE_POLL);

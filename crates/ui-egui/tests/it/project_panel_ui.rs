@@ -361,7 +361,7 @@ fn metadata_display_dialog_and_view_presets() {
 
 #[test]
 fn bins_open_in_place_in_a_tab_or_in_a_window() {
-    use craft_behavior::dock::{Action, PanelPlace};
+    use craft_behavior::dock::PanelPlace;
     use filmcraft_ui_egui::dock::PanelKind;
 
     let mut d = project_driver();
@@ -374,11 +374,11 @@ fn bins_open_in_place_in_a_tab_or_in_a_window() {
 
     d.app().session.prefs.general.bins_double_click = "openNewTab".into();
     double_click_bin(&mut d, bin, false);
-    let panel = d.app().ui.dock.panels().into_iter().copied().find(|p| matches!(p, PanelKind::Bin(_))).expect("bin panel");
-    let place = d.app().ui.dock.place(&panel);
-    assert!(place.is_some());
-    assert_eq!(place, d.app().ui.dock.place(&PanelKind::Project), "bin joins the Project group");
-    d.app().ui.dock.apply(Action::close(panel)).unwrap();
+    let tab = d.app().ui.project_panel.tabs.first().copied().expect("bin tab");
+    assert_eq!(d.app().ui.project_panel.active_tab, Some(tab), "the new tab shows");
+    assert!(!d.app().ui.dock.panels().into_iter().any(|p| matches!(p, PanelKind::Bin(_))), "a tab opens inside the Project panel, not in the dock");
+    d.ok("ui.menu.invoke", json!({"id": "projectPanel.closeBinTab", "params": {}}));
+    assert!(d.app().ui.project_panel.tabs.is_empty());
     d.frames(3);
 
     double_click_bin(&mut d, bin, true);
@@ -420,18 +420,7 @@ fn select_all_takes_only_the_shown_bin() {
     twirl(&mut d, bin);
     d.app().session.prefs.general.bins_double_click = "openNewTab".into();
     double_click_bin(&mut d, bin, false);
-    let panel = d
-        .app()
-        .ui
-        .dock
-        .panels()
-        .into_iter()
-        .copied()
-        .find_map(|p| match p {
-            filmcraft_ui_egui::dock::PanelKind::Bin(n) => Some(n),
-            _ => None,
-        })
-        .expect("bin panel");
+    let panel = d.app().ui.project_panel.tabs.first().copied().expect("bin tab");
     d.click(&format!("projectBin.{panel}.item.{}", items[0]));
     d.key("Cmd+A");
     assert_eq!(sorted(&d.app().session.state.project_selection), footage);
