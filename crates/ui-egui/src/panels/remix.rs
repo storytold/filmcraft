@@ -50,10 +50,11 @@ pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context) -> Result<Value, String
                 Param::number("duration", tl!("Target Duration"), duration, 0.1, 2).bounds(Some(1.0), Some(36_000.0)).unit(UnitKind::Seconds),
                 range("segments", tl!("Segments"), segments),
                 range("variations", tl!("Variations"), variations),
+                // Production's note stands on its own line under the rows, above the buttons.
+                Param::read_only_text("currentDuration", "", note.clone()).full_width(),
             ],
         )
         .values(Bind::bound(fields))
-        .footer_note(note.clone())
         // Enter in the duration field applies the typed duration; only OK remixes (production's dialog has no
         // default button).
         .enter_confirms(false)
