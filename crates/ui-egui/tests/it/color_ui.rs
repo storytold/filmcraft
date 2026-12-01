@@ -121,8 +121,14 @@ fn effect_controls_lut_browse_imports_and_sets_in_one_undo_step() {
     let before = luts(&mut d);
     d.click("effectControls.lumetri.input_lut");
     d.frames(2);
-    // Browse… is the list's last entry, below the LUTs
-    assert!(d.has("effectControls.lumetri.input_lut.lut.none"), "the LUT list is open");
+    // Browse… is the list's last entry, below the LUTs; a list taller than its capped popup scrolls, so turn the
+    // wheel over it to its end, as a user would, until Browse… is in view inside the window
+    let first = d.element("effectControls.lumetri.input_lut.lut.none").expect("the LUT list is open");
+    d.ok("ui.wheel", json!({"x": first[0] + first[2] / 2.0, "y": first[1] + first[3] / 2.0, "dy": -2000.0}));
+    d.frames(3);
+    let browse = d.element("effectControls.lumetri.input_lut.browse").expect("Browse… is in view at the list's end");
+    let window = d.harness.ctx.content_rect();
+    assert!(browse[1] >= window.min.y && browse[1] + browse[3] <= window.max.y, "Browse… {browse:?} lies inside the window {window:?}");
     d.click("effectControls.lumetri.input_lut.browse");
     let requests = files.requests();
     assert_eq!(requests.len(), 1, "one file picker: {requests:?}");
