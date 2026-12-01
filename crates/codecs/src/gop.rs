@@ -1075,13 +1075,23 @@ impl GopCache {
                 *mine = Some(t);
             }
         };
+        // set once the wanted frame is cached: what the run decodes after it is for later requests
+        let mut ready = false;
         while st.next < limit {
             if filmcraft_media::cancel::cancelled() {
                 // The decoder state stays consistent (`next`, `out_max`): a later request continues.
                 return Err(CodecError::Cancelled);
             }
             let k = st.next;
-            let data = s.read(k)?;
+            let data = match s.read(k) {
+                Ok(data) => data,
+                // the run ahead stops there; a request for that sample reads it again and gets the error
+                Err(e) if ready => {
+                    log::debug!("decoding ahead stopped at sample {k}: {e}");
+                    break;
+                }
+                Err(e) => return Err(e),
+            };
             // a late non-reference picture is skipped unread, unless a request of this cache waits for it
             if k != i && s.pts(k) < late && st.decoder.as_ref().is_some_and(|d| d.is_disposable(&data)) && !self.waited_for(s.pts(k)) {
                 st.next += 1;
@@ -1091,12 +1101,24 @@ impl GopCache {
             let Some(decoder) = st.decoder.as_mut() else {
                 return Err(CodecError::Decode("no video decoder".into()));
             };
-            let out = timed(|| decoder.decode(&data, s.pts(k)))?;
+            let out = match timed(|| decoder.decode(&data, s.pts(k))) {
+                Ok(out) => out,
+                // The wanted frame is already cached: return it. The decoder may be left part-way
+                // through the sample, so the next request restarts it at a sync sample.
+                Err(e) if ready => {
+                    log::debug!("decoding ahead stopped at sample {k}: {e}");
+                    Self::note_hidden(st);
+                    st.next = usize::MAX;
+                    break;
+                }
+                Err(e) => return Err(e),
+            };
             st.next += 1;
             DECODED.fetch_add(1, Ordering::Relaxed);
             Self::note_hidden(st);
             keep(&mut mine, self.store_output(st, out, want_pts));
             if st.cached(want_pts, draft).is_some() {
+                ready = true;
                 // the frame is ready; a playback run keeps the decoder busy for the next requests
                 if ahead == 0 || st.next >= n {
                     break;

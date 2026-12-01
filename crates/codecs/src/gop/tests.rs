@@ -25,6 +25,8 @@ struct Samples {
     decodes: Arc<AtomicUsize>,
     /// The first read of this sample pauses: it says so on the first channel, then waits for the second.
     pause: std::sync::Mutex<Option<Pause>>,
+    /// This sample is corrupt: `true` makes reading it fail, `false` makes the decoder reject it.
+    broken: Option<(usize, bool)>,
 }
 
 type Pause = (usize, std::sync::mpsc::SyncSender<()>, std::sync::mpsc::Receiver<()>);
@@ -54,6 +56,9 @@ fn picture((pts, draft): (i64, bool)) -> DecodedFrame {
 impl VideoDecoder for Dec {
     fn decode(&mut self, sample: &[u8], pts: i64) -> crate::Result<Vec<DecodedFrame>> {
         self.decodes.fetch_add(1, Ordering::Relaxed);
+        if sample.len() > 1 {
+            return Err(CodecError::Decode("corrupt sample".into()));
+        }
         // like H.264 draft mode: only non-reference (odd) pictures are approximate
         self.held.push_back((pts, self.draft && sample[0] % 2 == 1));
         let mut out = Vec::new();
@@ -130,7 +135,12 @@ impl VideoSamples for Samples {
             reached.send(()).expect("test waits");
             resume.recv_timeout(Duration::from_secs(10)).expect("resumed");
         }
-        Ok(vec![i as u8])
+        match self.broken {
+            Some((at, true)) if at == i => Err(CodecError::Decode("unreadable sample".into())),
+            // a second byte marks the sample the decoder rejects
+            Some((at, false)) if at == i => Ok(vec![i as u8, 0]),
+            _ => Ok(vec![i as u8]),
+        }
     }
     fn make_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>> {
         Ok(Box::new(Dec {
@@ -148,7 +158,7 @@ impl VideoSamples for Samples {
 }
 
 fn samples(n: usize, gop: usize, delay: usize, intra: bool) -> Samples {
-    Samples { n, gop, delay, intra, resets: Default::default(), decodes: Default::default(), pause: Default::default() }
+    Samples { n, gop, delay, intra, resets: Default::default(), decodes: Default::default(), pause: Default::default(), broken: None }
 }
 
 fn index_of(f: &VideoFrame) -> usize {
@@ -442,6 +452,22 @@ fn forward_playback_runs_ahead_so_the_next_frames_are_ready() {
     let fed = s.decodes.load(Ordering::Relaxed);
     assert_eq!(index_of(&c.frame_late(&s, 101_000, Some(101_000), Some(100_000)).expect("frame")), 101);
     assert_eq!(s.decodes.load(Ordering::Relaxed), fed, "frame 101 came from the run ahead");
+}
+
+#[test]
+fn a_failure_while_running_ahead_still_returns_the_requested_frame() {
+    for unreadable in [true, false] {
+        let mut s = samples(300, 250, 2, false);
+        // a sample the run ahead reaches after frame 100 is ready, but before it ends
+        s.broken = Some((102 + 2, unreadable));
+        let c = GopCache::new(None);
+        let f = c.frame_late(&s, 100_000, Some(100_000), Some(99_000));
+        assert_eq!(index_of(&f.expect("the requested frame, not the run ahead's error")), 100, "unreadable {unreadable}");
+        // the broken sample is still an error for a request that needs it
+        assert!(c.frame(&s, 104_000).is_err(), "unreadable {unreadable}");
+        // and what the run ahead decoded before it stays usable
+        assert_eq!(index_of(&c.frame(&s, 101_000).expect("frame")), 101, "unreadable {unreadable}");
+    }
 }
 
 #[test]
