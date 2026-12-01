@@ -1,10 +1,12 @@
 //! The Settings window (app menu ▸ Settings ▸ `<category>`; Edit ▸ Preferences in the in-window
 //! menu bar; General is Cmd+,): the framework's [`PreferencesWindow`] over the engine's field
 //! schema ([`filmcraft_engine::settings::categories`]). Edits go to a draft (`UiState::settings`,
-//! serde so `ui.inspect` / `ui.set` reach it) and are applied with `prefs.set` on OK or Apply.
+//! serde so `ui.inspect` / `ui.set` reach it) and are applied with `prefs.set` on OK. The window is
+//! laid out as production's dialog ([`PreferencesLayout::ClassicFooter`]): the framed category list, framed
+//! groups, no search field, Help / Reset… / Cancel / OK across the foot.
 //!
-//! Automation ids: `settings.ok`, `settings.cancel`, `settings.apply`, `settings.help` and
-//! `settings.reset` are the window's footer buttons; controls of custom rows are keyed
+//! Automation ids: `settings.help`, `settings.reset`, `settings.cancel` and `settings.ok` are the
+//! window's footer buttons; controls of custom rows are keyed
 //! `settings.<key>` (`settings.<key>.browse` for folder fields, `settings.labels.colors.<label>.name`
 //! and `.color`, `settings.mediaCache.clean`).
 
@@ -28,7 +30,7 @@ use craft::ui::display::Text;
 use craft::ui::layout_components::Grid;
 use craft::ui::patterns::form_dialogs::PathRow;
 use craft::ui::patterns::preferences::{
-    GroupSpec, PageSpec, PrefValue, PreferencesDraft, PreferencesModel, PreferencesState, PreferencesWindow, RowKind, RowSpec,
+    GroupSpec, PageSpec, PrefValue, PreferencesDraft, PreferencesLayout, PreferencesModel, PreferencesState, PreferencesWindow, RowKind, RowSpec, UnitChoice,
 };
 use craft::ui::patterns::presets::{
     NamedPresetEvent, NamedPresetRow, NamedPresetStyle, PickerField, PresetExport, PresetFileRequest, PresetFiles, PresetPicker, PresetRow, PresetSource,
@@ -304,10 +306,10 @@ impl<'a> SettingsModel<'a> {
             Kind::Duration { unit_key } => {
                 let unit = get(values, unit_key).as_str().unwrap_or("seconds");
                 let (range, decimals) = if unit == "frames" { (1.0..=100_000.0, 0) } else { (0.01..=3600.0, 2) };
-                let number = RowSpec::new(f.key, label, RowKind::float(cur.as_f64().unwrap_or(1.0), range, decimals)).enabled(enabled);
-                out.push(number);
+                // The unit's drop-down follows the number on its line, as production's.
                 let options = settings::DURATION_UNITS.iter().map(|(v, l)| Entry::new(*v, t(l).to_string())).collect();
-                out.push(RowSpec::new(unit_key, tl!("Unit"), RowKind::choice(unit, options)).enabled(enabled));
+                let kind = RowKind::float(cur.as_f64().unwrap_or(1.0), range, decimals).unit_choice(UnitChoice::new(unit_key, unit, options));
+                out.push(RowSpec::new(f.key, label, kind).enabled(enabled));
                 return;
             }
             Kind::Choice(opts) => {
@@ -809,7 +811,10 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut Ui) -> bool {
     let mut state = std::mem::take(&mut draft.window);
     state.selected = draft.page.clone();
     let mut model = SettingsModel::new(app, ui.ctx().clone(), draft);
-    let output = PreferencesWindow::new(Bind::bound(&mut state)).embedded().help(help_url()).automation_key("settings").show(ui, &mut model);
+    let output = PreferencesWindow::new(Bind::bound(&mut state))
+        .layout(PreferencesLayout::ClassicFooter)
+        .embedded()
+        .help(help_url()).automation_key("settings").show(ui, &mut model);
     let (closed, page, pick) = (output.closed.is_some(), output.page, output.pick_color);
     let mut draft = model.draft;
     draft.window = state;
