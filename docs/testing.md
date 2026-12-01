@@ -29,21 +29,16 @@ global pool. On many-core Windows hosts, nested render jobs have been reported t
 Rayon worker's stack and abort the binary with `STATUS_STACK_OVERFLOW` (`0xc00000fd`), even
 when the tests pass individually ([#5287](https://github.com/storytold/filmcraft/issues/5287)).
 If using `cargo test`, give its newly spawned threads a 16 MiB minimum stack for this invocation.
-In PowerShell, save the existing process value and restore it even if the command fails:
+In PowerShell, run the override in a child shell so the parent's environment stays unchanged,
+including an inherited empty value on Windows PowerShell 5.1:
 
 ```powershell
-$previousRustMinStack = [Environment]::GetEnvironmentVariable('RUST_MIN_STACK', 'Process')
-try {
-    $env:RUST_MIN_STACK = '16777216'
-    cargo test -p filmcraft-ui-egui --test it
-} finally {
-    if ($null -eq $previousRustMinStack) {
-        Remove-Item Env:RUST_MIN_STACK -ErrorAction SilentlyContinue
-    } else {
-        $env:RUST_MIN_STACK = $previousRustMinStack
-    }
-}
+powershell.exe -NoProfile -Command '$env:RUST_MIN_STACK = 16777216; cargo test -p filmcraft-ui-egui --test it; exit $LASTEXITCODE'
 ```
+
+If PowerShell 7 is installed, `pwsh` can replace `powershell.exe`. `-NoProfile` avoids loading
+profile customizations in the child. The explicit `exit` preserves Cargo's native exit code
+in the caller's `$LASTEXITCODE`, including a failing test run.
 
 Keep this a test-invocation override rather than putting it in `.cargo/config.toml` or the
 user/machine environment: a persistent override also changes development app runs and can
