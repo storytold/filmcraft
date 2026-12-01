@@ -9,6 +9,9 @@ use crate::FilmcraftApp;
 
 /// Shows the project notes editor.
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    // The field sits inside the theme's panel padding, as production inset its notes well from the panel's edge.
+    let rect = ui.max_rect();
+    let ui = &mut super::padded_body(ui, rect);
     let mut text = app.session.project.notes.clone();
     let output = TextField::new(tl!("Project Notes"), Bind::bound(&mut text))
         .placeholder(tl!("Notes for this project: to-dos, instructions, frame numbers… Saved with the project."))
