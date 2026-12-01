@@ -461,12 +461,33 @@ fn sequence_rate(value: &str) -> Result<FrameRate> {
         .ok_or_else(|| error("no supported sequence frame rates"))
 }
 
-/// The Python reader's bounded, length-prefixed UTF-8 caption envelope heuristic.
+/// The text of a base64 caption block or Source Text payload: [`utf16_json_text`], else
+/// [`prefixed_utf8_text`]. `Some("")` is a payload whose text is empty.
 fn caption_text(encoded: &str) -> Option<String> {
     if encoded.len() > 1024 * 1024 {
         return None;
     }
     let bytes = base64::engine::general_purpose::STANDARD.decode(encoded.chars().filter(|c| !c.is_whitespace()).collect::<String>()).ok()?;
+    utf16_json_text(&bytes).or_else(|| prefixed_utf8_text(&bytes))
+}
+
+/// Source Text that some saves store as a little-endian u64 byte count followed by UTF-16LE
+/// JSON, with the displayed text at `mTextParam.mStyleSheet.mText`. This layout was reported from
+/// a contributor's own project XML (storytold/filmcraft#4504), not from a format specification.
+fn utf16_json_text(bytes: &[u8]) -> Option<String> {
+    let len = usize::try_from(u64::from_le_bytes(bytes.get(..8)?.try_into().ok()?)).ok()?;
+    let body = bytes.get(8..8usize.checked_add(len)?)?;
+    if len % 2 != 0 || body.first() != Some(&b'{') {
+        return None;
+    }
+    let units: Vec<u16> = body.chunks_exact(2).map(|unit| u16::from_le_bytes([unit[0], unit[1]])).collect();
+    let json = String::from_utf16(&units).ok()?;
+    let value: serde_json::Value = serde_json::from_str(json.trim_end_matches('\0')).ok()?;
+    Some(value.pointer("/mTextParam/mStyleSheet/mText")?.as_str()?.replace('\r', "\n"))
+}
+
+/// The Python reader's bounded, length-prefixed UTF-8 caption envelope heuristic.
+fn prefixed_utf8_text(bytes: &[u8]) -> Option<String> {
     let mut found = None;
     for i in 0..bytes.len().saturating_sub(4) {
         let len = u32::from_le_bytes(bytes.get(i..i + 4)?.try_into().ok()?) as usize;
@@ -778,18 +799,47 @@ struct Reader<'a, 'i, 'r> {
     unsupported_effects: BTreeMap<(String, String), usize>,
     /// The Lumetri components timeline clips reached, so the rest can be reported.
     color_components: std::collections::HashSet<roxmltree::NodeId>,
-    decoded: DecodedText,
+    decoded: DecodedText<'a, 'i>,
 }
 
-/// Text payloads (caption blocks, static Source Text) decoded once per element: any number of
+/// Text payloads (caption blocks, static Source Text) decoded once per payload: any number of
 /// timeline items can reference one, and each decode reads its whole payload.
 #[derive(Default)]
-struct DecodedText(std::collections::HashMap<roxmltree::NodeId, Option<String>>);
+struct DecodedText<'a, 'i> {
+    decoded: std::collections::HashMap<roxmltree::NodeId, Option<String>>,
+    /// The first element that holds each `BinaryHash`'s payload; indexed on first need.
+    payloads: Option<std::collections::HashMap<&'a str, Node<'a, 'i>>>,
+}
 
-impl DecodedText {
-    /// [`caption_text`] of `encoded`, the text of `element`, decoded on the element's first use.
-    fn get(&mut self, element: Node<'_, '_>, encoded: Option<&str>) -> Option<String> {
-        self.0.entry(element.id()).or_insert_with(|| encoded.and_then(caption_text)).clone()
+impl<'a, 'i> DecodedText<'a, 'i> {
+    /// [`caption_text`] of `element`'s payload, decoded on the payload's first use.
+    fn get(&mut self, element: Node<'a, 'i>, work: &mut usize) -> Result<Option<String>> {
+        let holder = self.holder(element, work)?;
+        Ok(self.decoded.entry(holder.id()).or_insert_with(|| caption_text(xml::text(holder))).clone())
+    }
+
+    /// The element holding `element`'s payload. Premiere writes a payload once and leaves every
+    /// other element with the same `BinaryHash` empty. Indexing the document is charged to the
+    /// work budget once, one unit per node.
+    fn holder(&mut self, element: Node<'a, 'i>, work: &mut usize) -> Result<Node<'a, 'i>> {
+        let Some(hash) = element.attribute("BinaryHash").filter(|_| xml::text(element).is_empty()) else {
+            return Ok(element);
+        };
+        let payloads = match &mut self.payloads {
+            Some(payloads) => payloads,
+            empty => {
+                let root = element.document().root_element();
+                *work = work.checked_sub(root.descendants().len()).ok_or_else(|| error("object graph traversal exceeds import work limit"))?;
+                let mut index = std::collections::HashMap::new();
+                for n in root.descendants().filter(|n| n.is_element() && !xml::text(*n).is_empty()) {
+                    if let Some(hash) = n.attribute("BinaryHash") {
+                        index.entry(hash).or_insert(n);
+                    }
+                }
+                empty.insert(index)
+            }
+        };
+        Ok(payloads.get(hash).copied().unwrap_or(element))
     }
 }
 
@@ -922,13 +972,23 @@ impl<'a, 'i> Reader<'a, 'i, '_> {
             spend(self.work, clip)?;
         }
         let mut source_in = signed_ticks(clip.and_then(|s| value(s, "InPoint")), Tick::ZERO)?;
+        let mut source_out = match clip.and_then(|s| value(s, "OutPoint")) {
+            Some(raw) => Some(signed_ticks(Some(raw), Tick::ZERO)?),
+            None => None,
+        };
         if source_in < Tick::ZERO {
-            // A slip past the source's first frame stores a negative in point.
+            // A slip past the source's first frame stores a negative in point. A project converted
+            // from an older version can store the whole range before the source start (both points
+            // negative); that range keeps its length. An out point before the in point stays an
+            // inverted range, which skips the clip below.
             warning(self.report, format!("{label}: in point precedes the source start; clip starts at the source start"));
+            if let Some(out) = source_out.filter(|out| *out < Tick::ZERO && *out >= source_in) {
+                source_out = Some(Tick(out.0.checked_sub(source_in.0).ok_or_else(|| error("source time overflow"))?));
+            }
             source_in = Tick::ZERO;
         }
-        let source_out = match clip.and_then(|s| value(s, "OutPoint")) {
-            Some(raw) => ticks(Some(raw), Tick::ZERO)?,
+        let source_out = match source_out {
+            Some(out) => out,
             None => Tick(source_in.0.checked_add((end.0 - start.0).max(0)).ok_or_else(|| error("source time overflow"))?),
         };
         let speed = clip.and_then(|s| value(s, "PlaybackSpeed")).unwrap_or("1").parse::<f64>().map_err(|_| error("invalid playback speed"))?;
@@ -1034,8 +1094,10 @@ impl<'a, 'i> Reader<'a, 'i, '_> {
         Ok(())
     }
 
-    /// A text layer's static Source Text into `text`, which the item's text layers share.
+    /// A text layer's static Source Text, added on a new line to `text`, which the item's text
+    /// layers share. A layer whose text is empty adds nothing.
     fn source_text(&mut self, c: Node<'a, 'i>, label: &str, text: &mut Option<String>) -> Result<()> {
+        let mut layer = None;
         // User-owned XML stores Source Text in parameter 1. InstanceName
         // is the renameable layer label, not the displayed text.
         for ptr in c.descendants().filter(|n| n.has_tag_name("Param")) {
@@ -1045,11 +1107,17 @@ impl<'a, 'i> Reader<'a, 'i, '_> {
                 && !child_text(p, "IsTimeVarying").is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1")
                 && let Some(v) = child(p, "StartKeyframeValue").filter(|v| v.attribute("Encoding") == Some("base64"))
             {
-                *text = self.decoded.get(v, v.text());
+                layer = self.decoded.get(v, self.work)?;
             }
         }
-        if text.is_none() {
-            warning(self.report, format!("{label}: static Source Text unavailable; layer name not used as visible text"));
+        match (layer, text.as_mut()) {
+            (None, _) => warning(self.report, format!("{label}: static Source Text unavailable; layer name not used as visible text")),
+            (Some(layer), _) if layer.is_empty() => {}
+            (Some(layer), Some(text)) => {
+                text.push('\n');
+                text.push_str(&layer);
+            }
+            (Some(layer), None) => *text = Some(layer),
         }
         Ok(())
     }
@@ -1080,7 +1148,10 @@ impl<'a, 'i> Reader<'a, 'i, '_> {
             spend(self.work, block)?;
         }
         let data = block.and_then(|b| child(b, "FormattedTextData"));
-        let text = data.and_then(|data| self.decoded.get(data, Some(xml::text(data))));
+        let text = match data {
+            Some(data) => self.decoded.get(data, self.work)?,
+            None => None,
+        };
         if text.is_none() {
             warning(self.report, format!("{label}: caption text could not be decoded"));
         }
@@ -1806,7 +1877,6 @@ mod tests {
             xml.replace("<Start>0", "<Start>NaN"),
             xml.replace(&format!("<End>{}", 3 * TPS), "<End>-1"),
             xml.replace(&format!("<End>{}", 3 * TPS), "<End>invalid"),
-            xml.replace(&format!("<OutPoint>{}", 10 * TPS), "<OutPoint>-1"),
             xml.replace(&format!("<OutPoint>{}", 10 * TPS), "<OutPoint>invalid"),
             xml.replace("<PlaybackSpeed>2", "<PlaybackSpeed>invalid"),
             xml.replace("<InPoint>", "<InPoint>999999999999999999999"),
@@ -1849,6 +1919,8 @@ mod tests {
             mixed_support_fixture(4 * TPS, "0", "", "inf"),
             mixed_support_fixture(4 * TPS, "0", "", "-inf"),
             mixed_support_fixture(4 * TPS, "1", "<OutPoint>0</OutPoint>", "1"),
+            mixed_support_fixture(4 * TPS, "0", "<OutPoint>-1</OutPoint>", "1"),
+            mixed_support_fixture(4 * TPS, "-5", "<OutPoint>-10</OutPoint>", "1"),
             mixed_support_fixture(4 * TPS, &Tick::MAX.0.to_string(), "", "1"),
             mixed_support_fixture(4 * TPS, &(Tick::MAX.0 - TPS).to_string(), "", "1000"),
         ];
@@ -1961,17 +2033,19 @@ mod tests {
     }
     #[test]
     fn a_shared_text_payload_is_decoded_once() {
-        let doc = roxmltree::Document::parse("<FormattedTextData/>").unwrap();
-        let element = doc.root_element();
         let mut bytes = b"synthetic-envelope".to_vec();
         bytes.extend(4u32.to_le_bytes());
         bytes.extend(b"Test\0");
         let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+        let xml = format!("<FormattedTextData>{encoded}</FormattedTextData>");
+        let doc = roxmltree::Document::parse(&xml).unwrap();
+        let element = doc.root_element();
         let mut decoded = DecodedText::default();
-        assert_eq!(decoded.get(element, Some(&encoded)).as_deref(), Some("Test"));
+        let mut work = usize::MAX;
+        assert_eq!(decoded.get(element, &mut work).unwrap().as_deref(), Some("Test"));
         // Later references to the same element reuse that result instead of reading it again.
-        assert_eq!(decoded.get(element, Some("not decoded again")).as_deref(), Some("Test"));
-        assert_eq!(decoded.get(element, None).as_deref(), Some("Test"));
+        decoded.decoded.insert(element.id(), Some("cached".into()));
+        assert_eq!(decoded.get(element, &mut work).unwrap().as_deref(), Some("cached"));
         // Many caption items sharing one large block all show its text.
         let (fragment, _, _) = import(repeated_caption_block(40).as_bytes(), &ImportOptions::default(), None).unwrap();
         let captions = &fragment.project.sequence(fragment.sequences[0]).unwrap().caption_tracks[0].captions;
@@ -2165,6 +2239,72 @@ mod tests {
             assert!(report.mentions("Source Text") && report.mentions("layer name"));
         }
     }
+
+    /// The fixture's clip with one text layer per `StartKeyframeValue` element in `values`.
+    fn text_layers_fixture(values: &[String]) -> String {
+        let refs: String = (0..values.len()).map(|i| format!(r#"<Component ObjectRef="text-{i}"/>"#)).collect();
+        let objects: String = values
+            .iter()
+            .enumerate()
+            .map(|(i, value)| {
+                format!(
+                    r#"<VideoFilterComponent ObjectID="text-{i}"><Component><Params><Param ObjectRef="param-{i}"/></Params></Component><MatchName>AE.ADBE Text</MatchName></VideoFilterComponent>
+<ArbVideoComponentParam ObjectID="param-{i}"><IsTimeVarying>false</IsTimeVarying><ParameterID>1</ParameterID>{value}</ArbVideoComponentParam>"#
+                )
+            })
+            .collect();
+        fixture()
+            .replace("<SubClip ObjectRef=\"21\"/>", "<SubClip ObjectRef=\"21\"/><ComponentOwner><Components ObjectRef=\"text-chain\"/></ComponentOwner>")
+            .replace(
+                "</PremiereData>",
+                &format!(r#"<VideoComponentChain ObjectID="text-chain"><Components>{refs}</Components></VideoComponentChain>{objects}</PremiereData>"#),
+            )
+    }
+    /// A hand-written length-prefixed UTF-8 Source Text payload.
+    fn utf8_source_text(text: &str) -> String {
+        let mut bytes = b"synthetic-envelope".to_vec();
+        bytes.extend(u32::try_from(text.len()).unwrap().to_le_bytes());
+        bytes.extend(text.as_bytes());
+        bytes.push(0);
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    }
+    /// A hand-written Source Text payload: a u64 byte count, then UTF-16LE JSON.
+    fn utf16_json_source_text(text: &str) -> String {
+        let json = serde_json::json!({ "mTextParam": { "mStyleSheet": { "mText": text } } }).to_string();
+        let body: Vec<u8> = json.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let mut bytes = u64::try_from(body.len()).unwrap().to_le_bytes().to_vec();
+        bytes.extend(body);
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    }
+    #[test]
+    fn source_text_is_read_through_its_binary_hash_and_an_empty_layer_keeps_the_others() {
+        // Premiere writes a payload once; another element with the same BinaryHash is left empty.
+        let held = format!(r#"<StartKeyframeValue Encoding="base64" BinaryHash="shared">{}</StartKeyframeValue>"#, utf8_source_text("Hola"));
+        let empty = r#"<StartKeyframeValue Encoding="base64" BinaryHash="shared"/>"#.to_string();
+        let (_, tree, report) = import(text_layers_fixture(&[empty, held]).as_bytes(), &ImportOptions::default(), None).unwrap();
+        assert_eq!(tree.sequences[0].tracks[0].items[0].text.as_deref(), Some("Hola\nHola"));
+        assert!(!report.mentions("Source Text"), "{report:?}");
+        // A layer whose text is empty neither erases an earlier layer's text nor warns.
+        let layers = [
+            format!(r#"<StartKeyframeValue Encoding="base64">{}</StartKeyframeValue>"#, utf8_source_text("Hola")),
+            format!(r#"<StartKeyframeValue Encoding="base64">{}</StartKeyframeValue>"#, utf16_json_source_text("")),
+        ];
+        let (_, tree, report) = import(text_layers_fixture(&layers).as_bytes(), &ImportOptions::default(), None).unwrap();
+        assert_eq!(tree.sequences[0].tracks[0].items[0].text.as_deref(), Some("Hola"));
+        assert!(!report.mentions("Source Text"), "{report:?}");
+        // An empty element whose hash no element holds stays unreadable and is reported.
+        let orphan = [r#"<StartKeyframeValue Encoding="base64" BinaryHash="nowhere"/>"#.to_string()];
+        let (_, tree, report) = import(text_layers_fixture(&orphan).as_bytes(), &ImportOptions::default(), None).unwrap();
+        assert!(tree.sequences[0].tracks[0].items[0].text.is_none());
+        assert!(report.mentions("Source Text"));
+    }
+    #[test]
+    fn source_text_stored_as_utf16_json_is_read() {
+        let layer = [format!(r#"<StartKeyframeValue Encoding="base64">{}</StartKeyframeValue>"#, utf16_json_source_text("Línea uno\rLínea dos"))];
+        let (_, tree, report) = import(text_layers_fixture(&layer).as_bytes(), &ImportOptions::default(), None).unwrap();
+        assert_eq!(tree.sequences[0].tracks[0].items[0].text.as_deref(), Some("Línea uno\nLínea dos"));
+        assert!(!report.mentions("Source Text"), "{report:?}");
+    }
     #[test]
     fn clip_slipped_before_source_start_imports_at_source_start() {
         // Hand-written: a clip slipped earlier than its source's first frame has a negative in point.
@@ -2174,6 +2314,18 @@ mod tests {
         assert_eq!((item.start, item.end, item.source_in, item.source_out), (Tick::ZERO, Tick(3 * TPS), Tick::ZERO, Tick(10 * TPS)));
         assert_eq!(fragment.project.sequence(fragment.sequences[0]).unwrap().video_tracks[0].items[0].source_in, Tick::ZERO);
         assert!(report.entries.iter().any(|e| e.message.contains("camera.mov") && e.message.contains("in point")), "{report:?}");
+    }
+    #[test]
+    fn a_range_stored_wholly_before_the_source_start_keeps_its_length() {
+        // Hand-written: a project converted from an older version can store both points negative.
+        let xml = fixture()
+            .replace(&format!("<InPoint>{}", 4 * TPS), &format!("<InPoint>-{}", 10 * TPS))
+            .replace(&format!("<OutPoint>{}", 10 * TPS), &format!("<OutPoint>-{}", 4 * TPS));
+        let (_, tree, report) = import(xml.as_bytes(), &ImportOptions::default(), None).unwrap();
+        let item = &tree.sequences[0].tracks[0].items[0];
+        assert_eq!(item.source_in, Tick::ZERO);
+        assert_eq!(item.source_out.0 - item.source_in.0, 6 * TPS, "the stored length is kept");
+        assert!(report.mentions("in point") && !report.mentions("clip skipped"), "{report:?}");
     }
     #[test]
     fn disabled_clips_import_disabled() {

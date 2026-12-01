@@ -159,9 +159,13 @@ Other Motion parameter IDs are not mapped. These fixes address the name/referenc
 [issue #978](https://github.com/storytold/filmcraft/issues/978#issuecomment-6254913542). See the fidelity sections below for audio and animation limits.
 
 Text graphics match the text component's `MatchName` and Source Text ParameterID 1, then decode
-the static base64 `StartKeyframeValue` using the bounded length-prefixed UTF-8 envelope heuristic
-also used for captions. This is based on structural observations of user-owned XML, not a complete
-text-format specification. `InstanceName` is a layer label and is never substituted for visible text.
+the static base64 `StartKeyframeValue`: as a little-endian u64 byte count followed by UTF-16LE JSON
+whose `mTextParam.mStyleSheet.mText` is the text, otherwise with the bounded length-prefixed UTF-8
+envelope heuristic also used for captions. This is based on structural observations of user-owned
+XML, not a complete text-format specification. Premiere writes a binary payload once and leaves
+other elements with the same `BinaryHash` attribute empty; an empty Source Text or caption element
+is read from the element that holds its hash's payload. An item's text layers are joined on separate
+lines; a layer whose text is empty adds nothing and is not reported. `InstanceName` is a layer label and is never substituted for visible text.
 Missing, unreadable or animated Source Text is reported and left unresolved; fonts, styling and
 text animation are not reconstructed.
 
@@ -172,7 +176,8 @@ destination.
 Input is bounded to 64 MiB compressed gzip and 512 MiB plain/expanded XML, 16,000,000 XML nodes,
 256 sequences, 256 tracks per kind and 100,000 timeline items. The traversal budget is the greater
 of 5,000,000 units and 64 times the parsed node count. Each visited subtree charges its node count
-plus one unit per 64 bytes, including repeated references and caption payloads; increasing document
+plus one unit per 64 bytes, including repeated references and caption payloads; the first empty
+`BinaryHash` element charges one unit per node once, for the index of payloads; increasing document
 capacity does not exempt repeated work. Diagnostics are capped at 1,024 entries plus a truncation
 notice. Shared link-group identifiers are limited to 4,096 bytes before per-clip copying.
 Large XML still requires substantial memory and parses synchronously. Clips with nonpositive
@@ -180,8 +185,11 @@ timeline duration, non-finite speed or speed outside 0.001–1000, or inverted/u
 ranges are skipped with a warning naming the clip. Other clips keep their original timeline
 positions; skipped clips can leave gaps. A transition whose end precedes its start is skipped with
 a warning, preserving its clip and any valid transition. A clip slipped before its source's first
-frame (a negative in point) starts at the source start, with a warning naming the clip.
-DTD/entity expansion, duplicate IDs, negative/non-integer timeline ticks, negative out points, non-integer source ticks, non-numeric speeds, cyclic nesting and nesting deeper than 64 levels
+frame (a negative in point) starts at the source start, with a warning naming the clip. A range
+stored wholly before the source start (both points negative, as a project converted from an older
+version can store) keeps its length and starts at the source start, with the same warning; an out
+point before its in point is an inverted range and skips the clip.
+DTD/entity expansion, duplicate IDs, negative/non-integer timeline ticks, non-integer source ticks, non-numeric speeds, cyclic nesting and nesting deeper than 64 levels
 still produce errors. The referenced graph is validated before unsupported clips are removed,
 so skipping a clip does not bypass the corruption or resource-limit checks. A failed import removes only
 its newly created destination and leaves the editor project unchanged.
