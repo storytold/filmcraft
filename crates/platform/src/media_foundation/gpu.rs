@@ -267,6 +267,12 @@ impl Readback {
         let _gate = gpu.gate.lock().unwrap_or_else(PoisonError::into_inner);
         // SAFETY: both textures belong to this device and the copy is issued under the context gate.
         unsafe { gpu.context.CopySubresourceRegion(staging, 0, 0, 0, 0, &tex, index, None) };
+        // Submit the copy now. The immediate context batches commands until something flushes it,
+        // and otherwise the copy reached the GPU only when its `Map` came round, so that map waited
+        // for it; the decoder thread waited instead of feeding the GPU its next picture. Measured on
+        // 720p 960 fps H.264: 4-7 % more pictures a second, the decode engine busy 93 % instead of 88 %.
+        // SAFETY: a plain call on the device's immediate context, under the context gate.
+        unsafe { gpu.context.Flush() };
         self.next = (slot + 1) % RING;
         Ok(slot)
     }
