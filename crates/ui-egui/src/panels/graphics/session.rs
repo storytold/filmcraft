@@ -4,9 +4,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use craft::behavior::kurbo::Point;
-use craft::text::ui::editor::{
-    CaretAffinity, CaretLine, EditKind, EditorMode, HostLine, HostRun, TextEditor, TextEditorHost, TextReplacement, TextSelection,
-};
+use craft::text::ui::editor::{CaretAffinity, CaretLine, EditKind, EditorMode, HostLine, HostRun, TextEditor, TextEditorHost, TextReplacement, TextSelection};
 use craft::ui::contract::{Bind, Props as _, Show as _};
 use craft::ui::runtime::env::Env;
 use craft::ui::runtime::focus::FocusRequest;
