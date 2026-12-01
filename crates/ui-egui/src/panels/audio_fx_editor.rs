@@ -121,19 +121,32 @@ impl craft::ui::dialog::StackDialog for FxEditorDialog {
     }
 }
 
+/// An editor's parameter row on one line, as production's: the parameter's name in the form's label column, then the
+/// slider and its number field.
+fn slider_row<'a>(
+    ui: &mut egui::Ui,
+    label: &str,
+    field: impl Fn() -> craft::ui::form::SliderField<'a>,
+) -> Option<craft::ui::contract::EditResponse<f64>> {
+    use craft::ui::contract::{Show as _, ShowContainer as _};
+    use craft::ui::form::{Field, SliderFieldLayout};
+    Field::new(label.to_owned()).show(ui, |ui, _| field().layout(SliderFieldLayout::Inline).show(ui).edit).inner
+}
+
 fn hosted_field(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>, pid: &str, label: &str, log: bool) {
-    use craft::ui::contract::{Bind, Props as _, Show as _};
+    use craft::ui::contract::{Bind, Props as _};
     use craft::ui::form::SliderField;
     use craft::ui::value_drag::SliderScale;
     let Some(ParamKind::Float { min, max, unit, .. }) = view.inst.def().and_then(|def| def.param(pid)).map(|def| &def.kind) else { return };
-    let mut field = SliderField::new(label.to_owned(), Bind::given(view.inst.f64_at(pid, view.mt)), *min..=*max)
-        .unit((*unit).to_owned())
-        .typed_decimals(2)
-        .automation_key(format!("fxEditor.{}.param.{pid}", view.inst.effect));
-    if log && *min > 0.0 {
-        field = field.scale(SliderScale::Log);
-    }
-    edits.extend(field.show(ui).edit.events.into_iter().map(|event| FxEdit {
+    let value = view.inst.f64_at(pid, view.mt);
+    let field = || {
+        let field = SliderField::new(label.to_owned(), Bind::given(value), *min..=*max)
+            .unit((*unit).to_owned())
+            .typed_decimals(2)
+            .automation_key(format!("fxEditor.{}.param.{pid}", view.inst.effect));
+        if log && *min > 0.0 { field.scale(SliderScale::Log) } else { field }
+    };
+    edits.extend(slider_row(ui, label, field).into_iter().flat_map(|out| out.events).map(|event| FxEdit {
         pid: pid.to_owned(),
         event,
         lane: true,
@@ -457,12 +470,14 @@ fn hosted_parametric(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) 
             }
         });
         if let Some(ParamKind::Float { min, max, unit, .. }) = view.inst.def().and_then(|def| def.param("master_gain")).map(|def| &def.kind) {
-            let out = SliderField::new(tl!("Master Gain"), Bind::given(value("master_gain")), *min..=*max)
-                .unit((*unit).to_owned())
-                .typed_decimals(2)
-                .automation_key(format!("{prefix}.param.master_gain"))
-                .show(ui);
-            edits.extend(out.edit.events.into_iter().map(|event| FxEdit {
+            let gain = value("master_gain");
+            let field = || {
+                SliderField::new(tl!("Master Gain"), Bind::given(gain), *min..=*max)
+                    .unit((*unit).to_owned())
+                    .typed_decimals(2)
+                    .automation_key(format!("{prefix}.param.master_gain"))
+            };
+            edits.extend(slider_row(ui, tl!("Master Gain"), field).into_iter().flat_map(|out| out.events).map(|event| FxEdit {
                 pid: "master_gain".to_owned(),
                 event,
                 lane: true,
@@ -489,13 +504,14 @@ fn hosted_generic(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) {
             let prefix = format!("fxEditor.{}", view.inst.effect);
             match &param.kind {
                 ParamKind::Float { min, max, soft_min, soft_max, unit, .. } => {
-                    let out = SliderField::new(label, Bind::given(value), *soft_min..=*soft_max)
-                        .typed_range(*min..=*max)
-                        .typed_decimals(2)
-                        .unit((*unit).to_owned())
-                        .automation_key(format!("{prefix}.param.{}", param.id))
-                        .show(ui);
-                    edits.extend(out.edit.events.into_iter().map(|event| FxEdit {
+                    let field = || {
+                        SliderField::new(label.clone(), Bind::given(value), *soft_min..=*soft_max)
+                            .typed_range(*min..=*max)
+                            .typed_decimals(2)
+                            .unit((*unit).to_owned())
+                            .automation_key(format!("{prefix}.param.{}", param.id))
+                    };
+                    edits.extend(slider_row(ui, &label, field).into_iter().flat_map(|out| out.events).map(|event| FxEdit {
                         pid: param.id.to_owned(),
                         event,
                         lane: true,
