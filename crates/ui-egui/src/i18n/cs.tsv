@@ -3817,3 +3817,9 @@
 # (Color Grading .cube export summary, unavailable Settings options).
 	Exported {path}; not in the LUT: {effects}	Exportováno do {path}; v LUT chybí: {effects}
 	This preference is not available yet.	Tato předvolba zatím není k dispozici.
+# Slip monitor (Slip Tool overlay): neighbour names, offset in frames, media limit.
+	Previous: {name}	Předchozí: {name}
+	Next: {name}	Další: {name}
+	Slip: {offset} frame	Posun obsahu: {offset} snímek
+	Slip: {offset} frames	Posun obsahu (snímky): {offset}
+	at the media limit	na hranici média
