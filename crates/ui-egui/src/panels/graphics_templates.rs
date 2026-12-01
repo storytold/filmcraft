@@ -29,7 +29,7 @@ use craft::ui::display::{Shade, Text};
 use craft::ui::form::Field;
 use craft::ui::layout_components::Row;
 use craft::ui::list::ThumbAspect;
-use craft::ui::patterns::presets::{CellShape, PresetBrowser, PresetEvent, PresetFns, PresetRow, PresetSource, PresetState, PresetView};
+use craft::ui::patterns::presets::{CellShape, PresetBrowser, PresetEvent, PresetFns, PresetRow, PresetSource, PresetState, PresetTiles, PresetView};
 use craft::ui::pickers::Select;
 use craft::ui::primitives::FacePaint;
 use craft::ui::runtime::env::{Env, UnitKind};
@@ -180,6 +180,8 @@ fn browse(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let out = PresetBrowser::new(tl!("Templates").to_string(), Bind::bound(&mut state.browser), &source)
         .selection(Bind::given(selection))
         .view_lock(PresetView::Grid)
+        // production's template cards: the picture large, the name and category under it
+        .tiles(PresetTiles::Cards)
         .cell_shape(CellShape::ratio(16, 9))
         .toolbar(true)
         .search_key("gfxTemplates.search")

@@ -177,14 +177,15 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
     use craft::behavior::IconId;
     use craft::theme::ControlSize;
     use craft::timeline::ui::{
-        Cell, ClipFill, ClipLane, PropertyRowInfo, PropertyRows, RowKind, RulerLook, TimecodeField, TimelineRuler, TimelineView, TopStrip,
+        Cell, ClipFill, ClipLane, Overlay, PropertyRowInfo, PropertyRows, RowKind, RulerLook, TimecodeField, TimelineRuler, TimelineView, TopStrip,
     };
-    use craft::timeline::{TimeFormat, TimeRange, TimeView};
+    use craft::timeline::{FollowMode, TimeFormat, TimeRange, TimeView};
     use craft::ui::buttons::IconButton;
     use craft::ui::choice::Segmented;
     use craft::ui::contract::{Bind, Entry, Show as _};
     use craft::ui::layout_components::Stack;
     use craft::ui::sections::Panel;
+    use craft::ui::text::FieldLook;
 
     let clip_ids: Vec<_> = clips.iter().map(|(clip, _, _)| *clip).collect();
     keys::prune(app, &clip_ids);
@@ -244,13 +245,23 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
     Panel::new(tl!("Effect Controls"))
         .collection_body()
         .footer(|ui, _| {
-            // read-only: it reports no edit to apply
-            let _ = TimecodeField::new(tl!("Playhead"), Bind::given(playhead), format).read_only(true).show(ui);
+            // read-only: it reports no edit to apply; plain accent text at the start edge, as production's footer
+            Stack::new().fill_width().show(ui, |ui, _| {
+                let _ = TimecodeField::new(tl!("Playhead"), Bind::given(playhead), format).look(FieldLook::Inline).large().read_only(true).show(ui);
+            });
         })
         .show_at(ui, rect, |ui, _| {
             let view = TimeView::fit(range, (ui.available_width() - list).max(1.0), 0.0);
-            TimelineView::new(tl!("Effect Controls"), Bind::given(view), format, end).strip().header_extent(list).show(ui, |ui, _| {
-                TopStrip::new(list).show(ui, |ui, _| {
+            // the playhead's line crosses the ruler and the clip bar, as it runs on down the lanes
+            let overlay = Overlay::default();
+            let strip = TimelineView::new(tl!("Effect Controls"), Bind::given(view), format, end)
+                .strip()
+                .follow(FollowMode::None, false, playhead)
+                .header_extent(list)
+                .overlay(&overlay);
+            strip.show(ui, |ui, _| {
+                let rtl = ui.layout().prefer_right_to_left();
+                let top = TopStrip::new(list).show(ui, |ui, _| {
                     Stack::new().fill_width().show(ui, |ui, _| {
                         let entries = [
                             Entry::new(false, tlf!("Source · {name}", name = it.name).to_string()).enabled(false),
@@ -272,6 +283,14 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                         ClipLane::new(&info).tool(None).fill(ClipFill::Neutral).size(ControlSize::Sm).show(ui);
                     });
                 });
+                // the lanes' side of the strip: the headers stand along the start edge
+                let mut lanes = top.output.rect;
+                if rtl {
+                    lanes.max.x -= list;
+                } else {
+                    lanes.min.x += list;
+                }
+                overlay.panes(lanes, lanes.left());
             });
             let output = PropertyRows::new(tl!("Effect properties"), &infos, &selection, Bind::bound(&mut drag), Bind::given(view), format, end)
                 .playhead(playhead)
