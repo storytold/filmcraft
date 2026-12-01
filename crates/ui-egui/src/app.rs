@@ -19,10 +19,14 @@ mod window;
 impl FilmcraftApp {
     /// Build the app around one shared `FrameServer`, falling back to the default language on an unparsable preference, loading workspaces from the prefs
     /// directory and seeding IME epoch/sequence identity.
-    pub fn new(mut session: Session) -> Self {
+    pub fn new(session: Session) -> Self {
+        let frames = Arc::new(FrameServer::new(session.media.clone(), session.services.clone(), session.previews.clone(), FrameServer::default_workers()));
+        Self::with_frames(session, frames)
+    }
+
+    pub(crate) fn with_frames(mut session: Session, frames: Arc<FrameServer>) -> Self {
         session.shortcuts.register_external(menus::external_commands());
         let recovery = !session.recovery_candidates().is_empty();
-        let frames = Arc::new(FrameServer::new(session.media.clone(), session.services.clone(), session.previews.clone(), FrameServer::default_workers()));
         let workspaces =
             session.prefs_path.as_ref().and_then(|p| p.parent()).map(|d| dock::WorkspacePrefs::load(&d.join(dock::WORKSPACES_FILE))).unwrap_or_default();
         let language = i18n::Language::parse(&session.prefs.general.interface_language).unwrap_or_default();
@@ -30,9 +34,11 @@ impl FilmcraftApp {
         let ime_active_sequence = session.state.active_sequence;
         Self {
             session,
+            script_practice: None,
             ui: UiState { language, ..UiState::default() },
             tokens: Tokens::for_kind(ThemeKind::Dark),
             frames,
+            scope_worker: scope_worker::ScopeWorker::new(),
             playback: Playback { speed: 1.0, ..Default::default() },
             source_playback: Default::default(),
             audio: None,
@@ -62,6 +68,7 @@ impl FilmcraftApp {
             thumb_used: HashMap::new(),
             control_rx: None,
             control_notice: None,
+            control_status: None,
             dock_live: Arc::new(dock::Workspace::new(dock::Layout::default())),
             dock_specs: craft_ui::contract::Tracked::new(dock_ui::FilmSpecs::default()),
             dock_windows: Vec::new(),
@@ -190,6 +197,8 @@ impl FilmcraftApp {
                 self.session.previews.clone(),
                 FrameServer::default_workers(),
             ));
+            // a new server starts with raw 16-bit planes off: keep what the live compositor takes
+            self.frames.set_raw_16bit(self.gpu.as_ref().is_some_and(|g| g.compositor.uploads_raw_16bit()));
             self.textures.clear();
             self.thumb_used.clear();
             self.tl.reset_media_caches();
@@ -300,13 +309,19 @@ impl FilmcraftApp {
                     self.ui.dock.restore_timeline();
                     let _ = self.apply_dock(craft_behavior::dock::Action::activate(PanelKind::Timeline));
                 }
-                filmcraft_engine::Event::OpenSource(_) => {
+                filmcraft_engine::Event::OpenSource(_) | filmcraft_engine::Event::CueSource(_) => {
+                    panels::script::close_example(self);
+                    let cue = matches!(ev, filmcraft_engine::Event::CueSource(_));
+                    let focused = self.ui.focused;
                     // a closed Source panel reopens, and another panel's maximize would hide it
-                    if self.ui.keys.maximized.is_some_and(|p| p != PanelKind::Source) {
+                    if !cue && self.ui.keys.maximized.is_some_and(|p| p != PanelKind::Source) {
                         self.ui.keys.maximized = None;
                     }
-                    // the clip just opened there is what Space and J/K/L act on next (#3669)
                     self.show_panel(PanelKind::Source);
+                    if cue {
+                        let _ = self.apply_dock(craft_behavior::dock::Action::activate(focused));
+                        self.ui.focused = focused;
+                    }
                 }
                 filmcraft_engine::Event::RevealInProject(item) => self.reveal_in_project(item),
                 filmcraft_engine::Event::Toast { message, .. } => self.status(message),
@@ -331,7 +346,9 @@ impl FilmcraftApp {
         self.logic_session_events();
         self.logic_command_inbox(ctx);
         self.advance_playback(ctx);
-        self.advance_source_playback(ctx);
+        if panels::script::with_example_monitor(self, |preview| preview.advance_source_playback(ctx)).is_none() {
+            self.advance_source_playback(ctx);
+        }
         self.poll_jobs(ctx);
         capture::drain(self, ctx);
         capture::request_hidden_paint(self, ctx);
@@ -383,8 +400,10 @@ impl FilmcraftApp {
             self.apply_prefs(&ctx);
             panels::timeline::flush_pending_zoombar_view_change(self, &ctx);
             self.sync_timeline_view();
+            self.ui.script.sync_project(&self.session.project_instance, &self.session.state.script_tabs);
             panels::metadata::follow_selection(self);
             self.handle_drops(&ctx);
+            panels::script::finish_edit_on_click_away(self, &ctx);
             self.begin_press(&ctx);
             self.latch_escape_cancel(&ctx);
             self.handle_shortcuts(&ctx);
@@ -402,6 +421,12 @@ impl FilmcraftApp {
             self.playback.playing = false;
         }
         if !ctx.will_discard() {
+            if self.auto.find_current("script.tabs").is_none() {
+                self.ui.script.leave_practice();
+            }
+            if !self.ui.script.is_practicing() && panels::script::example_monitor(self).is_none() {
+                self.script_practice = None;
+            }
             self.cancel_value_drag(&ctx);
         }
         self.error_window(ui.ctx());
