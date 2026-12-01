@@ -266,7 +266,7 @@ pub(crate) struct TrackActionData {
 impl TrackActionData {
     /// The borrowed action for `TrackInfo::actions`.
     pub(crate) fn action(&self) -> craft::timeline::TrackAction<'_> {
-        let action = TrackAction::new(self.id, self.icon, self.label).menu(&self.menu);
+        let action = TrackAction::new(self.id, self.icon, self.label).menu(&self.menu).kind(craft::timeline::ActionKind::Record);
         if let Some(on) = self.on { action.on(on) } else { action }
     }
 }
