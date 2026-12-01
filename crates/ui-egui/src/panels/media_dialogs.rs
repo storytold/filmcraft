@@ -153,7 +153,9 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
                             Some("collect".into()),
                         ),
                     ),
-                    Param::new("preset", "", ParamKind::radio(presets, Some("prores_lt".into()))).under_option("consolidate"),
+                    Param::new("preset", "", ParamKind::radio(presets, Some("prores_lt".into())))
+                        .under_option("consolidate")
+                        .visible_when("mode", "consolidate"),
                     Param::section(tl!("Options")),
                     Param::new("excludeUnused", tl!("Exclude Unused Clips"), ParamKind::bool(true)),
                     Param::new("handles", tl!("Include Handles"), ParamKind::int(Some(0), Some(600), 30))
