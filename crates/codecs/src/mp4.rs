@@ -501,6 +501,16 @@ impl VideoSamples for Mp4Video<'_> {
 }
 
 impl MediaSource for Mp4Source {
+    fn audio_channel_mask(&self, stream: usize) -> Option<u32> {
+        let audio = self.audios.get(stream)?;
+        let entry = self.file.tracks.get(audio.track)?.entries.first()?;
+        match &entry.codec {
+            CodecConfig::Eac3 { dec3 } if crate::audio::eac3_71_descriptor(dec3) => Some(filmcraft_media::SPEAKER_MASK_7_1),
+            CodecConfig::Aac(config) if config.channel_config == 12 => Some(filmcraft_media::SPEAKER_MASK_7_1),
+            _ => None,
+        }
+    }
+
     fn info(&self) -> &MediaInfo {
         &self.info
     }
@@ -582,13 +592,41 @@ impl MediaSource for Mp4Source {
                 out.channels[c]
                     .copy_from_slice(&src[c][..frames.min(src[c].len())].iter().copied().chain(std::iter::repeat(0.0)).take(frames).collect::<Vec<_>>());
             }
+            trim_ac3_presentation(&mut out, start, track, self.file.timescale);
             return Ok(out);
         }
         // Resample the local window. Its first sample is presentation sample `p0`; the edit list
         // offset is already in `s0` and must not shift the read position a second time.
         let mut out = AudioBuffer::silence(sample_rate, ch, frames);
         filmcraft_media::resample_window_into(&src, p0, src_rate, start, sample_rate, &mut out.channels);
+        trim_ac3_presentation(&mut out, start, track, self.file.timescale);
         Ok(out)
+    }
+}
+
+/// AC-3/E-AC-3 whole frames include trailing padding. A single normal-speed edit defines
+/// the audible presentation end, even when the containing video track runs longer. Apply it
+/// after resampling too, so an interpolation neighbour cannot leak padding past that boundary.
+/// A zero-duration edit carries only the offset, not a finite endpoint; presentation times
+/// before zero must still stay silent.
+fn trim_ac3_presentation(buffer: &mut AudioBuffer, start: i64, track: &filmcraft_isobmff::Track, movie_rate: u32) {
+    if !matches!(track.codec(), Some(CodecConfig::Ac3 { .. } | CodecConfig::Eac3 { .. })) {
+        return;
+    }
+    let [edit] = track.edits.as_slice() else { return };
+    if edit.media_time < 0 || edit.media_rate != 0x10000 || movie_rate == 0 {
+        return;
+    }
+    // Compare sample timestamps directly: rounding the end down would mute the last
+    // in-range sample when resampling produces a fractional endpoint.
+    let end = i128::from(edit.segment_duration) * i128::from(buffer.sample_rate);
+    for channel in &mut buffer.channels {
+        for (index, sample) in channel.iter_mut().enumerate() {
+            let position = i128::from(start) + index as i128;
+            if position < 0 || (edit.segment_duration != 0 && position * i128::from(movie_rate) >= end) {
+                *sample = 0.0;
+            }
+        }
     }
 }
 
@@ -599,6 +637,8 @@ fn ac3_stream_info(t: &filmcraft_isobmff::Track, bytes: &crate::Src) -> Option<(
     let entry = t.entries.first()?;
     if let Some((rate, channels)) = match &entry.codec {
         CodecConfig::Ac3 { dac3 } => filmcraft_isobmff::dac3_layout(dac3),
+        // Until the shared parser counts dependent substreams (craft-libs #4531), 7.1 is recognized here.
+        CodecConfig::Eac3 { dec3 } if crate::audio::eac3_71_descriptor(dec3) => Some((0, 8)),
         CodecConfig::Eac3 { dec3 } => filmcraft_isobmff::dec3_layout(dec3),
         _ => None,
     } {

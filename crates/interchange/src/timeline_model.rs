@@ -187,6 +187,7 @@ fn to_channels(channels: film::AudioChannels) -> shared::AudioChannels {
         film::AudioChannels::Mono => shared::AudioChannels::Mono,
         film::AudioChannels::Stereo => shared::AudioChannels::Stereo,
         film::AudioChannels::Surround51 => shared::AudioChannels::Surround51,
+        film::AudioChannels::Surround71 => shared::AudioChannels::Surround71,
         film::AudioChannels::Adaptive => shared::AudioChannels::Adaptive,
     }
 }
@@ -196,6 +197,7 @@ fn from_channels(channels: shared::AudioChannels) -> film::AudioChannels {
         shared::AudioChannels::Mono => film::AudioChannels::Mono,
         shared::AudioChannels::Stereo => film::AudioChannels::Stereo,
         shared::AudioChannels::Surround51 => film::AudioChannels::Surround51,
+        shared::AudioChannels::Surround71 => film::AudioChannels::Surround71,
         shared::AudioChannels::Adaptive => film::AudioChannels::Adaptive,
     }
 }
