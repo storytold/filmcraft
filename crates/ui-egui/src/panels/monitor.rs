@@ -250,7 +250,9 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
     navigation.wheel = WheelScheme::Zoom;
     let mut zero = Point::ZERO;
     let rulers = (mv.show_rulers && !reference && !cinema).then(|| {
+        // The monitors' rulers count from the frame's corner, as production's did: no zero point to drag.
         Rulers::new(tl!("Rulers"), Bind::bound(&mut zero))
+            .origin_locked(true)
             .automation_key(format!("{prefix}.ruler"))
             .top_key(format!("{prefix}.ruler.top"))
             .left_key(format!("{prefix}.ruler.left"))
@@ -359,8 +361,12 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
                 use craft::ui::display::Badge;
                 use craft::ui::style::Variant;
                 let label = if tone == Tone::Warn { tl!("Dropping frames") } else { tl!("Playing in time") };
-                Row::new().fill_width().gap(Gap::Tight).show_at(ui, body.rect, |ui, _| {
-                    Badge::new(label).variant(Variant::look(Emphasis::Soft, tone)).show(ui);
+                // In the picture area's top start corner, where production's drop dot stood; the badge keeps its words,
+                // so its colour is not the only signal.
+                Stack::new().fill().pad(Pad::Control).show_at(ui, body.rect, |ui, _| {
+                    Row::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| {
+                        Badge::new(label).variant(Variant::look(Emphasis::Soft, tone)).show(ui);
+                    });
                 });
             }
             if mv.safe_margins && !reference && !cinema {
@@ -432,20 +438,33 @@ fn reference_bar(app: &mut FilmcraftApp, ui: &mut egui::Ui, rate: filmcraft_time
 
     let reference = Tick(app.ui.program.compare_ref.unwrap_or(app.session.playhead().0));
     let tc = format_time(reference, rate, drop_frame, display, 48_000);
-    Bar::new(tl!("Reference"), BarKind::Status).show(ui, |ui, _| {
-        Text::new(tlf!("Reference  {tc}", tc)).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
-        if Button::new(tl!("Set")).automation_key("program.compare.set").show(ui).clicked()
-            && let Some(Err(error)) = monitor_view::route(app, ui.ctx(), "view.compare.setReference", &json!({"monitor": "program"}))
-        {
-            app.ui.status = error;
-        }
-        if Button::new("◀").automation_key("program.compare.prev").show(ui).clicked() {
-            app.ui.program.compare_ref = Some((reference - rate.frame_duration()).max(Tick::ZERO).0);
-        }
-        if Button::new("▶").automation_key("program.compare.next").show(ui).clicked() {
-            app.ui.program.compare_ref = Some((reference + rate.frame_duration()).0);
-        }
-    });
+    // Production's bar: the reference time at the start, then previous, next and Set as small filled buttons at the end.
+    let filled = craft::ui::buttons::FILLED;
+    let app = std::cell::RefCell::new(app);
+    Bar::new(tl!("Reference"), BarKind::Status)
+        .trailing(|ui, _| {
+            if Button::new("◀").variant(filled).tooltip(tl!("Reference: previous frame")).automation_key("program.compare.prev").show(ui).clicked() {
+                app.borrow_mut().ui.program.compare_ref = Some((reference - rate.frame_duration()).max(Tick::ZERO).0);
+            }
+            if Button::new("▶").variant(filled).tooltip(tl!("Reference: next frame")).automation_key("program.compare.next").show(ui).clicked() {
+                app.borrow_mut().ui.program.compare_ref = Some((reference + rate.frame_duration()).0);
+            }
+            let set = Button::new(tl!("Set"))
+                .variant(filled)
+                .tooltip(tl!("Set the reference to the playhead"))
+                .automation_key("program.compare.set")
+                .show(ui)
+                .clicked();
+            if set {
+                let mut app = app.borrow_mut();
+                if let Some(Err(error)) = monitor_view::route(&mut app, ui.ctx(), "view.compare.setReference", &json!({"monitor": "program"})) {
+                    app.ui.status = error;
+                }
+            }
+        })
+        .show(ui, |ui, _| {
+            Text::new(tlf!("Reference  {tc}", tc)).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
+        });
 }
 
 /// The monitor's settings as drawn: cinema mode shows the finished picture, and the saved settings
@@ -589,7 +608,12 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, which: Which)
             .footer(|ui, _| {
                 let mut app = app.borrow_mut();
                 crate::panels::monitor_controls::controls(&mut app, ui, which, &strip);
-                crate::panels::monitor_time::strip(&mut app, ui, which, &strip);
+                // The strip stands in from the panel's sides as the controls bar's content does, as production's.
+                Stack::new()
+                    .fill_width()
+                    .pad(craft::ui::contract::Pad::Regular)
+                    .pad_edges(craft::ui::contract::PadEdges::Inline)
+                    .show(ui, |ui, _| crate::panels::monitor_time::strip(&mut app, ui, which, &strip));
                 if show_transport {
                     crate::panels::monitor_transport::row(&mut app, ui, which);
                 }
@@ -671,14 +695,8 @@ fn picture_video(app: &mut FilmcraftApp, ui: &mut egui::Ui, video_area: Rect, da
         let app = std::cell::RefCell::new(app);
         Stack::new()
             .fill()
-            .footer(|ui, _| {
-                Row::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| {
-                    Stack::new().fill_width().show(ui, |ui, _| {
-                        reference_bar(&mut app.borrow_mut(), ui, rate, drop_frame, time_display);
-                    });
-                    Stack::new().fill_width().show(ui, |_, _| {});
-                });
-            })
+            // One bar under both pictures, as production's.
+            .footer(|ui, _| reference_bar(&mut app.borrow_mut(), ui, rate, drop_frame, time_display))
             .show_at(ui, video_area, |ui, body| {
                 if !craft::ui::runtime::measure::effect(ui.ctx(), "comparison frame request") {
                     return;

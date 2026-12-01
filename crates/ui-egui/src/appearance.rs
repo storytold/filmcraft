@@ -114,6 +114,8 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(Letterbox::Surface);
     // Each scope's plot fills its cell, its name over the plot.
     env.values.set(craft::imaging::ui::ScopeCells::Plot);
+    // Production's monitor rulers wrote their left numbers upright, cut at the strip's edge.
+    env.values.set(craft::ui::canvas::RulerNumbers::Upright);
     // Mute lights green, Solo yellow and Record red, as production's track headers, mixer strips and transport did, and
     // the track headers letter Mute and Solo (M, S).
     env.values.set(SwitchTones::Status);

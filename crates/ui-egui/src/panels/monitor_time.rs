@@ -184,7 +184,7 @@ pub(crate) fn waveform(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, 
         let preview = drag.preview(app);
         (drag, preview)
     });
-    let output = TimelineView::new(tl!("Time"), Bind::bound(&mut view), ctx.format, ctx.end).strip().show(ui, |ui, _| {
+    let output = TimelineView::new(tl!("Time"), Bind::bound(&mut view), ctx.format, ctx.end).plain().show(ui, |ui, _| {
         let mut wave = WaveformStrip::new(tl!("Waveform"), data)
             .in_out((ctx.mark_in, ctx.mark_out))
             .playhead(Bind::bound(&mut playhead))
