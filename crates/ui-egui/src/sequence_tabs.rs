@@ -1,7 +1,10 @@
 //! Sequence tabs in the Timeline group header (tl.A9).
 
+use craft::ui::contract::{ShowContainer as _, Sizing};
 use craft::ui::docking;
-use craft::ui::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent};
+use craft::ui::layout::RowAlign;
+use craft::ui::layout_components::Row;
+use craft::ui::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent, TabCloses};
 use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
@@ -11,11 +14,23 @@ use crate::dock::PanelKind;
 pub fn show(ui: &mut egui::Ui, _app: &FilmcraftApp, open: &[(u64, String)], active: Option<u64>) -> Vec<DocumentTabsEvent<u64>> {
     let tabs: Vec<DocumentTab<u64>> =
         open.iter().map(|(id, name)| DocumentTab::new(*id, name.clone()).closable(true).key(format!("timeline.tab.{id}")).list_key(id.to_string())).collect();
-    let mut strip = DocumentTabs::new(tl!("Sequences"), &tabs).automation_key("timeline.tabs").reorderable(true).wheel_selects(true);
-    if let Some(active) = active {
-        strip = strip.selected(active);
-    }
-    strip.show(ui).events
+    // The strip takes its tabs' width at the header's end, as production set its sequence tabs against the row's end;
+    // the shown tab alone shows its ×, before its name, as production's did.
+    let strip = || {
+        let strip = DocumentTabs::new(tl!("Sequences"), &tabs)
+            .automation_key("timeline.tabs")
+            .reorderable(true)
+            .wheel_selects(true)
+            .sizing(Sizing::Content)
+            .closes(TabCloses::ShownBeforeTitle);
+        match active {
+            Some(active) => strip.selected(active),
+            None => strip,
+        }
+    };
+    let mut events = Vec::new();
+    Row::new().fill_width().align(RowAlign::End).show(ui, |ui, _| events = strip().show(ui).events);
+    events
 }
 
 /// The Timeline group's title: the active sequence's name, or a note that none is open.
