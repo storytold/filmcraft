@@ -6,6 +6,9 @@
 //! [`AudioOut::recover`], keeping the played-frame clock and the play-ahead mixer, so sound
 //! resumes where it stopped instead of playback going silent (#840).
 //!
+//! The played-frame clock ([`PlayClock`]) runs on between device callbacks, so the playhead moves
+//! on every UI pass rather than once per device buffer (#5421).
+//!
 //! The scrub grain plays on [`CpalScrubOut`], a second output owned by its own thread, because
 //! opening a WASAPI stream can take 0.5-1 s and a playhead drag cannot wait for it (#2633).
 
@@ -28,7 +31,7 @@ pub struct CpalOut {
     stream: Option<cpal::Stream>,
     /// The running playback's mixer, shared with the stream so a restarted stream continues it.
     fill: Option<Arc<Mutex<Fill>>>,
-    played: Arc<AtomicU64>,
+    clock: Arc<PlayClock>,
     health: Arc<Health>,
     watchdog: Watchdog,
     /// Time base for the watchdog.
@@ -98,7 +101,7 @@ fn stream_for(
     config: &cpal::StreamConfig,
     format: cpal::SampleFormat,
     fill: Arc<Mutex<Fill>>,
-    played: Arc<AtomicU64>,
+    clock: Arc<PlayClock>,
     health: Arc<Health>,
 ) -> Result<cpal::Stream, String> {
     let channels = usize::from(config.channels);
@@ -107,21 +110,21 @@ fn stream_for(
             let error_health = health.clone();
             dev.build_output_stream(
                 config,
-                move |buf: &mut [f32], _| render(&fill, buf, channels, &played, &health),
+                move |buf: &mut [f32], _| render(&fill, buf, channels, &clock, &health),
                 move |e| stream_error(&error_health, e),
                 None,
             )
         }
-        cpal::SampleFormat::I8 => converted_stream::<i8>(dev, config, fill, played, health),
-        cpal::SampleFormat::I16 => converted_stream::<i16>(dev, config, fill, played, health),
-        cpal::SampleFormat::I24 => converted_stream::<cpal::I24>(dev, config, fill, played, health),
-        cpal::SampleFormat::I32 => converted_stream::<i32>(dev, config, fill, played, health),
-        cpal::SampleFormat::I64 => converted_stream::<i64>(dev, config, fill, played, health),
-        cpal::SampleFormat::U8 => converted_stream::<u8>(dev, config, fill, played, health),
-        cpal::SampleFormat::U16 => converted_stream::<u16>(dev, config, fill, played, health),
-        cpal::SampleFormat::U32 => converted_stream::<u32>(dev, config, fill, played, health),
-        cpal::SampleFormat::U64 => converted_stream::<u64>(dev, config, fill, played, health),
-        cpal::SampleFormat::F64 => converted_stream::<f64>(dev, config, fill, played, health),
+        cpal::SampleFormat::I8 => converted_stream::<i8>(dev, config, fill, clock, health),
+        cpal::SampleFormat::I16 => converted_stream::<i16>(dev, config, fill, clock, health),
+        cpal::SampleFormat::I24 => converted_stream::<cpal::I24>(dev, config, fill, clock, health),
+        cpal::SampleFormat::I32 => converted_stream::<i32>(dev, config, fill, clock, health),
+        cpal::SampleFormat::I64 => converted_stream::<i64>(dev, config, fill, clock, health),
+        cpal::SampleFormat::U8 => converted_stream::<u8>(dev, config, fill, clock, health),
+        cpal::SampleFormat::U16 => converted_stream::<u16>(dev, config, fill, clock, health),
+        cpal::SampleFormat::U32 => converted_stream::<u32>(dev, config, fill, clock, health),
+        cpal::SampleFormat::U64 => converted_stream::<u64>(dev, config, fill, clock, health),
+        cpal::SampleFormat::F64 => converted_stream::<f64>(dev, config, fill, clock, health),
         other => return Err(format!("unsupported sample format {other:?}")),
     };
     stream.map_err(|e| e.to_string())
@@ -131,7 +134,7 @@ fn converted_stream<T>(
     dev: &cpal::Device,
     config: &cpal::StreamConfig,
     fill: Arc<Mutex<Fill>>,
-    played: Arc<AtomicU64>,
+    clock: Arc<PlayClock>,
     health: Arc<Health>,
 ) -> Result<cpal::Stream, cpal::BuildStreamError>
 where
@@ -152,7 +155,7 @@ where
                 return;
             }
             scratch.resize(buf.len(), 0.0);
-            render(&fill, &mut scratch, channels, &played, &health);
+            render(&fill, &mut scratch, channels, &clock, &health);
             convert_samples(&scratch, buf);
         },
         move |e| stream_error(&error_health, e),
@@ -244,7 +247,7 @@ impl CpalOut {
         Self {
             stream: None,
             fill: None,
-            played: Arc::new(AtomicU64::new(0)),
+            clock: Arc::new(PlayClock::new()),
             health: Arc::new(Health::default()),
             watchdog: Watchdog::default(),
             epoch: Instant::now(),
@@ -286,7 +289,7 @@ impl CpalOut {
         }
         self.rate = cfg.sample_rate().0;
         self.channels = cfg.channels();
-        let stream = stream_for(&dev, &config, cfg.sample_format(), fill, self.played.clone(), self.health.clone())?;
+        let stream = stream_for(&dev, &config, cfg.sample_format(), fill, self.clock.clone(), self.health.clone())?;
         stream.play().map_err(|e| e.to_string())?;
         self.stream = Some(stream);
         Ok(())
@@ -323,6 +326,110 @@ impl Health {
         self.lost.store(false, Ordering::SeqCst);
         self.errored.store(false, Ordering::SeqCst);
         self.reported.store(false, Ordering::SeqCst);
+    }
+}
+
+/// The playback master clock: frames handed to the device since `start`, read so that it runs on
+/// between device callbacks (#5421).
+///
+/// The device asks for a whole buffer at a time (480 frames every 10 ms is a common WASAPI
+/// period), so a bare counter moves only 100 times a second, and a 119.88 fps sequence shown at
+/// those positions skips one frame in six. The audio thread therefore also records how long the
+/// last buffer was and when it was handed over, and [`PlayClock::estimate`] lets the reading run
+/// on through that buffer at the sample rate. The reading is continuous, never ahead of what the
+/// device was given, and stops where the last buffer ends when the device stops calling back, so
+/// the UI's stall check still sees a stalled device.
+struct PlayClock {
+    /// Time base for `last_at`.
+    epoch: Instant,
+    /// Odd while the audio thread updates the three fields below. A reader that sees it odd or
+    /// changed reads them again (a sequence lock: the audio thread never waits for the UI).
+    seq: AtomicU64,
+    /// Frames handed to the device since `start`.
+    played: AtomicU64,
+    /// Frames in the last buffer handed over.
+    last_len: AtomicU64,
+    /// When the last buffer was handed over, in nanoseconds since `epoch`.
+    last_at: AtomicU64,
+}
+
+/// Tries a reader makes for a consistent [`PlayClock`] snapshot before it settles for the bare
+/// counter. The writer's update is three stores, so the first or second try almost always holds.
+const CLOCK_READ_TRIES: u32 = 64;
+
+impl PlayClock {
+    fn new() -> Self {
+        Self { epoch: Instant::now(), seq: AtomicU64::new(0), played: AtomicU64::new(0), last_len: AtomicU64::new(0), last_at: AtomicU64::new(0) }
+    }
+
+    /// Nanoseconds since `epoch` (saturating; u64 nanoseconds last centuries).
+    fn now_ns(&self) -> u64 {
+        u64::try_from(self.epoch.elapsed().as_nanos()).unwrap_or(u64::MAX)
+    }
+
+    /// Back to zero, for a new `start`. Only called with no stream running.
+    fn reset(&self) {
+        self.write(|c| {
+            c.played.store(0, Ordering::SeqCst);
+            c.last_len.store(0, Ordering::SeqCst);
+        });
+    }
+
+    /// The device took a buffer of `frames` (audio thread).
+    fn advance(&self, frames: u64) {
+        self.advance_at(frames, self.now_ns());
+    }
+
+    fn advance_at(&self, frames: u64, at_ns: u64) {
+        self.write(|c| {
+            c.played.fetch_add(frames, Ordering::SeqCst);
+            c.last_len.store(frames, Ordering::SeqCst);
+            c.last_at.store(at_ns, Ordering::SeqCst);
+        });
+    }
+
+    /// Run `update` as one write of the sequence lock. There is one writer at a time: the running
+    /// stream's callback, or the UI thread while no stream runs.
+    fn write(&self, update: impl FnOnce(&Self)) {
+        self.seq.fetch_add(1, Ordering::SeqCst);
+        update(self);
+        self.seq.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Frames handed to the device so far, as counted at the callbacks.
+    fn frames(&self) -> u64 {
+        self.played.load(Ordering::SeqCst)
+    }
+
+    /// The clock now, for a device running at `rate` (see the type's description).
+    fn estimate(&self, rate: u32) -> u64 {
+        self.estimate_at(self.now_ns(), rate)
+    }
+
+    fn estimate_at(&self, now_ns: u64, rate: u32) -> u64 {
+        let Some((played, len, at)) = self.snapshot() else {
+            // The audio thread kept writing through every try: the counter alone is still a
+            // valid (stepped) reading.
+            return self.frames();
+        };
+        let ran = u128::from(now_ns.saturating_sub(at)) * u128::from(rate) / 1_000_000_000;
+        played.saturating_sub(len) + u64::try_from(ran).unwrap_or(u64::MAX).min(len)
+    }
+
+    /// `(played, last_len, last_at)` from one write of the audio thread, or None if it kept
+    /// changing.
+    fn snapshot(&self) -> Option<(u64, u64, u64)> {
+        for _ in 0..CLOCK_READ_TRIES {
+            let before = self.seq.load(Ordering::SeqCst);
+            if before.is_multiple_of(2) {
+                let read = (self.played.load(Ordering::SeqCst), self.last_len.load(Ordering::SeqCst), self.last_at.load(Ordering::SeqCst));
+                if self.seq.load(Ordering::SeqCst) == before {
+                    return Some(read);
+                }
+            }
+            std::hint::spin_loop();
+        }
+        None
     }
 }
 
@@ -382,7 +489,7 @@ impl Watchdog {
 /// One device callback: run the shared mixer into `buf` and advance the clock. Never panics: a
 /// panicking mixer plays silence and fails the stream, and a mixer held by another stream (never
 /// expected: a restart drops the old stream first) plays silence without advancing the clock.
-fn render(fill: &Mutex<Fill>, buf: &mut [f32], channels: usize, played: &AtomicU64, health: &Health) {
+fn render(fill: &Mutex<Fill>, buf: &mut [f32], channels: usize, clock: &PlayClock, health: &Health) {
     let mut guard = match fill.try_lock() {
         Ok(guard) => guard,
         Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
@@ -398,7 +505,7 @@ fn render(fill: &Mutex<Fill>, buf: &mut [f32], channels: usize, played: &AtomicU
         }
         return;
     }
-    played.fetch_add((buf.len() / channels.max(1)) as u64, Ordering::SeqCst);
+    clock.advance((buf.len() / channels.max(1)) as u64);
 }
 
 fn stream_error(health: &Health, e: cpal::StreamError) {
@@ -422,7 +529,7 @@ fn convert_samples<T: cpal::Sample + cpal::FromSample<f32>>(input: &[f32], outpu
 impl AudioOut for CpalOut {
     fn start(&mut self, fill: Box<dyn FnMut(&mut [f32], usize) + Send>) -> Result<u32, String> {
         self.stop();
-        self.played.store(0, Ordering::SeqCst);
+        self.clock.reset();
         self.health = Arc::new(Health::default());
         self.watchdog.reset(self.epoch.elapsed());
         let fill = Arc::new(Mutex::new(fill));
@@ -440,7 +547,7 @@ impl AudioOut for CpalOut {
         }
         let lost = self.health.lost.swap(false, Ordering::SeqCst);
         let errored = self.health.errored.swap(false, Ordering::SeqCst);
-        match self.watchdog.check(self.epoch.elapsed(), self.played.load(Ordering::SeqCst), errored, lost) {
+        match self.watchdog.check(self.epoch.elapsed(), self.clock.frames(), errored, lost) {
             Verdict::Healthy => {}
             Verdict::Restart => {
                 log::warn!("the audio output stream {}; restarting it", if lost { "lost its device" } else { "stopped after an error" });
@@ -463,7 +570,7 @@ impl AudioOut for CpalOut {
         self.channels as usize
     }
     fn played_frames(&self) -> Option<u64> {
-        self.stream.as_ref().filter(|_| !self.health.failed.load(Ordering::SeqCst)).map(|_| self.played.load(Ordering::SeqCst))
+        self.stream.as_ref().filter(|_| !self.health.failed.load(Ordering::SeqCst)).map(|_| self.clock.estimate(self.rate))
     }
     fn devices(&self) -> AudioDevices {
         let h = host(&self.hw.device_class);
@@ -649,7 +756,7 @@ fn open_scrub(hw: &AudioHardwarePrefs, document_rate: Option<u32>, fill: Fill) -
         config.buffer_size = cpal::BufferSize::Fixed(hw.buffer_size);
     }
     let fill = Arc::new(Mutex::new(fill));
-    let stream = stream_for(&dev, &config, cfg.sample_format(), fill.clone(), Arc::new(AtomicU64::new(0)), Arc::new(Health::default()))?;
+    let stream = stream_for(&dev, &config, cfg.sample_format(), fill.clone(), Arc::new(PlayClock::new()), Arc::new(Health::default()))?;
     stream.play().map_err(|e| e.to_string())?;
     Ok((stream, fill))
 }
@@ -823,25 +930,60 @@ mod tests {
 
     #[test]
     fn the_device_callback_never_panics_and_counts_played_frames() {
-        let (played, health) = (AtomicU64::new(0), Health::default());
+        let (played, health) = (PlayClock::new(), Health::default());
         let fill: Mutex<Fill> = Mutex::new(Box::new(|buf: &mut [f32], _| buf.fill(0.25)));
         let mut buf = [1.0_f32; 8];
         render(&fill, &mut buf, 2, &played, &health);
-        assert_eq!((buf, played.load(Ordering::SeqCst)), ([0.25; 8], 4));
+        assert_eq!((buf, played.frames()), ([0.25; 8], 4));
         // a mixer still held elsewhere plays silence without moving the clock
         {
             let _held = fill.lock().unwrap();
             render(&fill, &mut buf, 2, &played, &health);
         }
-        assert_eq!((buf, played.load(Ordering::SeqCst)), ([0.0; 8], 4));
+        assert_eq!((buf, played.frames()), ([0.0; 8], 4));
         // zero channels from a broken driver must not divide by zero
         render(&fill, &mut buf, 0, &played, &health);
-        assert_eq!(played.load(Ordering::SeqCst), 12);
+        assert_eq!(played.frames(), 12);
+    }
+
+    /// A device that takes 480 frames every 10 ms (a 48 kHz WASAPI period), read 240 times a
+    /// second: a 119.88 fps sequence played on the clock reaches every frame, and the reading
+    /// never steps back or runs past what the device was handed (#5421). A bare per-callback
+    /// counter moves 100 times a second and skipped one frame in six.
+    #[test]
+    fn between_device_callbacks_the_clock_runs_on_and_reaches_every_frame() {
+        const NS: u64 = 1_000_000_000;
+        let (rate, period_ns, len) = (48_000_u32, 10_000_000_u64, 480_u64);
+        let fps = 120_000.0 / 1001.0;
+        let clock = PlayClock::new();
+        let (mut next_callback, mut last) = (0_u64, 0_u64);
+        let mut reached = std::collections::BTreeSet::new();
+        for pass in 0..2 * 240_u64 {
+            let now = pass * NS / 240;
+            while next_callback <= now {
+                clock.advance_at(len, next_callback);
+                next_callback += period_ns;
+            }
+            let reading = clock.estimate_at(now, rate);
+            assert!(reading >= last, "pass {pass}: stepped back {last} -> {reading}");
+            assert!(reading <= clock.frames(), "pass {pass}: {reading} is ahead of the {} frames handed over", clock.frames());
+            last = reading;
+            reached.insert((reading as f64 / f64::from(rate) * fps) as u64);
+        }
+        let highest = reached.last().copied().unwrap_or(0);
+        let missed: Vec<u64> = (0..=highest).filter(|f| !reached.contains(f)).collect();
+        assert!(highest > 200 && missed.is_empty(), "frames never reached up to {highest}: {missed:?}");
+
+        // The device stops calling back: the clock stops where its last buffer ends, so the UI's
+        // stall check still sees the device stall.
+        let stopped = clock.estimate_at(next_callback + NS, rate);
+        assert_eq!(stopped, clock.estimate_at(next_callback + 2 * NS, rate), "a stopped device stops the clock");
+        assert!(stopped <= clock.frames());
     }
 
     #[test]
     fn a_panicking_mixer_plays_silence_and_fails_the_stream() {
-        let (played, health) = (AtomicU64::new(0), Health::default());
+        let (played, health) = (PlayClock::new(), Health::default());
         let fill: Mutex<Fill> = Mutex::new(Box::new(|buf: &mut [f32], _| {
             buf.fill(0.5);
             panic!("mixer bug");
@@ -849,7 +991,7 @@ mod tests {
         let mut buf = [1.0_f32; 4];
         render(&fill, &mut buf, 2, &played, &health);
         assert_eq!(buf, [0.0; 4]);
-        assert_eq!(played.load(Ordering::SeqCst), 0);
+        assert_eq!(played.frames(), 0);
         assert!(health.failed.load(Ordering::SeqCst));
         // later callbacks stay silent instead of re-entering the broken mixer
         buf = [1.0; 4];
