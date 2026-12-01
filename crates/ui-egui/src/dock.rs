@@ -177,8 +177,8 @@ pub fn display_name(name: &str) -> &str {
     }
 }
 
-pub const WORKSPACES: [&str; 10] =
-    ["Editing", "Assembly", "Color", "Effects", "Audio", "Captions and Graphics", "Vertical", "Learning", "Review", "All Panels"];
+pub const WORKSPACES: [&str; 11] =
+    ["Editing", "Assembly", "Color", "Effects", "Audio", "Captions and Graphics", "Script", "Vertical", "Learning", "Review", "All Panels"];
 
 /// The user's workspaces file, beside `preferences.json` in the data directory.
 pub const WORKSPACES_FILE: &str = "workspaces.json";
@@ -237,16 +237,7 @@ impl WorkspacePrefs {
         }) else {
             return Self::default();
         };
-        let mut prefs: Self = serde_json::from_slice(&bytes).unwrap_or_default();
-        // Reopen the retired factory workspace's last arrangement under Editing. Explicitly
-        // saved layouts are still user workspaces, including one named Script.
-        if prefs.current == "Script" && !prefs.saved.iter().any(|entry| entry.name == "Script") {
-            prefs.current = "Editing".into();
-            if let Some(last) = prefs.last.as_mut().filter(|last| last.name == "Script") {
-                last.name = prefs.current.clone();
-            }
-        }
-        prefs
+        serde_json::from_slice(&bytes).unwrap_or_default()
     }
     pub fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
         if let Some(d) = path.parent() {
@@ -679,6 +670,13 @@ fn workspace_root(name: &str) -> Node<PanelKind> {
                 hsplit(Ratio(0.3), tabs(&[Project, MediaBrowser, Libraries], 0), bottom_editing()),
             ),
             tabs(&[EssentialGraphics, Properties], 0),
+        ),
+        // Lined Script: the script fills the upper left, the monitors and the project beside it, and the
+        // timeline across the bottom
+        "Script" => vsplit(
+            Ratio(0.76),
+            hsplit(Ratio(0.67), tabs(&[Script], 0), vsplit(Ratio(0.58), tabs(&[Source, Program, Text], 0), tabs(&[Project, MediaBrowser], 0))),
+            bottom_editing(),
         ),
         // Vertical (9:16 editing, #1822): the Program monitor runs the full height on the right, beside
         // the source and project panels and the timeline

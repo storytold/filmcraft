@@ -214,7 +214,7 @@ pub fn dialogs(app: &mut FilmcraftApp, ctx: &egui::Context) {
             }
             WorkspaceDialog::Edit { selected, name } => {
                 for (i, n) in names.iter().enumerate() {
-                    let label = crate::i18n::t(n);
+                    let label = crate::i18n::t(if is_builtin(n) { crate::dock::display_name(n) } else { n });
                     let r = ui.selectable_label(selected.as_ref() == Some(n), label);
                     push(&format!("workspaces.edit.row.{i}"), &r, label);
                     if r.clicked() {

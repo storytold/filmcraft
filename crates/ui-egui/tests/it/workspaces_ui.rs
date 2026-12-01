@@ -79,30 +79,20 @@ fn saved_file(data: &Path) -> Value {
 }
 
 #[test]
-fn retired_script_template_reopens_the_last_layout_and_preserves_saved_workspaces() {
-    let data = data_dir("retired-script");
+fn the_lined_script_workspace_opens_its_layout_and_comes_back_after_a_restart() {
+    let data = data_dir("lined-script");
     let mut d = Driver::launch(&data);
-    d.menu("window.panel.Script", json!({}));
+    d.menu("window.workspace.script", json!({}));
+    assert_eq!(d.workspace(), "Script");
+    assert!(d.shows(PanelKind::Script) && d.shows(PanelKind::Program) && d.shows(PanelKind::Timeline));
+    assert!(d.workspaces_menu().iter().any(|(name, checked)| name == "Lined Script" && *checked));
+    d.snapshot("lined-script");
     d.app().remember_layout();
     drop(d);
-    let mut prefs = saved_file(&data);
-    prefs["current"] = json!("Script");
-    prefs["last"]["name"] = json!("Script");
-    let path = data.join("workspaces.json");
-    std::fs::write(&path, serde_json::to_vec(&prefs).unwrap()).unwrap();
 
-    let mut migrated = Driver::launch(&data);
-    assert_eq!(migrated.workspace(), "Editing");
-    assert!(migrated.shows(PanelKind::Script));
-    assert!(!migrated.workspaces_menu().iter().any(|(name, _)| name == "Script" || name == "Lined Script"));
-    drop(migrated);
-
-    prefs["saved"] = json!([prefs["last"]]);
-    std::fs::write(path, serde_json::to_vec(&prefs).unwrap()).unwrap();
-    let mut custom = Driver::launch(&data);
-    assert_eq!(custom.workspace(), "Script");
-    assert!(custom.shows(PanelKind::Script));
-    assert!(custom.workspaces_menu().iter().any(|(name, checked)| name == "Script" && *checked));
+    let mut reopened = Driver::launch(&data);
+    assert_eq!(reopened.workspace(), "Script", "a project closed in Lined Script reopens in it, not in Editing");
+    assert!(reopened.shows(PanelKind::Script));
 }
 
 fn built_in_keeps_saved_changes_and_restores(d: &mut Driver) {
@@ -147,6 +137,7 @@ fn save_switch_reset_rename_delete_and_restart() {
             "Editing",
             "Effects",
             "Learning",
+            "Lined Script",
             "Review",
             "Vertical",
             "Reset to Saved Layout",
