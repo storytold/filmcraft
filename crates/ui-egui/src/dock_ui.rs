@@ -558,11 +558,6 @@ impl DockPanels<PanelKind> for FilmPanels<'_> {
     }
 
     fn menu_key(&self, panel: &PanelKind) -> Option<Arc<str>> {
-        // Production keyed the Audio Track Mixer's own menu (Show/Hide Tracks, Meter Input(s) Only) `mixer.menu`;
-        // the port shows those rows in the group's panel menu, so that button keeps production's key (L-18).
-        if matches!(panel, PanelKind::AudioTrackMixer) {
-            return Some("mixer.menu".into());
-        }
         Some(format!("panel.menu.{}", panel.id()).into())
     }
 
