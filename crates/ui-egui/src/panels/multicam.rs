@@ -111,7 +111,10 @@ fn sync_params(kind: &str, name: &str, names: &[String], selected: usize) -> Vec
     rows.push(Param::new("method", tl!("Synchronize Point"), ParamKind::radio(options(&methods()), Some("audio".into()))));
     rows.push(Param::new("ignoreHours", tl!("Ignore Hours"), ParamKind::bool(false)).enabled_when("method", "timecode"));
     rows.push(Param::new("marker", tl!("Clip Marker"), ParamKind::text("")).enabled_when("method", "marker"));
-    rows.push(Param::new("offset", if kind == "merge" { tl!("Offset Audio by") } else { tl!("Offset") }, ParamKind::int(Some(-100_000), Some(100_000), 0)).unit(UnitKind::Frames));
+    rows.push(
+        Param::new("offset", if kind == "merge" { tl!("Offset Audio by") } else { tl!("Offset") }, ParamKind::int(Some(-100_000), Some(100_000), 0))
+            .unit(UnitKind::Frames),
+    );
     match kind {
         "synchronize" => rows.push(Param::new("track", tl!("Reference track"), ParamKind::text(""))),
         "merge" => rows.push(Param::new("removeVideoAudio", tl!("Remove Audio from AV Clip"), ParamKind::bool(false))),
@@ -194,54 +197,50 @@ type Thumbs = Arc<Mutex<Vec<Option<(TextureId, Vec2)>>>>;
 
 fn camera_rows(video: &[bool], aspect: ThumbAspect, thumbs: Thumbs) -> Vec<Param> {
     let hint = Param::read_only_text("hint", "", tl!("Cameras shown in the Multi-Camera view (uncheck to hide).")).full_width();
-    let cameras = video
-        .iter()
-        .copied()
-        .enumerate()
-        .map(|(a, has_video)| {
-            let thumbs = Arc::clone(&thumbs);
-            let enabled = format!("enabled.{a}");
-            let name = format!("name.{a}");
-            let companions = [enabled.clone(), name.clone()];
-            Param::custom(format!("camera.{a}"), "", move |ui, fields, cx| {
-                Row::new()
-                    .show(ui, |ui, _| {
-                        let mut on = fields.bool(&enabled).unwrap_or(true);
-                        let mut check = Checkbox::new(Bind::bound(&mut on)).label(tl!("Enabled"));
-                        if let Some(key) = cx.part_key(&enabled) {
-                            check = check.automation_key(key);
+    let cameras = video.iter().copied().enumerate().map(|(a, has_video)| {
+        let thumbs = Arc::clone(&thumbs);
+        let enabled = format!("enabled.{a}");
+        let name = format!("name.{a}");
+        let companions = [enabled.clone(), name.clone()];
+        Param::custom(format!("camera.{a}"), "", move |ui, fields, cx| {
+            Row::new()
+                .show(ui, |ui, _| {
+                    let mut on = fields.bool(&enabled).unwrap_or(true);
+                    let mut check = Checkbox::new(Bind::bound(&mut on)).label(tl!("Enabled"));
+                    if let Some(key) = cx.part_key(&enabled) {
+                        check = check.automation_key(key);
+                    }
+                    check.show(ui);
+                    fields.set(&enabled, on);
+                    let thumb = thumbs.lock().ok().and_then(|v| v.get(a).copied().flatten());
+                    let mut picture = Picture::painter(format!("{} {}", tl!("Camera"), a + 1), aspect, move |paint, rect| {
+                        if let Some((texture, _)) = thumb {
+                            paint.picture(texture, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), 0.0);
+                        } else if !has_video {
+                            paint.with_draw(|draw| {
+                                draw.text(rect, &craft::ui::primitives::TextRun::new(tl!("Audio")));
+                            });
                         }
-                        check.show(ui);
-                        fields.set(&enabled, on);
-                        let thumb = thumbs.lock().ok().and_then(|v| v.get(a).copied().flatten());
-                        let mut picture = Picture::painter(format!("{} {}", tl!("Camera"), a + 1), aspect, move |paint, rect| {
-                            if let Some((texture, _)) = thumb {
-                                paint.picture(texture, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), 0.0);
-                            } else if !has_video {
-                                paint.with_draw(|draw| {
-                                    draw.text(rect, &craft::ui::primitives::TextRun::new(tl!("Audio")));
-                                });
-                            }
-                        })
-                        .extent(PictureSize::Thumb(ThumbSize::Large));
-                        if let Some(key) = cx.part_key(&format!("thumb.{a}")) {
-                            picture = picture.automation_key(key);
-                        }
-                        picture.show(ui);
-                        Text::new((a + 1).to_string()).show(ui);
-                        let mut text = fields.text(&name).unwrap_or("").to_owned();
-                        let mut field = TextField::new(format!("{} {}", tl!("Camera"), a + 1), Bind::bound(&mut text));
-                        if let Some(key) = cx.part_key(&name) {
-                            field = field.automation_key(key);
-                        }
-                        field.show(ui);
-                        fields.set(&name, text);
                     })
-                    .output
-            })
-            .companions(companions)
-            .full_width()
-        });
+                    .extent(PictureSize::Thumb(ThumbSize::Large));
+                    if let Some(key) = cx.part_key(&format!("thumb.{a}")) {
+                        picture = picture.automation_key(key);
+                    }
+                    picture.show(ui);
+                    Text::new((a + 1).to_string()).show(ui);
+                    let mut text = fields.text(&name).unwrap_or("").to_owned();
+                    let mut field = TextField::new(format!("{} {}", tl!("Camera"), a + 1), Bind::bound(&mut text));
+                    if let Some(key) = cx.part_key(&name) {
+                        field = field.automation_key(key);
+                    }
+                    field.show(ui);
+                    fields.set(&name, text);
+                })
+                .output
+        })
+        .companions(companions)
+        .full_width()
+    });
     std::iter::once(hint).chain(cameras).collect()
 }
 

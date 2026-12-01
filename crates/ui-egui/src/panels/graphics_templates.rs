@@ -141,7 +141,9 @@ pub fn essential_graphics(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect)
     let current = usize::from(tab == "edit");
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt("essential-graphics"));
     Panel::new(tl!("Essential Graphics").to_string()).show(&mut child, |ui, _| {
-        let tabs = TabStrip::new(tl!("Essential Graphics").to_string()).kind(TabKind::Text).shown(current).show_items(ui, &TemplateTabs, &mut |index, _| {
+        // Production's shown Browse or Edit tab was semibold.
+        let strip = TabStrip::new(tl!("Essential Graphics").to_string()).kind(TabKind::Text).shown_weight(craft::ui::tabs::ShownWeight::Semibold);
+        let tabs = strip.shown(current).show_items(ui, &TemplateTabs, &mut |index, _| {
             let (name, label) = if *index == 0 { ("browse", tl!("Browse")) } else { ("edit", tl!("Edit")) };
             Tab::new(label.to_string()).automation_key(format!("essentialGraphics.tab.{name}"))
         });
@@ -182,6 +184,7 @@ fn browse(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         .view_lock(PresetView::Grid)
         // production's template cards: the picture large, the name and category under it
         .tiles(PresetTiles::Cards)
+        .card_mark(craft::ui::tile_grid::CardMark::Card)
         .cell_shape(CellShape::ratio(16, 9))
         .toolbar(true)
         .search_key("gfxTemplates.search")
@@ -274,7 +277,7 @@ pub(crate) fn template_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip:
     Section::new(tl!("Template Properties").to_string()).automation_key("graphics.section.TemplateProperties").open(Bind::bound(&mut open)).show(
         ui,
         |ui, _| {
-            Text::new(tlf!("Template: {name}", name = link.name)).shade(Shade::Faint).show(ui);
+            Text::new(tlf!("Template: {name}", name = link.name)).role(craft::ui::style::TypeRole::Caption).shade(Shade::Faint).show(ui);
             for control in &link.controls {
                 let Some(effect) =
                     it.effects.iter().find(|effect| graphic::is_layer(effect) && filmcraft_project::gtemplate::layer_uid(effect) == control.layer)

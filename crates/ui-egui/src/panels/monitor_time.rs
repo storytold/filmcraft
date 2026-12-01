@@ -2,7 +2,7 @@
 
 use craft::timeline::{
     FollowMode, TimeView,
-    ui::{DragEvent, MarkerEdit, MarkerStrip, RangeGrab, RulerLook, TimelineRuler, TimelineView, WaveData, WaveformStrip},
+    ui::{DragEvent, MarkerEdit, MarkerStrip, RangeGrab, RulerLook, TimelineRuler, TimelineView, WaveData, WaveformStrip, show_ruler_with_markers},
 };
 use craft::ui::contract::overlay::Anchor;
 use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, Trigger};
@@ -94,18 +94,19 @@ pub(crate) fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx
         .bar_keys(format!("{prefix}.zoomBar"), format!("{prefix}.zoomBar.track"))
         .show(ui, |ui, _| {
             Stack::new().fill_width().show(ui, |ui, _| {
-                marker_output = Some(MarkerStrip::new(tl!("Markers"), &shown).automation_key(prefix).show(ui));
-                ruler_output = Some(
-                    TimelineRuler::new(tl!("Time ruler"), Bind::bound(&mut playhead))
-                        .look(RulerLook::Monitor)
-                        .in_out(marks)
-                        .in_out_fixed(fixed)
-                        .automation_key(format!("{prefix}.scrubBar"))
-                        .playhead_key(format!("{prefix}.playhead"))
-                        .range_keys(format!("{prefix}.range.in"), format!("{prefix}.range.out"))
-                        .range_body_key(format!("{prefix}.range.body"))
-                        .show(ui),
-                );
+                let strip = MarkerStrip::new(tl!("Markers"), &shown).automation_key(prefix);
+                let ruler = TimelineRuler::new(tl!("Time ruler"), Bind::bound(&mut playhead))
+                    .look(RulerLook::Monitor)
+                    .in_out(marks)
+                    .in_out_fixed(fixed)
+                    .automation_key(format!("{prefix}.scrubBar"))
+                    .playhead_key(format!("{prefix}.playhead"))
+                    .range_keys(format!("{prefix}.range.in"), format!("{prefix}.range.out"))
+                    .range_body_key(format!("{prefix}.range.body"));
+                // Production's flags stood on the scrub bar's top (`MarkerPlacement::InRuler`, set at the root).
+                let (strip, ruler) = show_ruler_with_markers(ui, strip, ruler);
+                marker_output = Some(strip);
+                ruler_output = Some(ruler);
             });
         });
     save_view(app, which, ctx, width, time_view, fitted);
