@@ -164,7 +164,8 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let footer_state = typed.clone();
     let mut preset_state = std::mem::take(&mut app.ui.essential_sound_presets);
     Panel::new(tl!("Essential Sound"))
-        .footer_edge(if tab == 1 { FooterEdge::Ruled } else { FooterEdge::Open })
+        // Only a footer with the clip's controls in it is ruled off: an empty Edit tab shows no rule.
+        .footer_edge(if tab == 1 && footer_state.is_some() { FooterEdge::Ruled } else { FooterEdge::Open })
         .footer(|ui, _| {
             if tab == 1
                 && let Some(st) = &footer_state

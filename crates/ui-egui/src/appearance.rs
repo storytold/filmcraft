@@ -108,6 +108,8 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(DocumentTabLook::Underline);
     // A dialog's categories are filled tabs, apart from the underlined tabs of the panels.
     env.values.set(DialogTabLook::Filled);
+    // Production's gap between docked panels was plain at rest, its line showing only under the pointer.
+    env.values.set(craft::ui::docking::SplitterRest::Clear);
     env.values.set(NumberPrecision::Stepped);
     env.values.set(MarkerNames::Tooltip);
     // Production drew the marker flags in the Timeline's ruler and on the monitors' scrub bars, over the work-area bar's
