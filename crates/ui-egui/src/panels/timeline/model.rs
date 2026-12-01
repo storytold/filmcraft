@@ -254,7 +254,8 @@ impl<'a> SequenceModel<'a> {
         };
         TransitionInfo::new(trn.id.0, span, cut)
             .selected(self.app.session.state.transition_selection.contains(&trn.id))
-            .name(trn.effect.effect.clone())
+            // The effect's display name, as the Effects panel lists it; an unknown effect shows its id.
+            .name(trn.effect.def().map_or_else(|| trn.effect.effect.clone(), |def| crate::i18n::t(def.name).to_owned()))
             .kind(kind)
             .reach(reach)
             .roll(roll)

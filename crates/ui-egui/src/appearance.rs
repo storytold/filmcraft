@@ -10,7 +10,7 @@ use std::sync::{Arc, LazyLock};
 
 use craft::theme::{AppDefaults, AppSizes, ComponentSet, ContrastChoice, Mode, ModeChoice, MotionChoice, Rgba, Size, ThemeId, ThemePair};
 use craft::theme_store::{Accepted, SelectionChange, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
-use craft::timeline::ui::{MarkerNames, SwitchFaces};
+use craft::timeline::ui::{HeaderLayout, MarkerNames, SwitchFaces};
 use craft::ui::bars::BreadcrumbLook;
 use craft::ui::buttons::{ActiveLook, PushButtonLook, SwitchTones};
 use craft::ui::choice::ChoiceLook;
@@ -114,6 +114,9 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     // the track headers letter Mute and Solo (M, S).
     env.values.set(SwitchTones::Status);
     env.values.set(SwitchFaces::Letters);
+    // Production's targeting switch shows the track's label (V1, A1), filled while targeted, with the track's name
+    // muted under the header's switches.
+    env.values.set(HeaderLayout::LabelTarget);
     // Production's path names its current place in the plain text of its ancestors.
     env.values.set(BreadcrumbLook::Plain);
     // Production's inspectors with nothing selected show only their quiet message in the middle, with no header.
