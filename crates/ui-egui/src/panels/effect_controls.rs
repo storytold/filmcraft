@@ -2077,7 +2077,7 @@ mod graph_drag_tests {
 
     #[test]
     fn a_forward_clips_graph_keyframes_keep_their_media_mapping() {
-        let mut d = Driver::new();
+        let d = Driver::new();
         let it = d.app.session.active_sequence().unwrap().find_item(d.clip).unwrap().1.clone();
         for k in &d.param().keyframes {
             let direct = ((k.time - it.source_in).0 as f64 / it.speed.abs().max(1e-6) / it.duration.0.max(1) as f64) as f32;
