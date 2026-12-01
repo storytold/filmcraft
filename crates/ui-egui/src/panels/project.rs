@@ -103,7 +103,8 @@ enum MenuTarget {
 struct HeldMenu {
     panel: Panel,
     target: MenuTarget,
-    at: egui::Pos2,
+    /// Where the menu hangs: the pointer's press for a context menu, the button that opened it otherwise.
+    anchor: Anchor,
 }
 
 /// Frontend state of the Project panels (`UiState::project_panel`, never saved).
@@ -837,7 +838,8 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel) {
     };
     let mut actions: Actions = Vec::new();
     let selection_changed = out.events.iter().any(|event| matches!(event, BinEvent::Selection(_)));
-    apply_events(app, &ctx, panel, width, out.events, &mut actions);
+    let new_item = out.footer.get(NEW_ITEM).map(|button| button.rect);
+    apply_events(app, &ctx, panel, width, out.events, new_item, &mut actions);
     match panel {
         // the settings are the preferences', written through the events
         Panel::Main => {
@@ -893,7 +895,7 @@ fn show_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel, response: 
     let mut open = true;
     let shown_menu = Menu::new(tl!("Project"))
         .opened_by(response, Trigger::Manual)
-        .anchor(Anchor::Point(held.at))
+        .anchor(held.anchor)
         .open(Bind::bound(&mut open))
         .show(ui, |ui, _| craft::menu::context::rows(ui, &nodes));
     if shown_menu.output.closed.is_some() {
@@ -919,7 +921,15 @@ fn ids_of(keys: &[ProjectKey]) -> Vec<u64> {
 }
 
 /// What the bin of `panel` reported this pass; `width` is the Freeform canvas width.
-fn apply_events(app: &mut FilmcraftApp, ctx: &egui::Context, panel: Panel, width: f32, events: Vec<BinEvent<ProjectKey>>, actions: &mut Actions) {
+fn apply_events(
+    app: &mut FilmcraftApp,
+    ctx: &egui::Context,
+    panel: Panel,
+    width: f32,
+    events: Vec<BinEvent<ProjectKey>>,
+    new_item: Option<egui::Rect>,
+    actions: &mut Actions,
+) {
     let main = panel == Panel::Main;
     for event in events {
         match event {
@@ -988,8 +998,9 @@ fn apply_events(app: &mut FilmcraftApp, ctx: &egui::Context, panel: Panel, width
                     }
                 }
                 NEW_ITEM => {
-                    let at = ctx.pointer_latest_pos().unwrap_or_default();
-                    app.ui.project_panel.menu = Some(HeldMenu { panel, target: MenuTarget::NewItem, at });
+                    // Production's menu hangs from the button, however it was pressed.
+                    let anchor = new_item.map_or(Anchor::Pointer, Anchor::Rect);
+                    app.ui.project_panel.menu = Some(HeldMenu { panel, target: MenuTarget::NewItem, anchor });
                 }
                 FIND => actions.push(("edit.find".into(), json!({}))),
                 AUTOMATE => actions.push(("clip.automateToSequence".into(), json!({}))),
@@ -1005,8 +1016,10 @@ fn apply_events(app: &mut FilmcraftApp, ctx: &egui::Context, panel: Panel, width
                 actions.push(("file.newBin".into(), json!({"parent": parent})));
             }
             BinEvent::BackgroundActivate => actions.push(("file.import".into(), json!({}))),
-            BinEvent::BackgroundMenu(at) => app.ui.project_panel.menu = Some(HeldMenu { panel, target: MenuTarget::Background, at }),
-            BinEvent::ContextMenu(request) => app.ui.project_panel.menu = Some(HeldMenu { panel, target: MenuTarget::Entry(request.key), at: request.at }),
+            BinEvent::BackgroundMenu(at) => app.ui.project_panel.menu = Some(HeldMenu { panel, target: MenuTarget::Background, anchor: Anchor::Point(at) }),
+            BinEvent::ContextMenu(request) => {
+                app.ui.project_panel.menu = Some(HeldMenu { panel, target: MenuTarget::Entry(request.key), anchor: Anchor::Point(request.at) });
+            }
             _ => {}
         }
     }
