@@ -328,12 +328,16 @@ fn header(app: &mut FilmcraftApp, ui: &mut egui::Ui, t: &Tokens) {
         let cur = app.shortcut_editor.context.clone();
         let r = crate::legacy_dropdown::Dropdown::from_id_salt("shortcuts-context")
             .width(280.0)
-            .selected_text(crate::i18n::t(if cur.is_empty() { APPLICATION } else { &cur }))
+            .selected_text(crate::i18n::t(if cur.is_empty() { APPLICATION } else { crate::dock::display_name(&cur) }))
             .show_ui(ui, |ui| {
                 for c in std::iter::once(APPLICATION).chain(PANELS.iter().copied()) {
-                    let label = if c == APPLICATION { crate::i18n::t(c).to_string() } else { tlf!("{panel} Panel", panel = crate::i18n::t(c)) };
-                    let r = ui.selectable_label(cur == c, label);
-                    app.auto.add(&format!("shortcuts.context.{c}"), r.rect, c);
+                    let label = if c == APPLICATION {
+                        crate::i18n::t(c).to_string()
+                    } else {
+                        tlf!("{panel} Panel", panel = crate::i18n::t(crate::dock::display_name(c)))
+                    };
+                    let r = ui.selectable_label(cur == c, &label);
+                    app.auto.add(&format!("shortcuts.context.{c}"), r.rect, &label);
                     if r.clicked() {
                         app.shortcut_editor.context = c.to_string();
                     }
@@ -895,7 +899,7 @@ fn command_list(app: &mut FilmcraftApp, ui: &mut egui::Ui, height: f32, t: &Toke
                     .map(|b| {
                         let d = b["display"].as_str().or_else(|| b["keys"].as_str()).unwrap_or("").to_string();
                         match b["panel"].as_str() {
-                            Some(pn) => format!("{d} ({pn})"),
+                            Some(pn) => format!("{d} ({})", crate::i18n::t(crate::dock::display_name(pn))),
                             None => d,
                         }
                     })
@@ -941,13 +945,7 @@ fn matches_search(row: &serde_json::Value, query: &str) -> bool {
     ["id", "label", "category"].iter().any(|key| crate::i18n::matches_query(row.get(key).and_then(serde_json::Value::as_str).unwrap_or(""), query))
         || row.get("shortcuts").and_then(serde_json::Value::as_array).into_iter().flatten().any(|binding| {
             ["keys", "display", "panel"].iter().any(|key| crate::i18n::matches_query(binding.get(key).and_then(serde_json::Value::as_str).unwrap_or(""), query))
-                || chord_query.as_ref().is_some_and(|expected| {
-                    binding
-                        .get("keys")
-                        .and_then(serde_json::Value::as_str)
-                        .and_then(|keys| Chord::parse(keys).ok())
-                        .is_some_and(|actual| actual.effective(Platform::current()) == *expected)
-                })
+                || binding["panel"].as_str().is_some_and(|panel| crate::i18n::matches_query(crate::dock::display_name(panel), query))
         })
 }
 
@@ -1057,7 +1055,7 @@ fn key_detail(app: &mut FilmcraftApp, ui: &mut egui::Ui, height: f32, t: &Tokens
             ui.painter().text(r.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, mods.unwrap_or_default(), Tokens::ui(12.5), t.text);
             let cmd = b["command"].as_str().unwrap_or("");
             let label = match b["panel"].as_str() {
-                Some(p) => format!("{} ({p})", label_of(app, cmd)),
+                Some(p) => format!("{} ({})", label_of(app, cmd), crate::i18n::t(crate::dock::display_name(p))),
                 None => label_of(app, cmd),
             };
             ui.painter().text(r.left_center() + vec2(110.0, 0.0), Align2::LEFT_CENTER, label, Tokens::ui(12.5), t.text);

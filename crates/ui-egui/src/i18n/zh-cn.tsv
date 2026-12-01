@@ -159,7 +159,6 @@
 	Go to Previous Caption Segment	转到上一段字幕
 	Go to Previous Marker	转到上一个标记
 	Go to Split	转到拆分点
-	Graphics and Titles	图形与字幕
 	Graphics…	图形…
 	Green	绿
 	Group	编组
@@ -3616,6 +3615,7 @@
 	Open a sequence to search its graphics	打开序列以搜索其中的图形
 	No text graphics in this sequence. Add text with the Type tool.	此序列中没有文本图形。请用文字工具添加文本。
 	No matching text.	没有匹配的文本。
+	Set Playhead	设置播放头
 # Markers: the Edit Marker dialog (#2416).
 	Edit Marker…	编辑标记…
 	In:	入点：

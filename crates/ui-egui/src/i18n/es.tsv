@@ -164,7 +164,6 @@
 	Go to Previous Caption Segment	Ir al segmento de subtítulo anterior
 	Go to Previous Marker	Ir al marcador anterior
 	Go to Split	Ir a la división
-	Graphics and Titles	Gráficos y títulos
 	Graphics…	Gráficos…
 	Green	Verde
 	Group	Agrupar
@@ -3641,6 +3640,7 @@
 	Open a sequence to search its graphics	Abre una secuencia para buscar en sus gráficos
 	No text graphics in this sequence. Add text with the Type tool.	Esta secuencia no tiene gráficos con texto. Añade texto con la herramienta Texto.
 	No matching text.	Ningún texto coincide.
+	Set Playhead	Establecer cabezal
 # Markers: the Edit Marker dialog (#2416).
 	Edit Marker…	Editar marcador…
 	In:	Entrada:

@@ -51,6 +51,7 @@ pub mod relink;
 pub mod remix;
 pub mod scene_detect;
 pub mod scopes;
+pub mod script_commands;
 pub mod sequence_extras;
 pub mod sequence_tools;
 pub mod settings;
@@ -402,6 +403,9 @@ pub struct EditorState {
     /// off: a sequence edits in as its clips instead of one nested clip.
     #[serde(default)]
     pub sequences_as_clips: bool,
+    /// Lined Script tab identities, independent of document edits.
+    #[serde(default)]
+    pub script_tabs: filmcraft_project::ScriptTabsView,
     /// Open sequences (timeline tabs), in tab order.
     pub open_sequences: Vec<ItemId>,
     /// How each sequence is shown in the Timeline panel (zoom, scroll, track heights): every
@@ -511,6 +515,8 @@ pub enum Event {
     },
     OpenSequence(ItemId),
     OpenSource(ItemId),
+    /// Show the source monitor while retaining the panel that requested the cue.
+    CueSource(ItemId),
     /// Show this item in the Project panel (Reveal in Project).
     RevealInProject(ItemId),
 }
@@ -790,51 +796,8 @@ impl Session {
         if self.persistence.is_none() {
             return;
         }
-        let dirty = self.is_dirty();
-        let view_changed = self.view_epoch != self.saved_view_epoch;
-        let cur = autosave::Sent {
-            revision: self.revision,
-            saved_revision: self.saved_revision,
-            path: self.path.clone(),
-            view_epoch: self.view_epoch,
-            saved_view_epoch: self.saved_view_epoch,
-        };
-        if self.persistence.as_ref().is_some_and(|p| p.last_sent.as_ref() == Some(&cur)) {
-            return;
-        }
-        // A view drag can call this once per frame. Avoid walking every sequence and sending a
-        // full ProjectView that quickly; the frame loop will hand off the newest state shortly,
-        // while shutdown always synchronizes its final state before flushing.
-        if view_changed
-            && self.persistence.as_ref().is_some_and(|p| {
-                p.last_sent.as_ref().is_some_and(|sent| sent.path == cur.path && sent.revision == cur.revision && sent.view_epoch != cur.view_epoch)
-                    && p.last_view_sent.is_some_and(|last| now.duration_since(last) < std::time::Duration::from_millis(100))
-            })
-        {
-            return;
-        }
-        // Content changes use the normal recovery snapshot. A clean project's unsaved view is
-        // journaled separately as compact ProjectView JSON, bound to the saved file fingerprint.
-        let view = (dirty || view_changed).then(|| self.project_view());
-        let Some(p) = self.persistence.as_mut() else { return };
-        if let Some(view) = view {
-            // Dirty snapshots do not depend on the saved-file fingerprint. In particular, do
-            // not make a per-frame dirty-view handoff wait behind a worker writing the current
-            // project file under this fence.
-            let fingerprint = if dirty { None } else { self.project_file_fence.lock().unwrap_or_else(std::sync::PoisonError::into_inner).fingerprint };
-            if !dirty && (self.path.is_none() || fingerprint.is_none()) {
-                p.send_clean();
-            } else {
-                p.send_dirty(autosave::Snapshot {
-                    project: self.project.clone(),
-                    view,
-                    revision: self.revision,
-                    view_epoch: self.view_epoch,
-                    content_dirty: dirty,
-                    path: self.path.clone(),
-                    project_fingerprint: fingerprint,
-                });
-            }
+        if dirty {
+            p.send_dirty(self.project.clone(), self.media.clone(), self.revision, self.path.clone());
         } else {
             p.send_clean();
         }
@@ -1072,6 +1035,7 @@ impl Session {
     pub fn project_view(&self) -> filmcraft_project::ProjectView {
         let is_seq = |id: &ItemId| self.project.sequence(*id).is_some();
         filmcraft_project::ProjectView {
+            script_tabs: self.state.script_tabs.clone().checked(&self.project),
             open_sequences: self.state.open_sequences.iter().copied().filter(is_seq).collect(),
             active_sequence: self.state.active_sequence.filter(is_seq),
             sequences: self.state.timeline_views.iter().filter(|(id, _)| is_seq(id)).map(|(id, v)| (*id, *v)).collect(),
@@ -1087,7 +1051,10 @@ impl Session {
     /// view without any open sequence leaves the project on its first sequence: a project saved
     /// by a session that never showed one (a script, the CLI) should not open on an empty Timeline.
     pub fn restore_project_view(&mut self, view: filmcraft_project::ProjectView) {
-        self.state.timeline_ui = view.timeline_ui.checked();
+        self.state.script_tabs = view.script_tabs.checked(&self.project);
+        if !self.prefs.timeline.restore_open_sequences {
+            return;
+        }
         let mut open: Vec<ItemId> = Vec::new();
         for id in view.open_sequences {
             if self.project.sequence(id).is_some() && !open.contains(&id) {
@@ -1522,7 +1489,7 @@ pub fn media_duration(p: &Project, _pool: &MediaPool, id: ItemId) -> Option<Tick
                 id = *parent;
                 continue;
             }
-            filmcraft_project::ItemKind::AdjustmentLayer { .. } | filmcraft_project::ItemKind::Graphic { .. } => None,
+            filmcraft_project::ItemKind::AdjustmentLayer { .. } | filmcraft_project::ItemKind::Graphic { .. } | filmcraft_project::ItemKind::Script(_) => None,
         };
     }
     None

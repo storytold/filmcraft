@@ -85,6 +85,8 @@ impl AutoSavePrefs {
 pub struct PlaybackPrefs {
     /// "Preroll: N seconds" (Play Around, trim-mode loop playback).
     pub preroll_seconds: f64,
+    /// Lead-in for Lined Script mark and row cues in the Source monitor.
+    pub lined_script_preroll_seconds: f64,
     /// "Postroll: N seconds".
     pub postroll_seconds: f64,
     /// "Step forward/back many: N frames" (Shift+Right / Shift+Left).
@@ -107,6 +109,7 @@ impl Default for PlaybackPrefs {
     fn default() -> Self {
         Self {
             preroll_seconds: 3.0,
+            lined_script_preroll_seconds: 0.5,
             postroll_seconds: 2.0,
             step_many_frames: 5,
             pause_encoder_queue: true,
@@ -808,26 +811,12 @@ pub(crate) struct Sent {
     pub saved_view_epoch: u64,
 }
 
-pub(crate) struct Snapshot {
-    pub(crate) project: Arc<Project>,
-    pub(crate) view: filmcraft_project::ProjectView,
-    pub(crate) revision: u64,
-    /// The session's view counter at this snapshot: a view change to content that is already
-    /// dirty journals again even though `revision` is unchanged.
-    pub(crate) view_epoch: u64,
-    /// Whether the project content was unsaved when this snapshot was taken.
-    pub(crate) content_dirty: bool,
-    pub(crate) path: Option<String>,
-    pub(crate) project_fingerprint: Option<[u8; 32]>,
-}
-
-/// Shared ordering fence for the background and foreground writers of the current project file.
-#[derive(Default)]
-pub(crate) struct ProjectFileFence {
-    pub revision: u64,
-    pub view_epoch: u64,
-    pub path: Option<String>,
-    pub fingerprint: Option<[u8; 32]>,
+struct Snapshot {
+    project: Arc<Project>,
+    /// The media pool the project's stored paths resolve through ([`crate::doc_path`]).
+    media: Arc<crate::MediaPool>,
+    revision: u64,
+    path: Option<String>,
 }
 
 enum Msg {
@@ -1021,8 +1010,8 @@ impl Persistence {
         })
     }
 
-    pub(crate) fn send_dirty(&self, snapshot: Snapshot) {
-        self.send(Msg::Dirty(Box::new(snapshot)));
+    pub(crate) fn send_dirty(&self, project: Arc<Project>, media: Arc<crate::MediaPool>, revision: u64, path: Option<String>) {
+        self.send(Msg::Dirty(Snapshot { project, media, revision, path }));
     }
 
     pub(crate) fn send_clean(&self) {
@@ -1296,16 +1285,10 @@ impl Worker {
     fn write_journal(&mut self) -> Result<u64, String> {
         let Some(s) = &self.latest else { return Err("no unsaved recovery state to write".into()) };
         let t0 = Instant::now();
-        let metadata_only_view_update = s.content_dirty
-            && view_only_journal_update(s.revision, s.view_epoch, s.content_dirty, self.journaled, self.journaled_view, self.journaled_dirty)
-            && self.meta.snapshot_fingerprint.is_some();
-        let bytes = if metadata_only_view_update {
-            None
-        } else if s.content_dirty {
-            Some(filmcraft_format::encode_with_view(&s.project, Some(&s.view), false))
-        } else {
-            Some(serde_json::to_vec(&s.view).map_err(|e| format!("recovery view: {e}"))?)
-        };
+        // Recovery installs the snapshot with `meta.project_path` as its document: stored paths
+        // are relative to the project's own file (#3067).
+        let stored = crate::doc_path::project_for_document(&s.project, s.path.as_deref(), |p| s.media.follow(p));
+        let bytes = filmcraft_format::encode(&stored, false);
         let serialize_ms = t0.elapsed().as_secs_f64() * 1000.0;
         let t1 = Instant::now();
         let unix = unix_now();
@@ -1383,8 +1366,13 @@ impl Worker {
             }
             (None, _) => (self.data_dir.join(names::AUTO_SAVE_DIR), s.project.name.clone()),
         };
+        let unix = unix_now();
         let t0 = Instant::now();
-        let bytes = filmcraft_format::encode_with_view(&s.project, Some(&s.view), false);
+        // Stored paths are relative to the file holding them: the timestamped copy in the
+        // auto-save directory, and the project file when Auto Save also saves the project (#3067).
+        let dst = dir.join(names::auto_save_name(&name, unix, (self.local_offset)(unix)));
+        let stored = crate::doc_path::project_for_document(&s.project, dst.to_str(), |p| s.media.follow(p));
+        let bytes = filmcraft_format::encode(&stored, false);
         let serialize_ms = t0.elapsed().as_secs_f64() * 1000.0;
         let autosave_prefix = format!("{}-", names::file_stem(&name));
         let existing_path = (self.autosaved == s.revision)
@@ -1398,12 +1386,7 @@ impl Worker {
             .cloned();
         let view_changed = self.autosaved_view != s.view_epoch;
         let t1 = Instant::now();
-        let unix = unix_now();
-        let (r, wrote_version) = match existing_path {
-            Some(path) if view_changed => (filmcraft_format::atomic_write(&path, &bytes).map(|()| path), true),
-            Some(path) => (Ok(path), false),
-            None => (names::write_auto_save(&dir, &name, unix, (self.local_offset)(unix), &bytes, self.prefs.max_versions as usize), true),
-        };
+        let r = names::write_auto_save(&dir, &name, unix, (self.local_offset)(unix), &bytes, self.prefs.max_versions as usize);
         let write_ms = t1.elapsed().as_secs_f64() * 1000.0;
         match r {
             Ok(path) => {
@@ -1416,19 +1399,10 @@ impl Worker {
                 if self.prefs.save_current_project
                     && let Some(p) = &s.path
                 {
-                    let fence = self.project_file_fence.lock().unwrap_or_else(PoisonError::into_inner);
-                    let is_current = project_snapshot_is_current(p, s.revision, s.view_epoch, &fence);
-                    if is_current {
-                        match filmcraft_format::atomic_write(Path::new(p), &bytes) {
-                            Ok(()) => {
-                                let _ = self.events.send(WorkerEvent::SavedProject {
-                                    path: p.clone(),
-                                    revision: s.revision,
-                                    view_epoch: s.view_epoch,
-                                    fingerprint: snapshot_fingerprint(&bytes),
-                                });
-                            }
-                            Err(e) => self.error(format!("saving {p}: {e}")),
+                    let stored = crate::doc_path::project_for_document(&s.project, Some(p.as_str()), |x| s.media.follow(x));
+                    match filmcraft_format::atomic_write(Path::new(p), &filmcraft_format::encode(&stored, false)) {
+                        Ok(()) => {
+                            let _ = self.events.send(WorkerEvent::SavedProject { path: p.clone(), revision: s.revision });
                         }
                     }
                 }
