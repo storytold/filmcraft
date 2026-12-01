@@ -145,7 +145,7 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             let picked = Selection::new(sel.clone(), sel.last().copied(), sel.first().copied());
             let pending = std::rc::Rc::new(std::cell::RefCell::new(Vec::<(String, Value)>::new()));
             let mut list = List::new(tl!("Captions"))
-                .striped(true)
+                // Production set the captions on one well, without alternating bands.
                 .selection(Bind::given(picked))
                 .current(current)
                 .empty(if app.ui.caption_search.is_empty() {
@@ -168,7 +168,7 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     let actions = pending.clone();
                     let caption = c.id;
                     let field = TimecodeField::new(label, Bind::given(val), TimeFormat::timecode(rate).drop_frame(df))
-                        .look(FieldLook::Inline)
+                        // Production framed each time in a small box of its own.
                         .automation_key(format!("text.captions.{}.{edge}", c.id.0));
                     lead = lead.field(field, move |out| {
                         for event in &out.events {
