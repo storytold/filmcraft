@@ -115,6 +115,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             .names(names.clone())
             .scale(MeterScale { range: -57.0..=0.0, steps: &[3.0, 6.0, 12.0, 24.0], side: ScaleSide::End })
             .readout(readout)
+            .sizing(craft::ui::contract::Sizing::Fill)
             .show(ui);
     });
 }
