@@ -521,6 +521,10 @@ pub(crate) fn empty_monitor(ui: &mut egui::Ui, rect: Rect, text: &str) {
 }
 
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, which: Which) {
+    // The voice-over countdown and recording badge stand at the top of the Program monitor, as production's.
+    if which == Which::Program {
+        super::voiceover::overlay(app, ui, rect);
+    }
     let cinema = app.ui.fullscreen_program && which == Which::Program;
     let show_transport = monitor_view::view(app, which).show_transport;
     // the Source monitor's time ruler starts at `origin` (a subclip restricted to its range)

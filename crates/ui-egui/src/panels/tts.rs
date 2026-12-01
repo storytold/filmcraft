@@ -261,8 +261,9 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     Panel::new(tl!("Text to Speech"))
         .footer(|ui, _| {
             Row::new().fill_width().show(ui, |ui, _| {
-                if Button::new(tl!("Preview")).variant(Variant::SECONDARY).icon(IconId::new("play"))
-                    .loading(busy).enabled(can_say).sizing(Sizing::FillWidth).automation_key("tts.preview").show(ui).clicked() {
+                // While a narration is synthesized the button says so, its glyph kept and dimmed, as production's.
+                if Button::new(if busy { tl!("Synthesizing…") } else { tl!("Preview") }).variant(Variant::SECONDARY).icon(IconId::new("play_filled"))
+                    .enabled(can_say).sizing(Sizing::FillWidth).automation_key("tts.preview").show(ui).clicked() {
                     footer_action.set(Some(false));
                 }
                 if Button::new(if editing.is_some() { tl!("Save") } else { tl!("Add to timeline") })
@@ -314,7 +315,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                     }
                 }
                 if Button::new(tl!("Hear this voice")).variant(Variant::look(Emphasis::Ghost, Tone::Accent))
-                    .icon(IconId::new("play")).enabled((!natural || installed) && !busy).automation_key("tts.hearVoice").show(ui).clicked() {
+                    .icon(IconId::new("play_filled")).enabled((!natural || installed) && !busy).automation_key("tts.hearVoice").show(ui).clicked() {
                     actions.push(Action::Run("tts.preview", json!({"sample": true, "voice": d.voice, "pitch": d.pitch.id(), "pace": d.pace}), true));
                 }
                 Section::new(tl!("Advanced")).open(Bind::bound(&mut d.advanced_open)).automation_key("tts.advanced").show(ui, |ui, _| {

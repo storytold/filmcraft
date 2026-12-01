@@ -317,8 +317,8 @@ pub(crate) fn step(app: &mut FilmcraftApp) {
     }
 }
 
-/// The countdown overlay over the Program monitor.
-pub(crate) fn overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+/// The countdown overlay at the top of the Program monitor, whose panel is `body`.
+pub(crate) fn overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, body: egui::Rect) {
     let text = if let Some(hold) = app.holds.voiceover {
         match hold.phase {
             crate::control_holds::Phase::Countdown(n) => n.to_string(),
@@ -337,6 +337,5 @@ pub(crate) fn overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         }
     };
     let role = if text.len() <= 2 { TypeRole::Display } else { TypeRole::Title };
-    let body = ui.max_rect();
     StatusCard::new(text).tone(Tone::Bad).role(role).automation_key("voiceover.countdown.overlay").show_over(ui, body, egui::Align2::CENTER_TOP);
 }

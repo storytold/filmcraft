@@ -144,7 +144,6 @@ impl FilmcraftApp {
         crate::graphics_notice::ends(self, &ctx, &notices.ends);
         crate::notices::ends(self, &notices.ends);
         panels::dialogs::show(self, &ctx);
-        panels::voiceover::overlay(self, ui);
         updates_ui::show(self, ui);
 
         if cancel_job && let Some(job) = &job {
