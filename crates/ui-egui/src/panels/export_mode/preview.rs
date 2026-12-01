@@ -119,7 +119,8 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Re
         if app.playback.playing {
             app.frames.schedule_playback(key, rate, 0.5, &project, app.playback.speed, app.playback.preroll.is_some());
             if app.playback.preroll.is_some() {
-                app.playback.preroll_ready = app.frames.preroll_ready(key, app.playback.speed, preview_bounds(app).map(|(_, last)| last).unwrap_or(frame));
+                app.playback.preroll_ready =
+                    app.frames.preroll_ready(key, rate, app.playback.speed, preview_bounds(app).map(|(_, last)| last).unwrap_or(frame));
             }
         } else {
             app.frames.request(key, rate.tick_of(frame), 0.5, &project, 0);
