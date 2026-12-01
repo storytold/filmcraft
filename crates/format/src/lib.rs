@@ -46,6 +46,9 @@
 //!   craft-libs pin move also wrote Script items as v18; those files read as v18 here and upgrade.
 //! - **v19**: Script Project items with linked takes, marks, and independently positioned thumbnails
 //!   (#2726), defined in storytold/craft-libs.
+//! - **v20**: colour ranges on effect masks.
+//! - **v21**: independently identified MXF audio and picture components, stable logical channel
+//!   slots, and pending verification for offline picture bindings. Earlier audio-only references remain readable.
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable))]
 
@@ -220,7 +223,22 @@ mod tests {
 
     #[test]
     fn schema_version_matches_table() {
-        assert_eq!(SCHEMA_VERSION, 19);
+        assert_eq!(SCHEMA_VERSION, 21);
+    }
+
+    #[test]
+    fn legacy_picture_binding_defaults_to_verified_and_pending_roundtrips() {
+        let legacy = serde_json::json!({"track":1,"file_package":vec![0;32],"path":"/picture.mxf","source_start":0,"length":100});
+        let mut picture: filmcraft_project::PictureComponent = serde_json::from_value(legacy).unwrap();
+        assert!(!picture.format_pending);
+        picture.format_pending = true;
+        let decoded: filmcraft_project::PictureComponent = serde_json::from_slice(&serde_json::to_vec(&picture).unwrap()).unwrap();
+        assert!(decoded.format_pending);
+        let mut doc: Value = serde_json::from_slice(&encode(&Project::new("Legacy 17"), false)).unwrap();
+        doc["schema_version"] = Value::from(17);
+        let loaded = decode(&serde_json::to_vec(&doc).unwrap()).unwrap();
+        assert!(loaded.migrated());
+        assert_eq!(loaded.project.name, "Legacy 17");
     }
 
     #[test]
