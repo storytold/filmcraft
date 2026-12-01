@@ -18,6 +18,7 @@ use craft::ui::controls::disclosure::DropdownArrow;
 use craft::ui::dialog::DialogTitleAlign;
 use craft::ui::fonts::{EmbeddedFace, Family, FontRef, I18nScripts, SEMIBOLD, UiFonts};
 use craft::ui::list::{ChosenOption, CommandHighlight};
+use craft::ui::menu::ContextMenuShortcuts;
 use craft::ui::patterns::form_dialogs::FormLook;
 use craft::ui::runtime::env::{RootEnv, SystemState};
 use craft::ui::sections::DialogButtonLook;
@@ -125,6 +126,8 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(FormLook::Plain);
     env.values.set(UncaptionedRows::Start);
     env.values.set(FormControls::Fill);
+    // Production's right-click menus show no shortcut column; its menu bar's menus do (q769).
+    env.values.set(ContextMenuShortcuts::Hidden);
     env
 }
 
