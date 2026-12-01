@@ -190,11 +190,11 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
     };
     use craft::theme::variant::{Emphasis, Tone};
     use craft::ui::canvas::{
-        AppPaint, Canvas, HandTool, NavigationOptions, RasterDisplay, Rulers, Snap, ToolHost, ViewCommands, WheelScheme, canvas_space, tool_pass,
+        AppPaint, Canvas, HandTool, NavigationOptions, RasterDisplay, Rulers, Snap, ToolHost, ViewCommands, ViewFit, WheelScheme, canvas_space, tool_pass,
     };
     use craft::ui::canvas_controls::{Guides, SafeMargins};
-    use craft::ui::contract::{Bind, RowAlign};
-    use craft::ui::layout_components::Row;
+    use craft::ui::contract::{Bind, Pad, RowAlign};
+    use craft::ui::layout_components::{Row, Stack};
     use craft::ui::primitives::Checker;
     use craft::ui::runtime::{env::Env, focus::FocusRequest};
     use std::sync::Arc;
@@ -213,7 +213,7 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
     let scheme = Env::of_root(&ctx).view().get::<ZoomScheme>();
     let force_fit = reference || cinema || mv.display == DisplayMode::Comparison;
     let mut held = if force_fit { craft::ui::dialog::FullWindowView::new() } else { runtime(app, which).view };
-    held = held.settled(area, size, ctx.pixels_per_point(), &scheme);
+    held = held.settled(area, size, ctx.pixels_per_point(), &scheme).fitting(ViewFit::EdgeToEdge);
     if !force_fit {
         match mv.zoom {
             None if !held.is_fit() => {
@@ -376,8 +376,11 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
                     DisplayMode::VideoAndWaveform => tl!("Video and Waveform"),
                     _ => tl!("Composite"),
                 };
-                Row::new().fill_width().align(RowAlign::End).show_at(ui, body.rect, |ui, _| {
-                    Text::new(label).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
+                // the mode's name sits in the picture area's top end corner
+                Stack::new().fill().pad(Pad::Control).show_at(ui, body.rect, |ui, _| {
+                    Row::new().fill_width().align(RowAlign::End).show(ui, |ui, _| {
+                        Text::new(label).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
+                    });
                 });
             }
         })
