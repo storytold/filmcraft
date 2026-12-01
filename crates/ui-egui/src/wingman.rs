@@ -90,6 +90,20 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, body: egui::Rect) 
 
 const PAGE: usize = 40;
 
+fn ensure_can_edit(app: &FilmcraftApp) -> Result<(), String> {
+    if app.playback.playing
+        || app.source_playback.clock.playing
+        || app.dialog.is_some()
+        || app.ui.clip_dialog.is_some()
+        || app.native_dialog_open()
+        || app.overwrite_prompt.is_some()
+    {
+        Err("Pause playback and finish the open dialog before editing".into())
+    } else {
+        Ok(())
+    }
+}
+
 fn schema(fields: &[(&str, Value)], required: &[&str]) -> Value {
     let props: serde_json::Map<String, Value> = fields.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
     json!({"type":"object","properties":props,"required":required,"additionalProperties":false})
@@ -357,6 +371,7 @@ impl Host for FilmcraftApp {
             "split_all_tracks" => ("sequence.addEditAllTracks", json!({"frame":frame()?})),
             _ => return Err("Unknown FilmCraft tool".into()),
         };
+        ensure_can_edit(self)?;
         self.session.execute(cmd, args).map_err(|e| e.to_string())
     }
 }
@@ -374,6 +389,18 @@ mod tests {
         assert_ne!(before, after);
         app.session.state.ripple_sequence_markers = !app.session.state.ripple_sequence_markers;
         assert_ne!(after, app.target());
+    }
+
+    #[test]
+    fn sequence_creation_and_inspection_do_not_require_an_editable_timeline() {
+        let mut session = filmcraft_engine::Session::default();
+        session.state.active_sequence = None;
+        let mut app = FilmcraftApp::new(session);
+        assert!(app.call("find_effect", &json!({})).unwrap()["total"].as_u64().unwrap() > 0);
+        app.call("edit_film_command", &json!({"id":"file.newSequence","parameters":{"name":"Rough cut"}})).unwrap();
+        app.playback.playing = true;
+        assert!(app.call("add_marker", &json!({"frame":0,"name":"Cut"})).is_err());
+        assert!(app.call("list_markers", &json!({})).unwrap()["markers"].as_array().unwrap().is_empty());
     }
 
     #[test]

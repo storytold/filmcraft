@@ -148,7 +148,6 @@ pub(super) fn tools() -> Vec<Tool> {
 pub(super) fn call(app: &mut FilmcraftApp, name: &str, p: &Value) -> Result<Value, String> {
     let skip = offset(p)?;
     let query = p["query"].as_str().unwrap_or_default().to_lowercase();
-    let seq = app.session.active_sequence().ok_or("No active sequence")?;
     match name {
         "find_film_command" => {
             let v = filmcraft_engine::command_specs().iter().filter(|c| {
@@ -177,6 +176,7 @@ pub(super) fn call(app: &mut FilmcraftApp, name: &str, p: &Value) -> Result<Valu
             )
         }
         "inspect_clip_effect" => {
+            let seq = app.session.active_sequence().ok_or("No active sequence")?;
             let (_, c) = seq.find_item(filmcraft_project::ClipId(id(p, "clip")?)).ok_or("Unknown clip")?;
             if p.get("index").is_none() {
                 return Ok(
@@ -200,8 +200,8 @@ pub(super) fn call(app: &mut FilmcraftApp, name: &str, p: &Value) -> Result<Valu
             if !allowed(command, write) {
                 return Err("Command unavailable in this access mode".into());
             }
-            if write && (app.playback.playing || app.dialog.is_some() || app.native_dialog_open()) {
-                return Err("Pause playback and finish the open dialog before editing".into());
+            if write {
+                ensure_can_edit(app)?;
             }
             let spec = filmcraft_engine::find_command(command).ok_or("Unknown film command")?;
             let a = p["parameters"].as_object().ok_or("Supply a parameters object")?;
@@ -241,6 +241,7 @@ pub(super) fn call(app: &mut FilmcraftApp, name: &str, p: &Value) -> Result<Valu
                 return Err("Use a hex color such as #305588".into());
             }
             if command.starts_with("captions.") {
+                let seq = app.session.active_sequence().ok_or("No active sequence")?;
                 if let Some(t) = a.get("track")
                     && !(t.as_u64().is_some_and(|id| seq.caption_track(filmcraft_project::TrackId(id)).is_some())
                         || t.as_str()
