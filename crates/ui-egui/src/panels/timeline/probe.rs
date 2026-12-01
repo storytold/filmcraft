@@ -56,7 +56,8 @@ pub(crate) fn hit_json(app: &FilmcraftApp, ctx: &egui::Context, pos: Pos2, mods:
             return json!({"hit": "workArea", "edge": edge_name(ClipEdge::Out)});
         }
     }
-    let row = app.tl.rows.iter().find(|r| r.rect.min.y <= pos.y && pos.y < r.rect.max.y && pos.x >= r.lane_left);
+    // the part of a row inside its pane: one scrolled up under the ruler is not over the point there
+    let row = app.tl.rows.iter().find(|r| r.visible.min.y <= pos.y && pos.y < r.visible.max.y && pos.x >= r.lane_left);
     let time = row.map(|r| axis.tick_at(pos.x, r.lane_left));
     let clip = winner.filter(|p| p.key == CLIP || p.key == CLIP_START || p.key == CLIP_END).and_then(|p| Some((p.key, ClipId(p.index?))));
     let Some((key, clip)) = clip else {

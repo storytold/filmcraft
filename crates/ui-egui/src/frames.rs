@@ -626,8 +626,9 @@ impl FrameServer {
         (c.bytes, c.budget)
     }
 
-    /// A server with `workers` render threads. `0` starts none: its queue only grows (what a
-    /// backlog looks like to the UI, for tests); the scheduling still plans for one worker.
+    /// A server with `workers` render threads on native builds. `0` starts none: jobs wait in the
+    /// queue (what a backlog looks like to the UI, for tests; on the web the UI pass runs them with
+    /// [`FrameServer::pump`]). The scheduling still plans for at least one worker.
     pub fn new(pool: Arc<MediaPool>, services: Arc<dyn Services>, previews: Arc<PreviewStore>, workers: usize) -> Self {
         let shared = Arc::new(Shared {
             queue: Mutex::new(VecDeque::new()),
@@ -645,6 +646,8 @@ impl FrameServer {
             taken: AtomicUsize::new(0),
         });
         let repaint: Arc<Mutex<Option<Box<dyn Fn() + Send + Sync>>>> = Arc::new(Mutex::new(None));
+        // exactly `workers` threads: a server of none keeps its queue (a backlog, for tests), where
+        // one worker would drain cheap jobs within a frame
         #[cfg(not(target_arch = "wasm32"))]
         for i in 0..workers {
             let sh = shared.clone();
