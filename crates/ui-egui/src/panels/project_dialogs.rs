@@ -6,6 +6,7 @@ use craft::behavior::{DisplayOrder, ItemSource};
 use craft::ui::buttons::Button;
 use craft::ui::contract::{Bind, CollectionEvent, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
 use craft::ui::dialog::{DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
+use craft::ui::display::{Divider, Text};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::list::{List, ListRow, RowEvent};
 use craft::ui::patterns::form_dialogs::{ActionEnabled, FormDialog, HostedListManager, ListManagerAction, ListManagerEntry};
@@ -83,9 +84,17 @@ impl StackDialog for MetadataDisplayDialog {
         let out = FormDialog::new(tl!("Metadata Display"), Bind::bound(&mut self.columns)).automation_key("projectDialog").collection_body(true).show(
             ui,
             |ui, _, columns| {
+                // Production's layout: a captioned search row over two headed columns split by a rule.
+                Row::new().show(ui, |ui, _| {
+                    Text::new(tl!("Show:")).show(ui);
+                    TextField::search(tl!("Show: Search fields"), Bind::bound(&mut self.filter))
+                        .placeholder(tl!("Search fields"))
+                        .automation_key("projectDialog.filter")
+                        .show(ui);
+                });
                 Row::new().show(ui, |ui, _| {
                     Stack::new().show(ui, |ui, _| {
-                        TextField::search(tl!("Search fields"), Bind::bound(&mut self.filter)).automation_key("projectDialog.filter").show(ui);
+                        Text::new(tl!("Project Metadata")).show(ui);
                         let filter = self.filter.to_ascii_lowercase();
                         let shown: Vec<&String> = self.all.iter().filter(|name| name.to_ascii_lowercase().contains(&filter)).collect();
                         let groups = vec![MetadataGroup::new(
@@ -110,7 +119,11 @@ impl StackDialog for MetadataDisplayDialog {
                             }
                         }
                     });
-                    Stack::new().show(ui, |ui, _| order_rows(ui, columns));
+                    Divider::vertical().show(ui);
+                    Stack::new().show(ui, |ui, _| {
+                        Text::new(tl!("Column order")).show(ui);
+                        order_rows(ui, columns);
+                    });
                 });
                 true
             },
