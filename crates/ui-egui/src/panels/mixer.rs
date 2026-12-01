@@ -15,8 +15,9 @@
 //! Strips feeding a 5.1 submix or Mix show the 5.1 panner instead of the pan knob: a puck in the
 //! listening square (`mixer.A1.pan51`, drag; double-click: front centre) with Center % and LFE
 //! controls (`mixer.A1.pan51.center`, `mixer.A1.pan51.lfe`). Meters show one bar per channel
-//! (six for 5.1 strips). The panel menu offers `mixer.showHideTracks` and
-//! `mixer.meterInputOnly`; the dialog has a `mixer.showHide.<A1|S1>` control per strip.
+//! (six for 5.1 strips). The gutter's menu (`mixer.menu`, under the effects disclosure) offers
+//! `mixer.showHideTracks` and `mixer.meterInputOnly`; the dialog has a `mixer.showHide.<A1|S1>`
+//! control per strip.
 
 use filmcraft_engine::mixer::strip_label;
 use filmcraft_project::mixer::{
@@ -43,6 +44,15 @@ pub(crate) const FADER_RANGE: std::ops::RangeInclusive<f64> = std::ops::RangeInc
 const FADER_MARKS: [f64; 10] = [15.0, 6.0, 0.0, -6.0, -12.0, -20.0, -30.0, -40.0, -60.0, -96.0];
 /// The marks drawn thin on the fader scale.
 const FADER_THIN_MARKS: [f64; 5] = [15.0, 0.0, -12.0, -30.0, -96.0];
+/// The meter bridge's scale: production's 0 to −54 dB beside the bars, every 6 dB where they are tall, else every 18.
+const METER_SCALE_STEPS: [f32; 2] = [6.0, 18.0];
+
+/// The meter bridge's dB scale.
+fn meter_scale() -> craft::audio::ui::meter::MeterScale {
+    use craft::audio::ui::meter::{MeterScale, ScaleSide};
+    MeterScale { range: -60.0..=0.0, steps: &METER_SCALE_STEPS, side: ScaleSide::End }
+}
+
 /// What a level at the fader's floor reads: the one floor label of the fader, its field and the send slots.
 const FLOOR_LABEL: &str = "−∞";
 
@@ -160,16 +170,14 @@ pub(crate) fn set_meter_input_only(app: &mut FilmcraftApp, params: &Value) -> Re
     Ok(json!({"meterInputOnly": on}))
 }
 
-/// The mixer panel's menu rows: label, chord and check come from the commands.
-pub(crate) fn panel_rows(_app: &FilmcraftApp) -> Vec<craft::ui::menu::PanelRow> {
-    vec![craft::ui::menu::PanelRow::Command("mixer.showHideTracks".into()), craft::ui::menu::PanelRow::Command("mixer.meterInputOnly".into())]
-}
-
 pub(crate) fn track_mixer(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     use craft::audio::ui::mixer::StripRow;
-    use craft::ui::contract::{Bind, Props as _, Scroll, Show as _, ShowContainer as _};
+    use craft::behavior::IconId;
+    use craft::ui::buttons::IconButton;
+    use craft::ui::contract::{Bind, Props as _, Scroll, Show as _, ShowContainer as _, Trigger};
     use craft::ui::controls::disclosure::Disclosure;
     use craft::ui::layout_components::{Row, Stack};
+    use craft::ui::menu::{Menu, MenuItem};
     use std::cell::RefCell;
 
     let project = app.session.project.clone();
@@ -189,13 +197,19 @@ pub(crate) fn track_mixer(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         })
         .show(ui, |ui, _| {
             Row::new().fill().show(ui, |ui, _| {
-                {
+                // The gutter: the effects disclosure over the mixer's own menu (Show/Hide Tracks, Meter Input(s) Only).
+                Stack::new().show(ui, |ui, _| {
                     let mut state = state.borrow_mut();
                     Disclosure::new(Bind::bound(&mut state.0.ui.mixer_fx_open))
                         .label("Show/Hide Effects and Sends")
                         .automation_key("mixer.showEffects")
                         .show(ui);
-                }
+                    let opener = IconButton::new(IconId::new("menu")).label("Audio Track Mixer menu").automation_key("mixer.menu").show(ui);
+                    Menu::new("Audio Track Mixer menu").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
+                        MenuItem::command("mixer.showHideTracks").automation_key("mixer.menu.showHide").show(ui);
+                        MenuItem::command("mixer.meterInputOnly").automation_key("mixer.menu.meterInputOnly").show(ui);
+                    });
+                });
                 Stack::new().fill().scroll(Scroll::both()).show(ui, |ui, _| {
                     StripRow::new("Track Mixer").show(ui, &ids, |ui, index| {
                         let mut state = state.borrow_mut();
@@ -477,7 +491,7 @@ fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: TrackI
                 }
             },
             |ui| {
-                MeterBridge::new("Meter", &levels).clip_light(-0.1).automation_key(format!("{key}.meter")).show(ui);
+                MeterBridge::new("Meter", &levels).scale(meter_scale()).clip_light(-0.1).automation_key(format!("{key}.meter")).show(ui);
             },
         ))
         .value(|ui, _| {
@@ -583,15 +597,16 @@ fn pan51_panner(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx, tr: &Tr
 }
 
 fn transport(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx) {
+    use craft::theme::variant::Tone;
     use craft::timeline::ui::transport::{TransportBar, TransportButton};
     use craft::ui::contract::Show as _;
     use craft::ui::display::Text;
     use craft::ui::runtime::env::{WordsOverride, with_env};
-    use craft::ui::style::TypeRole;
 
     let seq = cx.seq;
     let time = format_time(cx.now, seq.settings.frame_rate, seq.settings.drop_frame, TimeDisplay::Timecode, seq.settings.sample_rate as i64);
     let duration = format_time(seq.duration(), seq.settings.frame_rate, seq.settings.drop_frame, TimeDisplay::Timecode, seq.settings.sample_rate as i64);
+    let sample = time.chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect::<String>();
     let in_to_out = TransportButton::custom("playback.inToOut", craft::behavior::IconId::new("play_in_to_out"), "Play In to Out");
     let buttons =
         [TransportButton::GoToIn, TransportButton::GoToOut, TransportButton::PlayStop, in_to_out.clone(), TransportButton::Loop, TransportButton::Record];
@@ -612,15 +627,17 @@ fn transport(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx) {
             TransportBar::new("Mixer transport", &buttons)
                 .playing(app.playback.playing)
                 .looping(app.playback.looping)
-                .recording(app.session.voiceover.recording())
+                .recording(app.voiceover_shown_recording())
                 .editable(false)
                 .ids(&ids)
                 .automation_key("mixer.transport")
+                // The current time in the accent ink and the duration in the text's, both in the interface face, as
+                // production's footer wrote them; each sample keeps its readout still while the time runs.
                 .leading(|ui, _| {
-                    Text::new(time.clone()).role(TypeRole::Mono).show(ui);
+                    Text::new(time.clone()).tone(Tone::Accent).sample(sample.clone()).show(ui);
                 })
                 .trailing(|ui, _| {
-                    Text::new(duration.clone()).role(TypeRole::Mono).show(ui);
+                    Text::new(duration.clone()).sample(sample.clone()).show(ui);
                 })
                 .show(ui)
                 .pressed
