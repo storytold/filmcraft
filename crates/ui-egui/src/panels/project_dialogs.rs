@@ -52,6 +52,9 @@ fn order_rows(ui: &mut egui::Ui, columns: &mut [String]) {
     }
 }
 
+/// The rows the Metadata Display field list shows before it scrolls.
+const FIELD_ROWS: u16 = 12;
+
 struct MetadataDisplayDialog {
     all: Vec<String>,
     columns: Vec<String>,
@@ -107,7 +110,8 @@ impl StackDialog for MetadataDisplayDialog {
                                 })
                                 .collect(),
                         )];
-                        let mut table = MetadataTable::new(tl!("Project Metadata"), &groups).choose(Bind::bound(&mut *columns));
+                        // Production's field list shows twelve rows and scrolls the rest, so the dialog fits the window.
+                        let mut table = MetadataTable::new(tl!("Project Metadata"), &groups).choose(Bind::bound(&mut *columns)).max_rows(FIELD_ROWS);
                         for (at, name) in shown.iter().enumerate() {
                             table = table.field_key(FieldKey::Field(0, at), format!("projectDialog.field.{name}"));
                         }
