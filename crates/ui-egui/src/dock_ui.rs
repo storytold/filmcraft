@@ -586,7 +586,6 @@ impl DockPanels<PanelKind> for FilmPanels<'_> {
         let mut rows = vec![PanelRow::Command("window.workspace.restore".into())];
         match panel {
             PanelKind::Timeline => rows.extend(self.timeline_rows()),
-            PanelKind::AudioTrackMixer => rows.extend(panels::mixer::panel_rows(app)),
             PanelKind::History => rows.extend(panels::misc::history_panel_rows()),
             PanelKind::Source => rows.extend(panels::monitor::source_panel_rows(app)),
             PanelKind::LumetriColor => rows.extend(panels::lumetri::panel_rows(app)),
