@@ -683,8 +683,8 @@ fn review_script_mark_relink(app: &mut FilmcraftApp, ctx: &egui::Context, d: &mu
     let mut confirm = false;
     let mut cancel = false;
     crate::dialog_style::Window::new(&app.tokens, tl!("Review Script marks")).collapsible(false).resizable(false).show(ctx, |ui| {
-        ui.label(tl!("FilmCraft cannot confirm this is the same footage used by linked Script takes."));
-        ui.label(tl!("If it is the same footage, confirm the relink to preserve their marks. Otherwise cancel and replace the takes in Script."));
+        ui.label(tl!("FilmCraft cannot confirm this is the same footage used by linked Lined Script takes."));
+        ui.label(tl!("If it is the same footage, confirm the relink to preserve their marks. Otherwise cancel and replace the takes in Lined Script."));
         ui.label(path);
         crate::dialog_style::actions(ui, |ui| {
             let no = ui.add(crate::dialog_style::secondary(&app.tokens, tl!("Cancel relink")));

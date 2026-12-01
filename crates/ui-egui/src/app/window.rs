@@ -57,6 +57,9 @@ impl FilmcraftApp {
     }
 
     pub fn set_workspace(&mut self, name: &str) {
+        if self.ui.workspace != name {
+            self.ui.script.leave_practice();
+        }
         self.ui.workspace = name.to_string();
         self.ui.dock = dock::saved_docking(&self.workspaces, name);
         self.dock_focus = None;

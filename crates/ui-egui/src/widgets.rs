@@ -470,10 +470,14 @@ pub fn icon_toggle(ui: &mut Ui, rect: Rect, icon: Icon, on: bool, t: &Tokens, id
 
 /// Search field with a magnifier icon.
 pub fn search_field(ui: &mut Ui, text: &mut String, hint: &str, width: f32, t: &Tokens) -> Response {
-    let h = 22.0;
-    let (rect, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
-    ui.painter().rect_filled(rect, h / 2.0, t.field_bg);
-    ui.painter().rect_stroke(rect, h / 2.0, Stroke::new(1.0, t.field_border), StrokeKind::Inside);
+    search_field_sized(ui, text, hint, vec2(width, 22.0), egui::CornerRadius::same(11), t)
+}
+
+/// Draw a search field with the dimensions and corners of the toolbar group that holds it.
+pub(crate) fn search_field_sized(ui: &mut Ui, text: &mut String, hint: &str, size: egui::Vec2, corners: egui::CornerRadius, t: &Tokens) -> Response {
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    ui.painter().rect_filled(rect, corners, t.field_bg);
+    ui.painter().rect_stroke(rect, corners, Stroke::new(1.0, t.field_border), StrokeKind::Inside);
     icons::paint(ui.painter(), Rect::from_center_size(pos2(rect.min.x + 12.0, rect.center().y), vec2(12.0, 12.0)), Icon::Search, t.text_dim);
     let inner = Rect::from_min_max(pos2(rect.min.x + 22.0, rect.min.y + 2.0), pos2(rect.max.x - 8.0, rect.max.y - 2.0));
     // centred across the field: a text edit aligns its text to the top unless told otherwise
