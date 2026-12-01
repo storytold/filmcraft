@@ -477,24 +477,26 @@ pub fn select_all_command(app: &FilmcraftApp) -> (String, Value) {
 pub(crate) fn panel_rows(app: &FilmcraftApp, panel: Panel) -> Vec<PanelRow> {
     let command = |key: &str, id: &str| PanelRow::keyed(key.to_owned(), PanelRow::Command(id.into()));
     let with = |key: &str, id: &str, params: Value| PanelRow::keyed(key.to_owned(), PanelRow::Command(CommandRef::with_params(id, params)));
+    // Rows the panel names more fully than the commands' titles in the File menu, as production named them.
+    let named = |key: &str, label: &str, command: CommandRef| PanelRow::keyed(key.to_owned(), PanelRow::Labelled(label.to_string().into(), command));
     let prefs = &app.session.prefs.project_panel;
     let clear = crate::panels::project_views::clear_params(&app.session.state.project_selection, app.ui.project_panel.selected_bin);
     let mut rows = Vec::new();
     if panel == Panel::Main {
         rows.extend([
             command("closeProject", "file.closeProject"),
-            command("saveProject", "file.save"),
+            named("saveProject", tl!("Save Project"), CommandRef::new("file.save")),
             command("revealProject", "projectPanel.revealProject"),
             PanelRow::Separator,
         ]);
     }
     let parent = (shown_bin_of(app, panel) != app.session.project.root.id).then_some(shown_bin_of(app, panel).0);
     rows.extend([
-        with("newBin", "file.newBin", json!({"parent": parent})),
-        command("newBinFromSelection", "file.newBinFromSelection"),
-        command("newSearchBin", "file.newSearchBin"),
+        named("newBin", tl!("New Bin"), CommandRef::with_params("file.newBin", json!({"parent": parent}))),
+        named("newBinFromSelection", tl!("New Bin From Selection"), CommandRef::new("file.newBinFromSelection")),
+        named("newSearchBin", tl!("New Search Bin"), CommandRef::new("file.newSearchBin")),
         command("rename", "projectPanel.rename"),
-        with("delete", "project.delete", clear.unwrap_or_else(|| json!({"items": []}))),
+        named("delete", tl!("Delete"), CommandRef::with_params("project.delete", clear.unwrap_or_else(|| json!({"items": []})))),
         PanelRow::Separator,
         command("automateToSequence", "clip.automateToSequence"),
         command("find", "edit.find"),
@@ -504,15 +506,12 @@ pub(crate) fn panel_rows(app: &FilmcraftApp, panel: Panel) -> Vec<PanelRow> {
         command("view.Freeform", "projectPanel.viewFreeform"),
         PanelRow::Separator,
     ]);
-    for (key, on) in [
-        ("previewArea", prefs.preview_area),
-        ("thumbnails", prefs.thumbnails),
-        ("thumbnailsShowEffects", prefs.thumbnails_show_effects),
-        ("thumbnailControlsAllDevices", prefs.thumbnail_controls_all_devices),
-    ] {
+    // Hover Scrub stands among the thumbnail rows, before the pointing-device row, as production orders them.
+    for (key, on) in [("previewArea", prefs.preview_area), ("thumbnails", prefs.thumbnails), ("thumbnailsShowEffects", prefs.thumbnails_show_effects)] {
         rows.push(with(key, "project.view.set", json!({key: !on})));
     }
     rows.push(command("hoverScrub", "projectPanel.hoverScrub"));
+    rows.push(with("thumbnailControlsAllDevices", "project.view.set", json!({"thumbnailControlsAllDevices": !prefs.thumbnail_controls_all_devices})));
     rows.push(PanelRow::Separator);
     let fonts = FontSize::ALL.iter().map(|f| with(&format!("fontSize.{f:?}"), "project.view.set", json!({"fontSize": f}))).collect();
     rows.push(PanelRow::keyed("fontSize", PanelRow::Submenu(I18N.t(lang(), "Font Size").to_string().into(), fonts)));
@@ -555,6 +554,12 @@ pub(crate) fn command_states(app: &FilmcraftApp, states: &mut craft::ui::runtime
         states.set(CommandRef::with_params("project.view.set", json!({"fontSize": size})), state);
     }
     states.set(CommandRef::new("projectPanel.hoverScrub"), CommandState::new().enabled(true).checked(prefs.hover_scrub));
+    // A bin's menu clears the bin it was opened on, which `project.delete` takes by id without a selection.
+    if let Some(MenuTarget::Entry(ProjectKey::Bin(bin))) = app.ui.project_panel.menu.as_ref().map(|menu| &menu.target)
+        && app.session.project.root.find_bin(BinId(*bin)).is_some()
+    {
+        states.set(CommandRef::with_params("project.delete", json!({"items": [bin]})), CommandState::new().enabled(true));
+    }
 }
 
 /// What the Preview Area shows of the selected item.
@@ -627,6 +632,14 @@ fn columns_of(app: &FilmcraftApp) -> Vec<ColumnSpec> {
             // The bin's own name column key is `name`; its header keeps production's `<prefix>.list.header.Name`.
             if column_key(&c.name) == NAME { spec.automation_part("Name") } else { spec }
         })
+        .collect()
+}
+
+/// The columns Sort Icons offers, production's fixed list whatever columns the List view shows.
+fn icon_sort_columns() -> Vec<ColumnSpec> {
+    ["Name", "Label", "Media Type", "Frame Rate", "Media Start", "Media End", "Media Duration", "Video Info", "Audio Info", "Date Created"]
+        .into_iter()
+        .map(|name| ColumnSpec::new(column_key(name), I18N.t(lang(), name).to_string(), ColumnWidth::Fixed(0.0)))
         .collect()
 }
 
@@ -790,6 +803,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel) {
             .selection(Bind::bound(&mut selection))
             .thumbnails(&thumbnails, &source)
             .columns(columns_of(app))
+            .sort_columns(icon_sort_columns())
             .hover_scrub(prefs.hover_scrub)
             .footer_end_actions(end_actions)
             .footer_actions(other_actions)

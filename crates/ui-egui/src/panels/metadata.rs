@@ -7,9 +7,9 @@
 //! `metadata.label`, `metadata.section.<Clip|File>`.
 
 use craft::behavior::{EditEvent, EditPolicy};
-use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, Entry, LabelScheme, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::Elide;
-use craft::ui::form::Field;
+use craft::ui::form::{Field, FieldGroup};
 use craft::ui::patterns::panels::Inspector;
 use craft::ui::pickers::Select;
 use craft::ui::sections::Section;
@@ -70,41 +70,45 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             while end < fields.len() && fields[end].section == section {
                 end += 1;
             }
-            Section::fixed(crate::i18n::t(section)).automation_key(format!("metadata.section.{section}")).show(ui, |ui, _| {
-                for f in &fields[start..end] {
-                    let label = crate::i18n::t(&f.name).to_owned();
-                    let mut row = Field::new(label.clone());
-                    if !f.editable || f.name == "Label" {
-                        row = row.automation_key(field_id(&f.name)).value(f.value.clone());
-                    }
-                    row.show(ui, |ui, _| {
-                        if f.name == "Label" {
-                            let current = Label::from_name(&f.value).unwrap_or(Label::Violet);
-                            let entries: Vec<_> = Label::ALL
-                                .into_iter()
-                                .map(|l| Entry::new(l, labels::name(prefs, l, None)).swatch(labels::rgba(prefs, l, None)).key(l.name()))
-                                .collect();
-                            let out = Select::new(label.clone(), Bind::given(current), &entries).automation_key("metadata.label").show(ui);
-                            if let Some(&picked) = out.value()
-                                && picked != current
-                            {
-                                commit = Some((f.name.clone(), picked.name().to_owned()));
-                            }
-                        } else if f.editable {
-                            let bind = Bind::given(f.value.clone()).policy(EditPolicy::OnCommit);
-                            let out = TextField::new(label.clone(), bind).submits().automation_key(field_id(&f.name)).show(ui);
-                            for event in out.events.iter() {
-                                if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event
-                                    && *after != f.value
-                                {
-                                    commit = Some((f.name.clone(), after.clone()));
-                                }
-                            }
-                        } else {
-                            SelectableText::new(label.clone(), &f.value).elide(Elide::End).show(ui);
+            let heading = crate::i18n::t(section);
+            // Production's metadata reads as a form: one column of labels ending in colons, the values beside it.
+            Section::fixed(heading).automation_key(format!("metadata.section.{section}")).show(ui, |ui, _| {
+                FieldGroup::new(heading).labels(LabelScheme::Form).show(ui, |ui, _| {
+                    for f in &fields[start..end] {
+                        let label = crate::i18n::t(&f.name).to_owned();
+                        let mut row = Field::new(label.clone());
+                        if !f.editable || f.name == "Label" {
+                            row = row.automation_key(field_id(&f.name)).value(f.value.clone());
                         }
-                    });
-                }
+                        row.show(ui, |ui, _| {
+                            if f.name == "Label" {
+                                let current = Label::from_name(&f.value).unwrap_or(Label::Violet);
+                                let entries: Vec<_> = Label::ALL
+                                    .into_iter()
+                                    .map(|l| Entry::new(l, labels::name(prefs, l, None)).swatch(labels::rgba(prefs, l, None)).key(l.name()))
+                                    .collect();
+                                let out = Select::new(label.clone(), Bind::given(current), &entries).automation_key("metadata.label").show(ui);
+                                if let Some(&picked) = out.value()
+                                    && picked != current
+                                {
+                                    commit = Some((f.name.clone(), picked.name().to_owned()));
+                                }
+                            } else if f.editable {
+                                let bind = Bind::given(f.value.clone()).policy(EditPolicy::OnCommit);
+                                let out = TextField::new(label.clone(), bind).submits().automation_key(field_id(&f.name)).show(ui);
+                                for event in out.events.iter() {
+                                    if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event
+                                        && *after != f.value
+                                    {
+                                        commit = Some((f.name.clone(), after.clone()));
+                                    }
+                                }
+                            } else {
+                                SelectableText::new(label.clone(), &f.value).elide(Elide::End).show(ui);
+                            }
+                        });
+                    }
+                });
             });
             start = end;
         }
