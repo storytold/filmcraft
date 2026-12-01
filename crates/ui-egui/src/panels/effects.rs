@@ -327,11 +327,24 @@ fn list(app: &mut FilmcraftApp, ui: &mut egui::Ui, filter: &str) {
                     item = item.ink(RowInk::Muted);
                 }
             }
+            if let RowKind::Action(cmd) = &row.kind {
+                let glyph = if cmd == "presets.import" { "import" } else { "refresh" };
+                item = item.icon(IconSpec::svg(IconId::new(glyph)));
+            }
             if matches!(row.kind, RowKind::Effect(_)) {
                 item = item.icon(if row.transition { IconSpec::initial("/") } else { IconSpec::svg(IconId::new("fx")) });
             }
+            // Each capability is a small filled tag in the muted ink: `32` for 32-bit colour, the bolt for GPU
+            // acceleration.
             for (badge, name) in &row.badges {
-                item = item.trailing_named(*badge, crate::i18n::t(name).to_string());
+                let name = crate::i18n::t(name).to_string();
+                let tag = craft::ui::display::Badge::new(*badge)
+                    .shape(craft::ui::display::BadgeShape::Tag)
+                    .variant(craft::ui::style::Variant::look(craft::theme::variant::Emphasis::Filled, Tone::Neutral))
+                    .muted()
+                    .tooltip(name.clone())
+                    .description(name);
+                item = item.trailing_field(tag, |_| {});
             }
             if let Some(tip) = &row.tip {
                 item = item.tooltip(crate::i18n::t(tip).to_string());

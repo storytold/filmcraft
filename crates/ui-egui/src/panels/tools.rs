@@ -41,8 +41,5 @@ pub fn tool_slots() -> Vec<ToolSlot<Tool>> {
 /// current tool is a solid accent square with a light glyph, as production drew it.
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let rail = &app.ui.tool_rail;
-    ToolRail::new(tl!("Tools"), &rail.slots, &app.ui.tool, &rail.last_used)
-        .automation_key("tools")
-        .active_look(ActiveLook::Solid)
-        .show_rail(ui, |_, _| {});
+    ToolRail::new(tl!("Tools"), &rail.slots, &app.ui.tool, &rail.last_used).automation_key("tools").active_look(ActiveLook::Solid).show_rail(ui, |_, _| {});
 }

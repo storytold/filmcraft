@@ -93,10 +93,7 @@ fn parametric_eq_editor_from_effect_controls() {
     d.frames(2);
     let after = d.element("fxEditor.parametric_eq.node.mid").expect("node");
     let target = before[1] + before[3] / 2.0 + 30.0;
-    assert!(
-        (after[1] + after[3] / 2.0 - target).abs() <= after[3] / 2.0,
-        "the node ends under the pointer: {after:?}, pointer at y {target}"
-    );
+    assert!((after[1] + after[3] / 2.0 - target).abs() <= after[3] / 2.0, "the node ends under the pointer: {after:?}, pointer at y {target}");
     d.snapshot("fx-editor-parametric-eq");
     d.click("fxEditor.parametric_eq.close");
     assert!(d.ids("fxEditor.parametric_eq.").is_empty(), "window closed");

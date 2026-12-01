@@ -168,7 +168,8 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
         }
         (ParamKind::Path, _) => {
             if let ParamTarget::Effect { clip, idx, mask } = target {
-                crate::panels::masks::path_value(app, ui, *clip, *idx, *mask);
+                // The track buttons and the tracking-method button stand in one line.
+                Row::new().show(ui, |ui, _| crate::panels::masks::path_value(app, ui, *clip, *idx, *mask));
             }
         }
         (ParamKind::Text, ParamValue::Text(current))
