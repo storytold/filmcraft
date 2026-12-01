@@ -51,12 +51,15 @@ pub mod relink;
 pub mod remix;
 pub mod scene_detect;
 pub mod scopes;
+pub mod script_commands;
 pub mod sequence_extras;
 pub mod sequence_tools;
 pub mod settings;
 pub mod shortcut_presets;
 pub mod shortcuts;
+pub mod slip;
 pub mod source_monitor;
+pub mod still_migration;
 pub mod sync;
 pub mod transcript;
 pub mod trim;
@@ -400,6 +403,9 @@ pub struct EditorState {
     /// off: a sequence edits in as its clips instead of one nested clip.
     #[serde(default)]
     pub sequences_as_clips: bool,
+    /// Lined Script tab identities, independent of document edits.
+    #[serde(default)]
+    pub script_tabs: filmcraft_project::ScriptTabsView,
     /// Open sequences (timeline tabs), in tab order.
     pub open_sequences: Vec<ItemId>,
     /// How each sequence is shown in the Timeline panel (zoom, scroll, track heights): every
@@ -509,6 +515,8 @@ pub enum Event {
     },
     OpenSequence(ItemId),
     OpenSource(ItemId),
+    /// Show the source monitor while retaining the panel that requested the cue.
+    CueSource(ItemId),
     /// Show this item in the Project panel (Reveal in Project).
     RevealInProject(ItemId),
 }
@@ -781,24 +789,8 @@ impl Session {
         if self.persistence.is_none() {
             return;
         }
-        let dirty = self.is_dirty();
-        let cur = autosave::Sent {
-            revision: self.revision,
-            saved_revision: self.saved_revision,
-            path: self.path.clone(),
-            view_epoch: self.view_epoch,
-            saved_view_epoch: self.saved_view_epoch,
-        };
-        if self.persistence.as_ref().is_some_and(|p| p.last_sent.as_ref() == Some(&cur)) {
-            return;
-        }
-        // the view reaches the journal whenever it is newer than what the project file holds
-        // (a clean project's zoom or scroll is unsaved state too), and the journal clears again
-        // once a save catches up -- no matter what order the two arrive in
-        let view = (dirty || self.view_epoch != self.saved_view_epoch).then(|| self.project_view());
-        let Some(p) = self.persistence.as_mut() else { return };
-        if let Some(view) = view {
-            p.send_dirty(self.project.clone(), view, self.revision, self.view_epoch, dirty, self.path.clone());
+        if dirty {
+            p.send_dirty(self.project.clone(), self.media.clone(), self.revision, self.path.clone());
         } else {
             p.send_clean();
         }
@@ -1027,6 +1019,7 @@ impl Session {
     pub fn project_view(&self) -> filmcraft_project::ProjectView {
         let is_seq = |id: &ItemId| self.project.sequence(*id).is_some();
         filmcraft_project::ProjectView {
+            script_tabs: self.state.script_tabs.clone().checked(&self.project),
             open_sequences: self.state.open_sequences.iter().copied().filter(is_seq).collect(),
             active_sequence: self.state.active_sequence.filter(is_seq),
             sequences: self.state.timeline_views.iter().filter(|(id, _)| is_seq(id)).map(|(id, v)| (*id, *v)).collect(),
@@ -1042,7 +1035,10 @@ impl Session {
     /// view without any open sequence leaves the project on its first sequence: a project saved
     /// by a session that never showed one (a script, the CLI) should not open on an empty Timeline.
     pub fn restore_project_view(&mut self, view: filmcraft_project::ProjectView) {
-        self.state.timeline_ui = view.timeline_ui.checked();
+        self.state.script_tabs = view.script_tabs.checked(&self.project);
+        if !self.prefs.timeline.restore_open_sequences {
+            return;
+        }
         let mut open: Vec<ItemId> = Vec::new();
         for id in view.open_sequences {
             if self.project.sequence(id).is_some() && !open.contains(&id) {
@@ -1477,7 +1473,7 @@ pub fn media_duration(p: &Project, _pool: &MediaPool, id: ItemId) -> Option<Tick
                 id = *parent;
                 continue;
             }
-            filmcraft_project::ItemKind::AdjustmentLayer { .. } | filmcraft_project::ItemKind::Graphic { .. } => None,
+            filmcraft_project::ItemKind::AdjustmentLayer { .. } | filmcraft_project::ItemKind::Graphic { .. } | filmcraft_project::ItemKind::Script(_) => None,
         };
     }
     None
@@ -1595,7 +1591,11 @@ mod settings_tests;
 #[cfg(test)]
 mod shortcuts_tests;
 #[cfg(test)]
+mod slip_tests;
+#[cfg(test)]
 mod split_edit_ripple_trim_tests;
+#[cfg(test)]
+mod still_migration_tests;
 #[cfg(test)]
 mod stored_paths_tests;
 #[cfg(test)]
