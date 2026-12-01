@@ -2,8 +2,9 @@
 
 use craft::behavior::{ColumnKey, ColumnWidth, keyed};
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, CollectionEvent, ColumnSpec, Props as _, Show as _, ShowCollection as _, ToggleColumn};
+use craft::ui::contract::{Bind, CollectionEvent, ColumnSpec, Props as _, Show as _, ShowCollection as _, ShowContainer as _, ToggleColumn};
 use craft::ui::display::{Shade, Text};
+use craft::ui::layout_components::Row;
 use craft::ui::list::{ListRow, ToggleCell, ToggleState};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::UnitKind;
@@ -327,21 +328,23 @@ fn frames_row(key: &str, label: &str, fps: f64) -> Param {
 
 fn contains_row() -> Param {
     Param::custom("contains", tl!("Contains:"), |ui, fields, cx| {
-        ui.horizontal(|ui| {
-            for (key, label) in [("video", tl!("Video")), ("audio", tl!("Audio"))] {
-                let value = fields.bool(key).unwrap_or(true);
-                let mut check = Checkbox::new(Bind::given(value)).label(label).id_salt(key);
-                if let Some(key) = cx.part_key(key) {
-                    check = check.automation_key(key);
+        // A check box shows its own text beside its caption only in a row (a field's lone control takes none).
+        Row::new()
+            .show(ui, |ui, _| {
+                for (key, label) in [("video", tl!("Video")), ("audio", tl!("Audio"))] {
+                    let value = fields.bool(key).unwrap_or(true);
+                    let mut check = Checkbox::new(Bind::given(value)).label(label).id_salt(key);
+                    if let Some(key) = cx.part_key(key) {
+                        check = check.automation_key(key);
+                    }
+                    let out = check.show(ui);
+                    cx.gesture(&out.events);
+                    if let Some(on) = out.value() {
+                        fields.set(key, *on);
+                    }
                 }
-                let out = check.show(ui);
-                cx.gesture(&out.events);
-                if let Some(on) = out.value() {
-                    fields.set(key, *on);
-                }
-            }
-        })
-        .response
+            })
+            .output
     })
     .companions(["video", "audio"])
 }
