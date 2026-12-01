@@ -1215,7 +1215,8 @@ impl<'a, 'i> Reader<'a, 'i, '_> {
 
     /// Opacity's percent (ParameterID 1) and blend mode number (ParameterID 3), when static. The
     /// parameters' names are in the user's language and are not matched. An animated one is
-    /// reported and left at FilmCraft's default: no user-owned project seen animates it.
+    /// reported and left at FilmCraft's default: no user-owned project seen animates it. A
+    /// parameter flagged time-varying that stores no keyframes has one value and is read as static.
     fn opacity_params(&mut self, c: Node<'a, 'i>, label: &str, parts: &mut Components) -> Result<()> {
         for ptr in c.descendants().filter(|n| n.has_tag_name("Param")) {
             let Some(p) = referred(Some(ptr), &self.objects.ids, "ObjectRef") else { continue };
@@ -1225,7 +1226,8 @@ impl<'a, 'i> Reader<'a, 'i, '_> {
                 Some("3") => "blend mode",
                 _ => continue,
             };
-            if child_text(p, "IsTimeVarying").is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1") {
+            let keyed = child_text(p, "Keyframes").is_some_and(|k| k.split(';').any(|entry| !entry.trim().is_empty()));
+            if keyed && child_text(p, "IsTimeVarying").is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1") {
                 warning(self.report, format!("{label}: animated {control} is not imported"));
                 continue;
             }

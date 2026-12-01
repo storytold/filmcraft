@@ -224,6 +224,16 @@ fn a_clip_keeps_its_opacity_and_mapped_blend_mode() {
 }
 
 #[test]
+fn an_opacity_flagged_time_varying_without_keyframes_is_read_as_static() {
+    for extra in ["<IsTimeVarying>true</IsTimeVarying>", "<IsTimeVarying>true</IsTimeVarying><Keyframes></Keyframes>"] {
+        let (p, _, report) = import(opacity("62", "10", extra).as_bytes(), &ImportOptions::default(), None).unwrap();
+        let clip = &p.project.sequence(p.sequences[0]).unwrap().video_tracks[0].items[0];
+        assert_eq!(clip.effect("opacity").unwrap().param("opacity").unwrap().value, ParamValue::Float(62.0), "{extra}");
+        assert!(!report.mentions("animated"), "{extra}: {report:?}");
+    }
+}
+
+#[test]
 fn an_unmapped_blend_number_and_animated_or_out_of_range_opacity_are_reported_not_guessed() {
     let default = |xml: String, said: &str| {
         let (p, _, report) = import(xml.as_bytes(), &ImportOptions::default(), None).unwrap();
@@ -237,7 +247,8 @@ fn an_unmapped_blend_number_and_animated_or_out_of_range_opacity_are_reported_no
     let (percent, blend) = default(opacity("62", "19", ""), "blend mode number 19 is not mapped");
     assert_eq!(percent, Some(ParamValue::Float(62.0)));
     assert!(blend.is_none() || blend == normal);
-    let (percent, _) = default(opacity("62", "0", "<IsTimeVarying>true</IsTimeVarying>"), "animated Opacity is not imported");
+    let keyed = "<IsTimeVarying>true</IsTimeVarying><Keyframes>0,62;254016000000,10;</Keyframes>";
+    let (percent, _) = default(opacity("62", "0", keyed), "animated Opacity is not imported");
     assert!(percent.is_none() || percent == full);
     for bad in ["250", "-1", "NaN", "half"] {
         let (percent, _) = default(opacity(bad, "0", ""), "Opacity");

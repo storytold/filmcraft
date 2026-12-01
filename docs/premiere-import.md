@@ -187,7 +187,8 @@ numbering its modes from 0 and leaving one number unused between its groups puts
 observed, and the last mode at the parameter's stored upper bound, 31. Any other number is
 reported and the clip keeps normal blending; its opacity still applies. An animated opacity or
 blend mode is reported and not imported (none was seen in a user-owned project), as is an opacity
-outside 0 to 100. This rests on 25 Opacity components in two projects from one contributor.
+outside 0 to 100. A parameter counts as animated when it is flagged time-varying and stores
+keyframes; one flagged time-varying with no keyframes has a single value and imports as static. This rests on 25 Opacity components in two projects from one contributor.
 
 Text graphics match the text component's `MatchName` and Source Text ParameterID 1, then decode
 the static base64 `StartKeyframeValue`: as a little-endian u64 byte count followed by UTF-16LE JSON
