@@ -48,7 +48,7 @@ const HISTORY_COMMAND_PREFIXES: &[(&str, IconId)] = &[
     ("trim.", IconId::new("rolling_edit")),
     ("file.import", IconId::new("import")),
     ("mediaBrowser.import", IconId::new("import")),
-    ("markers.", IconId::new("bookmark")),
+    ("markers.", IconId::new("marker")),
     ("effects.", IconId::new("fx")),
     ("lumetri.", IconId::new("fx")),
     ("masks.", IconId::new("pen_tool")),

@@ -852,6 +852,17 @@ impl LayoutExt for Layout {
             .into_iter()
             .find(|candidate| docked.contains(candidate))
             .or_else(|| docked.panels().first().map(|first| **first));
+        // The panel takes the tab right after its anchor, as production's dock opened it (Timecode beside Source),
+        // not the group's last; the dock refuses a `before` outside the anchor's group, and then it is appended.
+        let after = anchor.and_then(|anchor| {
+            let panels = docked.panels();
+            panels.iter().position(|listed| **listed == anchor).and_then(|at| panels.get(at + 1)).map(|next| **next)
+        });
+        if let (Some(anchor), Some(next)) = (anchor, after)
+            && self.apply(Action::open_at(panel, anchor, craft::behavior::dock::DockPlacement::tab(Some(next)))).is_ok()
+        {
+            return;
+        }
         let _ = self.apply(Action::open(panel, anchor));
     }
 }
