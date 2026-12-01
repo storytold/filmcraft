@@ -19,13 +19,13 @@ use craft::ui::controls::disclosure::DropdownArrow;
 use craft::ui::dialog::{DialogTitleAlign, PromptLook};
 use craft::ui::fonts::{EmbeddedFace, Family, FontRef, I18nScripts, SEMIBOLD, UiFonts};
 use craft::ui::list::{ChosenOption, CommandHighlight};
-use craft::ui::menu::ContextMenuShortcuts;
+use craft::ui::menu::{ContextMenuShortcuts, ValueMark};
 use craft::ui::patterns::form_dialogs::FormLook;
 use craft::ui::patterns::panels::InspectorEmptyLook;
 use craft::ui::runtime::env::{RootEnv, SystemState};
 use craft::ui::sections::{DialogButtonLook, SectionHeaderLook};
 use craft::ui::style::{InlineHover, ModalBackdrop};
-use craft::ui::tabs::DocumentTabLook;
+use craft::ui::tabs::{DialogTabLook, DocumentTabLook};
 use craft::ui::text::{NumberLook, NumberPrecision};
 use filmcraft_engine::settings::{AppearancePrefs, DEFAULT_HIGHLIGHT};
 use serde::Deserialize as _;
@@ -106,6 +106,8 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     // Production's pages and canvases stand on a plain surface, with no pattern over the surround.
     env.canvas_pattern = false;
     env.values.set(DocumentTabLook::Underline);
+    // A dialog's categories are filled tabs, apart from the underlined tabs of the panels.
+    env.values.set(DialogTabLook::Filled);
     env.values.set(NumberPrecision::Stepped);
     env.values.set(MarkerNames::Tooltip);
     // Mute lights green, Solo yellow and Record red, as production's track headers, mixer strips and transport did, and
@@ -141,6 +143,8 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(FormControls::Fill);
     // Production's right-click menus show no shortcut column; its menu bar's menus do (q769).
     env.values.set(ContextMenuShortcuts::Hidden);
+    // A value menu marks its current value with the chosen option's fill and no glyph, as production's did.
+    env.values.set(ValueMark::Fill);
     // Production's section headers were one wide button a control high: the whole row took the hover fill.
     env.values.set(SectionHeaderLook::Row);
     // Production's prompts were message boxes apart from its form dialogs: the title at the start, roomier, wider.

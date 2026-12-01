@@ -34,11 +34,7 @@ pub(crate) fn ask(app: &mut FilmcraftApp, ctx: &egui::Context, command: &str, pa
     let prompt = StandardPrompt::custom(tl!("This clip does not match the sequence settings."))
         .title(tl!("Clip Mismatch Warning"))
         // The clip's and the sequence's settings are one paragraph of two lines, as production's.
-        .paragraph(format!(
-            "{}\n{}",
-            tlf!("Clip: {settings}", settings = describe(&clip)),
-            tlf!("Sequence: {settings}", settings = describe(&seq.settings))
-        ))
+        .paragraph(format!("{}\n{}", tlf!("Clip: {settings}", settings = describe(&clip)), tlf!("Sequence: {settings}", settings = describe(&seq.settings))))
         .paragraph(tl!("Change the sequence to match the clip's settings?"))
         .button(PromptChoice::Proceed, tl!("Change Sequence Settings"))
         .button(PromptChoice::Alternate, tl!("Keep Existing Settings"))
