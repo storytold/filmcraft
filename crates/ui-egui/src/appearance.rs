@@ -112,6 +112,8 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(MarkerNames::Tooltip);
     // Production's monitors (Reference, Trim, Slip) stood their frames on the panel surface, with no black bars.
     env.values.set(Letterbox::Surface);
+    // Each scope's plot fills its cell, its name over the plot.
+    env.values.set(craft::imaging::ui::ScopeCells::Plot);
     // Mute lights green, Solo yellow and Record red, as production's track headers, mixer strips and transport did, and
     // the track headers letter Mute and Solo (M, S).
     env.values.set(SwitchTones::Status);
