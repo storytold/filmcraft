@@ -118,6 +118,8 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(craft::ui::canvas::RulerNumbers::Upright);
     // The timeline's and the monitors' zoom bars had a round grip at each end of the thumb.
     env.values.set(craft::ui::style::ZoomEnds::Grips);
+    // Production's transform box had small handles and a ringed reference point.
+    env.values.set(craft::draw::ui::transform::BoxHandles::Fine);
     // Mute lights green, Solo yellow and Record red, as production's track headers, mixer strips and transport did, and
     // the track headers letter Mute and Solo (M, S).
     env.values.set(SwitchTones::Status);

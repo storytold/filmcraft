@@ -81,6 +81,13 @@ fn doc_point(v: Vec2) -> Point {
 }
 
 /// The rect of a clip `size` pixels large, before Motion places it.
+/// The sequence frame the monitor's canvas shows, in document units: past it the monitor draws nothing, so the boxes'
+/// handles stay inside it, as production's did. Outside a canvas, the whole plane.
+fn shown_frame(ui: &egui::Ui) -> DocRect {
+    let size = craft::ui::canvas::canvas_space(&craft::ui::runtime::env::Env::of(ui).view()).and_then(|space| space.document());
+    size.map_or(DocRect::new(f64::MIN, f64::MIN, f64::MAX, f64::MAX), |size| DocRect::from_origin_size((0.0, 0.0), size))
+}
+
 fn clip_rect(size: (u32, u32)) -> DocRect {
     DocRect::new(0.0, 0.0, f64::from(size.0), f64::from(size.1))
 }
@@ -191,6 +198,7 @@ fn motion_box(app: &mut FilmcraftApp, ui: &mut egui::Ui, room: egui::Rect, sel: 
         .rules(rules)
         .reference_point(true)
         .handle_placement(HandlePlacement::InView)
+        .handle_bounds(shown_frame(ui))
         .press_data(pl)
         .show_at(ui, room);
     // every pass of a drag maps the box's travel from the press onto the values at the press
@@ -351,6 +359,7 @@ fn pin_box(app: &mut FilmcraftApp, ui: &mut egui::Ui, room: egui::Rect, sel: Tar
         .reference_point(false)
         .rotate_zone(RotateZone::Band)
         .handle_placement(HandlePlacement::InView)
+        .handle_bounds(shown_frame(ui))
         .press_data(pins)
         .show_at(ui, room);
     let start = out.press_state.unwrap_or(state);
