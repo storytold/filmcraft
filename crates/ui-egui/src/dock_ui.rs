@@ -53,6 +53,8 @@ const PANEL_COMMANDS: [&str; 9] = [
 #[derive(Clone, Debug, Default, PartialEq, craft::ui::contract::PlainData)]
 pub(crate) struct FilmSpecs {
     timeline_title: Option<String>,
+    /// The code of the language the titles are in: the dock reads the specs again when it changes.
+    language: String,
 }
 
 impl PanelSpecs<PanelKind> for FilmSpecs {
@@ -316,6 +318,10 @@ impl FilmcraftApp {
         let timeline_title = open.is_empty().then(|| crate::sequence_tabs::label(&open, active));
         if self.dock_specs.timeline_title != timeline_title {
             self.dock_specs.edit(|specs| specs.timeline_title = timeline_title);
+        }
+        let language = crate::i18n::code(crate::i18n::lang());
+        if self.dock_specs.language != language {
+            self.dock_specs.edit(|specs| specs.language = language.to_owned());
         }
         // A bin panel whose bin is gone closes.
 
