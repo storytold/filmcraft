@@ -8,6 +8,7 @@
 //! mode), `reference.scopes.view.<kind>`. State: `ui.panels.reference`.
 
 use craft::behavior::IconId;
+use craft::theme::Variant;
 use craft::theme::variant::Tone;
 use craft::timeline::ui::FramePreview;
 use craft::ui::bars::{Bar, BarKind};
@@ -83,8 +84,9 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                         .show(ui)
                         .clicked();
                     step = if back { -1 } else { i64::from(forward) };
-                    matched = Button::new(tl!("Match Playhead")).automation_key("reference.matchPlayhead").show(ui).clicked();
-                    ToggleButton::new(tl!("Gang to Program"), Bind::bound(&mut ganged)).automation_key("reference.gang").show(ui);
+                    // production's bar buttons are flat until hovered; Gang shows on as the app's toggles do
+                    matched = Button::new(tl!("Match Playhead")).variant(Variant::GHOST).automation_key("reference.matchPlayhead").show(ui).clicked();
+                    ToggleButton::new(tl!("Gang to Program"), Bind::bound(&mut ganged)).variant(Variant::GHOST).automation_key("reference.gang").show(ui);
                 });
         })
         .show_at(ui, rect, |ui, _| match st.display {

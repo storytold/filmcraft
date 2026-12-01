@@ -517,11 +517,14 @@ fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u
                     }
                 });
             } else if let Some(bpp) = s.adaptive_bitrate {
+                // the adaptive rate and its Set button share the row, as production's
                 Field::new(tl!("Target Bitrate")).show(ui, |ui, _| {
-                    Text::new(tlf!("Adaptive ({bpp} bits per pixel)", bpp)).show(ui);
-                    if clicked(&Button::new(tl!("Set")).automation_key("export.video.fixedBitrate").show(ui)) {
-                        s.adaptive_bitrate = None;
-                    }
+                    Row::new().show(ui, |ui, _| {
+                        Text::new(tlf!("Adaptive ({bpp} bits per pixel)", bpp)).show(ui);
+                        if clicked(&Button::new(tl!("Set")).automation_key("export.video.fixedBitrate").show(ui)) {
+                            s.adaptive_bitrate = None;
+                        }
+                    });
                 });
             } else {
                 Field::new(tl!("Target Bitrate")).show(ui, |ui, _| {

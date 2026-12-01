@@ -88,6 +88,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let info = filmcraft_engine::trim::monitor_info(&app.session);
     let Some(seq) = app.session.active_sequence() else { return };
     let (rate, df) = (seq.settings.frame_rate, seq.settings.drop_frame);
+    // A gap's side is a black box of the sequence's frame, as production draws it.
+    let frame = egui::vec2(seq.settings.width.max(1) as f32, seq.settings.height.max(1) as f32);
     let tc = |side: &Value| side["time"].as_i64().map(|x| format_time(Tick(x), rate, df, TimeDisplay::Timecode, 48000)).unwrap_or_else(|| "--:--:--:--".into());
     let counters = (
         tc(&info["outgoing"]).into(),
@@ -100,7 +102,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         let header = if outgoing { tlf!("Out: {name}", name) } else { tlf!("In: {name}", name) };
         let mut pic = TrimPicture::new(None, header);
         if side.is_null() {
-            pic = pic.placeholder(tl!("(gap)"));
+            pic = pic.placeholder(tl!("(gap)")).blank(frame);
         } else if !side["video"].as_bool().unwrap_or(false) {
             pic = pic.placeholder(format!("♪  {}", side["name"].as_str().unwrap_or("")));
         }

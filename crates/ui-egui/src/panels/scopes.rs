@@ -28,7 +28,7 @@ use craft::ui::bars::{Bar, BarKind};
 use craft::ui::buttons::IconButton;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Entry, Gap, Props as _, Show as _, ShowContainer as _, Trigger};
-use craft::ui::display::Text;
+use craft::ui::display::{Divider, Text};
 use craft::ui::layout_components::Stack;
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::pickers::Select;
@@ -201,6 +201,8 @@ pub fn settings_menu(st: &ScopesState, ui: &mut egui::Ui) -> Option<String> {
             menu_row(ui, &mut picked, format!("scopes.menu.preset.{i}"), crate::i18n::t(p.0), st.preset == p.0);
         }
     });
+    // production's groups: presets, the scopes, their types, the signal
+    Divider::horizontal().show(ui);
     for k in ScopeKind::ALL {
         let label = match k {
             ScopeKind::Parade => tlf!("Parade ({kind})", kind = crate::i18n::t(st.parade_type.label())),
@@ -209,6 +211,7 @@ pub fn settings_menu(st: &ScopesState, ui: &mut egui::Ui) -> Option<String> {
         };
         menu_row(ui, &mut picked, format!("scopes.menu.{}", k.name()), &label, st.shown.contains(&k));
     }
+    Divider::horizontal().show(ui);
     Menu::submenu_row_keyed(ui, tl!("Parade Type"), "scopes.menu.paradeTypes", true, None, |ui, _| {
         for p in ParadeType::ALL {
             menu_row(ui, &mut picked, format!("scopes.menu.paradeType.{}", serde_name(&p)), crate::i18n::t(p.label()), st.parade_type == p);
@@ -224,6 +227,7 @@ pub fn settings_menu(st: &ScopesState, ui: &mut egui::Ui) -> Option<String> {
             menu_row(ui, &mut picked, format!("scopes.menu.targets.{}", serde_name(&v)), crate::i18n::t(v.label()), st.targets == v);
         }
     });
+    Divider::horizontal().show(ui);
     Menu::submenu_row_keyed(ui, tl!("Colour Space"), "scopes.menu.colorSpaces", true, None, |ui, _| {
         for c in ColorSpace::ALL {
             menu_row(ui, &mut picked, format!("scopes.menu.colorSpace.{}", serde_name(&c)), crate::i18n::t(c.label()), st.color_space == c);
@@ -308,11 +312,13 @@ struct Levels {
     columns: usize,
     levels: usize,
     channels: usize,
+    /// The channels overlay across the whole plot (an RGB waveform's traces in their colours).
+    overlaid: bool,
 }
 
 impl Levels {
-    /// The traces of `w`: each its own channel (`separate`, the parade's panels) or added into one
-    /// (the waveform, whose traces overlay).
+    /// The traces of `w`: each its own channel (`separate`, the parade's panels and the RGB
+    /// waveform's coloured traces) or added into one (a luma or YC waveform).
     fn of(w: &sc::Waveform, separate: bool) -> Option<Levels> {
         let first = w.traces.first()?;
         let (columns, levels) = (first.cols, first.rows);
@@ -327,11 +333,12 @@ impl Levels {
             }
             sum
         };
-        Some(Levels { counts, columns, levels, channels: if separate { w.traces.len() } else { 1 } })
+        Some(Levels { counts, columns, levels, channels: if separate { w.traces.len() } else { 1 }, overlaid: false })
     }
 
     fn frame(&self, revision: u64) -> LevelFrame<'_> {
-        LevelFrame::new(&self.counts, self.columns, self.levels, self.channels, revision)
+        let frame = LevelFrame::new(&self.counts, self.columns, self.levels, self.channels, revision);
+        if self.overlaid { frame.overlaid() } else { frame }
     }
 }
 
@@ -354,7 +361,11 @@ fn scope_counts(sf: &ScopeFrame, st: &ScopesState, shown: &[ScopeKind]) -> Scope
     let mut out = ScopeCounts::default();
     for k in shown {
         match k {
-            ScopeKind::Waveform => out.waveform = Levels::of(&sc::waveform(&levels, st.waveform_type, &p), false),
+            // production draws the RGB waveform's R, G and B traces over each other in their colours
+            ScopeKind::Waveform => {
+                let rgb = st.waveform_type == WaveformType::Rgb;
+                out.waveform = Levels::of(&sc::waveform(&levels, st.waveform_type, &p), rgb).map(|l| Levels { overlaid: rgb, ..l });
+            }
             ScopeKind::Parade => out.parade = Levels::of(&sc::parade(&levels, st.parade_type, &p), true),
             ScopeKind::Histogram => out.histogram = Some(sc::histogram(&levels, &p)),
             ScopeKind::VectorscopeYuv => out.yuv = Some(polar_counts(&sc::vectorscope_yuv(&sf.signal, &p), red)),
@@ -424,17 +435,15 @@ pub fn show_scopes(app: &FilmcraftApp, ui: &mut egui::Ui, view: ScopesView<'_>, 
     let codes = if st.scale == Scale::Float { LevelCodes::Float } else { LevelCodes::Bits8 };
     let range = Params { clamp: st.clamp, ..Params::default() }.range();
     let scale = if nits { LevelScale::nits(10_000.0) } else { LevelScale::percent(range, codes) };
-    // the colour-bar targets of both amplitudes, the chosen set strong
+    // the colour-bar targets of the chosen amplitude, one box per colour as production drew them
     let m = sf.map_or_else(|| st.color_space.resolve(false), |sf| sf.space).matrix();
     let red = sc::red_angle(m);
-    let targets: Vec<ScopeTarget> = [Targets::Percent75, Targets::Percent100]
-        .into_iter()
-        .flat_map(|set| {
-            sc::targets(m, set.amplitude()).map(|tg| {
-                let (hue, saturation) = polar(tg.cb, tg.cr, red);
-                ScopeTarget::new(hue, saturation, tg.name, st.targets == set)
-            })
+    let targets: Vec<ScopeTarget> = sc::targets(m, st.targets.amplitude())
+        .map(|tg| {
+            let (hue, saturation) = polar(tg.cb, tg.cr, red);
+            ScopeTarget::new(hue, saturation, tg.name, true)
         })
+        .into_iter()
         .collect();
     let channels: Vec<ScopeChannel<'_>> = counts
         .and_then(|(_, c)| c.histogram.as_ref())
@@ -452,7 +461,11 @@ pub fn show_scopes(app: &FilmcraftApp, ui: &mut egui::Ui, view: ScopesView<'_>, 
     let yuv = counts.and_then(|(_, c)| c.yuv.as_deref()).map(|v| VectorscopeFrame::new(v, HUES, SATURATIONS, None).targets(&targets));
     // the plot's own hue letters are the HLS scope's labels
     let hls = counts.and_then(|(_, c)| c.hls.as_deref()).map(|v| VectorscopeFrame::new(v, HUES, SATURATIONS, None));
-    let mut frame = VideoScopeFrame::new(scale).gain(st.brightness.gain());
+    // each level scope is named by its type, as production's cells are ("Waveform (RGB)")
+    let mut frame = VideoScopeFrame::new(scale)
+        .gain(st.brightness.gain())
+        .name(VideoScope::Waveform, tlf!("Waveform ({kind})", kind = crate::i18n::t(st.waveform_type.label())))
+        .name(VideoScope::Parade, tlf!("Parade ({kind})", kind = crate::i18n::t(st.parade_type.label())));
     if let Some((revision, c)) = counts {
         if let Some(l) = &c.waveform {
             frame = frame.levels(l.frame(revision));
