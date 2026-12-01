@@ -42,10 +42,11 @@ pub(crate) fn panel_rows(app: &FilmcraftApp) -> Vec<craft::ui::menu::PanelRow> {
 }
 
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
-    use craft::ui::contract::ShowContainer as _;
+    use craft::ui::contract::{Pad, ShowContainer as _};
     use craft::ui::layout_components::Stack;
 
-    Stack::new().fill().show_at(ui, rect, |ui, _| panel_body(app, ui));
+    // The panel's content keeps the panel padding from its edges, as production's did.
+    Stack::new().fill().pad(Pad::Regular).show_at(ui, rect, |ui, _| panel_body(app, ui));
 }
 
 /// The three tonal-range wheels: equal columns.
@@ -143,15 +144,22 @@ fn panel_body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             subheading(ui, tl!("RGB Curves"));
             {
                 use craft::theme::Srgba;
-                use craft::ui::choice::Segmented;
-                use craft::ui::contract::{Bind, Entry, Show as _};
+                use craft::ui::choice::{RadioGroup, Swatch, SwatchShape};
+                use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
+                // The channels are round colour dots; the picked one wears the selection ring.
                 let channels = [
-                    Entry::new(0usize, tl!("Luma")).swatch(Srgba::rgb(1.0, 1.0, 1.0)),
-                    Entry::new(1usize, tl!("Red")).swatch(Srgba::rgb(230.0 / 255.0, 70.0 / 255.0, 70.0 / 255.0)),
-                    Entry::new(2usize, tl!("Green")).swatch(Srgba::rgb(80.0 / 255.0, 200.0 / 255.0, 90.0 / 255.0)),
-                    Entry::new(3usize, tl!("Blue")).swatch(Srgba::rgb(80.0 / 255.0, 130.0 / 255.0, 250.0 / 255.0)),
+                    (tl!("Luma"), Srgba::rgb(1.0, 1.0, 1.0)),
+                    (tl!("Red"), Srgba::rgb(230.0 / 255.0, 70.0 / 255.0, 70.0 / 255.0)),
+                    (tl!("Green"), Srgba::rgb(80.0 / 255.0, 200.0 / 255.0, 90.0 / 255.0)),
+                    (tl!("Blue"), Srgba::rgb(80.0 / 255.0, 130.0 / 255.0, 250.0 / 255.0)),
                 ];
-                Segmented::new(tl!("Channel"), Bind::bound(&mut app.ui.lumetri.curve_channel), &channels).show(ui);
+                RadioGroup::new(tl!("Channel"), Bind::bound(&mut app.ui.lumetri.curve_channel)).show(ui, |ui, _| {
+                    Row::new().show(ui, |ui, _| {
+                        for (n, (name, color)) in channels.into_iter().enumerate() {
+                            Swatch::new(name, color).shape(SwatchShape::Round).member(n).automation_key(format!("lumetri.curveChannel.{n}")).show(ui);
+                        }
+                    });
+                });
             }
             let (id, label) = [("curve_luma", tl!("Luma")), ("curve_red", tl!("Red")), ("curve_green", tl!("Green")), ("curve_blue", tl!("Blue"))]
                 [app.ui.lumetri.curve_channel.min(3)];
@@ -471,7 +479,7 @@ fn lerp_col(a: Color32, b: Color32, f: f32) -> Color32 {
 
 /// Edits the engine's normalised points in the graph's whole-level coordinates.
 fn curve_graph(ui: &mut egui::Ui, app: &mut FilmcraftApp, e: &EffectInstance, curve: (&str, &str, bool), target: (ClipId, usize)) {
-    use craft::imaging::ui::curve::{Curve, CurveChannel, CurveDomain, CurveGraph, CurveSampler};
+    use craft::imaging::ui::curve::{Curve, CurveChannel, CurveDomain, CurveGraph, CurvePlot, CurveSampler};
     use craft::imaging::ui::histogram::ChannelColor;
     use craft::ui::contract::{Bind, Props as _, Show as _};
 
@@ -499,6 +507,7 @@ fn curve_graph(ui: &mut egui::Ui, app: &mut FilmcraftApp, e: &EffectInstance, cu
         .channels(&channels)
         .levels(1000)
         .domain(domain)
+        .plot(CurvePlot::Bare)
         .fill_width()
         .automation_key(format!("lumetri.curve.{id}"));
     if hue_family {

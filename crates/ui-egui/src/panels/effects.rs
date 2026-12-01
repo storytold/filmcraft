@@ -322,7 +322,7 @@ fn list(app: &mut FilmcraftApp, ui: &mut egui::Ui, filter: &str) {
                 item = item.group(open).icon(IconSpec::svg(IconId::new("folder")));
             }
             if matches!(row.kind, RowKind::Preset(_)) {
-                item = item.icon(IconSpec::svg(IconId::new("sparkles"))).tone(if row.accent { Tone::Accent } else { Tone::Neutral });
+                item = item.icon(IconSpec::svg(IconId::new("sparkle_filled"))).tone(if row.accent { Tone::Accent } else { Tone::Neutral });
                 if !row.accent {
                     item = item.ink(RowInk::Muted);
                 }
@@ -332,7 +332,7 @@ fn list(app: &mut FilmcraftApp, ui: &mut egui::Ui, filter: &str) {
                 item = item.icon(IconSpec::svg(IconId::new(glyph)));
             }
             if matches!(row.kind, RowKind::Effect(_)) {
-                item = item.icon(if row.transition { IconSpec::initial("/") } else { IconSpec::svg(IconId::new("fx")) });
+                item = item.icon(if row.transition { IconSpec::initial("/") } else { IconSpec::svg(IconId::new("fx_boxed")) });
             }
             // Each capability is a small filled tag in the muted ink: `32` for 32-bit colour, the bolt for GPU
             // acceleration.

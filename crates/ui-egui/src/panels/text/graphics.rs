@@ -5,10 +5,11 @@ use std::rc::Rc;
 
 use craft::behavior::{Selection, SelectionChange, keyed};
 use craft::ui::bars::{Bar, BarKind};
-use craft::ui::contract::{Bind, CollectionEvent, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _};
+use craft::ui::contract::{Bind, CollectionEvent, Pad, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _};
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::Stack;
 use craft::ui::list::{LeadColumn, List, ListRow, RowEvent};
+use craft::ui::style::SurfaceKind;
 use craft::ui::text::{FieldLook, TextField};
 use filmcraft_project::ClipId;
 use filmcraft_time::{Tick, TimeDisplay, format_time};
@@ -102,36 +103,48 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
             .collect();
         let source = keyed(&filtered, |g| (g.clip, g.layer));
         let empty = if entries.is_empty() { tl!("No text graphics in this sequence. Add text with the Type tool.") } else { tl!("No matching text.") };
-        let out = List::new(tl!("Graphic text")).select(SelectMode::Single).striped(true).empty(empty).selection(Bind::given(selection.clone())).show_items(
-            ui,
-            &source,
-            &mut |key, icx| {
-                let Some(g) = entries.iter().find(|g| (g.clip, g.layer) == *key) else { return ListRow::spacer() };
-                let key_text = format!("text.graphics.{}.{}", g.clip.0, g.layer);
-                let label = g.name.as_ref().map_or_else(|| g.track.clone(), |name| format!("{} · {name}", g.track));
-                let time = format_time(g.start, rate, df, TimeDisplay::Timecode, 48_000);
-                let field = TextField::new(tl!("Graphic text"), Bind::given(g.text.clone()))
-                    .lines(1)
-                    .max_lines(8)
-                    .look(FieldLook::Inline)
-                    .automation_key(format!("{key_text}.text"));
-                let actions = actions.clone();
-                let (clip, layer, at, old, selected) = (g.clip, g.layer, g.at, g.text.clone(), selection.contains(key));
-                ListRow::new(g.text.clone())
-                    .automation_key(format!("{key_text}.row"))
-                    .lead_key(format!("{key_text}.goto"))
-                    .striped(icx.row.striped)
-                    .lead_column(LeadColumn::new("00:00:00:00").text(time).text(label))
-                    .label_field(field, move |out| {
-                        if out.response.gained_focus() && !selected {
-                            select(&mut actions.borrow_mut(), clip, layer);
-                        }
-                        if let Some(text) = out.events.committed().filter(|text| *text != &old) {
-                            actions.borrow_mut().push(("graphics.set".into(), json!({"clip": clip.0, "layer": layer, "props": {"text": text}, "time": at.0})));
-                        }
-                    })
-            },
-        );
+        // The rows sit in a sunken well under the toolbar, as production set them apart from the panel (as the
+        // Transcript tab's words do).
+        let mut shown = None;
+        Stack::new().fill().pad(Pad::Control).show(ui, |ui, _| {
+            Stack::new().fill().surface(SurfaceKind::Sunken).pad(Pad::Control).show(ui, |ui, _| {
+                shown = Some(
+                    List::new(tl!("Graphic text")).select(SelectMode::Single).striped(true).empty(empty).selection(Bind::given(selection.clone())).show_items(
+                        ui,
+                        &source,
+                        &mut |key, icx| {
+                            let Some(g) = entries.iter().find(|g| (g.clip, g.layer) == *key) else { return ListRow::spacer() };
+                            let key_text = format!("text.graphics.{}.{}", g.clip.0, g.layer);
+                            let label = g.name.as_ref().map_or_else(|| g.track.clone(), |name| format!("{} · {name}", g.track));
+                            let time = format_time(g.start, rate, df, TimeDisplay::Timecode, 48_000);
+                            let field = TextField::new(tl!("Graphic text"), Bind::given(g.text.clone()))
+                                .lines(1)
+                                .max_lines(8)
+                                .look(FieldLook::Inline)
+                                .automation_key(format!("{key_text}.text"));
+                            let actions = actions.clone();
+                            let (clip, layer, at, old, selected) = (g.clip, g.layer, g.at, g.text.clone(), selection.contains(key));
+                            ListRow::new(g.text.clone())
+                                .automation_key(format!("{key_text}.row"))
+                                .lead_key(format!("{key_text}.goto"))
+                                .striped(icx.row.striped)
+                                .lead_column(LeadColumn::new("00:00:00:00").text(time).text(label))
+                                .label_field(field, move |out| {
+                                    if out.response.gained_focus() && !selected {
+                                        select(&mut actions.borrow_mut(), clip, layer);
+                                    }
+                                    if let Some(text) = out.events.committed().filter(|text| *text != &old) {
+                                        actions
+                                            .borrow_mut()
+                                            .push(("graphics.set".into(), json!({"clip": clip.0, "layer": layer, "props": {"text": text}, "time": at.0})));
+                                    }
+                                })
+                        },
+                    ),
+                );
+            });
+        });
+        let Some(out) = shown else { return };
         // A lead click also moves the list selection: the click's own events select, so the selection events of that
         // pass are skipped (as the caption list does).
         let lead_clicked = out.events.iter().any(|event| matches!(event, CollectionEvent::Item(_, RowEvent::LeadClicked { .. })));
