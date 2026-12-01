@@ -173,6 +173,8 @@ fn hosted_transfer(ui: &mut egui::Ui, view: &FxView, band: usize, key: String) {
         .y_step(12.0)
         .y_labels(false)
         .diagonal(true)
+        // production's transfer curves are orange: data series 1
+        .series(1)
         .corner_labels((tl!("out").into(), tl!("in").into()))
         .automation_key(key);
     if let Some(dsp) = &dsp {
@@ -316,8 +318,10 @@ fn hosted_graphic(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) {
     };
     let prefix = format!("fxEditor.{}", view.inst.effect);
     let dsp = filmcraft_render::audio_fx::configured(&view.inst, view.mt, 48000);
-    Stack::new().show(ui, |ui, _| {
-        let mut plot = ResponsePlot::new(tl!("Response"), PlotAxis::LogFrequency, -24.0..=24.0).automation_key(format!("{prefix}.plot"));
+    // the response fills the editor's width, as production's
+    Stack::new().fill_width().show(ui, |ui, _| {
+        // production's response curves are blue: data series 5
+        let mut plot = ResponsePlot::new(tl!("Response"), PlotAxis::LogFrequency, -24.0..=24.0).series(5).automation_key(format!("{prefix}.plot"));
         if let Some(dsp) = &dsp {
             plot = plot.curve(PlotCurve::new(|frequency| dsp.response_db(frequency), view.revision));
         }
@@ -373,7 +377,8 @@ fn hosted_parametric(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) 
     let value = |pid: &str| view.inst.f64_at(pid, view.mt);
     let prefix = format!("fxEditor.{}", view.inst.effect);
     let dsp = filmcraft_render::audio_fx::configured(&view.inst, view.mt, 48000);
-    Stack::new().show(ui, |ui, _| {
+    // the response fills the editor's width, as production's
+    Stack::new().fill_width().show(ui, |ui, _| {
         let nodes = PEQ_NODES
             .iter()
             .map(|(label, band, gain)| {
@@ -385,7 +390,7 @@ fn hosted_parametric(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) 
                 if *gain { node } else { node.fixed_y() }
             })
             .collect();
-        let mut plot = ResponsePlot::new(tl!("Response"), PlotAxis::LogFrequency, -30.0..=30.0).automation_key(format!("{prefix}.plot")).nodes(nodes);
+        let mut plot = ResponsePlot::new(tl!("Response"), PlotAxis::LogFrequency, -30.0..=30.0).series(5).automation_key(format!("{prefix}.plot")).nodes(nodes);
         if let Some(dsp) = &dsp {
             plot = plot.curve(PlotCurve::new(|frequency| dsp.response_db(frequency), view.revision));
         }

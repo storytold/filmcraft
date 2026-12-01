@@ -4,13 +4,13 @@ use craft::behavior::IconId;
 use craft::behavior::fit::FitKeep;
 use craft::keymap::CommandRef;
 use craft::ui::bars::{Bar, BarItem, BarItems, BarKind};
-use craft::ui::contract::{Bind, Lazy, Props as _, Scroll, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, Gap, Lazy, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::Stack;
 use craft::ui::notices::{NoticeAction, NoticeIcon};
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::Env as UiEnv;
-use craft::ui::style::{Span, TypeRole};
+use craft::ui::style::{Span, SurfaceKind, TypeRole};
 use craft::ui::text::{RunWord, TextField, WordRange, WordRun, WordState};
 use filmcraft_time::{TimeDisplay, format_time};
 use serde_json::json;
@@ -79,7 +79,8 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
         let current = filmcraft_edit::transcript::word_at(words, app.session.playhead());
         let rate = app.session.sequence_rate();
         let df = app.session.active_sequence().is_some_and(|seq| seq.settings.drop_frame);
-        Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
+        // The words sit in a sunken well under the toolbar, as production set them apart from the panel.
+        Stack::new().fill().surface(SurfaceKind::Sunken).pad(Pad::Control).gap(Gap::Item).scroll(Scroll::vertical()).show(ui, |ui, _| {
             // A paragraph out of view does not run: it keeps the size of its last run, and a paragraph never shown takes
             // an upper estimate from its type roles' line heights and its word count.
             let (heading_line, body_line, body_size) = {
@@ -97,7 +98,8 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
                         first.speaker.as_deref().unwrap_or(tl!("Speaker")),
                         format_time(first.start, rate, df, TimeDisplay::Timecode, 48_000)
                     );
-                    Text::styled(vec![Span::new(heading).strong()])
+                    // The speaker line reads muted, not bold, as production drew it.
+                    Text::styled(vec![Span::new(heading)])
                         .role(TypeRole::Caption)
                         .shade(Shade::Muted)
                         .automation_key(format!("text.transcript.paragraph.{pi}.heading"))

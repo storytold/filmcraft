@@ -6,7 +6,7 @@ use egui::{Rect, pos2, vec2};
 use serde::{Deserialize, Serialize};
 
 use craft::behavior::dock::SplitSize;
-use craft::behavior::dock::{Action, Floating, NamedWorkspace, Node, WorkspaceEdits, WorkspaceSet};
+use craft::behavior::dock::{Action, Floating, NamedWorkspace, Node, WorkspaceEdits, WorkspaceOrder, WorkspaceSet};
 use craft::behavior::flow::Axis;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -230,11 +230,12 @@ impl SavedWorkspace {
 impl WorkspacePrefs {
     const MAX_BYTES: u64 = 4 * 1024 * 1024;
 
-    /// The saved file as a `WorkspaceSet` over `builtin` that keeps edits only until saved: saved
+    /// The saved file as a `WorkspaceSet` over `builtin` that keeps edits only until saved and lists its workspaces
+    /// by name, as production's Window ▸ Workspaces and Edit Workspaces did: saved
     /// entries named like a built-in become its `overrides`, and `last` becomes the current
     /// workspace's edit. An entry that does not read back is left out.
     pub fn into_set(self, builtin: &[NamedWorkspace<PanelKind>]) -> WorkspaceSet<PanelKind> {
-        let mut set = WorkspaceSet::new(builtin.to_vec()).edits(WorkspaceEdits::UntilSaved);
+        let mut set = WorkspaceSet::new(builtin.to_vec()).edits(WorkspaceEdits::UntilSaved).order(WorkspaceOrder::ByName);
         for entry in &self.saved {
             let Some(workspace) = read_saved(entry) else { continue };
             if let Some(own) = set.builtin.iter().find(|w| w.name == entry.name) {

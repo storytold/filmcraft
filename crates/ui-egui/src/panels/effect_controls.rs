@@ -175,13 +175,17 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
 
 fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(ClipId, TrackItem, TrackKind)]) {
     use craft::behavior::IconId;
-    use craft::timeline::ui::{Cell, ClipLane, PropertyRowInfo, PropertyRows, RowKind, TimecodeField, TimelineRuler, TimelineView, TopStrip};
-    use craft::timeline::{TimeFormat, TimeRange, TimeView};
+    use craft::theme::ControlSize;
+    use craft::timeline::ui::{
+        Cell, ClipFill, ClipLane, Overlay, PropertyRowInfo, PropertyRows, RowKind, RulerLook, TimecodeField, TimelineRuler, TimelineView, TopStrip,
+    };
+    use craft::timeline::{FollowMode, TimeFormat, TimeRange, TimeView};
     use craft::ui::buttons::IconButton;
     use craft::ui::choice::Segmented;
     use craft::ui::contract::{Bind, Entry, Show as _};
     use craft::ui::layout_components::Stack;
     use craft::ui::sections::Panel;
+    use craft::ui::text::FieldLook;
 
     let clip_ids: Vec<_> = clips.iter().map(|(clip, _, _)| *clip).collect();
     keys::prune(app, &clip_ids);
@@ -228,7 +232,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
     let heading_key = |clip: ClipId, kind: TrackKind| rows::row_key(clip, &rows::RowContent::Heading(kind));
     for ((clip, _, kind), build) in clips.iter().zip(&builds) {
         let heading = if *kind == TrackKind::Video { tl!("Video") } else { tl!("Audio") };
-        infos.push(PropertyRowInfo::new(heading_key(*clip, *kind), RowKind::Plain, heading));
+        infos.push(PropertyRowInfo::new(heading_key(*clip, *kind), RowKind::Heading, heading));
         infos.extend(build.infos.iter().zip(&build.lanes).map(|(row, lane)| with_keys(row, &lane.marks)));
     }
     let refs: Vec<_> = builds.iter().flat_map(|b| &b.lanes).flat_map(|l| l.refs.iter().cloned()).collect();
@@ -241,31 +245,52 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
     Panel::new(tl!("Effect Controls"))
         .collection_body()
         .footer(|ui, _| {
-            // read-only: it reports no edit to apply
-            let _ = TimecodeField::new(tl!("Playhead"), Bind::given(playhead), format).read_only(true).show(ui);
+            // read-only: it reports no edit to apply; plain accent text at the start edge, as production's footer
+            Stack::new().fill_width().show(ui, |ui, _| {
+                let _ = TimecodeField::new(tl!("Playhead"), Bind::given(playhead), format).look(FieldLook::Inline).large().read_only(true).show(ui);
+            });
         })
         .show_at(ui, rect, |ui, _| {
             let view = TimeView::fit(range, (ui.available_width() - list).max(1.0), 0.0);
-            TimelineView::new(tl!("Effect Controls"), Bind::given(view), format, end).strip().header_extent(list).show(ui, |ui, _| {
-                TopStrip::new(list).show(ui, |ui, _| {
-                    Stack::new().show(ui, |ui, _| {
+            // the playhead's line crosses the ruler and the clip bar, as it runs on down the lanes
+            let overlay = Overlay::default();
+            let strip = TimelineView::new(tl!("Effect Controls"), Bind::given(view), format, end)
+                .strip()
+                .follow(FollowMode::None, false, playhead)
+                .header_extent(list)
+                .overlay(&overlay);
+            strip.show(ui, |ui, _| {
+                let rtl = ui.layout().prefer_right_to_left();
+                let top = TopStrip::new(list).show(ui, |ui, _| {
+                    Stack::new().fill_width().show(ui, |ui, _| {
                         let entries = [
                             Entry::new(false, tlf!("Source · {name}", name = it.name).to_string()).enabled(false),
                             Entry::new(true, format!("{seq_name} · {}", it.name)),
                         ];
-                        Segmented::new(tl!("Source and sequence"), Bind::given(true), &entries).show(ui);
+                        // one line across the list column, the two halves cut, as production's pair of pills
+                        Segmented::new(tl!("Source and sequence"), Bind::given(true), &entries).sizing(Sizing::FillWidth).show(ui);
                     });
                     Stack::new().fill_width().show(ui, |ui, _| {
-                        let ruler = TimelineRuler::new(tl!("Time ruler"), Bind::given(playhead)).automation_key("effectControls.ruler").show(ui);
+                        // production's lane header: a short ruler and a thin clip bar over the lanes
+                        let ruler =
+                            TimelineRuler::new(tl!("Time ruler"), Bind::given(playhead)).look(RulerLook::Lane).automation_key("effectControls.ruler").show(ui);
                         for event in &ruler.playhead.events {
                             if let Some(time) = event.value() {
                                 app.stop_for_scrub();
                                 app.session.set_playhead(*time);
                             }
                         }
-                        ClipLane::new(&info).tool(None).show(ui);
+                        ClipLane::new(&info).tool(None).fill(ClipFill::Neutral).size(ControlSize::Sm).show(ui);
                     });
                 });
+                // the lanes' side of the strip: the headers stand along the start edge
+                let mut lanes = top.output.rect;
+                if rtl {
+                    lanes.max.x -= list;
+                } else {
+                    lanes.min.x += list;
+                }
+                overlay.panes(lanes, lanes.left());
             });
             let output = PropertyRows::new(tl!("Effect properties"), &infos, &selection, Bind::bound(&mut drag), Bind::given(view), format, end)
                 .playhead(playhead)

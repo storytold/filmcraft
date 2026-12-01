@@ -10,8 +10,10 @@ use craft::theme::{ControlSize, Srgba};
 use craft::timeline::ui::keyframes::AnimationToggle;
 use craft::ui::buttons::{IconButton, ToggleButton};
 use craft::ui::choice::{Checkbox, Segmented};
-use craft::ui::contract::{Bind, CollectionEvent, ColumnSpec, Entry, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, ToggleColumn};
-use craft::ui::form::Field;
+use craft::ui::contract::{
+    Bind, CollectionEvent, ColumnSpec, Entry, LabelScheme, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, ToggleColumn,
+};
+use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout_components::Row;
 use craft::ui::list::{List, ListRow, ToggleCell};
 use craft::ui::notices::NoticeAction;
@@ -199,6 +201,7 @@ impl Ctx<'_> {
         let current = self.value(id).as_f64().unwrap_or(0.0);
         let out = CraftNumberField::new(label.to_owned(), Bind::given(Some(current)))
             .look(FieldLook::Inline)
+            .fit(craft::ui::text::NumberFit::Value)
             .range(range.0..=range.1)
             .step(speed)
             .fixed_decimals(decimals)
@@ -217,6 +220,7 @@ impl Ctx<'_> {
                 for (axis, current, other) in [("x", point.x, point.y), ("y", point.y, point.x)] {
                     let out = CraftNumberField::new(format!("{label} {axis}"), Bind::given(Some(current)))
                         .look(FieldLook::Inline)
+                        .fit(craft::ui::text::NumberFit::Value)
                         .range(-100_000.0..=100_000.0)
                         .fixed_decimals(1)
                         .unit(axis.to_uppercase())
@@ -475,299 +479,307 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         .header(it.name.clone())
         .icon(IconSpec::swatch(Srgba::rgb(f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0)))
         .show(&mut bui, |ui, _| {
-            // ---- layers (front first)
-            layers_section(app, ui, clip, &it, sel);
-            // ---- template properties (a graphic made from a graphics template)
-            crate::panels::graphics_templates::template_controls(app, ui, clip, &it, mt);
-            let Some(l) = sel else {
-                crate::panels::graphics_templates::responsive_time(app, ui, clip, &it);
-                craft::ui::display::Text::new(tl!("Select a layer to edit its properties.")).shade(craft::ui::display::Shade::Faint).show(ui);
-                return;
-            };
-            let e = &it.effects[idx[l]];
-            // a Type-tool selection in this layer: character properties apply to the selected characters
-            let range = session::selection(app, clip.0, l);
-            let mut cx = Ctx { clip, layer: l, eidx: idx[l], e, mt, actions: Vec::new(), edits: Vec::new(), range, picker_open: false };
-            crate::panels::graphics_templates::responsive_position(app, ui, clip, &it, l);
-            // ---- align and transform
-            show_section(ui, app, "Align and Transform", |ui| {
-                Row::new().show(ui, |ui, _| {
-                    for (how, glyph, tip) in [
-                        ("left", "align_edge_left", tl!("Align Left")),
-                        ("hcenter", "align_edge_hcenter", tl!("Align Center Horizontally")),
-                        ("right", "align_edge_right", tl!("Align Right")),
-                        ("top", "align_edge_top", tl!("Align Top")),
-                        ("vcenter", "align_edge_vcenter", tl!("Align Center Vertically")),
-                        ("bottom", "align_edge_bottom", tl!("Align Bottom")),
-                    ] {
-                        if IconButton::new(IconSpec::svg(IconId::new(glyph)))
-                            .label(tip.to_owned())
-                            .size(ControlSize::Sm)
-                            .automation_key(format!("graphics.align.{how}"))
-                            .show(ui)
-                            .clicked()
-                        {
-                            cx.actions.push(("graphics.align".into(), json!({"clip": clip.0, "align": how})));
-                        }
-                    }
-                    for (glyph, axis, tip) in [
-                        ("distribute_horizontal", "horizontal", tl!("Distribute Horizontally")),
-                        ("distribute_vertical", "vertical", tl!("Distribute Vertically")),
-                    ] {
-                        if IconButton::new(IconSpec::svg(IconId::new(glyph)))
-                            .label(tip.to_owned())
-                            .size(ControlSize::Sm)
-                            .automation_key(format!("graphics.distribute.{axis}"))
-                            .show(ui)
-                            .clicked()
-                        {
-                            cx.actions
-                                .push(("graphics.distribute".into(), json!({"clip": clip.0, "axis": axis, "layers": (0..idx.len()).collect::<Vec<_>>()})));
-                        }
-                    }
-                });
-                cx.point(ui, tl!("Position"), "position");
-                cx.point(ui, tl!("Anchor point"), "anchor");
-                cx.number(ui, tl!("Scale"), NumericSpec { id: "scale", speed: 0.5, range: (0.0, 100_000.0), decimals: 0, unit: " %" });
-                cx.number(ui, tl!("Rotation"), NumericSpec { id: "rotation", speed: 0.5, range: (-36_000.0, 36_000.0), decimals: 1, unit: " °" });
-                cx.number(ui, tl!("Opacity"), NumericSpec { id: "opacity", speed: 0.5, range: (0.0, 100.0), decimals: 0, unit: " %" });
-            });
-            // ---- text
-            if e.effect == graphic::TEXT_LAYER {
-                let key = "gfx:Text".to_owned();
-                let mut open = !app.ui.collapsed_fx.contains(&key);
-                let mut wrench = false;
-                Section::new(tl!("Text"))
-                    .automation_key("graphics.section.Text")
-                    .open(Bind::bound(&mut open))
-                    .controls(|ui, _| {
-                        wrench |= IconButton::new(IconSpec::svg(IconId::new("wrench")))
-                            .label(tl!("Text Properties"))
-                            .tooltip(craft::ui::contract::TooltipSpec::new(tl!("Text Properties")))
-                            .size(ControlSize::Sm)
-                            .automation_key("graphics.textProperties")
-                            .show(ui)
-                            .clicked();
-                    })
-                    .show(ui, |ui, _| {
-                        // source text (multi-line), committed as it is typed
-                        let s = match pv(e, "text", mt) {
-                            ParamValue::Text(s) => s,
-                            _ => String::new(),
-                        };
-                        let text = TextField::new(tl!("Source Text"), Bind::given(s.clone())).lines(2).automation_key("graphics.sourceText").show(ui);
-                        for event in text.events {
-                            let value = event.value().cloned().unwrap_or_else(|| s.clone());
-                            cx.edits.push((event.map(Value::from), "graphics.setText".into(), json!({"clip": clip.0, "layer": l, "text": value})));
-                        }
-                        let family = match cx.value("font") {
-                            ParamValue::Text(f) => f,
-                            _ => String::new(),
-                        };
-                        let style = match cx.value("font_style") {
-                            ParamValue::Text(f) => f,
-                            _ => String::new(),
-                        };
-                        Field::new(tl!("Font")).show(ui, |ui, _| {
-                            let out =
-                                FontPicker::new(tl!("Font"), Bind::given(family.clone()), Catalog::global()).automation_key("graphics.prop.font").show(ui);
-                            for event in out.edit.events {
-                                cx.edit("font", event.map(Value::from), json!(family));
-                            }
-                        });
-                        let mut styles = Vec::new();
-                        for name in Catalog::global()
-                            .styles(&family)
-                            .into_iter()
-                            .map(|face| face.style)
-                            .chain(["Bold", "Italic", "Bold Italic"].into_iter().map(String::from))
-                        {
-                            if !styles.contains(&name) {
-                                styles.push(name);
-                            }
-                        }
-                        let entries: Vec<_> = styles.into_iter().map(|name| Entry::new(name.clone(), name)).collect();
-                        Field::new(tl!("Font Style")).show(ui, |ui, _| {
-                            let out = Select::new(tl!("Font Style"), Bind::given(style.clone()), &entries).automation_key("graphics.prop.font_style").show(ui);
-                            for event in out.events {
-                                cx.edit("font_style", event.map(Value::from), json!(style));
-                            }
-                        });
-                        cx.number(ui, tl!("Font Size"), NumericSpec { id: "size", speed: 0.5, range: (1.0, 2000.0), decimals: 0, unit: "" });
-                        let align = match pv(e, "align", mt) {
-                            ParamValue::Choice(c) => c,
-                            _ => 0,
-                        };
-                        let alignments = [
-                            Entry::new(0_u32, tl!("Left Align Text")).icon(IconId::new("align_left")).key("0"),
-                            Entry::new(1_u32, tl!("Center Align Text")).icon(IconId::new("align_center")).key("1"),
-                            Entry::new(2_u32, tl!("Right Align Text")).icon(IconId::new("align_right")).key("2"),
-                            Entry::new(3_u32, tl!("Justify")).icon(IconId::new("align_justify")).key("3"),
-                        ];
-                        Field::new(tl!("Alignment")).show(ui, |ui, _| {
-                            let out = Segmented::new(tl!("Alignment"), Bind::given(align), &alignments)
+            // One label column for the whole inspector, so the values line up under every section.
+            FieldGroup::new(tl!("Properties")).labels(LabelScheme::Inspector).show(ui, |ui, _| {
+                // ---- layers (front first)
+                layers_section(app, ui, clip, &it, sel);
+                // ---- template properties (a graphic made from a graphics template)
+                crate::panels::graphics_templates::template_controls(app, ui, clip, &it, mt);
+                let Some(l) = sel else {
+                    crate::panels::graphics_templates::responsive_time(app, ui, clip, &it);
+                    craft::ui::display::Text::new(tl!("Select a layer to edit its properties.")).shade(craft::ui::display::Shade::Faint).show(ui);
+                    return;
+                };
+                let e = &it.effects[idx[l]];
+                // a Type-tool selection in this layer: character properties apply to the selected characters
+                let range = session::selection(app, clip.0, l);
+                let mut cx = Ctx { clip, layer: l, eidx: idx[l], e, mt, actions: Vec::new(), edits: Vec::new(), range, picker_open: false };
+                crate::panels::graphics_templates::responsive_position(app, ui, clip, &it, l);
+                // ---- align and transform
+                show_section(ui, app, "Align and Transform", |ui| {
+                    Row::new().show(ui, |ui, _| {
+                        for (how, glyph, tip) in [
+                            ("left", "align_edge_left", tl!("Align Left")),
+                            ("hcenter", "align_edge_hcenter", tl!("Align Center Horizontally")),
+                            ("right", "align_edge_right", tl!("Align Right")),
+                            ("top", "align_edge_top", tl!("Align Top")),
+                            ("vcenter", "align_edge_vcenter", tl!("Align Center Vertically")),
+                            ("bottom", "align_edge_bottom", tl!("Align Bottom")),
+                        ] {
+                            if IconButton::new(IconSpec::svg(IconId::new(glyph)))
+                                .label(tip.to_owned())
                                 .size(ControlSize::Sm)
-                                .automation_key("graphics.prop.align")
-                                .show(ui);
-                            for event in out.events {
-                                cx.edit("align", event.map(Value::from), json!(align));
+                                .automation_key(format!("graphics.align.{how}"))
+                                .show(ui)
+                                .clicked()
+                            {
+                                cx.actions.push(("graphics.align".into(), json!({"clip": clip.0, "align": how})));
                             }
-                        });
-                        cx.number(ui, tl!("Tracking"), NumericSpec { id: "tracking", speed: 1.0, range: (-1000.0, 10_000.0), decimals: 0, unit: "" });
-                        cx.number(ui, tl!("Leading"), NumericSpec { id: "leading", speed: 0.5, range: (-5000.0, 5000.0), decimals: 0, unit: "" });
-                        cx.number(ui, tl!("Baseline Shift"), NumericSpec { id: "baseline_shift", speed: 0.5, range: (-5000.0, 5000.0), decimals: 0, unit: "" });
-                        Field::new(tl!("Orientation")).show(ui, |ui, _| {
-                            cx.check(ui, "vertical", tl!("Vertical Text"));
-                        });
-                        cx.number(ui, tl!("Text Box Width"), NumericSpec { id: "box_width", speed: 2.0, range: (0.0, 100_000.0), decimals: 0, unit: "" });
-                        cx.number(ui, tl!("Text Box Height"), NumericSpec { id: "box_height", speed: 2.0, range: (0.0, 100_000.0), decimals: 0, unit: "" });
-                        let caps = cx.caps();
-                        Field::new(tl!("Style")).show(ui, |ui, _| {
-                            Row::new().show(ui, |ui, _| {
-                                for (id, node, glyph, label, on, cap) in [
-                                    ("faux_bold", "faux_bold", "text_bold", tl!("Faux Bold"), cx.flag("faux_bold"), 0),
-                                    ("faux_italic", "faux_italic", "text_italic", tl!("Faux Italic"), cx.flag("faux_italic"), 0),
-                                    ("caps", "all_caps", "text_all_caps", tl!("All Caps"), caps == 1, 1),
-                                    ("caps", "small_caps", "text_small_caps", tl!("Small Caps"), caps == 2, 2),
-                                    ("underline", "underline", "text_underline", tl!("Underline"), cx.flag("underline"), 0),
-                                    ("strikethrough", "strikethrough", "text_strikethrough", tl!("Strikethrough"), cx.flag("strikethrough"), 0),
-                                ] {
-                                    let out = ToggleButton::new(label, Bind::given(on))
-                                        .icon(IconSpec::svg(IconId::new(glyph)))
-                                        .icon_only()
-                                        .size(ControlSize::Sm)
-                                        .automation_key(format!("graphics.prop.{node}"))
-                                        .show(ui);
-                                    for event in out.edit.events {
-                                        if cap == 0 {
-                                            cx.edit(id, event.map(Value::from), json!(on));
-                                        } else {
-                                            cx.edit(id, event.map(|value| json!(if value { cap } else { 0 })), json!(caps));
-                                        }
-                                    }
+                        }
+                        for (glyph, axis, tip) in [
+                            ("distribute_horizontal", "horizontal", tl!("Distribute Horizontally")),
+                            ("distribute_vertical", "vertical", tl!("Distribute Vertically")),
+                        ] {
+                            if IconButton::new(IconSpec::svg(IconId::new(glyph)))
+                                .label(tip.to_owned())
+                                .size(ControlSize::Sm)
+                                .automation_key(format!("graphics.distribute.{axis}"))
+                                .show(ui)
+                                .clicked()
+                            {
+                                cx.actions
+                                    .push(("graphics.distribute".into(), json!({"clip": clip.0, "axis": axis, "layers": (0..idx.len()).collect::<Vec<_>>()})));
+                            }
+                        }
+                    });
+                    cx.point(ui, tl!("Position"), "position");
+                    cx.point(ui, tl!("Anchor point"), "anchor");
+                    cx.number(ui, tl!("Scale"), NumericSpec { id: "scale", speed: 0.5, range: (0.0, 100_000.0), decimals: 0, unit: " %" });
+                    cx.number(ui, tl!("Rotation"), NumericSpec { id: "rotation", speed: 0.5, range: (-36_000.0, 36_000.0), decimals: 1, unit: " °" });
+                    cx.number(ui, tl!("Opacity"), NumericSpec { id: "opacity", speed: 0.5, range: (0.0, 100.0), decimals: 0, unit: " %" });
+                });
+                // ---- text
+                if e.effect == graphic::TEXT_LAYER {
+                    let key = "gfx:Text".to_owned();
+                    let mut open = !app.ui.collapsed_fx.contains(&key);
+                    let mut wrench = false;
+                    Section::new(tl!("Text"))
+                        .automation_key("graphics.section.Text")
+                        .open(Bind::bound(&mut open))
+                        .controls(|ui, _| {
+                            wrench |= IconButton::new(IconSpec::svg(IconId::new("wrench")))
+                                .label(tl!("Text Properties"))
+                                .tooltip(craft::ui::contract::TooltipSpec::new(tl!("Text Properties")))
+                                .size(ControlSize::Sm)
+                                .automation_key("graphics.textProperties")
+                                .show(ui)
+                                .clicked();
+                        })
+                        .show(ui, |ui, _| {
+                            // source text (multi-line), committed as it is typed
+                            let s = match pv(e, "text", mt) {
+                                ParamValue::Text(s) => s,
+                                _ => String::new(),
+                            };
+                            let text = TextField::new(tl!("Source Text"), Bind::given(s.clone())).lines(2).automation_key("graphics.sourceText").show(ui);
+                            for event in text.events {
+                                let value = event.value().cloned().unwrap_or_else(|| s.clone());
+                                cx.edits.push((event.map(Value::from), "graphics.setText".into(), json!({"clip": clip.0, "layer": l, "text": value})));
+                            }
+                            let family = match cx.value("font") {
+                                ParamValue::Text(f) => f,
+                                _ => String::new(),
+                            };
+                            let style = match cx.value("font_style") {
+                                ParamValue::Text(f) => f,
+                                _ => String::new(),
+                            };
+                            Field::new(tl!("Font")).show(ui, |ui, _| {
+                                let out =
+                                    FontPicker::new(tl!("Font"), Bind::given(family.clone()), Catalog::global()).automation_key("graphics.prop.font").show(ui);
+                                for event in out.edit.events {
+                                    cx.edit("font", event.map(Value::from), json!(family));
                                 }
                             });
-                        });
-                        Field::new(tl!("OpenType")).show(ui, |ui, _| {
-                            Row::new().show(ui, |ui, _| {
-                                cx.check(ui, "kerning", tl!("Kerning"));
-                                cx.check(ui, "ligatures", tl!("Ligatures"));
+                            let mut styles = Vec::new();
+                            for name in Catalog::global()
+                                .styles(&family)
+                                .into_iter()
+                                .map(|face| face.style)
+                                .chain(["Bold", "Italic", "Bold Italic"].into_iter().map(String::from))
+                            {
+                                if !styles.contains(&name) {
+                                    styles.push(name);
+                                }
+                            }
+                            let entries: Vec<_> = styles.into_iter().map(|name| Entry::new(name.clone(), name)).collect();
+                            Field::new(tl!("Font Style")).show(ui, |ui, _| {
+                                let out =
+                                    Select::new(tl!("Font Style"), Bind::given(style.clone()), &entries).automation_key("graphics.prop.font_style").show(ui);
+                                for event in out.events {
+                                    cx.edit("font_style", event.map(Value::from), json!(style));
+                                }
+                            });
+                            cx.number(ui, tl!("Font Size"), NumericSpec { id: "size", speed: 0.5, range: (1.0, 2000.0), decimals: 0, unit: "" });
+                            let align = match pv(e, "align", mt) {
+                                ParamValue::Choice(c) => c,
+                                _ => 0,
+                            };
+                            let alignments = [
+                                Entry::new(0_u32, tl!("Left Align Text")).icon(IconId::new("align_left")).key("0"),
+                                Entry::new(1_u32, tl!("Center Align Text")).icon(IconId::new("align_center")).key("1"),
+                                Entry::new(2_u32, tl!("Right Align Text")).icon(IconId::new("align_right")).key("2"),
+                                Entry::new(3_u32, tl!("Justify")).icon(IconId::new("align_justify")).key("3"),
+                            ];
+                            Field::new(tl!("Alignment")).show(ui, |ui, _| {
+                                let out = Segmented::new(tl!("Alignment"), Bind::given(align), &alignments)
+                                    .size(ControlSize::Sm)
+                                    .automation_key("graphics.prop.align")
+                                    .show(ui);
+                                for event in out.events {
+                                    cx.edit("align", event.map(Value::from), json!(align));
+                                }
+                            });
+                            cx.number(ui, tl!("Tracking"), NumericSpec { id: "tracking", speed: 1.0, range: (-1000.0, 10_000.0), decimals: 0, unit: "" });
+                            cx.number(ui, tl!("Leading"), NumericSpec { id: "leading", speed: 0.5, range: (-5000.0, 5000.0), decimals: 0, unit: "" });
+                            cx.number(
+                                ui,
+                                tl!("Baseline Shift"),
+                                NumericSpec { id: "baseline_shift", speed: 0.5, range: (-5000.0, 5000.0), decimals: 0, unit: "" },
+                            );
+                            Field::new(tl!("Orientation")).show(ui, |ui, _| {
+                                cx.check(ui, "vertical", tl!("Vertical Text"));
+                            });
+                            cx.number(ui, tl!("Text Box Width"), NumericSpec { id: "box_width", speed: 2.0, range: (0.0, 100_000.0), decimals: 0, unit: "" });
+                            cx.number(ui, tl!("Text Box Height"), NumericSpec { id: "box_height", speed: 2.0, range: (0.0, 100_000.0), decimals: 0, unit: "" });
+                            let caps = cx.caps();
+                            Field::new(tl!("Style")).show(ui, |ui, _| {
+                                Row::new().show(ui, |ui, _| {
+                                    for (id, node, glyph, label, on, cap) in [
+                                        ("faux_bold", "faux_bold", "text_bold", tl!("Faux Bold"), cx.flag("faux_bold"), 0),
+                                        ("faux_italic", "faux_italic", "text_italic", tl!("Faux Italic"), cx.flag("faux_italic"), 0),
+                                        ("caps", "all_caps", "text_all_caps", tl!("All Caps"), caps == 1, 1),
+                                        ("caps", "small_caps", "text_small_caps", tl!("Small Caps"), caps == 2, 2),
+                                        ("underline", "underline", "text_underline", tl!("Underline"), cx.flag("underline"), 0),
+                                        ("strikethrough", "strikethrough", "text_strikethrough", tl!("Strikethrough"), cx.flag("strikethrough"), 0),
+                                    ] {
+                                        let out = ToggleButton::new(label, Bind::given(on))
+                                            .icon(IconSpec::svg(IconId::new(glyph)))
+                                            .icon_only()
+                                            .size(ControlSize::Sm)
+                                            .automation_key(format!("graphics.prop.{node}"))
+                                            .show(ui);
+                                        for event in out.edit.events {
+                                            if cap == 0 {
+                                                cx.edit(id, event.map(Value::from), json!(on));
+                                            } else {
+                                                cx.edit(id, event.map(|value| json!(if value { cap } else { 0 })), json!(caps));
+                                            }
+                                        }
+                                    }
+                                });
+                            });
+                            Field::new(tl!("OpenType")).show(ui, |ui, _| {
+                                Row::new().show(ui, |ui, _| {
+                                    cx.check(ui, "kerning", tl!("Kerning"));
+                                    cx.check(ui, "ligatures", tl!("Ligatures"));
+                                });
                             });
                         });
-                    });
-                if open {
-                    app.ui.collapsed_fx.retain(|item| item != &key);
-                } else if !app.ui.collapsed_fx.contains(&key) {
-                    app.ui.collapsed_fx.push(key);
-                }
-                if wrench {
-                    super::text_properties::open(app, ui.ctx(), clip.0, l, e, mt);
-                }
-            }
-            if e.effect == graphic::SHAPE_LAYER {
-                show_section(ui, app, "Shape", |ui| {
-                    Field::new(tl!("Shape")).show(ui, |ui, _| {
-                        cx.choice(ui, "shape", tl!("Shape"), graphic::SHAPE_OPTS);
-                    });
-                    cx.point(ui, tl!("Size"), "size");
-                    cx.number(ui, tl!("Corner Radius"), NumericSpec { id: "corner_radius", speed: 0.5, range: (0.0, 10_000.0), decimals: 0, unit: "" });
-                    cx.number(ui, tl!("Polygon Sides"), NumericSpec { id: "sides", speed: 0.05, range: (3.0, 64.0), decimals: 0, unit: "" });
-                });
-            }
-            // ---- appearance
-            show_section(ui, app, "Appearance", |ui| {
-                let mut fill_on = cx.value("fill").as_bool().unwrap_or(false);
-                Field::new(tl!("Fill")).show(ui, |ui, _| {
-                    Row::new().show(ui, |ui, _| {
-                        fill_on = cx.check(ui, "fill", "");
-                        cx.color(ui, "fill_color");
-                        if fill_on {
-                            cx.choice(ui, "fill_kind", tl!("Fill Type"), graphic::FILL_KIND_OPTS);
-                        }
-                    });
-                });
-                let fill_kind = match pv(e, "fill_kind", mt) {
-                    ParamValue::Choice(c) => c,
-                    _ => 0,
-                };
-                if fill_on && fill_kind == 1 {
-                    Field::new(tl!("Gradient")).show(ui, |ui, _| {
-                        Row::new().show(ui, |ui, _| {
-                            cx.color(ui, "gradient_start");
-                            cx.color(ui, "gradient_end");
-                        });
-                    });
-                    cx.number(ui, tl!("Angle"), NumericSpec { id: "gradient_angle", speed: 0.5, range: (-3600.0, 3600.0), decimals: 0, unit: " °" });
-                }
-                for (on, col, w, kind, label, width_label, type_label) in [
-                    ("stroke", "stroke_color", "stroke_width", "stroke_type", tl!("Stroke"), tl!("Stroke Width"), tl!("Stroke Type")),
-                    ("stroke2", "stroke2_color", "stroke2_width", "stroke2_type", tl!("Stroke 2"), tl!("Stroke 2 Width"), tl!("Stroke 2 Type")),
-                ] {
-                    Field::new(label.to_owned()).show(ui, |ui, _| {
-                        Row::new().show(ui, |ui, _| {
-                            cx.check(ui, on, "");
-                            cx.color(ui, col);
-                            cx.number_in(ui, width_label, NumericSpec { id: w, speed: 0.2, range: (0.0, 1000.0), decimals: 1, unit: "" });
-                            cx.choice(ui, kind, type_label, graphic::STROKE_OPTS);
-                        });
-                    });
-                }
-                let mut bg = cx.value("background").as_bool().unwrap_or(false);
-                Field::new(tl!("Background")).show(ui, |ui, _| {
-                    Row::new().show(ui, |ui, _| {
-                        bg = cx.check(ui, "background", "");
-                        cx.color(ui, "background_color");
-                    });
-                });
-                if bg {
-                    cx.number(ui, tl!("Opacity"), NumericSpec { id: "background_opacity", speed: 0.5, range: (0.0, 100.0), decimals: 0, unit: " %" });
-                    cx.number(ui, tl!("Size"), NumericSpec { id: "background_size", speed: 0.5, range: (0.0, 1000.0), decimals: 0, unit: "" });
-                    cx.number(ui, tl!("Corner Radius"), NumericSpec { id: "background_radius", speed: 0.5, range: (0.0, 1000.0), decimals: 0, unit: "" });
-                }
-                let mut sh = cx.value("shadow").as_bool().unwrap_or(false);
-                Field::new(tl!("Shadow")).show(ui, |ui, _| {
-                    Row::new().show(ui, |ui, _| {
-                        sh = cx.check(ui, "shadow", "");
-                        cx.color(ui, "shadow_color");
-                    });
-                });
-                if sh {
-                    cx.number(ui, tl!("Opacity"), NumericSpec { id: "shadow_opacity", speed: 0.5, range: (0.0, 100.0), decimals: 0, unit: " %" });
-                    cx.number(ui, tl!("Angle"), NumericSpec { id: "shadow_angle", speed: 0.5, range: (-36_000.0, 36_000.0), decimals: 0, unit: " °" });
-                    cx.number(ui, tl!("Distance"), NumericSpec { id: "shadow_distance", speed: 0.5, range: (0.0, 1000.0), decimals: 0, unit: "" });
-                    cx.number(ui, tl!("Size"), NumericSpec { id: "shadow_size", speed: 0.5, range: (0.0, 1000.0), decimals: 0, unit: "" });
-                    cx.number(ui, tl!("Blur"), NumericSpec { id: "shadow_blur", speed: 0.5, range: (0.0, 1000.0), decimals: 0, unit: "" });
-                }
-            });
-            // a property change goes to the layer of every clip in the group (#4625); character styles
-            // of a Type-tool selection stay on their own clip
-            if group.len() > 1 {
-                for (_, command, params) in &mut cx.edits {
-                    if command == "graphics.set"
-                        && let Some(object) = params.as_object_mut()
-                    {
-                        object.remove("clip");
-                        object.insert("clips".into(), json!(group));
+                    if open {
+                        app.ui.collapsed_fx.retain(|item| item != &key);
+                    } else if !app.ui.collapsed_fx.contains(&key) {
+                        app.ui.collapsed_fx.push(key);
+                    }
+                    if wrench {
+                        super::text_properties::open(app, ui.ctx(), clip.0, l, e, mt);
                     }
                 }
-            }
-            actions.append(&mut cx.actions);
-            let picker_open = cx.picker_open;
-            for (event, command, params) in cx.edits {
-                // A style button pressed on the selected characters leaves the text session going:
-                // the text editor takes the keyboard back, so the selection keeps extending. An open
-                // colour picker keeps it: taking it would close the picker under the user's edit.
-                if command == "graphics.setCharStyle"
-                    && !picker_open
-                    && let Some(edit) = app.ui.gfx_edit.as_mut()
-                {
-                    edit.focus = true;
-                    edit.focus_passes = 0;
+                if e.effect == graphic::SHAPE_LAYER {
+                    show_section(ui, app, "Shape", |ui| {
+                        Field::new(tl!("Shape")).show(ui, |ui, _| {
+                            cx.choice(ui, "shape", tl!("Shape"), graphic::SHAPE_OPTS);
+                        });
+                        cx.point(ui, tl!("Size"), "size");
+                        cx.number(ui, tl!("Corner Radius"), NumericSpec { id: "corner_radius", speed: 0.5, range: (0.0, 10_000.0), decimals: 0, unit: "" });
+                        cx.number(ui, tl!("Polygon Sides"), NumericSpec { id: "sides", speed: 0.05, range: (3.0, 64.0), decimals: 0, unit: "" });
+                    });
                 }
-                if let Err(error) = crate::value_edit::run(app, &event, &command, params, &format!("graphics:{}:{}", clip.0, l)) {
-                    app.ui.status = error;
+                // ---- appearance
+                show_section(ui, app, "Appearance", |ui| {
+                    let mut fill_on = cx.value("fill").as_bool().unwrap_or(false);
+                    Field::new(tl!("Fill")).show(ui, |ui, _| {
+                        Row::new().show(ui, |ui, _| {
+                            fill_on = cx.check(ui, "fill", "");
+                            cx.color(ui, "fill_color");
+                            if fill_on {
+                                cx.choice(ui, "fill_kind", tl!("Fill Type"), graphic::FILL_KIND_OPTS);
+                            }
+                        });
+                    });
+                    let fill_kind = match pv(e, "fill_kind", mt) {
+                        ParamValue::Choice(c) => c,
+                        _ => 0,
+                    };
+                    if fill_on && fill_kind == 1 {
+                        Field::new(tl!("Gradient")).show(ui, |ui, _| {
+                            Row::new().show(ui, |ui, _| {
+                                cx.color(ui, "gradient_start");
+                                cx.color(ui, "gradient_end");
+                            });
+                        });
+                        cx.number(ui, tl!("Angle"), NumericSpec { id: "gradient_angle", speed: 0.5, range: (-3600.0, 3600.0), decimals: 0, unit: " °" });
+                    }
+                    for (on, col, w, kind, label, width_label, type_label) in [
+                        ("stroke", "stroke_color", "stroke_width", "stroke_type", tl!("Stroke"), tl!("Stroke Width"), tl!("Stroke Type")),
+                        ("stroke2", "stroke2_color", "stroke2_width", "stroke2_type", tl!("Stroke 2"), tl!("Stroke 2 Width"), tl!("Stroke 2 Type")),
+                    ] {
+                        Field::new(label.to_owned()).show(ui, |ui, _| {
+                            Row::new().show(ui, |ui, _| {
+                                cx.check(ui, on, "");
+                                cx.color(ui, col);
+                                cx.number_in(ui, width_label, NumericSpec { id: w, speed: 0.2, range: (0.0, 1000.0), decimals: 1, unit: "" });
+                                cx.choice(ui, kind, type_label, graphic::STROKE_OPTS);
+                            });
+                        });
+                    }
+                    let mut bg = cx.value("background").as_bool().unwrap_or(false);
+                    Field::new(tl!("Background")).show(ui, |ui, _| {
+                        Row::new().show(ui, |ui, _| {
+                            bg = cx.check(ui, "background", "");
+                            cx.color(ui, "background_color");
+                        });
+                    });
+                    if bg {
+                        cx.number(ui, tl!("Opacity"), NumericSpec { id: "background_opacity", speed: 0.5, range: (0.0, 100.0), decimals: 0, unit: " %" });
+                        cx.number(ui, tl!("Size"), NumericSpec { id: "background_size", speed: 0.5, range: (0.0, 1000.0), decimals: 0, unit: "" });
+                        cx.number(ui, tl!("Corner Radius"), NumericSpec { id: "background_radius", speed: 0.5, range: (0.0, 1000.0), decimals: 0, unit: "" });
+                    }
+                    let mut sh = cx.value("shadow").as_bool().unwrap_or(false);
+                    Field::new(tl!("Shadow")).show(ui, |ui, _| {
+                        Row::new().show(ui, |ui, _| {
+                            sh = cx.check(ui, "shadow", "");
+                            cx.color(ui, "shadow_color");
+                        });
+                    });
+                    if sh {
+                        cx.number(ui, tl!("Opacity"), NumericSpec { id: "shadow_opacity", speed: 0.5, range: (0.0, 100.0), decimals: 0, unit: " %" });
+                        cx.number(ui, tl!("Angle"), NumericSpec { id: "shadow_angle", speed: 0.5, range: (-36_000.0, 36_000.0), decimals: 0, unit: " °" });
+                        cx.number(ui, tl!("Distance"), NumericSpec { id: "shadow_distance", speed: 0.5, range: (0.0, 1000.0), decimals: 0, unit: "" });
+                        cx.number(ui, tl!("Size"), NumericSpec { id: "shadow_size", speed: 0.5, range: (0.0, 1000.0), decimals: 0, unit: "" });
+                        cx.number(ui, tl!("Blur"), NumericSpec { id: "shadow_blur", speed: 0.5, range: (0.0, 1000.0), decimals: 0, unit: "" });
+                    }
+                });
+                // a property change goes to the layer of every clip in the group (#4625); character styles
+                // of a Type-tool selection stay on their own clip
+                if group.len() > 1 {
+                    for (_, command, params) in &mut cx.edits {
+                        if command == "graphics.set"
+                            && let Some(object) = params.as_object_mut()
+                        {
+                            object.remove("clip");
+                            object.insert("clips".into(), json!(group));
+                        }
+                    }
                 }
-            }
+                actions.append(&mut cx.actions);
+                let picker_open = cx.picker_open;
+                for (event, command, params) in cx.edits {
+                    // A style button pressed on the selected characters leaves the text session going:
+                    // the text editor takes the keyboard back, so the selection keeps extending. An open
+                    // colour picker keeps it: taking it would close the picker under the user's edit.
+                    if command == "graphics.setCharStyle"
+                        && !picker_open
+                        && let Some(edit) = app.ui.gfx_edit.as_mut()
+                    {
+                        edit.focus = true;
+                        edit.focus_passes = 0;
+                    }
+                    if let Err(error) = crate::value_edit::run(app, &event, &command, params, &format!("graphics:{}:{}", clip.0, l)) {
+                        app.ui.status = error;
+                    }
+                }
+            });
         });
     for (command, params) in actions {
         if let Err(error) = app.session.execute(&command, params) {

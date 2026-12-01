@@ -56,7 +56,11 @@ pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str) -> Result<Val
             )
             .options_after_caption(),
         );
-        rows.push(Param::new("trimAudio", tl!("Trim audio files"), ParamKind::bool(omf)).enabled_when_in("audio", ["embedded", "separate"]));
+        rows.push(
+            Param::new("trimAudio", tl!("Trim audio files"), ParamKind::bool(omf))
+                .check_caption(tl!("Rendering:"))
+                .enabled_when_in("audio", ["embedded", "separate"]),
+        );
         let mut handles =
             Param::new("handles", tl!("Handle Frames:"), ParamKind::int(Some(0), Some(10_000), if omf { 30 } else { 0 })).enabled_when("trimAudio", true);
         if fields.text("audio") == Some("linked") {

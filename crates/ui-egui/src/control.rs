@@ -414,6 +414,11 @@ fn handle_ui_set(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Resu
         let mut cur = serde_json::to_value(&app.ui.gfx_templates).unwrap_or_default();
         merge(&mut cur, patch);
         app.ui.gfx_templates = serde_json::from_value(cur).map_err(|e| format!("`gfxTemplates`: {e}"))?;
+        // production's key for the search text, which the browser's state now holds as its filter
+        if let Some(query) = patch.get("query") {
+            let query = query.as_str().ok_or("`gfxTemplates.query`: expected a string")?;
+            app.ui.gfx_templates.browser.filter = query.to_owned();
+        }
     }
     // the Type tool's text session (`panels::graphics::session`)
     if let Some(v) = p.get("gfxEdit") {
@@ -457,8 +462,8 @@ fn set_chrome(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Result<
     Ok(())
 }
 
-/// The `timeline` part of a `ui.set` payload: zoom and scroll, fit, track heights, clip names and
-/// the thumbnail mode.
+/// The `timeline` part of a `ui.set` payload: zoom and scroll, fit, track heights, clip names, the
+/// waveforms and the thumbnail mode.
 fn set_timeline(app: &mut FilmcraftApp, p: &Value) -> Result<(), String> {
     let Some(tl) = p.get("timeline") else { return Ok(()) };
     if let Some(v) = tl.get("pps").and_then(Value::as_f64) {
@@ -481,6 +486,9 @@ fn set_timeline(app: &mut FilmcraftApp, p: &Value) -> Result<(), String> {
     }
     if let Some(v) = tl.get("showAudioNames").and_then(Value::as_bool) {
         app.ui.timeline.show_audio_names = v;
+    }
+    if let Some(v) = tl.get("showWaveforms").and_then(Value::as_bool) {
+        app.ui.timeline.show_waveforms = v;
     }
     // Show Video Thumbnails: "off" or a mode. The names are the control protocol's; the saved
     // names are the framework enum's own, and its `Off` is `show_thumbnails` here.

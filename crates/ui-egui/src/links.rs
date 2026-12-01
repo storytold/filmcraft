@@ -12,7 +12,7 @@ use craft::ui::layout_components::Row;
 use craft::ui::runtime::commands::{ClipItem, ClipboardHandle};
 use craft::ui::runtime::open::{OpenRequest, request_open, run as run_open};
 use craft::ui::sections::{DialogRole, FooterButton};
-use craft::ui::text::SelectableText;
+use craft::ui::text::TextField;
 
 /// The app's short name, used in the website and repository URLs.
 pub const APP: &str = "filmcraft";
@@ -114,29 +114,35 @@ fn route_failures(app: &mut crate::FilmcraftApp, failures: Vec<(OpenRequest, Str
     }
 }
 
-/// The dialog for a link the browser couldn't open: the address in read-only text you can select
-/// from, with Copy, and the reason. It stays until Close or Escape, so the address is still there
+/// The dialog for a link the browser couldn't open: the reason, then the address in a read-only field you can select
+/// from, with Copy. It stays until Close or Escape, so the address is still there
 /// after switching to another window. Automation keys: `failedLink`, `failedLink.url`,
 /// `failedLink.copy`, `failedLink.close`.
 pub fn show_failed(app: &mut crate::FilmcraftApp, ui: &mut egui::Ui) {
     let Some(link) = app.ui.failed_link.clone() else { return };
     let url = link.url.as_str();
     let mut still_open = true;
-    let mut prompt = Prompt::new(tl!("Couldn't open your web browser"), tl!("Open this address in your browser yourself:"))
+    // The reason comes first, then what to do, as production read: the instruction is the message when there is no
+    // reason, else a paragraph under it.
+    let instruction = tl!("Open this address in your browser yourself:");
+    let prompt = if link.error.is_empty() {
+        Prompt::new(tl!("Couldn't open your web browser"), instruction)
+    } else {
+        Prompt::new(tl!("Couldn't open your web browser"), link.error.clone()).paragraph(instruction)
+    };
+    let prompt = prompt
         .automation_key("failedLink")
         .opened(Bind::bound(&mut still_open))
         .extras(move |ui| {
             Row::new().show(ui, |ui, _| {
-                let _ = SelectableText::new(tl!("Link address"), url).automation_key("failedLink.url").show(ui);
+                // A read-only field of its own width: a long address scrolls inside it and Copy stays beside it.
+                let _ = TextField::new(tl!("Link address"), Bind::given(url.to_owned())).read_only(true).automation_key("failedLink.url").show(ui);
                 if Button::new(tl!("Copy")).automation_key("failedLink.copy").show(ui).clicked() {
                     ClipboardHandle::of(ui.ctx()).put(&[ClipItem::Text(Arc::from(url))]);
                 }
             });
         })
         .answers([FooterButton::new(tl!("Close"), DialogRole::Cancel).key("close")]);
-    if !link.error.is_empty() {
-        prompt = prompt.note(link.error.clone());
-    }
     let shown = prompt.show(ui);
     // Close, Escape and the close action all answer or close; any other frame keeps the dialog.
     if shown.picked.is_some() || shown.closed.is_some() || !still_open {

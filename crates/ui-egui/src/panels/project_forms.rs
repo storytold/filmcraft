@@ -1,5 +1,8 @@
 //! Command-backed forms for the Project panel.
 
+use craft::theme::TypeRole;
+use craft::ui::contract::{Bind, Show as _};
+use craft::ui::display::{Shade, Text};
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::UnitKind;
 use serde_json::{Value, json};
@@ -28,9 +31,14 @@ pub(crate) fn open_save_preset(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let slot = (0..filmcraft_engine::project_panel::PRESET_SLOTS).find(|&i| presets.get(i).is_none_or(Option::is_none)).map_or(1, |i| i + 1);
     let mut fields = DialogFields::new();
     fields.set("name", tlf!("Project View Preset {n}", n = slot));
-    let form = HostedParamDialog::new(ctx, "projectDialog", fields, |_| {
+    // The dialog shows the host's values (the next free preset name), so the build binds them.
+    let form = HostedParamDialog::new(ctx, "projectDialog", fields, |fields| {
+        // Production's hint stands on its own line under the name, in the muted caption, with the buttons below it.
         ParamDialog::new("projectDialog", tl!("Save As New View Preset"), vec![Param::new("name", tl!("Name"), ParamKind::text(""))])
-            .footer_note(tl!("Saves the view, columns, sort, thumbnail and font size."))
+            .values(Bind::bound(fields))
+            .below(|ui, _| {
+                Text::new(tl!("Saves the view, columns, sort, thumbnail and font size.")).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+            })
     });
     if let Err(error) = command_forms::open(app, ctx, form, Box::new(SavePreset)) {
         app.ui.status = error;
@@ -63,7 +71,7 @@ pub(crate) fn open_freeform_options(app: &mut FilmcraftApp, ctx: &egui::Context)
     fields.set("snap", options.snap);
     fields.set("showNames", options.show_names);
     fields.set("showDurations", options.show_durations);
-    let form = HostedParamDialog::new(ctx, "projectDialog", fields, |_| {
+    let form = HostedParamDialog::new(ctx, "projectDialog", fields, |fields| {
         let defaults = filmcraft_engine::project_panel::FreeformOptions::default();
         ParamDialog::new(
             "projectDialog",
@@ -78,6 +86,7 @@ pub(crate) fn open_freeform_options(app: &mut FilmcraftApp, ctx: &egui::Context)
                 Param::new("showDurations", tl!("Show durations"), ParamKind::bool(defaults.show_durations)),
             ],
         )
+        .values(Bind::bound(fields))
     });
     if let Err(error) = command_forms::open(app, ctx, form, Box::new(FreeformOptions)) {
         app.ui.status = error;
@@ -107,8 +116,11 @@ impl FormOwner for SaveArrangement {
 /// Open the Save Arrangement form for `bin`, with its canvas width when the caller has one.
 pub(crate) fn open_save_arrangement(app: &mut FilmcraftApp, ctx: &egui::Context, bin: u64, width: Option<f32>) {
     let form = HostedParamDialog::new(ctx, "projectDialog", DialogFields::new(), |fields| {
+        // OK follows the shown name, so the build binds the values it reads.
         let valid = fields.text("name").is_some_and(|name| !name.trim().is_empty());
-        ParamDialog::new("projectDialog", tl!("Save Arrangement"), vec![Param::new("name", tl!("Name"), ParamKind::text(""))]).ok_enabled(valid)
+        ParamDialog::new("projectDialog", tl!("Save Arrangement"), vec![Param::new("name", tl!("Name"), ParamKind::text(""))])
+            .ok_enabled(valid)
+            .values(Bind::bound(fields))
     });
     if let Err(error) = command_forms::open(app, ctx, form, Box::new(SaveArrangement { bin, width })) {
         app.ui.status = error;

@@ -53,6 +53,8 @@ const PANEL_COMMANDS: [&str; 9] = [
 #[derive(Clone, Debug, Default, PartialEq, craft::ui::contract::PlainData)]
 pub(crate) struct FilmSpecs {
     timeline_title: Option<String>,
+    /// The code of the language the titles are in: the dock reads the specs again when it changes.
+    language: String,
 }
 
 impl PanelSpecs<PanelKind> for FilmSpecs {
@@ -317,6 +319,10 @@ impl FilmcraftApp {
         if self.dock_specs.timeline_title != timeline_title {
             self.dock_specs.edit(|specs| specs.timeline_title = timeline_title);
         }
+        let language = crate::i18n::code(crate::i18n::lang());
+        if self.dock_specs.language != language {
+            self.dock_specs.edit(|specs| specs.language = language.to_owned());
+        }
         // A bin panel whose bin is gone closes.
 
         let gone: Vec<PanelKind> = self
@@ -558,11 +564,6 @@ impl DockPanels<PanelKind> for FilmPanels<'_> {
     }
 
     fn menu_key(&self, panel: &PanelKind) -> Option<Arc<str>> {
-        // Production keyed the Audio Track Mixer's own menu (Show/Hide Tracks, Meter Input(s) Only) `mixer.menu`;
-        // the port shows those rows in the group's panel menu, so that button keeps production's key (L-18).
-        if matches!(panel, PanelKind::AudioTrackMixer) {
-            return Some("mixer.menu".into());
-        }
         Some(format!("panel.menu.{}", panel.id()).into())
     }
 
@@ -586,7 +587,6 @@ impl DockPanels<PanelKind> for FilmPanels<'_> {
         let mut rows = vec![PanelRow::Command("window.workspace.restore".into())];
         match panel {
             PanelKind::Timeline => rows.extend(self.timeline_rows()),
-            PanelKind::AudioTrackMixer => rows.extend(panels::mixer::panel_rows(app)),
             PanelKind::History => rows.extend(panels::misc::history_panel_rows()),
             PanelKind::Source => rows.extend(panels::monitor::source_panel_rows(app)),
             PanelKind::LumetriColor => rows.extend(panels::lumetri::panel_rows(app)),

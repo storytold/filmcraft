@@ -8,6 +8,7 @@ use craft::font_manager::picker::FontPicker;
 use craft::timeline::{TimeFormat, ui::TimecodeField};
 use craft::ui::bars::{Bar, BarItem, BarItems, BarKind};
 use craft::ui::contract::{Bind, CollectionEvent, Entry, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
+use craft::ui::display::Text;
 use craft::ui::layout_components::Stack;
 use craft::ui::list::{LeadColumn, List, ListRow, RowEvent};
 use craft::ui::pickers::Select;
@@ -287,11 +288,14 @@ fn style_strip(ui: &mut egui::Ui, tr: &filmcraft_project::CaptionTrack, actions:
                 actions.push(("captions.setStyle".into(), json!({"track": tr.id.0, "background": after})));
             }
         }
+        // Production's strip: a caption before each group, its segments by their letters, the full word as each
+        // segment's hover text and description.
         let aligns = [
-            Entry::new(CaptionAlign::Left, tl!("Align left")).full_key("text.captions.style.align.left"),
-            Entry::new(CaptionAlign::Center, tl!("Align center")).full_key("text.captions.style.align.center"),
-            Entry::new(CaptionAlign::Right, tl!("Align right")).full_key("text.captions.style.align.right"),
+            Entry::new(CaptionAlign::Left, tl!("L")).description(tl!("Align left")).full_key("text.captions.style.align.left"),
+            Entry::new(CaptionAlign::Center, tl!("C")).description(tl!("Align center")).full_key("text.captions.style.align.center"),
+            Entry::new(CaptionAlign::Right, tl!("R")).description(tl!("Align right")).full_key("text.captions.style.align.right"),
         ];
+        Text::new(tl!("Align")).show(ui);
         let align = craft::ui::choice::Segmented::new(tl!("Align"), Bind::given(st.align), &aligns).show(ui);
         for event in &align.events {
             if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event {
@@ -304,10 +308,11 @@ fn style_strip(ui: &mut egui::Ui, tr: &filmcraft_project::CaptionTrack, actions:
             }
         }
         let anchors = [
-            Entry::new(CaptionAnchor::Top, tl!("Position: top")).full_key("text.captions.style.anchor.top"),
-            Entry::new(CaptionAnchor::Middle, tl!("Position: middle")).full_key("text.captions.style.anchor.middle"),
-            Entry::new(CaptionAnchor::Bottom, tl!("Position: bottom")).full_key("text.captions.style.anchor.bottom"),
+            Entry::new(CaptionAnchor::Top, tl!("T")).description(tl!("Position: top")).full_key("text.captions.style.anchor.top"),
+            Entry::new(CaptionAnchor::Middle, tl!("M")).description(tl!("Position: middle")).full_key("text.captions.style.anchor.middle"),
+            Entry::new(CaptionAnchor::Bottom, tl!("B")).description(tl!("Position: bottom")).full_key("text.captions.style.anchor.bottom"),
         ];
+        Text::new(tl!("Position")).show(ui);
         let anchor = craft::ui::choice::Segmented::new(tl!("Position"), Bind::given(st.anchor), &anchors).show(ui);
         for event in &anchor.events {
             if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event {

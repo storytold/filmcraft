@@ -2,7 +2,7 @@
 //! moved on to DirectX 12 only or a software adapter after earlier starts died in the graphics
 //! driver. It says so and offers a one-click way back to the default mode for the next start.
 //!
-//! The notice is one sticky card of the shell's `NoticeCenter`, keyed `graphics.notice`, with its
+//! The notice is one sticky decision card (`PostedNotice::card`) of the shell's `NoticeCenter`, keyed `graphics.notice`, with its
 //! action `graphics.notice.reset` (Use Default Graphics) and its close `graphics.notice.close`.
 
 use craft::ui::notices::{NoticeCenter, NoticeEnd, PostedNotice};
@@ -49,7 +49,7 @@ impl GraphicsNotice {
         } else {
             tl!("An earlier start failed with the default graphics. Updating the graphics driver usually fixes this.")
         };
-        let mut notice = PostedNotice::new(title).sticky().message(message.to_owned()).automation_key("graphics.notice").action_key("reset");
+        let mut notice = PostedNotice::new(title).card().sticky().message(message.to_owned()).automation_key("graphics.notice").action_key("reset");
         if !self.reset_done {
             notice = notice.action(tl!("Use Default Graphics").to_owned());
         }

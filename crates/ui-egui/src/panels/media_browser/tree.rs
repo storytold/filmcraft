@@ -83,7 +83,7 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut Ui, current_dir: &str) {
     let roots = app.session.execute("mediaBrowser.roots", json!({})).unwrap_or_default();
     let sections = [
         ("favorites", tl!("Favorites"), "star"),
-        ("localDrives", tl!("Local Drives"), "hard_drive"),
+        ("localDrives", tl!("Local Drives"), "drive"),
         ("network", tl!("Network"), "network"),
         ("recent", tl!("Recent Directories"), "clock"),
     ];
@@ -101,7 +101,7 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut Ui, current_dir: &str) {
         });
         let entries = roots[section].as_array();
         if entries.is_none_or(|entries| entries.is_empty()) {
-            rows.push(Row { name: tl!("(none)").to_owned(), path: None, section, depth: 1, expandable: false, open: false, icon, key: String::new() });
+            rows.push(Row { name: tl!("(none)").to_owned(), path: None, section, depth: 0, expandable: false, open: false, icon, key: String::new() });
         }
         if let Some(entries) = entries {
             for entry in entries {
@@ -138,10 +138,14 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut Ui, current_dir: &str) {
             if !row.key.is_empty() {
                 line = line.automation_key(row.key.clone());
             }
+            // A section's title is a heading over its places; its "(none)" is a dimmed line.
             if row.path.is_none() {
-                return if row.depth == 0 { line.heading() } else { line.ink(RowInk::Dimmed) };
+                return if row.key.is_empty() { line.ink(RowInk::Dimmed) } else { line.heading() };
             }
-            line = line.icon(IconSpec::svg(IconId::new(row.icon)));
+            // A section's places carry their glyph; the folders opened under them show only their names.
+            if row.depth == 0 {
+                line = line.icon(IconSpec::svg(IconId::new(row.icon)));
+            }
             if row.expandable { line.group(row.open) } else { line }
         });
     let double = out.activation_clicks == 2;

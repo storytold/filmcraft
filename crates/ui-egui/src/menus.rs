@@ -339,12 +339,19 @@ pub(crate) fn catalog(app: &FilmcraftApp) -> Result<craft::ui::runtime::commands
             defs.push(CommandDef::new(CommandRef::new(id), label, Scope::app()));
         }
     }
-    // a panel menu's engine commands that take a file, which no key can bind, so the shortcuts catalog leaves them out
-    for &id in crate::panels::lumetri::PANEL_COMMANDS {
+    // a panel's engine commands that take a file or a range, which no key can bind, so the shortcuts catalog leaves
+    // them out; without a definition the panel would show the command's id
+    for &id in crate::panels::lumetri::PANEL_COMMANDS.iter().chain(crate::panels::text::PANEL_COMMANDS) {
         if let Some(spec) = filmcraft_engine::find_command(id)
             && known.insert(id.to_string())
         {
             defs.push(CommandDef::new(CommandRef::new(id), spec.label, Scope::app()));
+        }
+    }
+    // the transcript strip shows its commands as production's glyphs
+    for &(id, icon) in crate::panels::text::TRANSCRIPT_GLYPHS {
+        if let Some(def) = defs.iter_mut().find(|def| def.command.id == id) {
+            def.icon = Some(icon.into());
         }
     }
     for id in &app.session.state.source_history {
