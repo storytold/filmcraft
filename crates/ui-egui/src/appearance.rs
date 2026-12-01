@@ -10,7 +10,7 @@ use std::sync::{Arc, LazyLock};
 
 use craft::theme::{AppDefaults, AppSizes, ComponentSet, ContrastChoice, Mode, ModeChoice, MotionChoice, Rgba, Size, ThemeId, ThemePair};
 use craft::theme_store::{Accepted, SelectionChange, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
-use craft::timeline::ui::{HeaderLayout, Letterbox, MarkerNames, SwitchFaces};
+use craft::timeline::ui::{HeaderLayout, Letterbox, MarkerNames, MarkerPlacement, SwitchFaces};
 use craft::ui::bars::BreadcrumbLook;
 use craft::ui::buttons::{ActiveLook, PushButtonLook, SwitchTones};
 use craft::ui::choice::ChoiceLook;
@@ -110,6 +110,9 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(DialogTabLook::Filled);
     env.values.set(NumberPrecision::Stepped);
     env.values.set(MarkerNames::Tooltip);
+    // Production drew the marker flags in the Timeline's ruler and on the monitors' scrub bars, over the work-area bar's
+    // top edge, where a press took the marker (L-marker).
+    env.values.set(MarkerPlacement::InRuler);
     // Production's monitors (Reference, Trim, Slip) stood their frames on the panel surface, with no black bars.
     env.values.set(Letterbox::Surface);
     // Each scope's plot fills its cell, its name over the plot.
