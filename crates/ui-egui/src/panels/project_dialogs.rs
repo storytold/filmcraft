@@ -161,9 +161,11 @@ fn metadata_display(app: &mut FilmcraftApp, ui: &mut egui::Ui, columns: &mut Vec
             ui.horizontal(|ui| {
                 let r = ui.button(tl!("Add Property…"));
                 push(app, "projectDialog.addProperty", &r, "Add Property…");
-                if r.clicked() && !filter.trim().is_empty() && !columns.iter().any(|c| c.eq_ignore_ascii_case(filter.trim())) {
-                    // a custom metadata field (typed in the search box)
-                    columns.push(filter.trim().to_string());
+                if r.clicked() && !filter.trim().is_empty() {
+                    let column = filmcraft_engine::project_panel::metadata_column(filter.trim());
+                    if !columns.contains(&column) {
+                        columns.push(column);
+                    }
                 }
             });
         });

@@ -94,7 +94,19 @@ impl FilmcraftApp {
     }
 
     pub fn thumbnail(&mut self, ctx: &egui::Context, item: filmcraft_project::ItemId, t: Tick, width: u32) -> Option<(egui::TextureId, egui::Vec2)> {
-        let pi = self.session.project.item(item)?;
+        self.thumbnail_in(ctx, self.session.project.clone(), item, t, width, self.item_revision(item))
+    }
+
+    pub(crate) fn thumbnail_in(
+        &mut self,
+        ctx: &egui::Context,
+        project: Arc<filmcraft_project::Project>,
+        item: filmcraft_project::ItemId,
+        t: Tick,
+        width: u32,
+        rev: u64,
+    ) -> Option<(egui::TextureId, egui::Vec2)> {
+        let pi = project.item(item)?;
         let src_w = match &pi.kind {
             filmcraft_project::ItemKind::Media(m) => m.info.video.as_ref()?.width,
             filmcraft_project::ItemKind::Sequence(s) => s.settings.width,
@@ -102,7 +114,6 @@ impl FilmcraftApp {
         };
         let rate = pi.frame_rate();
         let frame = rate.frame_at(t);
-        let rev = self.item_revision(item);
         let key = FrameKey { target: Target::Item(item), frame, size: width, revision: rev, draft: false };
         let name = format!("thumb-{}-{}-{}", item.0, frame, width);
         if let Some(img) = self.frames.get(&key) {
@@ -111,7 +122,6 @@ impl FilmcraftApp {
             return Some((id, egui::vec2(img.w as f32, img.h as f32)));
         }
         let scale = width as f32 / src_w.max(1) as f32;
-        let project = self.session.project.clone();
         self.frames.request(key, rate.tick_of(frame), scale, &project, 50);
         let shown = self.texture_existing(&name);
         if shown.is_some() {
