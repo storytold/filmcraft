@@ -6,7 +6,7 @@ use craft::behavior::{DisplayOrder, EditEvent, IconId, ItemSource, Mixed, Select
 use craft::ui::buttons::{Button, ToggleButton};
 use craft::ui::choice::{Segmented, Switch};
 use craft::ui::contract::{
-    Bind, CollectionEvent, Entry, LabelKind, Props as _, RowAlign, Show as _, ShowCollection as _, ShowContainer as _, SideLabel, Sizing,
+    Bind, CollectionEvent, Entry, FieldLayout, LabelKind, Props as _, RowAlign, Show as _, ShowCollection as _, ShowContainer as _, SideLabel, Sizing,
 };
 use craft::ui::display::{Shade, Text};
 use craft::ui::form::{Field, FieldDecimals, SliderField, SliderFieldLayout};
@@ -15,7 +15,7 @@ use craft::ui::list::ListRow;
 use craft::ui::patterns::presets::{NamedPresetEvent, NamedPresetRow, NamedPresetStyle, PickerField, PresetPicker, PresetRow, PresetSource, PresetState};
 use craft::ui::pickers::Select;
 use craft::ui::runtime::env::UnitKind;
-use craft::ui::sections::{HeaderStrength, Panel, Section as UiSection, TitleRow};
+use craft::ui::sections::{FooterEdge, HeaderStrength, Panel, Section as UiSection, TitleRow};
 use craft::ui::tabs::{Tab, TabKind, TabStrip};
 use craft::ui::text::{FieldLook, NumberField};
 use craft::ui::value_drag::Slider;
@@ -164,6 +164,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let footer_state = typed.clone();
     let mut preset_state = std::mem::take(&mut app.ui.essential_sound_presets);
     Panel::new(tl!("Essential Sound"))
+        .footer_edge(if tab == 1 { FooterEdge::Ruled } else { FooterEdge::Open })
         .footer(|ui, _| {
             if tab == 1
                 && let Some(st) = &footer_state
@@ -261,6 +262,7 @@ fn preset_row(ui: &mut egui::Ui, actions: &Actions, state: &mut PresetState<Stri
     let events = NamedPresetRow::new(tl!("Preset"), picker)
         .built_in(|name: &String| mine.iter().any(|p| p.name == *name && p.builtin))
         .style(NamedPresetStyle::Icons)
+        .layout(FieldLayout::Above)
         .automation_key("essentialSound.preset")
         .show(ui)
         .events;

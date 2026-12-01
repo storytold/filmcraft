@@ -414,6 +414,11 @@ fn handle_ui_set(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Resu
         let mut cur = serde_json::to_value(&app.ui.gfx_templates).unwrap_or_default();
         merge(&mut cur, patch);
         app.ui.gfx_templates = serde_json::from_value(cur).map_err(|e| format!("`gfxTemplates`: {e}"))?;
+        // production's key for the search text, which the browser's state now holds as its filter
+        if let Some(query) = patch.get("query") {
+            let query = query.as_str().ok_or("`gfxTemplates.query`: expected a string")?;
+            app.ui.gfx_templates.browser.filter = query.to_owned();
+        }
     }
     // the Type tool's text session (`panels::graphics::session`)
     if let Some(v) = p.get("gfxEdit") {

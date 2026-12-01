@@ -173,12 +173,19 @@ pub(crate) fn canvas_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         }
     }
     let n = path.vertices.len();
+    // One drag rounds every sharp corner by one radius, so one widget stands for them, at the top-left-most corner,
+    // as production's roundness handle.
     let corners: Vec<_> = path
         .roundable_corners()
         .into_iter()
+        .min_by(|a, b| {
+            let (pa, pb) = (path.vertices[*a].p, path.vertices[*b].p);
+            (pa.x + pa.y).total_cmp(&(pb.x + pb.y))
+        })
         .map(|i| {
             CornerPoint::new(point(path.vertices[i].p), point(path.vertices[(i + n - 1) % n].p), point(path.vertices[(i + 1) % n].p), 0.0, CornerKind::Round)
         })
+        .into_iter()
         .collect();
     if !corners.is_empty() {
         let mut targets = app.corner_drag.clone().unwrap_or_else(|| vec![CornerTarget::new(key, corners, false)]);
