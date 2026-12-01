@@ -65,6 +65,7 @@ pub(crate) fn open_audio_gain(app: &mut FilmcraftApp, ctx: &egui::Context) -> Re
                     .bounds(Some(-96.0), Some(96.0))
                     .unit(UnitKind::Decibels)
                     .under_option(id)
+                    .beside_previous()
                     .enabled_when("mode", id),
             );
         }

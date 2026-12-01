@@ -2,7 +2,7 @@
 
 use craft::behavior::{ColumnKey, ColumnWidth, keyed};
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, CollectionEvent, ColumnSpec, Props as _, Show as _, ShowCollection as _, ShowContainer as _, ToggleColumn};
+use craft::ui::contract::{Bind, CollectionEvent, ColumnKind, ColumnSpec, Props as _, Show as _, ShowCollection as _, ShowContainer as _, ToggleColumn};
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::Row;
 use craft::ui::list::{ListRow, ToggleCell, ToggleState};
@@ -357,7 +357,9 @@ fn clips_row(channels: u16) -> Param {
         let source = keyed(&keys, |key: &usize| *key).with_toggled(|key, column| column.position().is_some_and(|c| clips[*key].contains(&(c as u16))));
         let mut columns = vec![ColumnSpec::new(ColumnKey::new("clip"), "", ColumnWidth::Content)];
         for c in 0..channels {
-            columns.push(ColumnSpec::toggle(ColumnKey::index(c as u32), tlf!("Ch. {n}", n = c + 1), ToggleColumn::default()));
+            // A channel's column is as wide as its header ("Ch. 1"), not a bare toggle's width.
+            let header = tlf!("Ch. {n}", n = c + 1);
+            columns.push(ColumnSpec::new(ColumnKey::index(c as u32), header, ColumnWidth::Content).kind(ColumnKind::Toggle(ToggleColumn::default())));
         }
         // The dialog's body scrolls; the matrix takes the height of its rows inside it.
         let mut table = Table::new(tl!("Media Source Channels"), columns).natural_height(true);
@@ -476,7 +478,9 @@ fn params_for(command: &str, info: &Value, _fields: &DialogFields) -> Vec<Param>
             if info["items"].as_bool().unwrap_or(false) {
                 p.push(radio("format", tl!("Clip Channel Format:"), choices(formats())).options_after_caption());
                 p.push(Param::new("count", tl!("Number of Audio Clips:"), ParamKind::int(Some(1), Some(n as i64), 1)));
-                p.push(clips_row(n));
+                // Production headed the matrix and set it under the heading, across the form.
+                p.push(Param::section(tl!("Media Source Channels")));
+                p.push(clips_row(n).full_width());
             } else {
                 p.push(Param::read_only_text("channelsHint", "", tl!("Source channels the selected audio clips play:")));
                 for c in 0..n.max(2) {
