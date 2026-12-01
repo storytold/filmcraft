@@ -157,8 +157,13 @@ pub fn build(app: &FilmcraftApp) -> MenuBar {
     };
     let language = LanguageMenu::from_i18n(&crate::i18n::I18N, choice).submenu(&LanguageLabels::default());
     let appearance = ThemeMenu::new(theme_rows(), current_theme(app)).submenu(&ThemeLabels::default());
+    // Language sits in Edit before Keyboard Shortcuts, as production placed it; Appearance ends View.
+    if let Some(edit) = bar.menus.iter_mut().find(|m| m.role == MenuRole::Edit) {
+        let at =
+            edit.children.iter().position(|node| matches!(node, Node::Item(it) if it.command.id == "app.keyboardShortcuts")).unwrap_or(edit.children.len());
+        edit.children.insert(at, language);
+    }
     if let Some(view) = bar.menus.iter_mut().find(|m| m.role == MenuRole::View) {
-        view.children.push(language);
         view.children.push(appearance);
     }
     // Every command row is automation-addressable as `menu.<command id>` (L-18).
@@ -175,10 +180,28 @@ pub fn build(app: &FilmcraftApp) -> MenuBar {
             }
         }
     }
+    // The menu and submenu titles come from the rows' English paths; each shows in the interface language and keeps
+    // its English name.
+    fn translate_titles(nodes: &mut [Node]) {
+        for node in nodes {
+            if let Node::Submenu { label, english, children, .. } = node {
+                if english.is_none() {
+                    *english = Some(label.clone());
+                    *label = translate(label);
+                }
+                translate_titles(children);
+            }
+        }
+    }
     // Each title is `menu.<English title>`, as production keys them.
     for menu in &mut bar.menus {
+        if menu.english.is_none() {
+            menu.english = Some(menu.title.clone());
+            menu.title = translate(&menu.title);
+        }
         menu.key = Some(format!("menu.{}", menu.english.as_deref().unwrap_or(&menu.title)));
         key_rows(&mut menu.children);
+        translate_titles(&mut menu.children);
     }
     bar
 }

@@ -31,7 +31,8 @@ impl FilmcraftApp {
             .map(|d| dock::WorkspacePrefs::load(&d.join(dock::WORKSPACES_FILE)))
             .unwrap_or_default()
             .into_set(&dock::builtin_set())
-            .edits(craft::behavior::dock::WorkspaceEdits::UntilSaved);
+            .edits(craft::behavior::dock::WorkspaceEdits::UntilSaved)
+            .order(craft::behavior::dock::WorkspaceOrder::ByName);
         // The code of the saved language (`system` resolved); `i18n::apply_language` installs its fonts, and
         // falls back to English when none cover it, on the first logic pass.
         let language = i18n::code(i18n::lang_for_pref(&session.prefs.general.interface_language, &[])).to_owned();
