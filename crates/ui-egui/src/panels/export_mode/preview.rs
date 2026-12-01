@@ -76,7 +76,7 @@ fn preview_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     if response.changed()
         && let Err(e) = crate::menus::invoke(app, ui.ctx(), "export.preview.seek", json!({"frame": at}))
     {
-        app.ui.status = e;
+        app.ui.fail(e);
     }
     ui.horizontal(|ui| {
         use crate::icons::{self, Icon};
@@ -96,7 +96,7 @@ fn preview_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             if response.clicked()
                 && let Err(e) = crate::menus::invoke(app, ui.ctx(), id, json!({}))
             {
-                app.ui.status = e;
+                app.ui.fail(e);
             }
         }
     });
@@ -321,7 +321,7 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Re
             let r = app.session.execute("file.exportMedia", export_params(app));
             match r {
                 Ok(v) => app.ui.status = tlf!("Exporting {path}", path = v["path"].as_str().unwrap_or("")),
-                Err(e) => app.ui.status = e.to_string(),
+                Err(e) => app.ui.fail(e.to_string()),
             }
         }
     }
@@ -333,7 +333,7 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Re
         }
         match app.session.execute("export.queue.add", p) {
             Ok(_) => app.ui.status = tl!("Added to the export queue").into(),
-            Err(e) => app.ui.status = e.to_string(),
+            Err(e) => app.ui.fail(e.to_string()),
         }
     }
 }

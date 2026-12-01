@@ -28,7 +28,7 @@ impl FilmcraftApp {
             && ctx.input_mut(|input| !input.modifiers.shift && !input.modifiers.alt && input.consume_key(egui::Modifiers::COMMAND, egui::Key::Z))
         {
             if let Err(error) = panels::script::undo_text_paste(self, ctx) {
-                self.ui.status = error;
+                self.ui.fail(error);
             }
             return;
         }
@@ -48,7 +48,7 @@ impl FilmcraftApp {
             if !pasted.is_empty() {
                 for text in pasted {
                     if let Err(error) = panels::script::paste_plain_text(self, &text) {
-                        self.ui.status = error;
+                        self.ui.fail(error);
                     }
                 }
                 return;
@@ -191,7 +191,7 @@ impl FilmcraftApp {
                 if let Some((cmd, params)) = remove
                     && let Err(e) = menus::invoke(self, ctx, cmd, params)
                 {
-                    self.ui.status = e;
+                    self.ui.fail(e);
                 }
                 continue;
             }
@@ -208,7 +208,7 @@ impl FilmcraftApp {
                 json!({})
             };
             if let Err(e) = menus::invoke(self, ctx, &id, params) {
-                self.ui.status = e;
+                self.ui.fail(e);
             }
         }
         // Only the paste action of this pass may consume the event's image.
