@@ -6,7 +6,10 @@ use craft::behavior::{ColumnKey, IconId};
 use craft::browse::ui::bin::{BinEntry as ModelEntry, BinItem, BinModel, BinView};
 use craft::keymap::CommandRef;
 use craft::menu::{Item, Node};
-use craft::theme::{color::Srgba, variant::Tone};
+use craft::theme::{
+    color::Srgba,
+    variant::{Emphasis, Tone},
+};
 use craft::ui::display::BadgeShape;
 use craft::ui::primitives::textures::{Revision, ThumbRender, ThumbRequest, ThumbSource};
 use craft::ui::tile_grid::{BadgeKind, BadgeSlot, TileBadge, TileStatus};
@@ -76,10 +79,11 @@ impl BinModel<ProjectKey> for FilmBins<'_> {
                     item.status_tip = badge.offline_reason.map(Into::into);
                 }
                 if badge.proxy {
-                    let tone = if badge.proxy_on { Tone::Accent } else { Tone::Neutral };
-                    // Production's proxy chip: a small-cornered tag, not a pill.
+                    // Production's proxy chip: a small-cornered grey tag with light ink (a control tile's fill), the
+                    // accent's solid fill while proxies are on.
+                    let (tone, emphasis) = if badge.proxy_on { (Tone::Accent, Emphasis::Solid) } else { (Tone::Neutral, Emphasis::Filled) };
                     let proxy = TileBadge::new(BadgeSlot::EndTop, BadgeKind::Text("P".into()), tone, Some(tl!("Proxy").into()));
-                    item.badges.push(proxy.shape(BadgeShape::Tag).keyed("proxy"));
+                    item.badges.push(proxy.shape(BadgeShape::Tag).emphasis(emphasis).keyed("proxy"));
                 }
                 let sequence = matches!(source.kind, ItemKind::Sequence(_));
                 for (present, glyph, name) in [
