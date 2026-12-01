@@ -164,6 +164,8 @@ pub struct TlState {
     /// The pointer is on one of the zoom bar's end circles this frame: the cursor points like a
     /// link there. Overrides the tracks' grab cursors (which run later in the frame).
     pub zoombar_point_cursor: bool,
+    /// Retains the horizontal resize affordance while an edge drag moves beyond the bar.
+    pub zoombar_resize_cursor: bool,
     /// The confirmation dialog asking to keep the zoom scroll bar hidden is open.
     pub zoombar_hide_dialog_open: bool,
     /// The same "how to bring it back" dialog, for the side track sliders.
@@ -899,6 +901,15 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     super::timeline_automation::show(app, ui, seq, &layout, aclip);
     if cap_n > 0 {
         super::timeline_captions::interact(app, ui, seq, caption_area, &layout);
+    }
+    // Apply slider cursors after timeline interactions, which may otherwise replace the
+    // zoom edge's pointing-hand cursor with the retained resize cursor.
+    if app.tl.zoombar_cursor_lock.is_none() {
+        if app.tl.zoombar_point_cursor {
+            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+        } else if app.tl.zoombar_resize_cursor {
+            ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        }
     }
     let _ = TICKS_PER_SECOND;
 }
@@ -1894,5 +1905,100 @@ mod waveform_zone_tests {
         assert_eq!(waveform_zone_height(49.0), 47.0);
         // never smaller than the minimum
         assert_eq!(waveform_zone_height(4.0), 8.0);
+    }
+}
+
+#[cfg(test)]
+mod slider_cursor_regression_tests {
+    use super::{Drag, FilmcraftApp, show};
+    use egui::{CursorIcon, Event, PointerButton, RawInput, Rect, pos2, vec2};
+
+    #[test]
+    fn full_timeline_keeps_pointer_cursor_during_either_zoom_edge_drag() {
+        let area = Rect::from_min_size(pos2(0.0, 0.0), vec2(1200.0, 800.0));
+        let screen_rect = Some(area);
+
+        for side in ["left", "right"] {
+            let mut session = filmcraft_engine::Session::default();
+            session
+                .execute("file.openDemoProject", serde_json::json!({}))
+                .expect("open demo project");
+            let mut app = FilmcraftApp::new(session);
+            app.session.state.timeline_ui.slider_minimap = false;
+            let ctx = egui::Context::default();
+
+            let mut output = ctx.run_ui(
+                RawInput {
+                    screen_rect,
+                    ..Default::default()
+                },
+                |ui| show(&mut app, ui, area),
+            );
+            output.textures_delta.clear();
+
+            let element = app
+                .auto
+                .find("timeline.zoomBar")
+                .expect("Timeline zoom bar thumb");
+            let thumb = Rect::from_min_size(
+                pos2(element.rect[0], element.rect[1]),
+                vec2(element.rect[2], element.rect[3]),
+            );
+            let track_rect = app
+                .auto
+                .find("timeline.zoomBar.track")
+                .expect("Timeline zoom bar track")
+                .rect;
+            let edge_x = if side == "left" {
+                thumb.min.x + track_rect[3] / 2.0
+            } else {
+                thumb.max.x - 1.0
+            };
+            let press = pos2(edge_x, thumb.center().y);
+
+            let mut output = ctx.run_ui(
+                RawInput {
+                    screen_rect,
+                    events: vec![
+                        Event::PointerMoved(press),
+                        Event::PointerButton {
+                            pos: press,
+                            button: PointerButton::Primary,
+                            pressed: true,
+                            modifiers: Default::default(),
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| show(&mut app, ui, area),
+            );
+            output.textures_delta.clear();
+
+            for x in [
+                press.x + if side == "left" { 12.0 } else { -12.0 },
+                press.x + if side == "left" { 18.0 } else { -18.0 },
+            ] {
+                let mut output = ctx.run_ui(
+                    RawInput {
+                        screen_rect,
+                        events: vec![Event::PointerMoved(pos2(x, press.y))],
+                        ..Default::default()
+                    },
+                    |ui| show(&mut app, ui, area),
+                );
+                assert!(
+                    matches!(app.tl.drag, Some(Drag::ZoomBar { mode: 1 | 2, .. })),
+                    "the {side} zoom edge should remain actively dragged; thumb={thumb:?}, track={:?}, press={press:?}, drag={:?}",
+                    track_rect,
+                    app.tl.drag
+                );
+                assert_eq!(
+                    output.platform_output.cursor_icon,
+                    CursorIcon::PointingHand,
+                    "the complete Timeline frame must keep a pointer cursor during the {side} zoom-edge drag"
+                );
+                output.textures_delta.clear();
+            }
+        }
     }
 }
