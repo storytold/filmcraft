@@ -120,6 +120,15 @@ fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which) {
         view_row(app, ui, which, "safeMargins", tl!("Safe Margins"), view.safe_margins, true);
         view_row(app, ui, which, "showTransportControls", tl!("Show Transport Controls"), view.show_transport, true);
         Divider::horizontal().show(ui);
+        if which == Which::Program {
+            // production's row only set a flag; here it opens and closes the Video Scopes panel
+            let scopes = crate::dock::PanelKind::LumetriScopes;
+            let open = app.ui.dock.contains(&scopes);
+            let (command, params) =
+                if open { ("window.closePanel".to_string(), json!({"panel": scopes.id()})) } else { (crate::menus::panel_command_id(scopes), json!({})) };
+            let item = SettingsItem { key: "videoScopes", label: tl!("Video Scopes"), checked: open, toggle: true };
+            menu_command(app, ui, which, item, &command, params);
+        }
         let looping = if which == Which::Source { app.source_playback.clock.looping } else { app.playback.looping };
         let label = if which == Which::Source { tl!("Loop marked range") } else { tl!("Loop") };
         let item = SettingsItem { key: "loop", label, checked: looping, toggle: true };
