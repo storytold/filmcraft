@@ -19,7 +19,10 @@ fn harness(returns: bool) -> H {
     session.execute("file.openDemoProject", json!({})).unwrap();
     session.execute("source.open", json!({"item": 5})).unwrap();
     session.execute("prefs.set", json!({"key": "playback.stopReturnsToStart", "value": returns})).unwrap();
-    let mut h = Harness::builder().with_step_dt(0.25).with_size(egui::vec2(1280.0, 800.0)).build_eframe(move |_cc| FilmcraftApp::new(session));
+    let mut h = Harness::builder().with_step_dt(0.25).with_size(egui::vec2(1280.0, 800.0)).build_eframe(move |cc| {
+        filmcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
+        FilmcraftApp::new(session)
+    });
     h.step();
     // opening the clip focused the Source monitor; a command without a `monitor` acts on the
     // focused one, and the tests mean the Program monitor by it
@@ -260,7 +263,10 @@ impl Driver {
         session.execute("source.open", json!({"item": 5})).unwrap();
         let (tx, rx) = channel();
         let app = FilmcraftApp::new(session).with_control(rx);
-        let harness = Harness::builder().with_size(egui::vec2(1600.0, 980.0)).with_max_steps(10_000).build_eframe(move |_cc| app);
+        let harness = Harness::builder().with_size(egui::vec2(1600.0, 980.0)).with_max_steps(10_000).build_eframe(move |cc| {
+            filmcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
+            app
+        });
         let mut d = Driver { harness, tx };
         d.frames(4);
         d
