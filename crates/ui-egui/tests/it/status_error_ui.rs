@@ -14,8 +14,10 @@ fn app() -> Harness<'static, FilmcraftApp> {
 fn app_stepping(dt: f32) -> Harness<'static, FilmcraftApp> {
     let mut session = Session::default();
     session.execute("file.openDemoProject", serde_json::json!({})).expect("demo project");
-    let mut h =
-        Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(dt).with_max_steps(10_000).build_eframe(move |_cc| FilmcraftApp::new(session));
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(dt).with_max_steps(10_000).build_eframe(move |cc| {
+        filmcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
+        FilmcraftApp::new(session)
+    });
     for _ in 0..4 {
         h.step();
     }
