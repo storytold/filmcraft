@@ -390,8 +390,10 @@ impl VideoDecoder for MfDecoder {
         if gpu::ensure_com().is_err() {
             return out;
         }
-        // every picture still in the readback ring is handed out too
-        let drained = self.mft.as_ref().map(Mft::drain).transpose().and_then(|_| self.collect(&mut out)).and_then(|_| self.release(&mut out, 0));
+        let drained = self.mft.as_ref().map(Mft::drain).transpose().and_then(|_| self.collect(&mut out));
+        // every picture still in the readback ring is handed out too, also when draining failed:
+        // `decode` accepted those, and the queue is cleared next
+        let drained = release_after(drained.map(drop), || self.release(&mut out, 0));
         self.pending.clear();
         if let Err(e) = drained {
             log::warn!("{}: {e} while flushing", self.name);
@@ -444,5 +446,32 @@ impl Drop for MfDecoder {
     fn drop(&mut self) {
         // the decoder MFT is released on whichever thread drops the decoder: it needs COM
         let _ = gpu::ensure_com();
+    }
+}
+
+/// Run `release` whether or not `drained` succeeded, so a failed drain never drops the pictures
+/// already copied for readback; the first error is the one reported.
+fn release_after(drained: std::result::Result<(), String>, release: impl FnOnce() -> std::result::Result<(), String>) -> std::result::Result<(), String> {
+    let released = release();
+    drained.and(released)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::release_after;
+
+    #[test]
+    fn a_failed_drain_still_releases_the_queued_pictures() {
+        for drained in [Ok(()), Err("drain failed".to_string())] {
+            let mut released = false;
+            let r = release_after(drained.clone(), || {
+                released = true;
+                Err("map failed".into())
+            });
+            assert!(released, "{drained:?}");
+            // the drain's error comes first; without one the release's is reported
+            assert_eq!(r, Err(drained.err().unwrap_or_else(|| "map failed".into())));
+        }
+        assert_eq!(release_after(Ok(()), || Ok(())), Ok(()));
     }
 }
