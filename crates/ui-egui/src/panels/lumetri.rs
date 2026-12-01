@@ -63,7 +63,9 @@ fn panel_body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     use craft::ui::primitives::IconSpec;
 
     let Some((clip, it)) = selected(app) else {
-        Text::new(tl!("(no clip selected)")).shade(Shade::Faint).show(ui);
+        craft::ui::notices::Notice::new(craft::theme::variant::Tone::Neutral, tl!("(no clip selected)"))
+            .layout(craft::ui::notices::NoticeLayout::Centred)
+            .show(ui);
         return;
     };
     let Some(idx) = it.effects.iter().position(|e| e.effect == "lumetri") else {
@@ -242,7 +244,8 @@ fn grade_section(
     mut body: impl FnMut(&mut egui::Ui, &mut FilmcraftApp),
 ) {
     use craft::ui::choice::Switch;
-    use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
+    use craft::ui::contract::{Bind, LabelKind, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing};
+    use craft::ui::form::Field;
     use craft::ui::sections::Section;
 
     let (name, param, engine_name) = names;
@@ -255,12 +258,18 @@ fn grade_section(
         .open(Bind::bound(&mut open))
         .automation_key(format!("lumetri.section.{name}"))
         .controls(|ui, _| {
-            Switch::new(Bind::bound(&mut on))
-                .label(tlf!("{name} on/off", name = crate::i18n::t(name)))
-                .automation_key(format!("lumetri.switch.{name}"))
-                .show(ui);
+            // The section's heading is the switch's visible label: the switch names itself without showing it again.
+            Field::new(tlf!("{name} on/off", name = crate::i18n::t(name)))
+                .side(SideLabel::new().kind(LabelKind::Hidden))
+                .sizing(Sizing::Content)
+                .show(ui, |ui, _| Switch::new(Bind::bound(&mut on)).automation_key(format!("lumetri.switch.{name}")).show(ui));
         })
-        .show(ui, |ui, _| body(ui, app));
+        // The section's rows share one label column, so its sliders and pickers start at one edge.
+        .show(ui, |ui, _| {
+            craft::ui::form::FieldGroup::new(crate::i18n::t(name).to_string())
+                .labels(craft::ui::contract::LabelScheme::Inspector)
+                .show(ui, |ui, _| body(ui, app));
+        });
     if open != original {
         if open {
             app.ui.collapsed_fx.retain(|k| k != &key);
@@ -395,9 +404,10 @@ fn param_slider(
     target: (ClipId, usize),
 ) -> Rect {
     use craft::imaging::ui::ToneRamp;
-    use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
-    use craft::ui::form::{Field, SliderField, SliderFieldLayout};
+    use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, Sizing};
+    use craft::ui::form::{Field, FieldDecimals, SliderField, SliderFieldLayout};
     use craft::ui::style::DataColor;
+    use craft::ui::text::FieldLook;
     use craft::ui::value_drag::TrackFace;
 
     let (e, mt) = effect;
@@ -427,6 +437,10 @@ fn param_slider(
                 .layout(SliderFieldLayout::Inline)
                 .typed_range(min..=max)
                 .typed_decimals(decimals as usize)
+                // The value as text in the value colour with one decimal at the row's end, framed only while edited.
+                .field_look(FieldLook::Inline)
+                .field_decimals(FieldDecimals::Fixed(1))
+                .field_sizing(Sizing::Content)
                 .automation_key(format!("lumetri.param.{id}"));
             if !stops.is_empty() {
                 field = field.track_face(TrackFace::new(ToneRamp::new(&stops)));

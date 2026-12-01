@@ -3,14 +3,13 @@
 use craft::behavior::IconId;
 use craft::timeline::ui::KeyframeNavigator;
 use craft::ui::buttons::{Button, IconButton};
-use craft::ui::contract::{Bind, Props as _, Scroll, Show as _, ShowContainer as _, clicked};
-use craft::ui::form::Field;
+use craft::ui::contract::{Bind, LabelScheme, Pad, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, clicked};
+use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::patterns::panels::Inspector;
 use craft::ui::primitives::IconSpec;
 use craft::ui::sections::Section;
-use craft::ui::style::DataColor;
-use craft::ui::text::{FieldLook, NumberField};
+use craft::ui::text::{FieldLook, NumberField, NumberFit};
 use filmcraft_project::{ClipId, ParamValue, TrackItem, TrackKind};
 use filmcraft_time::Tick;
 use serde_json::json;
@@ -81,6 +80,7 @@ fn number(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackIte
     let out = NumberField::new(label.to_string(), Bind::bound(&mut shown))
         .automation_key(key)
         .look(FieldLook::Inline)
+        .fit(NumberFit::Value)
         .range(range.0..=range.1)
         .scrub_step(step)
         .fixed_decimals(decimals)
@@ -111,8 +111,17 @@ fn number(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackIte
 fn row(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackItem, mt: Tick, prop: Prop<'_>, nav: bool) {
     let Prop { effect, param, label, .. } = prop;
     let value = it.effect(effect).and_then(|e| e.param(param)).map(|p| p.value_at(mt)).unwrap_or(ParamValue::Float(0.0));
-    Field::new(label.to_string()).show(ui, |ui, _| {
+    // The body and the trailing navigator run one after the other, each borrowing the app in turn.
+    let app = std::cell::RefCell::new(app);
+    let mut field = Field::new(label.to_string());
+    if nav {
+        // The keyframe navigator at the row's end, so the navigators of a section stand in one column.
+        field = field.trailing(|ui, _| properties_nav(&mut app.borrow_mut(), ui, clip, it, mt, effect, param));
+    }
+    field.show(ui, |ui, _| {
         Row::new().show(ui, |ui, _| {
+            let mut guard = app.borrow_mut();
+            let app: &mut FilmcraftApp = &mut guard;
             match &value {
                 ParamValue::Float(v) => number(app, ui, clip, it, prop, *v, None),
                 ParamValue::Vec2(v) => {
@@ -121,9 +130,6 @@ fn row(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackItem, 
                     number(app, ui, clip, it, Prop { label: &y, decimals: 0, unit: " Y", ..prop }, v.y, Some((1, v.x)));
                 }
                 _ => {}
-            }
-            if nav {
-                properties_nav(app, ui, clip, it, mt, effect, param);
             }
         });
     });
@@ -150,7 +156,11 @@ fn section(
                 reset = clicked(&IconButton::new(IconId::new("reset")).label(tl!("Reset")).show(ui));
             }
         })
-        .show(ui, |ui, _| body(app, ui));
+        // The rows stand under the title, past the disclosure, as production indented a section's content, and well
+        // apart (production's 36 px pitch): the section gap between them.
+        .show(ui, |ui, _| {
+            Stack::new().indent(2).fill_width().gap(craft::ui::contract::Gap::Section).show(ui, |ui, _| body(app, ui));
+        });
     if open {
         app.ui.collapsed_fx.retain(|k| k != &key);
     } else if !app.ui.collapsed_fx.contains(&key) {
@@ -172,42 +182,60 @@ pub fn properties_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::R
     let ph = app.session.playhead();
     let mt = effect_time_now(&it, ph);
     let rgb = app.session.prefs.labels.rgb(it.label);
-    let icon = IconSpec::svg(IconId::new("square")).data_color(DataColor::new(egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2])));
-    Inspector::new(tl!("Properties")).target(clip.0).header(it.name.clone()).icon(icon).show(&mut child, |ui, _| {
-        Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| {
-            if kind == TrackKind::Video {
-                section(app, ui, "Transform", clip, &it, "motion", |app, ui| {
-                    for (label, param, unit, step, range, decimals) in [
-                        (tl!("Position"), "position", "", 1.0, (-100_000.0, 100_000.0), 0),
-                        (tl!("Anchor point"), "anchor", "", 1.0, (-100_000.0, 100_000.0), 0),
-                        (tl!("Scale"), "scale", " %", 0.5, (0.0, 10000.0), 0),
-                        (tl!("Rotation"), "rotation", " °", 0.5, (-36000.0, 36000.0), 1),
-                    ] {
-                        row(app, ui, clip, &it, mt, Prop { effect: "motion", param, label, range, step, decimals, unit }, true);
+    // The clip's label colour as a filled swatch before its name, as production paints it.
+    let icon = IconSpec::swatch(craft::theme::Srgba::rgb(f32::from(rgb[0]) / 255.0, f32::from(rgb[1]) / 255.0, f32::from(rgb[2]) / 255.0));
+    // An inspector leaves its inset to its host: the docked Properties pads it by the panel padding, as production
+    // kept its header and rows in from the panel's edges.
+    Stack::new().pad(Pad::Regular).sizing(Sizing::Fill).show(&mut child, |ui, _| {
+        Inspector::new(tl!("Properties")).target(clip.0).header(it.name.clone()).icon(icon.clone()).show(ui, |ui, _| {
+            Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| {
+                // One label column for every section, so the values line up down the inspector.
+                FieldGroup::new(tl!("Properties")).labels(LabelScheme::Inspector).gap(craft::ui::contract::Gap::Section).show(ui, |ui, _| {
+                    if kind == TrackKind::Video {
+                        section(app, ui, "Transform", clip, &it, "motion", |app, ui| {
+                            for (label, param, unit, step, range, decimals) in [
+                                (tl!("Position"), "position", "", 1.0, (-100_000.0, 100_000.0), 0),
+                                (tl!("Anchor point"), "anchor", "", 1.0, (-100_000.0, 100_000.0), 0),
+                                (tl!("Scale"), "scale", " %", 0.5, (0.0, 10000.0), 0),
+                                (tl!("Rotation"), "rotation", " °", 0.5, (-36000.0, 36000.0), 1),
+                            ] {
+                                row(app, ui, clip, &it, mt, Prop { effect: "motion", param, label, range, step, decimals, unit }, true);
+                            }
+                            let opacity =
+                                Prop { effect: "opacity", param: "opacity", label: tl!("Opacity"), range: (0.0, 100.0), step: 0.5, decimals: 0, unit: " %" };
+                            row(app, ui, clip, &it, mt, opacity, true);
+                        });
+                        section(app, ui, "Crop", clip, &it, "crop", |app, ui| {
+                            for (label, param) in [(tl!("Left"), "left"), (tl!("Top"), "top"), (tl!("Right"), "right"), (tl!("Bottom"), "bottom")] {
+                                row(
+                                    app,
+                                    ui,
+                                    clip,
+                                    &it,
+                                    mt,
+                                    Prop { effect: "crop", param, label, range: (0.0, 100.0), step: 0.2, decimals: 1, unit: " %" },
+                                    true,
+                                );
+                            }
+                        });
                     }
-                    let opacity = Prop { effect: "opacity", param: "opacity", label: tl!("Opacity"), range: (0.0, 100.0), step: 0.5, decimals: 0, unit: " %" };
-                    row(app, ui, clip, &it, mt, opacity, true);
-                });
-                section(app, ui, "Crop", clip, &it, "crop", |app, ui| {
-                    for (label, param) in [(tl!("Left"), "left"), (tl!("Top"), "top"), (tl!("Right"), "right"), (tl!("Bottom"), "bottom")] {
-                        row(app, ui, clip, &it, mt, Prop { effect: "crop", param, label, range: (0.0, 100.0), step: 0.2, decimals: 1, unit: " %" }, true);
+                    if let Some((ac, audio, _)) = clips.iter().find(|c| c.2 == TrackKind::Audio) {
+                        let amt = effect_time_now(audio, ph);
+                        section(app, ui, "Audio", *ac, audio, "volume", |app, ui| {
+                            let level =
+                                Prop { effect: "volume", param: "level", label: tl!("Level"), range: (-96.0, 15.0), step: 0.1, decimals: 1, unit: " dB" };
+                            row(app, ui, *ac, audio, amt, level, true);
+                            let pan = Prop { effect: "panner", param: "balance", label: tl!("Pan"), range: (-100.0, 100.0), step: 0.5, decimals: 0, unit: "" };
+                            row(app, ui, *ac, audio, amt, pan, false);
+                        });
+                    }
+                    if clicked(&Button::new(tlf!("Speed {n}%", n = format!("{:.0}", it.speed * 100.0))).automation_key("properties.speed").show(ui))
+                        && let Err(error) = crate::menus::invoke(app, ui.ctx(), "clip.speedDuration", json!({}))
+                    {
+                        app.ui.status = error;
                     }
                 });
-            }
-            if let Some((ac, audio, _)) = clips.iter().find(|c| c.2 == TrackKind::Audio) {
-                let amt = effect_time_now(audio, ph);
-                section(app, ui, "Audio", *ac, audio, "volume", |app, ui| {
-                    let level = Prop { effect: "volume", param: "level", label: tl!("Level"), range: (-96.0, 15.0), step: 0.1, decimals: 1, unit: " dB" };
-                    row(app, ui, *ac, audio, amt, level, true);
-                    let pan = Prop { effect: "panner", param: "balance", label: tl!("Pan"), range: (-100.0, 100.0), step: 0.5, decimals: 0, unit: "" };
-                    row(app, ui, *ac, audio, amt, pan, false);
-                });
-            }
-            if clicked(&Button::new(tlf!("Speed {n}%", n = format!("{:.0}", it.speed * 100.0))).automation_key("properties.speed").show(ui))
-                && let Err(error) = crate::menus::invoke(app, ui.ctx(), "clip.speedDuration", json!({}))
-            {
-                app.ui.status = error;
-            }
+            });
         });
     });
 }
