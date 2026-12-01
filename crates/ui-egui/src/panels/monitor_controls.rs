@@ -210,10 +210,12 @@ fn timecode(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, strip: &Str
     }
 }
 
+/// The duration at the strip's end: in the current time's face and size (the large timecode's role), muted beside its
+/// accent, as production wrote it.
 fn duration(ui: &mut egui::Ui, strip: &StripCtx) {
     let end = strip.mark_out.map(|out| out + strip.rate.frame_duration()).unwrap_or(strip.end);
     let start = strip.mark_in.unwrap_or(strip.origin);
-    Text::new(craft::timeline::format_time(end - start, &strip.format)).role(TypeRole::Mono).shade(Shade::Faint).show(ui);
+    Text::new(craft::timeline::format_time(end - start, &strip.format)).role(TypeRole::BodyLarge).shade(Shade::Muted).show(ui);
 }
 
 /// The controls `Bar` of `which` over the time strip `strip`: its members wrap by their content.
