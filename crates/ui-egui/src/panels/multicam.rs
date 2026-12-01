@@ -83,7 +83,7 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
         "multicam" => tlf!("{first} Multicam", first),
         _ => String::new(),
     };
-    let rows = sync_params(kind, &name, &names);
+    let rows = sync_params(kind, &name, &names, app.session.state.selection.len());
     let form = HostedParamDialog::new(ctx, key, DialogFields::new(), move |fields| ParamDialog::new(key, title, rows.clone()).values(Bind::bound(fields)));
     Some(command_forms::open(app, ctx, form, Box::new(SyncOwner { kind, items })))
 }
@@ -96,16 +96,25 @@ fn options(values: &[(&str, &'static str)]) -> Vec<(String, craft::ui::runtime::
     values.iter().map(|(id, label)| ((*id).into(), (*label).into())).collect()
 }
 
-fn sync_params(kind: &str, name: &str, names: &[String]) -> Vec<Param> {
+fn sync_params(kind: &str, name: &str, names: &[String], selected: usize) -> Vec<Param> {
     let mut rows = Vec::new();
     if kind != "synchronize" {
         rows.push(Param::new("name", if kind == "merge" { tl!("Clip Name") } else { tl!("Sequence Name") }, ParamKind::text(name)));
     }
-    rows.push(Param::read_only_text("clips", "", tlf!("{n} clip(s): {names}", n = names.len(), names = names.join(", "))).full_width());
+    // Synchronize names how many timeline clips move; the dialogs that make a clip list the media they take.
+    let note = if kind == "synchronize" {
+        tlf!("{n} clip(s) selected; the clip on the reference track stays put.", n = selected)
+    } else {
+        tlf!("{n} clip(s): {names}", n = names.len(), names = names.join(", "))
+    };
+    rows.push(Param::read_only_text("clips", "", note).full_width());
     rows.push(Param::new("method", tl!("Synchronize Point"), ParamKind::radio(options(&methods()), Some("audio".into()))));
     rows.push(Param::new("ignoreHours", tl!("Ignore Hours"), ParamKind::bool(false)).enabled_when("method", "timecode"));
     rows.push(Param::new("marker", tl!("Clip Marker"), ParamKind::text("")).enabled_when("method", "marker"));
-    rows.push(Param::new("offset", tl!("Offset"), ParamKind::int(Some(-100_000), Some(100_000), 0)).unit(UnitKind::Frames));
+    rows.push(
+        Param::new("offset", if kind == "merge" { tl!("Offset Audio by") } else { tl!("Offset") }, ParamKind::int(Some(-100_000), Some(100_000), 0))
+            .unit(UnitKind::Frames),
+    );
     match kind {
         "synchronize" => rows.push(Param::new("track", tl!("Reference track"), ParamKind::text(""))),
         "merge" => rows.push(Param::new("removeVideoAudio", tl!("Remove Audio from AV Clip"), ParamKind::bool(false))),
@@ -187,55 +196,52 @@ impl FormOwner for SyncOwner {
 type Thumbs = Arc<Mutex<Vec<Option<(TextureId, Vec2)>>>>;
 
 fn camera_rows(video: &[bool], aspect: ThumbAspect, thumbs: Thumbs) -> Vec<Param> {
-    video
-        .iter()
-        .copied()
-        .enumerate()
-        .map(|(a, has_video)| {
-            let thumbs = Arc::clone(&thumbs);
-            let enabled = format!("enabled.{a}");
-            let name = format!("name.{a}");
-            let companions = [enabled.clone(), name.clone()];
-            Param::custom(format!("camera.{a}"), "", move |ui, fields, cx| {
-                Row::new()
-                    .show(ui, |ui, _| {
-                        let mut on = fields.bool(&enabled).unwrap_or(true);
-                        let mut check = Checkbox::new(Bind::bound(&mut on)).label(tl!("Enabled"));
-                        if let Some(key) = cx.part_key(&enabled) {
-                            check = check.automation_key(key);
+    let hint = Param::read_only_text("hint", "", tl!("Cameras shown in the Multi-Camera view (uncheck to hide).")).full_width();
+    let cameras = video.iter().copied().enumerate().map(|(a, has_video)| {
+        let thumbs = Arc::clone(&thumbs);
+        let enabled = format!("enabled.{a}");
+        let name = format!("name.{a}");
+        let companions = [enabled.clone(), name.clone()];
+        Param::custom(format!("camera.{a}"), "", move |ui, fields, cx| {
+            Row::new()
+                .show(ui, |ui, _| {
+                    let mut on = fields.bool(&enabled).unwrap_or(true);
+                    let mut check = Checkbox::new(Bind::bound(&mut on)).label(tl!("Enabled"));
+                    if let Some(key) = cx.part_key(&enabled) {
+                        check = check.automation_key(key);
+                    }
+                    check.show(ui);
+                    fields.set(&enabled, on);
+                    let thumb = thumbs.lock().ok().and_then(|v| v.get(a).copied().flatten());
+                    let mut picture = Picture::painter(format!("{} {}", tl!("Camera"), a + 1), aspect, move |paint, rect| {
+                        if let Some((texture, _)) = thumb {
+                            paint.picture(texture, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), 0.0);
+                        } else if !has_video {
+                            paint.with_draw(|draw| {
+                                draw.text(rect, &craft::ui::primitives::TextRun::new(tl!("Audio")));
+                            });
                         }
-                        check.show(ui);
-                        fields.set(&enabled, on);
-                        let thumb = thumbs.lock().ok().and_then(|v| v.get(a).copied().flatten());
-                        let mut picture = Picture::painter(format!("{} {}", tl!("Camera"), a + 1), aspect, move |paint, rect| {
-                            if let Some((texture, _)) = thumb {
-                                paint.picture(texture, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), 0.0);
-                            } else if !has_video {
-                                paint.with_draw(|draw| {
-                                    draw.text(rect, &craft::ui::primitives::TextRun::new(tl!("Audio")));
-                                });
-                            }
-                        })
-                        .extent(PictureSize::Thumb(ThumbSize::Large));
-                        if let Some(key) = cx.part_key(&format!("thumb.{a}")) {
-                            picture = picture.automation_key(key);
-                        }
-                        picture.show(ui);
-                        Text::new((a + 1).to_string()).show(ui);
-                        let mut text = fields.text(&name).unwrap_or("").to_owned();
-                        let mut field = TextField::new(format!("{} {}", tl!("Camera"), a + 1), Bind::bound(&mut text));
-                        if let Some(key) = cx.part_key(&name) {
-                            field = field.automation_key(key);
-                        }
-                        field.show(ui);
-                        fields.set(&name, text);
                     })
-                    .output
-            })
-            .companions(companions)
-            .full_width()
+                    .extent(PictureSize::Thumb(ThumbSize::Large));
+                    if let Some(key) = cx.part_key(&format!("thumb.{a}")) {
+                        picture = picture.automation_key(key);
+                    }
+                    picture.show(ui);
+                    Text::new((a + 1).to_string()).show(ui);
+                    let mut text = fields.text(&name).unwrap_or("").to_owned();
+                    let mut field = TextField::new(format!("{} {}", tl!("Camera"), a + 1), Bind::bound(&mut text));
+                    if let Some(key) = cx.part_key(&name) {
+                        field = field.automation_key(key);
+                    }
+                    field.show(ui);
+                    fields.set(&name, text);
+                })
+                .output
         })
-        .collect()
+        .companions(companions)
+        .full_width()
+    });
+    std::iter::once(hint).chain(cameras).collect()
 }
 
 struct EditCamerasOwner {
@@ -245,7 +251,7 @@ struct EditCamerasOwner {
 }
 
 impl FormOwner for EditCamerasOwner {
-    fn each_pass(&mut self, app: &mut FilmcraftApp, ctx: &egui::Context, form: &mut HostedParamDialog) -> ActionDone {
+    fn each_pass(&mut self, app: &mut FilmcraftApp, ctx: &egui::Context, _: &mut HostedParamDialog) -> ActionDone {
         let Some(q) = app.session.project.sequence(self.src).cloned() else {
             return ActionDone::Close;
         };
@@ -258,7 +264,8 @@ impl FormOwner for EditCamerasOwner {
         let project = app.session.project.clone();
         let mut values = vec![None; self.count];
         for (a, slot) in values.iter_mut().enumerate() {
-            if q.angle_video_track_index(a).is_none() || !form.fields().bool(&format!("enabled.{a}")).unwrap_or(true) {
+            // A camera that is off keeps its picture beside its empty check box, as production's did.
+            if q.angle_video_track_index(a).is_none() {
                 continue;
             }
             let key = FrameKey { target: Target::MulticamAngle(self.src, a as u32), frame, size: (scale * 1000.0) as u32, revision: rev, draft: false };

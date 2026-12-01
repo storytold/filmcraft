@@ -1020,7 +1020,9 @@ fn apply_events(
             BinEvent::BackgroundActivate => actions.push(("file.import".into(), json!({}))),
             BinEvent::BackgroundMenu(at) => app.ui.project_panel.menu = Some(HeldMenu { panel, target: MenuTarget::Background, anchor: Anchor::Point(at) }),
             BinEvent::ContextMenu(request) => {
-                app.ui.project_panel.menu = Some(HeldMenu { panel, target: MenuTarget::Entry(request.key), anchor: Anchor::Point(request.at) });
+                // A click's menu opens at the pointer, as production's; a key's at the item.
+                let anchor = Anchor::Point(request.pointer.unwrap_or(request.at));
+                app.ui.project_panel.menu = Some(HeldMenu { panel, target: MenuTarget::Entry(request.key), anchor });
             }
             _ => {}
         }

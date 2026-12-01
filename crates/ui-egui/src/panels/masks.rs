@@ -534,7 +534,8 @@ pub fn path_value(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, effec
     let mut picked = None;
     Menu::new(tl!("Tracking method")).values().opened_by(&method.response, Trigger::Click).show(ui, |ui, _| {
         for tm in filmcraft_project::TrackMethod::ALL {
-            if MenuItem::new(crate::i18n::t(tm.label())).entry_checked(tm == m.track_method).show(ui).ran {
+            let label = craft::keymap::mnemonic::literal(crate::i18n::t(tm.label()));
+            if MenuItem::new(label).entry_checked(tm == m.track_method).show(ui).ran {
                 picked = Some(tm);
             }
         }

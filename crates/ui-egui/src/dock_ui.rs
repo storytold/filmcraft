@@ -359,6 +359,8 @@ impl FilmcraftApp {
             .tab_look(PanelTabLook::Underline)
             .panel_menu_icon(craft::behavior::IconId::new("menu"))
             .current_outline(true)
+            // Production's panel menus opened with Close Panel, Undock Panel and Maximize Frame, then the panel's rows.
+            .menu_order(craft::ui::docking::DockMenuOrder::DockFirst)
             .side_edge_zones(true)
             .new_dock_zones(false)
             .maximize_item(true)
@@ -549,9 +551,10 @@ impl DockPanels<PanelKind> for FilmPanels<'_> {
         }
     }
 
-    /// The sequence tabs take at most two thirds of the line, so the group's own tabs keep some.
+    /// The sequence tabs take at most two thirds of the line, always, as production capped them, so the group's own
+    /// tabs keep some and wide sequence tabs overflow within their share.
     fn header_place(&self, panels: &[PanelKind], active: usize) -> HeaderPlace {
-        if panels.get(active) == Some(&PanelKind::Timeline) && !self.open.is_empty() { HeaderPlace::end(2.0 / 3.0) } else { HeaderPlace::Start }
+        if panels.get(active) == Some(&PanelKind::Timeline) && !self.open.is_empty() { HeaderPlace::end_capped(2.0 / 3.0) } else { HeaderPlace::Start }
     }
 
     fn source_key(&self, source: &SourceKind<PanelKind>) -> Option<Arc<str>> {

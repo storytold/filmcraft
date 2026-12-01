@@ -5,7 +5,7 @@ use craft::timeline::ui::clips::{CLIP, CLIP_END, CLIP_START};
 use craft::timeline::ui::edge_trim;
 use craft::timeline::ui::ruler::{SCRUB, WORK_BAR, WORK_END, WORK_START};
 use craft::timeline::{ClipEdge, TrimKind};
-use craft::ui::runtime::pointer::press_winner_at;
+use craft::ui::runtime::pointer::{press_winner_at, shapes_at};
 use egui::Pos2;
 use filmcraft_project::ClipId;
 use serde_json::{Value, json};
@@ -42,6 +42,17 @@ pub(crate) fn hit_json(app: &FilmcraftApp, ctx: &egui::Context, pos: Pos2, mods:
     let none = json!({"hit": "none"});
     let (Some(axis), Some(zones), Some(seq)) = (app.tl.axis.as_ref(), app.tl.zones.as_ref(), app.session.active_sequence()) else { return none };
     let winner = press_winner_at(ctx, pos).and_then(|(_, part)| part);
+    // The protocol has no marker kind: as production's probe, it answers the ruler's part under a marker flag that
+    // stands over it, the strongest first (an end of the work area, its bar, the scrub strip).
+    let clip_part = |key| key == CLIP || key == CLIP_START || key == CLIP_END;
+    let under = || shapes_at(ctx, pos).into_iter().filter_map(|(_, part)| part).collect::<Vec<_>>();
+    let winner = match winner {
+        Some(part) if !clip_part(part.key) && ![SCRUB, WORK_BAR, WORK_START, WORK_END].contains(&part.key) => {
+            let under = under();
+            [WORK_START, WORK_END, WORK_BAR, SCRUB].into_iter().find_map(|key| under.iter().copied().find(|p| p.key == key)).or(Some(part))
+        }
+        other => other,
+    };
     if let Some(part) = winner {
         if part.key == SCRUB {
             return json!({"hit": "ruler"});
