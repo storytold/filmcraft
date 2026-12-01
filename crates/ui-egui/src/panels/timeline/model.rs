@@ -368,7 +368,8 @@ impl ct::TimelineModel for SequenceModel<'_> {
                         range,
                         name: c.text.lines().next().unwrap_or_default(),
                         label: None,
-                        enabled: true,
+                        // A caption track with its output off shows its captions as disabled, as production dims them.
+                        enabled: tr.enabled,
                         source: None,
                     });
                 }

@@ -122,7 +122,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     }
     ui.horizontal_wrapped(|ui| {
         for (key, name, rgba, on, command_color) in chips {
-            let out = Swatch::new(name.clone(), rgba).toggled(Some(on)).tooltip(name).automation_key(format!("markers.filter.{key}")).show(ui);
+            // Small cells, as production's filter row of small colour chips in one line.
+            let out = Swatch::new(name.clone(), rgba).cell().toggled(Some(on)).tooltip(name).automation_key(format!("markers.filter.{key}")).show(ui);
             if let Some(visible) = out.toggled
                 && let Err(e) = app.session.execute("markers.filterColors", json!({"color":command_color,"visible":visible}))
             {
@@ -179,7 +180,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     }
     if shown.is_empty() {
         let text = if markers.is_empty() { tl!("No markers") } else { tl!("No matching markers") };
-        Notice::new(Tone::Neutral, text).layout(NoticeLayout::Centred).show(ui);
+        // At the start under the buttons, as production's list wrote it, not the centred empty state of a whole panel.
+        Notice::new(Tone::Neutral, text).layout(NoticeLayout::Inline).show(ui);
         app.ui.markers_panel = state;
         return;
     }
@@ -204,6 +206,9 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             ListRow::new(name.to_string())
                 .stripe(DataColor::new(Color32::from(labels::rgba(label_prefs, m.color, m.custom_color))), StrokeWidth::Thick)
                 .detail(line)
+                // The time reads as a timecode: the accent ink with even digits, as production's list wrote it.
+                .detail_tone(Tone::Accent)
+                .detail_tabular()
                 .tooltip(format!("{}\n{}", m.author, m.comment))
                 .automation_key(format!("markers.row.{}", m.id.0))
         });
