@@ -115,6 +115,41 @@ fn premiere_default_sequence_prefers_content_over_english_name() {
 }
 
 #[test]
+fn premiere_default_sequence_is_an_open_one_and_a_full_tie_goes_to_the_first() {
+    // Hand-written: the project lists its open sequences by ObjectUID, not in index order.
+    let fixture = Fixture::new();
+    let doc = fixture.0.join("source.prproj");
+    let group = "<TrackGroups><TrackGroup><Second ObjectRef=\"1\"/></TrackGroup></TrackGroups>";
+    let empty = |uid: &str, name: &str| format!("<Sequence ObjectUID=\"{uid}\"><Name>{name}</Name></Sequence>");
+    let open = |uids: &[&str]| {
+        let list: String = uids
+            .iter()
+            .enumerate()
+            .rev()
+            .map(|(n, uid)| format!("<MZ.PrefixKey.OpenSequenceGuidList.{0}>{uid}</MZ.PrefixKey.OpenSequenceGuidList.{0}>", n + 1))
+            .collect();
+        format!("<Project ObjectID=\"p\"><Node><Properties>{list}</Properties></Node></Project>")
+    };
+    let original = std::fs::read_to_string(&doc).unwrap().replace("Sequence 01", "Stale copy");
+    let twin = format!("<Sequence ObjectUID=\"twin\"><Name>Twin</Name>{group}</Sequence>");
+    let cases = [
+        // An open sequence with no video beats a closed one with a clip; a UID naming no sequence is ignored.
+        (format!("{}{}{}", empty("a", "Open A"), empty("b", "Open B"), open(&["a", "b", "gone"])), "Open A"),
+        // Nothing listed as open: content decides, as before.
+        (format!("{}{}", empty("a", "Open A"), open(&[])), "Stale copy"),
+        // The same content twice, both open or neither: the first in the document.
+        (format!("{twin}{}", open(&["twin", "s"])), "Stale copy"),
+        (twin.clone(), "Stale copy"),
+    ];
+    for (index, (added, expected)) in cases.iter().enumerate() {
+        std::fs::write(&doc, original.replace("</PremiereData>", &format!("{added}</PremiereData>"))).unwrap();
+        let mut s = Session::default();
+        s.execute("premiere.import", json!({"path":doc,"destination":fixture.0.join(index.to_string())})).unwrap();
+        assert_eq!(s.project.item(s.state.active_sequence.unwrap()).unwrap().name, *expected, "case {index}");
+    }
+}
+
+#[test]
 fn premiere_document_network_paths_are_refused_before_filesystem_access() {
     let fixture = Fixture::new();
     let doc = fixture.0.join("source.prproj");

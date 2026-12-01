@@ -513,12 +513,15 @@ pub(super) fn import_with_io(s: &mut Session, p: &Value, file_io: &FileIo) -> Re
             index
         }
     } else {
+        // A sequence the project lists as open comes before every one it does not; the list does
+        // not say which was in front, so content decides among them. A full tie goes to the
+        // earliest sequence in the document.
         tree.sequences
             .iter()
             .enumerate()
-            .max_by_key(|(_, seq)| {
+            .max_by_key(|(index, seq)| {
                 let items = seq.tracks.iter().filter(|t| t.kind == "video").flat_map(|t| &t.items);
-                (items.clone().count(), seq.name == "Sequence 01", items.map(|i| i.end).max().unwrap_or_default())
+                (seq.open, items.clone().count(), seq.name == "Sequence 01", items.map(|i| i.end).max().unwrap_or_default(), std::cmp::Reverse(*index))
             })
             .map(|(index, _)| index)
             .unwrap_or(0)

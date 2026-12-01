@@ -22,8 +22,13 @@ directory`). As with other documents, the project's items go into `bin` (File �
 own `bin`), or the root when it is absent or no longer exists, in the import's one undo step.
 `sequence` optionally chooses the active sequence by ObjectUID or unique
 name; an ambiguous requested name requires its ObjectUID. All sequences
-are imported. Without it, the sequence with the most video items wins; “Sequence 01” is only
-a tie-break, followed by the latest video end time.
+are imported. Without it, only the sequences that were open in a timeline when the project was
+saved are considered, when the project lists any (the `Project` object's
+`MZ.PrefixKey.OpenSequenceGuidList.<n>` properties, each a sequence's ObjectUID; the list does not
+say which one was in front). Among them, or among all sequences when none is listed, the
+sequence with the most video items wins; “Sequence 01” is only
+a tie-break, followed by the latest video end time and then the earliest position in the
+document. The open-sequence rule rests on three projects from one contributor.
 
 The result has the new `sequences`, the `destination`, `sourceSha256`, `mediaMode`,
 `offlineMedia` (the names of this import's media items left as placeholders, missing or offline), `report` (the import's
