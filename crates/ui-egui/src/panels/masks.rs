@@ -29,6 +29,11 @@ pub(crate) struct MaskPen {
 pub(crate) fn start_pen(app: &mut FilmcraftApp, clip: ClipId, effect: usize) {
     let mut tool = craft::draw::ui::pen::PenTool::new();
     tool.shape(craft::draw::ui::pen::PenShape::closed(3));
+    // production's pen draws a line from the last vertex to the pointer: FilmCraft has no Path Options, so the rubber band
+    // is always on
+    let mut options = craft::draw::ui::pen::PathOptionsSettings::default();
+    options.rubber_band = true;
+    tool.path_options(options);
     app.mask_pen = Some(MaskPen { clip, effect, tool });
     app.ui.status = tl!("Click in the Program monitor to place mask points (drag for curves); click the first point or press Enter to close").into();
 }
@@ -103,6 +108,11 @@ pub(crate) fn canvas_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         .tool(BezierTool::Direct)
         .handles(HandlesShown::All)
         .body_drag(true)
+        .anchor_tip(craft::ui::runtime::env::Label::from(if cfg!(target_os = "macos") {
+            tl!("Drag: move · Alt-click: smooth/corner · Cmd-click: delete")
+        } else {
+            tl!("Drag: move · Alt-click: smooth/corner · Ctrl-click: delete")
+        }))
         .show_at(ui, canvas_rect);
     if out.clicked_empty {
         crate::panels::graphics::deselect_on_monitor(app);
