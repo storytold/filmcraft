@@ -195,7 +195,12 @@ fn check(key: &str, label: &str) -> Param {
 }
 fn choice(key: impl Into<String>, label: &str, options: &[(&str, &str)], radio: bool) -> Param {
     let options = options.iter().map(|(k, label)| ((*k).to_owned(), (*label).to_owned().into())).collect();
-    Param::new(key, label.to_owned(), if radio { ParamKind::radio(options, None) } else { ParamKind::choice(options, None) })
+    if radio {
+        // Production's captioned radio groups stand in a row after their caption.
+        Param::new(key, label.to_owned(), ParamKind::radio(options, None)).options_after_caption()
+    } else {
+        Param::new(key, label.to_owned(), ParamKind::choice(options, None))
+    }
 }
 fn integer(key: &str, label: &str, min: i64, max: i64, unit: UnitKind) -> Param {
     Param::new(key, label.to_owned(), ParamKind::int(Some(min), Some(max), min)).unit(unit)
