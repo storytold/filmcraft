@@ -104,7 +104,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                                     }
                                 }
                             } else {
-                                SelectableText::new(label.clone(), &f.value).elide(Elide::End).show(ui);
+                                SelectableText::new(label.clone(), &f.value).elide(Elide::End).field_inset().show(ui);
                             }
                         });
                     }
