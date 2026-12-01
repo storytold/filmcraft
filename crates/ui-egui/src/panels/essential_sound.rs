@@ -5,7 +5,9 @@ use std::cell::RefCell;
 use craft::behavior::{DisplayOrder, EditEvent, IconId, ItemSource, Mixed, SelectionChange};
 use craft::ui::buttons::{Button, ToggleButton};
 use craft::ui::choice::{Segmented, Switch};
-use craft::ui::contract::{Bind, CollectionEvent, Entry, LabelKind, Props as _, Show as _, ShowCollection as _, ShowContainer as _, SideLabel, Sizing};
+use craft::ui::contract::{
+    Bind, CollectionEvent, Entry, LabelKind, Props as _, RowAlign, Show as _, ShowCollection as _, ShowContainer as _, SideLabel, Sizing,
+};
 use craft::ui::display::{Shade, Text};
 use craft::ui::form::{Field, FieldDecimals, SliderField, SliderFieldLayout};
 use craft::ui::layout_components::{Row, Stack};
@@ -13,7 +15,7 @@ use craft::ui::list::ListRow;
 use craft::ui::patterns::presets::{NamedPresetEvent, NamedPresetRow, NamedPresetStyle, PickerField, PresetPicker, PresetRow, PresetSource, PresetState};
 use craft::ui::pickers::Select;
 use craft::ui::runtime::env::UnitKind;
-use craft::ui::sections::{Panel, Section as UiSection, TitleRow};
+use craft::ui::sections::{HeaderStrength, Panel, Section as UiSection, TitleRow};
 use craft::ui::tabs::{Tab, TabKind, TabStrip};
 use craft::ui::text::{FieldLook, NumberField};
 use craft::ui::value_drag::Slider;
@@ -187,14 +189,18 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                 super::empty_state(tl!("Select audio clips to edit them here")).show(ui);
             } else {
                 let title = if items.len() > 1 { tl!("Multiple Clips Selected").to_string() } else { items[0].name.clone() };
-                TitleRow::new(title).show(ui);
+                // The clip's name heads the edit view in emphasised text, as production's bold clip line.
+                TitleRow::new(title).strength(HeaderStrength::Section).show(ui);
                 if same_type && let Some(st) = &typed {
                     typed_body(ui, &actions, st, &items, &presets, &mut preset_state, &disclosure);
                 } else {
                     Text::new(tl!("Assign an audio type to the selection:")).shade(Shade::Muted).show(ui);
                     for kind in AudioType::ALL {
+                        // Each type a tile across the panel, as production's four type choices.
                         if Button::new(crate::i18n::t(kind.label()).to_string())
                             .icon(icon(kind))
+                            .sizing(Sizing::FillWidth)
+                            .align(craft::ui::primitives::HAlign::Start)
                             .automation_key(format!("essentialSound.type.{}", kind.label()))
                             .show(ui)
                             .clicked()
@@ -286,10 +292,13 @@ fn typed_body(
     disclosure: &Disclosure,
 ) {
     let Disclosure { collapsed, expanded } = disclosure;
-    TitleRow::new(crate::i18n::t(st.kind.label()).to_string()).icon(icon(st.kind).into()).show(ui);
-    if Button::new(tl!("Clear Audio Type")).automation_key("essentialSound.clearType").show(ui).clicked() {
-        command(actions, "essentialSound.clearType", json!({}));
-    }
+    // The type and Clear Audio Type share one row, the button at its end, as production lays them out.
+    Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
+        TitleRow::new(crate::i18n::t(st.kind.label()).to_string()).icon(icon(st.kind).into()).fill(false).show(ui);
+        if Button::new(tl!("Clear Audio Type")).automation_key("essentialSound.clearType").show(ui).clicked() {
+            command(actions, "essentialSound.clearType", json!({}));
+        }
+    });
     preset_row(ui, actions, state, st, presets);
     for sec in st.kind.sections() {
         let state_key = format!("essentialSound:{}", sec.label());
@@ -428,10 +437,11 @@ fn ducking(ui: &mut egui::Ui, actions: &Actions, st: &EssentialSound, enabled: b
     }
 }
 
-/// The Clip Volume row (switch and value), its slider under it, and the Mute switch below, as production stacks them.
+/// The Clip Volume row (switch and value), its slider under it, and the Mute switch below, as production stacks them:
+/// across the footer's width from its start edge, the slider as wide as the panel and the value at the row's end.
 fn footer(ui: &mut egui::Ui, actions: &Actions, st: &EssentialSound) {
-    Stack::new().show(ui, |ui, _| {
-        Row::new().show(ui, |ui, _| {
+    Stack::new().fill_width().show(ui, |ui, _| {
+        Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
             switch(ui, actions, tl!("Clip Volume"), "volume.on", st.volume.on, true);
             let field = NumberField::new(tl!("Clip Volume"), Bind::given(Some(st.volume.level_db)))
                 .look(FieldLook::Inline)
@@ -446,6 +456,7 @@ fn footer(ui: &mut egui::Ui, actions: &Actions, st: &EssentialSound) {
         let track = Slider::new(Bind::given(st.volume.level_db), -24.0..=15.0)
             .label(tl!("Clip Volume"))
             .step(0.1)
+            .sizing(Sizing::FillWidth)
             .enabled(st.volume.on)
             .automation_key("essentialSound.volume.levelDb")
             .show(ui);
