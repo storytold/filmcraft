@@ -293,7 +293,8 @@ impl FilmcraftApp {
         {
             audio.recover();
         }
-        let reading = if self.playback.audio_clock { self.audio.as_ref().and_then(|a| a.playback_position_frames().map(|f| (f, a.sample_rate()))) } else { None };
+        let reading =
+            if self.playback.audio_clock { self.audio.as_ref().and_then(|a| a.playback_position_frames().map(|f| (f, a.sample_rate()))) } else { None };
         if self.playback.audio_clock && reading.is_none() {
             // A device error relinquishes its clock immediately. Resume from the displayed
             // frame, rather than jumping to the old wall-clock anchor after buffered playback.
