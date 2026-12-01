@@ -659,9 +659,9 @@ pub fn playback_ahead(speed: f64, fps: f64, latency: Option<f64>) -> i64 {
 #[derive(Default)]
 struct DecoderPace {
     /// Start of the window: when, and the decode counters then (samples, ns).
-    since: Option<(std::time::Instant, (u64, u64))>,
+    since: Option<(Instant, (u64, u64))>,
     /// The last window's result and when it ended.
-    last: Option<(std::time::Instant, f64)>,
+    last: Option<(Instant, f64)>,
 }
 
 impl DecoderPace {
@@ -674,8 +674,11 @@ impl DecoderPace {
 
     /// Advance the window with the counters `now` (samples decoded, ns spent decoding:
     /// [`filmcraft_engine::perf::decoder_time`]); the current per-sample time if fresh.
-    fn update(&mut self, at: std::time::Instant, now: (u64, u64)) -> Option<f64> {
+    /// A window longer than [`Self::FRESH`] spans a pause (nothing updated it): it starts over
+    /// without a result, so samples decoded before the pause do not pass for the pace now.
+    fn update(&mut self, at: Instant, now: (u64, u64)) -> Option<f64> {
         match self.since {
+            Some((t0, _)) if at.duration_since(t0) > Self::FRESH => self.since = Some((at, now)),
             Some((t0, s0)) if at.duration_since(t0) >= Self::WINDOW => {
                 let (samples, ns) = (now.0.saturating_sub(s0.0), now.1.saturating_sub(s0.1));
                 if samples >= Self::MIN_SAMPLES {
@@ -1057,8 +1060,7 @@ impl FrameServer {
         // the frames the monitor shows per second: below 1x that is fewer than the frame rate
         let shown_fps = rate.as_f64() * speed.abs() / step as f64;
         let estimate = self.source_estimate_now(key.target);
-        let sample_cost =
-            self.shared.pace.lock().unwrap_or_else(PoisonError::into_inner).update(std::time::Instant::now(), filmcraft_engine::perf::decoder_time());
+        let sample_cost = self.shared.pace.lock().unwrap_or_else(PoisonError::into_inner).update(Instant::now(), filmcraft_engine::perf::decoder_time());
         let source_bound = !preroll && source_bound(estimate.map_or(0.0, |(cost, _)| cost), sample_cost, shown_fps);
         let ahead = if preroll {
             (start_buffer_frames(shown_fps) - 1).max(0)
@@ -1174,8 +1176,18 @@ impl FrameServer {
                 view: 0,
             });
         }
-        let (target, cur) = (key.target, key.frame);
-        self.retain_jobs(|k| k.target != target || (k.frame >= cur && k.frame < cur.saturating_add(n)), |_| true);
+        self.drop_paused_prefetch(key.target, key.frame..key.frame.saturating_add(n));
+    }
+
+    /// Drop the queued jobs of [`Self::prefetch_paused`] for `target` outside `keep` (the
+    /// playhead moved). Only its own jobs: one another request shares (a monitor's frame, a
+    /// comparison view's reference) took that request's priority and is not prefetch any more.
+    fn drop_paused_prefetch(&self, target: Target, keep: std::ops::Range<i64>) {
+        self.shared
+            .queue
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|j| !(j.prefetch && j.prio >= PAUSED_PREFETCH_PRIORITY && j.key.target == target) || keep.contains(&j.key.frame));
     }
 
     /// The estimate playback paces on, from the recent frame jobs' source phase (ms, oldest
@@ -1883,6 +1895,59 @@ mod tests {
         assert_eq!(p.update(t0 + Duration::from_millis(600), at(302, 272)), Some(c));
         // and drops it once it is old
         assert_eq!(p.update(t0 + Duration::from_millis(1500), at(303, 273)), None);
+    }
+
+    #[test]
+    fn a_paused_prefetch_drops_only_its_own_jobs() {
+        use super::{FrameKey, FrameRequest, FrameServer, PAUSED_PREFETCH_PRIORITY};
+        use std::sync::Arc;
+        let s = filmcraft_engine::Session::default();
+        // no workers: the jobs stay queued
+        let server = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+        let project = Arc::new(filmcraft_project::Project::new("Frames"));
+        let target = Target::Sequence(ItemId(7));
+        let ask = |frame: i64, priority: u32, prefetch: bool, view: u32| {
+            server.request_job(FrameRequest {
+                key: FrameKey { target, frame, size: 500, revision: 0, draft: false },
+                time: filmcraft_time::Tick::ZERO,
+                scale: 0.5,
+                project: &project,
+                priority,
+                prefetch,
+                catch_up: None,
+                previous: None,
+                view,
+            });
+        };
+        // the paused prefetch's frames from 400, then a comparison view's reference frame 100 of
+        // the same sequence, and frame 410 asked for by both
+        for f in 400..420 {
+            ask(f, PAUSED_PREFETCH_PRIORITY + (f - 400) as u32, true, 0);
+        }
+        ask(100, 0, false, 1);
+        ask(410, 0, false, 1);
+        // the playhead moved to 500: the prefetch's frames before it go
+        server.drop_paused_prefetch(target, 500..520);
+        let queued: Vec<i64> = server.shared.queue.lock().unwrap().iter().map(|j| j.key.frame).collect();
+        assert!(queued.contains(&100), "another request's frame stays: {queued:?}");
+        assert!(queued.contains(&410), "a frame another request shares stays: {queued:?}");
+        assert_eq!(queued.len(), 2, "the prefetch's own frames go: {queued:?}");
+    }
+
+    #[test]
+    fn a_decoder_pace_window_across_a_pause_is_not_a_measurement() {
+        use super::DecoderPace;
+        use std::time::{Duration, Instant};
+        let at = |decoded: u64, ms: u64| (decoded, ms * 1_000_000);
+        let t0 = Instant::now();
+        let mut p = DecoderPace::default();
+        assert_eq!(p.update(t0, at(0, 0)), None);
+        // samples decoded just after the window began, then ten seconds without an update (paused)
+        let resumed = t0 + Duration::from_secs(10);
+        assert_eq!(p.update(resumed, at(50, 500)), None, "the samples before the pause are not the pace now");
+        // the window started over at the resume: the playback after it is measured
+        let c = p.update(resumed + Duration::from_millis(300), at(350, 770)).expect("a measurement");
+        assert!((c - 0.0009).abs() < 1e-9, "{c}");
     }
 
     #[test]
