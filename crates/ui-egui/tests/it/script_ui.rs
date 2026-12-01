@@ -1503,7 +1503,7 @@ fn script_toolbar_wraps_controls_and_keeps_search_above_the_document() {
     driver.harness.state_mut().ui.script.selected_lines = Some((first, first));
     // One narrow width: the controls wrap onto another line instead of scrolling, all inside the bar and above the
     // search row; the bar's own wrap and overlap rules are the framework's.
-    driver.harness.set_size(egui::vec2(800.0, 980.0));
+    driver.harness.set_size(egui::vec2(700.0, 980.0));
     driver.frames(4);
     let [x, y, w, h] = driver.rect("script.toolbar");
     let search = driver.rect("script.search");

@@ -1,4 +1,7 @@
 {
+  "all": {
+    "size.dialog.button": 24
+  },
   "compact": {
     "size.panel_header": 32,
     "size.row.item": 28,
