@@ -254,7 +254,9 @@ fn grade_section(
     let mut open = original;
     let original_on = e.param(param).and_then(|p| p.value.as_bool()).unwrap_or(param != "hsl_on");
     let mut on = original_on;
+    // Production's grade sections are panel sections under a rule, taller than its section buttons.
     Section::new(crate::i18n::t(name).to_string())
+        .strength(craft::ui::sections::HeaderStrength::Strong)
         .open(Bind::bound(&mut open))
         .automation_key(format!("lumetri.section.{name}"))
         .controls(|ui, _| {

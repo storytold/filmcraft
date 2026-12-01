@@ -308,7 +308,9 @@ fn typed_body(
         let mut open = if default_open { !collapsed.borrow().contains(&state_key) } else { expanded.borrow().contains(&state_key) };
         let was_open = open;
         let enabled = sec.key().and_then(|key| st.get(key)).and_then(|v| v.as_bool());
+        // Production's sound sections are panel sections under a rule, taller than its section buttons.
         let mut section = UiSection::new(crate::i18n::t(sec.label()).to_string())
+            .strength(craft::ui::sections::HeaderStrength::Strong)
             .open(Bind::bound(&mut open))
             .automation_key(format!("essentialSound.section.{}", sec.label()));
         if let (Some(on), Some(key)) = (enabled, sec.key()) {

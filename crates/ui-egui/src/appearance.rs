@@ -16,14 +16,14 @@ use craft::ui::buttons::{ActiveLook, PushButtonLook, SwitchTones};
 use craft::ui::choice::ChoiceLook;
 use craft::ui::contract::{FormControls, UncaptionedRows};
 use craft::ui::controls::disclosure::DropdownArrow;
-use craft::ui::dialog::DialogTitleAlign;
+use craft::ui::dialog::{DialogTitleAlign, PromptLook};
 use craft::ui::fonts::{EmbeddedFace, Family, FontRef, I18nScripts, SEMIBOLD, UiFonts};
 use craft::ui::list::{ChosenOption, CommandHighlight};
 use craft::ui::menu::ContextMenuShortcuts;
 use craft::ui::patterns::form_dialogs::FormLook;
 use craft::ui::patterns::panels::InspectorEmptyLook;
 use craft::ui::runtime::env::{RootEnv, SystemState};
-use craft::ui::sections::DialogButtonLook;
+use craft::ui::sections::{DialogButtonLook, SectionHeaderLook};
 use craft::ui::style::{InlineHover, ModalBackdrop};
 use craft::ui::tabs::DocumentTabLook;
 use craft::ui::text::{NumberLook, NumberPrecision};
@@ -141,6 +141,10 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(FormControls::Fill);
     // Production's right-click menus show no shortcut column; its menu bar's menus do (q769).
     env.values.set(ContextMenuShortcuts::Hidden);
+    // Production's section headers were one wide button a control high: the whole row took the hover fill.
+    env.values.set(SectionHeaderLook::Row);
+    // Production's prompts were message boxes apart from its form dialogs: the title at the start, roomier, wider.
+    env.values.set(PromptLook::Message);
     env
 }
 

@@ -286,7 +286,9 @@ impl Ctx<'_> {
 fn show_section(ui: &mut egui::Ui, app: &mut FilmcraftApp, name: &str, mut body: impl FnMut(&mut egui::Ui)) {
     let key = format!("gfx:{name}");
     let mut open = !app.ui.collapsed_fx.contains(&key);
+    // Production's property sections are panel sections under a rule, taller than its section buttons.
     Section::new(crate::i18n::I18N.t(crate::i18n::lang(), name).to_owned())
+        .strength(craft::ui::sections::HeaderStrength::Strong)
         .automation_key(format!("graphics.section.{}", name.replace(' ', "")))
         .open(Bind::bound(&mut open))
         .show(ui, |ui, _| body(ui));
