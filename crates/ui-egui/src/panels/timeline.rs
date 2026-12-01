@@ -9,11 +9,13 @@ use craft::behavior::columns::ColumnWidth;
 use craft::timeline::FollowMode;
 use craft::timeline::ui::LabelPalette;
 use craft::timeline::ui::ruler::SplitMarks as UiSplitMarks;
+use craft::timeline::ui::ruler::{RenderBarState, RenderSpan};
 use craft::timeline::ui::stack;
 use craft::timeline::ui::view::WheelScroll;
 use craft::timeline::ui::{Timeline, TimelineTool};
 use egui::Rect;
 use filmcraft_project::{ItemId, Label};
+use filmcraft_time::TimeRange;
 
 use crate::FilmcraftApp;
 use crate::panels::labels;
@@ -113,6 +115,25 @@ fn refit_after_first_clip(v: &mut crate::state::TimelineView, empty: bool) {
     }
 }
 
+/// The render bar under the ruler: the engine's render state of each stretch of `seq` (or the one a control hold
+/// set), green for a rendered preview, yellow for one that should play in real time and red for one that needs
+/// rendering. A stretch that plays natively draws nothing.
+fn render_bar(app: &FilmcraftApp, seq: ItemId) -> Vec<RenderSpan> {
+    use filmcraft_engine::previews::BarState;
+    let bar = app.holds.render_bar.clone().unwrap_or_else(|| app.session.previews.bar(&app.session.project, seq));
+    bar.iter()
+        .filter_map(|span| {
+            let (state, tooltip) = match span.state {
+                BarState::None => return None,
+                BarState::Yellow => (RenderBarState::RealTime, tl!("Unrendered: should play back in real time")),
+                BarState::Red => (RenderBarState::NeedsRender, tl!("Unrendered: render to play back in real time")),
+                BarState::Green => (RenderBarState::Rendered, tl!("Rendered preview")),
+            };
+            (span.end > span.start).then(|| RenderSpan::new(TimeRange::new(span.start, span.end - span.start), state, tooltip))
+        })
+        .collect()
+}
+
 /// Draw the Timeline over `rect` and apply what the user did. With no (or a damaged) active
 /// sequence it shows the empty state.
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
@@ -120,7 +141,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     clips::pump(app, &ctx);
     // The project snapshot is an `Arc` clone: the sequence stays readable while commands mutate the session.
     let project = app.session.project.clone();
-    let Some(seq) = app.session.state.active_sequence.and_then(|id| project.sequence(id)) else {
+    let Some((seq_id, seq)) = app.session.state.active_sequence.and_then(|id| Some((id, project.sequence(id)?))) else {
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| empty::show(app, ui));
         return;
     };
@@ -143,6 +164,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         let mut split = UiSplitMarks::default();
         (split.video_in, split.video_out) = (seq.split.video_in, seq.split.video_out);
         (split.audio_in, split.audio_out) = (seq.split.audio_in, seq.split.audio_out);
+        let render_bar = render_bar(shared, seq_id);
         let nest_on = !shared.session.state.sequences_as_clips;
         // A sequence with no saved view is fitted when it is first shown.
         let fit = tv.fit_requested;
@@ -169,6 +191,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     .wheel_scroll(wheel)
                     .toolbar_lead(move |ui: &mut egui::Ui| vec![toolbar::nest(ui, nest_on)])
                     .split_marks(split)
+                    .render_bar(&render_bar)
                     .work_area_tooltip(tl!("Work Area Bar"))
                     .gesture_bands(drops::move_bands(shared.tl.preview.new_tracks()))
                     .drops::<crate::drag::DragPayload>(drops::rule(shared))
