@@ -658,6 +658,35 @@ mod overlay_budget_tests {
     }
 
     #[test]
+    fn jpeg_overlay_stored_sideways_is_drawn_upright() {
+        // Stored 16 x 8, dark left half and bright right half, one 8 x 8 block each.
+        let pixels: Vec<u8> = (0..8).flat_map(|_| (0..16).map(|x| if x < 8 { 20 } else { 230 })).collect();
+        let jpeg = |exif: Option<Vec<u8>>| {
+            let mut out = Vec::new();
+            let mut enc = image::codecs::jpeg::JpegEncoder::new(&mut out);
+            if let Some(exif) = exif {
+                enc.set_exif_metadata(exif).unwrap();
+            }
+            enc.write_image(&pixels, 16, 8, image::ExtendedColorType::L8).unwrap();
+            out
+        };
+        let dir = std::env::temp_dir().join(format!("fc-export-overlay-jpeg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let load = |name: &str, bytes: Vec<u8>, width: f32| {
+            let path = dir.join(name);
+            std::fs::write(&path, bytes).unwrap();
+            load_overlay(&path.to_string_lossy(), width).unwrap()
+        };
+        let stored = load("stored.jpg", jpeg(None), 16.0);
+        // Orientation 6: the stored left edge is the upright picture's top edge.
+        let upright = load("sideways.jpg", jpeg(Some(orientation_exif(6))), 8.0);
+
+        assert_eq!((upright.w, upright.h), (stored.h, stored.w));
+        let (top, bottom) = (upright.px[0], upright.px[(upright.h - 1) * upright.w * 4]);
+        assert!(top < bottom, "the dark stored left half is on top: {top} < {bottom}");
+    }
+
+    #[test]
     fn orientation_probe_reads_headers_under_the_decode_limits() {
         // One pixel wider than the decode accepts: the probe refuses the file as the decode does.
         let widest = overlay_limits().max_image_width.unwrap();
