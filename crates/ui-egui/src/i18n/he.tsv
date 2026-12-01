@@ -911,7 +911,7 @@
 	Denoise	הפחתת רעש
 	Depth	עומק
 	DeReverb	הפחתת הדהוד (DeReverb)
-	Desaturate	הפחת רוויה
+	Desaturate	הפחתת רוויה
 	Descending	בסדר יורד
 	Description	תיאור
 	Description:	תיאור:
@@ -2584,11 +2584,11 @@
 	Red-Red	אדום-אדום
 	Redo	ביצוע מחדש
 	Reduce Axis	צמצום ציר
-	Reduce By	הפחת ב-
-	Reduce Interlace Flicker	הפחת הבהוב שזירה
-	Reduce Noise	הפחת רעש
-	Reduce Reverb	הפחת הדהוד
-	Reduce Rumble	הפחת נהמה בתדרים נמוכים (Rumble)
+	Reduce By	הפחתה ב-
+	Reduce Interlace Flicker	הפחתת הבהוב שזירה
+	Reduce Noise	הפחתת רעש
+	Reduce Reverb	הפחתת הדהוד
+	Reduce Rumble	הפחתת נהמה בתדרים נמוכים (Rumble)
 	Reference	ייחוס
 	Reference  {tc}	ייחוס  {tc}
 	Reference Monitor	מוניטור ייחוס
@@ -2691,12 +2691,12 @@
 	Resulting Project	פרויקט סופי
 	Retro	רטרו
 	Reveal in Finder	הצגה ב-Finder
-	Reveal in Project	חשוף בפרויקט
-	Reveal Log Files…	חשוף קובצי יומן…
-	Reveal Nested Sequence	חשוף רצף מקונן
-	Reveal Original Image	חשוף תמונה מקורית
+	Reveal in Project	הצגה בפרויקט
+	Reveal Log Files…	הצגת קובצי יומן…
+	Reveal Nested Sequence	הצגת רצף מקונן
+	Reveal Original Image	הצגת תמונה מקורית
 	Reveal Project in Finder…	הצגת פרויקט ב-Finder…
-	Reveal Sequence in Project	חשוף רצף בפרויקט
+	Reveal Sequence in Project	הצגת רצף בפרויקט
 	Reverb	הדהוד (Reverb)
 	Reverb Amount	כמות הדהוד
 	Reverse	היפוך סדר
