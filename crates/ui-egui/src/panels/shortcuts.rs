@@ -5,19 +5,21 @@
 //! back.
 
 use craft::host::{PickRequest, Picked};
-use craft::menu::shortcuts::{ConflictMode, Format, HostedShortcuts, Layout, Options, Outcome};
+use craft::menu::shortcuts::{ConflictMode, Format, HostedShortcuts, KeyboardPlace, Layout, Options, Outcome};
 use craft::ui::dialog::DialogResult;
 use serde_json::Value;
 
 use crate::FilmcraftApp;
 
-/// How the dialog looks: the table with the drawn keyboard, a taken shortcut moving at once, Show listing Application and each panel as production's
+/// How the dialog looks: the drawn keyboard over the table, a taken shortcut moving at once, Show listing Application and each panel as production's
 /// Commands list did, and the shortcut files FilmCraft reads.
 fn options() -> Options {
     Options::default().with(|o| {
         o.layout = Layout::Table;
         o.scope_areas = true;
         o.keyboard = true;
+        // Production drew its keyboard across the top of the dialog, over the commands.
+        o.keyboard_place = KeyboardPlace::Above;
         // Production gave a recorded shortcut to its command at once and said which command lost it.
         o.conflicts = ConflictMode::Steal;
         o.import_formats = vec![Format::new("filmcraft", "FilmCraft shortcuts", &["json"]), Format::new("premiere", "Premiere Pro shortcuts", &["kys"])];
