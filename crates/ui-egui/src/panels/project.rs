@@ -1,7 +1,8 @@
 //! Project panel (M12.7) on `MediaBin`: bins and items in List, Icon or Freeform view, with the
 //! breadcrumb, search and selection count, the Preview Area, the footer (views, thumbnail size, Sort
 //! Icons, Clear, New Item, Find, Automate to Sequence, New Bin) and the panel menu. A bin opened in
-//! a new tab or window is a `Bin(n)` dock panel with a `MediaBin` of its own.
+//! a new tab is a tab of the Project panel, and one opened in a new window a floating `Bin(n)` dock
+//! panel; each has a `MediaBin` of its own.
 //!
 //! View settings, columns, sorting and view presets are engine preferences
 //! (`filmcraft_engine::project_panel`, `project.view.*`, `project.columns.*`, `project.viewPreset.*`):
@@ -33,6 +34,7 @@ use craft::ui::primitives::IconSpec;
 use craft::ui::primitives::textures::{Priority, ThumbPaint, ThumbRequest, ThumbSource, ThumbnailOptions, Thumbnails};
 use craft::ui::sections::FooterAction;
 use craft::ui::style::Span;
+use craft::ui::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent};
 use egui::vec2;
 use filmcraft_engine::project_panel::{self as pp, FontSize, ViewMode};
 use filmcraft_project::{BinId, ItemId};
@@ -108,8 +110,12 @@ pub struct ProjectPanelUi {
     /// The Project panel's shown bin, search and open bins; its settings are the engine's
     /// preferences, read each pass.
     pub main: BinState<ProjectKey>,
-    /// The bin panels, by number (`PanelKind::Bin(n)`).
+    /// The bin panels, by number: tabs inside the Project panel, and bin windows (`PanelKind::Bin(n)`).
     pub bins: BTreeMap<u32, BinPanel>,
+    /// The bin panels the Project panel shows as tabs after its own (Open in New Tab), in the order they opened.
+    pub tabs: Vec<u32>,
+    /// The tab the Project panel shows: a bin panel of `tabs`, or the project's own when `None`.
+    pub active_tab: Option<u32>,
     /// The number the next bin panel takes.
     pub next_bin: u32,
     /// The bin selected in the panel (rename, Clear); the items' selection is the engine's.
@@ -150,11 +156,34 @@ pub fn font(app: &FilmcraftApp) -> f32 {
     app.session.prefs.project_panel.view.font_size.points()
 }
 
-/// The panel the user works in: the focused bin panel, else the Project panel.
+/// The panel the user works in: the focused bin window, else the Project panel's shown tab.
 pub(crate) fn shown_panel(app: &FilmcraftApp) -> Panel {
     match app.ui.focused {
         PanelKind::Bin(n) if app.ui.project_panel.bins.contains_key(&n) => Panel::Bin(n),
-        _ => Panel::Main,
+        _ => shown_tab(app),
+    }
+}
+
+/// The Project panel's shown tab: a bin tab, or the project's own.
+fn shown_tab(app: &FilmcraftApp) -> Panel {
+    let pp = &app.ui.project_panel;
+    pp.active_tab.filter(|n| pp.tabs.contains(n) && pp.bins.contains_key(n)).map_or(Panel::Main, Panel::Bin)
+}
+
+/// Whether the bin panel `n` is a bin window: a floating dock panel, not a tab of the Project panel.
+fn is_window(app: &FilmcraftApp, n: u32) -> bool {
+    let panel = PanelKind::Bin(n);
+    app.ui.dock.contains(&panel) && !app.ui.dock.is_docked(panel)
+}
+
+/// Close the Project panel's bin tab `n`; the tab before it shows, else the project's own.
+fn close_tab(app: &mut FilmcraftApp, n: u32) {
+    let pp = &mut app.ui.project_panel;
+    let Some(at) = pp.tabs.iter().position(|tab| *tab == n) else { return };
+    pp.tabs.remove(at);
+    pp.bins.remove(&n);
+    if pp.active_tab == Some(n) {
+        pp.active_tab = at.checked_sub(1).and_then(|before| pp.tabs.get(before).copied());
     }
 }
 
@@ -317,57 +346,75 @@ fn dock(app: &mut FilmcraftApp, ctx: &egui::Context, actions: Vec<Action<PanelKi
     }
 }
 
-/// Open `bin` from `from` as `how` says. A bin panel already open on the same bin, docked or
-/// floating as asked, comes forward; otherwise a new one opens beside the Project panel, or floats.
+/// Open `bin` from `from` as `how` says. A tab or window already open on the same bin comes
+/// forward; otherwise a new tab opens in the Project panel after its others, or a bin window floats.
 pub(crate) fn open_bin(app: &mut FilmcraftApp, ctx: &egui::Context, from: Panel, bin: u64, how: OpenHow) -> Result<Value, String> {
     if app.session.project.root.find_bin(BinId(bin)).is_none() {
         return Err(format!("no bin {bin}"));
     }
-    let floating = match how {
-        OpenHow::NewTab => false,
-        OpenHow::NewWindow => true,
+    match how {
+        OpenHow::NewTab => return open_tab(app, ctx, from, bin),
+        OpenHow::NewWindow => {}
         _ => {
             navigate(app, from, Some(bin));
             return Ok(json!({"opened": "inPlace", "bin": bin}));
         }
-    };
-    let opened = if floating { "window" } else { "tab" };
-    let existing = app
-        .ui
-        .project_panel
-        .bins
-        .iter()
-        .map(|(n, p)| (PanelKind::Bin(*n), p.bin))
-        .find(|(panel, b)| *b == bin && app.ui.dock.contains(panel) && app.ui.dock.is_docked(*panel) != floating)
-        .map(|(panel, _)| panel);
+    }
+    let existing = app.ui.project_panel.bins.iter().find(|(n, p)| p.bin == bin && is_window(app, **n)).map(|(n, _)| PanelKind::Bin(*n));
     if let Some(panel) = existing {
         dock(app, ctx, vec![Action::activate(panel)])?;
-        return Ok(json!({"opened": opened, "bin": bin, "panel": panel.id()}));
+        return Ok(json!({"opened": "window", "bin": bin, "panel": panel.id()}));
     }
-    // a new panel starts with the view and size of the panel it was opened from
+    let n = new_bin_panel(app, from, bin);
+    let panel = PanelKind::Bin(n);
+    // a bin window's own size (its spec's float size), which the float space held from the last
+    // pass cannot know for a panel that did not exist then
+    let fallback;
+    let space = match &app.dock_float_space {
+        Some(space) => space,
+        None => {
+            fallback = FloatSpace::new(app.float_bounds(ctx), &DockSizes::of(ctx));
+            &fallback
+        }
+    };
+    // The window opens through the Project panel's group, which shows Project again once the window
+    // leaves it, and the window takes the focus.
+    let actions = vec![
+        Action::open(panel, Some(PanelKind::Project)),
+        Action::float(panel, space.place(crate::dock::bin_float_size())),
+        Action::activate(PanelKind::Project),
+        Action::activate(panel),
+    ];
+    dock(app, ctx, actions)?;
+    Ok(json!({"opened": "window", "bin": bin, "panel": panel.id()}))
+}
+
+/// Show `bin` in a tab of the Project panel: its tab if one is open, else a new one after the others.
+fn open_tab(app: &mut FilmcraftApp, ctx: &egui::Context, from: Panel, bin: u64) -> Result<Value, String> {
+    let pp = &app.ui.project_panel;
+    let existing = pp.tabs.iter().copied().find(|n| pp.bins.get(n).is_some_and(|p| p.bin == bin));
+    let n = match existing {
+        Some(n) => n,
+        None => {
+            let n = new_bin_panel(app, from, bin);
+            app.ui.project_panel.tabs.push(n);
+            n
+        }
+    };
+    app.ui.project_panel.active_tab = Some(n);
+    dock(app, ctx, vec![Action::activate(PanelKind::Project)])?;
+    Ok(json!({"opened": "tab", "bin": bin, "panel": PanelKind::Bin(n).id()}))
+}
+
+/// A new bin panel on `bin`, with the view and size of the panel it was opened from; its number.
+fn new_bin_panel(app: &mut FilmcraftApp, from: Panel, bin: u64) -> u32 {
     let mut state = BinState::default();
     state.settings = settings_of(app, from);
     let pp = &mut app.ui.project_panel;
     let n = pp.next_bin;
     pp.next_bin += 1;
     pp.bins.insert(n, BinPanel { bin, state });
-    let panel = PanelKind::Bin(n);
-    let mut actions = vec![Action::open(panel, Some(PanelKind::Project))];
-    if floating {
-        // a bin window's own size (its spec's float size), which the float space held from the last
-        // pass cannot know for a panel that did not exist then
-        let fallback;
-        let space = match &app.dock_float_space {
-            Some(space) => space,
-            None => {
-                fallback = FloatSpace::new(app.float_bounds(ctx), &DockSizes::of(ctx));
-                &fallback
-            }
-        };
-        actions.push(Action::float(panel, space.place(crate::dock::bin_float_size())));
-    }
-    dock(app, ctx, actions)?;
-    Ok(json!({"opened": opened, "bin": bin, "panel": panel.id()}))
+    n
 }
 
 /// Whether the bin panel `n` has no bin to show any more (its bin was deleted, or it was never
@@ -638,6 +685,48 @@ fn prefix_of(panel: Panel) -> String {
 }
 
 pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel) {
+    let panel = match panel {
+        Panel::Main => tab_strip(app, ui),
+        bin => bin,
+    };
+    show_body(app, ui, panel);
+}
+
+/// The Project panel's tabs while it has bin tabs: its own ("Project: name") first, then each bin's
+/// ("Bin: name") with its close button. Returns the panel of the shown tab.
+fn tab_strip(app: &mut FilmcraftApp, ui: &mut egui::Ui) -> Panel {
+    let project = &app.session.project;
+    let pp = &mut app.ui.project_panel;
+    let bins = &pp.bins;
+    pp.tabs.retain(|n| bins.get(n).is_some_and(|p| project.root.find_bin(BinId(p.bin)).is_some()));
+    if pp.tabs.is_empty() {
+        pp.active_tab = None;
+        return Panel::Main;
+    }
+    let mut tabs = vec![DocumentTab::new(None, tlf!("Project: {name}", name = project.name)).closable(false).key("project.tab.project")];
+    for n in &app.ui.project_panel.tabs {
+        let bin = app.ui.project_panel.bins.get(n).map(|p| BinId(p.bin));
+        let name = bin.and_then(|bin| project.root.find_bin(bin)).map(|bin| bin.name.clone()).unwrap_or_default();
+        tabs.push(DocumentTab::new(Some(*n), tlf!("Bin: {name}", name)).closable(true).key(format!("project.tab.{n}")));
+    }
+    let shown = shown_tab(app);
+    let selected = match shown {
+        Panel::Bin(n) => Some(n),
+        Panel::Main => None,
+    };
+    let out = DocumentTabs::new(tl!("Project"), &tabs).selected(selected).show(ui);
+    for event in out.events {
+        match event {
+            DocumentTabsEvent::Selected(tab) | DocumentTabsEvent::Picked(tab) => app.ui.project_panel.active_tab = tab,
+            DocumentTabsEvent::CloseRequested(Some(n)) => close_tab(app, n),
+            _ => {}
+        }
+    }
+    shown_tab(app)
+}
+
+/// One panel's bin: its header, view and footer.
+fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel) {
     let ctx = ui.ctx().clone();
     if let Panel::Bin(n) = panel
         && bin_panel_gone(app, n)
@@ -1055,6 +1144,10 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, op: &str, params: &Val
             Ok(json!({"bin": shown_bin_of(app, panel).0}))
         }
         "closeBinTab" => match panel {
+            Panel::Bin(n) if app.ui.project_panel.tabs.contains(&n) => {
+                close_tab(app, n);
+                Ok(Value::Null)
+            }
             Panel::Bin(n) => dock(app, ctx, vec![Action::close(PanelKind::Bin(n))]).map(|()| Value::Null),
             Panel::Main => Err("focus a bin panel to close it".into()),
         },
@@ -1182,12 +1275,12 @@ pub fn new_bin(app: &mut FilmcraftApp, params: &Value) -> Result<Value, String> 
 }
 
 /// Destination of imports and of New Item / File ▸ New without a bin of their own: the bin the
-/// Project panel group shows. A focused bin panel docked in it counts; a floating one does not, so
+/// Project panel shows, its bin tab included. A focused bin window docked in its group counts; a floating one does not, so
 /// File ▸ New still lands in the bin the Project panel shows while a bin window has focus (#4093).
 /// A floating panel's own New Item and Import pass its bin.
 pub(crate) fn import_bin(app: &FilmcraftApp) -> BinId {
     let panel = match shown_panel(app) {
-        Panel::Bin(n) if !app.ui.dock.is_docked(PanelKind::Bin(n)) => Panel::Main,
+        Panel::Bin(n) if is_window(app, n) => shown_tab(app),
         panel => panel,
     };
     shown_bin_of(app, panel)
