@@ -108,7 +108,6 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: 
     use craft::ui::buttons::Button;
     use craft::ui::contract::{Bind, Entry, Props as _, RowAlign, Show as _, ShowContainer as _, clicked};
     use craft::ui::display::{Picture, PictureSize, Shade, Text};
-    use craft::ui::form::Field;
     use craft::ui::layout_components::{Grid, Row};
     use craft::ui::list::ThumbAspect;
     use craft::ui::pickers::Select;
@@ -233,7 +232,9 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: 
             [(Scaling::ScaleToFit, tl!("Scale To Fit")), (Scaling::ScaleToFill, tl!("Scale To Fill")), (Scaling::StretchToFill, tl!("Stretch To Fill"))];
         let entries: Vec<_> = options.iter().enumerate().map(|(i, (_, label))| Entry::new(i, *label).key(format!("option.{i}"))).collect();
         let current = options.iter().position(|(value, _)| *value == ex.settings.scaling).unwrap_or(0);
-        Field::new(tl!("Scaling")).show(ui, |ui, _| {
+        // Captioned as Range is, before a select of its own width, as production's.
+        Row::new().show(ui, |ui, _| {
+            Text::new(tl!("Scaling")).show(ui);
             if let Some(i) =
                 Select::new(tl!("Scaling"), Bind::given(current), &entries).enabled(!busy).automation_key("export.scaling").show(ui).value().copied()
             {
