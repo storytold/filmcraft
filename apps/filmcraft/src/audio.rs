@@ -374,7 +374,7 @@ struct PlayClock {
     last_at: AtomicU64,
     /// The highest reading given out since `start`: the clock never steps back, and this is the
     /// reading when the audio thread is caught in the middle of an update.
-    reading: AtomicU64,
+    reading_bits: AtomicU64,
 }
 
 /// Tries a reader makes for a consistent [`PlayClock`] snapshot before it repeats its last
@@ -414,7 +414,7 @@ impl PlayClock {
             position: AtomicU64::new(0),
             fraction: AtomicU64::new(0),
             last_at: AtomicU64::new(0),
-            reading: AtomicU64::new(0),
+            reading_bits: AtomicU64::new(0),
         }
     }
 
@@ -432,7 +432,7 @@ impl PlayClock {
     fn reset(&self) {
         self.buffer.store(0, Ordering::SeqCst);
         self.publish(ClockState { played: 0, position: 0, fraction: 0, at: 0 });
-        self.reading.store(0, Ordering::SeqCst);
+        self.reading_bits.store(0, Ordering::SeqCst);
     }
 
     /// A new stream replaces a dropped one (no stream is running): the frame count and the
@@ -485,19 +485,26 @@ impl PlayClock {
     }
 
     /// The clock now (see the type's description).
-    fn estimate(&self) -> u64 {
-        self.estimate_at(self.now_ns())
+    fn estimate(&self) -> f64 {
+        self.estimate_position_at(self.now_ns())
     }
 
+    #[cfg(test)]
     fn estimate_at(&self, now_ns: u64) -> u64 {
+        self.estimate_position_at(now_ns) as u64
+    }
+
+    fn estimate_position_at(&self, now_ns: u64) -> f64 {
         let Some(state) = self.snapshot() else {
             // The audio thread is in the middle of an update. The bare counter may already hold
             // the new buffer, ahead of the readings around it, so the clock repeats its last
             // reading for this pass.
-            return self.reading.load(Ordering::SeqCst);
+            return f64::from_bits(self.reading_bits.load(Ordering::SeqCst));
         };
-        let (reading, _) = state.run_to(now_ns, self.rate.load(Ordering::SeqCst));
-        self.reading.fetch_max(reading, Ordering::SeqCst).max(reading)
+        let (frames, fraction) = state.run_to(now_ns, self.rate.load(Ordering::SeqCst));
+        // These frame positions are finite and nonnegative, so their bits have numeric order.
+        let bits = (frames as f64 + fraction as f64 / NS_PER_S as f64).to_bits();
+        f64::from_bits(self.reading_bits.fetch_max(bits, Ordering::SeqCst).max(bits))
     }
 
     /// The state from one write of the audio thread, or None if it kept changing.
@@ -653,6 +660,9 @@ impl AudioOut for CpalOut {
         self.channels as usize
     }
     fn played_frames(&self) -> Option<u64> {
+        self.playback_position_frames().map(|frames| frames as u64)
+    }
+    fn playback_position_frames(&self) -> Option<f64> {
         self.stream.as_ref().filter(|_| !self.health.failed.load(Ordering::SeqCst)).map(|_| self.clock.estimate())
     }
     fn devices(&self) -> AudioDevices {
@@ -1251,6 +1261,16 @@ mod tests {
         }
         assert!(reached.len() > 200 && missed(&reached).is_empty(), "while the device never ran out, never reached {:?}", missed(&reached));
         assert_eq!(device.reading(now + NS), device.clock.frames(), "a stopped device stops the clock on the frames handed over");
+    }
+
+    #[test]
+    fn the_clock_keeps_its_subsample_position_even_during_an_update() {
+        let clock = clock_at(48_000);
+        clock.advance_at(480, 0);
+        let before = clock.estimate_position_at(9_010_000);
+        assert!(before > 432.0 && before < 433.0, "subsample position: {before}");
+        clock.seq.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(clock.estimate_position_at(10_000_000), before);
     }
 
     /// Read at any point of the audio thread's update (it can be descheduled in the middle of
