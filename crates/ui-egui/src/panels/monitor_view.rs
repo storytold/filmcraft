@@ -295,7 +295,9 @@ fn open_new_guide(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which) {
     let (width, height) = frame_size(app, which).unwrap_or((1920, 1080));
     let units = GuideUnits::new(craft::ui::runtime::env::UnitKind::Pixels, f64::from(width), f64::from(height), 72.0);
     let values = NewGuideValues::new(craft::behavior::Axis::Y, f64::from(width) / 2.0, Default::default());
-    let dialog = HostedNewGuideDialog::new(values, move |v| NewGuideDialog::new(units, v).coloring(GuideColoring::Preference).automation_key("guides.add"));
+    let dialog = HostedNewGuideDialog::new(values, move |v| {
+        NewGuideDialog::new(units, v).title(tl!("Add Guide")).coloring(GuideColoring::Preference).automation_key("guides.add")
+    });
     app.ui.guide_dialog = Some(which);
     super::dialogs::host(ctx).with(|host| host.open(dialog));
 }

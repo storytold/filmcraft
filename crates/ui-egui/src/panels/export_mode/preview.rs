@@ -320,7 +320,8 @@ fn preview_details(
     let range = format!("{} ({:.2} s)", crate::i18n::t(RANGES.iter().find(|(k, _)| *k == ex.range).map(|x| x.1).unwrap_or("")), (end - start).seconds());
     GroupBox::new(tl!("Summary"), None).automation_key("export.summary").show(ui, |ui, _| {
         const COLUMNS: &[ColumnWidth] = &[ColumnWidth::Content, ColumnWidth::fill(1.0)];
-        Grid::new(COLUMNS).fill_width().show(ui, |ui, _| {
+        // A label stands level with its value's first line, as production's summary did.
+        Grid::new(COLUMNS).cells(craft::ui::layout::CellAlign::Top).fill_width().show(ui, |ui, _| {
             for (label, value, key) in [
                 (tl!("Output"), output_path(ex), "output"),
                 ("", sum.format.clone(), "format"),
