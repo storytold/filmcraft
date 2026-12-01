@@ -559,7 +559,7 @@ impl FormOwner for Owner {
                 let speed = form.fields().number("speed").unwrap_or(100.0) / 100.0;
                 let ticks = filmcraft_time::Tick((span / speed).round() as i64);
                 form.set_field("duration", FieldValue::Text(filmcraft_time::format_timecode_frames(rate.frame_at(ticks).max(1), rate, false)));
-                form.refuse(None);
+                form.refuse_field("duration", None);
             } else if keys.iter().any(|k| k == "duration") {
                 let speed = filmcraft_time::parse_timecode(form.fields().text("duration").unwrap_or_default(), rate, false, 0)
                     .ok()
@@ -569,9 +569,10 @@ impl FormOwner for Owner {
                     .map(|t| span * 100.0 / t.0 as f64);
                 if let Some(speed) = speed.filter(|s| s.is_finite() && (0.01..=100000.0).contains(s)) {
                     form.set_field("speed", FieldValue::Number(speed));
-                    form.refuse(None);
+                    form.refuse_field("duration", None);
                 } else {
-                    form.refuse(Some(tl!("Enter a positive duration within the supported speed range.").into()));
+                    // Production shows the error under the Duration field, with OK off.
+                    form.refuse_field("duration", Some(tl!("Enter a positive duration within the supported speed range.").into()));
                 }
             }
         }
