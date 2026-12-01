@@ -626,6 +626,8 @@ impl FrameServer {
         (c.bytes, c.budget)
     }
 
+    /// A server with `workers` render threads. `0` starts none: its queue only grows (what a
+    /// backlog looks like to the UI, for tests); the scheduling still plans for one worker.
     pub fn new(pool: Arc<MediaPool>, services: Arc<dyn Services>, previews: Arc<PreviewStore>, workers: usize) -> Self {
         let shared = Arc::new(Shared {
             queue: Mutex::new(VecDeque::new()),
@@ -644,7 +646,7 @@ impl FrameServer {
         });
         let repaint: Arc<Mutex<Option<Box<dyn Fn() + Send + Sync>>>> = Arc::new(Mutex::new(None));
         #[cfg(not(target_arch = "wasm32"))]
-        for i in 0..workers.max(1) {
+        for i in 0..workers {
             let sh = shared.clone();
             let pool = pool.clone();
             let services = services.clone();
