@@ -176,7 +176,9 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
 fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(ClipId, TrackItem, TrackKind)]) {
     use craft::behavior::IconId;
     use craft::theme::ControlSize;
-    use craft::timeline::ui::{Cell, ClipLane, PropertyRowInfo, PropertyRows, RowKind, RulerLook, TimecodeField, TimelineRuler, TimelineView, TopStrip};
+    use craft::timeline::ui::{
+        Cell, ClipFill, ClipLane, PropertyRowInfo, PropertyRows, RowKind, RulerLook, TimecodeField, TimelineRuler, TimelineView, TopStrip,
+    };
     use craft::timeline::{TimeFormat, TimeRange, TimeView};
     use craft::ui::buttons::IconButton;
     use craft::ui::choice::Segmented;
@@ -267,7 +269,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                                 app.session.set_playhead(*time);
                             }
                         }
-                        ClipLane::new(&info).tool(None).size(ControlSize::Sm).show(ui);
+                        ClipLane::new(&info).tool(None).fill(ClipFill::Neutral).size(ControlSize::Sm).show(ui);
                     });
                 });
             });
