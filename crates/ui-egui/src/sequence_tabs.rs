@@ -12,11 +12,8 @@ pub fn show(ui: &mut egui::Ui, _app: &FilmcraftApp, open: &[(u64, String)], acti
     let tabs: Vec<DocumentTab<u64>> =
         open.iter().map(|(id, name)| DocumentTab::new(*id, name.clone()).closable(true).key(format!("timeline.tab.{id}")).list_key(id.to_string())).collect();
     // The shown tab alone shows its ×, before its name, as production's did.
-    let strip = DocumentTabs::new(tl!("Sequences"), &tabs)
-        .automation_key("timeline.tabs")
-        .reorderable(true)
-        .wheel_selects(true)
-        .closes(TabCloses::ShownBeforeTitle);
+    let strip =
+        DocumentTabs::new(tl!("Sequences"), &tabs).automation_key("timeline.tabs").reorderable(true).wheel_selects(true).closes(TabCloses::ShownBeforeTitle);
     match active {
         Some(active) => strip.selected(active),
         None => strip,
