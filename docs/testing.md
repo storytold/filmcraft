@@ -17,6 +17,39 @@ changes process-wide state (a global switch, pool, panic hook or fault injection
 stays a binary of its own in `tests/`. Select one file's tests with its module path:
 `cargo test -p filmcraft-codecs --test it mxf_oracle::`.
 
+## Windows UI integration tests on many-core machines
+
+Prefer `cargo nextest run -p filmcraft-ui-egui`. The repository supports nextest (version
+0.9.150 or newer, as required by `.config/nextest.toml`), which runs each test in a separate
+process; `cargo xtask ci` uses it when installed. Nextest does not run doctests, so run
+`cargo test -p filmcraft-ui-egui --doc` separately when needed.
+
+With `cargo test -p filmcraft-ui-egui --test it`, many tests share one process and Rayon's
+global pool. On many-core Windows hosts, nested render jobs have been reported to exhaust a
+Rayon worker's stack and abort the binary with `STATUS_STACK_OVERFLOW` (`0xc00000fd`), even
+when the tests pass individually ([#5287](https://github.com/storytold/filmcraft/issues/5287)).
+If using `cargo test`, give its newly spawned threads a 16 MiB minimum stack for this invocation.
+In PowerShell, save the existing process value and restore it even if the command fails:
+
+```powershell
+$previousRustMinStack = [Environment]::GetEnvironmentVariable('RUST_MIN_STACK', 'Process')
+try {
+    $env:RUST_MIN_STACK = '16777216'
+    cargo test -p filmcraft-ui-egui --test it
+} finally {
+    if ($null -eq $previousRustMinStack) {
+        Remove-Item Env:RUST_MIN_STACK -ErrorAction SilentlyContinue
+    } else {
+        $env:RUST_MIN_STACK = $previousRustMinStack
+    }
+}
+```
+
+Keep this a test-invocation override rather than putting it in `.cargo/config.toml` or the
+user/machine environment: a persistent override also changes development app runs and can
+hide genuine stack overflows. This workaround addresses test-runner concurrency; it is not
+an application stack-size change.
+
 ## 1. Kinds of tests
 
 | Kind | Where | Examples |
