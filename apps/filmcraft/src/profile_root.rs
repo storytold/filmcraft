@@ -137,6 +137,17 @@ mod tests {
     }
 
     #[test]
+    fn failed_profile_preparation_does_not_start_with_stable() {
+        let tmp = TempDir::new();
+        let root = tmp.root.join("not-a-directory");
+        std::fs::write(&root, b"an ordinary file").unwrap();
+        let argv = craft_nightly::launch_arguments(&root, &[]);
+        let result = crate::launch_profile::prepare_launch(craft_nightly::BuildFlavor::NightlyV1, argv);
+        assert!(matches!(result, Err(ProfileError::NotADirectory(_))));
+        assert_eq!(std::fs::read(&root).unwrap(), b"an ordinary file");
+    }
+
+    #[test]
     fn spec_preserves_filmcraft_security_fence_parameters() {
         let spec = app_profile_spec_with_env(|key| match key {
             "HOME" | "LOCALAPPDATA" => Some(OsString::from("")),
