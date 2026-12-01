@@ -102,6 +102,8 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.text_size = chosen.text_size;
     env.sizes = Arc::clone(&SIZES);
     env.shortcuts_repeat = true;
+    // Production's pages and canvases stand on a plain surface, with no pattern over the surround.
+    env.canvas_pattern = false;
     env.values.set(DocumentTabLook::Underline);
     env.values.set(NumberPrecision::Stepped);
     env.values.set(MarkerNames::Tooltip);

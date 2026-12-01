@@ -65,7 +65,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                 for (i, (id, label, url)) in crate::links::ALL.iter().take(4).enumerate() {
                     let text = if i == 0 { tl!("Join us on Discord") } else { crate::i18n::t(label) };
                     let icon = ["chat", "globe", "globe", "code"][i];
-                    let variant = if i == 0 { Variant::PRIMARY } else { Variant::SECONDARY };
+                    // Production: the Discord call to action filled with the accent, the other links plain text with glyphs.
+                    let variant = if i == 0 { Variant::PRIMARY } else { Variant::GHOST };
                     let button = Button::new(text)
                         .icon(IconSpec::svg(IconId::new(icon)))
                         .variant(variant)
