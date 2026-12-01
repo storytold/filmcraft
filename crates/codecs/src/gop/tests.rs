@@ -431,6 +431,40 @@ fn intra_frames_decode_in_parallel_once_each() {
 }
 
 #[test]
+fn forward_playback_runs_ahead_so_the_next_frames_are_ready() {
+    let s = samples(300, 250, 2, false);
+    let c = GopCache::new(None);
+    // playback at the stream's own rate: 100 is due, 99 was shown before it
+    assert_eq!(index_of(&c.frame_late(&s, 100_000, Some(100_000), Some(99_000)).expect("frame")), 100);
+    let ahead = c.shared.state.lock().unwrap().frames.keys().filter(|&&p| p > 100_000).count();
+    assert!(ahead > 0, "the run decoded on past its own picture");
+    // the next frames are answered from the cache, without feeding the decoder again
+    let fed = s.decodes.load(Ordering::Relaxed);
+    assert_eq!(index_of(&c.frame_late(&s, 101_000, Some(101_000), Some(100_000)).expect("frame")), 101);
+    assert_eq!(s.decodes.load(Ordering::Relaxed), fed, "frame 101 came from the run ahead");
+}
+
+#[test]
+fn a_scrub_does_not_run_ahead() {
+    let s = samples(300, 250, 0, false);
+    let c = GopCache::new(None);
+    assert_eq!(index_of(&c.frame(&s, 100_000).expect("frame")), 100);
+    let st = c.shared.state.lock().unwrap();
+    assert!(st.frames.keys().all(|&p| p <= 100_000), "nothing past the scrubbed-to frame");
+}
+
+#[test]
+fn running_ahead_keeps_back_the_pictures_playback_skips() {
+    let s = samples(300, 250, 0, false);
+    let c = GopCache::new(None);
+    // a 32 times faster source than the timeline: 128 due, 96 shown before, 160 is next
+    assert_eq!(index_of(&c.frame_late(&s, 128_000, Some(128_000), Some(96_000)).expect("frame")), 128);
+    let st = c.shared.state.lock().unwrap();
+    assert!(st.next > 129, "the decoder went on past the frame");
+    assert!(st.frames.keys().all(|&p| p <= 128_000), "the pictures it decoded ahead are not shown: none is read back");
+}
+
+#[test]
 fn catching_up_skips_late_non_reference_samples_only() {
     let s = samples(300, 250, 4, false);
     let c = GopCache::new(None);

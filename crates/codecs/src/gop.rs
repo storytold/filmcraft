@@ -568,6 +568,14 @@ const FRAME_CACHE_CEILING: usize = 384 << 20;
 /// rather than restarting at the sync sample.
 const CONTINUE_THROUGH: usize = 48;
 
+/// Samples a forward playback request's decode run goes on decoding after its own picture, so the
+/// decoder does not sit idle until the next request arrives. Requests came about 500 times a
+/// second at 960 fps, each decoding about two samples, and the decoder idled 11 % of the time
+/// between them, enough for a stream of reference pictures to fall behind for good. The pictures
+/// decoded ahead are cached for the requests that follow (or kept back when playback does not
+/// show them).
+const RUN_AHEAD: usize = 8;
+
 /// Threads that run the caches' decoding (see [`isolated`]); `None` where none can be made.
 #[cfg(not(target_arch = "wasm32"))]
 fn decode_pool() -> Option<&'static rayon::ThreadPool> {
@@ -964,10 +972,19 @@ impl GopCache {
         if st.intra {
             return self.intra_frame(st, s, i, want_pts);
         }
-        let hidden = previous.is_some().then(|| self.hidden(want_pts, late_before));
+        let mut hidden = previous.is_some().then(|| self.hidden(want_pts, late_before));
+        // Forward playback (it says which pictures are late and which it showed before): run ahead.
+        // The pictures up to the next one playback shows (as far ahead as this one is from the one
+        // shown before) are not shown: they are kept back rather than read back.
+        let run_ahead = if late_before.is_some() && shown_before.is_some() { RUN_AHEAD } else { 0 };
+        if let (Some(h), Some(lo)) = (hidden.as_mut(), shown_before)
+            && run_ahead > 0
+        {
+            h.between.push((want_pts, want_pts.saturating_add(want_pts - lo)));
+        }
         // with the lock held: see `isolated`
         let st = &mut *st;
-        isolated(|| self.decode_until(st, s, i, want_pts, (late_before, hidden), draft))
+        isolated(|| self.decode_until(st, s, i, want_pts, (late_before, hidden, run_ahead), draft))
     }
 
     /// What a playback request's decode run need not hand out: for every playback request of this
@@ -1005,17 +1022,18 @@ impl GopCache {
 
     /// Decode (the lock held) until the frame with `want_pts` (sample `i`) is cached; return it.
     /// `hints`: frames shown before the first are late; the second says which pictures are not
-    /// shown, which the decoder may keep back ([`Self::hidden`]).
+    /// shown, which the decoder may keep back ([`Self::hidden`]); the third is how many samples to
+    /// decode on after the frame is cached ([`RUN_AHEAD`]).
     fn decode_until(
         &self,
         st: &mut State,
         s: &dyn VideoSamples,
         i: usize,
         want_pts: i64,
-        hints: (Option<i64>, Option<crate::Hidden>),
+        hints: (Option<i64>, Option<crate::Hidden>, usize),
         draft: bool,
     ) -> crate::Result<Taken> {
-        let (late_before, hidden) = hints;
+        let (late_before, hidden, mut ahead) = hints;
         let n = s.count();
         let mut key = decode_start(s, i);
         // Continue the running decoder when it has passed the wanted sample's sync sample and
@@ -1079,7 +1097,11 @@ impl GopCache {
             Self::note_hidden(st);
             keep(&mut mine, self.store_output(st, out, want_pts));
             if st.cached(want_pts, draft).is_some() {
-                break;
+                // the frame is ready; a playback run keeps the decoder busy for the next requests
+                if ahead == 0 || st.next >= n {
+                    break;
+                }
+                ahead -= 1;
             }
         }
         if st.cached(want_pts, draft).is_none() {
