@@ -129,13 +129,15 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("window.workspace.effects", "Effects", ["Window", "Workspaces"], Some("Alt+Shift+4")),
     uic!("window.workspace.audio", "Audio", ["Window", "Workspaces"], Some("Alt+Shift+5")),
     uic!("window.workspace.captionsandgraphics", "Captions and Graphics", ["Window", "Workspaces"], Some("Alt+Shift+6")),
-    uic!("window.workspace.script", "Lined Script", ["Window", "Workspaces"], None),
-    uic!("script.openPanel", "Open Script", [], None),
-    uic!("script.findInScript", "Find in Script", [], None),
+    uic!("script.openPanel", "Open in Lined Script", [], None),
+    uic!("script.findInScript", "Find in Lined Script", [], None),
+    uic!("script.playTake", "Play Lined Script Take", [], None),
+    uic!("script.recordMarks", "Record Lined Script Marks", [], None),
     uic!("script.addMarkAtSelection", "Add Script Mark", [], None),
-    uic!("script.toggleOffscreen", "Toggle Script Offscreen", [], None),
-    uic!("script.thumbnailBack", "Script Thumbnail Back", [], None),
-    uic!("script.thumbnailForward", "Script Thumbnail Forward", [], None),
+    uic!("script.toggleOffscreen", "Toggle Lined Script Offscreen", [], None),
+    uic!("script.applyCandleColor", "Apply Candle Color", [], None),
+    uic!("script.thumbnailBack", "Lined Script Thumbnail Back", [], None),
+    uic!("script.thumbnailForward", "Lined Script Thumbnail Forward", [], None),
     uic!("window.workspace.allpanels", "All Panels", ["Window", "Workspaces"], None),
     uic!("window.workspace.vertical", "Vertical", ["Window", "Workspaces"], None),
     uic!("window.workspace.reset", "Reset to Saved Layout", ["Window", "Workspaces"], Some("Alt+Shift+0")),
@@ -188,13 +190,6 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("app.settings.trim", "Trim…", ["Edit", "Preferences"], None),
 ];
 
-fn panel_menu_label(panel: PanelKind) -> &'static str {
-    match panel {
-        PanelKind::Script => "Lined Script",
-        _ => panel.title(),
-    }
-}
-
 pub fn panel_command_id(p: PanelKind) -> String {
     format!("window.panel.{}", p.id())
 }
@@ -246,9 +241,29 @@ fn export_preview_command<'a>(app: &FilmcraftApp, id: &'a str, params: &Value) -
 
 /// Execute a UI or engine command by id.
 pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut params: Value) -> Result<Value, String> {
-    app.ui.script.sync_project(&app.session.project_instance);
+    app.ui.script.sync_project(&app.session.project_instance, &app.session.state.script_tabs);
     if let Some(command) = export_preview_command(app, id, &params) {
         return crate::panels::export_mode::preview_command(app, command, &params);
+    }
+    if matches!(id, "source.insert" | "source.overwrite") && crate::panels::script::example_visible(app) {
+        return Err(tl!("Open a project clip in Source to insert or overwrite.").into());
+    }
+    if id == "playback.toggle"
+        && params.get("monitor").is_none()
+        && app.ui.focused == PanelKind::Script
+        && crate::panels::script::active_screening(app).is_some()
+    {
+        params["monitor"] = json!("source");
+    }
+    let source_target = targets_source(app, &params);
+    let source_marker =
+        filmcraft_engine::source_monitor::source_command(id) && params.get("target").and_then(Value::as_str).map_or(source_target, |target| target == "source");
+    let example_transport = id.starts_with("source.playback.")
+        || id == "source.setPlayhead"
+        || source_marker
+        || (source_target && (id.starts_with("playback.") || id.starts_with("playhead.")));
+    if example_transport && let Some(result) = crate::panels::script::with_example_monitor(app, |preview| invoke_command(preview, ctx, id, params.clone())) {
+        return result;
     }
     // Select All / Deselect All act on the Project panel's items when it has focus (#168), only
     // what the shown bin lists (#456). Here and not in the key handling: on macOS the native menu
@@ -380,7 +395,7 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
         if app.session.project.item(filmcraft_project::ItemId(item)).and_then(|item| item.as_script()).is_none() {
             return Err("that project item is not a script".into());
         }
-        app.ui.script.open_document(Some(item));
+        crate::panels::script::activate_tab(app, Some(item));
         app.show_panel(PanelKind::Script);
         return Ok(json!({"item": item}));
     }
@@ -389,11 +404,12 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
             params.get("item").and_then(Value::as_u64).or_else(|| app.session.state.project_selection.first().map(|id| id.0)).ok_or("select a project clip")?;
         return crate::panels::script::find_source(app, filmcraft_project::ItemId(source));
     }
-    if id == "script.addMarkAtSelection" {
-        return crate::panels::script::add_mark_at_selection(app);
-    }
-    if id == "script.toggleOffscreen" {
-        return crate::panels::script::toggle_offscreen_selection(app);
+    match id {
+        "script.playTake" | "script.recordMarks" => return crate::panels::script::toggle_screening(app, ctx, id == "script.recordMarks"),
+        "script.addMarkAtSelection" => return crate::panels::script::add_mark_at_selection(app),
+        "script.toggleOffscreen" => return crate::panels::script::toggle_offscreen_selection(app),
+        "script.applyCandleColor" => return crate::panels::script::apply_candle_color(app),
+        _ => {}
     }
     if app.ui.focused == PanelKind::Script && id == "edit.clear" && params.as_object().is_none_or(|map| map.is_empty()) {
         if ctx.text_edit_focused() {
@@ -407,6 +423,9 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
     if app.ui.focused == PanelKind::Script && id == "edit.undo" && crate::panels::script::has_text_paste_undo(app) {
         return crate::panels::script::undo_text_paste(app, ctx);
     }
+    if menu && app.ui.focused == PanelKind::Script && crate::panels::script::history_enabled(app, id).is_some() {
+        return crate::panels::script::execute(app, id, params);
+    }
     if app.ui.focused == PanelKind::Script && params.as_object().is_none_or(|map| map.is_empty()) && matches!(id, "edit.copy" | "edit.paste") {
         if ctx.text_edit_focused() {
             if id == "edit.copy" {
@@ -418,21 +437,7 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
             }
             return Ok(Value::Null);
         }
-        if id == "edit.copy" {
-            let result = crate::panels::script::copy_paste_section(app, true)?;
-            if let Some(text) = crate::panels::script::copied_plain_text(app) {
-                ctx.copy_text(text);
-            }
-            return Ok(result);
-        }
-        if let Some(text) = app.hooks.clipboard_text.as_mut().and_then(|read| read()) {
-            return crate::panels::script::paste_plain_text(app, &text);
-        }
-        if app.ui.script.section_clipboard.is_some() {
-            return crate::panels::script::copy_paste_section(app, false);
-        }
-        ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
-        return Ok(Value::Null);
+        return crate::panels::script::section_clipboard_action(app, ctx, id == "edit.copy");
     }
     if let Some(r) = crate::panels::workspaces::route(app, id, &params) {
         return r;
@@ -1088,6 +1093,7 @@ pub fn menu_items(app: &FilmcraftApp) -> Vec<MenuItem> {
     for it in &mut v {
         it.label = app.ui.language.tr(&it.label).to_string();
         match it.id.as_str() {
+            "source.insert" | "source.overwrite" if crate::panels::script::example_visible(app) => it.enabled = false,
             "app.language.english" => it.checked = Some(app.ui.language == crate::i18n::Language::En),
             "app.language.japanese" => it.checked = Some(app.ui.language == crate::i18n::Language::Ja),
             "app.language.spanish" => it.checked = Some(app.ui.language == crate::i18n::Language::Es),
@@ -1106,6 +1112,11 @@ pub fn menu_items(app: &FilmcraftApp) -> Vec<MenuItem> {
             "app.language.swedish" => it.checked = Some(app.ui.language == crate::i18n::Language::Sv),
             "app.language.turkish" => it.checked = Some(app.ui.language == crate::i18n::Language::Tr),
             _ => {}
+        }
+        if app.ui.focused == PanelKind::Script
+            && let Some(enabled) = crate::panels::script::history_enabled(app, &it.id)
+        {
+            it.enabled = enabled;
         }
         if let Some(on) = engine_toggle(&app.session, &it.id) {
             it.checked = Some(on);
@@ -1204,7 +1215,7 @@ pub fn menu_items_for(session: &filmcraft_engine::Session) -> Vec<MenuItem> {
     for p in PanelKind::ALL {
         out.push(MenuItem {
             id: panel_command_id(p),
-            label: panel_menu_label(p).into(),
+            label: p.title().into(),
             path: vec!["Window".into()],
             shortcut: session.shortcuts.primary(&panel_command_id(p)),
             enabled: true,
@@ -1375,7 +1386,7 @@ pub fn external_commands() -> Vec<filmcraft_engine::shortcuts::CommandInfo> {
     let mut v: Vec<CommandInfo> =
         UI_COMMANDS.iter().chain(crate::panels::keyboard::COMMANDS).map(|c| CommandInfo::new(c.id, c.label, c.menu, c.shortcut)).collect();
     for p in PanelKind::ALL {
-        v.push(CommandInfo::new(&panel_command_id(p), panel_menu_label(p), &["Window"], p.window_shortcut()));
+        v.push(CommandInfo::new(&panel_command_id(p), p.title(), &["Window"], p.window_shortcut()));
     }
     v
 }
@@ -1723,7 +1734,7 @@ mod tests {
             let id = format!("window.workspace.{}", crate::dock::slug(name));
             assert!(ws.iter().any(|it| it.id == id && it.checked.is_none()), "no workspace {name}");
         }
-        assert!(ws.iter().any(|it| it.id == "window.workspace.script" && it.label == "Lined Script"));
+        assert!(!ws.iter().any(|it| it.id == "window.workspace.script"));
         assert!(items.iter().any(|it| it.id == "window.panel.Script" && it.path == ["Window"] && it.label == "Lined Script"));
         let editing = ws.iter().position(|it| it.label == "Editing");
         let reset = ws.iter().position(|it| it.id == "window.workspace.reset");

@@ -139,9 +139,8 @@ fn report_launch_profile_error(error: &str) {
 /// Returns the arguments the rest of the start parses, or `None` when this was a version query.
 fn prepare_launch() -> Option<Vec<std::ffi::OsString>> {
     let argv: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
-    // Plain `--version`/`-V`, or the Launcher's `--launch-profile nightly-v1 --profile-root <dir>
-    // --version`: answered before root validation, process identity, logging or any window.
-    if build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1 && (build_flavor::version_query(&argv) || launch_profile::version_query(&argv)) {
+    // Bare version queries do not resolve a profile or depend on HOME/LOCALAPPDATA.
+    if build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1 && matches!(argv.as_slice(), [arg] if arg == "--version" || arg == "-V") {
         use std::io::Write as _;
         let _ = writeln!(std::io::stdout(), "FilmCraft {}", build_flavor::version(build_flavor::COMPILED, version_text()));
         return None;
@@ -150,33 +149,25 @@ fn prepare_launch() -> Option<Vec<std::ffi::OsString>> {
     // (`--test-graphics-start <mode>` [profile tokens]): its mode and root come from the parent,
     // never from the environment.
     let internal = argv.first().is_some_and(|arg| arg == graphics::probe::CHILD_ARG);
-    let early = if internal {
-        let tail = argv.get(2..).unwrap_or_default().to_vec();
-        launch_profile::parse(tail).unwrap_or_else(|error| {
-            report_launch_profile_error(&error);
-            std::process::exit(2)
-        })
-    } else {
-        let retry = std::env::var_os("FILMCRAFT_GRAPHICS_RELAUNCHED").is_some();
-        launch_profile::parse_startup(argv.clone(), retry).unwrap_or_else(|error| {
-            report_launch_profile_error(&error);
-            std::process::exit(2)
-        })
-    };
-    let early = build_flavor::require_profile(build_flavor::COMPILED, &early.profile)
-        .and_then(|()| initialize_nightly_process_identity().map_err(|error| error.to_string()))
-        .and_then(|()| {
-            launch_profile::prepare(early, |root| launch_profile::validate_root(root, |key| std::env::var_os(key), std::env::current_exe().ok().as_deref()))
-        })
-        .unwrap_or_else(|error| {
-            report_launch_profile_error(&error);
-            std::process::exit(2)
-        });
+    let startup_args = if internal { argv.get(2..).unwrap_or_default().to_vec() } else { argv.clone() };
+    let early = launch_profile::prepare_launch(build_flavor::COMPILED, startup_args).unwrap_or_else(|error| {
+        report_launch_profile_error(&error.to_string());
+        std::process::exit(2)
+    });
+    // Plain `--version`/`-V`, or the Launcher's `--launch-profile nightly-v1 --profile-root <dir>
+    // -- --version`: answered before process identity, logging or any window.
+    if build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1 && !internal && early.is_version_query() {
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout(), "FilmCraft {}", build_flavor::version(build_flavor::COMPILED, version_text()));
+        return None;
+    }
+    if let Err(error) = initialize_nightly_process_identity() {
+        report_launch_profile_error(&error.to_string());
+        std::process::exit(2);
+    }
     let identity =
         if early.profile.is_nightly() { filmcraft_ui_egui::os_window::LaunchIdentity::NightlyV1 } else { filmcraft_ui_egui::os_window::LaunchIdentity::Stable };
-    // Read the launch's own arguments before `install` takes the profile: `runnable_argv` borrows it.
-    let runnable = runnable_argv(internal, argv, &early);
-    if let Err(error) = launch_profile::install(early.profile).and_then(|()| filmcraft_ui_egui::os_window::select_identity(identity)) {
+    if let Err(error) = filmcraft_ui_egui::os_window::select_identity(identity) {
         report_launch_profile_error(&error);
         std::process::exit(2);
     }
@@ -192,16 +183,36 @@ fn prepare_launch() -> Option<Vec<std::ffi::OsString>> {
         build_flavor::BuildFlavor::Stable => version_text().to_owned(),
         build_flavor::BuildFlavor::NightlyV1 => build_flavor::version(build_flavor::COMPILED, version_text()),
     });
-    Some(runnable)
+    Some(runnable_argv(internal, argv, &early))
 }
 
-/// What `main` parses once the profile is selected. A Launcher start gets the profile's own tail
-/// (`--` and the file names): the raw argv still holds `--launch-profile`/`--profile-root`, which
+/// What `main` parses once the profile is selected. A Launcher start gets the profile's own
+/// passthrough arguments: the raw argv still holds `--launch-profile`/`--profile-root`, which
 /// `args::parse` refuses as unknown options, so every Nightly GUI start would exit 2. The graphics
 /// test child keeps its `--test-graphics-start <mode>` re-entry line, and ignores the tokens after
 /// it ([`graphics::probe::child_main`]).
 fn runnable_argv(internal: bool, argv: Vec<std::ffi::OsString>, launch: &launch_profile::Launch) -> Vec<std::ffi::OsString> {
-    if internal { argv } else { launch.args.clone() }
+    if internal { argv } else { launch.leading_flags.iter().cloned().chain(launch.passthrough_args.iter().cloned()).collect() }
+}
+
+fn nightly_cli_override_error(nightly: bool, launch: &Launch) -> Option<&'static str> {
+    if !nightly {
+        return None;
+    }
+    if launch.control_port.is_some() || launch.control_input_only {
+        return Some("filmcraft: a nightly-v1 start does not start the stable control server; drive FilmCraft Nightly through ArtCraft Launcher");
+    }
+    if launch.data_dir.is_some() {
+        return Some("filmcraft: nightly-v1 cannot be combined with --data-dir; use --launch-profile nightly-v1 --profile-root <dir>");
+    }
+    None
+}
+
+fn reject_nightly_cli_overrides(nightly: bool, launch: &Launch) {
+    if let Some(error) = nightly_cli_override_error(nightly, launch) {
+        eprintln!("{error}");
+        std::process::exit(2);
+    }
 }
 
 fn main() -> eframe::Result {
@@ -245,10 +256,7 @@ fn main() -> eframe::Result {
             std::process::exit(2);
         }
     };
-    if nightly && (launch.control_port.is_some() || launch.control_input_only) {
-        eprintln!("filmcraft: a nightly-v1 start does not start the stable control server; drive FilmCraft Nightly through ArtCraft Launcher");
-        std::process::exit(2);
-    }
+    reject_nightly_cli_overrides(nightly, &launch);
     let data_root = launch.data_dir.clone().or_else(default_data_dir);
     let log_dir = data_root.as_ref().map(|d| d.join(logging::LOG_DIR));
     log::info!("{} {} ({} {})", filmcraft_ui_egui::os_window::name(), version_text(), std::env::consts::OS, std::env::consts::ARCH);
@@ -916,23 +924,54 @@ mod tests {
         let os = |v: &[&str]| v.iter().map(std::ffi::OsString::from).collect::<Vec<_>>();
         let root = if cfg!(windows) { r"C:\NightlyData\profiles\filmcraft" } else { "/nightly-data/profiles/filmcraft" };
         let argv = os(&["--launch-profile", "nightly-v1", "--profile-root", root, "--", "cut.fcproj", "clip with spaces.mp4"]);
-        let launch = crate::launch_profile::parse(argv.clone()).unwrap();
+        let launch = crate::launch_profile::parse_startup(crate::build_flavor::BuildFlavor::NightlyV1, argv.clone()).unwrap();
         let tail = super::runnable_argv(false, argv.clone(), &launch);
-        assert_eq!(tail, launch.args);
+        assert_eq!(tail, launch.passthrough_args);
         match crate::args::parse(None, tail) {
             Ok(crate::args::Cli::Run(l)) => assert_eq!(l.files, ["cut.fcproj", "clip with spaces.mp4"]),
             other => panic!("a nightly launch should start the app, got {other:?}"),
         }
-        // A `--version` the Launcher appends after `--` stays a file name, as for stable.
+        // Launcher version queries are handled before startup; a direct `-- --version` stays a file name.
         let query = os(&["--launch-profile", "nightly-v1", "--profile-root", root, "--", "--version"]);
-        let launch = crate::launch_profile::parse(query.clone()).unwrap();
-        assert!(matches!(crate::args::parse(None, super::runnable_argv(false, query, &launch)), Ok(crate::args::Cli::Run(l)) if l.files == ["--version"]));
+        let launch = crate::launch_profile::parse_startup(crate::build_flavor::BuildFlavor::NightlyV1, query).unwrap();
+        assert!(launch.is_version_query());
+        let direct_file = os(&["--", "--version"]);
+        let launch = crate::launch_profile::parse_startup(crate::build_flavor::BuildFlavor::NightlyV1, direct_file.clone()).unwrap();
+        assert!(!launch.is_version_query());
+        assert!(
+            matches!(crate::args::parse(None, super::runnable_argv(false, direct_file, &launch)), Ok(crate::args::Cli::Run(l)) if l.files == ["--version"])
+        );
         // The graphics test child keeps its re-entry head (`--test-graphics-start <mode>` first);
         // the raw Launcher line stays what `args::parse` refuses.
         let child = os(&["--test-graphics-start", "default", "--launch-profile", "nightly-v1", "--profile-root", root, "--"]);
-        let launch = crate::launch_profile::parse(child[2..].to_vec()).unwrap();
+        let launch = crate::launch_profile::parse_startup(crate::build_flavor::BuildFlavor::NightlyV1, child[2..].to_vec()).unwrap();
         assert_eq!(super::runnable_argv(true, child.clone(), &launch), child);
         assert!(crate::args::parse(None, argv).is_err(), "the raw Launcher line is not a FilmCraft command line");
+    }
+
+    #[test]
+    fn nightly_cli_overrides_are_refused_only_for_nightly_launches() {
+        let parse_run = |argv: &[&str]| match crate::args::parse(None, argv.iter().map(std::ffi::OsString::from)) {
+            Ok(crate::args::Cli::Run(launch)) => launch,
+            other => panic!("expected Run launch, got {other:?}"),
+        };
+        let plain = parse_run(&["--empty"]);
+        assert_eq!(super::nightly_cli_override_error(true, &plain), None);
+        super::reject_nightly_cli_overrides(true, &plain);
+
+        let stable_overrides = parse_run(&["--control", "9886", "--control-input-only", "--data-dir", "/tmp/stable"]);
+        assert_eq!(super::nightly_cli_override_error(false, &stable_overrides), None);
+        super::reject_nightly_cli_overrides(false, &stable_overrides);
+
+        let control = parse_run(&["--control", "9886"]);
+        assert!(super::nightly_cli_override_error(true, &control).unwrap().contains("control server"));
+
+        let mut input_only = plain.clone();
+        input_only.control_input_only = true;
+        assert!(super::nightly_cli_override_error(true, &input_only).unwrap().contains("control server"));
+
+        let data_dir = parse_run(&["--data-dir", "/tmp/custom"]);
+        assert!(super::nightly_cli_override_error(true, &data_dir).unwrap().contains("--data-dir"));
     }
 
     /// The new start after a graphics panic keeps the arguments and picks the next mode, replacing a
