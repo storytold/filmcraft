@@ -351,15 +351,26 @@ struct PlayClock {
     last_len: AtomicU64,
     /// When the last buffer was handed over, in nanoseconds since `epoch`.
     last_at: AtomicU64,
+    /// The highest reading given out since `start`: the clock never steps back, and this is the
+    /// reading when the audio thread is caught in the middle of an update.
+    reading: AtomicU64,
 }
 
-/// Tries a reader makes for a consistent [`PlayClock`] snapshot before it settles for the bare
-/// counter. The writer's update is three stores, so the first or second try almost always holds.
+/// Tries a reader makes for a consistent [`PlayClock`] snapshot before it repeats its last
+/// reading. The writer's update is three stores, so the first or second try almost always holds;
+/// it fails when the audio thread is descheduled in the middle of one.
 const CLOCK_READ_TRIES: u32 = 64;
 
 impl PlayClock {
     fn new() -> Self {
-        Self { epoch: Instant::now(), seq: AtomicU64::new(0), played: AtomicU64::new(0), last_len: AtomicU64::new(0), last_at: AtomicU64::new(0) }
+        Self {
+            epoch: Instant::now(),
+            seq: AtomicU64::new(0),
+            played: AtomicU64::new(0),
+            last_len: AtomicU64::new(0),
+            last_at: AtomicU64::new(0),
+            reading: AtomicU64::new(0),
+        }
     }
 
     /// Nanoseconds since `epoch` (saturating; u64 nanoseconds last centuries).
@@ -373,6 +384,7 @@ impl PlayClock {
             c.played.store(0, Ordering::SeqCst);
             c.last_len.store(0, Ordering::SeqCst);
         });
+        self.reading.store(0, Ordering::SeqCst);
     }
 
     /// The device took a buffer of `frames` (audio thread).
@@ -408,12 +420,14 @@ impl PlayClock {
 
     fn estimate_at(&self, now_ns: u64, rate: u32) -> u64 {
         let Some((played, len, at)) = self.snapshot() else {
-            // The audio thread kept writing through every try: the counter alone is still a
-            // valid (stepped) reading.
-            return self.frames();
+            // The audio thread is in the middle of an update. The bare counter may already hold
+            // the new buffer, a whole buffer ahead of the readings around it, so the clock
+            // repeats its last reading for this pass.
+            return self.reading.load(Ordering::SeqCst);
         };
         let ran = u128::from(now_ns.saturating_sub(at)) * u128::from(rate) / 1_000_000_000;
-        played.saturating_sub(len) + u64::try_from(ran).unwrap_or(u64::MAX).min(len)
+        let reading = played.saturating_sub(len) + u64::try_from(ran).unwrap_or(u64::MAX).min(len);
+        self.reading.fetch_max(reading, Ordering::SeqCst).max(reading)
     }
 
     /// `(played, last_len, last_at)` from one write of the audio thread, or None if it kept
@@ -979,6 +993,31 @@ mod tests {
         let stopped = clock.estimate_at(next_callback + NS, rate);
         assert_eq!(stopped, clock.estimate_at(next_callback + 2 * NS, rate), "a stopped device stops the clock");
         assert!(stopped <= clock.frames());
+    }
+
+    /// Read while the audio thread is in the middle of an update (descheduled after counting the
+    /// new buffer), the clock repeats its last reading. The bare counter there is a buffer ahead,
+    /// and the next reading would step back from it.
+    #[test]
+    fn read_in_the_middle_of_a_device_callback_the_clock_does_not_jump_ahead_and_back() {
+        let (rate, ms) = (48_000_u32, 1_000_000_u64);
+        let clock = PlayClock::new();
+        clock.advance_at(480, 0);
+        let before = clock.estimate_at(9 * ms, rate);
+        // the first half of the next callback's update: the lock is taken and the buffer counted
+        clock.seq.fetch_add(1, Ordering::SeqCst);
+        clock.played.fetch_add(480, Ordering::SeqCst);
+        let during = clock.estimate_at(10 * ms, rate);
+        // the rest of it
+        clock.last_len.store(480, Ordering::SeqCst);
+        clock.last_at.store(10 * ms, Ordering::SeqCst);
+        clock.seq.fetch_add(1, Ordering::SeqCst);
+        let after = clock.estimate_at(11 * ms, rate);
+        assert!(before <= during && during <= after, "the clock stepped back: {before} -> {during} -> {after}");
+        assert!(after > before, "it runs on once the update is complete: {before} -> {after}");
+        // a new `start` begins from zero again
+        clock.reset();
+        assert_eq!(clock.estimate_at(12 * ms, rate), 0);
     }
 
     #[test]
