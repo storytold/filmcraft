@@ -150,6 +150,7 @@ fn section(
     let mut reset = false;
     Section::new(crate::i18n::t(name).to_owned())
         .automation_key(format!("properties.section.{name}"))
+        .strength(craft::ui::sections::HeaderStrength::Strong)
         .open(Bind::bound(&mut open))
         .controls(|ui, _| {
             if index.is_some() {

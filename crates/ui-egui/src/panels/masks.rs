@@ -532,9 +532,9 @@ pub fn path_value(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, effec
         .automation_key(format!("{base}.trackMethod"))
         .show(ui);
     let mut picked = None;
-    Menu::new(tl!("Tracking method")).opened_by(&method.response, Trigger::Click).show(ui, |ui, _| {
+    Menu::new(tl!("Tracking method")).values().opened_by(&method.response, Trigger::Click).show(ui, |ui, _| {
         for tm in filmcraft_project::TrackMethod::ALL {
-            if MenuItem::new(crate::i18n::t(tm.label())).radio_mark(tm == m.track_method).show(ui).ran {
+            if MenuItem::new(crate::i18n::t(tm.label())).entry_checked(tm == m.track_method).show(ui).ran {
                 picked = Some(tm);
             }
         }
