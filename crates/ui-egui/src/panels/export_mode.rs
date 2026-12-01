@@ -195,7 +195,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     }
     let before = settings_json(&app.ui.export.settings);
     let busy = is_export_busy(app);
-    const COLUMNS: &[ColumnWidth] = &[ColumnWidth::fill(3.0), ColumnWidth::fill(4.0), ColumnWidth::fill(4.0)];
+    // Production's shares at a desktop window: a narrow Destinations sidebar, the preview column two fifths of the page.
+    const COLUMNS: &[ColumnWidth] = &[ColumnWidth::fill(2.0), ColumnWidth::fill(3.8), ColumnWidth::fill(4.0)];
     Grid::new(COLUMNS).gap(Gap::Item).fill().show(ui, |ui, _| {
         Panel::new(tl!("Destinations")).show(ui, |ui, _| queue_column(app, ui));
         Panel::new(tl!("Media File")).enabled(!busy).show(ui, |ui, _| {

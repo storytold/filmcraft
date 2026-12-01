@@ -61,7 +61,7 @@ fn view_row(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, key: &str, 
 fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which) {
     let prefix = monitor_view::prefix(which);
     let view = monitor_view::view(app, which).clone();
-    let button = IconButton::new(IconId::new("settings")).label(tl!("Settings")).automation_key(format!("{prefix}.settings")).show(ui);
+    let button = IconButton::new(IconId::new("wrench")).label(tl!("Settings")).automation_key(format!("{prefix}.settings")).show(ui);
     Menu::new(tl!("Settings")).opened_by(&button.response, Trigger::Click).show(ui, |ui, _| {
         view_row(app, ui, which, "display.composite", tl!("Composite Video"), view.display_mode() == Some(crate::state::DisplayMode::Composite), false);
         Menu::submenu_row(ui, tl!("RGBA Channels"), |ui, _| {

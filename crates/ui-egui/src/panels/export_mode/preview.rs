@@ -103,21 +103,13 @@ const VIDEO_BLACK: egui::Color32 = egui::Color32::BLACK;
 const SQUARE: f32 = 0.0;
 
 pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: filmcraft_engine::project::ItemId) {
-    use craft::behavior::ColumnWidth;
-    use craft::theme::variant::Tone;
     use craft::ui::buttons::Button;
-    use craft::ui::contract::{Bind, Entry, Props as _, RowAlign, Show as _, ShowContainer as _, clicked};
-    use craft::ui::display::{Picture, PictureSize, Shade, Text};
-    use craft::ui::layout_components::{Grid, Row};
-    use craft::ui::list::ThumbAspect;
-    use craft::ui::pickers::Select;
-    use craft::ui::sections::GroupBox;
+    use craft::ui::contract::{LeastWidth, Props as _, RowAlign, Show as _, ShowContainer as _, clicked};
+    use craft::ui::layout_components::{Row, Stack};
     use craft::ui::style::Variant;
-    use craft::ui::text::NumberField;
 
     let Some(q) = app.session.active_sequence().cloned() else { return };
     let rate = q.settings.frame_rate;
-    let resolved = app.ui.export.settings.resolve(q.settings.width, q.settings.height, rate, q.settings.sample_rate);
     let video = app.ui.export.settings.has_video();
     let texture = if video {
         let frame = rate.frame_at(app.session.playhead());
@@ -153,11 +145,89 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: 
         app.playback.preroll_ready = true;
         None
     };
+    let busy = is_export_busy(app);
+    let queue_active = app.session.export_queue.is_active();
+    let active = crate::jobs::running_export(app).is_some();
+    let label = if queue_active {
+        tl!("Exporting")
+    } else if active {
+        tl!("Cancel")
+    } else {
+        tl!("Export")
+    };
+    let send = std::cell::Cell::new(false);
+    let go = std::cell::Cell::new(false);
+    let app = std::cell::RefCell::new(app);
+    // Send to Queue and Export stay at the column's foot, under whatever the details take, as production's.
+    Stack::new()
+        .fill()
+        .footer(|ui, _| {
+            Row::new().fill_width().align(RowAlign::End).show(ui, |ui, _| {
+                send.set(clicked(
+                    &Button::new(tl!("Send to Queue")).least_width(LeastWidth::DialogButton).enabled(!busy).automation_key("export.sendToQueue").show(ui),
+                ));
+                go.set(clicked(
+                    &Button::new(label)
+                        .variant(if active { Variant::DANGER } else { Variant::PRIMARY })
+                        .least_width(LeastWidth::DialogButton)
+                        .enabled(!queue_active)
+                        .automation_key("export.button")
+                        .show(ui),
+                ));
+            });
+        })
+        .show(ui, |ui, _| {
+            preview_details(&mut app.borrow_mut(), ui, &q, texture, video, busy);
+        });
+    let app = app.into_inner();
+    if go.get() {
+        if let Some(job) = crate::jobs::running_export(app) {
+            crate::jobs::cancel(job);
+        } else {
+            match app.session.execute("file.exportMedia", export_params(app)) {
+                Ok(v) => app.ui.status = tlf!("Exporting {path}", path = v["path"].as_str().unwrap_or("")),
+                Err(e) => app.ui.status = e.to_string(),
+            }
+        }
+    }
+    if send.get() {
+        let mut p = export_params(app);
+        if app.ui.export.preset != CUSTOM {
+            p["preset"] = json!(app.ui.export.preset);
+        }
+        match app.session.execute("export.queue.add", p) {
+            Ok(_) => app.ui.status = tl!("Added to the export queue").into(),
+            Err(e) => app.ui.status = e.to_string(),
+        }
+    }
+}
+
+/// The preview column's picture, transport, range, scaling, summary and estimate.
+fn preview_details(
+    app: &mut FilmcraftApp,
+    ui: &mut egui::Ui,
+    q: &filmcraft_engine::project::Sequence,
+    texture: Option<egui::TextureId>,
+    video: bool,
+    busy: bool,
+) {
+    use craft::behavior::ColumnWidth;
+    use craft::theme::variant::Tone;
+    use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
+    use craft::ui::display::{Picture, PictureSize, Shade, Text};
+    use craft::ui::layout_components::{Grid, Row};
+    use craft::ui::list::ThumbAspect;
+    use craft::ui::pickers::Select;
+    use craft::ui::sections::GroupBox;
+    use craft::ui::text::NumberField;
+
+    let rate = q.settings.frame_rate;
+    let resolved = app.ui.export.settings.resolve(q.settings.width, q.settings.height, rate, q.settings.sample_rate);
     let scaling = app.ui.export.settings.scaling;
     let source_size = vec2(q.settings.width as f32, q.settings.height as f32);
     let width = u16::try_from(resolved.width).unwrap_or(u16::MAX).max(1);
     let height = u16::try_from(resolved.height).unwrap_or(u16::MAX).max(1);
-    Picture::painter(tl!("Preview"), ThumbAspect::new(width, height), move |paint, pic| {
+    let picture = Picture::painter(tl!("Preview"), ThumbAspect::new(width, height), move |paint, pic| {
         paint.data_shapes([egui::Shape::rect_filled(pic, SQUARE, VIDEO_BLACK)]);
         if let Some(tex) = texture {
             let inner = match scaling {
@@ -172,15 +242,12 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: 
         }
     })
     .extent(PictureSize::Fill)
-    .automation_key("export.preview")
-    .show(ui);
-    if !video {
-        Text::new(tl!("Audio only")).shade(Shade::Muted).show(ui);
-    }
+    .automation_key("export.preview");
+    // An audio-only export names itself in the middle of the black picture (q672).
+    let picture = if video { picture } else { picture.placeholder(tl!("Audio only")) };
+    picture.show(ui);
     preview_transport(app, ui);
 
-    let busy = is_export_busy(app);
-    let queue_active = app.session.export_queue.is_active();
     let ex = &mut app.ui.export;
     let entries: Vec<_> = RANGES
         .iter()
@@ -188,7 +255,8 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: 
         .map(|(i, (key, label))| Entry::new(i, crate::i18n::t(label)).key(format!("option.{i}")).enabled(*key != "workArea" || q.work_area.is_some()))
         .collect();
     let current = RANGES.iter().position(|(key, _)| *key == ex.range).unwrap_or(0);
-    Row::new().show(ui, |ui, _| {
+    // The range's length follows its select on the same row, as production's.
+    Row::new().wrap(true).show(ui, |ui, _| {
         Text::new(tl!("Range")).show(ui);
         if let Some(i) = Select::new(tl!("Range"), Bind::given(current), &entries).enabled(!busy).automation_key("export.range").show(ui).value().copied() {
             ex.range = RANGES[i].0.into();
@@ -213,15 +281,19 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: 
             ex.custom_start = start.unwrap_or(ex.custom_start);
             ex.custom_end = end.unwrap_or(ex.custom_end);
         }
+        let (start, end) = range_ticks(ex, q);
+        let span = filmcraft_time::TimeRange::from_bounds(start, end);
+        let frames = rate.frame_at(end - Tick(1)).saturating_add(1).saturating_sub(rate.frame_at(start)).max(0);
+        let seconds = format!("{:.3}", span.duration.seconds());
+        let duration = if frames == 1 {
+            tlf!("1 frame ({seconds} s)", seconds = seconds)
+        } else {
+            tlf!("{frames} frames ({seconds} s)", frames = frames, seconds = seconds)
+        };
+        Text::new(duration).shade(Shade::Muted).automation_key("export.range.duration").show(ui);
     });
-    let (start, end) = range_ticks(ex, &q);
-    let span = filmcraft_time::TimeRange::from_bounds(start, end);
-    let frames = rate.frame_at(end - Tick(1)).saturating_add(1).saturating_sub(rate.frame_at(start)).max(0);
-    let seconds = format!("{:.3}", span.duration.seconds());
-    let duration =
-        if frames == 1 { tlf!("1 frame ({seconds} s)", seconds = seconds) } else { tlf!("{frames} frames ({seconds} s)", frames = frames, seconds = seconds) };
-    Text::new(duration).shade(Shade::Muted).automation_key("export.range.duration").show(ui);
-    if ex.range == "inOut" && filmcraft_engine::export_tools::single_frame_in_out(&q, span) {
+    let (start, end) = range_ticks(ex, q);
+    if ex.range == "inOut" && filmcraft_engine::export_tools::single_frame_in_out(q, filmcraft_time::TimeRange::from_bounds(start, end)) {
         Text::new(tl!("Source In/Out is only 1 frame. Choose Entire Source to export the whole sequence."))
             .tone(Tone::Bad)
             .automation_key("export.range.warning")
@@ -263,46 +335,6 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: 
         });
     });
     Text::new(tlf!("Estimated file size: {size}", size = format_bytes(sum.estimated_bytes))).shade(Shade::Muted).automation_key("export.estimate").show(ui);
-    let active = crate::jobs::running_export(app).is_some();
-    let label = if queue_active {
-        tl!("Exporting")
-    } else if active {
-        tl!("Cancel")
-    } else {
-        tl!("Export")
-    };
-    let mut send = false;
-    let mut go = false;
-    Row::new().fill_width().align(RowAlign::End).show(ui, |ui, _| {
-        send = clicked(&Button::new(tl!("Send to Queue")).enabled(!busy).automation_key("export.sendToQueue").show(ui));
-        go = clicked(
-            &Button::new(label)
-                .variant(if active { Variant::DANGER } else { Variant::PRIMARY })
-                .enabled(!queue_active)
-                .automation_key("export.button")
-                .show(ui),
-        );
-    });
-    if go {
-        if let Some(job) = crate::jobs::running_export(app) {
-            crate::jobs::cancel(job);
-        } else {
-            match app.session.execute("file.exportMedia", export_params(app)) {
-                Ok(v) => app.ui.status = tlf!("Exporting {path}", path = v["path"].as_str().unwrap_or("")),
-                Err(e) => app.ui.status = e.to_string(),
-            }
-        }
-    }
-    if send {
-        let mut p = export_params(app);
-        if app.ui.export.preset != CUSTOM {
-            p["preset"] = json!(app.ui.export.preset);
-        }
-        match app.session.execute("export.queue.add", p) {
-            Ok(_) => app.ui.status = tl!("Added to the export queue").into(),
-            Err(e) => app.ui.status = e.to_string(),
-        }
-    }
 }
 
 /// The export range in sequence ticks (for the summary).
