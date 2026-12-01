@@ -100,7 +100,9 @@ sequences, still media, caption text, plain text graphics, editable Motion scale
 intrinsic audio controls, scalar Lumetri controls, and named native transitions. Legacy transition
 records without absolute timing retain clip-edge fades. Unknown effects remain
 in the original snapshot and are reported once per distinct effect name with an occurrence count,
-rather than silently recreated with guessed parameters.
+rather than silently recreated with guessed parameters. An audio effect saved without a display
+name is identified only by a GUID; those are counted together on one report line, with the
+number of distinct effects, instead of one line per GUID.
 Fonts/styles and transition appearance are not guaranteed to match Premiere. Media that cannot be
 used remains visible as a placeholder. When no file is at its stored path or its relative path,
 the item is missing, so Link Media, Relink others and `media.autoRelink` look for it; ambiguous,
@@ -155,7 +157,10 @@ Generated media takes its master clip's out point as its length (and grows to co
 or timeline use), so a bin-only generator inserts from the Source Monitor at its saved length. Media
 takes its master clip's name (a panel rename); timeline clips keep their own names. An item listed
 in several bins, the root bin included, stays in the first. A file is one project item, shared by
-the video and audio clips that cut it, and is filed in its bin. Smart/search bins are reported, not
+the video and audio clips that cut it, and is filed in its bin. A `CompoundProjectItem` (one seen,
+unnamed, in one user-owned project) only groups clip project items: it is not an item of its own,
+a member no bin lists is read into the compound's bin, and only a compound that refers to no clip
+project item is reported as not imported. Smart/search bins are reported, not
 imported; caption files and graphic canvases are not listed. Reverse/time-remapped clips, unmapped native effect parameters and unsupported caption
 encodings need additional fixtures before claiming fidelity. No rendered-preview substitution
 is performed.

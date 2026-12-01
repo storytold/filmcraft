@@ -27,6 +27,8 @@ struct Walk<'a, 'i, 'r> {
     seen: HashSet<NodeId>,
     bins: Vec<SourceBin>,
     out: Vec<ProjectEntry>,
+    /// Compound project items and their bins, read after everything the panel lists directly.
+    compounds: Vec<(Node<'a, 'i>, Option<usize>)>,
 }
 
 /// The project's bins (parents before children) and the panel items the importer understands, in
@@ -43,9 +45,10 @@ pub(super) fn read<'a, 'i>(
 ) -> Result<(Vec<SourceBin>, Vec<ProjectEntry>)> {
     let Some(project) = root.children().find(|n| n.has_tag_name("Project") && n.attribute("ObjectID").is_some()) else { return Ok(Default::default()) };
     let Some(top) = reference(child(project, "RootProjectItem"), ids, uids) else { return Ok(Default::default()) };
-    let mut walk = Walk { ids, uids, base_dir, work, report, markers, seen: HashSet::new(), bins: Vec::new(), out: Vec::new() };
+    let mut walk = Walk { ids, uids, base_dir, work, report, markers, seen: HashSet::new(), bins: Vec::new(), out: Vec::new(), compounds: Vec::new() };
     walk.seen.insert(top.id());
     walk.container(top, None, 0)?;
+    walk.compound_members()?;
     Ok((walk.bins, walk.out))
 }
 
@@ -89,17 +92,44 @@ impl<'a, 'i> Walk<'a, 'i, '_> {
                     self.bins.push(SourceBin { name: if label.is_empty() { "Bin".into() } else { label.to_string() }, parent: bin });
                     self.container(item, Some(self.bins.len() - 1), depth + 1)?;
                 }
-                "ClipProjectItem" => {
-                    spend(self.work, item)?;
-                    if let Some(entry) = self.clip(item, bin)? {
-                        if self.out.len() >= MAX_ENTRIES {
-                            return Err(error("too many project items"));
-                        }
-                        self.out.push(entry);
-                    }
-                }
+                "ClipProjectItem" => self.clip_item(item, bin)?,
+                "CompoundProjectItem" => self.compounds.push((item, bin)),
                 "SmartBinProjectItem" | "SearchBinProjectItem" => warning(self.report, format!("search bin \"{label}\" was not imported")),
                 other => warning(self.report, format!("project item \"{label}\" ({other}) was not imported")),
+            }
+        }
+        Ok(())
+    }
+
+    /// Read a clip project item into the entries, filed in `bin`.
+    fn clip_item(&mut self, item: Node<'a, 'i>, bin: Option<usize>) -> Result<()> {
+        spend(self.work, item)?;
+        if let Some(entry) = self.clip(item, bin)? {
+            if self.out.len() >= MAX_ENTRIES {
+                return Err(error("too many project items"));
+            }
+            self.out.push(entry);
+        }
+        Ok(())
+    }
+
+    /// The clip project items each compound project item refers to. The one seen in a user-owned
+    /// project has no name and only groups clip project items the panel also lists, so it is not
+    /// an item of its own: a member the panel did not list is read into the compound's bin, and
+    /// only a compound that refers to no clip project item is reported as not imported.
+    fn compound_members(&mut self) -> Result<()> {
+        for (compound, bin) in std::mem::take(&mut self.compounds) {
+            spend(self.work, compound)?;
+            let mut grouped = false;
+            for pointer in compound.descendants().filter(|n| n.id() != compound.id() && n.is_element()) {
+                let Some(member) = reference(Some(pointer), self.ids, self.uids).filter(|m| m.has_tag_name("ClipProjectItem")) else { continue };
+                grouped = true;
+                if self.seen.insert(member.id()) {
+                    self.clip_item(member, bin)?;
+                }
+            }
+            if !grouped {
+                warning(self.report, format!("project item \"{}\" (CompoundProjectItem) was not imported", name(compound)));
             }
         }
         Ok(())

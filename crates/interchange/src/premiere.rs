@@ -454,6 +454,13 @@ fn static_parameter_value<'a>(n: Node<'a, '_>) -> Option<&'a str> {
     child_text(n, "CurrentValue").or_else(|| child_text(n, "StartKeyframe")?.split(',').nth(1).map(str::trim))
 }
 
+/// Whether `s` has a GUID's shape: 8-4-4-4-12 hexadecimal digits. An audio effect saved without a
+/// display name is identified by one.
+fn is_guid(s: &str) -> bool {
+    let groups: Vec<&str> = s.split('-').collect();
+    groups.iter().map(|g| g.len()).eq([8, 4, 4, 4, 12]) && groups.iter().all(|g| g.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 /// Premiere stores ticks per frame, not frames per second. Compare rational fps distances
 /// exactly; common-rate numerators/denominators keep these i128 products within bounds even
 /// for an i64::MAX input. This also snaps slightly rounded phone rates to the intended rate.
@@ -577,6 +584,7 @@ pub fn read(bytes: &[u8], base_dir: Option<&str>, report: &mut Report) -> Result
         item_count: 0,
         skipped_items: BTreeSet::new(),
         unsupported_effects: BTreeMap::new(),
+        unnamed_audio_effects: BTreeMap::new(),
         color_components: std::collections::HashSet::new(),
         decoded: DecodedText::default(),
     };
@@ -584,7 +592,7 @@ pub fn read(bytes: &[u8], base_dir: Option<&str>, report: &mut Report) -> Result
     for n in root.children().filter(|n| n.has_tag_name("Sequence")) {
         sequences.push(reader.sequence(n)?);
     }
-    let Reader { skipped_items, unsupported_effects, color_components, mut markers, .. } = reader;
+    let Reader { skipped_items, unsupported_effects, unnamed_audio_effects, color_components, mut markers, .. } = reader;
     // A color component that no imported timeline clip reaches is not
     // imported; say so rather than drop it silently.
     // Every indexed color component once, whether it carries an ObjectID, an ObjectUID or both.
@@ -611,6 +619,18 @@ pub fn read(bytes: &[u8], base_dir: Option<&str>, report: &mut Report) -> Result
     for ((effect, identifier), count) in unsupported_effects {
         let occurrences = if count == 1 { "occurrence" } else { "occurrences" };
         warning(report, format!("effect {effect} retained in provenance, not rendered ({count} {occurrences}; identifier {identifier})"));
+    }
+    if !unnamed_audio_effects.is_empty() {
+        // One line for all of them: an identifier per line tells the user nothing.
+        let (count, kinds) = (unnamed_audio_effects.values().fold(0usize, |sum, n| sum.saturating_add(*n)), unnamed_audio_effects.len());
+        let effects = if count == 1 { "audio effect is" } else { "audio effects are" };
+        let distinct = if kinds == 1 { "1 distinct effect".to_string() } else { format!("{kinds} distinct effects") };
+        warning(
+            report,
+            format!(
+                "{count} {effects} not applied ({distinct}); the project file identifies them without naming them, and they remain in the original snapshot"
+            ),
+        );
     }
     let relative_media = objects.relative_media.into_iter().filter_map(|(path, relative)| Some((path, relative?))).collect();
     let saved_media = objects.saved_media.into_iter().filter_map(|(path, saved)| Some((path, saved?))).collect();
@@ -824,6 +844,8 @@ struct Reader<'a, 'i, 'r> {
     item_count: usize,
     skipped_items: BTreeSet<String>,
     unsupported_effects: BTreeMap<(String, String), usize>,
+    /// The identifiers of audio effects the project file does not name, and how often each occurs.
+    unnamed_audio_effects: BTreeMap<String, usize>,
     /// The Lumetri components kept timeline clips reached, so the rest can be reported.
     color_components: std::collections::HashSet<roxmltree::NodeId>,
     decoded: DecodedText<'a, 'i>,
@@ -1127,6 +1149,9 @@ impl<'a, 'i> Reader<'a, 'i, '_> {
             parts.video_effects.push(color::read(c, &self.objects.ids, self.work, self.report)?);
         } else if kind == "audio" && match_name.is_some_and(|m| m.starts_with("Internal Volume") || m.starts_with("Internal Channel Volume")) {
             audio::read(c, match_name.unwrap_or_default(), &self.objects.ids, self.work, &mut parts.audio, self.report)?;
+        } else if kind == "audio" && value(c, "DisplayName").is_none() && match_name.is_some_and(is_guid) {
+            let count = self.unnamed_audio_effects.entry(match_name.unwrap_or_default().to_string()).or_insert(0usize);
+            *count = count.saturating_add(1);
         } else if !is_text && !is_shape {
             let count = self.unsupported_effects.entry((effect.clone(), match_name.unwrap_or("unknown").to_string())).or_insert(0usize);
             *count = count.saturating_add(1);
@@ -2806,6 +2831,35 @@ mod tests {
         // A project with neither sequences nor project items is still empty.
         let empty = r#"<PremiereData><Project ObjectID="p"><RootProjectItem ObjectURef="r"/></Project><RootProjectItem ObjectUID="r"/></PremiereData>"#;
         assert!(matches!(import(empty.as_bytes(), &ImportOptions::default(), None), Err(Error::Empty)));
+    }
+    #[test]
+    fn a_compound_project_item_groups_clip_items_and_is_not_reported_as_lost() {
+        // Hand-written: an unnamed compound item listed before the bins refers to one clip item a
+        // bin lists and one nothing else lists.
+        let xml = bins_fixture()
+            .replace(r#"<Item Index="0" ObjectURef="footage"/>"#, r#"<Item Index="9" ObjectURef="compound"/><Item Index="0" ObjectURef="footage"/>"#)
+            .replace(
+                "</PremiereData>",
+                r#"<CompoundProjectItem ObjectUID="compound"><ProjectItem/><EditingProjectItem ObjectURef="camera-item"/><AdditionalProjectItemsVector><Item ObjectURef="loose-item"/></AdditionalProjectItemsVector></CompoundProjectItem>
+<ClipProjectItem ObjectUID="loose-item"><ProjectItem><Name>Loose</Name></ProjectItem><MasterClip ObjectURef="loose-master"/></ClipProjectItem>
+<MasterClip ObjectUID="loose-master"><Clips><Clip Index="0" ObjectRef="loose-clip"/></Clips><Name>Loose</Name></MasterClip>
+<VideoClip ObjectID="loose-clip"><Clip><Source ObjectRef="loose-source"/></Clip></VideoClip>
+<VideoMediaSource ObjectID="loose-source"><MediaSource><Media ObjectURef="loose-media"/></MediaSource></VideoMediaSource>
+<Media ObjectUID="loose-media"><Title>loose.mov</Title><ActualMediaFilePath>/missing/loose.mov</ActualMediaFilePath></Media></PremiereData>"#,
+            );
+        let (fragment, _, report) = import(xml.as_bytes(), &ImportOptions::default(), None).unwrap();
+        assert!(!report.mentions("CompoundProjectItem"), "{report:?}");
+        let p = &fragment.project;
+        let bin_of = |name: &str| {
+            let item = p.items.values().find(|i| i.name == name).unwrap_or_else(|| panic!("{name} imported"));
+            p.root.parent_of(item.id).and_then(|b| p.root.find_bin(b)).map(|b| b.name.clone())
+        };
+        assert_eq!(bin_of("Camera A").as_deref(), Some("Selects"), "a member a bin lists stays in that bin");
+        assert_eq!(bin_of("Loose"), Some(p.root.name.clone()), "a member nothing else lists is read beside the compound");
+        // A compound that refers to no clip item is still reported.
+        let hollow = xml.replace(r#"<EditingProjectItem ObjectURef="camera-item"/>"#, "").replace(r#"<Item ObjectURef="loose-item"/>"#, "");
+        let (_, _, report) = import(hollow.as_bytes(), &ImportOptions::default(), None).unwrap();
+        assert!(report.mentions("CompoundProjectItem") && report.mentions("not imported"), "{report:?}");
     }
     // Hand-written: one file cut on a video and an audio track, its master clip filed in a bin.
     // `groups` orders the sequence's track groups, so either kind of clip can come first.

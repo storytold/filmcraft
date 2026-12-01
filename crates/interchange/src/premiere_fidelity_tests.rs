@@ -263,3 +263,36 @@ fn a_volume_component_named_only_by_match_name_is_still_volume() {
     assert_eq!(c.effect("volume").unwrap().param("level").unwrap().keyframes.len(), 3);
     assert!((c.effect("channel_volume").unwrap().param("left").unwrap().value.as_f64().unwrap() + 6.0).abs() < 1e-6);
 }
+
+#[test]
+fn audio_effects_the_file_does_not_name_are_counted_on_one_line() {
+    // Hand-written: an audio effect saved without a display name has only a GUID; the GUIDs are made up.
+    let (unnamed, other, named) = ("0a1b2c3d-0000-4000-8000-00000000000a", "0a1b2c3d-0000-4000-8000-00000000000b", "0a1b2c3d-0000-4000-8000-00000000000c");
+    let effect = |id: &str, guid: &str, inner: &str| {
+        format!(
+            r#"<AudioFilterComponent ObjectID="{id}"><AudioComponent><Component>{inner}</Component></AudioComponent><FilterMatchName>{guid}</FilterMatchName></AudioFilterComponent>"#
+        )
+    };
+    let xml = fixture()
+        .replace(
+            r#"<Component ObjectRef="channels"/>"#,
+            r#"<Component ObjectRef="channels"/><Component ObjectRef="e1"/><Component ObjectRef="e2"/><Component ObjectRef="e3"/><Component ObjectRef="e4"/>"#,
+        )
+        .replace(
+            "</PremiereData>",
+            &format!(
+                "{}{}{}{}</PremiereData>",
+                effect("e1", unnamed, ""),
+                effect("e2", unnamed, ""),
+                effect("e3", other, ""),
+                effect("e4", named, "<DisplayName>Example limiter</DisplayName>")
+            ),
+        );
+    let (_, _, report) = import(xml.as_bytes(), &ImportOptions::default(), None).unwrap();
+    let lines: Vec<_> = report.entries.iter().filter(|e| e.message.contains("not applied")).collect();
+    assert_eq!(lines.len(), 1, "{report:?}");
+    assert!(lines[0].message.contains('3') && lines[0].message.contains('2'), "three effects, two distinct: {report:?}");
+    assert!(!report.mentions(unnamed) && !report.mentions(other), "{report:?}");
+    // An effect the file names is still reported by name with its identifier.
+    assert!(report.entries.iter().any(|e| e.message.contains("Example limiter") && e.message.contains(named)), "{report:?}");
+}
