@@ -21,7 +21,7 @@ use craft::timeline::{
 };
 use craft::ui::buttons::Button;
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, Entry, LabelScheme, Outcome as _, Props as _, Scroll, Show as _, ShowContainer as _, SizeLimits};
+use craft::ui::contract::{Bind, Entry, LabelScheme, Outcome as _, Props as _, Scroll, Show as _, ShowContainer as _, SizeLimits, Sizing};
 use craft::ui::display::{Divider, Shade, Text};
 use craft::ui::docking::{DockSizes, SourceKind, SplitArea, SplitFramesCx, tree::FrameRules};
 use craft::ui::form::{Field, FieldGroup};
@@ -110,6 +110,7 @@ fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId) {
     Text::new(format!("{seq_name} · {name}")).shade(Shade::Muted).show(ui);
     Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
         FieldGroup::new(tl!("Transition settings")).labels(LabelScheme::Inspector).show(ui, |ui, _| {
+            // Each control starts at the value column; the alignment menu and the check box are as wide as their content.
             Field::new(tl!("Duration")).show(ui, |ui, _| {
                 let mut duration = x.duration;
                 let format = TimeFormat::timecode(rate).drop_frame(drop_frame);
@@ -132,7 +133,7 @@ fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId) {
                 }
             });
             Divider::horizontal().show(ui);
-            Field::new(tl!("Alignment")).show(ui, |ui, _| {
+            Field::new(tl!("Alignment")).sizing(Sizing::Content).show(ui, |ui, _| {
                 let entries: Vec<_> = Alignment::MENU
                     .into_iter()
                     .enumerate()
@@ -141,6 +142,7 @@ fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId) {
                 let mut value = Alignment::MENU.iter().position(|a| *a == align).map_or(3, |i| i as u8);
                 let shown = Select::new(tl!("Alignment"), Bind::bound(&mut value), &entries)
                     .placeholder(crate::i18n::t(Alignment::Custom.label()).to_string())
+                    .sizing(Sizing::Content)
                     .enabled(!one_sided)
                     .automation_key("effectControls.transition.alignment")
                     .show(ui);
@@ -158,9 +160,9 @@ fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId) {
                 }
             });
             Divider::horizontal().show(ui);
-            Field::new(tl!("Reverse")).show(ui, |ui, _| {
+            Field::new(tl!("Reverse")).sizing(Sizing::Content).show(ui, |ui, _| {
                 let mut reverse = x.reverse;
-                let shown = Checkbox::new(Bind::bound(&mut reverse)).automation_key("effectControls.transition.reverse").show(ui);
+                let shown = Checkbox::new(Bind::bound(&mut reverse)).sizing(Sizing::Content).automation_key("effectControls.transition.reverse").show(ui);
                 for event in &shown.events {
                     let reverse = event.value().copied().unwrap_or(x.reverse);
                     if let Err(error) = crate::value_edit::run(

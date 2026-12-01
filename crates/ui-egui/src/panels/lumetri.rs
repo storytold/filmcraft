@@ -172,14 +172,14 @@ fn panel_body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             }
         });
         grade_section(ui, app, &e, ("Color Wheels & Match", "wheels_on", "wheels"), clip, |ui, app| {
-            // Three equal columns; the grid stacks them when their least widths do not fit. Each wheel sizes itself.
+            // Three equal columns, each wheel as wide as its column lets it be: a narrow panel shrinks the wheels.
             Grid::new(THIRDS).gap(Gap::Section).show(ui, |ui, _| {
                 for (id, lid, label) in [
                     ("wheel_shadows", "wheel_shadows_l", tl!("Shadows")),
                     ("wheel_midtones", "wheel_midtones_l", tl!("Midtones")),
                     ("wheel_highlights", "wheel_highlights_l", tl!("Highlights")),
                 ] {
-                    Stack::new().show(ui, |ui, _| {
+                    Stack::new().fill_width().show(ui, |ui, _| {
                         Text::new(label).shade(Shade::Muted).show(ui);
                         balance_wheel(ui, app, (&e, mt), (id, lid, label), (clip, idx));
                     });
@@ -569,13 +569,18 @@ fn match_controls(ui: &mut egui::Ui, app: &mut FilmcraftApp, clip: ClipId) {
             app.ui.status = err;
         }
     }
-    let mut reference = app.ui.program.compare_ref.filter(|_| comparing).map(Tick).unwrap_or(app.ui.lumetri.match_reference);
+    // While comparing, the field shows and edits the Program monitor's comparison reference.
+    let shown = app.ui.program.compare_ref.filter(|_| comparing).map(Tick).unwrap_or(app.ui.lumetri.match_reference);
+    let mut reference = shown;
     let format = app.session.active_sequence().map(|q| TimeFormat::timecode(q.settings.frame_rate).drop_frame(q.settings.drop_frame)).unwrap_or_default();
-    Field::new(tl!("Reference")).show(ui, |ui, _| {
-        TimecodeField::new(tl!("Reference"), Bind::bound(&mut reference), format).enabled(!comparing).automation_key("lumetri.match.reference").show(ui)
-    });
+    Field::new(tl!("Reference"))
+        .show(ui, |ui, _| TimecodeField::new(tl!("Reference"), Bind::bound(&mut reference), format).automation_key("lumetri.match.reference").show(ui));
     if !comparing {
         app.ui.lumetri.match_reference = reference;
+    } else if reference != shown
+        && let Some(Err(err)) = crate::panels::monitor_view::route(app, ui.ctx(), "compare.setReference", &json!({"time": reference.0}))
+    {
+        app.ui.status = err;
     }
     Checkbox::new(Bind::bound(&mut app.ui.lumetri.face_detection))
         .label(tl!("Face Detection (protect skin tones)"))

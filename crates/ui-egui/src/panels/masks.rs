@@ -441,7 +441,11 @@ pub(crate) fn mask_cell(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId,
             let current = filmcraft_project::MaskMode::ALL.iter().position(|mode| *mode == m.mode).unwrap_or_default() as u32;
             let entries: Vec<_> =
                 filmcraft_project::MaskMode::ALL.iter().enumerate().map(|(i, mode)| Entry::new(i as u32, crate::i18n::t(mode.label()).to_owned())).collect();
-            for event in Select::new(tl!("Mask mode"), Bind::given(current), &entries).automation_key(format!("{base}.mask{mask}.mode")).show(ui).events {
+            let select = Select::new(tl!("Mask mode"), Bind::given(current), &entries)
+                .look(craft::ui::pickers::SelectLook::Fitted)
+                .sizing(craft::ui::contract::Sizing::Content)
+                .automation_key(format!("{base}.mask{mask}.mode"));
+            for event in select.show(ui).events {
                 if let Some(mode) = event.value().and_then(|i| filmcraft_project::MaskMode::ALL.get(*i as usize))
                     && let Err(err) = app.session.execute("masks.set", json!({"clip": clip.0, "effect": idx, "mask": mask, "mode": mode.label()}))
                 {
@@ -453,6 +457,7 @@ pub(crate) fn mask_cell(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId,
             let Some(m) = effect.masks.get(*mask) else { return };
             let shown = Field::new(tl!("Inverted"))
                 .side(SideLabel::new().kind(LabelKind::Hidden))
+                .sizing(craft::ui::contract::Sizing::Content)
                 .show(ui, |ui, _| Checkbox::new(Bind::given(m.inverted)).automation_key(format!("{base}.mask{mask}.inverted")).show(ui));
             if let Some(shown) = shown.inner {
                 for event in shown.events {
