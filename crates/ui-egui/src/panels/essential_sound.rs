@@ -139,12 +139,8 @@ fn pick(ui: &mut egui::Ui, actions: &Actions, key: &str, value: &str, names: &[&
 }
 
 fn choice(ui: &mut egui::Ui, actions: &Actions, key: &str, value: u32, entries: &[Entry<u32>], enabled: bool) {
-    // The segments share the column's width, as production's two-segment choices do.
-    let out = Segmented::new(key.to_string(), Bind::given(value), entries)
-        .sizing(craft::ui::contract::Sizing::FillWidth)
-        .enabled(enabled)
-        .automation_key(format!("essentialSound.{key}"))
-        .show(ui);
+    // The segments are as wide as their words, as production's two-segment choices.
+    let out = Segmented::new(key.to_string(), Bind::given(value), entries).enabled(enabled).automation_key(format!("essentialSound.{key}")).show(ui);
     edits(actions, key, out.events, 1.0);
 }
 
@@ -196,19 +192,28 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                     typed_body(ui, &actions, st, &items, &presets, &mut preset_state, &disclosure);
                 } else {
                     Text::new(tl!("Assign an audio type to the selection:")).shade(Shade::Muted).show(ui);
-                    for kind in AudioType::ALL {
-                        // Each type a tile across the panel, as production's four type choices.
-                        if Button::new(crate::i18n::t(kind.label()).to_string())
-                            .icon(icon(kind))
-                            .sizing(Sizing::FillWidth)
-                            .align(craft::ui::primitives::HAlign::Start)
-                            .automation_key(format!("essentialSound.type.{}", kind.label()))
-                            .show(ui)
-                            .clicked()
-                        {
-                            command(&actions, "essentialSound.setType", json!({"type": kind.id()}));
-                        }
-                    }
+                    // The four types are the panel's call to action: tall tiles across the panel with their names in
+                    // the strong face, as production's type choices.
+                    craft::ui::runtime::env::with_env(
+                        ui,
+                        |overrides| {
+                            overrides.values.set(craft::ui::buttons::ControlPlace::CallToAction);
+                        },
+                        |ui| {
+                            for kind in AudioType::ALL {
+                                if Button::new(crate::i18n::t(kind.label()).to_string())
+                                    .icon(icon(kind))
+                                    .sizing(Sizing::FillWidth)
+                                    .align(craft::ui::primitives::HAlign::Start)
+                                    .automation_key(format!("essentialSound.type.{}", kind.label()))
+                                    .show(ui)
+                                    .clicked()
+                                {
+                                    command(&actions, "essentialSound.setType", json!({"type": kind.id()}));
+                                }
+                            }
+                        },
+                    );
                 }
             }
         });
