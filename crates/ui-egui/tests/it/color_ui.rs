@@ -121,8 +121,17 @@ fn effect_controls_lut_browse_imports_and_sets_in_one_undo_step() {
     let before = luts(&mut d);
     d.click("effectControls.lumetri.input_lut");
     d.frames(2);
-    // Browse… is the list's last entry, below the LUTs
+    // Browse… is the list's last entry, below the LUTs; the list is taller than the room beside the row (as in
+    // production at this size), so the wheel over it scrolls Browse… into view first
     assert!(d.has("effectControls.lumetri.input_lut.lut.none"), "the LUT list is open");
+    let over = d.expect_rect("effectControls.lumetri.input_lut.lut.none");
+    for _ in 0..20 {
+        if d.has("effectControls.lumetri.input_lut.browse") {
+            break;
+        }
+        d.ok("ui.scroll", json!({"x": over[0] + over[2] / 2.0, "y": over[1] + over[3] / 2.0, "dy": -120.0}));
+        d.frames(2);
+    }
     d.click("effectControls.lumetri.input_lut.browse");
     let requests = files.requests();
     assert_eq!(requests.len(), 1, "one file picker: {requests:?}");
