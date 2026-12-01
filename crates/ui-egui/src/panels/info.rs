@@ -1,6 +1,6 @@
 //! Information about the selected item and active sequence.
 
-use craft::ui::contract::{Props as _, Scroll, Show as _, ShowContainer as _};
+use craft::ui::contract::{Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
 use craft::ui::display::{Divider, Elide, Text};
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout_components::Stack;
@@ -19,10 +19,11 @@ fn line(ui: &mut egui::Ui, label: impl Into<craft::ui::runtime::env::Label>, val
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let item = super::metadata::target(app).and_then(|id| app.session.project.item(id)).cloned();
     let sequence = app.session.active_sequence();
-    Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
-        if let Some(item) = &item {
-            Text::new(item.name.clone()).role(TypeRole::BodyStrong).elide(Elide::End).automation_key("info.item").show(ui);
-            FieldGroup::new(tl!("Item")).show(ui, |ui, _| {
+    Stack::new().fill().pad(Pad::Regular).scroll(Scroll::vertical()).show(ui, |ui, _| {
+        // One group holds every block, so their captions share one column.
+        FieldGroup::new(tl!("Info")).gap(Gap::Stack).show(ui, |ui, _| {
+            if let Some(item) = &item {
+                Text::new(item.name.clone()).role(TypeRole::BodyStrong).elide(Elide::End).automation_key("info.item").show(ui);
                 line(ui, tl!("Type"), crate::i18n::t(item.type_label()).to_owned());
                 if let Some(media) = item.as_media() {
                     if let Some(video) = &media.info.video {
@@ -38,15 +39,13 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                     }
                 }
                 line(ui, tl!("Duration"), format_time(item.duration(), item.frame_rate(), false, TimeDisplay::Timecode, 48000));
-            });
-        }
-        if let Some(seq) = sequence {
-            if item.is_some() {
-                Divider::horizontal().show(ui);
             }
-            let name = app.session.state.active_sequence.and_then(|id| app.session.project.item(id)).map(|item| item.name.clone()).unwrap_or_default();
-            Text::new(name).role(TypeRole::BodyStrong).elide(Elide::End).automation_key("info.sequence").show(ui);
-            FieldGroup::new(tl!("Sequence")).show(ui, |ui, _| {
+            if let Some(seq) = sequence {
+                if item.is_some() {
+                    Divider::horizontal().show(ui);
+                }
+                let name = app.session.state.active_sequence.and_then(|id| app.session.project.item(id)).map(|item| item.name.clone()).unwrap_or_default();
+                Text::new(name).role(TypeRole::BodyStrong).elide(Elide::End).automation_key("info.sequence").show(ui);
                 line(
                     ui,
                     tl!("Settings"),
@@ -59,13 +58,9 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                 for (i, track) in seq.audio_tracks.iter().enumerate() {
                     line(ui, tlf!("Audio {n}", n = i + 1), track.item_at(app.session.playhead()).map(|clip| clip.name.clone()).unwrap_or_default());
                 }
-            });
-        }
-        if item.is_some() || sequence.is_some() {
+            }
             Divider::horizontal().show(ui);
-        }
-        let (fps, queued) = app.holds.perf.unwrap_or((app.fps, app.frames.queue_len()));
-        FieldGroup::new(tl!("Performance")).show(ui, |ui, _| {
+            let (fps, queued) = app.holds.perf.unwrap_or((app.fps, app.frames.queue_len()));
             line(ui, tl!("UI"), tlf!("{fps} fps · {n} frames queued", fps = format!("{fps:.0}"), n = queued));
         });
     });

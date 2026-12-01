@@ -2,6 +2,7 @@
   "compact": {
     "size.panel_header": 32,
     "size.row.item": 28,
+    "size.row.menu": 28,
     "size.thumb.card": 110,
     "typography.caption.size": 11,
     "typography.label.size": 12,

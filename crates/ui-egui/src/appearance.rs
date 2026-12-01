@@ -13,7 +13,7 @@ use craft::theme_store::{Accepted, SelectionChange, StoreOptions, SuiteClient, S
 use craft::timeline::ui::{MarkerNames, SwitchFaces};
 use craft::ui::buttons::{PushButtonLook, SwitchTones};
 use craft::ui::choice::ChoiceLook;
-use craft::ui::contract::UncaptionedRows;
+use craft::ui::contract::{FormControls, UncaptionedRows};
 use craft::ui::controls::disclosure::DropdownArrow;
 use craft::ui::dialog::DialogTitleAlign;
 use craft::ui::fonts::{EmbeddedFace, Family, FontRef, I18nScripts, SEMIBOLD, UiFonts};
@@ -111,7 +111,8 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     // buttons, numbers written with their unit in the interface face, the filled dropdown triangle, a grey menu
     // highlight, the chosen entry of an open choice list filled with the accent (egui's selection) where a list's
     // selected rows stay grey, dialogs with a centred title over an undimmed window, form headings in plain text with
-    // their notes muted, and a form's check boxes and uncaptioned rows at the row start, under the captions.
+    // their notes muted, a form's check boxes and uncaptioned rows at the row start, under the captions, and a form's
+    // selects and text fields filling the width their captions leave.
     env.values.set(ChoiceLook::Well);
     env.values.set(ChosenOption::Accent);
     env.values.set(PushButtonLook::Filled);
@@ -123,6 +124,7 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(ModalBackdrop::Clear);
     env.values.set(FormLook::Plain);
     env.values.set(UncaptionedRows::Start);
+    env.values.set(FormControls::Fill);
     env
 }
 
