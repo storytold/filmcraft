@@ -663,8 +663,8 @@ fn start_drag(
             crate::panels::timeline_volume::add_keyframe(app, seq, layout, clip, p.x);
             None
         }
-        (Tool::Slip, Grab::Other(Hit::Clip { clip, .. })) => Some(start_slip(app, ctx, resp, clip, t)),
-        (Tool::Slide, Grab::Other(Hit::Clip { clip, .. })) => Some(Drag::Slide { clip, from: t, delta: Tick::ZERO }),
+        (Tool::Slip, Grab::Other(Hit::Clip { clip, .. })) => Some(start_slip(app, ctx, resp, clip)),
+        (Tool::Slide, Grab::Other(Hit::Clip { clip, .. })) => Some(Drag::Slide { clip, delta: Tick::ZERO }),
         (_, Grab::Other(Hit::Clip { clip, track, .. })) => {
             // select (shift toggles; alt selects one side of a link)
             let sel = &app.session.state.selection;
@@ -745,12 +745,12 @@ fn start_drag(
 
 /// A Slip tool drag on `clip`: the Slip Monitor replaces the Program monitor as soon as the drag
 /// starts, so its first four-up is worked out now.
-fn start_slip(app: &FilmcraftApp, ctx: &egui::Context, resp: &egui::Response, clip: ClipId, from: Tick) -> Drag {
+fn start_slip(app: &FilmcraftApp, ctx: &egui::Context, resp: &egui::Response, clip: ClipId) -> Drag {
     if resp.drag_started() {
         // the Slip Monitor takes over the Program monitor, which may be drawn already
         ctx.request_repaint();
     }
-    Drag::Slip { clip, from, delta: Tick::ZERO, preview: crate::panels::slip_monitor::preview(app, clip, Tick::ZERO) }
+    Drag::Slip { clip, delta: Tick::ZERO, preview: crate::panels::slip_monitor::preview(app, clip, Tick::ZERO) }
 }
 
 /// Track Select Forward (Backward) also selects the captions that end after (start before) `t`, so
@@ -959,12 +959,10 @@ impl DragUpdate<'_> {
                 let delta = filmcraft_engine::commands::roll_delta(&app.session, left, right, target - l.end()).unwrap_or(target - l.end());
                 Drag::Roll { left, right, delta, from }
             }),
-            Drag::Slip { clip, from, delta: was, preview } => {
-                // When egui reports an outside release through the Timeline response, its
-                // interact position can fall back to the press origin. Keep the last accepted
-                // slip only when no release event supplied a position. A release event at the
-                // origin is authoritative and must clear the prior slip delta.
-                let delta = slip_delta(rate, from, t_here, was, stopped, has_release_position);
+            Drag::Slip { clip, delta: was, preview } => {
+                let start = resp.interact_pointer_pos().map(|_| ()).and(ctx.input(|i| i.pointer.press_origin()));
+                let origin = start.map(|o| layout.tick_at(o.x)).unwrap_or(t_here);
+                let delta = -(rate.snap_nearest(t_here - origin));
                 // the four-up follows the drag frame by frame; a pointer still within one frame keeps it
                 let preview = if delta == was && preview.is_some() {
                     preview
@@ -973,7 +971,11 @@ impl DragUpdate<'_> {
                     ctx.request_repaint();
                     crate::panels::slip_monitor::preview(app, clip, delta)
                 };
-                Some(Drag::Slip { clip, from, delta, preview })
+                Some(Drag::Slip { clip, delta, preview })
+            }
+            Drag::Slide { clip, .. } => {
+                let origin = ctx.input(|i| i.pointer.press_origin()).map(|o| layout.tick_at(o.x)).unwrap_or(t_here);
+                Some(Drag::Slide { clip, delta: rate.snap_nearest(t_here - origin) })
             }
             Drag::Slide { clip, from, .. } => Some(Drag::Slide { clip, from, delta: rate.snap_nearest(t_here - from) }),
             Drag::Transition { id, edge, from, start, duration } => {
@@ -1067,20 +1069,8 @@ fn drag_update(app: &mut FilmcraftApp, ui: &mut egui::Ui, resp: &egui::Response,
         if matches!(app.tl.drag, Some(Drag::Slip { .. })) {
             crate::panels::slip_monitor::paint_timeline_offset(app, ui.painter(), p);
         }
-        // Auto-scroll clip moves, ruler scrubbing, and work-area drags. Marquee and clip-edge
-        // gestures are anchored to the pointer, so moving the view beneath them changes their
-        // target. Clip moves also scroll their track pane vertically. Auto-scroll runs
-        // every frame for as long as the pointer sits in an edge zone -- a stationary hand scrolls
-        // too, so the frame is asked for here (without it the view only moved whenever some other
-        // input happened to repaint). The ramp runs over a long stretch (80 pt at the right edge,
-        // 40 at the left), so it stays gentle well before the edge, and tops out at 9 pt per
-        // 1/60 s on it.
-        if resp.dragged() && matches!(app.tl.drag, Some(Drag::Move { .. } | Drag::Scrub { .. } | Drag::WorkArea { .. })) {
-            let dt = f64::from(ui.input(|i| i.stable_dt).clamp(1.0 / 240.0, 1.0 / 15.0));
-            let base = 9.0 * dt * 60.0 / app.ui.timeline.pps.max(1e-9);
-            let (left_zone, right_zone) = auto_scroll_zone_widths(layout.content.width());
-            let over_right = if right_zone > 0.0 { ((p.x - (layout.content.max.x - right_zone)) / right_zone).clamp(0.0, 1.0) } else { 0.0 };
-            let over_left = if left_zone > 0.0 { (((layout.content.min.x + left_zone) - p.x) / left_zone).clamp(0.0, 1.0) } else { 0.0 };
+        // auto-scroll when dragging near the edges
+        if !matches!(app.tl.drag, Some(Drag::Pan { .. }) | Some(Drag::ZoomBar { .. }) | Some(Drag::Volume(_))) {
             let v = &mut app.ui.timeline;
             if over_right > 0.0 {
                 v.target_scroll += base * f64::from(over_right);
@@ -1201,7 +1191,7 @@ fn commit_drag(app: &mut FilmcraftApp, ctx: &egui::Context, resp: &egui::Respons
                 }
                 Drag::Roll { left, right, delta, .. } if delta != Tick::ZERO => Some(app.session.execute("timeline.roll", json!({"left": left.0, "right": right.0, "delta": delta.0}))),
                 Drag::Slip { clip, delta, .. } if delta != Tick::ZERO => Some(app.session.execute("timeline.slip", json!({"clip": clip.0, "delta": delta.0}))),
-                Drag::Slide { clip, delta, .. } if delta != Tick::ZERO => Some(app.session.execute("timeline.slide", json!({"clip": clip.0, "delta": delta.0}))),
+                Drag::Slide { clip, delta } if delta != Tick::ZERO => Some(app.session.execute("timeline.slide", json!({"clip": clip.0, "delta": delta.0}))),
                 Drag::Transition { id, start, duration, .. } => {
                     let moved = seq.all_tracks().find_map(|tr| tr.transitions.iter().find(|x| x.id == id)).is_some_and(|x| (x.start, x.duration) != (start, duration));
                     moved.then(|| app.session.execute("sequence.setTransition", json!({"transition": id.0, "start": start.0, "duration": duration.0})))
