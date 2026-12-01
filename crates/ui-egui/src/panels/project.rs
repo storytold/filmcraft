@@ -24,7 +24,9 @@ use craft::keymap::{CommandRef, Mods};
 use craft::menu::Node;
 use craft::theme::TypeRole;
 use craft::ui::contract::overlay::Anchor;
-use craft::ui::contract::{Bind, ColumnEvent, ColumnSort, ColumnSpec, Gap, ListDrag, Pad, PopupKind, RowAlign, Props as _, Show as _, ShowContainer as _, Trigger};
+use craft::ui::contract::{
+    Bind, ColumnEvent, ColumnSort, ColumnSpec, Gap, ListDrag, Pad, PopupKind, Props as _, RowAlign, Show as _, ShowContainer as _, Trigger,
+};
 use craft::ui::display::{Picture, PictureSize, Shade, Text};
 use craft::ui::docking::{DockSizes, FloatSpace};
 use craft::ui::layout_components::{Row, Stack};
@@ -174,6 +176,13 @@ fn shown_tab(app: &FilmcraftApp) -> Panel {
 fn is_window(app: &FilmcraftApp, n: u32) -> bool {
     let panel = PanelKind::Bin(n);
     app.ui.dock.contains(&panel) && !app.ui.dock.is_docked(panel)
+}
+
+/// Each bin panel's title by its number, as production titles a bin's window: "Bin: name".
+pub(crate) fn bin_titles(app: &FilmcraftApp) -> Vec<(u32, String)> {
+    let root = &app.session.project.root;
+    let pp = &app.ui.project_panel;
+    pp.bins.iter().filter_map(|(n, panel)| root.find_bin(BinId(panel.bin)).map(|bin| (*n, tlf!("Bin: {name}", name = bin.name).to_string()))).collect()
 }
 
 /// Close the Project panel's bin tab `n`; the tab before it shows, else the project's own.
@@ -735,11 +744,13 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel) {
     }
     let top = top_of(app, panel);
     let prefix = prefix_of(panel);
-    let root_label = if top == app.session.project.root.id {
-        format!("{}.fcproj", app.session.project.name)
-    } else {
-        app.session.project.root.find_bin(top).map(|b| b.name.clone()).unwrap_or_default()
-    };
+    // A bin panel's path starts at the project file as the Project panel's does, as production's header reads
+    // ("Demo.fcproj / Footage"); its first crumb is the bin the panel opened on, which is as far up as it goes.
+    let mut root_label = format!("{}.fcproj", app.session.project.name);
+    for name in bin_path(&app.session.project.root, top) {
+        root_label.push_str(" / ");
+        root_label.push_str(&name);
+    }
     sync_selection(app);
     let Some(held) = state_of(app, panel).cloned() else { return };
     let mut state = held;
