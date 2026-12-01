@@ -474,15 +474,11 @@ fn load_overlay(path: &str, width: f32) -> Result<Image> {
     let bytes = filmcraft_media::reader::read_regular_file(std::path::Path::new(path)).map_err(|e| ExportError::Io(format!("image overlay {path}: {e}")))?;
     let orientation = overlay_orientation(&bytes);
     let mut reader = image::ImageReader::new(Cursor::new(bytes));
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(16_384);
-    limits.max_image_height = Some(16_384);
-    limits.max_alloc = Some((MAX_OVERLAY_PIXELS * 4) as u64);
-    reader.limits(limits);
+    reader.limits(overlay_limits());
     let reader = reader.with_guessed_format().map_err(|e| ExportError::Unsupported(format!("image overlay {path}: {e}")))?;
     let mut decoded = reader.decode().map_err(|e| ExportError::Unsupported(format!("image overlay {path}: {e}")))?;
     decoded.apply_orientation(orientation);
-    let rgba = decoded.to_rgba8();
+    let rgba = decoded.into_rgba8();
     let (iw, ih) = (rgba.width() as usize, rgba.height() as usize);
     bounded_overlay_dimensions(iw, ih)?;
     let mut img = Image::new(iw, ih);
@@ -502,11 +498,26 @@ fn load_overlay(path: &str, width: f32) -> Result<Image> {
     Ok(if (nw, nh) == (iw, ih) { img } else { resample(&img, nw, nh) })
 }
 
+/// What reading an overlay file may cost, for the header probe and the decode alike: the side
+/// lengths and the allocation the pixel budget allows.
+fn overlay_limits() -> image::Limits {
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(16_384);
+    limits.max_image_height = Some(16_384);
+    limits.max_alloc = Some((MAX_OVERLAY_PIXELS * 4) as u64);
+    limits
+}
+
 /// The EXIF Orientation of an overlay file, from its headers alone, so a photo stored sideways is
 /// drawn upright as it is when imported as a still. A missing or unreadable value means no
-/// transform: a damaged tag never fails an export.
+/// transform: a damaged tag never fails an export. The headers are read under the decode's
+/// limits, so a file the decode refuses costs no more here.
 fn overlay_orientation(bytes: &[u8]) -> Orientation {
-    let probe = || image::ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?.into_decoder().ok()?.orientation().ok();
+    let probe = || {
+        let mut reader = image::ImageReader::new(Cursor::new(bytes));
+        reader.limits(overlay_limits());
+        reader.with_guessed_format().ok()?.into_decoder().ok()?.orientation().ok()
+    };
     probe().unwrap_or(Orientation::NoTransforms)
 }
 
@@ -644,6 +655,21 @@ mod overlay_budget_tests {
         assert_eq!((stored.w, stored.h), (3, 2));
         assert_eq!((upright.w, upright.h), (stored.h, stored.w));
         assert_eq!(upright.px[..4], stored.px[stored.w * 4..stored.w * 4 + 4]);
+    }
+
+    #[test]
+    fn orientation_probe_reads_headers_under_the_decode_limits() {
+        // One pixel wider than the decode accepts: the probe refuses the file as the decode does.
+        let widest = overlay_limits().max_image_width.unwrap();
+        let strip = |w: u32| {
+            let mut out = Vec::new();
+            let mut enc = image::codecs::png::PngEncoder::new(&mut out);
+            enc.set_exif_metadata(orientation_exif(6)).unwrap();
+            enc.write_image(&vec![0; w as usize], w, 1, image::ExtendedColorType::L8).unwrap();
+            out
+        };
+        assert_ne!(overlay_orientation(&strip(widest)), Orientation::NoTransforms);
+        assert_eq!(overlay_orientation(&strip(widest + 1)), Orientation::NoTransforms);
     }
 
     #[test]
