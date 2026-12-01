@@ -59,7 +59,7 @@ writing them is `crates/format` (`filmcraft-format`); the engine's `file.*` comm
 | 15 | Project notes | Project notes default empty; no-op step |
 | 16 | Marker and custom colors | Marker authors, custom marker/clip colors and named project palettes; existing presets remain unchanged and new fields default empty; no-op step |
 | 17 | Marker URLs | Marker URLs default empty; older builds refuse v17 instead of silently discarding saved URLs; no-op step |
-| 18 | Camera raw Source Settings | Defined in craft-libs for camera raw Source Settings on media items (#1078); this build does not have them yet. Builds from before the craft-libs pin move also wrote Script items as v18; those files upgrade normally; no-op step |
+| 18 | Camera raw Source Settings | Media items store white balance, exposure, highlights, demosaic quality and output colour space in `Interpretation::raw`. Absent settings use the values from the footage. Builds from before the craft-libs pin move also wrote Script items as v18; those files upgrade normally; no-op step |
 | 19 | Script items | Preserves screenplay rows, linked takes, marks, and independent thumbnail positions. Existing projects need no data rewrite; no-op step |
 
 ### Migrations

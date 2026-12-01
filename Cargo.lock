@@ -2974,6 +2974,7 @@ dependencies = [
  "craft-y4m",
  "filmcraft-bitstream",
  "filmcraft-color",
+ "filmcraft-dng",
  "filmcraft-frame",
  "filmcraft-isobmff",
  "filmcraft-matroska",
@@ -3233,6 +3234,7 @@ dependencies = [
  "png",
  "rayon",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 
@@ -3400,6 +3402,7 @@ dependencies = [
  "filmcraft-captions",
  "filmcraft-codecs",
  "filmcraft-color",
+ "filmcraft-dng",
  "filmcraft-edit",
  "filmcraft-engine",
  "filmcraft-export",
