@@ -811,6 +811,8 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel) {
             .freeform(&cards)
             .snap(snap)
             .freeform_grid(snap)
+            // every card at the engine's card size, as production draws them
+            .freeform_card_size(Some(prefs.freeform.card_size))
             .freeform_placement(FreePlacement::Canvas)
             .zoom_range(zoom_min, zoom_max)
             .root_label(root_label)
