@@ -25,6 +25,7 @@ pub(crate) fn nest(ui: &mut Ui, on: bool) -> Response {
         .icon_only()
         .automation_key("timeline.toggle.nest")
         .show(ui)
+        .edit
         .response
 }
 

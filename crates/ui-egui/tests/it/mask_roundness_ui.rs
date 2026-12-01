@@ -46,14 +46,12 @@ fn roundness_handle_rounds_mask_corners_in_one_undo_step() {
     assert!(d.has("program.mask.vertex.0"), "the open path remains editable");
     assert!(!d.has("program.mask.widget.0"), "an open path has no roundness widget");
 
-    // A rectangle has a widget inside each corner.
+    // A rectangle has one widget, inside its top-left corner: one drag rounds all four.
     d.exec("masks.add", json!({"clip": id, "effect": "opacity", "shape": "rectangle", "center": [960, 540], "size": [960, 540]}));
     d.exec("masks.select", json!({"clip": id, "effect": "opacity", "mask": 1}));
     d.frames(3);
-    for i in 0..4 {
-        assert!(d.has(&format!("program.mask.widget.{i}")), "widget for corner {i}");
-    }
-    assert!(!d.has("program.mask.widget.4"));
+    assert!(d.has("program.mask.widget.0"), "the roundness widget");
+    assert!(!d.has("program.mask.widget.1"), "one widget stands for every corner");
     let corner = d.center("program.mask.vertex.0");
     let handle = d.center("program.mask.widget.0");
     let before = d.masks();

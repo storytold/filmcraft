@@ -207,7 +207,7 @@ pub(crate) fn panel_rows(app: &FilmcraftApp) -> Vec<craft::ui::menu::PanelRow> {
 /// thumbnail size slider.
 pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     use craft::behavior::Axis;
-    use craft::ui::contract::{Show as _, ShowContainer as _, SizeLimits};
+    use craft::ui::contract::{Pad, Show as _, ShowContainer as _, SizeLimits};
     use craft::ui::display::Text;
     use craft::ui::docking::{SplitArea, SplitFramesCx as _, tree::FrameRules};
     use craft::ui::layout_components::Stack;
@@ -217,7 +217,9 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let prefs = app.session.prefs.media_browser.clone();
     // The tree's saved width is a share of the panel's room.
     let room = ui.available_width();
-    Stack::new().fill().show(ui, |ui, _| {
+    // The toolbar, the tree, the entries and the status line stand the control padding from the panel's edges, as
+    // the Project panel's bars do.
+    Stack::new().fill().pad(Pad::Control).show(ui, |ui, _| {
         toolbar(app, ui, &ctx, &dir, &prefs);
         let entries = listing(app, &ctx, &dir, &prefs.file_types);
         let tree_width = app.ui.media_browser.tree_width;

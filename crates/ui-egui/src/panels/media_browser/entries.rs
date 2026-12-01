@@ -235,6 +235,11 @@ fn thumbnails(app: &mut FilmcraftApp, ui: &mut egui::Ui, entries: &[Entry]) {
     }
 }
 
+/// The Name column's width before the user drags it: production's list default.
+const NAME_WIDTH: f32 = 220.0;
+/// Every other column's width before the user drags it: production's list default.
+const COLUMN_WIDTH: f32 = 110.0;
+
 /// The directory's list view.
 fn list(app: &mut FilmcraftApp, ui: &mut egui::Ui, entries: &[Entry], columns: &[String]) {
     use crate::drag::DragPayload;
@@ -242,18 +247,21 @@ fn list(app: &mut FilmcraftApp, ui: &mut egui::Ui, entries: &[Entry], columns: &
     use craft::behavior::{ColumnKey, ColumnWidth};
     use craft::keymap::CommandRef;
     use craft::ui::contract::{Bind, CollectionEvent, ColumnEvent, ColumnSpec, DragPayload as Carry, ListDrag, Props as _, ShowCollection as _};
-    use craft::ui::list::ListRow;
+    use craft::ui::list::{HueTarget, ListRow};
     use craft::ui::primitives::IconSpec;
+    use craft::ui::style::DataColor;
     use craft::ui::table::Table;
 
     let ctx = ui.ctx().clone();
     let saved = &app.session.prefs.media_browser.column_widths;
-    // A width the user dragged, as the engine keeps it; the others fit their content.
+    // A width the user dragged, as the engine keeps it; the others take production's default widths, the Name column
+    // the widest, and the list scrolls sideways past the panel's edge as production's does.
     let specs: Vec<_> = columns
         .iter()
         .filter_map(|column| {
             let name = mb::ALL_COLUMNS.iter().copied().find(|name| *name == column.as_str())?;
-            let width = saved.get(column).map_or(ColumnWidth::Content, |width| ColumnWidth::Fixed(*width));
+            let default = if name == "Name" { NAME_WIDTH } else { COLUMN_WIDTH };
+            let width = ColumnWidth::Fixed(saved.get(column).copied().unwrap_or(default));
             Some(ColumnSpec::new(ColumnKey::new(name), crate::i18n::t(name), width).resizable())
         })
         .collect();
@@ -293,6 +301,10 @@ fn list(app: &mut FilmcraftApp, ui: &mut egui::Ui, entries: &[Entry], columns: &
                 .striped(icx.row.striped)
                 .icon(IconSpec::svg(IconId::new(icon)))
                 .automation_key(format!("mediaBrowser.entry.{}", entry.name));
+            // Folders take production's folder orange, as in the thumbnails and the Project panel's tiles.
+            if entry.is_dir {
+                row = row.hue(DataColor::new(egui::Color32::from(crate::panels::labels::FOLDER)), HueTarget::Icon);
+            }
             let info = if needs_probe && !entry.is_dir {
                 mb::probe_background(&mut app.session, &entry.path).unwrap_or_else(|| {
                     ctx.request_repaint_after(super::PROBE_POLL);

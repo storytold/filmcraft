@@ -4,7 +4,9 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use craft::behavior::kurbo::Point;
-use craft::text::ui::editor::{CaretLine, EditKind, EditorMode, HostLine, HostRun, TextEditor, TextEditorHost, TextSelection};
+use craft::text::ui::editor::{
+    CaretAffinity, CaretLine, EditKind, EditorMode, HostLine, HostRun, TextEditor, TextEditorHost, TextReplacement, TextSelection,
+};
 use craft::ui::contract::{Bind, Props as _, Show as _};
 use craft::ui::runtime::env::Env;
 use craft::ui::runtime::focus::FocusRequest;
@@ -122,30 +124,50 @@ impl GraphicsTextHost {
     fn quad(&self, r: [f32; 4]) -> [Point; 4] {
         [self.point(r[0], r[1]), self.point(r[2], r[1]), self.point(r[2], r[3]), self.point(r[0], r[3])]
     }
+    /// Whether the byte `byte` ends laid-out line `line` and starts the next: a soft wrap with two caret places.
+    fn wraps_at(&self, byte: usize, line: usize) -> bool {
+        self.layout.lines.get(line).is_some_and(|l| l.range.end == byte) && self.layout.lines.get(line + 1).is_some_and(|l| l.range.start == byte)
+    }
+    /// The laid-out line of the byte `byte`: under `Upstream` at a soft wrap, the line it ends.
+    fn line_for(&self, byte: usize, affinity: CaretAffinity) -> usize {
+        let line = self.layout.line_of(byte);
+        if affinity == CaretAffinity::Upstream
+            && let Some(before) = line.checked_sub(1)
+            && self.wraps_at(byte, before)
+        {
+            return before;
+        }
+        line
+    }
+    /// The affinity that keeps a caret at the byte `byte` on laid-out line `line`.
+    fn affinity_on(&self, byte: usize, line: usize) -> CaretAffinity {
+        if self.wraps_at(byte, line) { CaretAffinity::Upstream } else { CaretAffinity::Downstream }
+    }
 }
 
 impl TextEditorHost for GraphicsTextHost {
     fn text(&self) -> &str {
         &self.props.text
     }
-    fn replace(&mut self, range: Range<usize>, text: &str, _kind: EditKind) -> Option<usize> {
+    fn replace(&mut self, range: Range<usize>, text: &str, _kind: EditKind) -> Option<TextReplacement> {
         if self.locked {
             return None;
         }
         let bytes = self.byte(range.start)..self.byte(range.end);
         self.props.text.replace_range(bytes, text);
         self.layout = text_layout(&self.props);
-        Some(text.chars().count())
+        let end = range.start + text.chars().count();
+        Some(TextReplacement::new(range.start..end, TextSelection::caret_at(end)))
     }
     fn hit(&mut self, at: Point) -> (usize, usize) {
         let (x, y) = self.to_layer(at);
         let byte = self.layout.hit(x, y);
         (self.chars(byte), self.layout.line_of(byte))
     }
-    fn caret(&mut self, offset: usize, line: Option<usize>) -> Option<CaretLine> {
+    fn caret(&mut self, offset: usize, affinity: CaretAffinity) -> Option<CaretLine> {
         let byte = self.byte(offset);
-        let (x, _, default_line) = self.layout.caret(byte);
-        let l = self.layout.lines.get(line.unwrap_or(default_line))?;
+        let (x, _, _) = self.layout.caret(byte);
+        let l = self.layout.lines.get(self.line_for(byte, affinity))?;
         let x = l.carets.iter().min_by_key(|(b, _)| b.abs_diff(byte)).map_or(x, |(_, x)| *x);
         let (a, b) = if self.layout.vertical {
             let y = if byte >= l.range.end { l.baseline + l.descent } else { l.baseline - l.ascent };
@@ -215,17 +237,18 @@ impl TextEditorHost for GraphicsTextHost {
         };
         self.chars(range.start)..self.chars(range.end)
     }
-    fn line_step(&mut self, offset: usize, lines: i32) -> usize {
+    fn line_step(&mut self, offset: usize, affinity: CaretAffinity, lines: i32) -> (usize, CaretAffinity) {
         let byte = self.byte(offset);
-        let (x, _, index) = self.layout.caret(byte);
+        let (x, _, _) = self.layout.caret(byte);
+        let index = self.line_for(byte, affinity);
         if self.layout.vertical {
             let columns = self.columns();
-            let Some(column) = columns.iter().position(|range| range.start <= byte && byte <= range.end) else { return offset };
+            let Some(column) = columns.iter().position(|range| range.start <= byte && byte <= range.end) else { return (offset, affinity) };
             let target = column.saturating_add_signed(lines as isize).min(columns.len().saturating_sub(1));
             if target == column {
-                return offset;
+                return (offset, affinity);
             }
-            let Some(current) = self.layout.lines.get(index) else { return offset };
+            let Some(current) = self.layout.lines.get(index) else { return (offset, affinity) };
             let y = if byte >= current.range.end { current.baseline + current.descent } else { current.baseline - current.ascent };
             let range = &columns[target];
             let cell = self
@@ -234,18 +257,23 @@ impl TextEditorHost for GraphicsTextHost {
                 .iter()
                 .filter(|cell| range.start <= cell.range.start && cell.range.end <= range.end)
                 .min_by(|a, b| (a.baseline - y).abs().total_cmp(&(b.baseline - y).abs()));
-            return cell.map_or(self.chars(range.start), |cell| {
-                let at = if y < cell.baseline + (cell.descent - cell.ascent) / 2.0 { cell.range.start } else { cell.range.end };
-                self.chars(at)
-            });
+            let at = cell.map_or(range.start, |cell| if y < cell.baseline + (cell.descent - cell.ascent) / 2.0 { cell.range.start } else { cell.range.end });
+            return (self.chars(at), CaretAffinity::Downstream);
         }
         let target = index.saturating_add_signed(lines as isize).min(self.layout.lines.len().saturating_sub(1));
-        self.layout.lines.get(target).map_or(offset, |line| self.chars(self.layout.hit(x, line.baseline)))
+        let Some(line) = self.layout.lines.get(target) else { return (offset, affinity) };
+        let at = self.layout.hit(x, line.baseline);
+        (self.chars(at), self.affinity_on(at, target))
     }
-    fn line_edge(&mut self, offset: usize, end: bool) -> usize {
-        let index = self.layout.line_of(self.byte(offset));
+    fn line_edge(&mut self, offset: usize, affinity: CaretAffinity, end: bool) -> (usize, CaretAffinity) {
+        let byte = self.byte(offset);
+        let index = self.line_for(byte, affinity);
         let range = self.line_range(index);
-        if end { range.end } else { range.start }
+        if !end {
+            return (range.start, CaretAffinity::Downstream);
+        }
+        let at = self.layout.lines.get(index).map_or(byte, |l| l.range.end);
+        (range.end, self.affinity_on(at, index))
     }
     fn vertical(&self) -> bool {
         self.layout.vertical

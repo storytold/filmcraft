@@ -14,7 +14,10 @@ use craft::behavior::Axis;
 use craft::behavior::{EditEvent, Mixed};
 use craft::timeline::{
     ClipId as TimelineClipId, ClipInfo, FollowMode, TimeFormat, TimeRange, TimeView, TrackId as TimelineTrackId,
-    ui::{PressView, TimecodeField, TimelineRuler, TimelineView, TransitionEdit, TransitionEnds, TransitionInfo, TransitionKind, TransitionLane},
+    ui::{
+        ClipFill, Overlay, PressView, TimecodeField, TimelineRuler, TimelineView, TransitionEdit, TransitionEnds, TransitionFace, TransitionInfo,
+        TransitionKind, TransitionLane,
+    },
 };
 use craft::ui::buttons::Button;
 use craft::ui::choice::Checkbox;
@@ -239,17 +242,25 @@ fn timeline(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, id: Transitio
     let b = right.and_then(|id| track.item(id)).map(|item| clip_info(track.id.0, item));
     let mut view = TimeView::fit(view_range, rect.width(), 0.0);
     let mut playhead = app.session.playhead();
+    // the playhead's line runs from the ruler down the whole timeline, as production's
+    let overlay = Overlay::default();
     let output = TimelineView::new(tl!("Transition timeline"), Bind::bound(&mut view), format, hi)
         .strip()
-        .follow(FollowMode::None, false, Tick::ZERO)
+        .follow(FollowMode::None, false, playhead)
         .press_view(PressView::Held)
+        .overlay(&overlay)
         .show_at(ui, rect, |ui, _| {
+            overlay.panes(ui.max_rect(), ui.max_rect().left());
             Stack::new()
                 .show(ui, |ui, _| {
                     let ruler =
                         TimelineRuler::new(tl!("Time ruler"), Bind::bound(&mut playhead)).automation_key("effectControls.transition.timeline.ruler").show(ui);
-                    let lane =
-                        TransitionLane::new(tl!("Transition"), &info, a.as_ref(), b.as_ref()).automation_key("effectControls.transition.timeline").show(ui);
+                    // the clips stand for where they sit, and the one transition here is outlined, not crossed
+                    let lane = TransitionLane::new(tl!("Transition"), &info, a.as_ref(), b.as_ref())
+                        .fill(ClipFill::Neutral)
+                        .face(TransitionFace::Outlined)
+                        .automation_key("effectControls.transition.timeline")
+                        .show(ui);
                     (ruler, lane)
                 })
                 .inner

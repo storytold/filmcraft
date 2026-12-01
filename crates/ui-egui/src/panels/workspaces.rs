@@ -8,6 +8,7 @@
 use craft::behavior::dock::{WorkspaceChrome, WorkspaceError, WorkspaceKeeps};
 use craft::ui::dialog::{DialogResult, dialog_id};
 use craft::ui::patterns::dock::{EditWorkspacesAction, HostedEditWorkspaces, HostedNewWorkspace, NewWorkspace};
+use craft::ui::patterns::form_dialogs::ListManagerLayout;
 use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
@@ -152,7 +153,10 @@ fn open_new(app: &mut FilmcraftApp, ctx: &egui::Context) -> Result<Value, String
 
 /// Open Edit Workspaces on the window's dialog host.
 fn open_edit(app: &mut FilmcraftApp, ctx: &egui::Context) -> Result<Value, String> {
-    let dialog = HostedEditWorkspaces::new(&app.workspaces).automation_key("workspaces.edit");
+    let dialog = HostedEditWorkspaces::new(&app.workspaces)
+        .automation_key("workspaces.edit")
+        // Production listed the workspaces first, then the name with Rename, with Delete and Close in the foot.
+        .layout(ListManagerLayout::Stacked);
     let _ = super::dialogs::host(ctx).with(|host| host.open_unless_open(dialog).ok());
     Ok(json!({"dialog": "editWorkspaces", "workspaces": dock::names(&app.workspaces)}))
 }

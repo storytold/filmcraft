@@ -649,7 +649,7 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                                             .size(ControlSize::Sm)
                                             .automation_key(format!("graphics.prop.{node}"))
                                             .show(ui);
-                                        for event in out.events {
+                                        for event in out.edit.events {
                                             if cap == 0 {
                                                 cx.edit(id, event.map(Value::from), json!(on));
                                             } else {
