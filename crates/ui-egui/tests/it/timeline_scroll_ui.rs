@@ -2,6 +2,7 @@
 //! keeping the playhead visible after navigation.
 
 use crate::support::{Drive, builder, demo_session, driver, f32x4, launch, start};
+use egui::CursorIcon;
 use filmcraft_ui_egui::panels::timeline::{max_scroll, timeline_extent};
 use serde_json::{Value, json};
 
@@ -16,10 +17,6 @@ impl Driver {
     fn demo() -> Self {
         let (harness, tx) = launch(demo_session(), builder());
         start(Driver { harness, tx, pointer: egui::Pos2::ZERO })
-    }
-
-    fn menu_command(&mut self, command: &str, params: Value) -> Value {
-        self.ok("ui.menu.invoke", json!({"id": command, "params": params}))
     }
 }
 
