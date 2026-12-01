@@ -68,7 +68,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     Select::new(tl!("Display"), Bind::bound(&mut display), &entries).automation_key("reference.display").show(ui);
                 })
                 .show(ui, |ui, _| {
-                    Text::new(tc.clone()).role(TypeRole::Mono).automation_key("reference.timecode").show(ui);
+                    // The current time as the other monitors write theirs: large, in the accent.
+                    Text::new(tc.clone()).role(TypeRole::BodyLarge).tone(Tone::Accent).automation_key("reference.timecode").show(ui);
                     let back = IconButton::new(IconId::new("step_back"))
                         .label(tl!("Step Back 1 Frame"))
                         .tooltip(tl!("Step Back 1 Frame"))

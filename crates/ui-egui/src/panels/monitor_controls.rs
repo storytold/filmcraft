@@ -3,9 +3,8 @@
 use craft::behavior::IconId;
 use craft::theme::TypeRole;
 use craft::timeline::ui::TimecodeField;
-use craft::ui::bars::{Bar, BarKind};
+use craft::ui::bars::{Bar, BarGroup, BarKind};
 use craft::ui::buttons::IconButton;
-use craft::ui::contract::RowAlign;
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Trigger};
 use craft::ui::display::{Divider, Shade, Text};
 use craft::ui::menu::{Menu, MenuItem};
@@ -97,6 +96,7 @@ fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which) {
                 false,
             );
         }
+        Divider::horizontal().show(ui);
         for (label, group, current) in [(tl!("Playback Resolution"), "playbackRes", view.res), (tl!("Paused Resolution"), "pausedRes", view.paused_res)] {
             Menu::submenu_row(ui, label, |ui, _| {
                 for (key, resolution) in monitor_view::RES_NAMES {
@@ -104,13 +104,10 @@ fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which) {
                 }
             });
         }
-        for (key, label, checked) in [
-            ("highQualityPlayback", tl!("High Quality Playback"), view.high_quality),
-            ("showRulers", tl!("Show Rulers"), view.show_rulers),
-            ("showGuides", tl!("Show Guides"), view.show_guides),
-        ] {
-            view_row(app, ui, which, key, label, checked, true);
-        }
+        view_row(app, ui, which, "highQualityPlayback", tl!("High Quality Playback"), view.high_quality, true);
+        Divider::horizontal().show(ui);
+        view_row(app, ui, which, "showRulers", tl!("Show Rulers"), view.show_rulers, true);
+        view_row(app, ui, which, "showGuides", tl!("Show Guides"), view.show_guides, true);
         if !view.guides.is_empty() {
             view_row(app, ui, which, "lockGuides", tl!("Lock Guides"), view.lock_guides, true);
             view_row(app, ui, which, "clearGuides", tl!("Clear Guides"), false, false);
@@ -119,6 +116,7 @@ fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which) {
             view_row(app, ui, which, "snapInProgramMonitor", tl!("Snap in Program Monitor"), view.snap, true);
         }
         view_row(app, ui, which, "transparencyGrid", tl!("Transparency Grid"), view.transparency_grid, true);
+        Divider::horizontal().show(ui);
         view_row(app, ui, which, "safeMargins", tl!("Safe Margins"), view.safe_margins, true);
         view_row(app, ui, which, "showTransportControls", tl!("Show Transport Controls"), view.show_transport, true);
         Divider::horizontal().show(ui);
@@ -165,6 +163,7 @@ fn choices(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, source_drag:
         zooms.push(Entry::new(ZoomPick::Other, format!("{:.0}%", zoom * 100.0)));
     }
     zooms.push(Entry::new(ZoomPick::Fit, tl!("Fit")).key("fit"));
+    zooms.push(Entry::separator());
     zooms.extend(ZOOMS.iter().enumerate().map(|(i, (key, _))| Entry::new(ZoomPick::Level(i), format!("{key}%")).key(*key)));
     if let Some(pick) = Select::new(tl!("Select Zoom Level"), Bind::given(current), &zooms).automation_key(format!("{prefix}.zoom")).show(ui).value().copied() {
         match pick {
@@ -218,11 +217,12 @@ fn duration(ui: &mut egui::Ui, strip: &StripCtx) {
     Text::new(craft::timeline::format_time(end - start, &strip.format)).role(TypeRole::BodyLarge).shade(Shade::Muted).show(ui);
 }
 
-/// The controls `Bar` of `which` over the time strip `strip`: its members wrap by their content.
+/// The controls `Bar` of `which` over the time strip `strip`: the current time at the start, the duration at the end
+/// and the view choices between them, on a centred line of their own when the three do not fit one line.
 pub(crate) fn controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, strip: &StripCtx) {
-    Bar::new(tl!("Monitor controls"), BarKind::Options).wrap().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
-        timecode(app, ui, which, strip);
-        choices(app, ui, which, which == Which::Source);
-        duration(ui, strip);
+    Bar::new(tl!("Monitor controls"), BarKind::Options).show_middle_drops(ui, |ui, group| match group {
+        BarGroup::Start => timecode(app, ui, which, strip),
+        BarGroup::Middle => choices(app, ui, which, which == Which::Source),
+        _ => duration(ui, strip),
     });
 }
