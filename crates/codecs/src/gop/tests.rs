@@ -613,10 +613,11 @@ impl VideoSamples for Big {
 #[test]
 fn large_frames_cannot_enlarge_the_gop_cache_ceiling() {
     let mut c = GopCache::new(None);
-    c.budget = usize::MAX;
-    assert_eq!(c.cache_budget(1), FRAME_CACHE_CEILING);
-    assert_eq!(c.cache_budget(FRAME_CACHE_CEILING), FRAME_CACHE_CEILING);
-    c.budget = 0;
+    c.budget = Some(usize::MAX);
+    let ceiling = FRAME_CACHE_HARD_CAP;
+    assert_eq!(c.cache_budget(1), ceiling, "a small frame may use the whole budget, never more");
+    assert_eq!(c.cache_budget(ceiling), ceiling);
+    c.budget = Some(0);
     assert_eq!(c.cache_budget(4), MIN_FRAMES * 4, "small frames retain the playback reserve");
     assert_eq!(c.cache_budget(FRAME_CACHE_CEILING), FRAME_CACHE_CEILING, "large frames are capped instead of reserving 64 copies");
 }
@@ -626,7 +627,7 @@ fn evicted_frames_are_decoded_into_again() {
     let s = Big(200);
     // room for MIN_FRAMES pictures only
     let mut c = GopCache::new(None);
-    c.budget = 0;
+    c.budget = Some(0);
     let reused = || filmcraft_frame::pool::stats().reused;
     let before = reused();
     // the cache holds MIN_FRAMES pictures: none is evicted yet, every plane is new
@@ -791,7 +792,7 @@ impl VideoSamples for Burst {
 fn long_gop_seek_keeps_the_target_and_does_not_walk_twice() {
     let s = Burst { n: 200, burst: 90, held: VecDeque::new(), resets: Default::default(), decodes: Default::default() };
     let mut c = GopCache::new(None);
-    c.budget = 0;
+    c.budget = Some(0);
     // Want a picture early in the GOP; the burst dumps 90 pictures at once (past MIN_FRAMES).
     assert_eq!(index_of(&c.frame(&s, 10_000).expect("frame")), 10);
     assert_eq!(s.resets.load(Ordering::Relaxed), 1);
@@ -810,7 +811,7 @@ fn long_gop_seek_keeps_the_target_and_does_not_walk_twice() {
 fn long_gop_continue_does_not_restart_for_the_next_frame() {
     let s = samples(300, 250, 8, false);
     let mut c = GopCache::new(None);
-    c.budget = 0;
+    c.budget = Some(0);
     assert_eq!(index_of(&c.frame(&s, 80_000).expect("frame")), 80);
     let resets = s.resets.load(Ordering::Relaxed);
     let decodes = s.decodes.load(Ordering::Relaxed);
@@ -992,7 +993,7 @@ fn raw_draft_frames_are_not_served_to_exact_requests() {
 fn evicting_raw_frames_keeps_the_cache_consistent() {
     let s = Wide(samples(200, 200, 0, false), 2, 1);
     let mut c = GopCache::new(None).with_rotation(1);
-    c.budget = 0;
+    c.budget = Some(0);
     let n = MIN_FRAMES as i64 + 30;
     for i in 0..n {
         assert_eq!(c.frame(&s, i * 1000).expect("frame").width, 1);
@@ -1046,7 +1047,7 @@ fn release_idle_empties_idle_caches_and_leaves_one_in_use_alone() {
 fn eviction_reaches_interior_frames_when_both_ends_are_protected() {
     // 1×1 RGBA pictures (4 bytes): the budget is the 64-frame playback reserve
     let mut c = GopCache::new(None);
-    c.budget = 0;
+    c.budget = Some(0);
     let budget = c.cache_budget(4);
     let mut st = c.shared.state.lock().unwrap();
     st.pin = 0;
@@ -1063,7 +1064,8 @@ fn eviction_reaches_interior_frames_when_both_ends_are_protected() {
 #[test]
 fn two_frames_over_the_ceiling_keep_only_the_requested_one() {
     // two ~200 MiB RGBA frames (zeroed, never touched) are over the 384 MiB ceiling together
-    let c = GopCache::new(None);
+    let mut c = GopCache::new(None);
+    c.budget = Some(FRAME_CACHE_CEILING);
     let mut st = c.shared.state.lock().unwrap();
     st.pin = 0;
     let big = || VideoFrame::rgba8(8192, 6400, vec![0; 8192 * 6400 * 4]);
@@ -1080,7 +1082,8 @@ fn two_frames_over_the_ceiling_keep_only_the_requested_one() {
 fn a_decode_whose_only_fallback_was_evicted_still_returns_it() {
     // two ~200 MiB frames around the pin: the cache keeps the newest one and drops the older, which is the
     // only frame at or before the wanted pts
-    let c = GopCache::new(None);
+    let mut c = GopCache::new(None);
+    c.budget = Some(FRAME_CACHE_CEILING);
     let mut st = c.shared.state.lock().unwrap();
     st.pin = 1000;
     let big = |pts| crate::video::DecodedFrame { pts, frame: VideoFrame::rgba8(8192, 6400, vec![0; 8192 * 6400 * 4]), draft: false };

@@ -12,6 +12,8 @@ struct U {
     p3: vec4<f32>,
     p4: vec4<f32>,
     p5: vec4<f32>,
+    p6: vec4<f32>,  // Color Grading Input LUT: domain min
+    p7: vec4<f32>,  // Color Grading Input LUT: domain max
 };
 
 @group(0) @binding(0) var<uniform> u: U;
@@ -19,6 +21,8 @@ struct U {
 @group(0) @binding(2) var dst: texture_storage_2d<rgba32float, write>;
 // Unsharp Mask: the image before blurring.
 @group(0) @binding(3) var aux: texture_2d<f32>;
+// Color Grading's Input LUT, `size³` texels of the cube (a 1×1×1 dummy where the op uses none).
+@group(0) @binding(4) var lut: texture_3d<f32>;
 
 const OP_BRIGHTNESS_CONTRAST: u32 = 1u;
 const OP_PROC_AMP: u32 = 2u;
@@ -552,10 +556,56 @@ fn color_op(op: u32, c: vec3<f32>) -> vec3<f32> {
     }
 }
 
-fn lumetri_op(c: vec3<f32>, p: vec2<i32>) -> vec3<f32> {
+// ---- Color Grading Input LUT: tetrahedral interpolation through the cube, the maths of
+// `filmcraft_color::Lut3d::apply` (and `lut.wgsl`), on the sRGB-encoded 0…1 signal.
+
+fn lut_at(r: u32, g: u32, b: u32) -> vec3<f32> {
+    return textureLoad(lut, vec3<i32>(i32(r), i32(g), i32(b)), 0).xyz;
+}
+
+fn lut_apply(c: vec3<f32>) -> vec3<f32> {
+    let n = u.i1.w;
+    let m = f32(n - 1u);
+    let t = clamp((c - u.p6.xyz) / (u.p7.xyz - u.p6.xyz), vec3(0.0), vec3(1.0)) * m;
+    let i = min(vec3<u32>(t), vec3(n - 2u));
+    let f = t - vec3<f32>(i);
+    let fr = f.x;
+    let fg = f.y;
+    let fb = f.z;
+    let c000 = lut_at(i.x, i.y, i.z);
+    let c111 = lut_at(i.x + 1u, i.y + 1u, i.z + 1u);
+    var ca: vec3<f32>;
+    var cb: vec3<f32>;
+    var w: vec4<f32>;
+    if (fr > fg) {
+        if (fg > fb) {
+            ca = lut_at(i.x + 1u, i.y, i.z); cb = lut_at(i.x + 1u, i.y + 1u, i.z); w = vec4(1.0 - fr, fr - fg, fg - fb, fb);
+        } else if (fr > fb) {
+            ca = lut_at(i.x + 1u, i.y, i.z); cb = lut_at(i.x + 1u, i.y, i.z + 1u); w = vec4(1.0 - fr, fr - fb, fb - fg, fg);
+        } else {
+            ca = lut_at(i.x, i.y, i.z + 1u); cb = lut_at(i.x + 1u, i.y, i.z + 1u); w = vec4(1.0 - fb, fb - fr, fr - fg, fg);
+        }
+    } else if (fb > fg) {
+        ca = lut_at(i.x, i.y, i.z + 1u); cb = lut_at(i.x, i.y + 1u, i.z + 1u); w = vec4(1.0 - fb, fb - fg, fg - fr, fr);
+    } else if (fb > fr) {
+        ca = lut_at(i.x, i.y + 1u, i.z); cb = lut_at(i.x, i.y + 1u, i.z + 1u); w = vec4(1.0 - fg, fg - fb, fb - fr, fr);
+    } else {
+        ca = lut_at(i.x, i.y + 1u, i.z); cb = lut_at(i.x + 1u, i.y + 1u, i.z); w = vec4(1.0 - fg, fg - fr, fr - fb, fb);
+    }
+    return w.x * c000 + w.y * ca + w.z * cb + w.w * c111;
+}
+
+fn lumetri_op(cin: vec3<f32>, p: vec2<i32>) -> vec3<f32> {
     let s = size();
     let creative_on = u.i1.x != 0u;
     let vignette_on = u.i1.y != 0u;
+
+    // Input LUT first, in the grade space: the SDR signal is clamped to 0…1 as the CPU's
+    // `within_unit` clamps it, and the table's output goes back to linear light (`dec` clamps it)
+    var c = cin;
+    if (u.i1.z != 0u) {
+        c = dec(lut_apply(clamp(enc(c), vec3(0.0), vec3(1.0))));
+    }
 
     // white balance + exposure in linear light
     let ge = u.p0.xyz;

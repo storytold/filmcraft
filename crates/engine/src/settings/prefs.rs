@@ -327,11 +327,15 @@ pub struct MemoryPrefs {
     pub ram_reserved_gb: u32,
     /// Decoded-frame cache budget of the monitors and thumbnails (MB).
     pub frame_cache_mb: u32,
+    /// Decoded-frame budget of the codec caches, the pool's total and each source's ceiling (MB).
+    /// A 6K 4:2:2 10-bit frame is ~104 MB, so the old fixed 384 MiB held three frames and
+    /// playback had nothing to prefetch into.
+    pub decode_cache_mb: u32,
 }
 
 impl Default for MemoryPrefs {
     fn default() -> Self {
-        Self { ram_reserved_gb: 4, frame_cache_mb: 768 }
+        Self { ram_reserved_gb: 4, frame_cache_mb: 768, decode_cache_mb: 2048 }
     }
 }
 

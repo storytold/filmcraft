@@ -14,7 +14,7 @@
 use super::blend_tests::{device, interior, ramp_layer, stats8, yuv_frame};
 use super::*;
 use filmcraft_geom::{Affine, Vec2};
-use filmcraft_project::{EffectInstance, ParamValue, find_effect};
+use filmcraft_project::{EffectInstance, ParamValue, Project, ProjectLut, find_effect};
 use filmcraft_render::effects::FxCtx;
 use filmcraft_render::gpufx::FxOp;
 use filmcraft_render::plan::{LayerFx, execute_cpu};
@@ -696,6 +696,96 @@ fn lumetri_unsupported_sections_fall_back() {
     cx_hdr.working = filmcraft_color::WorkingSpace::Rec2100Pq;
     let op = FxOp::eval(&e, &cx_hdr, w, h);
     assert!(op.as_ref().is_some_and(|o| !o.gpu_ok()));
+}
+
+/// A project holding `cube` as its library LUT `lib:lut1`, as the Input LUT menu stores an
+/// imported table.
+fn project_with_lut(cube: filmcraft_color::Lut3d) -> Project {
+    let mut p = Project::new("lut");
+    p.luts.push(ProjectLut { id: "lut1".into(), name: "Test".into(), source_path: None, format: "cube".into(), text: cube.to_cube().into() });
+    p
+}
+
+/// Color Grading's Input LUT on the GPU against the CPU reference: a non-separable cube (every
+/// tetrahedral branch) and one whose domain is not 0…1, under white balance, exposure, contrast
+/// and saturation that run on the table's output.
+#[test]
+fn gpu_lumetri_input_lut_matches_cpu() {
+    let Some((dev, q)) = device() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    input_lut_matches_cpu(&dev, &q);
+}
+
+/// The same on DX12 with FXC, the shader compiler FilmCraft's Windows builds use (see
+/// `gpu_effects_match_cpu_exactly_with_fxc`): the 3D LUT texture and its loads must compile there
+/// too, or the whole effect stage would fall back to the CPU on those builds.
+#[cfg(windows)]
+#[test]
+fn gpu_lumetri_input_lut_matches_cpu_with_fxc() {
+    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+    desc.backends = wgpu::Backends::DX12;
+    desc.backend_options.dx12.shader_compiler = wgpu::Dx12Compiler::Fxc;
+    let instance = wgpu::Instance::new(desc);
+    let adapter = [false, true].into_iter().find_map(|force_fallback_adapter| {
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { force_fallback_adapter, ..Default::default() })).ok()
+    });
+    let Some(adapter) = adapter else {
+        eprintln!("no DX12 adapter; skipping");
+        return;
+    };
+    eprintln!("DX12 + FXC on {}", adapter.get_info().name);
+    let (dev, q) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("DX12 device");
+    input_lut_matches_cpu(&dev, &q);
+}
+
+fn input_lut_matches_cpu(dev: &wgpu::Device, q: &wgpu::Queue) {
+    let mut c = GpuCompositor::new(dev, q);
+    assert!(c.fx.is_some(), "the effect stage did not build on this device (see the log for the pipeline error)");
+    let (w, h) = (67u32, 41u32);
+    let px = picture(w, h);
+    let frame = VideoFrame::rgba_f32(w, h, px.clone());
+    let wild = filmcraft_color::Lut3d::from_fn(17, |v| {
+        [(v[0] * v[1] + v[2] * v[2]).sin() * 0.5 + 0.5, v[1].powf(0.45) * (1.0 - 0.3 * v[0]), (v[0] - v[2]).abs() + 0.1 * v[1]]
+    });
+    let mut wider = filmcraft_color::Lut3d::from_fn(9, |v| [v[1], v[2], v[0]]);
+    wider.domain_max = [1.2, 1.0, 1.0];
+    for (name, cube) in [("wild 17³", wild), ("swapped 9³, DOMAIN_MAX 1.2", wider)] {
+        let p = project_with_lut(cube);
+        let cx = FxCtx { project: Some(&p), ..cx(Tick::ZERO, 1.0) };
+        let e = effect(
+            "lumetri",
+            &[
+                ("input_lut", ParamValue::Text("lib:lut1".into())),
+                ("exposure", fl(0.4)),
+                ("contrast", fl(20.0)),
+                ("saturation", fl(115.0)),
+                ("temperature", fl(12.0)),
+            ],
+        );
+        let op = FxOp::eval(&e, &cx, w as usize, h as usize).expect("lumetri op");
+        assert!(op.gpu_ok(), "{name}: a 3D library LUT is GPU-capable");
+        let mut cpu = filmcraft_render::Image { w: w as usize, h: h as usize, px: px.clone() };
+        op.apply(&mut cpu);
+        let fx = LayerFx { size: (w, h), decimation: 1, turns: 0, ops: vec![op] };
+        let (_, _, gpu) = c.effect_image(&frame, &fx).expect("effect image");
+        let (worst, flips) = compare(&cpu.px, &gpu);
+        eprintln!("Input LUT {name}: max rel diff {worst:.2e}, {:.3}% flipped", flips * 100.0);
+        assert!(worst <= EXACT && flips == 0.0, "Input LUT {name}: {worst:.2e}, flips {flips:.4}");
+        // (the table must actually change the picture, not be a pass-through of the grade)
+        let mut plain = filmcraft_render::Image { w: w as usize, h: h as usize, px: px.clone() };
+        FxOp::eval(
+            &effect("lumetri", &[("exposure", fl(0.4)), ("contrast", fl(20.0)), ("saturation", fl(115.0)), ("temperature", fl(12.0))]),
+            &cx,
+            w as usize,
+            h as usize,
+        )
+        .expect("op")
+        .apply(&mut plain);
+        let diff = cpu.px.iter().zip(&plain.px).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        assert!(diff > 0.01, "{name}: the LUT changed nothing ({diff})");
+    }
 }
 
 /// Layers with effect chains in a composited plan — YUV and RGBA sources, a decimated working
