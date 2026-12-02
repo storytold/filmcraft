@@ -616,6 +616,22 @@ fn lights_add_light_around_highlights() {
 }
 
 #[test]
+fn wonder_glow_zero_intensity_is_a_no_op() {
+    // Large radius: big enough to exercise the blur at nonzero intensity.
+    let mut e = inst("wonder_glow");
+    setf(&mut e, "radius", 500.0);
+    setf(&mut e, "threshold", 40.0);
+    setf(&mut e, "saturation", 120.0);
+    setf(&mut e, "intensity", 80.0);
+    let img = picture(64, 64);
+    let changed = run("wonder_glow", &e, &img, &cx());
+    assert!(max_diff(&changed, &img) > 0.0, "the radius exercised the blur at nonzero intensity");
+    setf(&mut e, "intensity", 0.0);
+    let untouched = run("wonder_glow", &e, &img, &cx());
+    assert_eq!(untouched.px, img.px, "zero intensity must return the input unchanged");
+}
+
+#[test]
 fn long_shadow_and_stroke_geometry() {
     // a 4×4 opaque square at (4,4) on a transparent 24×24 layer
     let mut img = Image::new(24, 24);
