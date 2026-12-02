@@ -278,7 +278,8 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                     });
                     Stack::new().fill_width().show(ui, |ui, _| {
                         // production's lane header: a short ruler and a thin clip bar over the lanes
-                        let mut ruler = TimelineRuler::new(tl!("Time ruler"), Bind::given(playhead)).look(RulerLook::Lane).automation_key("effectControls.ruler");
+                        let mut ruler =
+                            TimelineRuler::new(tl!("Time ruler"), Bind::given(playhead)).look(RulerLook::Lane).automation_key("effectControls.ruler");
                         if ui.input(|i| i.modifiers.shift) {
                             ruler = ruler.snap(&key_targets);
                         }

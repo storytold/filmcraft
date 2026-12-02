@@ -135,7 +135,10 @@ fn defaults(app: &mut FilmcraftApp, cmd: &str, bin: Option<Option<u64>>) -> Resu
             while rows.len() < 2 {
                 rows.push(json!({"column": "Name", "operator": "contains", "text": ""}));
             }
-            (json!({"scope": if timeline { "timeline" } else { "project" }, "rows": rows, "matchAll": true, "caseSensitive": false, "in": "all"}), custom_columns(s))
+            (
+                json!({"scope": if timeline { "timeline" } else { "project" }, "rows": rows, "matchAll": true, "caseSensitive": false, "in": "all"}),
+                custom_columns(s),
+            )
         }
         "file.newSearchBin" => (json!({"name": "", "column": "All", "operator": "contains", "text": app.ui.project_panel.main.search}), custom_columns(s)),
         "clip.editOffline" => {

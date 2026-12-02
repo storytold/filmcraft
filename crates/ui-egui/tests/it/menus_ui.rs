@@ -355,7 +355,8 @@ fn source_settings_dialog_for_camera_raw() {
     assert!(!d.has("sourceSettings.temperature"), "As Shot has no temperature control");
     d.click("sourceSettings.whiteBalance.custom");
     assert!(d.has("sourceSettings.temperature") && d.has("sourceSettings.tint"));
-    let fields: Vec<Value> = [("temperature", 4000.0), ("tint", 5.0), ("exposure", 1.0)].iter().map(|(field, value)| json!({"field": field, "value": value})).collect();
+    let fields: Vec<Value> =
+        [("temperature", 4000.0), ("tint", 5.0), ("exposure", 1.0)].iter().map(|(field, value)| json!({"field": field, "value": value})).collect();
     d.ok("ui.dialog.set", json!({"dialog": "top", "fields": fields}));
     d.frames(2);
     d.click("sourceSettings.demosaic.fast");
