@@ -65,10 +65,6 @@ pub fn set_on_write(f: impl Fn(&str, &[u8]) + 'static) {
     FS.with(|fs| fs.borrow_mut().on_write = Some(Rc::new(f)));
 }
 
-fn file_name(path: &str) -> &str {
-    path.rsplit('/').next().unwrap_or(path)
-}
-
 /// Register a browser `File` (or named `Blob`) at an unused virtual path; collisions get numbered names.
 /// Name + size do not identify content: replacing an occupied path changes every project item referencing it.
 pub fn register_blob(name: &str, blob: web_sys::Blob) -> String {

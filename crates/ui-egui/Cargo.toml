@@ -32,6 +32,8 @@ craft = { workspace = true, features = [
     "imaging",
     # PLAN: assumed: pj.A2's `ProjectPanelUi::main` is a craft-browse `BinState` (project-w4); no sheet adds the feature
     "browse",
+    # The GPU compositor turns down a software rasterizer (`craft::gpu::startup::software_rasterizer`), on the web too.
+    "gpu-startup",
 ] }
 # owed by audio-w7, audio-w9, audio-w12, dialogs-w3, effects-w14, export-w5, graphics-w4, monitors-w10, panels-w9, project-w6, project-w7 (and the restored theme.rs, rtl.rs): direct `craft_ui::` paths; remove when its readers migrate
 craft-ui = { workspace = true }
@@ -92,6 +94,7 @@ tempfile = "3"
 serde_json = { workspace = true }
 toml = "1"
 
-# The updater downloads and installs through `getrandom`, which has no wasm support.
+# The updater downloads and installs through `getrandom`, which has no wasm support. The file panels the frame
+# pumps (`craft::dialogs`) are native only.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-craft = { workspace = true, features = ["update"] }
+craft = { workspace = true, features = ["update", "dialogs"] }
