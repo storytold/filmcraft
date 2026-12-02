@@ -251,8 +251,7 @@ fn panel_body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         if let Some(m) = markers.iter().find(|m| m.id.0 == key) {
             let nodes = super::marker_menu::owned_nodes(app, m, owner, "markers.menu");
             let mut open = true;
-            let shown = Menu::new(tl!("Marker menu"))
-                .opened_by(&response, Trigger::Manual)
+            let shown = Menu::context(tl!("Marker menu"), &response)
                 .anchor(Anchor::Point(at))
                 .open(Bind::bound(&mut open))
                 .show(ui, |ui, _| craft::menu::context::rows(ui, &nodes));

@@ -22,9 +22,12 @@ impl StackDialog for ShowHideTracksDialog {
     }
 
     fn show(&mut self, ui: &mut egui::Ui, _: &DialogStack) -> Option<DialogResult<Self::Result>> {
-        let shown = Dialog::new("Show/Hide Tracks")
+        let shown = Dialog::new(tl!("Show/Hide Tracks"))
             .automation_key("mixer.showHide")
-            .buttons([FooterButton::new("Show All", DialogRole::Other).key("all").stays_open(true), FooterButton::new("OK", DialogRole::Accept).key("ok")])
+            .buttons([
+                FooterButton::new(tl!("Show All"), DialogRole::Other).key("all").stays_open(true),
+                FooterButton::new(tl!("OK"), DialogRole::Accept).key("ok"),
+            ])
             .show(ui, |ui, _| {
                 for (id, label, name) in &self.rows {
                     let mut visible = !self.hidden.contains(id);
