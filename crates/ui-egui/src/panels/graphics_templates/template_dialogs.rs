@@ -194,7 +194,10 @@ fn build_export(ctx: &egui::Context, name: String, controls: Vec<ExportControl>)
             })
             .full_width(),
         );
-        ParamDialog::command("exportTemplate", tl!("Export As Motion Graphics Template").to_string(), params).values(Bind::bound(fields))
+        // The accept button names the dialog's verb, as production's.
+        ParamDialog::command("exportTemplate", tl!("Export As Motion Graphics Template").to_string(), params)
+            .ok_label(tl!("Export").into())
+            .values(Bind::bound(fields))
     })
 }
 
@@ -251,7 +254,9 @@ fn build_replace(ctx: &egui::Context, used: Vec<(String, String, usize)>) -> Hos
                 fields.set("to", family);
                 out.edit.response
             })
-            .opens_with(filmcraft_text::fonts::DEFAULT_FAMILY),
+            .opens_with(filmcraft_text::fonts::DEFAULT_FAMILY)
+            // 'Replace: [family] with: [family]' is one line, as production's.
+            .beside_previous(),
         );
         ParamDialog::command("replaceFonts", tl!("Replace Fonts in Projects").to_string(), params).values(Bind::bound(fields))
     })

@@ -229,10 +229,15 @@ pub(crate) fn open_settings(app: &mut FilmcraftApp, ctx: &egui::Context) -> Resu
                 Param::new("countdown", tl!("Countdown Sound Cues"), ParamKind::bool(prefs.countdown_sound_cues)),
                 Param::number("preroll", tl!("Pre-roll"), prefs.preroll_seconds, 0.1, 1).bounds(Some(0.0), Some(60.0)).unit(UnitKind::Seconds),
                 Param::number("postroll", tl!("Post-roll"), prefs.postroll_seconds, 0.1, 1).bounds(Some(0.0), Some(60.0)).unit(UnitKind::Seconds),
+                Param::read_only_text(
+                    "help",
+                    "",
+                    tl!("Playback starts the pre-roll before the playhead (or the In point); with In/Out marked, recording punches in and out there."),
+                )
+                .full_width(),
             ],
         )
         .values(Bind::bound(fields))
-        .footer_note(tl!("Playback starts the pre-roll before the playhead (or the In point); with In/Out marked, recording punches in and out there."))
         .extra_buttons(vec![("discard".to_owned(), FooterButton::new(tl!("Discard take"), DialogRole::Other).stays_open(true))])
     });
     command_forms::open(app, ctx, form, Box::new(owner))

@@ -446,7 +446,7 @@ fn param_slider(
         .show(ui, |ui, _| {
             let mut field = SliderField::new(label.to_string(), Bind::given(value).reset(default), soft_min..=soft_max)
                 .layout(SliderFieldLayout::Inline)
-                .typed_range(min..=max)
+                .numeric_range(min..=max)
                 .typed_decimals(decimals as usize)
                 // The value as text in the value colour with one decimal at the row's end, framed only while edited.
                 .field_look(FieldLook::Inline)

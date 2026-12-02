@@ -25,12 +25,13 @@ use craft::theme_store::SelectionChange;
 use craft::theme_store::ui::AppearancePage;
 use craft::ui::buttons::Button;
 use craft::ui::choice::Swatch;
-use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::Text;
 use craft::ui::layout_components::Grid;
 use craft::ui::patterns::form_dialogs::PathRow;
 use craft::ui::patterns::preferences::{
-    GroupSpec, PageSpec, PrefValue, PreferencesDraft, PreferencesLayout, PreferencesModel, PreferencesState, PreferencesWindow, RowKind, RowSpec, UnitChoice,
+    GroupSpec, PageArrangement, PageSpec, PrefValue, PreferencesDraft, PreferencesLayout, PreferencesModel, PreferencesState, PreferencesWindow, RowKind,
+    RowSpec, UnitChoice,
 };
 use craft::ui::patterns::presets::{
     NamedPresetEvent, NamedPresetRow, NamedPresetStyle, PickerField, PresetExport, PresetFileRequest, PresetFiles, PresetPicker, PresetRow, PresetSource,
@@ -367,7 +368,11 @@ impl<'a> SettingsModel<'a> {
         if !loose.is_empty() {
             groups.push(GroupSpec::new(None, loose));
         }
-        let mut page = PageSpec::new(c.id, t(c.title), Vec::new());
+        let arrangement = match c.columns {
+            settings::Columns::Stacked => PageArrangement::Stacked,
+            settings::Columns::Two => PageArrangement::Two,
+        };
+        let mut page = PageSpec::new(c.id, t(c.title), Vec::new()).arrangement(arrangement);
         page.groups = groups;
         page
     }
@@ -393,7 +398,6 @@ impl<'a> SettingsModel<'a> {
     }
 
     fn label_colors(&mut self, ui: &mut Ui) -> bool {
-        text_line(ui, tl!("Label Colors"));
         let mut changed = false;
         let prefs: settings::LabelPrefs = serde_json::from_value(get(&self.draft.values, "labels").clone()).unwrap_or_default();
         // Each label's name field, then its swatch.
@@ -460,6 +464,8 @@ impl<'a> SettingsModel<'a> {
             .built_in(|key: &String| settings::is_builtin_label_preset(key))
             .files(&files)
             .style(NamedPresetStyle::Icons)
+            // The group's title on the frame names the row, so the picker shows no label beside it.
+            .layout(FieldLayout::Inside)
             .automation_key("settings.labelPresets")
             .show(ui)
             .events;
