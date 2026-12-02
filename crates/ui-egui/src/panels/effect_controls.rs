@@ -217,6 +217,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
         label: None,
         enabled: it.enabled,
         source: None,
+        ..Default::default()
     }];
     let mut builds = Vec::new();
     for (clip, item, _) in clips {
