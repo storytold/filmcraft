@@ -230,9 +230,10 @@ pub(super) fn close_project(s: &mut Session, p: &Value) -> Result<Value> {
     s.history = Default::default();
     s.history.limit = 200;
     s.state = Session::default().state;
-    if s.path.take().is_some() {
-        s.previews.reset_temp();
-    }
+    // a fresh preview folder even for an unsaved project: the store drops the closed project's
+    // opened preview files and decoded audio with its old one, and the next frame server shares it
+    s.path = None;
+    s.previews.reset_temp();
     s.revision += 1;
     s.saved_revision = s.revision;
     s.events.push(crate::Event::ProjectChanged { revision: s.revision });
