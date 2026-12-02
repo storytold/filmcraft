@@ -379,6 +379,11 @@ fn gpu_free_edge_transition_keeps_the_clip_blend_mode() {
         worst_mode_diff = worst_mode_diff.max(mode_diff);
     }
     assert!(worst_mode_diff > 2, "Multiply looks like Normal: {worst_mode_diff}");
+    // the isolated result texture is held only while frames use it
+    assert!(c.transition_result.is_some(), "the Multiply result was drawn into its own texture");
+    let plain = FramePlan::Composite { width: w, height: h, steps: vec![PlanStep::Layers(vec![layer(lower.clone())])] };
+    c.composite_prepared(&plain, Some(&prepare(&plain)));
+    assert!(c.transition_result.is_none(), "a frame without such a transition releases the result texture");
 }
 
 #[test]
@@ -1165,6 +1170,52 @@ fn blur_dissolve_blur_40_matches_cpu() {
         // this band still catches a wrong radius, sigma, side mixup or lerp k.
         assert!(max <= 4.9e-4 * 2.0, "progress {progress}: composite differs by {max}");
     }
+}
+
+/// A Blur Dissolve frame allocates its two full-resolution scratch targets (one per side); the
+/// next plain composite releases them, so they do not stay resident between frames. The dissolve
+/// frame still matches the CPU reference.
+#[test]
+fn blur_dissolve_scratch_slots_are_released_after_a_plain_composite() {
+    let Some((dev, q)) = device() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let mut c = GpuCompositor::new(&dev, &q);
+    if c.fx.is_none() {
+        // no effect stage: neither side could be blurred on the GPU, so no scratch slots
+        // exist and the parity check is impossible
+        eprintln!("no GPU effect stage; skipping");
+        return;
+    }
+    let (w, h) = (192u32, 108u32);
+    let px_a = blur_dissolve_pattern(w, h, false);
+    let px_b = blur_dissolve_pattern(w, h, true);
+    // the full-strength Blur Dissolve at the midpoint: both sides are blurred (k is 0.5)
+    let plan = blur_dissolve_gpu_plan(w, h, &px_a, &px_b, 0.5);
+    let gpu_before = c.gpu_transitions;
+    c.composite(&plan);
+    assert_eq!(c.gpu_transitions, gpu_before + 1, "blur_dissolve stayed on the GPU");
+    // GPU vs CPU parity on the dissolve frame
+    let cpu = execute_cpu(&plan);
+    let (gw, gh, gpu) = c.read_accumulator().expect("readback");
+    assert_eq!((gw, gh), (w, h));
+    assert_eq!(gpu.len(), cpu.px.len());
+    let max = max_px_diff(&gpu, &cpu.px);
+    // The accumulator stores Rgba16Float (half-float), so its quantization floor is ~4.9e-4;
+    // this band still catches a wrong side blur, radius or lerp k.
+    assert!(max <= 4.9e-4 * 2.0, "blur dissolve differs by {max}");
+    // both sides are blurred at this progress: both scratch slots are resident
+    let resident = |c: &GpuCompositor| [c.transition_blurred[0].is_some(), c.transition_blurred[1].is_some()];
+    assert_eq!(resident(&c), [true, true], "the blur dissolve keeps the scratch slots resident");
+    // a plain composite frame reuses the compositor without the transition: the slots go away
+    let plain = FramePlan::Layers {
+        width: w as usize,
+        height: h as usize,
+        layers: vec![PlanLayer::new(Arc::new(VideoFrame::rgba_f32(w, h, px_a.clone())), Affine::IDENTITY, 1.0, Blend::Normal)],
+    };
+    c.composite(&plain);
+    assert_eq!(resident(&c), [false, false], "a plain composite keeps the scratch slots resident");
 }
 
 /// A Glow step handed to `composite` directly (not through `plan_frame`) is checked like the
