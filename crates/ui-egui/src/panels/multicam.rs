@@ -112,7 +112,9 @@ fn sync_params(kind: &str, name: &str, names: &[String], selected: usize) -> Vec
     rows.push(Param::framed(tl!("Synchronize Point")));
     rows.push(Param::new("method", tl!("Synchronize Point"), ParamKind::radio(options(&methods()), Some("audio".into()))).stacked_options());
     // Production's Ignore Hours and marker field stand right after their options' labels.
-    rows.push(Param::new("ignoreHours", tl!("Ignore Hours"), ParamKind::bool(false)).enabled_when("method", "timecode").under_option("timecode").beside_previous());
+    rows.push(
+        Param::new("ignoreHours", tl!("Ignore Hours"), ParamKind::bool(false)).enabled_when("method", "timecode").under_option("timecode").beside_previous(),
+    );
     rows.push(
         Param::new("marker", tl!("Clip Marker"), ParamKind::text(""))
             .enabled_when("method", "marker")
@@ -137,25 +139,29 @@ fn sync_params(kind: &str, name: &str, names: &[String], selected: usize) -> Vec
         _ => {
             // Production's second, untitled group holds the Audio and Camera Names choices.
             rows.push(Param::framed(""));
-            rows.push(Param::new(
-                "audio",
-                tl!("Audio"),
-                ParamKind::radio(
-                    options(&[("camera1", tl!("Camera 1")), ("all", tl!("All Cameras")), ("switch", tl!("Switch Audio"))]),
-                    Some("camera1".into()),
-                ),
-            )
-            // Production's options stand in one row, named by their caption.
-            .options_after_caption());
-            rows.push(Param::new(
-                "cameraNames",
-                tl!("Camera Names"),
-                ParamKind::radio(
-                    options(&[("clip", tl!("Clip Names")), ("track", tl!("Enumerate Cameras")), ("metadata", tl!("Camera Angle Metadata"))]),
-                    Some("clip".into()),
-                ),
-            )
-            .options_after_caption());
+            rows.push(
+                Param::new(
+                    "audio",
+                    tl!("Audio"),
+                    ParamKind::radio(
+                        options(&[("camera1", tl!("Camera 1")), ("all", tl!("All Cameras")), ("switch", tl!("Switch Audio"))]),
+                        Some("camera1".into()),
+                    ),
+                )
+                // Production's options stand in one row, named by their caption.
+                .options_after_caption(),
+            );
+            rows.push(
+                Param::new(
+                    "cameraNames",
+                    tl!("Camera Names"),
+                    ParamKind::radio(
+                        options(&[("clip", tl!("Clip Names")), ("track", tl!("Enumerate Cameras")), ("metadata", tl!("Camera Angle Metadata"))]),
+                        Some("clip".into()),
+                    ),
+                )
+                .options_after_caption(),
+            );
             rows.push(Param::section_end("namesEnd"));
             rows.push(Param::new("processedBin", tl!("Move source clips to Processed Clips bin"), ParamKind::bool(true)));
         }
