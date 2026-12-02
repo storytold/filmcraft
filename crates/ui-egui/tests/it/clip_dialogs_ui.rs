@@ -66,8 +66,16 @@ impl Driver {
     /// Answer the quit prompt, then deliver the close that the answer requested.
     fn confirm_quit(&mut self, answer: &str) {
         self.harness.get_by_role_and_label(Role::Button, answer).click();
-        self.frames(1);
-        assert!(self.sent(&egui::ViewportCommand::Close), "confirming Quit requests a window close");
+        // the close is requested once the answer is carried out (Save writes the project first)
+        let mut close = false;
+        for _ in 0..10 {
+            self.frames(1);
+            close = self.sent(&egui::ViewportCommand::Close);
+            if close {
+                break;
+            }
+        }
+        assert!(close, "confirming Quit requests a window close");
         assert!(self.app().quit_confirmed && !self.app().session.is_dirty());
         self.request_close();
         assert!(!self.sent(&egui::ViewportCommand::Minimized(false)), "a confirmed close must not raise the window to ask again");

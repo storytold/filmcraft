@@ -35,6 +35,20 @@ impl Driver {
         driver
     }
 
+    /// Keep script, source and bin visible together for the cross-panel editing gestures: the layout of the factory
+    /// Script workspace production retired (#5364), installed directly as production's tests do.
+    fn arrange_script_panels(&mut self) {
+        use craft::behavior::dock::{Node, SplitSize::Ratio};
+        use craft::behavior::flow::Axis;
+        use filmcraft_ui_egui::dock::{Layout, PanelKind::*};
+
+        let monitors = Node::split(Axis::Y, Ratio(0.58), Node::tabs(vec![Source, Program, Text], 0), Node::tabs(vec![Project, MediaBrowser], 0));
+        let upper = Node::split(Axis::X, Ratio(0.67), Node::tabs(vec![Script], 0), monitors);
+        let root = Node::split(Axis::Y, Ratio(0.76), upper, Node::tabs(vec![Timeline], 0));
+        self.harness.state_mut().ui.dock = Layout::new(Some(root), Vec::new());
+        self.frames(4);
+    }
+
     fn frames(&mut self, count: usize) {
         for _ in 0..count {
             crate::support::step(&mut self.harness, |_| {});
@@ -129,7 +143,7 @@ fn clipboard_text_creates_script_and_inserts_rows_without_using_timeline_paste()
 fn multiline_clipboard_paste_at_editor_caret_creates_one_row_per_break() {
     let mut driver = Driver::new();
     let item = driver.exec("script.importText", json!({"name":"Caret paste","text":"café tail\nLater"}))["item"].as_u64().unwrap();
-    driver.ok("ui.menu.invoke", json!({"id":"window.workspace.script"}));
+    driver.arrange_script_panels();
     driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":item}}));
     let before = driver.exec("script.inspect", json!({"item":item}))["document"].clone();
     let first = before["lines"][0]["id"].as_u64().unwrap();
@@ -152,7 +166,7 @@ fn multiline_clipboard_paste_at_editor_caret_creates_one_row_per_break() {
 fn paste_undo_keeps_preceding_typing_and_native_menu_paste_uses_editor_selection() {
     let mut driver = Driver::new();
     let item = driver.exec("script.importText", json!({"name":"Typing","text":"Before\nAfter"}))["item"].as_u64().unwrap();
-    driver.ok("ui.menu.invoke", json!({"id":"window.workspace.script"}));
+    driver.arrange_script_panels();
     driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":item}}));
     let mut expected = driver.exec("script.inspect", json!({"item":item}))["document"].clone();
     let row = expected["lines"][0]["id"].as_u64().unwrap();
@@ -180,7 +194,7 @@ fn clicking_away_closes_a_row_editor_even_before_it_receives_keyboard_focus() {
     for target in [json!({"id":"script.emptyCanvas","fy":0.98}), json!({"id":"project.search"})] {
         let mut driver = Driver::new();
         let item = driver.exec("script.importText", json!({"name":"Click away","text":"First\nLast"}))["item"].as_u64().unwrap();
-        driver.ok("ui.menu.invoke", json!({"id":"window.workspace.script"}));
+        driver.arrange_script_panels();
         driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":item}}));
         let doc = driver.exec("script.inspect", json!({"item":item}))["document"].clone();
         let first = doc["lines"][0]["id"].as_u64().unwrap();
@@ -203,7 +217,7 @@ fn clicking_away_finishes_script_text_and_later_typing_does_not_edit_it() {
     for target in [json!({"id":"script.emptyCanvas","fy":0.98}), json!({"id":"project.search"})] {
         let mut driver = Driver::new();
         let item = driver.exec("script.importText", json!({"name":"Click away","text":"First\nLast"}))["item"].as_u64().unwrap();
-        driver.ok("ui.menu.invoke", json!({"id":"window.workspace.script"}));
+        driver.arrange_script_panels();
         driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":item}}));
         let doc = driver.exec("script.inspect", json!({"item":item}))["document"].clone();
         let first = doc["lines"][0]["id"].as_u64().unwrap();
@@ -230,7 +244,7 @@ fn toolbar_switch_discards_document_local_state_without_applying_old_edits() {
     let first = driver.exec("script.importText", json!({"name":"First","text":"First line"}))["item"].as_u64().unwrap();
     let second = driver.exec("script.importText", json!({"name":"Second","text":"Second line"}))["item"].as_u64().unwrap();
     let original = driver.exec("script.inspect", json!({"item":second}))["document"].clone();
-    driver.ok("ui.menu.invoke", json!({"id":"window.workspace.script"}));
+    driver.arrange_script_panels();
     driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":first}}));
     driver.ok("ui.click", json!({"id":"script.document"}));
     {
@@ -279,7 +293,7 @@ fn wrapped_line_and_candle_share_height_and_find_chooses_a_take() {
     let added = driver.exec("script.addTake", json!({"item": script, "source": source, "startLine": first, "endLine": second}));
     let take = added["take"].as_u64().expect("take");
     let mark = driver.exec("script.addMark", json!({"item": script, "take": take, "line": second, "sourceTime": 0}))["mark"].as_u64().expect("mark");
-    driver.ok("ui.menu.invoke", json!({"id": "window.workspace.script"}));
+    driver.arrange_script_panels();
     driver.ok("ui.menu.invoke", json!({"id": "script.openPanel", "params": {"item": script}}));
     driver.frames(4);
     driver.ok("ui.click", json!({"id":format!("script.mark.{mark}")}));
@@ -320,7 +334,7 @@ fn candle_range_color_offscreen_and_selected_mark_retime() {
     let doc = driver.exec("script.inspect", json!({"item":script}));
     let lines: Vec<_> = doc["document"]["lines"].as_array().unwrap().iter().map(|line| line["id"].as_u64().unwrap()).collect();
     let take = driver.exec("script.addTake", json!({"item":script,"source":source,"startLine":lines[0],"endLine":lines[2]}))["take"].as_u64().unwrap();
-    driver.ok("ui.menu.invoke", json!({"id":"window.workspace.script"}));
+    driver.arrange_script_panels();
     driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":script}}));
     driver.frames(4);
     driver.ok("ui.click", json!({"id":format!("script.take.{take}.line.{}", lines[0]),"fy":0.1}));
@@ -366,7 +380,7 @@ fn alt_lasso_copies_rows_and_setup_to_another_script() {
         .collect();
     let added = driver.exec("script.addTake", json!({"item":original,"source":source,"startLine":rows[0],"endLine":rows[2]}));
     let slate = added["slate"].as_u64().unwrap();
-    driver.ok("ui.menu.invoke", json!({"id":"window.workspace.script"}));
+    driver.arrange_script_panels();
     driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":original}}));
     driver.frames(4);
     let thumb = driver.rect(&format!("script.slate.{slate}.thumbnail"));
@@ -404,7 +418,7 @@ fn command_dragging_thumbnail_moves_all_candles_and_keeps_mark_time() {
     let first_take = added["take"].as_u64().unwrap();
     driver.exec("script.addTake", json!({"item":script,"slate":slate,"source":source,"startLine":rows[3],"endLine":rows[4]}));
     driver.exec("script.addMark", json!({"item":script,"take":first_take,"line":rows[3],"sourceTime":12345}));
-    driver.ok("ui.menu.invoke", json!({"id":"window.workspace.script"}));
+    driver.arrange_script_panels();
     driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":script}}));
     let thumb = driver.rect(&format!("script.slate.{slate}.thumbnail"));
     let row = driver.rect(&format!("script.line.{}", rows[3]));
@@ -442,7 +456,7 @@ fn candle_context_menu_reorders_takes_under_one_thumbnail() {
         driver.exec("script.addTake", json!({"item":script,"slate":slate,"source":source,"startLine":first,"endLine":last}))["take"].as_u64().unwrap();
     let third_take =
         driver.exec("script.addTake", json!({"item":script,"slate":slate,"source":source,"startLine":first,"endLine":last}))["take"].as_u64().unwrap();
-    driver.ok("ui.menu.invoke", json!({"id":"window.workspace.script"}));
+    driver.arrange_script_panels();
     driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":script}}));
     driver.ok("ui.click", json!({"id":format!("script.take.{second_take}.line.{middle}"),"button":"right"}));
     driver.ok("ui.click", json!({"id":format!("script.take.{second_take}.moveLeft")}));
@@ -474,7 +488,7 @@ fn backspace_deletes_the_selected_mark_candle_or_setup_and_undo_restores_it() {
     driver.exec("script.addTake", json!({"item":script,"slate":slate,"source":source,"startLine":rows[0],"endLine":rows[2]}));
     let mark = driver.exec("script.addMark", json!({"item":script,"take":take,"line":rows[1],"sourceTime":0}))["mark"].as_u64().unwrap();
     let original = driver.exec("script.inspect", json!({"item":script}));
-    driver.ok("ui.menu.invoke", json!({"id":"window.workspace.script"}));
+    driver.arrange_script_panels();
     driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":script}}));
     driver.ok("ui.click", json!({"id":format!("script.mark.{mark}")}));
     driver.ok("ui.key", json!({"key":"Backspace"}));
@@ -519,7 +533,7 @@ fn selected_thumbnail_shuttles_independently_for_each_candle() {
     let first_take = added["take"].as_u64().unwrap();
     let second_take =
         driver.exec("script.addTake", json!({"item":script,"slate":slate,"source":source,"startLine":first,"endLine":first}))["take"].as_u64().unwrap();
-    driver.ok("ui.menu.invoke", json!({"id":"window.workspace.script"}));
+    driver.arrange_script_panels();
     driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":script}}));
     driver.ok("ui.click", json!({"id":format!("script.slate.{slate}.thumbnail")}));
     driver.ok("ui.key", json!({"key":"ArrowRight","shift":true}));
@@ -553,7 +567,7 @@ fn thumbnail_double_click_opens_displayed_candle_in_source_for_playback() {
     let first_take = added["take"].as_u64().unwrap();
     let second_take =
         driver.exec("script.addTake", json!({"item":script,"slate":slate,"source":sources[1],"startLine":first,"endLine":last}))["take"].as_u64().unwrap();
-    driver.ok("ui.menu.invoke", json!({"id":"window.workspace.script"}));
+    driver.arrange_script_panels();
     driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":script}}));
     let thumbnail = format!("script.slate.{slate}.thumbnail");
     let before = (driver.harness.state().session.state.source_item, driver.harness.state().session.state.source_playhead);
@@ -611,7 +625,7 @@ fn script_mark_and_offscreen_shortcuts_work_from_a_selected_candle() {
         .map(|line| line["id"].as_u64().unwrap())
         .collect();
     let take = driver.exec("script.addTake", json!({"item":script,"source":source,"startLine":rows[0],"endLine":rows[2]}))["take"].as_u64().unwrap();
-    driver.ok("ui.menu.invoke", json!({"id":"window.workspace.script"}));
+    driver.arrange_script_panels();
     driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":script}}));
     driver.ok("ui.click", json!({"id":format!("script.take.{take}.line.{}", rows[1])}));
     driver.harness.state_mut().session.state.source_item = None;
@@ -637,7 +651,7 @@ fn narrow_script_panel_keeps_take_controls_accessible() {
     let first = doc["document"]["lines"][0]["id"].as_u64().expect("first line");
     let third = doc["document"]["lines"][2]["id"].as_u64().expect("third line");
     let take = driver.exec("script.addTake", json!({"item": script, "source": source, "startLine": first, "endLine": third}))["take"].as_u64().expect("take");
-    driver.ok("ui.menu.invoke", json!({"id": "window.workspace.script"}));
+    driver.arrange_script_panels();
     driver.ok("ui.menu.invoke", json!({"id": "script.openPanel", "params": {"item": script}}));
     driver.harness.state_mut().ui.script.selected_lines = Some((first, first));
     driver.harness.state_mut().ui.script.selected_take = Some(take);
@@ -661,7 +675,7 @@ fn scene_and_page_combos_keep_repeated_labels_in_script_order() {
     for (line, scene, page) in [(lines[0], "7", "3"), (lines[1], "8", "4"), (lines[2], "7", "3")] {
         driver.exec("script.setLabel", json!({"item":script,"line":line,"scene":scene,"page":page}));
     }
-    driver.ok("ui.menu.invoke", json!({"id":"window.workspace.script"}));
+    driver.arrange_script_panels();
     driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":script}}));
     for key in ["scene", "page"] {
         driver.ok("ui.click", json!({"id":format!("script.{key}.combo")}));
@@ -687,7 +701,7 @@ fn clicking_script_text_and_empty_canvas_clears_active_candle_and_thumbnail() {
     let take = added["take"].as_u64().unwrap();
     let slate = added["slate"].as_u64().unwrap();
     let mark = driver.exec("script.addMark", json!({"item":script,"take":take,"line":lines[2],"sourceTime":0}))["mark"].as_u64().unwrap();
-    driver.ok("ui.menu.invoke", json!({"id":"window.workspace.script"}));
+    driver.arrange_script_panels();
     driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":script}}));
     for target in [format!("script.take.{take}.line.{}", lines[1]), format!("script.slate.{slate}.thumbnail"), format!("script.mark.{mark}")] {
         driver.ok("ui.click", json!({"id":target}));
@@ -720,7 +734,7 @@ fn rows_select_and_extend_past_both_margins_and_a_drop_uses_that_full_range() {
     let lines: Vec<_> = original["document"]["lines"].as_array().unwrap().iter().map(|line| line["id"].as_u64().unwrap()).collect();
     let added = driver.exec("script.addTake", json!({"item":script,"source":source,"startLine":lines[0],"endLine":lines[3]}));
     let take = added["take"].as_u64().unwrap();
-    driver.ok("ui.menu.invoke", json!({"id":"window.workspace.script"}));
+    driver.arrange_script_panels();
     driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":script}}));
     if let Some(bin) = driver.harness.state_mut().session.project.root.parent_of(filmcraft_project::ItemId(source)) {
         driver.ok("ui.menu.invoke", json!({"id":"projectPanel.openBin","params":{"bin":bin.0,"how":"inPlace"}}));
@@ -762,7 +776,7 @@ fn dropped_setup_uses_pointer_x_and_stays_separate_when_thumbnails_overlap() {
     let existing = driver.exec("script.addTake", json!({"item":script,"source":source,"startLine":lines[5],"endLine":lines[7]}));
     driver.exec("script.moveThumbnail", json!({"item":script,"slate":existing["slate"],"line":lines[5],"x":0.5}));
     let before = driver.exec("script.inspect", json!({"item":script}))["document"].clone();
-    driver.ok("ui.menu.invoke", json!({"id":"window.workspace.script"}));
+    driver.arrange_script_panels();
     driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":script}}));
     if let Some(bin) = driver.harness.state().session.project.root.parent_of(filmcraft_project::ItemId(source)) {
         driver.ok("ui.menu.invoke", json!({"id":"projectPanel.openBin","params":{"bin":bin.0,"how":"inPlace"}}));
@@ -801,7 +815,7 @@ fn script_scrollbar_spans_the_canvas_and_scrolled_drops_keep_the_pointer_x() {
     for _ in 0..10 {
         driver.exec("script.addTake", json!({"item":script,"source":source,"startLine":lines[5],"endLine":lines[6]}));
     }
-    driver.ok("ui.menu.invoke", json!({"id":"window.workspace.script"}));
+    driver.arrange_script_panels();
     driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":script}}));
     if let Some(bin) = driver.harness.state().session.project.root.parent_of(filmcraft_project::ItemId(source)) {
         driver.ok("ui.menu.invoke", json!({"id":"projectPanel.openBin","params":{"bin":bin.0,"how":"inPlace"}}));
@@ -846,7 +860,7 @@ fn repeated_source_uses_one_setup_thumbnail_and_multiple_candles() {
     let original = driver.exec("script.addTake", json!({"item": script, "source": source, "startLine": first, "endLine": last}));
     let slate = original["slate"].as_u64().expect("slate");
     let duplicate = driver.exec("script.addTake", json!({"item": script, "slate": slate, "source": source, "startLine": first, "endLine": last}));
-    driver.ok("ui.menu.invoke", json!({"id": "window.workspace.script"}));
+    driver.arrange_script_panels();
     driver.ok("ui.menu.invoke", json!({"id": "script.openPanel", "params": {"item": script}}));
     driver.ok("ui.click", json!({"id": "script.scene.combo"}));
     let _ = driver.rect(&format!("script.scene.option.{second}"));
@@ -919,7 +933,7 @@ fn dropping_repeated_source_on_script_row_creates_a_new_setup() {
     let second = lines[1]["id"].as_u64().expect("second");
     let original = driver.exec("script.addTake", json!({"item":script,"source":source,"startLine":first,"endLine":first}));
     let slate = original["slate"].as_u64().expect("slate");
-    driver.ok("ui.menu.invoke", json!({"id":"window.workspace.script"}));
+    driver.arrange_script_panels();
     driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":script}}));
     driver.harness.state_mut().ui.script.selected_slate = Some(slate);
     if let Some(bin) = driver.harness.state_mut().session.project.root.parent_of(filmcraft_project::ItemId(source)) {
@@ -950,7 +964,7 @@ fn dropping_project_clips_beside_script_text_creates_setups_at_the_hovered_lines
         let original = driver.exec("script.inspect", json!({"item":script}));
         let first = original["document"]["lines"][0]["id"].as_u64().unwrap();
         let second = original["document"]["lines"][1]["id"].as_u64().unwrap();
-        driver.ok("ui.menu.invoke", json!({"id":"window.workspace.script"}));
+        driver.arrange_script_panels();
         driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":script}}));
         if let Some(bin) = driver.harness.state_mut().session.project.root.parent_of(filmcraft_project::ItemId(source)) {
             driver.ok("ui.menu.invoke", json!({"id":"projectPanel.openBin","params":{"bin":bin.0,"how":"inPlace"}}));
@@ -986,7 +1000,7 @@ fn script_drop_preview_spans_the_canvas_without_editing_and_escape_cancels() {
     let script = driver.exec("script.importText", json!({"name":"Drop preview", "text":"First\nSecond\nThird"}))["item"].as_u64().unwrap();
     let original = driver.exec("script.inspect", json!({"item":script}));
     let last = original["document"]["lines"][2]["id"].as_u64().unwrap();
-    driver.ok("ui.menu.invoke", json!({"id":"window.workspace.script"}));
+    driver.arrange_script_panels();
     driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":script}}));
     if let Some(bin) = driver.harness.state_mut().session.project.root.parent_of(filmcraft_project::ItemId(source)) {
         driver.ok("ui.menu.invoke", json!({"id":"projectPanel.openBin","params":{"bin":bin.0,"how":"inPlace"}}));
@@ -1038,7 +1052,7 @@ fn selected_rows_anchor_project_drops_over_other_rows_and_floating_objects() {
     let slate = existing["slate"].as_u64().unwrap();
     driver.exec("script.addMark", json!({"item":script,"take":take,"line":lines[3],"sourceTime":0}));
     let baseline = driver.exec("script.inspect", json!({"item":script}))["document"].clone();
-    driver.ok("ui.menu.invoke", json!({"id":"window.workspace.script"}));
+    driver.arrange_script_panels();
     driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":script}}));
     if let Some(bin) = driver.harness.state_mut().session.project.root.parent_of(filmcraft_project::ItemId(source)) {
         driver.ok("ui.menu.invoke", json!({"id":"projectPanel.openBin","params":{"bin":bin.0,"how":"inPlace"}}));
@@ -1099,7 +1113,7 @@ fn deleted_source_candle(driver: &mut Driver) -> (u64, u64, u64, u64, Vec<u64>) 
     driver.exec("script.addMark", json!({"item":script,"take":second,"line":lines[7],"sourceTime":0}));
     driver.exec("project.delete", json!({"items":[original]}));
     assert!(driver.exec("script.inspect", json!({"item":script}))["document"]["slates"][0]["takes"][0]["source"].is_null());
-    driver.ok("ui.menu.invoke", json!({"id":"window.workspace.script"}));
+    driver.arrange_script_panels();
     driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":script}}));
     let root = driver.harness.state().session.project.root.id.0;
     driver.ok("ui.menu.invoke", json!({"id":"projectPanel.openBin","params":{"bin":root,"how":"inPlace"}}));
@@ -1226,7 +1240,7 @@ fn explicit_script_drop_targets_take_precedence_over_the_full_canvas() {
     let last = original["document"]["lines"][2]["id"].as_u64().unwrap();
     let added = driver.exec("script.addTake", json!({"item":script,"source":source,"startLine":first,"endLine":last}));
     let (slate, take) = (added["slate"].as_u64().unwrap(), added["take"].as_u64().unwrap());
-    driver.ok("ui.menu.invoke", json!({"id":"window.workspace.script"}));
+    driver.arrange_script_panels();
     driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":script}}));
     if let Some(bin) = driver.harness.state_mut().session.project.root.parent_of(filmcraft_project::ItemId(replacement)) {
         driver.ok("ui.menu.invoke", json!({"id":"projectPanel.openBin","params":{"bin":bin.0,"how":"inPlace"}}));
@@ -1260,7 +1274,7 @@ fn candle_double_click_cues_source_start_or_interpolated_mark_time() {
     let middle = lines[1]["id"].as_u64().expect("middle");
     let last = lines[2]["id"].as_u64().expect("last");
     let take = driver.exec("script.addTake", json!({"item":script,"source":source,"startLine":first,"endLine":last}))["take"].as_u64().expect("take");
-    driver.ok("ui.menu.invoke", json!({"id":"window.workspace.script"}));
+    driver.arrange_script_panels();
     driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":script}}));
     let before_click = (driver.harness.state_mut().session.state.source_item, driver.harness.state_mut().session.state.source_playhead);
     driver.ok("ui.click", json!({"id":format!("script.take.{take}.line.{middle}")}));
@@ -1285,7 +1299,8 @@ fn candle_double_click_cues_source_start_or_interpolated_mark_time() {
     let expected = filmcraft_engine::clip_ops::source_view(&driver.harness.state_mut().session, filmcraft_project::ItemId(source))
         .expect("source view")
         .rate
-        .snap(FrameRate::FPS_24.tick_of(48));
+        // a cue lands the Source monitor's lead-in before the interpolated mark (#5364)
+        .snap(FrameRate::FPS_24.tick_of(48) - filmcraft_time::Tick::from_seconds_f64(0.5));
     assert_eq!(driver.harness.state_mut().session.state.source_playhead, expected);
     assert_eq!(driver.harness.state().ui.focused, filmcraft_ui_egui::dock::PanelKind::Source);
     let unchanged = driver.exec("script.inspect", json!({"item":script}))["document"].clone();
@@ -1329,7 +1344,7 @@ fn thumbnail_drop_without_selected_rows_adds_one_candle_to_that_setup() {
     let added = driver.exec("script.addTake", json!({"item":script,"source":source,"startLine":first,"endLine":last}));
     let slate = added["slate"].as_u64().unwrap();
     let baseline = driver.exec("script.inspect", json!({"item":script}))["document"].clone();
-    driver.ok("ui.menu.invoke", json!({"id":"window.workspace.script"}));
+    driver.arrange_script_panels();
     driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":script}}));
     if let Some(bin) = driver.harness.state().session.project.root.parent_of(filmcraft_project::ItemId(source)) {
         driver.ok("ui.menu.invoke", json!({"id":"projectPanel.openBin","params":{"bin":bin.0,"how":"inPlace"}}));
@@ -1360,7 +1375,7 @@ fn command_dragging_a_mark_changes_its_line_without_changing_source_time() {
     let ids: Vec<u64> = lines.iter().map(|line| line["id"].as_u64().expect("line id")).collect();
     let take = driver.exec("script.addTake", json!({"item":script,"source":source,"startLine":ids[0],"endLine":ids[3]}))["take"].as_u64().expect("take");
     let mark = driver.exec("script.addMark", json!({"item":script,"take":take,"line":ids[1],"sourceTime":0}))["mark"].as_u64().expect("mark");
-    driver.ok("ui.menu.invoke", json!({"id":"window.workspace.script"}));
+    driver.arrange_script_panels();
     driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":script}}));
     driver.frames(4);
     driver.ok("ui.drag", json!({"from":{"id":format!("script.mark.{mark}")},"to":{"id":format!("script.line.{}", ids[2]),"fx":0.5,"fy":0.5},"steps":12,"modifiers":{"command":true}}));
@@ -1384,7 +1399,7 @@ fn dragging_both_candle_endpoints_hides_marks_until_expanded() {
     let take = driver.exec("script.addTake", json!({"item":script,"source":source,"startLine":lines[0],"endLine":lines[4]}))["take"].as_u64().unwrap();
     let first = driver.exec("script.addMark", json!({"item":script,"take":take,"line":lines[0],"sourceTime":0}))["mark"].as_u64().unwrap();
     let last = driver.exec("script.addMark", json!({"item":script,"take":take,"line":lines[4],"sourceTime":TICKS_PER_SECOND}))["mark"].as_u64().unwrap();
-    driver.ok("ui.menu.invoke", json!({"id":"window.workspace.script"}));
+    driver.arrange_script_panels();
     driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":script}}));
     driver.frames(4);
     driver.rect(&format!("script.mark.{first}"));
@@ -1415,7 +1430,7 @@ fn enter_in_script_text_splits_the_numbered_row_at_the_caret() {
     let script = driver.exec("script.importText", json!({"name": "Split", "text": "Door locked\nNext line"}))["item"].as_u64().expect("script");
     let doc = driver.exec("script.inspect", json!({"item": script}));
     let first = doc["document"]["lines"][0]["id"].as_u64().expect("first line");
-    driver.ok("ui.menu.invoke", json!({"id": "window.workspace.script"}));
+    driver.arrange_script_panels();
     driver.ok("ui.menu.invoke", json!({"id": "script.openPanel", "params": {"item": script}}));
     driver.harness.state_mut().ui.script.edit_line = Some(first);
     driver.harness.state_mut().ui.script.edit_text = "Door locked".into();
@@ -1446,7 +1461,7 @@ fn backspace_at_row_start_joins_text_and_drops_only_that_rows_marks() {
     let take = driver.exec("script.addTake", json!({"item":script,"source":source,"startLine":first,"endLine":third}))["take"].as_u64().expect("take");
     let kept = driver.exec("script.addMark", json!({"item":script,"take":take,"line":first,"sourceTime":0}))["mark"].as_u64().expect("mark");
     driver.exec("script.addMark", json!({"item":script,"take":take,"line":second,"sourceTime":100}));
-    driver.ok("ui.menu.invoke", json!({"id":"window.workspace.script"}));
+    driver.arrange_script_panels();
     driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":script}}));
     driver.harness.state_mut().ui.script.edit_line = Some(second);
     driver.harness.state_mut().ui.script.edit_text = " second".into();
@@ -1476,7 +1491,7 @@ fn search_steps_through_repeated_terms_and_wraps() {
         driver.exec("script.importText", json!({"name":"Repeated","text":"Morning\nEvening\nMorning again\nMorning"}))["item"].as_u64().expect("script");
     let doc = driver.exec("script.inspect", json!({"item":script}));
     let matches: Vec<u64> = [0, 2, 3].map(|index| doc["document"]["lines"][index]["id"].as_u64().expect("line")).to_vec();
-    driver.ok("ui.menu.invoke", json!({"id":"window.workspace.script"}));
+    driver.arrange_script_panels();
     driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":script}}));
     driver.ok("ui.click", json!({"id":"script.search"}));
     driver.ok("ui.type", json!({"text":"morning"}));
@@ -1497,7 +1512,7 @@ fn script_toolbar_wraps_controls_and_keeps_search_above_the_document() {
     let item = driver.exec("script.importText", json!({"name":"Toolbar wrap","text":"First\nLast"}))["item"].as_u64().unwrap();
     let first = driver.exec("script.inspect", json!({"item":item}))["document"]["lines"][0]["id"].as_u64().unwrap();
     let take = driver.exec("script.addTake", json!({"item":item,"source":source,"startLine":first,"endLine":first}))["take"].as_u64().unwrap();
-    driver.ok("ui.menu.invoke", json!({"id":"window.workspace.script"}));
+    driver.arrange_script_panels();
     driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":item}}));
     driver.harness.state_mut().ui.script.selected_take = Some(take);
     driver.harness.state_mut().ui.script.selected_lines = Some((first, first));
@@ -1549,7 +1564,7 @@ fn opening_script_panel_preserves_workspace_and_empty_state_has_actions() {
     let _ = driver.rect("script.settings.thumbnailSize");
     driver.ok("ui.click", json!({"id":"script.settings.rowColors"}));
     assert_eq!(driver.harness.state_mut().ui.script.show_row_colors, Some(false));
-    driver.ok("ui.menu.invoke", json!({"id": "window.workspace.script"}));
+    driver.arrange_script_panels();
     driver.ok("ui.key", json!({"key":"Escape"}));
     driver.snapshot("getting-started");
     driver.ok("ui.click", json!({"id":"script.help"}));
@@ -1559,7 +1574,8 @@ fn opening_script_panel_preserves_workspace_and_empty_state_has_actions() {
     driver.ok("ui.click", json!({"id":"script.new"}));
     let item = driver.harness.state_mut().ui.script.item.expect("new script item");
     let created = driver.exec("script.inspect", json!({"item":item}));
-    assert_eq!(created["document"]["lines"].as_array().unwrap().len(), 1);
+    // a new script opens with its editable setup rows above the first line (#5364)
+    assert_eq!(created["document"]["lines"].as_array().unwrap().len(), filmcraft_project::ScriptDocument::LEADING_SETUP_ROWS + 1);
     assert!(driver.ok("ui.elements", json!({"prefix":"script.line.add"})).as_array().unwrap().is_empty());
     driver.snapshot("empty-dark");
     assert!(driver.ok("ui.elements", json!({"prefix":"script.getStarted"})).as_array().unwrap().is_empty());
@@ -1586,7 +1602,7 @@ fn thumbnail_size_slider_resizes_the_picture_and_its_layout() {
     let first = lines[5]["id"].as_u64().unwrap();
     let last = lines[6]["id"].as_u64().unwrap();
     let slate = driver.exec("script.addTake", json!({"item":script,"source":source,"startLine":first,"endLine":last}))["slate"].as_u64().unwrap();
-    driver.ok("ui.menu.invoke", json!({"id":"window.workspace.script"}));
+    driver.arrange_script_panels();
     driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":script}}));
     let id = format!("script.slate.{slate}.thumbnail");
     let before = driver.rect(&id);
