@@ -95,7 +95,6 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     super::shortcuts::poll(app, ctx);
     super::clip_mismatch::poll(app, ctx);
     super::recovery::poll(app, ctx);
-    super::mixer::show_hide::poll(app, ctx);
     super::audio_fx_editor::poll(app, ctx);
     super::voiceover::poll(app, ctx);
     super::project_dialogs::pump(app, ctx);

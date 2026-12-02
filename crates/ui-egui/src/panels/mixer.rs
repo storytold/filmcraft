@@ -16,7 +16,7 @@
 //! listening square (`mixer.A1.pan51`, drag; double-click: front centre) with Center % and LFE
 //! controls (`mixer.A1.pan51.center`, `mixer.A1.pan51.lfe`). Meters show one bar per channel
 //! (six for 5.1 strips). The gutter's menu (`mixer.menu`, under the effects disclosure) offers
-//! `mixer.showHideTracks` and `mixer.meterInputOnly`; the dialog has a `mixer.showHide.<A1|S1>`
+//! `mixer.showHideTracks` and `mixer.meterInputOnly`; the popover hanging from it has a `mixer.showHide.<A1|S1>`
 //! control per strip.
 
 use filmcraft_engine::mixer::strip_label;
@@ -210,6 +210,7 @@ pub(crate) fn track_mixer(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                         MenuItem::command("mixer.showHideTracks").automation_key("mixer.menu.showHide").show(ui);
                         MenuItem::command("mixer.meterInputOnly").automation_key("mixer.menu.meterInputOnly").show(ui);
                     });
+                    show_hide::popover(state.0, ui, &opener);
                 });
                 Stack::new().fill().scroll(Scroll::both()).show(ui, |ui, _| {
                     StripRow::new("Track Mixer").show(ui, &ids, |ui, index| {
