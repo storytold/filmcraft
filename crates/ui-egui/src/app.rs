@@ -31,6 +31,7 @@ impl FilmcraftApp {
             session.prefs_path.as_ref().and_then(|p| p.parent()).map(|d| dock::WorkspacePrefs::load(&d.join(dock::WORKSPACES_FILE))).unwrap_or_default();
         let language = i18n::Language::parse(&session.prefs.general.interface_language).unwrap_or_default();
         let ime_document_epoch = session.document_epoch;
+        let drag_history_epoch = session.history_epoch;
         let ime_active_sequence = session.state.active_sequence;
         Self {
             session,
@@ -62,6 +63,7 @@ impl FilmcraftApp {
             ime_composer_target: None,
             ime_drawn_editor: None,
             ime_document_epoch,
+            drag_history_epoch,
             ime_active_sequence,
             ime_viewports: Vec::new(),
             textures: HashMap::new(),
@@ -402,6 +404,9 @@ impl FilmcraftApp {
             self.latch_escape_cancel(&ctx);
             self.handle_shortcuts(&ctx);
             self.sync_native_menu(&ctx);
+            // Shortcuts can replace the document in this pass. Retire its gestures before any
+            // panel/drop target can resolve captured IDs against the replacement.
+            self.sync_ime_target_context(&ctx);
             self.scrub_audio(&ctx);
         } else {
             // Pass 1+ redraws the same frame; drop the discarded pass's registrations so lookups

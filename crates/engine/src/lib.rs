@@ -301,9 +301,14 @@ impl Services for FsServices {
     }
 }
 
-/// A point in the undo history (its top step), from [`Session::undo_mark`].
+/// A point in an opened document's undo history within the originating [`Session`].
+/// The epoch fences replacements within that Session, including empty boundaries. Callers keep
+/// the mark with its originating Session; the epoch is not a cross-Session identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct UndoMark(Option<usize>);
+pub struct UndoMark {
+    document_epoch: u64,
+    top: Option<usize>,
+}
 
 /// Undo history of whole-project snapshots. Each step is its label, the project before (undo) or
 /// after (redo) it, and the id of the command that made it (None for an edit made outside
@@ -533,6 +538,8 @@ pub struct Session {
     /// open/import/recovery/template). Frontends use it to discard UI state (text edits, IME
     /// owners) that belongs to the replaced document even if item ids are reused.
     pub document_epoch: u64,
+    /// Changes when the project returns to a historical snapshot that may reuse item IDs.
+    pub history_epoch: u64,
     pub saved_revision: u64,
     pub path: Option<String>,
     pub state: EditorState,
@@ -656,6 +663,7 @@ impl Session {
             history: History { limit: 200, ..Default::default() },
             revision: 1,
             document_epoch: 0,
+            history_epoch: 0,
             saved_revision: 1,
             path: None,
             state: EditorState {
@@ -1129,14 +1137,20 @@ impl Session {
 
     /// Where the undo history stands now, for [`Session::revert_to`].
     pub fn undo_mark(&self) -> UndoMark {
-        UndoMark(self.history.undo.last().map(|u| Arc::as_ptr(&u.1) as usize))
+        UndoMark { document_epoch: self.document_epoch, top: self.history.undo.last().map(|u| Arc::as_ptr(&u.1) as usize) }
     }
 
     /// Take back every edit made since `mark` (a gesture cancelled with Escape, #580), merged or
     /// not: the project returns to how it was at `mark`, and neither undo nor redo keeps them.
-    /// Nothing happens when `mark` has left the history. Returns how many steps were taken back.
+    /// Within this Session, a mark from an earlier document or one that left the history is ignored.
+    /// Returns how many steps were taken back.
     pub fn revert_to(&mut self, mark: UndoMark) -> usize {
-        if let UndoMark(Some(p)) = mark
+        // A stale empty mark would otherwise match the new document's empty history and
+        // remove all its edits. Reject ownership before examining any history pointers.
+        if mark.document_epoch != self.document_epoch {
+            return 0;
+        }
+        if let Some(p) = mark.top
             && !self.history.undo.iter().any(|u| Arc::as_ptr(&u.1) as usize == p)
         {
             return 0;
@@ -1149,6 +1163,7 @@ impl Session {
             n += 1;
         }
         if let Some(prev) = earliest {
+            self.history_epoch = self.history_epoch.wrapping_add(1);
             self.project = prev;
             self.history.merge_key = None;
             self.fix_state();
@@ -1198,6 +1213,7 @@ impl Session {
 
     pub fn undo(&mut self) -> Option<String> {
         let (label, prev, origin) = self.history.undo.pop()?;
+        self.history_epoch = self.history_epoch.wrapping_add(1);
         self.history.merge_key = None;
         let cur = std::mem::replace(&mut self.project, prev);
         self.history.redo.push((label.clone(), cur, origin));
@@ -1208,6 +1224,7 @@ impl Session {
 
     pub fn redo(&mut self) -> Option<String> {
         let (label, next, origin) = self.history.redo.pop()?;
+        self.history_epoch = self.history_epoch.wrapping_add(1);
         self.history.merge_key = None;
         let cur = std::mem::replace(&mut self.project, next);
         self.history.undo.push((label.clone(), cur, origin));
