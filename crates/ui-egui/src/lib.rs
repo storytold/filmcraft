@@ -71,6 +71,7 @@ pub mod perf;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod play_ahead;
 mod rtl;
+pub mod scope_worker;
 pub mod scrub;
 mod shuttle;
 pub mod source_playback;
@@ -210,9 +211,12 @@ struct NativeTimelineDrop {
 
 pub struct FilmcraftApp {
     pub session: Session,
+    pub(crate) script_practice: Option<panels::script::Practice>,
     pub ui: UiState,
     pub tokens: Tokens,
     pub frames: Arc<FrameServer>,
+    /// Video Scopes signals and images, computed off the UI pass.
+    pub scope_worker: scope_worker::ScopeWorker,
     pub playback: Playback,
     pub source_playback: source_playback::SourcePlayback,
     pub audio: Option<Box<dyn AudioOut>>,
