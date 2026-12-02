@@ -1,10 +1,19 @@
 #[cfg(not(target_arch = "wasm32"))]
 use super::play_ahead;
 use super::{AUDIO_RETRY_S, AUDIO_STALL_S, FilmcraftApp, Tick, frames, json, panels, shuttle};
+use crate::state;
 #[cfg(test)]
 use filmcraft_engine::Session;
 
 impl FilmcraftApp {
+    /// Finish editing/recording transport before entering read-only Export preview.
+    pub(crate) fn set_mode(&mut self, mode: state::Mode) {
+        if mode == state::Mode::Export && self.ui.mode != mode {
+            self.stop();
+            self.stop_source();
+        }
+        self.ui.mode = mode;
+    }
     // ---------------------------------------------------------------- playback
 
     pub fn toggle_play(&mut self, speed: f64) {

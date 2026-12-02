@@ -88,6 +88,7 @@ impl FilmcraftApp {
             clock_start: web_time::Instant::now(),
             ui_clock: 0.0,
             ui_clock_offset: None,
+            notice: None,
             #[cfg(test)]
             test_now: None,
             value_press: None,
