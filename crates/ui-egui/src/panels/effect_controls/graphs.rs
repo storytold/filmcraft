@@ -1,8 +1,7 @@
 //! Inline value and velocity graphs for an effect parameter.
 
-use craft::timeline::ui::{Cell, DragEvent, GraphCurve, GraphEditor, GraphKey, GraphLayout, GraphMode, HandleSide, KeyframeId};
+use craft::timeline::ui::{Cell, DragEvent, GraphCurve, GraphEditor, GraphKey, GraphLayout, GraphMode, GraphScale, HandleSide, KeyframeId};
 use craft::ui::contract::{Bind, Props as _, Show as _};
-use craft::ui::display::Text;
 use filmcraft_project::{ClipId, Interpolation, ParamDef, ParamKind, ParamValue};
 use filmcraft_time::{TICKS_PER_SECOND, Tick};
 use serde_json::{Value, json};
@@ -56,14 +55,15 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: Pa
     let mut range = app.ui.graph_ranges.get(&range_key).copied().unwrap_or_default();
     range.mode = if speed { GraphMode::Speed } else { GraphMode::Value };
     if cell == Cell::DetailList {
-        Text::new(if speed { tl!("Velocity") } else { tl!("Value") }).show(ui);
-        if speed {
-            Text::new(tlf!("{v}/s", v = format!("{vmax:.1}"))).show(ui);
+        // The graph's scale beside it: its name and the legend of its curves, and the ends of its range.
+        let scale = if speed {
+            GraphScale::new(tl!("Velocity"), range.mode, tlf!("{v}/s", v = format!("{vmax:.1}")))
         } else {
             let decimals = if let ParamKind::Float { decimals, .. } = pd.kind { decimals as usize } else { 1 };
-            Text::new(format!("{:.*}", decimals, range.high)).show(ui);
-            Text::new(format!("{:.*}", decimals, range.low)).show(ui);
-        }
+            let legend = if components(&param.value).len() == 2 { vec![tl!("X").to_owned(), tl!("Y").to_owned()] } else { Vec::new() };
+            GraphScale::new(tl!("Value"), range.mode, format!("{:.*}", decimals, range.high)).low(format!("{:.*}", decimals, range.low)).legend(legend)
+        };
+        scale.show(ui);
         return;
     }
     if cell != Cell::DetailLane {
