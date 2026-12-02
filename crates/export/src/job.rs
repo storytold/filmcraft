@@ -64,7 +64,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use filmcraft_isobmff::{Brand, Mp4Writer, PcmConfig, SampleEntry, TrackConfig, WriteSample, WriterOptions};
-use filmcraft_media::SharedSource;
 use filmcraft_project::{ItemId, Project};
 use filmcraft_render::SourceProvider;
 use filmcraft_time::FrameRate;
@@ -688,6 +687,18 @@ impl Exporter {
         }
     }
 
+    /// Plan the warms for the window ahead of the batch `[f, end)` and enqueue them (see the
+    /// lookahead module docs). Failures are swallowed by the caller — nothing about planning may
+    /// stop the export.
+    ///
+    /// The exclusion of a warm that would move a decoder off the current batch covers every
+    /// enabled clip overlapping `[from, to)` on an enabled track: the clip's own source, and the
+    /// sources of the clips in a nested sequence or multi-camera clip's own tracks — such a clip
+    /// resolves no source of its own, but its decoders are on the media its inner clips read, and
+    /// a warm for one of those media at a later position would move that decoder off the batch
+    /// the foreground is rendering. The walk is bounded by [`filmcraft_render::MAX_NEST_DEPTH`]
+    /// and is deliberately all-or-nothing per clip: a graphic, an adjustment layer or a script
+    /// reads no media and contributes nothing.
     fn plan_lookahead(&mut self, f: i64, end: i64, sources: &dyn SourceProvider, progress: &Progress) {
         let Some(la) = self.lookahead.as_ref() else { return };
         if progress.cancel.load(Ordering::Relaxed) {
@@ -700,28 +711,12 @@ impl Exporter {
             // was stopped): no track scan, no source opens — enqueue would discard the work anyway
             return;
         }
-        let Some(q) = self.project.sequence(self.seq) else { return };
         let rate = self.pipe.rate;
         let from = rate.tick_of(f);
         let to = rate.tick_of(end);
-        // the clips whose frames are being rendered right now: a lookahead seek to one of them
-        // would move its decoder off the current clip
-        let mut rendered: Vec<SharedSource> = Vec::new();
-        for track in &q.video_tracks {
-            if !track.enabled {
-                continue;
-            }
-            for item in &track.items {
-                if !item.enabled || item.end() <= from || item.start >= to {
-                    continue;
-                }
-                if let Some(src) = sources.source(item.item)
-                    && !rendered.iter().any(|s| Arc::ptr_eq(s, &src))
-                {
-                    rendered.push(src);
-                }
-            }
-        }
+        // the clips whose frames are being rendered right now: a lookahead seek to one of their
+        // sources would move the decoder off the current clip
+        let rendered = lookahead::current_batch_sources(&self.project, self.seq, from, to, sources);
         // nothing is requested past the end: clips starting at or after the last rendered frame
         // are never warmed (window_end is exclusive).
         let last = rate.tick_of(self.f1.saturating_sub(1));
