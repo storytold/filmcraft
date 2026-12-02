@@ -380,10 +380,9 @@ fn layers_section(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &
     let mut selection = sel.map_or_else(Selection::default, Selection::single);
     let previous = selection.clone();
     let mut toggles = Vec::new();
-    Section::new(tl!("Layers"))
-        .automation_key("graphics.section.Layers")
-        .open(Bind::bound(&mut open))
-        .controls(|ui, _| {
+    Section::new(tl!("Layers")).automation_key("graphics.section.Layers").open(Bind::bound(&mut open)).show(ui, |ui, _| {
+        // The layer tools stand in a row under the title, over the list, as production's.
+        section_rows(ui, |ui| {
             Row::new().show(ui, |ui, _| {
                 for (glyph, key, label, command, params) in [
                     ("text", "NewTextLayer", tl!("New Text Layer"), "graphics.newText", json!({"clip": clip.0, "text": "New Text"})),
@@ -423,8 +422,6 @@ fn layers_section(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &
                     }
                 }
             });
-        })
-        .show(ui, |ui, _| {
             let columns = vec![
                 ColumnSpec::new(LAYER_NAME, "", ColumnWidth::fill(1.0)),
                 ColumnSpec::toggle(LAYER_VISIBLE, "", ToggleColumn::default().automation_part("visible")).icon(IconId::new("eye")),
@@ -453,6 +450,7 @@ fn layers_section(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &
                 }
             }
         });
+    });
     if open {
         app.ui.collapsed_fx.retain(|item| item != &key);
     } else if !app.ui.collapsed_fx.contains(&key) {

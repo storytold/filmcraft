@@ -430,8 +430,13 @@ pub(crate) fn responsive_time(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: C
                     .into_iter()
                     .map(|mode| Entry::new(name_of(mode).to_string(), crate::i18n::I18N.t(crate::i18n::lang(), mode.label()).to_string()))
                     .collect();
-                let selected = Field::new(tl!("Roll").to_string())
-                    .show(ui, |ui, _| Select::new(tl!("Roll").to_string(), Bind::bound(&mut mode), &choices).automation_key("graphics.roll.mode").show(ui));
+                let selected = Field::new(tl!("Roll").to_string()).show(ui, |ui, _| {
+                    // The choice is as wide as its longest entry, as production's, not the value column's width.
+                    Select::new(tl!("Roll").to_string(), Bind::bound(&mut mode), &choices)
+                        .sizing(craft::ui::contract::Sizing::Content)
+                        .automation_key("graphics.roll.mode")
+                        .show(ui)
+                });
                 if let Some(out) = selected.inner {
                     for event in &out.events {
                         let chosen = event.value().map(String::as_str).unwrap_or(&mode);
@@ -484,6 +489,7 @@ fn frame_field(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, merge: &
     let row = Field::new(label.to_string()).show(ui, |ui, _| {
         // A frame count is a boxed field as wide as its value, as production's.
         NumberField::new(label.to_string(), Bind::bound(&mut value))
+            .sizing(craft::ui::contract::Sizing::Content)
             .fit(craft::ui::text::NumberFit::Value)
             .unit_kind(UnitKind::Frames)
             .range(0.0..=100_000.0)
