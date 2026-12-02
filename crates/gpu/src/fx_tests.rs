@@ -837,6 +837,44 @@ fn plain_layers_skip_the_effect_stage() {
     // and they are released once no layer needs them
     c.composite(&plan);
     assert!(c.fx.as_ref().is_some_and(fx::FxStage::is_idle));
+
+    // the pool is trimmed to what the frame asked for: a same-size glow frame (six targets)
+    // followed by a frame using only Gaussian blur (two) keeps two
+    if c.fx.is_none() {
+        eprintln!("no effect stage on this device; skipping its half");
+        return;
+    }
+    let (w, h) = (64u32, 36u32);
+    let px = picture(w, h);
+    let frame = VideoFrame::rgba_f32(w, h, px.clone());
+    let glow_e = effect(
+        "wonder_glow",
+        &[
+            ("threshold", fl(40.0)),
+            ("radius", fl(40.0)),
+            ("intensity", fl(80.0)),
+            ("saturation", fl(120.0)),
+            ("use_color", ParamValue::Bool(true)),
+            ("color", col(0.9, 0.3, 0.8)),
+            ("mode", ch(0)),
+        ],
+    );
+    let glow = FxOp::eval(&glow_e, &cx(Tick::ZERO, 1.0), w as usize, h as usize).unwrap();
+    assert!(glow.gpu_ok(), "wonder_glow not GPU-capable");
+    let gauss_e = effect("gaussian_blur", &[("blurriness", fl(6.0))]);
+    let gauss = FxOp::eval(&gauss_e, &cx(Tick::ZERO, 1.0), w as usize, h as usize).unwrap();
+    assert!(gauss.gpu_ok(), "gaussian_blur not GPU-capable");
+    let fx = LayerFx { size: (w, h), decimation: 1, turns: 0, ops: vec![glow, gauss.clone()] };
+    c.effect_image(&frame, &fx).expect("effect image");
+    assert_eq!(c.fx.as_ref().map(|f| f.pool_count((w, h))), Some(6), "the glow frame kept six targets");
+    let fx = LayerFx { size: (w, h), decimation: 1, turns: 0, ops: vec![gauss.clone()] };
+    let (_, _, gpu) = c.effect_image(&frame, &fx).expect("effect image");
+    assert_eq!(c.fx.as_ref().map(|f| f.pool_count((w, h))), Some(2), "the pool kept the glow frame's excess");
+    // the Gaussian output is the CPU reference's
+    let mut cpu = filmcraft_render::Image { w: w as usize, h: h as usize, px: px.clone() };
+    gauss.apply(&mut cpu);
+    let (worst, flips) = compare(&cpu.px, &gpu);
+    assert!(worst < EXACT && flips == 0.0, "gaussian output: {worst:.2e}, flips {flips:.4}");
 }
 
 /// Without an effect stage (devices without compute shaders) the compositor renders a layer's
