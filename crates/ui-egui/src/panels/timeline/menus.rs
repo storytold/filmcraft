@@ -3,7 +3,7 @@ use craft::menu::{Item, Node};
 use craft::timeline::ui::{ContextTarget, LineOwner, TimelineEdit};
 use craft::timeline::{ClipEdge, TrimKind};
 use craft::ui::contract::overlay::Anchor;
-use craft::ui::contract::{Bind, ShowContainer as _, Trigger};
+use craft::ui::contract::{Bind, ShowContainer as _};
 use craft::ui::menu::Menu;
 
 use super::FilmcraftApp;
@@ -153,11 +153,16 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, response: &egui::Response
         Anchor::Rect(rect) => *rect,
         _ => response.rect,
     };
-    Menu::new(tl!("Timeline")).opened_by(response, Trigger::Manual).anchor(anchor).open(Bind::bound(&mut open)).show(ui, |ui, _| match keyframes {
+    // A context menu (its rows show no shortcut in FilmCraft) the Timeline's own requests open and place. It is built
+    // only while a request's target is open, so the opener's own secondary clicks never open a stale target.
+    Menu::context(tl!("Timeline"), response).anchor(anchor).open(Bind::bound(&mut open)).show(ui, |ui, _| match keyframes {
         Some(track) => crate::panels::timeline_automation::header_menu(app, ui, track, rect),
         None => craft::menu::context::rows(ui, &nodes),
     });
     app.tl.menus.open = open;
+    if !open {
+        app.tl.menus.target = None;
+    }
 }
 
 fn nodes_for(app: &FilmcraftApp, target: &MenuTarget) -> Vec<Node> {

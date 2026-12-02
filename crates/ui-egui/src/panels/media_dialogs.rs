@@ -83,8 +83,10 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
                         Param::section(tl!("Format and size")),
                         Param::new("preset", "", ParamKind::radio(presets, Some(filmcraft_engine::proxies::DEFAULT_PROXY_PRESET.into()))),
                         Param::section(tl!("Destination")),
+                        // the Destination heading names the field, as production's: no caption beside it
                         Param::new("destination", tl!("Destination"), ParamKind::text(""))
                             .browse(craft::ui::runtime::requests::PathKind::Folder)
+                            .hide_caption()
                             .hint(tl!("Next to the original media, in a Proxies folder")),
                         Param::read_only_text(
                             "note",
@@ -164,17 +166,14 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
                     Param::new("includeProxies", tl!("Include Proxies"), ParamKind::bool(true)).enabled_when("mode", "collect"),
                     Param::new("includePreviews", tl!("Include Preview Files"), ParamKind::bool(false)),
                     Param::section(tl!("Destination Path")),
-                    Param::new("destination", tl!("Destination"), ParamKind::text(dest.clone())).browse(craft::ui::runtime::requests::PathKind::Folder),
-                    Param::read_only_text("sizes", tl!("Disk space: —"), ""),
+                    Param::new("destination", tl!("Destination"), ParamKind::text(dest.clone()))
+                        .browse(craft::ui::runtime::requests::PathKind::Folder)
+                        .hide_caption(),
+                    Param::read_only_text("sizes", tl!("Disk space"), "—").action("calculate", tl!("Calculate")),
                 ]);
                 let valid_destination = fields.text("destination").map_or(!dest.is_empty(), |s| !s.is_empty());
                 let selected = sequences.iter().any(|(id, _)| fields.bool(&format!("seq.{id}")).unwrap_or(Some(*id) == active));
-                ParamDialog::command("pm", tl!("Project Manager"), rows).values(Bind::bound(fields)).ok_enabled(valid_destination && selected).extra_buttons(
-                    vec![(
-                        "calculate".into(),
-                        craft::ui::sections::FooterButton::new(tl!("Calculate"), craft::ui::sections::DialogRole::Other).stays_open(true),
-                    )],
-                )
+                ParamDialog::command("pm", tl!("Project Manager"), rows).values(Bind::bound(fields)).ok_enabled(valid_destination && selected)
             });
             super::command_forms::open(app, ctx, form, Box::new(ProjectManagerForm { sequences: ids }))
         })),
@@ -232,7 +231,7 @@ fn pm_params(fields: &DialogFields, sequences: &[u64], dry: bool) -> Value {
 impl super::command_forms::FormOwner for ProjectManagerForm {
     fn edited(&mut self, _: &mut FilmcraftApp, form: &mut HostedParamDialog, keys: &[String]) {
         if keys.iter().any(|k| k.starts_with("seq.") || ["mode", "excludeUnused", "handles", "preset"].contains(&k.as_str())) {
-            form.set_param_label("sizes", tl!("Disk space: —"));
+            form.set_param_text("sizes", "—");
         }
     }
 
@@ -243,7 +242,7 @@ impl super::command_forms::FormOwner for ProjectManagerForm {
                     let original = mb(v["originalBytes"].as_u64().unwrap_or(0));
                     let result = mb(v["resultBytes"].as_u64().unwrap_or(0));
                     let n = v["files"].as_array().map_or(0, Vec::len);
-                    form.set_param_label("sizes", tlf!("Disk space: original {original} · resulting {result} ({n} files)", original, result, n));
+                    form.set_param_text("sizes", tlf!("original {original} · resulting {result} ({n} files)", original, result, n));
                 }
                 Err(e) => form.refuse(Some(e.to_string().into())),
             }

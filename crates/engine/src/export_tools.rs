@@ -684,6 +684,8 @@ pub struct QueueItem {
     /// The background job while encoding / after it ran.
     pub job: Option<u64>,
     pub error: Option<String>,
+    /// The share of the encode done when it stopped (failed or cancelled), kept after its job is gone.
+    pub reached: Option<f64>,
     /// The project as it was when the item was queued.
     #[serde(skip)]
     pub project: Arc<Project>,
@@ -726,7 +728,7 @@ fn item_json(s: &Session, it: &QueueItem) -> Value {
     let job = it.job.and_then(|id| s.jobs.iter().find(|j| j.id == id));
     let (progress, status_text) = match job {
         Some(j) => (j.progress.fraction() as f64, j.progress.status.lock().unwrap_or_else(|e| e.into_inner()).clone()),
-        None => (if it.status == QueueStatus::Done { 1.0 } else { 0.0 }, String::new()),
+        None => (if it.status == QueueStatus::Done { 1.0 } else { it.reached.unwrap_or(0.0) }, String::new()),
     };
     json!({
         "id": it.id,
@@ -763,13 +765,18 @@ pub fn pump_queue(s: &mut Session, wait: bool) {
             let Some(j) = it.job.and_then(|id| s.jobs.iter().find(|j| j.id == id)) else { continue };
             let res = j.result.lock().unwrap_or_else(|e| e.into_inner()).clone();
             let Some(r) = res else { continue };
+            let reached = f64::from(j.progress.fraction());
             let it = &mut s.export_queue.items[i];
             match r {
                 Ok(_) => it.status = QueueStatus::Done,
-                Err(e) if e == "cancelled" => it.status = QueueStatus::Cancelled,
+                Err(e) if e == "cancelled" => {
+                    it.status = QueueStatus::Cancelled;
+                    it.reached = Some(reached);
+                }
                 Err(e) => {
                     it.status = QueueStatus::Failed;
                     it.error = Some(e);
+                    it.reached = Some(reached);
                 }
             }
             finished_any = true;
@@ -867,6 +874,7 @@ fn queue_add(s: &mut Session, p: &Value) -> Result<Value> {
             status: QueueStatus::Ready,
             job: None,
             error: None,
+            reached: None,
             project: project.clone(),
         });
         ids.push(id);
@@ -949,6 +957,7 @@ fn queue_retry(s: &mut Session, p: &Value) -> Result<Value> {
     }
     it.status = QueueStatus::Ready;
     it.error = None;
+    it.reached = None;
     it.job = None;
     if bool_p(p, "start").unwrap_or(false) {
         s.export_queue.running = true;

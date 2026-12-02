@@ -80,7 +80,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         // strip (Essential Sound); the tab bodies below keep the panel's full width.
         let tabs = Stack::new().pad(Pad::Regular).fill_width().show(ui, |ui, _| {
             // Production's shown inner tab was semibold.
-            let strip = TabStrip::new(tl!("Text").to_string()).kind(TabKind::Text).shown_weight(ShownWeight::Semibold);
+            let strip =
+                TabStrip::new(tl!("Text").to_string()).kind(TabKind::Text).shown_weight(ShownWeight::Semibold).spacing(craft::ui::tabs::TabSpacing::Wide);
             strip.shown(current).show_items(ui, &TextTabs, &mut |at, _| {
                 let tab = TEXT_TABS[*at];
                 let label = match tab {

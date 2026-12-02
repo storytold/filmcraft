@@ -340,8 +340,8 @@ fn make_form(app: &mut FilmcraftApp, ctx: &egui::Context, cur: SequenceSettings,
                 ParamTab::new(
                     tl!("Tracks"),
                     vec![
-                        Param::new("tracks.video", tl!("Video"), ParamKind::int(Some(0), Some(256), 3)),
-                        Param::new("tracks.audio", tl!("Audio"), ParamKind::int(Some(0), Some(256), 3)),
+                        Param::new("tracks.video", tl!("Video"), ParamKind::int(Some(0), Some(256), 3)).unit_label(tl!("tracks")),
+                        Param::new("tracks.audio", tl!("Audio"), ParamKind::int(Some(0), Some(256), 3)).unit_label(tl!("tracks")),
                     ],
                 )
                 .key("tracks"),
