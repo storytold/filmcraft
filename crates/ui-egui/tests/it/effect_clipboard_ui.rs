@@ -166,3 +166,25 @@ fn a_transition_shown_in_effect_controls_keeps_the_timelines_cut_and_copy() {
     d.press(egui::Key::C, CMD);
     assert_ne!(d.harness.state_mut().ui.status, "select an effect in Effect Controls first");
 }
+
+/// effects.copy sent as a command (not through Edit ▸ Copy) also marks media lingering on the OS
+/// clipboard as stale, so Cmd+V on the Timeline pastes the effect rather than importing a file.
+#[test]
+fn a_direct_effects_copy_wins_over_files_lingering_on_the_os_clipboard() {
+    let mut d = Driver::demo();
+    let (_, layer) = d.graded_clip_and_layer();
+    let dir = std::env::temp_dir().join(format!("filmcraft-fx-linger-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let png = dir.join("stale.png");
+    image::RgbaImage::from_pixel(8, 8, image::Rgba([0, 0, 200, 255])).save(&png).unwrap();
+    let path = png.to_string_lossy().into_owned();
+    d.app().hooks.clipboard_media = Some(Box::new(move || Some(filmcraft_ui_egui::ClipboardMedia::Files(vec![path.clone()]))));
+    let clips = d.all_clips();
+    d.ok("ui.menu.invoke", json!({"id": "effects.copy"}));
+    d.exec("timeline.select", json!({"clips": [layer.0]}));
+    d.focus("Timeline");
+    d.press(egui::Key::V, CMD);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(d.all_clips(), clips, "the lingering file is not placed");
+    assert!(has(&d.clip(layer), "lumetri"), "the copied effect is pasted");
+}

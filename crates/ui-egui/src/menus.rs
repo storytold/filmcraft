@@ -824,7 +824,9 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
         crate::panels::timeline::reveal_playhead(app, ctx);
     }
     let filled_clipboard = match id {
-        "edit.copy" | "edit.cut" => r.is_ok(),
+        // effects.copy / effects.cut as direct commands (Edit ▸ Copy and Cut over Effect Controls
+        // come in as edit.copy / edit.cut and reach the same commands)
+        "edit.copy" | "edit.cut" | "effects.copy" | "effects.cut" => r.is_ok(),
         // over a range with no clips on the targeted tracks they leave the clipboard (and the OS one) as it was
         "sequence.lift" | "sequence.extract" => r.as_ref().is_ok_and(|v| v["copied"].as_u64().is_some_and(|n| n > 0)),
         _ => false,
