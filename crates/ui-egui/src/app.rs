@@ -50,7 +50,9 @@ impl FilmcraftApp {
             pending_relink: None,
             offer_recovery,
             control: None,
+            #[cfg(not(target_arch = "wasm32"))]
             control_listener: None,
+            #[cfg(not(target_arch = "wasm32"))]
             file_panels: None,
             menu_bar: Default::default(),
             native_menu: None,
@@ -164,12 +166,14 @@ impl FilmcraftApp {
     }
 
     /// Keep the control server running for as long as the app lives.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn with_control_listener(mut self, listening: craft::automation::server::Listening) -> Self {
         self.control_listener = Some(listening);
         self
     }
 
     /// The file panels the frame pumps with the main window as their parent.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn with_file_panels(mut self, panels: craft::dialogs::service::FilePanels) -> Self {
         self.file_panels = Some(panels);
         self

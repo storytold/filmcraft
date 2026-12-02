@@ -224,9 +224,11 @@ pub struct FilmcraftApp {
     pub(crate) control: Option<craft::automation::ControlChannel>,
     /// The running control server; dropping it stops the server, so the app holds it beside `control`.
     #[allow(dead_code)] // held for its drop (platform-w7 review-1 #4)
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) control_listener: Option<craft::automation::server::Listening>,
     /// The file panels the app's frame pumps (q668).
     #[allow(dead_code)] // P3(shell-w8): sh.A21; the frame's pump is q668
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) file_panels: Option<craft::dialogs::service::FilePanels>,
     /// The menu bar the framework draws, rebuilt when the commands change.
     #[allow(dead_code)] // P3(shell-w9): sh.A21

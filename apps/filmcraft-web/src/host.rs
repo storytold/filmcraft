@@ -154,7 +154,7 @@ impl Bridge {
         let bridge = self.clone();
         self.host.listen(move |message| {
             if let Message::Open { name, data } = message {
-                deliver_open(&bridge, &name, &data);
+                deliver_open(&bridge, name.as_deref(), &data);
             }
         });
     }
@@ -216,8 +216,8 @@ impl Saves {
 }
 
 /// Handle a `filmcraft:open` payload: checked, then opened or imported like a file the user
-/// picked or dropped.
-fn deliver_open(bridge: &Bridge, name: &str, data: &FileData) {
+/// picked or dropped. `name` is `None` when the host sent none it could clean; the file then takes the default name.
+fn deliver_open(bridge: &Bridge, name: Option<&str>, data: &FileData) {
     let FileData::Bytes(array) = data else {
         return rejected_open("FilmCraft reads bytes, not a File".to_string());
     };
@@ -226,7 +226,7 @@ fn deliver_open(bridge: &Bridge, name: &str, data: &FileData) {
     if !open_size_ok(len) {
         return rejected_open(format!("{len} bytes is over the {} MiB host open limit", MAX_OPEN_BYTES >> 20));
     }
-    let name = craft::web_host::file_name(Some(name), DEFAULT_OPEN_NAME);
+    let name = craft::web_host::file_name(name, DEFAULT_OPEN_NAME);
     if is_project(&name) {
         // A project is read whole, and that read stops at 256 MiB. Refuse a larger one before
         // copying it into the file table, where the open would then fail.

@@ -205,7 +205,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
 
     #[cfg(target_arch = "wasm32")]
     if app.updates_rt.manual_window_open {
-        use craft::ui::contract::{Bind, Props as _, Show as _};
+        use craft::ui::contract::Bind;
         use craft::ui::dialog::Prompt;
         use craft::ui::sections::{DialogRole, FooterButton};
 
