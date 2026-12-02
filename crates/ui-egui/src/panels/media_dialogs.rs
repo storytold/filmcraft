@@ -169,16 +169,11 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
                     Param::new("destination", tl!("Destination"), ParamKind::text(dest.clone()))
                         .browse(craft::ui::runtime::requests::PathKind::Folder)
                         .hide_caption(),
-                    Param::read_only_text("sizes", tl!("Disk space"), "—"),
+                    Param::read_only_text("sizes", tl!("Disk space"), "—").action("calculate", tl!("Calculate")),
                 ]);
                 let valid_destination = fields.text("destination").map_or(!dest.is_empty(), |s| !s.is_empty());
                 let selected = sequences.iter().any(|(id, _)| fields.bool(&format!("seq.{id}")).unwrap_or(Some(*id) == active));
-                ParamDialog::command("pm", tl!("Project Manager"), rows).values(Bind::bound(fields)).ok_enabled(valid_destination && selected).extra_buttons(
-                    vec![(
-                        "calculate".into(),
-                        craft::ui::sections::FooterButton::new(tl!("Calculate"), craft::ui::sections::DialogRole::Other).stays_open(true),
-                    )],
-                )
+                ParamDialog::command("pm", tl!("Project Manager"), rows).values(Bind::bound(fields)).ok_enabled(valid_destination && selected)
             });
             super::command_forms::open(app, ctx, form, Box::new(ProjectManagerForm { sequences: ids }))
         })),

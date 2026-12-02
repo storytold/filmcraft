@@ -270,9 +270,6 @@ fn label_color_presets() {
     }
     let answered = answered.unwrap_or_default();
     assert_eq!(answered["ok"], true, "Show Folder: {answered}");
-    let message = d.draft()["message"].clone();
-    let status = d.harness.state().ui.status.clone();
-    eprintln!("DIAG label_color_presets: after Show Folder opened {opened:?} message {message} status {status:?}");
     assert!(opened.iter().any(|r| matches!(r, craft::ui::runtime::open::OpenRequest::File(p) if *p == folder)), "{opened:?}");
 
     // Cancel discards the choice

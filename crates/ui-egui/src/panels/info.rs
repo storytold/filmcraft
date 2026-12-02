@@ -10,7 +10,7 @@ use filmcraft_time::{TimeDisplay, format_time};
 use crate::FilmcraftApp;
 
 fn line(ui: &mut egui::Ui, label: impl Into<craft::ui::runtime::env::Label>, value: String) {
-    Field::new(label).show(ui, |ui, _| {
+    Field::new(label).value(value.clone()).show(ui, |ui, _| {
         Text::new(value.clone()).show(ui);
     });
 }
