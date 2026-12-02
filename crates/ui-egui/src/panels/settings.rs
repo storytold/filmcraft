@@ -597,12 +597,11 @@ impl<'a> SettingsModel<'a> {
     }
 
     fn command_button(&mut self, ui: &mut Ui, id: &str, label: &str, command: &str) -> bool {
-        let clicked = ui
-            .horizontal(|ui| {
-                text_line(ui, tl!("Remove Media Cache Files"));
-                Button::new(UiLabel::from(t(label).to_string())).automation_key(format!("settings.{id}")).show(ui).clicked()
-            })
-            .inner;
+        // A labelled row of its group: its caption stands in the group's label column, the button in the value column.
+        let mut clicked = false;
+        craft::ui::form::Field::new(UiLabel::from(tl!("Remove Media Cache Files").to_string())).show(ui, |ui, _| {
+            clicked = Button::new(UiLabel::from(t(label).to_string())).automation_key(format!("settings.{id}")).show(ui).clicked();
+        });
         if clicked {
             self.draft.message = match self.app.session.execute(command, json!({})) {
                 Ok(v) => tlf!("Deleted {n} file(s), {size}.", n = v["files"].as_u64().unwrap_or(0), size = mb(v["bytes"].as_u64().unwrap_or(0))),

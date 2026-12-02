@@ -671,6 +671,27 @@ fn retired_feature_labels_stay_out_of_visible_and_translated_names() {
 }
 
 #[test]
+fn a_built_in_workspace_shows_its_translated_title_and_keeps_its_id_and_name() {
+    let _english = English::hold();
+    let ja = code_lang("ja").expect("Japanese is offered");
+    set_lang(&egui::Context::default(), ja);
+    let mut set = crate::dock::WorkspacePrefs::default().into_set(&crate::dock::builtin_set());
+    let editing = set.find("editing").expect("Editing is built in");
+    assert_eq!(editing.title(), I18N.t(ja, "Editing"));
+    assert_ne!(editing.title(), editing.name, "the title is translated");
+    assert_eq!(editing.name, "Editing", "the name stays the English one saved files and lookups use");
+    // selected by its id, or its English name, whatever the language shown
+    let id = crate::dock::workspace_id(&set, "Assembly").expect("Assembly is found by its name");
+    assert_eq!(crate::dock::workspace_id(&set, &id), Some(id.clone()));
+    assert_eq!(crate::dock::find(&set, &id).as_deref(), Some("Assembly"));
+    assert_eq!(set.find(&id).map(|w| w.title()), Some(I18N.t(ja, "Assembly")));
+    // back in English, the built-ins are retitled
+    set_lang(&egui::Context::default(), Lang::EN);
+    crate::dock::retitle(&mut set);
+    assert!(set.builtin.iter().all(|w| w.title() == w.name), "English shows the names");
+}
+
+#[test]
 fn display_guard_catches_retired_marks_without_banning_descriptive_terms() {
     for label in ["LUMETRI Color", "Enable Mercury Transmit", "Mercury Transmit"] {
         assert!(retired_feature_label(label).is_some(), "{label}");

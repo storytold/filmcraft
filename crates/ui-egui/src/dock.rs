@@ -327,9 +327,21 @@ fn free_id(set: &WorkspaceSet<PanelKind>, name: &str) -> String {
     (2..).map(|n| format!("{base}-{n}")).find(|id| !taken(id)).unwrap_or_default()
 }
 
-/// The ten built-in workspaces as the set's built-ins, in [`WORKSPACES`] order.
+/// The built-in workspaces as the set's built-ins, in [`WORKSPACES`] order, each titled in the interface language.
+/// The English name stays the workspace's name: saved files and lookups (`app.ui.workspace`, [`names`]) use it.
 pub fn builtin_set() -> Vec<NamedWorkspace<PanelKind>> {
-    WORKSPACES.iter().map(|name| NamedWorkspace::new(id_slug(name), *name, Workspace::new(workspace(name)))).collect()
+    WORKSPACES
+        .iter()
+        .map(|name| NamedWorkspace::new(id_slug(name), *name, Workspace::new(workspace(name))).titled(crate::i18n::t(name)))
+        .collect()
+}
+
+/// Titles the built-ins of `set` in the interface language, after it changes; a user's workspace keeps its name.
+pub fn retitle(set: &mut WorkspaceSet<PanelKind>) {
+    for builtin in &mut set.builtin {
+        let title = crate::i18n::t(&builtin.name).to_owned();
+        builtin.set_title(title);
+    }
 }
 
 /// `layout` without its `Bin(_)` panels, which are never saved.
