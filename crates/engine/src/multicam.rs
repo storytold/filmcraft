@@ -955,21 +955,18 @@ fn cut(s: &mut Session, p: &Value) -> Result<Value> {
         // stopped: switch the clip at the playhead
         return switch_angle(s, p);
     }
-    let (_, clip) = multicam_clip_at(s, t).ok_or_else(|| EngineError::Other("no multi-camera clip at the playhead".into()))?;
+    let (video_track, clip) = multicam_clip_at(s, t).ok_or_else(|| EngineError::Other("no multi-camera clip at the playhead".into()))?;
     let angle = angle_p(s, p, clip.item, cmd)?;
     if s.mcrec.tracks.is_empty() {
         let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
-        let mut tracks: Vec<TrackId> =
-            q.video_tracks.iter().filter(|tr| tr.item_at(t).is_some_and(|i| i.item == clip.item && i.multicam.is_some())).map(|tr| tr.id).collect();
-        tracks.truncate(1);
-        if s.state.multicam_audio_follows_video && !bool_p(p, "videoOnly").unwrap_or(false) {
-            let partners = audio_partners(q, &clip);
-            tracks.extend(q.audio_tracks.iter().filter(|tr| tr.items.iter().any(|i| partners.contains(&i.id))).map(|tr| tr.id));
-        }
+        let partners = audio_partners(q, &clip);
+        let mut tracks = vec![video_track];
+        tracks.extend(q.audio_tracks.iter().filter(|tr| tr.items.iter().any(|i| partners.contains(&i.id))).map(|tr| tr.id));
         s.mcrec.tracks = tracks;
     }
     s.mcrec.source = Some(clip.item);
-    s.mcrec.cuts.push(Cut { time: t, angle });
+    let switch_audio = s.state.multicam_audio_follows_video && !bool_p(p, "videoOnly").unwrap_or(false);
+    s.mcrec.cuts.push(Cut { time: t, angle, switch_audio });
     // provisional: the new angle runs to the end of this multi-camera clip (its contiguous pieces)
     // until the pass stops
     let end = s
