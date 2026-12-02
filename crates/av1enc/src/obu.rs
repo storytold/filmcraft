@@ -2,9 +2,9 @@
 
 use filmcraft_bitstream::BitWriter;
 
-/// Select the lowest AV1 Annex A Main-tier `seq_level_idx` (4.0 through 5.3) that satisfies
+/// Select the lowest AV1 Annex A Main-tier `seq_level_idx` (4.0 through 5.2) that satisfies
 /// the picture dimensions and rational display rate (`width * height * fps_num / fps_den`),
-/// or `None` if the configuration exceeds Level 5.3 limits.
+/// or `None` if the configuration exceeds Level 5.2 limits.
 pub fn select_seq_level_idx(width: u32, height: u32, fps_num: u32, fps_den: u32) -> Option<u8> {
     if width == 0 || height == 0 || fps_num == 0 || fps_den == 0 {
         return None;
@@ -13,13 +13,12 @@ pub fn select_seq_level_idx(width: u32, height: u32, fps_num: u32, fps_den: u32)
     let lhs = u128::from(pic_size).checked_mul(u128::from(fps_num))?;
     let den = u128::from(fps_den);
     // AV1 Annex A Main-tier level limits: (seq_level_idx, MaxPicSize, MaxHSize, MaxVSize, MaxDisplayRate).
-    const LEVELS: [(u8, u64, u32, u32, u128); 6] = [
-        (8, 2_359_296, 4096, 2176, 70_778_880),     // Level 4.0
-        (9, 2_359_296, 4096, 2176, 141_557_760),    // Level 4.1
+    const LEVELS: [(u8, u64, u32, u32, u128); 5] = [
+        (8, 2_359_296, 6144, 3456, 70_778_880),     // Level 4.0
+        (9, 2_359_296, 6144, 3456, 141_557_760),    // Level 4.1
         (12, 8_912_896, 8192, 4352, 267_386_880),   // Level 5.0
         (13, 8_912_896, 8192, 4352, 534_773_760),   // Level 5.1
         (14, 8_912_896, 8192, 4352, 1_069_547_520), // Level 5.2
-        (15, 8_912_896, 8192, 4352, 1_179_648_000), // Level 5.3
     ];
     for (idx, max_pic, max_h, max_v, max_display_rate) in LEVELS {
         if pic_size <= max_pic

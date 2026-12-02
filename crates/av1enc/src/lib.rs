@@ -185,7 +185,7 @@ impl Encoder {
             return Err(Error::Invalid("frame rate and keyframe interval must be positive"));
         }
         let seq_level_idx = obu::select_seq_level_idx(config.width, config.height, config.fps_num, config.fps_den)
-            .ok_or(Error::Invalid("dimensions and frame rate exceed supported AV1 Level 5.3 single-tile limits"))?;
+            .ok_or(Error::Invalid("dimensions and frame rate exceed supported AV1 Level 5.2 single-tile limits"))?;
         if let Some(rc) = config.rate_control {
             match rc {
                 RateControl::Cbr { kbps: 0 } => {
