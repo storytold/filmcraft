@@ -125,6 +125,8 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(craft::ui::style::ZoomEnds::Grips);
     // Production's scroll areas showed a solid bar, its thumb the bar's whole thickness on a tinted track, at rest too.
     env.values.set(craft::ui::style::ScrollBarRest::Solid);
+    // Production wrote a colour's hex with its '#' in the field ("#2f6bdf").
+    env.values.set(craft::ui::text::HexPrefix::Hash);
     // Production's transform box had small handles and a ringed reference point.
     env.values.set(craft::draw::ui::transform::BoxHandles::Fine);
     // Mute lights green, Solo yellow and Record red, as production's track headers, mixer strips and transport did, and

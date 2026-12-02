@@ -473,13 +473,14 @@ fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: TrackI
                 state.borrow_mut().1.cmd("mixer.setStrip", json!({"strip": id.0, "solo": value}));
             }
             let submix = seq.submix_tracks.iter().any(|track| track.id == id);
-            let (face, part, field, on, spoken) = if submix {
-                ("◆", "soloSafe", "soloSafe", tr.mixer.solo_safe, "Solo Safe")
+            // A submix's third switch is Solo Safe, production's diamond glyph; a track's is the record arm's "R".
+            let (part, field, on) = if submix { ("soloSafe", "soloSafe", tr.mixer.solo_safe) } else { ("record", "recordArm", tr.mixer.record_arm) };
+            let third = if submix {
+                ToggleButton::new("Solo Safe", Bind::given(on)).icon(craft::behavior::IconId::new("diamond")).icon_only()
             } else {
-                ("R", "record", "recordArm", tr.mixer.record_arm, "Enable Track for Recording")
+                ToggleButton::new("R", Bind::given(on)).spoken("Enable Track for Recording".into()).meaning(SwitchMeaning::Record)
             };
-            let third = ToggleButton::new(face, Bind::given(on)).spoken(spoken.into()).automation_key(format!("{key}.{part}"));
-            let third = if submix { third } else { third.meaning(SwitchMeaning::Record) };
+            let third = third.automation_key(format!("{key}.{part}"));
             if let Some(value) = third.show(ui).value().copied() {
                 state.borrow_mut().1.cmd("mixer.setStrip", json!({"strip": id.0, (field): value}));
             }
