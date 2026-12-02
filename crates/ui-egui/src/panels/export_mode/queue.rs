@@ -33,6 +33,7 @@ pub(super) fn queue_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         .iter()
         .map(|it| {
             let id = it["id"].as_u64().unwrap_or(0);
+            let reached = it["job"].as_u64().and(it["progress"].as_f64()).map(|fraction| fraction as f32);
             let status = match it["status"].as_str().unwrap_or("") {
                 "ready" => RenderStatus::Ready,
                 "encoding" => {
@@ -42,8 +43,9 @@ pub(super) fn queue_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                     RenderStatus::encoding(it["progress"].as_f64().unwrap_or(0.0) as f32, remaining)
                 }
                 "done" => RenderStatus::Done,
-                "failed" => RenderStatus::Failed(it["error"].as_str().unwrap_or("").to_owned()),
-                _ => RenderStatus::Cancelled,
+                // An item that ran keeps the share it reached; one cancelled before it ran has none.
+                "failed" => RenderStatus::failed(it["error"].as_str().unwrap_or(""), reached),
+                _ => RenderStatus::cancelled(reached),
             };
             let file = std::path::Path::new(it["path"].as_str().unwrap_or("")).file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
             let preset = it["preset"].as_str().filter(|s| !s.is_empty()).unwrap_or(CUSTOM);

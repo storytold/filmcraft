@@ -142,7 +142,10 @@ pub fn essential_graphics(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect)
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt("essential-graphics"));
     Panel::new(tl!("Essential Graphics").to_string()).show(&mut child, |ui, _| {
         // Production's shown Browse or Edit tab was semibold.
-        let strip = TabStrip::new(tl!("Essential Graphics").to_string()).kind(TabKind::Text).shown_weight(craft::ui::tabs::ShownWeight::Semibold);
+        let strip = TabStrip::new(tl!("Essential Graphics").to_string())
+            .kind(TabKind::Text)
+            .shown_weight(craft::ui::tabs::ShownWeight::Semibold)
+            .spacing(craft::ui::tabs::TabSpacing::Wide);
         let tabs = strip.shown(current).show_items(ui, &TemplateTabs, &mut |index, _| {
             let (name, label) = if *index == 0 { ("browse", tl!("Browse")) } else { ("edit", tl!("Edit")) };
             Tab::new(label.to_string()).automation_key(format!("essentialGraphics.tab.{name}"))
