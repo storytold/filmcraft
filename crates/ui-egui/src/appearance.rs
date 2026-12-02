@@ -12,7 +12,7 @@ use craft::theme::{AppDefaults, AppSizes, ComponentSet, ContrastChoice, Mode, Mo
 use craft::theme_store::{Accepted, SelectionChange, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
 use craft::timeline::ui::{HeaderLayout, Letterbox, MarkerNames, MarkerPlacement, SwitchFaces};
 use craft::ui::bars::BreadcrumbLook;
-use craft::ui::buttons::{ActiveLook, PushButtonLook, SwitchTones};
+use craft::ui::buttons::{ActiveLook, PushButtonLook, SwitchTones, TextToggleLook};
 use craft::ui::choice::ChoiceLook;
 use craft::ui::contract::{FormControls, UncaptionedRows};
 use craft::ui::controls::disclosure::DropdownArrow;
@@ -139,6 +139,9 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     // An icon toggle or a segment that is on shows the pressed fill with its glyph in the text colour, as most of
     // FilmCraft's toggles and switchers did.
     env.values.set(ActiveLook::Pressed);
+    // A toggle with a text label that is on (a pinned edge, Comparison View) is a solid accent tile with its label in
+    // the ink that reads on it, as production's labelled toggles were.
+    env.values.set(TextToggleLook::new(ActiveLook::Solid));
     // Production's controls: check boxes and radio buttons a dark well whose mark alone shows the state, small filled
     // buttons, numbers written with their unit in the interface face, the filled dropdown triangle, a grey menu
     // highlight, the chosen entry of an open choice list filled with the accent (egui's selection) where a list's
