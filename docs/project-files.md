@@ -33,6 +33,7 @@ writing them is `crates/format` (`filmcraft-format`); the engine's `file.*` comm
   ignore unfamiliar view fields. On load, FilmCraft drops missing or mismatched tab IDs, clamps
   view values to their supported ranges, and snaps each playhead to a frame of its sequence.
   A project with an unreadable or missing view opens on its first sequence and the Help script.
+- `thumbnail` (optional) is a small picture of the project for Home ▸ Recent Projects: the Program
   Monitor frame of the active sequence at its playhead when the project was saved, rendered at
   320 px on its longest side (proxies when they are on) and stored as base64 JPEG (quality 80,
   about 5–20 KB) with its `format` (`jpeg`, or `png` on read), `width` and `height`
