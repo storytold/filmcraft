@@ -18,9 +18,6 @@ fn components(value: &ParamValue) -> Vec<f64> {
     }
 }
 
-/// The colour of a second dimension's curve (the Y of a position); the first dimension keeps the framework's.
-const SECOND_CURVE: egui::Color32 = egui::Color32::from_rgb(0x60, 0xc0, 0x80);
-
 fn setter(clip: ClipId, idx: usize, pd: &ParamDef, mask: Option<usize>, time: Tick) -> Value {
     let mut params = json!({"clip": clip.0, "effect": idx, "param": pd.id, "mediaTime": time.0});
     if let Some(mask) = mask {
@@ -122,11 +119,12 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: Pa
                 })
                 .collect()
         };
-        let mut curve = GraphCurve::new(dimension as u64, pd.label, samples, graph_keys);
-        if dimension == 1 {
-            curve = curve.color(SECOND_CURVE);
-        }
-        curves.push(curve);
+        // The curves take the inks of the app's graph scheme (`GraphInks`).
+        curves.push(GraphCurve::new(dimension as u64, pd.label, samples, graph_keys));
+    }
+    // A graph shown for the first time starts at its curves' own range, which it then widens and holds.
+    if !app.ui.graph_ranges.contains_key(&range_key) {
+        (range.low, range.high) = craft::timeline::ui::auto_range(&curves, range.mode);
     }
     let output = GraphEditor::new(crate::i18n::t(pd.label), Bind::bound(&mut range), &curves, &selected)
         .layout(GraphLayout::Inline)

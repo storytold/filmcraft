@@ -313,6 +313,12 @@ impl Ctx<'_> {
     }
 }
 
+/// The rows of a property section: under its title, past the disclosure, as production lined a section's labels up
+/// with its title. Every section of the Properties panel shows its rows through it.
+pub(crate) fn section_rows(ui: &mut egui::Ui, mut body: impl FnMut(&mut egui::Ui)) {
+    Stack::new().indent(2).fill_width().show(ui, |ui, _| body(ui));
+}
+
 fn show_section(ui: &mut egui::Ui, app: &mut FilmcraftApp, name: &str, mut body: impl FnMut(&mut egui::Ui)) {
     let key = format!("gfx:{name}");
     let mut open = !app.ui.collapsed_fx.contains(&key);
@@ -321,10 +327,7 @@ fn show_section(ui: &mut egui::Ui, app: &mut FilmcraftApp, name: &str, mut body:
         .strength(craft::ui::sections::HeaderStrength::Strong)
         .automation_key(format!("graphics.section.{}", name.replace(' ', "")))
         .open(Bind::bound(&mut open))
-        // The rows stand under the title, past the disclosure, as production lined a section's labels up with its title.
-        .show(ui, |ui, _| {
-            Stack::new().indent(2).fill_width().show(ui, |ui, _| body(ui));
-        });
+        .show(ui, |ui, _| section_rows(ui, &mut body));
     if open {
         app.ui.collapsed_fx.retain(|item| item != &key);
     } else if !app.ui.collapsed_fx.contains(&key) {
