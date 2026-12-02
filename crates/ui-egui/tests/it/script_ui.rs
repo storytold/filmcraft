@@ -365,9 +365,14 @@ fn selecting_another_candle_keeps_space_on_the_running_take() {
         let slates = doc["document"]["slates"].as_array().unwrap();
         slates.iter().flat_map(|slate| slate["takes"].as_array().unwrap()).find(|t| t["id"] == take).unwrap()["marks"].clone()
     };
+    // Source plays on the wall clock: under load the demo clip can play out between two steps and end the pass by
+    // itself, after which Space starts it again. Looping the pass's run keeps it running (the same run) whatever the
+    // load; ending a pass at the clip's end is not what this test checks.
+    let keep_running = |d: &mut Driver| d.harness.state_mut().source_playback.clock.looping = true;
     d.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":item}}));
     d.ok("ui.click", json!({"id":format!("script.take.{first}.line.{}", lines[0])}));
     d.ok("ui.click", json!({"id":"script.recordMarks"}));
+    keep_running(&mut d);
     d.frames(2);
     assert!(d.harness.state().source_playback.clock.playing);
     d.ok("ui.click", json!({"id":format!("script.take.{second}.line.{}", lines[1])}));
@@ -386,6 +391,7 @@ fn selecting_another_candle_keeps_space_on_the_running_take() {
     assert!(!d.harness.state().playback.playing, "Program must stay stopped");
     // Record on the newly selected candle starts a pass for that take.
     d.ok("ui.click", json!({"id":"script.recordMarks"}));
+    keep_running(&mut d);
     d.frames(2);
     assert_eq!(toggled(&mut d), Some(egui::accesskit::Toggled::True));
     d.ok("ui.click", json!({"id":format!("script.take.{second}.line.{}", lines[1])}));
