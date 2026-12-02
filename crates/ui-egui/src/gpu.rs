@@ -64,6 +64,7 @@ mod gpu_fallback_tests {
     fn plan_side_covers_output_and_every_layer() {
         let frame = |w: u32, h: u32| std::sync::Arc::new(filmcraft_frame::VideoFrame::rgba_f32(w, h, vec![0.0; (w * h * 4) as usize]));
         let layer = |w, h| PlanLayer {
+            offline_slate: false,
             frame: frame(w, h),
             matrix: filmcraft_geom::Affine::IDENTITY,
             opacity: 1.0,
