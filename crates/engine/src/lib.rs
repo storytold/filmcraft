@@ -802,7 +802,15 @@ impl Session {
         let view = (dirty || self.view_epoch != self.saved_view_epoch).then(|| self.project_view());
         let Some(p) = self.persistence.as_mut() else { return };
         if let Some(view) = view {
-            p.send_dirty(self.project.clone(), view, self.revision, self.view_epoch, dirty, self.path.clone());
+            p.send_dirty(autosave::Snapshot {
+                project: self.project.clone(),
+                view,
+                revision: self.revision,
+                view_epoch: self.view_epoch,
+                content_dirty: dirty,
+                path: self.path.clone(),
+                project_fingerprint: None,
+            });
         } else {
             p.send_clean();
         }
@@ -820,7 +828,7 @@ impl Session {
         let Some(p) = self.persistence.as_mut() else { return };
         for ev in p.drain_events() {
             match ev {
-                autosave::WorkerEvent::SavedProject { path, revision, view_epoch }
+                autosave::WorkerEvent::SavedProject { path, revision, view_epoch, .. }
                     if self.path.as_deref() == Some(path.as_str())
                         && revision <= self.revision
                         && (revision > self.saved_revision || view_epoch > self.saved_view_epoch) =>

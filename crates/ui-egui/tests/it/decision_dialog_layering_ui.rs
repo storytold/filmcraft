@@ -1,6 +1,18 @@
-use crate::support::{Drive, Launch};
+use crate::support::{Drive, Launch, driver};
+use serde_json::json;
 
-use super::Driver;
+driver! {
+    Driver;
+    const CLICK_SETTLE: usize = 3;
+}
+impl Driver {
+    fn edit(&mut self) {
+        let clip = self.app().session.active_sequence().unwrap().video_tracks[0].items[0].id;
+        self.exec("timeline.select", json!({"clips": [clip.0]}));
+        self.menu("edit.label.yellow");
+        assert!(self.app().session.is_dirty());
+    }
+}
 
 #[test]
 fn close_project_prompt_remains_above_the_timeline_settings_menu() {
