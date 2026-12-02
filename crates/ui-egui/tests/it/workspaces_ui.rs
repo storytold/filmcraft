@@ -82,8 +82,8 @@ fn saved_file(data: &Path) -> Value {
 fn the_lined_script_workspace_opens_its_layout_and_comes_back_after_a_restart() {
     let data = data_dir("lined-script");
     let mut d = Driver::launch(&data);
-    d.menu("window.workspace.script", json!({}));
-    assert_eq!(d.workspace(), "Script");
+    d.menu("window.workspace.linedscript", json!({}));
+    assert_eq!(d.workspace(), "Lined Script");
     assert!(d.shows(PanelKind::Script) && d.shows(PanelKind::Program) && d.shows(PanelKind::Timeline));
     assert!(d.workspaces_menu().iter().any(|(name, checked)| name == "Lined Script" && *checked));
     d.snapshot("lined-script");
@@ -91,8 +91,48 @@ fn the_lined_script_workspace_opens_its_layout_and_comes_back_after_a_restart() 
     drop(d);
 
     let mut reopened = Driver::launch(&data);
-    assert_eq!(reopened.workspace(), "Script", "a project closed in Lined Script reopens in it, not in Editing");
+    assert_eq!(reopened.workspace(), "Lined Script", "a project closed in Lined Script reopens in it, not in Editing");
     assert!(reopened.shows(PanelKind::Script));
+    drop(reopened);
+
+    // a file from before #5364, when the built-in was named Script, opens the restored built-in
+    let mut prefs = saved_file(&data);
+    prefs["current"] = json!("Script");
+    prefs["last"]["name"] = json!("Script");
+    std::fs::write(data.join("workspaces.json"), serde_json::to_vec(&prefs).unwrap()).unwrap();
+    let mut old = Driver::launch(&data);
+    assert_eq!(old.workspace(), "Lined Script");
+    assert!(old.shows(PanelKind::Script));
+}
+
+#[test]
+fn a_custom_workspace_named_script_stays_the_users_own() {
+    // While the built-in was retired, an editor could save their own workspace named Script
+    let data = data_dir("custom-script");
+    let mut d = Driver::launch(&data);
+    d.menu("window.panel.Script", json!({}));
+    d.menu("window.panel.Info", json!({}));
+    d.app().remember_layout();
+    drop(d);
+    let mut prefs = saved_file(&data);
+    prefs["current"] = json!("Script");
+    prefs["last"]["name"] = json!("Script");
+    prefs["saved"] = json!([prefs["last"]]);
+    std::fs::write(data.join("workspaces.json"), serde_json::to_vec(&prefs).unwrap()).unwrap();
+
+    let mut d = Driver::launch(&data);
+    assert_eq!(d.workspace(), "Script", "the saved custom workspace opens, not the built-in");
+    assert!(d.shows(PanelKind::Script) && d.shows(PanelKind::Info), "with its own layout");
+    let menu = d.workspaces_menu();
+    assert!(menu.iter().any(|(name, checked)| name == "Script" && *checked), "{menu:?}");
+    assert!(menu.iter().any(|(name, checked)| name == "Lined Script" && !*checked), "{menu:?}");
+    // the custom workspace's own controls work: rename it, then delete it
+    assert_eq!(d.menu("window.workspace.rename", json!({"from": "Script", "to": "My Script"}))["to"], "My Script");
+    assert!(d.workspaces_menu().iter().any(|(name, _)| name == "My Script"));
+    d.menu("window.workspace.delete", json!({"name": "My Script"}));
+    let menu = d.workspaces_menu();
+    assert!(!menu.iter().any(|(name, _)| name == "My Script" || name == "Script"), "{menu:?}");
+    assert!(menu.iter().any(|(name, _)| name == "Lined Script"), "the built-in stays");
 }
 
 fn built_in_keeps_saved_changes_and_restores(d: &mut Driver) {

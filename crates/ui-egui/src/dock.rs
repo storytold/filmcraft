@@ -178,7 +178,7 @@ pub fn display_name(name: &str) -> &str {
 }
 
 pub const WORKSPACES: [&str; 11] =
-    ["Editing", "Assembly", "Color", "Effects", "Audio", "Captions and Graphics", "Script", "Vertical", "Learning", "Review", "All Panels"];
+    ["Editing", "Assembly", "Color", "Effects", "Audio", "Captions and Graphics", "Lined Script", "Vertical", "Learning", "Review", "All Panels"];
 
 /// The user's workspaces file, beside `preferences.json` in the data directory.
 pub const WORKSPACES_FILE: &str = "workspaces.json";
@@ -237,7 +237,16 @@ impl WorkspacePrefs {
         }) else {
             return Self::default();
         };
-        serde_json::from_slice(&bytes).unwrap_or_default()
+        let mut prefs: Self = serde_json::from_slice(&bytes).unwrap_or_default();
+        // Before #5364 the built-in Lined Script workspace was named `Script`. A file still on it
+        // opens the restored built-in. A saved `Script` is the user's own workspace and stays theirs.
+        if prefs.current == "Script" && !prefs.saved.iter().any(|entry| entry.name == "Script") {
+            prefs.current = "Lined Script".into();
+            if let Some(last) = prefs.last.as_mut().filter(|last| last.name == "Script") {
+                last.name = prefs.current.clone();
+            }
+        }
+        prefs
     }
     pub fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
         if let Some(d) = path.parent() {
@@ -673,7 +682,7 @@ fn workspace_root(name: &str) -> Node<PanelKind> {
         ),
         // Lined Script: the script fills the upper left, the monitors and the project beside it, and the
         // timeline across the bottom
-        "Script" => vsplit(
+        "Lined Script" => vsplit(
             Ratio(0.76),
             hsplit(Ratio(0.67), tabs(&[Script], 0), vsplit(Ratio(0.58), tabs(&[Source, Program, Text], 0), tabs(&[Project, MediaBrowser], 0))),
             bottom_editing(),
