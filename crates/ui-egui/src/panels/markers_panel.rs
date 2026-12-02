@@ -8,11 +8,13 @@ use craft::ui::buttons::Button;
 use craft::ui::choice::{Segmented, Swatch};
 use craft::ui::contract::overlay::Anchor;
 use craft::ui::contract::{Bind, CollectionEvent, Entry, LeadSource, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Trigger};
+use craft::ui::display::Text;
 use craft::ui::list::{List, ListRow};
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::notices::{Notice, NoticeLayout};
 use craft::ui::primitives::StrokeWidth;
 use craft::ui::style::DataColor;
+use craft::ui::style::TypeRole;
 use craft::ui::text::TextField;
 use egui::{Color32, Rect};
 use filmcraft_project::{Label, Marker};
@@ -69,9 +71,15 @@ fn seek(app: &mut FilmcraftApp, source: bool, start: filmcraft_time::Tick) {
 }
 
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
+    use craft::ui::contract::Pad;
+    use craft::ui::layout_components::Stack;
+
+    // The panel's content keeps the panel padding from its edges, as production's did.
+    Stack::new().fill().pad(Pad::Regular).show_at(ui, rect, |ui, _| panel_body(app, ui));
+}
+
+fn panel_body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let mut state = std::mem::take(&mut app.ui.markers_panel);
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-    let ui = &mut child;
     let ctx = ui.ctx().clone();
     ui.horizontal_wrapped(|ui| {
         let entries = [Entry::new(false, tl!("Sequence")).key("Sequence"), Entry::new(true, tl!("Source")).key("Source")];
@@ -92,11 +100,11 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         state.project = Some(app.session.project_instance.clone());
     }
     let Some((owner, (title, rate, drop, markers))) = owner.and_then(|owner| owner.details(app).map(|d| (owner, d))) else {
-        ui.label(if state.source { tl!("No source clip open") } else { tl!("No sequence open") });
+        Text::new(if state.source { tl!("No source clip open") } else { tl!("No sequence open") }).role(TypeRole::Label).show(ui);
         app.ui.markers_panel = state;
         return;
     };
-    ui.label(title);
+    Text::new(title).role(TypeRole::Label).show(ui);
     let hidden = app.session.state.hidden_marker_colors.clone();
     let hidden_custom = app.session.state.hidden_custom_marker_colors.clone();
     let mut customs = super::custom_colors::available(app);
@@ -173,7 +181,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                 }
             }
         });
-        ui.label(tlf!("{count} selected", count = selected.len()));
+        Text::new(tlf!("{count} selected", count = selected.len())).role(TypeRole::Label).show(ui);
     });
     if let Some(color) = bulk_pick {
         bulk(app, owner, &selected, "markers.edit", Some(&color));
