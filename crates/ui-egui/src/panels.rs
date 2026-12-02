@@ -85,6 +85,8 @@ pub(crate) fn empty_state<'a>(message: impl Into<craft::ui::runtime::env::Label>
     use craft::ui::contract::Props as _;
     craft::ui::notices::Notice::new(craft::theme::variant::Tone::Neutral, message)
         .layout(craft::ui::notices::NoticeLayout::Centred)
+        // Production's empty states stack their buttons, as wide as the widest.
+        .centred_actions(craft::ui::notices::CentredActions::Column)
         .sizing(craft::ui::contract::Sizing::Fill)
 }
 
