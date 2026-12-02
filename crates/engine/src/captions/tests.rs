@@ -81,6 +81,7 @@ fn captions_import_edit_export_and_burn_in() {
         s.state.active_sequence.unwrap(),
         s.playhead(),
         filmcraft_render::RenderOptions { scale: 0.25, captions: true, ..Default::default() },
+        filmcraft_render::plan::DeviceCaps::ALL,
         &s.media.provider(s.project.clone(), s.services.clone()),
     );
     let cpu = filmcraft_render::plan::execute_cpu(&plan);
@@ -384,4 +385,153 @@ fn set_style_font_style() {
     assert_eq!(s.execute("captions.list", json!({})).unwrap()["tracks"][0]["style"]["fontStyle"], "Medium");
     s.execute("captions.setStyle", json!({"reset": true})).unwrap();
     assert_eq!(s.active_sequence().unwrap().caption_tracks[0].style.font_style, "SemiBold");
+}
+
+/// The caption track language reaches TTML, and import can set it (#4025).
+#[test]
+fn caption_track_language_survives_import_and_ttml_export() {
+    let dir = std::env::temp_dir().join(format!("fc-cap-lang-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let srt = dir.join("pt.srt");
+    std::fs::write(&srt, "1\n00:00:01,000 --> 00:00:02,000\nOlá\n").unwrap();
+    let ttml = dir.join("out.ttml").to_string_lossy().to_string();
+    let mut s = demo();
+    let r = s.execute("captions.import", json!({"path": srt.to_string_lossy()})).unwrap();
+    s.execute("captions.setTrack", json!({"track": "C1", "language": "pt-BR"})).unwrap();
+    s.execute("captions.export", json!({"path": ttml, "track": "C1"})).unwrap();
+    let xml = std::fs::read_to_string(&ttml).unwrap();
+    assert!(xml.contains(r#"xml:lang="pt-BR""#), "{xml}");
+    assert_eq!(r["language"], "en", "an SRT says nothing of its language: {r}");
+    // import takes a language, and a TTML file brings its own
+    let r = s.execute("captions.import", json!({"path": srt.to_string_lossy(), "language": "es-419"})).unwrap();
+    assert_eq!(r["language"], "es-419");
+    let r = s.execute("captions.import", json!({"path": ttml})).unwrap();
+    assert_eq!(r["language"], "pt-BR");
+    let list = s.execute("captions.list", json!({})).unwrap();
+    let langs: Vec<&str> = list["tracks"].as_array().unwrap().iter().map(|t| t["language"].as_str().unwrap()).collect();
+    assert_eq!(langs, ["pt-BR", "es-419", "pt-BR"], "new tracks go on top: {list}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `captions.export` lists the characters an SCC or MCC file cannot carry (#4023).
+#[test]
+fn caption_export_warns_about_characters_608_and_708_cannot_carry() {
+    let dir = std::env::temp_dir().join(format!("fc-cap-charset-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = demo();
+    s.execute("captions.newTrack", json!({"format": "CEA-608", "language": "pt-BR"})).unwrap();
+    s.execute("captions.add", json!({"text": "Espere… isso é “demais” — não?", "seconds": 0.0, "durationSeconds": 2.0})).unwrap();
+    let export = |s: &mut Session, ext: &str| s.execute("captions.export", json!({"path": dir.join(format!("cc.{ext}")).to_string_lossy()})).unwrap();
+    let ellipsis = "CEA-608 has no \"…\" (U+2026): dropped once, first in the caption at 00:00:00;00";
+    assert_eq!(export(&mut s, "scc")["warnings"], json!([ellipsis]));
+    let em_dash = "CEA-708 has no \"—\" (U+2014): written as \"?\" once, first in the caption at 00:00:00;00";
+    assert_eq!(export(&mut s, "mcc")["warnings"], json!([ellipsis, em_dash]));
+    assert_eq!(export(&mut s, "srt")["warnings"], json!([]));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn caption_track_styles_copy_paste_and_saved_presets_are_undoable_and_persisted() {
+    let dir = std::env::temp_dir().join(format!("fc-caption-style-presets-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut s = demo();
+    s.caption_style_presets.set_dir(&dir);
+    let first = s.execute("captions.newTrack", json!({"name": "First"})).unwrap()["track"].as_u64().unwrap();
+    let second = s.execute("captions.newTrack", json!({"name": "Second"})).unwrap()["track"].as_u64().unwrap();
+    s.execute("playhead.set", json!({"seconds": 1.0})).unwrap();
+    s.execute("captions.add", json!({"track": first, "text": "Keep my timing"})).unwrap();
+    s.execute("playhead.set", json!({"seconds": 4.0})).unwrap();
+    s.execute("captions.add", json!({"track": second, "text": "Also keep mine"})).unwrap();
+    s.execute("captions.setStyle", json!({"track": first, "font": "Inter", "size": 42.0, "color": "#22aaff", "anchor": "top"})).unwrap();
+    let first_style = s.active_sequence().unwrap().caption_tracks.iter().find(|t| t.id.0 == first).unwrap().style.clone();
+    let second_captions = s.active_sequence().unwrap().caption_tracks.iter().find(|t| t.id.0 == second).unwrap().captions.clone();
+
+    s.execute("captions.copyStyle", json!({"track": first})).unwrap();
+    s.execute("captions.setStyle", json!({"track": second, "size": 24.0, "anchor": "bottom"})).unwrap();
+    s.execute("captions.pasteStyle", json!({"track": second})).unwrap();
+    let target = s.active_sequence().unwrap().caption_tracks.iter().find(|t| t.id.0 == second).unwrap();
+    assert_eq!(target.style, first_style);
+    assert_eq!(target.captions, second_captions, "style paste preserves caption text and timing");
+    s.execute("edit.undo", json!({})).unwrap();
+    let target = s.active_sequence().unwrap().caption_tracks.iter().find(|t| t.id.0 == second).unwrap();
+    assert_eq!(target.style.size, 24.0, "pasting a style is one undo step");
+
+    s.execute("captions.stylePreset.save", json!({"track": first, "name": "Broadcast Blue"})).unwrap();
+    s.execute("captions.setStyle", json!({"track": first, "size": 18.0})).unwrap();
+    s.execute("captions.stylePreset.apply", json!({"track": first, "name": "Broadcast Blue"})).unwrap();
+    assert_eq!(s.active_sequence().unwrap().caption_tracks.iter().find(|t| t.id.0 == first).unwrap().style, first_style);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.active_sequence().unwrap().caption_tracks.iter().find(|t| t.id.0 == first).unwrap().style.size, 18.0);
+    let list = s.execute("captions.stylePreset.list", json!({})).unwrap();
+    assert_eq!(list["presets"][0]["name"], "Broadcast Blue");
+
+    let mut loaded = crate::captions::CaptionStyleLibrary::default();
+    loaded.set_dir(&dir);
+    assert_eq!(loaded.find("Broadcast Blue"), Some(first_style));
+    assert!(loaded.delete("Broadcast Blue").unwrap());
+    assert!(loaded.find("Broadcast Blue").is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn caption_style_preset_commands_reject_hostile_parameters_without_mutation() {
+    let mut s = demo();
+    s.execute("captions.newTrack", json!({"name": "Hostile test"})).unwrap();
+    let original_style = s.active_sequence().unwrap().caption_tracks[0].style.clone();
+    for name in [String::new(), "x".repeat(101), "line\nbreak".to_string()] {
+        assert!(s.execute("captions.stylePreset.save", json!({"track": "C1", "name": name})).is_err());
+    }
+    assert!(s.execute("captions.stylePreset.apply", json!({"track": "C1", "name": "missing"})).is_err());
+    assert!(s.execute("captions.stylePreset.delete", json!({"name": "missing"})).is_err());
+    assert!(s.execute("captions.pasteStyle", json!({"track": "C1"})).is_err());
+    assert!(s.caption_style_presets.all().is_empty());
+    assert_eq!(s.active_sequence().unwrap().caption_tracks[0].style, original_style);
+}
+
+#[test]
+fn caption_style_preset_save_does_not_replace_a_file_that_failed_to_load() {
+    let dir = std::env::temp_dir().join(format!("fc-caption-style-presets-invalid-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("caption-style-presets.json");
+    let original = b"not a valid preset file";
+    std::fs::write(&path, original).unwrap();
+
+    let mut library = crate::captions::CaptionStyleLibrary::default();
+    library.set_dir(&dir);
+    assert!(library.save("Replacement", Default::default()).is_err());
+    assert!(library.all().is_empty());
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn caption_style_preset_save_and_load_share_unicode_name_normalization() {
+    let dir = std::env::temp_dir().join(format!("fc-caption-style-presets-unicode-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut library = crate::captions::CaptionStyleLibrary::default();
+    library.set_dir(&dir);
+    library.save("Café", Default::default()).unwrap();
+    library.save("CAFÉ", Default::default()).unwrap();
+    assert_eq!(library.all().len(), 1);
+
+    let mut loaded = crate::captions::CaptionStyleLibrary::default();
+    loaded.set_dir(&dir);
+    assert_eq!(loaded.all().len(), 1);
+    assert!(loaded.find("CAFÉ").is_some());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn caption_style_preset_save_requires_a_persistence_directory() {
+    let mut library = crate::captions::CaptionStyleLibrary::default();
+    assert!(library.save("Temporary", Default::default()).is_err());
+    assert!(library.all().is_empty());
+
+    let mut session = demo();
+    session.execute("captions.newTrack", json!({"name": "No persistence"})).unwrap();
+    assert!(session.execute("captions.stylePreset.save", json!({"track": "C1", "name": "Temporary"})).is_err());
+    assert!(session.caption_style_presets.all().is_empty());
 }
