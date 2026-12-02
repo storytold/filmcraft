@@ -497,6 +497,20 @@ impl Preferences {
 /// A file with this name next to the executable makes the install portable: its data directory is
 /// `<exe dir>/data` instead of the per-user one (the Windows portable zip ships it).
 pub const PORTABLE_MARKER: &str = "portable.txt";
+/// A process-private data directory selected before any app state is loaded.
+static DATA_DIR_OVERRIDE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Install the data directory for this process. A second selection is rejected.
+pub fn set_data_dir_override(root: PathBuf) -> Result<(), String> {
+    if root.as_os_str().is_empty() || !root.is_absolute() {
+        return Err("the selected data root must be an absolute path".into());
+    }
+    DATA_DIR_OVERRIDE.set(root).map_err(|_| "the data directory was already selected".to_owned())
+}
+
+pub fn data_dir_override() -> Option<&'static Path> {
+    DATA_DIR_OVERRIDE.get().map(PathBuf::as_path)
+}
 
 /// `<exe_dir>/data` when `exe_dir` holds [`PORTABLE_MARKER`], else `None`.
 pub fn portable_data_dir(exe_dir: &Path) -> Option<PathBuf> {
@@ -508,6 +522,9 @@ pub fn portable_data_dir(exe_dir: &Path) -> Option<PathBuf> {
 /// macOS `~/Library/Application Support/FilmCraft`, Windows `%APPDATA%\FilmCraft`,
 /// elsewhere `$XDG_DATA_HOME/filmcraft` or `~/.local/share/filmcraft`.
 pub fn default_data_dir() -> Option<PathBuf> {
+    if let Some(root) = data_dir_override() {
+        return Some(root.to_path_buf());
+    }
     let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
     if let Some(d) = env("FILMCRAFT_DATA_DIR") {
         return Some(d);
