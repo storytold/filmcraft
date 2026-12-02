@@ -185,9 +185,10 @@ pub(super) fn is_export_busy(app: &FilmcraftApp) -> bool {
 
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     use craft::behavior::ColumnWidth;
-    use craft::ui::contract::{Gap, Props as _, Show as _, ShowContainer as _};
-    use craft::ui::layout_components::Grid;
+    use craft::ui::contract::{Gap, Pad, Props as _, Show as _, ShowContainer as _};
+    use craft::ui::layout_components::{Grid, Stack};
     use craft::ui::sections::Panel;
+    use craft::ui::style::SurfaceKind;
 
     let sequence = app.session.state.active_sequence;
     if sequence.is_some() {
@@ -204,7 +205,9 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     };
     let columns = vec![ColumnWidth::fill_at_least(2.0, sidebar), ColumnWidth::fill(3.8), ColumnWidth::fill(4.0)];
     Grid::of_columns(columns).gap(Gap::Item).fill().show(ui, |ui, _| {
-        Panel::new(tl!("Destinations")).show(ui, |ui, _| queue_column(app, ui));
+        // The sidebar holds still, as production's: only the queue's list scrolls, and its Start Queue, Stop and Clear
+        // Finished stand at the sidebar's foot.
+        Stack::new().label(tl!("Destinations")).surface(SurfaceKind::Panel).pad(Pad::Regular).fill().show(ui, |ui, _| queue_column(app, ui));
         Panel::new(tl!("Media File")).enabled(!busy).show(ui, |ui, _| {
             if sequence.is_some() {
                 settings_column(app, ui);

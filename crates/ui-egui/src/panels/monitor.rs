@@ -644,9 +644,6 @@ struct PictureContent<'a> {
 }
 
 fn picture_content(app: &mut FilmcraftApp, ui: &mut egui::Ui, area: Rect, data: &PictureContent<'_>) {
-    use craft::ui::contract::Gap;
-    use craft::ui::layout_components::Row;
-
     let mv = shown_view(monitor_view::view(app, data.which), data.cinema);
     let multicam = !data.cinema && data.which == Which::Program && mv.multicam;
     if !multicam {
@@ -654,13 +651,20 @@ fn picture_content(app: &mut FilmcraftApp, ui: &mut egui::Ui, area: Rect, data: 
         return;
     }
     let preview = app.session.state.multicam_view.show_preview;
-    let app = std::cell::RefCell::new(app);
-    Row::new().fill().gap(Gap::Tight).show_at(ui, area, |ui, _| {
-        Stack::new().fill().show(ui, |ui, _| crate::panels::multicam::grid(&mut app.borrow_mut(), ui));
-        if preview {
-            Stack::new().fill().show(ui, |ui, body| picture_video(&mut app.borrow_mut(), ui, body.rect, data));
-        }
-    });
+    // The grid and the preview are two equal cells the area's height, a tight gap apart, as production's.
+    let (grid_area, preview_area) = if preview {
+        let gap = craft::ui::runtime::env::Env::of(ui).tokens.space.gap.tight;
+        let half = ((area.width() - gap) / 2.0).max(0.0);
+        let start = Rect::from_min_size(area.min, vec2(half, area.height()));
+        let end = start.translate(vec2(half + gap, 0.0));
+        if ui.layout().prefer_right_to_left() { (end, Some(start)) } else { (start, Some(end)) }
+    } else {
+        (area, None)
+    };
+    Stack::new().fill().show_at(ui, grid_area, |ui, _| crate::panels::multicam::grid(app, ui));
+    if let Some(preview_area) = preview_area {
+        Stack::new().fill().show_at(ui, preview_area, |ui, body| picture_video(app, ui, body.rect, data));
+    }
 }
 
 fn picture_video(app: &mut FilmcraftApp, ui: &mut egui::Ui, video_area: Rect, data: &PictureContent<'_>) {
@@ -694,8 +698,6 @@ fn picture_video(app: &mut FilmcraftApp, ui: &mut egui::Ui, video_area: Rect, da
     }
     let display_w = (f64::from(frame_size.0) * monitor_view::pixel_aspect(app, which)) as f32;
     if compare {
-        use craft::ui::contract::Gap;
-        use craft::ui::layout_components::Row;
         let app = std::cell::RefCell::new(app);
         Stack::new()
             .fill()
@@ -705,45 +707,22 @@ fn picture_video(app: &mut FilmcraftApp, ui: &mut egui::Ui, video_area: Rect, da
                 if !craft::ui::runtime::measure::effect(ui.ctx(), "comparison frame request") {
                     return;
                 }
-                let (request_area, _) = body.rect.split_left_right_at_fraction(0.5);
-                let pic = fit(request_area, display_w, frame_size.1 as f32);
+                // Two equal cells the body's height, a tight gap apart, as production's: each picture fits its cell.
+                let gap = craft::ui::runtime::env::Env::of(ui).tokens.space.gap.tight;
+                let half = ((body.rect.width() - gap) / 2.0).max(0.0);
+                let start = Rect::from_min_size(body.rect.min, vec2(half, body.rect.height()));
+                let end = start.translate(vec2(half + gap, 0.0));
+                let (reference_area, program_area) = if ui.layout().prefer_right_to_left() { (end, start) } else { (start, end) };
+                let pic = fit(reference_area, display_w, frame_size.1 as f32);
                 let request = FrameRequest { target, frame_size, rate, time, duration, pic, prefix, compare: true };
                 let current = shown_view(monitor_view::view(&app.borrow(), which), cinema);
                 let prepared = prepare_picture(&mut app.borrow_mut(), &ctx, which, &current, &request);
-                Row::new().fill().gap(Gap::Tight).show_at(ui, body.rect, |ui, _| {
-                    Stack::new().fill().show(ui, |ui, body| {
-                        picture_canvas(
-                            &mut app.borrow_mut(),
-                            ui,
-                            PicturePass {
-                                area: body.rect,
-                                which,
-                                mv: &current,
-                                frame: frame_size,
-                                texture: prepared.reference,
-                                reference: true,
-                                cinema: false,
-                                name,
-                            },
-                        );
+                for (area, texture, reference) in [(reference_area, prepared.reference, true), (program_area, prepared.shown, false)] {
+                    Stack::new().fill().show_at(ui, area, |ui, body| {
+                        let pass = PicturePass { area: body.rect, which, mv: &current, frame: frame_size, texture, reference, cinema: false, name };
+                        picture_canvas(&mut app.borrow_mut(), ui, pass);
                     });
-                    Stack::new().fill().show(ui, |ui, body| {
-                        picture_canvas(
-                            &mut app.borrow_mut(),
-                            ui,
-                            PicturePass {
-                                area: body.rect,
-                                which,
-                                mv: &current,
-                                frame: frame_size,
-                                texture: prepared.shown,
-                                reference: false,
-                                cinema: false,
-                                name,
-                            },
-                        );
-                    });
-                });
+                }
             });
     } else {
         let request_area = if mv.show_rulers && !cinema {
