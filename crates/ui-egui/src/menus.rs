@@ -486,7 +486,7 @@ fn route(
     mut params: Value,
     pasted: Option<craft::ui::runtime::commands::ClipContent>,
 ) -> Result<Value, String> {
-    app.ui.script.sync_project(&app.session.project_instance);
+    app.ui.script.sync_project(&app.session.project_instance, &app.session.state.script_tabs);
     if let Some(command) = export_preview_command(app, id, &params) {
         return crate::panels::export_mode::preview_command(app, command, &params);
     }
@@ -495,7 +495,7 @@ fn route(
         if app.session.project.item(filmcraft_project::ItemId(item)).and_then(|item| item.as_script()).is_none() {
             return Err("that project item is not a script".into());
         }
-        app.ui.script.open_document(Some(item));
+        crate::panels::script::activate_tab(app, Some(item));
         app.show_panel(PanelKind::Script);
         return Ok(json!({"item": item}));
     }

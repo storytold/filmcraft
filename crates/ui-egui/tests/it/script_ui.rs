@@ -116,6 +116,74 @@ impl Driver {
     }
 }
 
+/// Production's `script_tabs_close_views_and_restore_internal_help_even_with_closed_project_items` (#5364), with the
+/// same assertions on the script tabs. Its Help tab steps wait for the Help practice view, which is not carried yet.
+#[test]
+fn script_tabs_close_views_and_keep_each_views_selection() {
+    let mut driver = Driver::new();
+    driver.arrange_script_panels();
+    let first = driver.exec("script.importText", json!({"name":"First draft","text":"First scene\nAnother scene"}))["item"].as_u64().unwrap();
+    let second = driver.exec("script.importText", json!({"name":"Second draft","text":"Second scene"}))["item"].as_u64().unwrap();
+    let original = driver.harness.state().session.project.clone();
+    for item in [first, second, first] {
+        driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":item}}));
+    }
+    let tab = driver.rect(&format!("script.tab.{first}"));
+    let close = driver.rect(&format!("script.tab.{first}.close"));
+    assert!(close[0] >= tab[0] && close[0] + close[2] < tab[0] + tab[2] / 2.0, "the close target sits inside the left half of the active tab");
+    let inactive_close = driver.ok("ui.elements", json!({"prefix":format!("script.tab.{second}.close")}));
+    assert!(inactive_close.as_array().unwrap().is_empty());
+    driver.frames(2);
+    driver.ok("ui.click", json!({"id":"script.line.2"}));
+    assert_eq!(driver.harness.state().ui.script.selected_lines, Some((2, 2)), "select the second row before switching tabs");
+    // The framework's tab strips move the lead on an arrow and show its tab on Space (q822), where production's
+    // Script strip showed it on the arrow.
+    driver.ok("ui.focus", json!({"id":format!("script.tab.{first}")}));
+    driver.ok("ui.key", json!({"key":"ArrowRight"}));
+    driver.ok("ui.key", json!({"key":"Space"}));
+    assert_eq!(driver.harness.state().ui.script.item, Some(second));
+    driver.ok("ui.key", json!({"key":"ArrowLeft"}));
+    driver.ok("ui.key", json!({"key":"Space"}));
+    assert_eq!(driver.harness.state().ui.script.item, Some(first), "left arrow returns focus to the previous tab");
+    assert_eq!(driver.harness.state().ui.script.selected_lines, Some((2, 2)));
+    driver.ok("ui.click", json!({"id":format!("script.tab.{first}.close")}));
+    assert_eq!(driver.harness.state().ui.script.item, Some(second), "closing the shown tab shows the one that took its place");
+    let tabs = driver.ok("ui.elements", json!({"prefix":"script.tab."}));
+    assert_eq!(tabs.as_array().unwrap().iter().filter(|t| !t["id"].as_str().unwrap_or_default().ends_with(".close")).count(), 1);
+    assert!(std::sync::Arc::ptr_eq(&original, &driver.harness.state().session.project), "tabs are views: no project edit");
+    driver.exec("project.delete", json!({"items":[second]}));
+    driver.frames(3);
+    assert!(driver.ok("ui.elements", json!({"prefix":format!("script.tab.{second}")})).as_array().unwrap().is_empty(), "a deleted script's tab closes");
+}
+
+/// Production's `switching_scripts_discards_pending_edits_and_rebinds_from_the_previous_document` (#5364).
+#[test]
+fn switching_scripts_discards_pending_edits_and_rebinds_from_the_previous_document() {
+    let mut driver = Driver::new();
+    let first = driver.exec("script.importText", json!({"name":"First","text":"Line"}))["item"].as_u64().unwrap();
+    let second = driver.exec("script.importText", json!({"name":"Second","text":"Line"}))["item"].as_u64().unwrap();
+    driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":first}}));
+    {
+        let ui = &mut driver.harness.state_mut().ui.script;
+        ui.selected_mark = Some(4);
+        ui.pending_rebind = Some((2, 3));
+        ui.edit_line = Some(1);
+        ui.edit_text = "old text".into();
+        ui.label_line = Some(1);
+        ui.scene_text = "old scene".into();
+        ui.page_text = "old page".into();
+    }
+    driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":second}}));
+    let ui = &driver.harness.state_mut().ui.script;
+    assert_eq!(ui.item, Some(second));
+    assert_eq!(ui.selected_mark, None);
+    assert_eq!(ui.pending_rebind, None);
+    assert_eq!(ui.edit_line, None);
+    assert!(ui.edit_text.is_empty());
+    assert_eq!(ui.label_line, None);
+    assert!(ui.scene_text.is_empty() && ui.page_text.is_empty());
+}
+
 #[test]
 fn clipboard_text_creates_script_and_inserts_rows_without_using_timeline_paste() {
     let mut driver = Driver::new();

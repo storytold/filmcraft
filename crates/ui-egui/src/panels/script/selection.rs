@@ -6,13 +6,19 @@ use super::{ScriptDocument, ScriptLine, ScriptTake, ScriptUi};
 
 impl ScriptUi {
     /// A new project can reuse the same item IDs. Its edits and take links need a fresh owner.
-    pub(crate) fn sync_project(&mut self, project: &Arc<()>) {
+    /// The tabs open when the project was saved (`view`) come back with it.
+    pub(crate) fn sync_project(&mut self, project: &Arc<()>, view: &filmcraft_project::ScriptTabsView) {
         if let Some(previous) = &self.project {
             if Arc::ptr_eq(previous, project) {
                 return;
             }
+            self.tabs.clear();
             self.open_document(None);
             self.section_clipboard = None;
+        }
+        if !view.open.is_empty() {
+            self.tabs = view.open.iter().map(|id| super::tabs::ScriptTab { item: id.map(|id| id.0), ..Default::default() }).collect();
+            self.item = view.active.map(|id| id.0);
         }
         self.project = Some(project.clone());
     }
@@ -21,13 +27,23 @@ impl ScriptUi {
     /// but never carry an edit or replacement confirmation into another document. The content
     /// version keeps counting, so another script never shows under the version of the last one;
     /// the open review prompt's id stays only so the panel cancels it, as nothing is pending.
+    /// The document gets a tab when it has none; each tab keeps its row selection and take scroll while another shows.
     pub(crate) fn open_document(&mut self, item: Option<u64>) {
+        self.ensure_tab(item);
         if self.item == item {
             return;
         }
-        let previous = std::mem::take(self);
+        let mut previous = std::mem::take(self);
+        if let Some(tab) = previous.tabs.iter_mut().find(|tab| tab.item.is_some() && tab.item == previous.item) {
+            tab.selected_lines = previous.selected_lines;
+            tab.take_scroll = previous.take_scroll;
+        }
+        let tab = previous.tabs.iter().find(|tab| item.is_some() && tab.item == item);
         *self = Self {
             item,
+            selected_lines: tab.and_then(|tab| tab.selected_lines),
+            take_scroll: tab.map_or(0.0, |tab| tab.take_scroll),
+            tabs: previous.tabs,
             project: previous.project,
             // PLAN: the sheet has `open_document` cancel the prompt by id, but it has no `Context`; it keeps the id and
             // `rebind_answer` cancels a prompt whose rebind is no longer pending.
@@ -95,14 +111,14 @@ mod tests {
         let first = Arc::new(());
         let second = Arc::new(());
         let mut state = ScriptUi::default();
-        state.sync_project(&first);
+        state.sync_project(&first, &Default::default());
         state.open_document(Some(1));
         state.selected_take = Some(2);
         state.section_clipboard = Some(serde_json::json!({"lines":[],"slates":[]}));
-        state.sync_project(&first);
+        state.sync_project(&first, &Default::default());
         assert_eq!(state.selected_take, Some(2));
         assert!(state.section_clipboard.is_some());
-        state.sync_project(&second);
+        state.sync_project(&second, &Default::default());
         state.open_document(Some(1));
         assert_eq!(state.selected_take, None);
         assert!(state.section_clipboard.is_none());

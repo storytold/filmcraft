@@ -384,7 +384,7 @@ impl FilmcraftApp {
             // has no new events and must not re-run a click, shortcut or drop.
             self.apply_prefs(&ctx);
             self.sync_timeline_view();
-            self.ui.script.sync_project(&self.session.project_instance);
+            self.ui.script.sync_project(&self.session.project_instance, &self.session.state.script_tabs);
             panels::metadata::follow_selection(self, &ctx);
             self.handle_drops(&ctx);
             menu_model::sync(self, &ctx);

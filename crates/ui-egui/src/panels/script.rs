@@ -28,7 +28,10 @@ const REBIND_SPAN_WARNING: &str = "replacement source span excludes existing mar
 mod canvas;
 mod recovery;
 mod selection;
+mod tabs;
 mod toolbar;
+
+pub(crate) use tabs::activate as activate_tab;
 
 use selection::{current_line, select_line, selected_range, take_by_id};
 
@@ -36,6 +39,8 @@ use selection::{current_line, select_line, selected_range, take_by_id};
 #[serde(default)]
 pub struct ScriptUi {
     pub item: Option<u64>,
+    /// The open documents' tabs, in strip order, each with the view it keeps while another is shown.
+    tabs: Vec<tabs::ScriptTab>,
     #[serde(skip)]
     project: Option<Arc<()>>,
     #[serde(skip)]
@@ -335,7 +340,7 @@ pub(crate) fn paste_plain_text(app: &mut FilmcraftApp, text: &str) -> Result<Val
             .session
             .execute("script.importText", json!({"name":tl!("Untitled Script"),"text":text.replace("\r\n", "\n").replace('\r', "\n")}))
             .map_err(|e| e.to_string())?;
-        app.ui.script.open_document(result["item"].as_u64());
+        tabs::activate(app, result["item"].as_u64());
         result
     };
     app.ui.script.clear_object_selection();
@@ -359,6 +364,39 @@ pub(crate) fn undo_text_paste(app: &mut FilmcraftApp) -> Result<Value, String> {
     app.ui.script.edit_caret_byte = None;
     app.ui.script.selected_lines = None;
     Ok(result)
+}
+
+/// Commits the open row or label editor's text as one edit when it changed, and closes it, before the panel shows
+/// another document; `false`, with the editor left open, when the edit fails.
+fn finish_script_fields(app: &mut FilmcraftApp) -> bool {
+    let item = app.ui.script.item;
+    let params = document(app).and_then(|doc| {
+        let state = &app.ui.script;
+        if let Some(line) = state.edit_line {
+            let row = doc.lines.iter().find(|row| row.id.0 == line)?;
+            return (row.text != state.edit_text).then(|| ("script.editLine", json!({"item": item, "line": line, "text": state.edit_text})));
+        }
+        if let Some(line) = state.edit_scene.or(state.edit_page) {
+            let row = doc.lines.iter().find(|row| row.id.0 == line)?;
+            let label = if state.edit_scene.is_some() { state.scene_text.trim() } else { state.page_text.trim() };
+            let label = (!label.is_empty()).then_some(label);
+            let (scene, page) = if state.edit_scene.is_some() { (label, row.page.as_deref()) } else { (row.scene.as_deref(), label) };
+            return (scene != row.scene.as_deref() || page != row.page.as_deref())
+                .then(|| ("script.setLabel", json!({"item": item, "line": line, "scene": scene, "page": page})));
+        }
+        None
+    });
+    if let Some((id, params)) = params
+        && command(app, id, params).is_none()
+    {
+        return false;
+    }
+    let state = &mut app.ui.script;
+    state.edit_line = None;
+    state.edit_caret_byte = None;
+    state.edit_scene = None;
+    state.edit_page = None;
+    true
 }
 
 fn command(app: &mut FilmcraftApp, id: &str, params: Value) -> Option<Value> {
@@ -400,7 +438,7 @@ fn run_actions(app: &mut FilmcraftApp, ctx: &egui::Context, actions: Vec<Action>
             }
             Action::Create => {
                 if let Some(value) = command(app, "script.create", json!({"name": tl!("Untitled Script")})) {
-                    app.ui.script.open_document(value["item"].as_u64());
+                    tabs::activate(app, value["item"].as_u64());
                     if let Some(line) = app
                         .ui
                         .script
@@ -572,7 +610,7 @@ fn import_text(app: &mut FilmcraftApp) {
         }
         let padded_text = format!("{IMPORT_LEADING_LINES}{body}");
         if let Some(value) = command(app, "script.importText", json!({"name": name, "text": padded_text})) {
-            app.ui.script.open_document(value["item"].as_u64());
+            tabs::activate(app, value["item"].as_u64());
         }
     });
 }
@@ -616,12 +654,14 @@ fn note_shown(state: &mut ScriptUi, doc: Option<&Arc<ScriptDocument>>) {
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let scripts: Vec<(ItemId, String)> =
         app.session.project.items.values().filter(|item| item.as_script().is_some()).map(|item| (item.id, item.name.clone())).collect();
+    tabs::reconcile(app);
     if app.ui.script.item.is_none_or(|id| !scripts.iter().any(|entry| entry.0.0 == id)) {
-        app.ui.script.open_document(scripts.first().map(|entry| entry.0.0));
+        tabs::activate(app, scripts.first().map(|entry| entry.0.0));
     }
     let mut actions = Vec::new();
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
     Stack::new().fill().show(&mut child, |ui, _| {
+        tabs::show(app, ui);
         let doc = document(app);
         note_shown(&mut app.ui.script, doc.as_ref());
         toolbar::toolbar(app, ui, &scripts, doc.as_ref(), &mut actions);

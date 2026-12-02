@@ -49,7 +49,8 @@ fn controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, scripts: &[(ItemId, Strin
         .show(ui)
         .value()
     {
-        app.ui.script.open_document(Some(item));
+        // The chooser leaves the old document's pending edits behind, as production's does; a tab switch commits them.
+        super::tabs::activate(app, Some(item));
     }
     settings(app, ui);
     if Button::new(tl!("New")).automation_key("script.new").show(ui).clicked() {
