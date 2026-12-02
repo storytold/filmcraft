@@ -8,7 +8,7 @@ use craft::timeline::ui::ScriptView;
 use craft::ui::bars::{Bar, BarKind};
 use craft::ui::buttons::{Button, IconButton, ToggleButton};
 use craft::ui::choice::{Checkbox, Swatch};
-use craft::ui::contract::{Bind, Entry, Props as _, Scroll, Show as _, ShowContainer as _, Trigger};
+use craft::ui::contract::{Bind, Entry, Props as _, Scroll, Show as _, ShowContainer as _};
 use craft::ui::display::Text;
 use craft::ui::form::Field;
 use craft::ui::layout_components::{Row, Stack};
@@ -33,7 +33,7 @@ pub(super) fn toolbar(app: &mut FilmcraftApp, ui: &mut egui::Ui, scripts: &[(Ite
     Bar::new(tl!("Script toolbar"), BarKind::Tool).rows(NonZeroU8::MIN.saturating_add(1)).wrap().automation_key("script.toolbar").show(ui, |ui, _| {
         Row::new().fill_width().show(ui, |ui, _| {
             Row::new().wrap(true).fill().show(ui, |ui, _| controls(app, ui, scripts, doc, actions));
-            help(ui);
+            help(app, ui);
         });
         Row::new().wrap(true).fill_width().show(ui, |ui, _| search_row(app, ui, doc));
     });
@@ -270,14 +270,25 @@ fn row_label(line: &ScriptLine, scene: bool) -> Option<&str> {
     if scene { line.scene.as_deref() } else { line.page.as_deref() }.map(str::trim).filter(|value| !value.is_empty())
 }
 
-/// The help button at the first row's end and its popover of the guide, which its button opens and closes: the
-/// popover keeps its own open state, toggled by the button's click trigger.
-fn help(ui: &mut egui::Ui) {
+/// The help button at the first row's end and its popover, which its button opens and closes: Show Help script, which
+/// shows Help's practice script and closes the popover, over the guide.
+fn help(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let button = Button::new("?").tooltip(tl!("Script help")).automation_key("script.help").show(ui);
-    let popover = Popover::new(tl!("Script help"), Bind::kept()).overlay(|overlay| overlay.opened_by(&button.response, Trigger::Click));
+    if button.clicked() {
+        app.ui.script.help_open = !app.ui.script.help_open;
+    }
+    let mut show_script = false;
+    let popover = Popover::new(tl!("Script help"),Bind::bound(&mut app.ui.script.help_open)).opened_by(&button.response);
     let _ = popover.show(ui, |ui, _| {
-        Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| guide(ui, "script.help.guide"));
+        Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| {
+            show_script = Button::new(tl!("Show Help script")).automation_key("script.help.showScript").show(ui).clicked();
+            guide(ui, "script.help.guide");
+        });
     });
+    if show_script && super::finish_script_fields(app) {
+        app.ui.script.help_open = false;
+        super::tabs::activate(app, None);
+    }
 }
 
 /// The second row: Find in Script with its steps and count, the linked-take chooser and the current line.

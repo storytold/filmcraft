@@ -18,11 +18,16 @@ mod window;
 impl FilmcraftApp {
     /// Build the app around one shared `FrameServer`, falling back to the default language on an unparsable preference and loading workspaces from the prefs
     /// directory. The theme store opens from the copy of the suite choice the preferences saved.
-    pub fn new(mut session: Session, ctx: &egui::Context) -> Self {
+    pub fn new(session: Session, ctx: &egui::Context) -> Self {
+        let frames = Arc::new(FrameServer::new(session.media.clone(), session.services.clone(), session.previews.clone(), FrameServer::default_workers()));
+        Self::with_frames(session, frames, ctx)
+    }
+
+    /// The app around `frames`, a frame server it shares: Help's private Source monitor shares the window's.
+    pub(crate) fn with_frames(mut session: Session, frames: Arc<FrameServer>, ctx: &egui::Context) -> Self {
         session.shortcuts.register_external(menus::external_commands());
         session.shortcuts.register_fixed(crate::framework::fixed_overrides());
         let offer_recovery = !session.recovery_candidates().is_empty();
-        let frames = Arc::new(FrameServer::new(session.media.clone(), session.services.clone(), session.previews.clone(), FrameServer::default_workers()));
         // PLAN: assumed dock::builtin_set() -> Vec<NamedWorkspace<PanelKind>> (shell-w12, sh.A8)
         let workspaces = session
             .prefs_path
@@ -42,6 +47,7 @@ impl FilmcraftApp {
         let theme = appearance::open_store(&session.prefs.appearance.last_suite, ctx, session.prefs_path.is_none());
         Self {
             session,
+            script_practice: None,
             fired: Vec::new(),
             edit_marks: Default::default(),
             line_grabs: Default::default(),
@@ -312,6 +318,8 @@ impl FilmcraftApp {
                     let _ = self.apply_dock(craft::behavior::dock::Action::activate(PanelKind::Timeline));
                 }
                 filmcraft_engine::Event::OpenSource(_) | filmcraft_engine::Event::CueSource(_) => {
+                    // a project clip in Source replaces Help's example
+                    panels::script::close_example(self);
                     let cue = matches!(ev, filmcraft_engine::Event::CueSource(_));
                     let focused = self.ui.focused;
                     // a closed Source panel reopens, and another panel's maximize would hide it
@@ -356,7 +364,10 @@ impl FilmcraftApp {
         self.logic_background(ctx, now);
         self.logic_session_events();
         self.advance_playback(ctx);
-        self.advance_source_playback(ctx);
+        // Help's example plays in its private monitor while that shows in Source.
+        if panels::script::with_example_monitor(self, |preview| preview.advance_source_playback(ctx)).is_none() {
+            self.advance_source_playback(ctx);
+        }
         self.poll_jobs(ctx);
     }
 
@@ -395,6 +406,15 @@ impl FilmcraftApp {
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.frame(ui))).is_err() {
             self.ui_error = Some(craft::platform::logs::crash::take_last().unwrap_or_else(|| "unknown error".into()));
             self.playback.playing = false;
+        }
+        // Leaving Lined Script leaves Help's practice; its session goes once no example shows in Source either.
+        if !ctx.will_discard() {
+            if !self.ui.script.shown_in(ctx.cumulative_pass_nr()) {
+                self.ui.script.leave_practice();
+            }
+            if !self.ui.script.is_practicing() && panels::script::example_monitor(self).is_none() {
+                self.script_practice = None;
+            }
         }
         // Files the window took in this pass (no panel's own target did) import now, not a frame
         // later: a drop is reported once and nothing may be waiting to wake the next frame.

@@ -13,7 +13,7 @@ impl ScriptUi {
                 return;
             }
             self.tabs.clear();
-            self.open_document(None);
+            self.reset_document(None);
             self.section_clipboard = None;
         }
         if !view.open.is_empty() {
@@ -30,9 +30,14 @@ impl ScriptUi {
     /// The document gets a tab when it has none; each tab keeps its row selection and take scroll while another shows.
     pub(crate) fn open_document(&mut self, item: Option<u64>) {
         self.ensure_tab(item);
-        if self.item == item {
+        if self.item == item && !self.practicing {
             return;
         }
+        self.reset_document(item);
+    }
+
+    /// Shows `item` with a fresh document-local state, leaving Help's practice when it was shown.
+    pub(super) fn reset_document(&mut self, item: Option<u64>) {
         let mut previous = std::mem::take(self);
         if let Some(tab) = previous.tabs.iter_mut().find(|tab| tab.item.is_some() && tab.item == previous.item) {
             tab.selected_lines = previous.selected_lines;
@@ -49,6 +54,7 @@ impl ScriptUi {
             // `rebind_answer` cancels a prompt whose rebind is no longer pending.
             rebind_prompt: previous.rebind_prompt,
             shown_revision: previous.shown_revision,
+            shown_pass: previous.shown_pass,
             paint_color: previous.paint_color,
             section_clipboard: previous.section_clipboard,
             text_column_width: previous.text_column_width,
@@ -60,6 +66,22 @@ impl ScriptUi {
             search: previous.search,
             ..Self::default()
         };
+    }
+
+    pub(crate) fn is_practicing(&self) -> bool {
+        self.practicing
+    }
+
+    /// Whether the panel drew in the pass `pass`.
+    pub(crate) fn shown_in(&self, pass: u64) -> bool {
+        self.shown_pass == pass
+    }
+
+    /// Leaves Help's practice: its edits and marks are dropped, and the next visit starts afresh.
+    pub(crate) fn leave_practice(&mut self) {
+        if self.practicing {
+            self.reset_document(None);
+        }
     }
 
     pub(super) fn clear_object_selection(&mut self) {

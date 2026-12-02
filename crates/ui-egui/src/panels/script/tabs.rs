@@ -1,12 +1,14 @@
-//! The open Lined Script documents, one tab each, in the dock's document tab strip.
+//! The open Lined Script documents, one tab each, in the dock's document tab strip. Help's tab (#5364) has no project
+//! item: it shows the practice script, and opens when no script is open.
 //!
-//! Automation keys: `script.tabs`, `script.tab.<item>` and its close button `script.tab.<item>.close`.
+//! Automation keys: `script.tabs`, `script.tab.<item>` (`script.tab.help` for Help) and its close button
+//! `script.tab.<item>.close`.
 
 use craft::ui::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent, TabCloses};
 use filmcraft_project::ItemId;
 use serde::{Deserialize, Serialize};
 
-use super::{FilmcraftApp, ScriptUi};
+use super::{FilmcraftApp, ScriptUi, practice};
 
 /// One open document's view: what it keeps while another tab is shown.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -18,17 +20,22 @@ pub(super) struct ScriptTab {
 }
 
 impl ScriptUi {
-    /// Opens a tab for `item` after the others, when it has none.
+    /// Opens a tab for `item` (Help for `None`) after the others, when it has none.
     pub(super) fn ensure_tab(&mut self, item: Option<u64>) {
-        if item.is_some() && !self.tabs.iter().any(|tab| tab.item == item) {
+        if !self.tabs.iter().any(|tab| tab.item == item) {
             self.tabs.push(ScriptTab { item, ..Default::default() });
         }
     }
 }
 
-/// Shows `item`'s tab and records the open tabs in the project's view.
+/// Shows `item`'s tab, or Help's for `None` (a fresh practice script unless Help already shows), and records the
+/// open tabs in the project's view.
 pub(crate) fn activate(app: &mut FilmcraftApp, item: Option<u64>) {
-    app.ui.script.open_document(item);
+    if item.is_some() {
+        app.ui.script.open_document(item);
+    } else if !app.ui.script.practicing {
+        practice::open(app);
+    }
     remember_tabs(app);
 }
 
@@ -41,22 +48,26 @@ fn remember_tabs(app: &mut FilmcraftApp) {
     view.active = state.item.map(ItemId);
 }
 
-/// Drops the tabs of scripts that are gone, and shows another tab when the shown one went with them.
+/// Drops the tabs of scripts that are gone, and shows another tab when the shown one went with them: Help when it is
+/// open or no other tab is, else the last tab.
 pub(super) fn reconcile(app: &mut FilmcraftApp) {
     let project = &app.session.project;
     let exists = |id| project.item(ItemId(id)).is_some_and(|item| item.as_script().is_some());
     let state = &mut app.ui.script;
     let before = state.tabs.len();
-    state.tabs.retain(|tab| tab.item.is_some_and(exists));
+    state.tabs.retain(|tab| tab.item.is_none_or(exists));
     if state.item.is_some_and(exists) {
         // Older saved views keep only the shown item.
         state.ensure_tab(state.item);
         if state.tabs.len() != before {
             remember_tabs(app);
         }
-    } else if state.item.is_some() || state.tabs.len() != before {
-        let next = state.tabs.last().and_then(|tab| tab.item);
+    } else if !state.practicing {
+        let help_open = state.tabs.iter().any(|tab| tab.item.is_none());
+        let next = if state.item.is_none() && help_open { None } else { state.tabs.last().and_then(|tab| tab.item) };
         activate(app, next);
+    } else if state.tabs.len() != before {
+        remember_tabs(app);
     }
 }
 
@@ -76,15 +87,20 @@ fn close(app: &mut FilmcraftApp, item: Option<u64>) {
 /// The tab strip over the panel: select, close (the shown tab's close button sits before its title), and reorder by
 /// drag or Shift+arrows. A switch away from a row being edited first commits the row, and stays put when that fails.
 pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    // Help closes only while another tab stays open to show.
+    let can_close_help = app.ui.script.tabs.len() > 1;
     let tabs: Vec<DocumentTab<Option<u64>>> = app
         .ui
         .script
         .tabs
         .iter()
         .map(|tab| {
-            let name = tab.item.and_then(|id| app.session.project.item(ItemId(id))).map_or_else(String::new, |item| item.name.clone());
+            let name = match tab.item {
+                Some(id) => app.session.project.item(ItemId(id)).map_or_else(String::new, |item| item.name.clone()),
+                None => tl!("Help").to_owned(),
+            };
             let key = tab.item.map_or_else(|| "help".to_owned(), |id| id.to_string());
-            DocumentTab::new(tab.item, name).key(format!("script.tab.{key}"))
+            DocumentTab::new(tab.item, name).key(format!("script.tab.{key}")).closable(tab.item.is_some() || can_close_help)
         })
         .collect();
     if tabs.is_empty() {

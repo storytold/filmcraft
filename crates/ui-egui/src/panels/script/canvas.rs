@@ -96,7 +96,7 @@ fn setup_rows(app: &FilmcraftApp, doc: &ScriptDocument, indices: &HashMap<u64, u
             // The take number is the source's own Take metadata, else the candle's place under the thumbnail.
             let number = take
                 .source
-                .and_then(|id| app.session.project.item(id))
+                .and_then(|id| super::practice::source_session(app, id).project.item(id))
                 .and_then(|item| item.metadata.get("Take"))
                 .and_then(|value| value.trim().parse::<u32>().ok())
                 .map_or_else(|| (ordinal + 1).to_string(), |value| value.to_string());
@@ -127,8 +127,9 @@ fn shown_take<'d>(app: &FilmcraftApp, doc: &'d ScriptDocument, slate: u64) -> Op
 /// The source frame a take's thumbnail shows: its own thumbnail time, its first visible mark, else the start of its
 /// source; with the item the picture comes from.
 fn picture_of(app: &FilmcraftApp, doc: &ScriptDocument, take: &ScriptTake) -> Option<(ItemId, Tick)> {
-    let source = app.session.project.item(take.source?)?;
-    let resolved = app.session.project.resolve_media(source.id);
+    let project = &super::practice::source_session(app, take.source?).project;
+    let source = project.item(take.source?)?;
+    let resolved = project.resolve_media(source.id);
     let item = resolved.map_or(source.id, |value| value.0);
     let time = take
         .thumbnail_time
@@ -182,8 +183,17 @@ pub(super) fn content(app: &mut FilmcraftApp, ui: &mut egui::Ui, doc: &Arc<Scrip
             Some((setup.id, item, time))
         })
         .collect();
-    let textures: HashMap<u64, (egui::TextureId, egui::Vec2)> =
-        wanted.into_iter().filter_map(|(setup, item, time)| Some((setup, app.thumbnail(ui.ctx(), item, time, width)?))).collect();
+    // An example clip of Help draws from Help's private project.
+    let textures: HashMap<u64, (egui::TextureId, egui::Vec2)> = wanted
+        .into_iter()
+        .filter_map(|(setup, item, time)| {
+            let picture = match super::practice::examples(app, item) {
+                Some(examples) => app.thumbnail_in(ui.ctx(), examples, item, time, width, 0),
+                None => app.thumbnail(ui.ctx(), item, time, width),
+            };
+            Some((setup, picture?))
+        })
+        .collect();
     let paint = |setup: u64, cx: &ContentPainterCx<'_>, rect: Rect| {
         if let Some((texture, size)) = textures.get(&setup) {
             cx.picture(*texture, crate::panels::monitor::fit(rect, size.x, size.y), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), 0.0);

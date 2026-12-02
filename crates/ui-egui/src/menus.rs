@@ -420,6 +420,11 @@ pub(crate) fn state_of(app: &FilmcraftApp, id: &str) -> (bool, Option<bool>) {
         // clipboard says nothing about either.
         "edit.copy" if app.ui.focused == PanelKind::Script => app.ui.script.selected_lines.is_some(),
         "edit.paste" if app.ui.focused == PanelKind::Script => true,
+        // Help's practice has its own history, and its example clip is no project clip.
+        "edit.undo" | "edit.redo" if app.ui.focused == PanelKind::Script && crate::panels::script::history_enabled(app, id).is_some() => {
+            crate::panels::script::history_enabled(app, id).unwrap_or(false)
+        }
+        "source.insert" | "source.overwrite" if crate::panels::script::example_visible(app) => false,
         _ if filmcraft_engine::find_command(id).is_some() => app.session.is_enabled(id),
         _ => true,
     };
@@ -490,6 +495,21 @@ fn route(
     if let Some(command) = export_preview_command(app, id, &params) {
         return crate::panels::export_mode::preview_command(app, command, &params);
     }
+    // Help's example clip in Source is no project clip: it neither inserts nor overwrites, and Source's transport,
+    // playhead and marks act on its private monitor (#5364).
+    if matches!(id, "source.insert" | "source.overwrite") && crate::panels::script::example_visible(app) {
+        return Err(tl!("Open a project clip in Source to insert or overwrite.").into());
+    }
+    let source_target = targets_source(app, &params);
+    let source_marker =
+        filmcraft_engine::source_monitor::source_command(id) && params.get("target").and_then(Value::as_str).map_or(source_target, |target| target == "source");
+    let example_transport = id.starts_with("source.playback.")
+        || id == "source.setPlayhead"
+        || source_marker
+        || (source_target && (id.starts_with("playback.") || id.starts_with("playhead.")));
+    if example_transport && let Some(result) = crate::panels::script::with_example_monitor(app, |preview| invoke_command(preview, ctx, id, params.clone())) {
+        return result;
+    }
     if id == "script.openPanel" {
         let item = params.get("item").and_then(Value::as_u64).ok_or("script.openPanel needs an item")?;
         if app.session.project.item(filmcraft_project::ItemId(item)).and_then(|item| item.as_script()).is_none() {
@@ -518,6 +538,10 @@ fn route(
     }
     if app.ui.focused == PanelKind::Script && id == "edit.undo" && crate::panels::script::has_text_paste_undo(app) {
         return crate::panels::script::undo_text_paste(app);
+    }
+    // Undo and Redo from a menu or a key undo Help's practice edits while Help shows, never the project's.
+    if !app.engine_call && app.ui.focused == PanelKind::Script && crate::panels::script::history_enabled(app, id).is_some() {
+        return crate::panels::script::execute(app, id, params);
     }
     if app.ui.focused == PanelKind::Script && params.as_object().is_none_or(|map| map.is_empty()) && matches!(id, "edit.copy" | "edit.paste") {
         // An open row or label editor copies and pastes its own text: the menu's click and an automation client's

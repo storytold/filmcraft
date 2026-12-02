@@ -3,6 +3,7 @@
 use std::sync::mpsc::Sender;
 
 use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use filmcraft_engine::Session;
 use filmcraft_project::ItemKind;
 use filmcraft_time::{FrameRate, TICKS_PER_SECOND};
@@ -116,10 +117,15 @@ impl Driver {
     }
 }
 
-/// Production's `script_tabs_close_views_and_restore_internal_help_even_with_closed_project_items` (#5364), with the
-/// same assertions on the script tabs. Its Help tab steps wait for the Help practice view, which is not carried yet.
+/// Whether the access tree has a selected tab named `name`.
+fn tab_selected(driver: &Driver, name: &str) -> bool {
+    driver.harness.query_all_by_label(name).any(|node| node.accesskit_node().role() == egui::Role::Tab && node.accesskit_node().is_selected() == Some(true))
+}
+
+/// Production's `script_tabs_close_views_and_restore_internal_help_even_with_closed_project_items` (#5364), with
+/// slot 4's checks of the tab strip kept.
 #[test]
-fn script_tabs_close_views_and_keep_each_views_selection() {
+fn script_tabs_close_views_and_restore_internal_help_even_with_closed_project_items() {
     let mut driver = Driver::new();
     driver.arrange_script_panels();
     let first = driver.exec("script.importText", json!({"name":"First draft","text":"First scene\nAnother scene"}))["item"].as_u64().unwrap();
@@ -131,8 +137,13 @@ fn script_tabs_close_views_and_keep_each_views_selection() {
     let tab = driver.rect(&format!("script.tab.{first}"));
     let close = driver.rect(&format!("script.tab.{first}.close"));
     assert!(close[0] >= tab[0] && close[0] + close[2] < tab[0] + tab[2] / 2.0, "the close target sits inside the left half of the active tab");
-    let inactive_close = driver.ok("ui.elements", json!({"prefix":format!("script.tab.{second}.close")}));
-    assert!(inactive_close.as_array().unwrap().is_empty());
+    for inactive in ["help".to_owned(), second.to_string()] {
+        let inactive_close = driver.ok("ui.elements", json!({"prefix":format!("script.tab.{inactive}.close")}));
+        assert!(inactive_close.as_array().unwrap().is_empty());
+    }
+    driver.ok("ui.click", json!({"id":"script.tab.help"}));
+    driver.ok("ui.click", json!({"id":"script.tab.help.close"}));
+    assert_eq!(driver.harness.state().ui.script.item, Some(first));
     driver.frames(2);
     driver.ok("ui.click", json!({"id":"script.line.2"}));
     assert_eq!(driver.harness.state().ui.script.selected_lines, Some((2, 2)), "select the second row before switching tabs");
@@ -146,14 +157,87 @@ fn script_tabs_close_views_and_keep_each_views_selection() {
     driver.ok("ui.key", json!({"key":"Space"}));
     assert_eq!(driver.harness.state().ui.script.item, Some(first), "left arrow returns focus to the previous tab");
     assert_eq!(driver.harness.state().ui.script.selected_lines, Some((2, 2)));
+    driver.ok("ui.click", json!({"id":"script.help"}));
+    driver.ok("ui.click", json!({"id":"script.help.showScript"}));
+    driver.frames(2);
+    let _ = driver.harness.get_by_label("INT. CUTTING ROOM - DAY");
+    assert!(tab_selected(&driver, "Help"));
+    driver.snapshot("open-document-tabs");
+    driver.ok("ui.click", json!({"id":"script.tab.help.close"}));
+    driver.ok("ui.click", json!({"id":format!("script.tab.{first}")}));
     driver.ok("ui.click", json!({"id":format!("script.tab.{first}.close")}));
     assert_eq!(driver.harness.state().ui.script.item, Some(second), "closing the shown tab shows the one that took its place");
+    driver.ok("ui.click", json!({"id":format!("script.tab.{second}.close")}));
+    let _ = driver.harness.get_by_label("INT. CUTTING ROOM - DAY");
     let tabs = driver.ok("ui.elements", json!({"prefix":"script.tab."}));
-    assert_eq!(tabs.as_array().unwrap().iter().filter(|t| !t["id"].as_str().unwrap_or_default().ends_with(".close")).count(), 1);
+    assert_eq!(tabs.as_array().unwrap().len(), 1);
+    assert_eq!(tabs[0]["id"], "script.tab.help");
     assert!(std::sync::Arc::ptr_eq(&original, &driver.harness.state().session.project), "tabs are views: no project edit");
-    driver.exec("project.delete", json!({"items":[second]}));
+    driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":first}}));
+    driver.ok("ui.click", json!({"id":"script.tab.help"}));
+    driver.ok("ui.click", json!({"id":"script.tab.help.close"}));
+    driver.exec("project.delete", json!({"items":[first]}));
     driver.frames(3);
-    assert!(driver.ok("ui.elements", json!({"prefix":format!("script.tab.{second}")})).as_array().unwrap().is_empty(), "a deleted script's tab closes");
+    assert!(driver.ok("ui.elements", json!({"prefix":format!("script.tab.{first}")})).as_array().unwrap().is_empty(), "a deleted script's tab closes");
+    let _ = driver.harness.get_by_label("INT. CUTTING ROOM - DAY");
+}
+
+/// Production's `reopening_a_project_restores_script_tab_order_and_focus_but_discards_practice_edits` (#5364). The
+/// port's row editor opens on a double-click, where production's opened in its Edit mode.
+#[test]
+fn reopening_a_project_restores_script_tab_order_and_focus_but_discards_practice_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Tabs.fcproj");
+    let mut d = Driver::new();
+    d.arrange_script_panels();
+    let [first, second, closed] = ["First", "Second", "Closed"].map(|name| {
+        let item = d.exec("script.importText", json!({"name":name,"text":name}))["item"].as_u64().unwrap();
+        d.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":item}}));
+        format!("script.tab.{item}")
+    });
+    d.ok("ui.click", json!({"id":format!("{closed}.close")}));
+    d.ok("ui.drag", json!({"from":{"id":"script.tab.help"},"to":{"id":first,"fx":0.95},"steps":12}));
+    d.ok("ui.click", json!({"id":"script.tab.help"}));
+    let row = help_row(&mut d, "What’s a lined script for?");
+    replace_row_text(&mut d, &row, "Temporary rehearsal");
+    let _ = d.harness.get_by_label("Temporary rehearsal");
+    d.exec("file.saveAs", json!({"path":path}));
+    assert!(!std::fs::read_to_string(&path).unwrap().contains("Temporary rehearsal"));
+
+    let mut reopened = Driver::new();
+    reopened.harness.state_mut().session.prefs.timeline.restore_open_sequences = false;
+    reopened.exec("file.open", json!({"path":path}));
+    reopened.arrange_script_panels();
+    assert!(reopened.rect(&first)[0] < reopened.rect("script.tab.help")[0] && reopened.rect("script.tab.help")[0] < reopened.rect(&second)[0]);
+    assert!(tab_selected(&reopened, "Help"));
+    assert!(reopened.harness.query_by_label("Temporary rehearsal").is_none());
+    assert!(reopened.ok("ui.elements", json!({"prefix":closed})).as_array().unwrap().is_empty());
+
+    reopened.ok("ui.click", json!({"id":"script.tab.help.close"}));
+    reopened.ok("ui.click", json!({"id":first}));
+    reopened.exec("file.save", json!({}));
+    d.exec("file.open", json!({"path":path}));
+    d.frames(3);
+    assert!(d.rect(&first)[0] < d.rect(&second)[0]);
+    assert!(tab_selected(&d, "First"));
+    assert!(d.ok("ui.elements", json!({"prefix":"script.tab.help"})).as_array().unwrap().is_empty());
+}
+
+/// The id of the shown script's row whose text is `text`.
+fn help_row(driver: &mut Driver, text: &str) -> String {
+    let rows = driver.ok("ui.elements", json!({"prefix":"script.line."}));
+    rows.as_array().unwrap().iter().find(|row| row["label"] == text).unwrap_or_else(|| panic!("no row {text}: {rows}"))["id"].as_str().unwrap().to_owned()
+}
+
+/// Replaces the text of the row `row` through its editor, committed by clicking away.
+fn replace_row_text(driver: &mut Driver, row: &str, text: &str) {
+    driver.double_click(row);
+    driver.ok("ui.click", json!({"id":format!("{row}.edit")}));
+    driver.ok("ui.key", json!({"key":"A","command":true}));
+    driver.harness.input_mut().events.push(egui::Event::Paste(text.into()));
+    driver.frames(2);
+    driver.ok("ui.click", json!({"id":"script.emptyCanvas","fy":0.98}));
+    driver.frames(4);
 }
 
 /// Production's `switching_scripts_discards_pending_edits_and_rebinds_from_the_previous_document` (#5364).
@@ -1634,9 +1718,24 @@ fn opening_script_panel_preserves_workspace_and_empty_state_has_actions() {
     assert_eq!(driver.harness.state_mut().ui.script.show_row_colors, Some(false));
     driver.arrange_script_panels();
     driver.ok("ui.key", json!({"key":"Escape"}));
+    // With no script open, Help's practice script is the empty state (#5364): it is no project item.
+    assert!(driver.harness.get_by_label("INT. CUTTING ROOM - DAY").rect().is_positive());
+    assert!(driver.harness.query_all_by_label("USER").next().is_some());
+    assert!(driver.harness.get_by_label_contains("In scripted film and TV").rect().is_positive());
+    assert!(driver.harness.get_by_label_contains("Step #1: Choose “Import”").rect().is_positive());
+    assert!(driver.harness.state().session.project.items.values().all(|item| item.as_script().is_none()));
+    let rows = driver.ok("ui.elements", json!({"prefix":"script.line."}));
+    let stored = rows.as_array().unwrap();
+    let heading_index = stored.iter().position(|row| row["label"] == "INT. CUTTING ROOM - DAY").unwrap();
+    assert_eq!(heading_index, 4, "the heading follows four editable setup rows");
+    // The access tree names a row with no text "Blank line", where production's named it with its empty text.
+    assert!(stored[..heading_index].iter().all(|row| row["label"] == "Blank line"));
+    let start = stored.iter().position(|row| row["label"].as_str().is_some_and(|line| line.starts_with("In scripted film and TV"))).unwrap();
+    assert_ne!(stored[start]["id"], stored[start + 1]["id"]);
+    assert!(!stored[start + 1]["label"].as_str().unwrap().is_empty(), "a continuing speech has another selectable row");
     driver.snapshot("getting-started");
     driver.ok("ui.click", json!({"id":"script.help"}));
-    let _ = driver.rect("script.help.guide.export");
+    let _ = driver.rect("script.help.guide.import");
     let _ = driver.rect("script.help.guide.marks");
     driver.ok("ui.key", json!({"key":"Escape"}));
     driver.ok("ui.click", json!({"id":"script.new"}));
@@ -1646,7 +1745,7 @@ fn opening_script_panel_preserves_workspace_and_empty_state_has_actions() {
     assert_eq!(created["document"]["lines"].as_array().unwrap().len(), filmcraft_project::ScriptDocument::LEADING_SETUP_ROWS + 1);
     assert!(driver.ok("ui.elements", json!({"prefix":"script.line.add"})).as_array().unwrap().is_empty());
     driver.snapshot("empty-dark");
-    assert!(driver.ok("ui.elements", json!({"prefix":"script.getStarted"})).as_array().unwrap().is_empty());
+    assert!(driver.harness.query_by_label("INT. CUTTING ROOM - DAY").is_none());
     let help = driver.rect("script.help");
     let import = driver.rect("script.import");
     assert!(help[0] > import[0] + import[2], "help stays at the toolbar's right edge");
@@ -1679,4 +1778,89 @@ fn thumbnail_size_slider_resizes_the_picture_and_its_layout() {
     let after = driver.rect(&id);
     assert!(after[2] > before[2], "thumbnail slider should enlarge the picture: {before:?} -> {after:?}");
     assert!(after[3] > after[2] * 9.0 / 16.0, "a 16:9 picture sits above its caption chin: {after:?}");
+}
+
+/// Production's `help_samples_open_and_scrub_in_source_with_empty_bins` (#5364).
+#[test]
+fn help_samples_open_and_scrub_in_source_with_empty_bins() {
+    let mut driver = Driver::new();
+    driver.exec("file.newProject", json!({}));
+    driver.arrange_script_panels();
+    let project = driver.harness.state().session.project.clone();
+    let rows = driver.ok("ui.elements", json!({"prefix":"script.take."}));
+    let candle = rows.as_array().unwrap().iter().find_map(|row| row["id"].as_str().filter(|id| id.contains(".line."))).unwrap().to_owned();
+    driver.double_click(&candle);
+    driver.frames(3);
+    let _ = driver.rect("source.picture");
+    let original = driver.ok("ui.elements", json!({"prefix":"source.timecode"}));
+    driver.ok("ui.click", json!({"id":"source.scrubBar","fx":0.6}));
+    driver.frames(3);
+    let changed = driver.ok("ui.elements", json!({"prefix":"source.timecode"}));
+    // The port's timecode field says its time as its value, under the name "Current Time".
+    assert_ne!(original[0]["value"], changed[0]["value"], "status: {}", driver.harness.state().ui.status);
+    assert!(std::sync::Arc::ptr_eq(&project, &driver.harness.state().session.project));
+    assert!(driver.harness.state().session.project.items.is_empty());
+}
+
+/// Production's `help_edits_and_marks_reset_on_navigation_without_touching_project_history` (#5364). The port's row
+/// editor opens on a double-click and commits on a click away, where production's pasted in its Edit mode.
+#[test]
+fn help_edits_and_marks_reset_on_navigation_without_touching_project_history() {
+    let mut driver = Driver::new();
+    let project_script = driver.exec("script.importText", json!({"name":"Keep","text":"Real script"}))["item"].as_u64().unwrap();
+    let source = driver.harness.state().session.project.items.values().find(|item| matches!(item.kind, ItemKind::Media(_))).unwrap().id.0;
+    driver.arrange_script_panels();
+    driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":project_script}}));
+    driver.ok("ui.click", json!({"id":"script.help"}));
+    driver.ok("ui.click", json!({"id":"script.help.showScript"}));
+    if let Some(bin) = driver.harness.state().session.project.root.parent_of(filmcraft_project::ItemId(source)) {
+        driver.ok("ui.menu.invoke", json!({"id":"projectPanel.openBin","params":{"bin":bin.0,"how":"inPlace"}}));
+    }
+    driver.exec("project.view.set", json!({"view":"icon"}));
+    driver.frames(4);
+    let original = driver.harness.state().session.project.clone();
+    let revision = driver.harness.state().session.revision;
+    let marks = |d: &mut Driver| -> std::collections::BTreeSet<String> {
+        d.ok("ui.elements", json!({"prefix":"script.mark."}))
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|e| e["id"].as_str().filter(|id| *id != "script.mark.add").map(str::to_owned))
+            .collect()
+    };
+    let example_marks = marks(&mut driver);
+    assert!(example_marks.len() > 4, "the opening takes and later exchanges have visible sample marks");
+    let row = help_row(&mut driver, "What’s a lined script for?");
+    replace_row_text(&mut driver, &row, "Practice dialogue");
+    let _ = driver.harness.get_by_label("Practice dialogue");
+    driver.ok("ui.menu.invoke", json!({"id":"edit.undo"}));
+    driver.frames(2);
+    assert!(driver.harness.query_by_label("Practice dialogue").is_none());
+    driver.ok("ui.menu.invoke", json!({"id":"edit.redo"}));
+    driver.frames(2);
+    let _ = driver.harness.get_by_label("Practice dialogue");
+    let initial_takes = driver.ok("ui.elements", json!({"prefix":"script.take."}));
+    let initial_ids: std::collections::HashSet<_> = initial_takes.as_array().unwrap().iter().filter_map(|entry| entry["id"].as_str()).collect();
+    driver.ok("ui.click", json!({"id":row}));
+    driver.ok("ui.drag", json!({"from":{"id":format!("project.item.{source}")},"to":{"id":row,"fx":0.8},"steps":16}));
+    let takes = driver.ok("ui.elements", json!({"prefix":"script.take."}));
+    let candle = takes
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|e| e["id"].as_str().filter(|id| id.contains(".line.") && !initial_ids.contains(id)))
+        .expect("newly dropped practice candle")
+        .to_owned();
+    driver.ok("ui.click", json!({"id":candle}));
+    driver.ok("ui.click", json!({"id":"script.mark.add"}));
+    assert!(marks(&mut driver).is_superset(&example_marks));
+    assert_eq!(marks(&mut driver).len(), example_marks.len() + 1);
+    assert!(std::sync::Arc::ptr_eq(&original, &driver.harness.state().session.project));
+    assert_eq!(driver.harness.state().session.revision, revision);
+    driver.ok("ui.click", json!({"id":format!("script.tab.{project_script}")}));
+    let _ = driver.harness.get_by_label("Real script");
+    driver.ok("ui.click", json!({"id":"script.help"}));
+    driver.ok("ui.click", json!({"id":"script.help.showScript"}));
+    assert!(driver.harness.query_by_label("Practice dialogue").is_none());
+    assert_eq!(marks(&mut driver), example_marks);
 }

@@ -198,6 +198,8 @@ pub enum ControlNotice {
 
 pub struct FilmcraftApp {
     pub session: Session,
+    /// Help's practice script and its private example monitor while Lined Script shows Help (#5364).
+    pub(crate) script_practice: Option<panels::script::Practice>,
     /// Commands the framework fired in the last frame, moved in by `framework::before_input` and
     /// drained once per frame by `handle_shortcuts`.
     pub(crate) fired: Vec<craft::ui::runtime::commands::Fired>,
