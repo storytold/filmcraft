@@ -158,9 +158,9 @@ fn motion_handles_move_scale_rotate_and_move_the_anchor() {
     assert_eq!(d.point(clip, "motion", "position"), p1, "scaling keeps the position");
     assert_eq!(d.undo_len(), undo + 1);
 
-    // outside the box rotates: down from beside the top-right corner turns clockwise
-    let at = d.beside_top_right("program.transform");
-    d.drag_from(at, 0.0, 60.0);
+    // outside the box rotates: down from the top-right corner's rotate spot turns clockwise (the
+    // spot an automation press at `rotate.1` lands on, past the corner handle's reach)
+    d.drag("program.transform.rotate.1", 0.0, 60.0);
     let r = d.num(clip, "motion", "rotation");
     assert!(r > 5.0, "rotation {r}");
     d.shot("transform-motion-rotated");
