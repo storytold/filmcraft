@@ -384,8 +384,9 @@ impl ct::TimelineModel for SequenceModel<'_> {
                         range,
                         name: c.text.lines().next().unwrap_or_default(),
                         label: None,
-                        // A caption track with its output off shows its captions as disabled, as production dims them.
-                        enabled: tr.enabled,
+                        // A caption stays enabled when its track's output is off: production kept the caption's fill
+                        // and its editing and dimmed only its text, which the lane does from the track's output.
+                        enabled: true,
                         source: None,
                         ..Default::default()
                     });

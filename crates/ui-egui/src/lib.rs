@@ -183,6 +183,11 @@ pub struct Playback {
     /// of jumping a frame at a time or by a device buffer. The session playhead stays on the
     /// frame shown.
     smooth_playhead: Option<(Tick, f64)>,
+    /// The stop under way is playback's own (its end or a stop point), not a press: the frame
+    /// (`cumulative_frame_nr`) it happens in.
+    stopping_by_itself: Option<u64>,
+    /// The frame of the stop a live switching pass is held open at (`panels::multicam::on_stop`).
+    held_since: Option<u64>,
 }
 
 /// Why the control server is not serving although `--control` was given, for the status bar

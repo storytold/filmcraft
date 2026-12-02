@@ -74,7 +74,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     use craft::behavior::SelectionChange;
     use craft::ui::contract::{CollectionEvent, Pad, Props as _, ShowCollection as _, ShowContainer as _};
     use craft::ui::layout_components::Stack;
-    use craft::ui::tabs::{ShownWeight, Tab, TabKind, TabStrip};
+    use craft::ui::tabs::{Tab, TabKind, TabStrip, TextTabLook};
 
     let shown = tab_of(&app.ui.text_tab);
     let current = TEXT_TABS.iter().position(|tab| *tab == shown).unwrap_or(2);
@@ -83,18 +83,26 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         // The panel's inner tabs read as text tabs, inset by a panel's regular padding as a `Panel` body insets its
         // strip (Essential Sound); the tab bodies below keep the panel's full width.
         let tabs = Stack::new().pad(Pad::Regular).fill_width().show(ui, |ui, _| {
-            // Production's shown inner tab was semibold.
-            let strip =
-                TabStrip::new(tl!("Text").to_string()).kind(TabKind::Text).shown_weight(ShownWeight::Semibold).spacing(craft::ui::tabs::TabSpacing::Wide);
-            strip.shown(current).show_items(ui, &TextTabs, &mut |at, _| {
-                let tab = TEXT_TABS[*at];
-                let label = match tab {
-                    TextTab::Transcript => tl!("Transcript"),
-                    TextTab::Captions => tl!("Captions"),
-                    TextTab::Graphics => tl!("Graphics"),
-                };
-                Tab::new(label.to_string()).automation_key(format!("text.tab.{}", tab.name()))
-            })
+            // Production's shown inner tab was semibold over an underline in the text colour: the strong text-tab look,
+            // scoped to this strip (q819).
+            let strip = TabStrip::new(tl!("Text").to_string()).kind(TabKind::Text).spacing(craft::ui::tabs::TabSpacing::Wide);
+            craft::ui::runtime::env::with_env(
+                ui,
+                |overrides| {
+                    overrides.values.set(TextTabLook::Strong);
+                },
+                |ui| {
+                    strip.shown(current).show_items(ui, &TextTabs, &mut |at, _| {
+                        let tab = TEXT_TABS[*at];
+                        let label = match tab {
+                            TextTab::Transcript => tl!("Transcript"),
+                            TextTab::Captions => tl!("Captions"),
+                            TextTab::Graphics => tl!("Graphics"),
+                        };
+                        Tab::new(label.to_string()).automation_key(format!("text.tab.{}", tab.name()))
+                    })
+                },
+            )
         });
         for event in tabs.inner.into_iter().flat_map(|tabs| tabs.response.events) {
             if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event

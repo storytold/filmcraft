@@ -902,6 +902,15 @@ impl Session {
         if self.exec_depth == 0 && journal && self.trim_play.active() {
             self.settle_trim_playback(id);
         }
+        // a live switching pass held open past its stop ends before any other edit
+        if self.exec_depth == 0
+            && journal
+            && self.mcrec.held()
+            && !multicam::keeps_held_pass(id)
+            && let Err(e) = multicam::close_held(self)
+        {
+            self.log.push(panels::Level::Warning, "multicam.recordStop", e.to_string());
+        }
         if let Err(why) = self.enabled_for(spec, &params) {
             let e = EngineError::Disabled(id.to_string(), why);
             if self.exec_depth == 0 {
