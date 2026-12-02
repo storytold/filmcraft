@@ -2,7 +2,7 @@
 
 use craft::timeline::{
     FollowMode, TimeView,
-    ui::{DragEvent, MarkerEdit, MarkerStrip, RangeGrab, RulerLook, TimelineRuler, TimelineView, WaveData, WaveformStrip, show_ruler_with_markers},
+    ui::{DragEvent, MarkerEdit, MarkerStrip, RangeGrab, RulerLook, TimelineRuler, TimelineView, WaveData, WaveformStrip, RulerWithMarkers},
 };
 use craft::ui::contract::overlay::Anchor;
 use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
@@ -104,7 +104,7 @@ pub(crate) fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx
                     .range_keys(format!("{prefix}.range.in"), format!("{prefix}.range.out"))
                     .range_body_key(format!("{prefix}.range.body"));
                 // Production's flags stood on the scrub bar's top (`MarkerPlacement::InRuler`, set at the root).
-                let (strip, ruler) = show_ruler_with_markers(ui, strip, ruler);
+                let (strip, ruler) = RulerWithMarkers::new(strip, ruler).show(ui);
                 marker_output = Some(strip);
                 ruler_output = Some(ruler);
             });
