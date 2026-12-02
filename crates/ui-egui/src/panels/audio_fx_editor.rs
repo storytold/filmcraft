@@ -507,7 +507,7 @@ fn hosted_generic(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) {
                 ParamKind::Float { min, max, soft_min, soft_max, unit, .. } => {
                     let field = || {
                         SliderField::new(label.clone(), Bind::given(value), *soft_min..=*soft_max)
-                            .typed_range(*min..=*max)
+                            .numeric_range(*min..=*max)
                             .typed_decimals(2)
                             .unit((*unit).to_owned())
                             .automation_key(format!("{prefix}.param.{}", param.id))
