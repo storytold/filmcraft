@@ -20,7 +20,7 @@ use craft::behavior::ColumnWidth;
 use craft::font_catalog::Catalog;
 use craft::font_manager::picker::FontPicker;
 use craft::host::{PickRequest, Picked};
-use craft::theme::{Mode, ModeChoice, Srgba, ThemeId};
+use craft::theme::{Mode, ModeChoice, Rgba, Srgba, ThemeId};
 use craft::theme_store::SelectionChange;
 use craft::theme_store::ui::AppearancePage;
 use craft::ui::buttons::Button;
@@ -252,8 +252,8 @@ pub struct SettingsModel<'a> {
     app: &'a mut FilmcraftApp,
     ctx: egui::Context,
     draft: SettingsDraft,
-    /// `(label name, shown name)` of every label, for the Label rows.
-    label_options: Vec<(String, String)>,
+    /// `(label name, shown name, colour in the draft)` of every label, for the Label rows.
+    label_options: Vec<(String, String, Rgba)>,
 }
 
 impl<'a> SettingsModel<'a> {
@@ -264,7 +264,11 @@ impl<'a> SettingsModel<'a> {
         if draft.label_presets.is_none() {
             draft.label_presets = Some(app.session.label_presets().into_iter().map(|(p, _)| p).collect());
         }
-        let label_options = Label::ALL.iter().map(|l| (l.name().to_string(), app.session.prefs.labels.name(*l))).collect();
+        let drafted: settings::LabelPrefs = serde_json::from_value(get(&draft.values, "labels").clone()).unwrap_or_default();
+        let label_options = Label::ALL
+            .iter()
+            .map(|l| (l.name().to_string(), app.session.prefs.labels.name(*l), crate::panels::labels::rgba(&drafted, *l, None).into()))
+            .collect();
         Self { app, ctx, draft, label_options }
     }
 
@@ -335,8 +339,10 @@ impl<'a> SettingsModel<'a> {
                 RowKind::choice(cur.as_str().unwrap_or(""), options)
             }
             Kind::Label => {
-                let options = self.label_options.iter().map(|(name, shown)| Entry::new(name.as_str(), shown.clone())).collect();
-                RowKind::choice(cur.as_str().unwrap_or(""), options)
+                // A choice among the label colours: each label's swatch before its name, as production's chip.
+                let options = self.label_options.iter().map(|(name, shown, _)| Entry::new(name.as_str(), shown.clone())).collect();
+                let colors = self.label_options.iter().map(|(name, _, color)| (name.as_str(), *color)).collect();
+                RowKind::choice(cur.as_str().unwrap_or(""), options).colors(colors)
             }
             Kind::Text => RowKind::Text(cur.as_str().unwrap_or("")),
             Kind::Font | Kind::Path => RowKind::Custom,
