@@ -330,10 +330,7 @@ fn free_id(set: &WorkspaceSet<PanelKind>, name: &str) -> String {
 /// The built-in workspaces as the set's built-ins, in [`WORKSPACES`] order, each titled in the interface language.
 /// The English name stays the workspace's name: saved files and lookups (`app.ui.workspace`, [`names`]) use it.
 pub fn builtin_set() -> Vec<NamedWorkspace<PanelKind>> {
-    WORKSPACES
-        .iter()
-        .map(|name| NamedWorkspace::new(id_slug(name), *name, Workspace::new(workspace(name))).titled(crate::i18n::t(name)))
-        .collect()
+    WORKSPACES.iter().map(|name| NamedWorkspace::new(id_slug(name), *name, Workspace::new(workspace(name))).titled(crate::i18n::t(name))).collect()
 }
 
 /// Titles the built-ins of `set` in the interface language, after it changes; a user's workspace keeps its name.
