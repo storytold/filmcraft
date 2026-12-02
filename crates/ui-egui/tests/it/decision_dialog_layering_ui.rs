@@ -9,7 +9,7 @@ impl Driver {
     }
 
     fn edit(&mut self) {
-        self.ok("ui.menu.invoke", serde_json::json!({"id":"workspace.select", "params":{"name":"Editing"}}));
+        self.ok("ui.menu.invoke", serde_json::json!({"id":"window.workspace.editing"}));
     }
 }
 
