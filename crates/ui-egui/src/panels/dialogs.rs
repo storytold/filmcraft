@@ -91,7 +91,6 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     super::custom_colors::poll(app, ctx);
     super::palette_manager::poll(app, ctx);
     super::link_media::poll(app, ctx);
-    super::info_dialogs::poll(app, ctx);
     super::shortcuts::poll(app, ctx);
     super::clip_mismatch::poll(app, ctx);
     super::recovery::poll(app, ctx);

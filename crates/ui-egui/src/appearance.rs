@@ -12,7 +12,7 @@ use craft::theme::{AppDefaults, AppSizes, ComponentSet, ContrastChoice, Mode, Mo
 use craft::theme_store::{Accepted, SelectionChange, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
 use craft::timeline::ui::{HeaderLayout, Letterbox, MarkerNames, MarkerPlacement, SwitchFaces};
 use craft::ui::bars::BreadcrumbLook;
-use craft::ui::buttons::{ActiveLook, PushButtonLook, SwitchTones, TextToggleLook};
+use craft::ui::buttons::{ActiveLook, LinkLook, PushButtonLook, SwitchTones, TextToggleLook};
 use craft::ui::choice::ChoiceLook;
 use craft::ui::contract::{FormControls, UncaptionedRows};
 use craft::ui::controls::disclosure::DropdownArrow;
@@ -172,6 +172,8 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(SectionHeaderLook::Row);
     // Production's prompts were message boxes apart from its form dialogs: the title at the start, roomier, wider.
     env.values.set(PromptLook::Message);
+    // Production's links (the About tab's, the contributors' names, Import's community links) were accent text alone.
+    env.values.set(LinkLook::Plain);
     env
 }
 
