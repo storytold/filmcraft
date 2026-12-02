@@ -44,7 +44,10 @@ fn main() {
         let text = text.join(" ");
         let shown: String = text.chars().take(90).collect();
         println!("{a:8.2} {b:8.2}  S{}  {:6.1} dBFS  {}", sp + 1, level(a, b), shown);
-        counts[sp as usize] += j - i;
+        // `diarize` numbers every word below the count it returns; a speaker past it is not tallied
+        if let Some(c) = counts.get_mut(sp as usize) {
+            *c += j - i;
+        }
         i = j;
     }
     println!("speakers: {n} ({:?} words each) in {secs:.2}s", counts);

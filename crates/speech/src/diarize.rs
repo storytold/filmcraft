@@ -624,11 +624,167 @@ mod tests {
         t.check().unwrap();
     }
 
+    /// A synthetic voice's pitch and its two formants (centre, bandwidth).
+    type VoiceSpec = (f32, [(f32, f32); 2]);
+    const VOICE_A: VoiceSpec = (110.0, [(600.0, 90.0), (1100.0, 120.0)]);
+    const VOICE_B: VoiceSpec = (230.0, [(400.0, 80.0), (2600.0, 150.0)]);
+    /// A third voice, between the two in pitch and with formants of its own.
+    const VOICE_C: VoiceSpec = (160.0, [(900.0, 100.0), (1800.0, 140.0)]);
+
+    /// Turn `k` is `voices[turns[k]]` speaking for `secs`, then `gap` seconds of nothing; `words` equal
+    /// words per turn. Returns the audio and the transcript.
+    fn conversation(voices: &[VoiceSpec], turns: &[usize], secs: f32, gap: f32, words: usize) -> (Vec<f32>, Transcript) {
+        let silence = vec![0f32; (gap * 16_000.0) as usize];
+        let mut audio = Vec::new();
+        let mut out = Vec::new();
+        for (k, &v) in turns.iter().enumerate() {
+            let t0 = audio.len() as f64 / 16_000.0;
+            let (f0, formants) = voices[v];
+            audio.extend(voice(f0, formants, secs, k as u32));
+            let step = secs as f64 / words as f64;
+            for w in 0..words {
+                let s = t0 + w as f64 * step;
+                out.push(Word::new(format!("w{k}.{w}"), seconds_tick(s), seconds_tick(s + step * 0.9)));
+            }
+            audio.extend(&silence);
+        }
+        (audio, Transcript { words: out, ..Default::default() })
+    }
+
+    /// The speaker each voice of a `conversation` was given, read off the first word of its first
+    /// turn, and how many turns of the listed voices carry a different one.
+    fn wrong_turns_of(t: &Transcript, turns: &[usize], words: usize, voices: &[usize]) -> usize {
+        let speaker = |k: usize| t.words[k * words].speaker;
+        let first = |v: usize| turns.iter().position(|&x| x == v).map(speaker);
+        turns.iter().enumerate().filter(|&(k, v)| voices.contains(v) && Some(speaker(k)) != first(*v)).count()
+    }
+
     #[test]
-    fn excessive_chunks_fall_back_without_clustering() {
-        let words = (0..=MAX_CHUNKS).map(|i| Word::new("x", seconds_tick(i as f64 * 2.0), seconds_tick(i as f64 * 2.0 + 1.0))).collect();
+    fn the_chunk_limit_alone_keeps_a_two_voice_file_at_one_speaker() {
+        // MAX_CHUNKS + 1 one-word turns of 0.12 s, A B A B..., 0.03 s apart, one chunk per turn: 20 minutes
+        let p = Params { chunk_gap: seconds_tick(0.02), min_chunk: seconds_tick(0.05), ..Default::default() };
+        let turns: Vec<usize> = (0..=MAX_CHUNKS).map(|k| k % 2).collect();
+        let (audio, over) = conversation(&[VOICE_A, VOICE_B], &turns, 0.12, 0.03, 1);
+        // exactly MAX_CHUNKS chunks are still clustered, and the audio holds two voices
+        let mut at = Transcript { words: over.words[..MAX_CHUNKS].to_vec(), ..Default::default() };
+        assert_eq!(chunks(&at, &p).len(), MAX_CHUNKS);
+        assert_eq!(diarize(&audio, &mut at, &p), 2);
+        assert_eq!(wrong_turns_of(&at, &turns[..MAX_CHUNKS], 1, &[0, 1]), 0, "turns labelled with the wrong speaker");
+        at.check().unwrap();
+        // one chunk more of the same audio is past the limit: one speaker, although clustering finds two
+        let mut over = over;
+        assert_eq!(chunks(&over, &p).len(), MAX_CHUNKS + 1);
+        assert_eq!(diarize(&audio, &mut over, &p), 1);
+        assert_eq!(over.speakers.len(), 1);
+        assert!(over.words.iter().all(|word| word.speaker == Some(0)));
+        over.check().unwrap();
+    }
+
+    #[test]
+    fn a_long_transcript_over_no_audio_is_one_speaker() {
+        // more chunks than are clustered and not a sample of audio: nothing is voiced, nothing is
+        // sampled, and every word still gets the one speaker
+        let words: Vec<Word> = (0..300).map(|i| Word::new("x", seconds_tick(i as f64 * 2.0), seconds_tick(i as f64 * 2.0 + 1.0))).collect();
         let mut t = Transcript { words, ..Default::default() };
+        assert!(chunks(&t, &Params::default()).len() > MAX_CLUSTER_CHUNKS);
         assert_eq!(diarize(&[], &mut t, &Params::default()), 1);
         assert!(t.words.iter().all(|word| word.speaker == Some(0)));
+    }
+
+    /// 320 turns of 0.9 s, A B A B..., with voice C taking every `every`th turn.
+    fn three_voices(every: usize) -> (Vec<usize>, Vec<f32>, Transcript) {
+        let turns: Vec<usize> = (0..320).map(|k| if k % every == every / 2 { 2 } else { k % 2 }).collect();
+        let (audio, t) = conversation(&[VOICE_A, VOICE_B, VOICE_C], &turns, 0.9, 0.3, 3);
+        (turns, audio, t)
+    }
+
+    #[test]
+    fn a_brief_third_voice_in_a_long_file_folds_into_a_speaker() {
+        // C speaks 8 turns of 320, 2.5 % of the speech: under the 5 % a speaker needs, so its cluster
+        // folds into the nearer of the two, over all chunks, and A and B keep every turn of theirs
+        let (turns, audio, mut t) = three_voices(40);
+        assert_eq!(chunks(&t, &Params::default()).len(), 320);
+        assert_eq!(diarize(&audio, &mut t, &Params::default()), 2);
+        assert_eq!(wrong_turns_of(&t, &turns, 3, &[0, 1]), 0, "turns of the two main voices labelled with the wrong speaker");
+        assert!(t.words.iter().all(|w| matches!(w.speaker, Some(0 | 1))));
+        t.check().unwrap();
+    }
+
+    #[test]
+    fn a_third_voice_with_a_share_of_a_long_file_stays_a_speaker() {
+        // the same three voices with C on 40 turns of 320, 12.5 % of the speech: a speaker of its own
+        let (turns, audio, mut t) = three_voices(8);
+        assert_eq!(chunks(&t, &Params::default()).len(), 320);
+        assert_eq!(diarize(&audio, &mut t, &Params::default()), 3);
+        assert_eq!(wrong_turns_of(&t, &turns, 3, &[0, 1, 2]), 0, "turns labelled with the wrong speaker");
+        t.check().unwrap();
+    }
+
+    #[test]
+    fn a_file_just_past_the_clustering_limit_is_sampled_once_per_stretch() {
+        let all = |n: usize| vec![1f32; n];
+        // at the limit every chunk takes part
+        assert_eq!(sample_chunks(MAX_CLUSTER_CHUNKS, &all(MAX_CLUSTER_CHUNKS)), (0..MAX_CLUSTER_CHUNKS).collect::<Vec<_>>());
+        for n in [MAX_CLUSTER_CHUNKS + 1, MAX_CLUSTER_CHUNKS + 2, 2 * MAX_CLUSTER_CHUNKS - 1, 1000, MAX_CHUNKS] {
+            let s = sample_chunks(n, &all(n));
+            assert_eq!(s.len(), MAX_CLUSTER_CHUNKS, "{n} chunks");
+            for (k, &i) in s.iter().enumerate() {
+                let (lo, hi) = (k * n / MAX_CLUSTER_CHUNKS, (k + 1) * n / MAX_CLUSTER_CHUNKS);
+                assert!((lo..hi).contains(&i), "{n} chunks: pick {i} of stretch {k} is outside {lo}..{hi}");
+            }
+            assert!(s.windows(2).all(|w| w[0] < w[1]), "{n} chunks: a chunk is sampled twice");
+        }
+    }
+
+    #[test]
+    fn a_silent_pick_gives_way_to_the_heaviest_chunk_of_its_stretch() {
+        // four chunks per stretch; where the sequence lands does not depend on the weights
+        let n = 4 * MAX_CLUSTER_CHUNKS;
+        let picks = sample_chunks(n, &vec![1f32; n]);
+        assert_eq!(picks.len(), MAX_CLUSTER_CHUNKS);
+        // silence every pick; of the three chunks left in its stretch, one outweighs the other two
+        let mut weight = vec![0f32; n];
+        let mut heaviest = Vec::new();
+        for (k, &pick) in picks.iter().enumerate() {
+            let others: Vec<usize> = (4 * k..4 * k + 4).filter(|&i| i != pick).collect();
+            let h = others[k % 3];
+            for &i in &others {
+                weight[i] = if i == h { 9.0 } else { 2.0 };
+            }
+            heaviest.push(h);
+        }
+        assert_eq!(sample_chunks(n, &weight), heaviest);
+    }
+
+    #[test]
+    fn a_stretch_of_silence_contributes_nothing_to_the_sample() {
+        // four chunks per stretch, every third stretch silent throughout
+        let n = 4 * MAX_CLUSTER_CHUNKS;
+        let mut weight = vec![1f32; n];
+        for k in (0..MAX_CLUSTER_CHUNKS).step_by(3) {
+            weight[4 * k..4 * k + 4].fill(0.0);
+        }
+        let s = sample_chunks(n, &weight);
+        assert_eq!(s.len(), MAX_CLUSTER_CHUNKS - MAX_CLUSTER_CHUNKS.div_ceil(3));
+        assert!(s.iter().all(|&i| (i / 4) % 3 != 0), "a chunk of a silent stretch was sampled");
+        // nothing voiced anywhere: nothing to cluster
+        assert!(sample_chunks(n, &vec![0f32; n]).is_empty());
+    }
+
+    #[test]
+    fn two_close_voices_are_told_apart_in_a_short_file_and_a_long_one() {
+        // voice A and a voice with A's formants 20 Hz higher in pitch: apart only by the yardstick,
+        // each MFCC dimension scaled by its spread over every chunk's voiced frames. Unscaled, or with
+        // a yardstick three times too wide, the two are one speaker; the distinct pair of the other
+        // tests is two speakers either way.
+        let near: VoiceSpec = (130.0, VOICE_A.1);
+        for n in [16usize, 400] {
+            let turns: Vec<usize> = (0..n).map(|k| usize::from(!matches!(k % 5, 0 | 2 | 3))).collect();
+            let (audio, mut t) = conversation(&[VOICE_A, near], &turns, 0.9, 0.3, 3);
+            assert_eq!(chunks(&t, &Params::default()).len(), n);
+            assert_eq!(diarize(&audio, &mut t, &Params::default()), 2, "{n} turns");
+            assert_eq!(wrong_turns_of(&t, &turns, 3, &[0, 1]), 0, "{n} turns: turns labelled with the wrong speaker");
+            t.check().unwrap();
+        }
     }
 }
