@@ -141,7 +141,8 @@ pub fn caption_properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect)
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt("props-caption"));
     Inspector::new(tl!("Properties")).target(c.id.0).header(format!("C{} · {}", track_idx + 1, track_name)).show(&mut child, |ui, _| {
         Field::new(tl!("Text")).layout(FieldLayout::Above).show(ui, |ui, _| {
-            let out = TextField::new(tl!("Text"), Bind::given(c.text.clone())).lines(3).sizing(Sizing::FillWidth).automation_key("properties.caption.text").show(ui);
+            let out =
+                TextField::new(tl!("Text"), Bind::given(c.text.clone())).lines(3).sizing(Sizing::FillWidth).automation_key("properties.caption.text").show(ui);
             for event in &out.events {
                 if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event
                     && *after != c.text
