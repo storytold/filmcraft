@@ -1,6 +1,7 @@
 {
   "all": {
     "size.dialog.button": 24,
+    "size.dialog.list": 544,
     "size.page.action": 40,
     "size.pane.gap": 4,
     "size.popover_max": 340,
