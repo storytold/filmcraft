@@ -204,7 +204,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         craft::ui::contract::LeastWidth::DockColumn.points(craft::ui::style::StyleCx::of_env(ui.ctx(), &env).tokens)
     };
     let columns = vec![ColumnWidth::fill_at_least(2.0, sidebar), ColumnWidth::fill(3.8), ColumnWidth::fill(4.0)];
-    Grid::of_columns(columns).gap(Gap::Item).fill().show(ui, |ui, _| {
+    // The three panes stand apart as the edit page's docked panels do, a pane gap of the window's background between them.
+    Grid::of_columns(columns).gap(Gap::Pane).fill().show(ui, |ui, _| {
         // The sidebar holds still, as production's: only the queue's list scrolls, and its Start Queue, Stop and Clear
         // Finished stand at the sidebar's foot.
         Stack::new().label(tl!("Destinations")).surface(SurfaceKind::Panel).pad(Pad::Regular).fill().show(ui, |ui, _| queue_column(app, ui));
