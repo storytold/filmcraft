@@ -22,8 +22,8 @@ flags such as `--automation-read-root` yet, so the server can read and write whe
 ### Agents in the open window
 
 Adding FilmCraft to an MCP client is the ArtCraft Launcher's job: its Settings › AI agents ›
-*Let AI agents use Craft apps* writes one `ArtCraft` entry for every installed Craft app into Claude
-Desktop, Claude Code, Cursor and LM Studio. FilmCraft writes no client configuration itself.
+*Let AI agents use Craft apps* writes one `ArtCraft` entry for every installed Craft app into the MCP
+clients it supports. FilmCraft writes no client configuration itself.
 
 - While the switch names FilmCraft, the open app serves its control channel on `127.0.0.1` for agents
   (Settings › AI Integrations › Control Port; 0 picks a free port) with a token kept in its data folder
