@@ -126,7 +126,8 @@ impl Driver {
     fn snapshot(&mut self, name: &str) {
         let Some(directory) = self.snapshots.clone() else { return };
         std::fs::create_dir_all(&directory).expect("snapshot directory");
-        self.frames(2);
+        self.frames(16);
+        std::fs::write(directory.join(format!("script-{name}-accessibility.txt")), format!("{:#?}", self.harness.root())).expect("save accessibility tree");
         match self.harness.render() {
             Ok(image) => image.save(directory.join(format!("script-{name}.png"))).expect("save script snapshot"),
             Err(error) => eprintln!("script snapshot skipped: {error}"),
@@ -2147,6 +2148,7 @@ fn recovery_menu_requires_one_compatible_project_clip_and_reviews_the_entire_bat
     driver.ok("ui.click", json!({"id":target,"button":"right"}));
     driver.ok("ui.click", json!({"id":format!("script.take.{take}.rebindSelected")}));
     assert_eq!(driver.harness.state().ui.script.pending_rebind, Some((take, different)));
+    driver.snapshot("replace-take-themed");
     assert_eq!(driver.exec("script.inspect", json!({"item":script}))["document"], baseline);
     driver.ok("ui.click", json!({"id":"script.rebind.cancel"}));
     assert_eq!(driver.exec("script.inspect", json!({"item":script}))["document"], baseline);

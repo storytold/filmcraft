@@ -13,7 +13,6 @@ use crate::FilmcraftApp;
 use crate::dock::PanelKind;
 use crate::native_dialogs::FileDialog;
 use crate::theme::Tokens;
-use crate::widgets::CenteredDialog as _;
 
 const MAX_ROW_SPACING: u8 = 12;
 const DEFAULT_LINE_H: f32 = 16.0;
@@ -800,7 +799,7 @@ fn guide_contents(app: &mut FilmcraftApp, ui: &mut egui::Ui, prefix: &str) {
 
 fn rebind_confirmation(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let Some((take, source)) = app.ui.script.pending_rebind else { return };
-    egui::Window::new(tl!("Replace take?")).centered(ctx).collapsible(false).resizable(false).show(ctx, |ui| {
+    crate::dialog_style::Window::new(&app.tokens, tl!("Replace take?")).centered(ctx).collapsible(false).resizable(false).show(ctx, |ui| {
         ui.label(tl!("This replacement could be different footage. Old script marks would point to the wrong frames."));
         if app.ui.script.practicing {
             ui.label(tl!("This updates matching candles in Help."));
@@ -808,13 +807,13 @@ fn rebind_confirmation(app: &mut FilmcraftApp, ctx: &egui::Context) {
             ui.label(tl!("This updates every matching candle in all scripts."));
         }
         ui.label(tl!("Replace matching candles and clear their marks?"));
-        ui.horizontal(|ui| {
-            let cancel = ui.button(tl!("Cancel"));
+        crate::dialog_style::actions(ui, |ui| {
+            let cancel = ui.add(crate::dialog_style::secondary(&app.tokens, tl!("Cancel")));
             app.auto.add("script.rebind.cancel", cancel.rect, "Cancel take replacement");
             if cancel.clicked() {
                 app.ui.script.pending_rebind = None;
             }
-            let replace = ui.button(tl!("Replace and Clear Marks"));
+            let replace = ui.add(crate::dialog_style::primary(&app.tokens, tl!("Replace and Clear Marks")));
             app.auto.add("script.rebind.confirm", replace.rect, "Replace take and clear marks");
             if replace.clicked() {
                 let item = app.ui.script.item;
