@@ -347,6 +347,52 @@ fn lens_blur_plan_matches_reference_at_progress_fractions() {
 }
 
 #[test]
+fn free_edge_lens_blur_plan_keeps_the_clip_blend_mode_over_another_track() {
+    let (mut p, red, ocean, seq, map) = setup();
+    // a visible lower track the upper clip has to darken, and a Multiply clip fading from nothing
+    place(&mut p, seq, 0, ocean, 0, 48);
+    let a = place(&mut p, seq, 1, red, 0, 48);
+    let rate = FrameRate::FPS_24;
+    let s = p.sequence_mut(seq).unwrap();
+    let (_, it) = s.find_item_mut(a).unwrap();
+    it.effect_mut("opacity").unwrap().param_mut("blend").unwrap().value = ParamValue::Choice(Blend::Multiply.index());
+    s.video_tracks[1].transitions.push(filmcraft_project::Transition {
+        id: filmcraft_project::TransitionId(997),
+        effect: filmcraft_project::find_effect("lens_blur").unwrap().instance(),
+        start: rate.tick_of(18),
+        duration: rate.tick_of(12),
+        from: Some(a),
+        to: None,
+        align: Default::default(),
+        reverse: false,
+    });
+    let start = rate.tick_of(18);
+    let duration = rate.tick_of(12);
+    let opts = RenderOptions::default();
+    for progress in [0.1, 0.5, 0.9] {
+        let t = filmcraft_time::Tick(start.0 + (duration.0 as f64 * progress) as i64);
+        assert!(!plan::is_cpu_frame(&p, seq, t, opts, plan::DeviceCaps::ALL), "progress {progress}");
+        let plan = plan::plan_frame(&p, seq, t, opts, plan::DeviceCaps::ALL, &map);
+        let plan::FramePlan::Composite { steps, .. } = &plan else { panic!("progress {progress}: expected a GPU composite, got a CPU image") };
+        let blend = steps
+            .iter()
+            .find_map(|s| match s {
+                plan::PlanStep::Transition { blend, .. } => Some(*blend),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("progress {progress}: no transition step"));
+        // the single participating clip's mode, not Normal: Normal would draw over the ocean
+        // instead of darkening it
+        assert_eq!(blend, Blend::Multiply, "progress {progress}");
+        let got = plan::execute_cpu(&plan);
+        let reference = render_sequence(&p, seq, t, opts, &map);
+        assert_eq!((got.w, got.h), (reference.w, reference.h), "progress {progress}");
+        let max = max_px_diff(&got.px, &reference.px);
+        assert!(max < 1e-5, "progress {progress}: max diff {max}");
+    }
+}
+
+#[test]
 fn directional_blur_plan_matches_reference_at_progress_fractions() {
     let (mut p, red, ocean, seq, map) = setup();
     place(&mut p, seq, 0, ocean, 0, 48);

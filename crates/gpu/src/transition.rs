@@ -355,6 +355,9 @@ impl PushStage {
         inputs: [&wgpu::TextureView; 2],
         size: (u32, u32),
         transition: &TransitionDraw<'_>,
+        // the accumulator keeps what is under the transition; a result drawn into its own texture
+        // (`blend` other than Normal) starts from nothing
+        load: wgpu::LoadOp<wgpu::Color>,
     ) {
         let TransitionDraw { effect, progress, scale } = *transition;
         let values = transition_uniform_values(effect, progress, scale, size);
@@ -372,7 +375,7 @@ impl PushStage {
         });
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("push") });
         {
-            let mut pass = super::accum_pass(&mut encoder, canvas, wgpu::LoadOp::Load);
+            let mut pass = super::accum_pass(&mut encoder, canvas, load);
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &bind, &[]);
             pass.draw(0..3, 0..1);

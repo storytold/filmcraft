@@ -12,8 +12,10 @@
 //! pre-composited image, so the GPU path is always exact with respect to the CPU reference.
 //!
 //! A Push, Lens Blur, Blur Dissolve, Flare, Zoom Blur, Directional Blur, Cross Zoom, Glow, Whip, Radial Blur or Earthquake transition is planned as ordered [`PlanStep`] operations on isolated clip inputs: each
-//! side is drawn into its own image, the two are pushed together, and the result is composited (Normal) over
-//! the canvas of the lower tracks, which is preserved for the blends above it. An adjustment layer
+//! side is drawn into its own image, the two are pushed together, and the result is composited over
+//! the canvas of the lower tracks, which is preserved for the blends above it — Normal between two
+//! clips, and the one participating clip's blend mode when the transition fades from or to nothing
+//! (as the CPU reference does: such a clip still darkens the tracks below with Multiply). An adjustment layer
 //! is a [`PlanStep::Adjust`] on the canvas of the tracks below it. [`execute_cpu`] runs the same
 //! steps on the CPU and is the reference.
 
@@ -93,12 +95,15 @@ pub enum FramePlan {
 #[derive(Clone)]
 pub enum PlanStep {
     Layers(Vec<PlanLayer>),
-    /// Inputs are isolated clip canvases; transition result composites Normal over lower tracks.
+    /// Inputs are isolated clip canvases (each clip's own opacity folded into them); the transition
+    /// result is composited over the lower tracks at full opacity with `blend`: Normal between two
+    /// clips, the one participating clip's mode for a transition from or to nothing.
     Transition {
         inputs: [Vec<PlanLayer>; 2],
         effect: filmcraft_project::EffectInstance,
         progress: f32,
         scale: f32,
+        blend: Blend,
     },
     /// An adjustment layer: `ops` run on the whole canvas of the tracks below, and the result
     /// replaces it (full frame, opacity 100 %, Normal, no masks: anything else plans the frame on
@@ -164,14 +169,14 @@ impl PlanStack {
         self.layers = self.layers.saturating_add(1);
     }
 
-    fn push_transition(&mut self, inputs: [Vec<PlanLayer>; 2], effect: filmcraft_project::EffectInstance, progress: f32, scale: f32) {
+    fn push_transition(&mut self, inputs: [Vec<PlanLayer>; 2], effect: filmcraft_project::EffectInstance, progress: f32, scale: f32, blend: Blend) {
         let added: usize = inputs.iter().map(Vec::len).sum();
         if self.exhausted || self.layer_count().saturating_add(added) > MAX_PLAN_LAYERS {
             self.exhausted = true;
             return;
         }
         self.layers = self.layers.saturating_add(added);
-        self.steps.push(PlanStep::Transition { inputs, effect, progress, scale });
+        self.steps.push(PlanStep::Transition { inputs, effect, progress, scale, blend });
     }
 
     fn push_adjust(&mut self, ops: Vec<FxOp>) {
@@ -585,11 +590,18 @@ fn push_tracks(sc: Scene, layers: &mut PlanStack) {
                             *slot = input_layers;
                         }
                     }
+                    // A transition from or to nothing keeps the one participating clip's blend
+                    // mode (the CPU reference composites its result that way); two clips mix
+                    // Normal.
+                    let blend = match (a, b) {
+                        (Some(i), None) | (None, Some(i)) => crate::opacity_blend(i, i.effect_time_at(t)).1,
+                        _ => Blend::Normal,
+                    };
                     if trn.reverse {
                         inputs.swap(0, 1);
                     }
                     let progress = effective_progress(trn, t);
-                    layers.push_transition(inputs, trn.effect.clone(), progress, opts.scale);
+                    layers.push_transition(inputs, trn.effect.clone(), progress, opts.scale, blend);
                 }
                 "dip_to_black" | "dip_to_white" => {
                     let col = if trn.effect.effect == "dip_to_black" { [0.0, 0.0, 0.0, 1.0] } else { [1.0, 1.0, 1.0, 1.0] };
@@ -847,14 +859,14 @@ pub fn execute_cpu(plan: &FramePlan) -> crate::Image {
             for step in steps {
                 match step {
                     PlanStep::Layers(layers) => execute_layers(&mut canvas, layers),
-                    PlanStep::Transition { inputs, effect, progress, scale } => {
+                    PlanStep::Transition { inputs, effect, progress, scale, blend } => {
                         let [a, b] = inputs.each_ref().map(|layers| {
                             let mut input = crate::Image::new(*width, *height);
                             execute_layers(&mut input, layers);
                             input
                         });
                         let mixed = crate::transitions::apply_scaled(effect, &a, &b, *progress, *scale);
-                        crate::blend::composite(&mut canvas, &mixed, 1.0, Blend::Normal);
+                        crate::blend::composite(&mut canvas, &mixed, 1.0, *blend);
                     }
                     PlanStep::Adjust { ops } => {
                         for op in ops {
@@ -952,6 +964,7 @@ mod tests {
             effect: filmcraft_project::find_effect("push").unwrap().instance(),
             progress: 0.0,
             scale: 1.0,
+            blend: Blend::Normal,
         }];
         let expected = execute_cpu(&FramePlan::Composite { width: 1, height: 1, steps: steps.clone() });
         let layers = PlanStack { steps, exhausted: false, cpu_only: false, layers: 1 }.into_layers(1, 1).unwrap();

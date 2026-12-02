@@ -98,6 +98,9 @@ pub struct GpuCompositor {
     /// A Blur Dissolve side after its blur (full precision): one per side, so blurring side B
     /// cannot overwrite side A's result (the effect stage reuses its working textures).
     transition_blurred: [Option<(wgpu::Texture, wgpu::TextureView, (u32, u32))>; 2],
+    /// A transition result that composites with a blend mode other than Normal (a transition from
+    /// or to nothing keeps its clip's mode): drawn here first, then composited as a layer.
+    transition_result: Option<(wgpu::Texture, wgpu::TextureView, (u32, u32))>,
     pub gpu_transitions: u64,
     pub cpu_transitions: u64,
     /// Adjustment layers ([`PlanStep::Adjust`]) run by the effect stage, and frames with one that
@@ -556,6 +559,7 @@ impl GpuCompositor {
             transition: transition::PushStage::new(device),
             transition_inputs: [None, None],
             transition_blurred: [None, None],
+            transition_result: None,
             gpu_transitions: 0,
             cpu_transitions: 0,
             gpu_adjustments: 0,
@@ -1144,7 +1148,7 @@ impl GpuCompositor {
                     let p = children.as_mut().and_then(Iterator::next);
                     self.render_plan(&FramePlan::Layers { width, height, layers: layers.clone() }, p, false, false);
                 }
-                PlanStep::Transition { inputs, effect, progress, scale } => {
+                PlanStep::Transition { inputs, effect, progress, scale, blend } => {
                     // Blur Dissolve blurs each side with the same Gaussian passes the effects
                     // stage runs (the box radii for the side blur, skipped below 0.3 exactly as
                     // the CPU's `blurred`), then the shader lerps the blurred sides by k.
@@ -1183,13 +1187,28 @@ impl GpuCompositor {
                             }
                         }
                     }
+                    // A transition from or to nothing keeps its clip's blend mode (`blend`): its
+                    // result composites like that clip would, not Normal. The pass always writes
+                    // premultiplied "over", so such a result goes into its own texture and is
+                    // composited as a layer with `blend`.
+                    let isolated = (*blend != Blend::Normal).then(|| {
+                        Self::target(&self.device, &mut self.transition_result, width as u32, height as u32, ACCUM_FORMAT, wgpu::TextureUsages::COPY_DST)
+                    });
+                    let (target, load) = match &isolated {
+                        Some(view) => (view.clone(), wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)),
+                        None => (canvas.clone(), wgpu::LoadOp::Load),
+                    };
                     self.transition.draw(
                         (&self.device, &self.queue),
-                        &canvas,
+                        &target,
                         [&views[0], &views[1]],
                         dims,
                         &transition::TransitionDraw { effect, progress: *progress, scale: *scale },
+                        load,
                     );
+                    if let Some(result) = isolated {
+                        self.composite_view(&canvas, &result, dims, *blend);
+                    }
                     transitions += 1;
                 }
                 PlanStep::Adjust { ops } => {
@@ -1320,6 +1339,53 @@ impl GpuCompositor {
         enc.copy_texture_to_texture(job.result_texture.as_image_copy(), dst.as_image_copy(), wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 });
         self.queue.submit([enc.finish()]);
         Some(out)
+    }
+
+    /// Composite the isolated, full-frame, linear premultiplied `view` over `canvas` with `blend`,
+    /// exactly as a [`PlanLayer`] drawing a frame of this size would: the CPU reference composites
+    /// a single-sided transition's result (which already carries its clip's opacity) at full
+    /// opacity with that clip's blend mode.
+    fn composite_view(&mut self, canvas: &wgpu::TextureView, view: &wgpu::TextureView, (w, h): (u32, u32), blend: Blend) {
+        let src = SrcInfo {
+            kind: 1,
+            code_scale: 1.0,
+            code_levels: 1.0,
+            alpha: 0.0,
+            chroma: (w, h),
+            size: (w, h),
+            color: filmcraft_color::ColorInfo::SRGB_FULL,
+            input: None,
+        };
+        let u = Self::uniforms(&src, &filmcraft_geom::Affine::IDENTITY, 1.0, blend, (w, h));
+        let buf = self.uniform_buffer(&u);
+        let mut entries = vec![
+            wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(view) },
+            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.dummy) },
+            wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&self.dummy) },
+            wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&self.dummy) },
+        ];
+        // A mode that reads the destination (every mode but Normal and Dissolve) gets the canvas
+        // under the whole frame: the quad is the frame.
+        let reading = blend.reads_destination();
+        let backdrop = reading.then(|| Self::target(&self.device, &mut self.backdrop, w, h, ACCUM_FORMAT, wgpu::TextureUsages::COPY_DST));
+        if let Some(view) = &backdrop {
+            entries.push(wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(view) });
+        }
+        let layout = if reading { &self.blend_bgl } else { &self.layer_bgl };
+        let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("transition-result"), layout, entries: &entries });
+        let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("transition-result") });
+        if reading {
+            let (Some(accum), Some(dst)) = (self.accum.as_ref(), self.backdrop.as_ref()) else { return };
+            enc.copy_texture_to_texture(accum.0.as_image_copy(), dst.0.as_image_copy(), wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 });
+        }
+        {
+            let mut pass = accum_pass(&mut enc, canvas, wgpu::LoadOp::Load);
+            pass.set_pipeline(if reading { &self.blend_pipeline } else { &self.layer_pipeline });
+            pass.set_bind_group(0, &bg, &[]);
+            pass.draw(0..6, 0..1);
+        }
+        self.queue.submit([enc.finish()]);
     }
 
     /// Export rendering: `plan` composited into the linear float accumulator and read back as
