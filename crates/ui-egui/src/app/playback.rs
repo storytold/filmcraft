@@ -158,10 +158,10 @@ impl FilmcraftApp {
     /// [`stop`](Self::stop) where playback ends by itself (its end or a stop point) rather than at a
     /// press. A slow frame can carry the clock there while camera keys pressed before the stop
     /// showed are still on their way in, so a live switching pass stays open for them.
-    fn stop_by_itself(&mut self) {
-        self.playback.stopping_by_itself = true;
+    fn stop_by_itself(&mut self, ctx: &egui::Context) {
+        self.playback.stopping_by_itself = Some(ctx.cumulative_frame_nr());
         self.stop();
-        self.playback.stopping_by_itself = false;
+        self.playback.stopping_by_itself = None;
     }
 
     /// [`stop`](Self::stop) for a press or drag that moves the playhead (a scrub bar, a ruler).
@@ -356,7 +356,7 @@ impl FilmcraftApp {
         let reverse_end = if exporting { lo } else { Tick::ZERO };
         if let Some(end) = self.playback.stop_at.filter(|e| !exporting && t >= *e && self.playback.speed > 0.0 && !looping) {
             self.session.set_playhead(self.playback.rest_at.unwrap_or(end));
-            self.stop_by_itself();
+            self.stop_by_itself(ctx);
         } else if t >= hi && self.playback.speed > 0.0 && (exporting || looping || !self.session.voiceover.recording()) {
             // a voice-over take keeps playing (and recording) into the empty timeline past the end
             if looping {
@@ -364,11 +364,11 @@ impl FilmcraftApp {
                 self.play(self.playback.speed);
             } else {
                 self.session.set_playhead(hi - rate.frame_duration());
-                self.stop_by_itself();
+                self.stop_by_itself(ctx);
             }
         } else if t <= reverse_end && self.playback.speed < 0.0 {
             self.session.set_playhead(reverse_end);
-            self.stop_by_itself();
+            self.stop_by_itself(ctx);
         } else {
             self.session.set_playhead(t);
             self.playback.smooth_playhead = Some((self.smooth_playhead(t, now), now));

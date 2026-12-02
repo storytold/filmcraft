@@ -671,8 +671,10 @@ multi-camera clip = nested source + TrackItem::multicam {enabled, angle}
   `multicam.recordStop`, which ends the last angle at the stop point. When playback stops by
   itself (its end or a stop point), the UI runs it with `hold` first: a slow frame can carry the
   clock there while camera keys pressed before the stop showed are still on their way in, so
-  the pass stays open for two input passes and those keys cut at the stop, in the same undo
-  step; any other editing command, Play or an explicit stop ends it first. Through edits inside the
+  the pass stays open until the stopping frame's own keys and any automation-injected input
+  have run (a later frame, nothing injected left queued; at most 60 frames), and those keys cut
+  at the stop, in the same undo step; any other editing command, Play or an explicit stop ends
+  it first. Through edits inside the
   recorded range are healed, so pressing the angle already showing adds no edit. Flatten replaces
   a clip by the clip(s) its angle shows (outer effects carried over; linked pairs stay linked).
 
