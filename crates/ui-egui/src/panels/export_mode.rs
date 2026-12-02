@@ -187,8 +187,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     use craft::behavior::ColumnWidth;
     use craft::ui::contract::{Gap, Pad, Props as _, Show as _, ShowContainer as _};
     use craft::ui::layout_components::{Grid, Stack};
-    use craft::ui::style::SurfaceKind;
     use craft::ui::sections::Panel;
+    use craft::ui::style::SurfaceKind;
 
     let sequence = app.session.state.active_sequence;
     if sequence.is_some() {
@@ -207,12 +207,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     Grid::of_columns(columns).gap(Gap::Item).fill().show(ui, |ui, _| {
         // The sidebar holds still, as production's: only the queue's list scrolls, and its Start Queue, Stop and Clear
         // Finished stand at the sidebar's foot.
-        Stack::new()
-            .label(tl!("Destinations"))
-            .surface(SurfaceKind::Panel)
-            .pad(Pad::Regular)
-            .fill()
-            .show(ui, |ui, _| queue_column(app, ui));
+        Stack::new().label(tl!("Destinations")).surface(SurfaceKind::Panel).pad(Pad::Regular).fill().show(ui, |ui, _| queue_column(app, ui));
         Panel::new(tl!("Media File")).enabled(!busy).show(ui, |ui, _| {
             if sequence.is_some() {
                 settings_column(app, ui);
