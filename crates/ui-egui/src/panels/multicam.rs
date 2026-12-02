@@ -401,8 +401,13 @@ pub(crate) fn grid(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         grid = grid.pager((lay.page, lay.pages));
     }
     let out = grid.show(ui);
-    if let Some((i, mods)) = out.pressed
-        && let Err(e) = app.session.execute("multicam.cut", json!({"camera": lay.first + i + 1, "videoOnly": mods.cmd || mods.ctrl}))
+    // Ctrl/⌘-click switches the video only. macOS delivers a Control-click as a secondary click with Control held, so
+    // that one switches the video only too, as do the Menu key and the access tree's secondary action; an ordinary
+    // right-click switches nothing.
+    let secondary = out.secondary.filter(|s| !s.pointer || s.mods.ctrl || s.mods.cmd).map(|s| (s.cell, true));
+    let cut = out.pressed.map(|(i, mods)| (i, mods.cmd || mods.ctrl)).or(secondary);
+    if let Some((i, video_only)) = cut
+        && let Err(e) = app.session.execute("multicam.cut", json!({"camera": lay.first + i + 1, "videoOnly": video_only}))
     {
         app.ui.status = e.to_string();
     }
