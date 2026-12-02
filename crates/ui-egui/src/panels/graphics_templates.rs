@@ -145,7 +145,7 @@ pub fn essential_graphics(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect)
         let strip = TabStrip::new(tl!("Essential Graphics").to_string())
             .kind(TabKind::Text)
             .shown_weight(craft::ui::tabs::ShownWeight::Semibold)
-            .spacing(craft::ui::tabs::TabSpacing::Wide);
+            .width(craft::ui::tabs::TabWidth::Even);
         let tabs = strip.shown(current).show_items(ui, &TemplateTabs, &mut |index, _| {
             let (name, label) = if *index == 0 { ("browse", tl!("Browse")) } else { ("edit", tl!("Edit")) };
             Tab::new(label.to_string()).automation_key(format!("essentialGraphics.tab.{name}"))
@@ -184,6 +184,7 @@ fn browse(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     // The category filter and Install share the search's row, after the search field.
     let out = PresetBrowser::new(tl!("Templates").to_string(), Bind::bound(&mut state.browser), &source)
         .selection(Bind::given(selection))
+        .search_hint(tl!("Search templates").to_string())
         .view_lock(PresetView::Grid)
         // production's template cards: the picture large, the name and category under it
         .tiles(PresetTiles::Cards)
