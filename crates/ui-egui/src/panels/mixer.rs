@@ -359,8 +359,8 @@ fn sends(ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: TrackId, tr: &Track, key: &str
     use craft::ui::contract::Trigger;
     use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
     use craft::ui::display::Divider;
-    use craft::ui::menu::{Menu, MenuItem};
     use craft::ui::form::{SliderField, SliderFieldLayout};
+    use craft::ui::menu::{Menu, MenuItem};
 
     let seq = cx.seq;
     for slot in 0..filmcraft_project::mixer::MAX_SENDS {

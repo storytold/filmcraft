@@ -30,7 +30,8 @@ use craft::ui::display::Text;
 use craft::ui::layout_components::Grid;
 use craft::ui::patterns::form_dialogs::PathRow;
 use craft::ui::patterns::preferences::{
-    GroupSpec, PageArrangement, PageSpec, PrefValue, PreferencesDraft, PreferencesLayout, PreferencesModel, PreferencesState, PreferencesWindow, RowKind, RowSpec, UnitChoice,
+    GroupSpec, PageArrangement, PageSpec, PrefValue, PreferencesDraft, PreferencesLayout, PreferencesModel, PreferencesState, PreferencesWindow, RowKind,
+    RowSpec, UnitChoice,
 };
 use craft::ui::patterns::presets::{
     NamedPresetEvent, NamedPresetRow, NamedPresetStyle, PickerField, PresetExport, PresetFileRequest, PresetFiles, PresetPicker, PresetRow, PresetSource,
