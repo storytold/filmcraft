@@ -328,7 +328,8 @@ impl LinkMediaDialog {
     fn search_row(&mut self, ui: &mut egui::Ui) {
         let mut search = false;
         let mut picked = None;
-        Row::new().wrap(true).show(ui, |ui, _| {
+        // One line, as production's: the folder field takes the width its neighbours leave.
+        Row::new().fill_width().show(ui, |ui, _| {
             Text::new(tl!("Search in:")).show(ui);
             let path = PathRow::new(tl!("Folder"), Bind::bound(&mut self.folder))
                 .placeholder(tl!("Folder"))
@@ -349,24 +350,30 @@ impl LinkMediaDialog {
 
     fn candidates_and_preview(&mut self, ui: &mut egui::Ui, cx: &mut BodyCx<'_>) {
         let preview = self.preview(ui, cx);
-        Row::new().show(ui, |ui, _| {
-            if self.candidates.is_empty() {
-                Text::new(tl!("No candidates yet — Search a folder or Locate the file.")).shade(Shade::Muted).show(ui);
-            } else {
-                let mut selection = self.candidate.map_or_else(Selection::default, Selection::single);
-                let candidates = &self.candidates;
-                let positions: Vec<usize> = (0..candidates.len()).collect();
-                let _ = List::<usize>::new(tl!("Candidates"))
-                    .id_salt((KEY, "candidates"))
-                    .select(SelectMode::Single)
-                    .selection(Bind::bound(&mut selection))
-                    .sizing(Sizing::Content)
-                    .max_rows(LIST_ROWS)
-                    .show_items(ui, &keyed(&positions, |at: &usize| *at), &mut |_, icx| candidate_row(&candidates[icx.at], icx.at));
-                self.candidate = selection.lead.or(self.candidate);
-            }
+        // The candidates (or the note that there are none yet) take the room before the preview, from its top, so the
+        // preview stands at the end edge, as production's.
+        Row::new().fill_width().show(ui, |ui, _| {
+            Stack::new().sizing(Sizing::Fill).show(ui, |ui, _| self.candidates_list(ui));
             PreviewPane::state(tl!("Preview"), preview.clone(), &PreviewView::fitting()).automation_key(format!("{KEY}.preview")).show(ui);
         });
+    }
+
+    fn candidates_list(&mut self, ui: &mut egui::Ui) {
+        if self.candidates.is_empty() {
+            Text::new(tl!("No candidates yet — Search a folder or Locate the file.")).shade(Shade::Muted).show(ui);
+            return;
+        }
+        let mut selection = self.candidate.map_or_else(Selection::default, Selection::single);
+        let candidates = &self.candidates;
+        let positions: Vec<usize> = (0..candidates.len()).collect();
+        let _ = List::<usize>::new(tl!("Candidates"))
+            .id_salt((KEY, "candidates"))
+            .select(SelectMode::Single)
+            .selection(Bind::bound(&mut selection))
+            .sizing(Sizing::Content)
+            .max_rows(LIST_ROWS)
+            .show_items(ui, &keyed(&positions, |at: &usize| *at), &mut |_, icx| candidate_row(&candidates[icx.at], icx.at));
+        self.candidate = selection.lead.or(self.candidate);
     }
 
     /// The selected candidate's picture, decoded one third in at a quarter scale on a job.
@@ -436,7 +443,12 @@ impl StackDialog for LinkMediaDialog {
             FooterButton::new(tl!("Locate…"), DialogRole::Other).key("locate").stays_open(true),
             FooterButton::new(tl!("Link"), DialogRole::Accept).key("link").stays_open(true).enabled(self.candidate.is_some()),
         ];
-        let shown = Dialog::new(tl!("Link Media")).automation_key(KEY).buttons(buttons).show(ui, |ui, _| self.body(ui));
+        // A table of the missing files over option rows: production's 760-point window, the table dialog width.
+        let shown = Dialog::new(tl!("Link Media"))
+            .automation_key(KEY)
+            .least_width(craft::ui::contract::LeastWidth::TableDialog)
+            .buttons(buttons)
+            .show(ui, |ui, _| self.body(ui));
         match shown.output.picked {
             Some(0) => return Some(DialogResult::Ok(LinkAction::OfflineAll)),
             Some(1) => self.action = Some(LinkAction::Offline),
