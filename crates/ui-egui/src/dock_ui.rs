@@ -513,10 +513,9 @@ impl FilmPanels<'_> {
             row("audioNames", "timeline.audioNames"),
             row("workAreaBar", "sequence.workAreaBar"),
         ];
-        // The Timeline's tabs are its open sequences: Close Panel closes the active one and keeps the
-        // panel (Premiere's wording and behaviour).
+        // The Timeline's tabs are its open sequences: its closing rows close the active one and keep the
+        // panel. Keyed as the dock's closing rows, they head the menu in their place (DockMenuOrder::DockFirst).
         if self.app.session.state.active_sequence.is_some() {
-            rows.push(PanelRow::Separator);
             rows.push(row("close", "sequence.close"));
             rows.push(row("closeOthers", "sequence.closeOthers"));
         }
