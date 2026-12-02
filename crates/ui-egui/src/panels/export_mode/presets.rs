@@ -14,9 +14,9 @@ use craft::ui::sections::{DialogRole, FooterButton};
 use craft::ui::text::TextField;
 use serde_json::Value;
 
-/// The preset rows the Preset Manager shows before its list scrolls: production's 340-point list held fourteen of
-/// its 20-point rows at 4 points apart.
-const MANAGER_PRESET_ROWS: u16 = 14;
+/// The preset rows the Preset Manager shows before its list scrolls, and the rows it stays as tall as: production's
+/// 340-point list held twelve rows, group heads among them, 28 points apart.
+const MANAGER_PRESET_ROWS: u16 = 12;
 
 #[derive(Clone)]
 struct Preset {
@@ -159,6 +159,8 @@ impl StackDialog for PresetManagerDialog {
                 .search_key("presetManager.search")
                 .row_menu(PresetRowMenu::Off)
                 .max_rows(MANAGER_PRESET_ROWS)
+                // Production's list kept its 340 points whatever the search and Favorites only left in it.
+                .min_rows(MANAGER_PRESET_ROWS)
                 .tools(|ui| {
                     Checkbox::new(Bind::bound(&mut self.favorites_only)).label(tl!("Favorites only")).automation_key("presetManager.favoritesOnly").show(ui);
                 })
