@@ -3,7 +3,7 @@ use craft::behavior::{IconId, Selection, SelectionChange};
 use craft::host::PickRequest;
 use craft::ui::buttons::Button;
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, MemoKey, MemoProps, Props as _, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, LeastWidth, MemoKey, MemoProps, Props as _, Show as _, ShowContainer as _};
 use craft::ui::dialog::{Dialog, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::Row;
@@ -150,55 +150,66 @@ impl StackDialog for PresetManagerDialog {
             FooterButton::new(tl!("Cancel"), DialogRole::Cancel).key("cancel"),
             FooterButton::new(tl!("OK"), DialogRole::Accept).key("ok").enabled(selected_valid),
         ];
-        let shown = Dialog::new(tl!("Preset Manager")).automation_key("presetManager").resizable(true).buttons(buttons).show(ui, |ui, _| {
-            let out = PresetBrowser::new(tl!("Presets"), Bind::bound(&mut self.state), &source)
-                .selection(Bind::given(selection.clone()))
-                .view_lock(PresetView::List)
-                .list_look(PresetListLook::Names)
-                .toolbar(true)
-                .search_key("presetManager.search")
-                .row_menu(PresetRowMenu::Off)
-                .max_rows(MANAGER_PRESET_ROWS)
-                // Production's list kept its 340 points whatever the search and Favorites only left in it.
-                .min_rows(MANAGER_PRESET_ROWS)
-                .tools(|ui| {
-                    Checkbox::new(Bind::bound(&mut self.favorites_only)).label(tl!("Favorites only")).automation_key("presetManager.favoritesOnly").show(ui);
-                })
-                .mark(PresetMark::new(IconId::new("star_filled"), IconId::new("star"), tl!("Show in the Preset menu")).tooltip(tl!("Show in the Preset menu")))
-                .show(ui);
-            for event in out.events {
-                match event {
-                    PresetEvent::Selection(change) => match change {
-                        SelectionChange::Set(keys) => self.selected = keys.last().cloned(),
-                        SelectionChange::Toggle(key) => self.selected = Some(key),
-                        SelectionChange::Clear => self.selected = None,
-                        _ => {}
-                    },
-                    PresetEvent::Select { key, .. } => self.selected = Some(key),
-                    PresetEvent::Activate { key, .. } => {
-                        self.selected = Some(key.clone());
-                        activate = Some(key);
+        // A pick list: production's window kept its width whatever the search and Favorites only left in the list.
+        let shown =
+            Dialog::new(tl!("Preset Manager")).automation_key("presetManager").resizable(true).least_width(LeastWidth::ListDialog).buttons(buttons).show(
+                ui,
+                |ui, _| {
+                    let out = PresetBrowser::new(tl!("Presets"), Bind::bound(&mut self.state), &source)
+                        .selection(Bind::given(selection.clone()))
+                        .view_lock(PresetView::List)
+                        .list_look(PresetListLook::Names)
+                        .toolbar(true)
+                        .search_key("presetManager.search")
+                        .row_menu(PresetRowMenu::Off)
+                        .max_rows(MANAGER_PRESET_ROWS)
+                        // Production's list kept its 340 points whatever the search and Favorites only left in it.
+                        .min_rows(MANAGER_PRESET_ROWS)
+                        .tools(|ui| {
+                            Checkbox::new(Bind::bound(&mut self.favorites_only))
+                                .label(tl!("Favorites only"))
+                                .automation_key("presetManager.favoritesOnly")
+                                .show(ui);
+                        })
+                        .mark(
+                            PresetMark::new(IconId::new("star_filled"), IconId::new("star"), tl!("Show in the Preset menu"))
+                                .tooltip(tl!("Show in the Preset menu")),
+                        )
+                        .show(ui);
+                    for event in out.events {
+                        match event {
+                            PresetEvent::Selection(change) => match change {
+                                SelectionChange::Set(keys) => self.selected = keys.last().cloned(),
+                                SelectionChange::Toggle(key) => self.selected = Some(key),
+                                SelectionChange::Clear => self.selected = None,
+                                _ => {}
+                            },
+                            PresetEvent::Select { key, .. } => self.selected = Some(key),
+                            PresetEvent::Activate { key, .. } => {
+                                self.selected = Some(key.clone());
+                                activate = Some(key);
+                            }
+                            PresetEvent::Mark { target, on, .. } => self.requests.push(Request::Favorite(target, on)),
+                            _ => {}
+                        }
                     }
-                    PresetEvent::Mark { target, on, .. } => self.requests.push(Request::Favorite(target, on)),
-                    _ => {}
-                }
-            }
-            if let Some(p) = self.selected.as_ref().and_then(|name| self.presets.iter().find(|p| preset_key(&p.name) == preset_key(name))) {
-                Text::new(crate::i18n::t(&p.description).to_owned()).shade(Shade::Muted).show(ui);
-            }
-            Row::new().show(ui, |ui, _| {
-                Text::new(tl!("Save current settings as:")).show(ui);
-                TextField::new(tl!("Preset name"), Bind::bound(&mut self.save_name))
-                    .placeholder(tl!("Preset name"))
-                    .automation_key("presetManager.saveName")
-                    .show(ui);
-                if Button::new(tl!("Save")).enabled(!self.save_name.trim().is_empty()).automation_key("presetManager.save").show(ui).clicks > 0 {
-                    let name = self.save_name.trim().to_owned();
-                    self.selected = Some(name.clone());
-                    self.requests.push(Request::Save(name));
-                }
-            });
-        });
+                    if let Some(p) = self.selected.as_ref().and_then(|name| self.presets.iter().find(|p| preset_key(&p.name) == preset_key(name))) {
+                        Text::new(crate::i18n::t(&p.description).to_owned()).shade(Shade::Muted).show(ui);
+                    }
+                    Row::new().show(ui, |ui, _| {
+                        Text::new(tl!("Save current settings as:")).show(ui);
+                        TextField::new(tl!("Preset name"), Bind::bound(&mut self.save_name))
+                            .placeholder(tl!("Preset name"))
+                            .automation_key("presetManager.saveName")
+                            .show(ui);
+                        if Button::new(tl!("Save")).enabled(!self.save_name.trim().is_empty()).automation_key("presetManager.save").show(ui).clicks > 0 {
+                            let name = self.save_name.trim().to_owned();
+                            self.selected = Some(name.clone());
+                            self.requests.push(Request::Save(name));
+                        }
+                    });
+                },
+            );
         match shown.output.picked {
             Some(0) => self.requests.push(Request::Import),
             Some(1) => {
