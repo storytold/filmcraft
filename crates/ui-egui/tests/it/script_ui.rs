@@ -1843,6 +1843,7 @@ fn help_edits_and_marks_reset_on_navigation_without_touching_project_history() {
     let initial_ids: std::collections::HashSet<_> = initial_takes.as_array().unwrap().iter().filter_map(|entry| entry["id"].as_str()).collect();
     driver.ok("ui.click", json!({"id":row}));
     driver.ok("ui.drag", json!({"from":{"id":format!("project.item.{source}")},"to":{"id":row,"fx":0.8},"steps":16}));
+    driver.frames(3);
     let takes = driver.ok("ui.elements", json!({"prefix":"script.take."}));
     let candle = takes
         .as_array()
