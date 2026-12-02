@@ -5,6 +5,16 @@ use egui::epaint::{PathShape, PathStroke};
 use egui::{Color32, Painter, Pos2, Rect, Stroke, pos2, vec2};
 use serde::{Deserialize, Serialize};
 
+/// Draw two filled semicircles with their flat edges facing the gap.
+pub(crate) fn paint_script_mark(painter: &Painter, center: Pos2, radius: f32, gap: f32, color: Color32) {
+    let offset = vec2(gap * 0.5, 0.0);
+    let left = center - offset;
+    let right = center + offset;
+    let clip = painter.clip_rect();
+    painter.with_clip_rect(clip.with_max_x(left.x)).circle_filled(left, radius, color);
+    painter.with_clip_rect(clip.with_min_x(right.x)).circle_filled(right, radius, color);
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Icon {
     Selection,

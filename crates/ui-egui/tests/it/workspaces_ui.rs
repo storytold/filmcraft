@@ -78,6 +78,33 @@ fn saved_file(data: &Path) -> Value {
     serde_json::from_slice(&std::fs::read(data.join("workspaces.json")).expect("workspaces.json written")).unwrap()
 }
 
+#[test]
+fn retired_script_template_reopens_the_last_layout_and_preserves_saved_workspaces() {
+    let data = data_dir("retired-script");
+    let mut d = Driver::launch(&data);
+    d.menu("window.panel.Script", json!({}));
+    d.app().remember_layout();
+    drop(d);
+    let mut prefs = saved_file(&data);
+    prefs["current"] = json!("Script");
+    prefs["last"]["name"] = json!("Script");
+    let path = data.join("workspaces.json");
+    std::fs::write(&path, serde_json::to_vec(&prefs).unwrap()).unwrap();
+
+    let mut migrated = Driver::launch(&data);
+    assert_eq!(migrated.workspace(), "Editing");
+    assert!(migrated.shows(PanelKind::Script));
+    assert!(!migrated.workspaces_menu().iter().any(|(name, _)| name == "Script" || name == "Lined Script"));
+    drop(migrated);
+
+    prefs["saved"] = json!([prefs["last"]]);
+    std::fs::write(path, serde_json::to_vec(&prefs).unwrap()).unwrap();
+    let mut custom = Driver::launch(&data);
+    assert_eq!(custom.workspace(), "Script");
+    assert!(custom.shows(PanelKind::Script));
+    assert!(custom.workspaces_menu().iter().any(|(name, checked)| name == "Script" && *checked));
+}
+
 fn built_in_keeps_saved_changes_and_restores(d: &mut Driver) {
     // Save Changes to this Workspace on a built-in; it can't be deleted, only restored
     d.ok("ui.set", json!({"workspace": "Assembly"}));
@@ -120,7 +147,6 @@ fn save_switch_reset_rename_delete_and_restart() {
             "Editing",
             "Effects",
             "Learning",
-            "Lined Script",
             "Review",
             "Vertical",
             "Reset to Saved Layout",
