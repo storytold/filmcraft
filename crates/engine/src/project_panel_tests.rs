@@ -109,6 +109,20 @@ fn sorting_by_a_column_and_reversing() {
 }
 
 #[test]
+fn configured_metadata_column_can_sort_before_any_item_has_the_key() {
+    let mut s = demo();
+    assert!(s.project.items.values().all(|it| !it.metadata.contains_key("Mood")));
+    s.execute("project.columns.set", json!({"columns": ["Name", "metadata:Mood", "Unused"]})).unwrap();
+    s.execute("project.sort", json!({"column": "metadata:Mood"})).unwrap();
+    assert_eq!(s.prefs.project_panel.view.sort.column, "metadata:Mood");
+    s.execute("project.view.set", json!({"iconSort": "metadata:Mood"})).unwrap();
+    assert_eq!(s.prefs.project_panel.view.icon_sort.column, "metadata:Mood");
+    s.execute("project.sort", json!({"column": "Unused"})).unwrap();
+    assert!(s.execute("project.sort", json!({"column": "metadata:Unknown"})).is_err());
+    assert!(s.execute("project.sort", json!({"column": "Unknown"})).is_err());
+}
+
+#[test]
 fn view_presets_save_restore_and_manage() {
     let mut s = demo();
     assert!(s.execute("project.viewPreset.save", json!({})).is_err(), "no current preset yet");
@@ -376,4 +390,131 @@ fn select_all_rejects_bad_bins_without_touching_the_selection() {
     // `bin: null` is the same as no bin: the whole project
     let r = s.execute("project.selectAll", json!({"bin": null})).unwrap();
     assert_eq!(r["selected"].as_u64(), Some(s.project.items.len() as u64));
+}
+
+#[test]
+fn metadata_identity_survives_columns_sort_edit_and_reload() {
+    use filmcraft_project::find::{FindOp, FindQuery, metadata_id};
+    let mut s = demo();
+    let ids = media(&s);
+    let a = ids[0];
+    let b = ids[1];
+    let name = s.project.item(a).unwrap().name.clone();
+    s.execute(
+        "metadata.set",
+        json!({"item": a.0, "fields": {
+            "metadata:Scene": "upper", "metadata:scene": "lower", "metadata:Name": "z custom",
+            "metadata:Label": "not a label", "metadata:File Path": "original path",
+            "metadata:Mood": "z", "metadata:mood": "a", "metadata:Blank": "",
+            "metadata:metadata:Name": "literal prefix", "metadata:Name (metadata)": "literal suffix", "metadata:résumé": "unicode"
+        }}),
+    )
+    .unwrap();
+    s.execute("metadata.set", json!({"item": b.0, "field": "metadata:Name", "value": "a custom"})).unwrap();
+    let columns = project_panel::all_columns(&s.project);
+    for key in ["metadata:Name", "metadata:Label", "metadata:File Path", "metadata:scene", "Mood", "mood", "metadata:metadata:Name", "Name (metadata)"] {
+        assert!(columns.iter().any(|c| c == key), "missing {key}");
+    }
+    s.execute("project.columns.set", json!({"columns": ["Name", "metadata:Name", "Scene", "metadata:scene", "Mood", "mood"]})).unwrap();
+    s.execute("project.columns.resize", json!({"column": "mood", "width": 171})).unwrap();
+    let cols = &s.prefs.project_panel.view.columns;
+    assert_eq!(cols.iter().find(|c| c.name == "mood").unwrap().width, 171.0);
+    assert_ne!(cols.iter().find(|c| c.name == "Mood").unwrap().width, 171.0);
+    s.execute("project.sort", json!({"column": "metadata:Name", "descending": false})).unwrap();
+    let mut order = vec![a, b];
+    project_panel::sort_items(&s.project, &mut order, &s.prefs.project_panel.view.sort);
+    assert_eq!(order, vec![b, a]);
+    let it = s.project.item(a).unwrap();
+    for (key, expected) in
+        [("Name", name.as_str()), ("metadata:Name", "z custom"), ("Scene", "upper"), ("metadata:scene", "lower"), ("Mood", "z"), ("mood", "a")]
+    {
+        assert_eq!(project_panel::cell(&s.project, it, key).0, expected);
+    }
+    assert_eq!(project_panel::cell(&s.project, it, "Name (metadata)").0, "literal suffix");
+    assert_eq!(project_panel::cell(&s.project, it, "metadata:metadata:Name").0, "literal prefix");
+    assert_eq!(FindQuery::simple(&metadata_id("Name"), FindOp::Matches, "z custom").find(&s.project), vec![a]);
+    assert_eq!(FindQuery::simple("scene", FindOp::Matches, "lower").find(&s.project), vec![a]);
+    assert_eq!(FindQuery::simple("SCENE", FindOp::Matches, "upper").find(&s.project), vec![]);
+    let fields = crate::panels::metadata_fields(&s.project, a);
+    assert_eq!(fields.iter().filter(|f| f.name == "Name").count(), 2);
+    assert!(fields.iter().any(|f| f.id == "metadata:Label" && f.editable && f.value == "not a label"));
+    let n = s.history.undo.len();
+    s.execute("metadata.set", json!({"item": a.0, "field": "metadata:Name", "value": "edited"})).unwrap();
+    assert_eq!(s.project.item(a).unwrap().name, name);
+    assert_eq!(s.history.undo.len(), n + 1);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project.item(a).unwrap().metadata["Name"], "z custom");
+    s.execute("edit.redo", json!({})).unwrap();
+    let back = filmcraft_format::decode(&filmcraft_format::encode(&s.project, false)).unwrap().project;
+    assert_eq!(back.item(a).unwrap().metadata, s.project.item(a).unwrap().metadata);
+    assert_eq!(back.item(a).unwrap().metadata.get("Blank").map(String::as_str), Some(""));
+    assert!(!back.item(b).unwrap().metadata.contains_key("Blank"));
+    let prefs: crate::autosave::Preferences = serde_json::from_str(&serde_json::to_string(&s.prefs).unwrap()).unwrap();
+    assert_eq!(prefs.project_panel, s.prefs.project_panel);
+}
+
+#[test]
+fn metadata_clear_removes_a_stored_empty_value_once() {
+    let mut s = demo();
+    let id = media(&s)[0];
+    s.execute("metadata.set", json!({"item": id.0, "field": "metadata:Mood", "value": ""})).unwrap();
+    assert_eq!(s.project.item(id).unwrap().metadata["Mood"], "");
+
+    let clear = json!({"item": id.0, "field": "Mood", "value": ""});
+    assert_eq!(s.execute("metadata.set", clear.clone()).unwrap()["changed"], true);
+    assert!(!s.project.item(id).unwrap().metadata.contains_key("Mood"));
+    assert_eq!(s.execute("metadata.set", clear).unwrap()["changed"], false);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project.item(id).unwrap().metadata["Mood"], "");
+}
+
+#[test]
+fn explicit_metadata_rejects_invalid_keys_atomically() {
+    let mut s = demo();
+    let id = media(&s)[0];
+    for key in ["metadata:", "metadata:   "] {
+        let before = filmcraft_format::encode(&s.project, false);
+        assert!(s.execute("metadata.set", json!({"item": id.0, "fields": {key: "x", "metadata:valid": "y"}})).is_err());
+        assert_eq!(filmcraft_format::encode(&s.project, false), before);
+    }
+    assert!(s.execute("metadata.set", json!({"item": id.0, "field": format!("metadata:{FREEFORM_POS}"), "value": "x"})).is_err());
+    assert!(s.execute("metadata.set", json!({"item": u64::MAX, "field": "metadata:Name", "value": "x"})).is_err());
+}
+
+/// New Item / File ▸ New take an optional `bin` and make the item there (#4093).
+#[test]
+fn new_items_land_in_the_given_bin() {
+    let mut s = Session::default();
+    let root = s.project.root.id.0;
+    let bin = s.execute("file.newBin", json!({"name": "Shots"})).unwrap()["bin"].as_u64().unwrap();
+    let cases = [
+        ("file.newSequence", json!({"name": "In bin", "bin": bin}), "sequence"),
+        ("file.newAdjustmentLayer", json!({"bin": bin}), "item"),
+        ("file.newBarsAndTone", json!({"bin": bin}), "item"),
+        ("file.newBlackVideo", json!({"seconds": 2.0, "bin": bin}), "item"),
+        ("file.newColorMatte", json!({"color": "#ff0000", "bin": bin}), "item"),
+        ("file.newCountingLeader", json!({"bin": bin}), "item"),
+        ("file.newTransparentVideo", json!({"bin": bin}), "item"),
+    ];
+    for (command, params, key) in cases {
+        let id = ItemId(s.execute(command, params).unwrap()[key].as_u64().unwrap());
+        assert_eq!(bin_of(&s, id), bin, "{command} lands in the bin");
+        // and not in the root, which only lists the bin itself
+        assert!(!s.project.root.children.iter().any(|c| matches!(c, BinEntry::Item(i) if *i == id)), "{command} is not in the root");
+    }
+    // without a bin, or with null, they still land in the project root
+    for params in [json!({}), json!({"bin": null})] {
+        let id = ItemId(s.execute("file.newBarsAndTone", params).unwrap()["item"].as_u64().unwrap());
+        assert_eq!(bin_of(&s, id), root);
+        let id = ItemId(s.execute("file.newSequence", json!({"bin": null})).unwrap()["sequence"].as_u64().unwrap());
+        assert_eq!(bin_of(&s, id), root);
+    }
+    // a bin that is not there is an error, and makes nothing
+    let (items, undo) = (s.project.items.len(), s.history.undo.len());
+    for (command, params) in
+        [("file.newSequence", json!({"bin": 987_654})), ("file.newBlackVideo", json!({"bin": 987_654})), ("file.newAdjustmentLayer", json!({"bin": "x"}))]
+    {
+        assert!(s.execute(command, params).is_err(), "{command} refuses an unknown bin");
+    }
+    assert_eq!((s.project.items.len(), s.history.undo.len()), (items, undo));
 }
