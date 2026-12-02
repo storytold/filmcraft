@@ -251,7 +251,9 @@ fn build_replace(ctx: &egui::Context, used: Vec<(String, String, usize)>) -> Hos
                 fields.set("to", family);
                 out.edit.response
             })
-            .opens_with(filmcraft_text::fonts::DEFAULT_FAMILY),
+            .opens_with(filmcraft_text::fonts::DEFAULT_FAMILY)
+            // 'Replace: [family] with: [family]' is one line, as production's.
+            .beside_previous(),
         );
         ParamDialog::command("replaceFonts", tl!("Replace Fonts in Projects").to_string(), params).values(Bind::bound(fields))
     })
