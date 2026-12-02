@@ -7,11 +7,12 @@ use craft::font_catalog::Catalog;
 use craft::font_manager::picker::FontPicker;
 use craft::timeline::{TimeFormat, ui::TimecodeField};
 use craft::ui::bars::{Bar, BarItem, BarItems, BarKind};
-use craft::ui::contract::{Bind, CollectionEvent, Entry, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
+use craft::ui::contract::{Bind, CollectionEvent, Entry, Pad, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
 use craft::ui::display::Text;
 use craft::ui::layout_components::Stack;
 use craft::ui::list::{LeadColumn, List, ListRow, RowEvent};
 use craft::ui::pickers::Select;
+use craft::ui::style::SurfaceKind;
 use craft::ui::text::{FieldLook, TextField};
 use filmcraft_project::{CaptionAlign, CaptionAnchor, CaptionFormat};
 
@@ -161,59 +162,67 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             if let Some(id) = reveal {
                 list = list.reveal(id);
             }
-            let output = list.show_items(ui, &CaptionRows(&track.captions), &mut |id, cx| {
-                let Some((index, c)) = track.captions.iter().enumerate().find(|(_, caption)| caption.id == *id) else {
-                    return ListRow::new("");
-                };
-                let mut lead = LeadColumn::new("00:00:00:00").text(format!("{}", index + 1));
-                for (edge, label, val) in [("in", tl!("Caption in"), c.start), ("out", tl!("Caption out"), c.end())] {
+            // The rows sit in a sunken well under the toolbar, as production set them apart from the panel (as the
+            // Graphics and Transcript tabs do).
+            let mut list = Some(list);
+            let mut shown = None;
+            Stack::new().fill().surface(SurfaceKind::Sunken).pad(Pad::Control).show(ui, |ui, _| {
+                let Some(list) = list.take() else { return };
+                shown = Some(list.show_items(ui, &CaptionRows(&track.captions), &mut |id, cx| {
+                    let Some((index, c)) = track.captions.iter().enumerate().find(|(_, caption)| caption.id == *id) else {
+                        return ListRow::new("");
+                    };
+                    let mut lead = LeadColumn::new("00:00:00:00").text(format!("{}", index + 1));
+                    for (edge, label, val) in [("in", tl!("Caption in"), c.start), ("out", tl!("Caption out"), c.end())] {
+                        let actions = pending.clone();
+                        let caption = c.id;
+                        let field = TimecodeField::new(label, Bind::given(val), TimeFormat::timecode(rate).drop_frame(df))
+                            // Production framed each time in a small box of its own.
+                            .automation_key(format!("text.captions.{}.{edge}", c.id.0));
+                        lead = lead.field(field, move |out| {
+                            for event in &out.events {
+                                if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event
+                                    && *after != val
+                                {
+                                    let key = if edge == "in" { "startTime" } else { "endTime" };
+                                    actions.borrow_mut().push(("captions.setTimes".into(), json!({"caption": caption.0, key: after.0})));
+                                }
+                            }
+                        });
+                    }
                     let actions = pending.clone();
                     let caption = c.id;
-                    let field = TimecodeField::new(label, Bind::given(val), TimeFormat::timecode(rate).drop_frame(df))
-                        // Production framed each time in a small box of its own.
-                        .automation_key(format!("text.captions.{}.{edge}", c.id.0));
-                    lead = lead.field(field, move |out| {
-                        for event in &out.events {
-                            if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event
-                                && *after != val
-                            {
-                                let key = if edge == "in" { "startTime" } else { "endTime" };
-                                actions.borrow_mut().push(("captions.setTimes".into(), json!({"caption": caption.0, key: after.0})));
+                    let selected = sel.contains(&caption);
+                    let original = c.text.clone();
+                    let field = TextField::new(tl!("Caption text"), Bind::given(original.clone()))
+                        .lines(1)
+                        .max_lines(8)
+                        .look(FieldLook::Inline)
+                        .automation_key(format!("text.captions.{}.text", c.id.0));
+                    let mut row = ListRow::new(c.text.clone())
+                        .state(cx.row.clone())
+                        .lead_column(lead)
+                        .lead_key(format!("text.captions.{}.goto", c.id.0))
+                        .automation_key(format!("text.captions.{}.row", c.id.0))
+                        .label_field(field, move |out| {
+                            if out.response.gained_focus() && !selected {
+                                actions.borrow_mut().push(("captions.select".into(), json!({"captions": [caption.0]})));
                             }
-                        }
-                    });
-                }
-                let actions = pending.clone();
-                let caption = c.id;
-                let selected = sel.contains(&caption);
-                let original = c.text.clone();
-                let field = TextField::new(tl!("Caption text"), Bind::given(original.clone()))
-                    .lines(1)
-                    .max_lines(8)
-                    .look(FieldLook::Inline)
-                    .automation_key(format!("text.captions.{}.text", c.id.0));
-                let mut row = ListRow::new(c.text.clone())
-                    .state(cx.row.clone())
-                    .lead_column(lead)
-                    .lead_key(format!("text.captions.{}.goto", c.id.0))
-                    .automation_key(format!("text.captions.{}.row", c.id.0))
-                    .label_field(field, move |out| {
-                        if out.response.gained_focus() && !selected {
-                            actions.borrow_mut().push(("captions.select".into(), json!({"captions": [caption.0]})));
-                        }
-                        for event in &out.events {
-                            if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event
-                                && *after != original
-                            {
-                                actions.borrow_mut().push(("captions.setText".into(), json!({"caption": caption.0, "text": after})));
+                            for event in &out.events {
+                                if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event
+                                    && *after != original
+                                {
+                                    actions.borrow_mut().push(("captions.setText".into(), json!({"caption": caption.0, "text": after})));
+                                }
                             }
-                        }
-                    });
-                if let Some(speaker) = &c.speaker {
-                    row = row.lines(speaker.clone());
-                }
-                row
+                        });
+                    if let Some(speaker) = &c.speaker {
+                        row = row.lines(speaker.clone());
+                    }
+                    row
+                }));
             });
+            let Some(output) = shown else { return };
             let lead_clicked = output.events.iter().any(|event| matches!(event, CollectionEvent::Item(_, RowEvent::LeadClicked { .. })));
             for event in output.events {
                 match event {
