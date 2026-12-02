@@ -885,7 +885,9 @@ mod tests {
         // 3. Frame 1 submit must consume preserved credit without blocking on a fresh NeedInput
         // 4. Flush sees HaveOutput then DrainComplete
         let mut queue = VecDeque::from([
+            (true, Some(AsyncEvent::Other)),
             (true, Some(AsyncEvent::NeedInput)),
+            (false, Some(AsyncEvent::Other)),
             (false, Some(AsyncEvent::HaveOutput)),
             (false, Some(AsyncEvent::NeedInput)),
             (false, None),
