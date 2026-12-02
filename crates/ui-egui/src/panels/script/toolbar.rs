@@ -324,7 +324,7 @@ fn help(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         app.ui.script.help_open = !app.ui.script.help_open;
     }
     let (mut show_script, mut opened_guide) = (false, false);
-    let popover = Popover::new(tl!("Script help"),Bind::bound(&mut app.ui.script.help_open)).opened_by(&button.response);
+    let popover = Popover::new(tl!("Script help"), Bind::bound(&mut app.ui.script.help_open)).opened_by(&button.response);
     let _ = popover.show(ui, |ui, _| {
         Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| {
             show_script = Button::new(tl!("Show Help script")).automation_key("script.help.showScript").show(ui).clicked();

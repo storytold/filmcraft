@@ -543,9 +543,7 @@ fn run_actions(app: &mut FilmcraftApp, ctx: &egui::Context, actions: Vec<Action>
                 {
                     app.ui.script.selected_lines = Some((created, created));
                     app.ui.script.scroll_to_line = Some(created);
-                    if let Some(new_text) =
-                        document(app).and_then(|doc| doc.lines.iter().find(|line| line.id.0 == created).map(|line| line.text.clone()))
-                    {
+                    if let Some(new_text) = document(app).and_then(|doc| doc.lines.iter().find(|line| line.id.0 == created).map(|line| line.text.clone())) {
                         open_editor(&mut app.ui.script, created, new_text, Some(0));
                     }
                 }

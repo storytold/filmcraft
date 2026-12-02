@@ -691,9 +691,8 @@ fn every_latin_and_cyrillic_catalog_renders_with_the_bundled_fonts() {
     for (code, alphabet) in ALPHABETS {
         let name = LANGUAGES.iter().find(|(c, _)| *c == code).map(|(_, name)| *name);
         assert!(name.is_some(), "{code} is offered");
-        let letters = raw_rows(catalog_text(code))
-            .flat_map(|(_, _, translation)| translation.chars())
-            .filter(|ch| ch.is_alphabetic() || "„“”‚‘’«»–—…".contains(*ch));
+        let letters =
+            raw_rows(catalog_text(code)).flat_map(|(_, _, translation)| translation.chars()).filter(|ch| ch.is_alphabetic() || "„“”‚‘’«»–—…".contains(*ch));
         let text: Vec<char> = alphabet.chars().chain(name.unwrap_or_default().chars()).chain(letters).collect();
         assert!(text.iter().any(|ch| !ch.is_ascii()), "{code}: the premise, letters beyond ASCII to draw");
         let missing = undrawn(&ctx, text.into_iter());

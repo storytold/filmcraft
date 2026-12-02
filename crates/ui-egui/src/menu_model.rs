@@ -2,8 +2,8 @@
 //! menu bar the framework draws and the native menu (sh.A3).
 
 use craft::menu::{
-    Gate, ItemRole, ItemState, LanguageChoice, LanguageLabels, LanguageMenu, LanguageRow, LayoutOptions, MenuBar, MenuRole, Node, Row, ThemeChoice, ThemeLabels, ThemeMenu,
-    ThemeRow, apply_keymap, apply_state, from_items, mac_layout,
+    Gate, ItemRole, ItemState, LanguageChoice, LanguageLabels, LanguageMenu, LanguageRow, LayoutOptions, MenuBar, MenuRole, Node, Row, ThemeChoice,
+    ThemeLabels, ThemeMenu, ThemeRow, apply_keymap, apply_state, from_items, mac_layout,
 };
 
 use craft::ui::contract::Tracked;

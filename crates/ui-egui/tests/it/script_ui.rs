@@ -225,16 +225,32 @@ fn dragging_script_tabs_reorders_the_views_and_escape_restores_the_starting_posi
     let end = point(d.rect(first), 0.05);
     d.harness.input_mut().events.push(egui::Event::PointerMoved(start));
     d.frames(1);
-    d.harness.input_mut().events.push(egui::Event::PointerButton { pos: start, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+    d.harness.input_mut().events.push(egui::Event::PointerButton {
+        pos: start,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
     d.frames(1);
     for step in 1..=16 {
         d.harness.input_mut().events.push(egui::Event::PointerMoved(start + (end - start) * (step as f32 / 16.0)));
         d.frames(1);
     }
     assert_eq!(d.rect(first)[0], before_hold, "the strip keeps its order while the tab is held");
-    d.harness.input_mut().events.push(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
+    d.harness.input_mut().events.push(egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
     d.frames(2);
-    d.harness.input_mut().events.push(egui::Event::PointerButton { pos: end, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    d.harness.input_mut().events.push(egui::Event::PointerButton {
+        pos: end,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
     d.frames(2);
     assert!(d.rect(second)[0] < d.rect(help)[0], "Escape returns Help to its original end of the strip");
 
