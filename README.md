@@ -288,6 +288,7 @@ The control protocol is documented in [docs/control-protocol.md](docs/control-pr
 | [docs/agents.md](docs/agents.md) | Driving FilmCraft over MCP and the control channel; how agents develop it |
 | [docs/control-protocol.md](docs/control-protocol.md) | Control-channel and MCP reference |
 | [docs/craft-link.md](docs/craft-link.md) | Edit in EffectCraft: the user flow, the link socket, the cache folder, platform limits |
+| [Lined Script guide](docs/lined-script.md) | Import screenplay text, organize takes, mark dialogue and compare readings |
 | [docs/project-files.md](docs/project-files.md) | `.fcproj` format, schema migrations, auto-save and crash recovery |
 | [docs/graphics.md](docs/graphics.md) · [docs/captions.md](docs/captions.md) | Text engine, graphic clips and tools; caption tracks and formats |
 | [ROADMAP.md](ROADMAP.md) | Stage, parity numbers, languages, what's next and the progress log |

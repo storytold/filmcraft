@@ -797,7 +797,7 @@ pub fn commands() -> Vec<CommandSpec> {
             s.toast(if on { "Audio during scrubbing on" } else { "Audio during scrubbing off" });
             Ok(json!({"scrubAudio": on}))
         }),
-        // ---- graphics and titles
+        // ---- graphics
         spec("graphics.fontSizeUp", "Increase Font Size by One Unit", Some("Cmd+Alt+Right"), "{}", has_graphic, |s, _| font_size(s, 1.0)),
         spec("graphics.fontSizeDown", "Decrease Font Size by One Unit", Some("Cmd+Alt+Left"), "{}", has_graphic, |s, _| font_size(s, -1.0)),
         spec("graphics.fontSizeUp5", "Increase Font Size by Five Units", Some("Cmd+Alt+Shift+Right"), "{}", has_graphic, |s, _| font_size(s, 5.0)),

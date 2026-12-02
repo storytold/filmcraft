@@ -6,13 +6,18 @@ use super::{ScriptDocument, ScriptLine, ScriptTake, ScriptUi};
 
 impl ScriptUi {
     /// A new project can reuse the same item IDs. Its edits and take links need a fresh owner.
-    pub(crate) fn sync_project(&mut self, project: &Arc<()>) {
+    pub(crate) fn sync_project(&mut self, project: &Arc<()>, view: &filmcraft_project::ScriptTabsView) {
         if let Some(previous) = &self.project {
             if Arc::ptr_eq(previous, project) {
                 return;
             }
-            self.open_document(None);
+            self.tabs.clear();
+            self.reset_document(None);
             self.section_clipboard = None;
+        }
+        if !view.open.is_empty() {
+            self.tabs = view.open.iter().map(|id| super::tabs::ScriptTab { item: id.map(|id| id.0), ..Default::default() }).collect();
+            self.item = view.active.map(|id| id.0);
         }
         self.project = Some(project.clone());
     }
@@ -20,24 +25,54 @@ impl ScriptUi {
     /// IDs belong to one script. Retain view preferences and the cross-script clipboard,
     /// but never carry an edit, drag or replacement confirmation into another document.
     pub(crate) fn open_document(&mut self, item: Option<u64>) {
-        if self.item == item {
+        self.ensure_tab(item);
+        if self.item == item && !self.practicing {
             return;
         }
-        let previous = std::mem::take(self);
+        self.reset_document(item);
+    }
+
+    pub(super) fn reset_document(&mut self, item: Option<u64>) {
+        let mut previous = std::mem::take(self);
+        if let Some(tab) = previous.tabs.iter_mut().find(|tab| tab.item.is_some() && tab.item == previous.item) {
+            tab.selected_lines = previous.selected_lines;
+            tab.take_scroll = previous.take_scroll;
+        }
+        let tab = previous.tabs.iter().find(|tab| item.is_some() && tab.item == item);
         *self = Self {
             item,
+            selected_lines: tab.and_then(|tab| tab.selected_lines),
+            take_scroll: tab.map_or(0.0, |tab| tab.take_scroll),
+            tabs: previous.tabs,
             project: previous.project,
             paint_color: previous.paint_color,
+            edit_mode: previous.edit_mode,
             section_clipboard: previous.section_clipboard,
             text_column_width: previous.text_column_width,
             text_inset: previous.text_inset,
             font_size: previous.font_size,
+            row_spacing: previous.row_spacing,
             thumbnail_width: previous.thumbnail_width,
+            candle_width: previous.candle_width,
+            candle_distance: previous.candle_distance,
+            keep_thumbnails_visible: previous.keep_thumbnails_visible,
             show_row_colors: previous.show_row_colors,
             show_line_numbers: previous.show_line_numbers,
+            hide_page_numbers: previous.hide_page_numbers,
+            show_page_controls: previous.show_page_controls,
             search: previous.search,
             ..Self::default()
         };
+    }
+
+    pub(crate) fn is_practicing(&self) -> bool {
+        self.practicing
+    }
+
+    pub(crate) fn leave_practice(&mut self) {
+        if self.practicing {
+            self.reset_document(None);
+        }
     }
 
     pub(super) fn clear_object_selection(&mut self) {
@@ -89,14 +124,14 @@ mod tests {
         let first = Arc::new(());
         let second = Arc::new(());
         let mut state = ScriptUi::default();
-        state.sync_project(&first);
+        state.sync_project(&first, &Default::default());
         state.open_document(Some(1));
         state.selected_take = Some(2);
         state.section_clipboard = Some(serde_json::json!({"lines":[],"slates":[]}));
-        state.sync_project(&first);
+        state.sync_project(&first, &Default::default());
         assert_eq!(state.selected_take, Some(2));
         assert!(state.section_clipboard.is_some());
-        state.sync_project(&second);
+        state.sync_project(&second, &Default::default());
         state.open_document(Some(1));
         assert_eq!(state.selected_take, None);
         assert!(state.section_clipboard.is_none());

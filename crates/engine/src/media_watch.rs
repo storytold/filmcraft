@@ -155,20 +155,22 @@ impl Session {
             return Ok(json!({"refreshed": []}));
         }
         let mut refreshed: Vec<ItemId> = Vec::new();
-        {
-            let p = self.project_mut();
-            for (id, _, info, identity, _) in &fresh {
-                if let Some(m) = p.item_mut(*id).and_then(|i| i.as_media_mut()) {
-                    m.info = info.clone();
+        for (id, path, info, identity, src) in fresh {
+            // The project is borrowed only for the edit; the pool is updated after it.
+            let raw = match self.project_mut().item_mut(id).and_then(|i| i.as_media_mut()) {
+                Some(m) => {
+                    m.info = info;
                     if identity.is_some() {
-                        m.identity = *identity;
+                        m.identity = identity;
                     }
+                    Some(m.interpret.raw)
                 }
+                None => None,
+            };
+            if let Some(raw) = raw {
+                self.media.insert_reopened_file(id, &path, src, raw);
+                refreshed.push(id);
             }
-        }
-        for (id, path, _, _, src) in fresh {
-            self.media.insert_file(id, &path, src);
-            refreshed.push(id);
         }
         self.bump_view();
         Ok(json!({"refreshed": refreshed.iter().map(|i| i.0).collect::<Vec<_>>()}))
