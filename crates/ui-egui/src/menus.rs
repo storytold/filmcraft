@@ -146,13 +146,12 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("window.workspace.effects", "Effects", ["Window", "Workspaces"], Some("Alt+Shift+4")),
     uic!("window.workspace.audio", "Audio", ["Window", "Workspaces"], Some("Alt+Shift+5")),
     uic!("window.workspace.captionsandgraphics", "Captions and Graphics", ["Window", "Workspaces"], Some("Alt+Shift+6")),
-    uic!("window.workspace.script", "Lined Script", ["Window", "Workspaces"], None),
-    uic!("script.openPanel", "Open Script", [], None),
-    uic!("script.findInScript", "Find in Script", [], None),
+    uic!("script.openPanel", "Open in Lined Script", [], None),
+    uic!("script.findInScript", "Find in Lined Script", [], None),
     uic!("script.addMarkAtSelection", "Add Script Mark", [], None),
-    uic!("script.toggleOffscreen", "Toggle Script Offscreen", [], None),
-    uic!("script.thumbnailBack", "Script Thumbnail Back", [], None),
-    uic!("script.thumbnailForward", "Script Thumbnail Forward", [], None),
+    uic!("script.toggleOffscreen", "Toggle Lined Script Offscreen", [], None),
+    uic!("script.thumbnailBack", "Lined Script Thumbnail Back", [], None),
+    uic!("script.thumbnailForward", "Lined Script Thumbnail Forward", [], None),
     uic!("window.workspace.allpanels", "All Panels", ["Window", "Workspaces"], None),
     uic!("window.workspace.vertical", "Vertical", ["Window", "Workspaces"], None),
     uic!("window.workspace.reset", "Reset to Saved Layout", ["Window", "Workspaces"], Some("Alt+Shift+0")),
@@ -1262,7 +1261,7 @@ pub fn external_commands() -> Vec<filmcraft_engine::shortcuts::CommandInfo> {
     let mut v: Vec<CommandInfo> =
         UI_COMMANDS.iter().chain(crate::panels::keyboard::COMMANDS).map(|c| CommandInfo::new(c.id, c.label, c.menu, c.shortcut)).collect();
     for p in PanelKind::ALL {
-        v.push(CommandInfo::new(&panel_command_id(p), panel_menu_label(p), &["Window"], p.window_shortcut()));
+        v.push(CommandInfo::new(&panel_command_id(p), p.title(), &["Window"], p.window_shortcut()));
     }
     v
 }

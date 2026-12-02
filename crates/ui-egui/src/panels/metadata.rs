@@ -47,7 +47,7 @@ pub fn target(app: &FilmcraftApp) -> Option<ItemId> {
 }
 
 pub fn field_id(name: &str) -> String {
-    format!("metadata.field.{}", name.replace(' ', ""))
+    if filmcraft_project::find::metadata_key(name).is_some() { format!("metadata.field.{name}") } else { format!("metadata.field.{}", name.replace(' ', "")) }
 }
 
 /// Shows the selected item's metadata and commits edits as commands.
@@ -75,13 +75,15 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             Section::fixed(heading).automation_key(format!("metadata.section.{section}")).show(ui, |ui, _| {
                 FieldGroup::new(heading).labels(LabelScheme::Form).show(ui, |ui, _| {
                     for f in &fields[start..end] {
-                        let label = crate::i18n::t(&f.name).to_owned();
+                        // A field is known by its id (#2535): a custom metadata field keeps the exact name it
+                        // was given, untranslated, and its edits and automation key follow the id.
+                        let label = if filmcraft_project::find::metadata_key(&f.id).is_some() { f.name.clone() } else { crate::i18n::t(&f.name).to_owned() };
                         let mut row = Field::new(label.clone());
-                        if !f.editable || f.name == "Label" {
-                            row = row.automation_key(field_id(&f.name)).value(f.value.clone());
+                        if !f.editable || f.id == "Label" {
+                            row = row.automation_key(field_id(&f.id)).value(f.value.clone());
                         }
                         row.show(ui, |ui, _| {
-                            if f.name == "Label" {
+                            if f.id == "Label" {
                                 let current = Label::from_name(&f.value).unwrap_or(Label::Violet);
                                 let entries: Vec<_> = Label::ALL
                                     .into_iter()
@@ -91,16 +93,17 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                                 if let Some(&picked) = out.value()
                                     && picked != current
                                 {
-                                    commit = Some((f.name.clone(), picked.name().to_owned()));
+                                    commit = Some((f.id.clone(), picked.name().to_owned()));
                                 }
                             } else if f.editable {
                                 let bind = Bind::given(f.value.clone()).policy(EditPolicy::OnCommit);
-                                let out = TextField::new(label.clone(), bind).submits().automation_key(field_id(&f.name)).show(ui);
+                                let name = if f.section == "Metadata" { tlf!("{field} (metadata)", field = f.name) } else { label.clone() };
+                                let out = TextField::new(name, bind).submits().automation_key(field_id(&f.id)).show(ui);
                                 for event in out.events.iter() {
                                     if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event
                                         && *after != f.value
                                     {
-                                        commit = Some((f.name.clone(), after.clone()));
+                                        commit = Some((f.id.clone(), after.clone()));
                                     }
                                 }
                             } else {

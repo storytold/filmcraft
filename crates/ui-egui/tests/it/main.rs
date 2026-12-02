@@ -5,6 +5,7 @@ mod caption_export_ui;
 mod caption_list_follow_ui;
 mod caption_option_drag_ui;
 mod caption_properties_ui;
+mod caption_style_presets_ui;
 mod caption_razor_ui;
 mod captions_font_ui;
 mod cinema_ui;

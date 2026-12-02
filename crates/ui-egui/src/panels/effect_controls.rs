@@ -237,6 +237,11 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
         infos.extend(build.infos.iter().zip(&build.lanes).map(|(row, lane)| with_keys(row, &lane.marks)));
     }
     let refs: Vec<_> = builds.iter().flat_map(|b| &b.lanes).flat_map(|l| l.refs.iter().cloned()).collect();
+    // A scrub with Shift held snaps to the keyframes the lanes draw, as a keyframe dragged with Shift does (#2441).
+    let mut key_targets = craft::timeline::SnapTargets::new();
+    for mark in builds.iter().flat_map(|b| &b.lanes).flat_map(|l| l.marks.iter()) {
+        key_targets.push(mark.time);
+    }
     let selection = keys::selection(app);
     let video_hint_row = clips
         .iter()
@@ -273,8 +278,11 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                     });
                     Stack::new().fill_width().show(ui, |ui, _| {
                         // production's lane header: a short ruler and a thin clip bar over the lanes
-                        let ruler =
-                            TimelineRuler::new(tl!("Time ruler"), Bind::given(playhead)).look(RulerLook::Lane).automation_key("effectControls.ruler").show(ui);
+                        let mut ruler = TimelineRuler::new(tl!("Time ruler"), Bind::given(playhead)).look(RulerLook::Lane).automation_key("effectControls.ruler");
+                        if ui.input(|i| i.modifiers.shift) {
+                            ruler = ruler.snap(&key_targets);
+                        }
+                        let ruler = ruler.show(ui);
                         for event in &ruler.playhead.events {
                             if let Some(time) = event.value() {
                                 app.stop_for_scrub();

@@ -82,6 +82,10 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let track = &seq.caption_tracks[track_idx];
 
     let ph = app.session.playhead();
+    let styles = StyleMenu {
+        presets: app.session.caption_style_presets.all().iter().map(|preset| preset.name.clone()).collect(),
+        can_paste: app.session.caption_style_clipboard.is_some(),
+    };
     let mut footer_actions = Vec::<(String, Value)>::new();
     let mut actions = Vec::<(String, Value)>::new();
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
@@ -92,7 +96,7 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                 .fill_width()
                 .room_height(rect.height() * 0.5)
                 .scroll(craft::ui::contract::Scroll::vertical())
-                .show(ui, |ui, _| style_strip(ui, track, &mut footer_actions));
+                .show(ui, |ui, _| style_strip(ui, track, &styles, &mut footer_actions));
         })
         .show(&mut child, |ui, _| {
             Bar::new(tl!("Caption tools"), BarKind::Tool).show(ui, |ui, _| {
@@ -253,13 +257,94 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             actions.extend(pending.borrow_mut().drain(..));
         });
     actions.extend(footer_actions);
+    let (save, actions): (Vec<_>, Vec<_>) = actions.into_iter().partition(|(cmd, _)| cmd == OPEN_PRESET_SAVE);
+    if let Some((_, p)) = save.into_iter().next_back() {
+        open_preset_save(app, ui.ctx(), p["track"].as_u64().unwrap_or_default());
+    }
     run(app, ui, actions);
 }
 
+/// The style strip's own action: open the Save Caption Style Preset form for a track.
+const OPEN_PRESET_SAVE: &str = "text.captions.stylePreset.openSave";
+
+/// What the style strip's Style menu lists: the saved presets, and whether a copied track style can be pasted.
+struct StyleMenu {
+    presets: Vec<String>,
+    can_paste: bool,
+}
+
+/// The Save Caption Style Preset form, bound to the track it was opened for: picking another track meanwhile does not
+/// change what it saves. Automation keys `text.captions.style.preset.name`, `.ok`, `.cancel`.
+fn open_preset_save(app: &mut FilmcraftApp, ctx: &egui::Context, track: u64) {
+    use crate::panels::command_forms::{self, Accepted, FormOwner};
+    use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
+
+    struct SavePreset {
+        track: u64,
+    }
+    impl FormOwner for SavePreset {
+        fn accept(&mut self, app: &mut FilmcraftApp, _: &egui::Context, result: &ParamResult) -> Accepted {
+            let name = result.fields.text("name").unwrap_or_default().trim().to_owned();
+            if name.is_empty() {
+                return Accepted::Refused(tl!("Name the preset").into());
+            }
+            match app.session.execute("captions.stylePreset.save", json!({"track": self.track, "name": name})) {
+                Ok(_) => Accepted::Close,
+                Err(e) => Accepted::Refused(e.to_string()),
+            }
+        }
+    }
+    let form = HostedParamDialog::new(ctx, "text.captions.style.preset", DialogFields::new(), |_| {
+        ParamDialog::new("text.captions.style.preset", tl!("Save Caption Style Preset"), vec![Param::new("name", tl!("Preset name"), ParamKind::text(""))])
+            .ok_label(tl!("Save").into())
+    });
+    if let Err(e) = command_forms::open(app, ctx, form, Box::new(SavePreset { track })) {
+        app.ui.status = e;
+    }
+}
+
+/// The Style menu: copy and paste a track's style, save it as a preset, and apply or delete a saved preset.
+fn style_menu(ui: &mut egui::Ui, tr: &filmcraft_project::CaptionTrack, menu: &StyleMenu, actions: &mut Vec<(String, Value)>) {
+    use craft::ui::buttons::Button;
+    use craft::ui::contract::Trigger;
+    use craft::ui::menu::{Menu, MenuItem};
+
+    let track = tr.id.0;
+    let opener = Button::new(tl!("Style")).tooltip(tl!("Caption style actions and presets")).automation_key("text.captions.style.menu").show(ui);
+    Menu::new(tl!("Caption style actions and presets")).opened_by(&opener.response, Trigger::Click).show(ui, |ui, _| {
+        if MenuItem::new(tl!("Copy Track Style")).automation_key("text.captions.style.copy").show(ui).ran {
+            actions.push(("captions.copyStyle".into(), json!({"track": track})));
+        }
+        if MenuItem::new(tl!("Paste Track Style")).enabled(menu.can_paste).automation_key("text.captions.style.paste").show(ui).ran {
+            actions.push(("captions.pasteStyle".into(), json!({"track": track})));
+        }
+        craft::ui::display::Divider::horizontal().show(ui);
+        if MenuItem::new(tl!("Save Current Style as Preset…")).automation_key("text.captions.style.preset.openSave").show(ui).ran {
+            actions.push((OPEN_PRESET_SAVE.into(), json!({"track": track})));
+        }
+        if !menu.presets.is_empty() {
+            craft::ui::display::Divider::horizontal().show(ui);
+            for (index, name) in menu.presets.iter().enumerate() {
+                if MenuItem::new(name.clone()).automation_key(format!("text.captions.style.preset.{index}.apply")).show(ui).ran {
+                    actions.push(("captions.stylePreset.apply".into(), json!({"track": track, "name": name})));
+                }
+            }
+            Menu::submenu_row(ui, tl!("Delete Preset"), |ui, _| {
+                for (index, name) in menu.presets.iter().enumerate() {
+                    if MenuItem::new(name.clone()).automation_key(format!("text.captions.style.preset.{index}.delete")).show(ui).ran {
+                        actions.push(("captions.stylePreset.delete".into(), json!({"name": name})));
+                    }
+                }
+            });
+        }
+    });
+}
+
 /// The track style controls, wrapping at the width of the panel.
-fn style_strip(ui: &mut egui::Ui, tr: &filmcraft_project::CaptionTrack, actions: &mut Vec<(String, Value)>) {
+fn style_strip(ui: &mut egui::Ui, tr: &filmcraft_project::CaptionTrack, menu: &StyleMenu, actions: &mut Vec<(String, Value)>) {
     let st = &tr.style;
     Bar::new(tl!("Caption style"), BarKind::Options).wrap().show(ui, |ui, _| {
+        style_menu(ui, tr, menu, actions);
         if let Some(font) = font_picker(ui, &st.font) {
             actions.push(("captions.setStyle".into(), json!({"track": tr.id.0, "font": font})));
         }

@@ -1,6 +1,6 @@
 //! Hosted forms for menu commands.
 
-use craft::ui::contract::{Bind, Show as _};
+use craft::ui::contract::{Bind, Props as _, Show as _};
 use craft::ui::display::{Divider, Shade, Text};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::UnitKind;
@@ -70,7 +70,8 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
     }
     match cmd {
         "project.settings" => return Some(super::project_settings::open(app, ctx, id)),
-        "clip.sourceSettings" => {
+        // Camera raw footage has settings to change (the form below); other footage only says why it has none.
+        "clip.sourceSettings" if !app.session.execute(cmd, json!({})).is_ok_and(|info| info["raw"] == true) => {
             super::info_dialogs::open_source_settings(app, ctx);
             return Some(Ok(json!({"dialog": "sourceSettings"})));
         }
@@ -90,7 +91,7 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
     let mut fields = DialogFields::new();
     if let Some(map) = values.as_object() {
         for (k, v) in map {
-            if k == "rows" || k == "bin" || k == "item" {
+            if k == "rows" || k == "bin" || k == "item" || k == "items" {
                 continue;
             }
             if k == "color" {
@@ -134,9 +135,9 @@ fn defaults(app: &mut FilmcraftApp, cmd: &str, bin: Option<Option<u64>>) -> Resu
             while rows.len() < 2 {
                 rows.push(json!({"column": "Name", "operator": "contains", "text": ""}));
             }
-            (json!({"scope": if timeline { "timeline" } else { "project" }, "rows": rows, "matchAll": true, "caseSensitive": false, "in": "all"}), Value::Null)
+            (json!({"scope": if timeline { "timeline" } else { "project" }, "rows": rows, "matchAll": true, "caseSensitive": false, "in": "all"}), custom_columns(s))
         }
-        "file.newSearchBin" => (json!({"name": "", "column": "All", "operator": "contains", "text": app.ui.project_panel.main.search}), Value::Null),
+        "file.newSearchBin" => (json!({"name": "", "column": "All", "operator": "contains", "text": app.ui.project_panel.main.search}), custom_columns(s)),
         "clip.editOffline" => {
             let mut p = json!({});
             if let Some(it) = s.state.project_selection.first().copied().and_then(|i| s.project.item(i)) {
@@ -147,6 +148,10 @@ fn defaults(app: &mut FilmcraftApp, cmd: &str, bin: Option<Option<u64>>) -> Resu
                 }
             }
             (p, Value::Null)
+        }
+        "clip.sourceSettings" => {
+            let info = s.execute("clip.sourceSettings", json!({})).map_err(|e| e.to_string())?;
+            (source_settings_params(&info), info)
         }
         "clip.updateMetadata" => (json!({}), json!({"count": s.state.project_selection.len().max(s.state.selection.len())})),
         "clip.automateToSequence" => (
@@ -187,6 +192,83 @@ fn defaults(app: &mut FilmcraftApp, cmd: &str, bin: Option<Option<u64>>) -> Resu
     })
 }
 
+/// The Source Settings form's values for camera raw footage (`clip.sourceSettings`'s description `info`): the item's
+/// settings, a custom white balance starting from the file's as-shot one. The form edits the first selected clip only:
+/// it shows that clip's values, and applying them to other selected clips would overwrite their own settings.
+fn source_settings_params(info: &Value) -> Value {
+    let st = &info["settings"];
+    let pick = |k: &str, fallback: f64| st[k].as_f64().or_else(|| info["asShot"][k].as_f64()).unwrap_or(fallback);
+    let text = |k: &str, fallback: &str| st[k].as_str().unwrap_or(fallback).to_owned();
+    json!({
+        "items": [info["item"]],
+        "whiteBalance": text("whiteBalance", "asShot"),
+        "temperature": pick("temperature", 6500.0),
+        "tint": pick("tint", 0.0),
+        "exposure": st["exposure"].as_f64().unwrap_or(0.0),
+        "highlights": text("highlights", "clip"),
+        "demosaic": text("demosaic", "high"),
+        "output": text("output", "sceneLinearRec709"),
+    })
+}
+
+/// The Source Settings rows of camera raw footage: white balance (As Shot or a custom temperature and tint), exposure,
+/// demosaic quality, notes on highlights and the output colour space, and Reset to As Shot.
+fn source_settings_rows(info: &Value) -> Vec<Param> {
+    let range = |k: &str, lo: f64, hi: f64| (info["ranges"][k][0].as_f64().unwrap_or(lo), info["ranges"][k][1].as_f64().unwrap_or(hi));
+    let (t_lo, t_hi) = range("temperature", 2000.0, 15000.0);
+    let (n_lo, n_hi) = range("tint", -150.0, 150.0);
+    let (e_lo, e_hi) = range("exposure", -8.0, 8.0);
+    let as_shot = info["asShot"]["temperature"].as_f64().zip(info["asShot"]["tint"].as_f64());
+    let mut rows = vec![
+        Param::read_only_text("pixelFormat", "", info["pixelFormat"].as_str().unwrap_or_default().to_owned()).full_width(),
+        Param::section(tl!("White Balance")),
+        choice("whiteBalance", tl!("White balance"), &[("asShot", tl!("As Shot")), ("custom", tl!("Custom"))], true),
+        Param::number("temperature", tl!("Temperature (K)"), 6500.0, 50.0, 0).bounds(Some(t_lo), Some(t_hi)).visible_when("whiteBalance", "custom"),
+        Param::number("tint", tl!("Tint"), 0.0, 1.0, 0).bounds(Some(n_lo), Some(n_hi)).visible_when("whiteBalance", "custom"),
+    ];
+    if let Some((t, n)) = as_shot {
+        rows.push(
+            Param::read_only_text("asShotNote", "", tlf!("As shot: {temperature} K, tint {tint}", temperature = t.round(), tint = n.round()))
+                .full_width()
+                .visible_when("whiteBalance", "asShot"),
+        );
+    }
+    rows.extend([
+        Param::section(tl!("Tone")),
+        Param::number("exposure", tl!("Exposure (stops)"), 0.0, 0.05, 2).bounds(Some(e_lo), Some(e_hi)),
+        Param::read_only_text("highlightsNote", "", tl!("Highlights: clipped (highlight recovery is not available yet)")).full_width(),
+        Param::section(tl!("Decode Quality")),
+        choice("demosaic", tl!("Demosaic"), &[("high", tl!("High (gradient-corrected)")), ("fast", tl!("Fast (bilinear)"))], true),
+        Param::read_only_text("outputNote", "", tl!("Output color space: scene-linear Rec. 709")).full_width(),
+        Param::custom("reset", "", move |ui, fields, _| {
+            let out = craft::ui::buttons::Button::new(tl!("Reset to As Shot")).automation_key("sourceSettings.reset").show(ui);
+            if out.clicks > 0 {
+                fields.set("whiteBalance", "asShot");
+                fields.set("exposure", 0.0);
+                fields.set("demosaic", "high");
+                fields.set("highlights", "clip");
+                fields.set("output", "sceneLinearRec709");
+                if let Some((t, n)) = as_shot {
+                    fields.set("temperature", t);
+                    fields.set("tint", n);
+                }
+            }
+            out.response
+        })
+        .full_width(),
+    ]);
+    rows
+}
+
+/// The project's custom metadata columns, which Find and Create Search Bin search beside the built-in ones (#2535).
+fn custom_columns(s: &filmcraft_engine::Session) -> Value {
+    let custom: Vec<String> = filmcraft_engine::project_panel::all_columns(&s.project)
+        .into_iter()
+        .filter(|c| !filmcraft_engine::project_panel::BUILTIN_COLUMNS.contains(&c.as_str()))
+        .collect();
+    json!({ "columns": custom })
+}
+
 fn text(key: impl Into<String>, label: &str) -> Param {
     Param::new(key, label.to_owned(), ParamKind::text(""))
 }
@@ -207,7 +289,8 @@ fn integer(key: &str, label: &str, min: i64, max: i64, unit: UnitKind) -> Param 
 }
 
 fn params_for(cmd: &str, info: &Value, fields: &DialogFields) -> Vec<Param> {
-    let columns: Vec<(&str, &str)> = COLUMNS.iter().map(|c| (*c, *c)).collect();
+    let custom = info["columns"].as_array().into_iter().flatten().filter_map(Value::as_str);
+    let columns: Vec<(&str, &str)> = COLUMNS.iter().copied().chain(custom).map(|c| (c, c)).collect();
     let operators: Vec<(&str, &str)> = FindOp::ALL.iter().map(|o| (o.name(), o.label())).collect();
     match cmd {
         "edit.find" => {
@@ -302,6 +385,7 @@ fn params_for(cmd: &str, info: &Value, fields: &DialogFields) -> Vec<Param> {
                 check("diarize", tl!("Recognize when different speakers are talking")),
             ]
         }
+        "clip.sourceSettings" => source_settings_rows(info),
         "file.saveAsTemplate" => vec![text("name", tl!("Template Name"))],
         "markers.addFlashCue" => vec![text("name", tl!("Name")), text("comment", tl!("Comments"))],
         "file.newColorMatte" | "project.matteColor" => {
@@ -336,6 +420,14 @@ fn run(app: &mut FilmcraftApp, command: &str, mut p: Value) -> Result<Option<Str
     }
     if command == "sequence.transcribe" && p["language"] == "auto" {
         p.as_object_mut().map(|m| m.remove("language"));
+    }
+    // the as-shot white balance takes no temperature / tint
+    if command == "clip.sourceSettings"
+        && p["whiteBalance"] == "asShot"
+        && let Some(m) = p.as_object_mut()
+    {
+        m.remove("temperature");
+        m.remove("tint");
     }
     let result = app.session.execute(command, p).map_err(|e| e.to_string())?;
     if command == "edit.find" {
@@ -376,7 +468,7 @@ impl FormOwner for MenuForm {
         if let Some(color) = fields.color("color") {
             p["color"] = json!(filmcraft_color::to_hex([color[0], color[1], color[2], 1.0]));
         }
-        for key in ["item", "bin"] {
+        for key in ["item", "items", "bin"] {
             if let Some(v) = self.carried.get(key) {
                 p[key] = v.clone();
             }

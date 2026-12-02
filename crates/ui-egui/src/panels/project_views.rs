@@ -387,10 +387,10 @@ pub(crate) fn item_nodes(app: &FilmcraftApp, id: ItemId, targets: &[u64]) -> Vec
     let sequence = matches!(kind, ItemKind::Sequence(_));
     let mut nodes = vec![row("projectPanel.rename", json!({"item": id.0}), "Rename", k("rename"))];
     if script {
-        nodes.push(row("script.openPanel", json!({"item": id.0}), "Open Script", k("openScript")));
+        nodes.push(row("script.openPanel", json!({"item": id.0}), "Open in Lined Script", k("openScript")));
     } else {
         nodes.push(row("source.open", json!({"item": id.0}), "Open in Source Monitor", k("openInSource")));
-        nodes.push(row("script.findInScript", json!({"item": id.0}), "Find in Script", k("findInScript")));
+        nodes.push(row("script.findInScript", json!({"item": id.0}), "Find in Lined Script", k("findInScript")));
     }
     if sequence {
         nodes.push(row("sequence.open", json!({"item": id.0}), "Open in Timeline", k("openInTimeline")));
