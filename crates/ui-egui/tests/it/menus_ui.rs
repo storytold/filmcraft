@@ -1,86 +1,30 @@
 //! Headless UI tests of the M3.11 menu long tail: Find, Create Search Bin (and its Project panel
 //! rows), Project Settings, Scene Edit Detection, Simplify Sequence, Automate to Sequence,
 //! Normalize Mix Track, Dynamic Audio Waveforms, Reveal Log Files and the System Compatibility
-//! Report, all driven by automation id through the control channel.
+//! Report, and Clip ▸ Source Settings… for camera raw footage, all driven by automation id through
+//! the control channel.
 
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::channel;
 
-use egui_kittest::Harness;
-use filmcraft_engine::Session;
+use crate::support::{Drive, build, builder, demo_session, driver, start};
 use filmcraft_engine::project::ItemId;
 use filmcraft_ui_egui::FilmcraftApp;
-use filmcraft_ui_egui::control::ControlRequest;
 use serde_json::{Value, json};
 
-struct Driver {
-    harness: Harness<'static, FilmcraftApp>,
-    tx: Sender<ControlRequest>,
+driver! {
+    Driver;
+    const CLICK_SETTLE: usize = 3;
 }
 
 impl Driver {
     fn new() -> Self {
-        let mut s = Session::default();
-        s.execute("file.openDemoProject", json!({})).unwrap();
+        let s = demo_session();
         let (tx, rx) = channel();
         let mut app = FilmcraftApp::new(s).with_control(rx);
         // never hand paths to the real OS opener from a test
         app.hooks.open_path = Some(Box::new(|_, _| Ok(())));
-        let harness = Harness::builder().with_size(egui::vec2(1600.0, 980.0)).with_max_steps(10_000).build_eframe(move |_cc| app);
-        let mut d = Driver { harness, tx };
-        d.frames(4);
-        d
-    }
-
-    fn frames(&mut self, n: usize) {
-        for _ in 0..n {
-            let ctx = self.harness.ctx.clone();
-            let mut raw = std::mem::take(self.harness.input_mut());
-            eframe::App::raw_input_hook(self.harness.state_mut(), &ctx, &mut raw);
-            *self.harness.input_mut() = raw;
-            self.harness.step();
-        }
-    }
-
-    fn call(&mut self, method: &str, params: Value) -> Value {
-        let (req, reply) = ControlRequest::new(method, params.clone());
-        self.tx.send(req).unwrap();
-        for _ in 0..600 {
-            self.frames(1);
-            if let Ok(v) = reply.try_recv() {
-                return v;
-            }
-        }
-        panic!("no reply to {method} {params}");
-    }
-
-    fn ok(&mut self, method: &str, params: Value) -> Value {
-        let v = self.call(method, params.clone());
-        assert_eq!(v["ok"], json!(true), "{method} {params} failed: {v}");
-        v["result"].clone()
-    }
-
-    fn exec(&mut self, command: &str, params: Value) -> Value {
-        self.ok("engine.execute", json!({"command": command, "params": params}))
-    }
-
-    fn menu(&mut self, id: &str) -> Value {
-        let r = self.ok("ui.menu.invoke", json!({"id": id}));
-        self.frames(3);
-        r
-    }
-
-    fn click(&mut self, id: &str) {
-        self.ok("ui.click", json!({"id": id}));
-        self.frames(3);
-    }
-
-    fn has(&mut self, id: &str) -> bool {
-        let v = self.ok("ui.elements", json!({"prefix": id}));
-        v.as_array().unwrap().iter().any(|e| e["id"] == json!(id))
-    }
-
-    fn app(&mut self) -> &mut FilmcraftApp {
-        self.harness.state_mut()
+        let harness = build(builder(), app);
+        start(Driver { harness, tx })
     }
 
     fn item_named(&mut self, name: &str) -> u64 {
@@ -331,6 +275,88 @@ fn color_matte_dialog_picks_and_changes_the_color() {
     d.exec("project.select", json!({"items": [seq]}));
     assert_eq!(d.call("ui.menu.invoke", json!({"id": "project.matteColor"}))["ok"], json!(false));
     assert!(!d.dialog_open());
+}
+
+/// A 24 × 16 RGGB DNG of a flat grey (12-bit, lossless JPEG): camera raw footage.
+fn dng() -> Vec<u8> {
+    use filmcraft_dng::tiff::tags;
+    use filmcraft_dng::writer::{Compression, Options, Value, write};
+    let o = Options {
+        width: 24,
+        height: 16,
+        bits: 12,
+        compression: Compression::LosslessJpeg { predictor: 1, components: 2, restart_lines: 0, pt: 0 },
+        raw_tags: vec![(tags::WHITE_LEVEL, Value::Short(vec![4095]))],
+        main_tags: vec![(tags::AS_SHOT_NEUTRAL, Value::rationals(&[1.0, 1.0, 1.0]))],
+        ..Default::default()
+    };
+    write(&vec![1000u16; 24 * 16], &o)
+}
+
+/// Clip ▸ Source Settings… edits camera raw footage (white balance, exposure, demosaic) as one
+/// undo step; for other footage it only says why there are no source settings.
+#[test]
+fn source_settings_dialog_for_camera_raw() {
+    let mut d = Driver::new();
+    let dir = std::env::temp_dir().join(format!("filmcraft-source-settings-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("A001_C001_still.dng");
+    std::fs::write(&path, dng()).unwrap();
+    let r = d.exec("file.import", json!({"paths": [path.to_string_lossy()]}));
+    let id = r["items"][0].as_u64().unwrap();
+    d.exec("project.select", json!({"items": [id]}));
+    assert_eq!(d.menu("clip.sourceSettings")["dialog"], "sourceSettings");
+    for k in ["whiteBalance.asShot", "whiteBalance.custom", "exposure", "demosaic.high", "demosaic.fast", "reset", "ok", "cancel"] {
+        assert!(d.has(&format!("sourceSettings.{k}")), "{k}");
+    }
+    assert!(!d.has("sourceSettings.temperature"), "As Shot has no temperature control");
+    d.click("sourceSettings.whiteBalance.custom");
+    assert!(d.has("sourceSettings.temperature") && d.has("sourceSettings.tint"));
+    d.ok("ui.set", json!({"menuDialog": {"temperature": 4000.0, "tint": 5.0, "exposure": 1.0}}));
+    d.frames(2);
+    d.click("sourceSettings.demosaic.fast");
+    let undo = d.app().session.history.undo.len();
+    d.click("sourceSettings.ok");
+    assert!(!d.dialog_open());
+    let raw = d.app().session.project.item(ItemId(id)).unwrap().as_media().unwrap().interpret.raw.unwrap();
+    assert_eq!(raw.white_balance, filmcraft_dng::WhiteBalance::Custom { temperature: 4000.0, tint: 5.0 });
+    assert_eq!((raw.exposure, raw.demosaic), (1.0, filmcraft_dng::DemosaicQuality::Fast));
+    assert_eq!(d.app().session.history.undo.len(), undo + 1);
+    // reopened, the dialog shows the item's settings; Reset to As Shot + OK develops as the file says
+    d.menu("clip.sourceSettings");
+    assert!(d.has("sourceSettings.temperature"));
+    assert_eq!(d.app().ui.extras.dialog.as_ref().unwrap().params["exposure"], 1.0);
+    d.click("sourceSettings.reset");
+    d.click("sourceSettings.ok");
+    assert!(d.app().session.project.item(ItemId(id)).unwrap().as_media().unwrap().interpret.raw.is_none());
+    // several selected raw items: the dialog edits the first one only, and keeps a fractional
+    // custom white balance as stored
+    let path2 = dir.join("A001_C002_still.dng");
+    std::fs::write(&path2, dng()).unwrap();
+    let id2 = d.exec("file.import", json!({"paths": [path2.to_string_lossy()]}))["items"][0].as_u64().unwrap();
+    d.exec("clip.sourceSettings", json!({"items": [id], "whiteBalance": "custom", "temperature": 4321.5, "tint": 2.25}));
+    d.exec("project.select", json!({"items": [id, id2]}));
+    d.menu("clip.sourceSettings");
+    let params = d.app().ui.extras.dialog.as_ref().unwrap().params.clone();
+    assert_eq!(params["items"], json!([id]));
+    assert_eq!((params["temperature"].as_f64(), params["tint"].as_f64()), (Some(4321.5), Some(2.25)));
+    d.click("sourceSettings.cancel");
+    d.exec("clip.sourceSettings", json!({"items": [id], "reset": true}));
+    d.exec("project.select", json!({"items": [id]}));
+    // Cancel changes nothing
+    d.menu("clip.sourceSettings");
+    d.click("sourceSettings.whiteBalance.custom");
+    d.click("sourceSettings.cancel");
+    assert!(!d.dialog_open());
+    assert!(d.app().session.project.item(ItemId(id)).unwrap().as_media().unwrap().interpret.raw.is_none());
+    // other footage: an information dialog
+    let ocean = d.item_named("Ocean_Sunset.mp4");
+    d.exec("project.select", json!({"items": [ocean]}));
+    d.menu("clip.sourceSettings");
+    assert!(d.has("sourceSettings.ok") && !d.has("sourceSettings.cancel") && !d.has("sourceSettings.exposure"));
+    d.click("sourceSettings.ok");
+    assert!(!d.dialog_open());
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

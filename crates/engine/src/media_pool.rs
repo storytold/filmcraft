@@ -24,6 +24,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use filmcraft_frame::{AudioBuffer, VideoFrame};
 use filmcraft_media::generators::GeneratorSource;
+use filmcraft_media::raw::RawSettings;
 use filmcraft_media::{FrameRequest, MediaError, MediaInfo, MediaSource, Opener, SharedSource};
 use filmcraft_project::{ItemId, MediaClip, MediaRef, Project};
 use filmcraft_render::offline::OfflineReason;
@@ -49,9 +50,14 @@ pub struct OfflineMedia {
     pub error: String,
 }
 
+struct CachedSource {
+    key: String,
+    source: SharedSource,
+    reopened_for: Option<RawSettings>,
+}
+
 pub struct MediaPool {
-    /// item → (reference key, source)
-    sources: RwLock<HashMap<ItemId, (String, SharedSource)>>,
+    sources: RwLock<HashMap<ItemId, CachedSource>>,
     proxies: RwLock<HashMap<ItemId, (String, SharedSource)>>,
     offline: Arc<RwLock<HashMap<ItemId, OfflineStatus>>>,
     use_proxies: AtomicBool,
@@ -89,7 +95,11 @@ pub const PROBE_WHOLE_FILE_MAX: u64 = 64 * 1024 * 1024;
 pub fn media_key(m: &MediaClip) -> String {
     match &m.media {
         MediaRef::File { path } if m.offline => format!("offline:{path}"),
-        MediaRef::File { path } => format!("file:{path}"),
+        // camera raw settings change the pictures: a change (or its undo) opens the file again
+        MediaRef::File { path } => match &m.interpret.raw {
+            Some(r) => format!("file:{path}|raw:{r:?}"),
+            None => format!("file:{path}"),
+        },
         MediaRef::Generator(g) => format!("generator:{g:?}"),
     }
 }
@@ -155,26 +165,34 @@ impl MediaPool {
 
     /// Cache a source for an item, valid whatever the item's reference (generators).
     pub fn insert(&self, item: ItemId, src: SharedSource) {
-        self.sources.write().unwrap_or_else(PoisonError::into_inner).insert(item, (String::new(), src));
+        self.insert_keyed(item, String::new(), src);
     }
 
     /// Cache a source for an item under its [`media_key`].
     pub fn insert_keyed(&self, item: ItemId, key: String, src: SharedSource) {
-        self.sources.write().unwrap_or_else(PoisonError::into_inner).insert(item, (key, src));
+        self.sources.write().unwrap_or_else(PoisonError::into_inner).insert(item, CachedSource { key, source: src, reopened_for: None });
     }
 
     /// Cache a source opened from `path` for an item.
     pub fn insert_file(&self, item: ItemId, path: &str, src: SharedSource) {
+        self.cache_file(item, path, src, None);
+    }
+
+    /// Cache a freshly replaced file, so resolving its RAW settings can reuse this open.
+    pub(crate) fn insert_reopened_file(&self, item: ItemId, path: &str, src: SharedSource, raw: Option<RawSettings>) {
+        self.cache_file(item, path, src, raw);
+    }
+
+    fn cache_file(&self, item: ItemId, path: &str, src: SharedSource, reopened_for: Option<RawSettings>) {
         self.offline.write().unwrap_or_else(PoisonError::into_inner).remove(&item);
-        let src = self.unsupported_as_slate(item, path, src);
-        self.sources.write().unwrap_or_else(PoisonError::into_inner).insert(item, (format!("file:{path}"), src));
+        let source = self.unsupported_as_slate(item, path, src);
+        self.sources.write().unwrap_or_else(PoisonError::into_inner).insert(item, CachedSource { key: format!("file:{path}"), source, reopened_for });
     }
 
     /// `src` (opened from `path` for `item`) showing the unreadable slate for the frames it
     /// cannot decode.
     fn unsupported_as_slate(&self, item: ItemId, path: &str, src: SharedSource) -> SharedSource {
-        let slate = SlateSource::new(src.info().clone(), &file_name(path), OfflineReason::Unreadable);
-        Arc::new(UnsupportedAsSlate { inner: src, slate, item, path: path.to_string(), offline: self.offline.clone() })
+        Arc::new(UnsupportedAsSlate::new(src, item, path, self.offline.clone()))
     }
 
     pub fn remove(&self, item: ItemId) {
@@ -239,7 +257,7 @@ impl MediaPool {
     }
 
     pub fn cached(&self, item: ItemId) -> Option<SharedSource> {
-        self.sources.read().unwrap_or_else(PoisonError::into_inner).get(&item).map(|(_, s)| s.clone())
+        self.sources.read().unwrap_or_else(PoisonError::into_inner).get(&item).map(|cached| cached.source.clone())
     }
 
     /// Sources opened so far (originals and proxies; `perf.stats`).
@@ -311,22 +329,67 @@ impl MediaPool {
         self.resolve(p, item, services, false)
     }
 
+    /// The size the file behind a still item decodes to, and the orientation its
+    /// decoder applies, probed from the file's headers alone
+    /// ([`filmcraft_media::still::probe_geometry_reader`]): no picture is decoded and the
+    /// pool retains no source for the item, so a caller deciding from geometry alone (the
+    /// load-time still migration) never pulls a decoded frame into the pool. `None`
+    /// when the item is not a still, was made offline, or its file cannot be probed.
+    /// Like [`Self::full_res_source`] this reads the original file, never a proxy,
+    /// follows the same path policy ([`Self::follow_media`]), and when random-access
+    /// reads are available it reads only bounded header bytes (so files larger than
+    /// [`PROBE_WHOLE_FILE_MAX`] still probe cleanly). Hosts without a random-access
+    /// reader fall back to [`Services::read_file_bounded`] up to [`PROBE_WHOLE_FILE_MAX`].
+    pub fn still_geometry(&self, p: &Project, item: ItemId, services: &dyn Services) -> Option<(u32, u32, image::metadata::Orientation)> {
+        let (_, m, _) = p.resolve_media(item)?;
+        if m.offline || m.info.kind != filmcraft_media::MediaKind::Still {
+            return None;
+        }
+        match &m.media {
+            // A generator has no file to probe: its source reports the stored size,
+            // which is what resolving it would say.
+            MediaRef::Generator(_) => m.info.video.as_ref().map(|v| (v.width, v.height, image::metadata::Orientation::NoTransforms)),
+            MediaRef::File { path } => {
+                let file = self.follow_media(path).ok()?;
+                if let Some(r) = services.reader(&file) {
+                    let r = r.ok()?;
+                    filmcraft_media::still::probe_geometry_reader(&file_name(&file), &*r)
+                } else {
+                    let bytes = services.read_file_bounded(&file, PROBE_WHOLE_FILE_MAX).ok()?;
+                    filmcraft_media::still::probe_geometry(&file_name(&file), &bytes)
+                }
+            }
+        }
+    }
+
     fn resolve(&self, p: &Project, item: ItemId, services: &dyn Services, proxies: bool) -> Option<SharedSource> {
         let (item, m, _) = p.resolve_media(item)?;
         let it = p.item(item)?;
+        // a proxy of camera raw footage has the Source Settings of the day it was made baked in
         if proxies
             && !m.offline
+            && !filmcraft_media::still::dng::is_camera_raw(&m.info)
             && let Some(MediaRef::File { path }) = &m.proxy
             && let Some(s) = self.proxy_source(item, path, m, services)
         {
             return Some(s);
         }
         let key = media_key(m);
-        if let Some((k, s)) = self.sources.read().unwrap_or_else(PoisonError::into_inner).get(&item)
-            && (k.is_empty() || *k == key)
-        {
-            return Some(s.clone());
-        }
+        let reopened_file = {
+            let sources = self.sources.read().unwrap_or_else(PoisonError::into_inner);
+            match sources.get(&item) {
+                Some(cached) if cached.key.is_empty() || cached.key == key => return Some(cached.source.clone()),
+                Some(cached)
+                    if cached.reopened_for.is_some()
+                        && cached.reopened_for == m.interpret.raw
+                        && let MediaRef::File { path } = &m.media
+                        && cached.key.strip_prefix("file:") == Some(path.as_str()) =>
+                {
+                    Some(cached.source.clone())
+                }
+                _ => None,
+            }
+        };
         let src: SharedSource = match &m.media {
             MediaRef::Generator(g) => {
                 let v = m.info.video.as_ref();
@@ -337,6 +400,17 @@ impl MediaPool {
                 self.set_offline(item, OfflineReason::MadeOffline, path, "made offline");
                 Arc::new(SlateSource::new(m.info.clone(), &file_name(path), OfflineReason::MadeOffline))
             }
+            // Develop the refreshed or relinked file on first use. A numbered sequence still
+            // needs its own opener.
+            MediaRef::File { .. }
+                if m.info.kind != filmcraft_media::MediaKind::ImageSequence
+                    && let Some(opened) = reopened_file
+                    && let Some(raw) = &m.interpret.raw
+                    && let Some(developed) = opened.with_raw_settings(raw) =>
+            {
+                self.offline.write().unwrap_or_else(PoisonError::into_inner).remove(&item);
+                developed
+            }
             MediaRef::File { path } => match self.follow_media(path).and_then(|file| {
                 if m.info.kind == filmcraft_media::MediaKind::ImageSequence {
                     open_image_sequence(&file, services, m.info.frame_rate(), &it.name)
@@ -346,7 +420,7 @@ impl MediaPool {
             }) {
                 Ok(s) => {
                     self.offline.write().unwrap_or_else(PoisonError::into_inner).remove(&item);
-                    self.unsupported_as_slate(item, path, s)
+                    self.unsupported_as_slate(item, path, with_item_raw_settings(s, m, path))
                 }
                 Err(_) if filmcraft_media::pending::is_set() => {
                     // the host is still fetching the file's bytes: show the slate for now, retry later
@@ -360,7 +434,7 @@ impl MediaPool {
                 }
             },
         };
-        self.sources.write().unwrap_or_else(PoisonError::into_inner).insert(item, (key, src.clone()));
+        self.insert_keyed(item, key, src.clone());
         Some(src)
     }
 
@@ -380,7 +454,7 @@ impl MediaPool {
         let reader = services.reader(&file)?.ok()?;
         let openers = self.openers.read().unwrap_or_else(PoisonError::into_inner).clone();
         let src = filmcraft_media::reader::open_reader_within(&file_name(&file), reader, &filmcraft_codecs::reader_openers(), &openers, 0).ok()?;
-        Some(self.unsupported_as_slate(item, path, src))
+        Some(self.unsupported_as_slate(item, path, with_item_raw_settings(src, m, path)))
     }
 
     fn set_offline(&self, item: ItemId, reason: OfflineReason, path: &str, error: &str) {
@@ -428,6 +502,17 @@ impl MediaPool {
     /// A provider that always reads full-resolution media (export).
     pub fn full_res_provider(self: &Arc<Self>, project: Arc<Project>, services: Arc<dyn Services>) -> PoolProvider {
         PoolProvider { pool: self.clone(), project, services, full_res: true, used: None, own: None }
+    }
+}
+
+/// Clip ▸ Source Settings… of camera raw footage: `s` developed with the item's raw settings.
+fn with_item_raw_settings(s: SharedSource, m: &MediaClip, path: &str) -> SharedSource {
+    match &m.interpret.raw {
+        Some(r) => s.with_raw_settings(r).unwrap_or_else(|| {
+            log::warn!("{path}: camera raw settings not applied (not camera raw, or it no longer develops)");
+            s
+        }),
+        None => s,
     }
 }
 
@@ -569,6 +654,13 @@ struct UnsupportedAsSlate {
     offline: Arc<RwLock<HashMap<ItemId, OfflineStatus>>>,
 }
 
+impl UnsupportedAsSlate {
+    fn new(inner: SharedSource, item: ItemId, path: &str, offline: Arc<RwLock<HashMap<ItemId, OfflineStatus>>>) -> Self {
+        let slate = SlateSource::new(inner.info().clone(), &file_name(path), OfflineReason::Unreadable);
+        Self { inner, slate, item, path: path.to_string(), offline }
+    }
+}
+
 impl MediaSource for UnsupportedAsSlate {
     fn info(&self) -> &MediaInfo {
         self.inner.info()
@@ -596,8 +688,20 @@ impl MediaSource for UnsupportedAsSlate {
     fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
         self.inner.audio(start, frames, sample_rate)
     }
+    /// The inner source's orientation: the wrapper only changes what a failed frame
+    /// shows, never the picture's own geometry.
+    fn still_orientation(&self) -> image::metadata::Orientation {
+        self.inner.still_orientation()
+    }
     fn audio_stream(&self, stream: usize, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
         self.inner.audio_stream(stream, start, frames, sample_rate)
+    }
+    fn raw_info(&self) -> Option<filmcraft_media::raw::RawInfo> {
+        self.inner.raw_info()
+    }
+    fn with_raw_settings(&self, settings: &filmcraft_media::raw::RawSettings) -> Option<SharedSource> {
+        let inner = self.inner.with_raw_settings(settings)?;
+        Some(Arc::new(Self::new(inner, self.item, &self.path, self.offline.clone())))
     }
 }
 
@@ -655,6 +759,11 @@ impl MediaSource for DamagedAsSlate {
     }
     fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
         self.inner.audio(start, frames, sample_rate)
+    }
+    /// The inner source's orientation: the wrapper only changes what a failed frame
+    /// shows, never the picture's own geometry.
+    fn still_orientation(&self) -> image::metadata::Orientation {
+        self.inner.still_orientation()
     }
     fn audio_stream(&self, stream: usize, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
         self.inner.audio_stream(stream, start, frames, sample_rate)

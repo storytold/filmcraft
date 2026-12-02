@@ -41,6 +41,18 @@ fn timeline_time_of(it: &TrackItem, m: Tick) -> Tick {
     it.start + Tick((offset.0 as f64 / it.speed.abs().max(1e-6)).round() as i64)
 }
 
+/// Where media time `m` sits across the clip's lane, 0 at its start and 1 at its end: the lane
+/// position of the keyframe's real timeline time, so a reversed clip draws it where a Shift
+/// scrub snaps to it. A forward clip keeps its direct media-to-lane mapping.
+fn lane_fraction(it: &TrackItem, m: Tick) -> f32 {
+    let dur = it.duration.0.max(1) as f64;
+    if it.reverse {
+        ((timeline_time_of(it, m) - it.start).0 as f64 / dur) as f32
+    } else {
+        ((m - it.source_in).0 as f64 / it.speed.abs().max(1e-6) / dur) as f32
+    }
+}
+
 // The press frame can include movement before the button went down. Start from the press
 // origin so that only gesture motion enters the preview, including same-frame movement.
 fn graph_drag_offset(ui: &egui::Ui, response: &egui::Response, previous: egui::Vec2) -> egui::Vec2 {
@@ -52,6 +64,23 @@ fn graph_drag_offset(ui: &egui::Ui, response: &egui::Response, previous: egui::V
     } else {
         previous + response.drag_delta()
     }
+}
+
+// A captured dock press may swallow Escape without ending egui's drag.
+fn graph_drag_cancelled(ui: &egui::Ui, response: &egui::Response) -> bool {
+    let id = response.id.with("graph-drag-cancelled");
+    if response.drag_started() {
+        ui.data_mut(|d| d.remove::<bool>(id));
+    }
+    let in_drag = response.dragged() || response.drag_stopped();
+    if in_drag && (crate::framework::escape_pressed(ui.ctx()) || crate::framework::escape_arrived(ui.ctx())) {
+        ui.data_mut(|d| d.insert_temp(id, true));
+    }
+    let cancelled = in_drag && ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    if response.drag_stopped() {
+        ui.data_mut(|d| d.remove::<bool>(id));
+    }
+    cancelled
 }
 
 /// Whether `k` names a keyframe of the clip `it` (its effect, parameter and media time).
@@ -363,7 +392,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                             && param.is_animated()
                             && graphable(&param.value)
                         {
-                            graph_rows(app, bui, body, clip, idx, None, pd, param, &lane, it, &mut actions);
+                            graph_rows(app, bui, body, clip, idx, None, pd, param, &lane, it, &mut actions, &mut keys);
                         }
                     };
                     // Scale Width while Uniform Scale is on: greyed out, neither its value nor its
@@ -394,8 +423,16 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     if (sresp.dragged() || sresp.clicked())
         && let Some(pos) = sresp.interact_pointer_pos()
     {
-        let f = ((pos.x - lane.min.x) / lane.width()).clamp(0.0, 1.0) as f64;
-        let tk = rate.snap_nearest(it.start + Tick((f * it.duration.0 as f64) as i64));
+        let f = ((pos.x - lane.min.x) / lane.width()) as f64;
+        let mut tk = rate.snap_nearest(it.start + Tick((f.clamp(0.0, 1.0) * it.duration.0 as f64) as i64));
+        // Shift snaps the playhead to the clip's keyframes, as it does for a dragged keyframe (#2441). The reach is measured from
+        // the pointer itself (not clamped to the clip, as a drag past the lane's edge would be), and the playhead lands on the
+        // frame nearest the keyframe: `set_playhead` keeps the playhead on frames, rounding down.
+        if ui.input(|i| i.modifiers.shift) {
+            let pointer_tk = it.start + Tick((f * it.duration.0 as f64) as i64);
+            let pixels_per_tick = f64::from(lane.width().max(1.0)) / it.duration.0.max(1) as f64;
+            tk = rate.snap_nearest(selection::snap_scrub(pointer_tk, keys.key_times(), pixels_per_tick, tk));
+        }
         app.stop_for_scrub();
         app.session.set_playhead(tk);
     }
@@ -837,19 +874,30 @@ fn param_value_widget(
             fit_to_row(vui);
             // (narrower when the effect list is narrow, so it stays left of the divider)
             let w = vui.available_width().min(130.0);
-            let combo = craft_ui::ComboBox::from_id_salt(id).selected_text(opts.get(sel).map_or("", |o| crate::i18n::t(o))).width(w).show_ui(vui, |ui| {
-                for (i, o) in opts.iter().enumerate() {
-                    if ui.selectable_value(&mut sel, i, crate::i18n::t(o)).changed() {
-                        set = Some(json!(i));
+            let combo =
+                crate::legacy_dropdown::Dropdown::from_id_salt(id).selected_text(opts.get(sel).map_or("", |o| crate::i18n::t(o))).width(w).show_ui(vui, |ui| {
+                    for (i, o) in opts.iter().enumerate() {
+                        if ui.selectable_value(&mut sel, i, crate::i18n::t(o)).changed() {
+                            set = Some(json!(i));
+                        }
                     }
-                }
-            });
+                });
             crate::widgets::accessible_name(combo.response, crate::i18n::t(pd.label));
         }
         (ParamKind::Color, ParamValue::Color(c)) => {
-            let mut rgba = egui::Rgba::from_rgba_unmultiplied(c[0], c[1], c[2], c[3]);
-            if egui::color_picker::color_edit_button_rgba(vui, &mut rgba, egui::color_picker::Alpha::Opaque).changed() {
-                set = Some(json!([rgba.r(), rgba.g(), rgba.b(), rgba.a()]));
+            // A colour parameter holds sRGB-encoded components, not linear ones: `ultra_key`
+            // encodes each pixel with `effects::enc` (linear → sRGB) before comparing it with the
+            // key colour, which it uses as it is stored (`render/src/vfx/color.rs`). egui's `Rgba`
+            // is linear, so reading the parameter through it showed the wrong colour — Ultra Key's
+            // default `[0.0, 0.8, 0.2]` is `#00cc33`, but the picker opened on `#00e77c`. Reading
+            // and writing it as `Color32` keeps the swatch, the picker and the hex field agreed.
+            let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+            let mut srgb = egui::Color32::from_rgb(q(c[0]), q(c[1]), q(c[2]));
+            let sw = egui::color_picker::color_edit_button_srgba(vui, &mut srgb, egui::color_picker::Alpha::Opaque);
+            app.auto.add(&format!("effectControls.{}.{}.swatch", e.effect, pkey), sw.rect, pd.label);
+            if sw.changed() {
+                // `Alpha::Opaque` doesn't edit alpha, so the parameter keeps the one it had.
+                set = Some(json!([srgb.r() as f32 / 255.0, srgb.g() as f32 / 255.0, srgb.b() as f32 / 255.0, c[3]]));
             }
             // Eyedropper: arm it, then click a pixel in the Program monitor (Esc cancels)
             let target = crate::state::Eyedropper { clip: clip.0, effect: idx, param: pd.id.to_string(), mask };
@@ -858,6 +906,27 @@ fn param_value_widget(
             app.auto.add(&format!("effectControls.{}.{}.eyedropper", e.effect, pkey), drop.rect, "Eyedropper");
             if drop.clicked() {
                 app.ui.eyedropper = if armed { None } else { Some(target) };
+            }
+            // `#rrggbb`, for the colour you already know: a green screen's published value, a
+            // brand colour, one read off another shot. While the field has focus it shows what is
+            // typed, even when that isn't a colour yet (one character into `#00ff00`); each valid
+            // colour is applied as it comes, and leaving shows the kept one again. Same handling
+            // as the hex field in Settings ▸ Appearance.
+            let hex_id = id.with("hex");
+            let mut text = vui.data(|m| m.get_temp::<String>(hex_id)).unwrap_or_else(|| filmcraft_color::to_hex([c[0], c[1], c[2], 1.0]));
+            let h = vui.add(egui::TextEdit::singleline(&mut text).desired_width(70.0).font(egui::TextStyle::Monospace));
+            app.auto.add(&format!("effectControls.{}.{}.hex", e.effect, pkey), h.rect, "Hex");
+            if h.has_focus() {
+                vui.data_mut(|m| m.insert_temp(hex_id, text.clone()));
+            } else {
+                vui.data_mut(|m| m.remove::<String>(hex_id));
+            }
+            if h.changed()
+                && let Some(v) = filmcraft_color::parse_hex(&text)
+            {
+                // The swatch is `Alpha::Opaque`, so a typed colour leaves this parameter's alpha
+                // alone, whether six digits were typed or eight.
+                set = Some(json!([v[0], v[1], v[2], c[3]]));
             }
         }
         (ParamKind::Path, _) => {
@@ -875,7 +944,7 @@ fn param_value_widget(
             let w = 150.0_f32.min(vui.available_width()).max(40.0);
             let prefix = format!("effectControls.text.{}.{}.option", idx, pd.id);
             let combo = if pd.id == "font" {
-                craft_ui::ComboBox::from_id_salt(salt).selected_text(current).width(w).height(400.0).show_ui(vui, |ui| {
+                crate::legacy_dropdown::Dropdown::from_id_salt(salt).selected_text(current).width(w).height(400.0).show_ui(vui, |ui| {
                     for (f, _) in &fams {
                         let r = ui.selectable_label(f == current, f);
                         app.auto.add(&format!("{prefix}.{f}"), r.rect, f);
@@ -896,7 +965,7 @@ fn param_value_widget(
                         styles.push(extra);
                     }
                 }
-                craft_ui::ComboBox::from_id_salt(salt).selected_text(current).width(w).show_ui(vui, |ui| {
+                crate::legacy_dropdown::Dropdown::from_id_salt(salt).selected_text(current).width(w).show_ui(vui, |ui| {
                     for st in styles {
                         let r = ui.selectable_label(st == current, st);
                         app.auto.add(&format!("{prefix}.{st}"), r.rect, st);
@@ -1079,9 +1148,13 @@ pub fn lumetri_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                             actions.push(json!({"clip": clip.0, "effect": idx, "param": pd.id, "value": pd.default.as_f64().unwrap_or(0.0)}));
                         }
                     } else if let ParamValue::Color(c) = v {
-                        let mut rgba = egui::Rgba::from_rgba_unmultiplied(c[0], c[1], c[2], c[3]);
-                        if egui::color_picker::color_edit_button_rgba(ui, &mut rgba, egui::color_picker::Alpha::Opaque).changed() {
-                            actions.push(json!({"clip": clip.0, "effect": idx, "param": pd.id, "value": [rgba.r(), rgba.g(), rgba.b(), 1.0]}));
+                        // sRGB-encoded, as in `param_row`: Lumetri's tints are the same kind of
+                        // colour parameter, so they must not be read through egui's linear `Rgba`.
+                        let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+                        let mut srgb = egui::Color32::from_rgb(q(c[0]), q(c[1]), q(c[2]));
+                        if egui::color_picker::color_edit_button_srgba(ui, &mut srgb, egui::color_picker::Alpha::Opaque).changed() {
+                            let v = [srgb.r() as f32 / 255.0, srgb.g() as f32 / 255.0, srgb.b() as f32 / 255.0, 1.0];
+                            actions.push(json!({"clip": clip.0, "effect": idx, "param": pd.id, "value": v}));
                         }
                     }
                 });
@@ -1369,7 +1442,8 @@ fn graph_components(v: &ParamValue) -> Vec<f64> {
 
 /// Value and velocity graphs of an animated scalar or point parameter, drawn across the keyframe
 /// lane. A point draws an X and a Y curve, and its velocity graph is the speed along its path.
-/// Keyframes drag vertically (value); Bezier influence handles drag horizontally.
+/// Keyframes drag vertically (value); Bezier influence handles drag horizontally. A double-click
+/// on the value graph adds a keyframe at the pointer. The velocity graph stays hover-only.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn graph_rows(
     app: &mut FilmcraftApp,
@@ -1383,14 +1457,24 @@ pub(crate) fn graph_rows(
     lane: &Rect,
     it: &TrackItem,
     actions: &mut Vec<(String, Value)>,
+    keys: &mut Interaction,
 ) {
     let t = app.tokens;
+    let with_mask = |mut v: Value| -> Value {
+        if let Some(k) = mask {
+            v["mask"] = json!(k);
+        }
+        v
+    };
     let (vr, _) = ui.allocate_exact_size(vec2(body.width(), 110.0), Sense::hover());
     let (velr, _) = ui.allocate_exact_size(vec2(body.width(), 64.0), Sense::hover());
     row_line(ui, velr, lane, &t);
     let speed = it.speed.abs().max(1e-6);
     let dur = it.duration.0.max(1) as f64;
-    let to_media = |f: f64| it.source_in + Tick((f * dur * speed) as i64);
+    // The media time shown at lane fraction `f`; a reversed clip runs backwards from its out point.
+    let to_media = |f: f64| {
+        if it.reverse { it.moving_source_time_at(it.start + Tick((f * dur) as i64)) } else { it.source_in + Tick((f * dur * speed) as i64) }
+    };
     let x_of = |f: f32| lane.min.x + f * lane.width();
     // samples: one row of curve values per sample (a point's NaN "auto" coordinate is skipped)
     let n = (lane.width() / 2.0).max(8.0) as usize;
@@ -1423,6 +1507,60 @@ pub(crate) fn graph_rows(
     ui.data_mut(|d| d.insert_temp(range_id, (lo, hi, frame)));
     let area = Rect::from_min_max(pos2(lane.min.x, vr.min.y + 4.0), pos2(lane.max.x, vr.max.y - 4.0));
     let y_of = |v: f64| area.max.y - ((v - lo) / (hi - lo)) as f32 * area.height();
+    let v_of = |y: f32| lo + ((area.max.y - y) / area.height()) as f64 * (hi - lo);
+    // The plot used to be hover-only, so a double-click never reached the lane (#1277).
+    let plot = ui.interact(area, egui::Id::unique(("kfg-plot", clip.0, idx, mask, pd.id)), Sense::click());
+    if plot.double_clicked()
+        && let Some(pos) = plot.interact_pointer_pos()
+    {
+        let f = ((pos.x - lane.min.x) / lane.width().max(1.0)).clamp(0.0, 1.0) as f64;
+        // On a frame, so the keyframe navigator (which moves the playhead, kept on frames) can
+        // reach the new keyframe; and inside the clip.
+        let rate = app.session.active_sequence().map(|q| q.settings.frame_rate).unwrap_or_default();
+        let mut timeline = rate.snap_nearest(Tick(it.start.0.saturating_add((f * dur) as i64)));
+        if timeline >= it.end() {
+            timeline = rate.snap((it.end() - Tick(1)).max(it.start));
+        }
+        // Sampled where the command stores the keyframe (with a frame hold, which `to_media`
+        // doesn't model, the effects can run on a different media time).
+        let sampled = graph_components(&param.value_at(it.effect_time_at(timeline)));
+        let value = if sampled.len() <= 1 {
+            Some(json!(v_of(pos.y)))
+        } else if sampled.iter().all(|v| v.is_finite()) {
+            // A point is one keyframe. The curve nearer the pointer takes the pointer's value;
+            // the other coordinate keeps the value sampled at that time.
+            let mut moved = sampled;
+            let nearest = moved
+                .iter()
+                .enumerate()
+                .min_by(|(_, a), (_, b)| (y_of(**a) - pos.y).abs().partial_cmp(&(y_of(**b) - pos.y).abs()).unwrap_or(std::cmp::Ordering::Equal))
+                .map(|(i, _)| i);
+            if let Some(ci) = nearest
+                && let Some(slot) = moved.get_mut(ci)
+            {
+                *slot = v_of(pos.y);
+            }
+            Some(json!(moved))
+        } else {
+            // An automatic (NaN) coordinate has no JSON form: the keyframe takes the sampled point.
+            None
+        };
+        let body = json!({"clip": clip.0, "effect": idx, "param": pd.id, "time": timeline.0});
+        match value {
+            // Insert or update: a double-click on the plot never removes a keyframe (the diamond's
+            // click does), and the value goes through `setParam`'s hard-range check.
+            Some(v) => {
+                let mut body = body;
+                body["value"] = v;
+                body["keyframe"] = json!(true);
+                actions.push(("effects.setParam".into(), with_mask(body)));
+            }
+            None if !param.keyframes.iter().any(|k| k.time == it.effect_time_at(timeline)) => {
+                actions.push(("effects.addKeyframe".into(), with_mask(body)));
+            }
+            None => {}
+        }
+    }
     let p = ui.painter();
     p.rect_filled(area, 0.0, t.keyframe_plot_bg);
     for g in 1..4 {
@@ -1468,7 +1606,7 @@ pub(crate) fn graph_rows(
     p.text(pos2(velr.max.x - 30.0, varea.min.y + 6.0), Align2::RIGHT_CENTER, format!("{vmax:.1}/s"), Tokens::ui(10.0), t.text_dim);
     let p = p.clone();
     // keyframes + handles
-    draw_graph_keyframes(app, ui, &p, clip, idx, mask, pd, param, it, lane, lo, hi, area, actions);
+    draw_graph_keyframes(app, ui, &p, clip, idx, mask, pd, param, it, lane, lo, hi, area, actions, keys);
 }
 
 /// One parameter's keyframe diamonds on its graph, with the Bezier influence handles.
@@ -1488,11 +1626,10 @@ fn draw_graph_keyframes(
     hi: f64,
     area: Rect,
     actions: &mut Vec<(String, Value)>,
+    keys: &mut Interaction,
 ) {
     let t = app.tokens;
-    let speed = it.speed.abs().max(1e-6);
-    let dur = it.duration.0.max(1) as f64;
-    let to_f = |m: Tick| ((m - it.source_in).0 as f64 / speed / dur) as f32;
+    let to_f = |m: Tick| lane_fraction(it, m);
     let x_of = |f: f32| lane.min.x + f * lane.width();
     let y_of = |v: f64| area.max.y - ((v - lo) / (hi - lo)) as f32 * area.height();
     let v_of = |y: f32| lo + ((area.max.y - y) / area.height()) as f64 * (hi - lo);
@@ -1534,6 +1671,8 @@ fn draw_graph_keyframes(
                 _ => format!("effectControls.{}.graph.keyframe.{}.y", pd.id, k.time.0),
             };
             app.auto.add(&auto_id, r, "keyframe value");
+            // A Shift scrub snaps to a keyframe seen on its graph too, as when its row is scrolled out of view.
+            keys.drawn_key(ui, timeline_time_of(it, k.time), c);
             // influence handles: flat (ease) tangents with length ∝ influence × neighbouring segment;
             // a point's sit on its X curve only, as both coordinates share the influence
             let (eases_out, eases_in) = (ci == 0 && eases_out, ci == 0 && eases_in);
@@ -1548,11 +1687,12 @@ fn draw_graph_keyframes(
                 p.line_segment([c, hp], Stroke::new(1.0, t.plot_handle_dim));
                 p.circle_filled(hp, 3.5, t.keyframe_handle);
                 let hr = ui.interact(Rect::from_center_size(hp, vec2(10.0, 10.0)), hid.with("h"), Sense::drag());
-                if hr.dragged_by(egui::PointerButton::Primary) {
+                let cancelled = graph_drag_cancelled(ui, &hr);
+                if hr.dragged_by(egui::PointerButton::Primary) && !cancelled {
                     let nx = graph_drag_offset(ui, &hr, vec2(hdx, 0.0)).x;
                     ui.data_mut(|d| d.insert_temp(hid, nx));
                 }
-                if hr.drag_stopped() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                if cancelled {
                     ui.data_mut(|d| d.remove::<f32>(hid));
                 } else if hr.drag_stopped_by(egui::PointerButton::Primary) {
                     ui.data_mut(|d| d.remove::<f32>(hid));
@@ -1565,13 +1705,14 @@ fn draw_graph_keyframes(
                 }
             }
             p.circle_filled(c, 4.5, if resp.dragged_by(egui::PointerButton::Primary) { t.hot_text } else { t.plot_handle });
-            if resp.dragged_by(egui::PointerButton::Primary) {
+            let cancelled = graph_drag_cancelled(ui, &resp);
+            if resp.dragged_by(egui::PointerButton::Primary) && !cancelled {
                 let ny = graph_drag_offset(ui, &resp, vec2(0.0, dy)).y;
                 ui.data_mut(|d| d.insert_temp(id, ny));
                 p.text(c + vec2(8.0, -10.0), Align2::LEFT_BOTTOM, format!("{:.dec$}", v_of(c.y)), Tokens::ui(10.5), t.hot_text);
             }
             // egui ends a drag on Escape: that stop abandons it (#580)
-            if resp.drag_stopped() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if cancelled {
                 ui.data_mut(|d| d.remove::<f32>(id));
             } else if resp.drag_stopped_by(egui::PointerButton::Primary) {
                 ui.data_mut(|d| d.remove::<f32>(id));
@@ -1859,7 +2000,8 @@ mod graph_drag_tests {
                 let body = Rect::from_min_size(pos2(8.0, 8.0), vec2(320.0, 200.0));
                 let lane = Rect::from_min_max(pos2(360.0, 8.0), pos2(760.0, 220.0));
                 let mut actions = Vec::new();
-                graph_rows(&mut self.app, ui, body, self.clip, index, None, pd, &effect.params[self.param], &lane, &it, &mut actions);
+                let mut keys = Interaction::begin(&mut self.app, ui, Rect::NOTHING, self.clip.0);
+                graph_rows(&mut self.app, ui, body, self.clip, index, None, pd, &effect.params[self.param], &lane, &it, &mut actions, &mut keys);
                 run(&mut self.app, ui.ctx(), actions);
             });
             out.textures_delta.clear();
@@ -1883,6 +2025,66 @@ mod graph_drag_tests {
     /// #1918, #1921: a keyframe dragged to a new value stays where it was dropped. The graph
     /// used to fit itself to the new values, so with two keyframes the one at the bottom (or
     /// the top) went straight back there and the curve looked unchanged.
+    #[test]
+    fn a_shift_scrub_snaps_to_keyframes_seen_only_on_their_graph() {
+        // The graph without its row, as when the row is scrolled out of view above it.
+        let mut d = Driver::new();
+        let it = d.app.session.active_sequence().unwrap().find_item(d.clip).unwrap().1.clone();
+        let index = it.effects.iter().position(|e| e.effect == "motion").unwrap();
+        let effect = it.effects[index].clone();
+        let pd = effect.def().unwrap().param(d.param).unwrap();
+        let mut times = Vec::new();
+        let mut out = d.ctx.run_ui(egui::RawInput { time: Some(0.1), ..Default::default() }, |ui| {
+            let body = Rect::from_min_size(pos2(8.0, 8.0), vec2(320.0, 200.0));
+            let lane = Rect::from_min_max(pos2(360.0, 8.0), pos2(760.0, 220.0));
+            let mut actions = Vec::new();
+            let mut keys = Interaction::begin(&mut d.app, ui, lane, d.clip.0);
+            graph_rows(&mut d.app, ui, body, d.clip, index, None, pd, &effect.params[d.param], &lane, &it, &mut actions, &mut keys);
+            times = keys.key_times().to_vec();
+        });
+        out.textures_delta.clear();
+        let expected: Vec<Tick> = effect.params[d.param].keyframes.iter().map(|k| timeline_time_of(&it, k.time)).collect();
+        assert_eq!(times, expected, "both graph keyframes are snap targets");
+    }
+
+    #[test]
+    fn a_reversed_clips_graph_keyframes_are_drawn_where_a_shift_scrub_snaps() {
+        let mut d = Driver::new();
+        let mut it = d.app.session.active_sequence().unwrap().find_item(d.clip).unwrap().1.clone();
+        it.reverse = true;
+        let index = it.effects.iter().position(|e| e.effect == "motion").unwrap();
+        let effect = it.effects[index].clone();
+        let pd = effect.def().unwrap().param(d.param).unwrap();
+        let lane = Rect::from_min_max(pos2(360.0, 8.0), pos2(760.0, 220.0));
+        let mut times = Vec::new();
+        let mut out = d.ctx.run_ui(egui::RawInput { time: Some(0.1), ..Default::default() }, |ui| {
+            let body = Rect::from_min_size(pos2(8.0, 8.0), vec2(320.0, 200.0));
+            let mut actions = Vec::new();
+            let mut keys = Interaction::begin(&mut d.app, ui, lane, d.clip.0);
+            graph_rows(&mut d.app, ui, body, d.clip, index, None, pd, &effect.params[d.param], &lane, &it, &mut actions, &mut keys);
+            times = keys.key_times().to_vec();
+        });
+        out.textures_delta.clear();
+        assert_eq!(times.len(), effect.params[d.param].keyframes.len(), "every graph keyframe is a snap target");
+        for (k, time) in effect.params[d.param].keyframes.iter().zip(&times) {
+            assert_eq!(*time, timeline_time_of(&it, k.time));
+            let id = format!("effectControls.scale.graph.keyframe.{}", k.time.0);
+            let [x, _, w, _] = d.app.auto.find(&id).expect("the keyframe is drawn").rect;
+            let snapped = lane.min.x + (*time - it.start).0 as f32 / it.duration.0 as f32 * lane.width();
+            assert!((x + w / 2.0 - snapped).abs() < 1.0, "drawn at {}, snaps at {snapped}", x + w / 2.0);
+        }
+    }
+
+    #[test]
+    fn a_forward_clips_graph_keyframes_keep_their_media_mapping() {
+        let d = Driver::new();
+        let it = d.app.session.active_sequence().unwrap().find_item(d.clip).unwrap().1.clone();
+        for k in &d.param().keyframes {
+            let direct = ((k.time - it.source_in).0 as f64 / it.speed.abs().max(1e-6) / it.duration.0.max(1) as f64) as f32;
+            assert_eq!(lane_fraction(&it, k.time), direct);
+        }
+    }
+
     #[test]
     fn a_dropped_graph_keyframe_stays_where_it_was_dropped() {
         for (key, offset) in [(0, vec2(0.0, -20.0)), (1, vec2(0.0, 20.0))] {
