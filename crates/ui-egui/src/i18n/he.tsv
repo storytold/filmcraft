@@ -253,6 +253,7 @@
 	Asymmetry	אסימטריה
 	At playback end, return to beginning when restarting playback	בסיום הניגון, חזרה להתחלה בעת הפעלת הניגון מחדש
 	At Startup	בעת ההפעלה
+	at the media limit	בגבול המדיה
 	At Unnumbered Markers	בסמנים לא ממוספרים
 	Att	הנחתה
 	Attach Proxies…	צירוף קובצי פרוקסי…
@@ -2136,6 +2137,7 @@
 	Next to original media files	לצד קובצי המדיה המקוריים
 	Next to the media	לצד המדיה
 	Next to the original media, in a Proxies folder	לצד המדיה המקורית, בתיקיית Proxies
+	Next: {name}	הבא: {name}
 	Night	לילה
 	Night Exterior	חוץ לילה
 	No	לא
@@ -2474,6 +2476,7 @@
 	Previous in Track	הקודם בערוץ
 	Previous Multi-Camera Page	העמוד הקודם בתצוגה מרובת-מצלמות
 	Previous page	העמוד הקודם
+	Previous: {name}	הקודם: {name}
 	ProcAmp	מגבר עיבוד (ProcAmp)
 	Processing Options	אפשרויות עיבוד
 	Profile	פרופיל
@@ -3043,6 +3046,8 @@
 	Slip Clip Selection Right Five Frames	הזזת תוכן קליפים נבחרים ימינה בחמישה פריימים
 	Slip Clip Selection Right One Frame	הזזת תוכן קליפים נבחרים ימינה בפריים אחד
 	Slip Tool	כלי הזזת תוכן (Slip)
+	Slip: {offset} frame	הזזת תוכן: {offset} פריים
+	Slip: {offset} frames	הזזת תוכן: {offset} פריימים
 	Slope	שיפוע
 	Slow	איטי
 	Slower Motion	תנועה איטית יותר
