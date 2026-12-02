@@ -951,6 +951,11 @@ fn drag_update(app: &mut FilmcraftApp, ui: &mut egui::Ui, resp: &egui::Response,
         }
         // auto-scroll when dragging near the edges
         if !matches!(app.tl.drag, Some(Drag::Pan { .. }) | Some(Drag::ZoomBar { .. }) | Some(Drag::Volume(_))) {
+            let dt = f64::from(ui.input(|i| i.stable_dt).clamp(1.0 / 240.0, 1.0 / 15.0));
+            let base = 9.0 * dt * 60.0 / app.ui.timeline.pps.max(1e-9);
+            let (left_zone, right_zone) = auto_scroll_zone_widths(layout.content.width());
+            let over_right = if right_zone > 0.0 { ((p.x - (layout.content.max.x - right_zone)) / right_zone).clamp(0.0, 1.0) } else { 0.0 };
+            let over_left = if left_zone > 0.0 { (((layout.content.min.x + left_zone) - p.x) / left_zone).clamp(0.0, 1.0) } else { 0.0 };
             let v = &mut app.ui.timeline;
             if over_right > 0.0 {
                 v.target_scroll += base * f64::from(over_right);

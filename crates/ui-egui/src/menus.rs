@@ -412,7 +412,7 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
     if app.ui.focused == PanelKind::Script && id == "edit.undo" && crate::panels::script::has_text_paste_undo(app) {
         return crate::panels::script::undo_text_paste(app, ctx);
     }
-    if menu && app.ui.focused == PanelKind::Script && crate::panels::script::history_enabled(app, id).is_some() {
+    if app.ui.focused == PanelKind::Script && crate::panels::script::history_enabled(app, id).is_some() {
         return crate::panels::script::execute(app, id, params);
     }
     if app.ui.focused == PanelKind::Script && params.as_object().is_none_or(|map| map.is_empty()) && matches!(id, "edit.copy" | "edit.paste") {

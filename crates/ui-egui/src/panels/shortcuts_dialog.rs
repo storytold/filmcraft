@@ -941,7 +941,6 @@ fn command_list(app: &mut FilmcraftApp, ui: &mut egui::Ui, height: f32, t: &Toke
 }
 
 fn matches_search(row: &serde_json::Value, query: &str) -> bool {
-    let chord_query = Chord::parse(query).ok().map(|chord| chord.effective(Platform::current()));
     ["id", "label", "category"].iter().any(|key| crate::i18n::matches_query(row.get(key).and_then(serde_json::Value::as_str).unwrap_or(""), query))
         || row.get("shortcuts").and_then(serde_json::Value::as_array).into_iter().flatten().any(|binding| {
             ["keys", "display", "panel"].iter().any(|key| crate::i18n::matches_query(binding.get(key).and_then(serde_json::Value::as_str).unwrap_or(""), query))

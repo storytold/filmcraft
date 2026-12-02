@@ -197,6 +197,12 @@ pub struct WorkspacePrefs {
     pub last: Option<SavedWorkspace>,
 }
 
+impl Default for WorkspacePrefs {
+    fn default() -> Self {
+        Self { saved: Vec::new(), current: "Editing".into(), last: None }
+    }
+}
+
 /// A named workspace. Each representation stays as JSON so one unreadable entry does not
 /// lose the rest of the preferences. `workspace` is readable by the previous release, with
 /// the complete new layout in a nested `filmcraftV4` field the previous preferences writer

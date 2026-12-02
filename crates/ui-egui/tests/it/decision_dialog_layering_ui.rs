@@ -1,6 +1,17 @@
-use crate::support::{Drive, Launch};
+use crate::support::{Drive, builder, demo_session, driver, launch, start};
 
-use super::Driver;
+driver! { Driver; }
+
+impl Driver {
+    fn demo() -> Self {
+        let (harness, tx) = launch(demo_session(), builder());
+        start(Self { harness, tx })
+    }
+
+    fn edit(&mut self) {
+        self.ok("ui.menu.invoke", serde_json::json!({"id":"workspace.select", "params":{"name":"Editing"}}));
+    }
+}
 
 #[test]
 fn close_project_prompt_remains_above_the_timeline_settings_menu() {

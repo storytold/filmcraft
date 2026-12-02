@@ -43,6 +43,7 @@ fn the_track_height_actions_set_both_heights_and_close_the_timeline_menu() {
         d.harness.get_by_label(action).click();
         d.frames(3);
         let timeline = &d.harness.state().ui.timeline;
+        let height = if action == "Expand All Tracks" { 64.0 } else { 26.0 };
         assert_eq!((timeline.video_track_h, timeline.audio_track_h), (height, height), "{action}");
         assert!(!d.has("timeline.settings.showThumbnails"), "{action} closes the menu");
     }

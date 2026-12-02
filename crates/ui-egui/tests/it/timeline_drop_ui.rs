@@ -10,7 +10,7 @@ use filmcraft_ui_egui::FilmcraftApp;
 use serde_json::json;
 
 use super::support::step_repaint as step;
-use crate::support::demo_session;
+use crate::support::{build, builder, demo_session};
 
 fn harness() -> Harness<'static, FilmcraftApp> {
     let mut s = demo_session();
@@ -19,6 +19,16 @@ fn harness() -> Harness<'static, FilmcraftApp> {
         filmcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
         FilmcraftApp::new(s)
     });
+    for _ in 0..4 {
+        step(&mut h);
+    }
+    h
+}
+
+fn harness_at_scale(scale: f32) -> Harness<'static, FilmcraftApp> {
+    let mut s = demo_session();
+    s.execute("file.newSequence", json!({"name":"Drop test","width":1280,"height":720,"fps":24})).unwrap();
+    let mut h = build(builder().wgpu().with_pixels_per_point(scale), FilmcraftApp::new(s));
     for _ in 0..4 {
         step(&mut h);
     }

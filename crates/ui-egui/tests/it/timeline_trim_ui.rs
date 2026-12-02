@@ -655,7 +655,7 @@ fn locked_edges_do_not_preview_a_trim() {
     }
 }
 
-fn move_existing_clip_to_a_new_track(audio: bool, linked: bool) {
+fn move_existing_clip_to_a_new_track(audio: bool, linked: bool, lock_boundary: bool) {
     let mut d = Driver::demo_snap_off();
     d.exec("sequence.linkedSelection", json!({"on": linked}));
     d.exec("sequence.snap", json!({"on": false}));
