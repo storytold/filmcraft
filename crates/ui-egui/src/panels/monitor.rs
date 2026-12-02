@@ -654,6 +654,7 @@ fn picture_content(app: &mut FilmcraftApp, ui: &mut egui::Ui, area: Rect, data: 
         return;
     }
     let preview = app.session.state.multicam_view.show_preview;
+    // The grid and the preview are two equal cells the area's height, a tight gap apart, as production's.
     let app = std::cell::RefCell::new(app);
     Row::new().fill().gap(Gap::Tight).show_at(ui, area, |ui, _| {
         Stack::new().fill().show(ui, |ui, _| crate::panels::multicam::grid(&mut app.borrow_mut(), ui));
@@ -710,39 +711,14 @@ fn picture_video(app: &mut FilmcraftApp, ui: &mut egui::Ui, video_area: Rect, da
                 let request = FrameRequest { target, frame_size, rate, time, duration, pic, prefix, compare: true };
                 let current = shown_view(monitor_view::view(&app.borrow(), which), cinema);
                 let prepared = prepare_picture(&mut app.borrow_mut(), &ctx, which, &current, &request);
+                // Two equal cells the body's height, a tight gap apart, as production's: each picture fits its cell.
                 Row::new().fill().gap(Gap::Tight).show_at(ui, body.rect, |ui, _| {
-                    Stack::new().fill().show(ui, |ui, body| {
-                        picture_canvas(
-                            &mut app.borrow_mut(),
-                            ui,
-                            PicturePass {
-                                area: body.rect,
-                                which,
-                                mv: &current,
-                                frame: frame_size,
-                                texture: prepared.reference,
-                                reference: true,
-                                cinema: false,
-                                name,
-                            },
-                        );
-                    });
-                    Stack::new().fill().show(ui, |ui, body| {
-                        picture_canvas(
-                            &mut app.borrow_mut(),
-                            ui,
-                            PicturePass {
-                                area: body.rect,
-                                which,
-                                mv: &current,
-                                frame: frame_size,
-                                texture: prepared.shown,
-                                reference: false,
-                                cinema: false,
-                                name,
-                            },
-                        );
-                    });
+                    for (texture, reference) in [(prepared.reference, true), (prepared.shown, false)] {
+                        Stack::new().fill().show(ui, |ui, body| {
+                            let pass = PicturePass { area: body.rect, which, mv: &current, frame: frame_size, texture, reference, cinema: false, name };
+                            picture_canvas(&mut app.borrow_mut(), ui, pass);
+                        });
+                    }
                 });
             });
     } else {

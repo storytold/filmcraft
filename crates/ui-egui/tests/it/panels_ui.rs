@@ -594,6 +594,16 @@ fn opening_presets_folder_scans_the_library() {
 
     d.click("effects.folder.Presets");
     assert!(d.app().session.presets.all().iter().any(|p| p.name == name), "opening Presets loads the dropped file");
+    // The list shows only the rows in view (next's dock gives the panel a shorter body): scroll it a row at a time
+    // until the newly scanned preset, the last of the Presets folder, comes into view.
+    let list = d.element("effects.list").expect("the effects list");
+    for _ in 0..20 {
+        if d.ids("effects.preset.").iter().any(|id| id.ends_with(name)) {
+            break;
+        }
+        d.ok("ui.scroll", json!({"x": list[0] + list[2] / 2.0, "y": list[1] + list[3] / 2.0, "dy": -20.0}));
+        d.frames(3);
+    }
     assert!(d.ids("effects.preset.").iter().any(|id| id.ends_with(name)), "{:?}", d.ids("effects.preset."));
 }
 

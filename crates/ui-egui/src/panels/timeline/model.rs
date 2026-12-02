@@ -182,7 +182,7 @@ impl<'a> SequenceModel<'a> {
                 let mut v = Vec::new();
                 if row.kind == CKind::Audio {
                     v.extend(row.voiceover.as_ref().map(|d| d.action()));
-                    v.push(ct::TrackAction::new(KEYFRAMES, "Keyframe", &storage.keyframes_label).on(tv.track_lanes.contains_key(&row.id.0)));
+                    v.push(ct::TrackAction::new(KEYFRAMES, "diamond", &storage.keyframes_label).on(tv.track_lanes.contains_key(&row.id.0)));
                 }
                 v
             })

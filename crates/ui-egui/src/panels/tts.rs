@@ -16,7 +16,7 @@ use craft::behavior::IconId;
 use craft::theme::variant::{Emphasis, Tone};
 use craft::theme::{ControlSize, Variant};
 use craft::ui::buttons::Button;
-use craft::ui::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _, Sizing};
+use craft::ui::contract::{Bind, Entry, FieldLayout, Gap, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft::ui::display::{Icon, Progress, Shade, Text};
 use craft::ui::form::{Field, FieldDecimals, SliderField, SliderFieldLayout};
 use craft::ui::layout_components::{Row, Stack};
@@ -274,7 +274,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             });
         })
         .show(ui, |ui, _| {
-            Stack::new().show(ui, |ui, _| {
+            // The label groups stand a section apart, as production's form spaced them.
+            Stack::new().gap(Gap::Section).show(ui, |ui, _| {
                 Row::new().fill_width().show(ui, |ui, _| {
                     Text::new(if editing.is_some() { tl!("Editing the selected narration") } else { tl!("New narration") }).role(TypeRole::Caption).shade(Shade::Muted).sizing(Sizing::FillWidth).show(ui);
                     if editing.is_some() && Button::new(tl!("New")).size(ControlSize::Sm).automation_key("tts.new").show(ui).clicked() {
@@ -319,14 +320,16 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                     actions.push(Action::Run("tts.preview", json!({"sample": true, "voice": d.voice, "pitch": d.pitch.id(), "pace": d.pace}), true));
                 }
                 Section::new(tl!("Advanced")).open(Bind::bound(&mut d.advanced_open)).automation_key("tts.advanced").show(ui, |ui, _| {
-                    Field::new(tl!("Vocal pitch")).layout(FieldLayout::Above).show(ui, |ui, _| {
-                        Select::new(tl!("Vocal pitch"), Bind::bound(&mut d.pitch), &pitches).sizing(Sizing::FillWidth).automation_key("tts.pitch").show(ui);
-                    });
-                    // The caption above, then the slider and its number at the end of one line, the step's decimals ("1.00×")
-                    Field::new(tl!("Pace")).layout(FieldLayout::Above).show(ui, |ui, _| {
-                        SliderField::new(tl!("Pace"), Bind::bound(&mut d.pace), filmcraft_tts::MIN_PACE..=filmcraft_tts::MAX_PACE)
-                            .step(0.05).unit("×").layout(SliderFieldLayout::Inline).field_decimals(FieldDecimals::Step)
-                            .marks_labelled([(0.5, "0.5×"), (1.0, "1×"), (2.0, "2×")]).automation_key("tts.pace").show(ui);
+                    Stack::new().fill_width().gap(Gap::Section).show(ui, |ui, _| {
+                        Field::new(tl!("Vocal pitch")).layout(FieldLayout::Above).show(ui, |ui, _| {
+                            Select::new(tl!("Vocal pitch"), Bind::bound(&mut d.pitch), &pitches).sizing(Sizing::FillWidth).automation_key("tts.pitch").show(ui);
+                        });
+                        // The caption above, then the slider and its number at the end of one line, the step's decimals ("1.00×")
+                        Field::new(tl!("Pace")).layout(FieldLayout::Above).show(ui, |ui, _| {
+                            SliderField::new(tl!("Pace"), Bind::bound(&mut d.pace), filmcraft_tts::MIN_PACE..=filmcraft_tts::MAX_PACE)
+                                .step(0.05).unit("×").layout(SliderFieldLayout::Inline).field_decimals(FieldDecimals::Step)
+                                .marks_labelled([(0.5, "0.5×"), (1.0, "1×"), (2.0, "2×")]).automation_key("tts.pace").show(ui);
+                        });
                     });
                 });
                 Row::new().fill_width().show(ui, |ui, _| {
