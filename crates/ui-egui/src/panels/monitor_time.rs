@@ -2,7 +2,7 @@
 
 use craft::timeline::{
     FollowMode, TimeView,
-    ui::{DragEvent, MarkerEdit, MarkerStrip, RangeGrab, RulerLook, TimelineRuler, TimelineView, WaveData, WaveformStrip, RulerWithMarkers},
+    ui::{DragEvent, MarkerEdit, MarkerStrip, RangeGrab, RulerLook, RulerWithMarkers, TimelineRuler, TimelineView, WaveData, WaveformStrip},
 };
 use craft::ui::contract::overlay::Anchor;
 use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
