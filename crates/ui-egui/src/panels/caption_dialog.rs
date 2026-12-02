@@ -104,7 +104,11 @@ fn slider_row(
 }
 
 fn combo(app: &mut FilmcraftApp, ui: &mut Ui, id: &str, label: &str, shown: &str, width: f32, add: impl FnOnce(&mut Ui)) {
-    let r = craft_ui::ComboBox::from_id_salt(("captions", id)).selected_text(RichText::new(shown).size(13.0)).width(width).height(320.0).show_ui(ui, add);
+    let r = crate::legacy_dropdown::Dropdown::from_id_salt(("captions", id))
+        .selected_text(RichText::new(shown).size(13.0))
+        .width(width)
+        .height(320.0)
+        .show_ui(ui, add);
     app.auto.add(id, r.response.rect, label);
 }
 
