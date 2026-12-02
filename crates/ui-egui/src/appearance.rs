@@ -19,7 +19,7 @@ use craft::ui::controls::disclosure::DropdownArrow;
 use craft::ui::dialog::{DialogTitleAlign, PromptLook};
 use craft::ui::fonts::{EmbeddedFace, Family, FontRef, I18nScripts, SEMIBOLD, UiFonts};
 use craft::ui::list::{ChosenOption, CommandHighlight};
-use craft::ui::menu::{ContextMenuShortcuts, ValueMark};
+use craft::ui::menu::{ContextMenuShortcuts, MenuIcons, ValueMark};
 use craft::ui::patterns::form_dialogs::FormLook;
 use craft::ui::patterns::panels::InspectorEmptyLook;
 use craft::ui::runtime::env::{RootEnv, SystemState};
@@ -172,6 +172,8 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(FormControls::Fill);
     // Production's right-click menus show no shortcut column; its menu bar's menus do (q769).
     env.values.set(ContextMenuShortcuts::Hidden);
+    // Production's menus are text only: no row shows an icon (row 240).
+    env.values.set(MenuIcons::Hidden);
     // A value menu marks its current value with the chosen option's fill and no glyph, as production's did.
     env.values.set(ValueMark::Fill);
     // Production's section headers were one wide button a control high: the whole row took the hover fill.
