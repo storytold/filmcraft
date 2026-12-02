@@ -6,7 +6,8 @@
 //!   ([`poll`] applies finished jobs; the frontend calls it every frame through
 //!   `Session::poll_persistence`).
 //! - **Attach.** A proxy must have the original's duration (±1 frame) and frame rate; its frame
-//!   size and aspect may differ.
+//!   size and aspect may differ. `file.import` attaches the low-resolution copy a camera wrote
+//!   beside a movie under its own name (a DJI `.LRF`) when it passes the same check.
 //! - **Toggle.** `media.toggleProxies` flips Preferences ▸ Media ▸ Enable proxies; the media pool
 //!   then hands proxies to monitors and playback. Export always uses full resolution.
 //! - **Ingest.** With ingest enabled, `file.import` copies (verified by fingerprint), transcodes
@@ -426,26 +427,67 @@ pub(crate) fn unchanged_since_start(p: &Project, item: ItemId, started: &[(ItemI
 fn check_proxy(s: &Session, item: ItemId, path: &str, source_duration: Option<Tick>) -> Result<()> {
     let (clip, _, name) = media_path(&s.project, item).ok_or_else(|| bad("media.attachProxies", format!("item {} is not file media", item.0)))?;
     let src = s.media.open_file(path, &*s.services).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
-    let pi = src.info();
-    let fd = clip.info.frame_rate().frame_duration();
-    let expected = source_duration.unwrap_or(clip.info.duration);
+    match proxy_mismatch(&clip.info, source_duration.unwrap_or(clip.info.duration), src.info(), path, &name) {
+        Some(why) => Err(EngineError::Other(why)),
+        None => Ok(()),
+    }
+}
+
+/// Why the proxy at `path` (opened, its info `pi`) cannot stand in for the media `name` (its info
+/// `full`, `expected` long); None when it can: duration within one frame, the same frame rate, and
+/// video when the media has video.
+fn proxy_mismatch(full: &filmcraft_media::MediaInfo, expected: Tick, pi: &filmcraft_media::MediaInfo, path: &str, name: &str) -> Option<String> {
+    let fd = full.frame_rate().frame_duration();
     if (pi.duration - expected).0.abs() > fd.0 {
-        return Err(EngineError::Other(format!(
+        return Some(format!(
             "{}: the proxy is {:.3}s long but {name} is {:.3}s",
             Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
             pi.duration.seconds(),
             expected.seconds()
-        )));
+        ));
     }
-    if let (Some(a), Some(b)) = (&pi.video, &clip.info.video)
+    if let (Some(a), Some(b)) = (&pi.video, &full.video)
         && a.frame_rate != b.frame_rate
     {
-        return Err(EngineError::Other(format!("the proxy runs at {} fps but {name} at {} fps", a.frame_rate.label(), b.frame_rate.label())));
+        return Some(format!("the proxy runs at {} fps but {name} at {} fps", a.frame_rate.label(), b.frame_rate.label()));
     }
-    if pi.video.is_none() && clip.info.video.is_some() {
-        return Err(EngineError::Other("the proxy has no video".into()));
+    if pi.video.is_none() && full.video.is_some() {
+        return Some("the proxy has no video".into());
     }
-    Ok(())
+    None
+}
+
+/// Extensions of the low-resolution copies some cameras write beside each recording under the
+/// recording's own file name (DJI: `DJI_…_D.MP4` and `DJI_…_D.LRF`, #4724), in any letter case.
+const CAMERA_PROXY_EXTENSIONS: &[&str] = &["lrf"];
+
+/// The low-resolution copy a camera wrote beside the movie `path` (same folder and file stem, a
+/// [`CAMERA_PROXY_EXTENSIONS`] extension), when it passes the check [`attach`] makes against `src`,
+/// the source just opened from `path`. None when there is none, the host cannot list the folder,
+/// the copy does not open, or it does not match: the import then goes on without a proxy.
+pub fn camera_sidecar_proxy(s: &Session, path: &str, src: &SharedSource) -> Option<String> {
+    let full = src.info();
+    if full.kind != MediaKind::Movie || full.video.is_none() {
+        return None;
+    }
+    let p = Path::new(path);
+    let (dir, stem, own) = (p.parent()?, p.file_stem()?, p.file_name()?);
+    let names = s.services.list_dir(&dir.to_string_lossy())?.ok()?;
+    let twin = names.iter().map(Path::new).find(|n| {
+        n.as_os_str() != own
+            && n.file_stem() == Some(stem)
+            && n.extension().and_then(|e| e.to_str()).is_some_and(|e| CAMERA_PROXY_EXTENSIONS.iter().any(|x| e.eq_ignore_ascii_case(x)))
+    })?;
+    let twin = dir.join(twin).to_string_lossy().into_owned();
+    let proxy = s.media.open_file(&twin, &*s.services).ok()?;
+    let name = own.to_string_lossy();
+    match proxy_mismatch(full, full.duration, proxy.info(), &twin, &name) {
+        Some(why) => {
+            log::info!("not attaching {twin} as the proxy of {path}: {why}");
+            None
+        }
+        None => Some(twin),
+    }
 }
 
 /// Attach proxies (checked unless `force`). One undo step.

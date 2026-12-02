@@ -132,6 +132,36 @@ fn attach_checks_duration_and_export_ignores_proxies() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// #4724: importing a clip attaches the low-resolution copy the camera wrote beside it (a DJI
+/// `.LRF`, same name) as its proxy, when it passes the Attach Proxies check; a copy that does not
+/// match is left alone and the import still succeeds.
+#[test]
+fn import_attaches_the_camera_s_low_resolution_copy_as_the_proxy() {
+    let root = tmp_dir("proxy-camera-lrf");
+    // H.264 MP4s (`make_movie` picks the format by a lower-case `.mp4`), named as the camera names them
+    let camera_file = |name: &str, scene, w, h, frames| {
+        let tmp = root.join("tmp.mp4");
+        make_movie(&tmp, scene, w, h, frames);
+        let path = root.join(name);
+        std::fs::rename(&tmp, &path).unwrap();
+        path
+    };
+    // the camera's pair: an MP4 and its smaller copy, which it names `.LRF`
+    let a = camera_file("DJI_0001_D.MP4", DemoScene::Aurora, W, H, 12);
+    let a_lrf = camera_file("DJI_0001_D.LRF", DemoScene::Aurora, W / 4, H / 4, 12);
+    // a copy that is too short to stand in for its clip
+    let b = camera_file("DJI_0002_D.MP4", DemoScene::Plasma, W, H, 12);
+    camera_file("DJI_0002_D.lrf", DemoScene::Plasma, W / 4, H / 4, 6);
+    // a clip the camera wrote no copy for
+    let c = camera_file("DJI_0003_D.MP4", DemoScene::Forest, W, H, 12);
+    let (s, items, _) = session_with(&[&a, &b, &c]);
+    let proxy = |i: usize| s.project.item(items[i]).unwrap().as_media().unwrap().proxy.clone();
+    assert_eq!(proxy(0), Some(filmcraft_project::MediaRef::File { path: a_lrf.to_string_lossy().into_owned() }), "the matching copy is the proxy");
+    assert_eq!(proxy(1), None, "a copy of another length is not attached");
+    assert_eq!(proxy(2), None, "no copy beside the clip, no proxy");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn ingest_copies_and_creates_proxies_on_import() {
     let root = tmp_dir("proxy-ingest");

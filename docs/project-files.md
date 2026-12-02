@@ -432,6 +432,13 @@ be read, such as "no decoder for Apple Intermediate Codec video".
 | `media.toggleProxies {enabled?}` | View ▸ Toggle Proxies, monitor button | Preferences ▸ Media ▸ `media.enableProxies` |
 | `media.proxyPresets` | | |
 
+**Camera copies.** Some cameras write a low-resolution copy of each recording beside it under the
+same name, such as DJI's `DJI_…_D.LRF` (H.264) next to `DJI_…_D.MP4`. `file.import` attaches that
+copy as the clip's proxy, in the same undo step, when it passes the Attach Proxies check (duration
+within one frame, same frame rate). It is read in place: nothing is copied or transcoded. A copy that
+does not match is left alone and the import goes on without a proxy. To play the original, turn
+proxies off.
+
 The presets use our own encoders:
 
 - `prores_proxy_quarter` (default), `prores_proxy_half`, `prores_lt_half`: ProRes 422 Proxy or LT
