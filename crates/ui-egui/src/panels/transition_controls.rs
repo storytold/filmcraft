@@ -114,7 +114,9 @@ fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId) {
             Field::new(tl!("Duration")).show(ui, |ui, _| {
                 let mut duration = x.duration;
                 let format = TimeFormat::timecode(rate).drop_frame(drop_frame);
+                // A boxed field as wide as its timecode, as production's.
                 let shown = TimecodeField::new(tl!("Duration"), Bind::bound(&mut duration), format)
+                    .sizing(Sizing::Content)
                     .min(rate.tick_of(1))
                     .max(rate.tick_of(max_frames))
                     .automation_key("effectControls.transition.duration")
@@ -202,6 +204,7 @@ fn clip_info(track: u64, item: &filmcraft_project::TrackItem) -> ClipInfo<'_> {
         label: None,
         enabled: item.enabled,
         source: None,
+        ..Default::default()
     }
 }
 

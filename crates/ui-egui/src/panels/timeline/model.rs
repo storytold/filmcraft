@@ -213,8 +213,10 @@ impl<'a> SequenceModel<'a> {
         Some(TimeRange::new(start - scale(it.source_in), scale(media)))
     }
 
-    fn clip_info(&self, it: &'a TrackItem, track: ct::TrackId, visible: TimeRange) -> Option<ClipInfo<'_>> {
-        let (shown, start, dur, _) = self.shown(it);
+    /// `it` as `track` shows it; `copy`: the ghost of the copy a copying drag makes of it, where the copy lands. While
+    /// a drag copies, the clip itself stays at home.
+    fn clip_info(&self, it: &'a TrackItem, track: ct::TrackId, visible: TimeRange, copy: bool) -> Option<ClipInfo<'_>> {
+        let (shown, start, dur, _) = if copy || !self.app.tl.preview.copying() { self.shown(it) } else { (it, it.start, it.duration, None) };
         let range = TimeRange::new(start, dur);
         if !range.overlaps(&visible) {
             return None;
@@ -227,6 +229,7 @@ impl<'a> SequenceModel<'a> {
             label: Some(marker_color(shown.label)),
             enabled: shown.enabled,
             source: self.media_span(shown, start),
+            copy,
         })
     }
 
@@ -343,22 +346,33 @@ impl ct::TimelineModel for SequenceModel<'_> {
         let pid = TrackId(track.0);
         let mut out = Vec::new();
         if let Some(tr) = self.seq.track(pid) {
+            let preview = &self.app.tl.preview;
+            let copying = preview.copying();
             for it in &tr.items {
-                if self.shown(it).3.is_some_and(|m| m != pid) {
+                if !copying && self.shown(it).3.is_some_and(|m| m != pid) {
                     continue;
                 }
-                out.extend(self.clip_info(it, track, visible));
+                out.extend(self.clip_info(it, track, visible, false));
             }
-            if self.app.tl.preview.is_running() {
+            if copying {
+                // A copy keeps its clips at home and lists the ghost of each copy on the track it lands on.
+                for other in self.seq.all_tracks() {
+                    for it in other.items.iter().filter(|it| preview.span(it.id).is_some()) {
+                        if self.shown(it).3.unwrap_or(other.id) == pid {
+                            out.extend(self.clip_info(it, track, visible, true));
+                        }
+                    }
+                }
+            } else if preview.is_running() {
                 for other in self.seq.all_tracks().filter(|t| t.id != pid) {
                     for it in &other.items {
                         if self.shown(it).3 == Some(pid) {
-                            out.extend(self.clip_info(it, track, visible));
+                            out.extend(self.clip_info(it, track, visible, false));
                         }
                     }
                 }
                 // The clips the gesture carries paint last, over the clips they pass.
-                out.sort_by_key(|info| self.app.tl.preview.span(ClipId(info.id.0)).is_some());
+                out.sort_by_key(|info| preview.span(ClipId(info.id.0)).is_some());
             }
         } else if let Some(tr) = self.seq.caption_tracks.iter().find(|t| t.id == pid) {
             for c in &tr.captions {
@@ -373,6 +387,7 @@ impl ct::TimelineModel for SequenceModel<'_> {
                         // A caption track with its output off shows its captions as disabled, as production dims them.
                         enabled: tr.enabled,
                         source: None,
+                        ..Default::default()
                     });
                 }
             }
