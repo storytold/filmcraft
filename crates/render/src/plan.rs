@@ -12,8 +12,10 @@
 //! pre-composited image, so the GPU path is always exact with respect to the CPU reference.
 //!
 //! A Push, Lens Blur, Blur Dissolve, Flare, Zoom Blur, Directional Blur, Cross Zoom, Glow, Whip, Radial Blur or Earthquake transition is planned as ordered [`PlanStep`] operations on isolated clip inputs: each
-//! side is drawn into its own image, the two are pushed together, and the result is composited (Normal) over
-//! the canvas of the lower tracks, which is preserved for the blends above it. An adjustment layer
+//! side is drawn into its own image, the two are pushed together, and the result is composited over
+//! the canvas of the lower tracks, which is preserved for the blends above it — Normal between two
+//! clips, and the one participating clip's blend mode when the transition fades from or to nothing
+//! (as the CPU reference does: such a clip still darkens the tracks below with Multiply). An adjustment layer
 //! is a [`PlanStep::Adjust`] on the canvas of the tracks below it. [`execute_cpu`] runs the same
 //! steps on the CPU and is the reference.
 
@@ -93,7 +95,9 @@ pub enum FramePlan {
 #[derive(Clone)]
 pub enum PlanStep {
     Layers(Vec<PlanLayer>),
-    /// Inputs are isolated clip canvases; the transition result composites over lower tracks.
+    /// Inputs are isolated clip canvases (each clip's own opacity folded into them); the transition
+    /// result is composited over the lower tracks at full opacity with `blend`: Normal between two
+    /// clips, the one participating clip's mode for a transition from or to nothing.
     Transition {
         inputs: [Vec<PlanLayer>; 2],
         effect: filmcraft_project::EffectInstance,
@@ -589,14 +593,12 @@ fn push_tracks(sc: Scene, layers: &mut PlanStack) {
                             *slot = input_layers;
                         }
                     }
-                    // A one-sided Halftone Wipe retains the visible clip's blend over lower tracks.
-                    let blend = if trn.effect.effect == "halftone_wipe" {
-                        match present {
-                            [Some(item), None] | [None, Some(item)] => crate::opacity_blend(item, item.effect_time_at(t)).1,
-                            _ => Blend::Normal,
-                        }
-                    } else {
-                        Blend::Normal
+                    // A transition from or to nothing keeps the one participating clip's blend
+                    // mode (the CPU reference composites its result that way); two clips mix
+                    // Normal.
+                    let blend = match present {
+                        [Some(item), None] | [None, Some(item)] => crate::opacity_blend(item, item.effect_time_at(t)).1,
+                        _ => Blend::Normal,
                     };
                     if trn.reverse {
                         inputs.swap(0, 1);

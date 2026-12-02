@@ -319,6 +319,69 @@ fn gpu_push_matches_cpu_with_alpha_and_surrounding_blends() {
 }
 
 #[test]
+fn gpu_free_edge_transition_keeps_the_clip_blend_mode() {
+    let Some((dev, q)) = device() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let mut c = GpuCompositor::new(&dev, &q);
+    let (w, h) = (128usize, 72usize);
+    // Opaque patterns (not white) so a Multiply composite of the transition result is a different
+    // picture from drawing it over Normal.
+    let pattern = |upper: bool| -> Vec<f32> {
+        (0..w * h)
+            .flat_map(|i| {
+                let (u, v) = ((i % w) as f32 / w as f32, (i / w) as f32 / h as f32);
+                let c = if upper { [0.9 - 0.5 * v, 0.7 - 0.4 * u, 0.5 + 0.4 * u] } else { [0.2 + 0.6 * u, 0.3 + 0.5 * v, 0.4] };
+                [c[0], c[1], c[2], 1.0]
+            })
+            .collect()
+    };
+    let layer = |px: Vec<f32>| PlanLayer::new(Arc::new(VideoFrame::rgba_f32(w as u32, h as u32, px)), Affine::IDENTITY, 1.0, Blend::Normal);
+    let lower = pattern(false);
+    let upper = pattern(true);
+    // A transition from nothing on a Multiply clip above a visible lower track.
+    let plan = |blend: Blend, progress: f32| FramePlan::Composite {
+        width: w,
+        height: h,
+        steps: vec![
+            PlanStep::Layers(vec![layer(lower.clone())]),
+            PlanStep::Transition {
+                inputs: [vec![layer(upper.clone())], Vec::new()],
+                effect: filmcraft_project::find_effect("lens_blur").unwrap().instance(),
+                progress,
+                scale: 1.0,
+                blend,
+            },
+        ],
+    };
+    let mut worst_mode_diff = 0u8;
+    for progress in [0.1, 0.5, 0.9] {
+        let multiply = plan(Blend::Multiply, progress);
+        let cpu = execute_cpu(&multiply).over_black_rgba8();
+        let (gpu_before, cpu_before) = (c.gpu_transitions, c.cpu_transitions);
+        c.composite_prepared(&multiply, Some(&prepare(&multiply)));
+        assert_eq!(c.gpu_transitions, gpu_before + 1, "progress {progress}: drawn on the GPU");
+        assert_eq!(c.cpu_transitions, cpu_before, "progress {progress}: nothing fell back");
+        let (_, _, gpu) = c.read_output().expect("readback");
+        let mut diffs: Vec<u32> =
+            cpu.as_chunks::<4>().0.iter().zip(gpu.as_chunks::<4>().0).map(|(a, b)| (0..3).map(|k| a[k].abs_diff(b[k]) as u32).max().unwrap()).collect();
+        diffs.sort_unstable();
+        let p99 = diffs[diffs.len() * 99 / 100];
+        let mean = diffs.iter().sum::<u32>() as f64 / diffs.len() as f64;
+        // Existing compositor acceptance band.
+        assert!(p99 <= 6 && mean < 1.5, "progress {progress}: p99 {p99}, mean {mean}");
+        // The mode reaches the composite: drawing the same result Normal is a different picture
+        // (as far as the transition result is opaque at this progress).
+        let normal = execute_cpu(&plan(Blend::Normal, progress)).over_black_rgba8();
+        let mode_diff = cpu.iter().zip(&normal).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+        eprintln!("progress {progress}: p99 {p99}, mean {mean}, Multiply vs Normal max {mode_diff}");
+        worst_mode_diff = worst_mode_diff.max(mode_diff);
+    }
+    assert!(worst_mode_diff > 2, "Multiply looks like Normal: {worst_mode_diff}");
+}
+
+#[test]
 fn prepared_upload_matches_inline_conversion() {
     let Some((dev, q)) = device() else {
         eprintln!("no GPU adapter; skipping");
@@ -1026,6 +1089,7 @@ fn blur_dissolve_gpu_plan(w: u32, h: u32, px_a: &[f32], px_b: &[f32], progress: 
             effect: filmcraft_project::find_effect("blur_dissolve").unwrap().instance(),
             progress,
             scale: 1.0,
+            blend: Blend::Normal,
         }],
     }
 }
@@ -1123,7 +1187,7 @@ fn a_composite_glow_step_keeps_the_planner_radius_check() {
         let plan = FramePlan::Composite {
             width: w as usize,
             height: h as usize,
-            steps: vec![PlanStep::Transition { inputs: [vec![side(&px_a)], vec![side(&px_b)]], effect, progress: 0.5, scale: 1.0 }],
+            steps: vec![PlanStep::Transition { inputs: [vec![side(&px_a)], vec![side(&px_b)]], effect, progress: 0.5, scale: 1.0, blend: Blend::Normal }],
         };
         let (gpu_before, cpu_before) = (c.gpu_transitions, c.cpu_transitions);
         c.composite(&plan);
