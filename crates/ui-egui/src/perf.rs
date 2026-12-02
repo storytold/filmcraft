@@ -45,7 +45,7 @@ pub fn stats(app: &FilmcraftApp) -> Value {
     v["monitor"] = json!({
         "frame": app.program_picture().map(|k| k.frame),
         "revision": app.program_picture().map(|k| k.revision),
-        "projectRevision": app.session.revision,
+        "projectRevision": app.session.render_revision(),
         "playheadFrame": app.session.active_sequence().map(|q| q.settings.frame_rate.frame_at(app.session.playhead())),
     });
     v["ui"] = json!({"fps": app.fps, "frameMs": if app.fps > 0.0 { 1000.0 / app.fps as f64 } else { 0.0 }});

@@ -25,11 +25,11 @@ impl Driver {
         start(Driver { harness, tx })
     }
 
-    /// The frame due in the Program monitor: `shown` at the project's revision and the playhead.
+    /// The frame due in the Program monitor: `shown` at the project's render revision and the playhead.
     fn due(&self, shown: FrameKey) -> FrameKey {
         let s = &self.harness.state().session;
         let frame = s.active_sequence().unwrap().settings.frame_rate.frame_at(s.playhead());
-        FrameKey { frame, revision: s.revision, ..shown }
+        FrameKey { frame, revision: s.render_revision(), ..shown }
     }
 
     /// Wait (without a UI pass) until the frame workers have `key` ready.
@@ -108,6 +108,32 @@ fn program_monitor_follows_a_value_that_changes_every_pass() {
         before = due;
     }
     assert_eq!(d.settled().revision, before.revision, "at rest the picture is the frame due");
+}
+
+/// Changing the time display format (the menu on the time counters, Sequence Settings) changes the
+/// project but no picture: the Program monitor keeps the frame it has, where it used to render the
+/// same picture again for the new revision. A change of the picture still gets a new frame.
+#[test]
+fn program_monitor_keeps_its_frame_when_the_display_format_changes() {
+    let mut d = Driver::demo();
+    let clip = d.exec("sequence.inspect", json!({}))["video"][0]["items"][0]["clip"].as_u64().unwrap();
+    d.exec("playhead.set", json!({"seconds": 1.0}));
+    let warm = d.settled();
+    let revision = d.harness.state().session.revision;
+    for (command, params) in [("sequence.settings", json!({"videoDisplay": "frames"})), ("edit.undo", json!({})), ("edit.redo", json!({}))] {
+        d.exec(command, params);
+        // long enough for the workers to finish a frame, had one been asked for
+        for _ in 0..20 {
+            d.frames(1);
+            std::thread::sleep(Duration::from_millis(10));
+            assert_eq!(d.harness.state().program_picture(), Some(warm), "{command}: the frame from before is the one shown");
+        }
+        assert!(d.harness.state().frames.is_ready(&d.due(warm)), "{command}: the frame due is cached");
+    }
+    assert!(d.harness.state().session.revision > revision, "the project did change");
+    d.exec("effects.setParam", json!({"clip": clip, "effect": "motion", "param": "scale", "value": 50.0}));
+    assert_ne!(d.due(warm), warm, "a change of the picture asks for a new frame");
+    assert_ne!(d.settled(), warm);
 }
 
 /// The same for a scrub, backwards: every pass asks for an earlier frame, and no cached frame
