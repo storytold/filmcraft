@@ -484,6 +484,7 @@ pub(crate) fn panel_rows(app: &FilmcraftApp, panel: Panel) -> Vec<PanelRow> {
     if panel == Panel::Main {
         rows.extend([
             command("closeProject", "file.closeProject"),
+            command("closeAllOtherProjects", "file.closeAllOtherProjects"),
             named("saveProject", tl!("Save Project"), CommandRef::new("file.save")),
             command("revealProject", "projectPanel.revealProject"),
             PanelRow::Separator,
@@ -515,7 +516,8 @@ pub(crate) fn panel_rows(app: &FilmcraftApp, panel: Panel) -> Vec<PanelRow> {
     let fonts = FontSize::ALL.iter().map(|f| with(&format!("fontSize.{f:?}"), "project.view.set", json!({"fontSize": f}))).collect();
     rows.push(PanelRow::keyed("fontSize", PanelRow::Submenu(I18N.t(lang(), "Font Size").to_string().into(), fonts)));
     rows.push(PanelRow::Separator);
-    rows.push(with("refreshSortOrder", "project.sort", json!({"column": prefs.view.sort.column, "descending": prefs.view.sort.descending})));
+    let resort = CommandRef::with_params("project.sort", json!({"column": prefs.view.sort.column, "descending": prefs.view.sort.descending}));
+    rows.push(named("refreshSortOrder", tl!("Refresh Sort Order"), resort));
     rows.push(PanelRow::Separator);
     rows.push(command("metadataDisplay", "projectPanel.metadataDisplay"));
     rows.push(command("saveViewPreset", "project.viewPreset.save"));
@@ -553,6 +555,13 @@ pub(crate) fn command_states(app: &FilmcraftApp, states: &mut craft::ui::runtime
         states.set(CommandRef::with_params("project.view.set", json!({"fontSize": size})), state);
     }
     states.set(CommandRef::new("projectPanel.hoverScrub"), CommandState::new().enabled(true).checked(prefs.hover_scrub));
+    // The view rows mark the shown panel's view, as production marked its current view.
+    if let Some((view, ..)) = view_state(app, shown_panel(app)) {
+        let views = [("projectPanel.viewList", BinView::List), ("projectPanel.viewIcon", BinView::Icon), ("projectPanel.viewFreeform", BinView::Freeform)];
+        for (command, shown) in views {
+            states.set(CommandRef::new(command), CommandState::new().enabled(true).checked(view == shown));
+        }
+    }
     // A bin's menu clears the bin it was opened on, which `project.delete` takes by id without a selection.
     if let Some(MenuTarget::Entry(ProjectKey::Bin(bin))) = app.ui.project_panel.menu.as_ref().map(|menu| &menu.target)
         && app.session.project.root.find_bin(BinId(*bin)).is_some()

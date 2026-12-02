@@ -24,6 +24,8 @@ fn options() -> Options {
         o.fit = DialogFit::Window;
         // Production gave a recorded shortcut to its command at once and said which command lost it.
         o.conflicts = ConflictMode::Steal;
+        // Production's preset row offered no summary.
+        o.summary = false;
         o.import_formats = vec![Format::new("filmcraft", "FilmCraft shortcuts", &["json"]), Format::new("premiere", "Premiere Pro shortcuts", &["kys"])];
     })
 }

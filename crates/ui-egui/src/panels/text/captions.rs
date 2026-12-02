@@ -97,6 +97,8 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             Bar::new(tl!("Caption tools"), BarKind::Tool).show(ui, |ui, _| {
                 TextField::search(tl!("Search captions"), Bind::bound(&mut app.ui.caption_search))
                     .placeholder(tl!("Search"))
+                    // Production's search was about 150 px wide, so the tools beside the track picker kept their room.
+                    .width_chars(16)
                     .doc_key(craft::behavior::DocKey::new("filmcraft.find-text"))
                     .automation_key("text.captions.search")
                     .show(ui);
@@ -264,6 +266,8 @@ fn style_strip(ui: &mut egui::Ui, tr: &filmcraft_project::CaptionTrack, actions:
         }
         let size = craft::ui::text::NumberField::new(tl!("Caption size"), Bind::given(Some(f64::from(st.size))))
             .range(8.0..=200.0)
+            // Production wrote the size with one decimal ("54.0 px").
+            .fixed_decimals(1)
             .unit("px")
             .automation_key("text.captions.style.size")
             .show(ui);

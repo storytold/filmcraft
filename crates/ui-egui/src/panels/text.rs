@@ -25,6 +25,10 @@ pub(crate) const PANEL_COMMANDS: &[&str] = &["transcript.extract", "transcript.l
 pub(crate) const TRANSCRIPT_GLYPHS: &[(&str, &str)] =
     &[("transcript.extract", "razor"), ("transcript.lift", "trash"), ("transcript.removeFillers", "link"), ("transcript.createCaptions", "captions")];
 
+/// The Captions tab's tool commands and their glyphs, as production drew its tool row.
+pub(crate) const CAPTION_GLYPHS: &[(&str, &str)] =
+    &[("captions.add", "plus"), ("captions.split", "razor"), ("captions.merge", "link"), ("captions.delete", "trash"), ("captions.export", "export")];
+
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 enum TextTab {
     Transcript,
