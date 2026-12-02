@@ -278,7 +278,7 @@ pub(crate) fn template_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip:
     let section_key = "gfx:Template Properties".to_string();
     let mut open = section_open(app, &section_key);
     let merge = clip_merge_key(clip, TEMPLATE_SUFFIX);
-    Section::new(tl!("Template Properties").to_string()).automation_key("graphics.section.TemplateProperties").open(Bind::bound(&mut open)).show(
+    Section::new(tl!("Template Properties").to_string()).strength(craft::ui::sections::HeaderStrength::Strong).automation_key("graphics.section.TemplateProperties").open(Bind::bound(&mut open)).show(
         ui,
         |ui, _| {
             super::graphics::section_rows(ui, |ui| {
@@ -412,7 +412,7 @@ pub(crate) fn responsive_time(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: C
     let rate = app.session.sequence_rate();
     let frames = |value: Tick| rate.frame_at(rate.snap_nearest(value)) as f64;
     let merge = clip_merge_key(clip, TIME_SUFFIX);
-    Section::new(tl!("Responsive Design - Time").to_string()).automation_key("graphics.section.ResponsiveDesign-Time").open(Bind::bound(&mut open)).show(
+    Section::new(tl!("Responsive Design - Time").to_string()).strength(craft::ui::sections::HeaderStrength::Strong).automation_key("graphics.section.ResponsiveDesign-Time").open(Bind::bound(&mut open)).show(
         ui,
         |ui, _| {
             super::graphics::section_rows(ui, |ui| {
@@ -535,6 +535,8 @@ pub(crate) fn responsive_position(app: &mut FilmcraftApp, ui: &mut egui::Ui, cli
     let merge = format!("graphics:{}:{layer}", clip.0);
     let mut open = section_open(app, &key);
     Section::new(tl!("Responsive Design - Position").to_string())
+        // A panel section under a rule, as every Properties section (show_section).
+        .strength(craft::ui::sections::HeaderStrength::Strong)
         .automation_key("graphics.section.ResponsiveDesign-Position")
         .open(Bind::bound(&mut open))
         .show(ui, |ui, _| {

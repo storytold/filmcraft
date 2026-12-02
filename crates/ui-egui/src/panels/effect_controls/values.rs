@@ -164,6 +164,22 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
                         }
                     }
                 }
+                // The colour's hex digits after the swatch and the eyedropper, as production's colour row.
+                let hex = TextField::hex(label.clone(), Bind::given(Srgba::rgb(c[0], c[1], c[2]).to_rgba()))
+                    .sizing(Sizing::Content)
+                    .automation_key(format!("{key}.hex"))
+                    .show(ui)
+                    .events;
+                apply(
+                    app,
+                    target,
+                    pd.id,
+                    hex.map(|v| {
+                        let s = Srgba::from(v);
+                        json!([s.r, s.g, s.b, c[3]])
+                    }),
+                    json!(c),
+                );
             });
         }
         (ParamKind::Path, _) => {

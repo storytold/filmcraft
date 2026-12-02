@@ -119,7 +119,7 @@ pub fn caption_selected(app: &FilmcraftApp) -> bool {
 pub fn caption_properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     use craft::behavior::EditEvent;
     use craft::timeline::{TimeFormat, ui::TimecodeField};
-    use craft::ui::contract::{Bind, FieldLayout, LabelScheme, Props as _, Show as _, ShowContainer as _};
+    use craft::ui::contract::{Bind, FieldLayout, LabelScheme, Props as _, Show as _, ShowContainer as _, Sizing};
     use craft::ui::display::Text;
     use craft::ui::form::{Field, FieldGroup};
     use craft::ui::patterns::panels::Inspector;
@@ -137,7 +137,7 @@ pub fn caption_properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect)
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt("props-caption"));
     Inspector::new(tl!("Properties")).target(c.id.0).header(format!("C{} · {}", track_idx + 1, track_name)).show(&mut child, |ui, _| {
         Field::new(tl!("Text")).layout(FieldLayout::Above).show(ui, |ui, _| {
-            let out = TextField::new(tl!("Text"), Bind::given(c.text.clone())).lines(3).automation_key("properties.caption.text").show(ui);
+            let out = TextField::new(tl!("Text"), Bind::given(c.text.clone())).lines(3).sizing(Sizing::FillWidth).automation_key("properties.caption.text").show(ui);
             for event in &out.events {
                 if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event
                     && *after != c.text
@@ -146,11 +146,13 @@ pub fn caption_properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect)
                 }
             }
         });
-        // The times are a form under the text, captions in a column before fields of their own width, as production's.
-        FieldGroup::new(tl!("Times")).labels(LabelScheme::Form).show(ui, |ui, _| {
+        // The times stand under the text as an inspector's rows, their names in a column before fields of their own
+        // width, as production's.
+        FieldGroup::new(tl!("Times")).labels(LabelScheme::Inspector).show(ui, |ui, _| {
             for (edge, label, val) in [("in", tl!("In"), c.start), ("out", tl!("Out"), c.end())] {
                 Field::new(label).show(ui, |ui, _| {
                     let out = TimecodeField::new(label, Bind::given(val), TimeFormat::timecode(rate).drop_frame(df))
+                        .sizing(Sizing::Content)
                         .automation_key(format!("properties.caption.{edge}"))
                         .show(ui);
                     for event in &out.events {
