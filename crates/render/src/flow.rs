@@ -143,27 +143,50 @@ fn luma(p: [f32; 4]) -> f32 {
     if l.is_finite() { l.clamp(0.0, 16.0).sqrt() } else { 0.0 }
 }
 
-/// Luma of `img` box-reduced by `s` (≥ 1) in each direction.
+/// Luma of `img` box-reduced by `s` (≥ 1) in each direction (the tests' luma-only view of
+/// [`work_luma_and_bound`], which `interpolate` calls).
+#[cfg(test)]
 fn work_luma(img: &Image, s: usize) -> Gray {
+    work_luma_and_bound(img, s).0
+}
+
+/// Like [`work_luma`], but also folds the shortcut-bound flag: true iff every channel of every
+/// pixel in `img` satisfies `v.abs() <= SHORTCUT_BOUND`. The bound is folded in the same parallel
+/// pass that visits every source pixel, so the caller saves a second full-frame read.
+fn work_luma_and_bound(img: &Image, s: usize) -> (Gray, bool) {
     let s = s.max(1);
     let (w, h) = (img.w.div_ceil(s).max(1), img.h.div_ceil(s).max(1));
     let mut px = vec![0.0f32; w * h];
-    px.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
-        for (x, o) in row.iter_mut().enumerate() {
-            let (mut sum, mut n) = (0.0f32, 0u32);
-            for yy in y * s..((y + 1) * s).min(img.h) {
-                for xx in x * s..((x + 1) * s).min(img.w) {
-                    let i = (yy * img.w + xx) * 4;
-                    if let Some(p) = img.px.get(i..i + 4) {
-                        sum += luma([p[0], p[1], p[2], p[3]]);
-                        n += 1;
+    let bounds: Vec<bool> = px
+        .par_chunks_mut(w)
+        .enumerate()
+        .map(|(y, row)| {
+            let mut row_bound = true;
+            for (x, o) in row.iter_mut().enumerate() {
+                let (mut sum, mut n) = (0.0f32, 0u32);
+                for yy in y * s..((y + 1) * s).min(img.h) {
+                    for xx in x * s..((x + 1) * s).min(img.w) {
+                        let i = (yy * img.w + xx) * 4;
+                        if let Some(p) = img.px.get(i..i + 4) {
+                            for &v in p {
+                                if v.abs() > SHORTCUT_BOUND {
+                                    row_bound = false;
+                                }
+                            }
+                            sum += luma([p[0], p[1], p[2], p[3]]);
+                            n += 1;
+                        } else {
+                            row_bound = false;
+                        }
                     }
                 }
+                *o = if n > 0 { sum / n as f32 } else { 0.0 };
             }
-            *o = if n > 0 { sum / n as f32 } else { 0.0 };
-        }
-    });
-    Gray { w, h, px }
+            row_bound
+        })
+        .collect();
+    let bound = bounds.into_iter().all(|b| b);
+    (Gray { w, h, px }, bound)
 }
 
 /// Binomial pyramid, finest first.
@@ -546,7 +569,9 @@ pub fn interpolate(a: &Image, b: &Image, t: f32) -> Image {
         return b.clone();
     }
     let s = a.w.div_ceil(WORK_W).max(1);
-    let (pa, pb) = (pyramid(work_luma(a, s)), pyramid(work_luma(b, s)));
+    let (la, bound_a) = work_luma_and_bound(a, s);
+    let (lb, bound_b) = work_luma_and_bound(b, s);
+    let (pa, pb) = (pyramid(la), pyramid(lb));
     let (Some(ga), Some(gb), Some(f01), Some(f10)) = (pa.first(), pb.first(), dense_flow(&pa, &pb), dense_flow(&pb, &pa)) else {
         return a.clone().lerp(b, t);
     };
@@ -556,7 +581,7 @@ pub fn interpolate(a: &Image, b: &Image, t: f32) -> Image {
     // value below and every difference of two of them is finite (a bilinear sample computes
     // `(b - a) * t`, which overflows for neighbours near +/-f32::MAX). That is what makes the
     // plain-cross-fade shortcut bit-identical (see it below).
-    let all_bounded = a.px.iter().chain(b.px.iter()).all(|v| v.abs() <= SHORTCUT_BOUND);
+    let all_bounded = bound_a && bound_b;
     let mut out = Image::new(a.w, a.h);
     out.px.par_chunks_mut(a.w * 4).enumerate().for_each(|(y, row)| {
         let py = y as f32 + 0.5;
@@ -1281,6 +1306,19 @@ mod tests {
         }
     }
 
+    /// A single out-of-bound channel in one image sets the shortcut-bound flag false.
+    #[test]
+    fn work_luma_and_bound_flags_one_out_of_bound_channel() {
+        let mut a = Image::new(4, 4);
+        for p in a.px.as_chunks_mut::<4>().0.iter_mut() {
+            p.copy_from_slice(&[0.5, 0.25, 0.125, 1.0]);
+        }
+        let mut b = a.clone();
+        b.px[4] = f32::MAX / 4.0; // single channel, single pixel
+        assert!(work_luma_and_bound(&a, 1).1);
+        assert!(!work_luma_and_bound(&b, 1).1);
+    }
+
     /// c3e2fe: flow_at hole fill / median3 (+ upsample checked for safety).
     fn assert_flow_pair_bit_identical(a: &Image, b: &Image) {
         let (ga, gb, f01, f10) = pipeline_flows(a, b).expect("pipeline");
@@ -1556,9 +1594,9 @@ mod tests {
     }
 
     /// The final warp loop of the OPTIMISED `interpolate` (timed copy).
-    fn warp_only_new(a: &Image, b: &Image, ft: &Flow, f01: &Flow, f10: &Flow, t: f32, s: usize) -> Image {
+    #[allow(clippy::too_many_arguments)]
+    fn warp_only_new(a: &Image, b: &Image, ft: &Flow, f01: &Flow, f10: &Flow, t: f32, s: usize, all_bounded: bool) -> Image {
         let sf = s as f32;
-        let all_bounded = a.px.iter().chain(b.px.iter()).all(|v| v.abs() <= SHORTCUT_BOUND);
         let mut out = Image::new(a.w, a.h);
         out.px.par_chunks_mut(a.w * 4).enumerate().for_each(|(y, row)| {
             let py = y as f32 + 0.5;
@@ -1750,7 +1788,10 @@ mod tests {
         for _ in 0..REPS {
             let (_, m) = timed(|| warp_only_ref(&a, &b, &ft, &f01, &f10, t, s));
             old_warp = old_warp.min(m);
-            let (_, m) = timed(|| warp_only_new(&a, &b, &ft, &f01, &f10, t, s));
+            let (_, bound_a) = work_luma_and_bound(&a, s);
+            let (_, bound_b) = work_luma_and_bound(&b, s);
+            let all_bounded = bound_a && bound_b;
+            let (_, m) = timed(|| warp_only_new(&a, &b, &ft, &f01, &f10, t, s, all_bounded));
             new_warp = new_warp.min(m);
         }
 
