@@ -31,6 +31,7 @@ enum DiscordMode {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct RightClusterPlan {
+    icons_shown: usize,
     show_ws_name: bool,
     discord: DiscordMode,
     cluster_left: f32,
@@ -38,7 +39,7 @@ struct RightClusterPlan {
 
 struct ClusterBudget {
     menu_left: f32,
-    ws_icon_left: f32,
+    right_edge: f32,
     ws_text_w: f32,
     discord_full_w: f32,
     menus_full_w: f32,
@@ -46,22 +47,86 @@ struct ClusterBudget {
     show_menu_bar: bool,
 }
 
-/// Decides how much of the right-hand cluster (Discord label, workspace name) stays visible so
-/// the in-window menu bar never collides with it on narrow windows or localized UIs (#4891).
+/// Left edge of the leftmost button when `count` right-side icon buttons are drawn from `right_edge`.
+fn icons_left(right_edge: f32, count: usize) -> f32 {
+    if count == 0 { right_edge } else { right_edge - (count - 1) as f32 * ICON_PITCH - ICON_SIZE }
+}
+
+/// Decides how much of the right-hand cluster (Discord label, workspace name, and on very narrow
+/// or high-zoom headers, secondary quick-action icons) stays visible so the in-window menu bar
+/// never collides with it and the `"»"` overflow button always keeps a usable slot (#4891).
 fn plan_right_cluster(b: ClusterBudget) -> RightClusterPlan {
-    let full_left = b.ws_icon_left - b.ws_text_w - DISCORD_GAP - b.discord_full_w;
+    let ws_icon_left = icons_left(b.right_edge, ICON_COUNT);
+    let full_left = ws_icon_left - b.ws_text_w - DISCORD_GAP - b.discord_full_w;
     if !b.show_menu_bar || full_left - MENU_GAP - b.menu_left >= b.menus_full_w {
-        return RightClusterPlan { show_ws_name: true, discord: DiscordMode::Full, cluster_left: full_left };
+        return RightClusterPlan { icons_shown: ICON_COUNT, show_ws_name: true, discord: DiscordMode::Full, cluster_left: full_left };
     }
-    let icon_only_left = b.ws_icon_left - b.ws_text_w - DISCORD_GAP - DISCORD_ICON_ONLY_W;
+    let icon_only_left = ws_icon_left - b.ws_text_w - DISCORD_GAP - DISCORD_ICON_ONLY_W;
     if icon_only_left - MENU_GAP - b.menu_left >= b.menus_full_w {
-        return RightClusterPlan { show_ws_name: true, discord: DiscordMode::IconOnly, cluster_left: icon_only_left };
+        return RightClusterPlan { icons_shown: ICON_COUNT, show_ws_name: true, discord: DiscordMode::IconOnly, cluster_left: icon_only_left };
     }
-    let no_ws_left = b.ws_icon_left - DISCORD_GAP_COMPACT - DISCORD_ICON_ONLY_W;
+    let no_ws_left = ws_icon_left - DISCORD_GAP_COMPACT - DISCORD_ICON_ONLY_W;
     if no_ws_left - MENU_GAP - b.menu_left >= b.menus_min_w {
-        return RightClusterPlan { show_ws_name: false, discord: DiscordMode::IconOnly, cluster_left: no_ws_left };
+        return RightClusterPlan { icons_shown: ICON_COUNT, show_ws_name: false, discord: DiscordMode::IconOnly, cluster_left: no_ws_left };
     }
-    RightClusterPlan { show_ws_name: false, discord: DiscordMode::Hidden, cluster_left: b.ws_icon_left }
+    let min_cluster_left = b.menu_left + b.menus_min_w + MENU_GAP;
+    let icons_shown = (1..=ICON_COUNT).rev().find(|&n| icons_left(b.right_edge, n) >= min_cluster_left).unwrap_or(0);
+    let cluster_left = icons_left(b.right_edge, icons_shown).max(min_cluster_left);
+    RightClusterPlan { icons_shown, show_ws_name: false, discord: DiscordMode::Hidden, cluster_left }
+}
+
+/// Draws up to `icons_shown` right-side quick-action buttons from right to left. Returns the
+/// Workspaces button response (present when all `ICON_COUNT` buttons fit) and the remaining `rx`.
+fn draw_right_icons(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, icons_shown: usize) -> (Option<egui::Response>, f32) {
+    let t = app.tokens;
+    let mut rx = rect.max.x - RIGHT_MARGIN;
+    let mut btn = |ui: &mut egui::Ui, icon: Icon, id: &str, tip: &str, app: &mut FilmcraftApp| -> egui::Response {
+        let r = Rect::from_center_size(pos2(rx - ICON_SIZE / 2.0, rect.center().y), vec2(ICON_SIZE, ICON_SIZE));
+        rx -= ICON_PITCH;
+        let resp = ui.interact(r, egui::Id::unique(("hdr", id)), Sense::click()).on_hover_text(tip);
+        app.auto.add(&format!("header.{id}"), r, tip);
+        if resp.hovered() {
+            ui.painter().rect_filled(r, 4.0, t.hover);
+        }
+        icons::paint(ui.painter(), r.shrink(6.0), icon, if resp.hovered() { t.text } else { t.text_dim });
+        resp
+    };
+    if icons_shown > 0 && btn(ui, Icon::Fullscreen, "fullscreen", tl!("Full screen"), app).clicked() {
+        let fs = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fs));
+    }
+    if icons_shown > 1 && btn(ui, Icon::Speaker, "volume", tl!("Volume"), app).clicked() {
+        app.ui.status = tl!("Master volume: use the Audio Track Mixer").into();
+    }
+    if icons_shown > 2 && btn(ui, Icon::Search, "search", tl!("Search"), app).clicked() {
+        app.show_panel(crate::dock::PanelKind::Effects);
+    }
+    if icons_shown > 3 && btn(ui, Icon::Bell, "notifications", tl!("Progress"), app).clicked() {
+        app.set_mode(Mode::Export);
+    }
+    // Quick Export: a popup with File Name & Location, a preset list and Export (Premiere 26)
+    let qx = rect.max.x - RIGHT_MARGIN - 4.0 * ICON_PITCH; // the fifth button from the right
+    if icons_shown > 4 && btn(ui, Icon::Export, "quickExport", tl!("Quick Export"), app).clicked() {
+        app.ui.export.quick_open = !app.ui.export.quick_open;
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("quick-export-toggled"), true));
+    }
+    crate::panels::export_mode::quick_export(app, ui.ctx(), pos2(qx - 340.0, rect.max.y + 4.0));
+    // Appearance Mode: click for the next one (Auto, Light, Dark); the icon shows the current one.
+    if icons_shown > 5 {
+        let (icon, mode) = match app.session.prefs.appearance.appearance_mode.as_str() {
+            "auto" => (Icon::Monitor, tl!("Sync with system")),
+            "light" => (Icon::Sun, tl!("Light")),
+            _ => (Icon::Moon, tl!("Dark")),
+        };
+        let tip = format!("{}: {mode}", tl!("Appearance Mode"));
+        let appearance = btn(ui, icon, "appearance", &tip, app);
+        appearance.context_menu(|ui| crate::panels::settings::appearance_context_menu(app, ui));
+        if appearance.clicked() {
+            crate::panels::settings::cycle_appearance(app, ui.ctx());
+        }
+    }
+    let ws_resp = (icons_shown > 6).then(|| btn(ui, Icon::Workspaces, "workspaces", tl!("Workspaces"), app));
+    (ws_resp, rx)
 }
 
 fn draw_discord(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, anchor_right: f32, mode: DiscordMode, label_galley: std::sync::Arc<egui::Galley>) {
@@ -209,12 +274,13 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let ws = crate::i18n::to_uppercase(crate::i18n::t(&app.ui.workspace));
     let wg = p.layout_no_wrap(ws.clone(), Tokens::ui(11.0), t.text_dim);
     let discord_galley = p.layout_no_wrap("Discord".to_string(), Tokens::ui(12.0), Color32::WHITE);
-    let ws_icon_left = rect.max.x - RIGHT_MARGIN - (ICON_COUNT - 1) as f32 * ICON_PITCH - ICON_SIZE;
+    let right_edge = rect.max.x - RIGHT_MARGIN;
+    let ws_icon_left = icons_left(right_edge, ICON_COUNT);
     let menu_left = x + 6.0;
     let (menus_full_w, menus_min_w) = if app.ui.show_menu_bar { crate::menus::menu_bar_widths(app, ui) } else { (0.0, 0.0) };
     let plan = plan_right_cluster(ClusterBudget {
         menu_left,
-        ws_icon_left,
+        right_edge,
         ws_text_w: wg.size().x,
         discord_full_w: discord_galley.size().x + 34.0,
         menus_full_w,
@@ -225,7 +291,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let mut left_end = x;
     // In-window menus when there is no native menu bar.
     if app.ui.show_menu_bar {
-        let menu_max_x = (plan.cluster_left - MENU_GAP).max(menu_left);
+        let menu_max_x = (plan.cluster_left - MENU_GAP).max(menu_left + menus_min_w);
         let menu_rect = Rect::from_min_max(pos2(menu_left, rect.min.y + 7.0), pos2(menu_max_x, rect.max.y - 7.0));
         let mut mu = ui.new_child(egui::UiBuilder::new().max_rect(menu_rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
         mu.set_clip_rect(menu_rect.intersect(ui.clip_rect()));
@@ -237,51 +303,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     // Document title, centred
     let title = if app.session.is_dirty() { tlf!("{name} - Edited", name = app.session.project.name) } else { app.session.project.name.clone() };
     // Right cluster: icons at ~38 pt pitch, then workspace name in caps.
-    let mut rx = rect.max.x - RIGHT_MARGIN;
-    let mut btn = |ui: &mut egui::Ui, icon: Icon, id: &str, tip: &str, app: &mut FilmcraftApp| -> egui::Response {
-        let r = Rect::from_center_size(pos2(rx - ICON_SIZE / 2.0, rect.center().y), vec2(ICON_SIZE, ICON_SIZE));
-        rx -= ICON_PITCH;
-        let resp = ui.interact(r, egui::Id::unique(("hdr", id)), Sense::click()).on_hover_text(tip);
-        app.auto.add(&format!("header.{id}"), r, tip);
-        if resp.hovered() {
-            ui.painter().rect_filled(r, 4.0, t.hover);
-        }
-        icons::paint(ui.painter(), r.shrink(6.0), icon, if resp.hovered() { t.text } else { t.text_dim });
-        resp
-    };
-    if btn(ui, Icon::Fullscreen, "fullscreen", tl!("Full screen"), app).clicked() {
-        let fs = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
-        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fs));
-    }
-    if btn(ui, Icon::Speaker, "volume", tl!("Volume"), app).clicked() {
-        app.ui.status = tl!("Master volume: use the Audio Track Mixer").into();
-    }
-    if btn(ui, Icon::Search, "search", tl!("Search"), app).clicked() {
-        app.show_panel(crate::dock::PanelKind::Effects);
-    }
-    if btn(ui, Icon::Bell, "notifications", tl!("Progress"), app).clicked() {
-        app.set_mode(Mode::Export);
-    }
-    // Quick Export: a popup with File Name & Location, a preset list and Export (Premiere 26)
-    let qx = rect.max.x - RIGHT_MARGIN - 4.0 * ICON_PITCH; // the fifth button from the right
-    if btn(ui, Icon::Export, "quickExport", tl!("Quick Export"), app).clicked() {
-        app.ui.export.quick_open = !app.ui.export.quick_open;
-        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("quick-export-toggled"), true));
-    }
-    crate::panels::export_mode::quick_export(app, ui.ctx(), pos2(qx - 340.0, rect.max.y + 4.0));
-    // Appearance Mode: click for the next one (Auto, Light, Dark); the icon shows the current one.
-    let (icon, mode) = match app.session.prefs.appearance.appearance_mode.as_str() {
-        "auto" => (Icon::Monitor, tl!("Sync with system")),
-        "light" => (Icon::Sun, tl!("Light")),
-        _ => (Icon::Moon, tl!("Dark")),
-    };
-    let tip = format!("{}: {mode}", tl!("Appearance Mode"));
-    let appearance = btn(ui, icon, "appearance", &tip, app);
-    appearance.context_menu(|ui| crate::panels::settings::appearance_context_menu(app, ui));
-    if appearance.clicked() {
-        crate::panels::settings::cycle_appearance(app, ui.ctx());
-    }
-    let ws_resp = btn(ui, Icon::Workspaces, "workspaces", tl!("Workspaces"), app);
+    let (ws_resp, rx) = draw_right_icons(app, ui, rect, plan.icons_shown);
     // workspace name (caps)
     let (ws_name_clicked, discord_anchor_right, popup_x) = if plan.show_ws_name {
         let wr = Rect::from_min_size(pos2(rx - wg.size().x + 10.0, rect.center().y - 10.0), vec2(wg.size().x + 8.0, 20.0));
@@ -290,12 +312,14 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         p.galley_with_override_text_color(pos2(wr.min.x + 4.0, rect.center().y - wg.size().y / 2.0), wg, if wresp.hovered() { t.text } else { t.text_dim });
         (wresp.clicked(), wr.min.x - DISCORD_GAP, wr.min.x)
     } else {
-        (false, ws_icon_left - DISCORD_GAP_COMPACT, (ws_resp.rect.max.x - 220.0).max(rect.min.x + 4.0))
+        let anchor_x = ws_resp.as_ref().map_or(rect.max.x - 224.0, |r| r.rect.max.x - 220.0).max(rect.min.x + 4.0);
+        (false, ws_icon_left - DISCORD_GAP_COMPACT, anchor_x)
     };
     // Community: a labelled Discord button, compacting to icon-only on narrow windows.
     draw_discord(app, ui, rect, discord_anchor_right, plan.discord, discord_galley);
     draw_document_title(&p, &t, rect, left_end, plan.cluster_left, title);
-    show_workspaces_popup(app, ui.ctx(), pos2(popup_x, rect.max.y + 4.0), ws_resp.clicked() || ws_name_clicked);
+    let ws_clicked = ws_resp.as_ref().is_some_and(egui::Response::clicked);
+    show_workspaces_popup(app, ui.ctx(), pos2(popup_x, rect.max.y + 4.0), ws_clicked || ws_name_clicked);
 }
 
 #[cfg(test)]
@@ -315,7 +339,7 @@ mod tests {
     fn right_cluster_degrades_in_order_as_window_narrows() {
         let budget = |window_w: f32, show_menu_bar: bool| ClusterBudget {
             menu_left: 220.0,
-            ws_icon_left: window_w - 270.0,
+            right_edge: window_w - RIGHT_MARGIN,
             ws_text_w: 50.0,
             discord_full_w: 80.0,
             menus_full_w: 500.0,
@@ -324,22 +348,29 @@ mod tests {
         };
         // Wide window: everything shown.
         let wide = plan_right_cluster(budget(1600.0, true));
+        assert_eq!(wide.icons_shown, ICON_COUNT);
         assert!(wide.show_ws_name);
         assert_eq!(wide.discord, DiscordMode::Full);
         // Medium window: Discord compacts to icon-only so all menus still fit.
         let medium = plan_right_cluster(budget(1100.0, true));
+        assert_eq!(medium.icons_shown, ICON_COUNT);
         assert!(medium.show_ws_name);
         assert_eq!(medium.discord, DiscordMode::IconOnly);
         // Narrow window: workspace name also hides so menus get maximum space before overflow.
         let narrow = plan_right_cluster(budget(900.0, true));
+        assert_eq!(narrow.icons_shown, ICON_COUNT);
         assert!(!narrow.show_ws_name);
         assert_eq!(narrow.discord, DiscordMode::IconOnly);
-        // Very narrow window: Discord hides so the overflow button keeps room.
-        let tiny = plan_right_cluster(budget(530.0, true));
-        assert!(!tiny.show_ws_name);
-        assert_eq!(tiny.discord, DiscordMode::Hidden);
+        // Very narrow window (e.g. 250% UI zoom on a 900 pt window -> 360 pt header):
+        // Discord and excess right icons drop so the overflow button keeps at least menus_min_w.
+        let zoomed = plan_right_cluster(budget(360.0, true));
+        assert!(zoomed.icons_shown < ICON_COUNT);
+        assert!(!zoomed.show_ws_name);
+        assert_eq!(zoomed.discord, DiscordMode::Hidden);
+        assert!(zoomed.cluster_left - MENU_GAP - 220.0 >= 30.0);
         // macOS (native menu bar): right cluster stays full.
         let mac = plan_right_cluster(budget(900.0, false));
+        assert_eq!(mac.icons_shown, ICON_COUNT);
         assert!(mac.show_ws_name);
         assert_eq!(mac.discord, DiscordMode::Full);
     }

@@ -102,6 +102,22 @@ fn very_narrow_window_never_overlaps_even_at_650pt() {
 }
 
 #[test]
+fn high_zoom_360pt_header_keeps_overflow_button_reachable() {
+    // 900 pt window at 250% UI scale -> 360 pt logical header width.
+    let mut d = Driver::open_with(360.0, Language::Es, true);
+    assert_no_header_overlap(&d, "Spanish 360pt");
+    assert!(d.has("menu.overflow"), "Spanish 360pt: expected overflow menu");
+    let overflow = d.harness.state().auto.query("menu.overflow");
+    assert!(overflow[0].rect[2] >= 8.0, "Spanish 360pt: overflow button has unusable width: {:?}", overflow[0].rect);
+    assert!(overflow[0].rect[0] + overflow[0].rect[2] <= 360.0, "Spanish 360pt: overflow button outside window");
+    d.click("menu.overflow");
+    for top in MENUS {
+        let id = format!("menu.{top}");
+        assert!(d.has(&id), "Spanish 360pt: {id} not reachable from overflow");
+    }
+}
+
+#[test]
 fn wide_window_shows_all_menus_without_overflow() {
     for lang in [Language::En, Language::Es] {
         let mut d = Driver::open_with(1600.0, lang, true);
