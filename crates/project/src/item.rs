@@ -1,4 +1,5 @@
 use super::HexColor;
+use super::ScriptDocument;
 use super::label::Label;
 use super::sequence::{Sequence, SplitMarks, checked_par};
 use super::track::{AudioChannels, Marker};
@@ -27,6 +28,10 @@ pub struct Interpretation {
     /// is edited into a sequence. None = one stereo clip of the first two channels.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio_channels: Option<AudioChannelMap>,
+    /// Clip ▸ Source Settings… for camera raw footage (DNG stills, CinemaDNG folders and MXF):
+    /// how the raw pictures are developed. None = as the file says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw: Option<filmcraft_media::raw::RawSettings>,
 }
 
 /// Modify ▸ Audio Channels: the clip channel format and, per audio clip, the source channels it
@@ -115,6 +120,8 @@ pub enum ItemKind {
     /// Shared so project snapshots used by undo and background readers do not deep-copy every
     /// timeline. Mutators detach with `Arc::make_mut`.
     Sequence(std::sync::Arc<Sequence>),
+    /// Editable lined script with linked takes and source-frame dialogue marks.
+    Script(std::sync::Arc<ScriptDocument>),
     /// A subclip: a media item restricted to a range.
     Subclip {
         parent: ItemId,
@@ -185,11 +192,24 @@ impl ProjectItem {
             _ => None,
         }
     }
+    pub fn as_script(&self) -> Option<&ScriptDocument> {
+        match &self.kind {
+            ItemKind::Script(doc) => Some(doc),
+            _ => None,
+        }
+    }
+    pub fn as_script_mut(&mut self) -> Option<&mut ScriptDocument> {
+        match &mut self.kind {
+            ItemKind::Script(doc) => Some(std::sync::Arc::make_mut(doc)),
+            _ => None,
+        }
+    }
     pub fn has_video(&self) -> bool {
         match &self.kind {
             ItemKind::Media(m) => m.info.has_video(),
             ItemKind::Sequence(_) | ItemKind::AdjustmentLayer { .. } | ItemKind::Graphic { .. } => true,
             ItemKind::Subclip { .. } => true,
+            ItemKind::Script(_) => false,
         }
     }
     pub fn has_audio(&self) -> bool {
@@ -206,6 +226,7 @@ impl ProjectItem {
             ItemKind::Subclip { range, .. } => range.duration,
             ItemKind::AdjustmentLayer { duration, .. } => *duration,
             ItemKind::Graphic { .. } => Tick(3600 * TICKS_PER_SECOND),
+            ItemKind::Script(_) => Tick::ZERO,
         }
     }
     pub fn frame_rate(&self) -> FrameRate {
@@ -214,6 +235,7 @@ impl ProjectItem {
             ItemKind::Sequence(s) => s.settings.frame_rate,
             ItemKind::AdjustmentLayer { rate, .. } | ItemKind::Graphic { rate, .. } => *rate,
             ItemKind::Subclip { .. } => FrameRate::default(),
+            ItemKind::Script(_) => FrameRate::default(),
         }
     }
     /// Human-readable media type for the Project panel "Media Type" column.
@@ -232,6 +254,7 @@ impl ProjectItem {
             ItemKind::Subclip { .. } => "Subclip",
             ItemKind::AdjustmentLayer { .. } => "Adjustment Layer",
             ItemKind::Graphic { .. } => "Graphic",
+            ItemKind::Script(_) => "Script",
         }
     }
 }

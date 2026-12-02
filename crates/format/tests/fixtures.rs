@@ -85,18 +85,30 @@ fn hostile_audio_stream_counts_and_indices_are_repaired_not_rejected() {
     assert_eq!(loaded.item(ItemId(5)).unwrap().as_media().unwrap().info.audio_streams.len(), filmcraft_media::MAX_AUDIO_STREAMS);
 }
 
-/// Persisted media metadata is used to allocate synthetic and offline source frames, so it must
-/// have the same bounded dimensions as a sequence before the project is opened.
+/// Unsupported codecs are reported as zero dimensions; keep that marker so such projects still
+/// open. Other persisted dimensions are bounded because they drive frame allocations.
 #[test]
-fn hostile_media_video_dimensions_are_rejected() {
+fn hostile_media_video_dimensions_are_bounded() {
     let mut p = decode(&fixture("v1-edit.fcproj")).unwrap().project;
-    let media = p.item_mut(ItemId(5)).unwrap().as_media_mut().unwrap();
-    let video = media.info.video.as_mut().unwrap();
-    video.width = u32::MAX;
-    video.height = 1;
+    {
+        let media = p.item_mut(ItemId(5)).unwrap().as_media_mut().unwrap();
+        let video = media.info.video.as_mut().unwrap();
+        video.width = u32::MAX;
+        video.height = 1;
+    }
 
     let err = decode(&encode(&p, false)).unwrap_err();
     assert!(matches!(err, FormatError::Corrupt(ref message) if message.contains("media `Ocean_Sunset.mp4`") && message.contains("frame size")), "{err}");
+
+    {
+        let media = p.item_mut(ItemId(5)).unwrap().as_media_mut().unwrap();
+        let video = media.info.video.as_mut().unwrap();
+        video.width = 0;
+        video.height = 0;
+    }
+    let loaded = decode(&encode(&p, false)).unwrap();
+    let video = loaded.project.item(ItemId(5)).unwrap().as_media().unwrap().info.video.as_ref().unwrap();
+    assert_eq!((video.width, video.height), (0, 0), "the unsupported-codec marker still opens");
 }
 
 /// Schema 8 (before M3.10): no time interpolation / Hold Filters / Field Options / source channels
@@ -275,6 +287,43 @@ fn v10_minimal_loads_with_m3_11_defaults() {
     let again = decode(&encode(p, true)).unwrap();
     assert_eq!(again.schema_version, SCHEMA_VERSION);
     assert_eq!(&again.project, p);
+}
+
+/// Schema 15 (before camera raw Source Settings): a DNG sequence item whose Interpret Footage
+/// has no `raw` settings loads with none (developed as the file says) and resaves unchanged.
+#[test]
+fn v15_dng_item_loads_without_raw_settings() {
+    let l = decode(&fixture("v15-dng.fcproj")).unwrap();
+    assert_eq!(l.schema_version, 15);
+    assert!(l.migrated());
+    let p = &l.project;
+    assert_eq!(p.name, "Before Raw Settings");
+    let m = p.item(filmcraft_project::ItemId(1)).and_then(|i| i.as_media()).unwrap();
+    assert_eq!(m.interpret.raw, None);
+    assert_eq!(m.interpret.par, Some((1, 1)));
+    assert_eq!(m.info.video.as_ref().unwrap().codec, "DNG sequence");
+    let again = decode(&encode(p, true)).unwrap();
+    assert_eq!(again.schema_version, SCHEMA_VERSION);
+    const { assert!(SCHEMA_VERSION >= 18) };
+    assert_eq!(&again.project, p);
+    // no settings: nothing new is written
+    assert!(!String::from_utf8(encode(p, false)).unwrap().contains("\"raw\""));
+}
+
+/// Raw settings round-trip through the current schema.
+#[test]
+fn raw_settings_roundtrip() {
+    use filmcraft_media::raw::{DemosaicQuality, RawSettings, WhiteBalance};
+    let mut p = decode(&fixture("v15-dng.fcproj")).unwrap().project;
+    let s = RawSettings {
+        white_balance: WhiteBalance::Custom { temperature: 3200.0, tint: 12.5 },
+        exposure: -0.75,
+        demosaic: DemosaicQuality::Fast,
+        ..Default::default()
+    };
+    p.item_mut(filmcraft_project::ItemId(1)).and_then(|i| i.as_media_mut()).unwrap().interpret.raw = Some(s);
+    let l = decode(&encode(&p, false)).unwrap();
+    assert_eq!(l.project.item(filmcraft_project::ItemId(1)).and_then(|i| i.as_media()).unwrap().interpret.raw, Some(s));
 }
 
 /// #2809: `next_id` is read from the file, and nothing raised it past the ids already in it. A file

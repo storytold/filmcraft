@@ -10,10 +10,20 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+craft-exr = { workspace = true, features = ["zlib-inflate"] }
+craft-hdr = { workspace = true }
+craft-psd = { workspace = true }
+craft-tiff-ycbcr = { workspace = true }
+craft-tga = { workspace = true }
+craft-sniff = { workspace = true }
 filmcraft-time = { workspace = true }
 filmcraft-color = { workspace = true }
 filmcraft-frame = { workspace = true }
-filmcraft-dng = { workspace = true }
+craft-audio = { workspace = true, features = ["pcm-encode"] }
+craft-media = { workspace = true }
+craft-media-source = { workspace = true }
+filmcraft-dng = { workspace = true, features = ["serde"] }
+craft-dpx = { workspace = true }
 rayon = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
@@ -21,6 +31,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 
 [dev-dependencies]
 filmcraft-testkit = { workspace = true }
-filmcraft-dng = { workspace = true, features = ["writer"] }
+filmcraft-dng = { workspace = true, features = ["writer", "serde"] }
+serde_json = { workspace = true }
 # APNG fixtures for the animated-image tests (the image crate does not encode APNG)
 png = "0.18"
