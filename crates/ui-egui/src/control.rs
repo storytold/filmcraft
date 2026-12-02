@@ -169,6 +169,11 @@ fn drag(ctx: &egui::Context, p: &Value) -> Result<(), String> {
             Move::from_params(&at(pos, &[]))
         })
         .collect::<Result<Vec<_>, _>>()?;
+    // `hold: true` leaves the press down at `to`, mid-drag (a drop target's preview); `ui.release` ends it.
+    let hold = match p.get("hold") {
+        None => false,
+        Some(v) => v.as_bool().ok_or("`hold` must be a boolean")?,
+    };
     let release = Release::from_params(&json!({"button": "left", "x": b.x, "y": b.y}))?;
     // A move with no modifiers is how injected input lets held modifiers go while it keeps any
     // key another request holds; a drag without modifiers needs none.
@@ -178,8 +183,7 @@ fn drag(ctx: &egui::Context, p: &Value) -> Result<(), String> {
     for step in &moves {
         step.inject(&host, ViewportId::ROOT, &no_document)?;
     }
-    // `hold` leaves the button and the modifiers down at `to` until `ui.release`, as a held press of `ui.click` does.
-    if p.get("hold").and_then(Value::as_bool).unwrap_or(false) {
+    if hold {
         return Ok(());
     }
     release.inject(&host, ViewportId::ROOT, &no_document)?;

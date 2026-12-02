@@ -2,6 +2,7 @@
   "all": {
     "size.dialog.button": 24,
     "size.pane.gap": 4,
+    "size.popover_max": 340,
     "size.popup_min": 64
   },
   "compact": {

@@ -37,11 +37,13 @@ impl ColorPanelSource {
         }
     }
 
-    /// The picker layout for this source: Choose Color shows only when a panel can open.
+    /// The picker layout for this source: Choose Color shows only when a panel can open. Where the platform has no
+    /// system panel, the editor shows inline, as production's did off macOS.
     pub fn layout(&self) -> ColorPickerLayout {
         match self {
-            ColorPanelSource::Off => ColorPickerLayout::Compact,
-            ColorPanelSource::System | ColorPanelSource::Scripted(_) => ColorPickerLayout::SystemPanel,
+            ColorPanelSource::System if craft::window::color_panel::available() => ColorPickerLayout::SystemPanel,
+            ColorPanelSource::System | ColorPanelSource::Off => ColorPickerLayout::Compact,
+            ColorPanelSource::Scripted(_) => ColorPickerLayout::SystemPanel,
         }
     }
 }
