@@ -376,8 +376,8 @@ impl FilmcraftApp {
             ui.ctx().request_repaint();
             return;
         }
-        // PLAN: assumed i18n::I18N.code(i18n::lang()) -> &str (shell-w16)
-        frame.set_ui_language(Some(i18n::I18N.code(i18n::lang())));
+        let tag = i18n::bcp47(i18n::lang());
+        frame.set_ui_language(Some(tag.as_str()));
         let ctx = ui.ctx().clone();
         if ctx.current_pass_index() == 0 {
             // Setup and fresh-input handling happen where `RawInput::events` are available. Pass 1+

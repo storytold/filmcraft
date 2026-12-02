@@ -641,6 +641,173 @@ fn japanese_needs_an_installed_font() {
     switch(&mut app, &ctx, "app.language.english");
 }
 
+/// Every letter of each Latin and Cyrillic language FilmCraft offers, with its quotation marks,
+/// even ones no catalog row uses yet. CJK languages need an installed face
+/// (`japanese_needs_an_installed_font`, `chinese_switches_and_persists_or_is_refused_without_a_font`).
+const ALPHABETS: [(&str, &str); 12] = [
+    ("bs", "ČĆĐŠŽčćđšž„“”"),
+    ("cs", "ÁČĎÉĚÍŇÓŘŠŤÚŮÝŽáčďéěíňóřšťúůýž„“‚‘’"),
+    ("de", "ÄÖÜäöüß„“‚‘"),
+    ("fr", "ÀÂÆÇÉÈÊËÎÏÔŒÙÛÜŸàâæçéèêëîïôœùûüÿ«»’"),
+    ("id", ""),
+    ("it", "ÀÈÉÌÍÎÒÓÙÚàèéìíîòóùú"),
+    ("pl", "ĄĆĘŁŃÓŚŹŻąćęłńóśźż„”"),
+    ("pt-br", "ÁÂÃÀÇÉÊÍÓÔÕÚÜáâãàçéêíóôõúü"),
+    ("ru", "АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯабвгдеёжзийклмнопрстуфхцчшщъыьэюя«»"),
+    ("sv", "ÅÄÖÉÜåäöéü"),
+    ("tr", "ABCÇDEFGĞHIİJKLMNOÖPRSŞTUÜVYZabcçdefgğhıijklmnoöprsştuüvyz"),
+    ("uk", "АБВГҐДЕЄЖЗИІЇЙКЛМНОПРСТУФХЦЧШЩЬЮЯабвгґдеєжзиіїйклмнопрстуфхцчшщьюя"),
+];
+
+/// The non-ASCII characters among `text` that no face of `ctx` draws in some font family: the
+/// glyph shares the replacement box of the noncharacter U+10FFFF. (`has_glyph` compares faces, so
+/// it misses a face that serves both a letter and the replacement box.)
+fn undrawn(ctx: &egui::Context, text: impl Iterator<Item = char>) -> Vec<(String, char)> {
+    let chars: std::collections::BTreeSet<char> = text.filter(|ch| !ch.is_ascii()).collect();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
+    output.textures_delta.clear();
+    let mut missing = Vec::new();
+    ctx.fonts_mut(|fonts| {
+        let families: Vec<egui::FontFamily> = fonts.definitions().families.keys().cloned().collect();
+        for family in families {
+            let font = egui::FontId::new(13.0, family.clone());
+            let text: String = chars.iter().copied().chain(['\u{10ffff}']).collect();
+            let galley = fonts.layout_no_wrap(text, font, egui::Color32::WHITE);
+            let glyphs = &galley.rows[0].glyphs;
+            assert_eq!(glyphs.len(), chars.len() + 1, "{family:?}");
+            let replacement = glyphs[chars.len()].uv_rect;
+            missing.extend(glyphs[..chars.len()].iter().filter(|g| g.uv_rect == replacement).map(|g| (format!("{family:?}"), g.chr)));
+        }
+    });
+    missing
+}
+
+/// Each Latin and Cyrillic catalog draws with FilmCraft's own faces alone, no craft or system face:
+/// its alphabet, its own name and every letter, quote, dash and ellipsis its rows use, in every
+/// font family the interface installs.
+#[test]
+fn every_latin_and_cyrillic_catalog_renders_with_the_bundled_fonts() {
+    let ctx = without_cjk();
+    for (code, alphabet) in ALPHABETS {
+        let name = LANGUAGES.iter().find(|(c, _)| *c == code).map(|(_, name)| *name);
+        assert!(name.is_some(), "{code} is offered");
+        let letters = raw_rows(catalog_text(code))
+            .flat_map(|(_, _, translation)| translation.chars())
+            .filter(|ch| ch.is_alphabetic() || "„“”‚‘’«»–—…".contains(*ch));
+        let text: Vec<char> = alphabet.chars().chain(name.unwrap_or_default().chars()).chain(letters).collect();
+        assert!(text.iter().any(|ch| !ch.is_ascii()), "{code}: the premise, letters beyond ASCII to draw");
+        let missing = undrawn(&ctx, text.into_iter());
+        assert!(missing.is_empty(), "{code}: {missing:?}");
+    }
+}
+
+/// The language tag the accessibility tree gets is BCP 47 as the protocol spells it: the region in
+/// capitals, every tag non-empty ASCII.
+#[test]
+fn accesskit_tags_use_protocol_spelling() {
+    let tag = |code: &str| bcp47(code_lang(code).unwrap_or_else(|| panic!("{code} is offered")));
+    assert_eq!(tag("en"), "en");
+    assert_eq!(tag("pt-br"), "pt-BR");
+    assert_eq!(tag("zh-cn"), "zh-CN");
+    for (code, _) in LANGUAGES {
+        let t = tag(code);
+        assert!(!t.is_empty() && t.is_ascii() && t.eq_ignore_ascii_case(code), "{code}: {t:?}");
+    }
+}
+
+/// The language shown is the thread's: another thread (another trial) still draws in English.
+#[test]
+fn the_current_language_is_per_thread() {
+    let _english = English::hold();
+    let es = code_lang("es").unwrap_or_else(|| panic!("es is offered"));
+    let Some((_, en, _)) = raw_rows(catalog_text("es")).find(|(ctx, en, es)| ctx.is_empty() && en != es && !en.contains('\\')) else {
+        panic!("the Spanish catalog translates a row");
+    };
+    let shown = I18N.t(es, en).to_owned();
+    assert_ne!(shown, en, "the premise: the row is translated");
+    set_lang(&egui::Context::default(), es);
+    assert_eq!((lang(), t(en)), (es, shown.as_str()));
+    let source = en.to_owned();
+    assert_eq!(std::thread::spawn(move || t(&source).to_owned()).join().ok().as_deref(), Some(en));
+}
+
+/// A search finds an item by its label in the language shown and by its English name, in every
+/// language, and does not find it by another item's label.
+#[test]
+fn searches_match_translated_labels_and_english_names() {
+    let _english = English::hold();
+    let ctx = egui::Context::default();
+    for (code, l) in std::iter::once(("en", Lang::EN)).chain(translated()) {
+        set_lang(&ctx, l);
+        let blur = to_lowercase(t("Gaussian Blur"));
+        let selection = to_lowercase(t("Selection Tool"));
+        assert!(matches_query("Gaussian Blur", &blur), "{code}: {blur}");
+        assert!(matches_query("Gaussian Blur", "gaussian"), "{code}");
+        assert!(matches_query("Selection Tool", &selection), "{code}: {selection}");
+        assert!(!matches_query("Gaussian Blur", &selection), "{code}: {selection}");
+    }
+}
+
+/// Turkish casing keeps the dotted and dotless i apart, and a search folds them either way.
+#[test]
+fn turkish_casing_and_search_folding() {
+    let _english = English::hold();
+    assert_eq!(to_uppercase("file"), "FILE");
+    set_lang(&egui::Context::default(), code_lang("tr").unwrap_or_else(|| panic!("tr is offered")));
+    assert_eq!(to_uppercase("i"), "İ");
+    assert_eq!(to_uppercase("ı"), "I");
+    assert_eq!(to_lowercase("İ"), "i");
+    assert_eq!(to_lowercase("I"), "ı");
+    assert_eq!(to_lowercase("I\u{0307}"), "i");
+    for (text, query) in [
+        ("Gaussian Blur", "gaussian"),
+        ("Gaussian Blur", "GAUSSIAN"),
+        ("Inceleme", "inceleme"),
+        ("İnceleme", "inceleme"),
+        ("inceleme", "İnceleme"),
+        ("Işık", "ışık"),
+        ("ışık", "IŞIK"),
+    ] {
+        assert!(matches_query(text, query), "{text} / {query}");
+    }
+}
+
+/// Edit ▸ Language and Settings ▸ Interface Language offer the same languages in the same order.
+#[test]
+fn language_menu_and_settings_choices_are_in_the_same_order() {
+    use filmcraft_engine::settings::{Kind, Row};
+    fn choices(rows: &[Row], out: &mut Vec<String>) {
+        for r in rows {
+            match r {
+                Row::Field(f) if f.key == "general.interfaceLanguage" => {
+                    if let Kind::Choice(opts) = f.kind {
+                        out.extend(opts.iter().filter(|(code, _)| *code != "system").map(|(code, _)| code.to_ascii_lowercase()));
+                    }
+                }
+                Row::Group(_, inner) => choices(inner, out),
+                _ => {}
+            }
+        }
+    }
+    let _english = English::hold();
+    let mut settings = Vec::new();
+    for c in filmcraft_engine::settings::categories() {
+        choices(c.rows, &mut settings);
+    }
+    let ctx = without_cjk();
+    let app = App::new(filmcraft_engine::Session::default(), &ctx);
+    let menu: Vec<String> = crate::menu_model::build(&app)
+        .items()
+        .into_iter()
+        .filter(|it| it.command.id == craft::menu::LANGUAGE_COMMAND)
+        .filter_map(|it| Some(it.command.params.get("lang")?.as_str()?.to_ascii_lowercase()))
+        // the Automatic row is Settings' "system", which the comparison leaves out on both sides
+        .filter(|code| code != "auto")
+        .collect();
+    assert!(settings.len() > 1, "{settings:?}");
+    assert_eq!(menu, settings);
+}
+
 // Check presentation values, never compatibility ids, saved keys or user-supplied text.
 // Ultra Key, Warp Stabilizer and Morph Cut are not retired: they stay the shipped labels until
 // RFC-0029 decides the trademark names.

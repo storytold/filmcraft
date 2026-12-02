@@ -198,6 +198,17 @@ pub fn code(lang: Lang) -> &'static str {
     LANGUAGES.iter().map(|(c, _)| *c).find(|c| *c == code).unwrap_or("en")
 }
 
+/// The BCP 47 tag of `lang` as the accessibility protocol spells it (`pt-BR`, `zh-CN`): the saved
+/// code with its region subtag in capitals.
+pub fn bcp47(lang: Lang) -> String {
+    code(lang)
+        .split('-')
+        .enumerate()
+        .map(|(i, part)| if i > 0 && part.len() == 2 { part.to_ascii_uppercase() } else { part.to_owned() })
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
 /// The language a saved preference names: a code of [`LANGUAGES`], or `"system"` for the first of
 /// the host's preferred locale tags `system` (most preferred first) the interface has, English if
 /// none; with no tags given, the system's own (`I18n::system_lang`). Anything else is English.

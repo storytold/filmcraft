@@ -35,6 +35,12 @@ impl Driver {
 }
 
 #[test]
+fn no_notice_in_the_default_graphics_mode() {
+    let mut d = Driver::new(None);
+    assert!(d.ids().is_empty(), "{:?}", d.ids());
+}
+
+#[test]
 fn the_reset_button_saves_the_default_mode_once_and_close_hides_the_notice() {
     let resets = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&resets);
