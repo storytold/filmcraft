@@ -8,7 +8,7 @@ writing them is `crates/format` (`filmcraft-format`); the engine's `file.*` comm
 ```json
 {
   "format": "filmcraft.project",
-  "schema_version": 17,
+  "schema_version": 19,
   "generator": "FilmCraft 0.12.0",
   "project": { "name": "…", "settings": { … }, "root": { … }, "items": { … }, "next_id": 48 },
   "view": { "open_sequences": [21, 50], "active_sequence": 50, "sequences": { "21": { "pps": 40.0, "scroll": 0.0, … } } }
@@ -24,10 +24,12 @@ writing them is `crates/format` (`filmcraft-format`); the engine's `file.*` comm
   order, the active one, each sequence's zoom, scroll and track heights, and each sequence's
   playhead (`filmcraft_project::ProjectView`). It is beside the project, not in it: it is not part of the
   edit, never an undo step, and changing it does not mark the project as changed. Opening a
-  project restores it when the Timeline preference "Restore open sequences when opening projects"
-  is on. It is outside the schema version: older builds ignore it, ids that are not sequences and
-  numbers out of range are dropped or clamped (a playhead also snaps to a frame of its sequence), and a `view` that cannot be read is ignored (the
-  project opens on its first sequence, as it does without one or with no open sequence in it).
+  project restores its sequence view when the Timeline preference "Restore open sequences when opening projects"
+  is on. Lined Script independently restores its open tabs in order and its active tab. In
+  `script_tabs`, a null tab ID represents Help. Help edits live only in memory. Older builds
+  ignore unfamiliar view fields. On load, FilmCraft drops missing or mismatched tab IDs, clamps
+  view values to their supported ranges, and snaps each playhead to a frame of its sequence.
+  A project with an unreadable or missing view opens on its first sequence and the Help script.
 - A coordinate of an effect's point parameter may be `null`. Point parameters use NaN for "auto"
   (the frame centre, or the source centre for `anchor`), and JSON writes NaN as `null`; it reads back
   as "auto". Placing a clip resolves these points at once. An interchange import resolves them
@@ -57,6 +59,8 @@ writing them is `crates/format` (`filmcraft-format`); the engine's `file.*` comm
 | 15 | Project notes | Project notes default empty; no-op step |
 | 16 | Marker and custom colors | Marker authors, custom marker/clip colors and named project palettes; existing presets remain unchanged and new fields default empty; no-op step |
 | 17 | Marker URLs | Marker URLs default empty; older builds refuse v17 instead of silently discarding saved URLs; no-op step |
+| 18 | Camera raw Source Settings | Media items store white balance, exposure, highlights, demosaic quality and output colour space in `Interpretation::raw`. Absent settings use the values from the footage. Builds from before the craft-libs pin move also wrote Script items as v18; those files upgrade normally; no-op step |
+| 19 | Script items | Preserves screenplay rows, linked takes, marks, and independent thumbnail positions. Existing projects need no data rewrite; no-op step |
 
 ### Migrations
 
@@ -88,6 +92,60 @@ A file with a `schema_version` newer than the build supports is **refused**, not
 > v11. Update FilmCraft to open it.
 
 Reading it partially and saving it back would silently drop whatever the newer version added.
+
+## Developer project-folder converter
+
+Use the native `project_folder` example to split a saved project into a new directory or
+rebuild a standard project file from that directory. Both destination parents must exist.
+
+```sh
+cargo run -p filmcraft-format --example project_folder -- pack edit.fcproj edit-folder
+cargo run -p filmcraft-format --example project_folder -- unpack edit-folder restored.fcproj
+```
+
+Each bin and project item (including each sequence) has its own JSON record. The
+`project.fcmod` manifest maps stable project IDs to filenames. Each filename is the
+lowercase SHA-256 digest of its contents. A separate record retains the project envelope,
+view, and item inventory. Bin order, unfiled items and extension fields survive conversion.
+The converter also carries camera RAW settings at `interpret.raw` through pack and unpack.
+Preserving those settings on a subsequent editor Save is tracked in #1078.
+Packing an older supported standard project applies the ordinary in-memory schema migrations.
+
+The converter rebases relative original-media and proxy paths against each destination
+document so offline media can still be relinked. It reads only project data. Media files
+stay where they are. When a Windows network share and the destination are on different
+volumes, the converter can retain an absolute UNC path. FilmCraft still applies its network
+access rules when it opens media. Moving a completed folder later can change what its relative paths
+resolve to, just as moving a standard project can.
+
+Packing reserves a fresh directory, reads the records back, reconstructs the project with
+FilmCraft's standard reader, and publishes the manifest last. An interruption can leave
+records in the new directory. A folder without a manifest is incomplete. Retry packing
+the original project into a fresh destination. Unpacking checks every referenced digest
+and record ID before publishing a new standard file. Both commands refuse occupied
+destinations and keep their inputs intact.
+
+Both supported folder layouts accept at most 100,000 bin and item records, a 16 MiB manifest,
+and 256 MiB of combined record data. A standard input or export must also fit FilmCraft's
+ordinary project size limit.
+
+### Incremental saves
+
+`project_folder checkout FOLDER NEW_FILE.fcproj` exports the current snapshot and prints
+its revision digest. Edit the exported file, then run
+`project_folder save FOLDER BASE_REVISION EDITED.fcproj` with that digest. A successful
+save prints the next digest. An unchanged save returns the same digest. A stale or busy
+writer gets an error and retains its edited file. A stale writer can check out a fresh
+snapshot before reapplying its edits.
+
+On a local filesystem the writer holds an OS lock across the revision check and commit.
+The lock file stays in the folder so later writers lock the same file.
+Changed records and the previous manifest are written first. Replacing the current manifest
+commits the entire edit, including moves between bins. Changed bin and item records acquire
+an internal UTC edit time and revision number. Imported edit times start unknown.
+The first changed save upgrades the folder to layout version 2, which retains its previous
+manifests by digest. Each save still reads and validates the complete project. Shared
+filesystem locking requires separate qualification.
 
 ## Saving is atomic
 
@@ -318,10 +376,10 @@ have no identity, so relinking them skips the fingerprint check.
 | `media.findMissing` | `{missing: [{item, name, fileName, path, status: missing\|offline\|proxyMissing, duration, startTimecode}]}` |
 | `media.status {item?}` | per item: `online`, `missing`, `offline`, `unreadable` or `generated`, plus identity and proxy |
 | `media.linkMedia` | File ▸ Link Media… (rescans; the UI opens the dialog) |
-| `media.relink {item, path, force?, relinkOthers?=true, alignTimecode?, match?}` | check, link, then the others |
+| `media.relink {item, path, force?, confirmScriptSameFootage?, relinkOthers?=true, alignTimecode?, match?}` | check, link, then the others |
 | `media.autoRelink {from, to}` / `{folder}` | batch relink: a folder-prefix remap, or a search of a folder tree |
 | `media.search {folder, item?, exactName?=true}` | ranked candidates with `ok`, `identityMatch`, `problems` |
-| `media.replaceFootage {item, path}` | relink without checks (Replace Footage) |
+| `media.replaceFootage {item, path}` | force relink (Replace Footage); still checks Script marks |
 | `media.offlineAll` | close the dialog and leave the rest offline |
 
 `match` selects which properties must agree. Each defaults as shown:
@@ -333,7 +391,8 @@ have no identity, so relinking them skips the fingerprint check.
 - `mediaStart` (false): the start timecode;
 - `metadata` (true): frame size, frame rate and audio channels.
 
-`force: true` links regardless. **Relink others automatically** works out the folder remap from the
+`force: true` bypasses the media matching checks, but not the Script mark review described below.
+**Relink others automatically** works out the folder remap from the
 file just linked, by dropping the common trailing path components (`/Volumes/A/shoot/a.mov` →
 `/Users/me/shoot/a.mov` gives `/Volumes/A` → `/Users/me`). It applies the remap to the other missing
 files and checks each one. It also looks in the new file's folder. Windows and macOS separators both
@@ -344,11 +403,19 @@ linked, because the list's source times are timecodes; relink it with Align Time
 same frames as importing the EDL next to its media. One relink, together with the files it pulls
 along, is one undo step.
 
+Script takes refer to the same Project media items as sequence clips. Relinking an offline item to
+its original file preserves Script marks and candles. If a relink candidate cannot be verified as
+the same file and a linked Script take has marks, the command stops before changing any media.
+The Link Media dialog asks for an explicit same-footage confirmation; command clients may pass
+`confirmScriptSameFootage: true` after review. This preserves the marks; to use different footage,
+replace the take in the Lined Script window instead.
+
 Link Media dialog automation ids: `linkMedia.row.<n>`,
 `linkMedia.match.<fileName|extension|clipId|duration|mediaStart|metadata>`, `linkMedia.alignTimecode`,
 `linkMedia.relinkOthers`, `linkMedia.folder`, `linkMedia.browse`, `linkMedia.exactName`,
 `linkMedia.search`, `linkMedia.candidate.<n>`, `linkMedia.preview`, `linkMedia.link`,
-`linkMedia.locate`, `linkMedia.offline`, `linkMedia.offlineAll`, `linkMedia.cancel`.
+`linkMedia.locate`, `linkMedia.offline`, `linkMedia.offlineAll`, `linkMedia.cancel`,
+`linkMedia.scriptMarks.cancel`, `linkMedia.scriptMarks.confirm`.
 Make Offline: `makeOffline.keep|delete|ok|cancel`. In the Project panel, offline items get a
 broken-link badge (`project.item.<id>.offline` in Icon and List view), and items with a proxy get
 a **P** badge (`project.item.<id>.proxy`). Hovering an Unreadable badge shows why the file cannot

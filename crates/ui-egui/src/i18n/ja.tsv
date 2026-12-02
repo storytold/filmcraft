@@ -171,7 +171,6 @@
 	Go to Previous Caption Segment	前のキャプションセグメントへ移動
 	Go to Previous Marker	前のマーカーへ移動
 	Go to Split	スプリットへ移動
-	Graphics and Titles	グラフィックスとタイトル
 	Graphics…	グラフィックス…
 	Green	グリーン
 	Group	グループ
@@ -618,6 +617,11 @@
 	(gap)	(ギャップ)
 	Out: {name}	アウト: {name}
 	In: {name}	イン: {name}
+	Previous: {name}	前: {name}
+	Next: {name}	次: {name}
+	Slip: {offset} frame	スリップ: {offset} フレーム
+	Slip: {offset} frames	スリップ: {offset} フレーム
+	at the media limit	メディアの端
 	Play Around Edit (Space loops, Shift+K once)	編集点の前後を再生 (Space でループ、Shift+K で 1 回)
 	Trim Backward Many	後方へ複数フレームトリム
 	Trim Backward	後方へトリム
@@ -3590,6 +3594,22 @@
 	Notes for this project: to-dos, instructions, frame numbers… Saved with the project.	このプロジェクトのメモ: やること、指示、フレーム番号など… プロジェクトと一緒に保存されます。
 	GPU acceleration is unavailable; preview renders on the CPU	GPU アクセラレーションを利用できません。プレビューは CPU でレンダリングされます
 
+# Clip ▸ Source Settings… for camera raw footage (#1065)
+	White Balance	ホワイトバランス
+	White balance:	ホワイトバランス:
+	As Shot	撮影時の設定
+	Temperature:	色温度:
+	Tint:	色かぶり補正:
+	As shot: {temperature} K, tint {tint}	撮影時の設定: {temperature} K、色かぶり補正 {tint}
+	Exposure:	露光量:
+	 stops	 段
+	Highlights: clipped (highlight recovery is not available yet)	ハイライト: クリップ (ハイライトの復元はまだ使用できません)
+	Decode Quality	デコード品質
+	Demosaic:	デモザイク:
+	High (gradient-corrected)	高 (勾配補正)
+	Fast (bilinear)	高速 (バイリニア)
+	Output color space: scene-linear Rec. 709	出力カラースペース: シーンリニア Rec. 709
+	Reset to As Shot	撮影時の設定に戻す
 	Appearance Settings…	外観設定…
 
 	Add to favorites	お気に入りに追加
@@ -3644,6 +3664,7 @@
 	Open a sequence to search its graphics	シーケンスを開くとグラフィックスを検索できます
 	No text graphics in this sequence. Add text with the Type tool.	このシーケンスにはテキストのグラフィックスがありません。文字ツールでテキストを追加してください。
 	No matching text.	一致するテキストはありません。
+	Set Playhead	再生ヘッドを設定
 # Markers: the Edit Marker dialog (#2416).
 	Edit Marker…	マーカーを編集…
 	In:	イン:
