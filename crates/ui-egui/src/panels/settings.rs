@@ -55,6 +55,10 @@ pub struct SettingsDraft {
     /// script, not the person. OK then saves everything else and puts those values back.
     #[serde(default)]
     pub agents_by_control: bool,
+    /// The last OK's save failed: the session already holds those values, so the next OK writes the
+    /// preferences again even when the draft no longer differs from them.
+    #[serde(default)]
+    pub save_pending: bool,
 }
 
 /// Open the dialog on a category page.
@@ -865,6 +869,26 @@ fn agents_page(app: &mut FilmcraftApp, ui: &mut Ui, _: &mut SettingsDraft) {
 /// The settings section of the agent settings (Settings ▸ AI Integrations).
 const AGENTS: &str = "integrations";
 
+/// OK: the draft's changes saved, the agent settings first ([`apply_agent_settings`]). A save that
+/// fails after the session took the values (`Session::set_prefs` sets them, then writes the file) is
+/// tried again by the next OK, which would otherwise find no difference and close.
+fn save(app: &mut FilmcraftApp, d: &mut SettingsDraft) -> Result<(), String> {
+    let mut changes = Map::new();
+    diff("", &app.session.prefs.to_value(), &d.values, &mut changes);
+    person_only_agent_settings(app, d, &mut changes)?;
+    let saved = apply_agent_settings(app, &d.values, &mut changes).and_then(|()| {
+        if !changes.is_empty() {
+            app.session.execute("prefs.set", json!({ "values": changes })).map(drop).map_err(|e| e.to_string())
+        } else if d.save_pending {
+            app.session.set_prefs(app.session.prefs.clone()).map_err(|e| format!("saving preferences: {e}"))
+        } else {
+            Ok(())
+        }
+    });
+    d.save_pending = saved.is_err();
+    saved
+}
+
 /// OK, before the agent settings are saved: Settings › AI Integrations names the folders agents may
 /// use, so only the person changes it. Values control input changed, or an OK control input clicked,
 /// are not saved: they go back to the saved ones, and the dialog stays open and says why.
@@ -1026,17 +1050,12 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) -> bool {
         d.agents_by_control = true;
     }
     if apply {
-        let mut changes = Map::new();
-        diff("", &app.session.prefs.to_value(), &d.values, &mut changes);
-        let agents = person_only_agent_settings(app, &mut d, &mut changes).and_then(|()| apply_agent_settings(app, &d.values, &mut changes));
-        match agents.map_err(|e| e.to_string()).and_then(|()| {
-            if changes.is_empty() { Ok(Value::Null) } else { app.session.execute("prefs.set", json!({ "values": changes })).map_err(|e| e.to_string()) }
-        }) {
-            Ok(_) => {
+        match save(app, &mut d) {
+            Ok(()) => {
                 close = true;
                 app.apply_prefs(ctx);
             }
-            Err(e) => d.message = e.to_string(),
+            Err(e) => d.message = e,
         }
     }
     // (the modal's own close also fires on Escape: not while a drag is being cancelled)
@@ -1087,6 +1106,26 @@ mod tests {
         person_only_agent_settings(&app, &mut d, &mut changes).unwrap();
         apply_agent_settings(&mut app, &d.values, &mut changes).unwrap();
         assert_eq!(app.session.prefs.integrations.read_root, "/mine");
+    }
+
+    /// A save that failed after the session took the values is tried again by the next OK, instead
+    /// of the dialog closing with the change missing from the preferences file.
+    #[test]
+    fn ok_after_a_failed_save_writes_the_preferences() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("preferences.json");
+        // The file's place is taken by a folder: the first save fails.
+        std::fs::create_dir(&file).unwrap();
+        let mut session = filmcraft_engine::Session::default();
+        session.prefs_path = Some(file.clone());
+        let mut app = FilmcraftApp::new(session);
+        open(&mut app, "autoSave").unwrap();
+        let mut d = app.ui.settings.take().unwrap();
+        put(&mut d.values, "autoSave.maxVersions", json!(7));
+        assert!(save(&mut app, &mut d).is_err());
+        std::fs::remove_dir(&file).unwrap();
+        save(&mut app, &mut d).unwrap();
+        assert_eq!(filmcraft_engine::autosave::Preferences::load(&file).auto_save.max_versions, 7);
     }
 
     #[test]
