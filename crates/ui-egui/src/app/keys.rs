@@ -27,6 +27,7 @@ impl FilmcraftApp {
         for fired in std::mem::take(&mut self.fired) {
             self.run_fired(ctx, fired);
         }
+        crate::panels::multicam::after_input(self, ctx);
     }
 
     /// Runs one fired command through the route chain, after the rules of its source.
