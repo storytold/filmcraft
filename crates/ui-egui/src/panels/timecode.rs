@@ -21,7 +21,7 @@ use crate::theme::Tokens;
 pub fn row_text(app: &FilmcraftApp, row: &TimecodeRow) -> (String, String) {
     let s = &app.session;
     let source = match row.source {
-        TcSource::Active if matches!(app.ui.focused, PanelKind::Source) && s.state.source_item.is_some() => TcSource::Source,
+        TcSource::Active if matches!(app.ui.focused, PanelKind::Source) => TcSource::Source,
         TcSource::Active => TcSource::Program,
         x => x,
     };
