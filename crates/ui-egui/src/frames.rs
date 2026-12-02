@@ -317,6 +317,7 @@ impl Analyses {
     }
 
     /// Every analysis still to run, in the order they run: hidden clips last.
+    #[cfg(any(test, not(target_arch = "wasm32")))]
     fn order(&self) -> Vec<u64> {
         let mut keys = self.foreground();
         if self.background {
@@ -341,6 +342,7 @@ impl Analyses {
     }
 
     /// The next analysis to run, and whether it is a background one. None runs during playback.
+    #[cfg(not(target_arch = "wasm32"))]
     fn next(&mut self) -> Option<(filmcraft_render::vfx::StabilizerClip, bool)> {
         self.refresh();
         if self.view.as_ref().is_some_and(|v| v.playing) {
@@ -1756,7 +1758,8 @@ fn announce_settled(sh: &Shared, keys: Vec<FrameKey>) {
 
 /// The analysis thread: runs the Warp Stabilizer analyses, one at a time, in the order
 /// [`Analyses::next`] gives. The analysis itself runs on its own pool (`filmcraft_render`); this
-/// thread only waits, so no frame worker is held up meanwhile.
+/// thread only waits, so no frame worker is held up meanwhile. Not on wasm32: no thread runs it.
+#[cfg(not(target_arch = "wasm32"))]
 fn analysis_worker(sh: Arc<Shared>, pool: Arc<MediaPool>, services: Arc<dyn Services>, repaint: Arc<Mutex<Option<Box<dyn Fn() + Send + Sync>>>>) {
     loop {
         let (clip, background, cancel, project) = {
