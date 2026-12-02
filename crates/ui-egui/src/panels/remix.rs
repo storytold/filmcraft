@@ -38,18 +38,18 @@ pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context) -> Result<Value, String
     let variations = v["variations"].as_f64().unwrap_or(50.0);
     let note = tlf!("Current duration {seconds} s", seconds = format!("{:.2}", v["seconds"].as_f64().unwrap_or(0.0)));
     let form = HostedParamDialog::new(ctx, "remixProperties", DialogFields::new(), move |fields| {
-        let range = |key, label, default| {
-            Param::new(key, label, ParamKind::range(0.0, 100.0, default, SliderScale::Linear))
-                .step(1.0)
-                .marks_labelled([(0.0, tl!("Fewer")), (100.0, tl!("More"))])
-        };
+        let range = |key, label, default| Param::new(key, label, ParamKind::range(0.0, 100.0, default, SliderScale::Linear)).step(1.0).short_slider();
+        // Production wrote the direction after the value, on the slider's line.
+        let direction = |key: &str| Param::read_only_text(format!("{key}.direction"), "", tl!("Fewer · More")).beside();
         ParamDialog::new(
             "remixProperties",
             tl!("Remix Properties"),
             vec![
                 Param::number("duration", tl!("Target Duration"), duration, 0.1, 2).bounds(Some(1.0), Some(36_000.0)).unit(UnitKind::Seconds),
                 range("segments", tl!("Segments"), segments),
+                direction("segments"),
                 range("variations", tl!("Variations"), variations),
+                direction("variations"),
                 // Production's note stands on its own line under the rows, above the buttons.
                 Param::read_only_text("currentDuration", "", note.clone()).full_width(),
             ],

@@ -1,13 +1,17 @@
 use super::{DEFAULT_PRESET, FilmcraftApp, NonBlank, builtin_presets, is_export_busy, json, preset_key};
-use craft::behavior::{DisplayOrder, ItemSource, Selection, SelectionChange};
+use craft::behavior::overlay::{Align, Side};
+use craft::behavior::{DisplayOrder, IconId, ItemSource, Selection, SelectionChange};
 use craft::host::PickRequest;
+use craft::theme::variant::Tone;
 use craft::ui::buttons::{Button, Link};
-use craft::ui::contract::{Bind, CollectionEvent, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _};
-use craft::ui::display::{Shade, Text};
+use craft::ui::contract::overlay::{Anchor, Place};
+use craft::ui::contract::{Bind, CollectionEvent, LeastWidth, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _};
+use craft::ui::display::{Icon, Shade, Text};
 use craft::ui::layout::RowAlign;
 use craft::ui::layout_components::Row;
 use craft::ui::list::{List, ListRow};
 use craft::ui::popover::Popover;
+use craft::ui::primitives::IconSpec;
 use craft::ui::primitives::Wrap;
 use craft::ui::style::TypeRole;
 use craft::ui::text::TextField;
@@ -108,7 +112,15 @@ pub fn quick_export(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui::Re
     let mut close = false;
     let mut typed = None;
     let mut chosen = None;
-    let _ = Popover::new(tl!("Quick Export"), Bind::bound(&mut app.ui.export.quick_open)).automation_key("quickExport").opened_by(opener).show(ui, |ui, _| {
+    // Production's popover is one fixed width (`size.popover_max`): a long folder elides inside it.
+    let popover = Popover::new(tl!("Quick Export"), Bind::bound(&mut app.ui.export.quick_open))
+        .automation_key("quickExport")
+        .opened_by(opener)
+        // Production hangs it under the header's export button with its right edge at the button's.
+        .overlay(|overlay| overlay.place(Place::anchored(Anchor::Response, Side::Below, Align::End)))
+        .least_width(LeastWidth::Popover)
+        .max_width(LeastWidth::Popover);
+    let _ = popover.show(ui, |ui, _| {
         Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
             Text::new(tl!("Quick Export")).role(TypeRole::Title).show(ui);
             close = Button::new(tl!("Close")).automation_key("quickExport.close").show(ui).clicked();
@@ -116,7 +128,11 @@ pub fn quick_export(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui::Re
         Text::new(tl!("File Name & Location")).shade(Shade::Muted).show(ui);
         let edit = TextField::with_codec(tl!("File Name"), Bind::given(name.clone()), NonBlank).enabled(!busy).automation_key("quickExport.path").show(ui);
         typed = edit.value().cloned();
-        browse = Link::new(folder.clone()).wrap(Wrap::ElidePath).enabled(!busy).automation_key("quickExport.location").show(ui).clicked();
+        // Production's folder glyph in the link's accent before the path.
+        Row::new().fill_width().show(ui, |ui, _| {
+            Icon::new(IconSpec::svg(IconId::new("folder"))).tone(Tone::Accent).show(ui);
+            browse = Link::new(folder.clone()).wrap(Wrap::ElidePath).enabled(!busy).automation_key("quickExport.location").show(ui).clicked();
+        });
         Text::new(tl!("Preset")).shade(Shade::Muted).show(ui);
         let rows = Rows(&presets);
         let out = List::new(tl!("Preset"))
@@ -126,7 +142,8 @@ pub fn quick_export(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui::Re
             .max_rows(QUICK_PRESET_ROWS)
             .show_items(ui, &rows, &mut |_, cx| {
                 let name = &presets[cx.at];
-                ListRow::new(crate::i18n::t(name).to_owned()).automation_key(format!("quickExport.preset.{name}"))
+                // Options of a picker: the chosen preset takes FilmCraft's chosen-option fill, production's accent row.
+                ListRow::new(crate::i18n::t(name).to_owned()).option().automation_key(format!("quickExport.preset.{name}"))
             });
         for event in out.events {
             match event {

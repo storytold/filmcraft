@@ -3,9 +3,10 @@
 use std::{borrow::Cow, sync::Arc};
 
 use craft::behavior::{DisplayOrder, ItemSource, Selection};
-use craft::ui::contract::{Bind, CollectionEvent, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _};
+use craft::ui::contract::{Bind, CollectionEvent, FieldLayout, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing};
 use craft::ui::dialog::{Dialog, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 use craft::ui::display::{Shade, Text};
+use craft::ui::form::Field;
 use craft::ui::list::{List, ListRow, RowEvent, ThumbSize, TrailingFace, TrailingPart};
 use craft::ui::primitives::WellFill;
 use craft::ui::sections::{DialogRole, FooterButton};
@@ -130,7 +131,10 @@ impl StackDialog for PaletteManagerDialog {
         let mut remove = None;
         let shown = Dialog::new(title).automation_key("palette").buttons(buttons).refusal(move || reason.clone()).show(ui, |ui, _| {
             if self.editing {
-                TextField::new(tl!("Name"), Bind::bound(&mut self.name)).automation_key("palette.name").show(ui);
+                // The name's caption stands over its field, as production's.
+                Field::new(tl!("Name")).layout(FieldLayout::Above).show(ui, |ui, _| {
+                    TextField::new(tl!("Name"), Bind::bound(&mut self.name)).automation_key("palette.name").sizing(Sizing::FillWidth).show(ui);
+                });
                 let picker = color_picker::show(ui, "paletteColor", &mut self.color, None, self.layout);
                 if !picker.events.is_empty() {
                     self.edited = true;

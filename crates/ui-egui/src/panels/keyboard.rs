@@ -218,7 +218,7 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
             Ok(json!({"videoTrackHeight": tv.video_track_h, "audioTrackHeight": tv.audio_track_h}))
         }
         "timeline.nextScreen" | "timeline.prevScreen" => screen_page(app, id == "timeline.nextScreen"),
-        "mixer.showHideTracks" => Ok(crate::panels::mixer::show_hide::open(app, ctx)),
+        "mixer.showHideTracks" => Ok(crate::panels::mixer::show_hide::open(app)),
         "mixer.meterInputOnly" => crate::panels::mixer::set_meter_input_only(app, params),
         "graphics.beginTextEditing" => begin_text_editing(app),
         "help.filmcraftHelp" => {

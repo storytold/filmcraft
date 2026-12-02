@@ -108,33 +108,61 @@ fn sync_params(kind: &str, name: &str, names: &[String], selected: usize) -> Vec
         tlf!("{n} clip(s): {names}", n = names.len(), names = names.join(", "))
     };
     rows.push(Param::read_only_text("clips", "", note).full_width());
-    rows.push(Param::new("method", tl!("Synchronize Point"), ParamKind::radio(options(&methods()), Some("audio".into()))));
-    rows.push(Param::new("ignoreHours", tl!("Ignore Hours"), ParamKind::bool(false)).enabled_when("method", "timecode"));
-    rows.push(Param::new("marker", tl!("Clip Marker"), ParamKind::text("")).enabled_when("method", "marker"));
+    // Production's framed group: the title in the frame, the options at its edge, the offset inside it.
+    rows.push(Param::framed(tl!("Synchronize Point")));
+    rows.push(Param::new("method", tl!("Synchronize Point"), ParamKind::radio(options(&methods()), Some("audio".into()))).stacked_options());
+    // Production's Ignore Hours and marker field stand right after their options' labels.
+    rows.push(
+        Param::new("ignoreHours", tl!("Ignore Hours"), ParamKind::bool(false)).enabled_when("method", "timecode").under_option("timecode").beside_previous(),
+    );
+    rows.push(
+        Param::new("marker", tl!("Clip Marker"), ParamKind::text(""))
+            .enabled_when("method", "marker")
+            .hint(tl!("first marker"))
+            .under_option("marker")
+            .beside_previous(),
+    );
     rows.push(
         Param::new("offset", if kind == "merge" { tl!("Offset Audio by") } else { tl!("Offset") }, ParamKind::int(Some(-100_000), Some(100_000), 0))
-            .unit(UnitKind::Frames),
+            .unit(UnitKind::Frames)
+            .unit_label(tl!("frames")),
     );
     match kind {
-        "synchronize" => rows.push(Param::new("track", tl!("Reference track"), ParamKind::text(""))),
-        "merge" => rows.push(Param::new("removeVideoAudio", tl!("Remove Audio from AV Clip"), ParamKind::bool(false))),
+        "synchronize" => {
+            rows.push(Param::section_end("syncEnd"));
+            rows.push(Param::new("track", tl!("Reference track"), ParamKind::text("")).hint(tl!("lowest (V1…)")));
+        }
+        "merge" => {
+            rows.push(Param::section_end("syncEnd"));
+            rows.push(Param::new("removeVideoAudio", tl!("Remove Audio from AV Clip"), ParamKind::bool(false)));
+        }
         _ => {
-            rows.push(Param::new(
-                "audio",
-                tl!("Audio"),
-                ParamKind::radio(
-                    options(&[("camera1", tl!("Camera 1")), ("all", tl!("All Cameras")), ("switch", tl!("Switch Audio"))]),
-                    Some("camera1".into()),
-                ),
-            ));
-            rows.push(Param::new(
-                "cameraNames",
-                tl!("Camera Names"),
-                ParamKind::radio(
-                    options(&[("clip", tl!("Clip Names")), ("track", tl!("Enumerate Cameras")), ("metadata", tl!("Camera Angle Metadata"))]),
-                    Some("clip".into()),
-                ),
-            ));
+            // Production's second, untitled group holds the Audio and Camera Names choices.
+            rows.push(Param::framed(""));
+            rows.push(
+                Param::new(
+                    "audio",
+                    tl!("Audio"),
+                    ParamKind::radio(
+                        options(&[("camera1", tl!("Camera 1")), ("all", tl!("All Cameras")), ("switch", tl!("Switch Audio"))]),
+                        Some("camera1".into()),
+                    ),
+                )
+                // Production's options stand in one row, named by their caption.
+                .options_after_caption(),
+            );
+            rows.push(
+                Param::new(
+                    "cameraNames",
+                    tl!("Camera Names"),
+                    ParamKind::radio(
+                        options(&[("clip", tl!("Clip Names")), ("track", tl!("Enumerate Cameras")), ("metadata", tl!("Camera Angle Metadata"))]),
+                        Some("clip".into()),
+                    ),
+                )
+                .options_after_caption(),
+            );
+            rows.push(Param::section_end("namesEnd"));
             rows.push(Param::new("processedBin", tl!("Move source clips to Processed Clips bin"), ParamKind::bool(true)));
         }
     }

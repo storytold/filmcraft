@@ -1,10 +1,12 @@
 //! The information dialogs: properties, source settings and reports.
 
-use craft::theme::variant::Tone;
-use craft::ui::contract::{Bind, Show as _};
-use craft::ui::display::{Shade, Text};
-use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, HostedReport, Param, ParamDialog, ParamResult, ReportGroup, ReportNote};
-use craft::ui::runtime::commands::{ClipItem, ClipboardHandle};
+use craft::behavior::IconId;
+use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
+use craft::ui::display::{Icon, Shade, Text};
+use craft::ui::layout_components::Row;
+use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamResult};
+use craft::ui::primitives::IconSpec;
+use craft::ui::style::TypeRole;
 use serde_json::{Value, json};
 
 use super::command_forms::{self, Accepted, FormOwner};
@@ -92,50 +94,43 @@ pub(crate) fn open_source_settings(app: &mut FilmcraftApp, ctx: &egui::Context) 
     }
 }
 
-/// Open the report dialog.
+/// Open the report dialog: production's plain report, the app's name, a line per check with its mark, then each list
+/// written out as one wrapped line, closed by its one Close button.
 pub(crate) fn open_report(app: &mut FilmcraftApp, ctx: &egui::Context) {
-    let Some((title, key, _)): Option<(&'static str, &'static str, &'static str)> = super::menu_dialogs::meta("help.systemCompatibilityReport") else { return };
     let report = super::menu_commands::system_report(app);
-    let notes = report["checks"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|check| {
-            let tone = if check["ok"].as_bool().unwrap_or(false) { Tone::Good } else { Tone::Warn };
-            ReportNote::new(tone, string(&check["name"])).detail(string(&check["detail"]))
-        })
-        .collect();
-    let groups = [("decoders", tl!("Decoders")), ("containers", tl!("Containers")), ("exportFormats", tl!("Export formats"))]
-        .into_iter()
-        .map(|(key, label)| {
-            let notes = report[key]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|item| {
-                    let unavailable = item.get("available").and_then(Value::as_bool) == Some(false);
-                    let name = item
-                        .as_str()
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| format!("{}{}", string(&item["format"]), if unavailable { tl!(" (unavailable)") } else { "" }));
-                    ReportNote::new(if unavailable { Tone::Warn } else { Tone::Good }, name)
-                })
-                .collect();
-            ReportGroup::new(label, notes)
-        })
-        .collect();
-    let dialog = HostedReport::new(title, string(&report["app"]), vec![]).automation_key(key).notes(notes).groups(groups);
-    super::dialogs::host(ctx).with(|host| {
-        host.open(dialog);
-    });
-}
-
-/// Every pass: offer any copied report text to the clipboard.
-pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
-    let copied = super::dialogs::host(ctx).with(|host| host.get_mut::<HostedReport>().and_then(HostedReport::take_copied));
-    if let Some(text) = copied
-        && let Err(error) = ClipboardHandle::of(ctx).offer(&[ClipItem::Text(text.into())])
-    {
-        app.ui.status = error.to_string();
+    let name = string(&report["app"]);
+    let mut rows = vec![Param::custom("app", "", move |ui, _, _| Text::new(name.clone()).role(TypeRole::BodyStrong).show(ui)).full_width()];
+    for (index, check) in report["checks"].as_array().into_iter().flatten().enumerate() {
+        let ok = check["ok"].as_bool().unwrap_or(false);
+        let line = format!("{}: {}", string(&check["name"]), string(&check["detail"]));
+        rows.push(
+            Param::custom(format!("check.{index}"), "", move |ui, _, _| {
+                // The mark says the outcome in words too, so the glyph is not the only signal.
+                let (glyph, said) = if ok { ("check", tl!("Passed")) } else { ("warning", tl!("Warning")) };
+                Row::new()
+                    .show(ui, |ui, _| {
+                        Icon::new(IconSpec::svg(IconId::new(glyph))).label(said).show(ui);
+                        Text::new(line.clone()).show(ui);
+                    })
+                    .output
+            })
+            .full_width(),
+        );
     }
+    rows.push(Param::separator("lists"));
+    for (key, label) in [("decoders", tl!("Decoders")), ("containers", tl!("Containers")), ("exportFormats", tl!("Export formats"))] {
+        let items: Vec<String> = report[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|item| {
+                item.as_str().map(str::to_owned).unwrap_or_else(|| {
+                    let unavailable = item.get("available").and_then(Value::as_bool) == Some(false);
+                    format!("{}{}", string(&item["format"]), if unavailable { tl!(" (unavailable)") } else { "" })
+                })
+            })
+            .collect();
+        rows.push(Param::read_only_text(key, "", format!("{label}: {}", items.join(", "))).full_width());
+    }
+    open_read_only(app, ctx, "help.systemCompatibilityReport", rows);
 }

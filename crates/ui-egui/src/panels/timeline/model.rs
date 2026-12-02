@@ -357,6 +357,8 @@ impl ct::TimelineModel for SequenceModel<'_> {
                         }
                     }
                 }
+                // The clips the gesture carries paint last, over the clips they pass.
+                out.sort_by_key(|info| self.app.tl.preview.span(ClipId(info.id.0)).is_some());
             }
         } else if let Some(tr) = self.seq.caption_tracks.iter().find(|t| t.id == pid) {
             for c in &tr.captions {

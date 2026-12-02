@@ -483,7 +483,9 @@ fn ducking(ui: &mut egui::Ui, actions: &Actions, st: &EssentialSound, enabled: b
                 }
             }
         }
+        // Production's Untagged is bare text at rest, as the type glyphs beside it.
         let out = ToggleButton::new(tl!("Untagged"), Bind::given(st.ducking.against_untyped))
+            .variant(craft::theme::Variant::GHOST)
             .enabled(enabled)
             .automation_key("essentialSound.ducking.against.Untagged")
             .show(ui);
