@@ -341,17 +341,28 @@ pub(crate) fn catalog(app: &FilmcraftApp) -> Result<craft::ui::runtime::commands
     }
     // a panel's engine commands that take a file or a range, which no key can bind, so the shortcuts catalog leaves
     // them out; without a definition the panel would show the command's id
-    for &id in crate::panels::lumetri::PANEL_COMMANDS.iter().chain(crate::panels::text::PANEL_COMMANDS) {
+    let caption_tools = crate::panels::text::CAPTION_GLYPHS.iter().map(|(id, _)| id);
+    for &id in crate::panels::lumetri::PANEL_COMMANDS.iter().chain(crate::panels::text::PANEL_COMMANDS).chain(caption_tools) {
         if let Some(spec) = filmcraft_engine::find_command(id)
             && known.insert(id.to_string())
         {
             defs.push(CommandDef::new(CommandRef::new(id), spec.label, Scope::app()));
         }
     }
-    // the transcript strip shows its commands as production's glyphs
-    for &(id, icon) in crate::panels::text::TRANSCRIPT_GLYPHS {
+    // the transcript strip and the captions tool row show their commands as production's glyphs
+    for &(id, icon) in crate::panels::text::TRANSCRIPT_GLYPHS.iter().chain(crate::panels::text::CAPTION_GLYPHS) {
         if let Some(def) = defs.iter_mut().find(|def| def.command.id == id) {
             def.icon = Some(icon.into());
+        }
+    }
+    // A command shows its label in the interface language wherever the catalog supplies it (a panel's command button,
+    // the palette, the shortcuts list), as the menus do; the English label stays an alias, so a search in English
+    // still finds it. The source history's item names are the user's own and stay as they are.
+    for def in &mut defs {
+        let shown = crate::i18n::I18N.t(crate::i18n::lang(), &def.label).to_string();
+        if shown != def.label {
+            let english = std::mem::replace(&mut def.label, shown);
+            def.aliases.push(english);
         }
     }
     for id in &app.session.state.source_history {

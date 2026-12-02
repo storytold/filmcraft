@@ -82,7 +82,8 @@ fn panel_body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     // HDR mode: the sequence's working space is Rec. 2100 PQ or HLG
     let hdr = app.session.active_sequence().is_some_and(|q| q.settings.color.working.is_hdr());
     let mt = crate::panels::effect_controls::effect_time_now(&it, app.session.playhead());
-    Row::new().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
+    // The clip's name at the start and the fx toggle at the end of the row, as production's.
+    Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
         Text::new(tlf!("Master · {name}", name = it.name)).shade(Shade::Muted).elide(Elide::End).show(ui);
         let fx = ToggleButton::new(tl!("Color Grading"), Bind::given(e.enabled))
             .icon(IconSpec::svg(IconId::new("fx_off")))

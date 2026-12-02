@@ -133,6 +133,8 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(craft::ui::text::HexPrefix::Hash);
     // Production's transform box had small handles and a ringed reference point.
     env.values.set(craft::draw::ui::transform::BoxHandles::Fine);
+    // Production's mask paths drew 8 px vertices, and their feather and expansion marks 8 px across on short stems.
+    env.values.set(craft::draw::ui::PathHandles::Fine);
     // Production's property graphs drew X in blue, Y in green and the velocity in amber.
     env.values.set(craft::timeline::ui::GraphInks::Video);
     // Mute lights green, Solo yellow and Record red, as production's track headers, mixer strips and transport did, and

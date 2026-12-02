@@ -441,7 +441,8 @@ fn layers_section(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &
                         .cells(icx.cells())
                         .state(icx.row.clone())
                         .lead_text(if text { "T" } else { "◆" }, "◆")
-                        .toggle(ToggleCell::eye(LAYER_VISIBLE, on))
+                        // A hidden layer shows its struck eye at rest, as production's.
+                        .toggle(ToggleCell::eye(LAYER_VISIBLE, on).always_visible())
                         .automation_key(format!("graphics.layers.{layer}"))
                 });
             for event in out.events {
@@ -642,6 +643,11 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                                         if !styles.contains(&name) {
                                             styles.push(name);
                                         }
+                                    }
+                                    // The layer's own style is always an entry, so a missing family's menu still names it
+                                    // ("Regular"), as production's.
+                                    if !style.is_empty() && !styles.contains(&style) {
+                                        styles.insert(0, style.clone());
                                     }
                                     let entries: Vec<_> = styles.into_iter().map(|name| Entry::new(name.clone(), name)).collect();
                                     Field::new(tl!("Font Style")).show(ui, |ui, _| {
