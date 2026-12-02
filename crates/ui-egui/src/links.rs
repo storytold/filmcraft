@@ -27,6 +27,8 @@ pub const APP_PAGE: &str = "https://getartcraft.com/apps/filmcraft";
 pub const GITHUB: &str = "https://github.com/storytold/filmcraft";
 /// New issue on FilmCraft's repository.
 pub const ISSUES: &str = "https://github.com/storytold/filmcraft/issues";
+/// The Lined Script guide, which the Lined Script's help opens.
+pub const LINED_SCRIPT_HELP: &str = "https://github.com/storytold/filmcraft/blob/main/docs/lined-script.md";
 
 /// (command id, label, url) for every link, in menu order.
 pub const ALL: [(&str, &str, &str); 5] = [

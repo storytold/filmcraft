@@ -56,17 +56,29 @@ impl Driver {
         }
     }
 
-    fn ok(&mut self, method: &str, params: Value) -> Value {
+    fn call(&mut self, method: &str, params: Value) -> Value {
         let (request, reply) = ControlRequest::new(method, params.clone());
         self.tx.send(request).expect("control channel");
         for _ in 0..600 {
             self.frames(1);
             if let Ok(value) = reply.try_recv() {
-                assert_eq!(value["ok"], true, "{method} {params}: {value}");
-                return value["result"].clone();
+                return value;
             }
         }
         panic!("no reply to {method} {params}");
+    }
+
+    fn ok(&mut self, method: &str, params: Value) -> Value {
+        let value = self.call(method, params.clone());
+        assert_eq!(value["ok"], true, "{method} {params}: {value}");
+        value["result"].clone()
+    }
+
+    fn assert_disabled_hint(&mut self, id: &str, hint: &str) {
+        assert_eq!(self.ok("ui.elements", json!({"prefix":id}))[0]["enabled"], false);
+        self.ok("ui.move", json!({"id":id}));
+        self.frames(60);
+        assert!(self.harness.query_by_label(hint).is_some(), "hovering {id} should show {hint}");
     }
 
     fn exec(&mut self, command: &str, params: Value) -> Value {
@@ -182,6 +194,57 @@ fn script_tabs_close_views_and_restore_internal_help_even_with_closed_project_it
     let _ = driver.harness.get_by_label("INT. CUTTING ROOM - DAY");
 }
 
+/// The point at `fx` across the middle of `rect`.
+fn point(rect: [f64; 4], fx: f64) -> egui::Pos2 {
+    egui::pos2((rect[0] + rect[2] * fx) as f32, (rect[1] + rect[3] * 0.5) as f32)
+}
+
+/// Production's `dragging_script_tabs_reorders_the_views_and_escape_restores_the_starting_position` (#5364), with its
+/// Help tab steps; the held drag and the key move follow the framework's tab strip (q827, q822).
+#[test]
+fn dragging_script_tabs_reorders_the_views_and_escape_restores_the_starting_position() {
+    let mut d = Driver::new();
+    d.arrange_script_panels();
+    let [first, second] = ["First", "Second"].map(|name| {
+        let item = d.exec("script.importText", json!({"name":name,"text":name}))["item"].as_u64().unwrap();
+        d.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":item}}));
+        format!("script.tab.{item}")
+    });
+    let (first, second) = (first.as_str(), second.as_str());
+    let help = "script.tab.help";
+    assert!(d.rect(help)[0] < d.rect(first)[0] && d.rect(first)[0] < d.rect(second)[0], "Help leads the strip it opened");
+
+    d.ok("ui.drag", json!({"from":{"id":help}, "to":{"id":second,"fx":0.95}, "steps":16}));
+    assert!(d.rect(first)[0] < d.rect(second)[0] && d.rect(second)[0] < d.rect(help)[0]);
+    assert_eq!(d.harness.state().ui.script.item, None, "dragging Help activates its practice view");
+
+    // A held drag back to the strip's start, then Escape: Help stays where it started. Production reordered the strip
+    // during the hold; the framework's tab strip moves a tab at the release (q827 A), so the held drag leaves the order.
+    let before_hold = d.rect(first)[0];
+    let start = point(d.rect(help), 0.75);
+    let end = point(d.rect(first), 0.05);
+    d.harness.input_mut().events.push(egui::Event::PointerMoved(start));
+    d.frames(1);
+    d.harness.input_mut().events.push(egui::Event::PointerButton { pos: start, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+    d.frames(1);
+    for step in 1..=16 {
+        d.harness.input_mut().events.push(egui::Event::PointerMoved(start + (end - start) * (step as f32 / 16.0)));
+        d.frames(1);
+    }
+    assert_eq!(d.rect(first)[0], before_hold, "the strip keeps its order while the tab is held");
+    d.harness.input_mut().events.push(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
+    d.frames(2);
+    d.harness.input_mut().events.push(egui::Event::PointerButton { pos: end, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    d.frames(2);
+    assert!(d.rect(second)[0] < d.rect(help)[0], "Escape returns Help to its original end of the strip");
+
+    // The framework's tab strips move the focused tab earlier with Cmd+[ (Ctrl off macOS), where production's Script
+    // strip used Shift+Left, as its arrows follow the framework's strips (q822).
+    d.ok("ui.focus", json!({"id":help}));
+    d.ok("ui.key", json!({"key":"OpenBracket","command":true}));
+    assert!(d.rect(first)[0] < d.rect(help)[0] && d.rect(help)[0] < d.rect(second)[0]);
+}
+
 /// Production's `reopening_a_project_restores_script_tab_order_and_focus_but_discards_practice_edits` (#5364). The
 /// port's row editor opens on a double-click, where production's opened in its Edit mode.
 #[test]
@@ -238,6 +301,96 @@ fn replace_row_text(driver: &mut Driver, row: &str, text: &str) {
     driver.frames(2);
     driver.ok("ui.click", json!({"id":"script.emptyCanvas","fy":0.98}));
     driver.frames(4);
+}
+
+/// Production's test (#5364), unchanged.
+#[test]
+fn live_candle_clicks_time_the_selected_take_without_interrupting_source() {
+    let mut d = Driver::new();
+    d.arrange_script_panels();
+    let source = d.harness.state().session.project.items.values().find(|it| it.as_media().is_some_and(|m| m.info.video.is_some())).unwrap().id.0;
+    let item = d.exec("script.importText", json!({"name":"Readings","text":"One\nTwo\nThree"}))["item"].as_u64().unwrap();
+    let doc = d.exec("script.inspect", json!({"item":item}));
+    let lines: Vec<_> = doc["document"]["lines"].as_array().unwrap().iter().map(|l| l["id"].as_u64().unwrap()).collect();
+    let take = d.exec("script.addTake", json!({"item":item,"source":source,"startLine":lines[0],"endLine":lines[2]}))["take"].as_u64().unwrap();
+    d.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":item}}));
+    d.assert_disabled_hint("script.recordMarks", "Select a candle first.");
+    let candle = |index: usize| format!("script.take.{take}.line.{}", lines[index]);
+    d.ok("ui.click", json!({"id":candle(0)}));
+    d.ok("ui.click", json!({"id":"script.playTake"}));
+    d.ok("ui.click", json!({"id":candle(1)}));
+    let marks = |d: &mut Driver| d.exec("script.inspect", json!({"item":item}))["document"]["slates"][0]["takes"][0]["marks"].clone();
+    assert!(marks(&mut d).as_array().is_none_or(Vec::is_empty));
+    d.ok("ui.click", json!({"id":"script.recordMarks"}));
+    d.frames(2);
+    assert_eq!(d.harness.get_by_label("Record script marks").accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
+    assert!(d.harness.query_by_label("Record script mark on row 2").is_some());
+    let before = d.harness.state().session.state.source_playhead.0;
+    d.ok("ui.click", json!({"id":candle(1)}));
+    let recorded = marks(&mut d);
+    let first = &recorded[0];
+    assert_eq!(first["line"], lines[1]);
+    let time = first["source_time"].as_i64().unwrap();
+    assert!((before..=d.harness.state().session.state.source_playhead.0).contains(&time));
+    d.frames(8);
+    d.ok("ui.click", json!({"id":candle(1)}));
+    d.ok("ui.click", json!({"id":candle(2),"fy":0.9}));
+    let recorded = marks(&mut d);
+    let recorded = recorded.as_array().unwrap();
+    assert_eq!(recorded.len(), 2);
+    assert_eq!(recorded[0]["id"], first["id"]);
+    assert!(recorded[0]["source_time"].as_i64().unwrap() > time);
+    assert_eq!(recorded[1]["line"], lines[2]);
+    d.snapshot("live-marks");
+    assert!(d.harness.state().source_playback.clock.playing);
+    d.ok("ui.key", json!({"key":"Space"}));
+    assert!(!d.harness.state().source_playback.clock.playing);
+    d.ok("ui.click", json!({"id":candle(0)}));
+    assert_eq!(marks(&mut d).as_array().unwrap(), recorded);
+}
+
+/// Production's test (#5364), unchanged.
+#[test]
+fn selecting_another_candle_keeps_space_on_the_running_take() {
+    let mut d = Driver::new();
+    d.arrange_script_panels();
+    let source = d.harness.state().session.project.items.values().find(|it| it.as_media().is_some_and(|m| m.info.video.is_some())).unwrap().id.0;
+    let item = d.exec("script.importText", json!({"name":"Readings","text":"One\nTwo\nThree"}))["item"].as_u64().unwrap();
+    let doc = d.exec("script.inspect", json!({"item":item}));
+    let lines: Vec<_> = doc["document"]["lines"].as_array().unwrap().iter().map(|l| l["id"].as_u64().unwrap()).collect();
+    let first = d.exec("script.addTake", json!({"item":item,"source":source,"startLine":lines[0],"endLine":lines[2]}))["take"].as_u64().unwrap();
+    let second = d.exec("script.addTake", json!({"item":item,"source":source,"startLine":lines[0],"endLine":lines[2]}))["take"].as_u64().unwrap();
+    let marks_of = |d: &mut Driver, take: u64| {
+        let doc = d.exec("script.inspect", json!({"item":item}));
+        let slates = doc["document"]["slates"].as_array().unwrap();
+        slates.iter().flat_map(|slate| slate["takes"].as_array().unwrap()).find(|t| t["id"] == take).unwrap()["marks"].clone()
+    };
+    d.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":item}}));
+    d.ok("ui.click", json!({"id":format!("script.take.{first}.line.{}", lines[0])}));
+    d.ok("ui.click", json!({"id":"script.recordMarks"}));
+    d.frames(2);
+    assert!(d.harness.state().source_playback.clock.playing);
+    d.ok("ui.click", json!({"id":format!("script.take.{second}.line.{}", lines[1])}));
+    d.frames(2);
+    let marks = marks_of(&mut d, second);
+    assert!(marks.as_array().is_none_or(Vec::is_empty), "a candle outside the pass must not be marked");
+    d.assert_disabled_hint("script.mark.add", "Stop the running take before marking another candle.");
+    let refused = d.call("ui.menu.invoke", json!({"id":"script.addMarkAtSelection"}));
+    assert_eq!(refused["ok"], false, "Add Mark outside the pass must report its refusal: {refused}");
+    assert!(marks_of(&mut d, second).as_array().is_none_or(Vec::is_empty), "Add Mark must not mark a candle outside the pass");
+    assert!(d.harness.state().source_playback.clock.playing, "a refused Add Mark must leave the pass running");
+    let toggled = |d: &mut Driver| d.harness.get_by_label("Record script marks").accesskit_node().toggled();
+    assert_eq!(toggled(&mut d), Some(egui::accesskit::Toggled::False), "Record offers to start the newly selected take");
+    d.ok("ui.key", json!({"key":"Space"}));
+    assert!(!d.harness.state().source_playback.clock.playing, "Space must stop the running Source pass");
+    assert!(!d.harness.state().playback.playing, "Program must stay stopped");
+    // Record on the newly selected candle starts a pass for that take.
+    d.ok("ui.click", json!({"id":"script.recordMarks"}));
+    d.frames(2);
+    assert_eq!(toggled(&mut d), Some(egui::accesskit::Toggled::True));
+    d.ok("ui.click", json!({"id":format!("script.take.{second}.line.{}", lines[1])}));
+    let marks = marks_of(&mut d, second);
+    assert_eq!(marks.as_array().map(Vec::len), Some(1));
 }
 
 /// Production's `switching_scripts_discards_pending_edits_and_rebinds_from_the_previous_document` (#5364).

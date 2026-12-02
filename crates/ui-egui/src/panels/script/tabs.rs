@@ -136,6 +136,13 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                 let at = before.and_then(|before| tabs.iter().position(|tab| tab.item == before)).unwrap_or(tabs.len());
                 tabs.splice(at..at, moved);
                 remember_tabs(app);
+                // The tab you move is the one you're working with: it shows, as production's strip shows a moved tab.
+                if let [item] = documents.as_slice()
+                    && *item != app.ui.script.item
+                    && super::finish_script_fields(app)
+                {
+                    activate(app, *item);
+                }
             }
             _ => {}
         }

@@ -2,6 +2,7 @@
 //! Rows, take coverage and script marks share one vertical scroll coordinate.
 
 use craft::theme::color::Srgba;
+use craft::ui::buttons::Link;
 use craft::ui::contract::{Props as _, RowAlign, Scroll, Show as _, ShowContainer as _, WrapWidth};
 use craft::ui::dialog::{DialogId, DialogResult, PromptChoice, StandardPrompt};
 use craft::ui::display::{Shade, Text};
@@ -26,12 +27,14 @@ const REBIND_WARNING: &str = "replacement is not identity-confirmed as the same 
 const REBIND_SPAN_WARNING: &str = "replacement source span excludes existing marks;";
 
 mod canvas;
+mod playback;
 mod practice;
 mod recovery;
 mod selection;
 mod tabs;
 mod toolbar;
 
+pub(crate) use playback::{active_screening, toggle_screening};
 use practice::document;
 pub(crate) use practice::{Practice, close_example, example_monitor, example_visible, execute, history_enabled, visible_source, with_example_monitor};
 pub(crate) use tabs::activate as activate_tab;
@@ -127,6 +130,9 @@ pub struct ScriptUi {
     /// The content version of the shown document, which the canvas measures its rows by.
     #[serde(skip)]
     shown_revision: u64,
+    /// The take's Play or Record pass in Source, while it runs.
+    #[serde(skip)]
+    screening: Option<playback::Screening>,
 }
 
 #[derive(Clone, Debug)]
@@ -206,10 +212,23 @@ pub(crate) fn add_mark_at_selection(app: &mut FilmcraftApp) -> Result<Value, Str
         return Err("select a line within the candle".into());
     }
     let source = take.source.ok_or("reattach this candle's source first")?;
-    let selected_mark = app.ui.script.selected_mark.filter(|id| take.marks.iter().any(|mark| mark.id.0 == *id && mark.line == line.id));
+    let pass = active_screening(app);
+    // A running pass owns the Source playhead; marking another candle would take that frame or swap the clip.
+    if pass.is_some_and(|pass| pass.take() != take.id.0) {
+        return Err(tl!("Stop the running take before marking another candle.").into());
+    }
+    // A recording pass times the row's mark, selected or not.
+    let recording = pass.is_some_and(|pass| pass.records(take.id.0));
+    let selected_mark = if recording {
+        take.marks.iter().find(|mark| mark.line == line.id).map(|mark| mark.id.0)
+    } else {
+        app.ui.script.selected_mark.filter(|id| take.marks.iter().any(|mark| mark.id.0 == *id && mark.line == line.id))
+    };
     let take_id = take.id.0;
     let line_id = line.id.0;
-    practice::open_take_source(app, source)?;
+    if !recording {
+        practice::open_take_source(app, source)?;
+    }
     let time = practice::visible_source(app).session.state.source_playhead.0;
     let (command, params) = if let Some(mark) = selected_mark {
         ("script.setMarkTime", json!({"item":item,"take":take_id,"mark":mark,"sourceTime":time}))
@@ -300,23 +319,21 @@ fn line_id_at(doc: &ScriptDocument, index: usize) -> Result<u64, String> {
 /// Route the ordinary Edit menu shortcuts to Script when this panel has focus.
 /// Text fields keep their native clipboard handling before shortcuts reach here.
 pub(crate) fn copy_paste_section(app: &mut FilmcraftApp, copy: bool) -> Result<Value, String> {
-    let item = app.ui.script.item.ok_or("open a script first")?;
+    // Help's practice script (no item) copies and pastes in its private session.
+    let item = app.ui.script.item;
+    let doc = document(app).ok_or("open a script first")?;
     if copy {
-        let doc = app.session.project.item(ItemId(item)).and_then(|item| item.as_script()).ok_or("open a script first")?;
-        let (a, b) = selected_range(doc, app.ui.script.selected_lines).ok_or("select script rows to copy")?;
-        let params = json!({"item":item,"startLine":line_id_at(doc, a)?,
-            "endLine":line_id_at(doc, b)?,"slates":app.ui.script.selected_section_slates});
-        let section = app.session.execute("script.copySection", params).map_err(|error| error.to_string())?;
+        let (a, b) = selected_range(&doc, app.ui.script.selected_lines).ok_or("select script rows to copy")?;
+        let params = json!({"item":item,"startLine":line_id_at(&doc, a)?,
+            "endLine":line_id_at(&doc, b)?,"slates":app.ui.script.selected_section_slates});
+        let section = execute(app, "script.copySection", params)?;
         app.ui.script.section_clipboard = Some(section);
         app.ui.status = tl!("Script section copied").into();
         Ok(Value::Null)
     } else {
         let section = app.ui.script.section_clipboard.clone().ok_or("copy a script section first")?;
-        let after = match app.session.project.item(ItemId(item)).and_then(|item| item.as_script()) {
-            Some(doc) => selected_range(doc, app.ui.script.selected_lines).map(|(_, b)| line_id_at(doc, b)).transpose()?,
-            None => None,
-        };
-        let result = app.session.execute("script.pasteSection", json!({"item":item,"afterLine":after,"section":section})).map_err(|error| error.to_string())?;
+        let after = selected_range(&doc, app.ui.script.selected_lines).map(|(_, b)| line_id_at(&doc, b)).transpose()?;
+        let result = execute(app, "script.pasteSection", json!({"item":item,"afterLine":after,"section":section}))?;
         if let (Some(first), Some(last)) = (result["startLine"].as_u64(), result["endLine"].as_u64()) {
             app.ui.script.selected_lines = Some((first, last));
             app.ui.script.selected_section_slates.clear();
@@ -340,7 +357,8 @@ pub(crate) fn paste_plain_text(app: &mut FilmcraftApp, text: &str) -> Result<Val
     if text.is_empty() {
         return Ok(Value::Null);
     }
-    if copied_plain_text(app).as_deref() == Some(text) && app.ui.script.item.is_some() {
+    // Help's section clipboard pastes into Help; other text pasted over Help becomes a new script.
+    if copied_plain_text(app).as_deref() == Some(text) && document(app).is_some() {
         return copy_paste_section(app, false);
     }
     let result = if let Some(item) = app.ui.script.item {
@@ -652,6 +670,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     // With no script open, Help's practice script shows (#5364).
     app.ui.script.shown_pass = ui.ctx().cumulative_pass_nr();
     tabs::reconcile(app);
+    app.ui.script.screening = active_screening(app);
     let mut actions = Vec::new();
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
     Stack::new().fill().show(&mut child, |ui, _| {
@@ -675,19 +694,26 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
 fn getting_started(ui: &mut egui::Ui) {
     Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
         Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
-            Stack::new().wrap_width(WrapWidth::Dialog).show(ui, |ui, _| guide(ui, "script.getStarted"));
+            Stack::new().wrap_width(WrapWidth::Dialog).show(ui, |ui, _| guide(ui, "script.getStarted", "script.getStarted.openGuide"));
         });
     });
 }
 
 /// The steps of getting started, each a heading and its description, keyed `<prefix>.<step>` under the title keyed
-/// `prefix`: the empty state and the help popover show the same guide, and Help's practice script asks its steps.
-fn guide(ui: &mut egui::Ui, prefix: &str) {
+/// `prefix`, with the link to the Lined Script guide keyed `link_key` and the way to mark during playback: the empty
+/// state and the help popover show the same guide, and Help's practice script asks its steps. Gives whether the link
+/// was clicked; the link opens the guide itself.
+fn guide(ui: &mut egui::Ui, prefix: &str, link_key: &str) -> bool {
     Text::new(tl!("Get started with Lined Script")).role(TypeRole::Heading).automation_key(prefix.to_owned()).show(ui);
+    let opened = Link::new(tl!("Read the Lined Script guide")).url(crate::links::LINED_SCRIPT_HELP).automation_key(link_key.to_owned()).show(ui).clicked();
     for (key, heading, _, description) in practice::guide_steps() {
         Text::new(heading).role(TypeRole::BodyStrong).show(ui);
         Text::new(description).shade(Shade::Muted).automation_key(format!("{prefix}.{key}")).show(ui);
     }
+    Text::new(tl!("To mark during playback, select a candle and choose Record. Click its rows as you hear each line. Click Record again to stop."))
+        .automation_key(format!("{prefix}.record"))
+        .show(ui);
+    opened
 }
 
 /// The review of a rebind whose replacement may be other footage.

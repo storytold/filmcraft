@@ -531,6 +531,37 @@ mod tests {
     }
 
     #[test]
+    fn recording_help_uses_its_private_source_and_disarms_after_transport_restarts() {
+        let mut session = Session::default();
+        session.execute("file.newSequence", json!({})).unwrap();
+        let ctx = egui::Context::default();
+        let mut app = FilmcraftApp::new(session, &ctx);
+        open(&mut app);
+        let project = app.session.project.clone();
+        let doc = document(&app).unwrap();
+        let take = &doc.slates[0].takes[0];
+        let mark = &take.marks[0];
+        app.ui.script.selected_take = Some(take.id.0);
+        app.ui.script.selected_lines = Some((mark.line.0, mark.line.0));
+        open_example(&mut app, take.source.unwrap(), Some(Tick::from_seconds_f64(1.0)), false).unwrap();
+        let time = visible_source(&app).session.state.source_playhead;
+        app.play(1.0);
+        assert!(app.playback.playing);
+        super::super::toggle_screening(&mut app, &ctx, true).unwrap();
+        assert!(!app.playback.playing, "starting a Help pass stops Program");
+        assert_eq!(visible_source(&app).session.state.source_playhead, time);
+        super::super::add_mark_at_selection(&mut app).unwrap();
+        assert_eq!(document(&app).unwrap().take(take.id).unwrap().marks[0].source_time, time);
+        assert!(visible_source(&app).source_playback.clock.playing);
+        let preview = example_monitor(&mut app).unwrap();
+        preview.stop_source();
+        preview.play_source().unwrap();
+        assert!(super::super::active_screening(&app).is_none());
+        assert!(app.session.state.source_item.is_none());
+        assert!(Arc::ptr_eq(&app.session.project, &project));
+    }
+
+    #[test]
     fn sample_takes_cue_and_mark_in_an_empty_project_without_becoming_project_media() {
         let mut app = app();
         let live = app.session.project.clone();

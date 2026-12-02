@@ -155,9 +155,14 @@ pub(super) fn content(app: &mut FilmcraftApp, ui: &mut egui::Ui, doc: &Arc<Scrip
     let rows: Vec<ScriptRowInfo<'_>> =
         doc.lines.iter().zip(&pages).map(|(line, page)| ScriptRowInfo::new(line.id.0, &line.text).scene(line.scene.as_deref()).page(page.as_deref())).collect();
     let setup_data = setup_rows(app, doc, &indices);
+    // A recording pass makes its take's rows timing buttons.
+    let recording = app.ui.script.screening.filter(|pass| pass.recording).map(|pass| pass.take());
+    // Help staggers its examples in two lanes beside its text (q824).
+    let practicing = app.ui.script.item.is_none();
     let setups: Vec<ScriptSetupInfo<'_>> = setup_data
         .iter()
-        .map(|setup| {
+        .enumerate()
+        .map(|(index, setup)| {
             let takes = setup
                 .takes
                 .iter()
@@ -167,9 +172,11 @@ pub(super) fn content(app: &mut FilmcraftApp, ui: &mut egui::Ui, doc: &Arc<Scrip
                         .row_colors(&take.row_colors)
                         .offscreen(&take.offscreen)
                         .marks(&take.marks)
+                        .timing(recording == Some(take.id))
                 })
                 .collect();
-            ScriptSetupInfo::new(setup.id, setup.anchor, takes).x(setup.x).caption(setup.caption.clone()).shown(setup.shown)
+            let info = ScriptSetupInfo::new(setup.id, setup.anchor, takes).x(setup.x).caption(setup.caption.clone()).shown(setup.shown);
+            if practicing { info.lane(index % 2) } else { info }
         })
         .collect();
     // Thumbnails are fetched before the show, which holds the panel's state; the component paints what was fetched.
@@ -363,6 +370,16 @@ fn apply_event(app: &mut FilmcraftApp, doc: &ScriptDocument, anchors: &HashMap<u
             state.selected_take = Some(take);
             state.selected_lines = Some((anchor, line.id.0));
             state.selected_mark = None;
+        }
+        ScriptEvent::TimeRow { take, row, .. } => {
+            // A recording pass times the clicked row: it is selected, and its mark is added or retimed.
+            let Some(line) = doc.lines.get(row) else { return };
+            state.selected_slate = slate_of(doc, take);
+            state.selected_thumbnail = None;
+            state.selected_take = Some(take);
+            state.selected_lines = Some((line.id.0, line.id.0));
+            state.selected_mark = None;
+            actions.push(Action::AddMarkAtSelection);
         }
         ScriptEvent::OpenTake { take, row, .. } => {
             if let Some(line) = doc.lines.get(row) {
