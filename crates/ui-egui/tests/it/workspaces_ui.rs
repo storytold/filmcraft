@@ -135,6 +135,47 @@ fn a_custom_workspace_named_script_stays_the_users_own() {
     assert!(menu.iter().any(|(name, _)| name == "Lined Script"), "the built-in stays");
 }
 
+#[test]
+fn a_custom_workspace_already_named_lined_script_keeps_its_layout_under_a_distinct_name() {
+    // Before this build the built-in was named Script, so an editor could save their own
+    // workspace as Lined Script. A file from then has no `linedScriptBuiltin` marker.
+    let data = data_dir("custom-lined-script");
+    let mut d = Driver::launch(&data);
+    d.menu("window.panel.Script", json!({}));
+    d.menu("window.panel.Info", json!({}));
+    d.app().remember_layout();
+    drop(d);
+    let mut prefs = saved_file(&data);
+    prefs.as_object_mut().unwrap().remove("linedScriptBuiltin");
+    prefs["current"] = json!("Lined Script");
+    prefs["last"]["name"] = json!("Lined Script");
+    prefs["saved"] = json!([prefs["last"]]);
+    std::fs::write(data.join("workspaces.json"), serde_json::to_vec(&prefs).unwrap()).unwrap();
+
+    let mut d = Driver::launch(&data);
+    assert_eq!(d.workspace(), "Lined Script (custom)", "the saved custom workspace keeps being the current one");
+    assert!(d.shows(PanelKind::Script) && d.shows(PanelKind::Info), "with its own layout");
+    let menu = d.workspaces_menu();
+    assert!(menu.iter().any(|(name, checked)| name == "Lined Script (custom)" && *checked), "{menu:?}");
+    assert!(menu.iter().any(|(name, checked)| name == "Lined Script" && !*checked), "the built-in is separate: {menu:?}");
+    assert_eq!(d.menu("window.workspace.rename", json!({"from": "Lined Script (custom)", "to": "My Lined Script"}))["to"], "My Lined Script");
+    d.menu("window.workspace.delete", json!({"name": "My Lined Script"}));
+    let menu = d.workspaces_menu();
+    assert!(!menu.iter().any(|(name, _)| name.starts_with("My Lined Script") || name == "Lined Script (custom)"), "{menu:?}");
+    assert!(menu.iter().any(|(name, _)| name == "Lined Script"), "the built-in stays");
+
+    // From this build on, saved changes to the built-in stay the built-in's after a restart.
+    d.menu("window.workspace.linedscript", json!({}));
+    d.menu("window.panel.Markers", json!({}));
+    d.menu("window.workspace.saveChanges", json!({}));
+    d.app().remember_layout();
+    drop(d);
+    let mut d = Driver::launch(&data);
+    assert_eq!(d.workspace(), "Lined Script");
+    assert!(d.shows(PanelKind::Markers), "the built-in's saved changes come back");
+    assert!(!d.workspaces_menu().iter().any(|(name, _)| name.starts_with("Lined Script (custom)")));
+}
+
 fn built_in_keeps_saved_changes_and_restores(d: &mut Driver) {
     // Save Changes to this Workspace on a built-in; it can't be deleted, only restored
     d.ok("ui.set", json!({"workspace": "Assembly"}));

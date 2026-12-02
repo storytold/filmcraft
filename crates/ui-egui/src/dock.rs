@@ -185,7 +185,7 @@ pub const WORKSPACES_FILE: &str = "workspaces.json";
 
 /// Window ▸ Workspaces: the user's own workspaces and saved changes to the built-in ones, and the
 /// workspace in use (reopened at launch).
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct WorkspacePrefs {
     pub saved: Vec<SavedWorkspace>,
@@ -195,7 +195,21 @@ pub struct WorkspacePrefs {
     /// Premiere (#2421). Reset to Saved Layout still returns to the saved layout.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last: Option<SavedWorkspace>,
+    /// Written once the built-in Lined Script workspace exists. A file without it predates the
+    /// built-in, so a saved `Lined Script` in it is the user's own workspace, not changes to the
+    /// built-in. A missing field reads as false; new preferences start true.
+    #[serde(default)]
+    pub lined_script_builtin: bool,
 }
+
+impl Default for WorkspacePrefs {
+    fn default() -> Self {
+        Self { saved: Vec::new(), current: String::new(), last: None, lined_script_builtin: true }
+    }
+}
+
+/// The user's own workspace saved as `Lined Script` before the built-in took that name.
+pub const RENAMED_CUSTOM_LINED_SCRIPT: &str = "Lined Script (custom)";
 
 /// A named workspace. Each representation stays as JSON so one unreadable entry does not
 /// lose the rest of the preferences. `workspace` is readable by the previous release, with
@@ -238,6 +252,28 @@ impl WorkspacePrefs {
             return Self::default();
         };
         let mut prefs: Self = serde_json::from_slice(&bytes).unwrap_or_default();
+        // A file from before the built-in Lined Script may hold the user's own workspace of that
+        // name. Keep its layout under a distinct name, and keep it current if it was.
+        if !prefs.lined_script_builtin {
+            if prefs.saved.iter().any(|entry| entry.name == "Lined Script") {
+                let mut name = RENAMED_CUSTOM_LINED_SCRIPT.to_string();
+                let mut n = 2;
+                while prefs.saved.iter().any(|entry| entry.name == name) {
+                    name = format!("{RENAMED_CUSTOM_LINED_SCRIPT} {n}");
+                    n += 1;
+                }
+                for entry in prefs.saved.iter_mut().filter(|entry| entry.name == "Lined Script") {
+                    entry.name = name.clone();
+                }
+                if prefs.current == "Lined Script" {
+                    prefs.current = name.clone();
+                }
+                if let Some(last) = prefs.last.as_mut().filter(|last| last.name == "Lined Script") {
+                    last.name = name;
+                }
+            }
+            prefs.lined_script_builtin = true;
+        }
         // Before #5364 the built-in Lined Script workspace was named `Script`. A file still on it
         // opens the restored built-in. A saved `Script` is the user's own workspace and stays theirs.
         if prefs.current == "Script" && !prefs.saved.iter().any(|entry| entry.name == "Script") {
@@ -1105,7 +1141,12 @@ mod tests {
             "floating": [{"root": {"Split": {"axis": "Vertical", "size": {"FixedFirst": 100.0},
                 "first": {"Tabs": {"panels": ["Info"], "active": 0}}, "second": {"Tabs": {"panels": ["Effects"], "active": 0}}}},
                 "rect": [10.0, 20.0, 300.0, 304.0]}]}, "hidden": []});
-        let prefs = WorkspacePrefs { saved: vec![SavedWorkspace { name: "Mine".into(), workspace, ..Default::default() }], current: "Mine".into(), last: None };
+        let prefs = WorkspacePrefs {
+            saved: vec![SavedWorkspace { name: "Mine".into(), workspace, ..Default::default() }],
+            current: "Mine".into(),
+            last: None,
+            lined_script_builtin: true,
+        };
         let loaded = saved_docking(&prefs, "Mine");
         assert!(loaded.is_docked(PanelKind::Tools) && loaded.is_visible(PanelKind::Info) && loaded.is_visible(PanelKind::Effects), "{loaded:?}");
         let root = loaded.root.as_ref().unwrap();
@@ -1152,7 +1193,7 @@ mod tests {
         assert_eq!(*size, SplitSize::FixedFirst(300.0));
         assert_eq!(saved_docking(&prefs, "Broken"), workspace("Broken"));
         let saved = SavedWorkspace { name: "Mine".into(), workspace: serde_json::to_value(Workspace::new(mine.clone())).unwrap(), ..Default::default() };
-        let prefs = WorkspacePrefs { saved: vec![saved], current: "Mine".into(), last: None };
+        let prefs = WorkspacePrefs { saved: vec![saved], current: "Mine".into(), last: None, lined_script_builtin: true };
         let text = serde_json::to_string(&prefs).unwrap();
         assert!(!text.contains("\"layout\":{\"Split\""), "{text}");
         let back: WorkspacePrefs = serde_json::from_str(&text).unwrap();
@@ -1349,7 +1390,8 @@ mod tests {
             saved: Vec<OldSaved>,
         }
         let read = |layout: &Layout| {
-            let prefs = WorkspacePrefs { saved: vec![SavedWorkspace::new("Mine", layout).unwrap()], current: "Mine".into(), last: None };
+            let prefs =
+                WorkspacePrefs { saved: vec![SavedWorkspace::new("Mine", layout).unwrap()], current: "Mine".into(), last: None, lined_script_builtin: true };
             let text = serde_json::to_string(&prefs).unwrap();
             assert_eq!(saved_docking(&serde_json::from_str(&text).unwrap(), "Mine"), *layout, "{text}");
             let old: OldPrefs = serde_json::from_str(&text).unwrap();
