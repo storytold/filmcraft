@@ -178,6 +178,10 @@ fn drag(ctx: &egui::Context, p: &Value) -> Result<(), String> {
     for step in &moves {
         step.inject(&host, ViewportId::ROOT, &no_document)?;
     }
+    // `hold` leaves the button and the modifiers down at `to` until `ui.release`, as a held press of `ui.click` does.
+    if p.get("hold").and_then(Value::as_bool).unwrap_or(false) {
+        return Ok(());
+    }
     release.inject(&host, ViewportId::ROOT, &no_document)?;
     if let Some(step) = let_go {
         step.inject(&host, ViewportId::ROOT, &no_document)?;
