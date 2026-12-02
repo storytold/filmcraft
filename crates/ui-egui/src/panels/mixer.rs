@@ -270,15 +270,16 @@ fn mixer_slots(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: 
     });
 }
 
-/// A strip's slot: a small strip-wide face naming what the slot holds, with the menu arrow at its end. An empty slot
-/// paints the same face with no text; its label stays the accessible name.
+/// A strip's slot: a small strip-wide closed dropdown naming what the slot holds, with the menu arrow at its end. An
+/// empty slot paints the same box with no text; its label stays the accessible name.
 fn slot_button<'a>(name: String, empty: bool, key: String) -> craft::ui::buttons::Button<'a> {
     use craft::theme::ControlSize;
-    use craft::ui::buttons::Button;
+    use craft::ui::buttons::{Button, ButtonFrame};
     use craft::ui::contract::{PopupKind, Props as _, Sizing};
     use craft::ui::controls::disclosure::DisclosureGlyph;
     use craft::ui::primitives::HAlign;
     empty_face(Button::new(name), empty)
+        .frame(ButtonFrame::Dropdown)
         .size(ControlSize::Sm)
         .sizing(Sizing::FillWidth)
         .align(HAlign::Start)
@@ -299,7 +300,13 @@ fn inserts(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: Trac
         let name = effect
             .map(|effect| format!("{}{}", if effect.post_fader { "> " } else { "" }, effect.def().map(|def| def.name).unwrap_or(&effect.effect)))
             .unwrap_or_else(|| format!("Effect slot {}", slot + 1));
-        let opener = slot_button(name, effect.is_none(), slot_key.clone()).show(ui);
+        // A bypassed effect stays in its slot and usable: its name reads in the faint ink (production's grey slot
+        // text), and its description says why, so the ink is not the only signal.
+        let mut slot_face = slot_button(name, effect.is_none(), slot_key.clone());
+        if effect.is_some_and(|effect| !effect.enabled) {
+            slot_face = slot_face.ink(craft::ui::style::TextInk::Dimmed).description("Bypassed");
+        }
+        let opener = slot_face.show(ui);
         if opener.clicks >= 2 && effect.is_some_and(|effect| super::audio_fx_editor::can_edit_insert(&effect.effect)) {
             super::audio_fx_editor::open(app, ui.ctx(), super::audio_fx_editor::FxTarget::Insert { strip: id.0, slot });
         }
@@ -353,7 +360,7 @@ fn sends(ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: TrackId, tr: &Track, key: &str
     use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
     use craft::ui::display::Divider;
     use craft::ui::menu::{Menu, MenuItem};
-    use craft::ui::value_drag::Slider;
+    use craft::ui::form::{SliderField, SliderFieldLayout};
 
     let seq = cx.seq;
     for slot in 0..filmcraft_project::mixer::MAX_SENDS {
@@ -365,7 +372,12 @@ fn sends(ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: TrackId, tr: &Track, key: &str
         let opener = slot_button(name, send.is_none(), slot_key.clone()).show(ui);
         Menu::new(tl!("Send slot")).opened_by(&opener.response, Trigger::Click).show(ui, |ui, _| {
             if let Some(send) = send {
-                let level = Slider::new(Bind::given(send.level_db), FADER_RANGE).label(tl!("Send level")).automation_key(format!("{slot_key}.level")).show(ui);
+                // The level's slider and its value in dB on one line, as production's menu wrote it.
+                let level = SliderField::new(tl!("Send level"), Bind::given(send.level_db), FADER_RANGE)
+                    .layout(SliderFieldLayout::Inline)
+                    .unit("dB".to_owned())
+                    .automation_key(format!("{slot_key}.level"))
+                    .show(ui);
                 if let Some(value) = level.value() {
                     cx.cmd("mixer.setSend", json!({"strip": id.0, "send": slot, "levelDb": value}));
                 }
