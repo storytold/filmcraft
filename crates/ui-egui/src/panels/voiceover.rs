@@ -338,10 +338,9 @@ pub(crate) fn overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, body: egui::Rec
     };
     // One card through every phase: it keeps the room of the phases' words, so it does not jump as the count runs out.
     let phases = [tl!("● Recording"), tl!("Post-roll")];
-    StatusCard::new(text)
-        .tone(Tone::Bad)
-        .role(TypeRole::Display)
-        .reserve(phases)
-        .automation_key("voiceover.countdown.overlay")
-        .show_over(ui, body, egui::Align2::CENTER_TOP);
+    StatusCard::new(text).tone(Tone::Bad).role(TypeRole::Display).reserve(phases).automation_key("voiceover.countdown.overlay").show_over(
+        ui,
+        body,
+        egui::Align2::CENTER_TOP,
+    );
 }
