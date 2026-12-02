@@ -300,11 +300,11 @@ fn inserts(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: Trac
         let name = effect
             .map(|effect| format!("{}{}", if effect.post_fader { "> " } else { "" }, effect.def().map(|def| def.name).unwrap_or(&effect.effect)))
             .unwrap_or_else(|| format!("Effect slot {}", slot + 1));
-        // A bypassed effect stays in its slot and usable: its name reads in the muted ink (production's grey slot
+        // A bypassed effect stays in its slot and usable: its name reads in the faint ink (production's grey slot
         // text), and its description says why, so the ink is not the only signal.
         let mut slot_face = slot_button(name, effect.is_none(), slot_key.clone());
         if effect.is_some_and(|effect| !effect.enabled) {
-            slot_face = slot_face.ink(craft::ui::style::TextInk::Muted).description("Bypassed");
+            slot_face = slot_face.ink(craft::ui::style::TextInk::Dimmed).description("Bypassed");
         }
         let opener = slot_face.show(ui);
         if opener.clicks >= 2 && effect.is_some_and(|effect| super::audio_fx_editor::can_edit_insert(&effect.effect)) {
@@ -360,7 +360,7 @@ fn sends(ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: TrackId, tr: &Track, key: &str
     use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
     use craft::ui::display::Divider;
     use craft::ui::menu::{Menu, MenuItem};
-    use craft::ui::value_drag::Slider;
+    use craft::ui::form::{SliderField, SliderFieldLayout};
 
     let seq = cx.seq;
     for slot in 0..filmcraft_project::mixer::MAX_SENDS {
@@ -372,7 +372,12 @@ fn sends(ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: TrackId, tr: &Track, key: &str
         let opener = slot_button(name, send.is_none(), slot_key.clone()).show(ui);
         Menu::new(tl!("Send slot")).opened_by(&opener.response, Trigger::Click).show(ui, |ui, _| {
             if let Some(send) = send {
-                let level = Slider::new(Bind::given(send.level_db), FADER_RANGE).label(tl!("Send level")).automation_key(format!("{slot_key}.level")).show(ui);
+                // The level's slider and its value in dB on one line, as production's menu wrote it.
+                let level = SliderField::new(tl!("Send level"), Bind::given(send.level_db), FADER_RANGE)
+                    .layout(SliderFieldLayout::Inline)
+                    .unit("dB".to_owned())
+                    .automation_key(format!("{slot_key}.level"))
+                    .show(ui);
                 if let Some(value) = level.value() {
                     cx.cmd("mixer.setSend", json!({"strip": id.0, "send": slot, "levelDb": value}));
                 }
