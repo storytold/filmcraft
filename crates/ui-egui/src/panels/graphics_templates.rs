@@ -141,15 +141,21 @@ pub fn essential_graphics(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect)
     let current = usize::from(tab == "edit");
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt("essential-graphics"));
     Panel::new(tl!("Essential Graphics").to_string()).show(&mut child, |ui, _| {
-        // Production's shown Browse or Edit tab was semibold.
-        let strip = TabStrip::new(tl!("Essential Graphics").to_string())
-            .kind(TabKind::Text)
-            .shown_weight(craft::ui::tabs::ShownWeight::Semibold)
-            .width(craft::ui::tabs::TabWidth::Even);
-        let tabs = strip.shown(current).show_items(ui, &TemplateTabs, &mut |index, _| {
-            let (name, label) = if *index == 0 { ("browse", tl!("Browse")) } else { ("edit", tl!("Edit")) };
-            Tab::new(label.to_string()).automation_key(format!("essentialGraphics.tab.{name}"))
-        });
+        // Production's shown Browse or Edit tab was semibold over an accent underline: the accent text-tab look,
+        // scoped to this strip.
+        let strip = TabStrip::new(tl!("Essential Graphics").to_string()).kind(TabKind::Text).width(craft::ui::tabs::TabWidth::Even);
+        let tabs = craft::ui::runtime::env::with_env(
+            ui,
+            |overrides| {
+                overrides.values.set(craft::ui::tabs::TextTabLook::Accent);
+            },
+            |ui| {
+                strip.shown(current).show_items(ui, &TemplateTabs, &mut |index, _| {
+                    let (name, label) = if *index == 0 { ("browse", tl!("Browse")) } else { ("edit", tl!("Edit")) };
+                    Tab::new(label.to_string()).automation_key(format!("essentialGraphics.tab.{name}"))
+                })
+            },
+        );
         for event in tabs.response.events {
             if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event
                 && let Some(index) = keys.last()

@@ -427,14 +427,59 @@ pub fn on_play(app: &mut FilmcraftApp) {
     }
 }
 
-/// End the recording pass when playback stops.
+/// Frames a held pass waits at most for automation input that never settles.
+const HELD_PASS_MAX_FRAMES: u64 = 60;
+
+/// End the recording pass when playback stops. When playback stopped by itself (its end or a stop
+/// point), the pass is held open for the camera keys pressed before the stop showed (a slow frame
+/// can carry the clock to the end first); [`after_input`] ends it once they ran.
 pub fn on_stop(app: &mut FilmcraftApp) {
-    if app.session.mcrec.active() {
+    if !app.session.mcrec.active() {
+        return;
+    }
+    if let Some(frame) = app.playback.stopping_by_itself
+        && !app.session.mcrec.held()
+    {
         let t = app.session.playhead();
-        match app.session.execute("multicam.recordStop", json!({"time": t.0})) {
-            Ok(v) if v["cuts"].as_u64().unwrap_or(0) > 0 => app.ui.status = tlf!("Recorded {n} multi-camera cut(s)", n = v["cuts"]),
-            Ok(_) => {}
-            Err(e) => app.ui.status = e.to_string(),
+        if app.session.execute("multicam.recordStop", json!({"time": t.0, "hold": true})).is_ok() {
+            app.playback.held_since = Some(frame);
+            return;
         }
+    }
+    end_pass(app);
+}
+
+/// After the fired commands ran: end a held pass once the input that arrived before its stop has
+/// run. The stopping frame's own keys fire in its UI pass and run in a later frame's first logic
+/// pass; keys automation injected wait until no injected step is queued or awaits its pass (they
+/// fired in that pass, and ran just now).
+pub fn after_input(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    let Some(since) = app.playback.held_since else { return };
+    if !app.session.mcrec.held() {
+        app.playback.held_since = None;
+        return;
+    }
+    let frame = ctx.cumulative_frame_nr();
+    let idle = craft::ui::runtime::windows::WindowHost::of(ctx).injected_idle();
+    if (frame > since && idle) || frame >= since + HELD_PASS_MAX_FRAMES {
+        end_pass(app);
+    }
+}
+
+/// End a pass held open at a stop now (playback starts again).
+pub fn end_held_pass(app: &mut FilmcraftApp) {
+    if app.session.mcrec.held() {
+        end_pass(app);
+    }
+}
+
+fn end_pass(app: &mut FilmcraftApp) {
+    app.playback.held_since = None;
+    // a held pass ends at the time it was held at
+    let params = if app.session.mcrec.held() { json!({}) } else { json!({"time": app.session.playhead().0}) };
+    match app.session.execute("multicam.recordStop", params) {
+        Ok(v) if v["cuts"].as_u64().unwrap_or(0) > 0 => app.ui.status = tlf!("Recorded {n} multi-camera cut(s)", n = v["cuts"]),
+        Ok(_) => {}
+        Err(e) => app.ui.status = e.to_string(),
     }
 }

@@ -211,14 +211,16 @@ fn panel_body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             if !m.author.is_empty() {
                 line.push_str(&format!("  · {}", m.author));
             }
-            ListRow::new(name.to_string())
+            let row = ListRow::new(name.to_string())
                 .stripe(DataColor::new(Color32::from(labels::rgba(label_prefs, m.color, m.custom_color))), StrokeWidth::Thick)
                 .detail(line)
                 // The time reads as a timecode: the accent ink with even digits, as production's list wrote it.
                 .detail_tone(Tone::Accent)
                 .detail_tabular()
-                .tooltip(format!("{}\n{}", m.author, m.comment))
-                .automation_key(format!("markers.row.{}", m.id.0))
+                .automation_key(format!("markers.row.{}", m.id.0));
+            // The author and the notes, when the marker has either: an empty tip would show as a blank box.
+            let tip = [m.author.as_str(), m.comment.as_str()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n");
+            if tip.is_empty() { row } else { row.tooltip(tip) }
         });
     let response = out.response.clone();
     for event in out.events {
