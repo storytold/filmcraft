@@ -26,11 +26,13 @@ const REBIND_WARNING: &str = "replacement is not identity-confirmed as the same 
 const REBIND_SPAN_WARNING: &str = "replacement source span excludes existing marks;";
 
 mod canvas;
+mod playback;
 mod recovery;
 mod selection;
 mod tabs;
 mod toolbar;
 
+pub(crate) use playback::{active_screening, toggle_screening};
 pub(crate) use tabs::activate as activate_tab;
 
 use selection::{current_line, select_line, selected_range, take_by_id};
@@ -115,6 +117,9 @@ pub struct ScriptUi {
     /// The content version of the shown document, which the canvas measures its rows by.
     #[serde(skip)]
     shown_revision: u64,
+    /// The take's Play or Record pass in Source, while it runs.
+    #[serde(skip)]
+    screening: Option<playback::Screening>,
 }
 
 #[derive(Clone, Debug)]
@@ -194,11 +199,22 @@ pub(crate) fn add_mark_at_selection(app: &mut FilmcraftApp) -> Result<Value, Str
         return Err("select a line within the candle".into());
     }
     let source = take.source.ok_or("reattach this candle's source first")?;
-    let selected_mark = app.ui.script.selected_mark.filter(|id| take.marks.iter().any(|mark| mark.id.0 == *id && mark.line == line.id));
+    let pass = active_screening(app);
+    // A running pass owns the Source playhead; marking another candle would take that frame or swap the clip.
+    if pass.is_some_and(|pass| pass.take() != take.id.0) {
+        return Err(tl!("Stop the running take before marking another candle.").into());
+    }
+    // A recording pass times the row's mark, selected or not.
+    let recording = pass.is_some_and(|pass| pass.records(take.id.0));
+    let selected_mark = if recording {
+        take.marks.iter().find(|mark| mark.line == line.id).map(|mark| mark.id.0)
+    } else {
+        app.ui.script.selected_mark.filter(|id| take.marks.iter().any(|mark| mark.id.0 == *id && mark.line == line.id))
+    };
     let take_id = take.id.0;
     let line_id = line.id.0;
-    if app.session.state.source_item != Some(source) {
-        app.session.execute("source.open", json!({"item":source.0,"focus":false})).map_err(|error| error.to_string())?;
+    if !recording {
+        playback::open_take_source(app, source)?;
     }
     let time = app.session.state.source_playhead.0;
     let (command, params) = if let Some(mark) = selected_mark {
@@ -658,6 +674,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     if app.ui.script.item.is_none_or(|id| !scripts.iter().any(|entry| entry.0.0 == id)) {
         tabs::activate(app, scripts.first().map(|entry| entry.0.0));
     }
+    app.ui.script.screening = active_screening(app);
     let mut actions = Vec::new();
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
     Stack::new().fill().show(&mut child, |ui, _| {

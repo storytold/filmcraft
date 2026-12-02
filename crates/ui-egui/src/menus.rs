@@ -148,6 +148,8 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("window.workspace.captionsandgraphics", "Captions and Graphics", ["Window", "Workspaces"], Some("Alt+Shift+6")),
     uic!("script.openPanel", "Open in Lined Script", [], None),
     uic!("script.findInScript", "Find in Lined Script", [], None),
+    uic!("script.playTake", "Play Lined Script Take", [], None),
+    uic!("script.recordMarks", "Record Lined Script Marks", [], None),
     uic!("script.addMarkAtSelection", "Add Script Mark", [], None),
     uic!("script.toggleOffscreen", "Toggle Lined Script Offscreen", [], None),
     uic!("script.thumbnailBack", "Lined Script Thumbnail Back", [], None),
@@ -489,6 +491,17 @@ fn route(
     app.ui.script.sync_project(&app.session.project_instance, &app.session.state.script_tabs);
     if let Some(command) = export_preview_command(app, id, &params) {
         return crate::panels::export_mode::preview_command(app, command, &params);
+    }
+    // A take's Play or Record pass owns Source's transport: Space in the Lined Script stops or restarts that pass.
+    if id == "playback.toggle"
+        && params.get("monitor").is_none()
+        && app.ui.focused == PanelKind::Script
+        && crate::panels::script::active_screening(app).is_some()
+    {
+        params["monitor"] = json!("source");
+    }
+    if matches!(id, "script.playTake" | "script.recordMarks") {
+        return crate::panels::script::toggle_screening(app, ctx, id == "script.recordMarks");
     }
     if id == "script.openPanel" {
         let item = params.get("item").and_then(Value::as_u64).ok_or("script.openPanel needs an item")?;
