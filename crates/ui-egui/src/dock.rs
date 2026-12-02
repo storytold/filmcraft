@@ -178,10 +178,7 @@ fn vsplit(size: SplitSize, a: Node<PanelKind>, b: Node<PanelKind>) -> Node<Panel
 
 /// Display label for a panel or shortcut context.
 pub fn display_name(name: &str) -> &str {
-    match name {
-        "Script" => "Lined Script",
-        other => other,
-    }
+    filmcraft_engine::shortcuts::panel_label(name)
 }
 
 pub const WORKSPACES: [&str; 10] =

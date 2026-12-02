@@ -432,6 +432,7 @@ fn dynamic_names() -> Vec<String> {
     }
     push(&mut out, filmcraft_engine::shortcuts::APPLICATION);
     filmcraft_engine::shortcuts::PANELS.iter().for_each(|p| push(&mut out, p));
+    filmcraft_engine::shortcuts::PANELS.iter().for_each(|p| push(&mut out, filmcraft_engine::shortcuts::panel_label(p)));
     // metadata rows, item types and history entries of the demo project
     let mut s = filmcraft_engine::Session::default();
     let _ = s.execute("file.openDemoProject", serde_json::json!({}));
