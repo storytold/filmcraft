@@ -558,10 +558,7 @@ fn the_status_bar_and_the_queue_show_the_time_left() {
     // The queue's narrow column keeps the item's time left: it is the status, "Encoding 25% · 15 s left".
     let seconds = (eta.ceil() as u64).to_string();
     let says = |text: &str| text.contains("Encoding 25") && text.contains(" left") && text.contains(seconds.as_str());
-    let status = d
-        .harness
-        .query_all(By::new().predicate(|a| [a.label(), a.value(), a.description()].into_iter().flatten().any(|text| says(&text))))
-        .count();
+    let status = d.harness.query_all(By::new().predicate(|a| [a.label(), a.value(), a.description()].into_iter().flatten().any(|text| says(&text)))).count();
     assert!(status > 0, "the queue item's status keeps its time left ({seconds} s)");
 }
 

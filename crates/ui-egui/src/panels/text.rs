@@ -132,9 +132,9 @@ pub fn caption_properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect)
     use craft::behavior::EditEvent;
     use craft::timeline::{TimeFormat, ui::TimecodeField};
     use craft::ui::contract::{Bind, FieldLayout, LabelScheme, Pad, Props as _, Show as _, ShowContainer as _, Sizing};
-    use craft::ui::layout_components::Stack;
     use craft::ui::display::Text;
     use craft::ui::form::{Field, FieldGroup};
+    use craft::ui::layout_components::Stack;
     use craft::ui::patterns::panels::Inspector;
     use craft::ui::style::TypeRole;
     use craft::ui::text::TextField;
@@ -151,43 +151,46 @@ pub fn caption_properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect)
     // An inspector leaves its inset to its host: the docked Properties pads it by the panel padding, as the clip and
     // graphic Properties do and as production kept the caption's header and rows in from the panel's edges.
     Stack::new().pad(Pad::Regular).sizing(Sizing::Fill).show(&mut child, |ui, _| {
-    Inspector::new(tl!("Properties")).target(c.id.0).header(format!("C{} · {}", track_idx + 1, track_name)).show(ui, |ui, _| {
-        Field::new(tl!("Text")).layout(FieldLayout::Above).show(ui, |ui, _| {
-            let out =
-                TextField::new(tl!("Text"), Bind::given(c.text.clone())).lines(3).sizing(Sizing::FillWidth).automation_key("properties.caption.text").show(ui);
-            for event in &out.events {
-                if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event
-                    && *after != c.text
-                {
-                    actions.push(("captions.setText".into(), json!({"caption": c.id.0, "text": after})));
-                }
-            }
-        });
-        // The times stand under the text as an inspector's rows, their names in a column before fields of their own
-        // width, as production's.
-        FieldGroup::new(tl!("Times")).labels(LabelScheme::Inspector).show(ui, |ui, _| {
-            for (edge, label, val) in [("in", tl!("In"), c.start), ("out", tl!("Out"), c.end())] {
-                Field::new(label).show(ui, |ui, _| {
-                    let out = TimecodeField::new(label, Bind::given(val), TimeFormat::timecode(rate).drop_frame(df))
-                        .sizing(Sizing::Content)
-                        .automation_key(format!("properties.caption.{edge}"))
-                        .show(ui);
-                    for event in &out.events {
-                        if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event
-                            && *after != val
-                        {
-                            let key = if edge == "in" { "startTime" } else { "endTime" };
-                            actions.push(("captions.setTimes".into(), json!({"caption": c.id.0, key: after.0})));
-                        }
+        Inspector::new(tl!("Properties")).target(c.id.0).header(format!("C{} · {}", track_idx + 1, track_name)).show(ui, |ui, _| {
+            Field::new(tl!("Text")).layout(FieldLayout::Above).show(ui, |ui, _| {
+                let out = TextField::new(tl!("Text"), Bind::given(c.text.clone()))
+                    .lines(3)
+                    .sizing(Sizing::FillWidth)
+                    .automation_key("properties.caption.text")
+                    .show(ui);
+                for event in &out.events {
+                    if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event
+                        && *after != c.text
+                    {
+                        actions.push(("captions.setText".into(), json!({"caption": c.id.0, "text": after})));
                     }
+                }
+            });
+            // The times stand under the text as an inspector's rows, their names in a column before fields of their own
+            // width, as production's.
+            FieldGroup::new(tl!("Times")).labels(LabelScheme::Inspector).show(ui, |ui, _| {
+                for (edge, label, val) in [("in", tl!("In"), c.start), ("out", tl!("Out"), c.end())] {
+                    Field::new(label).show(ui, |ui, _| {
+                        let out = TimecodeField::new(label, Bind::given(val), TimeFormat::timecode(rate).drop_frame(df))
+                            .sizing(Sizing::Content)
+                            .automation_key(format!("properties.caption.{edge}"))
+                            .show(ui);
+                        for event in &out.events {
+                            if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event
+                                && *after != val
+                            {
+                                let key = if edge == "in" { "startTime" } else { "endTime" };
+                                actions.push(("captions.setTimes".into(), json!({"caption": c.id.0, key: after.0})));
+                            }
+                        }
+                    });
+                }
+                let duration = tc(c.duration);
+                Field::new(tl!("Duration")).value(duration.clone()).show(ui, |ui, _| {
+                    Text::new(duration.clone()).role(TypeRole::Mono).show(ui);
                 });
-            }
-            let duration = tc(c.duration);
-            Field::new(tl!("Duration")).value(duration.clone()).show(ui, |ui, _| {
-                Text::new(duration.clone()).role(TypeRole::Mono).show(ui);
             });
         });
-    });
     });
     run(app, ui, actions);
 }
