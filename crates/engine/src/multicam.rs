@@ -45,9 +45,8 @@ use crate::{EngineError, MediaPool, Result, Session};
 type Run = fn(&mut Session, &Value) -> Result<Value>;
 type Enabled = fn(&Session) -> std::result::Result<(), String>;
 
-#[allow(clippy::too_many_arguments)]
 fn spec(id: &'static str, label: &'static str, menu: &'static [&'static str], params: &'static str, enabled: Enabled, run: Run, journal: bool) -> CommandSpec {
-    CommandSpec { id, label, menu, shortcut: None, params, enabled, run, journal }
+    CommandSpec { id, label, menu, shortcut: None, params, enabled, run, journal, named: crate::commands::NamedKeys::NONE }
 }
 
 macro_rules! camera_keys {
@@ -62,6 +61,7 @@ macro_rules! camera_keys {
                 enabled: has_seq,
                 run: |s, p| cut(s, &on_page(with_camera(p, $n))),
                 journal: true,
+                named: crate::commands::NamedKeys::NONE,
             },
             CommandSpec {
                 id: concat!("multicam.cutToCamera", $n),
@@ -72,6 +72,7 @@ macro_rules! camera_keys {
                 enabled: has_seq,
                 run: |s, p| cut_to_camera(s, &on_page(with_camera(p, $n))),
                 journal: true,
+                named: crate::commands::NamedKeys::NONE,
             },
         )*]
     };
@@ -221,6 +222,7 @@ fn base_commands() -> Vec<CommandSpec> {
             enabled: always,
             run: grid_info,
             journal: false,
+            named: crate::commands::NamedKeys::NONE,
         },
         CommandSpec {
             id: "multicam.inspect",
@@ -231,6 +233,7 @@ fn base_commands() -> Vec<CommandSpec> {
             enabled: always,
             run: inspect,
             journal: false,
+            named: crate::commands::NamedKeys::NONE,
         },
     ]
 }
@@ -498,7 +501,7 @@ fn sync_items(s: &Session, items: &[ItemId], cmd: &str) -> Result<Vec<SyncClip>>
 
 fn settings_for(s: &Session, item: ItemId) -> SequenceSettings {
     let media = match s.project.item(item).map(|i| &i.kind) {
-        Some(ItemKind::Media(m)) => Some(m),
+        Some(ItemKind::Media(m)) => Some(m.as_ref()),
         Some(ItemKind::Subclip { parent, .. }) => s.project.item(*parent).and_then(|i| i.as_media()),
         _ => None,
     };
@@ -952,21 +955,18 @@ fn cut(s: &mut Session, p: &Value) -> Result<Value> {
         // stopped: switch the clip at the playhead
         return switch_angle(s, p);
     }
-    let (_, clip) = multicam_clip_at(s, t).ok_or_else(|| EngineError::Other("no multi-camera clip at the playhead".into()))?;
+    let (video_track, clip) = multicam_clip_at(s, t).ok_or_else(|| EngineError::Other("no multi-camera clip at the playhead".into()))?;
     let angle = angle_p(s, p, clip.item, cmd)?;
     if s.mcrec.tracks.is_empty() {
         let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
-        let mut tracks: Vec<TrackId> =
-            q.video_tracks.iter().filter(|tr| tr.item_at(t).is_some_and(|i| i.item == clip.item && i.multicam.is_some())).map(|tr| tr.id).collect();
-        tracks.truncate(1);
-        if s.state.multicam_audio_follows_video && !bool_p(p, "videoOnly").unwrap_or(false) {
-            let partners = audio_partners(q, &clip);
-            tracks.extend(q.audio_tracks.iter().filter(|tr| tr.items.iter().any(|i| partners.contains(&i.id))).map(|tr| tr.id));
-        }
+        let partners = audio_partners(q, &clip);
+        let mut tracks = vec![video_track];
+        tracks.extend(q.audio_tracks.iter().filter(|tr| tr.items.iter().any(|i| partners.contains(&i.id))).map(|tr| tr.id));
         s.mcrec.tracks = tracks;
     }
     s.mcrec.source = Some(clip.item);
-    s.mcrec.cuts.push(Cut { time: t, angle });
+    let switch_audio = s.state.multicam_audio_follows_video && !bool_p(p, "videoOnly").unwrap_or(false);
+    s.mcrec.cuts.push(Cut { time: t, angle, switch_audio });
     // provisional: the new angle runs to the end of this multi-camera clip (its contiguous pieces)
     // until the pass stops
     let end = s
