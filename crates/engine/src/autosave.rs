@@ -85,6 +85,8 @@ impl AutoSavePrefs {
 pub struct PlaybackPrefs {
     /// "Preroll: N seconds" (Play Around, trim-mode loop playback).
     pub preroll_seconds: f64,
+    /// Lead-in for Lined Script mark and row cues in the Source monitor.
+    pub lined_script_preroll_seconds: f64,
     /// "Postroll: N seconds".
     pub postroll_seconds: f64,
     /// "Step forward/back many: N frames" (Shift+Right / Shift+Left).
@@ -107,6 +109,7 @@ impl Default for PlaybackPrefs {
     fn default() -> Self {
         Self {
             preroll_seconds: 3.0,
+            lined_script_preroll_seconds: 0.5,
             postroll_seconds: 2.0,
             step_many_frames: 5,
             pause_encoder_queue: true,

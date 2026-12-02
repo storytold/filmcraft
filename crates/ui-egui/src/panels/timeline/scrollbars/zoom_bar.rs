@@ -974,7 +974,10 @@ pub(in crate::panels::timeline) fn zoom_scrollbar_with_layers(
     let edge_grab = matches!(app.tl.drag, Some(Drag::ZoomBar { mode: 1 | 2, .. }));
     if !edge_grab {
         app.tl.zoombar_resize_cursor = false;
-    } else if resp.dragged() && ui.input(|input| input.pointer.delta() != egui::Vec2::ZERO) {
+    } else if !app.tl.zoombar_resize_cursor
+        && resp.dragged()
+        && matches!(app.tl.drag, Some(Drag::ZoomBar { grab, .. }) if hp.is_some_and(|pointer| (pointer.x - grab).abs() > 24.0))
+    {
         app.tl.zoombar_resize_cursor = true;
     }
     /// The ring's outer edge: a 4.5 disc with a 1.5 ring around it. It never grows outwards.
@@ -1009,7 +1012,7 @@ pub(in crate::panels::timeline) fn zoom_scrollbar_with_layers(
     }
     // The edge circles are click targets, so use the pointing hand while hovering them and during
     // their drag. Shift drags hide the cursor (it is pinned), so it stays hidden there.
-    app.tl.zoombar_point_cursor = on_circle || edge_grab;
+    app.tl.zoombar_point_cursor = on_circle || edge_grab && !app.tl.zoombar_resize_cursor;
     if app.tl.zoombar_point_cursor && app.tl.zoombar_cursor_lock.is_none() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     } else if app.tl.zoombar_resize_cursor && app.tl.zoombar_cursor_lock.is_none() {
