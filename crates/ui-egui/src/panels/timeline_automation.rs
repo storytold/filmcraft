@@ -136,7 +136,7 @@ pub(crate) fn header_menu(app: &mut FilmcraftApp, ui: &mut Ui, track: TrackId, _
     }
     MenuItem::heading(I18N.t(lang(), "Track Keyframes").to_owned()).show(ui);
     for (key, name) in &lanes {
-        let row = MenuItem::new(name.clone())
+        let row = MenuItem::new(craft::keymap::mnemonic::literal(name))
             .radio_mark(showing.as_deref() == Some(key.as_str()))
             .automation_key(format!("timeline.track.{label}.keyframes.{key}"))
             .show(ui);

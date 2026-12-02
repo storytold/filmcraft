@@ -108,7 +108,9 @@ fn sync_params(kind: &str, name: &str, names: &[String], selected: usize) -> Vec
         tlf!("{n} clip(s): {names}", n = names.len(), names = names.join(", "))
     };
     rows.push(Param::read_only_text("clips", "", note).full_width());
-    rows.push(Param::new("method", tl!("Synchronize Point"), ParamKind::radio(options(&methods()), Some("audio".into()))));
+    // Production's framed group: the title in the frame, the options at its edge, the offset inside it.
+    rows.push(Param::framed(tl!("Synchronize Point")));
+    rows.push(Param::new("method", tl!("Synchronize Point"), ParamKind::radio(options(&methods()), Some("audio".into()))).stacked_options());
     // Production's Ignore Hours and marker field stand right after their options' labels.
     rows.push(
         Param::new("ignoreHours", tl!("Ignore Hours"), ParamKind::bool(false)).enabled_when("method", "timecode").under_option("timecode").beside_previous(),
@@ -126,9 +128,17 @@ fn sync_params(kind: &str, name: &str, names: &[String], selected: usize) -> Vec
             .unit_label(tl!("frames")),
     );
     match kind {
-        "synchronize" => rows.push(Param::new("track", tl!("Reference track"), ParamKind::text("")).hint(tl!("lowest (V1…)"))),
-        "merge" => rows.push(Param::new("removeVideoAudio", tl!("Remove Audio from AV Clip"), ParamKind::bool(false))),
+        "synchronize" => {
+            rows.push(Param::section_end("syncEnd"));
+            rows.push(Param::new("track", tl!("Reference track"), ParamKind::text("")).hint(tl!("lowest (V1…)")));
+        }
+        "merge" => {
+            rows.push(Param::section_end("syncEnd"));
+            rows.push(Param::new("removeVideoAudio", tl!("Remove Audio from AV Clip"), ParamKind::bool(false)));
+        }
         _ => {
+            // Production's second, untitled group holds the Audio and Camera Names choices.
+            rows.push(Param::framed(""));
             rows.push(
                 Param::new(
                     "audio",
@@ -138,8 +148,8 @@ fn sync_params(kind: &str, name: &str, names: &[String], selected: usize) -> Vec
                         Some("camera1".into()),
                     ),
                 )
-                // Production's options stand in one row.
-                .options_in_row(),
+                // Production's options stand in one row, named by their caption.
+                .options_after_caption(),
             );
             rows.push(
                 Param::new(
@@ -150,8 +160,9 @@ fn sync_params(kind: &str, name: &str, names: &[String], selected: usize) -> Vec
                         Some("clip".into()),
                     ),
                 )
-                .options_in_row(),
+                .options_after_caption(),
             );
+            rows.push(Param::section_end("namesEnd"));
             rows.push(Param::new("processedBin", tl!("Move source clips to Processed Clips bin"), ParamKind::bool(true)));
         }
     }

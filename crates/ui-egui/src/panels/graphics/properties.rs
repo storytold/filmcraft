@@ -178,24 +178,36 @@ impl Ctx<'_> {
         let (command, params) = self.set(id, value);
         self.edits.push((event, command, params));
     }
-    fn stopwatch(&mut self, ui: &mut egui::Ui, id: &str) {
+    /// Whether `id` animates now, for the stopwatch before its label; `None` for a parameter that shows no stopwatch.
+    fn animation(&self, id: &str) -> Option<bool> {
         let animatable = self.e.def().and_then(|d| d.param(id)).is_some_and(|d| d.animatable);
         if !animatable || (self.range.is_some() && char_style_key(id).is_some()) {
-            return;
+            return None;
         }
-        let animated = self.e.params.get(id).is_some_and(|p| p.is_animated());
-        let out = AnimationToggle::new(Bind::given(animated)).automation_key(format!("graphics.prop.{id}.stopwatch")).show(ui);
-        if out.value().is_some_and(|value| *value != animated) {
-            self.actions.push(("effects.toggleAnimation".into(), json!({"clip": self.clip.0, "effect": self.eidx, "param": id})));
-        }
+        Some(self.e.params.get(id).is_some_and(|p| p.is_animated()))
+    }
+    /// The row of `id` labelled `label`, with the parameter's stopwatch in the lead slot before the label, where the
+    /// group's labels start past it; a press on the stopwatch sets `toggled`.
+    fn animated_field<'f>(&self, label: &str, id: &str, toggled: &'f mut bool) -> Field<'f> {
+        let field = Field::new(label.to_owned());
+        let Some(animated) = self.animation(id) else { return field };
+        let key = format!("graphics.prop.{id}.stopwatch");
+        field.leading(move |ui, _| {
+            let out = AnimationToggle::new(Bind::given(animated)).automation_key(key.clone()).show(ui);
+            if out.value().is_some_and(|value| *value != animated) {
+                *toggled = true;
+            }
+        })
+    }
+    fn toggle_animation(&mut self, id: &str) {
+        self.actions.push(("effects.toggleAnimation".into(), json!({"clip": self.clip.0, "effect": self.eidx, "param": id})));
     }
     fn number(&mut self, ui: &mut egui::Ui, label: &str, field: NumericSpec<'_>) {
-        Field::new(label.to_owned()).show(ui, |ui, _| {
-            Row::new().show(ui, |ui, _| {
-                self.stopwatch(ui, field.id);
-                self.number_in(ui, label, field);
-            });
-        });
+        let (id, mut toggled) = (field.id, false);
+        self.animated_field(label, id, &mut toggled).show(ui, |ui, _| self.number_in(ui, label, field));
+        if toggled {
+            self.toggle_animation(id);
+        }
     }
     fn number_in(&mut self, ui: &mut egui::Ui, label: &str, field: NumericSpec<'_>) {
         let NumericSpec { id, speed, range, decimals, unit } = field;
@@ -215,9 +227,9 @@ impl Ctx<'_> {
     }
     fn point(&mut self, ui: &mut egui::Ui, label: &str, id: &str) {
         let point = pv(self.e, id, self.mt).as_vec2().unwrap_or_default();
-        Field::new(label.to_owned()).show(ui, |ui, _| {
+        let mut toggled = false;
+        self.animated_field(label, id, &mut toggled).show(ui, |ui, _| {
             Row::new().show(ui, |ui, _| {
-                self.stopwatch(ui, id);
                 for (axis, current, other) in [("x", point.x, point.y), ("y", point.y, point.x)] {
                     let out = CraftNumberField::new(format!("{label} {axis}"), Bind::given(Some(current)))
                         .look(FieldLook::Inline)
@@ -237,6 +249,9 @@ impl Ctx<'_> {
                 }
             });
         });
+        if toggled {
+            self.toggle_animation(id);
+        }
     }
 
     fn check(&mut self, ui: &mut egui::Ui, id: &str, label: &str) -> bool {
@@ -298,6 +313,12 @@ impl Ctx<'_> {
     }
 }
 
+/// The rows of a property section: under its title, past the disclosure, as production lined a section's labels up
+/// with its title. Every section of the Properties panel shows its rows through it.
+pub(crate) fn section_rows(ui: &mut egui::Ui, mut body: impl FnMut(&mut egui::Ui)) {
+    Stack::new().indent(2).fill_width().show(ui, |ui, _| body(ui));
+}
+
 fn show_section(ui: &mut egui::Ui, app: &mut FilmcraftApp, name: &str, mut body: impl FnMut(&mut egui::Ui)) {
     let key = format!("gfx:{name}");
     let mut open = !app.ui.collapsed_fx.contains(&key);
@@ -306,10 +327,7 @@ fn show_section(ui: &mut egui::Ui, app: &mut FilmcraftApp, name: &str, mut body:
         .strength(craft::ui::sections::HeaderStrength::Strong)
         .automation_key(format!("graphics.section.{}", name.replace(' ', "")))
         .open(Bind::bound(&mut open))
-        // The rows stand under the title, past the disclosure, as production lined a section's labels up with its title.
-        .show(ui, |ui, _| {
-            Stack::new().indent(2).fill_width().show(ui, |ui, _| body(ui));
-        });
+        .show(ui, |ui, _| section_rows(ui, &mut body));
     if open {
         app.ui.collapsed_fx.retain(|item| item != &key);
     } else if !app.ui.collapsed_fx.contains(&key) {
@@ -362,10 +380,9 @@ fn layers_section(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &
     let mut selection = sel.map_or_else(Selection::default, Selection::single);
     let previous = selection.clone();
     let mut toggles = Vec::new();
-    Section::new(tl!("Layers"))
-        .automation_key("graphics.section.Layers")
-        .open(Bind::bound(&mut open))
-        .controls(|ui, _| {
+    Section::new(tl!("Layers")).automation_key("graphics.section.Layers").open(Bind::bound(&mut open)).show(ui, |ui, _| {
+        // The layer tools stand in a row under the title, over the list, as production's.
+        section_rows(ui, |ui| {
             Row::new().show(ui, |ui, _| {
                 for (glyph, key, label, command, params) in [
                     ("text", "NewTextLayer", tl!("New Text Layer"), "graphics.newText", json!({"clip": clip.0, "text": "New Text"})),
@@ -405,8 +422,6 @@ fn layers_section(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &
                     }
                 }
             });
-        })
-        .show(ui, |ui, _| {
             let columns = vec![
                 ColumnSpec::new(LAYER_NAME, "", ColumnWidth::fill(1.0)),
                 ColumnSpec::toggle(LAYER_VISIBLE, "", ToggleColumn::default().automation_part("visible")).icon(IconId::new("eye")),
@@ -435,6 +450,7 @@ fn layers_section(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &
                 }
             }
         });
+    });
     if open {
         app.ui.collapsed_fx.retain(|item| item != &key);
     } else if !app.ui.collapsed_fx.contains(&key) {
@@ -694,7 +710,6 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                                                 let out = ToggleButton::new(label, Bind::given(on))
                                                     .icon(IconSpec::svg(IconId::new(glyph)))
                                                     .icon_only()
-                                                    .size(ControlSize::Sm)
                                                     .automation_key(format!("graphics.prop.{node}"))
                                                     .show(ui);
                                                 for event in out.edit.events {
@@ -750,14 +765,21 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                             ParamValue::Choice(c) => c,
                             _ => 0,
                         };
+                        // A switched part's own rows stand indented under it, so they read as its rows, not the section's.
                         if fill_on && fill_kind == 1 {
-                            Field::new(tl!("Gradient")).show(ui, |ui, _| {
-                                Row::new().show(ui, |ui, _| {
-                                    cx.color(ui, "gradient_start");
-                                    cx.color(ui, "gradient_end");
+                            Stack::new().indent(1).fill_width().show(ui, |ui, _| {
+                                Field::new(tl!("Gradient")).show(ui, |ui, _| {
+                                    Row::new().show(ui, |ui, _| {
+                                        cx.color(ui, "gradient_start");
+                                        cx.color(ui, "gradient_end");
+                                    });
                                 });
+                                cx.number(
+                                    ui,
+                                    tl!("Angle"),
+                                    NumericSpec { id: "gradient_angle", speed: 0.5, range: (-3600.0, 3600.0), decimals: 0, unit: " °" },
+                                );
                             });
-                            cx.number(ui, tl!("Angle"), NumericSpec { id: "gradient_angle", speed: 0.5, range: (-3600.0, 3600.0), decimals: 0, unit: " °" });
                         }
                         for (on, col, w, kind, label, width_label, type_label) in [
                             ("stroke", "stroke_color", "stroke_width", "stroke_type", tl!("Stroke"), tl!("Stroke Width"), tl!("Stroke Type")),
@@ -780,13 +802,19 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                             });
                         });
                         if bg {
-                            cx.number(ui, tl!("Opacity"), NumericSpec { id: "background_opacity", speed: 0.5, range: (0.0, 100.0), decimals: 0, unit: " %" });
-                            cx.number(ui, tl!("Size"), NumericSpec { id: "background_size", speed: 0.5, range: (0.0, 1000.0), decimals: 0, unit: "" });
-                            cx.number(
-                                ui,
-                                tl!("Corner Radius"),
-                                NumericSpec { id: "background_radius", speed: 0.5, range: (0.0, 1000.0), decimals: 0, unit: "" },
-                            );
+                            Stack::new().indent(1).fill_width().show(ui, |ui, _| {
+                                cx.number(
+                                    ui,
+                                    tl!("Opacity"),
+                                    NumericSpec { id: "background_opacity", speed: 0.5, range: (0.0, 100.0), decimals: 0, unit: " %" },
+                                );
+                                cx.number(ui, tl!("Size"), NumericSpec { id: "background_size", speed: 0.5, range: (0.0, 1000.0), decimals: 0, unit: "" });
+                                cx.number(
+                                    ui,
+                                    tl!("Corner Radius"),
+                                    NumericSpec { id: "background_radius", speed: 0.5, range: (0.0, 1000.0), decimals: 0, unit: "" },
+                                );
+                            });
                         }
                         let mut sh = cx.value("shadow").as_bool().unwrap_or(false);
                         Field::new(tl!("Shadow")).show(ui, |ui, _| {
@@ -796,11 +824,17 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                             });
                         });
                         if sh {
-                            cx.number(ui, tl!("Opacity"), NumericSpec { id: "shadow_opacity", speed: 0.5, range: (0.0, 100.0), decimals: 0, unit: " %" });
-                            cx.number(ui, tl!("Angle"), NumericSpec { id: "shadow_angle", speed: 0.5, range: (-36_000.0, 36_000.0), decimals: 0, unit: " °" });
-                            cx.number(ui, tl!("Distance"), NumericSpec { id: "shadow_distance", speed: 0.5, range: (0.0, 1000.0), decimals: 0, unit: "" });
-                            cx.number(ui, tl!("Size"), NumericSpec { id: "shadow_size", speed: 0.5, range: (0.0, 1000.0), decimals: 0, unit: "" });
-                            cx.number(ui, tl!("Blur"), NumericSpec { id: "shadow_blur", speed: 0.5, range: (0.0, 1000.0), decimals: 0, unit: "" });
+                            Stack::new().indent(1).fill_width().show(ui, |ui, _| {
+                                cx.number(ui, tl!("Opacity"), NumericSpec { id: "shadow_opacity", speed: 0.5, range: (0.0, 100.0), decimals: 0, unit: " %" });
+                                cx.number(
+                                    ui,
+                                    tl!("Angle"),
+                                    NumericSpec { id: "shadow_angle", speed: 0.5, range: (-36_000.0, 36_000.0), decimals: 0, unit: " °" },
+                                );
+                                cx.number(ui, tl!("Distance"), NumericSpec { id: "shadow_distance", speed: 0.5, range: (0.0, 1000.0), decimals: 0, unit: "" });
+                                cx.number(ui, tl!("Size"), NumericSpec { id: "shadow_size", speed: 0.5, range: (0.0, 1000.0), decimals: 0, unit: "" });
+                                cx.number(ui, tl!("Blur"), NumericSpec { id: "shadow_blur", speed: 0.5, range: (0.0, 1000.0), decimals: 0, unit: "" });
+                            });
                         }
                     });
                     // a property change goes to the layer of every clip in the group (#4625); character styles

@@ -1,8 +1,7 @@
 //! Inline value and velocity graphs for an effect parameter.
 
-use craft::timeline::ui::{Cell, DragEvent, GraphCurve, GraphEditor, GraphKey, GraphLayout, GraphMode, HandleSide, KeyframeId};
+use craft::timeline::ui::{Cell, DragEvent, GraphCurve, GraphEditor, GraphKey, GraphLayout, GraphMode, GraphScale, HandleSide, KeyframeId};
 use craft::ui::contract::{Bind, Props as _, Show as _};
-use craft::ui::display::Text;
 use filmcraft_project::{ClipId, Interpolation, ParamDef, ParamKind, ParamValue};
 use filmcraft_time::{TICKS_PER_SECOND, Tick};
 use serde_json::{Value, json};
@@ -17,9 +16,6 @@ fn components(value: &ParamValue) -> Vec<f64> {
         _ => Vec::new(),
     }
 }
-
-/// The colour of a second dimension's curve (the Y of a position); the first dimension keeps the framework's.
-const SECOND_CURVE: egui::Color32 = egui::Color32::from_rgb(0x60, 0xc0, 0x80);
 
 fn setter(clip: ClipId, idx: usize, pd: &ParamDef, mask: Option<usize>, time: Tick) -> Value {
     let mut params = json!({"clip": clip.0, "effect": idx, "param": pd.id, "mediaTime": time.0});
@@ -59,14 +55,15 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: Pa
     let mut range = app.ui.graph_ranges.get(&range_key).copied().unwrap_or_default();
     range.mode = if speed { GraphMode::Speed } else { GraphMode::Value };
     if cell == Cell::DetailList {
-        Text::new(if speed { tl!("Velocity") } else { tl!("Value") }).show(ui);
-        if speed {
-            Text::new(tlf!("{v}/s", v = format!("{vmax:.1}"))).show(ui);
+        // The graph's scale beside it: its name and the legend of its curves, and the ends of its range.
+        let scale = if speed {
+            GraphScale::new(tl!("Velocity"), range.mode, tlf!("{v}/s", v = format!("{vmax:.1}")))
         } else {
             let decimals = if let ParamKind::Float { decimals, .. } = pd.kind { decimals as usize } else { 1 };
-            Text::new(format!("{:.*}", decimals, range.high)).show(ui);
-            Text::new(format!("{:.*}", decimals, range.low)).show(ui);
-        }
+            let legend = if components(&param.value).len() == 2 { vec![tl!("X").to_owned(), tl!("Y").to_owned()] } else { Vec::new() };
+            GraphScale::new(tl!("Value"), range.mode, format!("{:.*}", decimals, range.high)).low(format!("{:.*}", decimals, range.low)).legend(legend)
+        };
+        scale.show(ui);
         return;
     }
     if cell != Cell::DetailLane {
@@ -122,11 +119,12 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: Pa
                 })
                 .collect()
         };
-        let mut curve = GraphCurve::new(dimension as u64, pd.label, samples, graph_keys);
-        if dimension == 1 {
-            curve = curve.color(SECOND_CURVE);
-        }
-        curves.push(curve);
+        // The curves take the inks of the app's graph scheme (`GraphInks`).
+        curves.push(GraphCurve::new(dimension as u64, pd.label, samples, graph_keys));
+    }
+    // A graph shown for the first time starts at its curves' own range, which it then widens and holds.
+    if !app.ui.graph_ranges.contains_key(&range_key) {
+        (range.low, range.high) = craft::timeline::ui::auto_range(&curves, range.mode);
     }
     let output = GraphEditor::new(crate::i18n::t(pd.label), Bind::bound(&mut range), &curves, &selected)
         .layout(GraphLayout::Inline)

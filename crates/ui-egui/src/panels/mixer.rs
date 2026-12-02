@@ -301,7 +301,7 @@ fn mixer_slots(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: 
                 for folder in folders {
                     let mut items = |ui: &mut egui::Ui| {
                         for effect in effects.iter().filter(|effect| effect.category.get(1).copied().unwrap_or("") == folder) {
-                            if MenuItem::new(effect.name).automation_key(format!("{slot_key}.{}", effect.id)).show(ui).ran {
+                            if MenuItem::new(craft::keymap::mnemonic::literal(effect.name)).automation_key(format!("{slot_key}.{}", effect.id)).show(ui).ran {
                                 cx.cmd("mixer.addInsert", json!({"strip": id.0, "effect": effect.id}));
                             }
                         }
@@ -346,7 +346,11 @@ fn mixer_slots(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: 
             } else if slot == tr.mixer.sends.len() {
                 for target in targets(seq, id) {
                     let label = strip_label(seq, target.id);
-                    if MenuItem::new(format!("{label} ({})", target.name)).automation_key(format!("{slot_key}.{label}")).show(ui).ran {
+                    if MenuItem::new(craft::keymap::mnemonic::literal(&format!("{label} ({})", target.name)))
+                        .automation_key(format!("{slot_key}.{label}"))
+                        .show(ui)
+                        .ran
+                    {
                         cx.cmd("mixer.addSend", json!({"strip": id.0, "target": target.id.0}));
                     }
                 }

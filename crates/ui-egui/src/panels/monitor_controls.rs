@@ -227,9 +227,10 @@ fn duration(ui: &mut egui::Ui, strip: &StripCtx) {
 }
 
 /// The controls `Bar` of `which` over the time strip `strip`: the current time at the start, the duration at the end
-/// and the view choices between them, on a centred line of their own when the three do not fit one line.
+/// and the view choices between them, on a centred line of their own when the three do not fit one line. It stands
+/// close under the picture and over the strip, as production's controls row did, so the picture keeps its height.
 pub(crate) fn controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, strip: &StripCtx) {
-    Bar::new(tl!("Monitor controls"), BarKind::Options).show_middle_drops(ui, |ui, group| match group {
+    Bar::new(tl!("Monitor controls"), BarKind::Options).under_picture().show_middle_drops(ui, |ui, group| match group {
         BarGroup::Start => timecode(app, ui, which, strip),
         BarGroup::Middle => choices(app, ui, which, which == Which::Source),
         _ => duration(ui, strip),

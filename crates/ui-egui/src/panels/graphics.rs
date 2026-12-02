@@ -49,8 +49,8 @@ pub use canvas::visible_layers;
 pub(crate) use canvas::unscale;
 use canvas::{screen_scale, sp};
 pub(crate) use overlay::{canvas_controls, deselect_on_monitor};
-pub(crate) use properties::color_hex;
 pub use properties::properties;
+pub(crate) use properties::{color_hex, section_rows};
 pub(crate) use tools::{GraphicsTools, active_tool, finish};
 
 pub(super) fn text_of(spec: &LayerSpec) -> Option<&filmcraft_project::graphic::TextProps> {
