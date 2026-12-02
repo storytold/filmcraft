@@ -128,7 +128,7 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
                                 .automation_key(format!("{key_text}.row"))
                                 .lead_key(format!("{key_text}.goto"))
                                 .striped(icx.row.striped)
-                                .lead_column(LeadColumn::new("00:00:00:00").text(time).text(label))
+                                .lead_column(LeadColumn::new("00:00:00:00").time(time).text(label))
                                 .label_field(field, move |out| {
                                     if out.response.gained_focus() && !selected {
                                         select(&mut actions.borrow_mut(), clip, layer);

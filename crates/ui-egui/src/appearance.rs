@@ -127,6 +127,8 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(craft::ui::style::ScrollBarRest::Solid);
     // Production's sliders showed the groove alone, with no fill up to the thumb.
     env.values.set(craft::ui::style::TrackFill::Plain);
+    // Production's colour wells were desktop colour buttons, wider than high (Effect Controls, Label Colors).
+    env.values.set(craft::ui::choice::SwatchWidth::Wide);
     // Production wrote a colour's hex with its '#' in the field ("#2f6bdf").
     env.values.set(craft::ui::text::HexPrefix::Hash);
     // Production's transform box had small handles and a ringed reference point.
