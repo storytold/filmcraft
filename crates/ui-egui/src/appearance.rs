@@ -19,7 +19,7 @@ use craft::ui::controls::disclosure::DropdownArrow;
 use craft::ui::dialog::{DialogTitleAlign, PromptLook};
 use craft::ui::fonts::{EmbeddedFace, Family, FontRef, I18nScripts, SEMIBOLD, UiFonts};
 use craft::ui::list::{ChosenOption, CommandHighlight};
-use craft::ui::menu::{ContextMenuShortcuts, ValueMark};
+use craft::ui::menu::{ContextMenuShortcuts, MenuIcons, ValueMark};
 use craft::ui::patterns::form_dialogs::FormLook;
 use craft::ui::patterns::panels::InspectorEmptyLook;
 use craft::ui::runtime::env::{RootEnv, SystemState};
@@ -125,6 +125,10 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(craft::ui::style::ZoomEnds::Grips);
     // Production's scroll areas showed a solid bar, its thumb the bar's whole thickness on a tinted track, at rest too.
     env.values.set(craft::ui::style::ScrollBarRest::Solid);
+    // Production's sliders showed the groove alone, with no fill up to the thumb.
+    env.values.set(craft::ui::style::TrackFill::Plain);
+    // Production's colour wells were desktop colour buttons, wider than high (Effect Controls, Label Colors).
+    env.values.set(craft::ui::choice::SwatchWidth::Wide);
     // Production wrote a colour's hex with its '#' in the field ("#2f6bdf").
     env.values.set(craft::ui::text::HexPrefix::Hash);
     // Production's transform box had small handles and a ringed reference point.
@@ -172,6 +176,8 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(FormControls::Fill);
     // Production's right-click menus show no shortcut column; its menu bar's menus do (q769).
     env.values.set(ContextMenuShortcuts::Hidden);
+    // Production's menus are text only: no row shows an icon (row 240).
+    env.values.set(MenuIcons::Hidden);
     // A value menu marks its current value with the chosen option's fill and no glyph, as production's did.
     env.values.set(ValueMark::Fill);
     // Production's section headers were one wide button a control high: the whole row took the hover fill.

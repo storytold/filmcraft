@@ -170,8 +170,9 @@ pub fn caption_properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect)
                     }
                 });
             }
-            Field::new(tl!("Duration")).show(ui, |ui, _| {
-                Text::new(tc(c.duration)).role(TypeRole::Mono).show(ui);
+            let duration = tc(c.duration);
+            Field::new(tl!("Duration")).value(duration.clone()).show(ui, |ui, _| {
+                Text::new(duration.clone()).role(TypeRole::Mono).show(ui);
             });
         });
     });
