@@ -125,6 +125,8 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(craft::ui::style::ZoomEnds::Grips);
     // Production's scroll areas showed a solid bar, its thumb the bar's whole thickness on a tinted track, at rest too.
     env.values.set(craft::ui::style::ScrollBarRest::Solid);
+    // Production's sliders showed the groove alone, with no fill up to the thumb.
+    env.values.set(craft::ui::style::TrackFill::Plain);
     // Production wrote a colour's hex with its '#' in the field ("#2f6bdf").
     env.values.set(craft::ui::text::HexPrefix::Hash);
     // Production's transform box had small handles and a ringed reference point.
