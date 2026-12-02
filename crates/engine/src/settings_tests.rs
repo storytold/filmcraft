@@ -1282,3 +1282,19 @@ fn commands_leave_the_agent_settings_alone() {
     // Every other setting still goes through the commands.
     set(&mut s, "autoSave.maxVersions", json!(7));
 }
+
+/// A save that fails leaves the agent settings as they were, so the dialog's next OK sees the change
+/// again and retries instead of closing with the old settings on disk.
+#[test]
+fn a_failed_agent_settings_save_changes_nothing() {
+    let dir = tmp_dir("agent-settings-fail");
+    // The preferences file's place is taken by a folder: every save fails.
+    let path = dir.join("preferences.json");
+    std::fs::create_dir_all(&path).unwrap();
+    let mut s = Session { prefs_path: Some(path), ..Session::default() };
+    let before = s.prefs.integrations.clone();
+    let mut mine = before.clone();
+    mine.read_root = dir.join("in").to_string_lossy().into_owned();
+    assert!(s.set_agent_settings(mine).is_err());
+    assert_eq!(s.prefs.integrations, before);
+}

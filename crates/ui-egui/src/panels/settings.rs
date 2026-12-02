@@ -51,6 +51,10 @@ pub struct SettingsDraft {
     /// Result of the last Label Color Presets button, or its error.
     #[serde(default)]
     pub preset_message: String,
+    /// Control (synthetic) input changed Settings › AI Integrations in this dialog: an agent or a
+    /// script, not the person. OK then saves everything else and puts those values back.
+    #[serde(default)]
+    pub agents_by_control: bool,
 }
 
 /// Open the dialog on a category page.
@@ -861,6 +865,21 @@ fn agents_page(app: &mut FilmcraftApp, ui: &mut Ui, _: &mut SettingsDraft) {
 /// The settings section of the agent settings (Settings ▸ AI Integrations).
 const AGENTS: &str = "integrations";
 
+/// OK, before the agent settings are saved: Settings › AI Integrations names the folders agents may
+/// use, so only the person changes it. Values control input changed, or an OK control input clicked,
+/// are not saved: they go back to the saved ones, and the dialog stays open and says why.
+fn person_only_agent_settings(app: &FilmcraftApp, d: &mut SettingsDraft, changes: &mut Map<String, Value>) -> Result<(), String> {
+    let touched = changes.keys().any(|key| key == AGENTS || key.starts_with("integrations."));
+    if !touched || !(d.agents_by_control || app.synthetic_pass) {
+        return Ok(());
+    }
+    d.values[AGENTS] = app.session.prefs.to_value()[AGENTS].clone();
+    d.agents_by_control = false;
+    changes.retain(|key, _| key != AGENTS && !key.starts_with("integrations."));
+    Err(tl!("Only you can change AI Integrations: these values were changed by an agent or a script, so they were put back. Set them yourself and click OK.")
+        .to_string())
+}
+
 /// OK: the agent settings go through [`filmcraft_engine::Session::set_agent_settings`], since no
 /// command may change them (an agent could widen its own folders); the rest of `changes` stays for
 /// `prefs.set`.
@@ -918,6 +937,7 @@ fn rows(app: &mut FilmcraftApp, ui: &mut Ui, d: &mut SettingsDraft, list: &[Row]
 /// Draw the dialog; returns whether it stays open.
 pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) -> bool {
     let Some(mut d) = app.ui.settings.take() else { return false };
+    let agents_before = d.values[AGENTS].clone();
     crate::widgets::revert_drag_on_escape(ctx, egui::Id::unique("settings-dialog-before-drag"), &mut d);
     let t = app.tokens;
     let mut close = false;
@@ -1001,10 +1021,14 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) -> bool {
         });
         ui.add_space(14.0);
     });
+    // Typed, picked or reset by control input (`ui.click`, `ui.type`, `ui.key`): an agent's change.
+    if app.synthetic_pass && d.values[AGENTS] != agents_before {
+        d.agents_by_control = true;
+    }
     if apply {
         let mut changes = Map::new();
         diff("", &app.session.prefs.to_value(), &d.values, &mut changes);
-        let agents = apply_agent_settings(app, &d.values, &mut changes);
+        let agents = person_only_agent_settings(app, &mut d, &mut changes).and_then(|()| apply_agent_settings(app, &d.values, &mut changes));
         match agents.map_err(|e| e.to_string()).and_then(|()| {
             if changes.is_empty() { Ok(Value::Null) } else { app.session.execute("prefs.set", json!({ "values": changes })).map_err(|e| e.to_string()) }
         }) {
@@ -1032,6 +1056,39 @@ mod tests {
 
     /// OK saves Settings ▸ AI Integrations although `prefs.set` refuses the agent settings (an agent
     /// must not change its own folders); the other changes are left for `prefs.set`.
+    /// Control input (an agent's `ui.click` / `ui.type`) can't change Settings › AI Integrations: the
+    /// dialog puts the values back and says so; the person's own change saves.
+    #[test]
+    fn control_input_does_not_save_the_agent_settings() {
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default());
+        open(&mut app, "integrations").unwrap();
+        let mut d = app.ui.settings.take().unwrap();
+        put(&mut d.values, "integrations.readRoot", json!("/wider"));
+        let mut changes = Map::new();
+        diff("", &app.session.prefs.to_value(), &d.values, &mut changes);
+        app.synthetic_pass = true;
+        assert!(person_only_agent_settings(&app, &mut d, &mut changes).is_err());
+        assert!(changes.is_empty());
+        assert_eq!(get(&d.values, "integrations.readRoot"), &json!(""), "put back");
+        assert_eq!(app.session.prefs.integrations.read_root, "");
+
+        // Typed by control input earlier, OK clicked by the person: still not saved.
+        put(&mut d.values, "integrations.readRoot", json!("/wider"));
+        d.agents_by_control = true;
+        app.synthetic_pass = false;
+        let mut changes = Map::new();
+        diff("", &app.session.prefs.to_value(), &d.values, &mut changes);
+        assert!(person_only_agent_settings(&app, &mut d, &mut changes).is_err());
+
+        // The person's own change goes through.
+        put(&mut d.values, "integrations.readRoot", json!("/mine"));
+        let mut changes = Map::new();
+        diff("", &app.session.prefs.to_value(), &d.values, &mut changes);
+        person_only_agent_settings(&app, &mut d, &mut changes).unwrap();
+        apply_agent_settings(&mut app, &d.values, &mut changes).unwrap();
+        assert_eq!(app.session.prefs.integrations.read_root, "/mine");
+    }
+
     #[test]
     fn ok_saves_the_agent_settings_past_prefs_set() {
         let mut app = FilmcraftApp::new(filmcraft_engine::Session::default());

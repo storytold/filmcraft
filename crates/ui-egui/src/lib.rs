@@ -317,6 +317,9 @@ pub struct FilmcraftApp {
     /// Same for the `ModifiersChanged`/focus boundary events, which hidden ticks would otherwise
     /// accumulate without bound.
     synthetic_modifiers_offered: bool,
+    /// This frame's UI pass got control (synthetic) input: what it clicks or types is an agent's or a
+    /// script's, not the person's (Settings › AI Integrations refuses to save it).
+    pub(crate) synthetic_pass: bool,
     /// An image delivered by `Event::PasteImage` for the paste action this frame. Native and web
     /// hosts deliver the bytes in the event; re-reading the OS clipboard can see a different image
     /// (or none, on the web), so the menu path consumes this payload first.

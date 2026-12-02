@@ -185,16 +185,28 @@ impl BridgeClient {
         let s = tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(&self.addr))
             .await
             .map_err(|_| AutomationError::Bridge(format!("timed out connecting to {}", self.addr)))?
-            .map_err(|e| AutomationError::Bridge(format!(
-                "cannot connect to {} ({e}); start the app with `filmcraft --control <port>` and set FILMCRAFT_CONTROL_TOKEN to the same 64-hex-character value on both sides (see docs/control-protocol.md)",
-                self.addr
-            )))?;
+            .map_err(|e| AutomationError::Bridge(self.cannot_connect(&e)))?;
         let (r, w) = s.into_split();
         let mut conn = (BufReader::new(r), w);
         if let Auth::Handshake(token) = &self.auth {
             self.handshake(&mut conn, token).await?;
         }
         Ok(conn)
+    }
+
+    /// Why a connection failed and what to do, for the way this client signs in: the agent link's
+    /// server comes and goes with the app and the launcher's switch; `--control` needs its token.
+    fn cannot_connect(&self, e: &std::io::Error) -> String {
+        match self.auth {
+            Auth::Handshake(_) => format!(
+                "cannot connect to FilmCraft on {} ({e}): it may have quit or stopped taking agents; open FilmCraft again and check that ArtCraft Launcher › Settings › AI agents lets agents use it",
+                self.addr
+            ),
+            Auth::PerRequest(_) => format!(
+                "cannot connect to {} ({e}); start the app with `filmcraft --control <port>` and set FILMCRAFT_CONTROL_TOKEN to the same 64-hex-character value on both sides (see docs/control-protocol.md)",
+                self.addr
+            ),
+        }
     }
 
     /// The challenge handshake (`craft_automation::security::ServerHandshake`): send a nonce, check the
@@ -539,6 +551,18 @@ pub(crate) mod tests {
             }
         });
         (addr, seen)
+    }
+
+    /// An agent connection that can't be reached (the app quit after publishing it) points to
+    /// opening FilmCraft and the launcher's switch, not to `--control` and its token.
+    #[tokio::test]
+    async fn a_lost_agent_connection_says_to_open_filmcraft() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        drop(listener);
+        let err = BridgeClient::signed_in(addr, TOKEN.to_string()).unwrap().call("ui.inspect", json!({})).await.unwrap_err().to_string();
+        assert!(err.contains("AI agents"), "{err}");
+        assert!(!err.contains("FILMCRAFT_CONTROL_TOKEN"), "{err}");
     }
 
     /// The agent link's server takes the challenge handshake once per connection: the token never
