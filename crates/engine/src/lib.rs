@@ -403,6 +403,9 @@ pub struct EditorState {
     /// off: a sequence edits in as its clips instead of one nested clip.
     #[serde(default)]
     pub sequences_as_clips: bool,
+    /// Lined Script tab identities, independent of document edits.
+    #[serde(default)]
+    pub script_tabs: filmcraft_project::ScriptTabsView,
     /// Open sequences (timeline tabs), in tab order.
     pub open_sequences: Vec<ItemId>,
     /// How each sequence is shown in the Timeline panel (zoom, scroll, track heights): every
@@ -1030,6 +1033,7 @@ impl Session {
     pub fn project_view(&self) -> filmcraft_project::ProjectView {
         let is_seq = |id: &ItemId| self.project.sequence(*id).is_some();
         filmcraft_project::ProjectView {
+            script_tabs: self.state.script_tabs.clone().checked(&self.project),
             open_sequences: self.state.open_sequences.iter().copied().filter(is_seq).collect(),
             active_sequence: self.state.active_sequence.filter(is_seq),
             sequences: self.state.timeline_views.iter().filter(|(id, _)| is_seq(id)).map(|(id, v)| (*id, *v)).collect(),
@@ -1046,6 +1050,7 @@ impl Session {
     /// by a session that never showed one (a script, the CLI) should not open on an empty Timeline.
     pub fn restore_project_view(&mut self, view: filmcraft_project::ProjectView) {
         self.state.timeline_ui = view.timeline_ui.checked();
+        self.state.script_tabs = view.script_tabs.checked(&self.project);
         let mut open: Vec<ItemId> = Vec::new();
         for id in view.open_sequences {
             if self.project.sequence(id).is_some() && !open.contains(&id) {
@@ -1480,7 +1485,7 @@ pub fn media_duration(p: &Project, _pool: &MediaPool, id: ItemId) -> Option<Tick
                 id = *parent;
                 continue;
             }
-            filmcraft_project::ItemKind::AdjustmentLayer { .. } | filmcraft_project::ItemKind::Graphic { .. } => None,
+            filmcraft_project::ItemKind::AdjustmentLayer { .. } | filmcraft_project::ItemKind::Graphic { .. } | filmcraft_project::ItemKind::Script(_) => None,
         };
     }
     None
