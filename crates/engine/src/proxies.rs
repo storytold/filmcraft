@@ -7,11 +7,13 @@
 //!   `Session::poll_persistence`).
 //! - **Attach.** A proxy must have the original's duration (±1 frame) and frame rate; its frame
 //!   size and aspect may differ. `file.import` attaches the low-resolution copy a camera wrote
-//!   beside a movie under its own name (a DJI `.LRF`) when it passes the same check.
+//!   beside a movie under its own name (a DJI `.LRF`) when it passes the same check (Preferences
+//!   ▸ Media ▸ `media.attachCameraProxies`, on by default).
 //! - **Toggle.** `media.toggleProxies` flips Preferences ▸ Media ▸ Enable proxies; the media pool
 //!   then hands proxies to monitors and playback. Export always uses full resolution.
 //! - **Ingest.** With ingest enabled, `file.import` copies (verified by fingerprint), transcodes
-//!   and/or creates proxies.
+//!   and/or creates proxies. Copying or transcoding takes an attached camera copy along to the
+//!   destination, so the proxy does not stay on the card.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -458,36 +460,42 @@ fn proxy_mismatch(full: &filmcraft_media::MediaInfo, expected: Tick, pi: &filmcr
 }
 
 /// Extensions of the low-resolution copies some cameras write beside each recording under the
-/// recording's own file name (DJI: `DJI_…_D.MP4` and `DJI_…_D.LRF`, #4724), in any letter case.
-const CAMERA_PROXY_EXTENSIONS: &[&str] = &["lrf"];
+/// recording's own file name (DJI: `DJI_…_D.MP4` and `DJI_…_D.LRF`, #4724), in the letter cases
+/// tried: the camera's own first, then a copy tool's lower case.
+const CAMERA_PROXY_EXTENSIONS: &[&str] = &["LRF", "lrf"];
+
+/// Whether `path` is named like a camera's low-resolution copy ([`CAMERA_PROXY_EXTENSIONS`]).
+fn is_camera_copy(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| CAMERA_PROXY_EXTENSIONS.iter().any(|x| e.eq_ignore_ascii_case(x)))
+}
 
 /// The low-resolution copy a camera wrote beside the movie `path` (same folder and file stem, a
 /// [`CAMERA_PROXY_EXTENSIONS`] extension), when it passes the check [`attach`] makes against `src`,
-/// the source just opened from `path`. None when there is none, the host cannot list the folder,
-/// the copy does not open, or it does not match: the import then goes on without a proxy.
+/// the source just opened from `path`: the first candidate that opens and matches. None when
+/// Preferences ▸ Media turns the lookup off or no candidate passes: the import then goes on
+/// without a proxy. Only the candidate names are tried, so a card folder of hundreds of
+/// recordings is never listed.
 pub fn camera_sidecar_proxy(s: &Session, path: &str, src: &SharedSource) -> Option<String> {
     let full = src.info();
-    if full.kind != MediaKind::Movie || full.video.is_none() {
+    if !s.prefs.media.attach_camera_proxies || full.kind != MediaKind::Movie || full.video.is_none() {
         return None;
     }
     let p = Path::new(path);
-    let (dir, stem, own) = (p.parent()?, p.file_stem()?, p.file_name()?);
-    let names = s.services.list_dir(&dir.to_string_lossy())?.ok()?;
-    let twin = names.iter().map(Path::new).find(|n| {
-        n.as_os_str() != own
-            && n.file_stem() == Some(stem)
-            && n.extension().and_then(|e| e.to_str()).is_some_and(|e| CAMERA_PROXY_EXTENSIONS.iter().any(|x| e.eq_ignore_ascii_case(x)))
-    })?;
-    let twin = dir.join(twin).to_string_lossy().into_owned();
-    let proxy = s.media.open_file(&twin, &*s.services).ok()?;
-    let name = own.to_string_lossy();
-    match proxy_mismatch(full, full.duration, proxy.info(), &twin, &name) {
-        Some(why) => {
-            log::info!("not attaching {twin} as the proxy of {path}: {why}");
-            None
-        }
-        None => Some(twin),
+    if is_camera_copy(p) {
+        return None;
     }
+    let name = p.file_name()?.to_string_lossy();
+    CAMERA_PROXY_EXTENSIONS.iter().find_map(|ext| {
+        let twin = p.with_extension(ext).to_string_lossy().into_owned();
+        let proxy = s.media.open_file(&twin, &*s.services).ok()?;
+        match proxy_mismatch(full, full.duration, proxy.info(), &twin, &name) {
+            Some(why) => {
+                log::info!("not attaching {twin} as the proxy of {path}: {why}");
+                None
+            }
+            None => Some(twin),
+        }
+    })
 }
 
 /// Attach proxies (checked unless `force`). One undo step.
@@ -625,6 +633,58 @@ fn copy_for_ingest(s: &mut Session, item: ItemId, path: &str, dir: &Path) -> Res
     Ok(out_s)
 }
 
+/// Ingest takes a clip off its card ([`IngestAction::Copy`], or a transcode into the destination):
+/// the camera copy attached as its proxy beside the original (see [`camera_sidecar_proxy`]) goes
+/// along, named after the clip's new file (`media`) so the pair stays together, and becomes the
+/// proxy. When it cannot be copied and verified the proxy is detached instead: left on the card, it
+/// would go offline when the card is ejected. Returns the new proxy path.
+fn ingest_camera_proxy(s: &mut Session, item: ItemId, original: &str, media: &Path) -> Option<String> {
+    let Some(MediaRef::File { path: proxy }) = s.project.item(item)?.as_media()?.proxy.clone() else { return None };
+    let pp = Path::new(&proxy);
+    if !is_camera_copy(pp) || pp.parent() != Path::new(original).parent() {
+        return None;
+    }
+    let out = media.with_extension(pp.extension()?);
+    let kept = match copy_verified(s, &proxy, &out) {
+        Ok(path) => Some(path),
+        Err(e) => {
+            log::warn!("ingest: detaching the camera proxy {proxy}: {e}");
+            None
+        }
+    };
+    let set = kept.clone().map(|path| MediaRef::File { path });
+    let edited = s.edit("Ingest Camera Proxy", |p, _| {
+        if let Some(m) = p.item_mut(item).and_then(|it| it.as_media_mut()) {
+            m.proxy = set;
+        }
+        Ok(())
+    });
+    edited.ok().and(kept)
+}
+
+/// Copy `path` to the new file `out` and check the copy's identity against the original; the
+/// partial copy is removed on failure. An existing `out` is never replaced.
+fn copy_verified(s: &Session, path: &str, out: &Path) -> Result<String> {
+    let mut input = std::fs::File::open(path).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    let mut output = std::fs::OpenOptions::new().write(true).create_new(true).open(out).map_err(|e| EngineError::Other(format!("{}: {e}", out.display())))?;
+    let copied = std::io::copy(&mut input, &mut output);
+    drop(output);
+    let out_s = out.to_string_lossy().into_owned();
+    let checked = copied.map_err(|e| EngineError::Other(format!("copying {path}: {e}"))).and_then(|_| {
+        let a = crate::relink::identity_of(&*s.services, path).map_err(|e| EngineError::Other(e.to_string()))?;
+        let b = crate::relink::identity_of(&*s.services, &out_s).map_err(|e| EngineError::Other(e.to_string()))?;
+        if a == b { Ok(()) } else { Err(EngineError::Other(format!("the copy of {path} doesn't match the original"))) }
+    });
+    if let Err(error) = checked {
+        // only this call's exclusively created file is removed
+        if let Err(cleanup) = std::fs::remove_file(out) {
+            return Err(EngineError::Other(format!("{error}; removing incomplete copy {}: {cleanup}", out.display())));
+        }
+        return Err(error);
+    }
+    Ok(out_s)
+}
+
 /// Ingest freshly imported items per the project's ingest settings.
 pub fn ingest(s: &mut Session, items: &[ItemId]) -> Result<Value> {
     let ing = s.project.settings.ingest.clone();
@@ -644,6 +704,8 @@ pub fn ingest(s: &mut Session, items: &[ItemId]) -> Result<Value> {
     }
     let mut copied = Vec::new();
     let copy = matches!(ing.action, IngestAction::Copy | IngestAction::CopyAndCreateProxies);
+    // a camera copy attached on import goes along with its clip, unless ingest makes a new proxy
+    let keep_camera_proxy = !matches!(ing.action, IngestAction::CreateProxies | IngestAction::CopyAndCreateProxies);
     if copy {
         for &i in items {
             let Some((_, path, _)) = media_path(&s.project, i) else { continue };
@@ -655,7 +717,8 @@ pub fn ingest(s: &mut Session, items: &[ItemId]) -> Result<Value> {
                 continue;
             }
             let out_s = copy_for_ingest(s, i, &path, &dir)?;
-            copied.push(json!({"item": i.0, "path": out_s}));
+            let proxy = if keep_camera_proxy { ingest_camera_proxy(s, i, &path, Path::new(&out_s)) } else { None };
+            copied.push(json!({"item": i.0, "path": out_s, "proxy": proxy}));
         }
     }
     let mut job = Value::Null;
@@ -683,6 +746,8 @@ pub fn ingest(s: &mut Session, items: &[ItemId]) -> Result<Value> {
                 let stem = Path::new(&path).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or(name);
                 let output = reserve_unique_path(&dir, &stem, "", pr.extension, &taken)?;
                 let out = output.path().to_string_lossy().into_owned();
+                // the transcode replaces the clip's media in `dir`: its camera copy goes there too
+                ingest_camera_proxy(s, i, &path, output.path());
                 taken.push(out.clone());
                 work.push((i, output, pr));
             }

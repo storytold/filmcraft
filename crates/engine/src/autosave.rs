@@ -259,6 +259,9 @@ pub struct MediaPrefs {
     /// "Enable proxies": playback and monitors read attached proxies (the monitors' Toggle
     /// Proxies button). Export always uses full-resolution media.
     pub enable_proxies: bool,
+    /// "Attach camera low-resolution copies as proxies on import": `file.import` attaches the
+    /// copy a camera wrote beside a movie under its own name (a DJI `.LRF`) as its proxy.
+    pub attach_camera_proxies: bool,
     pub allow_duplicate_media: bool,
     pub create_folder_for_imported_projects: bool,
     pub auto_hide_dependent_clips: bool,
@@ -283,6 +286,7 @@ impl Default for MediaPrefs {
             enable_xmp_linking: false,
             include_captions_on_import: true,
             enable_proxies: false,
+            attach_camera_proxies: true,
             allow_duplicate_media: false,
             create_folder_for_imported_projects: false,
             auto_hide_dependent_clips: false,

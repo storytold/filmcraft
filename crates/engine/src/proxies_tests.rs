@@ -138,28 +138,84 @@ fn attach_checks_duration_and_export_ignores_proxies() {
 #[test]
 fn import_attaches_the_camera_s_low_resolution_copy_as_the_proxy() {
     let root = tmp_dir("proxy-camera-lrf");
-    // H.264 MP4s (`make_movie` picks the format by a lower-case `.mp4`), named as the camera names them
-    let camera_file = |name: &str, scene, w, h, frames| {
-        let tmp = root.join("tmp.mp4");
-        make_movie(&tmp, scene, w, h, frames);
-        let path = root.join(name);
-        std::fs::rename(&tmp, &path).unwrap();
-        path
-    };
     // the camera's pair: an MP4 and its smaller copy, which it names `.LRF`
-    let a = camera_file("DJI_0001_D.MP4", DemoScene::Aurora, W, H, 12);
-    let a_lrf = camera_file("DJI_0001_D.LRF", DemoScene::Aurora, W / 4, H / 4, 12);
+    let (a, a_lrf) = camera_pair(&root, "DJI_0001_D", DemoScene::Aurora);
     // a copy that is too short to stand in for its clip
-    let b = camera_file("DJI_0002_D.MP4", DemoScene::Plasma, W, H, 12);
-    camera_file("DJI_0002_D.lrf", DemoScene::Plasma, W / 4, H / 4, 6);
+    let b = camera_file(&root, "DJI_0002_D.MP4", DemoScene::Plasma, W, H, 12);
+    camera_file(&root, "DJI_0002_D.lrf", DemoScene::Plasma, W / 4, H / 4, 6);
     // a clip the camera wrote no copy for
-    let c = camera_file("DJI_0003_D.MP4", DemoScene::Forest, W, H, 12);
+    let c = camera_file(&root, "DJI_0003_D.MP4", DemoScene::Forest, W, H, 12);
     let (s, items, _) = session_with(&[&a, &b, &c]);
     let proxy = |i: usize| s.project.item(items[i]).unwrap().as_media().unwrap().proxy.clone();
-    assert_eq!(proxy(0), Some(filmcraft_project::MediaRef::File { path: a_lrf.to_string_lossy().into_owned() }), "the matching copy is the proxy");
+    assert_eq!(proxy(0), Some(file_ref(&a_lrf)), "the matching copy is the proxy");
     assert_eq!(proxy(1), None, "a copy of another length is not attached");
     assert_eq!(proxy(2), None, "no copy beside the clip, no proxy");
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Preferences ▸ Media turns the camera-copy lookup off: the import attaches nothing.
+#[test]
+fn the_camera_copy_lookup_can_be_turned_off() {
+    let root = tmp_dir("proxy-camera-lrf-off");
+    let (a, _) = camera_pair(&root, "DJI_0001_D", DemoScene::Aurora);
+    let mut s = Session::default();
+    s.execute("prefs.set", json!({"key": "media.attachCameraProxies", "value": false})).unwrap();
+    let r = s.execute("file.import", json!({"paths": [a.to_string_lossy()]})).unwrap();
+    let item = filmcraft_project::ItemId(r["items"][0].as_u64().unwrap());
+    assert_eq!(s.project.item(item).unwrap().as_media().unwrap().proxy, None, "the lookup is off");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Ingest that takes the clip off its card (copy, transcode) takes the camera copy along and
+/// points the proxy at it, so the proxy stays online when the card is ejected.
+#[test]
+fn ingest_takes_the_camera_copy_off_the_card() {
+    for action in ["copy", "transcode"] {
+        let root = tmp_dir(&format!("proxy-camera-lrf-ingest-{action}"));
+        let card = root.join("Card");
+        std::fs::create_dir_all(&card).unwrap();
+        let (a, _) = camera_pair(&card, "DJI_0001_D", DemoScene::Aurora);
+        let dest = root.join("Ingest");
+        let mut s = Session::default();
+        s.execute("project.ingestSettings", json!({"enabled": true, "action": action, "destination": dest.to_string_lossy()})).unwrap();
+        let r = s.execute("file.import", json!({"paths": [a.to_string_lossy()]})).unwrap();
+        let item = filmcraft_project::ItemId(r["items"][0].as_u64().unwrap());
+        if let Some(job) = r["ingest"]["job"]["job"].as_u64() {
+            for _ in 0..600 {
+                if s.jobs.iter().any(|j| j.id == job && j.progress.finished.load(std::sync::atomic::Ordering::Relaxed)) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            s.poll_persistence();
+        }
+        let proxy = s.project.item(item).unwrap().as_media().unwrap().proxy.clone();
+        assert_eq!(proxy, Some(file_ref(&dest.join("DJI_0001_D.LRF"))), "{action}: the proxy moved to the destination: {r}");
+        // eject the card
+        std::fs::remove_dir_all(&card).unwrap();
+        let status = s.execute("media.status", json!({"item": item.0})).unwrap();
+        assert_eq!(status[0]["proxy"]["online"], json!(true), "{action}: the proxy outlives the card: {status}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+/// An H.264 MP4 (`make_movie` picks the format by a lower-case `.mp4`) named `name` in `dir`, as
+/// a camera names its files.
+fn camera_file(dir: &std::path::Path, name: &str, scene: DemoScene, w: u32, h: u32, frames: i64) -> std::path::PathBuf {
+    let tmp = dir.join("tmp.mp4");
+    make_movie(&tmp, scene, w, h, frames);
+    let path = dir.join(name);
+    std::fs::rename(&tmp, &path).unwrap();
+    path
+}
+
+/// A camera recording `<stem>.MP4` and its matching low-resolution copy `<stem>.LRF`.
+fn camera_pair(dir: &std::path::Path, stem: &str, scene: DemoScene) -> (std::path::PathBuf, std::path::PathBuf) {
+    (camera_file(dir, &format!("{stem}.MP4"), scene, W, H, 12), camera_file(dir, &format!("{stem}.LRF"), scene, W / 4, H / 4, 12))
+}
+
+fn file_ref(path: &std::path::Path) -> filmcraft_project::MediaRef {
+    filmcraft_project::MediaRef::File { path: path.to_string_lossy().into_owned() }
 }
 
 #[test]
