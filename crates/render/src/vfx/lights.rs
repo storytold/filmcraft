@@ -296,6 +296,11 @@ pub(crate) struct WonderGlowParams {
 /// Wonder Glow, shared by the CPU effect and the GPU op's `FxOp::apply`. Keeping the arithmetic
 /// in one function is what guarantees the CPU path and the op's reference agree exactly.
 pub(crate) fn wonder_glow_run(img: &mut Image, p: &WonderGlowParams) {
+    // Zero intensity multiplies the glow by zero: the combine is the identity, so skip the
+    // highlights / blur / accumulate work — same output, no work.
+    if p.intensity == 0.0 {
+        return;
+    }
     let mut hi = highlights(img, p.threshold, 0.15);
     saturate_image(&mut hi, p.saturation);
     if p.use_color {
