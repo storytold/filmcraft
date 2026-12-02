@@ -252,12 +252,8 @@ fn empty_face(button: craft::ui::buttons::Button<'_>, empty: bool) -> craft::ui:
 }
 
 fn mixer_slots(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: TrackId) {
-    use craft::ui::buttons::Button;
-    use craft::ui::contract::Trigger;
-    use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
-    use craft::ui::display::Divider;
-    use craft::ui::menu::{Menu, MenuItem};
-    use craft::ui::value_drag::Slider;
+    use craft::ui::contract::{Gap, ShowContainer as _};
+    use craft::ui::layout_components::Stack;
 
     if !app.ui.mixer_fx_open {
         return;
@@ -265,13 +261,43 @@ fn mixer_slots(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: 
     let seq = cx.seq;
     let Some(tr) = seq.strip(id).map(|track| track.into_owned()) else { return };
     let key = format!("mixer.{}", strip_label(seq, id));
+    // The inserts and the sends are two runs of slots with a gap between, each slot a strip wide and opening its menu.
+    Stack::new().fill_width().gap(Gap::Section).show(ui, |ui, _| {
+        Stack::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| inserts(app, ui, cx, id, &tr, &key));
+        if id != MASTER_STRIP {
+            Stack::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| sends(ui, cx, id, &tr, &key));
+        }
+    });
+}
+
+/// A strip's slot: a strip-wide face naming what the slot holds, with the menu arrow at its end. An empty slot paints
+/// an empty face; its label stays the accessible name.
+fn slot_button<'a>(name: String, empty: bool, key: String) -> craft::ui::buttons::Button<'a> {
+    use craft::ui::buttons::Button;
+    use craft::ui::contract::{PopupKind, Props as _, Sizing};
+    use craft::ui::controls::disclosure::DisclosureGlyph;
+    use craft::ui::primitives::HAlign;
+    empty_face(Button::new(name), empty)
+        .sizing(Sizing::FillWidth)
+        .align(HAlign::Start)
+        .trailing_icon(DisclosureGlyph::menu_button())
+        .popup(PopupKind::Menu)
+        .automation_key(key)
+}
+
+/// A strip's effect slots: each opens the menu that adds, edits, bypasses or removes its effect.
+fn inserts(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: TrackId, tr: &Track, key: &str) {
+    use craft::ui::contract::Trigger;
+    use craft::ui::contract::{Props as _, Show as _, ShowContainer as _};
+    use craft::ui::menu::{Menu, MenuItem};
+
     for slot in 0..filmcraft_project::mixer::MAX_INSERTS {
         let effect = tr.effects.get(slot);
         let slot_key = format!("{key}.fx.{slot}");
         let name = effect
             .map(|effect| format!("{}{}", if effect.post_fader { "> " } else { "" }, effect.def().map(|def| def.name).unwrap_or(&effect.effect)))
             .unwrap_or_else(|| format!("Effect slot {}", slot + 1));
-        let opener = empty_face(Button::new(name), effect.is_none()).automation_key(slot_key.clone()).show(ui);
+        let opener = slot_button(name, effect.is_none(), slot_key.clone()).show(ui);
         if opener.clicks >= 2 && effect.is_some_and(|effect| super::audio_fx_editor::can_edit_insert(&effect.effect)) {
             super::audio_fx_editor::open(app, ui.ctx(), super::audio_fx_editor::FxTarget::Insert { strip: id.0, slot });
         }
@@ -317,16 +343,24 @@ fn mixer_slots(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: 
             }
         });
     }
-    if id == MASTER_STRIP {
-        return;
-    }
+}
+
+/// A strip's send slots: each opens the menu that adds a send or sets, mutes or removes it.
+fn sends(ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: TrackId, tr: &Track, key: &str) {
+    use craft::ui::contract::Trigger;
+    use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
+    use craft::ui::display::Divider;
+    use craft::ui::menu::{Menu, MenuItem};
+    use craft::ui::value_drag::Slider;
+
+    let seq = cx.seq;
     for slot in 0..filmcraft_project::mixer::MAX_SENDS {
         let send = tr.mixer.sends.get(slot);
         let slot_key = format!("{key}.send.{slot}");
         let name = send
             .map(|send| format!("{}{} {}", if send.pre_fader { "pre " } else { "" }, strip_label(seq, send.target), db_text(send.level_db)))
             .unwrap_or_else(|| format!("Send slot {}", slot + 1));
-        let opener = empty_face(Button::new(name), send.is_none()).automation_key(slot_key.clone()).show(ui);
+        let opener = slot_button(name, send.is_none(), slot_key.clone()).show(ui);
         Menu::new(tl!("Send slot")).opened_by(&opener.response, Trigger::Click).show(ui, |ui, _| {
             if let Some(send) = send {
                 let level = Slider::new(Bind::given(send.level_db), FADER_RANGE).label(tl!("Send level")).automation_key(format!("{slot_key}.level")).show(ui);
