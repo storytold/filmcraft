@@ -4,12 +4,12 @@
 //! A multi-camera clip is a track item whose [`TrackItem::multicam`] is set; it refers to a
 //! multi-camera source sequence. Its angle is a camera index of that source.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
-use filmcraft_project::{ClipId, ItemId, MulticamSel, Sequence, Track, TrackId, TrackItem};
+use filmcraft_project::{ClipId, ItemId, MulticamSel, Sequence, Track, TrackId, TrackItem, TrackKind};
 use filmcraft_time::{Tick, TimeRange};
 
-use crate::{EditCtx, EditError, Result, remove_orphan_transitions, split_track_at};
+use crate::{EditCtx, EditError, Result, remove_orphan_transitions, split_track_at, split_track_item};
 
 /// Whether `it` is a multi-camera clip (enabled or not).
 pub fn is_multicam(it: &TrackItem) -> bool {
@@ -54,30 +54,21 @@ pub fn set_enabled(seq: &mut Sequence, clips: &[ClipId], enabled: bool) -> usize
 
 /// Two adjacent pieces of one multi-camera clip that a cut between them would not change.
 fn continuous(a: &TrackItem, b: &TrackItem) -> bool {
-    a.end() == b.start
-        && a.item == b.item
-        && a.multicam.is_some()
-        && a.multicam == b.multicam
-        && a.speed == b.speed
-        && !a.reverse
-        && !b.reverse
-        && a.frame_hold.is_none()
-        && b.frame_hold.is_none()
-        && a.source_out() == b.source_in
-        && a.enabled == b.enabled
-        && a.gain_db == b.gain_db
-        && a.effects == b.effects
+    a.multicam.is_some() && !a.reverse && a.frame_hold.is_none() && a.source_out() == b.source_in && crate::through::is_through_edit(a, b)
 }
 
 /// Remove through edits between pieces of the same multi-camera clip showing the same angle,
 /// for edit points in `range` (inclusive of its ends). Returns the ids of the removed pieces.
 pub fn heal_track(track: &mut Track, range: TimeRange) -> Vec<ClipId> {
+    heal_track_where(track, |a, b| b.start >= range.start && b.start <= range.end() && continuous(a, b))
+}
+
+fn heal_track_where(track: &mut Track, can_join: impl Fn(&TrackItem, &TrackItem) -> bool) -> Vec<ClipId> {
     let mut removed = Vec::new();
     let mut i = 0;
     while i + 1 < track.items.len() {
         let (a, b) = (&track.items[i], &track.items[i + 1]);
-        let at = b.start;
-        if at >= range.start && at <= range.end() && continuous(a, b) {
+        if can_join(a, b) {
             let (aid, bid) = (a.id, b.id);
             let dur = b.duration;
             track.items[i].duration += dur;
@@ -105,47 +96,120 @@ pub fn heal_track(track: &mut Track, range: TimeRange) -> Vec<ClipId> {
 pub struct Cut {
     pub time: Tick,
     pub angle: u32,
+    /// Whether linked audio follows this particular switch.
+    pub switch_audio: bool,
 }
 
-/// Apply a recording pass: on `tracks`, the multi-camera clips of `source` get angle `cuts[i].angle` from
-/// `cuts[i].time` until the next cut, the last one until `end`. Clips are split at each cut and at
-/// `end`; afterwards through edits inside the recorded range are healed, so pressing the angle that
-/// is already showing adds no edit. Locked tracks are skipped. Returns the number of edit points
-/// in the recorded range after the pass.
-pub fn record(seq: &mut Sequence, tracks: &[TrackId], source: ItemId, cuts: &[Cut], end: Tick, ctx: &mut EditCtx) -> usize {
-    let mut cuts: Vec<Cut> = cuts.iter().copied().filter(|c| c.time < end).collect();
-    cuts.sort_by_key(|c| c.time);
-    // two presses at one time: the later wins
-    let mut dedup: Vec<Cut> = Vec::new();
-    for c in cuts {
-        match dedup.last_mut() {
-            Some(l) if l.time == c.time => *l = c,
-            _ => dedup.push(c),
-        }
+/// For simultaneous presses, keep the last one that applies to this track kind.
+fn track_cuts(cuts: impl Iterator<Item = Cut>) -> Vec<Cut> {
+    let mut by_time = BTreeMap::new();
+    for cut in cuts {
+        by_time.insert(cut.time, cut);
     }
-    let Some(first) = dedup.first().map(|c| c.time) else { return 0 };
-    let mut links = HashMap::new();
-    let mut points = 0;
-    for tr in seq.all_tracks_mut() {
-        if tr.locked || !tracks.contains(&tr.id) {
-            continue;
+    by_time.into_values().collect()
+}
+
+/// A linked edit can disappear only when every member on both sides can join its
+/// partner at the same time. Decide on the unsimplified tracks so track order cannot
+/// change the outcome. Right-hand clip IDs stay valid across consecutive joins.
+fn recorded_joins(seq: &Sequence, participants: &HashSet<ClipId>, first: Tick, end: Tick) -> HashSet<ClipId> {
+    let mut group_sizes = HashMap::<u64, usize>::new();
+    let mut linked = HashMap::<(u64, u64, Tick), Vec<ClipId>>::new();
+    let mut joins = HashSet::new();
+    for track in seq.all_tracks() {
+        for link in track.items.iter().filter_map(|item| item.link) {
+            *group_sizes.entry(link).or_default() += 1;
         }
-        let mc_at = |tr: &Track, t: Tick| tr.items.iter().any(|i| i.start < t && t < i.end() && is_multicam(i) && i.item == source);
-        for t in dedup.iter().map(|c| c.time).chain([end]) {
-            if mc_at(tr, t) {
-                split_track_at(tr, t, ctx, &mut links);
+        for pair in track.items.windows(2) {
+            let (a, b) = (&pair[0], &pair[1]);
+            if b.start < first || b.start > end || !participants.contains(&a.id) || !participants.contains(&b.id) {
+                continue;
+            }
+            if !continuous(a, b) || track.transitions.iter().any(|tr| tr.from == Some(a.id) || tr.to == Some(b.id)) {
+                continue;
+            }
+            match (a.link, b.link) {
+                (Some(left), Some(right)) => linked.entry((left, right, b.start)).or_default().push(b.id),
+                (None, None) => {
+                    joins.insert(b.id);
+                }
+                _ => {}
             }
         }
-        for (k, c) in dedup.iter().enumerate() {
-            let r_end = dedup.get(k + 1).map_or(end, |n| n.time);
-            for it in tr.items.iter_mut().filter(|i| i.start >= c.time && i.end() <= r_end && i.item == source) {
+    }
+    for ((left, right, _), members) in linked {
+        if group_sizes.get(&left) == Some(&members.len()) && group_sizes.get(&right) == Some(&members.len()) {
+            joins.extend(members);
+        }
+    }
+    joins
+}
+
+/// Keep audio transitions attached to their actual clip edges. A fade keeps its
+/// full timeline range across a picture edit, even if the edge piece gets shorter.
+fn split_recorded_audio(track: &mut Track, at: Tick, ctx: &mut EditCtx, links: &mut HashMap<u64, u64>) -> Option<ClipId> {
+    let (left, right) = split_track_item(track, at, ctx, links)?;
+    for transition in &mut track.transitions {
+        if transition.from == Some(left) {
+            transition.from = Some(right);
+        }
+    }
+    Some(right)
+}
+
+/// Apply a live pass to the source's video and linked audio tracks. Each eligible cut runs
+/// until the next eligible cut on that track, or until the pass ends. Locked tracks are skipped.
+/// Through edits are healed; returns the number of edit points inside the recorded range.
+pub fn record(seq: &mut Sequence, tracks: &[TrackId], source: ItemId, cuts: &[Cut], end: Tick, ctx: &mut EditCtx) -> usize {
+    let before_end = cuts.iter().copied().filter(|cut| cut.time < end);
+    let video = track_cuts(before_end.clone());
+    let audio = track_cuts(before_end.filter(|cut| cut.switch_audio));
+    let Some(first) = video.first().map(|c| c.time) else { return 0 };
+    let mut participants = HashSet::new();
+    let mut video_links = HashSet::new();
+    for tr in seq.video_tracks.iter().filter(|tr| tracks.contains(&tr.id) && !tr.locked) {
+        for item in tr.items.iter().filter(|i| i.item == source && is_multicam(i) && i.end() >= first && i.start <= end) {
+            participants.insert(item.id);
+            video_links.extend(item.link);
+        }
+    }
+    for tr in seq.audio_tracks.iter().filter(|tr| tracks.contains(&tr.id) && !tr.locked) {
+        participants.extend(tr.items.iter().filter(|i| i.item == source && is_multicam(i) && i.link.is_some_and(|l| video_links.contains(&l))).map(|i| i.id));
+    }
+
+    let mut links_by_time = HashMap::new();
+    for tr in seq.all_tracks_mut().filter(|tr| !tr.locked && tracks.contains(&tr.id)) {
+        // Split linked picture and sound together even when only one angle changes.
+        // Right-to-left splitting gives both partners the same original link at each cut.
+        let split = match tr.kind {
+            TrackKind::Audio => split_recorded_audio,
+            TrackKind::Video => split_track_at,
+        };
+        for t in std::iter::once(end).chain(video.iter().rev().map(|c| c.time)) {
+            if tr.item_at(t).is_some_and(|i| i.start < t && participants.contains(&i.id))
+                && let Some(right) = split(tr, t, ctx, links_by_time.entry(t).or_default())
+            {
+                participants.insert(right);
+            }
+        }
+        let cuts = match tr.kind {
+            TrackKind::Video => &video,
+            TrackKind::Audio => &audio,
+        };
+        for (k, c) in cuts.iter().enumerate() {
+            let r_end = cuts.get(k + 1).map_or(end, |n| n.time);
+            for it in tr.items.iter_mut().filter(|i| i.start >= c.time && i.end() <= r_end && participants.contains(&i.id)) {
                 if let Some(m) = &mut it.multicam {
                     m.angle = c.angle;
                 }
             }
         }
-        heal_track(tr, TimeRange::from_bounds(first, end));
-        points += tr.items.iter().filter(|i| i.start > first && i.start < end).count();
+    }
+    let joins = recorded_joins(seq, &participants, first, end);
+    let mut points = 0;
+    for tr in seq.all_tracks_mut().filter(|tr| !tr.locked && tracks.contains(&tr.id)) {
+        heal_track_where(tr, |_, b| joins.contains(&b.id));
+        points += tr.items.iter().filter(|i| i.start > first && i.start < end && participants.contains(&i.id)).count();
     }
     points
 }
