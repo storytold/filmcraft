@@ -16,7 +16,7 @@
 //! listening square (`mixer.A1.pan51`, drag; double-click: front centre) with Center % and LFE
 //! controls (`mixer.A1.pan51.center`, `mixer.A1.pan51.lfe`). Meters show one bar per channel
 //! (six for 5.1 strips). The gutter's menu (`mixer.menu`, under the effects disclosure) offers
-//! `mixer.showHideTracks` and `mixer.meterInputOnly`; the dialog has a `mixer.showHide.<A1|S1>`
+//! `mixer.showHideTracks` and `mixer.meterInputOnly`; the popover hanging from it has a `mixer.showHide.<A1|S1>`
 //! control per strip.
 
 use filmcraft_engine::mixer::strip_label;
@@ -210,6 +210,7 @@ pub(crate) fn track_mixer(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                         MenuItem::command("mixer.showHideTracks").automation_key("mixer.menu.showHide").show(ui);
                         MenuItem::command("mixer.meterInputOnly").automation_key("mixer.menu.meterInputOnly").show(ui);
                     });
+                    show_hide::popover(state.0, ui, &opener);
                 });
                 Stack::new().fill().scroll(Scroll::both()).show(ui, |ui, _| {
                     StripRow::new("Track Mixer").show(ui, &ids, |ui, index| {
@@ -300,7 +301,7 @@ fn mixer_slots(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: 
                 for folder in folders {
                     let mut items = |ui: &mut egui::Ui| {
                         for effect in effects.iter().filter(|effect| effect.category.get(1).copied().unwrap_or("") == folder) {
-                            if MenuItem::new(effect.name).automation_key(format!("{slot_key}.{}", effect.id)).show(ui).ran {
+                            if MenuItem::new(craft::keymap::mnemonic::literal(effect.name)).automation_key(format!("{slot_key}.{}", effect.id)).show(ui).ran {
                                 cx.cmd("mixer.addInsert", json!({"strip": id.0, "effect": effect.id}));
                             }
                         }
@@ -345,7 +346,11 @@ fn mixer_slots(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: 
             } else if slot == tr.mixer.sends.len() {
                 for target in targets(seq, id) {
                     let label = strip_label(seq, target.id);
-                    if MenuItem::new(format!("{label} ({})", target.name)).automation_key(format!("{slot_key}.{label}")).show(ui).ran {
+                    if MenuItem::new(craft::keymap::mnemonic::literal(&format!("{label} ({})", target.name)))
+                        .automation_key(format!("{slot_key}.{label}"))
+                        .show(ui)
+                        .ran
+                    {
                         cx.cmd("mixer.addSend", json!({"strip": id.0, "target": target.id.0}));
                     }
                 }
@@ -473,13 +478,14 @@ fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: TrackI
                 state.borrow_mut().1.cmd("mixer.setStrip", json!({"strip": id.0, "solo": value}));
             }
             let submix = seq.submix_tracks.iter().any(|track| track.id == id);
-            let (face, part, field, on, spoken) = if submix {
-                ("◆", "soloSafe", "soloSafe", tr.mixer.solo_safe, "Solo Safe")
+            // A submix's third switch is Solo Safe, production's diamond glyph; a track's is the record arm's "R".
+            let (part, field, on) = if submix { ("soloSafe", "soloSafe", tr.mixer.solo_safe) } else { ("record", "recordArm", tr.mixer.record_arm) };
+            let third = if submix {
+                ToggleButton::new("Solo Safe", Bind::given(on)).icon(craft::behavior::IconId::new("diamond")).icon_only()
             } else {
-                ("R", "record", "recordArm", tr.mixer.record_arm, "Enable Track for Recording")
+                ToggleButton::new("R", Bind::given(on)).spoken("Enable Track for Recording".into()).meaning(SwitchMeaning::Record)
             };
-            let third = ToggleButton::new(face, Bind::given(on)).spoken(spoken.into()).automation_key(format!("{key}.{part}"));
-            let third = if submix { third } else { third.meaning(SwitchMeaning::Record) };
+            let third = third.automation_key(format!("{key}.{part}"));
             if let Some(value) = third.show(ui).value().copied() {
                 state.borrow_mut().1.cmd("mixer.setStrip", json!({"strip": id.0, (field): value}));
             }

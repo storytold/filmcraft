@@ -218,7 +218,8 @@ fn params_for(cmd: &str, info: &Value, fields: &DialogFields) -> Vec<Param> {
             for n in 0..2 {
                 rows.push(choice(format!("row.{n}.column"), "", &columns, false).visible_when("scope", "project"));
                 rows.push(choice(format!("row.{n}.operator"), "", &operators, false).visible_when("scope", "project").beside_previous());
-                let row = text(format!("row.{n}.text"), tl!("Find"));
+                // Production's criterion field has no caption; "Find" stays its accessible name.
+                let row = text(format!("row.{n}.text"), tl!("Find")).hide_caption();
                 rows.push(if n == 0 { row } else { row.visible_when("scope", "project") }.beside_previous());
             }
             rows.push(choice("match", tl!("Match"), &[("all", tl!("All")), ("any", tl!("Any"))], true).visible_when("scope", "project"));

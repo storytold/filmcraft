@@ -262,7 +262,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         .footer(|ui, _| {
             Row::new().fill_width().show(ui, |ui, _| {
                 // While a narration is synthesized the button says so, its glyph kept and dimmed, as production's.
-                if Button::new(if busy { tl!("Synthesizing…") } else { tl!("Preview") }).variant(Variant::SECONDARY).icon(IconId::new("play_filled"))
+                if Button::new(if busy { tl!("Synthesizing…") } else { tl!("Preview") }).icon(IconId::new("play_filled"))
                     .enabled(can_say).sizing(Sizing::FillWidth).automation_key("tts.preview").show(ui).clicked() {
                     footer_action.set(Some(false));
                 }

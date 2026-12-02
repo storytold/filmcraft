@@ -628,6 +628,9 @@ pub struct UiState {
     /// Audio Track Mixer ▸ Show/Hide Tracks: strip ids (audio tracks, submixes) not shown.
     #[serde(default)]
     pub mixer_hidden: Vec<u64>,
+    /// Audio Track Mixer ▸ Show/Hide Tracks: the popover is open.
+    #[serde(skip)]
+    pub mixer_show_hide_open: bool,
     /// Audio Track Mixer ▸ Meter Input(s) Only: record-armed track meters show the recording input.
     #[serde(default)]
     pub mixer_meter_input_only: bool,
@@ -781,6 +784,7 @@ impl Default for UiState {
             play_after_render: true,
             mixer_fx_open: false,
             mixer_hidden: Vec::new(),
+            mixer_show_hide_open: false,
             mixer_meter_input_only: false,
             clip_mixer_keyframes: Vec::new(),
             settings: None,

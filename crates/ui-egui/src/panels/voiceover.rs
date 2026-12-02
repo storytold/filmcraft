@@ -319,28 +319,31 @@ pub(crate) fn step(app: &mut FilmcraftApp) {
 
 /// The countdown overlay at the top of the Program monitor, whose panel is `body`.
 pub(crate) fn overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, body: egui::Rect) {
-    let text = if let Some(hold) = app.holds.voiceover {
+    // The countdown's digit is large; the phase words are a heading.
+    let (text, role) = if let Some(hold) = app.holds.voiceover {
         match hold.phase {
-            crate::control_holds::Phase::Countdown(n) => n.to_string(),
-            crate::control_holds::Phase::Recording => tl!("● Recording").into(),
-            crate::control_holds::Phase::Postroll => tl!("Post-roll").into(),
+            crate::control_holds::Phase::Countdown(n) => (n.to_string(), TypeRole::Display),
+            crate::control_holds::Phase::Recording => (tl!("● Recording").into(), TypeRole::Heading),
+            crate::control_holds::Phase::Postroll => (tl!("Post-roll").into(), TypeRole::Heading),
         }
     } else {
         let Some(rec) = app.session.voiceover.rec.as_ref().filter(|_| app.playback.playing) else { return };
         let now = app.session.playhead();
         if now < rec.record_start {
-            ((rec.record_start - now).seconds().ceil().max(1.0) as i64).to_string()
+            (((rec.record_start - now).seconds().ceil().max(1.0) as i64).to_string(), TypeRole::Display)
         } else if rec.punch_out.is_some_and(|out| now >= out) {
-            tl!("Post-roll").into()
+            (tl!("Post-roll").into(), TypeRole::Heading)
         } else {
-            tl!("● Recording").into()
+            (tl!("● Recording").into(), TypeRole::Heading)
         }
     };
-    // One card through every phase: it keeps the room of the phases' words, so it does not jump as the count runs out.
-    let phases = [tl!("● Recording"), tl!("Post-roll")];
-    StatusCard::new(text).tone(Tone::Bad).role(TypeRole::Display).reserve(phases).automation_key("voiceover.countdown.overlay").show_over(
-        ui,
-        body,
-        egui::Align2::CENTER_TOP,
-    );
+    // One card through every phase: it keeps the room of a digit and of the phases' words, so it does not jump as the
+    // count runs out.
+    StatusCard::new(text)
+        .tone(Tone::Bad)
+        .role(role)
+        .reserve(TypeRole::Display, ["0"])
+        .reserve(TypeRole::Heading, [tl!("● Recording"), tl!("Post-roll")])
+        .automation_key("voiceover.countdown.overlay")
+        .show_over(ui, body, egui::Align2::CENTER_TOP);
 }

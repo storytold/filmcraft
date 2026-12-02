@@ -603,6 +603,11 @@ fn marker_panel_search_selection_filters_and_palette_manager() {
     d.snapshot("project-palette-manager", "palette.");
     d.click("palette.edit.#12ABCD");
     d.set_text("palette.name", "Approved");
+    // Digits that are no colour hold Save: the editor stays open and nothing is renamed until they parse.
+    d.set_text("paletteColor.hex", "12345");
+    d.click("palette.save");
+    assert!(!d.ids("palette.name").is_empty(), "Save waits while the hex digits are no colour");
+    assert!(d.app().session.project.custom_color_names.values().all(|name| name != "Approved"));
     d.set_text("paletteColor.hex", "123456");
     d.click("palette.save");
     assert_eq!(d.app().session.project.custom_color_names[&filmcraft_project::HexColor::parse("123456").unwrap()], "Approved");
@@ -698,7 +703,7 @@ fn shared_picker_preserves_exact_hex_and_incomplete_input_until_confirmation() {
     let original_color = marker_draft(&d).custom;
     d.click("markerProperties.addColor");
     d.frames(12);
-    assert_eq!(element_value(&mut d, "markerColor.hex"), "010203");
+    assert_eq!(element_value(&mut d, "markerColor.hex"), "#010203", "FilmCraft writes the # in the field (HexPrefix::Hash)");
     d.set_text("markerColor.hex", "01");
     d.frames(12);
     assert_eq!(element_value(&mut d, "markerColor.hex"), "01");
@@ -730,7 +735,7 @@ fn native_marker_color_preview_cancel_and_undo_preserve_project_ownership() {
     assert!(!d.ids("markerColor.native").is_empty());
     probe.choose([18, 171, 205]);
     d.frames(3);
-    assert_eq!(element_value(&mut d, "markerColor.hex"), "12ABCD");
+    assert_eq!(element_value(&mut d, "markerColor.hex"), "#12ABCD");
     assert_eq!(d.app().session.project.to_json(), before, "native color changes are draft-only");
     d.set_text("markerColor.hex", "123456");
     assert_eq!(probe.state.get().color, Some([18, 52, 86]), "typed hex updates the open system picker");

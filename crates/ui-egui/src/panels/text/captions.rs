@@ -96,6 +96,7 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         .show(&mut child, |ui, _| {
             Bar::new(tl!("Caption tools"), BarKind::Tool).show(ui, |ui, _| {
                 TextField::search(tl!("Search captions"), Bind::bound(&mut app.ui.caption_search))
+                    .placeholder(tl!("Search"))
                     .doc_key(craft::behavior::DocKey::new("filmcraft.find-text"))
                     .automation_key("text.captions.search")
                     .show(ui);
@@ -103,7 +104,8 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     .caption_tracks
                     .iter()
                     .enumerate()
-                    .map(|(i, tr)| Entry::new(TrackPick::Track(tr.id), format!("C{} · {} ({})", i + 1, tr.name, format_label(tr.format))))
+                    // Production named a track by its place and name, without its format.
+                    .map(|(i, tr)| Entry::new(TrackPick::Track(tr.id), format!("C{} · {}", i + 1, tr.name)))
                     .collect();
                 entries.push(Entry::separator());
                 entries.extend(

@@ -94,6 +94,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
     let output = TimecodePanel::new(tl!("Timecode"), Bind::bound(&mut settings), TimecodeText::new(|row| row_text(app, &(*row).into())))
         .automation_key("timecode")
+        // Production's first row fills the panel's width.
+        .scale(craft::timeline::ui::TimecodeScale::FillWidth)
         .show(&mut child);
     if output.settings_changed {
         app.ui.panels.timecode.rows = settings.rows.into_iter().map(Into::into).collect();

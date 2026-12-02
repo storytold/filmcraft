@@ -12,7 +12,7 @@ use craft::theme::{AppDefaults, AppSizes, ComponentSet, ContrastChoice, Mode, Mo
 use craft::theme_store::{Accepted, SelectionChange, StoreOptions, SuiteClient, SuiteDir, SuiteWatch};
 use craft::timeline::ui::{HeaderLayout, Letterbox, MarkerNames, MarkerPlacement, SwitchFaces};
 use craft::ui::bars::BreadcrumbLook;
-use craft::ui::buttons::{ActiveLook, PushButtonLook, SwitchTones, TextToggleLook};
+use craft::ui::buttons::{ActiveLook, LinkLook, PushButtonLook, SwitchTones, TextToggleLook};
 use craft::ui::choice::ChoiceLook;
 use craft::ui::contract::{FormControls, UncaptionedRows};
 use craft::ui::controls::disclosure::DropdownArrow;
@@ -125,8 +125,12 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(craft::ui::style::ZoomEnds::Grips);
     // Production's scroll areas showed a solid bar, its thumb the bar's whole thickness on a tinted track, at rest too.
     env.values.set(craft::ui::style::ScrollBarRest::Solid);
+    // Production wrote a colour's hex with its '#' in the field ("#2f6bdf").
+    env.values.set(craft::ui::text::HexPrefix::Hash);
     // Production's transform box had small handles and a ringed reference point.
     env.values.set(craft::draw::ui::transform::BoxHandles::Fine);
+    // Production's property graphs drew X in blue, Y in green and the velocity in amber.
+    env.values.set(craft::timeline::ui::GraphInks::Video);
     // Mute lights green, Solo yellow and Record red, as production's track headers, mixer strips and transport did, and
     // the track headers letter Mute and Solo (M, S).
     env.values.set(SwitchTones::Status);
@@ -172,6 +176,8 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(SectionHeaderLook::Row);
     // Production's prompts were message boxes apart from its form dialogs: the title at the start, roomier, wider.
     env.values.set(PromptLook::Message);
+    // Production's links (the About tab's, the contributors' names, Import's community links) were accent text alone.
+    env.values.set(LinkLook::Plain);
     env
 }
 

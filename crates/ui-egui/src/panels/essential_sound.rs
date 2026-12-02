@@ -6,12 +6,13 @@ use craft::behavior::{DisplayOrder, EditEvent, IconId, ItemSource, Mixed, Select
 use craft::ui::buttons::{Button, ToggleButton};
 use craft::ui::choice::{Segmented, Switch};
 use craft::ui::contract::{
-    Bind, CollectionEvent, Entry, FieldLayout, LabelKind, Props as _, RowAlign, Show as _, ShowCollection as _, ShowContainer as _, SideLabel, Sizing,
+    Bind, CollectionEvent, Entry, FieldLayout, Gap, LabelKind, LeadSource, Props as _, RowAlign, Show as _, ShowCollection as _, ShowContainer as _, SideLabel,
+    Sizing,
 };
 use craft::ui::display::{Shade, Text};
 use craft::ui::form::{Field, FieldDecimals, SliderField, SliderFieldLayout};
 use craft::ui::layout_components::{Row, Stack};
-use craft::ui::list::ListRow;
+use craft::ui::list::{List, ListRow, TreeLeaves};
 use craft::ui::patterns::presets::{NamedPresetEvent, NamedPresetRow, NamedPresetStyle, PickerField, PresetPicker, PresetRow, PresetSource, PresetState};
 use craft::ui::pickers::Select;
 use craft::ui::runtime::env::UnitKind;
@@ -245,23 +246,68 @@ fn browse(ui: &mut egui::Ui, actions: &Actions, presets: &[es::Preset], enabled:
     if !enabled {
         Text::new(tl!("Select audio clips, then click a preset to apply it.")).shade(Shade::Faint).show(ui);
     }
-    for kind in AudioType::ALL {
-        // Production's types head their presets in emphasised text, the presets one step in under them, each row the
-        // list's width; with no clips the presets stay readable and a click applies nothing (the hint above says why).
-        TitleRow::new(crate::i18n::t(kind.label()).to_string()).icon(icon(kind).into()).strength(HeaderStrength::Section).show(ui);
-        for preset in presets.iter().filter(|p| p.kind == kind) {
-            let name = if preset.builtin { crate::i18n::t(&preset.name).to_string() } else { preset.name.clone() };
-            let row = ListRow::new(name)
-                .depth(1)
-                .sizing(craft::ui::contract::Sizing::FillWidth)
-                .automation_key(format!("essentialSound.browse.{}.{}", kind.label(), preset.name))
-                .show(ui);
-            if row.response.clicked() && enabled {
-                command(actions, "essentialSound.applyPreset", json!({"type": kind.id(), "preset": preset.name}));
+    // Production's types head their presets in emphasised text after the type's glyph, a section gap above each type,
+    // the presets' text in line with the heading's (a tree whose top-level leaves keep the icon column), each row the
+    // list's width; with no clips the presets stay readable and a click applies nothing (the hint above says why).
+    Stack::new().gap(Gap::Section).fill_width().show(ui, |ui, _| {
+        for kind in AudioType::ALL {
+            let mine: Vec<&es::Preset> = presets.iter().filter(|p| p.kind == kind).collect();
+            let names: Vec<String> = mine.iter().map(|p| if p.builtin { crate::i18n::t(&p.name).to_string() } else { p.name.clone() }).collect();
+            let heading = crate::i18n::t(kind.label()).to_string();
+            let source = BrowseRows { heading: &heading, names: &names };
+            let out = List::<u64>::new(heading.clone())
+                .tree(true)
+                .tree_leaves(TreeLeaves::Aligned)
+                .automation_key(format!("essentialSound.browse.{}", kind.label()))
+                .show_items(ui, &source, &mut |_, icx| match icx.at {
+                    0 => ListRow::new(heading.clone()).icon(icon(kind).into()).section_heading(),
+                    at => ListRow::new(names[at - 1].clone()).depth(0).automation_key(format!("essentialSound.browse.{}.{}", kind.label(), mine[at - 1].name)),
+                });
+            for event in out.events {
+                // A click applies the preset it picks (again, on the preset already picked), as Enter does; a key that
+                // only moves the lead applies nothing.
+                let key = match event {
+                    CollectionEvent::Selection { change: SelectionChange::Set(keys), by: LeadSource::Pointer, .. } => keys.last().copied(),
+                    CollectionEvent::Selection { change: SelectionChange::Toggle(key), by: LeadSource::Pointer, .. }
+                    | CollectionEvent::Picked { key, .. }
+                    | CollectionEvent::Activate(key) => Some(key),
+                    _ => None,
+                };
+                if let Some(preset) = key.and_then(|k| usize::try_from(k).ok()).and_then(|at| at.checked_sub(1)).and_then(|at| mine.get(at))
+                    && enabled
+                {
+                    command(actions, "essentialSound.applyPreset", json!({"type": kind.id(), "preset": preset.name}));
+                }
             }
         }
+    });
+}
+
+/// One audio type's browse rows: its heading (a section the keys skip), then its presets' names.
+struct BrowseRows<'a> {
+    heading: &'a str,
+    names: &'a [String],
+}
+
+impl DisplayOrder<u64> for BrowseRows<'_> {
+    fn len(&self) -> usize {
+        self.names.len() + 1
+    }
+
+    fn key(&self, at: usize) -> u64 {
+        u64::try_from(at).unwrap_or(u64::MAX)
+    }
+
+    fn text(&self, at: usize) -> Option<std::borrow::Cow<'_, str>> {
+        Some(std::borrow::Cow::Borrowed(if at == 0 { self.heading } else { self.names[at - 1].as_str() }))
+    }
+
+    fn is_section(&self, at: usize) -> bool {
+        at == 0
     }
 }
+
+impl ItemSource<u64> for BrowseRows<'_> {}
 
 fn preset_row(ui: &mut egui::Ui, actions: &Actions, state: &mut PresetState<String>, st: &EssentialSound, presets: &[es::Preset]) {
     let mine: Vec<_> = presets.iter().filter(|p| p.kind == st.kind).collect();
@@ -437,7 +483,9 @@ fn ducking(ui: &mut egui::Ui, actions: &Actions, st: &EssentialSound, enabled: b
                 }
             }
         }
+        // Production's Untagged is bare text at rest, as the type glyphs beside it.
         let out = ToggleButton::new(tl!("Untagged"), Bind::given(st.ducking.against_untyped))
+            .variant(craft::theme::Variant::GHOST)
             .enabled(enabled)
             .automation_key("essentialSound.ducking.against.Untagged")
             .show(ui);
