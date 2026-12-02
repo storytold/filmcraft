@@ -426,6 +426,11 @@ pub fn choose(start: &mut GraphicsStart, forced: bool, explicit_backend: bool, l
     choose_with(start, forced, log_file, &exe, &display_drivers(), |exe, mode| {
         let mut cmd = Command::new(exe);
         cmd.arg(CHILD_ARG).arg(mode.name());
+        // A Nightly start hands its private profile to the test child so its graphics record
+        // stays in the same isolated profile and never lands in stable's data folder.
+        if let Some(root) = crate::launch_profile::current().root() {
+            cmd.args(crate::launch_profile::launch_arguments(root, &[]));
+        }
         run_test(cmd, TIMEOUT)
     })
 }
