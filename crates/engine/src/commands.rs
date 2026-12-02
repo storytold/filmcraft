@@ -3289,7 +3289,7 @@ fn build() -> Vec<CommandSpec> {
                 .ok_or_else(|| bad("source.open", "need `item` (or a Project panel selection)"))?;
             let source = s.project.item(id).ok_or_else(|| bad("source.open", "no such item"))?;
             if matches!(source.kind, ItemKind::Script(_)) {
-                return Err(bad("source.open", "Scripts open in the Script panel, not the Source monitor"));
+                return Err(bad("source.open", "Scripts open in the Lined Script panel"));
             }
             s.state.source_item = Some(id);
             // a subclip opens at its In point
@@ -4269,6 +4269,7 @@ fn build() -> Vec<CommandSpec> {
     v.extend(crate::multicam::commands());
     v.extend(crate::essential_sound::commands());
     v.extend(crate::color::commands());
+    v.extend(crate::raw_settings::commands());
     v.extend(crate::graphics::commands());
     v.extend(crate::graphic_templates::commands());
     v.extend(crate::shortcuts::commands());
@@ -5542,7 +5543,7 @@ fn open_project(s: &mut Session, path: &str) -> Result<Value> {
     let (from, migrated) = (loaded.schema_version, loaded.migrated());
     crate::masks::discard_jobs(s);
     install_project(s, loaded.project, Some(path.to_string()), true);
-    if let Some(view) = loaded.view.filter(|_| s.prefs.timeline.restore_open_sequences) {
+    if let Some(view) = loaded.view {
         s.restore_project_view(view);
     }
     // the frontend shows the project's active sequence (with its own view, when one was restored)

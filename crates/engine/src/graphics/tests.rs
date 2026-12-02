@@ -390,7 +390,7 @@ fn new_layer_menu_items_make_shapes_and_vertical_text() {
     let b = quad_box(&mut s, v, 0);
     assert!(b[3] - b[1] > 2.5 * (b[2] - b[0]), "vertical text is tall: {b:?}");
     // the menu has the New Layer entries and no generic "Shape"
-    let ids: Vec<&str> = crate::command_specs().iter().filter(|c| c.menu == ["Graphics and Titles", "New Layer"]).map(|c| c.id).collect();
+    let ids: Vec<&str> = crate::command_specs().iter().filter(|c| c.menu == ["Graphics", "New Layer"]).map(|c| c.id).collect();
     assert_eq!(
         ids,
         ["graphics.newText", "graphics.newVerticalText", "graphics.newRectangle", "graphics.newEllipse", "graphics.newPolygon", "graphics.newFromFile"]
