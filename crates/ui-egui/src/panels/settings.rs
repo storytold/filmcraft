@@ -530,10 +530,6 @@ impl<'a> SettingsModel<'a> {
             }
             PresetFileRequest::RevealFolder { .. } => {
                 let Some(dir) = self.app.session.label_presets_dir() else { return };
-                if std::thread::current().name().is_some_and(|n| n.ends_with("label_color_presets")) {
-                    let measuring = craft::ui::runtime::measure::active(&self.ctx);
-                    eprintln!("DIAG label_color_presets: reveal folder {} measuring {measuring}", dir.display());
-                }
                 match std::fs::create_dir_all(&dir) {
                     Ok(()) => request_open(&self.ctx, OpenRequest::File(dir)),
                     Err(e) => self.draft.message = e.to_string(),

@@ -123,6 +123,8 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(craft::ui::canvas::RulerNumbers::Upright);
     // The timeline's and the monitors' zoom bars had a round grip at each end of the thumb.
     env.values.set(craft::ui::style::ZoomEnds::Grips);
+    // Production's scroll areas showed a solid bar, its thumb the bar's whole thickness on a tinted track, at rest too.
+    env.values.set(craft::ui::style::ScrollBarRest::Solid);
     // Production's transform box had small handles and a ringed reference point.
     env.values.set(craft::draw::ui::transform::BoxHandles::Fine);
     // Mute lights green, Solo yellow and Record red, as production's track headers, mixer strips and transport did, and
@@ -140,8 +142,8 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     // FilmCraft's toggles and switchers did.
     env.values.set(ActiveLook::Pressed);
     // A toggle with a text label that is on (a pinned edge, Comparison View) is a solid accent tile with its label in
-    // the ink that reads on it, as production's labelled toggles were.
-    env.values.set(TextToggleLook::new(ActiveLook::Solid));
+    // the ink that reads on it, and its label alone while off, as production's labelled toggles were.
+    env.values.set(TextToggleLook::new(ActiveLook::Solid).flat());
     // Production's controls: check boxes and radio buttons a dark well whose mark alone shows the state, small filled
     // buttons, numbers written with their unit in the interface face, the filled dropdown triangle, a grey menu
     // highlight, the chosen entry of an open choice list filled with the accent (egui's selection) where a list's

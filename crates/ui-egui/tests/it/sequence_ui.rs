@@ -1440,9 +1440,6 @@ fn range_marker_end_flags_keep_their_owner_in_timeline_and_monitors() {
     d.snapshot("range-marker-source", "source.scrubBar");
     d.ok("ui.click", json!({"id":format!("source.markerEnd.{source}"),"button":"right"}));
     d.frames(3);
-    let held = d.app().ui.monitors[0].marker_menu.as_ref().map(|(id, _)| *id);
-    let keyed = d.ids("monitor.markerMenu.");
-    eprintln!("DIAG range_marker_end_flags_keep_their_owner_in_timeline_and_monitors: source held menu {held:?}, keyed {keyed:?}");
     d.click("monitor.markerMenu.properties");
     let draft = d.app().ui.marker_properties.as_ref().unwrap();
     assert_eq!(draft.marker, source);
@@ -1457,13 +1454,6 @@ fn a_range_marker_band_opens_its_menu_and_keeps_the_marker_identity() {
     let target = d.exec("markers.addRange", json!({"frame":30,"durationFrames":48,"name":"Review range"}))["marker"].as_u64().unwrap();
     let before = d.app().session.active_sequence().unwrap().clone();
     d.right_marker(target, true);
-    {
-        let band = d.ok("ui.elements", json!({"prefix":format!("timeline.markerRange.{target}")}));
-        let flag = d.ok("ui.elements", json!({"prefix":format!("timeline.marker.{target}")}));
-        let menus = d.ids("timeline.");
-        let menus: Vec<&String> = menus.iter().filter(|id| id.contains("Menu.")).collect();
-        eprintln!("DIAG a_range_marker_band_opens_its_menu_and_keeps_the_marker_identity: band {band}, flag {flag}, menu rows {menus:?}");
-    }
     assert!(
         d.ids("timeline.markerMenu.").contains(&"timeline.markerMenu.markers.clearCurrent".into()),
         "right-clicking the range band must open the marker menu"
