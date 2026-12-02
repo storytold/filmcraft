@@ -1,7 +1,7 @@
 use craft::behavior::geometry::{BoxAllow, BoxPart, BoxRules, BoxState, ScaleOrigin, ScaleRule};
 use craft::behavior::kurbo::{BezPath, Point, Rect as DocRect};
 use craft::draw::ui::corner::{CornerKind, CornerPoint, CornerTarget, CornerWidgets};
-use craft::draw::ui::transform::{TransformBox, TransformReach};
+use craft::draw::ui::transform::{OverflowMark, TransformBox, TransformReach};
 use craft::theme::variant::Tone;
 use craft::ui::canvas::{CanvasBody as _, canvas_space};
 use craft::ui::canvas_controls::SelectionOutline;
@@ -178,6 +178,7 @@ impl SelectedLayer<'_> {
             .session_arrows(false)
             .session_commit(false)
             .overflow(paragraph.is_some_and(|t| text_layout(t).overflow))
+            .overflow_mark(OverflowMark::Alert)
             .reach(self.reach)
             .show_at(ui, box_rect);
         let merge = self.merge_key();

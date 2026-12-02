@@ -435,7 +435,9 @@ pub(crate) fn responsive_time(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: C
                 }
             }
             if meta.roll.mode != RollMode::Off {
-                Field::new("").show(ui, |ui, _| {
+                // The checks stand in the value column, under the Roll choice, named by their own labels.
+                let side = craft::ui::contract::SideLabel::new().kind(craft::ui::contract::LabelKind::Hidden);
+                Field::new(tl!("Off Screen").to_string()).side(side).show(ui, |ui, _| {
                     Row::new().show(ui, |ui, _| {
                         for (name, label, mut value) in [
                             ("startOffScreen", tl!("Start Off Screen"), meta.roll.start_off_screen),
@@ -471,8 +473,9 @@ fn frame_field(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, merge: &
     let (group, name) = slot;
     let mut value = Some(frames);
     let row = Field::new(label.to_string()).show(ui, |ui, _| {
+        // A frame count is a boxed field as wide as its value, as production's.
         NumberField::new(label.to_string(), Bind::bound(&mut value))
-            .look(FieldLook::Inline)
+            .fit(craft::ui::text::NumberFit::Value)
             .unit_kind(UnitKind::Frames)
             .range(0.0..=100_000.0)
             .automation_key(format!("graphics.{group}.{name}"))
@@ -537,7 +540,9 @@ pub(crate) fn responsive_position(app: &mut FilmcraftApp, ui: &mut egui::Ui, cli
                 Field::new(tl!("Pinned Edges").to_string()).show(ui, |ui, _| {
                     Row::new().show(ui, |ui, _| {
                         for (index, (name, label)) in [("left", "L"), ("top", "T"), ("right", "R"), ("bottom", "B")].into_iter().enumerate() {
+                            // Production's edge letters are bare at rest and a solid tile while pinned.
                             let out = ToggleButton::new(label, Bind::bound(&mut edges[index]))
+                                .variant(craft::theme::Variant::GHOST)
                                 .size(craft::theme::ControlSize::Sm)
                                 .automation_key(format!("graphics.pin.{name}"))
                                 .show(ui);
