@@ -8,13 +8,15 @@
 //! the highlights);
 //! the last one is drawn into the accumulator with the layer's matrix, opacity and blend mode
 //! like any RGBA layer. Working textures are `Rgba32Float` (the CPU reference's precision) and
-//! pooled per size; layers without effects never touch any of this.
+//! pooled per size and trimmed at the end of an outermost frame to the largest number of
+//! targets any layer of the frame asked for at each size; layers without effects never touch
+//! any of this.
 //!
 //! Box blurs (Gaussian Blur, Camera Blur, the blur inside Unsharp / Sharpen) run per pixel for
 //! radii up to [`BOX_PER_PIXEL_MAX`] and as a running sum per row / column above, so a huge
 //! radius costs O(1) per pixel like on the CPU (radii are capped by `gaussian_boxes`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use filmcraft_render::gpufx::FxOp;
 use filmcraft_render::plan::LayerFx;
@@ -65,6 +67,37 @@ const OP_GLOW_COMBINE: u32 = 39;
 
 type Target = (wgpu::Texture, wgpu::TextureView);
 
+/// What an outermost frame asked of the per-size working-texture pool: the largest target
+/// count requested at each size. Pure bookkeeping (no device), so it is unit tested alone.
+#[derive(Default)]
+struct PoolLedger {
+    max: HashMap<(u32, u32), usize>,
+}
+
+impl PoolLedger {
+    /// Start an outermost frame: the previous frame's requests are gone.
+    fn begin(&mut self) {
+        self.max.clear();
+    }
+
+    /// Record a request for `n` targets at `size`.
+    fn request(&mut self, size: (u32, u32), n: usize) {
+        self.max.entry(size).and_modify(|m| *m = (*m).max(n)).or_insert(n);
+    }
+
+    /// Drop the sizes the frame did not use and trim each used size to the largest count the
+    /// frame asked for.
+    fn trim<T>(&self, pool: &mut HashMap<(u32, u32), Vec<T>>) {
+        pool.retain(|k, v| match self.max.get(k) {
+            Some(&m) => {
+                v.truncate(m);
+                true
+            }
+            None => false,
+        });
+    }
+}
+
 pub(crate) struct FxStage {
     px: wgpu::ComputePipeline,
     run: wgpu::ComputePipeline,
@@ -72,7 +105,8 @@ pub(crate) struct FxStage {
     /// Draws a layer's source into a working texture (`composite.wgsl` `fs`, no blending).
     source: wgpu::RenderPipeline,
     pool: HashMap<(u32, u32), Vec<Target>>,
-    used: HashSet<(u32, u32)>,
+    /// What the current (outermost) frame requested, for the trim at [`end_frame`](Self::end_frame).
+    ledger: PoolLedger,
     /// Open [`begin_frame`](Self::begin_frame)s.
     frames: u32,
     /// Working textures created so far (a steady stream of frames creates none).
@@ -562,15 +596,16 @@ impl FxStage {
             multiview_mask: None,
             cache: None,
         });
-        Self { px: compute("fx_px"), run: compute("fx_run"), bgl, source, pool: HashMap::new(), used: HashSet::new(), frames: 0, created: 0 }
+        Self { px: compute("fx_px"), run: compute("fx_run"), bgl, source, pool: HashMap::new(), ledger: PoolLedger::default(), frames: 0, created: 0 }
     }
 
-    /// Start a frame: pooled textures of sizes no layer uses by [`end_frame`](Self::end_frame)
-    /// are released then. Frames nest (a composite of several steps is one frame around the
-    /// layers of each step): the pool is trimmed when the outermost one ends.
+    /// Start a frame: pooled textures are released or trimmed to the largest count the frame
+    /// asked for at each size by [`end_frame`](Self::end_frame). Frames nest (a composite of
+    /// several steps is one frame around the layers of each step): the pool is trimmed when the
+    /// outermost one ends.
     pub(crate) fn begin_frame(&mut self) {
         if self.frames == 0 {
-            self.used.clear();
+            self.ledger.begin();
         }
         self.frames = self.frames.saturating_add(1);
     }
@@ -578,14 +613,19 @@ impl FxStage {
     pub(crate) fn end_frame(&mut self) {
         self.frames = self.frames.saturating_sub(1);
         if self.frames == 0 {
-            let used = &self.used;
-            self.pool.retain(|k, _| used.contains(k));
+            self.ledger.trim(&mut self.pool);
         }
     }
 
     #[cfg(test)]
     pub(crate) fn created(&self) -> u64 {
         self.created
+    }
+
+    /// The textures the pool holds at `size` (tests).
+    #[cfg(test)]
+    pub(crate) fn pool_count(&self, size: (u32, u32)) -> usize {
+        self.pool.get(&size).map_or(0, Vec::len)
     }
 
     /// No working textures held.
@@ -595,7 +635,7 @@ impl FxStage {
     }
 
     fn targets(&mut self, device: &wgpu::Device, size: (u32, u32), n: usize) -> Vec<Target> {
-        self.used.insert(size);
+        self.ledger.request(size, n);
         let v = self.pool.entry(size).or_default();
         while v.len() < n {
             let t = device.create_texture(&wgpu::TextureDescriptor {
@@ -817,5 +857,36 @@ mod tests {
         let mut all = steps(&brightness, 67, 41);
         all.extend(build([(vec![24], vec![16]), (vec![12], vec![12]), (vec![40], vec![32])]));
         assert_route_ok(&all);
+    }
+
+    /// The per-frame bookkeeping: the largest request at a size wins, each size keeps its own
+    /// count, and a new frame starts from nothing.
+    #[test]
+    fn pool_ledger_keeps_the_largest_request_per_size() {
+        let mut b = PoolLedger::default();
+        b.begin();
+        b.request((64, 36), 6);
+        b.request((64, 36), 2);
+        b.request((32, 32), 3);
+        assert_eq!(b.max.get(&(64, 36)), Some(&6));
+        assert_eq!(b.max.get(&(32, 32)), Some(&3));
+        b.begin();
+        assert!(b.max.is_empty(), "the previous frame's requests are gone");
+    }
+
+    /// The trim drops the sizes the frame did not use and trims the used sizes to the largest
+    /// request of the frame — the glow-to-Gaussian transition the pool used to keep.
+    #[test]
+    fn trim_drops_unused_sizes_and_trims_used_ones() {
+        let mut b = PoolLedger::default();
+        b.begin();
+        b.request((64, 36), 2);
+        b.request((32, 32), 3);
+        let mut pool = HashMap::from([((64, 36), vec![0usize, 1, 2, 3, 4, 5]), ((32, 32), vec![0usize, 1, 2, 3]), ((128, 128), vec![0usize, 1])]);
+        b.trim(&mut pool);
+        assert_eq!(pool.len(), 2, "the size the frame never used is dropped");
+        assert_eq!(pool[&(64, 36)].as_slice(), &[0, 1], "the glow frame's six targets trim to two");
+        assert_eq!(pool[&(32, 32)].as_slice(), &[0, 1, 2], "the unsharp frame's four trim to three");
+        assert!(!pool.contains_key(&(128, 128)));
     }
 }
