@@ -96,11 +96,20 @@ pub struct GpuCompositor {
     transition: transition::PushStage,
     transition_inputs: [Option<(wgpu::Texture, wgpu::TextureView, (u32, u32))>; 2],
     /// A Blur Dissolve side after its blur (full precision): one per side, so blurring side B
-    /// cannot overwrite side A's result (the effect stage reuses its working textures).
+    /// cannot overwrite side A's result (the effect stage reuses its working textures). Released
+    /// at the outer frame boundary when the frame did not use them.
     transition_blurred: [Option<(wgpu::Texture, wgpu::TextureView, (u32, u32))>; 2],
     /// A transition result that composites with a blend mode other than Normal (a transition from
     /// or to nothing keeps its clip's mode): drawn here first, then composited as a layer.
     transition_result: Option<(wgpu::Texture, wgpu::TextureView, (u32, u32))>,
+    /// Sides whose Blur Dissolve scratch slot the current frame used (reset at the outer frame
+    /// boundary, so the unused slots are dropped then — the effect stage's usage pattern).
+    blurred_used: [bool; 2],
+    /// Whether the current frame drew a transition result into [`Self::transition_result`]
+    /// (released at the outer frame boundary like the Blur Dissolve slots when it did not).
+    result_used: bool,
+    /// Open frames (a composite nests `render_plan` calls); only the outermost one releases.
+    blurred_frames: u32,
     pub gpu_transitions: u64,
     pub cpu_transitions: u64,
     /// Adjustment layers ([`PlanStep::Adjust`]) run by the effect stage, and frames with one that
@@ -560,6 +569,9 @@ impl GpuCompositor {
             transition_inputs: [None, None],
             transition_blurred: [None, None],
             transition_result: None,
+            blurred_used: [false, false],
+            result_used: false,
+            blurred_frames: 0,
             gpu_transitions: 0,
             cpu_transitions: 0,
             gpu_adjustments: 0,
@@ -885,7 +897,33 @@ impl GpuCompositor {
         self.render_plan(plan, prep, true, true)
     }
 
+    /// One composited frame. The Blur Dissolve scratch slots and the isolated transition result
+    /// are the only large, lazily created textures outside the effect stage's pool: track which
+    /// ones the frame used and drop the others at the outer frame boundary (the effect stage's
+    /// pattern).
     fn render_plan(&mut self, plan: &FramePlan, prep: Option<&PreparedPlan>, clear: bool, resolve: bool) -> (wgpu::TextureView, (u32, u32)) {
+        let outer = self.blurred_frames == 0;
+        if outer {
+            self.blurred_used = [false, false];
+            self.result_used = false;
+        }
+        self.blurred_frames = self.blurred_frames.saturating_add(1);
+        let out = self.render_plan_body(plan, prep, clear, resolve);
+        self.blurred_frames = self.blurred_frames.saturating_sub(1);
+        if outer {
+            for (side, used) in self.blurred_used.iter().enumerate() {
+                if !*used {
+                    self.transition_blurred[side] = None;
+                }
+            }
+            if !self.result_used {
+                self.transition_result = None;
+            }
+        }
+        out
+    }
+
+    fn render_plan_body(&mut self, plan: &FramePlan, prep: Option<&PreparedPlan>, clear: bool, resolve: bool) -> (wgpu::TextureView, (u32, u32)) {
         let owned;
         let (w, h, layers): (u32, u32, &[PlanLayer]) = match plan {
             FramePlan::Layers { width, height, layers } => (*width as u32, *height as u32, layers.as_slice()),
@@ -1192,6 +1230,7 @@ impl GpuCompositor {
                     // premultiplied "over", so such a result goes into its own texture and is
                     // composited as a layer with `blend`.
                     let isolated = (*blend != Blend::Normal).then(|| {
+                        self.result_used = true;
                         Self::target(&self.device, &mut self.transition_result, width as u32, height as u32, ACCUM_FORMAT, wgpu::TextureUsages::COPY_DST)
                     });
                     let (target, load) = match &isolated {
@@ -1335,6 +1374,9 @@ impl GpuCompositor {
         // keep the result in this side's own texture: the next side's blur reuses the stage's
         // working textures
         let out = Self::target(&self.device, &mut self.transition_blurred[side], w, h, fx::FX_FORMAT, wgpu::TextureUsages::COPY_DST);
+        // the frame used the slot: keep it resident until the outer frame boundary releases
+        // the slots it does not use
+        self.blurred_used[side] = true;
         let dst = &self.transition_blurred[side].as_ref()?.0;
         enc.copy_texture_to_texture(job.result_texture.as_image_copy(), dst.as_image_copy(), wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 });
         self.queue.submit([enc.finish()]);
