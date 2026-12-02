@@ -30,7 +30,10 @@ impl Driver {
         let os = Rc::new(RefCell::new(Vec::new()));
         let queue = Rc::clone(&os);
         app.hooks.os_events = Some(Box::new(move || std::mem::take(&mut *queue.borrow_mut())));
-        let harness = Harness::builder().with_size(egui::vec2(1600.0, 980.0)).build_eframe(move |_| app);
+        let harness = Harness::builder().with_size(egui::vec2(1600.0, 980.0)).build_eframe(move |cc| {
+            filmcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
+            app
+        });
         let mut d = Driver { harness, os, tx };
         d.frames(4);
         d

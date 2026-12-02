@@ -96,6 +96,8 @@ pub struct HostHooks {
     /// Files or an image on the system clipboard, for Paste in the Timeline and the Project panel
     /// (#611). Without it Paste only pastes clips copied in FilmCraft.
     pub clipboard_media: Option<Box<dyn FnMut() -> Option<ClipboardMedia>>>,
+    /// Plain text for native menu Paste; web/keyboard hosts can supply Event::Paste directly.
+    pub clipboard_text: Option<Box<dyn FnMut() -> Option<String>>>,
     /// The operating system's requests since the last call (macOS: a Finder double-click, Open
     /// With, files dropped on the Dock icon, the Dock's Quit), polled every frame.
     pub os_events: Option<OsEventsFn>,
