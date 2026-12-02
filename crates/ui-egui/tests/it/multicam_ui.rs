@@ -151,6 +151,44 @@ fn create_multicam_dialog_view_and_live_switching() {
 }
 
 #[test]
+fn a_stalled_frame_keeps_a_live_switching_pass_one_undo_step() {
+    let (s, items) = session();
+    // a harness clock that stays behind the host's, so playback follows the wall clock
+    let mut d = Driver::open(s, with_snapshots(builder().with_step_dt(0.001)));
+    d.exec("clip.createMulticam", json!({"items": items, "method": "in"}));
+    let src = d.app().session.state.project_selection[0];
+    d.exec("source.open", json!({"item": src.0}));
+    d.exec("playhead.set", json!({"frame": 0}));
+    d.exec("source.overwrite", json!({}));
+    d.ok("ui.menu.invoke", json!({"id": "multicam.toggleView"}));
+    d.frames(2);
+    let undo_before = d.app().session.history.undo.len();
+    d.ok("ui.playback", json!({"action": "play"}));
+    d.until("recording", |d| d.app().session.mcrec.active());
+    d.until("playhead past 0.3 s", |d| d.app().session.playhead() > FrameRate::FPS_24.tick_of(7));
+    d.ok("ui.key", json!({"key": "2"}));
+    d.frames(2);
+    // camera 4 is pressed, then a frame stalls for longer than the rest of the clip plays: the
+    // clock reaches the end and stops playback before the key runs
+    let (req, reply) = filmcraft_ui_egui::control::ControlRequest::new("ui.key", json!({"key": "4"}));
+    d.tx.send(req).expect("control channel");
+    d.frames(1);
+    let a = d.app();
+    let left = a.session.active_sequence().map(|q| q.duration()).unwrap_or_default() - a.session.playhead();
+    std::thread::sleep(std::time::Duration::from_secs_f64(left.seconds() + 1.0));
+    d.until("key answered", |_| reply.try_recv().is_ok());
+    d.frames(4);
+    assert!(!d.app().playback.playing, "the stall carried playback to its end");
+    assert!(!d.app().session.mcrec.active(), "the pass ended");
+    let labels: Vec<String> = d.app().session.history.undo.iter().skip(undo_before).map(|u| u.0.clone()).collect();
+    assert_eq!(labels.len(), 1, "one undo step per pass: {labels:?}");
+    let v = d.angles(false);
+    assert_eq!((v.first(), v.last()), (Some(&0), Some(&3)), "camera 2, then camera 4 to the end: {v:?}");
+    d.exec("edit.undo", json!({}));
+    assert_eq!(d.angles(false), [0], "one undo takes the whole pass back");
+}
+
+#[test]
 fn synchronize_and_merge_dialogs() {
     let (s, items) = session();
     let mut d = Driver::new(s);

@@ -567,6 +567,29 @@ fn live_switch_recording_from_playback_clock() {
     assert_eq!(v1(&s), vec![(0, 1)]);
 }
 
+/// Playback that stops by itself holds the pass open: a camera key pressed before the stop showed
+/// cuts at the stop, in the same undo step, and any other edit ends the pass before it runs.
+#[test]
+fn a_held_pass_takes_late_keys_and_ends_before_another_edit() {
+    let (mut s, _, _, _) = mc_session("switch");
+    let undo_before = s.history.undo.len();
+    s.execute("multicam.recordStart", json!({"frame": 0})).unwrap();
+    s.execute("multicam.cut", json!({"camera": 2, "frame": 24})).unwrap();
+    let r = s.execute("multicam.recordStop", json!({"frame": 95, "hold": true})).unwrap();
+    assert_eq!(r["recording"], true, "held, not ended");
+    // the late key: the playhead has moved on, the cut lands at the stop and shows on its frame
+    s.set_playhead(Tick::ZERO);
+    s.execute("multicam.selectCamera3", json!({})).unwrap();
+    assert!(s.mcrec.held());
+    assert_eq!(v1(&s), vec![(0, 0), (24, 1), (95, 2)]);
+    assert_eq!(s.history.undo.len(), undo_before + 1, "one undo step for the pass and its late key");
+    // an undo ends the pass first, then takes all of it back
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(!s.mcrec.active(), "the undo ended the pass");
+    assert_eq!(v1(&s), vec![(0, 0)]);
+    assert_eq!(s.history.undo.len(), undo_before);
+}
+
 #[test]
 fn flatten_replaces_with_camera_clips() {
     let (mut s, items, _, _) = mc_session("switch");
