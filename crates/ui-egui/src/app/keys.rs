@@ -22,6 +22,9 @@ impl FilmcraftApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(restore));
             return;
         }
+        if self.ui.clip_dialog.is_some() {
+            return;
+        }
         if self.ui.focused == PanelKind::Script
             && panels::script::has_text_paste_undo(self)
             && ctx.text_edit_focused()
@@ -32,7 +35,9 @@ impl FilmcraftApp {
             }
             return;
         }
+        let mut take_focused = false;
         if self.ui.focused == PanelKind::Script && !ctx.text_edit_focused() && self.dialog.is_none() {
+            take_focused = panels::script::preview_arrow_keys(self, ctx);
             let pasted = ctx.input_mut(|input| {
                 let mut pasted = Vec::new();
                 input.events.retain(|event| {
@@ -56,7 +61,7 @@ impl FilmcraftApp {
         }
         // The runtime keeps egui's focus on the framework stop or the hosted canvas a press reached,
         // so egui's own `egui_wants_keyboard_input` would end every shortcut after a click on a panel.
-        if crate::framework::keyboard_taken(ctx) || self.dialog == Some(Dialog::Shortcuts) || self.ui.clip_dialog.is_some() {
+        if (!take_focused && crate::framework::keyboard_taken(ctx)) || self.dialog == Some(Dialog::Shortcuts) {
             return;
         }
         // A focused text field takes every unmodified key, including the ones our shortest
@@ -87,7 +92,7 @@ impl FilmcraftApp {
         // most specific chords still go first across both scopes (the sort is stable, so the
         // panel still wins a tie). Before matching was exact, the Timeline's `Delete` (Clear)
         // swallowed the app-wide `Shift+Delete` (Ripple Delete) this way (#680).
-        let focused = self.ui.focused.title();
+        let focused = self.ui.focused.context_name();
         let mut fire = Vec::new();
         let modifiers = i.modifiers;
         // With no text on the system clipboard, egui-winit drops the Ctrl+V press but still
