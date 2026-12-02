@@ -233,6 +233,20 @@ mod tests {
         assert!(doc.contains(&format!("\"schema_version\": {SCHEMA_VERSION},")), "the format example shows the written schema");
     }
 
+    /// Schema 22 allows a discrete 7.1 master, which this build cannot hold yet: such a file is refused, not opened
+    /// with the layout dropped (a save would then lose it).
+    #[test]
+    fn a_7_1_audio_master_is_refused_rather_than_dropped() {
+        let mut p = Project::new("Surround");
+        let id = p.new_sequence("Mix", filmcraft_project::SequenceSettings::default(), 1, 1, None);
+        let mut file: Value = serde_json::from_slice(&encode(&p, false)).unwrap();
+        assert!(decode(&serde_json::to_vec(&file).unwrap()).is_ok());
+        let settings = &mut file["project"]["items"][id.0.to_string()]["kind"]["Sequence"]["settings"];
+        assert!(settings.get("audio_master").is_some(), "the master layout is in the sequence settings: {settings}");
+        settings["audio_master"] = Value::from("Surround71");
+        assert!(decode(&serde_json::to_vec(&file).unwrap()).is_err());
+    }
+
     #[test]
     fn damaged_sequence_settings_are_rejected_before_rendering() {
         let mut p = Project::new("Invalid sequence");

@@ -8,7 +8,7 @@ writing them is `crates/format` (`filmcraft-format`); the engine's `file.*` comm
 ```json
 {
   "format": "filmcraft.project",
-  "schema_version": 21,
+  "schema_version": 22,
   "generator": "FilmCraft 0.12.0",
   "project": { "name": "…", "settings": { … }, "root": { … }, "items": { … }, "next_id": 48 },
   "view": { "open_sequences": [21, 50], "active_sequence": 50, "sequences": { "21": { "pps": 40.0, "scroll": 0.0, … } } }
@@ -63,6 +63,7 @@ writing them is `crates/format` (`filmcraft-format`); the engine's `file.*` comm
 | 19 | Script items | Preserves screenplay rows, linked takes, marks, and independent thumbnail positions. Existing projects need no data rewrite; no-op step |
 | 20 | Mask colour ranges | Effect masks may carry a colour range; existing masks have none, and older builds refuse v20 instead of silently dropping saved colour ranges; no-op step |
 | 21 | MXF components | MXF audio and picture components may have independent identities and paths; earlier media references, Script items, RAW settings and mask colour ranges keep their representation; no-op step |
+| 22 | Discrete 7.1 audio | Audio tracks, clip channel formats and a sequence's `audio_master` may be discrete 7.1 (`"Surround71"`, WAVE order L, R, C, LFE, Lrs, Rrs, Ls, Rs); existing layouts are unchanged, and older builds refuse v22 instead of failing on, or dropping, the new layout. This build has no 7.1 track yet: it refuses to open a file that uses `"Surround71"` (an unknown channel layout) rather than drop it, and an interchange 7.1 track comes in as adaptive; no-op step |
 
 ### Migrations
 

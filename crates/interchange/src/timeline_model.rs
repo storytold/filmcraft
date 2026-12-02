@@ -196,7 +196,9 @@ fn from_channels(channels: shared::AudioChannels) -> film::AudioChannels {
         shared::AudioChannels::Mono => film::AudioChannels::Mono,
         shared::AudioChannels::Stereo => film::AudioChannels::Stereo,
         shared::AudioChannels::Surround51 => film::AudioChannels::Surround51,
-        // FilmCraft has no 7.1 track; an adaptive track holds any number of channels, so the eight keep their order.
+        // FilmCraft has no 7.1 track: production main (1c2616fa) has none, although craft-fcproj-format's schema 22
+        // already allows one in a project file. An adaptive track holds any number of channels, so the eight keep their
+        // order. Carry production's 7.1 track kind here when it lands.
         shared::AudioChannels::Surround71 | shared::AudioChannels::Adaptive => film::AudioChannels::Adaptive,
     }
 }
