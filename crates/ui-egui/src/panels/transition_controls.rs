@@ -202,6 +202,7 @@ fn clip_info(track: u64, item: &filmcraft_project::TrackItem) -> ClipInfo<'_> {
         label: None,
         enabled: item.enabled,
         source: None,
+        ..Default::default()
     }
 }
 
