@@ -80,8 +80,9 @@ pub fn render_items(views: &[JobView]) -> Vec<craft::timeline::ui::RenderQueueIt
             let status = match &view.phase {
                 JobPhase::Running => RenderStatus::working(view.fraction, &view.detail),
                 JobPhase::Done => RenderStatus::Done,
-                JobPhase::Cancelled => RenderStatus::Cancelled,
-                JobPhase::Failed(message) => RenderStatus::Failed(message.clone()),
+                // A job that stopped short keeps the share it reached.
+                JobPhase::Cancelled => RenderStatus::cancelled(view.fraction),
+                JobPhase::Failed(message) => RenderStatus::failed(message.clone(), view.fraction),
             };
             RenderQueueItem::new(RenderItemId::new(view.id), &view.label, "", "", status)
         })

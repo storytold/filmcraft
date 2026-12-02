@@ -246,11 +246,17 @@ fn browse(ui: &mut egui::Ui, actions: &Actions, presets: &[es::Preset], enabled:
         Text::new(tl!("Select audio clips, then click a preset to apply it.")).shade(Shade::Faint).show(ui);
     }
     for kind in AudioType::ALL {
-        TitleRow::new(crate::i18n::t(kind.label()).to_string()).icon(icon(kind).into()).show(ui);
+        // Production's types head their presets in emphasised text, the presets one step in under them, each row the
+        // list's width; with no clips the presets stay readable and a click applies nothing (the hint above says why).
+        TitleRow::new(crate::i18n::t(kind.label()).to_string()).icon(icon(kind).into()).strength(HeaderStrength::Section).show(ui);
         for preset in presets.iter().filter(|p| p.kind == kind) {
             let name = if preset.builtin { crate::i18n::t(&preset.name).to_string() } else { preset.name.clone() };
-            if ListRow::new(name).enabled(enabled).automation_key(format!("essentialSound.browse.{}.{}", kind.label(), preset.name)).show(ui).response.clicked()
-            {
+            let row = ListRow::new(name)
+                .depth(1)
+                .sizing(craft::ui::contract::Sizing::FillWidth)
+                .automation_key(format!("essentialSound.browse.{}.{}", kind.label(), preset.name))
+                .show(ui);
+            if row.response.clicked() && enabled {
                 command(actions, "essentialSound.applyPreset", json!({"type": kind.id(), "preset": preset.name}));
             }
         }

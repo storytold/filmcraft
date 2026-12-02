@@ -14,7 +14,7 @@ use craft::timeline::ui::stack;
 use craft::timeline::ui::view::WheelScroll;
 use craft::timeline::ui::{Timeline, TimelineTool};
 use egui::Rect;
-use filmcraft_project::{ItemId, Label};
+use filmcraft_project::{ItemId, Label, Sequence};
 use filmcraft_time::TimeRange;
 
 use crate::FilmcraftApp;
@@ -118,6 +118,14 @@ fn refit_after_first_clip(v: &mut crate::state::TimelineView, empty: bool) {
 /// The render bar under the ruler: the engine's render state of each stretch of `seq` (or the one a control hold
 /// set), green for a rendered preview, yellow for one that should play in real time and red for one that needs
 /// rendering. A stretch that plays natively draws nothing.
+/// The work area bar's tooltip: its start, end and duration in the sequence's time display, as production's said.
+fn work_area_tip(seq: &Sequence) -> String {
+    let Some(area) = seq.work_area else { return tl!("Work Area Bar").into() };
+    let settings = &seq.settings;
+    let fmt = |tick| filmcraft_time::format_time(tick, settings.frame_rate, settings.drop_frame, settings.display, 48000);
+    [tlf!("Start: {tc}", tc = fmt(area.start)), tlf!("End: {tc}", tc = fmt(area.end())), tlf!("Duration: {tc}", tc = fmt(area.duration))].join("\n")
+}
+
 fn render_bar(app: &FilmcraftApp, seq: ItemId) -> Vec<RenderSpan> {
     use filmcraft_engine::previews::BarState;
     let bar = app.holds.render_bar.clone().unwrap_or_else(|| app.session.previews.bar(&app.session.project, seq));
@@ -192,7 +200,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     .toolbar_lead(move |ui: &mut egui::Ui| vec![toolbar::nest(ui, nest_on)])
                     .split_marks(split)
                     .render_bar(&render_bar)
-                    .work_area_tooltip(tl!("Work Area Bar"))
+                    .work_area_tooltip(work_area_tip(seq))
                     .gesture_bands(drops::move_bands(shared.tl.preview.new_tracks()))
                     .drops::<crate::drag::DragPayload>(drops::rule(shared))
                     .drops::<craft::ui::runtime::drag::OsFiles>(drops::files_rule(shared));

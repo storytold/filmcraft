@@ -152,17 +152,12 @@ fn hosted_field(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>, pid: 
     }));
 }
 
-fn hosted_toggle(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>, pid: &str, label: &str, button: bool) {
+fn hosted_toggle(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>, pid: &str, label: &str) {
     use craft::ui::buttons::ToggleButton;
-    use craft::ui::choice::Switch;
     use craft::ui::contract::{Bind, Props as _, Show as _};
     let value = view.inst.f64_at(pid, view.mt) >= 0.5;
     let key = format!("fxEditor.{}.toggle.{pid}", view.inst.effect);
-    let events = if button {
-        ToggleButton::new(label.to_owned(), Bind::given(value)).automation_key(key).show(ui).edit.events
-    } else {
-        Switch::new(Bind::given(value)).label(label.to_owned()).automation_key(key).show(ui).events
-    };
+    let events = ToggleButton::new(label.to_owned(), Bind::given(value)).automation_key(key).show(ui).edit.events;
     edits.extend(events.into_iter().map(|event| FxEdit {
         pid: pid.to_owned(),
         event: event.map(|on| f64::from(on as u8)),
@@ -199,7 +194,7 @@ fn hosted_dynamics(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) {
     Row::new().show(ui, |ui, _| {
         hosted_transfer(ui, view, 0, format!("fxEditor.{}.curve", view.inst.effect));
         Stack::new().show(ui, |ui, _| {
-            hosted_toggle(ui, view, edits, "gate_on", tl!("Auto Gate"), false);
+            hosted_toggle(ui, view, edits, "gate_on", tl!("Auto Gate"));
             for (pid, label, log) in [
                 ("gate_threshold", tl!("Threshold"), false),
                 ("gate_attack", tl!("Attack"), true),
@@ -209,7 +204,7 @@ fn hosted_dynamics(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) {
                 hosted_field(ui, view, edits, pid, label, log);
             }
             Divider::horizontal().show(ui);
-            hosted_toggle(ui, view, edits, "comp_on", tl!("Compressor"), false);
+            hosted_toggle(ui, view, edits, "comp_on", tl!("Compressor"));
             for (pid, label, log) in [
                 ("comp_threshold", tl!("Threshold"), false),
                 ("comp_ratio", tl!("Ratio"), false),
@@ -218,19 +213,19 @@ fn hosted_dynamics(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) {
             ] {
                 hosted_field(ui, view, edits, pid, label, log);
             }
-            hosted_toggle(ui, view, edits, "comp_auto", tl!("Auto Makeup"), false);
+            hosted_toggle(ui, view, edits, "comp_auto", tl!("Auto Makeup"));
             hosted_field(ui, view, edits, "comp_makeup", tl!("Makeup"), false);
         });
         Divider::vertical().show(ui);
         Stack::new().show(ui, |ui, _| {
-            hosted_toggle(ui, view, edits, "exp_on", tl!("Expander"), false);
+            hosted_toggle(ui, view, edits, "exp_on", tl!("Expander"));
             hosted_field(ui, view, edits, "exp_threshold", tl!("Threshold"), false);
             hosted_field(ui, view, edits, "exp_ratio", tl!("Ratio"), false);
             Divider::horizontal().show(ui);
-            hosted_toggle(ui, view, edits, "lim_on", tl!("Limiter"), false);
+            hosted_toggle(ui, view, edits, "lim_on", tl!("Limiter"));
             hosted_field(ui, view, edits, "lim_threshold", tl!("Threshold"), false);
             hosted_field(ui, view, edits, "lim_release", tl!("Release"), true);
-            hosted_toggle(ui, view, edits, "soft_clip", tl!("Soft Clip"), false);
+            hosted_toggle(ui, view, edits, "soft_clip", tl!("Soft Clip"));
             Divider::horizontal().show(ui);
             hosted_field(ui, view, edits, "output", tl!("Output Gain"), false);
         });
@@ -249,8 +244,8 @@ fn hosted_multiband(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) {
                     Text::new(tlf!("Band {n}", n = band)).show(ui);
                     hosted_transfer(ui, view, band - 1, format!("fxEditor.{}.curve.{band}", view.inst.effect));
                     Row::new().show(ui, |ui, _| {
-                        hosted_toggle(ui, view, edits, &format!("b{band}_solo"), tl!("Solo"), true);
-                        hosted_toggle(ui, view, edits, &format!("b{band}_bypass"), tl!("Bypass"), true);
+                        hosted_toggle(ui, view, edits, &format!("b{band}_solo"), tl!("Solo"));
+                        hosted_toggle(ui, view, edits, &format!("b{band}_bypass"), tl!("Bypass"));
                     });
                     for (suffix, label, log) in [
                         ("threshold", tl!("Thr"), false),
@@ -266,8 +261,8 @@ fn hosted_multiband(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) {
         });
         Row::new().show(ui, |ui, _| {
             hosted_field(ui, view, edits, "output", tl!("Output Gain"), false);
-            hosted_toggle(ui, view, edits, "lim_on", tl!("Limiter"), true);
-            hosted_toggle(ui, view, edits, "link", tl!("Link Channels"), true);
+            hosted_toggle(ui, view, edits, "lim_on", tl!("Limiter"));
+            hosted_toggle(ui, view, edits, "link", tl!("Link Channels"));
         });
         Row::new().show(ui, |ui, _| {
             hosted_field(ui, view, edits, "lim_threshold", tl!("Limiter Threshold"), false);

@@ -12,7 +12,7 @@ use craft::ui::display::Text;
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout_components::Row;
 use craft::ui::patterns::form_dialogs::PathRow;
-use craft::ui::patterns::presets::{PickerField, PresetFns, PresetKey, PresetPicker, PresetRow, PresetSource};
+use craft::ui::patterns::presets::{PickerField, PresetFns, PresetKey, PresetListLook, PresetPicker, PresetRow, PresetSource, PresetView};
 use craft::ui::pickers::Select;
 use craft::ui::runtime::env::Env;
 use craft::ui::sections::Section;
@@ -225,6 +225,9 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             let result = PresetPicker::new(tl!("Preset"), Bind::given(current), &source, Bind::bound(&mut ex.picker))
                 .placeholder(tl!("Custom"))
                 .field(PickerField::Name)
+                // Production's: the presets' names under their groups' captions, no pictures.
+                .view(PresetView::List)
+                .list_look(PresetListLook::Names)
                 .action_rows([tl!("More presets…").into()])
                 .automation_key("export.preset")
                 .show(ui);
