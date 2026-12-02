@@ -2892,10 +2892,7 @@ fn build() -> Vec<CommandSpec> {
                     Some(w) => Some(filmcraft_color::WorkingSpace::parse(w).ok_or_else(|| bad(CMD, format!("unknown working space `{w}`")))?),
                     None => None,
                 };
-                let hlg_sdr = match str_p(p, "hlgSdr") {
-                    Some(h) => Some(filmcraft_color::HlgSdr::parse(h).ok_or_else(|| bad(CMD, format!("unknown HLG conversion `{h}`")))?),
-                    None => None,
-                };
+                let hlg_sdr = crate::color::hlg_sdr_param(p, CMD)?;
                 let drop_frame = bool_p(p, "dropFrame");
                 let display = match str_p(p, "videoDisplay") {
                     Some(d) => Some(

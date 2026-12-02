@@ -848,25 +848,6 @@ pub enum ColorDialog {
     },
 }
 
-/// The Edit Marker dialog (#2416): the marker it edits and its fields as typed. `duration` is a
-/// timecode, `color` a label name, `kind` a `markers.edit` kind. `sequence` and `generation` (the
-/// session's `document_epoch`) tie it to where it was opened: in another project, or the same
-/// file opened again, the same marker id is another marker. `duration0` is the duration as the dialog opened, so OK leaves a duration it
-/// cannot show exactly (part of a frame) alone unless it was edited.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct MarkerDraft {
-    pub sequence: u64,
-    pub generation: u64,
-    pub duration0: String,
-    pub marker: u64,
-    pub name: String,
-    pub comment: String,
-    pub duration: String,
-    pub color: String,
-    pub kind: String,
-}
-
 fn default_hlg_sdr() -> String {
     filmcraft_color::HlgSdr::Ootf.id().into()
 }

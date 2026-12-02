@@ -277,6 +277,18 @@ fn set_section(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"clip": clip.0, "param": param, "on": v}))
 }
 
+/// The `hlgSdr` parameter of `sequence.colorSettings` and `sequence.settings`: missing or
+/// `null` leaves the conversion unchanged; anything else must name one.
+pub(crate) fn hlg_sdr_param(p: &Value, cmd: &str) -> Result<Option<filmcraft_color::HlgSdr>> {
+    match p.get("hlgSdr") {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => {
+            let h = v.as_str().ok_or_else(|| bad(cmd, "`hlgSdr` must be \"ootf\" or \"bt2446\""))?;
+            filmcraft_color::HlgSdr::parse(h).map(Some).ok_or_else(|| bad(cmd, format!("unknown HLG conversion `{h}`")))
+        }
+    }
+}
+
 fn color_settings(s: &mut Session, p: &Value) -> Result<Value> {
     let id = s.state.active_sequence.ok_or_else(|| bad("sequence.colorSettings", "no active sequence"))?;
     let ws = match str_p(p, "workingSpace") {
@@ -284,10 +296,7 @@ fn color_settings(s: &mut Session, p: &Value) -> Result<Value> {
         None => None,
     };
     let (wide, tone) = (bool_p(p, "wideGamut"), bool_p(p, "autoToneMap"));
-    let hlg_sdr = match str_p(p, "hlgSdr") {
-        Some(h) => Some(filmcraft_color::HlgSdr::parse(h).ok_or_else(|| bad("sequence.colorSettings", format!("unknown HLG conversion `{h}`")))?),
-        None => None,
-    };
+    let hlg_sdr = hlg_sdr_param(p, "sequence.colorSettings")?;
     let cur = s.project.sequence(id).map(|q| q.settings.color).unwrap_or_default();
     let changed = ws.is_some_and(|w| w != cur.working)
         || wide.is_some_and(|v| v != cur.wide_gamut)

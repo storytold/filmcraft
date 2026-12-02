@@ -171,6 +171,6 @@ patches; Method A has independent f64 reference values for neutral/coloured pixe
 hostile values, ramp monotonicity and sub-code knee steps; either conversion of direct HLG →
 SDR agrees with HLG → HDR working → SDR monitoring. `filmcraft-gpu` compares limited/full-range
 HLG CPU/GPU outputs within two 8-bit codes for both HLG → SDR methods, including prepared
-uploads. `filmcraft-export --test hlg_sdr` checks
+uploads. `filmcraft-export`'s `hlg_sdr` integration test (`tests/it/hlg_sdr.rs`) checks
 procedural 10-bit patches through Source, Program, layer plans, PNG (pixel-exact) and H.264 /
 ProRes SDR exports (patch interiors within three codes; BT.709 signalling; ffmpeg decode).

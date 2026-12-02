@@ -333,8 +333,8 @@ fn hdr_exports_signal_pq_and_hlg() {
         let back = filmcraft_render::colorman::decode(&Project::new("x"), ItemId(0), &f, 1, &ColorPipeline::REC709);
         let c = filmcraft_render::Image::unpremul(back.get(160, 90));
         if transfer == Transfer::Hlg {
-            // HLG now uses the same pre-matrix Method A on input and output.
-            // PQ retains the legacy pre/post-matrix BT.2390 behaviour.
+            // HLG uses the same `hlgSdr` conversion (the SDR-display OOTF by default) on
+            // input and output. PQ retains the legacy pre/post-matrix BT.2390 behaviour.
             let preview = filmcraft_render::render_sequence(&p, seq, Tick::ZERO, Default::default(), &m);
             let expected = filmcraft_render::Image::unpremul(preview.get(160, 90));
             assert!(c[..3].iter().zip(&expected[..3]).all(|(a, b)| (a - b).abs() < 0.05), "{path}: SDR round trip {c:?}, monitor {expected:?}");
