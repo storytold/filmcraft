@@ -1391,18 +1391,75 @@ pub fn external_commands() -> Vec<filmcraft_engine::shortcuts::CommandInfo> {
     v
 }
 
+/// Horizontal width of a menu bar title button with `style` (including a small margin for rounding
+/// and stroke so buttons never spill past `max_rect`).
+fn menu_title_width(ui: &egui::Ui, style: &egui::Style, text: &str) -> f32 {
+    let font = egui::TextStyle::Button.resolve(style);
+    let pad_x = style.spacing.button_padding.x * 2.0;
+    let text_w = ui.painter().layout_no_wrap(text.to_string(), font, egui::Color32::WHITE).size().x;
+    text_w + pad_x + 2.0
+}
+
+/// Natural width of all top-level menus in the current language, and the width of the trailing
+/// `"»"` overflow button alone. Used by `header` to size the menu bar against the right cluster.
+pub(crate) fn menu_bar_widths(app: &FilmcraftApp, ui: &egui::Ui) -> (f32, f32) {
+    let mut style = ui.style().as_ref().clone();
+    crate::theme::menu_style(&mut style);
+    let gap_x = style.spacing.item_spacing.x;
+    let total_titles: f32 = MENUS.iter().map(|top| menu_title_width(ui, &style, app.ui.language.tr(top))).sum();
+    let gaps = gap_x * MENUS.len().saturating_sub(1) as f32;
+    let overflow_w = menu_title_width(ui, &style, "»");
+    (total_titles + gaps, overflow_w)
+}
+
+/// How many leading menus from `title_widths` fit inside `avail_width`, reserving room for the
+/// trailing `"»"` overflow button whenever not all menus fit. Returns `0` when even the first
+/// menu plus `"»"` would overflow, so `"»"` alone holds every menu without spilling right.
+fn fit_menu_count(title_widths: &[f32], overflow_w: f32, gap_x: f32, avail_width: f32) -> usize {
+    let total_w: f32 = title_widths.iter().sum::<f32>() + gap_x * title_widths.len().saturating_sub(1) as f32;
+    if total_w <= avail_width {
+        return title_widths.len();
+    }
+    let mut used = 0.0_f32;
+    let mut count = 0usize;
+    for &w in title_widths {
+        let next = if count == 0 { w } else { used + gap_x + w };
+        if next + gap_x + overflow_w <= avail_width {
+            used = next;
+            count += 1;
+        } else {
+            break;
+        }
+    }
+    count
+}
+
 /// Draw the in-window menu bar.
 pub fn menu_bar(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    let _ = menu_bar_bounded(app, ui);
+}
+
+/// Draw the in-window menu bar inside `ui`'s available width, moving any trailing menus that do
+/// not fit into a `"»"` overflow submenu. Returns the rightmost `x` of the drawn menu titles.
+pub(crate) fn menu_bar_bounded(app: &mut FilmcraftApp, ui: &mut egui::Ui) -> f32 {
     ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("interface-language"), app.ui.language));
     let items = menu_items_with_focus(app, ui.ctx());
     // Draw Edit ▸ Label with the user's live palette, not the baked-in label colours.
     let labels = app.session.prefs.labels.clone();
     let ctx = ui.ctx().clone();
     let mut clicked: Option<String> = None;
+    let mut max_x = ui.min_rect().min.x;
     // The bar's titles and their menus share one size and colour, as in a native menu bar.
     egui::MenuBar::new().style(crate::theme::menu_style).config(egui::containers::menu::MenuConfig::new().style(crate::theme::menu_style)).ui(ui, |ui| {
-        let mut titles = Vec::with_capacity(MENUS.len());
-        for top in MENUS {
+        let avail = ui.available_width().max(0.0);
+        let gap_x = ui.spacing().item_spacing.x;
+        let style = ui.style().as_ref().clone();
+        let title_widths: Vec<f32> = MENUS.iter().map(|top| menu_title_width(ui, &style, app.ui.language.tr(top))).collect();
+        let overflow_w = menu_title_width(ui, &style, "»");
+        let fit_count = fit_menu_count(&title_widths, overflow_w, gap_x, avail);
+
+        let mut titles = Vec::with_capacity(fit_count + usize::from(fit_count < MENUS.len()));
+        for &top in &MENUS[..fit_count] {
             let mine: Vec<&MenuItem> = items.iter().filter(|i| i.path.first().map(String::as_str) == Some(top)).collect();
             let r = ui.menu_button(app.ui.language.tr(top), |ui| {
                 ui.set_min_width(260.0);
@@ -1414,11 +1471,34 @@ pub fn menu_bar(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             app.auto.add(&format!("menu.{top}"), r.response.rect, top);
             titles.push(r.response);
         }
+        if fit_count < MENUS.len() {
+            let overflow = &MENUS[fit_count..];
+            let r = ui.menu_button("»", |ui| {
+                ui.set_min_width(220.0);
+                for &top in overflow {
+                    let mine: Vec<&MenuItem> = items.iter().filter(|i| i.path.first().map(String::as_str) == Some(top)).collect();
+                    let sub = ui.menu_button(app.ui.language.tr(top), |ui| {
+                        ui.set_min_width(260.0);
+                        if mine.is_empty() {
+                            ui.add_enabled(false, egui::Button::new(tl!("(empty)")));
+                        }
+                        menu_level(ui, &mine, 1, &mut clicked, &mut app.auto, &labels);
+                    });
+                    app.auto.add(&format!("menu.{top}"), sub.response.rect, top);
+                }
+            });
+            app.auto.add("menu.overflow", r.response.rect, "More menus");
+            titles.push(r.response);
+        }
+        if let Some(last) = titles.last() {
+            max_x = last.rect.max.x;
+        }
         switch_on_hover(ui.ctx(), &titles);
     });
     if let Some(id) = clicked {
         let _ = invoke(app, &ctx, &id, json!({}));
     }
+    max_x
 }
 
 /// Like a native menu bar (Windows, macOS): while one top-level menu is open, hovering another
@@ -1763,5 +1843,22 @@ mod tests {
         harness.run_steps(4);
         assert!(harness.query_by_label_contains("Save All").is_none(), "File menu should close");
         assert!(harness.query_by_label_contains("Undo").is_some(), "Edit menu should open on hover");
+    }
+
+    #[test]
+    fn fit_menu_count_reserves_overflow_button_without_spilling() {
+        let widths = [50.0, 60.0, 40.0, 80.0];
+        let overflow = 24.0;
+        let gap = 4.0;
+        // Total = 50 + 60 + 40 + 80 + 3*4 = 242
+        assert_eq!(fit_menu_count(&widths, overflow, gap, 300.0), 4);
+        assert_eq!(fit_menu_count(&widths, overflow, gap, 242.0), 4);
+        // 50 + 4 + 60 + 4 + 40 + 4 + 24 = 186 <= 200 (3 menus + overflow fit)
+        assert_eq!(fit_menu_count(&widths, overflow, gap, 200.0), 3);
+        // 50 + 4 + 24 = 78 <= 90, while 50 + 4 + 60 + 4 + 24 = 142 > 90 (1 menu + overflow)
+        assert_eq!(fit_menu_count(&widths, overflow, gap, 90.0), 1);
+        // Even the first menu + overflow (78) does not fit in 60: put all menus in overflow.
+        assert_eq!(fit_menu_count(&widths, overflow, gap, 60.0), 0);
+        assert_eq!(fit_menu_count(&widths, overflow, gap, 0.0), 0);
     }
 }

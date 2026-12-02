@@ -13,6 +13,150 @@ use crate::theme::Tokens;
 /// Height of the header bar. With `integrated_titlebar` it sits in the macOS title-bar strip.
 pub const HEIGHT: f32 = 38.0;
 
+const RIGHT_MARGIN: f32 = 14.0;
+const ICON_SIZE: f32 = 28.0;
+const ICON_PITCH: f32 = 38.0;
+const ICON_COUNT: usize = 7;
+const MENU_GAP: f32 = 12.0;
+const DISCORD_GAP: f32 = 14.0;
+const DISCORD_GAP_COMPACT: f32 = 10.0;
+const DISCORD_ICON_ONLY_W: f32 = 24.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DiscordMode {
+    Full,
+    IconOnly,
+    Hidden,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct RightClusterPlan {
+    show_ws_name: bool,
+    discord: DiscordMode,
+    cluster_left: f32,
+}
+
+struct ClusterBudget {
+    menu_left: f32,
+    ws_icon_left: f32,
+    ws_text_w: f32,
+    discord_full_w: f32,
+    menus_full_w: f32,
+    menus_min_w: f32,
+    show_menu_bar: bool,
+}
+
+/// Decides how much of the right-hand cluster (Discord label, workspace name) stays visible so
+/// the in-window menu bar never collides with it on narrow windows or localized UIs (#4891).
+fn plan_right_cluster(b: ClusterBudget) -> RightClusterPlan {
+    let full_left = b.ws_icon_left - b.ws_text_w - DISCORD_GAP - b.discord_full_w;
+    if !b.show_menu_bar || full_left - MENU_GAP - b.menu_left >= b.menus_full_w {
+        return RightClusterPlan { show_ws_name: true, discord: DiscordMode::Full, cluster_left: full_left };
+    }
+    let icon_only_left = b.ws_icon_left - b.ws_text_w - DISCORD_GAP - DISCORD_ICON_ONLY_W;
+    if icon_only_left - MENU_GAP - b.menu_left >= b.menus_full_w {
+        return RightClusterPlan { show_ws_name: true, discord: DiscordMode::IconOnly, cluster_left: icon_only_left };
+    }
+    let no_ws_left = b.ws_icon_left - DISCORD_GAP_COMPACT - DISCORD_ICON_ONLY_W;
+    if no_ws_left - MENU_GAP - b.menu_left >= b.menus_min_w {
+        return RightClusterPlan { show_ws_name: false, discord: DiscordMode::IconOnly, cluster_left: no_ws_left };
+    }
+    RightClusterPlan { show_ws_name: false, discord: DiscordMode::Hidden, cluster_left: b.ws_icon_left }
+}
+
+fn draw_discord(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, anchor_right: f32, mode: DiscordMode, label_galley: std::sync::Arc<egui::Galley>) {
+    let t = app.tokens;
+    let w = match mode {
+        DiscordMode::Full => label_galley.size().x + 34.0,
+        DiscordMode::IconOnly => DISCORD_ICON_ONLY_W,
+        DiscordMode::Hidden => return,
+    };
+    let r = Rect::from_min_size(pos2(anchor_right - w, rect.center().y - 12.0), vec2(w, 24.0));
+    let resp = ui.interact(r, egui::Id::unique("hdr-discord"), Sense::click()).on_hover_text(tl!("Join the ArtCraft Discord (discord.gg/artcraft)"));
+    app.auto.add("header.discord", r, "Join the ArtCraft Discord");
+    ui.painter().rect_filled(r, 12.0, if resp.hovered() { t.accent_hover } else { t.accent });
+    match mode {
+        DiscordMode::Full => {
+            icons::paint(ui.painter(), Rect::from_center_size(pos2(r.min.x + 14.0, r.center().y), vec2(14.0, 14.0)), Icon::Chat, Color32::WHITE);
+            ui.painter().galley(pos2(r.min.x + 25.0, r.center().y - label_galley.size().y / 2.0), label_galley, Color32::WHITE);
+        }
+        DiscordMode::IconOnly => {
+            icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(14.0, 14.0)), Icon::Chat, Color32::WHITE);
+        }
+        DiscordMode::Hidden => {}
+    }
+    if resp.clicked() {
+        crate::links::open(app, ui.ctx(), crate::links::DISCORD);
+    }
+}
+
+fn draw_document_title(p: &egui::Painter, t: &Tokens, rect: Rect, left_end: f32, cluster_left: f32, title: String) {
+    // Localized menus and user titles can be wider than English. Use the actual gap.
+    let left = left_end + MENU_GAP;
+    let right = cluster_left - MENU_GAP;
+    if right <= left + 40.0 {
+        return;
+    }
+    let mut job = egui::text::LayoutJob::simple_singleline(title, Tokens::ui(14.0), t.tab_text_active);
+    job.wrap.max_width = right - left;
+    job.wrap.max_rows = 1;
+    let galley = p.layout_job(job);
+    let half = galley.size().x / 2.0;
+    let center = if rect.center().x - half >= left && rect.center().x + half <= right { rect.center().x } else { (left + right) / 2.0 };
+    p.with_clip_rect(Rect::from_min_max(pos2(left, rect.min.y), pos2(right, rect.max.y))).galley(
+        pos2(center - half, rect.center().y - galley.size().y / 2.0),
+        galley,
+        t.tab_text_active,
+    );
+}
+
+fn show_workspaces_popup(app: &mut FilmcraftApp, ctx: &egui::Context, anchor: egui::Pos2, toggle_clicked: bool) {
+    let popup_id = egui::Id::unique("workspaces-popup");
+    if toggle_clicked {
+        ctx.data_mut(|d| d.insert_temp(popup_id, true));
+    }
+    let open = ctx.data(|d| d.get_temp::<bool>(popup_id).unwrap_or(false));
+    if !open {
+        return;
+    }
+    let area = egui::Area::new(popup_id.with("area")).order(egui::Order::Foreground).fixed_pos(anchor).show(ctx, |ui| {
+        egui::Frame::popup(ui.style()).show(ui, |ui| {
+            ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
+                ui.set_min_width(220.0);
+                for w in crate::dock::names(&app.workspaces) {
+                    let sel = app.ui.workspace == w;
+                    if ui.selectable_label(sel, crate::i18n::t(&w)).clicked() {
+                        app.set_workspace(&w);
+                        ui.ctx().data_mut(|d| d.insert_temp(popup_id, false));
+                    }
+                }
+                ui.separator();
+                // the actions of Window ▸ Workspaces, as in Premiere's workspace menu
+                let actions = [
+                    ("reset", tl!("Reset to Saved Layout")),
+                    ("saveChanges", tl!("Save Changes to this Workspace")),
+                    ("saveAs", tl!("Save as New Workspace…")),
+                    ("edit", tl!("Edit Workspaces…")),
+                ];
+                for (action, label) in actions {
+                    let resp = ui.button(label);
+                    app.auto.add(&format!("header.workspaces.{action}"), resp.rect, label);
+                    if resp.clicked() {
+                        ui.ctx().data_mut(|d| d.insert_temp(popup_id, false));
+                        let ctx = ui.ctx().clone();
+                        if let Err(e) = crate::menus::invoke(app, &ctx, &format!("window.workspace.{action}"), serde_json::json!({})) {
+                            app.ui.status = e;
+                        }
+                    }
+                }
+            });
+        });
+    });
+    if area.response.clicked_elsewhere() && !toggle_clicked {
+        ctx.data_mut(|d| d.insert_temp(popup_id, false));
+    }
+}
+
 /// Draws the header bar in `rect` and handles its clicks: Home, the mode tabs, the workspace name
 /// and its menu (the workspaces, then Reset to Saved Layout, Save Changes to this Workspace, Save as
 /// New Workspace… and Edit Workspaces…), Discord and the quick actions.
@@ -60,24 +204,43 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         }
         x += gw + 24.0;
     }
+
+    // Measure the right-hand cluster first so the menu bar is bounded to the space before it.
+    let ws = crate::i18n::to_uppercase(crate::i18n::t(&app.ui.workspace));
+    let wg = p.layout_no_wrap(ws.clone(), Tokens::ui(11.0), t.text_dim);
+    let discord_galley = p.layout_no_wrap("Discord".to_string(), Tokens::ui(12.0), Color32::WHITE);
+    let ws_icon_left = rect.max.x - RIGHT_MARGIN - (ICON_COUNT - 1) as f32 * ICON_PITCH - ICON_SIZE;
+    let menu_left = x + 6.0;
+    let (menus_full_w, menus_min_w) = if app.ui.show_menu_bar { crate::menus::menu_bar_widths(app, ui) } else { (0.0, 0.0) };
+    let plan = plan_right_cluster(ClusterBudget {
+        menu_left,
+        ws_icon_left,
+        ws_text_w: wg.size().x,
+        discord_full_w: discord_galley.size().x + 34.0,
+        menus_full_w,
+        menus_min_w,
+        show_menu_bar: app.ui.show_menu_bar,
+    });
+
     let mut left_end = x;
     // In-window menus when there is no native menu bar.
     if app.ui.show_menu_bar {
-        let menu_rect = Rect::from_min_max(pos2(x + 6.0, rect.min.y + 7.0), pos2(x + 520.0, rect.max.y - 7.0));
+        let menu_max_x = (plan.cluster_left - MENU_GAP).max(menu_left);
+        let menu_rect = Rect::from_min_max(pos2(menu_left, rect.min.y + 7.0), pos2(menu_max_x, rect.max.y - 7.0));
         let mut mu = ui.new_child(egui::UiBuilder::new().max_rect(menu_rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        mu.set_clip_rect(menu_rect.intersect(ui.clip_rect()));
         mu.style_mut().visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
         mu.style_mut().visuals.widgets.inactive.bg_stroke = Stroke::NONE;
         mu.style_mut().visuals.override_text_color = Some(t.text_dim);
-        crate::menus::menu_bar(app, &mut mu);
-        left_end = mu.min_rect().max.x;
+        left_end = crate::menus::menu_bar_bounded(app, &mut mu).min(menu_max_x);
     }
     // Document title, centred
     let title = if app.session.is_dirty() { tlf!("{name} - Edited", name = app.session.project.name) } else { app.session.project.name.clone() };
     // Right cluster: icons at ~38 pt pitch, then workspace name in caps.
-    let mut rx = rect.max.x - 14.0;
+    let mut rx = rect.max.x - RIGHT_MARGIN;
     let mut btn = |ui: &mut egui::Ui, icon: Icon, id: &str, tip: &str, app: &mut FilmcraftApp| -> egui::Response {
-        let r = Rect::from_center_size(pos2(rx - 14.0, rect.center().y), vec2(28.0, 28.0));
-        rx -= 38.0;
+        let r = Rect::from_center_size(pos2(rx - ICON_SIZE / 2.0, rect.center().y), vec2(ICON_SIZE, ICON_SIZE));
+        rx -= ICON_PITCH;
         let resp = ui.interact(r, egui::Id::unique(("hdr", id)), Sense::click()).on_hover_text(tip);
         app.auto.add(&format!("header.{id}"), r, tip);
         if resp.hovered() {
@@ -100,7 +263,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         app.set_mode(Mode::Export);
     }
     // Quick Export: a popup with File Name & Location, a preset list and Export (Premiere 26)
-    let qx = rect.max.x - 14.0 - 4.0 * 38.0; // the fifth button from the right
+    let qx = rect.max.x - RIGHT_MARGIN - 4.0 * ICON_PITCH; // the fifth button from the right
     if btn(ui, Icon::Export, "quickExport", tl!("Quick Export"), app).clicked() {
         app.ui.export.quick_open = !app.ui.export.quick_open;
         ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("quick-export-toggled"), true));
@@ -120,92 +283,25 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     }
     let ws_resp = btn(ui, Icon::Workspaces, "workspaces", tl!("Workspaces"), app);
     // workspace name (caps)
-    let ws = crate::i18n::to_uppercase(crate::i18n::t(&app.ui.workspace));
-    let wg = p.layout_no_wrap(ws.clone(), Tokens::ui(11.0), t.text_dim);
-    let wr = Rect::from_min_size(pos2(rx - wg.size().x + 10.0, rect.center().y - 10.0), vec2(wg.size().x + 8.0, 20.0));
-    let wresp = ui.interact(wr, egui::Id::unique("hdr-ws-name"), Sense::click());
-    app.auto.add("header.workspaceName", wr, &ws);
-    p.galley_with_override_text_color(pos2(wr.min.x + 4.0, rect.center().y - wg.size().y / 2.0), wg, if wresp.hovered() { t.text } else { t.text_dim });
-    // Community: a labelled Discord button, always one click away.
-    {
-        let label = "Discord";
-        let g = p.layout_no_wrap(label.to_string(), Tokens::ui(12.0), Color32::WHITE);
-        let w = g.size().x + 34.0;
-        let r = Rect::from_min_size(pos2(wr.min.x - w - 14.0, rect.center().y - 12.0), vec2(w, 24.0));
-        let resp = ui.interact(r, egui::Id::unique("hdr-discord"), Sense::click()).on_hover_text(tl!("Join the ArtCraft Discord (discord.gg/artcraft)"));
-        app.auto.add("header.discord", r, "Join the ArtCraft Discord");
-        ui.painter().rect_filled(r, 12.0, if resp.hovered() { t.accent_hover } else { t.accent });
-        icons::paint(ui.painter(), Rect::from_center_size(pos2(r.min.x + 14.0, r.center().y), vec2(14.0, 14.0)), Icon::Chat, Color32::WHITE);
-        ui.painter().galley(pos2(r.min.x + 25.0, r.center().y - g.size().y / 2.0), g, Color32::WHITE);
-        // Localized menus and user titles can be wider than English. Use the actual gap.
-        let left = left_end + 12.0;
-        let right = r.min.x - 12.0;
-        if right > left + 40.0 {
-            let mut job = egui::text::LayoutJob::simple_singleline(title, Tokens::ui(14.0), t.tab_text_active);
-            job.wrap.max_width = right - left;
-            job.wrap.max_rows = 1;
-            let galley = p.layout_job(job);
-            let half = galley.size().x / 2.0;
-            let center = if rect.center().x - half >= left && rect.center().x + half <= right { rect.center().x } else { (left + right) / 2.0 };
-            p.with_clip_rect(Rect::from_min_max(pos2(left, rect.min.y), pos2(right, rect.max.y))).galley(
-                pos2(center - half, rect.center().y - galley.size().y / 2.0),
-                galley,
-                t.tab_text_active,
-            );
-        }
-
-        if resp.clicked() {
-            crate::links::open(app, ui.ctx(), crate::links::DISCORD);
-        }
-    }
-    let popup_id = egui::Id::unique("workspaces-popup");
-    if ws_resp.clicked() || wresp.clicked() {
-        ui.ctx().data_mut(|d| d.insert_temp(popup_id, true));
-    }
-    let open = ui.ctx().data(|d| d.get_temp::<bool>(popup_id).unwrap_or(false));
-    if open {
-        let anchor = pos2(wr.min.x, rect.max.y + 4.0);
-        let area = egui::Area::new(popup_id.with("area")).order(egui::Order::Foreground).fixed_pos(anchor).show(ui.ctx(), |ui| {
-            egui::Frame::popup(ui.style()).show(ui, |ui| {
-                ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
-                    ui.set_min_width(220.0);
-                    for w in crate::dock::names(&app.workspaces) {
-                        let sel = app.ui.workspace == w;
-                        if ui.selectable_label(sel, crate::i18n::t(&w)).clicked() {
-                            app.set_workspace(&w);
-                            ui.ctx().data_mut(|d| d.insert_temp(popup_id, false));
-                        }
-                    }
-                    ui.separator();
-                    // the actions of Window ▸ Workspaces, as in Premiere's workspace menu
-                    let actions = [
-                        ("reset", tl!("Reset to Saved Layout")),
-                        ("saveChanges", tl!("Save Changes to this Workspace")),
-                        ("saveAs", tl!("Save as New Workspace…")),
-                        ("edit", tl!("Edit Workspaces…")),
-                    ];
-                    for (action, label) in actions {
-                        let resp = ui.button(label);
-                        app.auto.add(&format!("header.workspaces.{action}"), resp.rect, label);
-                        if resp.clicked() {
-                            ui.ctx().data_mut(|d| d.insert_temp(popup_id, false));
-                            let ctx = ui.ctx().clone();
-                            if let Err(e) = crate::menus::invoke(app, &ctx, &format!("window.workspace.{action}"), serde_json::json!({})) {
-                                app.ui.status = e;
-                            }
-                        }
-                    }
-                });
-            });
-        });
-        if area.response.clicked_elsewhere() && !(ws_resp.clicked() || wresp.clicked()) {
-            ui.ctx().data_mut(|d| d.insert_temp(popup_id, false));
-        }
-    }
+    let (ws_name_clicked, discord_anchor_right, popup_x) = if plan.show_ws_name {
+        let wr = Rect::from_min_size(pos2(rx - wg.size().x + 10.0, rect.center().y - 10.0), vec2(wg.size().x + 8.0, 20.0));
+        let wresp = ui.interact(wr, egui::Id::unique("hdr-ws-name"), Sense::click());
+        app.auto.add("header.workspaceName", wr, &ws);
+        p.galley_with_override_text_color(pos2(wr.min.x + 4.0, rect.center().y - wg.size().y / 2.0), wg, if wresp.hovered() { t.text } else { t.text_dim });
+        (wresp.clicked(), wr.min.x - DISCORD_GAP, wr.min.x)
+    } else {
+        (false, ws_icon_left - DISCORD_GAP_COMPACT, (ws_resp.rect.max.x - 220.0).max(rect.min.x + 4.0))
+    };
+    // Community: a labelled Discord button, compacting to icon-only on narrow windows.
+    draw_discord(app, ui, rect, discord_anchor_right, plan.discord, discord_galley);
+    draw_document_title(&p, &t, rect, left_end, plan.cluster_left, title);
+    show_workspaces_popup(app, ui.ctx(), pos2(popup_x, rect.max.y + 4.0), ws_resp.clicked() || ws_name_clicked);
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn workspace_name_uppercasing_is_turkish_aware() {
         crate::i18n::set_current(crate::i18n::Language::Tr);
@@ -213,5 +309,38 @@ mod tests {
         assert_eq!(crate::i18n::to_uppercase("Altyazılar ve Grafikler"), "ALTYAZILAR VE GRAFİKLER");
         crate::i18n::set_current(crate::i18n::Language::En);
         assert_eq!(crate::i18n::to_uppercase("Birleştirme"), "BIRLEŞTIRME");
+    }
+
+    #[test]
+    fn right_cluster_degrades_in_order_as_window_narrows() {
+        let budget = |window_w: f32, show_menu_bar: bool| ClusterBudget {
+            menu_left: 220.0,
+            ws_icon_left: window_w - 270.0,
+            ws_text_w: 50.0,
+            discord_full_w: 80.0,
+            menus_full_w: 500.0,
+            menus_min_w: 30.0,
+            show_menu_bar,
+        };
+        // Wide window: everything shown.
+        let wide = plan_right_cluster(budget(1600.0, true));
+        assert!(wide.show_ws_name);
+        assert_eq!(wide.discord, DiscordMode::Full);
+        // Medium window: Discord compacts to icon-only so all menus still fit.
+        let medium = plan_right_cluster(budget(1100.0, true));
+        assert!(medium.show_ws_name);
+        assert_eq!(medium.discord, DiscordMode::IconOnly);
+        // Narrow window: workspace name also hides so menus get maximum space before overflow.
+        let narrow = plan_right_cluster(budget(900.0, true));
+        assert!(!narrow.show_ws_name);
+        assert_eq!(narrow.discord, DiscordMode::IconOnly);
+        // Very narrow window: Discord hides so the overflow button keeps room.
+        let tiny = plan_right_cluster(budget(530.0, true));
+        assert!(!tiny.show_ws_name);
+        assert_eq!(tiny.discord, DiscordMode::Hidden);
+        // macOS (native menu bar): right cluster stays full.
+        let mac = plan_right_cluster(budget(900.0, false));
+        assert!(mac.show_ws_name);
+        assert_eq!(mac.discord, DiscordMode::Full);
     }
 }
