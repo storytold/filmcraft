@@ -420,6 +420,11 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
             out.push(step(OP_VIDEO_LIMITER, [*axis, *warn as u32, 0, 0], &[*max, *comp, warning_color[0], warning_color[1], warning_color[2]]));
         }
         FxOp::WonderGlow { threshold, intensity, saturation, use_color, color, screen, radii, .. } => {
+            // Zero intensity multiplies the glow by zero on both paths: return the empty pass
+            // list and leave the working image untouched instead of running the glow.
+            if *intensity == 0.0 {
+                return out;
+            }
             // one pointwise pass (highlights + saturation + optional tint) into a temporary
             // target, then three blurred copies — the radii the op was evaluated with, through the
             // same box passes the Gaussian effect runs, radius 0 being a no-op there too — then a
