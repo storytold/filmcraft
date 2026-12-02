@@ -2030,8 +2030,13 @@ fn build() -> Vec<CommandSpec> {
             let keep = s.state.active_sequence;
             let r = open_project(s, &path)?;
             if let Some(k) = keep.filter(|k| s.project.sequence(*k).is_some()) {
+                let restored_active = s.state.active_sequence;
+                let restored_open = s.state.open_sequences.clone();
                 s.state.active_sequence = Some(k);
                 s.state.open_sequences = vec![k];
+                if s.state.active_sequence != restored_active || s.state.open_sequences != restored_open {
+                    s.project_view_changed();
+                }
             }
             Ok(r)
         }),
@@ -2752,8 +2757,8 @@ fn build() -> Vec<CommandSpec> {
             if from != to {
                 let tab = s.state.open_sequences.remove(from);
                 s.state.open_sequences.insert(to, tab);
-                // the tab order is part of the saved view: it must reach the autosave journal even
-                // on a clean project (view-only change: no cache invalidation, project stays clean)
+                // The tab order is part of the saved view. It reaches the recovery journal while
+                // content is dirty; a clean project keeps the view pending for its save prompt.
                 s.view_changed();
             }
             Ok(json!({"index": to}))
@@ -3184,7 +3189,16 @@ fn build() -> Vec<CommandSpec> {
                 let comment = str_p(p, "comment").unwrap_or("").to_string();
                 let (color, custom_color) = marker_color_p(p, "markers.add")?.unwrap_or((Label::Green, None));
                 let author = marker_author_p(p, "markers.add")?.unwrap_or_default();
-                let dur = p.get("durationFrames").and_then(Value::as_i64).map(|f| s.sequence_rate().tick_of(f)).unwrap_or_default();
+                let dur = match p.get("durationFrames").filter(|v| !v.is_null()) {
+                    None => Tick::ZERO,
+                    Some(value) => {
+                        let frames = value
+                            .as_i64()
+                            .filter(|f| (0..=10_000_000).contains(f))
+                            .ok_or_else(|| bad("markers.add", "durationFrames must be a whole number from 0 to 10000000"))?;
+                        s.sequence_rate().tick_of(frames)
+                    }
+                };
                 let id = s.edit_sequence("Add Marker", |q, ctx, _| {
                     let id = MarkerId(ctx.alloc());
                     q.markers.push(Marker {
@@ -3317,18 +3331,22 @@ fn build() -> Vec<CommandSpec> {
             Ok(Value::Null)
         }),
         // ================= Source monitor =================
-        cmd!("source.open", "Open in Source Monitor", [], None, r#"{"item":id?,"clip":id?}"#, always, |s, p| {
+        cmd!("source.open", "Open in Source Monitor", [], None, r#"{"item":id?,"clip":id?,"focus":bool?}"#, always, |s, p| {
             if let Some(clip) = clip_p(p, "clip") {
                 return crate::source_monitor::open_clip(s, clip);
             }
             let id = item_p(p, "item")
                 .or(s.state.project_selection.first().copied())
                 .ok_or_else(|| bad("source.open", "need `item` (or a Project panel selection)"))?;
-            s.project.item(id).ok_or_else(|| bad("source.open", "no such item"))?;
+            let source = s.project.item(id).ok_or_else(|| bad("source.open", "no such item"))?;
+            if matches!(source.kind, ItemKind::Script(_)) {
+                return Err(bad("source.open", "Scripts open in the Lined Script panel"));
+            }
             s.state.source_item = Some(id);
             // a subclip opens at its In point
             s.state.source_playhead = crate::clip_ops::source_view(s, id).map(|v| v.start).unwrap_or_default();
-            s.events.push(crate::Event::OpenSource(id));
+            let event = if p.get("focus").and_then(Value::as_bool) == Some(false) { crate::Event::CueSource(id) } else { crate::Event::OpenSource(id) };
+            s.events.push(event);
             Ok(Value::Null)
         }),
         // Source panel: Close / Close All, for the clip shown and the list of recent clips (#313)
@@ -4155,6 +4173,28 @@ fn build() -> Vec<CommandSpec> {
                     pr.items.remove(i);
                     pr.root.remove_item(*i);
                 }
+                let invalid_take_sources: std::collections::HashSet<ItemId> = pr
+                    .items
+                    .values()
+                    .filter_map(filmcraft_project::ProjectItem::as_script)
+                    .flat_map(|doc| doc.slates.iter().flat_map(|slate| &slate.takes))
+                    .filter_map(|take| take.source)
+                    .filter(|source| {
+                        !pr.item(*source).is_some_and(|item| match &item.kind {
+                            ItemKind::Media(_) => true,
+                            ItemKind::Subclip { .. } => pr.resolve_media(*source).is_some(),
+                            ItemKind::Sequence(sequence) => sequence.multicam.is_some(),
+                            _ => false,
+                        })
+                    })
+                    .collect();
+                for it in pr.items.values_mut() {
+                    if let Some(doc) = it.as_script_mut() {
+                        for source in gone.iter().chain(&offlined).chain(&retained_subclips).chain(&invalid_take_sources) {
+                            doc.unbind_source(*source);
+                        }
+                    }
+                }
                 let seq_ids: Vec<ItemId> = pr.sequences().map(|q| q.id).collect();
                 for sid in seq_ids {
                     if let Some(q) = pr.sequence_mut(sid) {
@@ -4260,6 +4300,7 @@ fn build() -> Vec<CommandSpec> {
     v.extend(crate::multicam::commands());
     v.extend(crate::essential_sound::commands());
     v.extend(crate::color::commands());
+    v.extend(crate::raw_settings::commands());
     v.extend(crate::graphics::commands());
     v.extend(crate::graphic_templates::commands());
     v.extend(crate::shortcuts::commands());
@@ -4279,6 +4320,7 @@ fn build() -> Vec<CommandSpec> {
     v.extend(crate::project_panel::commands());
     v.extend(crate::media_browser::commands());
     v.extend(crate::paste_media::commands());
+    v.extend(crate::script_commands::commands());
     // Edit ▸ Label ▸ <colour>, Paste Attributes, subclips, Video / Audio Options, Replace With Clip…
     // and their menu order
     crate::clip_ops::apply_layout(&mut v);
@@ -4362,6 +4404,15 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
             _ => None,
         }
         .ok_or_else(|| bad("keyframe", "no such effect"))?;
+        // the parameter's hard range, as `effects.setParam` checks it (a mask's own parameters have no definition)
+        let range = if p.get("mask").is_none_or(Value::is_null) {
+            e.def().and_then(|d| d.param(&pid)).and_then(|d| match d.kind {
+                filmcraft_project::ParamKind::Float { min, max, .. } => Some((min, max)),
+                _ => None,
+            })
+        } else {
+            None
+        };
         let prm = crate::masks::target_param(e, p, &pid).ok_or_else(|| bad("keyframe", "no such param"))?;
         match op {
             "add" => {
@@ -4369,6 +4420,17 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
                 let added = !prm.remove_keyframe_at(mt_now);
                 if added {
                     prm.add_keyframe(mt_now);
+                    if let Some(v) = p.get("value")
+                        && let Some(k) = prm.keyframes.iter_mut().find(|k| k.time == mt_now)
+                    {
+                        let value = json_to_param(&k.value, v).ok_or_else(|| bad("keyframe", "value has the wrong type"))?;
+                        if let (Some((min, max)), ParamValue::Float(x)) = (range, &value)
+                            && !(min..=max).contains(x)
+                        {
+                            return Err(bad("keyframe", format!("`{pid}` must be between {min} and {max}, got {x}")));
+                        }
+                        k.value = value;
+                    }
                 }
                 reply = json!({"added": added, "mediaTime": mt_now.0});
             }
@@ -5386,7 +5448,10 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
     }
     // what is open (sequence tabs, how each is shown) goes into the file beside the project
     let view = s.project_view();
-    let bytes = filmcraft_format::encode_with_view(&s.project, Some(&view), false);
+    // media paths are stored relative to the file when they can be (#3067): the session's project
+    // keeps its own paths
+    let stored = crate::doc_path::project_for_document(&s.project, Some(path), |p| s.media.follow(p));
+    let bytes = filmcraft_format::encode_with_view(&stored, Some(&view), false);
     let mut backup = None;
     if adopt && s.path.as_deref() == Some(path) && s.loaded_schema < filmcraft_format::SCHEMA_VERSION {
         let b = schema_backup_path(path, s.loaded_schema);
@@ -5430,6 +5495,9 @@ fn schema_backup_path(path: &str, schema: u32) -> String {
 
 /// Make `proj` the session's project (fresh history, media pool and editor state).
 pub(crate) fn install_project(s: &mut Session, mut proj: filmcraft_project::Project, path: Option<String>, clean: bool) {
+    // Stored paths become the files they name at load; what cannot be followed keeps its stored
+    // path and the pool refuses it (#3067).
+    crate::doc_path::absolutize(&mut proj, path.as_deref());
     let proxies = s.media.use_proxies();
     s.media = std::sync::Arc::new(crate::MediaPool::default());
     s.media.set_use_proxies(proxies);
@@ -5471,10 +5539,7 @@ fn open_project(s: &mut Session, path: &str) -> Result<Value> {
     crate::masks::discard_jobs(s);
     install_project(s, loaded.project, Some(path.to_string()), true);
     if let Some(view) = loaded.view {
-        s.state.timeline_ui = view.timeline_ui.clone().checked();
-        if s.prefs.timeline.restore_open_sequences {
-            s.restore_project_view(view);
-        }
+        s.restore_project_view(view);
     }
     // the frontend shows the project's active sequence (with its own view, when one was restored)
     if let Some(seq) = s.state.active_sequence {

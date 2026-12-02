@@ -81,6 +81,68 @@ fn the_bottom_edge_of_the_last_audio_track_resizes_the_audio_tracks_from_either_
     assert!(d.heights().1 < a1 - 5.0);
 }
 
+#[test]
+fn track_slider_edge_circles_keep_the_normal_arrow_when_hovered_or_clicked() {
+    let mut failures = Vec::new();
+    for (slider, edge) in [("video", "topCircle"), ("video", "bottomCircle"), ("audio", "topCircle"), ("audio", "bottomCircle")] {
+        let mut d = Driver::demo();
+        let id = format!("timeline.trackSlider.{slider}.{edge}");
+        let point = rect_of(&mut d, &id).center();
+        d.pointer_event(egui::Event::PointerMoved(point));
+        let hovered = d.harness.output().platform_output.cursor_icon;
+        if hovered != egui::CursorIcon::Default {
+            failures.push(format!("hover {id}: requested {hovered:?}, expected the normal arrow"));
+        }
+
+        d.pointer_event(egui::Event::PointerButton { pos: point, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+        let pressed = d.harness.output().platform_output.cursor_icon;
+        if pressed != egui::CursorIcon::Default {
+            failures.push(format!("click {id}: requested {pressed:?}, expected the normal arrow"));
+        }
+        d.pointer_event(egui::Event::PointerButton { pos: point, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    }
+    assert!(failures.is_empty(), "{}", failures.join("; "));
+}
+
+#[test]
+fn alternate_speed_middle_drag_hides_the_cursor_on_both_track_sliders() {
+    for slider in ["video", "audio"] {
+        let mut d = Driver::demo();
+        d.add_many_tracks(8);
+        {
+            let app = d.harness.state_mut();
+            app.session.state.timeline_ui.track_control_alternate_drag_speed = "Shift + Drag".into();
+            app.ui.timeline.video_track_h = 100.0;
+            app.ui.timeline.audio_track_h = 100.0;
+        }
+        d.frames(4);
+
+        let start = rect_of(&mut d, &format!("timeline.trackSlider.{slider}")).center();
+        let shift = egui::Modifiers::SHIFT;
+        d.pointer_event(egui::Event::PointerMoved(start));
+        d.pointer_event(egui::Event::ModifiersChanged(shift));
+        d.pointer_event(egui::Event::PointerButton { pos: start, button: egui::PointerButton::Primary, pressed: true, modifiers: shift });
+        let pin = start + egui::vec2(0.0, 8.0);
+        d.pointer_event(egui::Event::PointerMoved(pin));
+        let moved = pin + egui::vec2(0.0, 40.0);
+        d.pointer_event(egui::Event::PointerMoved(moved));
+
+        assert!(d.app().tl.zoombar_cursor_lock.is_some(), "the {slider} middle drag captures the pointer");
+        assert!(d.app().tl.track_slider_dragging, "the pointer is actively dragging the middle of the {slider} slider");
+        let platform = &d.harness.output().platform_output;
+        let hidden = platform.cursor_icon == egui::CursorIcon::None
+            || platform.cursor_image.as_ref().is_some_and(|image| image.rgba.chunks_exact(4).all(|pixel| pixel[3] == 0));
+        assert!(
+            hidden,
+            "the {slider} middle drag hides the mouse with a none icon or a fully transparent cursor image; output is {:?}, image {:?}",
+            platform.cursor_icon, platform.cursor_image
+        );
+        d.pointer_event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+        d.pointer_event(egui::Event::PointerButton { pos: moved, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+        assert!(d.app().tl.zoombar_cursor_lock.is_none(), "releasing the {slider} drag restores pointer capture");
+    }
+}
+
 /// Every shape drawn this frame, flattened.
 fn flat_shapes(d: &Driver) -> Vec<egui::Shape> {
     fn walk(s: &egui::Shape, out: &mut Vec<egui::Shape>) {

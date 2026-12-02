@@ -164,6 +164,8 @@ pub struct TlState {
     /// The pointer is on one of the zoom bar's end circles this frame: the cursor points like a
     /// link there. Overrides the tracks' grab cursors (which run later in the frame).
     pub zoombar_point_cursor: bool,
+    /// The pointer is on a track slider's end circle this frame: keep the normal arrow cursor.
+    pub track_slider_point_cursor: bool,
     /// The confirmation dialog asking to keep the zoom scroll bar hidden is open.
     pub zoombar_hide_dialog_open: bool,
     /// The same "how to bring it back" dialog, for the side track sliders.
@@ -588,6 +590,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
 
     // ---- scroll bars (the zoom bar is not even called while hidden: nothing of it may run)
     app.tl.zoombar_point_cursor = false;
+    app.tl.track_slider_point_cursor = false;
     app.tl.track_slider_dragging = false;
     if !bar_hidden {
         let bar = if bar_top {
@@ -889,7 +892,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             );
         }
     }
-    app.tl.zoombar_point_cursor |= on_side;
+    app.tl.track_slider_point_cursor |= on_side;
     scrollbars::promote_slider_dialogs(app, &ctx);
 
     // ---- interaction
@@ -899,6 +902,12 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     super::timeline_automation::show(app, ui, seq, &layout, aclip);
     if cap_n > 0 {
         super::timeline_captions::interact(app, ui, seq, caption_area, &layout);
+    }
+    let slider_cursor_hidden = app.tl.zoombar_cursor_lock.is_some() && (app.tl.track_slider_dragging || matches!(app.tl.drag, Some(Drag::ZoomBar { .. })));
+    if slider_cursor_hidden {
+        ctx.set_cursor_icon(CursorIcon::None);
+    } else if app.tl.track_slider_point_cursor {
+        ctx.set_cursor_icon(CursorIcon::Default);
     }
     let _ = TICKS_PER_SECOND;
 }

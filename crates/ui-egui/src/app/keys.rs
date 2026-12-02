@@ -29,13 +29,50 @@ impl FilmcraftApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(restore));
             return;
         }
+        if self.ui.clip_dialog.is_some() {
+            return;
+        }
+        if self.ui.focused == PanelKind::Script
+            && panels::script::has_text_paste_undo(self)
+            && ctx.text_edit_focused()
+            && ctx.input_mut(|input| !input.modifiers.shift && !input.modifiers.alt && input.consume_key(egui::Modifiers::COMMAND, egui::Key::Z))
+        {
+            if let Err(error) = panels::script::undo_text_paste(self, ctx) {
+                self.ui.status = error;
+            }
+            return;
+        }
+        let mut take_focused = false;
+        if self.ui.focused == PanelKind::Script && !ctx.text_edit_focused() && self.dialog.is_none() {
+            take_focused = panels::script::preview_arrow_keys(self, ctx);
+            let pasted = ctx.input_mut(|input| {
+                let mut pasted = Vec::new();
+                input.events.retain(|event| {
+                    if let egui::Event::Paste(text) = event {
+                        pasted.push(text.clone());
+                        false
+                    } else {
+                        true
+                    }
+                });
+                pasted
+            });
+            if !pasted.is_empty() {
+                for text in pasted {
+                    if let Err(error) = panels::script::paste_plain_text(self, &text) {
+                        self.ui.status = error;
+                    }
+                }
+                return;
+            }
+        }
         // The runtime keeps egui's focus on the framework stop or the hosted canvas a press reached,
         // so egui's own `egui_wants_keyboard_input` would end every shortcut after a click on a panel.
-        if crate::framework::keyboard_taken(ctx) || self.dialog == Some(Dialog::Shortcuts) || self.ui.clip_dialog.is_some() {
+        if (!take_focused && crate::framework::keyboard_taken(ctx)) || self.dialog == Some(Dialog::Shortcuts) {
             return;
         }
         // A focused text field takes every unmodified key, including the ones our shortest
-        // shortcuts use, so an input method can compose there (Vietnamese Telex, Korean, …; #243).
+        // shortcuts use, so an input method can compose there (Vietnamese Telex, Korean, â€¦; #243).
         // `egui_wants_keyboard_input` above is not enough: it is read before this pass lays the UI
         // out, so it still reports the previous pass, and it is true for any focused widget, which
         // would leave the editor without its single-key tool shortcuts while a slider has focus.
@@ -100,7 +137,7 @@ impl FilmcraftApp {
         // most specific chords still go first across both scopes (the sort is stable, so the
         // panel still wins a tie). Before matching was exact, the Timeline's `Delete` (Clear)
         // swallowed the app-wide `Shift+Delete` (Ripple Delete) this way (#680).
-        let focused = self.ui.focused.title();
+        let focused = self.ui.focused.context_name();
         let mut fire = Vec::new();
         let modifiers = i.modifiers;
         // With no text on the system clipboard, egui-winit drops the Ctrl+V press but still
@@ -142,7 +179,7 @@ impl FilmcraftApp {
         candidates.sort_by_key(|b| std::cmp::Reverse(menus::specificity(b.0)));
         for (m, k, id, _) in candidates {
             // With a text field focused, an unmodified key belongs to the field (and to the input
-            // method composing in it), not to a tool shortcut: `J`, `Z`, `R`, `A`… are the keys
+            // method composing in it), not to a tool shortcut: `J`, `Z`, `R`, `A`â€¦ are the keys
             // Vietnamese Telex combines into diacritics (#243). Chords with a modifier stay:
             // Ctrl+S and friends are not something a text field or an IME consumes.
             if lets_text_field_keep(*m, text_focused) {
@@ -270,7 +307,7 @@ fn repeats_when_held(id: &str) -> bool {
 
 /// Like `InputState::consume_key`, but the held modifiers must be exactly the chord's
 /// (`menus::chord_held`): egui's `consume_key` ignores extra modifiers, so Ctrl+Alt+Cmd+N ran
-/// File ▸ New ▸ Project (Cmd+Alt+N). Every press of the chord is consumed; it fires on key repeats
+/// File â–¸ New â–¸ Project (Cmd+Alt+N). Every press of the chord is consumed; it fires on key repeats
 /// too when `repeats`, else only on a fresh press, and the repeats are still consumed so they
 /// can't reach a less specific binding.
 fn consume_chord(i: &mut egui::InputState, modifiers: egui::Modifiers, key: egui::Key, repeats: bool) -> bool {
@@ -288,7 +325,7 @@ fn consume_chord(i: &mut egui::InputState, modifiers: egui::Modifiers, key: egui
 /// Whether a shortcut chord must be left alone because a text field is focused.
 ///
 /// A focused text field owns every unmodified key: an input method composes there from plain
-/// letters (Vietnamese Telex builds `á` from `a` + `s`, `ả` from `a` + `r`, `ạ` from `a` + `j`),
+/// letters (Vietnamese Telex builds `Ã¡` from `a` + `s`, `áº£` from `a` + `r`, `áº¡` from `a` + `j`),
 /// and our single-key tool shortcuts would swallow them before the field sees them (#243). Chords
 /// with a modifier are not what a text field or an IME consumes, so they keep working.
 fn lets_text_field_keep(modifiers: egui::Modifiers, text_focused: bool) -> bool {
@@ -476,8 +513,8 @@ mod text_focus_shortcut_tests {
     use super::lets_text_field_keep;
     use egui::{Key, Modifiers};
 
-    /// Vietnamese Telex composes diacritics from unmodified letters (`a` + `s` → `á`, `a` + `r` →
-    /// `ả`, `a` + `j` → `ạ`), and the editor binds `J`, `Z`, `R`, `A`, `C`, `T`, `K`, `L`, `B`, `N`,
+    /// Vietnamese Telex composes diacritics from unmodified letters (`a` + `s` â†’ `Ã¡`, `a` + `r` â†’
+    /// `áº£`, `a` + `j` â†’ `áº¡`), and the editor binds `J`, `Z`, `R`, `A`, `C`, `T`, `K`, `L`, `B`, `N`,
     /// `P`, `V`, `Y`, `U`, `H` as single-key tool shortcuts. While a text field is focused those
     /// keys must reach the field, or no diacritic can ever be typed (#243).
     #[test]
@@ -556,6 +593,42 @@ mod key_repeat_tests {
 }
 
 #[cfg(test)]
+mod slider_clipboard_reservation_tests {
+    use crate::{FilmcraftApp, dock::PanelKind};
+    use egui::{Event, Key, Modifiers, RawInput, Rect, pos2};
+
+    #[test]
+    fn a_custom_copy_binding_does_not_leave_space_to_trigger_playback_with_selected_text() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", serde_json::json!({})).unwrap();
+        session.state.timeline_ui.control_settings = "Ctrl + C".into();
+        let mut app = FilmcraftApp::new(session);
+        app.ui.focused = PanelKind::Timeline;
+        app.bindings = super::menus::bindings(&app);
+        let ctx = egui::Context::default();
+        ctx.data_mut(|data| {
+            data.insert_temp(egui::Id::unique("timeline-zoom-slider-rect"), Rect::from_min_max(pos2(0.0, 0.0), pos2(100.0, 100.0)));
+        });
+        let input = RawInput {
+            events: vec![
+                Event::ModifiersChanged(Modifiers::CTRL | Modifiers::COMMAND),
+                Event::PointerMoved(pos2(50.0, 50.0)),
+                Event::Key { key: Key::Space, physical_key: Some(Key::Space), pressed: true, repeat: false, modifiers: Modifiers::NONE },
+                Event::Copy,
+            ],
+            ..Default::default()
+        };
+
+        let mut output = ctx.run_ui(input, |ui| {
+            crate::panels::timeline::route_slider_shortcut(&app, ui.ctx());
+            let fired = ui.ctx().input_mut(|input| app.match_shortcuts(input, false, false, true));
+            assert!(!fired.iter().any(|id| id == "playback.toggle"), "the reserved Ctrl+C must not fall back to the earlier Space event");
+        });
+        output.textures_delta.clear();
+    }
+}
+
+#[cfg(test)]
 mod exact_modifier_tests {
     use crate::dock::PanelKind;
     use egui::{Event, Key, Modifiers};
@@ -577,7 +650,7 @@ mod exact_modifier_tests {
         app.match_shortcuts(&mut input, false, false, false)
     }
 
-    /// The bug: on a Mac, Ctrl+Opt+Cmd+N ran File ▸ New ▸ Project (Cmd+Opt+N) and its "discard
+    /// The bug: on a Mac, Ctrl+Opt+Cmd+N ran File â–¸ New â–¸ Project (Cmd+Opt+N) and its "discard
     /// the open project" path, because egui ignores an extra Control when matching a Cmd chord.
     /// The native menu bar matches key equivalents exactly, so the press reached these bindings.
     #[test]

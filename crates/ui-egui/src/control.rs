@@ -65,6 +65,16 @@ impl ControlRequest {
     }
 }
 
+/// The control listener the app was asked to start (`--control`, `FILMCRAFT_CONTROL_PORT`):
+/// `error` is why it is not listening (a bad `FILMCRAFT_CONTROL_TOKEN`, or a port another
+/// program already bound). A bind failure is otherwise invisible to an agent (it sees only a
+/// port that never answers), so `ui.inspect` reports it under `control` (#3313).
+#[derive(Clone, Debug)]
+pub struct ControlStatus {
+    pub port: u16,
+    pub error: Option<String>,
+}
+
 pub enum Outcome {
     Done(Value),
     /// Try again on a later frame (e.g. the element is not on screen yet).
@@ -141,11 +151,12 @@ fn handle_ui_set(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Outc
         }
     }
     if let Some(m) = s("mode") {
-        app.ui.mode = match m.to_ascii_lowercase().as_str() {
+        let mode = match m.to_ascii_lowercase().as_str() {
             "import" => Mode::Import,
             "export" => Mode::Export,
             _ => Mode::Edit,
         };
+        app.set_mode(mode);
     }
     if let Some(th) = s("theme") {
         match crate::theme::ThemeKind::from_name(th) {
@@ -261,6 +272,13 @@ fn set_timeline(app: &mut FilmcraftApp, p: &Value) -> Result<(), String> {
     let Some(tl) = p.get("timeline") else { return Ok(()) };
     // Validate every fallible field before changing any state. A bad thumbnail name must not
     // leave the other requested view fields applied without their persistence notification.
+    for field in ["videoTrackHeight", "audioTrackHeight"] {
+        if let Some(value) = tl.get(field).and_then(Value::as_f64)
+            && (!value.is_finite() || !(8.0..=600.0).contains(&value))
+        {
+            return Err(format!("timeline.{field} must be a finite number between 8 and 600"));
+        }
+    }
     let thumbnails = match tl.get("thumbnails").and_then(Value::as_str) {
         Some(m) if m.eq_ignore_ascii_case("off") => Some(None),
         Some(m) => Some(Some(ThumbnailMode::from_name(m).ok_or_else(|| format!("unknown thumbnail mode `{m}` (off, head, headAndTail, continuous)"))?)),
@@ -662,6 +680,7 @@ pub fn inspect(app: &FilmcraftApp, ctx: &egui::Context) -> Value {
         "keyboardFocus": keyboard_focus,
         "input": {"mode": if app.control_input_only { "controlOnly" } else { "interactive" },
             "nativeWindowFocused": app.native_window_focused, "effectiveWindowFocused": ctx.input(|input| input.focused)},
+        "control": app.control_status.as_ref().map(|c| json!({"port": c.port, "listening": c.error.is_none(), "error": c.error})),
         "ui": app.ui,
         "sourcePlayback": {"playing": app.source_playback.clock.playing, "audioClock": app.source_playback.clock.audio_clock, "playhead": app.session.state.source_playhead.0},
         "playback": {"playing": app.playback.playing, "speed": app.playback.speed, "loop": app.playback.looping, "audioClock": app.playback.audio_clock, "dropped": app.playback.meter.counts().1, "shown": app.playback.meter.counts().0, "preroll": app.playback.preroll.is_some()},
@@ -833,6 +852,18 @@ mod input_bounds_tests {
             .expect("hostile control parameters must not panic")
     }
 
+    /// `ui.inspect` reports the control listener's state, so an agent sees a bind failure the
+    /// status bar showed only in passing (#3313).
+    #[test]
+    fn inspect_reports_the_control_listener() {
+        let mut a = app();
+        assert_eq!(inspect(&a, &egui::Context::default())["control"], Value::Null);
+        a.control_status = Some(ControlStatus { port: 9886, error: None });
+        assert_eq!(inspect(&a, &egui::Context::default())["control"], json!({"port": 9886, "listening": true, "error": null}));
+        a.control_status = Some(ControlStatus { port: 9886, error: Some("port in use".into()) });
+        assert_eq!(inspect(&a, &egui::Context::default())["control"], json!({"port": 9886, "listening": false, "error": "port in use"}));
+    }
+
     /// Require an immediate error naming `field`, with all previously queued input unchanged.
     fn assert_rejected(app: &mut FilmcraftApp, method: &str, params: Value, field: &str) {
         let before = app.synthetic.clone();
@@ -926,6 +957,15 @@ mod input_bounds_tests {
             before,
             "invalid mode must reject the entire Timeline update"
         );
+    }
+
+    #[test]
+    fn invalid_track_height_is_field_specific_and_does_not_partially_apply_timeline_settings() {
+        let mut app = app();
+        let before = (app.ui.timeline.target_pps, app.ui.timeline.audio_track_h);
+        let result = set_timeline(&mut app, &json!({"timeline": {"pps": 123.0, "audioTrackHeight": 601.0}}));
+        assert_eq!(result.unwrap_err(), "timeline.audioTrackHeight must be a finite number between 8 and 600");
+        assert_eq!((app.ui.timeline.target_pps, app.ui.timeline.audio_track_h), before);
     }
 
     #[test]

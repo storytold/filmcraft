@@ -47,10 +47,12 @@ pub mod project_manager;
 pub mod project_panel;
 pub mod project_tools;
 pub mod proxies;
+pub mod raw_settings;
 pub mod relink;
 pub mod remix;
 pub mod scene_detect;
 pub mod scopes;
+pub mod script_commands;
 pub mod sequence_extras;
 pub mod sequence_tools;
 pub mod settings;
@@ -402,6 +404,9 @@ pub struct EditorState {
     /// off: a sequence edits in as its clips instead of one nested clip.
     #[serde(default)]
     pub sequences_as_clips: bool,
+    /// Lined Script tab identities, independent of document edits.
+    #[serde(default)]
+    pub script_tabs: filmcraft_project::ScriptTabsView,
     /// Open sequences (timeline tabs), in tab order.
     pub open_sequences: Vec<ItemId>,
     /// How each sequence is shown in the Timeline panel (zoom, scroll, track heights): every
@@ -511,6 +516,8 @@ pub enum Event {
     },
     OpenSequence(ItemId),
     OpenSource(ItemId),
+    /// Show the source monitor while retaining the panel that requested the cue.
+    CueSource(ItemId),
     /// Show this item in the Project panel (Reveal in Project).
     RevealInProject(ItemId),
 }
@@ -528,8 +535,8 @@ pub struct Session {
     pub saved_revision: u64,
     /// Bumped when only the stored Timeline view (zoom, scroll, track heights) changes. It is
     /// NOT `revision`: per-frame view changes must not invalidate revision-keyed caches, and a
-    /// clean project must stay clean. `sync_persistence` watches it so the view still reaches
-    /// the autosave journal.
+    /// clean project must stay clean. A view change reaches the recovery journal only while
+    /// project content is dirty; clean view changes wait for an explicit save.
     pub view_epoch: u64,
     /// The view counter as of the last successful save: what the project file on disk holds.
     /// The difference to `view_epoch` is unsaved view state, exactly like `saved_revision` is
@@ -777,6 +784,10 @@ impl Session {
     /// Tell the worker about the current project state if it changed (cheap: an `Arc` clone and a
     /// channel send; serialization happens on the worker). Called after every command.
     pub fn sync_persistence(&mut self) {
+        self.sync_persistence_at(web_time::Instant::now());
+    }
+
+    fn sync_persistence_at(&mut self, now: web_time::Instant) {
         // the worker check and the revision check come first: the project view is a walk over
         // every sequence and it must not repeat on every command while nothing changed (or when
         // there is no worker to send it to at all)
@@ -784,6 +795,7 @@ impl Session {
             return;
         }
         let dirty = self.is_dirty();
+        let view_changed = self.view_epoch != self.saved_view_epoch;
         let cur = autosave::Sent {
             revision: self.revision,
             saved_revision: self.saved_revision,
@@ -794,17 +806,47 @@ impl Session {
         if self.persistence.as_ref().is_some_and(|p| p.last_sent.as_ref() == Some(&cur)) {
             return;
         }
-        // the view reaches the journal whenever it is newer than what the project file holds
-        // (a clean project's zoom or scroll is unsaved state too), and the journal clears again
-        // once a save catches up -- no matter what order the two arrive in
-        let view = (dirty || self.view_epoch != self.saved_view_epoch).then(|| self.project_view());
+        // A view drag can call this once per frame. Avoid walking every sequence and sending a
+        // full ProjectView that quickly; the frame loop will hand off the newest state shortly,
+        // while shutdown always synchronizes its final state before flushing.
+        if view_changed
+            && self.persistence.as_ref().is_some_and(|p| {
+                p.last_sent.as_ref().is_some_and(|sent| sent.path == cur.path && sent.revision == cur.revision && sent.view_epoch != cur.view_epoch)
+                    && p.last_view_sent.is_some_and(|last| now.duration_since(last) < std::time::Duration::from_millis(100))
+            })
+        {
+            return;
+        }
+        // Content changes use the normal recovery snapshot. A clean project's unsaved view is
+        // journaled separately as compact ProjectView JSON, bound to the saved file fingerprint.
+        let view = (dirty || view_changed).then(|| self.project_view());
         let Some(p) = self.persistence.as_mut() else { return };
         if let Some(view) = view {
-            p.send_dirty(self.project.clone(), view, self.revision, self.view_epoch, dirty, self.path.clone());
+            // Dirty snapshots do not depend on the saved-file fingerprint. In particular, do
+            // not make a per-frame dirty-view handoff wait behind a worker writing the current
+            // project file under this fence.
+            let fingerprint = if dirty { None } else { self.project_file_fence.lock().unwrap_or_else(std::sync::PoisonError::into_inner).fingerprint };
+            if !dirty && (self.path.is_none() || fingerprint.is_none()) {
+                p.send_clean();
+            } else {
+                p.send_dirty(autosave::Snapshot {
+                    project: self.project.clone(),
+                    media: self.media.clone(),
+                    view,
+                    revision: self.revision,
+                    view_epoch: self.view_epoch,
+                    content_dirty: dirty,
+                    path: self.path.clone(),
+                    project_fingerprint: fingerprint,
+                });
+            }
         } else {
             p.send_clean();
         }
         p.last_sent = Some(cur);
+        if view_changed {
+            p.last_view_sent = Some(now);
+        }
     }
 
     /// Apply worker notifications (call regularly, e.g. once per UI frame). Also applies the
@@ -818,7 +860,7 @@ impl Session {
         let Some(p) = self.persistence.as_mut() else { return };
         for ev in p.drain_events() {
             match ev {
-                autosave::WorkerEvent::SavedProject { path, revision, view_epoch }
+                autosave::WorkerEvent::SavedProject { path, revision, view_epoch, .. }
                     if self.path.as_deref() == Some(path.as_str())
                         && revision <= self.revision
                         && (revision > self.saved_revision || view_epoch > self.saved_view_epoch) =>
@@ -882,7 +924,8 @@ impl Session {
 
     /// The stored Timeline view (zoom, scroll, sliders) changed. Deliberately does NOT touch
     /// `revision`: these change on every frame of a drag and must not invalidate frame, peak or
-    /// duplicate-marker caches. `sync_persistence` sees the epoch move and journals the view.
+    /// duplicate-marker caches. Dirty content snapshots include the latest view; clean view
+    /// changes remain pending for the Save/Close prompt and wait for an explicit save.
     pub fn view_changed(&mut self) {
         self.view_epoch = self.view_epoch.wrapping_add(1);
     }
@@ -896,7 +939,8 @@ impl Session {
         self.is_dirty() || self.view_epoch != self.saved_view_epoch
     }
 
-    /// Mark a project-file view setting as changed and journal its current project view.
+    /// Mark a project-file view setting as changed and synchronize its recovery state when the
+    /// project content is dirty.
     pub fn project_view_changed(&mut self) {
         self.view_changed();
         self.sync_persistence();
@@ -1029,6 +1073,7 @@ impl Session {
     pub fn project_view(&self) -> filmcraft_project::ProjectView {
         let is_seq = |id: &ItemId| self.project.sequence(*id).is_some();
         filmcraft_project::ProjectView {
+            script_tabs: self.state.script_tabs.clone().checked(&self.project),
             open_sequences: self.state.open_sequences.iter().copied().filter(is_seq).collect(),
             active_sequence: self.state.active_sequence.filter(is_seq),
             sequences: self.state.timeline_views.iter().filter(|(id, _)| is_seq(id)).map(|(id, v)| (*id, *v)).collect(),
@@ -1044,7 +1089,11 @@ impl Session {
     /// view without any open sequence leaves the project on its first sequence: a project saved
     /// by a session that never showed one (a script, the CLI) should not open on an empty Timeline.
     pub fn restore_project_view(&mut self, view: filmcraft_project::ProjectView) {
+        self.state.script_tabs = view.script_tabs.checked(&self.project);
         self.state.timeline_ui = view.timeline_ui.checked();
+        if !self.prefs.timeline.restore_open_sequences {
+            return;
+        }
         let mut open: Vec<ItemId> = Vec::new();
         for id in view.open_sequences {
             if self.project.sequence(id).is_some() && !open.contains(&id) {
@@ -1479,7 +1528,7 @@ pub fn media_duration(p: &Project, _pool: &MediaPool, id: ItemId) -> Option<Tick
                 id = *parent;
                 continue;
             }
-            filmcraft_project::ItemKind::AdjustmentLayer { .. } | filmcraft_project::ItemKind::Graphic { .. } => None,
+            filmcraft_project::ItemKind::AdjustmentLayer { .. } | filmcraft_project::ItemKind::Graphic { .. } | filmcraft_project::ItemKind::Script(_) => None,
         };
     }
     None
@@ -1574,6 +1623,8 @@ mod project_manager_tests;
 mod project_panel_tests;
 #[cfg(test)]
 mod proxies_tests;
+#[cfg(test)]
+mod raw_settings_tests;
 #[cfg(test)]
 mod relink_tests;
 #[cfg(test)]
