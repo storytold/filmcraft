@@ -94,6 +94,16 @@ pub(crate) fn replace(app: &mut FilmcraftApp, ctx: &egui::Context, next: Option<
     app.graphics_notice = next;
 }
 
+/// Posts the notice's card again in the interface language after it changed: a posted card holds
+/// the words it was posted with. The old card's end is not the notice's any more, so [`ends`]
+/// ignores it.
+pub(crate) fn retranslate(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    let Some(notice) = app.graphics_notice.as_mut() else { return };
+    let Some(id) = notice.posted.take() else { return };
+    craft::ui::runtime::toast::dismiss(ctx, id);
+    notice.post(ctx);
+}
+
 /// Posts the notice once, while it is neither posted nor closed. The card stays until it is
 /// closed; [`ends`] acts on how it ended.
 pub(crate) fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {

@@ -27,6 +27,13 @@ impl Driver {
         v["result"].as_array().unwrap().iter().map(|e| e["id"].as_str().unwrap().to_string()).collect()
     }
 
+    /// The accessible name of element `id`.
+    fn label(&mut self, id: &str) -> String {
+        let v = self.call("ui.elements", json!({"prefix": id}));
+        assert_eq!(v["ok"], json!(true), "{v}");
+        v["result"].as_array().unwrap().iter().find(|e| e["id"] == json!(id)).and_then(|e| e["label"].as_str()).unwrap_or_default().to_string()
+    }
+
     fn click(&mut self, id: &str) {
         let v = self.call("ui.click", json!({"id": id}));
         assert_eq!(v["ok"], json!(true), "{id}: {v}");
@@ -74,6 +81,26 @@ fn the_reset_button_saves_the_default_mode_once_and_close_hides_the_notice() {
     d.click("graphics.notice.close");
     assert!(d.ids().is_empty());
     assert_eq!(resets.load(Ordering::SeqCst), 1);
+}
+
+/// The card is already up when the interface language changes; its title, with the mode's name,
+/// and its button then read in the new language.
+#[test]
+fn the_notice_follows_the_interface_language() {
+    use filmcraft_ui_egui::i18n::{I18N, code_lang, fmt};
+    let notice = GraphicsNotice::new("software rendering".to_string(), Arc::new(|| Ok(())));
+    let mut d = Driver::new(Some(notice));
+    let english = d.label("graphics.notice.reset");
+    assert!(!english.is_empty(), "the card is posted before the change");
+    let es = code_lang("es").unwrap_or_else(|| panic!("es is offered"));
+    let title = fmt(I18N.t(es, "Safe graphics mode: {mode}"), &[("mode", I18N.t(es, "software rendering"))]);
+    let reset = I18N.t(es, "Use Default Graphics");
+    assert_ne!(reset, english, "the premise: the button's word is translated");
+    d.exec("prefs.set", json!({"key": "general.interfaceLanguage", "value": "es"}));
+    d.frames(3);
+    assert!(d.label("graphics.notice").contains(&title), "{:?} shows {title:?}", d.label("graphics.notice"));
+    assert_eq!(d.label("graphics.notice.reset"), reset);
+    assert_eq!(d.ids().iter().filter(|id| *id == "graphics.notice").count(), 1, "one card, not a second one beside the first");
 }
 
 #[test]
