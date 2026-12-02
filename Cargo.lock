@@ -3257,7 +3257,7 @@ dependencies = [
  "libc",
  "libloading",
  "log",
- "objc2 0.6.4",
+ "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-core-foundation",
  "objc2-core-graphics",
