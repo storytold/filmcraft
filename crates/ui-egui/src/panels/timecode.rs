@@ -33,7 +33,7 @@ pub fn row_text(app: &FilmcraftApp, row: &TimecodeRow) -> (String, String) {
         dur: Tick,
         marks: (Option<Tick>, Option<Tick>),
         /// The media timecode at `t` (None = no clip there).
-        media: Option<(Tick, FrameRate)>,
+        media: Option<(Tick, FrameRate, i64)>,
         sample_rate: i64,
     }
     let view = match source {
@@ -44,15 +44,18 @@ pub fn row_text(app: &FilmcraftApp, row: &TimecodeRow) -> (String, String) {
                 ItemKind::Sequence(q) => (q.mark_in, q.mark_out),
                 _ => (None, None),
             };
-            let sr = it.as_media().and_then(|m| m.info.audio()).map(|a| a.sample_rate as i64).unwrap_or(48000);
+            let (rate, df, sr) = match &it.kind {
+                ItemKind::Sequence(q) => (q.settings.frame_rate, q.settings.drop_frame, q.settings.sample_rate as i64),
+                _ => (it.frame_rate(), false, it.as_media().and_then(|m| m.info.audio()).map(|a| a.sample_rate as i64).unwrap_or(48000)),
+            };
             View {
                 name: it.name.clone(),
-                rate: it.frame_rate(),
-                df: false,
+                rate,
+                df,
                 t: s.state.source_playhead,
                 dur: it.duration(),
                 marks,
-                media: Some((start + s.state.source_playhead, it.frame_rate())),
+                media: Some((start + s.state.source_playhead, rate, sr)),
                 sample_rate: sr,
             }
         }),
@@ -64,7 +67,8 @@ pub fn row_text(app: &FilmcraftApp, row: &TimecodeRow) -> (String, String) {
                 let m = it.as_media()?;
                 let rate = m.frame_rate();
                 let start = m.info.start_timecode.map(|f| rate.tick_of(f)).unwrap_or_default();
-                Some((start + c.source_time_at(t), rate))
+                let sample_rate = m.info.audio().map(|a| a.sample_rate as i64).unwrap_or(q.settings.sample_rate as i64);
+                Some((start + c.source_time_at(t), rate, sample_rate))
             });
             View {
                 name: s.state.active_sequence.and_then(|i| s.project.item(i)).map(|i| i.name.clone()).unwrap_or_default(),
@@ -87,7 +91,7 @@ pub fn row_text(app: &FilmcraftApp, row: &TimecodeRow) -> (String, String) {
     let value = match row.mode {
         TcMode::Current => fmt(v.t, v.rate, v.df),
         TcMode::Media => match v.media {
-            Some((t, r)) => fmt(t, r, false),
+            Some((t, r, sample_rate)) => format_time(t, r, source == TcSource::Source && v.df, row.display, sample_rate),
             None => "--:--:--:--".into(),
         },
         TcMode::Duration => fmt(v.dur, v.rate, v.df),
