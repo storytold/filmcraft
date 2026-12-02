@@ -404,6 +404,20 @@ pub fn open_new(app: &mut FilmcraftApp, ctx: &egui::Context, bin: Option<Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A drop-frame rate offers drop-frame and non-drop-frame timecode, drop-frame first; any
+    /// other rate offers its one timecode.
+    #[test]
+    fn display_formats_follow_the_timebase() {
+        let _english = crate::i18n::English::hold();
+        let film = timecode_formats(FrameRate::FPS_23_976);
+        assert_eq!(film.iter().map(|(id, _)| *id).collect::<Vec<_>>(), ["tc"]);
+        assert!(film[0].1.contains("23.976"), "{film:?}");
+        let ntsc = timecode_formats(FrameRate::FPS_29_97);
+        assert_eq!(ntsc.iter().map(|(id, _)| *id).collect::<Vec<_>>(), ["df", "ndf"]);
+        assert!(ntsc[0].1.contains("29.97") && ntsc[0].1.contains("Drop-Frame") && !ntsc[0].1.contains("Non"), "{ntsc:?}");
+    }
+
     #[test]
     fn aspect_labels() {
         assert_eq!(aspect(1920, 1080), "16:9");
