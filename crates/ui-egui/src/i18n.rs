@@ -227,6 +227,7 @@ pub fn apply_language(app: &mut crate::FilmcraftApp, ctx: &egui::Context, code: 
     };
     app.ui.language = self::code(shown).to_owned();
     set_lang(ctx, shown);
+    crate::dock::retitle(&mut app.workspaces);
 }
 
 /// The status line when the installed fonts cannot draw the language of `code`.

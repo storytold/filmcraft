@@ -130,7 +130,10 @@ fn slider(ui: &mut egui::Ui, actions: &Actions, label: &str, key: &str, value: f
 
 fn slot(ui: &mut egui::Ui, actions: &Actions, label: &str, key: &str, value: Slot, enabled: bool) {
     switch(ui, actions, label, &format!("{key}.on"), value.on, enabled);
-    slider(ui, actions, "", &format!("{key}.amount"), value.amount, Shown::plain(0.0..=10.0), enabled && value.on);
+    // The slot's slider belongs to its switch: production set it in under the switch's label.
+    Stack::new().indent(1).fill_width().show(ui, |ui, _| {
+        slider(ui, actions, "", &format!("{key}.amount"), value.amount, Shown::plain(0.0..=10.0), enabled && value.on);
+    });
 }
 
 fn pick(ui: &mut egui::Ui, actions: &Actions, key: &str, value: &str, names: &[&str], enabled: bool) {

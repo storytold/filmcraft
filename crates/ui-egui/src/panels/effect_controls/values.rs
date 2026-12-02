@@ -206,7 +206,12 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
                 }
             }
             let entries: Vec<_> = styles.into_iter().map(|style| Entry::new(style.clone(), style.clone()).key(format!("option.{style}"))).collect();
-            let events = Select::new(label, Bind::given(current.clone()), &entries).automation_key(text_key).show(ui).events;
+            let events = Select::new(label, Bind::given(current.clone()), &entries)
+                .look(craft::ui::pickers::SelectLook::Fitted)
+                .sizing(Sizing::Content)
+                .automation_key(text_key)
+                .show(ui)
+                .events;
             apply(app, target, pd.id, events.map(|v| json!(v)), json!(current));
         }
         (ParamKind::Text, ParamValue::Text(current)) if pd.id.ends_with("_lut") => {
