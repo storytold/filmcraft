@@ -9,7 +9,7 @@ use craft::ui::choice::{Segmented, Swatch};
 use craft::ui::contract::overlay::Anchor;
 use craft::ui::contract::{Bind, CollectionEvent, Entry, LeadSource, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Trigger};
 use craft::ui::display::Text;
-use craft::ui::list::{List, ListRow};
+use craft::ui::list::{List, ListRow, StripeLook};
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::notices::{Notice, NoticeLayout};
 use craft::ui::primitives::StrokeWidth;
@@ -212,7 +212,9 @@ fn panel_body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                 line.push_str(&format!("  · {}", m.author));
             }
             let row = ListRow::new(name.to_string())
-                .stripe(DataColor::new(Color32::from(labels::rgba(label_prefs, m.color, m.custom_color))), StrokeWidth::Thick)
+                .stripe(DataColor::new(Color32::from(labels::rgba(label_prefs, m.color, m.custom_color))), StrokeWidth::Heavy)
+                // An inset rounded bar in the marker's colour, the name and time past it, as production's list drew it.
+                .stripe_look(StripeLook::Bar)
                 .detail(line)
                 // The time reads as a timecode: the accent ink with even digits, as production's list wrote it.
                 .detail_tone(Tone::Accent)
