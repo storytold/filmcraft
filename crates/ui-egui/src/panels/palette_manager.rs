@@ -1,13 +1,14 @@
 //! Project palette management.
 
-use std::{borrow::Cow, sync::Arc};
+use std::{borrow::Cow, cell::Cell, sync::Arc};
 
 use craft::behavior::{DisplayOrder, ItemSource, Selection};
+use craft::ui::buttons::Button;
 use craft::ui::contract::{Bind, CollectionEvent, FieldLayout, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing};
 use craft::ui::dialog::{Dialog, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 use craft::ui::display::{Shade, Text};
 use craft::ui::form::Field;
-use craft::ui::list::{List, ListRow, RowEvent, ThumbSize, TrailingFace, TrailingPart};
+use craft::ui::list::{List, ListRow, RowEvent, ThumbSize};
 use craft::ui::primitives::WellFill;
 use craft::ui::sections::{DialogRole, FooterButton};
 use craft::ui::style::UiTokens;
@@ -129,6 +130,8 @@ impl StackDialog for PaletteManagerDialog {
         };
         let mut edit = None;
         let mut remove = None;
+        // The row a press on its Edit or Remove button picked this pass.
+        let (edit_at, remove_at) = (Cell::new(None), Cell::new(None));
         let shown = Dialog::new(title).automation_key("palette").buttons(buttons).refusal(move || reason.clone()).show(ui, |ui, _| {
             if self.editing {
                 // The name's caption stands over its field, as production's.
@@ -153,6 +156,7 @@ impl StackDialog for PaletteManagerDialog {
                         let entry = &self.entries[*at];
                         let [r, g, b] = entry.color.0;
                         let hex = entry.color.hex();
+                        let (row, edit_at, remove_at) = (*at, &edit_at, &remove_at);
                         ListRow::new(entry.name.clone())
                             .automation_key(format!("palette.row.{hex}"))
                             .thumb(ThumbSize::Small, move |cx, rect| {
@@ -160,21 +164,29 @@ impl StackDialog for PaletteManagerDialog {
                                 cx.with_draw(|draw| draw.swatch_well(rect, radius, WellFill::Color(egui::Color32::from_rgb(r, g, b).into())));
                             })
                             .thumb_key(format!("palette.swatch.{hex}"))
-                            .trailing_part(TrailingPart::new(0), TrailingFace::Strong(tl!("Edit").into()), tl!("Edit"))
-                            .trailing_key(format!("palette.edit.{hex}"))
-                            .trailing_part(TrailingPart::new(1), TrailingFace::Strong(tl!("Remove").into()), tl!("Remove"))
-                            .trailing_key(format!("palette.remove.{hex}"))
+                            // Edit and Remove are buttons, Edit first, as production's; the trailing slots fill from the end edge.
+                            .trailing_field(Button::new(tl!("Remove")).automation_key(format!("palette.remove.{hex}")), move |out| {
+                                if out.clicks > 0 {
+                                    remove_at.set(Some(row));
+                                }
+                            })
+                            .trailing_field(Button::new(tl!("Edit")).automation_key(format!("palette.edit.{hex}")), move |out| {
+                                if out.clicks > 0 {
+                                    edit_at.set(Some(row));
+                                }
+                            })
                     })
                     .events;
                 for event in events {
-                    match event {
-                        CollectionEvent::Item(at, RowEvent::Trailing { part, .. }) if part == TrailingPart::new(0) => edit = self.entries.get(at).cloned(),
-                        CollectionEvent::Item(at, RowEvent::Trailing { part, .. }) if part == TrailingPart::new(1) => {
-                            remove = self.entries.get(at).map(|e| e.color)
-                        }
-                        CollectionEvent::Item(at, RowEvent::ThumbClicked { .. }) => edit = self.entries.get(at).cloned(),
-                        _ => {}
+                    if let CollectionEvent::Item(at, RowEvent::ThumbClicked { .. }) = event {
+                        edit = self.entries.get(at).cloned();
                     }
+                }
+                if let Some(at) = edit_at.get() {
+                    edit = self.entries.get(at).cloned();
+                }
+                if let Some(at) = remove_at.get() {
+                    remove = self.entries.get(at).map(|e| e.color);
                 }
                 Text::new(tl!("Editing or removing a swatch leaves assigned colors unchanged.")).shade(Shade::Muted).show(ui);
             }
