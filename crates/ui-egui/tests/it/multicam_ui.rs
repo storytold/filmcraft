@@ -115,7 +115,15 @@ fn create_multicam_dialog_view_and_live_switching() {
     d.click("program.multicam.angle.2");
     assert_eq!(d.angles(false), [1]);
     assert_eq!(d.angles(true), [1], "audio followed");
-    // Ctrl-click: video only
+    // An ordinary right-click leaves both tracks alone.
+    d.ok("ui.click", json!({"id": "program.multicam.angle.4", "button": "right"}));
+    d.frames(3);
+    assert_eq!((d.angles(false), d.angles(true)), (vec![1], vec![1]));
+    // The platform command modifier (Command on macOS, Ctrl elsewhere) switches video only.
+    d.ok("ui.click", json!({"id": "program.multicam.angle.4", "modifiers": {"command": true}}));
+    d.frames(3);
+    assert_eq!((d.angles(false), d.angles(true)), (vec![3], vec![1]));
+    // Physical Control is delivered as a secondary click on macOS.
     d.ok("ui.click", json!({"id": "program.multicam.angle.3", "modifiers": {"ctrl": true}}));
     d.frames(3);
     assert_eq!((d.angles(false), d.angles(true)), (vec![2], vec![1]));

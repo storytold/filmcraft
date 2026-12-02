@@ -161,7 +161,7 @@ fn splice(items: &mut Vec<MenuItem>, prefs: &dock::WorkspacePrefs, session: &fil
         .map(|n| {
             let id = format!("window.workspace.{}", slug(&n));
             MenuItem {
-                label: tr(&n),
+                label: tr(crate::menus::UI_COMMANDS.iter().find(|cmd| cmd.id == id).map_or(n.as_str(), |cmd| cmd.label)),
                 path: vec!["Window".into(), "Workspaces".into()],
                 shortcut: session.shortcuts.primary(&id),
                 enabled: true,
@@ -170,6 +170,7 @@ fn splice(items: &mut Vec<MenuItem>, prefs: &dock::WorkspacePrefs, session: &fil
             }
         })
         .collect();
+    sub.sort_by_cached_key(|item| item.label.to_lowercase());
     sub.extend(actions);
     items.splice(at..at, sub);
 }
@@ -213,11 +214,12 @@ pub fn dialogs(app: &mut FilmcraftApp, ctx: &egui::Context) {
             }
             WorkspaceDialog::Edit { selected, name } => {
                 for (i, n) in names.iter().enumerate() {
-                    let r = ui.selectable_label(selected.as_ref() == Some(n), crate::i18n::t(n));
-                    push(&format!("workspaces.edit.row.{i}"), &r, n);
+                    let label = crate::i18n::t(n);
+                    let r = ui.selectable_label(selected.as_ref() == Some(n), label);
+                    push(&format!("workspaces.edit.row.{i}"), &r, label);
                     if r.clicked() {
                         *selected = Some(n.clone());
-                        *name = n.clone();
+                        *name = if is_builtin(n) { label.to_owned() } else { n.clone() };
                     }
                 }
                 ui.separator();
