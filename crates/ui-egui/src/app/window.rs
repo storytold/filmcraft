@@ -90,6 +90,10 @@ impl FilmcraftApp {
             return;
         };
         let switched = self.workspaces.current != id;
+        if switched {
+            // another workspace leaves Help's practice, as leaving the panel does
+            self.ui.script.leave_practice();
+        }
         self.sync_live();
         let live = std::sync::Arc::make_mut(&mut self.dock_live);
         if self.workspaces.select(&id, live).is_err() {

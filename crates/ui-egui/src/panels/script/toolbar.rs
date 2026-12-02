@@ -6,9 +6,9 @@ use std::num::NonZeroU8;
 use craft::behavior::{IconId, Mixed};
 use craft::timeline::ui::ScriptView;
 use craft::ui::bars::{Bar, BarKind};
-use craft::ui::buttons::{Button, IconButton, ToggleButton};
+use craft::ui::buttons::{Button, IconButton, SwitchMeaning, ToggleButton};
 use craft::ui::choice::{Checkbox, Swatch};
-use craft::ui::contract::{Bind, Entry, Props as _, Scroll, Show as _, ShowContainer as _, Trigger};
+use craft::ui::contract::{Bind, Entry, Props as _, Scroll, Show as _, ShowContainer as _};
 use craft::ui::display::Text;
 use craft::ui::form::Field;
 use craft::ui::layout_components::{Row, Stack};
@@ -33,7 +33,7 @@ pub(super) fn toolbar(app: &mut FilmcraftApp, ui: &mut egui::Ui, scripts: &[(Ite
     Bar::new(tl!("Script toolbar"), BarKind::Tool).rows(NonZeroU8::MIN.saturating_add(1)).wrap().automation_key("script.toolbar").show(ui, |ui, _| {
         Row::new().fill_width().show(ui, |ui, _| {
             Row::new().wrap(true).fill().show(ui, |ui, _| controls(app, ui, scripts, doc, actions));
-            help(ui);
+            help(app, ui);
         });
         Row::new().wrap(true).fill_width().show(ui, |ui, _| search_row(app, ui, doc));
     });
@@ -49,7 +49,8 @@ fn controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, scripts: &[(ItemId, Strin
         .show(ui)
         .value()
     {
-        app.ui.script.open_document(Some(item));
+        // The chooser leaves the old document's pending edits behind, as production's does; a tab switch commits them.
+        super::tabs::activate(app, Some(item));
     }
     settings(app, ui);
     if Button::new(tl!("New")).automation_key("script.new").show(ui).clicked() {
@@ -72,14 +73,22 @@ fn controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, scripts: &[(ItemId, Strin
     for (key, caption, scene) in [("scene", "Sc:", true), ("page", "Pg:", false)] {
         jump(app, ui, doc, key, caption, scene);
     }
+    take_passes(app, ui, doc);
     if let (Some(line), Some(take)) = (current_line(doc, &app.ui.script), take_by_id(doc, app.ui.script.selected_take)) {
         let in_candle = doc
             .line_range(take.start_line, take.end_line)
             .is_some_and(|(start, end)| doc.line_index(line.id).is_some_and(|current| (start..=end).contains(&current)));
-        let can_mark = take.source.is_some() && in_candle;
+        // A pass on another candle owns the Source playhead until it stops.
+        let other_pass = app.ui.script.screening.is_some_and(|pass| pass.take() != take.id.0);
+        let can_mark = !other_pass && take.source.is_some() && in_candle;
+        let tooltip = if other_pass {
+            tl!("Stop the running take before marking another candle.")
+        } else {
+            tl!("Add a mark at the Source playhead; cues the selected candle's source if needed")
+        };
         let mark = IconButton::new(IconSpec::svg(IconId::new("diamond")))
             .label(tl!("Mark this line at the Source playhead"))
-            .tooltip(tl!("Add a mark at the Source playhead; cues the selected candle's source if needed"))
+            .tooltip(tooltip)
             .enabled(can_mark)
             .automation_key("script.mark.add")
             .show(ui);
@@ -97,6 +106,44 @@ fn controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, scripts: &[(ItemId, Strin
             .show(ui);
         if offscreen.value().is_some() {
             actions.push(Action::ToggleOffscreenSelection);
+        }
+    }
+}
+
+/// Play take and Record script marks: each starts the selected take's pass in Source, switches a running pass to it, or
+/// stops it, and shows on while the selected take's pass is of its kind. A pass on another candle keeps running until
+/// one of these starts the selected take.
+fn take_passes(app: &mut FilmcraftApp, ui: &mut egui::Ui, doc: &ScriptDocument) {
+    let take = take_by_id(doc, app.ui.script.selected_take);
+    let enabled = take.is_some_and(|take| !super::recovery::needs_rebind(app, take));
+    let hint = if take.is_some() { tl!("Reconnect the candle’s source first.") } else { tl!("Select a candle first.") };
+    let active = app.ui.script.screening.filter(|pass| take.is_some_and(|take| take.id.0 == pass.take()));
+    for (record, id, name, tooltip) in [
+        (false, "script.playTake", tl!("Play take"), tl!("Play the selected take in Source.")),
+        (true, "script.recordMarks", tl!("Record script marks"), tl!("Play the take and click candle rows to time script marks.")),
+    ] {
+        let on = active.is_some_and(|pass| pass.recording == record);
+        let tooltip = if !enabled {
+            hint
+        } else if on {
+            tl!("Stop take playback")
+        } else {
+            tooltip
+        };
+        let mut button = ToggleButton::new(name, Bind::given(on))
+            .icon(IconSpec::svg(IconId::new(if record { "circle_filled" } else { "play_filled" })))
+            .on_icon(IconSpec::svg(IconId::new("square")))
+            .icon_only()
+            .tooltip(tooltip)
+            .enabled(enabled)
+            .automation_key(id);
+        if record {
+            button = button.meaning(SwitchMeaning::Record);
+        }
+        if button.show(ui).value().is_some()
+            && let Err(error) = crate::menus::invoke_command(app, ui.ctx(), id, json!({}))
+        {
+            app.ui.status = error;
         }
     }
 }
@@ -269,14 +316,29 @@ fn row_label(line: &ScriptLine, scene: bool) -> Option<&str> {
     if scene { line.scene.as_deref() } else { line.page.as_deref() }.map(str::trim).filter(|value| !value.is_empty())
 }
 
-/// The help button at the first row's end and its popover of the guide, which its button opens and closes: the
-/// popover keeps its own open state, toggled by the button's click trigger.
-fn help(ui: &mut egui::Ui) {
+/// The help button at the first row's end and its popover, which its button opens and closes: Show Help script, which
+/// shows Help's practice script and closes the popover, over the guide.
+fn help(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let button = Button::new("?").tooltip(tl!("Script help")).automation_key("script.help").show(ui);
-    let popover = Popover::new(tl!("Script help"), Bind::kept()).overlay(|overlay| overlay.opened_by(&button.response, Trigger::Click));
+    if button.clicked() {
+        app.ui.script.help_open = !app.ui.script.help_open;
+    }
+    let (mut show_script, mut opened_guide) = (false, false);
+    let popover = Popover::new(tl!("Script help"),Bind::bound(&mut app.ui.script.help_open)).opened_by(&button.response);
     let _ = popover.show(ui, |ui, _| {
-        Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| guide(ui, "script.help.guide"));
+        Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| {
+            show_script = Button::new(tl!("Show Help script")).automation_key("script.help.showScript").show(ui).clicked();
+            opened_guide = guide(ui, "script.help.guide", "script.help.openGuide");
+        });
     });
+    // The guide opens in the browser; the popover closes behind it.
+    if opened_guide {
+        app.ui.script.help_open = false;
+    }
+    if show_script && super::finish_script_fields(app) {
+        app.ui.script.help_open = false;
+        super::tabs::activate(app, None);
+    }
 }
 
 /// The second row: Find in Script with its steps and count, the linked-take chooser and the current line.

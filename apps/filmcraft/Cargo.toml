@@ -18,7 +18,7 @@ whisper = ["filmcraft-engine/whisper", "filmcraft-engine/speech-download"]
 neural-voices = ["filmcraft-engine/neural-voices"]
 
 [dependencies]
-craft = { workspace = true, features = ["ui-app", "automation", "dialogs", "gpu-startup", "platform-clipboard-system", "font-catalog", "update"] }
+craft = { workspace = true, features = ["ui-app", "automation", "dialogs", "gpu-startup", "platform-clipboard-system", "font-catalog", "update", "nightly"] }
 filmcraft-engine = { workspace = true }
 filmcraft-export = { workspace = true }
 # The durable no-follow session record (nightly_session.rs).

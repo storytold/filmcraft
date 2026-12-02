@@ -13,7 +13,7 @@ use crate::dock::PanelKind;
 use crate::menus::{self, UI_COMMANDS};
 
 /// The nine menus, left to right.
-pub const MENUS: [&str; 9] = ["File", "Edit", "Clip", "Sequence", "Markers", "Graphics and Titles", "View", "Window", "Help"];
+pub const MENUS: [&str; 9] = ["File", "Edit", "Clip", "Sequence", "Markers", "Graphics", "View", "Window", "Help"];
 
 /// One item of the bar as `ui.menu.list` and `examples/menu_tree.rs` list it.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]

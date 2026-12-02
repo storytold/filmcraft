@@ -118,8 +118,12 @@ impl StackDialog for MetadataDisplayDialog {
                         table.show(ui);
                         if Button::new(tl!("Add Property…")).automation_key("projectDialog.addProperty").show(ui).clicks > 0 {
                             let name = self.filter.trim();
-                            if !name.is_empty() && !columns.iter().any(|c| c.eq_ignore_ascii_case(name)) {
-                                columns.push(name.to_owned());
+                            if !name.is_empty() {
+                                // the column's id: a known field's own key, else the custom field exactly as typed (#2535)
+                                let column = filmcraft_engine::project_panel::metadata_column(name);
+                                if !columns.contains(&column) {
+                                    columns.push(column);
+                                }
                             }
                         }
                     });

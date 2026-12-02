@@ -7,6 +7,8 @@ use std::sync::{Arc, mpsc::channel};
 use craft::host::{Files, Picked, ScriptedFiles};
 
 use crate::support::{Drive, Launch, driver};
+use egui::accesskit::Role;
+use egui_kittest::kittest::Queryable;
 use filmcraft_engine::project::{ItemKind, Label};
 use serde_json::{Value, json};
 
@@ -59,6 +61,27 @@ impl Driver {
     /// The app sent `cmd` to the window in the last frame.
     fn sent(&self, cmd: &egui::ViewportCommand) -> bool {
         self.harness.output().viewport_output.get(&egui::ViewportId::ROOT).is_some_and(|v| v.commands.contains(cmd))
+    }
+
+    /// Answer the quit prompt, then deliver the close that the answer requested.
+    fn confirm_quit(&mut self, answer: &str) {
+        self.harness.get_by_role_and_label(Role::Button, answer).click();
+        // the close is requested once the answer is carried out (Save writes the project first)
+        let mut close = false;
+        for _ in 0..10 {
+            self.frames(1);
+            close = self.sent(&egui::ViewportCommand::Close);
+            if close {
+                break;
+            }
+        }
+        assert!(close, "confirming Quit requests a window close");
+        assert!(self.app().quit_confirmed && !self.app().session.is_dirty());
+        self.request_close();
+        assert!(!self.sent(&egui::ViewportCommand::Minimized(false)), "a confirmed close must not raise the window to ask again");
+        // On macOS the runtime keeps the window alive until AppKit terminates the process.
+        assert_eq!(self.sent(&egui::ViewportCommand::CancelClose), cfg!(target_os = "macos"));
+        assert!(!self.dialog_open("quit"));
     }
 
     /// Make an unsaved change.
@@ -540,11 +563,7 @@ fn quitting_with_unsaved_changes_asks_to_save() {
     assert!(d.sent(&egui::ViewportCommand::CancelClose), "asks again");
     d.frames(2);
     // Don't Save discards the changes (and their recovery snapshot) and closes the window
-    d.answer("dontSave");
-    assert!(d.app().quit_confirmed && !d.app().session.is_dirty());
-    assert!(!d.dialog_open("quit"));
-    d.request_close();
-    assert!(!d.sent(&egui::ViewportCommand::CancelClose), "the confirmed quit goes through");
+    d.confirm_quit("Don't Save");
 }
 
 /// #1943: the native Quit command takes the same guarded window-close path.
@@ -605,12 +624,9 @@ fn quit_save_on_a_new_project_uses_the_save_dialog_and_scripted_quit_does_not_as
     d.answer("save");
     assert!(d.dialog_open("quit") && !d.app().quit_confirmed);
     // saved: the project is written and the window closes
-    d.answer("save");
-    assert!(d.app().quit_confirmed && !d.app().session.is_dirty());
+    d.confirm_quit("Save");
     assert!(path.exists(), "saved to the chosen file");
     let _ = std::fs::remove_file(&path);
-    d.request_close();
-    assert!(!d.sent(&egui::ViewportCommand::CancelClose));
     // the control channel's app.quit quits without the prompt
     let mut d = Driver::demo();
     d.edit();

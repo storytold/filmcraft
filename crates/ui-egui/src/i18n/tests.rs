@@ -237,9 +237,11 @@ fn tl_literals(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut rest = text;
     loop {
-        let next = ["tl!(\"", "tlf!(\""].into_iter().filter_map(|p| Some((rest.find(p)?, p.len()))).min();
+        let next = ["tl!(", "tlf!("].into_iter().filter_map(|p| Some((rest.find(p)?, p.len()))).min();
         let Some((at, len)) = next else { break };
         rest = &rest[at + len..];
+        let Some(after_quote) = rest.trim_start().strip_prefix('"') else { continue };
+        rest = after_quote;
         let mut lit = String::new();
         let mut chars = rest.char_indices();
         let mut end = rest.len();
@@ -430,6 +432,7 @@ fn dynamic_names() -> Vec<String> {
     }
     push(&mut out, filmcraft_engine::shortcuts::APPLICATION);
     filmcraft_engine::shortcuts::PANELS.iter().for_each(|p| push(&mut out, p));
+    filmcraft_engine::shortcuts::PANELS.iter().for_each(|p| push(&mut out, filmcraft_engine::shortcuts::panel_label(p)));
     // metadata rows, item types and history entries of the demo project
     let mut s = filmcraft_engine::Session::default();
     let _ = s.execute("file.openDemoProject", serde_json::json!({}));
@@ -445,7 +448,7 @@ fn dynamic_names() -> Vec<String> {
 
 #[test]
 fn tl_literals_are_found_and_unescaped() {
-    let src = "a(tl!(\"Save\")); b(tl!(\"Say \\\"hi\\\"\\n\")); tl!(x); tlf!(\"{n} file(s)\", n);";
+    let src = "a(tl!(\"Save\")); b(tl!(\"Say \\\"hi\\\"\\n\")); tl!(x); tlf!(\n    \"{n} file(s)\", n);";
     assert_eq!(tl_literals(src), ["Save", "Say \"hi\"\n", "{n} file(s)"]);
 }
 

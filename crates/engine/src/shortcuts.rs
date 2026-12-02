@@ -56,6 +56,15 @@ pub const PANELS: &[&str] = &[
     "Script",
 ];
 
+/// A panel's shown name where it differs from its scope name: the scope name stays the shortcut id,
+/// which bindings and saved presets keep.
+pub fn panel_label(name: &str) -> &str {
+    match name {
+        "Script" => "Lined Script",
+        other => other,
+    }
+}
+
 pub const DEFAULT_PRESET: &str = "FilmCraft Default";
 pub const PREMIERE_PRESET: &str = "Premiere Pro Compatible";
 pub const FCP_PRESET: &str = "Final Cut Pro Compatible";
@@ -148,7 +157,7 @@ fn bindable(c: &CommandSpec) -> bool {
 /// The scopes of the engine's shortcuts: the application and the panels. A panel's keys work only
 /// with that panel focused.
 fn scopes() -> Scopes {
-    PANELS.iter().fold(Scopes::new().with_panel_fallthrough(false), |s, p| s.with_panel(p))
+    PANELS.iter().fold(Scopes::new().with_panel_fallthrough(false), |s, p| s.with_labelled_panel(p, panel_label(p)))
 }
 
 fn panel_opt(p: &str) -> Option<&str> {

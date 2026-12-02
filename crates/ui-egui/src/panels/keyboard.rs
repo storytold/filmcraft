@@ -177,7 +177,7 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
         "window.toggleMonitorFocus" => {
             let p = if app.ui.focused == PanelKind::Program { PanelKind::Source } else { PanelKind::Program };
             app.show_panel(p);
-            Ok(json!({"focused": p.title()}))
+            Ok(json!({"focused": p.context_name()}))
         }
         "window.openSearch" => {
             app.show_panel(PanelKind::Project);
@@ -254,7 +254,7 @@ pub(crate) fn toggle_maximize(app: &mut FilmcraftApp, p: PanelKind) -> Value {
         let _ = app.apply_dock(craft::behavior::dock::Action::activate(p));
         app.ui.focused = p;
     }
-    json!({"maximized": app.ui.keys.maximized.map(|p| p.title())})
+    json!({"maximized": app.ui.keys.maximized.map(|p| p.context_name())})
 }
 
 /// The visible panel under the pointer, from the dock's own hit query: the window holding the pointer answers with
@@ -283,7 +283,7 @@ fn cycle_panel(app: &mut FilmcraftApp, next: bool) -> Value {
     let i = v.iter().position(|p| *p == app.ui.focused).unwrap_or(0);
     let j = if next { (i + 1) % v.len() } else { (i + v.len() - 1) % v.len() };
     app.ui.focused = v[j];
-    json!({"focused": v[j].title()})
+    json!({"focused": v[j].context_name()})
 }
 
 /// The document key of `panel`'s search field, for the panels that have one. The field sets it with
@@ -307,7 +307,7 @@ pub(crate) fn export_presets_find_key() -> DocKey {
 fn focus_find_box(ctx: &egui::Context, mode: crate::state::Mode, panel: PanelKind) -> Value {
     let key = if mode == crate::state::Mode::Export { Some(export_presets_find_key()) } else { find_key(panel) };
     let focused = key.is_some_and(|key| request_focus(ctx, FocusTarget::Doc(key)));
-    json!({"panel": panel.title(), "focused": focused})
+    json!({"panel": panel.context_name(), "focused": focused})
 }
 
 /// Scrolls the timeline by one screen of its time area, forward or back. With no timeline row shown there is no
