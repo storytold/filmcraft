@@ -269,6 +269,9 @@ pub enum BinEntry {
 pub struct Bin {
     pub id: BinId,
     pub name: String,
+    /// Source directory refreshed explicitly from the Project panel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked_folder: Option<String>,
     pub children: Vec<BinEntry>,
 }
 

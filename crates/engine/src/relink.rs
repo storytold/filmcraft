@@ -318,9 +318,9 @@ pub fn apply_remap(path: &str, from: &str, to: &str) -> Option<String> {
 }
 
 /// One planned relink: item → (new path, checked candidate).
-struct Plan {
-    item: ItemId,
-    cand: Candidate,
+pub(crate) struct Plan {
+    pub(crate) item: ItemId,
+    pub(crate) cand: Candidate,
 }
 
 fn script_users(s: &Session, media: ItemId) -> Vec<ItemId> {
@@ -333,7 +333,7 @@ fn needs_script_review(s: &Session, media: ItemId, identity: Option<MediaIdentit
 }
 
 /// Apply planned relinks as one undo step.
-fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item: Option<ItemId>, label: &str) -> Result<Vec<Value>> {
+pub(crate) fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item: Option<ItemId>, label: &str) -> Result<Vec<Value>> {
     // A Script take, like a sequence clip, refers to a Project item. Resolve all subclips
     // before changing any media so both direct and nested references are checked together.
     let script_sources: Vec<_> = plans

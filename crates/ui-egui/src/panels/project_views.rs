@@ -444,10 +444,31 @@ fn bin_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, v: &View, bin: u64, actio
         actions.push(("file.newBin".into(), json!({"parent": bin, "panel": v.prefix})));
         ui.close();
     }
+    folder_actions(app, ui, &format!("{}.binMenu", v.prefix), BinId(bin), actions);
     ui.separator();
     if ui.button(tl!("Clear")).clicked() {
         actions.push(("project.delete".into(), json!({"items": [bin]})));
         ui.close();
+    }
+}
+
+pub(super) fn folder_actions(app: &mut FilmcraftApp, ui: &mut egui::Ui, prefix: &str, bin: BinId, actions: &mut Actions) {
+    let Some(target) = app.session.project.root.find_bin(bin) else { return };
+    let linked = target.linked_folder.is_some();
+    for (command, label, show, picker) in [
+        ("project.linkFolder", tl!("Link Folder…"), !linked, true),
+        ("project.refreshFolder", tl!("Refresh Folder"), linked, false),
+        ("project.relinkFolder", tl!("Relink Folder…"), linked, true),
+    ] {
+        if show {
+            let available = !picker || (crate::native_dialogs::FileDialog::Folder { at: None }).available(&app.hooks);
+            let r = ui.add_enabled(available, egui::Button::new(label));
+            app.auto.add(&format!("{prefix}.{command}"), r.rect, label);
+            if r.clicked() {
+                actions.push((command.into(), json!({"bin":bin.0})));
+                ui.close();
+            }
+        }
     }
 }
 

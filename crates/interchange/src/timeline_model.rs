@@ -496,6 +496,7 @@ fn from_bin(bin: &shared::Bin) -> film::Bin {
     film::Bin {
         id: film::BinId(bin.id.0),
         name: bin.name.clone(),
+        linked_folder: None,
         children: bin
             .children
             .iter()

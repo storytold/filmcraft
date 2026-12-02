@@ -95,8 +95,97 @@ fn session() -> Session {
     Session::new(Arc::new(FakeFs::new()))
 }
 
+#[test]
+fn linked_folder_refresh_and_relink_preserve_cuts_after_reopen() {
+    use filmcraft_project::{ItemId, MediaRef};
+    use std::{fs, path::Path};
+    // Original two-channel synthetic WAVs. Identical filenames carry different samples.
+    let temp = tempfile::tempdir().unwrap();
+    let old = temp.path().join("Sources");
+    let moved = temp.path().join("Moved");
+    let document = temp.path().join("linked.fcproj");
+    for (sub, level) in [("A", 0.1), ("B", 0.2)] {
+        fs::create_dir_all(old.join(sub)).unwrap();
+        fs::write(old.join(sub).join("take.wav"), filmcraft_media::wav::write_wav16(&vec![level; 96_000], 2, 48_000)).unwrap();
+    }
+    fs::write(old.join("notes.txt"), b"unrelated file").unwrap();
+    let mut s = Session::default();
+    let bin = s.execute("file.newBin", json!({"name":"Shoot"})).unwrap()["bin"].clone();
+    // Opening an ordinary bin saved without the optional field remains supported.
+    s.execute("file.saveAs", json!({"path":document})).unwrap();
+    s.execute("file.open", json!({"path":document})).unwrap();
+    let linked = s.execute("project.linkFolder", json!({"bin":bin,"path": old})).unwrap();
+    assert_eq!(linked["errors"], json!([]));
+    assert_eq!(linked["items"].as_array().unwrap().len(), 2);
+    let a = media_browser::item_for_path(&s, old.join("A/take.wav").to_str().unwrap()).unwrap();
+    let b = media_browser::item_for_path(&s, old.join("B/take.wav").to_str().unwrap()).unwrap();
+    assert_ne!(a, b);
+    s.execute("file.newSequence", json!({"fps":24})).unwrap();
+    for (id, at) in [(a, 5), (b, 18)] {
+        s.execute("timeline.place", json!({"item":id,"track":"A1","frame":at,"sourceIn":{"frame":3},"duration":{"frame":8}})).unwrap();
+    }
+    let cuts = serde_json::to_value(s.active_sequence().unwrap()).unwrap();
+    fs::copy(old.join("A/take.wav"), old.join("A/extra.wav")).unwrap();
+    let refresh = s.execute("project.refreshFolder", json!({"bin":bin})).unwrap();
+    assert_eq!(refresh["items"].as_array().unwrap().len(), 1);
+    let extra = ItemId(refresh["items"][0].as_u64().unwrap());
+    // Organising bins does not break the on-disk link or create a replacement item.
+    s.execute("project.moveToBin", json!({"items":[a],"bin":null})).unwrap();
+    let rev = s.revision;
+    assert_eq!(s.execute("project.refreshFolder", json!({"bin":bin})).unwrap()["items"], json!([]));
+    assert_eq!(s.revision, rev);
+    s.execute("file.save", json!({})).unwrap();
+    drop(s);
+    fs::rename(&old, &moved).unwrap();
+    let mut s = Session::default();
+    s.execute("file.open", json!({"path":document})).unwrap();
+    assert!(s.execute("project.refreshFolder", json!({"bin":bin})).is_err());
+    // Reject a different recording at the expected path before updating any media.
+    let good = fs::read(moved.join("B/take.wav")).unwrap();
+    fs::copy(moved.join("A/take.wav"), moved.join("B/take.wav")).unwrap();
+    let before = s.project.clone();
+    assert!(s.execute("project.relinkFolder", json!({"bin":bin,"path":moved})).is_err());
+    assert_eq!(before, s.project);
+    fs::write(moved.join("B/take.wav"), good).unwrap();
+    assert_eq!(s.execute("project.relinkFolder", json!({"bin":bin,"path":moved})).unwrap()["items"].as_array().unwrap().len(), 3);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(before, s.project);
+    s.execute("edit.redo", json!({})).unwrap();
+    s.execute("file.save", json!({})).unwrap();
+    drop(s);
+    let mut s = Session::default();
+    s.execute("file.open", json!({"path":document})).unwrap();
+    for (id, rel) in [(a, "A/take.wav"), (b, "B/take.wav"), (extra, "A/extra.wav")] {
+        let MediaRef::File { path } = &s.project.item(id).unwrap().as_media().unwrap().media else { panic!("missing file") };
+        assert_eq!(Path::new(path), moved.join(rel));
+    }
+    assert_eq!(serde_json::to_value(s.active_sequence().unwrap()).unwrap(), cuts);
+    assert_eq!(s.execute("project.refreshFolder", json!({"bin":bin})).unwrap()["items"], json!([]));
+    assert_eq!(fs::read(moved.join("notes.txt")).unwrap(), b"unrelated file");
+}
+
 fn names(v: &Value) -> Vec<String> {
     v["entries"].as_array().unwrap().iter().map(|e| e["name"].as_str().unwrap().to_string()).collect()
+}
+
+#[test]
+fn linked_folder_refuses_ambiguous_bins_without_importing_or_moving_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let day = temp.path().join("Day");
+    std::fs::create_dir(&day).unwrap();
+    let take = day.join("take.wav");
+    let audio = filmcraft_media::wav::write_wav16(&[0.1; 4800], 2, 48_000);
+    std::fs::write(&take, &audio).unwrap();
+    let mut s = Session::default();
+    let parent = s.execute("file.newBin", json!({"name":"Shoot"})).unwrap()["bin"].clone();
+    for _ in 0..2 {
+        s.execute("file.newBin", json!({"name":"Day","parent":parent})).unwrap();
+    }
+    let before = s.project.clone();
+    let e = s.execute("project.linkFolder", json!({"bin":parent,"path":temp.path()})).unwrap_err();
+    assert!(e.to_string().contains("conflicting bin"), "{e}");
+    assert_eq!(s.project, before);
+    assert_eq!(std::fs::read(take).unwrap(), audio);
 }
 
 #[test]

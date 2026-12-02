@@ -1128,8 +1128,12 @@ pub fn search_bin_rows(
             }
         });
         if open {
-            let bin =
-                filmcraft_project::Bin { id: sb.id, name: sb.name.clone(), children: matches.into_iter().map(filmcraft_project::BinEntry::Item).collect() };
+            let bin = filmcraft_project::Bin {
+                id: sb.id,
+                name: sb.name.clone(),
+                children: matches.into_iter().map(filmcraft_project::BinEntry::Item).collect(),
+                ..Default::default()
+            };
             draw_items(app, ui, &bin, row, actions);
         }
     }

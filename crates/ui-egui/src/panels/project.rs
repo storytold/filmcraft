@@ -810,6 +810,8 @@ pub fn panel_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui) -> bool {
         }
         ui.separator();
     }
+    let bin = app.ui.project_panel.selected_bin.map(BinId).unwrap_or(v.bin);
+    super::project_views::folder_actions(app, ui, "project.menu", bin, &mut actions);
     for (mode, label, key) in
         [(ViewMode::List, tl!("List"), "Cmd+PageUp"), (ViewMode::Icon, tl!("Icon"), "Cmd+PageDown"), (ViewMode::Freeform, tl!("Freeform"), "")]
     {
