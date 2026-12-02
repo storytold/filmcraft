@@ -486,6 +486,39 @@ fn saved_theme(id: &craft::theme::ThemeId, dark: bool) -> Option<&'static str> {
     crate::appearance::COLOR_THEMES.iter().map(|(_, saved, _)| *saved).find(|saved| crate::appearance::theme_for(saved) == (id.clone(), mode))
 }
 
+/// The Lined Script's hold on Source (#5364): a take's Play or Record pass, and Help's private example monitor. Gives
+/// the result of a command it ran; `None` leaves the command to `route`, with `params` aimed at Source while a pass runs.
+fn route_script_transport(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &mut Value) -> Option<Result<Value, String>> {
+    // A take's Play or Record pass owns Source's transport: Space in the Lined Script stops or restarts that pass.
+    if id == "playback.toggle"
+        && params.get("monitor").is_none()
+        && app.ui.focused == PanelKind::Script
+        && crate::panels::script::active_screening(app).is_some()
+    {
+        params["monitor"] = json!("source");
+    }
+    if matches!(id, "script.playTake" | "script.recordMarks") {
+        return Some(crate::panels::script::toggle_screening(app, ctx, id == "script.recordMarks"));
+    }
+    // Help's example clip in Source is no project clip: it neither inserts nor overwrites, and Source's transport,
+    // playhead and marks act on its private monitor.
+    if matches!(id, "source.insert" | "source.overwrite") && crate::panels::script::example_visible(app) {
+        return Some(Err(tl!("Open a project clip in Source to insert or overwrite.").into()));
+    }
+    let source_target = targets_source(app, params);
+    let source_marker =
+        filmcraft_engine::source_monitor::source_command(id) && params.get("target").and_then(Value::as_str).map_or(source_target, |target| target == "source");
+    let example_transport = id.starts_with("source.playback.")
+        || id == "source.setPlayhead"
+        || source_marker
+        || (source_target && (id.starts_with("playback.") || id.starts_with("playhead.")));
+    if !example_transport {
+        return None;
+    }
+    let params = params.clone();
+    crate::panels::script::with_example_monitor(app, |preview| invoke_command(preview, ctx, id, params))
+}
+
 fn route(
     app: &mut FilmcraftApp,
     ctx: &egui::Context,
@@ -497,30 +530,7 @@ fn route(
     if let Some(command) = export_preview_command(app, id, &params) {
         return crate::panels::export_mode::preview_command(app, command, &params);
     }
-    // A take's Play or Record pass owns Source's transport: Space in the Lined Script stops or restarts that pass.
-    if id == "playback.toggle"
-        && params.get("monitor").is_none()
-        && app.ui.focused == PanelKind::Script
-        && crate::panels::script::active_screening(app).is_some()
-    {
-        params["monitor"] = json!("source");
-    }
-    if matches!(id, "script.playTake" | "script.recordMarks") {
-        return crate::panels::script::toggle_screening(app, ctx, id == "script.recordMarks");
-    }
-    // Help's example clip in Source is no project clip: it neither inserts nor overwrites, and Source's transport,
-    // playhead and marks act on its private monitor (#5364).
-    if matches!(id, "source.insert" | "source.overwrite") && crate::panels::script::example_visible(app) {
-        return Err(tl!("Open a project clip in Source to insert or overwrite.").into());
-    }
-    let source_target = targets_source(app, &params);
-    let source_marker =
-        filmcraft_engine::source_monitor::source_command(id) && params.get("target").and_then(Value::as_str).map_or(source_target, |target| target == "source");
-    let example_transport = id.starts_with("source.playback.")
-        || id == "source.setPlayhead"
-        || source_marker
-        || (source_target && (id.starts_with("playback.") || id.starts_with("playhead.")));
-    if example_transport && let Some(result) = crate::panels::script::with_example_monitor(app, |preview| invoke_command(preview, ctx, id, params.clone())) {
+    if let Some(result) = route_script_transport(app, ctx, id, &mut params) {
         return result;
     }
     if id == "script.openPanel" {
