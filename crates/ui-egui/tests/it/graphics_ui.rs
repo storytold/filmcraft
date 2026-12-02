@@ -283,11 +283,6 @@ fn stroke_colour_pickers_edit_only_the_type_tool_selection() {
         d.ok("ui.drag", json!({"from": {"x": x, "y": y}, "to": {"x": x + 80.0, "y": y}, "steps": 6}));
         d.frames(3);
         let after = d.exec("graphics.list", json!({"clip": clip}))["layers"][0]["styles"].clone();
-        let undo_now = d.exec("history.list", json!({}))["undo"].as_array().map_or(0, Vec::len);
-        let dialogs = d.ok("ui.inspect", json!({}))["dialogs"].clone();
-        eprintln!(
-            "DIAG stroke_colour_pickers_edit_only_the_type_tool_selection: {id} field {r:?} inherited {inherited:?} styles {after} undo {undo0} -> {undo_now} dialogs {dialogs}"
-        );
         assert!(after[0][key].as_f64().unwrap() > inherited.as_ref().and_then(|v| v.as_f64()).unwrap() + 1.0);
         assert_eq!((after[0]["start"].as_u64(), after[0]["end"].as_u64()), (Some(0), Some(2)));
         assert_eq!(text_param(&mut d, clip, id), inherited, "the other characters keep the layer width");

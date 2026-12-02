@@ -1419,20 +1419,8 @@ fn range_marker_end_flags_keep_their_owner_in_timeline_and_monitors() {
     let seq = d.app().session.active_sequence().unwrap();
     let marker = seq.markers.iter().find(|m| m.id.0 == range).unwrap();
     let middle = (marker.start.0 as f64 + marker.duration.0 as f64 / 2.0) / seq.duration().0 as f64;
-    let (start, duration, seq_end) = (marker.start, marker.duration, seq.duration());
     d.harness.state_mut().ui.program.time_zoom = Some([middle, 1.0]);
     d.frames(3);
-    {
-        let zoom = d.app().ui.program.time_zoom;
-        let flag = d.ok("ui.elements", json!({"prefix":format!("program.marker.{range}")}));
-        let playhead = d.ok("ui.elements", json!({"prefix":"program.playhead"}));
-        let bar = d.ok("ui.elements", json!({"prefix":"program.scrubBar"}));
-        let bar: Vec<Value> =
-            bar.as_array().map(|rows| rows.iter().filter(|row| row["id"] == "program.scrubBar").map(|row| row["rect"].clone()).collect()).unwrap_or_default();
-        eprintln!(
-            "DIAG range_marker_end_flags_keep_their_owner_in_timeline_and_monitors: middle {middle}, zoom after frames {zoom:?}, marker {start:?}+{duration:?}, seq end {seq_end:?}, flag {flag}, playhead {playhead}, scrub bar {bar:?}"
-        );
-    }
     assert!(d.ids(&format!("program.marker.{range}")).is_empty());
     assert!(!d.ids(&format!("program.markerEnd.{range}")).is_empty());
     d.snapshot("range-marker-program-clipped", "program.scrubBar");
