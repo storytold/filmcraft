@@ -280,12 +280,6 @@ fn stroke_colour_pickers_edit_only_the_type_tool_selection() {
         let undo0 = d.exec("history.list", json!({}))["undo"].as_array().unwrap().len();
         let r = d.rect(&format!("graphics.prop.{id}"));
         let (x, y) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
-        {
-            use egui_kittest::kittest::NodeT as _;
-            let pickers =
-                d.harness.query_all_by_role(Role::ComboBox).filter(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("Color model"))).count();
-            eprintln!("DIAG stroke_colour_pickers_edit_only_the_type_tool_selection: before the {id} drag, pickers open {pickers}");
-        }
         d.ok("ui.drag", json!({"from": {"x": x, "y": y}, "to": {"x": x + 80.0, "y": y}, "steps": 6}));
         d.frames(3);
         let after = d.exec("graphics.list", json!({"clip": clip}))["layers"][0]["styles"].clone();

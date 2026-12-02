@@ -24,9 +24,7 @@ use craft::keymap::{CommandRef, Mods};
 use craft::menu::Node;
 use craft::theme::TypeRole;
 use craft::ui::contract::overlay::Anchor;
-use craft::ui::contract::{
-    Bind, ColumnEvent, ColumnSort, ColumnSpec, Gap, ListDrag, Pad, PopupKind, Props as _, RowAlign, Show as _, ShowContainer as _, Trigger,
-};
+use craft::ui::contract::{Bind, ColumnEvent, ColumnSort, ColumnSpec, Gap, ListDrag, Pad, PopupKind, Props as _, RowAlign, Show as _, ShowContainer as _};
 use craft::ui::display::{Picture, PictureSize, Shade, Text};
 use craft::ui::docking::{DockSizes, FloatSpace};
 use craft::ui::layout_components::{Row, Stack};
@@ -895,11 +893,8 @@ fn show_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel, response: 
         MenuTarget::NewItem => crate::panels::project_views::new_item_nodes(&prefix, bin),
     };
     let mut open = true;
-    let shown_menu = Menu::new(tl!("Project"))
-        .opened_by(response, Trigger::Manual)
-        .anchor(held.anchor)
-        .open(Bind::bound(&mut open))
-        .show(ui, |ui, _| craft::menu::context::rows(ui, &nodes));
+    let shown_menu =
+        Menu::context(tl!("Project"), response).anchor(held.anchor).open(Bind::bound(&mut open)).show(ui, |ui, _| craft::menu::context::rows(ui, &nodes));
     if shown_menu.output.closed.is_some() {
         open = false;
     }

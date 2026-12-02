@@ -374,7 +374,11 @@ fn offline_badges_proxy_toggle_and_dialogs() {
     d.frames(2);
     let dialog = d.dialog_id("pm").expect("Project Manager is open");
     d.ok("ui.dialog.set", json!({"dialog": dialog, "field": "destination", "value": root.join("Collected").to_string_lossy()}));
-    let sizes_label = |d: &mut Driver| d.find_element("pm.sizes").expect("disk space estimate")["label"].as_str().unwrap_or_default().to_owned();
+    // What the Disk space row shows: its caption and the value Calculate sets (a captioned read-only row).
+    let sizes_label = |d: &mut Driver| {
+        let e = d.find_element("pm.sizes").expect("disk space estimate");
+        format!("{}: {}", e["label"].as_str().unwrap_or_default(), e["value"].as_str().unwrap_or_default())
+    };
     let placeholder = sizes_label(&mut d);
     d.click("pm.calculate");
     let calculated = sizes_label(&mut d);
