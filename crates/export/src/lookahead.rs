@@ -208,6 +208,12 @@ impl Lookahead {
         self.enabled.store(on, Ordering::Relaxed);
     }
 
+    /// Whether the lookahead is on: the environment variable is not off, the test knob has not
+    /// switched it off, and [`Lookahead::stop`] has not run.
+    pub(crate) fn is_enabled(&self) -> bool {
+        self.enabled.load(Ordering::Relaxed)
+    }
+
     /// Stop the worker at once: the queue is drained and any in-flight decode gives up, so a
     /// cancelled or finished export leaves nothing behind.
     pub(crate) fn stop(&self) {

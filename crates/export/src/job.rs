@@ -695,6 +695,11 @@ impl Exporter {
             la.stop();
             return;
         }
+        if !la.is_enabled() {
+            // the lookahead is off (the environment variable or the test knob disabled it, or it
+            // was stopped): no track scan, no source opens — enqueue would discard the work anyway
+            return;
+        }
         let Some(q) = self.project.sequence(self.seq) else { return };
         let rate = self.pipe.rate;
         let from = rate.tick_of(f);
