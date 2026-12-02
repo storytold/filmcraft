@@ -251,3 +251,18 @@ fn timeline_mix_drag_during_playback_is_one_gesture() {
     let at = kfs.iter().find(|k| k[0].as_i64() == Some(released)).unwrap_or_else(|| panic!("no keyframe at the release: {kfs:?}"));
     assert!((at[1].as_f64().unwrap() - held).abs() < 1e-6, "{at:?} vs {held}");
 }
+
+/// A click on a strip's pan readout enters its edit with the value selected, so a typed value replaces it rather than
+/// following it (30 then 7 would read 307 and hold at the range's end).
+#[test]
+fn a_clicked_pan_readout_takes_the_typed_value_in_place_of_its_own() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Audio"}));
+    d.exec("mixer.setStrip", json!({"strip": "A1", "pan": 30.0}));
+    d.frames(3);
+    d.ok("ui.click", json!({"id": "mixer.A1.panValue"}));
+    d.ok("ui.type", json!({"text": "7"}));
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(2);
+    assert_eq!(d.strip("A1")["pan"].as_f64(), Some(7.0));
+}

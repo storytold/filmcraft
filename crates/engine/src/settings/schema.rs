@@ -417,7 +417,7 @@ pub(super) static CATEGORIES: &[Category] = &[
         id: "labels",
         title: "Labels",
         rows: &[
-            Row::Custom("labelColors"),
+            Row::Group("Label Colors", &[Row::Custom("labelColors")]),
             Row::Group(
                 "Label Defaults",
                 &[
@@ -431,7 +431,7 @@ pub(super) static CATEGORIES: &[Category] = &[
                     f("labels.defaults.captions", "Captions", Kind::Label, false),
                 ],
             ),
-            Row::Custom("labelPresets"),
+            Row::Group("Label Color Presets", &[Row::Custom("labelPresets")]),
         ],
     },
     Category {
