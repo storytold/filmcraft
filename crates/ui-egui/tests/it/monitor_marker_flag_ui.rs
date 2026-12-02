@@ -1,60 +1,17 @@
 //! #4324: a flag beside the monitor's timecode while the playhead is on a marker, so an editor
 //! cutting to music sees the hit while watching the picture, without looking at the Timeline ruler.
 
-use std::sync::mpsc::{Sender, channel};
-
-use egui_kittest::Harness;
-use filmcraft_engine::Session;
-use filmcraft_ui_egui::FilmcraftApp;
-use filmcraft_ui_egui::control::ControlRequest;
+use egui::vec2;
 use serde_json::{Value, json};
 
-struct Driver {
-    harness: Harness<'static, FilmcraftApp>,
-    tx: Sender<ControlRequest>,
-}
+use crate::support::{Drive, Launch, builder, demo_session, driver};
+
+driver!(Driver);
 
 impl Driver {
-    fn demo() -> Self {
-        let mut session = Session::default();
-        session.execute("file.openDemoProject", json!({})).expect("demo project");
-        let (tx, rx) = channel();
-        let app = FilmcraftApp::new(session).with_control(rx);
-        let harness = Harness::builder().with_size(egui::vec2(1600.0, 980.0)).with_step_dt(1.0 / 60.0).with_max_steps(10_000).build_eframe(move |_cc| app);
-        let mut d = Driver { harness, tx };
-        d.frames(4);
-        d
-    }
-
-    fn frames(&mut self, n: usize) {
-        for _ in 0..n {
-            let ctx = self.harness.ctx.clone();
-            let mut raw = std::mem::take(self.harness.input_mut());
-            eframe::App::raw_input_hook(self.harness.state_mut(), &ctx, &mut raw);
-            *self.harness.input_mut() = raw;
-            self.harness.step();
-        }
-    }
-
-    fn ok(&mut self, method: &str, params: Value) -> Value {
-        let (req, reply) = ControlRequest::new(method, params.clone());
-        self.tx.send(req).unwrap();
-        for _ in 0..600 {
-            self.frames(1);
-            if let Ok(v) = reply.try_recv() {
-                assert_eq!(v["ok"], json!(true), "{method} {params} failed: {v}");
-                return v["result"].clone();
-            }
-        }
-        panic!("no reply to {method} {params}");
-    }
-
-    fn exec(&mut self, command: &str, params: Value) -> Value {
-        self.ok("engine.execute", json!({"command": command, "params": params}))
-    }
-
-    fn has(&mut self, id: &str) -> bool {
-        self.ok("ui.elements", json!({"prefix": id})).as_array().is_some_and(|v| v.iter().any(|e| e["id"] == id))
+    /// The demo project in a window of the given size.
+    fn sized(width: f32, height: f32) -> Self {
+        Self::open(demo_session(), builder().with_size(vec2(width, height)))
     }
 
     fn marker(&mut self, params: Value) -> u64 {
@@ -70,7 +27,7 @@ fn program_monitor_flags_the_marker_under_the_playhead() {
     let rate = d.harness.state().session.sequence_rate();
     let at = rate.tick_of(48);
     let beat = d.marker(json!({"time": at.0, "name": "Beat"}));
-    let beat_flag = format!("program.markerFlag.{beat}");
+    let beat_flag = format!("program.marker.{beat}");
     d.exec("playhead.set", json!({"time": at.0}));
     d.frames(3);
     assert!(d.has(&beat_flag), "the flag shows on the marker's frame");
@@ -81,7 +38,7 @@ fn program_monitor_flags_the_marker_under_the_playhead() {
 
     // A range marker flags its start and its end (start + duration).
     let range = d.marker(json!({"time": at.0, "durationFrames": 10, "name": "Range"}));
-    let range_flag = format!("program.markerFlag.{range}");
+    let range_flag = format!("program.marker.{range}");
     d.exec("playhead.set", json!({"time": at.0}));
     d.frames(3);
     assert!(d.has(&beat_flag) && d.has(&range_flag), "coincident markers all show");
@@ -92,7 +49,7 @@ fn program_monitor_flags_the_marker_under_the_playhead() {
 
     // A marker on another frame does not light up at this one.
     let other = d.marker(json!({"time": rate.tick_of(72).0, "name": "Later"}));
-    assert!(!d.has(&format!("program.markerFlag.{other}")), "a marker elsewhere stays hidden");
+    assert!(!d.has(&format!("program.marker.{other}")), "a marker elsewhere stays hidden");
 }
 
 /// The Source monitor shows the same flag for its clip's markers.
@@ -106,11 +63,46 @@ fn source_monitor_flags_the_marker_under_the_source_playhead() {
     let rate = d.harness.state().session.sequence_rate();
     let at = rate.tick_of(12);
     let id = d.marker(json!({"target": "source", "time": at.0, "name": "Clip beat"}));
-    let flag = format!("source.markerFlag.{id}");
+    let flag = format!("source.marker.{id}");
     d.exec("source.setPlayhead", json!({"time": at.0}));
     d.frames(3);
     assert!(d.has(&flag), "the Source monitor flags its clip's marker");
     d.exec("source.setPlayhead", json!({"time": rate.tick_of(13).0}));
     d.frames(3);
     assert!(!d.has(&flag), "and clears when the source playhead moves off");
+}
+
+/// The flags' strip is its own room on the controls row: a wide monitor keeps the whole strip
+/// between the zoom and resolution controls, so neither can draw over a flag.
+#[test]
+fn flags_reserve_their_own_space_between_zoom_and_resolution() {
+    let mut d = Driver::demo();
+    let rate = d.harness.state().session.sequence_rate();
+    let at = rate.tick_of(48);
+    let beat = d.marker(json!({"time": at.0, "name": "Beat"}));
+    d.exec("playhead.set", json!({"time": at.0}));
+    d.frames(3);
+    let flag = d.expect_rect(&format!("program.marker.{beat}"));
+    let zoom = d.expect_rect("program.zoom");
+    let resolution = d.expect_rect("program.resolution");
+    assert!(flag[0] >= zoom[0] + zoom[2], "the flag {flag:?} starts after the zoom control {zoom:?}");
+    assert!(flag[0] + flag[2] <= resolution[0], "the flag {flag:?} stops before the resolution control {resolution:?}");
+}
+
+/// Past the eight flags the strip holds, the rest become one "+N" badge that names them on hover,
+/// instead of silently disappearing.
+#[test]
+fn coincident_markers_past_the_strip_overflow_into_a_counted_badge() {
+    let mut d = Driver::sized(1200.0, 900.0);
+    let rate = d.harness.state().session.sequence_rate();
+    let at = rate.tick_of(48);
+    for n in 0..20 {
+        d.marker(json!({"time": at.0, "name": format!("Beat {n}")}));
+    }
+    d.exec("playhead.set", json!({"time": at.0}));
+    d.frames(3);
+    let shown = d.ids("program.marker.").len();
+    let badge = d.find_element("program.markerOverflow").expect("an overflow badge when more than the strip holds");
+    assert!(shown < 20, "the strip cannot show all twenty: {shown}");
+    assert_eq!(badge["label"], json!(format!("+{}", 20 - shown)), "the badge counts the flags it stands for");
 }

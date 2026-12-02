@@ -483,7 +483,6 @@ fn controls_row(
         None => {}
     }
     app.auto.add(&format!("{prefix}.timecode"), tc_rect, &tc);
-    marker_flags(app, ui, which, time, tc_rect);
     ui.painter().text(pos2(row1.max.x, row1.center().y), Align2::RIGHT_CENTER, dur_tc, Tokens::timecode(), t.text_dim);
     // At compact widths, timecodes and view settings need separate rows.
     let settings_y = row1.min.y + if stacked_controls { 26.0 } else { 0.0 };
@@ -511,8 +510,19 @@ fn controls_row(
         row1.max.x - 196.0
     };
     let rr = Rect::from_min_size(pos2(resolution_x, settings_y), vec2(62.0, 24.0));
+    // Flags get their own strip, so the zoom control, the resolution control and any source-drag
+    // controls can never sit on top of them (#4324).
+    let flag_area = if stacked_controls {
+        Rect::from_min_max(pos2(tc_rect.max.x + 6.0, row1.min.y), pos2(row1.max.x - 118.0, row1.max.y))
+    } else {
+        Rect::from_min_max(pos2(zr.max.x + 6.0, row1.min.y), pos2((zr.max.x + 6.0 + MARKER_FLAGS_W).min(rr.min.x - 6.0), row1.max.y))
+    };
+    marker_flags(app, ui, which, time, flag_area);
     if which == Which::Source && rr.min.x > zr.max.x + 12.0 {
-        crate::panels::source_drag::controls(app, ui, Rect::from_min_max(pos2(zr.max.x + 6.0, settings_y), pos2(rr.min.x - 6.0, settings_y + 24.0)));
+        let start = if stacked_controls { zr.max.x + 6.0 } else { flag_area.max.x + 6.0 };
+        if rr.min.x > start + 6.0 {
+            crate::panels::source_drag::controls(app, ui, Rect::from_min_max(pos2(start, settings_y), pos2(rr.min.x - 6.0, settings_y + 24.0)));
+        }
     }
     if separate_source_drag {
         crate::panels::source_drag::controls(app, ui, Rect::from_min_size(pos2(row1.center().x - 52.0, settings_y + 26.0), vec2(104.0, 24.0)));
@@ -595,35 +605,59 @@ fn marker_color(app: &FilmcraftApp, m: &filmcraft_project::Marker) -> Color32 {
     Color32::from_rgb(c[0], c[1], c[2])
 }
 
+/// One flag's width and the gap after it.
+const MARKER_FLAG_W: f32 = 14.0;
+const MARKER_FLAG_GAP: f32 = 4.0;
+/// Room kept for the "+N" badge when more markers coincide than fit.
+const MARKER_OVERFLOW_W: f32 = 26.0;
+/// The strip the flags reserve: eight flags and the badge.
+const MARKER_FLAGS_W: f32 = 8.0 * (MARKER_FLAG_W + MARKER_FLAG_GAP) + MARKER_OVERFLOW_W;
+
 /// A flag beside the monitor's timecode for each marker the playhead is exactly on: its start or
 /// either end of a range marker (#4324). Premiere Pro flashes one as the playhead reaches a marker,
 /// so an editor cutting to music sees the hit without looking down at the Timeline ruler. Coincident
-/// markers all show, each in its own colour; nothing is drawn as soon as the playhead moves off.
-fn marker_flags(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, time: Tick, after: Rect) {
+/// markers show in their own colour while they fit; past that a "+N" badge names the rest on hover.
+/// Nothing is drawn as soon as the playhead moves off.
+fn marker_flags(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, time: Tick, area: Rect) {
+    if area.width() <= 0.0 {
+        return;
+    }
     let markers = match which {
         Which::Program => app.session.active_sequence().map(|q| q.markers.clone()),
         Which::Source => app.session.state.source_item.and_then(|i| filmcraft_engine::clip_ops::source_view(&app.session, i)).map(|v| v.markers),
     };
     let Some(markers) = markers else { return };
     let prefix = if which == Which::Source { "source" } else { "program" };
-    let mut x = after.max.x + 6.0;
     let on = |m: &filmcraft_project::Marker| m.start == time || (m.duration > Tick::ZERO && m.start + m.duration == time);
-    // bounded: a project can hold any number of markers on one frame
-    for m in markers.iter().filter(|m| on(m)).take(8) {
-        let rect = Rect::from_min_size(pos2(x, after.center().y - 8.0), vec2(14.0, 16.0));
-        if rect.max.x > ui.clip_rect().max.x {
-            break;
-        }
+    let coincident: Vec<&filmcraft_project::Marker> = markers.iter().filter(|m| on(m)).collect();
+    let pitch = MARKER_FLAG_W + MARKER_FLAG_GAP;
+    // (bounded by the strip: a project can hold any number of markers on one frame)
+    let fits = ((area.width() + MARKER_FLAG_GAP) / pitch).floor() as usize;
+    let shown = if coincident.len() > fits { fits.saturating_sub(1) } else { coincident.len() };
+    let mut x = area.min.x;
+    for m in coincident.iter().take(shown) {
+        let rect = Rect::from_min_size(pos2(x, area.center().y - 8.0), vec2(MARKER_FLAG_W, 16.0));
         let c = marker_color(app, m);
         // a soft halo, so the flag stands out for the frames the playhead sits on it
         let p = ui.painter();
         p.rect_filled(rect.expand(1.0), 3.0, c.gamma_multiply(0.3));
         crate::widgets::marker_glyph(p, rect, 3.0, crate::widgets::MarkerPart::Whole, c);
-        let id = format!("{prefix}.markerFlag.{}", m.id.0);
+        let id = format!("{prefix}.marker.{}", m.id.0);
         let resp = ui.interact(rect, egui::Id::unique((prefix, "marker-flag", m.id.0)), Sense::hover());
         app.auto.add(&id, rect, &m.name);
         let _ = resp.on_hover_text(m.name.clone());
-        x = rect.max.x + 4.0;
+        x += pitch;
+    }
+    if shown < coincident.len() {
+        let width = MARKER_OVERFLOW_W.min(area.max.x - x);
+        let rect = Rect::from_min_size(pos2(x, area.center().y - 8.0), vec2(width, 16.0));
+        let rest = &coincident[shown..];
+        let label = format!("+{}", rest.len());
+        ui.painter().rect_filled(rect, 3.0, app.tokens.hover);
+        ui.painter().text(rect.center(), Align2::CENTER_CENTER, &label, egui::FontId::proportional(9.0), app.tokens.text);
+        let resp = ui.interact(rect, egui::Id::unique((prefix, "marker-flag-overflow")), Sense::hover());
+        let _ = resp.on_hover_text(rest.iter().map(|m| m.name.as_str()).collect::<Vec<_>>().join(", "));
+        app.auto.add(&format!("{prefix}.markerOverflow"), rect, &label);
     }
 }
 
@@ -1080,7 +1114,8 @@ fn mini_timeline(
                 // Both flags retain the exact marker owner, including coincident ranges.
                 let kind = if is_end { "monitor-marker-end" } else { "monitor-marker" };
                 let response = ui.interact(rect, egui::Id::unique((kind, which as u8, marker.id.0)), Sense::click());
-                let control = if is_end { "markerEnd" } else { "marker" };
+                // The start keeps a distinct id: `program.marker.<id>` names the playhead flag (#4324).
+                let control = if is_end { "markerEnd" } else { "markerStart" };
                 app.auto.add_response(
                     &format!("{}.{control}.{}", if which == Which::Source { "source" } else { "program" }, marker.id.0),
                     &response,
