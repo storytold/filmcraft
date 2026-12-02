@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use craft::behavior::{DisplayOrder, IconId, ItemSource, SelectionChange};
 use craft::menu::MenuBarUi;
 use craft::ui::buttons::{Button, IconButton};
-use craft::ui::contract::{BodyCx, CollectionEvent, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing, clicked};
+use craft::ui::contract::{BodyCx, CollectionEvent, PopupKind, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing, clicked};
 use craft::ui::patterns::dock::{SwitcherActions, SwitcherKind, WorkspaceSwitcher};
 use craft::ui::runtime::commands::CommandRef;
 use craft::ui::shell::{Title, TitleBar, TitleCentre};
@@ -112,7 +112,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
             }
             let rows: Vec<CommandRef> = WORKSPACE_ACTIONS.iter().map(|action| CommandRef::new(format!("window.workspace.{action}"))).collect();
             let switched = WorkspaceSwitcher::new(&app.workspaces)
-                .kind(SwitcherKind::Caps)
+                // The name with the workspaces glyph after it, one face that opens the list.
+                .kind(SwitcherKind::CapsMark)
                 // The header's list shows Reset, Save Changes, Save as New and Edit under the names.
                 .actions(SwitcherActions::Inline)
                 .commands(rows)
@@ -122,7 +123,6 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
             if let Some(name) = switched {
                 app.set_workspace(&name);
             }
-            // PLAN: the Workspaces icon opens the same list as the name once `WorkspaceSwitcher::icon(..)` lands (shell-w3, ruling on shell-w8 #3); `.icon(workspaces)` goes on the switcher then.
             // Appearance Mode: click for the next one (Auto, Light, Dark); the icon shows the current one.
             // The mode the theme selection shows, which a theme picked from any surface sets, not the saved preference.
             let (icon, mode) = match app.theme.shown().mode {
@@ -137,9 +137,14 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
             if clicked(&appearance) {
                 crate::panels::settings::cycle_appearance(app, &ctx);
             }
+            // The button shows the on look while its popover is open.
+            let quick_open = app.ui.export.quick_open;
             let quick = IconButton::new(IconId::new("export"))
                 .label(tl!("Quick Export").to_string())
                 .tooltip(tl!("Quick Export").to_string())
+                .popup(PopupKind::Dialog)
+                .expanded(quick_open)
+                .selected(quick_open)
                 .automation_key("header.quickExport")
                 .show(ui);
             crate::panels::export_mode::quick_export(app, ui, &quick);
