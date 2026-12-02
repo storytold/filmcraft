@@ -2024,3 +2024,54 @@ fn help_edits_and_marks_reset_on_navigation_without_touching_project_history() {
     assert!(driver.harness.query_by_label("Practice dialogue").is_none());
     assert_eq!(marks(&mut driver), example_marks);
 }
+
+/// q829: a Help section pasted into a project script keeps a take's link only to a clip of that project, as
+/// production's `script.pasteSection` does (f2c4a49a): Help's private example clips arrive unlinked, and an example
+/// that is the user's own demo clip keeps its link.
+#[test]
+fn help_section_pasted_into_a_project_script_links_only_the_projects_own_clips() {
+    for own_clips in [false, true] {
+        let mut d = Driver::new();
+        if !own_clips {
+            d.exec("file.newProject", json!({}));
+        }
+        d.arrange_script_panels();
+        let target = d.exec("script.importText", json!({"name":"Target","text":"Real script"}))["item"].as_u64().unwrap();
+        d.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":target}}));
+        d.ok("ui.click", json!({"id":"script.help"}));
+        d.ok("ui.click", json!({"id":"script.help.showScript"}));
+        d.frames(3);
+        let ids = |d: &mut Driver, prefix: &str| -> Vec<String> {
+            d.ok("ui.elements", json!({"prefix":prefix})).as_array().unwrap().iter().filter_map(|e| e["id"].as_str().map(str::to_owned)).collect()
+        };
+        let candle_rows: Vec<String> = ids(&mut d, "script.take.").into_iter().filter(|id| id.contains(".line.")).collect();
+        // ordered top to bottom by each candle row's top edge
+        let mut rows: Vec<(f64, u64)> = candle_rows.iter().map(|id| (d.rect(id)[1], id.rsplit('.').next().unwrap().parse().unwrap())).collect();
+        rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let slates: Vec<u64> =
+            ids(&mut d, "script.slate.").iter().filter_map(|id| id.strip_prefix("script.slate.")?.strip_suffix(".thumbnail")?.parse().ok()).collect();
+        let (Some(top), Some(bottom)) = (rows.first(), rows.last()) else { panic!("Help shows its example takes") };
+        assert!(!slates.is_empty(), "Help shows its example setups");
+        {
+            let ui = &mut d.harness.state_mut().ui.script;
+            ui.selected_lines = Some((top.1, bottom.1));
+            ui.selected_section_slates = slates;
+        }
+        d.ok("ui.menu.invoke", json!({"id":"edit.copy"}));
+        d.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":target}}));
+        let first = d.exec("script.inspect", json!({"item":target}))["document"]["lines"][0]["id"].as_u64().unwrap();
+        d.harness.state_mut().ui.script.selected_lines = Some((first, first));
+        d.ok("ui.menu.invoke", json!({"id":"edit.paste"}));
+        let doc = d.exec("script.inspect", json!({"item":target}))["document"].clone();
+        let sources: Vec<Value> =
+            doc["slates"].as_array().unwrap().iter().flat_map(|slate| slate["takes"].as_array().unwrap()).map(|take| take["source"].clone()).collect();
+        assert!(!sources.is_empty(), "the pasted section brings Help's takes: {doc}");
+        let project = &d.harness.state().session.project;
+        if own_clips {
+            let linked = |source: &Value| source.as_u64().is_some_and(|id| project.item(filmcraft_project::ItemId(id)).is_some());
+            assert!(sources.iter().all(linked), "examples that are the project's own clips keep their links: {sources:?}");
+        } else {
+            assert!(sources.iter().all(Value::is_null), "Help's private example clips arrive unlinked: {sources:?}");
+        }
+    }
+}
