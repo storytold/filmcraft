@@ -7,7 +7,7 @@ use craft::ui::contract::{Bind, MemoKey, MemoProps, Props as _, Show as _, ShowC
 use craft::ui::dialog::{Dialog, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::Row;
-use craft::ui::patterns::presets::{PresetBrowser, PresetEvent, PresetFns, PresetMark, PresetRow, PresetRowMenu, PresetSource, PresetState, PresetView};
+use craft::ui::patterns::presets::{PresetBrowser, PresetEvent, PresetFns, PresetListLook, PresetMark, PresetRow, PresetRowMenu, PresetSource, PresetState, PresetView};
 use craft::ui::sections::{DialogRole, FooterButton};
 use craft::ui::text::TextField;
 use serde_json::Value;
@@ -152,6 +152,7 @@ impl StackDialog for PresetManagerDialog {
             let out = PresetBrowser::new(tl!("Presets"), Bind::bound(&mut self.state), &source)
                 .selection(Bind::given(selection.clone()))
                 .view_lock(PresetView::List)
+                .list_look(PresetListLook::Names)
                 .toolbar(true)
                 .search_key("presetManager.search")
                 .row_menu(PresetRowMenu::Off)
