@@ -27,6 +27,7 @@ use craft::ui::sections::{DialogButtonLook, SectionHeaderLook};
 use craft::ui::style::{InlineHover, ModalBackdrop};
 use craft::ui::tabs::{DialogTabLook, DocumentTabLook};
 use craft::ui::text::{NumberLook, NumberPrecision};
+use craft::ui::value_drag::DialLook;
 use filmcraft_engine::settings::{AppearancePrefs, DEFAULT_HIGHLIGHT};
 use serde::Deserialize as _;
 
@@ -168,6 +169,8 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(DropdownArrow::Triangle);
     env.values.set(CommandHighlight::Hover);
     env.values.set(DialogTitleAlign::Centre);
+    // Production's dials (the mixer's pan knobs): an open ring and a pointer in its ink, brighter under the pointer.
+    env.values.set(DialLook::Ring);
     env.values.set(ModalBackdrop::Clear);
     env.values.set(FormLook::Plain);
     env.values.set(UncaptionedRows::Start);

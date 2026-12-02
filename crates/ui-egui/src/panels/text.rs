@@ -131,7 +131,8 @@ pub fn caption_selected(app: &FilmcraftApp) -> bool {
 pub fn caption_properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     use craft::behavior::EditEvent;
     use craft::timeline::{TimeFormat, ui::TimecodeField};
-    use craft::ui::contract::{Bind, FieldLayout, LabelScheme, Props as _, Show as _, ShowContainer as _, Sizing};
+    use craft::ui::contract::{Bind, FieldLayout, LabelScheme, Pad, Props as _, Show as _, ShowContainer as _, Sizing};
+    use craft::ui::layout_components::Stack;
     use craft::ui::display::Text;
     use craft::ui::form::{Field, FieldGroup};
     use craft::ui::patterns::panels::Inspector;
@@ -147,7 +148,10 @@ pub fn caption_properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect)
     let tc = |x: filmcraft_time::Tick| format_time(x, rate, df, TimeDisplay::Timecode, 48_000);
     let mut actions: Vec<(String, Value)> = Vec::new();
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt("props-caption"));
-    Inspector::new(tl!("Properties")).target(c.id.0).header(format!("C{} · {}", track_idx + 1, track_name)).show(&mut child, |ui, _| {
+    // An inspector leaves its inset to its host: the docked Properties pads it by the panel padding, as the clip and
+    // graphic Properties do and as production kept the caption's header and rows in from the panel's edges.
+    Stack::new().pad(Pad::Regular).sizing(Sizing::Fill).show(&mut child, |ui, _| {
+    Inspector::new(tl!("Properties")).target(c.id.0).header(format!("C{} · {}", track_idx + 1, track_name)).show(ui, |ui, _| {
         Field::new(tl!("Text")).layout(FieldLayout::Above).show(ui, |ui, _| {
             let out =
                 TextField::new(tl!("Text"), Bind::given(c.text.clone())).lines(3).sizing(Sizing::FillWidth).automation_key("properties.caption.text").show(ui);
@@ -183,6 +187,7 @@ pub fn caption_properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect)
                 Text::new(duration.clone()).role(TypeRole::Mono).show(ui);
             });
         });
+    });
     });
     run(app, ui, actions);
 }
