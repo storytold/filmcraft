@@ -555,6 +555,14 @@ fn the_status_bar_and_the_queue_show_the_time_left() {
     use egui_kittest::kittest::{By, Queryable as _};
     let shown = d.harness.query_all(By::new().predicate(|a| a.label().is_some_and(|text| text.contains(clock.as_str())))).count();
     assert!(shown > 0, "the status bar shows the time left {clock:?}");
+    // The queue's narrow column keeps the item's time left: it is the status, "Encoding 25% · 15 s left".
+    let seconds = (eta.ceil() as u64).to_string();
+    let says = |text: &str| text.contains("Encoding 25") && text.contains(" left") && text.contains(seconds.as_str());
+    let status = d
+        .harness
+        .query_all(By::new().predicate(|a| [a.label(), a.value(), a.description()].into_iter().flatten().any(|text| says(&text))))
+        .count();
+    assert!(status > 0, "the queue item's status keeps its time left ({seconds} s)");
 }
 
 /// #2749: with In/Out marks on the sequence, Export starts on Source In/Out (as Premiere does);
