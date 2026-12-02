@@ -279,7 +279,10 @@ fn main() -> eframe::Result {
     // Windows: test the mode in a child process first when anything changed since the last start
     // that worked, so a driver that hangs moves on to the next mode, or ends in a message saying
     // what each mode did, instead of a FilmCraft that runs with no window (#1061, #2634).
-    if let Err(failed) = probe::choose(&mut graphics, launch.graphics.is_some(), log_file.as_deref()) {
+    // A Nightly's test child runs under the same private profile: its arguments follow the mode, and
+    // `prepare_launch` reads them there.
+    let child_args = launch_profile::current().root().map(|root| launch_profile::launch_arguments(root, &[])).unwrap_or_default();
+    if let Err(failed) = probe::choose(&mut graphics, launch.graphics.is_some(), log_file.as_deref(), &child_args) {
         let last = failed.last().map(|(_, error)| error.as_str()).unwrap_or_default();
         let msg = graphics::failure_message(last, &failed, log_file.as_deref());
         log::error!("{msg}");
@@ -664,9 +667,7 @@ mod tests {
         let direct_file = os(&["--", "--version"]);
         let launch = crate::launch_profile::parse_startup(crate::build_flavor::BuildFlavor::NightlyV1, direct_file.clone()).unwrap();
         assert!(!launch.is_version_query());
-        assert!(
-            matches!(crate::args::parse(super::runnable_argv(false, direct_file, &launch)), Ok(crate::args::Cli::Run(l)) if l.files == ["--version"])
-        );
+        assert!(matches!(crate::args::parse(super::runnable_argv(false, direct_file, &launch)), Ok(crate::args::Cli::Run(l)) if l.files == ["--version"]));
         // The graphics test child keeps its re-entry head (`--test-graphics-start <mode>` first);
         // the raw Launcher line stays what `args::parse` refuses.
         let child = os(&["--test-graphics-start", "default", "--launch-profile", "nightly-v1", "--profile-root", root, "--"]);
