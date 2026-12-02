@@ -218,9 +218,19 @@ fn validate_loaded(mut loaded: Loaded) -> Result<Loaded, FormatError> {
 mod tests {
     use super::*;
 
+    /// The schema this build writes is the last row of the schema history in docs/project-files.md, whose rows run
+    /// 1, 2, … without a gap: a schema bump (here or in craft-fcproj-format) fails until the table records it, with
+    /// one migration step for each row after the first. The format example shows the same version.
     #[test]
     fn schema_version_matches_table() {
-        assert_eq!(SCHEMA_VERSION, 19);
+        let doc = include_str!("../../../docs/project-files.md");
+        let history = doc.split("### Schema history").nth(1).expect("the schema history section");
+        let table = history.split("\n### ").next().unwrap_or(history);
+        let versions: Vec<u32> = table.lines().filter_map(|line| line.strip_prefix("| ")?.split(" |").next()?.trim().parse().ok()).collect();
+        let expected: Vec<u32> = (1..=SCHEMA_VERSION).collect();
+        assert_eq!(versions, expected, "the schema history lists every version up to the one this build writes");
+        assert_eq!(MIGRATIONS.len() + 1, versions.len(), "one migration step per row after the first");
+        assert!(doc.contains(&format!("\"schema_version\": {SCHEMA_VERSION},")), "the format example shows the written schema");
     }
 
     #[test]
