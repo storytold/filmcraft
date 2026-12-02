@@ -5,7 +5,7 @@ use craft::timeline::{
     ui::{DragEvent, MarkerEdit, MarkerStrip, RangeGrab, RulerLook, TimelineRuler, TimelineView, WaveData, WaveformStrip, show_ruler_with_markers},
 };
 use craft::ui::contract::overlay::Anchor;
-use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, Trigger};
+use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft::ui::layout_components::Stack;
 use craft::ui::menu::Menu;
 use filmcraft_engine::{
@@ -147,8 +147,7 @@ pub(crate) fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx
             if let Some(marker) = markers.iter().find(|m| m.id.0 == id) {
                 let nodes = super::marker_menu::owned_nodes(app, marker, owner, "monitor.markerMenu");
                 open = true;
-                let shown = Menu::new(tl!("Marker menu"))
-                    .opened_by(&output.response, Trigger::Manual)
+                let shown = Menu::context(tl!("Marker menu"), &output.response)
                     .anchor(anchor)
                     .open(Bind::bound(&mut open))
                     .show(ui, |ui, _| craft::menu::context::rows(ui, &nodes));
