@@ -603,6 +603,11 @@ fn marker_panel_search_selection_filters_and_palette_manager() {
     d.snapshot("project-palette-manager", "palette.");
     d.click("palette.edit.#12ABCD");
     d.set_text("palette.name", "Approved");
+    // Digits that are no colour hold Save: the editor stays open and nothing is renamed until they parse.
+    d.set_text("paletteColor.hex", "12345");
+    d.click("palette.save");
+    assert!(!d.ids("palette.name").is_empty(), "Save waits while the hex digits are no colour");
+    assert!(d.app().session.project.custom_color_names.values().all(|name| name != "Approved"));
     d.set_text("paletteColor.hex", "123456");
     d.click("palette.save");
     assert_eq!(d.app().session.project.custom_color_names[&filmcraft_project::HexColor::parse("123456").unwrap()], "Approved");
