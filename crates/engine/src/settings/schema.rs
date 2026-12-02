@@ -593,6 +593,8 @@ pub(super) static CATEGORIES: &[Category] = &[
             b("trim.dynamicRippleUpdates", "Update timeline dynamically during ripple edits.", false),
         ],
     },
+    // The agent settings (`integrations.*`): drawn whole by the shared Agents page, set only there.
+    Category { id: "integrations", title: "AI Integrations", rows: &[Row::Custom("agents")] },
 ];
 
 /// Every field of every category (groups flattened), in dialog order.

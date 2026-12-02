@@ -796,6 +796,7 @@ fn custom(app: &mut FilmcraftApp, ui: &mut Ui, d: &mut SettingsDraft, name: &str
                 ),
             );
         }
+        "agents" => agents_page(app, ui, d),
         "appearanceModes" => appearance_modes(app, ui, d),
         "labelPresets" => label_presets(app, ui, d),
         "autoSaveStatus" => {
@@ -818,6 +819,59 @@ fn custom(app: &mut FilmcraftApp, ui: &mut Ui, d: &mut SettingsDraft, name: &str
         }
         _ => {}
     }
+}
+
+/// Settings ▸ AI Integrations: the shared Agents page (`craft_automation::ui::agents`) over the
+/// `integrations` section of the dialog's values. OK saves them with [`apply_agent_settings`].
+#[cfg(not(target_arch = "wasm32"))]
+fn agents_page(app: &mut FilmcraftApp, ui: &mut Ui, d: &mut SettingsDraft) {
+    let t = app.tokens;
+    if !app.agents.mcp_flag() {
+        // FilmCraft had no agent consent of its own before the launcher's switch, so without the flag
+        // there is nothing to set here.
+        note(
+            ui,
+            &t,
+            tl!(
+                "AI apps reach the open FilmCraft window once ArtCraft Launcher › Settings › AI agents is available on this computer. Until then they work with FilmCraft without a window."
+            ),
+        );
+        return;
+    }
+    let mut draft = craft_ui::patterns::preferences::SettingsDraft::default();
+    if let Err(e) = draft.replace(&json!({ AGENTS: d.values[AGENTS].clone() })) {
+        note(ui, &t, &e);
+        return;
+    }
+    let status = app.agents.status();
+    let out = craft_automation::ui::agents::AgentsPage::new(AGENTS, &mut draft, &status).mcp_flag(true).show(ui);
+    if out.changed
+        && let Some(values) = draft.to::<Value>()
+    {
+        d.values[AGENTS] = values[AGENTS].clone();
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn agents_page(app: &mut FilmcraftApp, ui: &mut Ui, _: &mut SettingsDraft) {
+    let t = app.tokens;
+    note(ui, &t, tl!("AI apps work with the desktop app; the web version has no connection for them."));
+}
+
+/// The settings section of the agent settings (Settings ▸ AI Integrations).
+const AGENTS: &str = "integrations";
+
+/// OK: the agent settings go through [`filmcraft_engine::Session::set_agent_settings`], since no
+/// command may change them (an agent could widen its own folders); the rest of `changes` stays for
+/// `prefs.set`.
+fn apply_agent_settings(app: &mut FilmcraftApp, values: &Value, changes: &mut Map<String, Value>) -> Result<(), String> {
+    let before = changes.len();
+    changes.retain(|key, _| key != AGENTS && !key.starts_with("integrations."));
+    if changes.len() == before {
+        return Ok(());
+    }
+    let agents = serde_json::from_value(values[AGENTS].clone()).map_err(|e| e.to_string())?;
+    app.session.set_agent_settings(agents).map_err(|e| format!("saving preferences: {e}"))
 }
 
 fn rows(app: &mut FilmcraftApp, ui: &mut Ui, d: &mut SettingsDraft, list: &[Row]) {
@@ -950,7 +1004,10 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) -> bool {
     if apply {
         let mut changes = Map::new();
         diff("", &app.session.prefs.to_value(), &d.values, &mut changes);
-        match if changes.is_empty() { Ok(Value::Null) } else { app.session.execute("prefs.set", json!({ "values": changes })) } {
+        let agents = apply_agent_settings(app, &d.values, &mut changes);
+        match agents.map_err(|e| e.to_string()).and_then(|()| {
+            if changes.is_empty() { Ok(Value::Null) } else { app.session.execute("prefs.set", json!({ "values": changes })).map_err(|e| e.to_string()) }
+        }) {
             Ok(_) => {
                 close = true;
                 app.apply_prefs(ctx);
@@ -972,6 +1029,25 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) -> bool {
 mod tests {
     use super::*;
     use crate::theme::ThemeKind;
+
+    /// OK saves Settings ▸ AI Integrations although `prefs.set` refuses the agent settings (an agent
+    /// must not change its own folders); the other changes are left for `prefs.set`.
+    #[test]
+    fn ok_saves_the_agent_settings_past_prefs_set() {
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default());
+        open(&mut app, "integrations").unwrap();
+        let mut d = app.ui.settings.take().unwrap();
+        put(&mut d.values, "integrations.readRoot", json!("/agents/in"));
+        put(&mut d.values, "integrations.whenAppClosed", json!("headless"));
+        put(&mut d.values, "autoSave.maxVersions", json!(7));
+        let mut changes = Map::new();
+        diff("", &app.session.prefs.to_value(), &d.values, &mut changes);
+        assert!(app.session.execute("prefs.set", json!({ "values": changes.clone() })).is_err(), "the command refuses them");
+        apply_agent_settings(&mut app, &d.values, &mut changes).unwrap();
+        assert_eq!(app.session.prefs.integrations.read_root, "/agents/in");
+        assert_eq!(app.session.prefs.integrations.when_app_closed.name(), "headless");
+        assert_eq!(changes.keys().collect::<Vec<_>>(), ["autoSave.maxVersions"]);
+    }
 
     #[test]
     fn favorite_theme_star_and_shortcut_select_explicit_family() {

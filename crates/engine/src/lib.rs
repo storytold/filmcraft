@@ -813,6 +813,14 @@ impl Session {
     }
 
     /// Replace preferences (persisting them and updating the worker).
+    /// Settings ▸ AI Integrations' values, saved with the other preferences. Not a command: the agent
+    /// settings name the folders agents may use, so only the person changes them, in the dialog.
+    pub fn set_agent_settings(&mut self, agents: craft_control::agents::AgentSettings) -> std::io::Result<()> {
+        let mut next = self.prefs.clone();
+        next.integrations = agents;
+        self.set_prefs(next)
+    }
+
     pub fn set_prefs(&mut self, p: autosave::Preferences) -> std::io::Result<()> {
         let cache_changed = self.prefs.media_cache != p.media_cache;
         self.prefs = p;

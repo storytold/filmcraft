@@ -38,6 +38,8 @@ macro_rules! tlf {
     };
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod agents;
 pub mod automation;
 pub mod brand;
 pub mod calc;
@@ -274,6 +276,9 @@ pub struct FilmcraftApp {
     /// How the `--control` listener came up (set by the host): `ui.inspect` reports it under
     /// `control`, so a port that failed to bind is visible to agents, not just stderr (#3313).
     pub control_status: Option<ControlStatus>,
+    /// Agents in the open window through the ArtCraft Launcher's switch (set by the host).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub agents: agents::Agents,
     /// The workspace the dock area shows: `ui.dock` stays the saved source of truth, and this
     /// follows it (`dock_ui::sync_live`). One `Arc` across frames, so an idle pass reads no spec.
     pub(crate) dock_live: Arc<dock::Workspace>,
