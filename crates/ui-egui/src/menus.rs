@@ -354,6 +354,16 @@ pub(crate) fn catalog(app: &FilmcraftApp) -> Result<craft::ui::runtime::commands
             def.icon = Some(icon.into());
         }
     }
+    // A command shows its label in the interface language wherever the catalog supplies it (a panel's command button,
+    // the palette, the shortcuts list), as the menus do; the English label stays an alias, so a search in English
+    // still finds it. The source history's item names are the user's own and stay as they are.
+    for def in &mut defs {
+        let shown = crate::i18n::I18N.t(crate::i18n::lang(), &def.label).to_string();
+        if shown != def.label {
+            let english = std::mem::replace(&mut def.label, shown);
+            def.aliases.push(english);
+        }
+    }
     for id in &app.session.state.source_history {
         if let Some(item) = app.session.project.item(*id) {
             defs.push(CommandDef::new(CommandRef::with_params("source.open", json!({"item": id.0, "ifDifferent": true})), item.name.clone(), Scope::app()));
