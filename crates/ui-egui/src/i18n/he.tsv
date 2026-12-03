@@ -3492,3 +3492,25 @@
 	Time is outside the supported range	הזמן מחוץ לטווח הנתמך
 	URL	URL
 	“{file}” already exists in “{folder}”. Do you want to replace it?	"{file}" כבר קיים בתיקייה "{folder}". להחליף אותו?
+	Brightness	בהירות
+	Contrast	ניגודיות
+	Saturation	רוויה
+	Exposure	חשיפה
+	Shadows	צללים
+	Blacks	שחורים
+	Whites	לבנים
+	Gamma	גמא
+	Gamma Correction	תיקון גמא
+	Gamut Warning	אזהרת טווח צבעים
+	Histogram	היסטוגרמה
+	Hue	גוון
+	Intensity	עוצמה
+	Levels	רמות
+	Desaturate	הפחתת רוויה
+	Faded Film	סרט דהוי
+	Channel Mixer	מערבל ערוצים
+	Reduce Noise	הפחתת רעש
+	Sharpen	חידוד
+	Unsharp Mask	מסכת חידוד
+	Balance	איזון
+	Opacity	אטימות
