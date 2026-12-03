@@ -5,14 +5,13 @@ use filmcraft_project::{AudioChannels, BinId, ItemKind, ProjectItem, TrackKind, 
 use super::{
     Arc, EngineError, ExportSettings, Format, ItemId, Path, PathBuf, PendingExport, Project, QueueItem, Result, Session, Tick, TimeRange, Value, bad,
     default_export_dir, enqueue, expand_home, file_name, file_safe, json, queue_list_json, range_param, sequence_files, settings_from_params, sidecar_path,
-    u64_p,
 };
 use crate::commands::{audio_placement_specs, default_seq_settings_for};
 
 const COMMAND: &str = "export.queue.addBin";
 
 pub(super) fn queue_add_bin(s: &mut Session, params: &Value) -> Result<Value> {
-    let bin_id = u64_p(params, "bin").map(BinId).ok_or_else(|| bad(COMMAND, "need a Project bin id"))?;
+    let bin_id = params.get("bin").and_then(Value::as_u64).map(BinId).ok_or_else(|| bad(COMMAND, "need a Project bin id"))?;
     let bin = s.project.root.find_bin(bin_id).ok_or_else(|| bad(COMMAND, format!("no Project bin {}", bin_id.0)))?;
     let mut ids = Vec::new();
     bin.all_items(&mut ids);

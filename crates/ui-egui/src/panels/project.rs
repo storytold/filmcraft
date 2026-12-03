@@ -918,7 +918,8 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, op: &str, params: &Val
         "markIn" | "markOut" => hover_mark(app, ctx, op == "markIn"),
         "rename" => start_rename(app, params),
         "queueBin" => {
-            let Some(bin) = params.get("bin").and_then(Value::as_u64).or(app.ui.project_panel.selected_bin) else {
+            let target = params.get("bin").filter(|value| !value.is_null()).map(Value::as_u64).unwrap_or(app.ui.project_panel.selected_bin);
+            let Some(bin) = target else {
                 return Some(Err(tl!("Select a bin in the Project panel").into()));
             };
             let ex = &app.ui.export;

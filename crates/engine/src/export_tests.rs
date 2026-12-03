@@ -947,10 +947,12 @@ fn bin_add_rejects_bad_ids_and_bins_without_renderable_items() {
         (json!({}), "need a Project bin id"),
         (json!({"bin": [bin]}), "need a Project bin id"),
         (json!({"bin": -1}), "need a Project bin id"),
+        (json!({"bin": bin as f64 + 0.25}), "need a Project bin id"),
         (json!({"bin": u64::MAX}), "no Project bin"),
         (json!({"bin": bin}), "is empty"),
     ] {
-        assert!(s.execute("export.queue.addBin", params).unwrap_err().to_string().contains(error));
+        let actual = s.execute("export.queue.addBin", params.clone()).unwrap_err().to_string();
+        assert!(actual.contains(error), "{params}: {actual}");
     }
     s.execute("script.create", json!({"bin": bin, "name": "Notes"})).unwrap();
     let error = s.execute("export.queue.addBin", json!({"bin": bin, "path": dir.0})).unwrap_err();
