@@ -810,6 +810,45 @@ fn aliased_bin_destinations_reserve_distinct_names_before_the_directory_exists()
 }
 
 #[test]
+fn ordinary_queue_add_refuses_a_bin_jobs_reserved_movie_stills_or_sidecars() {
+    let dir = Scratch(crate::media_test_util::tmp_dir("bin-queue-reservations"));
+    let destination = dir.0.join("renders");
+    let alias = dir.0.join("new/../renders");
+    let mut s = Session::default();
+    let clip = s.execute("file.newBarsAndTone", json!({"name": "Shot", "width": 64, "height": 36, "seconds": 0.25})).unwrap()["item"].clone();
+    let sequence = s.execute("file.newSequenceFromClip", json!({"items": [clip]})).unwrap()["sequence"].clone();
+    s.execute("captions.add", json!({"seconds": 0, "durationSeconds": 0.125, "text": "Shot caption"})).unwrap();
+    let bin = s.execute("file.newBinFromSelection", json!({"items": [sequence], "name": "Shots"})).unwrap()["bin"].clone();
+    let add_bin = |s: &mut Session, format: &str| {
+        s.execute("export.queue.addBin", json!({"bin": bin, "path": destination, "format": format, "captionSidecar": "srt"})).unwrap()["items"][0]["path"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let conflict = |s: &mut Session, params: Value| {
+        let error = s.execute("export.queue.add", params).unwrap_err();
+        assert!(error.to_string().contains("overlaps output reserved by bin export"), "{error}");
+        assert_eq!(queue(s).len(), 1);
+    };
+
+    let movie = add_bin(&mut s, "prores");
+    let movie = alias.join(Path::new(&movie).file_name().unwrap());
+    conflict(&mut s, json!({"path": movie, "format": "prores"}));
+    let audio = movie.with_extension("wav");
+    conflict(&mut s, json!({"path": audio, "format": "wav", "captionSidecar": "srt"}));
+    s.execute("export.queue.add", json!({"path": audio, "format": "wav"})).unwrap();
+    s.execute("export.queue.clear", json!({"all": true})).unwrap();
+
+    let stills = add_bin(&mut s, "png");
+    conflict(&mut s, json!({"path": stills, "format": "png"}));
+    s.execute("export.queue.clear", json!({"all": true})).unwrap();
+
+    let atom = add_bin(&mut s, "mxf-opatom");
+    let companion = &filmcraft_export::opatom_audio_paths(&atom, 2)[0];
+    conflict(&mut s, json!({"path": companion, "format": "mxf-op1a"}));
+}
+
+#[test]
 fn bin_exports_keep_files_created_after_enqueue_and_retry_to_a_free_name() {
     let dir = Scratch(crate::media_test_util::tmp_dir("bin-no-clobber"));
     let mut s = Session::default();

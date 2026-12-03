@@ -4,7 +4,8 @@ use filmcraft_project::{AudioChannels, BinId, ItemKind, ProjectItem, TrackKind, 
 
 use super::{
     Arc, EngineError, ExportSettings, Format, ItemId, Path, PathBuf, PendingExport, Project, QueueItem, Result, Session, Tick, TimeRange, Value, bad,
-    default_export_dir, enqueue, expand_home, file_safe, json, queue_list_json, range_param, settings_from_params, u64_p,
+    default_export_dir, enqueue, expand_home, file_name, file_safe, json, queue_list_json, range_param, sequence_files, settings_from_params, sidecar_path,
+    u64_p,
 };
 use crate::commands::{audio_placement_specs, default_seq_settings_for};
 
@@ -173,6 +174,96 @@ pub(super) fn retry_path(s: &Session, item: &QueueItem) -> Result<String> {
     }
 }
 
+/// An explicitly named queue export may overwrite its output as usual. Reject it if a bin job
+/// already owns the same output in this queue, including files derived from the given base name.
+pub(super) fn check_output_reservations(s: &Session, project: &Project, items: &[PendingExport]) -> Result<()> {
+    let reserved: Vec<_> = s
+        .export_queue
+        .items
+        .iter()
+        .filter(|item| item.settings.exclusive_output)
+        .map(|item| (item.id, OutputFiles::new(&item.project, item.sequence, &item.settings)))
+        .collect();
+    if reserved.is_empty() {
+        return Ok(());
+    }
+    for item in items {
+        let output = OutputFiles::new(project, item.sequence, &item.settings);
+        if let Some((id, _)) = reserved.iter().find(|(_, other)| output.overlaps(other)) {
+            return Err(bad(
+                "export.queue.add",
+                format!("{} overlaps output reserved by bin export {id}; choose another name or directory", item.settings.path),
+            ));
+        }
+    }
+    Ok(())
+}
+
+struct OutputFiles {
+    directory: PathBuf,
+    names: Vec<String>,
+    stills: Option<NumberedStills>,
+}
+
+impl OutputFiles {
+    fn new(project: &Project, sequence: ItemId, settings: &ExportSettings) -> Self {
+        let path = Path::new(&settings.path);
+        let directory = normalized_dir(path.parent().unwrap_or_else(|| Path::new(".")));
+        let mut names: Vec<_> = opatom_audio_paths(&settings.path, settings).iter().map(|path| file_name(path).to_lowercase()).collect();
+        let stills = if settings.is_image_sequence() {
+            sequence_files(project, sequence, settings).and_then(|(first, last)| {
+                Some(NumberedStills {
+                    stem: path.file_stem()?.to_string_lossy().to_lowercase(),
+                    extension: format!(".{}", path.extension()?.to_string_lossy().to_lowercase()),
+                    first: file_name(&first).to_lowercase(),
+                    last: file_name(&last).to_lowercase(),
+                })
+            })
+        } else {
+            names.push(file_name(&settings.path).to_lowercase());
+            None
+        };
+        if let Some(kind) = settings.caption_sidecar.as_deref()
+            && let Some(format) = filmcraft_captions::Format::from_name(kind)
+            && project.sequence(sequence).is_some_and(|sequence| !sequence.caption_tracks.is_empty())
+        {
+            names.push(file_name(&sidecar_path(&settings.path, kind, format)).to_lowercase());
+        }
+        Self { directory, names, stills }
+    }
+
+    fn contains(&self, name: &str) -> bool {
+        self.names.iter().any(|output| output == name) || self.stills.as_ref().is_some_and(|stills| stills.contains(name))
+    }
+
+    fn overlaps(&self, other: &Self) -> bool {
+        same_directory(&self.directory, &other.directory)
+            && (self.names.iter().any(|name| other.contains(name))
+                || other.names.iter().any(|name| self.contains(name))
+                || self.stills.as_ref().zip(other.stills.as_ref()).is_some_and(|(a, b)| a.contains(&b.first) || b.contains(&a.first)))
+    }
+}
+
+/// Numbered stills form a contiguous range with a fixed-width number inside each filename.
+/// Compare those ranges without materializing a filename for every frame.
+struct NumberedStills {
+    stem: String,
+    extension: String,
+    first: String,
+    last: String,
+}
+
+impl NumberedStills {
+    fn contains(&self, name: &str) -> bool {
+        name.len() == self.first.len()
+            && (self.first.as_str()..=self.last.as_str()).contains(&name)
+            && name
+                .strip_prefix(&self.stem)
+                .and_then(|rest| rest.strip_suffix(&self.extension))
+                .is_some_and(|number| !number.is_empty() && number.bytes().all(|digit| digit.is_ascii_digit()))
+    }
+}
+
 /// Use different stems for every item in the output directory so jobs can share neither media
 /// files nor caption sidecars. Keep the final underscore before numbered image frames.
 struct OutputNames<'a> {
@@ -232,11 +323,17 @@ impl<'a> OutputNames<'a> {
 
 fn output_stems(path: &str, settings: &ExportSettings) -> Vec<String> {
     let mut paths = vec![path.to_string()];
+    paths.extend(opatom_audio_paths(path, settings));
+    paths.iter().filter_map(|path| Path::new(path).file_stem().map(|stem| stem.to_string_lossy().to_lowercase())).collect()
+}
+
+fn opatom_audio_paths(path: &str, settings: &ExportSettings) -> Vec<String> {
     if settings.format == Format::MxfOpAtom && settings.has_audio() {
         let channels = settings.resolve(1, 1, Default::default(), 48_000).channels as usize;
-        paths.extend(filmcraft_export::opatom_audio_paths(path, channels));
+        filmcraft_export::opatom_audio_paths(path, channels)
+    } else {
+        Vec::new()
     }
-    paths.iter().filter_map(|path| Path::new(path).file_stem().map(|stem| stem.to_string_lossy().to_lowercase())).collect()
 }
 
 /// Resolve existing symlinks before normalizing the tail, even when the output folder has

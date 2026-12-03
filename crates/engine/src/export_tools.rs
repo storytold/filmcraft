@@ -504,11 +504,15 @@ fn write_sidecar(s: &Session, project: &Project, seq: ItemId, settings: &ExportS
             Some(filmcraft_captions::FrameRate { num: q.settings.frame_rate.num, den: q.settings.frame_rate.den }),
         ),
     );
-    let ext = if format == filmcraft_captions::Format::WebVtt { "vtt" } else { kind };
-    let path = format!("{}.{ext}", settings.path.rsplit_once('.').map_or(settings.path.as_str(), |x| x.0));
+    let path = sidecar_path(&settings.path, kind, format);
     let written = if settings.exclusive_output { s.services.write_file_new(&path, &bytes) } else { s.services.write_file(&path, &bytes) };
     written.map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     Ok(Some(path))
+}
+
+fn sidecar_path(path: &str, kind: &str, format: filmcraft_captions::Format) -> String {
+    let ext = if format == filmcraft_captions::Format::WebVtt { "vtt" } else { kind };
+    format!("{}.{ext}", path.rsplit_once('.').map_or(path, |x| x.0))
 }
 
 /// Run an export of `seq` in `project` as a background job (or now, with `wait`); returns the job id.
@@ -861,6 +865,7 @@ fn queue_add(s: &mut Session, p: &Value) -> Result<Value> {
             items.push(PendingExport { sequence: seq, settings: st, source_item: None });
         }
     }
+    bin::check_output_reservations(s, &project, &items)?;
     let ids = enqueue(s, p, project, preset.as_ref(), items);
     Ok(json!({"added": ids, "items": queue_list_json(s), "warnings": warnings}))
 }
