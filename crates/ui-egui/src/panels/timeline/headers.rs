@@ -59,6 +59,31 @@ pub(super) fn draw_headers(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequ
         let p = ui.painter().with_clip_rect(visible);
         p.rect_filled(hrect, 0.0, t.tl_header_bg);
         let label = format!("{}{}", if r.kind == TrackKind::Video { "V" } else { "A" }, r.index + 1);
+        let resize_band = 4.0_f32.min(hrect.height());
+        let resize_top = Rect::from_min_max(hrect.min, pos2(hrect.max.x, hrect.min.y + resize_band)).intersect(visible);
+        let resize_bottom = Rect::from_min_max(pos2(hrect.min.x, hrect.max.y - resize_band), hrect.max).intersect(visible);
+        for (edge, band) in [("resizeTop", resize_top), ("resize", resize_bottom)] {
+            let id = ui.make_persistent_id(("timeline-track-header-resize", r.track.0, edge));
+            let response = ui.interact(band, id, Sense::drag());
+            app.auto.add_response(&format!("timeline.track.{label}.{edge}"), &response, "Resize Track Height");
+            if response.drag_started() {
+                let height = if r.kind == TrackKind::Video { app.ui.timeline.video_track_h } else { app.ui.timeline.audio_track_h };
+                let start_y = ui.input(|input| input.pointer.press_origin().map(|point| point.y));
+                ui.data_mut(|data| data.insert_temp(id.with("start"), start_y.zip(Some(height))));
+            }
+            if response.dragged() {
+                let start = ui.data(|data| data.get_temp::<Option<(f32, f32)>>(id.with("start"))).flatten();
+                let current_y = ui.input(|input| input.pointer.interact_pos().map(|point| point.y));
+                if let (Some((start_y, start_height)), Some(current_y)) = (start, current_y) {
+                    let direction = if r.kind == TrackKind::Video { -1.0 } else { 1.0 };
+                    let height = (start_height + direction * (current_y - start_y)).clamp(16.0, 10_000.0);
+                    if r.kind == TrackKind::Video { app.ui.timeline.video_track_h = height } else { app.ui.timeline.audio_track_h = height }
+                }
+            }
+            if response.drag_stopped() {
+                ui.data_mut(|data| data.remove_temp::<Option<(f32, f32)>>(id.with("start")));
+            }
+        }
         // right-click anywhere on the header: add or delete tracks, here or through the dialogs of
         // Sequence ▸ Add Tracks… / Delete Tracks… (#1117). Added before the colour strip and the
         // buttons so they win where they overlap; a right-click on one still opens the menu, since it

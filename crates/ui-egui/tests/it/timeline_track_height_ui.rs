@@ -81,6 +81,107 @@ fn the_bottom_edge_of_the_last_audio_track_resizes_the_audio_tracks_from_either_
     assert!(d.heights().1 < a1 - 5.0);
 }
 
+#[test]
+fn track_slider_edge_drag_keeps_the_pointer_through_large_out_and_back_motion() {
+    for (slider, edge) in [("video", "topCircle"), ("video", "bottomCircle"), ("audio", "topCircle"), ("audio", "bottomCircle")] {
+        let mut d = Driver::demo();
+        let id = format!("timeline.trackSlider.{slider}.{edge}");
+        let circle = rect_of(&mut d, &id);
+        let start = circle.center();
+        // Sample the centre, each cardinal boundary and the corners of the 14 px circle's
+        // exposed hit box. The corners matter because the widget uses an axis-aligned edge test.
+        let edge_samples = [-7.0_f32, -3.5, 0.0, 3.5, 7.0]
+            .into_iter()
+            .flat_map(|x| [-7.0_f32, -3.5, 0.0, 3.5, 7.0].map(move |y| start + egui::vec2(x, y)))
+            .collect::<Vec<_>>();
+        for (frame, point) in edge_samples.iter().copied().enumerate() {
+            d.pointer_event(egui::Event::PointerMoved(point));
+            assert_track_slider_pointer(&d, &id, format_args!("hover sample {frame} at {point:?}"));
+        }
+
+        // Clicking every sampled point catches cursor changes that only occur after hit-testing
+        // the circle's perimeter. Release between samples so each click is an independent input.
+        for (frame, point) in edge_samples.iter().copied().enumerate() {
+            d.pointer_event(egui::Event::PointerButton { pos: point, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+            assert_track_slider_pointer(&d, &id, format_args!("click down at sample {frame} ({point:?})"));
+            d.pointer_event(egui::Event::PointerButton { pos: point, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+            assert_track_slider_pointer(&d, &id, format_args!("click up at sample {frame} ({point:?})"));
+        }
+
+        d.pointer_event(egui::Event::PointerMoved(start));
+        d.pointer_event(egui::Event::PointerButton { pos: start, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+        assert_track_slider_pointer(&d, &id, "drag pressed at circle centre");
+
+        // Walk every pixel near the edge, then travel far outside and back through the circle.
+        // Checking after each event catches a cursor regression at any intermediate frame.
+        let offsets = [
+            -7.0_f32, -6.0, -5.0, -4.0, -3.0, -2.0, -1.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 12.0, 24.0, 48.0, 96.0, 180.0, 96.0, 48.0, 24.0, 12.0, 7.0,
+            6.0, 5.0, 4.0, 3.0, 2.0, 1.0, 0.0, -1.0, -2.0, -3.0, -4.0, -5.0, -6.0, -7.0, -12.0, -24.0, -48.0, -96.0, -180.0, -96.0, -48.0, -24.0, -12.0, -7.0,
+            -6.0, -5.0, -4.0, -3.0, -2.0, -1.0, 0.0,
+        ];
+        let mut drag_started = false;
+        for (frame, offset) in offsets.into_iter().enumerate() {
+            let point = start + egui::vec2(0.0, offset);
+            d.pointer_event(egui::Event::PointerMoved(point));
+            assert_track_slider_pointer(&d, &id, format_args!("drag frame {frame}, offset {offset}, pointer {point:?}"));
+            drag_started |= offset.abs() >= 8.0;
+            if drag_started {
+                assert!(d.app().tl.track_slider_dragging, "{id} remains actively dragged at frame {frame}, offset {offset}");
+            }
+        }
+        let end = start + egui::vec2(0.0, offsets.last().copied().unwrap_or_default());
+        d.pointer_event(egui::Event::PointerButton { pos: end, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    }
+}
+
+fn assert_track_slider_pointer(d: &Driver, id: &str, frame: impl std::fmt::Display) {
+    assert_eq!(d.harness.output().platform_output.cursor_icon, egui::CursorIcon::PointingHand, "{id} must keep the hand pointer at frame {frame}",);
+    assert_eq!(
+        craft_ui::runtime::cursor::current(&d.harness.ctx),
+        Some(craft_behavior::Cursor::System(craft_behavior::CursorIcon::PointingHand)),
+        "the runtime must keep the hand pointer at frame {frame} for {id}",
+    );
+}
+
+#[test]
+fn alternate_speed_middle_drag_hides_the_cursor_on_both_track_sliders() {
+    for slider in ["video", "audio"] {
+        let mut d = Driver::demo();
+        d.add_many_tracks(8);
+        {
+            let app = d.harness.state_mut();
+            app.session.state.timeline_ui.track_control_alternate_drag_speed = "Shift + Drag".into();
+            app.ui.timeline.video_track_h = 100.0;
+            app.ui.timeline.audio_track_h = 100.0;
+        }
+        d.frames(4);
+
+        let start = rect_of(&mut d, &format!("timeline.trackSlider.{slider}")).center();
+        let shift = egui::Modifiers::SHIFT;
+        d.pointer_event(egui::Event::PointerMoved(start));
+        d.pointer_event(egui::Event::ModifiersChanged(shift));
+        d.pointer_event(egui::Event::PointerButton { pos: start, button: egui::PointerButton::Primary, pressed: true, modifiers: shift });
+        let pin = start + egui::vec2(0.0, 8.0);
+        d.pointer_event(egui::Event::PointerMoved(pin));
+        let moved = pin + egui::vec2(0.0, 40.0);
+        d.pointer_event(egui::Event::PointerMoved(moved));
+
+        assert!(d.app().tl.zoombar_cursor_lock.is_some(), "the {slider} middle drag captures the pointer");
+        assert!(d.app().tl.track_slider_dragging, "the pointer is actively dragging the middle of the {slider} slider");
+        let platform = &d.harness.output().platform_output;
+        let hidden = platform.cursor_icon == egui::CursorIcon::None
+            || platform.cursor_image.as_ref().is_some_and(|image| image.rgba.chunks_exact(4).all(|pixel| pixel[3] == 0));
+        assert!(
+            hidden,
+            "the {slider} middle drag hides the mouse with a none icon or a fully transparent cursor image; output is {:?}, image {:?}",
+            platform.cursor_icon, platform.cursor_image
+        );
+        d.pointer_event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+        d.pointer_event(egui::Event::PointerButton { pos: moved, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+        assert!(d.app().tl.zoombar_cursor_lock.is_none(), "releasing the {slider} drag restores pointer capture");
+    }
+}
+
 /// Every shape drawn this frame, flattened.
 fn flat_shapes(d: &Driver) -> Vec<egui::Shape> {
     fn walk(s: &egui::Shape, out: &mut Vec<egui::Shape>) {
