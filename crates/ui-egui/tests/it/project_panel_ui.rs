@@ -12,7 +12,7 @@
 use std::sync::mpsc::channel;
 
 use crate::support::{Drive, Launch, build, builder, demo_footage, demo_session, driver, f32x4, snapshot_dir, with_snapshots};
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use filmcraft_engine::Session;
 use filmcraft_engine::project_panel::{FREEFORM_POS, FREEFORM_STACK, ViewMode};
 use filmcraft_project::{BinEntry, ItemId};
