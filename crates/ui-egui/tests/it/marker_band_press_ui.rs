@@ -52,3 +52,23 @@ fn a_press_on_a_range_band_puts_the_playhead_under_the_pointer() {
     d.click_at(egui::pos2(on_band.x, ruler.center().y));
     assert_eq!(d.playhead(), on_band_tick);
 }
+
+#[test]
+fn a_press_beside_a_range_end_on_its_band_scrubs() {
+    let mut d = Driver::demo_snap_off();
+    let frames = d.exec("sequence.inspect", json!({}))["durationFrames"].as_i64().expect("duration");
+    let id = d.exec("markers.add", json!({"frame": frames / 4, "name": "Part", "durationFrames": frames / 4}))["marker"].as_u64().expect("marker id");
+    d.exec("playhead.set", json!({"frame": 0}));
+    d.frames(3);
+    let ruler = egui_rect(d.expect_rect("timeline.ruler"));
+    let end = egui_rect(d.expect_rect(&format!("timeline.markerEnd.{id}")));
+    // 3 px inside the end, on the band: the full flag rectangle reaches here, its painted half does not
+    let near_end = egui::pos2(end.center().x - 3.0, ruler.min.y + 6.0);
+    d.click_at(near_end);
+    let near_end_tick = d.playhead();
+    // the same press below the band, where no marker is hit, lands on the same frame
+    d.exec("playhead.set", json!({"frame": 0}));
+    d.frames(2);
+    d.click_at(egui::pos2(near_end.x, ruler.center().y));
+    assert_eq!(near_end_tick, d.playhead(), "a press beside the end flag went to the marker's start");
+}
