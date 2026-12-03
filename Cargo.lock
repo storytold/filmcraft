@@ -1352,6 +1352,7 @@ dependencies = [
  "craft-jsonrpc",
  "craft-keymap",
  "craft-menu",
+ "craft-nightly",
  "craft-pages",
  "craft-platform",
  "craft-print",
@@ -1621,7 +1622,6 @@ dependencies = [
 [[package]]
 name = "craft-fcproj-format"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=33fb95c7189686cab2fc0a6dbc1882ce7237e2c2#33fb95c7189686cab2fc0a6dbc1882ce7237e2c2"
 dependencies = [
  "serde",
  "serde_json",
@@ -1852,6 +1852,14 @@ dependencies = [
  "egui",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "craft-nightly"
+version = "0.1.0"
+dependencies = [
+ "uds_windows",
+ "winsafe",
 ]
 
 [[package]]

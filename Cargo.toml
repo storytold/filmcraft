@@ -216,6 +216,7 @@ craft-captions = { path = "../craft-libs/crates/captions" }
 craft-cfb = { path = "../craft-libs/crates/cfb" }
 craft-cloud-ui = { path = "../craft-libs/crates/cloud-ui" }
 craft-codepage = { path = "../craft-libs/crates/codepage" }
+craft-fcproj-format = { path = "../craft-libs/crates/fcproj-format" }
 craft-color = { path = "../craft-libs/crates/color" }
 craft-control-protocol = { path = "../craft-libs/crates/control-protocol" }
 craft-docpath = { path = "../craft-libs/crates/docpath" }
