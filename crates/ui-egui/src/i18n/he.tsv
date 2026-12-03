@@ -925,7 +925,7 @@
 	Enable track for recording	הפעל ערוץ להקלטה
 	Encapsulate	כימוס (Encapsulate)
 	Encoder	מקודד
-	Encoding {n}%	מקודד {n}%
+	Encoding {n}%	קידוד {n}%
 	End Color	צבע סיום
 	End Credits	קרדיטים בסיום
 	End Credits – Roll	קרדיטים בסיום – גלילה
@@ -971,7 +971,7 @@
 	Exported graphics template to {path}	תבנית הגרפיקה יוצאה אל {path}
 	Exported {path}	הייצוא הושלם: {path}
 	Exporting	ייצוא
-	Exporting {path}	מייצא את {path}
+	Exporting {path}	ייצוא {path}
 	Extend Next Edit To Playhead	הארך את העריכה הבאה עד סמן הניגון
 	Extend Previous Edit To Playhead	הארך את העריכה הקודמת עד סמן הניגון
 	Extend Selected Edit to Playhead	הארך את העריכה הנבחרת עד סמן הניגון
@@ -1424,7 +1424,7 @@
 	Label Color Presets	הגדרות קבועות מראש לצבעי תוויות
 	Label Colors	צבעי תוויות
 	Label Defaults	ברירות מחדל לתוויות
-	Label speakers	תייג דוברים
+	Label speakers	תיוג דוברים
 	Labels	תוויות
 	Labels…	תוויות…
 	Language	שפה
@@ -2178,7 +2178,7 @@
 	Record	הקלטה
 	Record (voice-over on the record-enabled track)	הקלט (קריינות בערוץ המופעל להקלטה)
 	Recorded {n} multi-camera cut(s)	הוקלטו {n} חיתוכים מרובי-מצלמות
-	Recording voice-over…	מקליט קריינות…
+	Recording voice-over…	הקלטת קריינות…
 	Recover	שחזור
 	Recover Unsaved Changes	שחזר שינויים שלא נשמרו
 	Recover Unsaved Changes…	שחזר שינויים שלא נשמרו…
