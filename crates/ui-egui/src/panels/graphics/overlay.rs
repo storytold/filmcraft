@@ -747,12 +747,13 @@ fn start_edit_at(app: &mut FilmcraftApp, ui: &egui::Ui, v: &LayerView, p: Pos2, 
 }
 
 /// Start editing a text layer with all text selected (used when double-clicking a text layer row
-/// in the Properties panel): commits any in-flight marked text, restarts the IME target, seeks
-/// inside the graphic when it is off-screen, restores the workspace if another panel is maximized,
-/// reveals and focuses the Program monitor, and selects the layer.
+/// in the Properties panel): commits any in-flight marked text, restarts the IME target, stops any
+/// active transport, seeks inside the graphic when it is off-screen, restores the workspace if
+/// another panel is maximized, reveals and focuses the Program monitor, and selects the layer.
 pub(super) fn start_edit_layer(app: &mut FilmcraftApp, ctx: &egui::Context, clip: ClipId, layer: usize, uid: u64, actions: &mut Vec<(String, Value)>) {
     commit_marked_text(app, ctx);
     app.restart_ime_target();
+    app.stop_for_scrub();
     if let Some(start) = app
         .session
         .active_sequence()

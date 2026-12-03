@@ -2112,18 +2112,22 @@ fn double_clicking_text_layer_in_properties_starts_editing() {
     d.frames(3);
     assert_eq!(layer_texts(&mut d, clip), vec!["Updated".to_string()]);
 
-    // Move the playhead outside the selected title clip; double-clicking in Properties should seek
-    // inside the clip so the Program overlay keeps the editor alive.
+    // Move the playhead outside the selected title clip and start playback; double-clicking in
+    // Properties should stop playback and seek inside the clip so advance_playback does not pull
+    // the playhead back out and end the edit.
     let range = d.harness.state().session.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clip)).unwrap().1.range();
     let outside = range.end() + filmcraft_time::Tick(filmcraft_time::TICKS_PER_SECOND);
     d.exec("playhead.set", json!({"time": outside.0}));
+    d.ok("ui.playback", json!({"action": "play"}));
     d.frames(4);
+    assert!(d.harness.state().playback.playing);
     assert!(!range.contains(d.harness.state().session.playhead()));
     assert!(d.harness.state().ui.gfx_edit.is_none(), "moving playhead off the clip ends the previous edit");
 
     let r = d.rect("graphics.layers.0");
     d.ok("ui.click", json!({"x": r[0] + r[2] * 0.4, "y": r[1] + r[3] / 2.0, "count": 2}));
-    d.frames(4);
+    d.frames(6);
+    assert!(!d.harness.state().playback.playing, "double-clicking stops playback before seeking");
     assert!(range.contains(d.harness.state().session.playhead()), "double-clicking seeks the playhead inside the selected graphic");
     let edit = d.harness.state().ui.gfx_edit.as_ref().map(|e| (e.clip, e.layer, e.anchor, e.caret));
     assert_eq!(edit, Some((clip, 0, 0, "Updated".len())));
