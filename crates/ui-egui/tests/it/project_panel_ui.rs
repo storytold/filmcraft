@@ -1367,6 +1367,43 @@ fn a_card_menu_stacks_only_the_selected_cards_of_its_bin() {
     assert_eq!(stack(&mut d, other), None, "the other bin's item is left alone");
 }
 
+/// After a saved arrangement and the canvas menu, a reopened project shows its cards in Freeform view: the reopened
+/// project's items are laid out (none of them has a saved place), and the view is not left on the old project's.
+#[test]
+fn a_reopened_project_shows_its_freeform_cards_after_a_saved_arrangement() {
+    let mut d = project_driver();
+    let open = |d: &mut Driver| {
+        d.exec("file.openDemoProject", json!({}));
+        d.exec("file.newBin", json!({"name": "Stems", "parent": 1}));
+        d.exec("file.newBin", json!({"name": "Empty"}));
+        d.exec("project.moveToBin", json!({"items": [5, 6, 7, 8, 9, 10], "bin": null}));
+        d.frames(2);
+    };
+    open(&mut d);
+    d.exec("project.view.set", json!({"view": "freeform"}));
+    d.exec("project.freeform.saveArrangement", json!({"name": "Selects"}));
+    d.exec("project.view.set", json!({"view": "freeform"}));
+    d.wait_for("project.item.5");
+    let canvas = d.rect("project.freeform");
+    let panel = d.rect("panel.Project");
+    d.ok("ui.click", json!({"x": panel[0] + panel[2] - 30.0, "y": canvas[1] + canvas[3] - 20.0, "button": "right"}));
+    d.frames(2);
+    assert!(d.has("project.canvasMenu.restoreArrangement"), "the canvas menu is open");
+    d.key("Escape");
+    d.key("Escape");
+    d.exec("project.view.set", json!({"view": "list"}));
+    d.exec("project.select", json!({"items": []}));
+    d.call("ui.menu.invoke", json!({"id": "window.workspace.restore"}));
+    d.call("ui.menu.invoke", json!({"id": "projectPanel.up"}));
+    d.ok("ui.panel.show", json!({"panel": "Project"}));
+    d.frames(2);
+    open(&mut d);
+    d.exec("project.view.set", json!({"view": "freeform"}));
+    d.frames(3);
+    let shown: Vec<String> = d.ids("project").into_iter().filter(|id| !id.starts_with("project.menu") && !id.starts_with("projectPanel")).take(40).collect();
+    assert!(d.has("project.item.5"), "the reopened project's cards show: {shown:?}");
+}
+
 /// #3774 review: Save Arrangement takes the bin of the canvas it was opened on; an unknown bin
 /// is refused instead of saving to the root bin.
 #[test]

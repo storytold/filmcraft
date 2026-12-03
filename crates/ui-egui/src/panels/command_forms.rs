@@ -77,12 +77,21 @@ struct OpenForm {
     confirmation: Option<(egui::Id, ParamResult)>,
 }
 
-/// Open `form` on the window's host, owned by `owner`; answers `{"dialog": key}`.
+/// Open `form` on the window's host, owned by `owner`; answers `{"dialog": key}`. A command opens one instance of its
+/// form: one already open under the same key closes, unaccepted, and the new one (with the new invocation's target and
+/// values) takes its place, as production's one draft per dialog was replaced.
 pub(crate) fn open(app: &mut FilmcraftApp, ctx: &egui::Context, form: HostedParamDialog, owner: Box<dyn FormOwner>) -> Result<Value, String> {
     let key = form.key().unwrap_or_default().to_owned();
+    let dialogs = super::dialogs::host(ctx);
+    let (open, kept): (Vec<OpenForm>, Vec<OpenForm>) = std::mem::take(&mut app.forms.forms).into_iter().partition(|entry| !key.is_empty() && entry.key == key);
+    app.forms.forms = kept;
+    for mut entry in open {
+        dialogs.with(|host| host.close_by_id(entry.id));
+        entry.owner.closed(app, false);
+    }
     app.forms.serial = app.forms.serial.wrapping_add(1);
     let form = form.instance((key.clone(), app.forms.serial)).held_ok();
-    let id = super::dialogs::host(ctx).with(|host| host.open(form));
+    let id = dialogs.with(|host| host.open(form));
     app.forms.forms.push(OpenForm { id, key: key.clone(), owner, confirmation: None });
     Ok(json!({"dialog": key}))
 }
@@ -373,8 +382,12 @@ mod tests {
     }
 
     fn form(ctx: &egui::Context) -> HostedParamDialog {
-        HostedParamDialog::new(ctx, "trialForm", DialogFields::new(), |fields| {
-            ParamDialog::new("trialForm", "Trial", vec![Param::number("value", "Value", 0.0, 1.0, 0)]).values(Bind::bound(fields))
+        keyed_form(ctx, "trialForm")
+    }
+
+    fn keyed_form(ctx: &egui::Context, key: &'static str) -> HostedParamDialog {
+        HostedParamDialog::new(ctx, key, DialogFields::new(), move |fields| {
+            ParamDialog::new(key, "Trial", vec![Param::number("value", "Value", 0.0, 1.0, 0)]).values(Bind::bound(fields))
         })
     }
 
@@ -438,8 +451,10 @@ mod tests {
         let (mut fixture, app) = fixture();
         let first = Arc::new(Mutex::new(Record::default()));
         let second = Arc::new(Mutex::new(Record::default()));
-        for record in [&first, &second] {
-            open(app.borrow_mut().as_mut().unwrap(), fixture.ctx(), form(fixture.ctx()), Box::new(Owner { record: record.clone(), answer: 3 })).unwrap();
+        // Two forms of two commands: one command keeps one instance of its form.
+        for (record, key) in [(&first, "firstForm"), (&second, "secondForm")] {
+            open(app.borrow_mut().as_mut().unwrap(), fixture.ctx(), keyed_form(fixture.ctx(), key), Box::new(Owner { record: record.clone(), answer: 3 }))
+                .unwrap();
         }
         fixture.idle(2);
         drive(fixture.ctx(), "ui.dialog.confirm", json!({"dialog":"top"})).unwrap();
