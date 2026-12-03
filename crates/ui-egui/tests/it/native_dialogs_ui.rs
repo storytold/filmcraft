@@ -423,7 +423,7 @@ fn home_new_project_waits_for_the_save_dialog_then_starts() {
     assert_eq!(d.app().session.path, None, "a new project");
     assert!(!d.app().session.project.items.values().any(|i| i.name == "Unsaved"));
     assert_eq!(d.app().ui.mode, Mode::Edit);
-    let mut o = Session::default();
+    let mut o = filmcraft_engine::Session::default();
     o.execute("file.open", json!({"path": path})).unwrap();
     assert!(o.project.items.values().any(|i| i.name == "Unsaved"), "the changes were saved");
 }
