@@ -157,6 +157,43 @@ fn depth_dropdown_is_format_aware_and_existing_files_require_confirmation() {
     std::fs::remove_dir(folder).unwrap();
 }
 
+/// A dialog whose name was cleared (OK off) still closes on Escape and on Cancel, and Export Frame invoked while its
+/// dialog is open shows one dialog, not a second.
+#[test]
+fn an_empty_name_still_closes_and_a_second_invoke_keeps_one_dialog() {
+    let mut d = Driver::new();
+    let clear_name = |d: &mut Driver| {
+        d.ok("ui.menu.invoke", json!({"id":"file.exportFrame", "params":{"monitor":"program"}}));
+        d.frames(2);
+        d.click("exportFrame.name");
+        d.ok("ui.key", json!({"key":"Cmd+A"}));
+        d.ok("ui.key", json!({"key":"Backspace"}));
+        d.frames(2);
+        assert_eq!(d.find_element("exportFrame.export").expect("OK")["enabled"], json!(false), "an empty name holds OK off");
+    };
+    d.ok("ui.menu.invoke", json!({"id":"file.exportFrame", "params":{"monitor":"program"}}));
+    d.frames(2);
+    d.click("exportFrame.name");
+    d.ok("ui.key", json!({"key":"Escape"}));
+    d.frames(3);
+    let named = d.ok("ui.inspect", json!({}))["dialogs"].clone();
+    assert!(!d.has("exportFrame.name"), "Escape closed the dialog with its name: {named}");
+    clear_name(&mut d);
+    d.ok("ui.key", json!({"key":"Escape"}));
+    d.frames(3);
+    let left = (d.find_element("exportFrame.name"), d.ok("ui.inspect", json!({}))["dialogs"].clone());
+    assert!(left.0.is_none(), "Escape closed the dialog with an empty name: {left:?}");
+    clear_name(&mut d);
+    d.click("exportFrame.cancel");
+    assert!(!d.has("exportFrame.name"), "Cancel closed the dialog with an empty name");
+    for _ in 0..2 {
+        d.ok("ui.menu.invoke", json!({"id":"file.exportFrame", "params":{"monitor":"program"}}));
+        d.frames(2);
+    }
+    let paths = d.elements("exportFrame.path").into_iter().filter(|e| e["id"] == "exportFrame.path").count();
+    assert_eq!(paths, 1, "a second invoke shows one Export Frame dialog");
+}
+
 #[test]
 fn exported_frame_timecode_matches_each_monitor_and_stays_captured() {
     for (rate, drop_frame) in [

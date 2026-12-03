@@ -281,6 +281,30 @@ fn export_button_and_quick_export_popup() {
     assert_eq!(d.app().session.export_queue.quick_preset.as_deref(), Some("Match Source – Adaptive Low Bitrate"));
 }
 
+/// A preset favourited after Quick Export was opened and closed is in its list when it opens again, as the popup is
+/// closed both by the app's state and by Escape.
+#[test]
+fn quick_export_lists_a_preset_favourited_after_it_was_opened() {
+    let mut d = Driver::new("quick-favourite");
+    let favourite = "quickExport.preset.Apple ProRes 422 LT";
+    d.click("header.quickExport");
+    assert!(d.has("quickExport.path"), "the popup opened");
+    assert!(!d.has(favourite), "a preset not yet favourited is not offered");
+    d.ok("ui.set", json!({"export": {"quickOpen": false}}));
+    d.ok("ui.key", json!({"key": "Escape"}));
+    d.ok("ui.key", json!({"key": "Escape"}));
+    d.frames(2);
+    assert!(!d.has("quickExport.path"), "the popup closed");
+    d.exec("export.presets.favorite", json!({"name": "Apple ProRes 422 LT", "favorite": true}));
+    d.click("header.quickExport");
+    assert!(d.has("quickExport.path"), "the popup opened again");
+    assert!(d.has(favourite), "the favourite is offered: {:?}", d.ids("quickExport.preset"));
+    d.click("quickExport.close");
+    d.exec("export.presets.favorite", json!({"name": "Apple ProRes 422 LT", "favorite": false}));
+    d.click("header.quickExport");
+    assert!(!d.has(favourite), "an unfavourited preset leaves the list");
+}
+
 #[test]
 fn quick_export_file_name_can_be_typed_and_the_folder_link_opens_the_save_dialog() {
     let mut d = Driver::new("quick-location");
