@@ -1473,6 +1473,7 @@ pub(crate) fn menu_bar_bounded(app: &mut FilmcraftApp, ui: &mut egui::Ui) -> f32
         }
         if fit_count < MENUS.len() {
             let overflow = &MENUS[fit_count..];
+            let more_label = tl!("More menus");
             let r = ui.menu_button("»", |ui| {
                 ui.set_min_width(220.0);
                 for &top in overflow {
@@ -1487,8 +1488,10 @@ pub(crate) fn menu_bar_bounded(app: &mut FilmcraftApp, ui: &mut egui::Ui) -> f32
                     app.auto.add(&format!("menu.{top}"), sub.response.rect, top);
                 }
             });
-            app.auto.add("menu.overflow", r.response.rect, "More menus");
-            titles.push(r.response);
+            r.response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, r.response.enabled(), more_label));
+            let resp = r.response.on_hover_text(more_label);
+            app.auto.add_response("menu.overflow", &resp, more_label);
+            titles.push(resp);
         }
         if let Some(last) = titles.last() {
             max_x = last.rect.max.x;

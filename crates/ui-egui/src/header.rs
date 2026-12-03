@@ -222,6 +222,129 @@ fn show_workspaces_popup(app: &mut FilmcraftApp, ctx: &egui::Context, anchor: eg
     }
 }
 
+const COMPACT_LEFT_MARGIN: f32 = 6.0;
+const COMPACT_RIGHT_MARGIN: f32 = 4.0;
+const COMPACT_HOME_GAP: f32 = 8.0;
+const COMPACT_TAB_GAP: f32 = 10.0;
+const COMPACT_MENU_PAD: f32 = 6.0;
+
+/// Distributes `avail` across three mode-tab labels: tabs that fit within the fair share keep
+/// their full width, while longer labels share the remaining space equally.
+fn allocate_tab_widths(natural: [f32; 3], avail: f32) -> [f32; 3] {
+    let total = natural[0] + natural[1] + natural[2];
+    if total <= avail {
+        return natural;
+    }
+    let mut rem = avail.max(0.0);
+    let mut fixed = [false; 3];
+    let mut out = [0.0; 3];
+    for _ in 0..3 {
+        let open = fixed.iter().filter(|f| !**f).count();
+        if open == 0 {
+            break;
+        }
+        let share = rem / open as f32;
+        let mut locked_any = false;
+        for i in 0..3 {
+            if !fixed[i] && natural[i] <= share {
+                out[i] = natural[i];
+                rem = (rem - natural[i]).max(0.0);
+                fixed[i] = true;
+                locked_any = true;
+            }
+        }
+        if !locked_any {
+            for i in 0..3 {
+                if !fixed[i] {
+                    out[i] = share;
+                }
+            }
+            break;
+        }
+    }
+    out
+}
+
+/// Draws Home and the three mode tabs (Import / Edit / Export). When the viewport is too narrow
+/// for the normal left controls plus the `"»"` overflow menu (e.g. German at 300% UI zoom),
+/// tightens spacing and truncates long tab labels so the overflow slot stays inside the viewport.
+/// Returns `(left_end, menu_left)`.
+fn draw_left_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, menus_min_w: f32) -> (f32, f32) {
+    let t = app.tokens;
+    let p = ui.painter().clone();
+    let tabs = [(Mode::Import, "Import", tl!("Import")), (Mode::Edit, "Edit", tl!("Edit")), (Mode::Export, "Export", tl!("Export"))];
+    let natural = [
+        p.layout_no_wrap(tabs[0].2.to_string(), Tokens::ui(14.0), t.tab_text).size().x,
+        p.layout_no_wrap(tabs[1].2.to_string(), Tokens::ui(14.0), t.tab_text).size().x,
+        p.layout_no_wrap(tabs[2].2.to_string(), Tokens::ui(14.0), t.tab_text).size().x,
+    ];
+    let normal_lead = if app.integrated_titlebar { 104.0 } else { 14.0 };
+    let normal_end = rect.min.x + normal_lead + 23.0 + 16.0 + natural[0] + natural[1] + natural[2] + 3.0 * 24.0;
+    let compact = app.ui.show_menu_bar && normal_end + 6.0 + menus_min_w > rect.max.x - RIGHT_MARGIN;
+
+    let lead = if compact && !app.integrated_titlebar { COMPACT_LEFT_MARGIN } else { normal_lead };
+    let mut x = rect.min.x + lead;
+    // Home
+    let home = Rect::from_center_size(pos2(x + 10.0, rect.center().y), vec2(26.0, 26.0));
+    let hresp = ui.interact(home, egui::Id::unique("hdr-home"), Sense::click()).on_hover_text(tl!("Home"));
+    app.auto.add("header.home", home, "Home");
+    if hresp.hovered() {
+        p.rect_filled(home, 4.0, t.hover);
+    }
+    icons::paint(&p, home.shrink(5.0), Icon::Home, if hresp.hovered() { t.text } else { t.text_dim });
+    if hresp.clicked() {
+        app.ui.mode = Mode::Import;
+    }
+    x = home.max.x + if compact { COMPACT_HOME_GAP } else { 16.0 };
+
+    let slot_left = (rect.max.x - COMPACT_RIGHT_MARGIN - menus_min_w).max(rect.min.x);
+    let caps = if compact {
+        let tabs_avail = (slot_left - COMPACT_MENU_PAD - x - 2.0 * COMPACT_TAB_GAP).max(0.0);
+        Some(allocate_tab_widths(natural, tabs_avail))
+    } else {
+        None
+    };
+
+    // Mode tabs (14 pt; active = primary text with a 2 pt underline under the label)
+    for (i, (m, label, shown)) in tabs.into_iter().enumerate() {
+        let active = app.ui.mode == m;
+        let col_base = if active { t.tab_text_active } else { t.tab_text };
+        let cap = caps.map(|c| c[i]);
+        let truncated = cap.is_some_and(|w| w + 0.5 < natural[i]);
+        let galley = if let Some(max_w) = cap.filter(|_| truncated) {
+            let mut job = egui::text::LayoutJob::simple_singleline(shown.to_string(), Tokens::ui(14.0), col_base);
+            job.wrap = egui::text::TextWrapping::truncate_at_width(max_w.max(1.0));
+            p.layout_job(job)
+        } else {
+            p.layout_no_wrap(shown.to_string(), Tokens::ui(14.0), col_base)
+        };
+        let gw = cap.map_or(galley.size().x, |w| galley.size().x.min(w));
+        let pad_x = if compact { 4.0 } else { 6.0 };
+        let r = Rect::from_min_size(pos2(x - pad_x, rect.min.y + 6.0), vec2(gw + pad_x * 2.0, rect.height() - 12.0));
+        let mut resp = ui.interact(r, egui::Id::unique(("mode", label)), Sense::click());
+        if truncated {
+            resp = resp.on_hover_text(shown);
+        }
+        app.auto.add(&format!("header.mode.{}", label.to_ascii_lowercase()), r, label);
+        let col = if active || resp.hovered() { t.tab_text_active } else { t.tab_text };
+        let clip = Rect::from_min_max(pos2(x, rect.min.y), pos2(x + gw, rect.max.y)).intersect(rect);
+        p.with_clip_rect(clip).galley_with_override_text_color(pos2(x, rect.center().y - galley.size().y / 2.0), galley, col);
+        if active {
+            p.line_segment([pos2(x, rect.min.y + 29.0), pos2(x + gw, rect.min.y + 29.0)], Stroke::new(2.0, t.tab_text_active));
+        }
+        if resp.clicked() {
+            app.set_mode(m);
+        }
+        if compact {
+            x += gw + if i < 2 { COMPACT_TAB_GAP } else { 0.0 };
+        } else {
+            x += gw + 24.0;
+        }
+    }
+    let menu_left = if compact { (x + COMPACT_MENU_PAD).min(slot_left) } else { x + 6.0 };
+    (x, menu_left)
+}
+
 /// Draws the header bar in `rect` and handles its clicks: Home, the mode tabs, the workspace name
 /// and its menu (the workspaces, then Reset to Saved Layout, Save Changes to this Workspace, Save as
 /// New Workspace… and Edit Workspaces…), Discord and the quick actions.
@@ -238,37 +361,9 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         let max = ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false));
         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!max));
     }
-    let mut x = rect.min.x + if app.integrated_titlebar { 104.0 } else { 14.0 };
-    // Home
-    let home = Rect::from_center_size(pos2(x + 10.0, rect.center().y), vec2(26.0, 26.0));
-    let hresp = ui.interact(home, egui::Id::unique("hdr-home"), Sense::click()).on_hover_text(tl!("Home"));
-    app.auto.add("header.home", home, "Home");
-    if hresp.hovered() {
-        p.rect_filled(home, 4.0, t.hover);
-    }
-    icons::paint(&p, home.shrink(5.0), Icon::Home, if hresp.hovered() { t.text } else { t.text_dim });
-    if hresp.clicked() {
-        app.ui.mode = Mode::Import;
-    }
-    x = home.max.x + 16.0;
-    // Mode tabs (14 pt; active = primary text with a 2 pt underline under the label)
-    for (m, label, shown) in [(Mode::Import, "Import", tl!("Import")), (Mode::Edit, "Edit", tl!("Edit")), (Mode::Export, "Export", tl!("Export"))] {
-        let active = app.ui.mode == m;
-        let galley = p.layout_no_wrap(shown.to_string(), Tokens::ui(14.0), if active { t.tab_text_active } else { t.tab_text });
-        let r = Rect::from_min_size(pos2(x - 6.0, rect.min.y + 6.0), vec2(galley.size().x + 12.0, rect.height() - 12.0));
-        let resp = ui.interact(r, egui::Id::unique(("mode", label)), Sense::click());
-        app.auto.add(&format!("header.mode.{}", label.to_ascii_lowercase()), r, label);
-        let col = if active || resp.hovered() { t.tab_text_active } else { t.tab_text };
-        let gw = galley.size().x;
-        p.galley_with_override_text_color(pos2(x, rect.center().y - galley.size().y / 2.0), galley, col);
-        if active {
-            p.line_segment([pos2(x, rect.min.y + 29.0), pos2(x + gw, rect.min.y + 29.0)], Stroke::new(2.0, t.tab_text_active));
-        }
-        if resp.clicked() {
-            app.set_mode(m);
-        }
-        x += gw + 24.0;
-    }
+
+    let (menus_full_w, menus_min_w) = if app.ui.show_menu_bar { crate::menus::menu_bar_widths(app, ui) } else { (0.0, 0.0) };
+    let (mut left_end, menu_left) = draw_left_controls(app, ui, rect, menus_min_w);
 
     // Measure the right-hand cluster first so the menu bar is bounded to the space before it.
     let ws = crate::i18n::to_uppercase(crate::i18n::t(&app.ui.workspace));
@@ -276,8 +371,6 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let discord_galley = p.layout_no_wrap("Discord".to_string(), Tokens::ui(12.0), Color32::WHITE);
     let right_edge = rect.max.x - RIGHT_MARGIN;
     let ws_icon_left = icons_left(right_edge, ICON_COUNT);
-    let menu_left = x + 6.0;
-    let (menus_full_w, menus_min_w) = if app.ui.show_menu_bar { crate::menus::menu_bar_widths(app, ui) } else { (0.0, 0.0) };
     let plan = plan_right_cluster(ClusterBudget {
         menu_left,
         right_edge,
@@ -288,10 +381,11 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         show_menu_bar: app.ui.show_menu_bar,
     });
 
-    let mut left_end = x;
     // In-window menus when there is no native menu bar.
     if app.ui.show_menu_bar {
-        let menu_max_x = (plan.cluster_left - MENU_GAP).max(menu_left + menus_min_w);
+        let right_limit =
+            if plan.icons_shown > 0 { (plan.cluster_left - MENU_GAP).min(rect.max.x - COMPACT_RIGHT_MARGIN) } else { rect.max.x - COMPACT_RIGHT_MARGIN };
+        let menu_max_x = right_limit.max(menu_left);
         let menu_rect = Rect::from_min_max(pos2(menu_left, rect.min.y + 7.0), pos2(menu_max_x, rect.max.y - 7.0));
         let mut mu = ui.new_child(egui::UiBuilder::new().max_rect(menu_rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
         mu.set_clip_rect(menu_rect.intersect(ui.clip_rect()));
@@ -373,5 +467,16 @@ mod tests {
         assert_eq!(mac.icons_shown, ICON_COUNT);
         assert!(mac.show_ws_name);
         assert_eq!(mac.discord, DiscordMode::Full);
+    }
+
+    #[test]
+    fn tab_width_allocation_preserves_short_labels_and_caps_long_ones() {
+        assert_eq!(allocate_tab_widths([50.0, 40.0, 50.0], 200.0), [50.0, 40.0, 50.0]);
+        // Short middle tab (30) stays intact while longer tabs split remaining 120 -> 60 each.
+        let capped = allocate_tab_widths([80.0, 30.0, 80.0], 150.0);
+        assert_eq!(capped, [60.0, 30.0, 60.0]);
+        // All three exceed fair share (210 / 3 = 70).
+        let equal = allocate_tab_widths([85.0, 80.0, 90.0], 210.0);
+        assert_eq!(equal, [70.0, 70.0, 70.0]);
     }
 }

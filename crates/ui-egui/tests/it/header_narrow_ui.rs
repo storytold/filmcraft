@@ -6,6 +6,7 @@ use std::sync::mpsc::channel;
 
 use crate::support::{Drive, build, demo_session, driver, start};
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
 use filmcraft_ui_egui::FilmcraftApp;
 use filmcraft_ui_egui::i18n::Language;
 use filmcraft_ui_egui::menus::MENUS;
@@ -32,7 +33,8 @@ driver! {
 
 impl Driver {
     fn open_with(width: f32, language: Language, show_menu_bar: bool) -> Self {
-        let s = demo_session();
+        let mut s = demo_session();
+        s.prefs.general.interface_language = language.code().to_string();
         let (tx, rx) = channel();
         let mut app = FilmcraftApp::new(s).with_control(rx);
         app.ui.language = language;
@@ -110,10 +112,45 @@ fn high_zoom_360pt_header_keeps_overflow_button_reachable() {
     let overflow = d.harness.state().auto.query("menu.overflow");
     assert!(overflow[0].rect[2] >= 8.0, "Spanish 360pt: overflow button has unusable width: {:?}", overflow[0].rect);
     assert!(overflow[0].rect[0] + overflow[0].rect[2] <= 360.0, "Spanish 360pt: overflow button outside window");
+    // Accessible name must be the translated semantic label, not the bare "»" symbol.
+    let _ = d.harness.get_by_role_and_label(egui::accesskit::Role::Button, "Más menús");
     d.click("menu.overflow");
     for top in MENUS {
         let id = format!("menu.{top}");
         assert!(d.has(&id), "Spanish 360pt: {id} not reachable from overflow");
+    }
+}
+
+#[test]
+fn german_300_percent_zoom_keeps_overflow_inside_viewport_and_keyboard_accessible() {
+    // 900 pt window at 300% session zoom -> 300 egui points logical width.
+    let mut d = Driver::open_with(900.0, Language::De, true);
+    d.harness.ctx.set_zoom_factor(3.0);
+    d.frames(4);
+
+    let logical_w = d.harness.ctx.content_rect().width();
+    assert!((logical_w - 300.0).abs() < 2.0, "expected ~300 pt logical width at 300% zoom, got {logical_w}");
+
+    // Mode tabs stay inside the viewport and leave room for the overflow button.
+    let mode_max_x = d.harness.state().auto.query("header.mode.").into_iter().map(|e| e.rect[0] + e.rect[2]).fold(f32::NEG_INFINITY, f32::max);
+    assert!(d.has("menu.overflow"), "German 300% zoom: expected overflow menu");
+    let overflow = d.harness.state().auto.query("menu.overflow");
+    let [ox, _, ow, _] = overflow[0].rect;
+    assert!(ow >= 8.0, "German 300% zoom: overflow button has unusable width: {:?}", overflow[0].rect);
+    assert!(ox >= mode_max_x - 1.0, "German 300% zoom: overflow button at {ox:.1} overlaps mode tabs ending at {mode_max_x:.1}");
+    assert!(ox + ow <= logical_w, "German 300% zoom: overflow button ({ox:.1}..{:.1}) extends past viewport {logical_w:.1}", ox + ow);
+
+    // Accessibility tree exposes the translated German name (not bare "»").
+    let node = d.harness.get_by_role_and_label(egui::accesskit::Role::Button, "Weitere Menüs");
+    assert!(d.harness.query_by_role_and_label(egui::accesskit::Role::Button, "»").is_none(), "bare » symbol should not be the accessible name");
+    // Keyboard activation (focus + Enter) opens the overflow menu and exposes all nine menus.
+    node.focus();
+    d.frames(2);
+    let _ = d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(3);
+    for top in MENUS {
+        let id = format!("menu.{top}");
+        assert!(d.has(&id), "German 300% zoom: {id} not reachable after keyboard activation of overflow");
     }
 }
 
