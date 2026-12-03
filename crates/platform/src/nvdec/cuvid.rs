@@ -16,6 +16,9 @@ use super::ffi::{
 use crate::biplanar::{Biplanar, Geometry, to_frame};
 use crate::nvenc::device::Device;
 
+#[cfg(test)]
+mod vulkan_probe;
+
 const MAX_SURFACES: u32 = 64;
 const MAX_FRAME_BYTES: usize = 256 * 1024 * 1024;
 const MAX_PACKET_BYTES: usize = 64 * 1024 * 1024;
@@ -117,6 +120,8 @@ struct State {
     surfaces: u32,
     mapped: Cell<Option<u64>>,
     pending: Vec<CUVIDPARSERDISPINFO>,
+    #[cfg(test)]
+    probe_vulkan: bool,
     ready: Vec<(i64, VideoFrame)>,
     error: Option<String>,
 }
@@ -212,6 +217,12 @@ impl State {
         status(unsafe { (self.api.map)(self.decoder, info.picture_index, &mut address, &mut pitch, &mut proc) }, "cuvidMapVideoFrame64")?;
         self.mapped.set(Some(address));
         let mapped = Mapped { api: self.api, decoder: self.decoder, address, outstanding: &self.mapped, active: true };
+        #[cfg(test)]
+        if self.probe_vulkan {
+            let result = vulkan_probe::receive(address, pitch, self.coded, self.geometry, info.timestamp);
+            mapped.unmap()?;
+            return result;
+        }
         let frame = self.readback(address, pitch);
         mapped.unmap()?;
         let frame = frame?;
@@ -390,6 +401,8 @@ impl Session {
             surfaces: 0,
             mapped: Cell::new(None),
             pending: Vec::new(),
+            #[cfg(test)]
+            probe_vulkan: false,
             ready: Vec::new(),
             error: None,
         })))
@@ -654,6 +667,8 @@ mod tests {
             surfaces: 0,
             mapped: Cell::new(None),
             pending: Vec::new(),
+            #[cfg(test)]
+            probe_vulkan: false,
             ready: Vec::new(),
             error: None,
         }

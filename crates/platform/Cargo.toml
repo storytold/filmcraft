@@ -74,3 +74,8 @@ filmcraft-media = { workspace = true }
 filmcraft-frame = { workspace = true }
 filmcraft-project = { workspace = true }
 filmcraft-render = { workspace = true }
+
+[target.'cfg(all(target_os = "linux", target_pointer_width = "64"))'.dev-dependencies]
+ash = { version = "0.38", default-features = false }
+pollster = "1"
+wgpu = { version = "30", default-features = false, features = ["std", "vulkan", "wgsl"] }
