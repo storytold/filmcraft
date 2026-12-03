@@ -155,7 +155,12 @@ preview on a matching NVIDIA Vulkan device. NVDEC fills a shared GPU buffer and
 wgpu copies its luma and chroma to textures for the Program Monitor. The
 decoder reuses its transfer buffer while the frame cache owns the finished
 textures. The GPU driver and FilmCraft must expose the same physical device UUID
-and support the external-memory and external-semaphore FD extensions.
+and support the external-memory and external-semaphore FD extensions and
+exportable timeline semaphores. Resident preview also needs the Default graphics
+mode and the GPU compositor: it stays off in a saved fallback mode, with
+`--graphics low-power` or `--graphics software`, and with `FILMCRAFT_CPU_COMPOSITE`
+set. Start with `--graphics default` to leave a saved fallback mode; that also
+resets the saved mode.
 
 CPU consumers can download and reuse a resident frame on demand. Unsupported
 adapters and media, and draft decode, use the conventional CPU-backed frames.

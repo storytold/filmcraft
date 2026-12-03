@@ -104,6 +104,7 @@ pub struct GpuCompositor {
     pub cpu_adjustments: u64,
     /// Total bytes uploaded (stats).
     pub uploaded_bytes: u64,
+    /// Layers drawn straight from a decoder's device-resident NV12 planes (stats).
     pub resident_layers: u64,
     /// 16-bit Y'CbCr planes upload as they are (`R16Unorm`, [`OPTIONAL_FEATURES`]) instead of
     /// being converted to half floats first.
@@ -628,6 +629,10 @@ impl GpuCompositor {
         self.clock += 1;
         if let Some(u) = self.uploads.get_mut(&key) {
             u.last_used = self.clock;
+            // a resident picture drawn again, e.g. by a second layer
+            if u.kind == 3 {
+                self.resident_layers += 1;
+            }
             return key;
         }
         let (w, h) = (f.width, f.height);

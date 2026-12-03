@@ -153,7 +153,9 @@ impl Cuda {
             status((self.map_memory)(&mut imported.address, imported.memory, &buffer), "cuExternalMemoryGetMappedBuffer")?;
             status((self.import_semaphore)(&mut imported.semaphore, &semaphore), "cuImportExternalSemaphore")?;
             let _ = semaphore_fd.into_raw_fd();
-            status((self.create_stream)(&mut imported.stream, 1), "cuStreamCreate")?;
+            // A blocking stream (flags 0): NVDEC finishes the mapped picture on the
+            // legacy default stream, which a non-blocking stream would not wait for.
+            status((self.create_stream)(&mut imported.stream, 0), "cuStreamCreate")?;
         }
         Ok(imported)
     }
@@ -440,12 +442,41 @@ pub(super) struct Transfer(Option<Scratch>);
 
 static BRIDGE: OnceLock<Bridge> = OnceLock::new();
 
-/// Enable resident NV12 only for the initialized desktop device. Devices without
-/// the external-handle extensions keep using the normal decoder output.
+/// Whether `hal` can create the timeline semaphore CUDA imports. wgpu enables the
+/// timeline feature when the device is Vulkan 1.2 or has the extension enabled, and
+/// it advertises the extension and reports the feature.
+fn shares_timeline(hal: &wgpu::hal::vulkan::Device) -> bool {
+    let vk = hal.shared_instance().raw_instance();
+    let physical = hal.raw_physical_device();
+    // SAFETY: these queries only read properties of the live device's physical adapter.
+    let (version, extensions) = unsafe { (vk.get_physical_device_properties(physical).api_version, vk.enumerate_device_extension_properties(physical)) };
+    let advertised = extensions.is_ok_and(|list| list.iter().any(|ext| ext.extension_name_as_c_str().ok() == Some(khr::timeline_semaphore::NAME)));
+    if !advertised || (version < vk::API_VERSION_1_2 && !hal.enabled_device_extensions().contains(&khr::timeline_semaphore::NAME)) {
+        return false;
+    }
+    let mut timeline = vk::PhysicalDeviceTimelineSemaphoreFeatures::default();
+    let mut kind = vk::SemaphoreTypeCreateInfo::default().semaphore_type(vk::SemaphoreType::TIMELINE);
+    let info = vk::PhysicalDeviceExternalSemaphoreInfo::default().handle_type(vk::ExternalSemaphoreHandleTypeFlags::OPAQUE_FD).push_next(&mut kind);
+    let mut external = vk::ExternalSemaphoreProperties::default();
+    // SAFETY: both queries only fill the given structures for the live device's physical adapter.
+    unsafe {
+        vk.get_physical_device_features2(physical, &mut vk::PhysicalDeviceFeatures2::default().push_next(&mut timeline));
+        vk.get_physical_device_external_semaphore_properties(physical, &info, &mut external);
+    }
+    timeline.timeline_semaphore == vk::TRUE && external.external_semaphore_features.contains(vk::ExternalSemaphoreFeatureFlags::EXPORTABLE)
+}
+
+/// Enable resident NV12 only for the initialized desktop device and its own queue.
+/// Devices without the external-handle extensions or an exportable timeline
+/// semaphore keep using the normal decoder output.
 pub fn install(device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Arc<AtomicBool>> {
-    // SAFETY: this only queries extensions on the currently live Vulkan device.
-    let enabled = unsafe { device.as_hal::<Vulkan>() }.is_some_and(|hal| {
-        hal.enabled_device_extensions().contains(&khr::external_memory_fd::NAME) && hal.enabled_device_extensions().contains(&khr::external_semaphore_fd::NAME)
+    // SAFETY: this only queries extensions and features of the live Vulkan device and
+    // compares it with the device that owns the queue.
+    let enabled = unsafe { device.as_hal::<Vulkan>().zip(queue.as_hal::<Vulkan>()) }.is_some_and(|(hal, queue)| {
+        hal.enabled_device_extensions().contains(&khr::external_memory_fd::NAME)
+            && hal.enabled_device_extensions().contains(&khr::external_semaphore_fd::NAME)
+            && queue.raw_device().handle() == hal.raw_device().handle()
+            && shares_timeline(&hal)
     });
     if !enabled {
         return None;

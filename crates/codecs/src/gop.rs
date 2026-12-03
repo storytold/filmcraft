@@ -750,7 +750,8 @@ impl GopCache {
         log::warn!("Downloading the NVDEC picture failed, decoding again: {cause}");
         let frame = filmcraft_frame::with_resident_nv12(false, || self.private_frame(s, i, s.pts(i), n))?;
         let mut st = self.shared.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if st.frames.get(&t.pts).is_some_and(|f| Arc::ptr_eq(f, &t.frame)) {
+        // an earlier cached picture stood in for sample `i`: its entry must keep its own picture
+        if s.pts(i) == t.pts && st.frames.get(&t.pts).is_some_and(|f| Arc::ptr_eq(f, &t.frame)) {
             let draft = st.drafts.contains(&t.pts);
             self.store_finished(&mut st, t.pts, frame.clone(), draft);
         }

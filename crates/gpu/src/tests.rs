@@ -1001,4 +1001,6 @@ fn resident_nv12_matches_planar_yuv_colors() {
             draw(&mut comp, PixelData::Yuv8 { planes: [Arc::new(y.to_vec()), Arc::new(u.to_vec()), Arc::new(v.to_vec())], chroma: Chroma::C420, alpha: None });
         assert_eq!(resident, planar, "NV12 and planar YUV should render the same colors in {range:?} range");
     }
+    // the second draw reuses the first one's cached views and still counts as a resident layer
+    assert_eq!(comp.resident_layers, 2);
 }

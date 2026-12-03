@@ -551,3 +551,22 @@ fn a_yuv8_picture_with_short_planes_converts_without_panicking() {
     assert!(row(3)[16..].iter().all(|v| *v == 0.0), "the rest of that row is transparent: {:?}", row(3));
     assert!((4..8).all(|y| row(y).iter().all(|v| *v == 0.0)), "rows without luma are transparent");
 }
+
+#[test]
+fn device_picture_with_a_whole_frame_crop_stays_on_the_device() {
+    #[derive(Debug)]
+    struct Lost;
+    impl Nv12Surface for Lost {
+        fn textures(&self) -> &dyn std::any::Any {
+            &()
+        }
+        fn download(&self) -> Result<[Arc<Vec<u8>>; 3], String> {
+            Err("device lost".into())
+        }
+    }
+    let f = VideoFrame { data: PixelData::Nv12(Arc::new(Lost)), ..VideoFrame::transparent_f32(6, 4) };
+    // an empty or full region needs no pixels, so a failed download cannot blank the picture
+    for r in [Region { x: 0, y: 0, w: 0, h: 2 }, Region { x: 0, y: 0, w: 6, h: 4 }] {
+        assert!(matches!(f.cropped(r).data, PixelData::Nv12(_)), "{r:?}");
+    }
+}

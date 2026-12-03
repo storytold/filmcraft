@@ -230,7 +230,7 @@ impl VideoFrame {
         let (w, h) = (self.width as usize, self.height as usize);
         let (sx, sy) = match &self.data {
             PixelData::Yuv8 { chroma, .. } | PixelData::Yuv16 { chroma, .. } => chroma.shifts(),
-            PixelData::Nv12(_) => return self.cpu_pixels().map_or_else(|_| Self::transparent_f32(region.w as u32, region.h as u32), |cpu| cpu.cropped(region)),
+            PixelData::Nv12(_) => Chroma::C420.shifts(),
             PixelData::Rgba8(_) | PixelData::RgbaF32(_) => (0, 0),
         };
         let (mx, my) = ((1usize << sx) - 1, (1usize << sy) - 1);
@@ -243,7 +243,8 @@ impl VideoFrame {
             (r.x >> sx, r.y >> sy, r.w.div_ceil(1 << sx).min(cw - (r.x >> sx).min(cw)), r.h.div_ceil(1 << sy).min(ch - (r.y >> sy).min(ch)))
         };
         let data = match &self.data {
-            PixelData::Nv12(_) => return Self::transparent_f32(r.w as u32, r.h as u32),
+            // only a real crop needs the picture on the CPU
+            PixelData::Nv12(_) => return self.cpu_pixels().map_or_else(|_| Self::transparent_f32(r.w as u32, r.h as u32), |cpu| cpu.cropped(region)),
             PixelData::Rgba8(d) => PixelData::Rgba8(Arc::new(crop_plane(d, w, h, 4, r))),
             PixelData::RgbaF32(d) => PixelData::RgbaF32(Arc::new(crop_plane(d, w, h, 4, r))),
             PixelData::Yuv8 { planes, chroma, alpha } => {
@@ -292,7 +293,12 @@ impl VideoFrame {
         let data = match &self.data {
             PixelData::Nv12(_) => {
                 return self.cpu_pixels().map_or_else(
-                    |_| Self::transparent_f32(if q % 2 == 0 { self.width } else { self.height }, if q % 2 == 0 { self.height } else { self.width }),
+                    |_| {
+                        Self::transparent_f32(
+                            if q.is_multiple_of(2) { self.width } else { self.height },
+                            if q.is_multiple_of(2) { self.height } else { self.width },
+                        )
+                    },
                     |cpu| cpu.rotated(quarter_turns),
                 );
             }

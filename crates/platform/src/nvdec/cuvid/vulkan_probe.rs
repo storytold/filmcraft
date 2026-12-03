@@ -17,11 +17,17 @@ fn h264_4k_nvdec_feeds_vulkan_plane_textures_without_host_pixels() {
     }
     let instance = Instance::new(InstanceDescriptor { backends: Backends::VULKAN, ..InstanceDescriptor::new_without_display_handle() });
     let adapters = pollster::block_on(instance.enumerate_adapters(Backends::VULKAN));
-    let (device, queue) = adapters
-        .iter()
-        .filter(|a| a.get_info().vendor == 0x10de)
-        .find_map(|adapter| vulkan::open_device(adapter, &DeviceDescriptor::default()).expect("open interop device"))
-        .expect("matching NVIDIA Vulkan device");
+    let open = || {
+        adapters
+            .iter()
+            .filter(|a| a.get_info().vendor == 0x10de)
+            .find_map(|adapter| vulkan::open_device(adapter, &DeviceDescriptor::default()).expect("open interop device"))
+            .expect("matching NVIDIA Vulkan device")
+    };
+    let (device, queue) = open();
+    // first, so the process-wide bridge cannot have been set up by the matching pair
+    let (_other_device, other_queue) = open();
+    assert!(vulkan::install(&device, &other_queue).is_none(), "a queue of another device must be refused");
     assert!(vulkan::install(&device, &queue).is_some());
 
     let ffmpeg = filmcraft_testkit::ffmpeg().expect("ffmpeg required for the NVDEC oracle");
