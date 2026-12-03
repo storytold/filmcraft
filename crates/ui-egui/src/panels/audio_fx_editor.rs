@@ -131,14 +131,15 @@ fn slider_row<'a>(ui: &mut egui::Ui, label: &str, field: impl Fn() -> craft::ui:
 
 fn hosted_field(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>, pid: &str, label: &str, log: bool) {
     use craft::ui::contract::{Bind, Props as _};
-    use craft::ui::form::SliderField;
+    use craft::ui::form::{FieldDecimals, SliderField};
     use craft::ui::value_drag::SliderScale;
-    let Some(ParamKind::Float { min, max, unit, .. }) = view.inst.def().and_then(|def| def.param(pid)).map(|def| &def.kind) else { return };
+    let Some(ParamKind::Float { min, max, unit, decimals, .. }) = view.inst.def().and_then(|def| def.param(pid)).map(|def| &def.kind) else { return };
     let value = view.inst.f64_at(pid, view.mt);
     let field = || {
         let field = SliderField::new(label.to_owned(), Bind::given(value), *min..=*max)
             .unit((*unit).to_owned())
             .typed_decimals(2)
+            .field_decimals(FieldDecimals::Fixed(usize::from(*decimals)))
             .automation_key(format!("fxEditor.{}.param.{pid}", view.inst.effect));
         if log && *min > 0.0 { field.scale(SliderScale::Log) } else { field }
     };
@@ -378,7 +379,7 @@ fn hosted_parametric(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) 
     use craft::behavior::{EditEvent, Mixed};
     use craft::ui::buttons::ToggleButton;
     use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
-    use craft::ui::form::SliderField;
+    use craft::ui::form::{FieldDecimals, SliderField};
     use craft::ui::layout_components::{Row, Stack};
 
     let value = |pid: &str| view.inst.f64_at(pid, view.mt);
@@ -470,12 +471,13 @@ fn hosted_parametric(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) 
                 }));
             }
         });
-        if let Some(ParamKind::Float { min, max, unit, .. }) = view.inst.def().and_then(|def| def.param("master_gain")).map(|def| &def.kind) {
+        if let Some(ParamKind::Float { min, max, unit, decimals, .. }) = view.inst.def().and_then(|def| def.param("master_gain")).map(|def| &def.kind) {
             let gain = value("master_gain");
             let field = || {
                 SliderField::new(tl!("Master Gain"), Bind::given(gain), *min..=*max)
                     .unit((*unit).to_owned())
                     .typed_decimals(2)
+                    .field_decimals(FieldDecimals::Fixed(usize::from(*decimals)))
                     .automation_key(format!("{prefix}.param.master_gain"))
             };
             edits.extend(slider_row(ui, tl!("Master Gain"), field).into_iter().flat_map(|out| out.events).map(|event| FxEdit {
@@ -494,7 +496,7 @@ fn hosted_generic(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) {
     use craft::ui::choice::Switch;
     use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
     use craft::ui::display::Text;
-    use craft::ui::form::SliderField;
+    use craft::ui::form::{FieldDecimals, SliderField};
     use craft::ui::layout_components::{Row, Stack};
     use craft::ui::pickers::Select;
 
@@ -504,11 +506,12 @@ fn hosted_generic(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) {
             let label = crate::i18n::t(param.label).to_owned();
             let prefix = format!("fxEditor.{}", view.inst.effect);
             match &param.kind {
-                ParamKind::Float { min, max, soft_min, soft_max, unit, .. } => {
+                ParamKind::Float { min, max, soft_min, soft_max, unit, decimals } => {
                     let field = || {
                         SliderField::new(label.clone(), Bind::given(value), *soft_min..=*soft_max)
                             .numeric_range(*min..=*max)
                             .typed_decimals(2)
+                            .field_decimals(FieldDecimals::Fixed(usize::from(*decimals)))
                             .unit((*unit).to_owned())
                             .automation_key(format!("{prefix}.param.{}", param.id))
                     };
