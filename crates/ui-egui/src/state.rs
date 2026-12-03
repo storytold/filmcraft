@@ -839,7 +839,17 @@ pub enum ColorDialog {
     /// `clip.interpretFootage`: the media items and the chosen colour space id ("auto" = metadata).
     Interpret { items: Vec<u64>, color_space: String },
     /// `sequence.colorSettings`.
-    Sequence { working_space: String, wide_gamut: bool, auto_tone_map: bool },
+    Sequence {
+        working_space: String,
+        wide_gamut: bool,
+        auto_tone_map: bool,
+        #[serde(default = "default_hlg_sdr")]
+        hlg_sdr: String,
+    },
+}
+
+fn default_hlg_sdr() -> String {
+    filmcraft_color::HlgSdr::Ootf.id().into()
 }
 
 /// The Audio Gain dialog (Clip ▸ Audio Gain…, G).
@@ -919,6 +929,8 @@ pub struct SequenceSettingsDraft {
     pub working_space: String,
     pub wide_gamut: bool,
     pub auto_tone_map: bool,
+    /// A [`filmcraft_color::HlgSdr`] id.
+    pub hlg_sdr: String,
 }
 
 impl Default for SequenceSettingsDraft {
@@ -943,6 +955,7 @@ impl Default for SequenceSettingsDraft {
             working_space: "rec709".into(),
             wide_gamut: false,
             auto_tone_map: true,
+            hlg_sdr: "ootf".into(),
         }
     }
 }
