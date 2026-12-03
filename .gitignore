@@ -7,6 +7,12 @@ plan/
 .DS_Store
 .claude/worktrees/
 __pycache__/
+# Local editor settings, agent skills, and development scripts.
+/.vscode/
+/dev-scripts/
+/.agents/*
+!/.agents/skills/
+/.agents/skills/*
 # Checked out inside the workspace by the shared nightly workflows (craft-common-actions).
 /.nightly-tools
 /.nightly-input

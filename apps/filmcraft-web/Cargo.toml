@@ -4,6 +4,7 @@ description = "FilmCraft in the browser (wasm32): eframe web runner, WebGPU/WebG
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 publish = false
 
 [lints]
