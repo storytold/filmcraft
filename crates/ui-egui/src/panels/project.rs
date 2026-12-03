@@ -599,7 +599,7 @@ fn preview_area(ui: &mut egui::Ui, key: &str, preview: Option<&Preview>, thumbna
     let Some(preview) = preview else {
         // Production keeps the area as tall as its picture with nothing selected, the quiet caption in its middle.
         let picture = craft::ui::runtime::env::Env::of(ui).tokens.size.thumb.lg;
-        Row::new().fill_width().pad(Pad::Regular).align(RowAlign::Center).least_height(picture).show(ui, |ui, _| {
+        Row::new().fill_width().pad(Pad::Regular).align(RowAlign::Center).least_height(craft::ui::contract::LeastHeight::Points(picture)).show(ui, |ui, _| {
             Text::new(tl!("Select an item to preview it")).role(TypeRole::Caption).shade(Shade::Faint).automation_key(key.to_owned()).show(ui);
         });
         return;

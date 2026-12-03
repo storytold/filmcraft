@@ -209,6 +209,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     use craft::behavior::Axis;
     use craft::ui::contract::{Pad, Show as _, ShowContainer as _, SizeLimits};
     use craft::ui::display::Text;
+    use craft::behavior::dock::SplitSize;
     use craft::ui::docking::{SplitArea, SplitFramesCx as _, tree::FrameRules};
     use craft::ui::layout_components::Stack;
 
@@ -228,7 +229,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         let stripless = |_: &bool| true;
         let rules = FrameRules::new(&limits).stripless(&stripless);
         let split =
-            SplitArea::pair(tl!("Resize folders"), Axis::X, (false, true), share, rules, 0).divider_label(tl!("Resize folders")).show(ui, |ui, body_cx| {
+            SplitArea::pair(tl!("Resize folders"), Axis::X, (false, true), SplitSize::Ratio(share), rules, 0).divider_label(tl!("Resize folders")).show(ui, |ui, body_cx| {
                 for (side, frame) in body_cx.group_frames::<bool>() {
                     if side {
                         Stack::new().show_at(ui, frame, |ui, _| match &entries {
@@ -242,7 +243,9 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                     }
                 }
             });
-        if let Some(share) = split.output.share().value() {
+        // The pair is given a ratio, so its edits come back as one.
+        let to_share = |size: SplitSize| if let SplitSize::Ratio(edited) = size { edited } else { share };
+        if let Some(share) = split.output.pair_size().map(to_share).value() {
             app.ui.media_browser.tree_width = *share * room;
         }
         footer(app, ui, &ctx, entries.as_ref().ok().map(|entries| entries.as_slice()), &prefs);

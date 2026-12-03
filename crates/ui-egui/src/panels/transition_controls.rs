@@ -23,6 +23,7 @@ use craft::ui::buttons::Button;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Entry, LabelScheme, Outcome as _, Props as _, Scroll, Show as _, ShowContainer as _, SizeLimits, Sizing};
 use craft::ui::display::{Divider, Shade, Text};
+use craft::behavior::dock::SplitSize;
 use craft::ui::docking::{DockSizes, SourceKind, SplitArea, SplitFramesCx, tree::FrameRules};
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout_components::Stack;
@@ -83,7 +84,7 @@ pub fn effect_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: Transition
         _ => None,
     };
     let output =
-        SplitArea::pair(tl!("Transition controls"), Axis::X, (0u8, 1u8), list_width / room, rules, 0).source_key(&source_key).show_at(ui, rect, |ui, body| {
+        SplitArea::pair(tl!("Transition controls"), Axis::X, (0u8, 1u8), SplitSize::Ratio(list_width / room), rules, 0).source_key(&source_key).show_at(ui, rect, |ui, body| {
             for (side, frame) in body.group_frames::<u8>() {
                 if side == 0 {
                     Stack::new().show_at(ui, frame, |ui, _| settings(app, ui, id));
@@ -92,8 +93,9 @@ pub fn effect_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: Transition
                 }
             }
         });
-    for event in &output.output.share() {
-        if let Some(share) = event.value() {
+    // The pair is given a ratio, so its edits come back as one.
+    for event in &output.output.pair_size() {
+        if let Some(SplitSize::Ratio(share)) = event.value() {
             app.ui.effect_controls_split = super::effect_controls::list_width(*share * room, width);
         }
     }

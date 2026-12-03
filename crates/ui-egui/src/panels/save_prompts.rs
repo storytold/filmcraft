@@ -2,7 +2,7 @@
 
 use craft::host::{PickRequest, Picked};
 use craft::quit::{CloseAnswer, CloseGuard, CloseScope, GuardStep};
-use craft::ui::dialog::{DialogId, UnsavedChangesDialog};
+use craft::ui::dialog::{DialogId, HostedUnsavedChangesDialog, UnsavedChangesDialog};
 use serde_json::{Value, json};
 
 use crate::{FilmcraftApp, state::Mode};
@@ -70,10 +70,10 @@ fn open(app: &mut FilmcraftApp, ctx: &egui::Context, after: After, guard: CloseG
     if let Some(old) = app.save_prompt.take() {
         host.with(|h| {
             h.cancel_by_id(ctx, old.id);
-            h.take_by_id::<UnsavedChangesDialog>(old.id);
+            h.take_by_id::<HostedUnsavedChangesDialog>(old.id);
         });
     }
-    let id = host.with(|h| h.open(dialog));
+    let id = host.with(|h| h.open(HostedUnsavedChangesDialog::new(dialog)));
     app.save_prompt = Some(SavePrompt { guard, after, id });
 }
 
@@ -164,7 +164,7 @@ pub(crate) fn pump(app: &mut FilmcraftApp, ctx: &egui::Context) {
         }
         host.with(|h| {
             h.cancel_by_id(ctx, prompt.id);
-            h.take_by_id::<UnsavedChangesDialog>(prompt.id);
+            h.take_by_id::<HostedUnsavedChangesDialog>(prompt.id);
         });
         return;
     }
@@ -178,10 +178,10 @@ pub(crate) fn pump(app: &mut FilmcraftApp, ctx: &egui::Context) {
         None
     };
     let answer = host.with(|h| {
-        if let Some(dialog) = h.get_mut_by_id::<UnsavedChangesDialog>(prompt.id) {
+        if let Some(dialog) = h.get_mut_by_id::<HostedUnsavedChangesDialog>(prompt.id) {
             dialog.set_save_blocked(blocked.map(Into::into));
         }
-        h.take_by_id::<UnsavedChangesDialog>(prompt.id)
+        h.take_by_id::<HostedUnsavedChangesDialog>(prompt.id)
     });
     let Some(answer) = answer else {
         app.save_prompt = Some(prompt);
