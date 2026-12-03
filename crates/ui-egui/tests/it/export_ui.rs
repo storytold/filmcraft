@@ -540,6 +540,49 @@ fn export_preview_plays_steps_and_scrubs_without_changing_settings() {
 }
 
 #[test]
+fn entire_source_preview_shows_the_timeline_end() {
+    use filmcraft_time::{FrameRate, Tick};
+
+    let mut d = Driver::new("entire-source-end");
+    let rate = FrameRate::FPS_30;
+    let id = d.app().session.state.active_sequence.unwrap();
+    let sequence = std::sync::Arc::make_mut(&mut d.app().session.project).sequence_mut(id).unwrap();
+    sequence.settings.frame_rate = rate;
+    sequence.settings.drop_frame = false;
+    sequence.mark_in = None;
+    sequence.mark_out = None;
+    let mut clip = sequence.audio_tracks[0].items[0].clone();
+    clip.link = None;
+    for track in sequence.video_tracks.iter_mut().chain(&mut sequence.audio_tracks) {
+        track.items.clear();
+    }
+    sequence.audio_tracks[0].items.push(clip);
+
+    for (end, current, readout, frames) in [
+        (rate.tick_of(27_000), 27_000, "00:15:00:00 / 00:15:00:00", 27_000),
+        (rate.tick_of(27_000) + Tick::from_seconds_f64(0.002), 27_000, "00:15:00:00 / 00:15:00:00", 27_001),
+        (rate.tick_of(27_002), 27_000, "00:15:00:00 / 00:15:00:02", 27_002),
+        (rate.tick_of(26_998), 26_997, "00:14:59:27 / 00:14:59:28", 26_998),
+    ] {
+        d.ok("ui.set", json!({"mode":"edit"}));
+        let sequence = std::sync::Arc::make_mut(&mut d.app().session.project).sequence_mut(id).unwrap();
+        let clip = &mut sequence.audio_tracks[0].items[0];
+        clip.start = end - clip.duration;
+        assert_eq!(sequence.duration(), end);
+        d.exec("playhead.set", json!({"frame":current}));
+        d.ok("ui.set", json!({"mode":"export"}));
+        d.frames(3);
+
+        let timecode = d.ok("ui.elements", json!({"prefix":"export.preview.timecode"}));
+        let duration = d.ok("ui.elements", json!({"prefix":"export.range.duration"}));
+        assert_eq!(timecode[0]["label"], readout);
+        assert!(duration[0]["label"].as_str().unwrap().starts_with(&format!("{frames} frames (")), "{duration}");
+        d.click("export.preview.last");
+        assert_eq!(d.app().session.playhead(), rate.tick_of(frames - 1));
+    }
+}
+
+#[test]
 fn export_preview_range_change_stops_at_the_new_start() {
     let mut d = Driver::new("preview-range-change");
     d.ok("ui.set", json!({"mode":"export"}));
