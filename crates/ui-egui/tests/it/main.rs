@@ -88,6 +88,7 @@ mod timeline_scroll_ui;
 mod timeline_show_names_ui;
 mod timeline_tabs_ui;
 mod timeline_track_height_ui;
+mod timeline_zoom_bar_ui;
 mod timeline_track_menu_ui;
 mod timeline_transition_move_ui;
 mod timeline_transition_size_ui;
