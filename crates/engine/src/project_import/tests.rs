@@ -297,3 +297,83 @@ fn an_invalid_native_project_reports_the_file_and_leaves_the_current_project_alo
     assert_eq!(*target.project, *original);
     assert_eq!(target.revision, revision);
 }
+
+#[test]
+fn importing_from_the_media_browser_menu_refreshes_missing_media_on_undo_and_redo() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("MediaBrowser.fcproj");
+    let mut source = Project::new("Source");
+    source.add_item("Missing", Label::Iris, file_media("missing.wav"), None);
+    std::fs::write(&path, filmcraft_format::encode(&source, false)).unwrap();
+    let mut target = Session::default();
+    let report = target.execute("file.importFromMediaBrowser", json!({"paths":[path]})).unwrap();
+    let missing = result_ids(&report["documents"][0]["items"])[0];
+    assert!(target.offline.missing.contains(&missing));
+    target.execute("edit.undo", json!({})).unwrap();
+    assert!(!target.offline.missing.contains(&missing));
+    target.execute("edit.redo", json!({})).unwrap();
+    assert!(target.offline.missing.contains(&missing));
+}
+
+#[test]
+fn media_only_commands_leave_the_current_project_alone_when_given_a_project_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("Other.fcproj");
+    let mut source = Project::new("Source");
+    source.new_sequence("Other edit", Default::default(), 1, 0, None);
+    std::fs::write(&path, filmcraft_format::encode(&source, false)).unwrap();
+    let mut target = Session::default();
+    target.execute("file.newSequence", json!({"name":"Current sequence"})).unwrap();
+    let original = target.project.clone();
+    for (command, params) in [
+        ("graphics.newFromFile", json!({"path":path})),
+        ("edit.pasteMedia", json!({"paths":[path],"place":false})),
+        ("edit.pasteMedia", json!({"paths":[path],"place":true})),
+    ] {
+        let result = target.execute(command, params);
+        assert_eq!(*target.project, *original, "{command} changed the current project");
+        assert!(result.unwrap_err().to_string().contains("Other.fcproj"));
+    }
+}
+
+#[test]
+fn importing_a_project_refuses_a_media_path_with_conflicting_provenance() {
+    let tmp = tempfile::tempdir().unwrap();
+    let project_path = tmp.path().join("Other.fcproj");
+    // The destination reference simulates a path supplied by its host. The incoming reference
+    // is a document-supplied URL and cannot use the destination's access policy.
+    let path = "https://example.invalid/dialogue.wav";
+    let mut source = Project::new("Source");
+    source.add_item("Other media", Label::Iris, file_media(path), None);
+    std::fs::write(&project_path, filmcraft_format::encode(&source, false)).unwrap();
+    let mut target = Session::default();
+    target.edit("Existing media", |p, _| Ok(p.add_item("Current media", Label::Iris, file_media(path), None))).unwrap();
+    let original = target.project.clone();
+    let error = target.execute("file.import", json!({"paths":[project_path]})).unwrap_err().to_string();
+    assert!(error.contains("different access context"), "{error}");
+    assert_eq!(*target.project, *original);
+    assert_eq!(target.media.follow(path).as_deref(), Ok(path));
+}
+
+fn file_media(path: &str) -> ItemKind {
+    ItemKind::Media(Box::new(MediaClip {
+        media: MediaRef::File { path: path.into() },
+        info: filmcraft_media::MediaInfo {
+            name: path.into(),
+            kind: filmcraft_media::MediaKind::AudioOnly,
+            duration: FrameRate::FPS_24.tick_of(24),
+            video: None,
+            audio_streams: vec![],
+            container: "wav".into(),
+            start_timecode: None,
+            file_size: None,
+        },
+        interpret: Default::default(),
+        mark_in: None,
+        mark_out: None,
+        markers: vec![],
+        offline: false,
+        proxy: None,
+        identity: None,
+    }))
+}

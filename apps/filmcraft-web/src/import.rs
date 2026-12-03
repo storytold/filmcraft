@@ -121,7 +121,7 @@ pub async fn import_files(files: Vec<web_sys::File>) -> Value {
             Ok(v) => {
                 items.extend(v.get("items").and_then(Value::as_array).cloned().unwrap_or_default());
                 errors.extend(v.get("errors").and_then(Value::as_array).cloned().unwrap_or_default());
-                if std::path::Path::new(&name).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("fcproj")) {
+                if is_project_file(&name) {
                     sequences.extend(v.get("sequences").and_then(Value::as_array).cloned().unwrap_or_default());
                     documents.extend(v.get("documents").and_then(Value::as_array).cloned().unwrap_or_default());
                 } else {
@@ -177,10 +177,14 @@ pub async fn import_blob(name: String, blob: web_sys::Blob) {
     }
 }
 
-/// Handle files from a picker or a drop: projects open, everything else is imported.
+fn is_project_file(path: &str) -> bool {
+    std::path::Path::new(path).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("fcproj"))
+}
+
+/// Handle files from the Open Project picker or a drop.
 pub fn take_files(files: Vec<web_sys::File>) {
     wasm_bindgen_futures::spawn_local(async move {
-        let (projects, media): (Vec<_>, Vec<_>) = files.into_iter().partition(|f| f.name().to_ascii_lowercase().ends_with(".fcproj"));
+        let (projects, media): (Vec<_>, Vec<_>) = files.into_iter().partition(|f| is_project_file(&f.name()));
         for p in projects {
             if let Err(e) = open_project_file(p).await {
                 crate::post(move |w, _| w.app.status(e));
@@ -194,7 +198,7 @@ pub fn take_files(files: Vec<web_sys::File>) {
 
 #[derive(Clone)]
 enum PickAction {
-    Import,
+    Import { projects: bool },
     OpenProject,
     Relink(RelinkHint),
 }
@@ -204,9 +208,13 @@ enum PickAction {
 fn picked(files: Vec<web_sys::File>, action: PickAction) {
     let hint = match action {
         PickAction::OpenProject => return take_files(files),
-        PickAction::Import => {
+        PickAction::Import { projects } => {
             wasm_bindgen_futures::spawn_local(async move {
-                import_files(files).await;
+                let (allowed, rejected): (Vec<_>, Vec<_>) = files.into_iter().partition(|file| projects || !is_project_file(&file.name()));
+                import_files(allowed).await;
+                if !rejected.is_empty() {
+                    crate::post(move |w, _| w.app.status(filmcraft_ui_egui::i18n::t("Use File > Import to import a FilmCraft project").to_string()));
+                }
             });
             return;
         }
@@ -302,7 +310,7 @@ pub fn install_hooks(app: &mut FilmcraftApp) {
     // Pickers are asynchronous: the dialog hook starts the picker and returns nothing; the files
     // are imported when the user has chosen them.
     app.hooks.pick_files = Some(Box::new(|exts: &[&str]| {
-        pick(exts, true, PickAction::Import);
+        pick(exts, true, PickAction::Import { projects: exts.contains(&"fcproj") });
         Vec::new()
     }));
     app.hooks.pick_open_project = Some(Box::new(|| {

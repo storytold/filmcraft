@@ -1858,7 +1858,7 @@ fn build() -> Vec<CommandSpec> {
                     }
                     continue;
                 }
-                if std::path::Path::new(&path).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("fcproj")) {
+                if crate::project_import::is_project_file(&path) {
                     match crate::project_import::import(s, &path, bin) {
                         Ok(r) => {
                             sequences.extend(r["sequences"].as_array().cloned().unwrap_or_default());

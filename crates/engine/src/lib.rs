@@ -1227,7 +1227,7 @@ impl Session {
     }
 
     fn fix_import_media_after_history_change(&mut self, origin: Option<&str>, previous: &Project) {
-        if matches!(origin, Some("file.import" | "mediaBrowser.import")) {
+        if matches!(origin, Some("file.import" | "mediaBrowser.import" | "file.importFromMediaBrowser")) {
             for id in previous.items.keys().filter(|id| !self.project.items.contains_key(id)) {
                 self.media.remove(*id);
             }
