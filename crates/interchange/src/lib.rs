@@ -32,7 +32,8 @@ pub mod essence;
 #[cfg(test)]
 #[allow(dead_code, reason = "Legacy parser fixtures retained for their regression tests")]
 mod fcp7;
-#[allow(dead_code, reason = "Legacy parser preserves deferred audio for nested FCPXML imports")]
+#[cfg(test)]
+#[allow(dead_code, reason = "Legacy parser fixtures retained for their regression tests")]
 mod fcpxml;
 pub mod omf;
 #[cfg(test)]
@@ -43,7 +44,7 @@ mod common;
 mod comp;
 mod timeline_model;
 pub use craft_audio::essence_pcm as wav;
-#[allow(dead_code, reason = "Legacy FCPXML parser uses the XML reader helpers")]
+#[cfg(test)]
 mod xml;
 
 use std::collections::{BTreeMap, HashMap};
