@@ -119,6 +119,17 @@ impl WindowState {
         self.position_for_logical_displays(displays)
     }
 
+    /// On X11, validate position using the effective inner size supplied by eframe's builder hook.
+    pub fn apply_clamped_position(self, viewport: egui::ViewportBuilder, displays: &[DisplayBounds]) -> egui::ViewportBuilder {
+        if let Some(size) = viewport.inner_size {
+            let state = Self { width: size.x, height: size.y, ..self };
+            if let Some(position) = state.position_for_logical_displays(displays) {
+                return viewport.with_position(position);
+            }
+        }
+        viewport
+    }
+
     fn position_for_logical_displays(self, displays: &[DisplayBounds]) -> Option<[f32; 2]> {
         let (Some(x), Some(y)) = (self.x, self.y) else { return None };
         let saved = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(self.width, self.height));
@@ -210,24 +221,28 @@ pub(crate) struct Tracker {
     path: Option<PathBuf>,
     current: Option<WindowState>,
     saved: Option<WindowState>,
-    save_at: Option<Instant>,
+    settle_at: Option<Instant>,
+    retry_at: Option<Instant>,
     native_maximized: fn() -> Option<bool>,
 }
 
 impl Default for Tracker {
     fn default() -> Self {
-        Self { path: None, current: None, saved: None, save_at: None, native_maximized: || Some(false) }
+        Self { path: None, current: None, saved: None, settle_at: None, retry_at: None, native_maximized: || Some(false) }
     }
 }
 
 impl Tracker {
     pub fn new(path: PathBuf, restored: Option<WindowState>, native_maximized: fn() -> Option<bool>) -> Self {
-        Self { path: Some(path), current: restored, saved: restored, save_at: None, native_maximized }
+        Self { path: Some(path), current: restored, saved: restored, settle_at: None, retry_at: None, native_maximized }
     }
 
     /// Observe native geometry and save it after external and user-driven placement has settled.
     pub fn observe(&mut self, ctx: &egui::Context, info: &egui::ViewportInfo, screen_rect: Option<egui::Rect>) {
-        let now = Instant::now();
+        self.observe_at(ctx, info, screen_rect, Instant::now());
+    }
+
+    fn observe_at(&mut self, ctx: &egui::Context, info: &egui::ViewportInfo, screen_rect: Option<egui::Rect>, now: Instant) {
         let maximized = if cfg!(target_os = "macos") { (self.native_maximized)() } else { Some(info.maximized == Some(true)) };
         if let Some(mut state) = WindowState::from_viewport(info, ctx.zoom_factor(), maximized, screen_rect) {
             if let Some(previous) = self.current.or(self.saved)
@@ -239,22 +254,23 @@ impl Tracker {
             }
             if self.current != Some(state) {
                 self.current = Some(state);
-                self.save_at = Some(now + SETTLE_TIME);
+                self.settle_at = Some(now + SETTLE_TIME);
             }
         }
         self.maybe_save(now, ctx);
     }
 
     fn maybe_save(&mut self, now: Instant, ctx: &egui::Context) {
-        let Some(save_at) = self.save_at else { return };
+        let Some(save_at) = self.settle_at.max(self.retry_at) else { return };
         if now < save_at {
             ctx.request_repaint_after(save_at - now);
             return;
         }
+        self.settle_at = None;
         if self.write_current() {
-            self.save_at = None;
+            self.retry_at = None;
         } else {
-            self.save_at = Some(now + RETRY_TIME);
+            self.retry_at = Some(now + RETRY_TIME);
             ctx.request_repaint_after(RETRY_TIME);
         }
     }
@@ -358,7 +374,7 @@ mod tests {
         let state = WindowState { width: 1440.0, height: 900.0, x: Some(120.0), y: Some(80.0), scale_factor: 1.0 };
         let mut tracker = Tracker::new(path.clone(), None, || Some(true));
         tracker.current = Some(state);
-        tracker.save_at = Some(Instant::now() - RETRY_TIME);
+        tracker.settle_at = Some(Instant::now() - RETRY_TIME);
 
         let ctx = egui::Context::default();
         let mut maximized = info(0.0, 0.0, 1600.0, 900.0);
@@ -476,10 +492,53 @@ mod tests {
         let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0)));
 
         tracker.observe(&ctx, &viewport, screen_rect);
-        tracker.save_at = Some(Instant::now() - SETTLE_TIME);
+        tracker.settle_at = Some(Instant::now() - SETTLE_TIME);
         tracker.observe(&ctx, &viewport, screen_rect);
 
         assert_eq!(WindowState::load(&path), Some(WindowState { width: 1200.0, height: 800.0, ..previous }));
+    }
+
+    #[test]
+    fn x11_position_uses_the_effective_size_after_eframe_clamps_it() {
+        let state = WindowState { width: 3000.0, height: 900.0, x: Some(-2700.0), y: Some(80.0), scale_factor: 1.0 };
+        let displays = [DisplayBounds { rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1920.0, 1080.0)), scale_factor: 1.0, primary: true }];
+        assert_eq!(state.position_for_logical_displays(&displays), Some([-2700.0, 80.0]));
+
+        let clamped = egui::ViewportBuilder::default().with_inner_size([1920.0, 900.0]);
+        let viewport = state.apply_clamped_position(clamped.clone(), &displays);
+        assert_eq!(viewport.position, Some(egui::Pos2::ZERO));
+        assert_eq!(viewport.inner_size, clamped.inner_size);
+        assert_eq!(state.apply_clamped_position(clamped, &[]).position, None);
+    }
+
+    #[test]
+    fn failed_background_save_waits_for_both_retry_and_settling() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let parent = dir.path().join("blocked");
+        let path = parent.join(FILE_NAME);
+        std::fs::write(&parent, b"file blocks directory creation").expect("block state writes");
+        let mut tracker = Tracker::new(path.clone(), None, || Some(false));
+        let ctx = egui::Context::default();
+        let now = Instant::now();
+        let failed_at = now + SETTLE_TIME;
+        let retry_at = failed_at + RETRY_TIME;
+
+        tracker.observe_at(&ctx, &info(0.0, 0.0, 1400.0, 900.0), None, now);
+        tracker.maybe_save(failed_at, &ctx);
+        std::fs::remove_file(parent).expect("allow state writes");
+
+        let moved_at = failed_at + SETTLE_TIME;
+        tracker.observe_at(&ctx, &info(50.0, 0.0, 1400.0, 900.0), None, moved_at);
+        tracker.maybe_save(moved_at + SETTLE_TIME, &ctx);
+        assert!(!path.exists());
+
+        let last_move = retry_at - SETTLE_TIME / 2;
+        tracker.observe_at(&ctx, &info(100.0, 0.0, 1400.0, 900.0), None, last_move);
+        tracker.maybe_save(retry_at, &ctx);
+        assert!(!path.exists());
+
+        tracker.maybe_save(last_move + SETTLE_TIME, &ctx);
+        assert_eq!(WindowState::load(&path).and_then(|state| state.x), Some(100.0));
     }
 
     #[test]
