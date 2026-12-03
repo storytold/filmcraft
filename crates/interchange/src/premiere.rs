@@ -81,6 +81,11 @@ pub struct Document {
     /// folder: the fallback for a stored absolute path that is missing on this computer.
     #[serde(default)]
     pub relative_media: BTreeMap<String, String>,
+    /// Resolved media path → the path the project saved for it, when they differ (a relative
+    /// path, or one saved on the other system family and replaced by its `RelativePath`). A
+    /// resolved path several saved paths lead to has none.
+    #[serde(default)]
+    pub saved_media: BTreeMap<String, String>,
     /// The project panel's bins, parents before children; smart/search bins are not included.
     #[serde(default)]
     pub bins: Vec<SourceBin>,
@@ -605,7 +610,8 @@ pub fn read(bytes: &[u8], base_dir: Option<&str>, report: &mut Report) -> Result
         warning(report, format!("effect {effect} retained in provenance, not rendered ({count} {occurrences}; identifier {identifier})"));
     }
     let relative_media = objects.relative_media.into_iter().filter_map(|(path, relative)| Some((path, relative?))).collect();
-    Ok(Document { sequences, relative_media, bins, items })
+    let saved_media = objects.saved_media.into_iter().filter_map(|(path, saved)| Some((path, saved?))).collect();
+    Ok(Document { sequences, relative_media, saved_media, bins, items })
 }
 
 /// The document's top-level objects by `ObjectID` and `ObjectUID`, and the sequence names and
@@ -619,6 +625,8 @@ struct Objects<'a, 'i> {
     media: BTreeMap<String, String>,
     /// A stored media path's project-relative fallback; `None` when it was saved with several.
     relative_media: BTreeMap<String, Option<String>>,
+    /// A resolved media path's saved spelling, when they differ; `None` when several lead to it.
+    saved_media: BTreeMap<String, Option<String>>,
     /// Media titles naming different paths.
     ambiguous: BTreeSet<String>,
 }
@@ -633,6 +641,7 @@ impl<'a, 'i> Objects<'a, 'i> {
             names: BTreeMap::new(),
             media: BTreeMap::new(),
             relative_media: BTreeMap::new(),
+            saved_media: BTreeMap::new(),
             ambiguous: BTreeSet::new(),
         };
         let mut sequence_count = 0usize;
@@ -681,6 +690,19 @@ impl<'a, 'i> Objects<'a, 'i> {
                 }
                 Some(Some(known)) if *known != relative => {
                     self.relative_media.insert(path, None);
+                }
+                Some(_) => {}
+            }
+        }
+        if let (Some(path), Some(saved)) = (media_path(n, base_dir), child_text(n, "ActualMediaFilePath").or_else(|| child_text(n, "FilePath")))
+            && path != saved
+        {
+            match self.saved_media.get(&path) {
+                None => {
+                    self.saved_media.insert(path, Some(saved.to_string()));
+                }
+                Some(Some(known)) if known != saved => {
+                    self.saved_media.insert(path, None);
                 }
                 Some(_) => {}
             }
@@ -772,6 +794,8 @@ struct Components {
     video_effects: Vec<filmcraft_project::EffectInstance>,
     graphic: bool,
     text: Option<String>,
+    /// The Lumetri components in the chain; they count as imported only if the clip is kept.
+    color_components: Vec<roxmltree::NodeId>,
 }
 
 /// Where a timeline item's picture or sound comes from, and its master clip's markers.
@@ -797,7 +821,7 @@ struct Reader<'a, 'i, 'r> {
     item_count: usize,
     skipped_items: BTreeSet<String>,
     unsupported_effects: BTreeMap<(String, String), usize>,
-    /// The Lumetri components timeline clips reached, so the rest can be reported.
+    /// The Lumetri components kept timeline clips reached, so the rest can be reported.
     color_components: std::collections::HashSet<roxmltree::NodeId>,
     decoded: DecodedText<'a, 'i>,
 }
@@ -1008,7 +1032,11 @@ impl<'a, 'i> Reader<'a, 'i, '_> {
             warning(self.report, format!("{label}: {reason}; clip skipped"));
             self.skipped_items.insert(item.attribute("ObjectID").unwrap_or("").to_string());
         }
+        // A skipped clip's chain is still read and validated, but its grade is not imported.
         let mut parts = self.components(item, kind, &label)?;
+        if unsupported.is_none() {
+            self.color_components.extend(parts.color_components.iter().copied());
+        }
         if kind == "caption" {
             parts.text = self.caption(item, &label)?;
         }
@@ -1066,7 +1094,7 @@ impl<'a, 'i> Reader<'a, 'i, '_> {
         let match_name = child_text(c, "MatchName").or_else(|| child_text(c, "FilterMatchName"));
         if is_color_component(c) {
             // Reached by a clip: on video it imports; elsewhere the unsupported-effect count reports it.
-            self.color_components.insert(c.id());
+            parts.color_components.push(c.id());
         }
         let is_text = matches!(match_name, Some("AE.ADBE Text" | "ADBE Text"));
         let is_shape = matches!(match_name, Some("AE.ADBE Shape" | "ADBE Shape"));
@@ -1454,7 +1482,9 @@ impl SequenceImport<'_> {
             }
             let audio = matches!(g, filmcraft_media::Generator::BarsAndTone | filmcraft_media::Generator::CountingLeader);
             let spec = MediaSpec { video: Some((self.src.width, self.src.height, self.fps)), audio: audio.then_some((48000, 2)), ..Default::default() };
-            self.b.generator_media(&key, &item.label, g, &spec, None)
+            let id = self.b.generator_media(&key, &item.label, g, &spec, None);
+            lengthen(self.b, id, item.source_out);
+            id
         } else {
             self.file_media(kind, item)
         }
@@ -1756,7 +1786,13 @@ fn bin_item(entry: &ProjectEntry, frame: (u32, u32, FrameRate), b: &mut Builder,
             }
             let audio = matches!(g, filmcraft_media::Generator::BarsAndTone | filmcraft_media::Generator::CountingLeader);
             let spec = MediaSpec { video: Some((width, height, fps)), audio: audio.then_some((48000, 2)), ..Default::default() };
-            Some(b.generator_media(&key, &name, g, &spec, None))
+            let id = b.generator_media(&key, &name, g, &spec, None);
+            // Its master clip's length, and any subclip of it, from the Source Monitor too.
+            let end = entry.duration.into_iter().chain(entry.subclip.as_ref().map(|r| r.end)).max();
+            if let Some(end) = end {
+                lengthen(b, id, end);
+            }
+            Some(id)
         } else {
             None
         };
@@ -1767,6 +1803,13 @@ fn bin_item(entry: &ProjectEntry, frame: (u32, u32, FrameRate), b: &mut Builder,
             }
             (media, _) => media,
         }
+    }
+}
+
+/// Lengthen generated media to cover `end`; an item an earlier use created never shrinks.
+fn lengthen(b: &mut Builder, id: ItemId, end: Tick) {
+    if let Some(ItemKind::Media(m)) = b.p.item_mut(id).map(|i| &mut i.kind) {
+        m.info.duration = m.info.duration.max(end);
     }
 }
 
@@ -2677,6 +2720,7 @@ mod tests {
     // sequence at the root, bin-only black video, and a search bin.
     fn bins_fixture() -> String {
         let black = u32::from_be_bytes(*b"BLAK");
+        let ten_seconds = 10 * TPS;
         fixture().replace(
             "</PremiereData>",
             &format!(
@@ -2697,7 +2741,7 @@ mod tests {
 <VideoSequenceSource ObjectID="sequence-source"><SequenceSource><Sequence ObjectURef="sequence"/></SequenceSource></VideoSequenceSource>
 <ClipProjectItem ObjectUID="black-item"><ProjectItem><Name>Vídeo negro</Name></ProjectItem><MasterClip ObjectURef="black-master"/></ClipProjectItem>
 <MasterClip ObjectUID="black-master"><Clips><Clip Index="0" ObjectRef="black-clip"/></Clips><Name>Vídeo negro</Name></MasterClip>
-<VideoClip ObjectID="black-clip"><Clip><Source ObjectRef="black-source"/></Clip></VideoClip>
+<VideoClip ObjectID="black-clip"><Clip><Source ObjectRef="black-source"/><OutPoint>{ten_seconds}</OutPoint></Clip></VideoClip>
 <VideoMediaSource ObjectID="black-source"><MediaSource><Media ObjectURef="black-media"/></MediaSource></VideoMediaSource>
 <Media ObjectUID="black-media"><Title>Vídeo negro</Title><FilePath>{black}</FilePath></Media></PremiereData>"#
             ),
@@ -2716,6 +2760,7 @@ mod tests {
         assert_eq!(bin_of(fragment.sequences[0]), Some(p.root.name.clone()), "the sequence stays at the root");
         let black = p.items.values().find(|i| i.name == "Vídeo negro").unwrap();
         assert!(matches!(&black.kind, ItemKind::Media(m) if matches!(m.media, filmcraft_project::MediaRef::Generator(filmcraft_media::Generator::BlackVideo))));
+        assert_eq!(black.as_media().map(|m| m.info.duration), Some(Tick(10 * TPS)), "its master clip's length, for the Source Monitor");
         assert_eq!(bin_of(black.id).as_deref(), Some("Unused"), "bin-only media is imported into its bin");
         assert!(report.mentions("Reds") && report.mentions("search bin"), "{report:?}");
         // Media and bins without any sequence still import.

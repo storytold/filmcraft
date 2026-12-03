@@ -188,4 +188,10 @@ fn a_color_component_no_imported_clip_reaches_is_reported_not_dropped_silently()
         assert!(!kept.is_empty() && kept.iter().all(|c| c.effect("lumetri").is_none()));
         assert_eq!(report.entries.iter().filter(|e| e.message.contains(unattached)).count(), 1, "{report:?}");
     }
+    // Still in the chain, but of a reverse-speed clip the import skips: the grade is lost.
+    let skipped = lumetri("80").replace(r#"<VideoClip ObjectID="ca">"#, r#"<VideoClip ObjectID="ca"><PlaybackSpeed>-1</PlaybackSpeed>"#);
+    let (p, _, report) = import(skipped.as_bytes(), &ImportOptions::default(), None).unwrap();
+    assert_eq!(clips(&p).len(), 1, "{report:?}");
+    assert!(report.mentions("clip skipped"), "{report:?}");
+    assert_eq!(report.entries.iter().filter(|e| e.message.contains(unattached)).count(), 1, "{report:?}");
 }

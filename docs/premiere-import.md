@@ -43,7 +43,8 @@ and then takes that name. A source whose size or modification time changes durin
 the import. The item's media information and fingerprint are read from the finished copy, so they
 describe the bytes it holds even when the source was replaced after its probe; a copy that cannot
 be opened as media cancels the import too. The project stores the original source paths,
-available import-time hashes, source tree and warnings independently of timeline edits. Undo does not delete the saved source snapshot.
+each media reference's `original_path` (the path the Premiere project saved, as written) beside its
+`imported_path` (the file this import used: the found or copied file), available import-time hashes, source tree and warnings independently of timeline edits. Undo does not delete the saved source snapshot.
 
 For an explicit, potentially expensive inspection of current media, use:
 
@@ -57,7 +58,7 @@ after an undo and a new import; a destination keeps naming its own, and a destin
 several records is refused as ambiguous. The result repeats the `import` index and its
 `destination`. This read-only command repeats document-path,
 extension and opener checks before hashing each current imported path. It returns SHA-256/size
-or a per-file error; `matchesImport` compares against an existing import-time hash, or is null
+or a per-file error, with the reference's saved `originalPath` and the `path` it hashed; `matchesImport` compares against an existing import-time hash, or is null
 when none was recorded. A later hash cannot prove what bytes existed at import time. The command
 does not backfill provenance, rewrite `provenance.json`, save the project or add an undo step.
 Within one call each stored path is checked once and each file hashed once, however many
@@ -103,7 +104,9 @@ rather than silently recreated with guessed parameters.
 Fonts/styles and transition appearance are not guaranteed to match Premiere. Media that cannot be
 used remains visible as a placeholder. When no file is at its stored path or its relative path,
 the item is missing, so Link Media, Relink others and `media.autoRelink` look for it; ambiguous,
-unreadable or refused media stays offline. A placeholder's frame size and duration are provisional
+unreadable or refused media stays offline. Ambiguous means several files in the folder have its
+name apart from letter case: relinking by name could pick the wrong one, so the import warns and
+the item waits to be linked by hand. A placeholder's frame size and duration are provisional
 (the sequence frame and the clip's extent), so relinking it may need Match File Properties'
 duration and metadata checks turned off. A media path saved on the other
 system family (POSIX against a Windows drive or share, or the reverse) is replaced by the stored
@@ -143,7 +146,9 @@ with a warning. Timeline clips keep referencing the parent media with their abso
 The bin hierarchy (`BinProjectItem`, each container read once, at most 64 levels) is
 reconstructed. Every clip project item (sequence, media file, generated media, subclip or
 adjustment layer) is filed in its bin: the timeline's own item when it is the same source, a new
-one for bin-only items, which pass the same document-path policy and probe as timeline media. Media
+one for bin-only items, which pass the same document-path policy and probe as timeline media.
+Generated media takes its master clip's out point as its length (and grows to cover any subclip
+or timeline use), so a bin-only generator inserts from the Source Monitor at its saved length. Media
 takes its master clip's name (a panel rename); timeline clips keep their own names. An item listed
 in several bins, the root bin included, stays in the first. A file is one project item, shared by
 the video and audio clips that cut it, and is filed in its bin. Smart/search bins are reported, not
@@ -270,7 +275,8 @@ range differences clamp with a warning; malformed/non-finite values and duplicat
 errors. Opaque curves, wheels, LUT and HSL data remain in provenance and are not reproduced;
 the import warns. Matching control values does not promise identical grading algorithms or pixels.
 Lumetri components that no imported timeline clip reaches are not imported; the import counts
-them in a warning.
+them in a warning. A component only on clips the import skips (reverse speed, an inverted range)
+is counted too; those clips' chains are still read and validated.
 
 Transition list entries are never treated as media clips. Head/Tail references to the same object
 create one native transition with both sides, original timing and the named supported effect.

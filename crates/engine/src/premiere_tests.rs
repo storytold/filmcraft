@@ -615,7 +615,8 @@ fn premiere_missing_absolute_media_falls_back_to_the_relative_path_through_polic
         let report: Vec<_> = result["report"].as_array().unwrap().iter().map(|w| w.as_str().unwrap().to_string()).collect();
         if online {
             assert_eq!(result["offlineMedia"], json!([]), "{report:?}");
-            assert_eq!(std::path::Path::new(&media.original_path).canonicalize().unwrap(), original.canonicalize().unwrap());
+            assert_eq!(media.original_path, moved.display().to_string(), "provenance keeps the path the project saved");
+            assert_eq!(std::path::Path::new(&media.imported_path).canonicalize().unwrap(), original.canonicalize().unwrap());
             assert!(report.iter().any(|w| w.contains("project-relative")), "{report:?}");
         } else {
             assert_eq!(result["offlineMedia"], json!(["source.png"]));
@@ -623,6 +624,33 @@ fn premiere_missing_absolute_media_falls_back_to_the_relative_path_through_polic
             assert!(media.sha256.is_none() && media.bytes.is_none());
         }
     }
+}
+
+#[test]
+fn premiere_provenance_keeps_a_media_path_saved_on_the_other_system() {
+    // The reader replaces a path saved on the other system family with its RelativePath; the
+    // provenance and `premiere.hashMedia` still give the saved path beside the file used.
+    let fixture = Fixture::new();
+    let doc = fixture.0.join("source.prproj");
+    let original = fixture.0.join("source.png");
+    let saved = if cfg!(windows) { "/Volumes/Shoot/source.png" } else { r"D:\Footage\source.png" };
+    let xml = std::fs::read_to_string(&doc).unwrap();
+    let edited =
+        xml.replace(&format!("<FilePath>{}</FilePath>", original.display()), &format!("<FilePath>{saved}</FilePath><RelativePath>source.png</RelativePath>"));
+    assert_ne!(edited, xml);
+    std::fs::write(&doc, edited).unwrap();
+    let destination = fixture.0.join("foreign");
+    let mut s = Session::default();
+    let result = s.execute("premiere.import", json!({"path":doc,"destination":destination})).unwrap();
+    assert_eq!(result["offlineMedia"], json!([]), "{result}");
+    let media = s.project.workflow.as_ref().unwrap().imports[0].media[0].clone();
+    assert_eq!(media.original_path, saved);
+    assert_eq!(Path::new(&media.imported_path).canonicalize().unwrap(), original.canonicalize().unwrap());
+    let provenance: serde_json::Value = serde_json::from_slice(&std::fs::read(destination.join("provenance.json")).unwrap()).unwrap();
+    assert_eq!((&provenance["media"][0]["original_path"], &provenance["media"][0]["imported_path"]), (&json!(saved), &json!(media.imported_path)));
+    let hashed = s.execute("premiere.hashMedia", json!({"import":0})).unwrap();
+    assert_eq!((&hashed["media"][0]["originalPath"], &hashed["media"][0]["path"]), (&json!(saved), &json!(media.imported_path)), "{hashed}");
+    assert!(hashed["media"][0]["sha256"].is_string(), "the file used is hashed: {hashed}");
 }
 
 #[test]
@@ -643,14 +671,22 @@ fn premiere_media_whose_name_differs_only_in_case_is_found() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn premiere_case_fallback_refuses_an_ambiguous_name() {
+fn premiere_case_fallback_keeps_an_ambiguous_name_offline_and_out_of_auto_relink() {
     let fixture = Fixture::new();
     let doc = fixture.0.join("source.prproj");
     std::fs::rename(fixture.0.join("source.png"), fixture.0.join("source.PNG")).unwrap();
+    // The same bytes under both names: relinking by name and metadata could take either.
     std::fs::copy(fixture.0.join("source.PNG"), fixture.0.join("Source.png")).unwrap();
     let mut s = Session::default();
     let result = s.execute("premiere.import", json!({"path":doc,"destination":fixture.0.join("ambiguous")})).unwrap();
     assert_eq!(result["offlineMedia"], json!(["source.png"]));
+    let report: Vec<_> = result["report"].as_array().unwrap().iter().map(|w| w.as_str().unwrap().to_string()).collect();
+    assert!(report.iter().any(|w| w.contains("apart from letter case") && w.contains("offline placeholder")), "{report:?}");
+    let found = s.execute("media.findMissing", json!({})).unwrap();
+    let row = found["missing"].as_array().unwrap().iter().find(|r| r["name"] == "source.png").unwrap();
+    assert_eq!(row["status"], "offline", "{found}");
+    let relinked = s.execute("media.autoRelink", json!({"folder":fixture.0,"match":{"duration":false,"metadata":false}})).unwrap();
+    assert_eq!(relinked["relinked"], json!([]), "{relinked}");
 }
 
 #[test]

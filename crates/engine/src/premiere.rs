@@ -111,7 +111,7 @@ fn probe_with_fallbacks(
     document: &Path,
     report: &mut filmcraft_interchange::Report,
     listings: &mut FolderListings,
-) -> std::result::Result<(PathBuf, filmcraft_media::SharedSource), String> {
+) -> std::result::Result<(PathBuf, filmcraft_media::SharedSource), NotFound> {
     let error = match probe_media(s, original, document) {
         Ok(found) => return Ok(found),
         Err(error) => error,
@@ -126,15 +126,34 @@ fn probe_with_fallbacks(
             Err(relative_error) => errors = format!("{error}; project-relative path {relative}: {relative_error}"),
         }
     }
+    let mut ambiguous = false;
     for candidate in std::iter::once(original).chain(relative.map(String::as_str)) {
-        let Some(variant) = crate::doc_path::resolve(candidate, Some(document)).ok().and_then(|p| case_variant(Path::new(&p), listings)) else { continue };
-        let variant = stored_path(&variant);
+        let Ok(resolved) = crate::doc_path::resolve(candidate, Some(document)) else { continue };
+        let variant = match case_variant(Path::new(&resolved), listings) {
+            CaseMatch::One(variant) => stored_path(&variant),
+            CaseMatch::Several => {
+                // Relinking by name could pick either file, so the item is not offered to it.
+                ambiguous = true;
+                errors = format!("{errors}; several files in its folder have the name {candidate} apart from letter case, link it to choose one");
+                continue;
+            }
+            CaseMatch::NoMatch => continue,
+        };
         if let Ok(found) = probe_media(s, &variant, document) {
             filmcraft_interchange::premiere::warning(report, format!("{original}: {error}; using {variant}, whose name differs only in letter case"));
             return Ok(found);
         }
     }
-    Err(errors)
+    Err(NotFound { error: errors, ambiguous })
+}
+
+/// Why [`probe_with_fallbacks`] found no usable file.
+struct NotFound {
+    /// What each candidate gave.
+    error: String,
+    /// Several files have a candidate's name apart from letter case. The item stays offline
+    /// rather than missing, as automatic relinking by name could pick the wrong one.
+    ambiguous: bool,
 }
 
 /// Whether no file is at `original` nor at its project-relative path, both allowed by the
@@ -147,16 +166,29 @@ fn absent(original: &str, relative: Option<&String>, document: &Path) -> bool {
     })
 }
 
-/// The one entry of `path`'s folder whose name equals its file name apart from letter case, when
-/// `path` itself does not exist. None when there is no such entry, more than one, or the folder
-/// could not be listed in full.
-fn case_variant(path: &Path, listings: &mut FolderListings) -> Option<PathBuf> {
+/// The entries of a folder whose name equals a file name apart from letter case.
+#[derive(Debug, PartialEq)]
+enum CaseMatch<T> {
+    /// Exactly one.
+    One(T),
+    /// More than one.
+    Several,
+    /// None, or the folder could not be listed in full.
+    NoMatch,
+}
+
+/// The entry of `path`'s folder whose name equals its file name apart from letter case, when
+/// `path` itself does not exist.
+fn case_variant(path: &Path, listings: &mut FolderListings) -> CaseMatch<PathBuf> {
     if std::fs::symlink_metadata(path).is_ok() {
-        return None;
+        return CaseMatch::NoMatch;
     }
-    let name = path.file_name()?.to_str()?.to_lowercase();
-    let folder = path.parent()?;
-    listings.find(folder, &name).map(|entry| folder.join(entry))
+    let (Some(name), Some(folder)) = (path.file_name().and_then(|n| n.to_str()).map(str::to_lowercase), path.parent()) else { return CaseMatch::NoMatch };
+    match listings.find(folder, &name) {
+        CaseMatch::One(entry) => CaseMatch::One(folder.join(entry)),
+        CaseMatch::Several => CaseMatch::Several,
+        CaseMatch::NoMatch => CaseMatch::NoMatch,
+    }
 }
 
 /// Most entries read from one folder when looking for a letter-case variant; a folder with more
@@ -190,22 +222,31 @@ impl FolderListings {
         Self { folders: std::collections::HashMap::new(), names: 0, entries, limit }
     }
 
-    /// The one entry of `folder` whose name is `lower` (lower case) apart from letter case; None
-    /// when there is no such entry, more than one, or the folder cannot be read in full (kept or
-    /// read again, the listing follows the same rule).
-    fn find(&mut self, folder: &Path, lower: &str) -> Option<std::ffi::OsString> {
+    /// The entries of `folder` whose name is `lower` (lower case) apart from letter case; no match
+    /// when the folder cannot be read in full (kept or read again, the listing follows the same
+    /// rule).
+    fn find(&mut self, folder: &Path, lower: &str) -> CaseMatch<std::ffi::OsString> {
         if let Some(listing) = self.folders.get(folder) {
-            return listing.as_ref()?.get(lower).cloned().flatten();
+            return lookup(listing.as_ref(), lower);
         }
         let listing =
             std::fs::read_dir(folder).ok().and_then(|entries| index_by_lower_case(entries.map(|entry| entry.map(|entry| entry.file_name())), self.entries));
-        let found = listing.as_ref().and_then(|listing| listing.get(lower).cloned().flatten());
+        let found = lookup(listing.as_ref(), lower);
         let cost = listing.as_ref().map_or(0, CaseIndex::len).max(1);
         if let Some(names) = self.names.checked_add(cost).filter(|names| *names <= self.limit) {
             self.names = names;
             self.folders.insert(folder.to_path_buf(), listing);
         }
         found
+    }
+}
+
+/// What a folder listing holds for a lower-case name.
+fn lookup(listing: Option<&CaseIndex>, lower: &str) -> CaseMatch<std::ffi::OsString> {
+    match listing.and_then(|listing| listing.get(lower)) {
+        Some(Some(name)) => CaseMatch::One(name.clone()),
+        Some(None) => CaseMatch::Several,
+        None => CaseMatch::NoMatch,
     }
 }
 
@@ -498,14 +539,16 @@ pub(super) fn import_with_io(s: &mut Session, p: &Value, file_io: &FileIo) -> Re
         let MediaRef::File { path } = &mut m.media else { continue };
         let original = path.clone();
         if !records.contains_key(&original) {
-            let mut record = SourceMedia { original_path: original.clone(), imported_path: original.clone(), sha256: None, bytes: None, identity: None };
+            // Provenance keeps the path the project saved; the item and `imported_path` name the
+            // file this import used.
+            let saved = tree.saved_media.get(&original).unwrap_or(&original).clone();
+            let mut record = SourceMedia { original_path: saved, imported_path: original.clone(), sha256: None, bytes: None, identity: None };
             // A project moved between computers keeps a project-relative path. It is tried only
             // when the stored path fails, and passes the same document policy and probe.
             let probed_media = probe_with_fallbacks(s, &original, tree.relative_media.get(&original), &source, &mut report, &mut listings);
             match probed_media {
                 Ok((src, media_source)) => {
-                    record.original_path = stored_path(&src);
-                    record.imported_path = record.original_path.clone();
+                    record.imported_path = stored_path(&src);
                     let media_source = if mode == "copy" {
                         // The pool takes the copy's source, not this one.
                         drop(media_source);
@@ -520,7 +563,7 @@ pub(super) fn import_with_io(s: &mut Session, p: &Value, file_io: &FileIo) -> Re
                             }
                             Err(error) => {
                                 // The placeholder keeps the source's fingerprint when it can be read.
-                                record.identity = crate::relink::identity_of(&*s.services, &record.original_path).ok();
+                                record.identity = crate::relink::identity_of(&*s.services, &record.imported_path).ok();
                                 filmcraft_interchange::premiere::warning(
                                     &mut report,
                                     format!("unreadable media: {}; {error}; offline placeholder retained", stored_path(&src)),
@@ -547,11 +590,13 @@ pub(super) fn import_with_io(s: &mut Session, p: &Value, file_io: &FileIo) -> Re
                     probed.insert(original.clone(), media_source.info().clone());
                     opened.insert(record.imported_path.clone(), media_source);
                 }
-                Err(error) if absent(&original, tree.relative_media.get(&original), &source) => {
+                Err(NotFound { error, ambiguous: false }) if absent(&original, tree.relative_media.get(&original), &source) => {
                     filmcraft_interchange::premiere::warning(&mut report, format!("{original}: {error}; missing, link it to reconnect"));
                     missing.insert(original.clone());
                 }
-                Err(error) => filmcraft_interchange::premiere::warning(&mut report, format!("{original}: {error}; offline placeholder retained")),
+                Err(NotFound { error, .. }) => {
+                    filmcraft_interchange::premiere::warning(&mut report, format!("{original}: {error}; offline placeholder retained"))
+                }
             }
             records.insert(original.clone(), record);
         }
@@ -874,17 +919,17 @@ mod tests {
         std::fs::write(dir.join("Clip.MOV"), b"").unwrap();
         std::fs::write(dir.join("other.mov"), b"").unwrap();
         let mut listings = FolderListings::new(MAX_FOLDER_ENTRIES, MAX_LISTED_NAMES);
-        assert_eq!(listings.find(&dir, "clip.mov"), Some("Clip.MOV".into()));
-        assert_eq!(listings.find(&dir, "missing.mov"), None);
+        assert_eq!(listings.find(&dir, "clip.mov"), CaseMatch::One("Clip.MOV".into()));
+        assert_eq!(listings.find(&dir, "missing.mov"), CaseMatch::NoMatch);
         // The folder was read once: a file added during the import is not listed.
         std::fs::write(dir.join("Late.MOV"), b"").unwrap();
-        assert_eq!(listings.find(&dir, "late.mov"), None);
-        assert_eq!(listings.find(&dir.join("absent"), "clip.mov"), None, "a folder that cannot be read has no match");
+        assert_eq!(listings.find(&dir, "late.mov"), CaseMatch::NoMatch);
+        assert_eq!(listings.find(&dir.join("absent"), "clip.mov"), CaseMatch::NoMatch, "a folder that cannot be read has no match");
         // Past the limit a folder is read for every lookup, as without the cache.
         let mut full = FolderListings::new(MAX_FOLDER_ENTRIES, 1);
-        assert_eq!(full.find(&dir, "late.mov"), Some("Late.MOV".into()));
+        assert_eq!(full.find(&dir, "late.mov"), CaseMatch::One("Late.MOV".into()));
         std::fs::write(dir.join("Later.MOV"), b"").unwrap();
-        assert_eq!(full.find(&dir, "later.mov"), Some("Later.MOV".into()));
+        assert_eq!(full.find(&dir, "later.mov"), CaseMatch::One("Later.MOV".into()));
         // Two entries whose names differ only in letter case are ambiguous: no match. Built from
         // names, as a case-insensitive disk cannot hold both files.
         let index = index_by_lower_case(names(&["Take.mov", "take.MOV", "b.png"]), MAX_FOLDER_ENTRIES).unwrap();
@@ -915,9 +960,9 @@ mod tests {
         std::fs::write(dir.join("other.mov"), b"").unwrap();
         for limit in [MAX_LISTED_NAMES, 0] {
             let mut listings = FolderListings::new(1, limit);
-            assert_eq!((listings.find(&dir, "clip.mov"), listings.find(&dir, "other.mov")), (None, None), "names limit {limit}");
+            assert_eq!((listings.find(&dir, "clip.mov"), listings.find(&dir, "other.mov")), (CaseMatch::NoMatch, CaseMatch::NoMatch), "names limit {limit}");
         }
-        assert_eq!(FolderListings::new(2, MAX_LISTED_NAMES).find(&dir, "clip.mov"), Some("Clip.MOV".into()), "listed in full");
+        assert_eq!(FolderListings::new(2, MAX_LISTED_NAMES).find(&dir, "clip.mov"), CaseMatch::One("Clip.MOV".into()), "listed in full");
         std::fs::remove_dir_all(&dir).unwrap();
     }
     #[test]

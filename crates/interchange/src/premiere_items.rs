@@ -182,6 +182,8 @@ impl<'a, 'i> Walk<'a, 'i, '_> {
             }
             let object = media.attribute("ObjectUID").or_else(|| media.attribute("ObjectID")).unwrap_or("").to_string();
             entry.synthetic = Some(SyntheticMedia { code, media: object });
+            // Generated media has no file to probe: its master clip's out point is its length.
+            entry.duration = out;
             return Ok(Some(entry));
         }
         entry.media_path = media.and_then(|m| media_path(m, self.base_dir));
