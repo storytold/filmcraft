@@ -142,6 +142,25 @@ fn with_the_warning_turned_off_the_clip_goes_in_as_it_is() {
     assert_eq!((d.settings(), d.clips()), (SEQUENCE, 2));
 }
 
+/// The question open over the empty sequence settles: a few frames after it opens, no frame ends still asking egui to
+/// run its pass again (the Program monitor's time strip, fitted to a sequence with no length, once corrected and wrote
+/// back its view in every pass, and egui drew its discard warning over the menu bar).
+#[test]
+fn the_open_question_over_an_empty_sequence_settles() {
+    let mut d = Driver::new();
+    let movie = d.movie();
+    d.exec("source.open", json!({"item": movie}));
+    d.ok("ui.menu.invoke", json!({"id": "source.overwrite", "params": {}}));
+    d.frames(6);
+    assert!(d.dialog());
+    let mut asked = Vec::new();
+    for _ in 0..6 {
+        crate::support::step_repaint(&mut d.harness);
+        asked.push(d.harness.output().platform_output.request_discard_reasons.iter().map(|c| c.reason.to_string()).collect::<Vec<_>>());
+    }
+    assert!(asked.iter().all(Vec::is_empty), "frames still asking for a rerun: {asked:?}");
+}
+
 #[test]
 fn overwrite_from_the_source_monitor_asks_too() {
     let mut d = Driver::new();

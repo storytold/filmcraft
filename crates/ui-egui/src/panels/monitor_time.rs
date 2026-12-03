@@ -214,10 +214,15 @@ pub(crate) fn waveform(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, 
 
 fn time_view(app: &FilmcraftApp, which: Which, ctx: &StripCtx, width: f32) -> (TimeView, bool) {
     let zoom = monitor_view::view(app, which).time_zoom;
+    if zoom.is_none() {
+        // The strip's own fit (`TimelineView::fit_origin`), so the view it is handed is the one it keeps: an empty
+        // sequence's zero span would otherwise ask for a zoom the strip corrects, and writes back, every pass.
+        return (TimeView::fit(filmcraft_time::TimeRange::from_bounds(ctx.origin, ctx.end.max(ctx.origin)), width, 0.0), true);
+    }
     let [a, b] = zoom.filter(|[a, b]| a.is_finite() && b.is_finite() && a < b).map(|[a, b]| [a.clamp(0.0, 1.0), b.clamp(0.0, 1.0)]).unwrap_or([0.0, 1.0]);
     let span = (ctx.end - ctx.origin).seconds().max(0.000_001);
     let start = ctx.origin + Tick::from_seconds_f64(a * span);
-    (TimeView::new(start, f64::from(width) / ((b - a).max(0.000_001) * span)), zoom.is_none())
+    (TimeView::new(start, f64::from(width) / ((b - a).max(0.000_001) * span)), false)
 }
 
 fn save_view(app: &mut FilmcraftApp, which: Which, ctx: &StripCtx, width: f32, view: TimeView, fitted: bool) {
