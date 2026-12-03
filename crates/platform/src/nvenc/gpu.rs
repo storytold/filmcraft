@@ -1,6 +1,7 @@
 //! Vulkan RGBA export input for a matching NVIDIA CUDA device.
 
 use ash::{khr, vk};
+use std::cell::Cell;
 use std::ffi::c_void;
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::sync::Arc;
@@ -242,7 +243,8 @@ impl Allocation {
 impl Drop for Allocation {
     fn drop(&mut self) {
         // SAFETY: raw-only initialization and every normal transfer retain the
-        // allocation through GPU completion. CUDA releases its import first.
+        // allocation through GPU completion. CUDA releases its import first, or
+        // keeps it after a failed sync. The import holds its own payload reference.
         unsafe {
             self.vk.destroy_semaphore(self.semaphore, None);
             self.vk.destroy_buffer(self.buffer, None);
@@ -297,6 +299,11 @@ impl Transfer {
     }
 
     pub fn copy_to(&mut self, frame: &Frame, destination: u64) -> Result<()> {
+        let commands = self.record(frame)?;
+        self.submit(frame, commands, destination)
+    }
+
+    fn record(&self, frame: &Frame) -> Result<Vec<wgpu::CommandBuffer>> {
         if self.raw._owner != frame.device
             || self.rows != (frame.texture.width(), frame.texture.height())
             || frame.texture.format() != wgpu::TextureFormat::Rgba8Unorm
@@ -325,6 +332,10 @@ impl Transfer {
         if let Some(err) = pollster::block_on(errors.pop()) {
             return Err(message(err));
         }
+        Ok(acquire.into_iter().chain([copy, release]).collect())
+    }
+
+    fn submit(&mut self, frame: &Frame, commands: Vec<wgpu::CommandBuffer>, destination: u64) -> Result<()> {
         if self.released != 0 {
             // SAFETY: the shared semaphore belongs to this queue, the copy
             // retains it, and CUDA already signalled the wait value.
@@ -336,9 +347,25 @@ impl Transfer {
                 );
             }
         }
-        let submitted = frame.queue.submit(acquire.into_iter().chain([copy, release]));
+        // wgpu reports a rejected submit to the error scope, not to the caller.
+        let errors = frame.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let submitted = frame.queue.submit(commands);
+        let rejected = pollster::block_on(errors.pop());
+        if self.released != 0 {
+            // SAFETY: the queue belongs to the semaphore's device. A rejected
+            // submit leaves the wait staged for the next submit on this shared
+            // queue, after this transfer may be gone; an accepted one consumed it.
+            unsafe {
+                if let Some(queue) = frame.queue.as_hal::<Vulkan>() {
+                    queue.remove_wait_semaphore(self.raw.semaphore);
+                }
+            }
+        }
         let allocation = self.raw.clone();
         frame.queue.on_submitted_work_done(move || drop(allocation));
+        if let Some(err) = rejected {
+            return Err(message(err));
+        }
         wait_for(&frame.device, submitted)?;
         let next = self.released.checked_add(2).ok_or("NVENC semaphore value exhausted")?;
         let ready = next - 1;
@@ -445,6 +472,8 @@ struct CudaImport {
     destroy_memory: HandleOp,
     destroy_semaphore: HandleOp,
     free: Free,
+    /// A failed stream sync left queued work unknown: keep the imports.
+    unsettled: Cell<bool>,
     _lib: libloading::Library,
 }
 
@@ -475,6 +504,7 @@ impl CudaImport {
                 destroy_memory: *library.get(b"cuDestroyExternalMemory\0").map_err(message)?,
                 destroy_semaphore: *library.get(b"cuDestroyExternalSemaphore\0").map_err(message)?,
                 free: *library.get(b"cuMemFree_v2\0").map_err(message)?,
+                unsettled: Cell::new(false),
                 _lib: library,
             };
             {
@@ -503,10 +533,16 @@ impl CudaImport {
         let _current = self.context.push_current()?;
         let mut params = SemaphoreParams { params: [0; 9], flags: 0, reserved: [0; 16] };
         params.params[0] = ready;
+        let sync = |stream: *mut c_void, operation: &str| {
+            // SAFETY: the stream is this context's copy stream or its legacy default stream.
+            let status = unsafe { (self.sync)(stream) };
+            self.unsettled.set(self.unsettled.get() || status != 0);
+            check(status, operation)
+        };
         // SAFETY: CUDA owns the imported source at this timeline value, and the
         // destination is a free packed NVENC slot. Both allocations contain
         // every row at their respective pitches. Drain any queued work before
-        // either allocation can be reused.
+        // either allocation can be reused; a failed drain marks the imports unsettled.
         unsafe {
             check((self.wait)(&self.semaphore, &params, 1, self.stream), "waiting for Vulkan on CUDA")?;
             let copy = if src_pitch == row_bytes {
@@ -515,7 +551,7 @@ impl CudaImport {
                 // The unaligned 2D copy accepts Vulkan pitch and packs the
                 // destination. It runs on CUDA's legacy default stream, so
                 // complete the non-blocking semaphore wait before issuing it.
-                check((self.sync)(self.stream), "completing the Vulkan wait")?;
+                sync(self.stream, "completing the Vulkan wait")?;
                 let mut desc: Copy2d = std::mem::zeroed();
                 desc.src_type = CUDA_DEVICE_MEMORY;
                 desc.src_device = self.pointer;
@@ -526,7 +562,7 @@ impl CudaImport {
                 desc.width = row_bytes;
                 desc.height = rows;
                 let status = (self.copy_rows)(&desc);
-                check((self.sync)(std::ptr::null_mut()), "completing the packed CUDA copy")?;
+                sync(std::ptr::null_mut(), "completing the packed CUDA copy")?;
                 status
             };
             let signal = if copy == 0 {
@@ -535,7 +571,7 @@ impl CudaImport {
             } else {
                 0
             };
-            check((self.sync)(self.stream), "completing the CUDA copy")?;
+            sync(self.stream, "completing the CUDA copy")?;
             check(copy, "copying pixels to NVENC input")?;
             check(signal, "releasing the Vulkan buffer from CUDA")
         }
@@ -544,9 +580,14 @@ impl CudaImport {
 
 impl Drop for CudaImport {
     fn drop(&mut self) {
+        // Queued work may still use the imports after a failed sync. The
+        // driver reclaims them when the last reference to the context goes.
+        if self.unsettled.get() {
+            return;
+        }
         let Ok(_current) = self.context.push_current() else { return };
-        // SAFETY: all handles are from this current context and the copy
-        // stream is drained before any successful or failed operation returns.
+        // SAFETY: all handles are from this current context, and every sync
+        // that drained the copy stream succeeded.
         unsafe {
             if !self.stream.is_null() {
                 (self.destroy_stream)(self.stream);
@@ -566,4 +607,109 @@ impl Drop for CudaImport {
 
 fn check(status: i32, operation: &str) -> Result<()> {
     if status == 0 { Ok(()) } else { Err(format!("CUDA failed while {operation} ({status})")) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// The NVIDIA VA-API driver calls `cuInit` while it is being loaded, under the
+    /// dynamic loader lock, and `cuInit` itself loads libraries. A first `cuInit` here
+    /// racing the VA-API tests' first driver load deadlocks, so load that driver first.
+    fn load_va_driver_first() {
+        let _ = crate::vaapi::va::probe();
+    }
+
+    #[test]
+    fn rejected_copy_submit_hands_nothing_to_cuda_and_leaves_no_queue_wait() {
+        load_va_driver_first();
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        desc.backends = wgpu::Backends::VULKAN;
+        let adapters = pollster::block_on(wgpu::Instance::new(desc).enumerate_adapters(wgpu::Backends::VULKAN));
+        let (Some((device, queue)), Ok(cuda)) = (adapters.iter().find_map(|adapter| open_device(adapter, &Default::default())), Device::new()) else {
+            eprintln!("no matching Vulkan/CUDA export device");
+            return;
+        };
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d { width: 64, height: 16, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let frame = Frame { device, queue, texture };
+        let mut transfer = Transfer::new(&frame, cuda.uuid().unwrap()).unwrap();
+        let destination = cuda.allocate(transfer.packed_bytes()).unwrap();
+        transfer.copy_to(&frame, destination).unwrap();
+        let released = transfer.released;
+        // The texture goes away between recording and submitting, so wgpu rejects the submit.
+        let commands = transfer.record(&frame).unwrap();
+        frame.texture.destroy();
+        assert!(transfer.submit(&frame, commands, destination).is_err());
+        assert_eq!(transfer.released, released, "a rejected copy must not hand the buffer to CUDA");
+        // SAFETY: the queue and the semaphore belong to the same live device.
+        let staged = unsafe { frame.queue.as_hal::<Vulkan>() }.is_some_and(|queue| queue.remove_wait_semaphore(transfer.raw.semaphore));
+        assert!(!staged, "the rejected submit left its semaphore wait on the shared queue");
+        drop(transfer);
+        // SAFETY: the allocation came from this device and every copy into it completed.
+        unsafe { cuda.free(destination) };
+    }
+
+    static RELEASED: AtomicUsize = AtomicUsize::new(0);
+    extern "C" fn queued(_: *const *mut c_void, _: *const SemaphoreParams, _: u32, _: *mut c_void) -> i32 {
+        0
+    }
+    extern "C" fn copied(_: u64, _: u64, _: usize, _: *mut c_void) -> i32 {
+        0
+    }
+    extern "C" fn copied_rows(_: *const Copy2d) -> i32 {
+        0
+    }
+    extern "C" fn sync_failed(_: *mut c_void) -> i32 {
+        999 // CUDA_ERROR_UNKNOWN
+    }
+    extern "C" fn released(_: *mut c_void) -> i32 {
+        RELEASED.fetch_add(1, Ordering::SeqCst);
+        0
+    }
+    extern "C" fn freed(_: u64) -> i32 {
+        RELEASED.fetch_add(1, Ordering::SeqCst);
+        0
+    }
+
+    #[test]
+    fn failed_cuda_sync_keeps_the_imports_alive() {
+        load_va_driver_first();
+        // SAFETY: loading the CUDA driver runs only its library initializers.
+        let (Ok(context), Ok(library)) = (Device::new(), unsafe { libloading::Library::new("libcuda.so.1") }) else {
+            eprintln!("no CUDA device");
+            return;
+        };
+        let handle = std::ptr::NonNull::<c_void>::dangling().as_ptr();
+        let cuda = CudaImport {
+            context,
+            memory: handle,
+            semaphore: handle,
+            stream: handle,
+            pointer: 1,
+            wait: queued,
+            signal: queued,
+            copy: copied,
+            copy_rows: copied_rows,
+            sync: sync_failed,
+            destroy_stream: released,
+            destroy_memory: released,
+            destroy_semaphore: released,
+            free: freed,
+            unsettled: Cell::new(false),
+            _lib: library,
+        };
+        assert!(cuda.copy_to(2, 4, 4, 1, 1).is_err());
+        drop(cuda);
+        assert_eq!(RELEASED.load(Ordering::SeqCst), 0, "a failed sync must not release imports that queued work may use");
+    }
 }
