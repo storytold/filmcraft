@@ -117,6 +117,10 @@ const AUDIO_CHUNK_SECONDS: i64 = 300;
 const MAX_AUDIO_CHUNK_BYTES: u64 = 64 * 1024 * 1024;
 
 fn audio_chunk_frames(rate: i64, source_rate: u32, channels: u32) -> Option<i64> {
+    audio_chunk_frames_with_usize_limit(rate, source_rate, channels, usize::MAX as u64)
+}
+
+fn audio_chunk_frames_with_usize_limit(rate: i64, source_rate: u32, channels: u32, usize_limit: u64) -> Option<i64> {
     if channels > filmcraft_media::MAX_AUDIO_CHANNELS {
         return None;
     }
@@ -133,7 +137,9 @@ fn audio_chunk_frames(rate: i64, source_rate: u32, channels: u32) -> Option<i64>
     }
     let source_limited = (u128::from(source_frame_budget) * u128::from(rate) / u128::from(source_rate)).min(i64::MAX as u128) as i64;
     let output_limited = i64::try_from(max_frames).unwrap_or(i64::MAX);
-    let mut frames = AUDIO_CHUNK_SECONDS.saturating_mul(i64::from(rate)).min(output_limited).min(source_limited);
+    // resample_source_frames checks `frames * source_rate + output_rate - 1` in usize.
+    let arithmetic_limited = (u128::from(usize_limit).saturating_sub(u128::from(rate - 1)) / u128::from(source_rate)).min(i64::MAX as u128) as i64;
+    let mut frames = AUDIO_CHUNK_SECONDS.saturating_mul(i64::from(rate)).min(output_limited).min(source_limited).min(arithmetic_limited);
     while frames > 0 {
         let source_frames = filmcraft_media::resample_source_frames(frames as usize, source_rate, rate).ok()?.saturating_add(2);
         if u64::try_from(source_frames).ok()?.saturating_mul(bytes_per_frame) <= MAX_AUDIO_CHUNK_BYTES {
@@ -193,7 +199,7 @@ fn item_audio(s: &Session, item: ItemId) -> std::result::Result<Option<Vec<f32>>
     if len > MAX_TRANSCRIBE_SECONDS.saturating_mul(rate) {
         return Err(format!("{name}: longer than {} hours, too long to transcribe in one go", MAX_TRANSCRIBE_SECONDS / 3600));
     }
-    let audio_info = src.info().audio();
+    let audio_info = src.audio_info();
     let channels = audio_info.map_or(1, |audio| audio.channels);
     let source_rate = audio_info.map_or(filmcraft_media::MAX_AUDIO_SAMPLE_RATE, |audio| audio.sample_rate);
     let chunk =
@@ -627,7 +633,8 @@ pub fn commands() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_AUDIO_CHUNK_BYTES, audio_chunk_frames};
+    use super::{MAX_AUDIO_CHUNK_BYTES, audio_chunk_frames, audio_chunk_frames_with_usize_limit};
+    use filmcraft_media::MediaSource as _;
 
     #[test]
     fn audio_chunks_fit_the_buffer_budget_for_wide_sources() {
@@ -651,5 +658,62 @@ mod tests {
             let source_bytes = source_frames * channels.max(1) as usize * std::mem::size_of::<f32>();
             assert!(source_bytes <= MAX_AUDIO_CHUNK_BYTES as usize, "rate={source_rate}, channels={channels}, source window uses {source_bytes} bytes");
         }
+    }
+
+    #[test]
+    fn audio_chunks_keep_resampling_arithmetic_within_32_bit_usize() {
+        let frames = audio_chunk_frames_with_usize_limit(16_000, 48_000, 2, u64::from(u32::MAX)).unwrap() as u64;
+        let resample_product = frames * 48_000 + 15_999;
+        assert!(resample_product <= u64::from(u32::MAX), "frames={frames}, checked arithmetic={resample_product}");
+    }
+
+    struct MismatchedAudioSource {
+        original: filmcraft_media::MediaInfo,
+        proxy: filmcraft_media::MediaInfo,
+    }
+
+    impl filmcraft_media::MediaSource for MismatchedAudioSource {
+        fn info(&self) -> &filmcraft_media::MediaInfo {
+            &self.original
+        }
+
+        fn video_frame(&self, _req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<std::sync::Arc<filmcraft_frame::VideoFrame>> {
+            Err(filmcraft_media::MediaError::NoStream("video"))
+        }
+
+        fn audio(&self, _start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+            let actual = self.proxy.audio().ok_or(filmcraft_media::MediaError::NoStream("audio"))?;
+            let source_frames = filmcraft_media::resample_source_frames(frames, actual.sample_rate, sample_rate)?.saturating_add(2);
+            filmcraft_media::validate_audio_buffer_shape(actual.channels as usize, source_frames)?;
+            filmcraft_media::validate_audio_buffer_shape(actual.channels as usize, frames)?;
+            Ok(filmcraft_frame::AudioBuffer::silence(sample_rate, actual.channels as usize, frames))
+        }
+
+        fn audio_info(&self) -> Option<&filmcraft_media::AudioStreamInfo> {
+            self.proxy.audio()
+        }
+    }
+
+    fn audio_info(sample_rate: u32, channels: u32) -> filmcraft_media::MediaInfo {
+        filmcraft_media::MediaInfo {
+            name: "test".into(),
+            kind: filmcraft_media::MediaKind::AudioOnly,
+            duration: filmcraft_time::Tick::ZERO,
+            video: None,
+            audio_streams: vec![filmcraft_media::AudioStreamInfo { sample_rate, channels, codec: "pcm".into(), bits_per_sample: Some(32) }],
+            container: "test".into(),
+            start_timecode: None,
+            file_size: None,
+        }
+    }
+
+    #[test]
+    fn chunk_sizing_uses_the_active_proxy_audio_dimensions() {
+        let source = MismatchedAudioSource { original: audio_info(48_000, 2), proxy: audio_info(192_000, 8) };
+        let audio = source.audio_info().unwrap();
+        let frames = audio_chunk_frames(16_000, audio.sample_rate, audio.channels).unwrap() as usize;
+        let decoded = source.audio(0, frames, 16_000).unwrap();
+        assert_eq!(decoded.channels.len(), 8);
+        assert_eq!(decoded.channels[0].len(), frames);
     }
 }
