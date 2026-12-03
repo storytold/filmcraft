@@ -1,0 +1,334 @@
+//! The transcript's own edits: text, speakers, paragraphs, review lists, files and the source view.
+
+use std::sync::Arc;
+
+use serde_json::{Value, json};
+
+use crate::Session;
+use filmcraft_project::{ItemId, Transcript, Word};
+use filmcraft_speech::FixedTranscriber;
+use filmcraft_time::Tick;
+
+/// The demo project with the first A1 clip transcribed: "Hello um world." (Speaker 1), a 1.2 s
+/// pause, "Second speaker here." (Speaker 2).
+fn session() -> (Session, ItemId) {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let q = s.active_sequence().unwrap();
+    let a = &q.audio_tracks[0].items[0];
+    let (item, sin) = (a.item, a.source_in);
+    let sec = |x: f64| sin + Tick::from_seconds_f64(x);
+    let mut t = Transcript { language: "en".into(), ..Default::default() };
+    for (text, a, b, sp) in
+        [("Hello", 0.2, 0.5, 0), ("um", 0.6, 0.9, 0), ("world.", 1.0, 1.4, 0), ("Second", 2.6, 3.0, 1), ("speaker", 3.0, 3.5, 1), ("here.", 3.5, 4.0, 1)]
+    {
+        let mut w = Word::new(text, sec(a), sec(b));
+        w.speaker = Some(sp);
+        t.words.push(w);
+    }
+    t.normalize();
+    s.transcriber = Some(Arc::new(FixedTranscriber { transcript: t, id: "fixed".into() }));
+    s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();
+    (s, item)
+}
+
+fn inspect(s: &mut Session) -> Value {
+    s.execute("transcript.inspect", json!({})).unwrap()
+}
+
+fn texts(v: &Value) -> Vec<String> {
+    v["words"].as_array().unwrap().iter().map(|w| w["text"].as_str().unwrap().to_string()).collect()
+}
+
+fn paragraphs(v: &Value) -> Vec<(String, String)> {
+    v["paragraphs"].as_array().unwrap().iter().map(|p| (p["speaker"].as_str().unwrap_or("").to_string(), p["text"].as_str().unwrap().to_string())).collect()
+}
+
+fn temp(name: &str) -> String {
+    let dir = std::env::temp_dir().join(format!("fc-transcript-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir.join(name).to_string_lossy().to_string()
+}
+
+#[test]
+fn correcting_text_changes_the_words_and_nothing_on_the_timeline() {
+    let (mut s, item) = session();
+    let before = inspect(&mut s);
+    let sequence = s.active_sequence().unwrap().clone();
+
+    // one word for one: the word keeps its time
+    s.execute("transcript.editText", json!({"from": 2, "text": "World!"})).unwrap();
+    let v = inspect(&mut s);
+    assert_eq!(texts(&v)[2], "World!");
+    assert_eq!(v["words"][2]["start"], before["words"][2]["start"]);
+    assert_eq!(v["words"][2]["end"], before["words"][2]["end"]);
+
+    // two words become three: they share the time the two took
+    let r = s.execute("transcript.editText", json!({"from": 3, "to": 4, "text": "The second speaker"})).unwrap();
+    assert_eq!(r["words"], 3);
+    let v = inspect(&mut s);
+    assert_eq!(texts(&v), ["Hello", "um", "World!", "The", "second", "speaker", "here."]);
+    // the kept words keep their times; the added one sits just before the word it was typed at,
+    // and the pause before it is still a pause
+    assert_eq!(v["words"][4]["start"], before["words"][3]["start"]);
+    assert_eq!(v["words"][5]["end"], before["words"][4]["end"]);
+    assert_eq!(v["words"][3]["end"], before["words"][3]["start"]);
+    let pause = v["words"][3]["start"].as_i64().unwrap() - v["words"][2]["end"].as_i64().unwrap();
+    assert!(pause > Tick::from_seconds_f64(0.9).0, "{pause}");
+    assert_eq!(v["words"][5]["speaker"], "Speaker 2");
+    assert_eq!(*s.active_sequence().unwrap(), sequence, "the timeline is untouched");
+
+    // an empty text takes the word out of the transcript (not out of the cut)
+    s.execute("transcript.editText", json!({"from": 1, "text": ""})).unwrap();
+    assert_eq!(texts(&inspect(&mut s)), ["Hello", "World!", "The", "second", "speaker", "here."]);
+    assert_eq!(*s.active_sequence().unwrap(), sequence);
+
+    // by the clip's own word indices (the source view)
+    s.execute("transcript.editText", json!({"item": item.0, "from": 0, "to": 1, "text": "Hello, world!"})).unwrap();
+    assert_eq!(s.project.transcripts[&item].words[1].text, "world!");
+
+    // one undo step each
+    for _ in 0..4 {
+        s.execute("edit.undo", json!({})).unwrap();
+    }
+    assert_eq!(inspect(&mut s)["words"], before["words"]);
+    assert!(s.execute("transcript.editText", json!({"from": 99, "text": "x"})).is_err());
+    assert!(s.execute("transcript.editText", json!({"from": 0})).is_err(), "the text is required");
+}
+
+#[test]
+fn a_correction_across_a_cut_goes_to_each_clip() {
+    let (mut s, item) = session();
+    // cut the clip in the pause between the two speakers
+    let cut = inspect(&mut s)["words"][3]["start"].as_i64().unwrap() - Tick::from_seconds_f64(0.5).0;
+    s.execute("sequence.addEditAllTracks", json!({"time": cut})).unwrap();
+    let v = inspect(&mut s);
+    assert_ne!(v["words"][2]["clip"], v["words"][3]["clip"], "two clips now: {v}");
+    s.execute("transcript.editText", json!({"from": 2, "to": 4, "text": "world, said the Second good speaker"})).unwrap();
+    let v = inspect(&mut s);
+    assert_eq!(texts(&v), ["Hello", "um", "world,", "said", "the", "Second", "good", "speaker", "here."]);
+    // the words added after "world," stay in the first clip, the one before "speaker" in the second
+    assert_eq!(v["words"][4]["clip"], v["words"][2]["clip"]);
+    assert_eq!(v["words"][6]["clip"], v["words"][5]["clip"]);
+    s.project.transcripts[&item].check().unwrap();
+}
+
+#[test]
+fn find_and_replace() {
+    let (mut s, _) = session();
+    s.execute("transcript.editText", json!({"from": 0, "text": "Speakers,"})).unwrap();
+    let r = s.execute("transcript.search", json!({"query": "speaker"})).unwrap();
+    assert_eq!(r["matches"].as_array().unwrap().len(), 2, "a word is found by its start");
+    let r = s.execute("transcript.search", json!({"query": "speaker", "wholeWord": true})).unwrap();
+    assert_eq!(r["matches"].as_array().unwrap().len(), 1);
+    let r = s.execute("transcript.search", json!({"query": "Speaker", "matchCase": true})).unwrap();
+    assert_eq!(r["matches"].as_array().unwrap().len(), 1, "{r}");
+
+    // one result: what the match did not cover stays ("s,")
+    let r = s.execute("transcript.replace", json!({"query": "speaker", "with": "Guest", "index": 0})).unwrap();
+    assert_eq!((r["replaced"].as_u64(), r["results"].as_u64()), (Some(1), Some(2)));
+    assert_eq!(texts(&inspect(&mut s))[0], "Guests,");
+    // every result, with more words than it replaces
+    let r = s.execute("transcript.replace", json!({"query": "second speaker", "with": "next one up"})).unwrap();
+    assert_eq!(r["replaced"], 1);
+    assert_eq!(texts(&inspect(&mut s)), ["Guests,", "um", "world.", "next", "one", "up", "here."]);
+    let r = s.execute("transcript.replace", json!({"query": "missing", "with": "x"})).unwrap();
+    assert_eq!(r["replaced"], 0);
+    assert!(s.execute("transcript.replace", json!({"query": "um", "with": "x", "index": 5})).is_err());
+    // an empty replacement removes the word
+    s.execute("transcript.replace", json!({"query": "um", "with": ""})).unwrap();
+    assert_eq!(texts(&inspect(&mut s)).len(), 6);
+}
+
+#[test]
+fn speakers_are_reassigned_added_and_removed() {
+    let (mut s, item) = session();
+    // "world." was the guest: a new name adds the speaker, and the paragraphs follow
+    s.execute("transcript.setSpeaker", json!({"from": 2, "speaker": "Guest"})).unwrap();
+    let v = inspect(&mut s);
+    assert_eq!(paragraphs(&v), [("Speaker 1".into(), "Hello um".into()), ("Guest".into(), "world.".into()), ("Speaker 2".into(), "Second speaker here.".into())]);
+    assert_eq!(v["speakers"], json!(["Speaker 1", "Guest", "Speaker 2"]));
+
+    // an existing name is reused, not added again
+    s.execute("transcript.setSpeaker", json!({"from": 3, "to": 5, "speaker": "Guest"})).unwrap();
+    assert_eq!(s.project.transcripts[&item].speakers.len(), 3);
+    assert_eq!(paragraphs(&inspect(&mut s)), [("Speaker 1".into(), "Hello um".into()), ("Guest".into(), "world. Second speaker here.".into())]);
+
+    // remove a speaker nobody speaks as; then one with words, handing them on
+    s.execute("transcript.removeSpeaker", json!({"speaker": "Speaker 2"})).unwrap();
+    assert_eq!(s.project.transcripts[&item].speakers.iter().map(|k| k.name.as_str()).collect::<Vec<_>>(), ["Speaker 1", "Guest"]);
+    assert_eq!(inspect(&mut s)["words"][5]["speaker"], "Guest", "later speakers moved down with their words");
+    let r = s.execute("transcript.removeSpeaker", json!({"speaker": "Speaker 1", "replaceWith": "Host"})).unwrap();
+    assert_eq!(r["words"], 2);
+    assert_eq!(inspect(&mut s)["words"][0]["speaker"], "Host");
+    assert!(s.execute("transcript.removeSpeaker", json!({"speaker": "Nobody"})).is_err());
+    assert!(s.execute("transcript.removeSpeaker", json!({"speaker": "Host", "replaceWith": "Host"})).is_err());
+
+    s.execute("transcript.addSpeaker", json!({"name": "Producer"})).unwrap();
+    assert!(s.execute("transcript.addSpeaker", json!({"name": "Producer"})).is_err(), "already there");
+    assert_eq!(s.project.transcripts[&item].speakers.len(), 3);
+    // no speaker at all
+    s.execute("transcript.setSpeaker", json!({"from": 0, "speaker": null})).unwrap();
+    assert_eq!(inspect(&mut s)["words"][0]["speaker"], Value::Null);
+    s.project.transcripts[&item].check().unwrap();
+}
+
+#[test]
+fn paragraphs_split_and_join() {
+    let (mut s, item) = session();
+    assert_eq!(paragraphs(&inspect(&mut s)).len(), 2);
+    s.execute("transcript.splitParagraph", json!({"at": 4})).unwrap();
+    assert_eq!(
+        paragraphs(&inspect(&mut s)),
+        [("Speaker 1".into(), "Hello um world.".into()), ("Speaker 2".into(), "Second".into()), ("Speaker 2".into(), "speaker here.".into())]
+    );
+    assert!(s.execute("transcript.splitParagraph", json!({"at": 4})).is_err(), "already a paragraph start");
+    assert!(s.execute("transcript.splitParagraph", json!({"at": 0})).is_err());
+
+    // join the first two: across the speaker change and the pause, said by the first speaker
+    let r = s.execute("transcript.mergeParagraphs", json!({"from": 1, "to": 3})).unwrap();
+    assert_eq!(r["paragraphs"], 2);
+    assert_eq!(paragraphs(&inspect(&mut s)), [("Speaker 1".into(), "Hello um world. Second".into()), ("Speaker 2".into(), "speaker here.".into())]);
+    assert!(s.execute("transcript.mergeParagraphs", json!({"from": 0, "to": 2})).is_err(), "one paragraph");
+
+    // giving part of a joined paragraph to someone else splits it again there
+    s.execute("transcript.setSpeaker", json!({"from": 3, "speaker": "Speaker 2"})).unwrap();
+    assert_eq!(paragraphs(&inspect(&mut s))[0].1, "Hello um world.");
+    s.project.transcripts[&item].check().unwrap();
+    // the breaks are stored with the project
+    let saved = serde_json::to_value(&*s.project.transcripts[&item]).unwrap();
+    assert_eq!(saved["words"][4]["para"], true);
+    assert!(saved["words"][0].get("para").is_none(), "nothing is written for a word without one");
+}
+
+#[test]
+fn pauses_and_fillers_are_listed_and_removed_one_at_a_time() {
+    let (mut s, _) = session();
+    let r = s.execute("transcript.findPauses", json!({"minSeconds": 1.0})).unwrap();
+    assert_eq!(r["pauses"].as_array().unwrap().len(), 1, "{r}");
+    assert_eq!(r["pauses"][0]["after"], 2);
+    assert!((r["pauses"][0]["seconds"].as_f64().unwrap() - 1.2).abs() < 0.01);
+    assert_eq!(s.execute("transcript.findPauses", json!({"minSeconds": 0.05})).unwrap()["pauses"].as_array().unwrap().len(), 3);
+    let r = s.execute("transcript.findFillers", json!({})).unwrap();
+    assert_eq!(r["fillers"], json!([{"from": 1, "to": 1, "text": "um", "start": r["fillers"][0]["start"], "end": r["fillers"][0]["end"]}]));
+    let r = s.execute("transcript.findFillers", json!({"fillers": ["second speaker", "hello"]})).unwrap();
+    assert_eq!(r["fillers"].as_array().unwrap().len(), 2);
+
+    let before = s.active_sequence().unwrap().duration();
+    // lift: the time stays, the sound of the pause goes
+    let r = s.execute("transcript.removePauses", json!({"minSeconds": 0.05, "keepSeconds": 0.0, "mode": "lift", "after": [2]})).unwrap();
+    assert_eq!(r["removed"], 1, "only the pause after word 2: {r}");
+    assert_eq!(s.active_sequence().unwrap().duration(), before);
+    s.execute("edit.undo", json!({})).unwrap();
+    // extract one filler by the word it starts at; a word that is no filler removes nothing
+    assert_eq!(s.execute("transcript.removeFillers", json!({"at": [0]})).unwrap()["removed"], 0);
+    assert_eq!(s.execute("transcript.removeFillers", json!({"at": [1]})).unwrap()["removed"], 1);
+    assert!(s.active_sequence().unwrap().duration() < before);
+    assert!(s.execute("transcript.removePauses", json!({"mode": "delete"})).is_err());
+    s.active_sequence().unwrap().check().unwrap();
+}
+
+#[test]
+fn a_transcript_goes_out_and_comes_back_in() {
+    let (mut s, item) = session();
+    s.execute("transcript.setSpeaker", json!({"from": 0, "to": 2, "speaker": "Host"})).unwrap();
+    s.execute("transcript.splitParagraph", json!({"at": 4})).unwrap();
+    let original = (*s.project.transcripts[&item]).clone();
+
+    // the panel's JSON layout: segments are the paragraphs, times in seconds
+    let path = temp("clip.json");
+    let r = s.execute("transcript.export", json!({"path": path, "item": item.0})).unwrap();
+    assert_eq!((r["words"].as_u64(), r["paragraphs"].as_u64()), (Some(6), Some(3)));
+    let v: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(v["segments"].as_array().unwrap().len(), 3);
+    assert_eq!(v["speakers"].as_array().unwrap().len(), 3, "a speaker without words is kept: {}", v["speakers"]);
+    assert_eq!(v["segments"][0]["speaker"], v["speakers"][2]["id"]);
+    assert_eq!(v["segments"][0]["words"][2]["eos"], true);
+    assert_eq!(v["segments"][0]["words"][0]["type"], "word");
+    s.execute("transcript.delete", json!({"items": [item.0]})).unwrap();
+    let r = s.execute("transcript.import", json!({"item": item.0, "path": path})).unwrap();
+    assert_eq!((r["words"].as_u64(), r["speakers"].as_u64()), (Some(6), Some(3)));
+    let back = &s.project.transcripts[&item];
+    assert_eq!(back.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(), original.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>());
+    assert_eq!(back.speakers, original.speakers);
+    for (a, b) in back.words.iter().zip(&original.words) {
+        assert!((a.start.0 - b.start.0).abs() < Tick::from_seconds_f64(0.001).0, "within a millisecond");
+        assert_eq!(a.speaker, b.speaker);
+    }
+    assert_eq!(paragraphs(&inspect(&mut s)).len(), 3, "the paragraphs came back");
+
+    // the project's own layout is exact
+    let path = temp("clip.native.json");
+    s.execute("transcript.set", json!({"item": item.0, "transcript": serde_json::to_value(&original).unwrap()})).unwrap();
+    s.execute("transcript.export", json!({"path": path, "item": item.0, "format": "native"})).unwrap();
+    s.execute("transcript.delete", json!({"items": [item.0]})).unwrap();
+    s.execute("transcript.import", json!({"item": item.0, "path": path})).unwrap();
+    assert_eq!(s.project.transcripts[&item].words, original.words);
+
+    // text and CSV: one paragraph a block or a row, sequence timecodes
+    let (txt, csv) = (temp("seq.txt"), temp("seq.csv"));
+    s.execute("transcript.export", json!({"path": txt})).unwrap();
+    s.execute("transcript.export", json!({"path": csv})).unwrap();
+    let text = std::fs::read_to_string(&txt).unwrap();
+    let blocks: Vec<&str> = text.trim_end().split("\n\n").collect();
+    assert_eq!(blocks.len(), 3, "{text}");
+    let lines: Vec<&str> = blocks[0].lines().collect();
+    assert!(lines[0].contains(" - ") && lines[0].starts_with("00:00:"), "{}", lines[0]);
+    assert_eq!(&lines[1..], ["Host", "Hello um world."]);
+    let rows = std::fs::read_to_string(&csv).unwrap();
+    assert_eq!(rows.lines().next(), Some("Speaker Name,Start Time,End Time,Text"));
+    assert_eq!(rows.lines().count(), 4);
+    assert!(rows.lines().nth(1).unwrap().starts_with("\"Host\",\"00:00:"));
+    assert!(s.execute("transcript.export", json!({"path": temp("seq.docx")})).is_err());
+    assert!(s.execute("transcript.import", json!({"item": item.0, "path": txt})).is_err(), "a text file is merged, not imported");
+}
+
+#[test]
+fn a_corrected_text_file_is_merged_into_the_timings() {
+    let (mut s, item) = session();
+    let original = (*s.project.transcripts[&item]).clone();
+    let path = temp("clip.txt");
+    s.execute("transcript.export", json!({"path": path, "item": item.0})).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    // fix a word, drop the filler, rename the second speaker, add a word
+    let corrected = text.replace("Hello um world.", "Hello, World.").replace("Speaker 2", "Dana").replace("speaker here.", "speaker is here.");
+    assert_ne!(corrected, text);
+    std::fs::write(&path, corrected).unwrap();
+    let r = s.execute("transcript.mergeText", json!({"item": item.0, "path": path})).unwrap();
+    assert_eq!(r["words"], 6);
+    let t = &s.project.transcripts[&item];
+    assert_eq!(t.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(), ["Hello,", "World.", "Second", "speaker", "is", "here."]);
+    assert_eq!((t.words[0].start, t.words[0].end), (original.words[0].start, original.words[0].end), "a kept word keeps its time");
+    assert_eq!((t.words[1].start, t.words[1].end), (original.words[2].start, original.words[2].end));
+    assert_eq!(t.words[3].start, original.words[4].start);
+    assert_eq!(t.words[5].end, original.words[5].end);
+    assert_eq!(t.speaker_name(&t.words[2]).as_deref(), Some("Dana"));
+    assert_eq!(t.speaker_name(&t.words[0]).as_deref(), Some("Speaker 1"));
+    t.check().unwrap();
+
+    // plain text without the layout works too; another clip's text is refused
+    s.execute("transcript.mergeText", json!({"item": item.0, "text": "Hello, World. Second speaker was here."})).unwrap();
+    assert_eq!(s.project.transcripts[&item].words[4].text, "was");
+    assert!(s.execute("transcript.mergeText", json!({"item": item.0, "text": "   "})).is_err());
+    assert!(s.execute("transcript.mergeText", json!({"item": item.0})).is_err());
+}
+
+#[test]
+fn source_text_marks_the_source_monitor() {
+    let (mut s, item) = session();
+    let r = s.execute("transcript.inspect", json!({"item": item.0})).unwrap();
+    assert_eq!(texts(&r).len(), 6);
+    let t = (*s.project.transcripts[&item]).clone();
+    assert_eq!(r["words"][3]["start"].as_i64(), Some(t.words[3].start.0), "media time");
+    let r = s.execute("transcript.selectSource", json!({"item": item.0, "from": 3, "to": 5})).unwrap();
+    assert_eq!(s.state.source_item, Some(item));
+    let view = crate::clip_ops::source_view(&s, item).unwrap();
+    let (a, b) = (Tick(r["start"].as_i64().unwrap()), Tick(r["end"].as_i64().unwrap()));
+    assert_eq!(view.mark_in, Some(a));
+    assert_eq!(view.mark_out, Some(b - view.rate.frame_duration()), "Out is the last frame inside");
+    assert!(a <= t.words[3].start && b >= t.words[5].end, "the words are inside the marks");
+    assert!(t.words[3].start - a < view.rate.frame_duration() && b - t.words[5].end <= view.rate.frame_duration());
+    assert_eq!(s.state.source_playhead, a);
+    assert_eq!(view.selected_range().duration, b - a);
+    assert!(s.execute("transcript.selectSource", json!({"item": item.0, "from": 99})).is_err());
+}

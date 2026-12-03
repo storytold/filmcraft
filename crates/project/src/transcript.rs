@@ -27,6 +27,11 @@ pub struct Word {
     /// Recogniser confidence 0..1 (1 for hand-made or corrected words).
     #[serde(default = "one", skip_serializing_if = "is_one")]
     pub confidence: f32,
+    /// A paragraph (Text panel segment) boundary set by hand: `Some(true)` starts a paragraph at
+    /// this word, `Some(false)` joins it to the word before it, `None` leaves the break to the
+    /// speaker change or pause before the word.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub para: Option<bool>,
 }
 
 fn one() -> f32 {
@@ -38,7 +43,7 @@ fn is_one(v: &f32) -> bool {
 
 impl Word {
     pub fn new(text: impl Into<String>, start: Tick, end: Tick) -> Self {
-        Self { text: text.into(), start, end, speaker: None, confidence: 1.0 }
+        Self { text: text.into(), start, end, speaker: None, confidence: 1.0, para: None }
     }
     pub fn range(&self) -> TimeRange {
         TimeRange::from_bounds(self.start, self.end.max(self.start))
@@ -145,6 +150,50 @@ impl Transcript {
         }
     }
 
+    /// Index of the speaker named `name`, adding the label when there is none (`None` when the
+    /// transcript already has [`MAX_SPEAKERS`] labels).
+    pub fn speaker_index(&mut self, name: &str) -> Option<u32> {
+        if let Some(i) = self.speakers.iter().position(|s| s.name == name) {
+            return u32::try_from(i).ok();
+        }
+        if self.speakers.len() >= MAX_SPEAKERS as usize {
+            return None;
+        }
+        self.speakers.push(Speaker { name: name.to_string() });
+        u32::try_from(self.speakers.len() - 1).ok()
+    }
+
+    /// Remove the speaker label `index`: its words take `replacement` (an index as it is before
+    /// the removal) or lose their speaker, and later labels move down one.
+    pub fn remove_speaker(&mut self, index: u32, replacement: Option<u32>) {
+        if index as usize >= self.speakers.len() {
+            return;
+        }
+        let replacement = replacement.filter(|r| *r != index && (*r as usize) < self.speakers.len());
+        self.speakers.remove(index as usize);
+        let moved = |s: u32| if s > index { s - 1 } else { s };
+        for w in &mut self.words {
+            w.speaker = match w.speaker {
+                Some(s) if s == index => replacement.map(moved),
+                Some(s) => Some(moved(s)),
+                None => None,
+            };
+        }
+    }
+
+    /// Replace the words `range` with the words of `text`, keeping the time the old words took
+    /// (see [`retime`]). Returns how many words stand there now.
+    pub fn replace_words(&mut self, range: std::ops::Range<usize>, text: &str) -> usize {
+        let range = range.start.min(self.words.len())..range.end.min(self.words.len());
+        let tokens: Vec<&str> = text.split_whitespace().collect();
+        let before = range.start.checked_sub(1).and_then(|i| self.words.get(i)).cloned();
+        let after = self.words.get(range.end).cloned();
+        let new = retime(&self.words[range.clone()], &tokens, before.as_ref(), after.as_ref());
+        let n = new.len();
+        self.words.splice(range, new);
+        n
+    }
+
     /// Validate the invariants [`Transcript::normalize`] establishes.
     pub fn check(&self) -> Result<(), String> {
         for (i, w) in self.words.iter().enumerate() {
@@ -162,6 +211,168 @@ impl Transcript {
         }
         Ok(())
     }
+}
+
+/// One step of a word alignment ([`align`]): indices into the old and the new words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Aligned {
+    /// Old word `.0` is new word `.1`.
+    Same(usize, usize),
+    /// Old word `.0` is gone.
+    Removed(usize),
+    /// New word `.0` was added.
+    Added(usize),
+}
+
+/// The most word differences [`align`] follows before it gives up: its memory grows with the
+/// square of the number of differences, and a text this far from the transcript is another text.
+pub const MAX_ALIGN_DIFFERENCES: usize = 4000;
+
+/// Align two word lists by their [`normalize_word`] forms (Myers' shortest edit script): the
+/// steps in order, or `None` when they differ in more than [`MAX_ALIGN_DIFFERENCES`] words.
+pub fn align(old: &[String], new: &[String]) -> Option<Vec<Aligned>> {
+    let (n, m) = (old.len() as isize, new.len() as isize);
+    let max = (n + m) as usize;
+    let off = max as isize + 1;
+    let mut v = vec![0isize; 2 * max + 3];
+    let mut trace: Vec<Vec<isize>> = Vec::new();
+    let mut found = None;
+    'search: for d in 0..=max.min(MAX_ALIGN_DIFFERENCES) as isize {
+        // only diagonals -d..=d are read on the way back
+        trace.push(v[(off - d - 1).max(0) as usize..=(off + d + 1) as usize].to_vec());
+        let mut k = -d;
+        while k <= d {
+            let down = k == -d || (k != d && v[(off + k - 1) as usize] < v[(off + k + 1) as usize]);
+            let mut x = if down { v[(off + k + 1) as usize] } else { v[(off + k - 1) as usize] + 1 };
+            let mut y = x - k;
+            while x < n && y < m && old[x as usize] == new[y as usize] {
+                x += 1;
+                y += 1;
+            }
+            v[(off + k) as usize] = x;
+            if x >= n && y >= m {
+                found = Some(d);
+                break 'search;
+            }
+            k += 2;
+        }
+    }
+    let d_end = found?;
+    let (mut x, mut y) = (n, m);
+    let mut out = Vec::with_capacity((n.max(m)) as usize);
+    for d in (0..=d_end).rev() {
+        let row = &trace[d as usize];
+        // `row` holds diagonals from `-d-1` (clamped to the array) on
+        let base = (off - d - 1).max(0);
+        let at = |k: isize| row[(off + k - base) as usize];
+        let k = x - y;
+        let down = k == -d || (k != d && at(k - 1) < at(k + 1));
+        let pk = if down { k + 1 } else { k - 1 };
+        let px = if d == 0 { 0 } else { at(pk) };
+        let py = if d == 0 { 0 } else { px - pk };
+        while x > px && y > py {
+            x -= 1;
+            y -= 1;
+            out.push(Aligned::Same(x as usize, y as usize));
+        }
+        if d > 0 {
+            if down {
+                y -= 1;
+                out.push(Aligned::Added(y as usize));
+            } else {
+                x -= 1;
+                out.push(Aligned::Removed(x as usize));
+            }
+        }
+    }
+    out.reverse();
+    Some(out)
+}
+
+/// The time a word added to a transcript is given per character (about 15 characters a second),
+/// when there is silence to take it from.
+const ADDED_WORD_TICKS_PER_CHAR: i64 = filmcraft_time::TICKS_PER_SECOND / 15;
+
+/// The words of `tokens` in the time the words `old` took (a text correction): one word per
+/// token, in order. A token that is an old word (ignoring case and punctuation) keeps that word's
+/// time; where words were changed, added or removed, the new words share the time of the old
+/// words they stand for, in proportion to their length (one for one when the counts match), or
+/// the silence between the neighbours when there are none. `before` and `after` are the words
+/// around `old`. Changed words are sure (confidence 1) and take the speaker of what they replace.
+pub fn retime(old: &[Word], tokens: &[&str], before: Option<&Word>, after: Option<&Word>) -> Vec<Word> {
+    // too different to follow word by word: the whole run is one change
+    try_retime(old, tokens, before, after)
+        .unwrap_or_else(|| retime_steps(old, tokens, before, after, (0..old.len()).map(Aligned::Removed).chain((0..tokens.len()).map(Aligned::Added)).collect()))
+}
+
+/// [`retime`], or `None` when the text is too far from the words to follow ([`align`]).
+pub fn try_retime(old: &[Word], tokens: &[&str], before: Option<&Word>, after: Option<&Word>) -> Option<Vec<Word>> {
+    let a: Vec<String> = old.iter().map(Word::normalized).collect();
+    let b: Vec<String> = tokens.iter().map(|t| normalize_word(t)).collect();
+    Some(retime_steps(old, tokens, before, after, align(&a, &b)?))
+}
+
+fn retime_steps(old: &[Word], tokens: &[&str], before: Option<&Word>, after: Option<&Word>, steps: Vec<Aligned>) -> Vec<Word> {
+    let mut out: Vec<Word> = Vec::with_capacity(tokens.len());
+    let mut i = 0;
+    while i < steps.len() {
+        if let Aligned::Same(o, t) = steps[i] {
+            let mut w = old[o].clone();
+            if w.text != tokens[t] {
+                w.text = tokens[t].to_string();
+            }
+            out.push(w);
+            i += 1;
+            continue;
+        }
+        // a run of removed and added words between two kept ones
+        let (mut gone, mut come): (Vec<usize>, Vec<usize>) = (Vec::new(), Vec::new());
+        while i < steps.len() {
+            match steps[i] {
+                Aligned::Removed(o) => gone.push(o),
+                Aligned::Added(t) => come.push(t),
+                Aligned::Same(..) => break,
+            }
+            i += 1;
+        }
+        if come.is_empty() {
+            continue;
+        }
+        let prev = out.last().or(before);
+        let next = steps.get(i).and_then(|s| if let Aligned::Same(o, _) = s { old.get(*o) } else { None }).or(after);
+        let model = gone.first().map(|o| &old[*o]);
+        let speaker = model.map(|w| w.speaker).or(prev.map(|w| w.speaker)).or(next.map(|w| w.speaker)).flatten();
+        let para = model.and_then(|w| w.para);
+        if gone.len() == come.len() {
+            for (o, t) in gone.iter().zip(&come) {
+                out.push(Word { text: tokens[*t].to_string(), confidence: 1.0, ..old[*o].clone() });
+            }
+            continue;
+        }
+        let weights: Vec<i128> = come.iter().map(|t| tokens[*t].chars().count().max(1) as i128).collect();
+        let total: i128 = weights.iter().sum();
+        let (start, end) = match (gone.first(), gone.last()) {
+            (Some(a), Some(b)) => (old[*a].start, old[*b].end.max(old[*a].start)),
+            _ => {
+                // Added words take a spoken length out of the silence, next to the word they were
+                // typed beside (the one before, or the one after at the start of the text), so a
+                // long pause stays a pause.
+                let s = prev.map(|w| w.end).or(next.map(|w| w.start)).unwrap_or(Tick::ZERO);
+                let e = next.map(|w| w.start).unwrap_or(s).max(s);
+                let len = i64::try_from(total * ADDED_WORD_TICKS_PER_CHAR as i128).unwrap_or(i64::MAX).min(e.0 - s.0);
+                if out.is_empty() && next.is_some() { (Tick(e.0 - len), e) } else { (s, Tick(s.0 + len)) }
+            }
+        };
+        let span = (end.0 - start.0) as i128;
+        let mut done = 0i128;
+        for (n, t) in come.iter().enumerate() {
+            let a = start.0 + (span * done / total) as i64;
+            done += weights[n];
+            let b = start.0 + (span * done / total) as i64;
+            out.push(Word { text: tokens[*t].to_string(), start: Tick(a), end: Tick(b), speaker, confidence: 1.0, para: if n == 0 { para } else { None } });
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -205,6 +416,94 @@ mod tests {
         t.normalize();
         assert_eq!(t.words[0].speaker, None);
         assert_eq!(t.speakers.len(), MAX_SPEAKERS as usize);
+        t.check().unwrap();
+    }
+
+    #[test]
+    fn align_follows_changes_additions_and_removals() {
+        let v = |s: &str| s.split_whitespace().map(str::to_string).collect::<Vec<_>>();
+        use Aligned::*;
+        assert_eq!(align(&v("a b c"), &v("a b c")).unwrap(), [Same(0, 0), Same(1, 1), Same(2, 2)]);
+        assert_eq!(align(&v("a b c"), &v("a x c")).unwrap().iter().filter(|s| matches!(s, Same(..))).count(), 2);
+        assert_eq!(align(&v("a b c d"), &v("a d")).unwrap(), [Same(0, 0), Removed(1), Removed(2), Same(3, 1)]);
+        assert_eq!(align(&v("a d"), &v("a b c d")).unwrap(), [Same(0, 0), Added(1), Added(2), Same(1, 3)]);
+        assert_eq!(align(&v(""), &v("x y")).unwrap(), [Added(0), Added(1)]);
+        assert_eq!(align(&v("x y"), &v("")).unwrap(), [Removed(0), Removed(1)]);
+        assert!(align(&v(""), &v("")).unwrap().is_empty());
+        // every step is consistent on a longer shuffle
+        let (a, b) = (v("the quick brown fox jumps over the lazy dog again and again"), v("a quick red fox leaps over the dog again and then again"));
+        let steps = align(&a, &b).unwrap();
+        let (mut x, mut y) = (0, 0);
+        for s in steps {
+            match s {
+                Same(i, j) => {
+                    assert_eq!((i, j), (x, y));
+                    assert_eq!(a[i], b[j]);
+                    x += 1;
+                    y += 1;
+                }
+                Removed(i) => {
+                    assert_eq!(i, x);
+                    x += 1;
+                }
+                Added(j) => {
+                    assert_eq!(j, y);
+                    y += 1;
+                }
+            }
+        }
+        assert_eq!((x, y), (a.len(), b.len()));
+    }
+
+    #[test]
+    fn a_correction_keeps_the_time_of_the_words_it_replaces() {
+        let mut t = Transcript { words: vec![w("I", 0, 10), w("love", 10, 30), w("mid", 40, 50), w("term", 50, 60), w("rentals.", 60, 100)], ..Default::default() };
+        for x in &mut t.words {
+            x.speaker = Some(0);
+            x.confidence = 0.5;
+        }
+        t.normalize();
+        // same count: one for one; an unchanged word keeps its confidence
+        assert_eq!(t.replace_words(1..2, "like"), 1);
+        assert_eq!((t.words[1].text.as_str(), t.words[1].start, t.words[1].end, t.words[1].confidence), ("like", Tick(10), Tick(30), 1.0));
+        assert_eq!(t.words[0].confidence, 0.5);
+        // two words become one: it takes the time of both
+        assert_eq!(t.replace_words(2..4, "mid-term"), 1);
+        assert_eq!((t.words[2].text.as_str(), t.words[2].start, t.words[2].end), ("mid-term", Tick(40), Tick(60)));
+        // one word becomes three: the time is shared by length, in order, without overlap
+        assert_eq!(t.replace_words(3..4, "rental and more."), 3);
+        assert_eq!(t.words[3..].iter().map(|w| w.text.as_str()).collect::<Vec<_>>(), ["rental", "and", "more."]);
+        assert_eq!((t.words[3].start, t.words[5].end), (Tick(60), Tick(100)));
+        assert!(t.words[3].end == t.words[4].start && t.words[4].end == t.words[5].start);
+        assert!(t.words[3..].iter().all(|w| w.speaker == Some(0) && w.confidence == 1.0));
+        // a word added between two kept words sits in the silence between them
+        assert_eq!(t.replace_words(1..3, "like the mid-term"), 3);
+        assert_eq!((t.words[2].text.as_str(), t.words[2].start, t.words[2].end), ("the", Tick(30), Tick(40)));
+        // only capitals and punctuation changed: the timing is untouched
+        let before = t.words.clone();
+        t.replace_words(0..2, "i Like,");
+        assert_eq!((t.words[1].text.as_str(), t.words[1].start, t.words[1].end), ("Like,", before[1].start, before[1].end));
+        // an empty text removes the words
+        assert_eq!(t.replace_words(0..2, "  "), 0);
+        assert_eq!(t.words[0].text, "the");
+        t.check().unwrap();
+    }
+
+    #[test]
+    fn speakers_are_found_added_and_removed() {
+        let mut t = Transcript { words: vec![w("a", 0, 10), w("b", 10, 20), w("c", 20, 30)], ..Default::default() };
+        assert_eq!(t.speaker_index("Host"), Some(0));
+        assert_eq!(t.speaker_index("Guest"), Some(1));
+        assert_eq!(t.speaker_index("Host"), Some(0));
+        assert_eq!(t.speaker_index("Crew"), Some(2));
+        t.words[0].speaker = Some(0);
+        t.words[1].speaker = Some(1);
+        t.words[2].speaker = Some(2);
+        t.remove_speaker(1, Some(2));
+        assert_eq!(t.speakers.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Host", "Crew"]);
+        assert_eq!(t.words.iter().map(|w| w.speaker).collect::<Vec<_>>(), [Some(0), Some(1), Some(1)]);
+        t.remove_speaker(0, None);
+        assert_eq!(t.words.iter().map(|w| w.speaker).collect::<Vec<_>>(), [None, Some(0), Some(0)]);
         t.check().unwrap();
     }
 

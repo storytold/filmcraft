@@ -23,6 +23,9 @@ use filmcraft_time::{TICKS_PER_SECOND, Tick, TimeRange};
 use crate::commands::{CommandSpec, always, bad, bool_p, f64_p, has_seq, str_p, u64_p};
 use crate::{EngineError, Result, Session};
 
+mod edits;
+mod files;
+
 type Run = fn(&mut Session, &Value) -> Result<Value>;
 type Enabled = fn(&Session) -> std::result::Result<(), String>;
 
@@ -46,6 +49,31 @@ pub fn sequence_words(s: &Session) -> Vec<SeqWord> {
         Some(q) => tx::sequence_words(q, &s.project.transcripts),
         None => Vec::new(),
     }
+}
+
+/// The words of a media item's transcript as the Text panel's source view lists them (media time).
+pub fn source_words(s: &Session, item: ItemId) -> Vec<SeqWord> {
+    match media_item(s, item).and_then(|m| s.project.transcripts.get(&m).map(|t| tx::source_words(t, m))) {
+        Some(w) => w,
+        None => Vec::new(),
+    }
+}
+
+/// The words a command works on: the transcript of `item` when it names one (media time, the
+/// source view), else the sequence transcript.
+fn view_words(s: &Session, p: &Value, cmd: &str) -> Result<Vec<SeqWord>> {
+    match u64_p(p, "item") {
+        Some(i) => {
+            let item = media_item(s, ItemId(i)).filter(|m| s.project.transcripts.contains_key(m)).ok_or_else(|| bad(cmd, "the item has no transcript"))?;
+            Ok(source_words(s, item))
+        }
+        None => Ok(sequence_words(s)),
+    }
+}
+
+/// The frame rate the words of [`view_words`] are timed against.
+fn view_rate(s: &Session, p: &Value) -> filmcraft_time::FrameRate {
+    u64_p(p, "item").and_then(|i| crate::clip_ops::source_view(s, ItemId(i))).map(|v| v.rate).unwrap_or_else(|| s.sequence_rate())
 }
 
 fn has_transcript(s: &Session) -> std::result::Result<(), String> {
@@ -255,11 +283,11 @@ fn delete(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn word_json(i: usize, w: &SeqWord) -> Value {
-    json!({"i": i, "text": w.text, "start": w.start.0, "end": w.end.0, "speaker": w.speaker, "clip": w.clip.0, "item": w.item.0, "confidence": w.confidence})
+    json!({"i": i, "text": w.text, "start": w.start.0, "end": w.end.0, "speaker": w.speaker, "clip": w.clip.0, "item": w.item.0, "index": w.index, "confidence": w.confidence})
 }
 
 fn inspect(s: &mut Session, p: &Value) -> Result<Value> {
-    let words = sequence_words(s);
+    let words = view_words(s, p, "transcript.inspect")?;
     let gap = Tick::from_seconds_f64(f64_p(p, "paragraphGapSeconds").unwrap_or(1.5));
     let paras: Vec<Value> = tx::paragraphs(&words, gap)
         .into_iter()
@@ -279,7 +307,7 @@ fn inspect(s: &mut Session, p: &Value) -> Result<Value> {
         }
         v
     };
-    let current = tx::word_at(&words, s.playhead());
+    let current = tx::word_at(&words, if p.get("item").is_some() { s.state.source_playhead } else { s.playhead() });
     Ok(json!({
         "words": words.iter().enumerate().map(|(i, w)| word_json(i, w)).collect::<Vec<_>>(),
         "paragraphs": paras,
@@ -289,10 +317,14 @@ fn inspect(s: &mut Session, p: &Value) -> Result<Value> {
     }))
 }
 
+pub(crate) fn search_options(p: &Value) -> tx::SearchOptions {
+    tx::SearchOptions { whole_word: bool_p(p, "wholeWord").unwrap_or(false), match_case: bool_p(p, "matchCase").unwrap_or(false) }
+}
+
 fn search(s: &mut Session, p: &Value) -> Result<Value> {
     let q = str_p(p, "query").ok_or_else(|| bad("transcript.search", "`query` is required"))?;
-    let words = sequence_words(s);
-    let hits: Vec<Value> = tx::search(&words, q)
+    let words = view_words(s, p, "transcript.search")?;
+    let hits: Vec<Value> = tx::search_with(&words, q, search_options(p))
         .into_iter()
         .map(|r| json!({"from": r.start, "to": r.end - 1, "start": words[r.start].start.0, "end": words[r.end - 1].end.0}))
         .collect();
@@ -377,32 +409,55 @@ fn rename_speaker(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"renamed": n}))
 }
 
-fn remove_ranges(s: &mut Session, label: &str, ranges: Vec<TimeRange>) -> Result<Value> {
+/// Remove `ranges` from the timeline: `mode` `"extract"` (the default) closes the gaps, `"lift"`
+/// leaves them.
+fn remove_ranges(s: &mut Session, cmd: &str, label: &str, p: &Value, ranges: Vec<TimeRange>) -> Result<Value> {
+    let lift = match str_p(p, "mode") {
+        None | Some("extract") => false,
+        Some("lift") => true,
+        Some(other) => return Err(bad(cmd, format!("`mode` is extract or lift, not {other:?}"))),
+    };
     let n = ranges.len();
     if n == 0 {
         return Ok(json!({"removed": 0, "ticks": 0}));
     }
-    let total = s.edit_sequence(label, |q, ctx, _| Ok(tx::ripple_delete_ranges(q, ranges, ctx)))?;
+    let total = s.edit_sequence(label, |q, ctx, _| Ok(if lift { tx::lift_ranges(q, ranges, ctx) } else { tx::ripple_delete_ranges(q, ranges, ctx) }))?;
     Ok(json!({"removed": n, "ticks": total.0, "seconds": total.0 as f64 / TICKS_PER_SECOND as f64}))
+}
+
+/// Word indices from the array `k` (`None` when the key is absent).
+fn indices_p(p: &Value, k: &str) -> Option<Vec<usize>> {
+    p.get(k).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_u64).map(|n| n as usize).collect())
+}
+
+pub(crate) fn fillers_p(p: &Value) -> Vec<String> {
+    match p.get("fillers").and_then(Value::as_array) {
+        Some(a) => a.iter().filter_map(Value::as_str).map(str::to_string).collect(),
+        None => tx::DEFAULT_FILLERS.iter().map(|f| f.to_string()).collect(),
+    }
+}
+
+pub(crate) fn min_pause_p(p: &Value) -> Tick {
+    Tick::from_seconds_f64(f64_p(p, "minSeconds").unwrap_or(1.0).max(0.0))
 }
 
 fn remove_pauses(s: &mut Session, p: &Value) -> Result<Value> {
     let words = sequence_words(s);
-    let min = Tick::from_seconds_f64(f64_p(p, "minSeconds").unwrap_or(1.0));
-    let keep = Tick::from_seconds_f64(f64_p(p, "keepSeconds").unwrap_or(0.15));
-    let ranges = tx::find_pauses(&words, min, keep, s.sequence_rate());
-    remove_ranges(s, "Remove Pauses", ranges)
+    let keep = Tick::from_seconds_f64(f64_p(p, "keepSeconds").unwrap_or(0.15).max(0.0));
+    // `after`: only the pauses that follow these words (one result of a review, or a few)
+    let only = indices_p(p, "after");
+    let ranges =
+        tx::pause_ranges(&words, min_pause_p(p), keep, s.sequence_rate()).into_iter().filter(|(i, _)| only.as_ref().is_none_or(|o| o.contains(i))).map(|(_, r)| r).collect();
+    remove_ranges(s, "transcript.removePauses", "Remove Pauses", p, ranges)
 }
 
 fn remove_fillers(s: &mut Session, p: &Value) -> Result<Value> {
     let words = sequence_words(s);
-    let fillers: Vec<String> = match p.get("fillers").and_then(Value::as_array) {
-        Some(a) => a.iter().filter_map(Value::as_str).map(str::to_string).collect(),
-        None => tx::DEFAULT_FILLERS.iter().map(|f| f.to_string()).collect(),
-    };
-    let hits = tx::find_fillers(&words, &fillers);
+    // `at`: only the filler words that start at these words
+    let only = indices_p(p, "at");
+    let hits: Vec<_> = tx::find_fillers(&words, &fillers_p(p)).into_iter().filter(|h| only.as_ref().is_none_or(|o| o.contains(&h.start))).collect();
     let ranges = tx::filler_ranges(&words, &hits, s.sequence_rate());
-    remove_ranges(s, "Remove Filler Words", ranges)
+    remove_ranges(s, "transcript.removeFillers", "Remove Filler Words", p, ranges)
 }
 
 fn create_captions(s: &mut Session, p: &Value) -> Result<Value> {
@@ -464,6 +519,13 @@ fn download_model(_: &mut Session, p: &Value) -> Result<Value> {
 }
 
 pub fn commands() -> Vec<CommandSpec> {
+    let mut v = base_commands();
+    v.extend(edits::commands());
+    v.extend(files::commands());
+    v
+}
+
+fn base_commands() -> Vec<CommandSpec> {
     vec![
         spec(
             "transcript.generate",
@@ -484,8 +546,8 @@ pub fn commands() -> Vec<CommandSpec> {
             true,
         ),
         spec("transcript.delete", "Delete Transcript", &["Sequence", "Transcript"], r#"{"items":[id]?}"#, has_transcripts, delete, true),
-        spec("transcript.inspect", "Inspect Transcript", &[], r#"{"paragraphGapSeconds":f?}"#, always, inspect, false),
-        spec("transcript.search", "Search Transcript", &[], r#"{"query":str}"#, always, search, false),
+        spec("transcript.inspect", "Inspect Transcript", &[], r#"{"paragraphGapSeconds":f?,"item":id? (that clip's transcript, media time)}"#, always, inspect, false),
+        spec("transcript.search", "Search Transcript", &[], r#"{"query":str,"wholeWord":bool?,"matchCase":bool?,"item":id?}"#, always, search, false),
         spec("transcript.models", "List Speech Models", &[], "{}", always, models, false),
         spec("transcript.downloadModel", "Download Speech Model", &[], r#"{"model":"whisper-base"?}"#, can_download, download_model, true),
         spec("transcript.select", "Mark Selected Text", &[], r#"{"from":word,"to":word?}"#, has_transcript, select, true),
@@ -504,12 +566,20 @@ pub fn commands() -> Vec<CommandSpec> {
             "transcript.removePauses",
             "Remove Pauses",
             &["Sequence", "Transcript"],
-            r#"{"minSeconds":f?,"keepSeconds":f?}"#,
+            r#"{"minSeconds":f?,"keepSeconds":f?,"mode":"extract|lift"?,"after":[word]? (only the pauses after these words)}"#,
             has_transcript,
             remove_pauses,
             true,
         ),
-        spec("transcript.removeFillers", "Remove Filler Words", &["Sequence", "Transcript"], r#"{"fillers":[str]?}"#, has_transcript, remove_fillers, true),
+        spec(
+            "transcript.removeFillers",
+            "Remove Filler Words",
+            &["Sequence", "Transcript"],
+            r#"{"fillers":[str]?,"mode":"extract|lift"?,"at":[word]? (only the filler words starting at these words)}"#,
+            has_transcript,
+            remove_fillers,
+            true,
+        ),
         spec(
             "transcript.createCaptions",
             "Create Captions from Transcript…",
@@ -521,3 +591,7 @@ pub fn commands() -> Vec<CommandSpec> {
         ),
     ]
 }
+
+#[cfg(test)]
+#[path = "transcript/tests.rs"]
+mod edit_tests;

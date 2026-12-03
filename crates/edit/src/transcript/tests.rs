@@ -292,6 +292,7 @@ fn captions_never_overlap_with_dense_words() {
             track: 0,
             speaker: if i % 3 == 0 { Some("A".into()) } else { Some("B".into()) },
             confidence: 1.0,
+            para: None,
         })
         .collect();
     let rules = CaptionRules { gap_frames: 1, ..Default::default() };
@@ -325,7 +326,59 @@ fn sw(text: &str, i: usize) -> SeqWord {
         track: 0,
         speaker: None,
         confidence: 1.0,
+        para: None,
     }
+}
+
+#[test]
+fn a_paragraph_break_made_by_hand_wins_over_the_speaker_and_the_pause() {
+    let mut words: Vec<SeqWord> = (0..6).map(|i| sw("w", i * 10)).collect();
+    for (i, w) in words.iter_mut().enumerate() {
+        w.speaker = Some(if i < 3 { "A" } else { "B" }.into());
+    }
+    let gap = Tick(5);
+    // every word is 9 ticks after the one before: each is its own paragraph by the pause
+    assert_eq!(paragraphs(&words, gap).len(), 6);
+    assert_eq!(paragraphs(&words, Tick(100)), [0..3, 3..6], "the speaker change");
+    words[3].para = Some(false);
+    assert_eq!(paragraphs(&words, Tick(100)), [0..6], "joined by hand across the speaker change");
+    words[1].para = Some(true);
+    assert_eq!(paragraphs(&words, Tick(100)), [0..1, 1..6], "split by hand inside a speaker's run");
+    words[2].para = Some(false);
+    assert_eq!(paragraphs(&words, gap), [0..1, 1..4, 4..5, 5..6], "the joins hold across the pauses");
+}
+
+#[test]
+fn search_settings_whole_word_and_capitals() {
+    let words: Vec<SeqWord> = ["Mid", "term", "rentals.", "A", "rental", "Term"].iter().enumerate().map(|(i, t)| sw(t, i)).collect();
+    let all = SearchOptions::default();
+    assert_eq!(search_with(&words, "rental", all), [2..3, 4..5]);
+    assert_eq!(search_with(&words, "rental", SearchOptions { whole_word: true, ..all }), [4..5]);
+    assert_eq!(search_with(&words, "term", all), [1..2, 5..6]);
+    assert_eq!(search_with(&words, "Term", SearchOptions { match_case: true, ..all }), [5..6]);
+    assert_eq!(search_with(&words, "mid term", SearchOptions { match_case: true, ..all }), [], "the capital M");
+    assert_eq!(search_with(&words, "Mid term rent", SearchOptions { match_case: true, ..all }), [0..3]);
+}
+
+#[test]
+fn a_replacement_keeps_what_the_match_did_not_cover() {
+    assert_eq!(replaced_text("rentals.", "rentals.", "rental", "lease"), "leases.");
+    assert_eq!(replaced_text("rental", "rental", "rental", "lease"), "lease");
+    assert_eq!(replaced_text("(mid", "term),", "term", "long term"), "(long term),");
+    assert_eq!(replaced_text("\"Um,", "\"Um,", "um", ""), "\",");
+    assert_eq!(replaced_text("Été,", "Été,", "ét", "Hiver"), "Hiveré,");
+}
+
+#[test]
+fn pauses_are_listed_with_the_word_they_follow() {
+    let mut words: Vec<SeqWord> = (0..4).map(|i| sw("w", i)).collect();
+    words[2].start = Tick(50);
+    words[2].end = Tick(60);
+    words[3].start = Tick(60);
+    words[3].end = Tick(70);
+    assert_eq!(pauses(&words, Tick(10)), [Pause { after: 1, start: Tick(2), end: Tick(50) }]);
+    assert!(pauses(&words, Tick(49)).is_empty());
+    assert!(pauses(&words[..1], Tick(0)).is_empty());
 }
 
 /// The straightforward search: restart the query at every position.
