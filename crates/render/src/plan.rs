@@ -658,11 +658,16 @@ fn nest_is_plain(project: &Project, seq: &Sequence, nested: &Sequence, ft: Tick,
                 // two clips mix and composite Normal; a transition from or to nothing keeps its one
                 // clip's mode, which flattened would blend with the parent's tracks instead of the
                 // nest's own (the CPU renders the nest alone first): plain only when that clip is Normal
-                Some(x) => match (x.from, x.to) {
-                    (Some(_), Some(_)) => true,
-                    (Some(c), None) | (None, Some(c)) => tr.items.iter().find(|i| i.id == c).is_some_and(normal),
-                    (None, None) => false,
-                },
+                // the endpoints `push_tracks` mixes: resolved on the track and enabled
+                Some(x) => {
+                    let a = x.from.and_then(|id| tr.item(id)).filter(|i| i.enabled);
+                    let b = x.to.and_then(|id| tr.item(id)).filter(|i| i.enabled);
+                    match (a, b) {
+                        (Some(_), Some(_)) => true,
+                        (Some(i), None) | (None, Some(i)) => normal(i),
+                        (None, None) => false,
+                    }
+                }
                 None => tr.item_at(ft).filter(|i| i.enabled).is_none_or(normal),
             }
         })
