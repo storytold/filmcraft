@@ -443,4 +443,5 @@ pub struct GpuState {
     pub broken: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Largest texture side the device accepts.
     pub max_texture: u32,
+    pub resident_nv12: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }

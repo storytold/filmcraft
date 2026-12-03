@@ -118,13 +118,14 @@ pub struct DeviceCaps {
     /// Largest output side whose adjustment layers ([`PlanStep::Adjust`]) the device runs: its
     /// texture limit with an effect stage, 0 without one.
     pub adjust_side: u32,
+    pub resident_nv12: bool,
 }
 
 impl DeviceCaps {
     /// A device without an effect stage: a frame with an adjustment layer plans on the CPU.
-    pub const NONE: Self = Self { adjust_side: 0 };
+    pub const NONE: Self = Self { adjust_side: 0, resident_nv12: false };
     /// A device that runs every step ([`execute_cpu`] does).
-    pub const ALL: Self = Self { adjust_side: u32::MAX };
+    pub const ALL: Self = Self { adjust_side: u32::MAX, resident_nv12: false };
 
     /// Whether the device runs the adjustment layers of a `w`×`h` frame.
     pub fn adjusts(self, w: usize, h: usize) -> bool {
@@ -585,7 +586,9 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
         let time = crate::video_source_time(item, t, src.info().frame_rate());
         // The GPU turns the frame as decoded, the container's display rotation folded into the
         // layer's matrix or its effect stage: turning a 4K frame on the CPU is too slow to play (#3467).
-        let Ok((frame, turns)) = src.video_frame_unturned(FrameRequest { time, scale: want }) else { return };
+        let resident = caps.resident_nv12 && !filmcraft_media::cancel::draft();
+        let request = FrameRequest { time, scale: want };
+        let Ok((frame, turns)) = filmcraft_frame::with_resident_nv12(resident, || src.video_frame_unturned(request)) else { return };
         let upright = |f: &VideoFrame| if turns % 2 == 1 { (f.height, f.width) } else { (f.width, f.height) };
         let cs = crate::colorman::source_space(project, item.item, &frame);
         // HDR and wide-gamut media on a Rec. 709 sequence is converted on the GPU too (#965); log

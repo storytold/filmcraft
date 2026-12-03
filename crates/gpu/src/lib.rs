@@ -104,6 +104,7 @@ pub struct GpuCompositor {
     pub cpu_adjustments: u64,
     /// Total bytes uploaded (stats).
     pub uploaded_bytes: u64,
+    pub resident_layers: u64,
     /// 16-bit Y'CbCr planes upload as they are (`R16Unorm`, [`OPTIONAL_FEATURES`]) instead of
     /// being converted to half floats first.
     raw16: bool,
@@ -265,6 +266,14 @@ fn codes_to_f16_bytes(v: &[u16], bits: u32) -> Vec<u8> {
     out
 }
 
+/// Sampleable planes of a native NV12 picture on one wgpu device.
+#[derive(Debug)]
+pub struct Nv12Textures {
+    pub device: wgpu::Device,
+    pub y: wgpu::TextureView,
+    pub uv: wgpu::TextureView,
+}
+
 /// Convert a frame's texels for upload (None when it uploads as it is).
 pub fn prepare_frame(f: &VideoFrame) -> Option<Prepared> {
     match &f.data {
@@ -272,7 +281,7 @@ pub fn prepare_frame(f: &VideoFrame) -> Option<Prepared> {
         PixelData::Yuv16 { planes, bits, alpha, .. } => {
             Some(Prepared { planes: planes.iter().chain(alpha.as_ref()).map(|p| codes_to_f16_bytes(p, *bits)).collect() })
         }
-        PixelData::Rgba8(_) | PixelData::Yuv8 { .. } => None,
+        PixelData::Rgba8(_) | PixelData::Yuv8 { .. } | PixelData::Nv12(_) => None,
     }
 }
 
@@ -548,6 +557,7 @@ impl GpuCompositor {
             gpu_adjustments: 0,
             cpu_adjustments: 0,
             uploaded_bytes: 0,
+            resident_layers: 0,
             raw16: device.features().contains(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM),
         }
     }
@@ -608,6 +618,7 @@ impl GpuCompositor {
     /// Upload (or reuse) the textures of a frame, using `prep` when it was converted beforehand.
     fn upload(&mut self, f: &VideoFrame, prep: Option<&Prepared>) -> (usize, u32, u32) {
         let id = match &f.data {
+            PixelData::Nv12(surface) => Arc::as_ptr(surface).cast::<()>() as usize,
             PixelData::Rgba8(d) => Arc::as_ptr(d) as *const u8 as usize,
             PixelData::RgbaF32(d) => Arc::as_ptr(d) as *const u8 as usize,
             PixelData::Yuv8 { planes, .. } => Arc::as_ptr(&planes[0]) as *const u8 as usize,
@@ -623,6 +634,26 @@ impl GpuCompositor {
         let d0 = self.dummy.clone();
         let dummy = || d0.clone();
         let up = match &f.data {
+            PixelData::Nv12(surface) => {
+                let textures = surface.textures().downcast_ref::<Nv12Textures>().filter(|v| v.device == self.device);
+                if let Some(v) = textures {
+                    self.resident_layers += 1;
+                    Uploaded {
+                        views: [v.y.clone(), v.uv.clone(), dummy(), dummy()],
+                        kind: 3,
+                        code_scale: 255.0,
+                        alpha_scale: 0.0,
+                        chroma: (w / 2, h / 2),
+                        last_used: self.clock,
+                        _pixels: f.data.clone(),
+                    }
+                } else if let Ok(cpu) = f.cpu_pixels() {
+                    return self.upload(&cpu, None);
+                } else {
+                    log::error!("Resident NV12 picture could not be sampled or downloaded");
+                    return self.upload(&VideoFrame::transparent_f32(1, 1), None);
+                }
+            }
             PixelData::Rgba8(d) => {
                 let v = self.plane_texture(w, h, wgpu::TextureFormat::Rgba8UnormSrgb, d, 4);
                 Uploaded {
@@ -734,7 +765,7 @@ impl GpuCompositor {
     fn src_info(&self, f: &VideoFrame, key: (usize, u32, u32)) -> Option<SrcInfo> {
         let up = self.uploads.get(&key)?;
         let code_levels = match &f.data {
-            PixelData::Yuv8 { .. } => 256.0,
+            PixelData::Yuv8 { .. } | PixelData::Nv12(_) => 256.0,
             PixelData::Yuv16 { bits, .. } => (*bits as f32).exp2(),
             _ => 1.0,
         };
@@ -949,7 +980,7 @@ impl GpuCompositor {
                 input: None,
             });
             // HDR / wide-gamut Y'CbCr: the planner's input transform, in the shader (#965)
-            let src = SrcInfo { input: l.input.as_ref().filter(|_| src.kind == 2).and_then(|t| t.gpu_params()), ..src };
+            let src = SrcInfo { input: l.input.as_ref().filter(|_| matches!(src.kind, 2 | 3)).and_then(|t| t.gpu_params()), ..src };
             let views = self.uploads.get(k).map_or_else(|| std::array::from_fn(|_| self.dummy.clone()), |up| up.views.clone());
             let job = match &l.fx {
                 Some(lfx) => {
@@ -1170,7 +1201,7 @@ impl GpuCompositor {
     /// What this device runs, for planning its frames ([`filmcraft_render::plan::plan_frame`]):
     /// adjustment layers up to its texture limit when it has an effect stage.
     pub fn caps(&self) -> DeviceCaps {
-        DeviceCaps { adjust_side: if self.fx.is_some() { self.device.limits().max_texture_dimension_2d } else { 0 } }
+        DeviceCaps { adjust_side: if self.fx.is_some() { self.device.limits().max_texture_dimension_2d } else { 0 }, ..DeviceCaps::NONE }
     }
 
     /// The adjustment layer `ops` on the accumulator (`canvas`, of size `w`×`h`): it is drawn

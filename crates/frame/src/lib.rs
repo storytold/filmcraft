@@ -46,8 +46,36 @@ impl Chroma {
     }
 }
 
+/// A decoder's NV12 textures, with an explicit CPU materialization path.
+pub trait Nv12Surface: std::fmt::Debug + Send + Sync {
+    fn textures(&self) -> &dyn std::any::Any;
+    fn download(&self) -> Result<[Arc<Vec<u8>>; 3], String>;
+}
+
+thread_local! {
+    static RESIDENT_NV12: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Only the GPU layer planner may request resident pictures from a media source.
+pub fn with_resident_nv12<R>(enabled: bool, f: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            RESIDENT_NV12.with(|scope| scope.set(self.0));
+        }
+    }
+    let _restore = Restore(RESIDENT_NV12.with(|scope| scope.replace(enabled)));
+    f()
+}
+
+pub fn wants_resident_nv12() -> bool {
+    RESIDENT_NV12.with(std::cell::Cell::get)
+}
+
 #[derive(Clone, Debug)]
 pub enum PixelData {
+    /// Device-resident NV12, resolved by the source before returning to CPU consumers.
+    Nv12(Arc<dyn Nv12Surface>),
     /// Straight-alpha, sRGB/709-encoded RGBA, 8 bits per channel.
     Rgba8(Arc<Vec<u8>>),
     /// Premultiplied, linear-light RGBA f32 (compositor working format).
@@ -119,8 +147,17 @@ impl VideoFrame {
         self
     }
 
+    /// Return CPU pixels, retaining the original frame metadata.
+    pub fn cpu_pixels(&self) -> Result<VideoFrame, String> {
+        match &self.data {
+            PixelData::Nv12(surface) => Ok(Self { data: PixelData::Yuv8 { planes: surface.download()?, chroma: Chroma::C420, alpha: None }, ..self.clone() }),
+            _ => Ok(self.clone()),
+        }
+    }
+
     pub fn format_label(&self) -> String {
         match &self.data {
+            PixelData::Nv12(_) => "YUV 4:2:0 8-bit".into(),
             PixelData::Rgba8(_) => "RGBA 8-bit".into(),
             PixelData::RgbaF32(_) => "RGBA 32-bit float".into(),
             PixelData::Yuv8 { chroma, .. } => format!("YUV {} 8-bit", chroma.label()),
@@ -131,6 +168,7 @@ impl VideoFrame {
     /// Approximate memory footprint in bytes (for caches).
     pub fn byte_size(&self) -> usize {
         match &self.data {
+            PixelData::Nv12(_) => self.width as usize * self.height as usize * 3 / 2,
             PixelData::Rgba8(d) => d.len(),
             PixelData::RgbaF32(d) => d.len() * 4,
             PixelData::Yuv8 { planes, alpha, .. } => planes.iter().map(|p| p.len()).sum::<usize>() + alpha.as_ref().map_or(0, |a| a.len()),
@@ -179,7 +217,7 @@ impl VideoFrame {
                     alpha: alpha.as_ref().map(|a| Arc::new(box_plane(a, w, h, ow, oh, n))),
                 }
             }
-            PixelData::Rgba8(_) | PixelData::RgbaF32(_) => return None,
+            PixelData::Rgba8(_) | PixelData::RgbaF32(_) | PixelData::Nv12(_) => return None,
         };
         Some(VideoFrame { width: ow as u32, height: oh as u32, data, color: self.color, par: self.par, pts: self.pts })
     }
@@ -192,6 +230,7 @@ impl VideoFrame {
         let (w, h) = (self.width as usize, self.height as usize);
         let (sx, sy) = match &self.data {
             PixelData::Yuv8 { chroma, .. } | PixelData::Yuv16 { chroma, .. } => chroma.shifts(),
+            PixelData::Nv12(_) => return self.cpu_pixels().map_or_else(|_| Self::transparent_f32(region.w as u32, region.h as u32), |cpu| cpu.cropped(region)),
             PixelData::Rgba8(_) | PixelData::RgbaF32(_) => (0, 0),
         };
         let (mx, my) = ((1usize << sx) - 1, (1usize << sy) - 1);
@@ -204,6 +243,7 @@ impl VideoFrame {
             (r.x >> sx, r.y >> sy, r.w.div_ceil(1 << sx).min(cw - (r.x >> sx).min(cw)), r.h.div_ceil(1 << sy).min(ch - (r.y >> sy).min(ch)))
         };
         let data = match &self.data {
+            PixelData::Nv12(_) => return Self::transparent_f32(r.w as u32, r.h as u32),
             PixelData::Rgba8(d) => PixelData::Rgba8(Arc::new(crop_plane(d, w, h, 4, r))),
             PixelData::RgbaF32(d) => PixelData::RgbaF32(Arc::new(crop_plane(d, w, h, 4, r))),
             PixelData::Yuv8 { planes, chroma, alpha } => {
@@ -250,6 +290,12 @@ impl VideoFrame {
         }
         let (w, h) = (self.width as usize, self.height as usize);
         let data = match &self.data {
+            PixelData::Nv12(_) => {
+                return self.cpu_pixels().map_or_else(
+                    |_| Self::transparent_f32(if q % 2 == 0 { self.width } else { self.height }, if q % 2 == 0 { self.height } else { self.width }),
+                    |cpu| cpu.rotated(quarter_turns),
+                );
+            }
             PixelData::Rgba8(d) => PixelData::Rgba8(Arc::new(rotate_plane(d, w, h, 4, q))),
             PixelData::RgbaF32(d) => PixelData::RgbaF32(Arc::new(rotate_plane(d, w, h, 4, q))),
             PixelData::Yuv8 { planes, chroma, alpha } => {
@@ -419,6 +465,10 @@ impl VideoFrame {
         };
         let inv = 1.0 / (n as f32 * n as f32);
         match &self.data {
+            PixelData::Nv12(_) => match self.cpu_pixels() {
+                Ok(cpu) => cpu.convert_region(n, decode, r, out),
+                Err(_) => out.fill(0.0),
+            },
             PixelData::RgbaF32(d) => {
                 out.par_chunks_mut(r.w * 4).enumerate().for_each(|(ry, row)| {
                     let oy = r.y + ry;
