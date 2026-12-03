@@ -23,11 +23,35 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       actions: write
+      contents: read
     steps:
       - name: Harden runner
         uses: step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a # v2.22.4
         with:
           egress-policy: audit
+
+      # Static policy check on this file (the default-branch revision a workflow_run executes):
+      # the job keeps its explicit same-repository main-push allowlist and the shared actions stay
+      # on their reviewed commit SHAs; the run fails closed if either drifts.
+      - name: Workflow policy
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_IF: "github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository"
+          EXPECTED_PRUNE_USES: "storytold/craft-common-actions/actions/cache-prune@b2726eb1defb6eccdfad920cc6988e1e3ec1c3c9"
+          EXPECTED_HARDEN_USES: "step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a"
+        run: |
+          set -euo pipefail
+          file="$(mktemp)"
+          curl -fsSL --retry 3 -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github.raw+json" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/contents/.github/workflows/cache-prune.yml" > "$file"
+          grep -Fq "if: $EXPECTED_IF" "$file" \
+            || { echo "::error::the cache-prune job's if no longer matches the allowed source policy"; exit 1; }
+          grep -Fq "uses: $EXPECTED_PRUNE_USES" "$file" \
+            || { echo "::error::the cache-prune action left its pinned commit"; exit 1; }
+          grep -Fq "uses: $EXPECTED_HARDEN_USES" "$file" \
+            || { echo "::error::harden-runner left its pinned commit"; exit 1; }
       # A failed pass warns; the next run's prune deletes what it missed.
       - name: Prune replaced cache entries
         uses: storytold/craft-common-actions/actions/cache-prune@b2726eb1defb6eccdfad920cc6988e1e3ec1c3c9 # main
