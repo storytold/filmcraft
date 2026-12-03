@@ -75,7 +75,7 @@ impl PanelSpecs<PanelKind> for FilmSpecs {
         };
         // A panel the shortcut presets give shortcuts of its own is an instance of its scope: they match while focus
         // is in it, over the application's.
-        let scope = filmcraft_engine::shortcuts::PANELS.iter().find(|name| **name == panel.title()).map(|name| CommandScope::new(name));
+        let scope = filmcraft_engine::shortcuts::PANELS.iter().find(|name| **name == panel.context_name()).map(|name| CommandScope::new(name));
         let spec = PanelSpec::new(title).window_kind(kind).allow_native(true).host_body().command_scope(scope);
         match panel {
             PanelKind::Bin(_) => spec.float_size(crate::dock::bin_float_size()),
@@ -598,7 +598,8 @@ impl DockPanels<PanelKind> for FilmPanels<'_> {
         match panel {
             PanelKind::Timeline => rows.extend(self.timeline_rows()),
             PanelKind::History => rows.extend(panels::misc::history_panel_rows()),
-            PanelKind::Source => rows.extend(panels::monitor::source_panel_rows(app)),
+            // Help's example monitor has its own Source menu while it shows (#5364).
+            PanelKind::Source => rows.extend(panels::monitor::source_panel_rows(panels::script::visible_source(app))),
             PanelKind::LumetriColor => rows.extend(panels::lumetri::panel_rows(app)),
             PanelKind::Project => rows.extend(panels::project::panel_rows(app, panels::project::Panel::Main)),
             PanelKind::Bin(n) => rows.extend(panels::project::panel_rows(app, panels::project::Panel::Bin(*n))),

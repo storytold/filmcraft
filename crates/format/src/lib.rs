@@ -41,7 +41,11 @@
 //!   would drop them when saving.
 //! - **v16**: marker authors, named project swatches, and exact marker/clip hex colors.
 //! - **v17**: optional marker URLs, independent of notes and retained across marker-type changes.
-//! - **v18**: Script Project items with linked takes, marks, and independently positioned thumbnails.
+//! - **v18**: camera raw Source Settings on media items (`Interpretation::raw`, #1078), defined in
+//!   storytold/craft-libs. Absent settings use the values from the footage. Builds from before the
+//!   craft-libs pin move also wrote Script items as v18; those files read as v18 here and upgrade.
+//! - **v19**: Script Project items with linked takes, marks, and independently positioned thumbnails
+//!   (#2726), defined in storytold/craft-libs.
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable))]
 
@@ -54,10 +58,7 @@ use serde_json::Value;
 
 pub use atomic::{atomic_write, atomic_write_new, atomic_write_no_follow};
 
-pub use craft_fcproj_format::{FORMAT_ID, FormatError, MIGRATIONS, Migration, OLDEST_SCHEMA, detect_version, migrate_with};
-
-/// The version this build writes: the shared chain's, whose v19 step is the Script items schema.
-pub const SCHEMA_VERSION: u32 = craft_fcproj_format::SCHEMA_VERSION;
+pub use craft_fcproj_format::{FORMAT_ID, FormatError, MIGRATIONS, Migration, OLDEST_SCHEMA, SCHEMA_VERSION, detect_version, migrate_with};
 
 /// Largest project file this build will read (256 MiB). Project JSON is read whole, so
 /// larger files would commit several times their size in memory before validation.
@@ -103,9 +104,7 @@ pub fn encode(project: &Project, pretty: bool) -> Vec<u8> {
 /// outside the schema's promises: builds that do not know it ignore it, and it is dropped rather
 /// than migrated when it cannot be read.
 pub fn encode_with_view(project: &Project, view: Option<&ProjectView>, pretty: bool) -> Vec<u8> {
-    let envelope = craft_fcproj_format::EnvelopeOut { format: FORMAT_ID, schema_version: SCHEMA_VERSION, generator: generator(), project, view };
-    let encoded = if pretty { serde_json::to_vec_pretty(&envelope) } else { serde_json::to_vec(&envelope) };
-    encoded.unwrap_or_default()
+    craft_fcproj_format::encode(project, view, generator(), pretty)
 }
 
 /// Read a project file (any supported schema).
@@ -219,9 +218,33 @@ fn validate_loaded(mut loaded: Loaded) -> Result<Loaded, FormatError> {
 mod tests {
     use super::*;
 
+    /// The schema this build writes is the last row of the schema history in docs/project-files.md, whose rows run
+    /// 1, 2, … without a gap: a schema bump (here or in craft-fcproj-format) fails until the table records it, with
+    /// one migration step for each row after the first. The format example shows the same version.
     #[test]
     fn schema_version_matches_table() {
-        assert_eq!(SCHEMA_VERSION, 21);
+        let doc = include_str!("../../../docs/project-files.md");
+        let history = doc.split("### Schema history").nth(1).expect("the schema history section");
+        let table = history.split("\n### ").next().unwrap_or(history);
+        let versions: Vec<u32> = table.lines().filter_map(|line| line.strip_prefix("| ")?.split(" |").next()?.trim().parse().ok()).collect();
+        let expected: Vec<u32> = (1..=SCHEMA_VERSION).collect();
+        assert_eq!(versions, expected, "the schema history lists every version up to the one this build writes");
+        assert_eq!(MIGRATIONS.len() + 1, versions.len(), "one migration step per row after the first");
+        assert!(doc.contains(&format!("\"schema_version\": {SCHEMA_VERSION},")), "the format example shows the written schema");
+    }
+
+    /// Schema 22 allows a discrete 7.1 master, which this build cannot hold yet: such a file is refused, not opened
+    /// with the layout dropped (a save would then lose it).
+    #[test]
+    fn a_7_1_audio_master_is_refused_rather_than_dropped() {
+        let mut p = Project::new("Surround");
+        let id = p.new_sequence("Mix", filmcraft_project::SequenceSettings::default(), 1, 1, None);
+        let mut file: Value = serde_json::from_slice(&encode(&p, false)).unwrap();
+        assert!(decode(&serde_json::to_vec(&file).unwrap()).is_ok());
+        let settings = &mut file["project"]["items"][id.0.to_string()]["kind"]["Sequence"]["settings"];
+        assert!(settings.get("audio_master").is_some(), "the master layout is in the sequence settings: {settings}");
+        settings["audio_master"] = Value::from("Surround71");
+        assert!(decode(&serde_json::to_vec(&file).unwrap()).is_err());
     }
 
     #[test]
@@ -312,12 +335,15 @@ mod tests {
         let second = doc.lines[1].id;
         let script = p.add_item("dialogue", Label::Blue, ItemKind::Script(Arc::new(doc)), None);
         assert!(decode(&encode(&p, false)).is_ok());
-        // Previous Script builds saved these items in schema 17. Shared migrations must keep them.
-        let mut older: Value = serde_json::from_slice(&encode(&p, false)).unwrap();
-        older["schema_version"] = Value::from(17);
-        let loaded = decode(&serde_json::to_vec(&older).unwrap()).unwrap();
-        assert!(loaded.migrated());
-        assert_eq!(loaded.project, p);
+        // Earlier Script builds saved these items in schema 17, and builds before the shared Script
+        // step in schema 18. Shared migrations must keep them.
+        for version in [17, 18] {
+            let mut older: Value = serde_json::from_slice(&encode(&p, false)).unwrap();
+            older["schema_version"] = Value::from(version);
+            let loaded = decode(&serde_json::to_vec(&older).unwrap()).unwrap();
+            assert!(loaded.migrated());
+            assert_eq!(loaded.project, p);
+        }
         let doc = p.item_mut(script).unwrap().as_script_mut().unwrap();
         doc.lines[1].id = first;
         assert!(matches!(decode(&encode(&p, false)), Err(FormatError::Corrupt(_))));
@@ -328,6 +354,7 @@ mod tests {
         let doc = p.item_mut(script).unwrap().as_script_mut().unwrap();
         doc.next_id = 5;
         doc.slates.push(ScriptSlate {
+            outline_color: ScriptColor::Rose,
             id: ScriptSlateId(3),
             name: "setup".into(),
             thumbnail_line: None,
@@ -350,6 +377,7 @@ mod tests {
         p.next_id = script.0;
         let repaired = decode(&encode(&p, false)).unwrap();
         assert!(repaired.project.next_id > script.0);
+        assert_eq!(repaired.project.item(script).unwrap().as_script().unwrap().slates[0].outline_color, ScriptColor::Rose);
         let take = &repaired.project.item(script).unwrap().as_script().unwrap().slates[0].takes[0];
         assert_eq!(take.source, None);
         assert_eq!(take.source_name, "gone");
@@ -379,6 +407,7 @@ mod tests {
         let mut p = Project::new("Tabs");
         let seq = p.new_sequence("Sequence 01", SequenceSettings::default(), 1, 1, None);
         let view = ProjectView {
+            script_tabs: Default::default(),
             open_sequences: vec![seq],
             active_sequence: Some(seq),
             sequences: [(seq, SequenceView { pps: 80.0, scroll: 1.5, v_scroll: 0.0, a_scroll: 4.0, video_track_h: 60.0, audio_track_h: 56.0 })].into(),

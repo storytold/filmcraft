@@ -326,10 +326,12 @@ fn make_form(app: &mut FilmcraftApp, ctx: &egui::Context, cur: SequenceSettings,
             ),
             fixed("audioDisplay", tl!("Display Format"), if audio_samples { tl!("Audio Samples") } else { tl!("Milliseconds") }.into()),
             Param::section(tl!("Video Previews")),
-            fixed("previewFormat", tl!("Preview File Format"), "QuickTime".into()),
+            // Configure… and Reset sit after their rows' values, disabled with the rows: FilmCraft has no
+            // preview codec options to configure nor a preview size apart from the frame size to reset.
+            fixed("previewFormat", tl!("Preview File Format"), "QuickTime".into()).action("configurePreview", tl!("Configure…")),
             fixed("previewCodec", tl!("Codec"), build_cur.preview_codec.clone()),
             fixed("previewWidth", tl!("Width"), width.to_string()),
-            fixed("previewHeight", tl!("Height"), height.to_string()),
+            fixed("previewHeight", tl!("Height"), height.to_string()).action("resetPreviewSize", tl!("Reset")),
             Param::new("maxBitDepth", tl!("Maximum Bit Depth"), ParamKind::bool(build_cur.max_bit_depth)).disabled().tooltip(t(NOT_YET).to_string()),
             Param::new("maxRenderQuality", tl!("Maximum Render Quality"), ParamKind::bool(build_cur.max_render_quality)),
             Param::new("linearColor", tl!("Composite in Linear Color"), ParamKind::bool(true)).disabled().tooltip(t(LINEAR).to_string()),
@@ -404,6 +406,20 @@ pub fn open_new(app: &mut FilmcraftApp, ctx: &egui::Context, bin: Option<Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A drop-frame rate offers drop-frame and non-drop-frame timecode, drop-frame first; any
+    /// other rate offers its one timecode.
+    #[test]
+    fn display_formats_follow_the_timebase() {
+        let _english = crate::i18n::English::hold();
+        let film = timecode_formats(FrameRate::FPS_23_976);
+        assert_eq!(film.iter().map(|(id, _)| *id).collect::<Vec<_>>(), ["tc"]);
+        assert!(film[0].1.contains("23.976"), "{film:?}");
+        let ntsc = timecode_formats(FrameRate::FPS_29_97);
+        assert_eq!(ntsc.iter().map(|(id, _)| *id).collect::<Vec<_>>(), ["df", "ndf"]);
+        assert!(ntsc[0].1.contains("29.97") && ntsc[0].1.contains("Drop-Frame") && !ntsc[0].1.contains("Non"), "{ntsc:?}");
+    }
+
     #[test]
     fn aspect_labels() {
         assert_eq!(aspect(1920, 1080), "16:9");

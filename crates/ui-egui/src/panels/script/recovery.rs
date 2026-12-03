@@ -5,7 +5,7 @@ use craft::ui::contract::Entry;
 use super::{FilmcraftApp, ItemId, ItemKind, MenuAct, ScriptTake};
 
 fn source_missing(app: &FilmcraftApp, source: ItemId) -> bool {
-    let Some(item) = app.session.project.item(source) else { return true };
+    let Some(item) = app.session.project.item(source) else { return super::practice::examples(app, source).is_none() };
     match &item.kind {
         ItemKind::Media(_) | ItemKind::Subclip { .. } => app
             .session
@@ -37,7 +37,11 @@ pub(super) fn source_entries(app: &FilmcraftApp, take: &ScriptTake) -> Vec<Entry
     }
     let rebind = Entry::new(MenuAct::RebindSelected(take.id.0), tl!("Rebind to Selected Project Clip"))
         .full_key(format!("script.take.{}.rebindSelected", take.id.0))
-        .description(tl!("Reconnect every matching candle in all scripts. Matching footage keeps its marks; other replacements require review."));
+        .description(if app.ui.script.practicing {
+            tl!("Reconnect matching practice candles. Changes reset when you leave Help.")
+        } else {
+            tl!("Reconnect every matching candle in all scripts. Matching footage keeps its marks; other replacements require review.")
+        });
     entries.push(if selected_source(app).is_some() {
         rebind
     } else {

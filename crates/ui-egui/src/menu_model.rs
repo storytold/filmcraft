@@ -2,8 +2,8 @@
 //! menu bar the framework draws and the native menu (sh.A3).
 
 use craft::menu::{
-    Gate, ItemRole, ItemState, LanguageChoice, LanguageLabels, LanguageMenu, LayoutOptions, MenuBar, MenuRole, Node, Row, ThemeChoice, ThemeLabels, ThemeMenu,
-    ThemeRow, apply_keymap, apply_state, from_items, mac_layout,
+    Gate, ItemRole, ItemState, LanguageChoice, LanguageLabels, LanguageMenu, LanguageRow, LayoutOptions, MenuBar, MenuRole, Node, Row, ThemeChoice,
+    ThemeLabels, ThemeMenu, ThemeRow, apply_keymap, apply_state, from_items, mac_layout,
 };
 
 use craft::ui::contract::Tracked;
@@ -13,7 +13,7 @@ use crate::dock::PanelKind;
 use crate::menus::{self, UI_COMMANDS};
 
 /// The nine menus, left to right.
-pub const MENUS: [&str; 9] = ["File", "Edit", "Clip", "Sequence", "Markers", "Graphics and Titles", "View", "Window", "Help"];
+pub const MENUS: [&str; 9] = ["File", "Edit", "Clip", "Sequence", "Markers", "Graphics", "View", "Window", "Help"];
 
 /// One item of the bar as `ui.menu.list` and `examples/menu_tree.rs` list it.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
@@ -155,7 +155,9 @@ pub fn build(app: &FilmcraftApp) -> MenuBar {
         "system" => LanguageChoice::Automatic,
         code => LanguageChoice::Code(code.to_string()),
     };
-    let language = LanguageMenu::from_i18n(&crate::i18n::I18N, choice).submenu(&LanguageLabels::default());
+    // In the order of Settings ▸ Interface Language (`i18n::LANGUAGES`), as production lists them.
+    let rows = crate::i18n::LANGUAGES.iter().map(|(code, name)| LanguageRow::new(*code, *name)).collect();
+    let language = LanguageMenu::new(rows, choice).submenu(&LanguageLabels::default());
     let appearance = ThemeMenu::new(theme_rows(), current_theme(app)).submenu(&ThemeLabels::default());
     // Language sits in Edit before Keyboard Shortcuts, as production placed it; Appearance ends View.
     if let Some(edit) = bar.menus.iter_mut().find(|m| m.role == MenuRole::Edit) {
@@ -278,7 +280,7 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use craft::menu::{Backend, CommandRef, Dispatch, Event, NativeMenu};
+    use craft::menu::{Backend, CommandRef, Dispatch, Event, Item, NativeMenu};
 
     use super::*;
 
@@ -317,6 +319,61 @@ mod tests {
         }
         let undo = bar.find(&CommandRef::new("edit.undo")).expect("Undo is in the bar");
         assert_eq!(undo.enabled, app.session.is_enabled("edit.undo"));
+    }
+
+    /// The rows of the submenu `path` (titles by their English names) of `bar`, in order.
+    fn rows<'a>(bar: &'a MenuBar, path: &[&str]) -> Vec<&'a Node> {
+        let name = |label: &'a str, english: &'a Option<String>| english.as_deref().unwrap_or(label);
+        let Some(menu) = bar.menus.iter().find(|m| name(&m.title, &m.english) == path[0]) else { return Vec::new() };
+        let mut nodes: Vec<&Node> = menu.children.iter().collect();
+        for step in &path[1..] {
+            let Some(children) = nodes.iter().find_map(|n| match n {
+                Node::Submenu { label, english, children, .. } if name(label, english) == *step => Some(children),
+                _ => None,
+            }) else {
+                return Vec::new();
+            };
+            nodes = children.iter().collect();
+        }
+        nodes
+    }
+
+    /// The shipped bar: hundreds of rows, Save in File, and Window ▸ Workspaces lists every
+    /// built-in workspace before the layout commands.
+    #[test]
+    fn default_menu_items_are_the_shipped_menu_bar() {
+        let _english = crate::i18n::English::hold();
+        let bar = build(&default_app());
+        assert!(bar.items().len() > 300, "{} items", bar.items().len());
+        assert!(rows(&bar, &["File"]).iter().any(|n| matches!(n, Node::Item(it) if it.command.id == "file.save")), "Save is in File");
+        let ws = rows(&bar, &["Window", "Workspaces"]);
+        let position = |pred: &dyn Fn(&Item) -> bool| {
+            ws.iter().position(|n| match n {
+                Node::Item(it) => pred(it),
+                _ => false,
+            })
+        };
+        for name in crate::dock::WORKSPACES {
+            assert!(position(&|it: &Item| it.english.as_deref().unwrap_or(&it.label) == name).is_some(), "no workspace {name}");
+        }
+        let editing = position(&|it: &Item| it.english.as_deref().unwrap_or(&it.label) == "Editing");
+        let reset = position(&|it: &Item| it.command.id == "window.workspace.reset");
+        assert!(matches!((editing, reset), (Some(e), Some(r)) if e < r), "workspaces come before the layout commands: {editing:?} {reset:?}");
+    }
+
+    /// Edit ▸ Label rows carry the colour Settings ▸ Labels gives the label now; other Edit rows
+    /// carry none.
+    #[test]
+    fn edit_label_menu_swatch_uses_current_custom_palette() {
+        let mut app = default_app();
+        let iris = |app: &FilmcraftApp| build(app).find(&CommandRef::new("edit.label.iris")).map(|it| it.swatch);
+        let before = iris(&app);
+        assert!(before.is_some_and(|s| s.is_some()), "the premise: Iris has a row and a swatch");
+        let key = filmcraft_engine::settings::label_id(filmcraft_project::Label::Iris);
+        app.session.prefs.labels.colors.get_mut(&key).expect("Iris has a colour").color = "#12ab34".into();
+        let after = iris(&app);
+        assert!(after.is_some_and(|s| s.is_some()) && after != before, "{before:?} -> {after:?}");
+        assert!(build(&app).find(&CommandRef::new("edit.undo")).is_some_and(|it| it.swatch.is_none()));
     }
 
     /// A-2: the catalog's revision is the cache key of the keymap and the menu.

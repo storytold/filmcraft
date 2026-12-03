@@ -1,7 +1,9 @@
 {
   "all": {
     "size.dialog.button": 24,
+    "size.dialog.list": 544,
     "size.dialog.message": 464,
+    "size.dialog.table": 744,
     "size.dialog.wrap": 300,
     "size.fader.least": 170,
     "size.page.action": 40,

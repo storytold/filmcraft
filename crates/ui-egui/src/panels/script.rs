@@ -2,6 +2,7 @@
 //! Rows, take coverage and script marks share one vertical scroll coordinate.
 
 use craft::theme::color::Srgba;
+use craft::ui::buttons::Link;
 use craft::ui::contract::{Props as _, RowAlign, Scroll, Show as _, ShowContainer as _, WrapWidth};
 use craft::ui::dialog::{DialogId, DialogResult, PromptChoice, StandardPrompt};
 use craft::ui::display::{Shade, Text};
@@ -26,9 +27,17 @@ const REBIND_WARNING: &str = "replacement is not identity-confirmed as the same 
 const REBIND_SPAN_WARNING: &str = "replacement source span excludes existing marks;";
 
 mod canvas;
+mod playback;
+mod practice;
 mod recovery;
 mod selection;
+mod tabs;
 mod toolbar;
+
+pub(crate) use playback::{active_screening, toggle_screening};
+use practice::document;
+pub(crate) use practice::{Practice, close_example, example_monitor, example_visible, execute, history_enabled, visible_source, with_example_monitor};
+pub(crate) use tabs::activate as activate_tab;
 
 use selection::{current_line, select_line, selected_range, take_by_id};
 
@@ -36,6 +45,17 @@ use selection::{current_line, select_line, selected_range, take_by_id};
 #[serde(default)]
 pub struct ScriptUi {
     pub item: Option<u64>,
+    /// The open documents' tabs, in strip order, each with the view it keeps while another is shown.
+    tabs: Vec<tabs::ScriptTab>,
+    /// Help's practice script is shown (`item` is `None`); its edits live in a private session until Help is left.
+    #[serde(skip)]
+    practicing: bool,
+    /// The help popover is open.
+    #[serde(skip)]
+    help_open: bool,
+    /// The egui pass the panel last drew in: a pass without it leaves Help's practice.
+    #[serde(skip)]
+    shown_pass: u64,
     #[serde(skip)]
     project: Option<Arc<()>>,
     #[serde(skip)]
@@ -110,6 +130,9 @@ pub struct ScriptUi {
     /// The content version of the shown document, which the canvas measures its rows by.
     #[serde(skip)]
     shown_revision: u64,
+    /// The take's Play or Record pass in Source, while it runs.
+    #[serde(skip)]
+    screening: Option<playback::Screening>,
 }
 
 #[derive(Clone, Debug)]
@@ -178,8 +201,8 @@ fn thumbnail_width(state: &ScriptUi) -> f32 {
 }
 
 pub(crate) fn add_mark_at_selection(app: &mut FilmcraftApp) -> Result<Value, String> {
-    let item = app.ui.script.item.ok_or("open a script first")?;
-    let doc = app.session.project.item(ItemId(item)).and_then(|item| item.as_script()).ok_or("open a script first")?;
+    let item = app.ui.script.item;
+    let doc = &document(app).ok_or("open a script first")?;
     let take = take_by_id(doc, app.ui.script.selected_take).ok_or("select a candle first")?;
     let line = current_line(doc, &app.ui.script).ok_or("select a script line first")?;
     let in_candle = doc
@@ -189,23 +212,37 @@ pub(crate) fn add_mark_at_selection(app: &mut FilmcraftApp) -> Result<Value, Str
         return Err("select a line within the candle".into());
     }
     let source = take.source.ok_or("reattach this candle's source first")?;
-    let selected_mark = app.ui.script.selected_mark.filter(|id| take.marks.iter().any(|mark| mark.id.0 == *id && mark.line == line.id));
+    let pass = active_screening(app);
+    // A running pass owns the Source playhead; marking another candle would take that frame or swap the clip.
+    if pass.is_some_and(|pass| pass.take() != take.id.0) {
+        return Err(tl!("Stop the running take before marking another candle.").into());
+    }
+    // A recording pass times the row's mark, selected or not.
+    let recording = pass.is_some_and(|pass| pass.records(take.id.0));
+    let selected_mark = if recording {
+        take.marks.iter().find(|mark| mark.line == line.id).map(|mark| mark.id.0)
+    } else {
+        app.ui.script.selected_mark.filter(|id| take.marks.iter().any(|mark| mark.id.0 == *id && mark.line == line.id))
+    };
     let take_id = take.id.0;
     let line_id = line.id.0;
-    if app.session.state.source_item != Some(source) {
-        app.session.execute("source.open", json!({"item":source.0,"focus":false})).map_err(|error| error.to_string())?;
+    if !recording {
+        practice::open_take_source(app, source)?;
     }
-    let time = app.session.state.source_playhead.0;
+    let time = practice::visible_source(app).session.state.source_playhead.0;
     let (command, params) = if let Some(mark) = selected_mark {
         ("script.setMarkTime", json!({"item":item,"take":take_id,"mark":mark,"sourceTime":time}))
     } else {
         ("script.addMark", json!({"item":item,"take":take_id,"line":line_id,"sourceTime":time}))
     };
-    app.session.execute(command, params).map_err(|error| error.to_string())
+    execute(app, command, params)
 }
 
 pub(crate) fn delete_selection(app: &mut FilmcraftApp) -> Result<Value, String> {
-    let Some(item) = app.ui.script.item else { return Ok(Value::Null) };
+    if document(app).is_none() {
+        return Ok(Value::Null);
+    }
+    let item = app.ui.script.item;
     let (command, params) = if let (Some(take), Some(mark)) = (app.ui.script.selected_take, app.ui.script.selected_mark) {
         ("script.deleteMark", json!({"item":item,"take":take,"mark":mark}))
     } else if let Some(slate) = app.ui.script.selected_thumbnail.filter(|slate| Some(*slate) == app.ui.script.selected_slate) {
@@ -215,16 +252,16 @@ pub(crate) fn delete_selection(app: &mut FilmcraftApp) -> Result<Value, String> 
     } else {
         return Ok(Value::Null);
     };
-    let result = app.session.execute(command, params).map_err(|error| error.to_string())?;
+    let result = execute(app, command, params)?;
     app.ui.script.clear_object_selection();
     Ok(result)
 }
 
 pub(crate) fn toggle_offscreen_selection(app: &mut FilmcraftApp) -> Result<Value, String> {
-    let item = app.ui.script.item.ok_or("open a script first")?;
-    let doc = app.session.project.item(ItemId(item)).and_then(|item| item.as_script()).ok_or("open a script first")?;
-    let take = take_by_id(doc, app.ui.script.selected_take).ok_or("select a candle first")?;
-    let ids = selected_take_lines(doc, &app.ui.script, take);
+    let item = app.ui.script.item;
+    let doc = document(app).ok_or("open a script first")?;
+    let take = take_by_id(&doc, app.ui.script.selected_take).ok_or("select a candle first")?;
+    let ids = selected_take_lines(&doc, &app.ui.script, take);
     if ids.is_empty() {
         return Err("select candle rows first".into());
     }
@@ -238,20 +275,19 @@ pub(crate) fn toggle_offscreen_selection(app: &mut FilmcraftApp) -> Result<Value
             }
         }
     }
-    app.session
-        .execute("script.setTakeStyle", json!({"item":item,"take":take.id.0,"offscreenLines":updated.iter().map(|id|id.0).collect::<Vec<_>>()}))
-        .map_err(|error| error.to_string())
+    let params = json!({"item":item,"take":take.id.0,"offscreenLines":updated.iter().map(|id|id.0).collect::<Vec<_>>()});
+    execute(app, "script.setTakeStyle", params)
 }
 
 pub(crate) fn shuttle_thumbnail(app: &mut FilmcraftApp, ctx: &egui::Context, direction: i8) -> Result<Value, String> {
-    let item = app.ui.script.item.ok_or("open a script first")?;
+    let item = app.ui.script.item;
     let slate_id = app.ui.script.selected_slate.ok_or("select a thumbnail first")?;
-    let doc = app.session.project.item(ItemId(item)).and_then(|item| item.as_script()).ok_or("open a script first")?;
+    let doc = &document(app).ok_or("open a script first")?;
     let slate = doc.slates.iter().find(|slate| slate.id.0 == slate_id).ok_or("select a thumbnail first")?;
     let take =
         slate.takes.iter().find(|take| app.ui.script.selected_take == Some(take.id.0)).or_else(|| slate.takes.first()).ok_or("thumbnail has no candles")?;
     let source = take.source.ok_or("reattach this candle's source first")?;
-    let view = filmcraft_engine::clip_ops::source_view(&app.session, source).ok_or("linked source is unavailable")?;
+    let view = filmcraft_engine::clip_ops::source_view(practice::source_session(app, source), source).ok_or("linked source is unavailable")?;
     let first = take.thumbnail_time.or_else(|| doc.first_visible_mark_time(take)).unwrap_or(view.start);
     let take_id = take.id.0;
     let now = ctx.input(|input| input.time);
@@ -272,7 +308,7 @@ pub(crate) fn shuttle_thumbnail(app: &mut FilmcraftApp, ctx: &egui::Context, dir
     let target = Tick(ticks).clamp(view.start, last);
     let frame = view.rate.frame_at(Tick(target.0.saturating_add(view.rate.frame_duration().0 / 2)));
     let target = view.rate.tick_of(frame).clamp(view.start, last);
-    app.session.execute("script.setThumbnailTime", json!({"item":item,"take":take_id,"time":target.0})).map_err(|error| error.to_string())
+    execute(app, "script.setThumbnailTime", json!({"item":item,"take":take_id,"time":target.0}))
 }
 
 /// The id of the row at `index`, or the error a stale selection gives.
@@ -283,23 +319,21 @@ fn line_id_at(doc: &ScriptDocument, index: usize) -> Result<u64, String> {
 /// Route the ordinary Edit menu shortcuts to Script when this panel has focus.
 /// Text fields keep their native clipboard handling before shortcuts reach here.
 pub(crate) fn copy_paste_section(app: &mut FilmcraftApp, copy: bool) -> Result<Value, String> {
-    let item = app.ui.script.item.ok_or("open a script first")?;
+    // Help's practice script (no item) copies and pastes in its private session.
+    let item = app.ui.script.item;
+    let doc = document(app).ok_or("open a script first")?;
     if copy {
-        let doc = app.session.project.item(ItemId(item)).and_then(|item| item.as_script()).ok_or("open a script first")?;
-        let (a, b) = selected_range(doc, app.ui.script.selected_lines).ok_or("select script rows to copy")?;
-        let params = json!({"item":item,"startLine":line_id_at(doc, a)?,
-            "endLine":line_id_at(doc, b)?,"slates":app.ui.script.selected_section_slates});
-        let section = app.session.execute("script.copySection", params).map_err(|error| error.to_string())?;
+        let (a, b) = selected_range(&doc, app.ui.script.selected_lines).ok_or("select script rows to copy")?;
+        let params = json!({"item":item,"startLine":line_id_at(&doc, a)?,
+            "endLine":line_id_at(&doc, b)?,"slates":app.ui.script.selected_section_slates});
+        let section = execute(app, "script.copySection", params)?;
         app.ui.script.section_clipboard = Some(section);
         app.ui.status = tl!("Script section copied").into();
         Ok(Value::Null)
     } else {
         let section = app.ui.script.section_clipboard.clone().ok_or("copy a script section first")?;
-        let after = match app.session.project.item(ItemId(item)).and_then(|item| item.as_script()) {
-            Some(doc) => selected_range(doc, app.ui.script.selected_lines).map(|(_, b)| line_id_at(doc, b)).transpose()?,
-            None => None,
-        };
-        let result = app.session.execute("script.pasteSection", json!({"item":item,"afterLine":after,"section":section})).map_err(|error| error.to_string())?;
+        let after = selected_range(&doc, app.ui.script.selected_lines).map(|(_, b)| line_id_at(&doc, b)).transpose()?;
+        let result = execute(app, "script.pasteSection", json!({"item":item,"afterLine":after,"section":section}))?;
         if let (Some(first), Some(last)) = (result["startLine"].as_u64(), result["endLine"].as_u64()) {
             app.ui.script.selected_lines = Some((first, last));
             app.ui.script.selected_section_slates.clear();
@@ -323,7 +357,8 @@ pub(crate) fn paste_plain_text(app: &mut FilmcraftApp, text: &str) -> Result<Val
     if text.is_empty() {
         return Ok(Value::Null);
     }
-    if copied_plain_text(app).as_deref() == Some(text) && app.ui.script.item.is_some() {
+    // Help's section clipboard pastes into Help; other text pasted over Help becomes a new script.
+    if copied_plain_text(app).as_deref() == Some(text) && document(app).is_some() {
         return copy_paste_section(app, false);
     }
     let result = if let Some(item) = app.ui.script.item {
@@ -335,7 +370,7 @@ pub(crate) fn paste_plain_text(app: &mut FilmcraftApp, text: &str) -> Result<Val
             .session
             .execute("script.importText", json!({"name":tl!("Untitled Script"),"text":text.replace("\r\n", "\n").replace('\r', "\n")}))
             .map_err(|e| e.to_string())?;
-        app.ui.script.open_document(result["item"].as_u64());
+        tabs::activate(app, result["item"].as_u64());
         result
     };
     app.ui.script.clear_object_selection();
@@ -347,12 +382,12 @@ pub(crate) fn paste_plain_text(app: &mut FilmcraftApp, text: &str) -> Result<Val
 }
 
 pub(crate) fn has_text_paste_undo(app: &FilmcraftApp) -> bool {
-    app.ui.script.edit_line.is_some() && app.ui.script.text_paste_revision == Some(app.session.revision)
+    app.ui.script.edit_line.is_some() && app.ui.script.text_paste_revision == Some(practice::revision(app))
 }
 
 /// Undoes the row editor's last paste and closes the editor, whose field gives up the focus as it goes.
 pub(crate) fn undo_text_paste(app: &mut FilmcraftApp) -> Result<Value, String> {
-    let result = app.session.execute("edit.undo", json!({})).map_err(|error| error.to_string())?;
+    let result = execute(app, "edit.undo", json!({}))?;
     app.ui.script.text_paste_revision = None;
     app.ui.script.edit_line = None;
     app.ui.script.edit_text.clear();
@@ -361,8 +396,41 @@ pub(crate) fn undo_text_paste(app: &mut FilmcraftApp) -> Result<Value, String> {
     Ok(result)
 }
 
+/// Commits the open row or label editor's text as one edit when it changed, and closes it, before the panel shows
+/// another document; `false`, with the editor left open, when the edit fails.
+fn finish_script_fields(app: &mut FilmcraftApp) -> bool {
+    let item = app.ui.script.item;
+    let params = document(app).and_then(|doc| {
+        let state = &app.ui.script;
+        if let Some(line) = state.edit_line {
+            let row = doc.lines.iter().find(|row| row.id.0 == line)?;
+            return (row.text != state.edit_text).then(|| ("script.editLine", json!({"item": item, "line": line, "text": state.edit_text})));
+        }
+        if let Some(line) = state.edit_scene.or(state.edit_page) {
+            let row = doc.lines.iter().find(|row| row.id.0 == line)?;
+            let label = if state.edit_scene.is_some() { state.scene_text.trim() } else { state.page_text.trim() };
+            let label = (!label.is_empty()).then_some(label);
+            let (scene, page) = if state.edit_scene.is_some() { (label, row.page.as_deref()) } else { (row.scene.as_deref(), label) };
+            return (scene != row.scene.as_deref() || page != row.page.as_deref())
+                .then(|| ("script.setLabel", json!({"item": item, "line": line, "scene": scene, "page": page})));
+        }
+        None
+    });
+    if let Some((id, params)) = params
+        && command(app, id, params).is_none()
+    {
+        return false;
+    }
+    let state = &mut app.ui.script;
+    state.edit_line = None;
+    state.edit_caret_byte = None;
+    state.edit_scene = None;
+    state.edit_page = None;
+    true
+}
+
 fn command(app: &mut FilmcraftApp, id: &str, params: Value) -> Option<Value> {
-    match app.session.execute(id, params) {
+    match execute(app, id, params) {
         Ok(value) => Some(value),
         Err(error) => {
             app.ui.status = error.to_string();
@@ -400,7 +468,7 @@ fn run_actions(app: &mut FilmcraftApp, ctx: &egui::Context, actions: Vec<Action>
             }
             Action::Create => {
                 if let Some(value) = command(app, "script.create", json!({"name": tl!("Untitled Script")})) {
-                    app.ui.script.open_document(value["item"].as_u64());
+                    tabs::activate(app, value["item"].as_u64());
                     if let Some(line) = app
                         .ui
                         .script
@@ -433,7 +501,7 @@ fn run_actions(app: &mut FilmcraftApp, ctx: &egui::Context, actions: Vec<Action>
             }
             Action::Rebind { take, source } => {
                 let params = json!({"item": app.ui.script.item, "take": take, "source": source, "allMatching": true});
-                match app.session.execute("script.rebindTake", params) {
+                match execute(app, "script.rebindTake", params) {
                     Ok(value) => {
                         app.ui.script.pending_rebind = None;
                         if let Some(count) = value["rebound"].as_u64() {
@@ -442,7 +510,7 @@ fn run_actions(app: &mut FilmcraftApp, ctx: &egui::Context, actions: Vec<Action>
                     }
                     Err(error) if error.to_string().contains(REBIND_WARNING) || error.to_string().contains(REBIND_SPAN_WARNING) => {
                         app.ui.script.pending_rebind = Some((take, source));
-                        if let Some(id) = crate::panels::dialogs::host(ctx).with(|host| host.open_unless_open(rebind_prompt()).ok()) {
+                        if let Some(id) = crate::panels::dialogs::host(ctx).with(|host| host.open_unless_open(rebind_prompt(app.ui.script.practicing)).ok()) {
                             app.ui.script.rebind_prompt = Some(id);
                         }
                     }
@@ -458,7 +526,11 @@ fn run_actions(app: &mut FilmcraftApp, ctx: &egui::Context, actions: Vec<Action>
                 }
             }
             Action::CueThumbnail { source, time } => {
-                if command(app, "source.open", json!({"item": source.0})).is_some()
+                if practice::examples(app, source).is_some() {
+                    if let Err(error) = practice::open_example(app, source, Some(time.unwrap_or(Tick::ZERO)), true) {
+                        app.ui.status = error;
+                    }
+                } else if command(app, "source.open", json!({"item": source.0})).is_some()
                     && time.is_none_or(|time| command(app, "source.setPlayhead", json!({"time": time.0})).is_some())
                 {
                     app.show_panel(PanelKind::Source);
@@ -471,15 +543,7 @@ fn run_actions(app: &mut FilmcraftApp, ctx: &egui::Context, actions: Vec<Action>
                 {
                     app.ui.script.selected_lines = Some((created, created));
                     app.ui.script.scroll_to_line = Some(created);
-                    if let Some(new_text) = app
-                        .ui
-                        .script
-                        .item
-                        .and_then(|id| app.session.project.item(ItemId(id)))
-                        .and_then(|item| item.as_script())
-                        .and_then(|doc| doc.lines.iter().find(|line| line.id.0 == created))
-                        .map(|line| line.text.clone())
-                    {
+                    if let Some(new_text) = document(app).and_then(|doc| doc.lines.iter().find(|line| line.id.0 == created).map(|line| line.text.clone())) {
                         open_editor(&mut app.ui.script, created, new_text, Some(0));
                     }
                 }
@@ -493,14 +557,7 @@ fn run_actions(app: &mut FilmcraftApp, ctx: &egui::Context, actions: Vec<Action>
                 let (Some(start), Some(end)) = (chars_before(&base, start), chars_before(&base, end)) else { continue };
                 // Keep typing before this paste as its own edit, so one Undo removes
                 // only the paste instead of also discarding the pending typed text.
-                let pending = app
-                    .ui
-                    .script
-                    .item
-                    .and_then(|item| app.session.project.item(ItemId(item)))
-                    .and_then(|item| item.as_script())
-                    .and_then(|doc| doc.lines.iter().find(|row| row.id.0 == line))
-                    .is_some_and(|row| row.text != base);
+                let pending = document(app).is_some_and(|doc| doc.lines.iter().find(|row| row.id.0 == line).is_some_and(|row| row.text != base));
                 if pending && command(app, "script.editLine", json!({"item":app.ui.script.item,"line":line,"text":base})).is_none() {
                     continue;
                 }
@@ -510,7 +567,7 @@ fn run_actions(app: &mut FilmcraftApp, ctx: &egui::Context, actions: Vec<Action>
                     json!({"item":app.ui.script.item,"line":line,"baseText":base,"text":text,"start":start.min(end),"end":start.max(end)}),
                 ) && let (Some(last), Some(text), Some(at)) = (value["endLine"].as_u64(), value["text"].as_str(), value["at"].as_u64())
                 {
-                    app.ui.script.text_paste_revision = Some(app.session.revision);
+                    app.ui.script.text_paste_revision = Some(practice::revision(app));
                     let caret = usize::try_from(at).ok().map(|at| byte_of_char(text, at));
                     open_editor(&mut app.ui.script, last, text.to_owned(), caret);
                     app.ui.script.selected_lines = Some((last, last));
@@ -572,17 +629,9 @@ fn import_text(app: &mut FilmcraftApp) {
         }
         let padded_text = format!("{IMPORT_LEADING_LINES}{body}");
         if let Some(value) = command(app, "script.importText", json!({"name": name, "text": padded_text})) {
-            app.ui.script.open_document(value["item"].as_u64());
+            tabs::activate(app, value["item"].as_u64());
         }
     });
-}
-
-/// The open script document, if its item is still a script.
-fn document(app: &FilmcraftApp) -> Option<Arc<ScriptDocument>> {
-    app.ui.script.item.and_then(|id| app.session.project.item(ItemId(id))).and_then(|item| match &item.kind {
-        ItemKind::Script(doc) => Some(Arc::clone(doc)),
-        _ => None,
-    })
 }
 
 /// The ids of the rows of `doc` whose text holds `query`, ignoring case; none for an empty query.
@@ -616,12 +665,14 @@ fn note_shown(state: &mut ScriptUi, doc: Option<&Arc<ScriptDocument>>) {
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let scripts: Vec<(ItemId, String)> =
         app.session.project.items.values().filter(|item| item.as_script().is_some()).map(|item| (item.id, item.name.clone())).collect();
-    if app.ui.script.item.is_none_or(|id| !scripts.iter().any(|entry| entry.0.0 == id)) {
-        app.ui.script.open_document(scripts.first().map(|entry| entry.0.0));
-    }
+    // With no script open, Help's practice script shows (#5364).
+    app.ui.script.shown_pass = ui.ctx().cumulative_pass_nr();
+    tabs::reconcile(app);
+    app.ui.script.screening = active_screening(app);
     let mut actions = Vec::new();
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
     Stack::new().fill().show(&mut child, |ui, _| {
+        tabs::show(app, ui);
         let doc = document(app);
         note_shown(&mut app.ui.script, doc.as_ref());
         toolbar::toolbar(app, ui, &scripts, doc.as_ref(), &mut actions);
@@ -641,46 +692,33 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
 fn getting_started(ui: &mut egui::Ui) {
     Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
         Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
-            Stack::new().wrap_width(WrapWidth::Dialog).show(ui, |ui, _| guide(ui, "script.getStarted"));
+            Stack::new().wrap_width(WrapWidth::Dialog).show(ui, |ui, _| guide(ui, "script.getStarted", "script.getStarted.openGuide"));
         });
     });
 }
 
-/// The five steps of getting started, each a heading and its description, keyed `<prefix>.<step>` under the title
-/// keyed `prefix`: the empty state and the help popover show the same guide.
-fn guide(ui: &mut egui::Ui, prefix: &str) {
-    Text::new(tl!("Get started with Script")).role(TypeRole::Heading).automation_key(prefix.to_owned()).show(ui);
-    for (key, heading, description) in [
-        (
-            "export",
-            tl!("0. Export Script text"),
-            tl!(
-                "Final Draft export:\n    • macOS: File → Export → Script → Avid Script-Based Editing (.txt).\n    • Windows: File → Export → Document → Save as Type → Avid Script-Based Editing (.txt)."
-            ),
-        ),
-        ("import", tl!("1. Import Text"), tl!("Save your .txt file as UTF-8 plain text, then choose Import Text… above. Or choose New to write a script.")),
-        ("clips", tl!("2. Add clips"), tl!("Select rows, then drag a clip from the Project panel onto the selection.")),
-        (
-            "candles",
-            tl!("3. Follow candles"),
-            tl!("A candle shows a take's row coverage. Double-click a candle or thumbnail to open Source; press Space to play."),
-        ),
-        (
-            "marks",
-            tl!("4. Add marks"),
-            tl!("Select a candle row, find the matching frame in Source, then click the diamond Mark button in Script. Click a mark to return to that frame."),
-        ),
-    ] {
+/// The steps of getting started, each a heading and its description, keyed `<prefix>.<step>` under the title keyed
+/// `prefix`, with the link to the Lined Script guide keyed `link_key` and the way to mark during playback: the empty
+/// state and the help popover show the same guide, and Help's practice script asks its steps. Gives whether the link
+/// was clicked; the link opens the guide itself.
+fn guide(ui: &mut egui::Ui, prefix: &str, link_key: &str) -> bool {
+    Text::new(tl!("Get started with Lined Script")).role(TypeRole::Heading).automation_key(prefix.to_owned()).show(ui);
+    let opened = Link::new(tl!("Read the Lined Script guide")).url(crate::links::LINED_SCRIPT_HELP).automation_key(link_key.to_owned()).show(ui).clicked();
+    for (key, heading, _, description) in practice::guide_steps() {
         Text::new(heading).role(TypeRole::BodyStrong).show(ui);
         Text::new(description).shade(Shade::Muted).automation_key(format!("{prefix}.{key}")).show(ui);
     }
+    Text::new(tl!("To mark during playback, select a candle and choose Record. Click its rows as you hear each line. Click Record again to stop."))
+        .automation_key(format!("{prefix}.record"))
+        .show(ui);
+    opened
 }
 
 /// The review of a rebind whose replacement may be other footage.
-fn rebind_prompt() -> StandardPrompt {
+fn rebind_prompt(practicing: bool) -> StandardPrompt {
     StandardPrompt::custom(tl!("This replacement could be different footage. Old script marks would point to the wrong frames."))
         .title(tl!("Replace take?"))
-        .paragraph(tl!("This updates every matching candle in all scripts."))
+        .paragraph(if practicing { tl!("This updates matching candles in Help.") } else { tl!("This updates every matching candle in all scripts.") })
         .paragraph(tl!("Replace matching candles and clear their marks?"))
         .button(PromptChoice::Proceed, tl!("Replace and Clear Marks"))
         .button(PromptChoice::Cancel, tl!("Cancel"))

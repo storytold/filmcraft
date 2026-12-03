@@ -354,6 +354,43 @@ impl Track {
         let idx = self.items.partition_point(|i| i.start <= t);
         idx.checked_sub(1).map(|i| &self.items[i]).filter(|i| t < i.end())
     }
+    /// A one-sided audio fade can span several pieces after a multicamera switch.
+    /// Follow contiguous pieces of the same source so a shortened fade can grow again.
+    pub fn multicam_fade_span(&self, fade: &Transition) -> Option<TimeRange> {
+        if self.kind != TrackKind::Audio {
+            return None;
+        }
+        let (anchor, incoming) = match (fade.from, fade.to) {
+            (None, Some(id)) => (id, true),
+            (Some(id), None) => (id, false),
+            _ => return None,
+        };
+        let index = self.items.iter().position(|item| item.id == anchor)?;
+        let item = &self.items[index];
+        item.multicam.as_ref()?;
+        let continues = |a: &TrackItem, b: &TrackItem| {
+            a.end() == b.start
+                && a.item == b.item
+                && a.multicam.is_some()
+                && b.multicam.is_some()
+                && a.speed == b.speed
+                && a.reverse == b.reverse
+                && a.frame_hold == b.frame_hold
+                && a.source_time_at(b.start).0.abs_diff(b.source_time_at(b.start).0) <= 1
+        };
+        let (mut first, mut last) = (index, index);
+        if incoming {
+            while self.items.get(last + 1).is_some_and(|next| continues(&self.items[last], next)) {
+                last += 1;
+            }
+        } else {
+            while first > 0 && continues(&self.items[first - 1], &self.items[first]) {
+                first -= 1;
+            }
+        }
+        Some(TimeRange::from_bounds(self.items[first].start, self.items[last].end()))
+    }
+
     pub fn item(&self, id: ClipId) -> Option<&TrackItem> {
         self.items.iter().find(|i| i.id == id)
     }

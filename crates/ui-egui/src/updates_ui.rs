@@ -205,7 +205,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
 
     #[cfg(target_arch = "wasm32")]
     if app.updates_rt.manual_window_open {
-        use craft::ui::contract::{Bind, Props as _, Show as _};
+        use craft::ui::contract::Bind;
         use craft::ui::dialog::Prompt;
         use craft::ui::sections::{DialogRole, FooterButton};
 
@@ -332,6 +332,30 @@ mod tests {
             })
             .collect();
         assert_eq!(opened, [Some(url.to_string())]);
+    }
+
+    /// Every status but Idle opens the result dialog by itself; Idle keeps it open only while a
+    /// requested check is still queued.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn result_window_shows_every_status_but_idle() {
+        let shown = [
+            Status::Checking,
+            Status::UpToDate,
+            Status::Failed("offline".into()),
+            Status::Installing,
+            Status::Ready,
+            Status::Managed,
+            Status::Updated("1.2.3".into()),
+            Status::InstallFailed("access denied".into()),
+        ];
+        for status in &shown {
+            assert!(result_window_open(false, status, false), "{status:?} opens the dialog without a requested check");
+        }
+        assert!(!result_window_open(false, &Status::Idle, false));
+        assert!(!result_window_open(true, &Status::Idle, false), "a check that found a release closes it");
+        assert!(result_window_open(true, &Status::Idle, true), "a queued check keeps it open");
+        assert!(!result_window_open(false, &Status::Idle, true), "a queued check does not open it");
     }
 }
 

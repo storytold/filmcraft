@@ -512,6 +512,56 @@ fn export_button_locks_and_cancels_during_active_export() {
     assert_eq!(d.app().session.jobs.len(), jobs_before, "cancelling the active export does not dispatch another job");
 }
 
+/// A queue item encoding at 25 %, its job doing 50 units a second with 750 left: the status bar
+/// shows the percentage and the time left, and the item's row shows the same time left.
+#[test]
+fn the_status_bar_and_the_queue_show_the_time_left() {
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+
+    use filmcraft_engine::export_tools::QueueStatus;
+    use filmcraft_engine::{Job, JobKind};
+    let mut d = Driver::new("eta");
+    d.ok("ui.set", json!({"mode": "export"}));
+    d.frames(3);
+    d.exec(
+        "export.queue.add",
+        json!({"preset": "Waveform Audio 48 kHz 16-bit", "path": d.path("eta.wav"), "range": "custom", "startSeconds": 0.0, "endSeconds": 0.25}),
+    );
+    let job = Job::new(900, "Exporting".into(), JobKind::Queue);
+    job.progress.total.store(1000, Ordering::Relaxed);
+    // Readings from the near future: the app reads the real clock, which is then behind them.
+    let t0 = web_time::Instant::now() + Duration::from_secs(60);
+    for i in 0..=50u64 {
+        job.progress.done.store(i * 5, Ordering::Relaxed);
+        job.progress.eta_at(t0 + Duration::from_millis(i * 100));
+    }
+    d.app().session.jobs.push(job);
+    {
+        let item = &mut d.app().session.export_queue.items[0];
+        item.status = QueueStatus::Encoding;
+        item.job = Some(900);
+    }
+    d.frames(4);
+    let item = d.queue().into_iter().next().unwrap();
+    assert_eq!(item["status"], "encoding");
+    let eta = item["etaSeconds"].as_f64().unwrap_or_else(|| panic!("the encoding item has a time left: {item}"));
+    assert!((eta - 15.0).abs() < 0.5, "750 units left at 50 a second: {item}");
+    let bar = d.ok("ui.elements", json!({"prefix": "status.job.progress"}));
+    let bar = bar.as_array().and_then(|bars| bars.first()).cloned().unwrap_or_default();
+    assert!(bar["value"].as_str().is_some_and(|value| value.contains("25")), "the status bar's job shows its percentage: {bar}");
+    // The status bar writes the time left as the interface's clock of the job's estimate, a part second as a whole one.
+    let clock = filmcraft_ui_egui::i18n::I18N.format().clock(Duration::from_secs(eta.ceil() as u64));
+    use egui_kittest::kittest::{By, Queryable as _};
+    let shown = d.harness.query_all(By::new().predicate(|a| a.label().is_some_and(|text| text.contains(clock.as_str())))).count();
+    assert!(shown > 0, "the status bar shows the time left {clock:?}");
+    // The queue's narrow column keeps the item's time left: it is the status, "Encoding 25% · 15 s left".
+    let seconds = (eta.ceil() as u64).to_string();
+    let says = |text: &str| text.contains("Encoding 25") && text.contains(" left") && text.contains(seconds.as_str());
+    let status = d.harness.query_all(By::new().predicate(|a| [a.label(), a.value(), a.description()].into_iter().flatten().any(|text| says(&text)))).count();
+    assert!(status > 0, "the queue item's status keeps its time left ({seconds} s)");
+}
+
 /// #2749: with In/Out marks on the sequence, Export starts on Source In/Out (as Premiere does);
 /// without, on Entire Source. A Range chosen afterwards stays until the marks change.
 #[test]

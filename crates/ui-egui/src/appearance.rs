@@ -27,6 +27,7 @@ use craft::ui::sections::{DialogButtonLook, SectionHeaderLook};
 use craft::ui::style::{InlineHover, ModalBackdrop};
 use craft::ui::tabs::{DialogTabLook, DocumentTabLook};
 use craft::ui::text::{NumberLook, NumberPrecision};
+use craft::ui::value_drag::DialLook;
 use filmcraft_engine::settings::{AppearancePrefs, DEFAULT_HIGHLIGHT};
 use serde::Deserialize as _;
 
@@ -168,6 +169,8 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(DropdownArrow::Triangle);
     env.values.set(CommandHighlight::Hover);
     env.values.set(DialogTitleAlign::Centre);
+    // Production's dials (the mixer's pan knobs): an open ring and a pointer in its ink, brighter under the pointer.
+    env.values.set(DialLook::Ring);
     env.values.set(ModalBackdrop::Clear);
     env.values.set(FormLook::Plain);
     env.values.set(UncaptionedRows::Start);
@@ -410,6 +413,45 @@ mod tests {
     fn sizes_json_parses() {
         let sizes = AppSizes::parse(include_bytes!("sizes.json")).map_err(|e| e.0.iter().map(ToString::to_string).collect::<Vec<_>>());
         assert!(sizes.as_ref().is_ok_and(|s| !s.is_empty()), "{sizes:?}");
+    }
+
+    /// The Light look's chrome, lanes, wells and pressed fills are lighter than both dark looks', and
+    /// on Light the grips and icons stay darker than the wells and pressed fills they sit on: FilmCraft's
+    /// pins in the suite themes, resolved as the window resolves them.
+    #[test]
+    fn light_theme_has_light_chrome_and_plot_surfaces() {
+        use craft::theme::{AppId, Appearance, Contrast, TextSize, Tokens, builtins, relative_luminance, resolve};
+        let app = AppId::parse(APP_ID).expect("FilmCraft's app id has the id form");
+        let themes = builtins();
+        let system = craft::ui::runtime::env::system_appearance(&egui::Context::default());
+        let tokens = |theme: &str, mode: Mode| -> Tokens {
+            let env = root_env(&chosen(theme, mode), &system, DEFAULT_HIGHLIGHT);
+            let def = themes.iter().find(|def| &def.id == env.theme_id()).unwrap_or_else(|| panic!("{theme} is a built-in theme"));
+            let appearance = Appearance { mode, contrast: Contrast::Standard, size: Size::Compact, text_size: TextSize::default(), reduced_motion: false };
+            resolve(def, appearance, Some(&app)).tokens
+        };
+        let light = tokens(PRO, Mode::Light);
+        let darks = [("Darkest", tokens(STUDIO, Mode::Dark)), ("Dark", tokens(PRO, Mode::Dark))];
+        let surfaces = |t: &Tokens| {
+            let c = &t.color;
+            [
+                ("panel", c.surface.panel),
+                ("chrome", c.surface.chrome),
+                ("canvas", c.surface.canvas),
+                ("lane", c.surface.lane),
+                ("well", c.surface.sunken),
+                ("control", c.surface.control),
+                ("pressed", c.state.pressed),
+            ]
+        };
+        for (look, dark) in &darks {
+            for ((name, lit), (_, unlit)) in surfaces(&light).into_iter().zip(surfaces(dark)) {
+                assert!(relative_luminance(lit) > relative_luminance(unlit), "Light's {name} is lighter than {look}'s");
+            }
+        }
+        let c = &light.color;
+        assert!(relative_luminance(c.line.grip) < relative_luminance(c.surface.sunken), "a grip stands out darker on Light's well");
+        assert!(relative_luminance(c.text.normal) < relative_luminance(c.state.pressed), "an icon stays darker than Light's pressed fill");
     }
 
     /// The saved copy reads back as the selection written, and a missing or damaged copy as nothing
