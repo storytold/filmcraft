@@ -159,6 +159,44 @@ mod cuda {
             }
             Ok(())
         }
+
+        pub fn uuid(&self) -> Result<[u8; 16], String> {
+            type GetUuid = unsafe extern "C" fn(*mut [u8; 16], i32) -> i32;
+            let mut uuid = [0; 16];
+            // SAFETY: the retained device is live, and CUDA writes its UUID into
+            // the provided 16-byte output.
+            let st = unsafe {
+                let get = self._library.get::<GetUuid>(b"cuDeviceGetUuid_v2\0").map_err(|e| e.to_string())?;
+                get(&mut uuid, self.ordinal)
+            };
+            if st == 0 { Ok(uuid) } else { Err(format!("cuDeviceGetUuid failed ({st})")) }
+        }
+
+        pub fn allocate(&self, bytes: usize) -> Result<u64, String> {
+            type Allocate = unsafe extern "C" fn(*mut u64, usize) -> i32;
+            let _current = self.push_current()?;
+            let mut address = 0;
+            // SAFETY: the CUDA context is current and the output pointer points
+            // to a writable CUdeviceptr. The owning session releases it.
+            let st = unsafe {
+                let allocate = self._library.get::<Allocate>(b"cuMemAlloc_v2\0").map_err(|e| e.to_string())?;
+                allocate(&mut address, bytes)
+            };
+            if st == 0 && address != 0 { Ok(address) } else { Err(format!("cuMemAlloc failed ({st})")) }
+        }
+
+        /// # Safety
+        /// The address comes from this device and no operation retains it.
+        pub unsafe fn free(&self, address: u64) {
+            type Free = unsafe extern "C" fn(u64) -> i32;
+            let Ok(_current) = self.push_current() else { return };
+            // SAFETY: the caller supplies an unowned allocation from the current device.
+            unsafe {
+                if let Ok(free) = self._library.get::<Free>(b"cuMemFree_v2\0") {
+                    free(address);
+                }
+            }
+        }
     }
 
     impl Drop for Current<'_> {
