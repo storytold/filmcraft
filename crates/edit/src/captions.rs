@@ -52,8 +52,38 @@ pub fn add_caption(seq: &mut Sequence, track: TrackId, start: Tick, duration: Ti
     Ok(id)
 }
 
-/// Split caption `id` at `t` (strictly inside it); both halves keep the text. Returns the new
-/// (right) caption.
+/// Where a caption's text is cut when the caption is split `fraction` of the way through it: the
+/// space nearest that point, since captions are written with their words apart. A run of spaces
+/// counts once, at its first space, and the spaces themselves are dropped from both halves. Text
+/// without a space inside it has no break, and the halves keep the whole text.
+pub fn split_text_at(text: &str, fraction: f64) -> Option<(String, String)> {
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let n = chars.len();
+    if n < 2 {
+        return None;
+    }
+    let target = (fraction.clamp(0.0, 1.0) * n as f64).round() as usize;
+    let byte_of = |k: usize| if k >= n { text.len() } else { chars[k].0 };
+    // a break after character `at - 1` leaves the first `at` characters on the left
+    let cut = |at: usize| -> Option<(String, String)> {
+        let left = text[..byte_of(at)].trim().to_string();
+        let right = text[byte_of(at)..].trim().to_string();
+        (!left.is_empty() && !right.is_empty()).then_some((left, right))
+    };
+    let mut breaks = Vec::new();
+    for i in 0..n - 1 {
+        let blank_before = i > 0 && chars[i - 1].1.is_whitespace();
+        if chars[i].1.is_whitespace() && !blank_before {
+            breaks.push(i + 1);
+        }
+    }
+    let at = breaks.into_iter().filter(|at| cut(*at).is_some()).min_by_key(|at| at.abs_diff(target))?;
+    cut(at)
+}
+
+/// Split caption `id` at `t` (strictly inside it); the text is cut at the space nearest the point
+/// (see [`split_text_at`]), so the halves read as separate captions. Returns the new (right)
+/// caption.
 pub fn split_caption(seq: &mut Sequence, id: ClipId, t: Tick, ctx: &mut EditCtx) -> Result<ClipId> {
     let tid = owner(seq, id)?;
     let min = ctx.min_duration;
@@ -68,6 +98,13 @@ pub fn split_caption(seq: &mut Sequence, id: ClipId, t: Tick, ctx: &mut EditCtx)
     right.start = t;
     right.duration = c.end() - t;
     right.cue_id = None;
+    let total = (c.end() - c.start).0;
+    if total > 0
+        && let Some((left, rest)) = split_text_at(&c.text, (t - c.start).0 as f64 / total as f64)
+    {
+        right.text = rest;
+        c.text = left;
+    }
     c.duration = t - c.start;
     tr.captions.push(right);
     tr.sort();
@@ -413,6 +450,31 @@ mod tests {
         // not adjacent
         let (mut seq, _) = seq_with(&[(0, 10, "a"), (20, 10, "b"), (40, 10, "c")]);
         assert!(merge_captions(&mut seq, &[ClipId(1000), ClipId(1002)]).is_err());
+    }
+
+    #[test]
+    fn a_split_cuts_the_text_at_the_nearest_space() {
+        let (mut seq, tid) = seq_with(&[(0, 300, "这是一段长达三十个字的字幕条 他主要用于测试一个新功能")]);
+        let mut n = 1;
+        split_caption(&mut seq, ClipId(1000), Tick(150), &mut ctx(&mut n)).unwrap();
+        assert_eq!(spans(&seq, tid), vec![(0, 150, "这是一段长达三十个字的字幕条".into()), (150, 300, "他主要用于测试一个新功能".into())]);
+        // no space, no break: both halves keep the text
+        let (mut seq, tid) = seq_with(&[(0, 100, "hello")]);
+        let mut n = 1;
+        split_caption(&mut seq, ClipId(1000), Tick(40), &mut ctx(&mut n)).unwrap();
+        assert_eq!(spans(&seq, tid), vec![(0, 40, "hello".into()), (40, 100, "hello".into())]);
+    }
+
+    #[test]
+    fn split_text_picks_the_space_nearest_the_cut() {
+        // a run of spaces counts once, at its first space, and neither half keeps any
+        assert_eq!(split_text_at("a   b", 0.5), Some(("a".to_string(), "b".to_string())));
+        // half way is nearer the break after "two" than the one after "one"
+        assert_eq!(split_text_at("one two three", 0.5), Some(("one two".to_string(), "three".to_string())));
+        assert_eq!(split_text_at("one two three", 0.9), Some(("one two".to_string(), "three".to_string())));
+        assert_eq!(split_text_at("  padded  ", 0.9), None, "both halves would be one word");
+        assert_eq!(split_text_at("word", 0.5), None);
+        assert_eq!(split_text_at("", 0.5), None);
     }
 
     #[test]

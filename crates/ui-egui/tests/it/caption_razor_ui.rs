@@ -12,8 +12,9 @@ impl Driver {
     }
 }
 
-/// With the Razor tool (C), a click on a caption in the Timeline cuts it in two there. The
-/// caption blocks took the click for selecting and moving whatever the tool, so it did nothing.
+/// With the Razor tool (C), a click on a caption in the Timeline cuts it in two there, and the
+/// text is cut at the space nearest the point. The caption blocks took the click for selecting and
+/// moving whatever the tool, so it did nothing.
 #[test]
 fn razor_tool_splits_a_caption() {
     let mut d = Driver::demo_snap_off();
@@ -24,5 +25,5 @@ fn razor_tool_splits_a_caption() {
     let caps = d.captions();
     assert_eq!(caps.len(), 2, "the caption was cut: {caps:?}");
     assert_eq!(caps[0].1, caps[1].0, "the halves meet at the cut");
-    assert!(caps.iter().all(|c| c.2 == "cut me"));
+    assert_eq!((caps[0].2.as_str(), caps[1].2.as_str()), ("cut", "me"), "the text is cut at its space");
 }

@@ -557,3 +557,19 @@ fn select_toggle_removes_a_selected_caption_and_keeps_the_rest() {
     s.execute("captions.select", json!({"captions": [a], "add": true, "toggle": true})).unwrap();
     assert_eq!(s.state.caption_selection, vec![ClipId(b), ClipId(a)], "and toggles back in");
 }
+
+/// A Razor click inside a caption cuts its text at the nearest space, so the two captions read as
+/// two: the subtitle track is split the way the clips beside it are.
+#[test]
+fn razor_on_a_caption_cuts_its_text_at_the_space() {
+    let mut s = demo();
+    let r = s.execute("captions.add", json!({"text": "这是一段长达三十个字的字幕条 他主要用于测试一个新功能", "durationSeconds": 4.0})).unwrap();
+    let id = ClipId(r["caption"].as_u64().unwrap());
+    let c = s.active_sequence().unwrap().find_caption(id).unwrap().1.clone();
+    let mid = c.start + c.duration / 2;
+    s.execute("timeline.razor", json!({"time": mid.0})).unwrap();
+    let tr = s.active_sequence().unwrap().caption_tracks[0].clone();
+    let texts: Vec<&str> = tr.captions.iter().filter(|x| x.start >= c.start && x.end() <= c.end()).map(|x| x.text.as_str()).collect();
+    assert_eq!(texts, vec!["这是一段长达三十个字的字幕条", "他主要用于测试一个新功能"], "the text is cut where the words are");
+    s.active_sequence().unwrap().check().unwrap();
+}
