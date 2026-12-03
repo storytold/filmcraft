@@ -359,6 +359,13 @@ pub fn section_header(ui: &mut Ui, id: egui::Id, title: &str, open: bool, t: &To
     (resp, open)
 }
 
+/// Registers a control that shows only in `shown`, the part of it inside its clip. Once it is
+/// scrolled out entirely it senses nothing: egui otherwise keeps a clickable widget in the Tab
+/// order whatever its rect, and Space or Enter on that focus would press a control nobody can see.
+pub fn interact_clipped(ui: &Ui, shown: Rect, id: egui::Id, sense: Sense) -> Response {
+    if shown.is_positive() { ui.interact(shown, id, sense) } else { ui.interact(Rect::NOTHING, id, Sense::hover()) }
+}
+
 /// A small pill toggle button with text (e.g. "M", "S" on track headers).
 pub fn letter_toggle(ui: &mut Ui, rect: Rect, letter: &str, on: bool, on_color: Color32, t: &Tokens, id: egui::Id) -> Response {
     letter_toggle_clipped(ui, rect, ui.clip_rect(), letter, on, on_color, t, id)
@@ -370,7 +377,7 @@ pub fn letter_toggle(ui: &mut Ui, rect: Rect, letter: &str, on: bool, on_color: 
 #[allow(clippy::too_many_arguments)]
 pub fn letter_toggle_clipped(ui: &mut Ui, rect: Rect, clip: Rect, letter: &str, on: bool, on_color: Color32, t: &Tokens, id: egui::Id) -> Response {
     let visible = rect.intersect(clip);
-    let resp = ui.interact(if visible.is_positive() { visible } else { Rect::NOTHING }, id, Sense::click());
+    let resp = interact_clipped(ui, visible, id, Sense::click());
     if !visible.is_positive() {
         return resp;
     }
@@ -401,7 +408,7 @@ pub fn icon_toggle(ui: &mut Ui, rect: Rect, icon: Icon, on: bool, t: &Tokens, id
 #[allow(clippy::too_many_arguments)]
 pub fn icon_toggle_clipped(ui: &mut Ui, rect: Rect, clip: Rect, icon: Icon, on: bool, t: &Tokens, id: egui::Id, on_color: Option<Color32>) -> Response {
     let visible = rect.intersect(clip);
-    let resp = ui.interact(if visible.is_positive() { visible } else { Rect::NOTHING }, id, Sense::click());
+    let resp = interact_clipped(ui, visible, id, Sense::click());
     if !visible.is_positive() {
         return resp;
     }
@@ -756,6 +763,47 @@ mod tests {
             if shows {
                 let bounds = shapes.iter().fold(Rect::NOTHING, |acc, s| acc.union(s.shape.visual_bounding_rect()));
                 assert!((bounds.size() - full_bounds.size()).length() < 0.01, "icon at y {y} changed size: {:?} vs {:?}", bounds.size(), full_bounds.size());
+            }
+        }
+    }
+
+    /// A Timeline track header control scrolled out entirely stayed in the Tab order, and Space on
+    /// that focus pressed it, so a hidden microphone could start or stop recording. A fully clipped
+    /// icon or letter toggle takes no keyboard focus and Space can't press it; a visible one can.
+    #[test]
+    fn a_fully_clipped_toggle_takes_no_keyboard_focus_or_press() {
+        let t = Tokens::for_kind(ThemeKind::Dark);
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx, &t);
+        let clip = Rect::from_min_max(pos2(0.0, 100.0), pos2(200.0, 300.0));
+        let key = |key: egui::Key| egui::RawInput {
+            events: vec![egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }],
+            ..Default::default()
+        };
+        for letter in [false, true] {
+            let id = egui::Id::unique(("toggle", letter));
+            let draw = |y: f32, input: egui::RawInput| {
+                let mut clicked = false;
+                let mut out = ctx.run_ui(input, |ui| {
+                    let r = Rect::from_min_size(pos2(20.0, y), vec2(18.0, 18.0));
+                    let resp = if letter {
+                        letter_toggle_clipped(ui, r, clip, "M", false, Color32::WHITE, &t, id)
+                    } else {
+                        icon_toggle_clipped(ui, r, clip, Icon::Mic, false, &t, id, None)
+                    };
+                    clicked = resp.clicked();
+                });
+                out.textures_delta.clear();
+                clicked
+            };
+            for (y, shows) in [(150.0, true), (20.0, false), (310.0, false)] {
+                ctx.memory_mut(|m| m.surrender_focus(id));
+                draw(y, egui::RawInput::default());
+                draw(y, key(egui::Key::Tab));
+                draw(y, egui::RawInput::default());
+                assert_eq!(ctx.memory(|m| m.has_focus(id)), shows, "letter {letter}, Tab focus at y {y}");
+                ctx.memory_mut(|m| m.request_focus(id));
+                assert_eq!(draw(y, key(egui::Key::Space)), shows, "letter {letter}, Space pressed it at y {y}");
             }
         }
     }

@@ -45,7 +45,7 @@ fn draft_id() -> egui::Id {
 pub fn header_button(app: &mut FilmcraftApp, ui: &mut egui::Ui, track: TrackId, r: Rect, visible: Rect, label: &str, t: &Tokens) -> Option<Action> {
     let recording_here = app.session.voiceover.rec.as_ref().is_some_and(|x| x.track == track);
     let shown = r.intersect(visible);
-    let resp = ui.interact(if shown.is_positive() { shown } else { Rect::NOTHING }, egui::Id::unique(("vo", track.0)), Sense::click());
+    let resp = crate::widgets::interact_clipped(ui, shown, egui::Id::unique(("vo", track.0)), Sense::click());
     if shown.is_positive() {
         let p = ui.painter().with_clip_rect(shown.intersect(ui.clip_rect()));
         if resp.hovered() {
