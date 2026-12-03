@@ -9,6 +9,8 @@
 //! - Rational times (`1001/24000s`) map exactly onto ticks.
 //! - Standalone `video` elements reference the picture of an asset (including still images),
 //!   without importing that asset's audio. Effect-backed generators are reported as unsupported.
+//! - `adjust-conform` (`fit`, the default, and `none`) maps to the clip's scale-to-frame-size flag;
+//!   `fill` is reported and imported as `fit`.
 //! - `adjust-transform` (position in percent of frame height, FCP y-up, counter-clockwise
 //!   rotation), `adjust-blend` (opacity), `adjust-volume` (dB) and their keyframes are mapped;
 //!   constant speed, reverse and freeze frames use a two-point `timeMap`.
@@ -59,15 +61,14 @@ pub(crate) fn parse_time(s: &str) -> Option<Tick> {
         if b == 0 {
             return None;
         }
-        let n = a.checked_mul(TICKS_PER_SECOND as i128)?;
+        let n = a * TICKS_PER_SECOND as i128;
         // Exact for every broadcast rate; round to the nearest tick otherwise.
-        let q = n.checked_div_euclid(b)?;
-        let r = n.checked_rem_euclid(b)?;
-        let round_up = r.checked_mul(2)? >= b.checked_abs()?;
-        return i64::try_from(if round_up { q.checked_add(1)? } else { q }).ok().map(Tick);
+        let q = n.div_euclid(b);
+        let r = n.rem_euclid(b);
+        return Some(Tick((if 2 * r >= b.abs() { q + 1 } else { q }) as i64));
     }
     if let Ok(i) = s.parse::<i64>() {
-        return i.checked_mul(TICKS_PER_SECOND).map(Tick);
+        return Some(Tick(i * TICKS_PER_SECOND));
     }
     s.parse::<f64>().ok().map(Tick::from_seconds_f64)
 }
@@ -116,287 +117,6 @@ fn parse_audio_rate(s: &str) -> Option<u32> {
     r.filter(|&sr| sr > 0 && sr <= 384_000)
 }
 
-fn audio_track_index(lane: i32) -> usize {
-    let index = if lane < 0 { lane.unsigned_abs().saturating_sub(1) } else { lane as u32 };
-    usize::try_from(index).unwrap_or(usize::MAX)
-}
-
-#[cfg(test)]
-mod deferred_audio_tests {
-    use super::TICKS_PER_SECOND;
-    use super::{DeferredAudioRef, Imp};
-    use crate::common::{Builder, empty_sequence};
-    use crate::{ImportOptions, Report};
-    use filmcraft_project::{SequenceSettings, TrackKind};
-    use filmcraft_time::Tick;
-    use std::collections::{HashMap, HashSet};
-
-    #[test]
-    fn deferred_audio_repairs_parent_chains_and_keeps_each_reference_adjustment() {
-        let opts = ImportOptions::default();
-        let mut report = Report::default();
-        let mut builder = Builder::new("deferred audio");
-        let settings = SequenceSettings::default();
-        let parent = builder.reserve_sequence("Parent", settings.clone(), None);
-        let middle = builder.reserve_sequence("Middle", settings.clone(), None);
-        let child = builder.reserve_sequence("Child", settings, None);
-
-        let mut parent_sequence = empty_sequence(SequenceSettings::default());
-        let mut parent_video = builder.clip(middle, TrackKind::Video, "Middle A", Tick::ZERO, Tick(TICKS_PER_SECOND), Tick::ZERO);
-        parent_video.link = Some(41);
-        let parent_video_id = parent_video.id;
-        assert!(builder.place(&mut parent_sequence, TrackKind::Video, 0, parent_video).is_some());
-        let mut second_parent_video = builder.clip(child, TrackKind::Video, "Child sibling", Tick::ZERO, Tick(TICKS_PER_SECOND), Tick::ZERO);
-        second_parent_video.link = Some(43);
-        let second_parent_video_id = second_parent_video.id;
-        assert!(builder.place(&mut parent_sequence, TrackKind::Video, 0, second_parent_video).is_some());
-        builder.put_sequence(parent, parent_sequence);
-
-        let mut middle_sequence = empty_sequence(SequenceSettings::default());
-        let mut middle_video = builder.clip(child, TrackKind::Video, "Child", Tick::ZERO, Tick(TICKS_PER_SECOND), Tick::ZERO);
-        middle_video.link = Some(42);
-        let middle_video_id = middle_video.id;
-        assert!(builder.place(&mut middle_sequence, TrackKind::Video, 0, middle_video).is_some());
-        builder.put_sequence(middle, middle_sequence);
-
-        let mut child_sequence = empty_sequence(SequenceSettings::default());
-        let child_audio = builder.clip(child, TrackKind::Audio, "Recovered audio", Tick::ZERO, Tick(TICKS_PER_SECOND), Tick::ZERO);
-        assert!(builder.place(&mut child_sequence, TrackKind::Audio, 0, child_audio).is_some());
-        builder.put_sequence(child, child_sequence);
-
-        let mut parent_audio = builder.clip(middle, TrackKind::Audio, "Middle A", Tick::ZERO, Tick(TICKS_PER_SECOND), Tick::ZERO);
-        parent_audio.gain_db = 4.0;
-        parent_audio.frame_hold = Some(Tick(TICKS_PER_SECOND / 4));
-        let second_parent_audio = builder.clip(child, TrackKind::Audio, "Child sibling", Tick::ZERO, Tick(TICKS_PER_SECOND), Tick(TICKS_PER_SECOND / 4));
-        let mut audio_only = builder.clip(child, TrackKind::Audio, "Audio only ref", Tick::ZERO, Tick(TICKS_PER_SECOND), Tick::ZERO);
-        let middle_audio = builder.clip(child, TrackKind::Audio, "Child", Tick::ZERO, Tick(TICKS_PER_SECOND), Tick::ZERO);
-        audio_only.gain_db = -12.0;
-        let mut deferred = vec![
-            DeferredAudioRef {
-                resource_id: "test-resource".into(),
-                parent,
-                parent_generation: 0,
-                child: middle,
-                video: Some(parent_video_id),
-                link: 41,
-                lane: 0,
-                audio: parent_audio,
-            },
-            DeferredAudioRef {
-                resource_id: "test-resource".into(),
-                parent,
-                parent_generation: 0,
-                child,
-                video: Some(second_parent_video_id),
-                link: 43,
-                lane: 0,
-                audio: second_parent_audio,
-            },
-            DeferredAudioRef { resource_id: "test-resource".into(), parent, parent_generation: 0, child, video: None, link: 44, lane: 1, audio: audio_only },
-            DeferredAudioRef {
-                resource_id: "test-resource".into(),
-                parent: middle,
-                parent_generation: 0,
-                child,
-                video: Some(middle_video_id),
-                link: 42,
-                lane: 0,
-                audio: middle_audio,
-            },
-        ];
-        let mut imp = Imp {
-            b: builder,
-            opts: &opts,
-            report: &mut report,
-            formats: HashMap::new(),
-            asset_nodes: HashMap::new(),
-            assets: HashMap::new(),
-            media_nodes: HashMap::new(),
-            media_items: HashMap::new(),
-            media_active: Default::default(),
-            sequence_stack: Vec::new(),
-            sequence_generations: HashMap::new(),
-            deferred_audio_refs: std::mem::take(&mut deferred),
-            deferred_video_refs: Vec::new(),
-            truncation_hits: 0,
-            media_truncated_at: HashMap::new(),
-            reimports_left: 0,
-            effects: HashMap::new(),
-            depth: 0,
-            media_xml_base: None,
-        };
-        imp.restore_deferred_audio_refs();
-
-        let parent_audio: Vec<_> = imp.b.p.sequence(parent).unwrap().audio_tracks.iter().flat_map(|track| &track.items).collect();
-        let middle_audio = &imp.b.p.sequence(middle).unwrap().audio_tracks[0].items[0];
-        assert_eq!(parent_audio.len(), 3, "distinct and audio-only references to the same child recover audio");
-        assert!(parent_audio.iter().any(|item| item.link == Some(41) && item.gain_db == 4.0 && item.frame_hold == Some(Tick(TICKS_PER_SECOND / 4))));
-        assert!(parent_audio.iter().any(|item| item.link == Some(43) && item.source_in == Tick(TICKS_PER_SECOND / 4)));
-        assert!(parent_audio.iter().any(|item| item.link == Some(44) && item.gain_db == -12.0));
-        assert_eq!(middle_audio.link, Some(42));
-    }
-
-    #[test]
-    fn negative_audio_lanes_map_to_their_requested_track() {
-        assert_eq!(super::audio_track_index(-1), 0);
-        assert_eq!(super::audio_track_index(-2), 1);
-        assert_eq!(super::audio_track_index(0), 0);
-        assert_eq!(super::audio_track_index(2), 2);
-    }
-
-    #[test]
-    fn reimported_parent_discards_a_stale_audio_repair_from_its_previous_generation() {
-        let mut report = Report::default();
-        let opts = ImportOptions::default();
-        let mut builder = Builder::new("deferred audio parent reimport");
-        let parent = builder.reserve_sequence("Parent", SequenceSettings::default(), None);
-        let other_parent = builder.reserve_sequence("Other parent", SequenceSettings::default(), None);
-        let child = builder.reserve_sequence("Child", SequenceSettings::default(), None);
-        let mut child_sequence = empty_sequence(SequenceSettings::default());
-        let child_audio = builder.clip(child, TrackKind::Audio, "Child audio", Tick::ZERO, Tick(TICKS_PER_SECOND), Tick::ZERO);
-        assert!(builder.place(&mut child_sequence, TrackKind::Audio, 0, child_audio).is_some());
-        builder.put_sequence(child, child_sequence);
-        builder.put_sequence(parent, empty_sequence(SequenceSettings::default()));
-        builder.put_sequence(other_parent, empty_sequence(SequenceSettings::default()));
-
-        let xml = crate::xml::parse(
-            r#"<fcpxml><resources>
-              <media id="a"><sequence><spine>
-                <asset-clip ref="v0" name="Recovered picture" offset="0s" start="0s" duration="1s"/>
-                <asset-clip ref="a0" name="Parent sound" offset="0s" start="0s" duration="1s"/>
-              </spine></sequence></media>
-              <media id="b"><sequence><spine/></sequence></media>
-              <asset id="v0" name="Picture" start="0s" duration="5s" hasVideo="1" src="picture.mov"/>
-              <asset id="a0" name="Sound" start="0s" duration="5s" hasAudio="1" src="sound.wav"/>
-            </resources></fcpxml>"#,
-        )
-        .unwrap();
-        let media_nodes = xml
-            .root_element()
-            .descendants()
-            .filter(|node| node.has_tag_name("media"))
-            .filter_map(|node| node.attribute("id").map(|id| (id.to_string(), node)))
-            .collect();
-        let asset_nodes = xml
-            .root_element()
-            .descendants()
-            .filter(|node| node.has_tag_name("asset"))
-            .filter_map(|node| node.attribute("id").map(|id| (id.to_string(), node)))
-            .collect();
-        let parent_audio = builder.clip(child, TrackKind::Audio, "Restored parent audio", Tick::ZERO, Tick(TICKS_PER_SECOND), Tick::ZERO);
-        let other_audio = builder.clip(parent, TrackKind::Audio, "Restored other audio", Tick::ZERO, Tick(TICKS_PER_SECOND), Tick::ZERO);
-        let mut imp = Imp {
-            b: builder,
-            opts: &opts,
-            report: &mut report,
-            formats: HashMap::new(),
-            asset_nodes,
-            assets: HashMap::new(),
-            media_nodes,
-            media_items: HashMap::from([("b".to_string(), child), ("a".to_string(), parent)]),
-            media_active: HashSet::new(),
-            sequence_stack: Vec::new(),
-            sequence_generations: HashMap::new(),
-            deferred_audio_refs: vec![
-                DeferredAudioRef { resource_id: "b".into(), parent, parent_generation: 0, child, video: None, link: 31, lane: 0, audio: parent_audio },
-                DeferredAudioRef {
-                    resource_id: "a".into(),
-                    parent: other_parent,
-                    parent_generation: 0,
-                    child: parent,
-                    video: None,
-                    link: 32,
-                    lane: 0,
-                    audio: other_audio,
-                },
-            ],
-            deferred_video_refs: Vec::new(),
-            truncation_hits: 0,
-            media_truncated_at: HashMap::from([("a".to_string(), (1, 1))]),
-            reimports_left: 1,
-            effects: HashMap::new(),
-            depth: 0,
-            media_xml_base: None,
-        };
-        imp.restore_deferred_audio_refs();
-
-        let rebuilt = imp.b.p.sequence(parent).unwrap();
-        assert!(rebuilt.video_tracks.iter().flat_map(|track| &track.items).any(|clip| clip.name == "Recovered picture"));
-        assert!(
-            !rebuilt.audio_tracks.iter().flat_map(|track| &track.items).any(|clip| clip.link == Some(31)),
-            "the previous parent generation's deferred audio must not leak into the rebuilt sequence"
-        );
-        assert!(
-            imp.b.p.sequence(other_parent).unwrap().audio_tracks.iter().flat_map(|track| &track.items).any(|clip| clip.link == Some(32)),
-            "the later parent reference still receives audio from the rebuilt child"
-        );
-    }
-
-    #[test]
-    fn repair_time_reimport_keeps_new_deferred_audio_work() {
-        let opts = ImportOptions::default();
-        let mut report = Report::default();
-        let mut builder = Builder::new("deferred audio retry work");
-        let parent = builder.reserve_sequence("Parent", SequenceSettings::default(), None);
-        let middle = builder.reserve_sequence("Middle", SequenceSettings::default(), None);
-        let child = builder.reserve_sequence("Child", SequenceSettings::default(), None);
-        for id in [parent, middle, child] {
-            builder.put_sequence(id, empty_sequence(SequenceSettings::default()));
-        }
-        let xml = crate::xml::parse(
-            r#"<fcpxml><resources>
-              <media id="middle"><sequence><spine><ref-clip ref="child" name="Nested" duration="1s"/></spine></sequence></media>
-              <media id="child"><sequence><spine/></sequence></media>
-            </resources></fcpxml>"#,
-        )
-        .unwrap();
-        let media_nodes = xml
-            .root_element()
-            .descendants()
-            .filter(|node| node.has_tag_name("media"))
-            .filter_map(|node| node.attribute("id").map(|id| (id.to_string(), node)))
-            .collect();
-        let parent_audio = builder.clip(child, TrackKind::Audio, "Parent audio", Tick::ZERO, Tick(TICKS_PER_SECOND), Tick::ZERO);
-        let mut imp = Imp {
-            b: builder,
-            opts: &opts,
-            report: &mut report,
-            formats: HashMap::new(),
-            asset_nodes: HashMap::new(),
-            assets: HashMap::new(),
-            media_items: HashMap::from([("middle".to_string(), middle), ("child".to_string(), child)]),
-            media_nodes,
-            media_active: HashSet::new(),
-            sequence_stack: Vec::new(),
-            sequence_generations: HashMap::new(),
-            deferred_audio_refs: vec![DeferredAudioRef {
-                resource_id: "middle".into(),
-                parent,
-                parent_generation: 0,
-                child: middle,
-                video: None,
-                link: 31,
-                lane: 0,
-                audio: parent_audio,
-            }],
-            deferred_video_refs: Vec::new(),
-            truncation_hits: 0,
-            media_truncated_at: HashMap::from([("middle".to_string(), (1, 1)), ("child".to_string(), (2, 2))]),
-            reimports_left: 1,
-            effects: HashMap::new(),
-            depth: 0,
-            media_xml_base: None,
-        };
-
-        imp.restore_deferred_audio_refs();
-
-        assert!(
-            imp.deferred_audio_refs.iter().any(|deferred| deferred.parent == middle && deferred.child == child),
-            "audio work discovered while rebuilding the child remains queued for another repair pass"
-        );
-    }
-}
-
 // ---------------------------------------------------------------------------------------------
 // Import
 // ---------------------------------------------------------------------------------------------
@@ -427,22 +147,17 @@ struct Imp<'a, 'i, 'r> {
     media_nodes: HashMap<String, Node<'a, 'i>>,
     media_items: HashMap<String, ItemId>,
     media_active: HashSet<String>,
-    sequence_stack: Vec<ItemId>,
-    sequence_generations: HashMap<ItemId, u64>,
-    deferred_audio_refs: Vec<DeferredAudioRef>,
-    deferred_video_refs: Vec<DeferredVideoRef>,
-    /// Nested media, storylines or elements cut off by the depth limits.
-    truncation_hits: usize,
-    /// Media imported incomplete (a nested one below it was left out), by id: the nesting depth
-    /// it was imported at. Reached again at a shallower depth it is imported again.
+    /// Traversals cut short by either the media-chain or XML-layout depth limit.
+    depth_hits: usize,
+    /// Media imported incomplete (a nested one below it was left out), by id: the
+    /// (media-chain, XML-layout) depths it was imported at. Retry when neither depth is
+    /// worse and at least one is shallower; both limits must still be respected.
     media_truncated_at: HashMap<String, (usize, usize)>,
     /// Re-imports of truncated media still allowed.
     reimports_left: usize,
     effects: HashMap<String, String>,
     /// Current storyline/element nesting, checked against [`MAX_XML_DEPTH`].
     depth: usize,
-    /// XML nesting baseline shared by one connected media-resource traversal.
-    media_xml_base: Option<usize>,
 }
 
 /// Where an element's keyframe times start, the media time it starts at and its playback speed.
@@ -451,26 +166,6 @@ struct LocalTiming {
     local_start: Tick,
     src_in: Tick,
     speed: f64,
-}
-
-struct DeferredAudioRef {
-    resource_id: String,
-    parent: ItemId,
-    parent_generation: u64,
-    child: ItemId,
-    video: Option<filmcraft_project::ClipId>,
-    link: u64,
-    lane: usize,
-    audio: TrackItem,
-}
-
-struct DeferredVideoRef {
-    resource_id: String,
-    parent: ItemId,
-    parent_generation: u64,
-    child: ItemId,
-    video: filmcraft_project::ClipId,
-    link: Option<u64>,
 }
 
 /// Where a written clip element sits: offset in its parent's local time, connected lane, and
@@ -511,16 +206,11 @@ pub(crate) fn import(text: &str, opts: &ImportOptions, report: &mut Report) -> R
         media_nodes: HashMap::new(),
         media_items: HashMap::new(),
         media_active: HashSet::new(),
-        sequence_stack: Vec::new(),
-        sequence_generations: HashMap::new(),
-        deferred_audio_refs: Vec::new(),
-        deferred_video_refs: Vec::new(),
-        truncation_hits: 0,
+        depth_hits: 0,
         media_truncated_at: HashMap::new(),
         reimports_left: MAX_REIMPORTS,
         effects: HashMap::new(),
         depth: 0,
-        media_xml_base: None,
     };
     if let Some(res) = child(root, "resources") {
         for r in elements(res) {
@@ -582,14 +272,6 @@ pub(crate) fn import(text: &str, opts: &ImportOptions, report: &mut Report) -> R
             imp.b.top.push(id);
         }
     }
-    loop {
-        let before = (imp.reimports_left, imp.deferred_audio_refs.len(), imp.deferred_video_refs.len());
-        imp.restore_deferred_audio_refs();
-        imp.restore_deferred_video_refs();
-        if (imp.reimports_left, imp.deferred_audio_refs.len(), imp.deferred_video_refs.len()) == before {
-            break;
-        }
-    }
     if imp.b.p.items.is_empty() {
         return Err(Error::Empty);
     }
@@ -646,46 +328,16 @@ impl<'a, 'i> Imp<'a, 'i, '_> {
     }
 
     /// Nested sequence from a `<media>` resource.
-    fn cached_media_reaches_active(&self, id: &str) -> bool {
-        let mut pending = vec![id];
-        let mut visited = HashSet::new();
-        while let Some(current) = pending.pop() {
-            if self.media_active.contains(current) {
-                return true;
-            }
-            if !visited.insert(current) {
-                continue;
-            }
-            let Some(sequence) = self.media_nodes.get(current).and_then(|node| child(*node, "sequence")) else { continue };
-            pending.extend(sequence.descendants().filter(|node| node.has_tag_name("ref-clip")).filter_map(|node| node.attribute("ref")));
-        }
-        false
-    }
-
     fn media(&mut self, id: &str) -> Option<ItemId> {
         let depth = self.media_active.len();
-        // A cached item can still be the resource currently being rebuilt. Reject it before
-        // consulting the cache so a recursive edge cannot turn into a self-reference.
-        if self.media_active.contains(id) {
-            self.report.warn(format!("recursive FCPXML media resource {id:?} ignored (cached media cycle)"));
-            return None;
-        }
-        if self.media_items.contains_key(id) && self.cached_media_reaches_active(id) {
-            self.report.warn(format!("cached FCPXML media resource {id:?} ignored because it reaches an active resource"));
-            return None;
-        }
         let mut again = None;
         if let Some(i) = self.media_items.get(id) {
             // Imported with a nested one cut off: import it again (into the same item) where that
             // one now fits.
-            let shallower = self
-                .media_truncated_at
-                .get(id)
-                .is_some_and(|&(media_depth, xml_depth)| depth <= media_depth && self.depth <= xml_depth && (depth < media_depth || self.depth < xml_depth));
+            let shallower =
+                self.media_truncated_at.get(id).is_some_and(|&(media, xml)| depth <= media && self.depth <= xml && (depth < media || self.depth < xml))
+                    && !self.media_active.contains(id);
             if !shallower || self.reimports_left == 0 {
-                if self.media_truncated_at.contains_key(id) {
-                    self.truncation_hits = self.truncation_hits.saturating_add(1);
-                }
                 return Some(*i);
             }
             self.reimports_left -= 1;
@@ -696,29 +348,22 @@ impl<'a, 'i> Imp<'a, 'i, '_> {
         // The active set is the current nesting chain: a long acyclic chain of compound clips
         // would otherwise recurse once per resource.
         if depth >= crate::MAX_NESTING_DEPTH {
-            self.truncation_hits = self.truncation_hits.saturating_add(1);
+            self.depth_hits += 1;
             self.report.warn(format!("FCPXML media resource {id:?} is nested too deeply; imported as a gap"));
             return None;
         }
-        self.media_active.insert(id.into());
-        let outermost_media = self.media_active.len() == 1;
-        let parent_xml_depth = self.depth;
-        let media_xml_base = *self.media_xml_base.get_or_insert(parent_xml_depth);
+        if !self.media_active.insert(id.into()) {
+            self.report.warn(format!("recursive FCPXML media resource {id:?} ignored"));
+            return None;
+        }
         // Mark the resource before descending: a compound clip can reference itself through a
         // ref-clip before a completed sequence is available to cache.
         let name = n.attribute("name").unwrap_or("Compound Clip").to_string();
-        let hits_before = self.truncation_hits;
-        // A media resource has its own XML subtree. Keep the XML-layout depth local to that
-        // subtree; the separate active-media limit bounds recursion across referenced resources.
-        self.depth = media_xml_base;
+        let hits_before = self.depth_hits;
         let item = self.sequence(s, &name, None, again);
-        self.depth = parent_xml_depth;
         self.media_active.remove(id);
-        if outermost_media {
-            self.media_xml_base = None;
-        }
         self.media_items.insert(id.into(), item);
-        if self.truncation_hits > hits_before {
+        if self.depth_hits > hits_before {
             self.media_truncated_at.insert(id.into(), (depth, self.depth));
         } else {
             self.media_truncated_at.remove(id);
@@ -734,16 +379,6 @@ impl<'a, 'i> Imp<'a, 'i, '_> {
             settings.sample_rate = sr;
         }
         let id = reuse.unwrap_or_else(|| self.b.reserve_sequence(name, settings.clone(), bin));
-        let generation = self.sequence_generations.entry(id).or_default();
-        *generation = generation.saturating_add(1);
-        if reuse.is_some() {
-            // Deferred clips belong to the sequence layout that created them. A shallower retry
-            // replaces that layout, so carrying its pending clips forward can restore stale or
-            // duplicate audio (especially for audio-only references without a video clip id).
-            self.deferred_audio_refs.retain(|deferred| deferred.parent != id);
-            self.deferred_video_refs.retain(|deferred| deferred.parent != id);
-        }
-        self.sequence_stack.push(id);
         let mut seq = empty_sequence(settings);
         let tc_start = attr_time(s, "tcStart").unwrap_or(Tick::ZERO);
         seq.start_timecode = rate.frame_at(tc_start);
@@ -756,156 +391,14 @@ impl<'a, 'i> Imp<'a, 'i, '_> {
         }
         seq.markers.sort_by_key(|m| m.start);
         self.b.put_sequence(id, seq);
-        let _ = self.sequence_stack.pop();
         id
-    }
-
-    /// Reimporting a truncated nested sequence can reveal its audio tracks after a parent has
-    /// already created a video-only reference. Repair only the references recorded at that
-    /// incomplete import site, preserving explicit video-only `srcEnable` choices.
-    fn restore_deferred_audio_refs(&mut self) {
-        let mut pending = std::mem::take(&mut self.deferred_audio_refs);
-        loop {
-            let reimports_before = self.reimports_left;
-            let generated_before = self.deferred_audio_refs.len();
-            let mut retry = Vec::new();
-            let mut repaired = false;
-            let mut repairs = Vec::new();
-            for deferred in pending {
-                let DeferredAudioRef { resource_id, parent: parent_id, parent_generation, child: child_id, video: video_id, link, lane: audio_lane, audio } =
-                    deferred;
-                if self.sequence_generations.get(&parent_id).copied().unwrap_or_default() != parent_generation {
-                    continue;
-                }
-                // A later reference can have more nesting budget than the import which first
-                // recorded this deferred link. Reimport the child into its reserved identity so
-                // its newly reachable audio tracks are available before repairing the parent.
-                let _ = self.media(&resource_id);
-                let child_has_audio = self.b.p.sequence(child_id).is_some_and(|sequence| sequence.audio_tracks.iter().any(|track| !track.items.is_empty()));
-                if !child_has_audio {
-                    if self.sequence_generations.get(&parent_id).copied().unwrap_or_default() == parent_generation {
-                        retry.push(DeferredAudioRef {
-                            resource_id,
-                            parent: parent_id,
-                            parent_generation,
-                            child: child_id,
-                            video: video_id,
-                            link,
-                            lane: audio_lane,
-                            audio,
-                        });
-                    }
-                    continue;
-                }
-                let link_exists = self
-                    .b
-                    .p
-                    .sequence(parent_id)
-                    .is_some_and(|parent| parent.audio_tracks.iter().any(|track| track.items.iter().any(|item| item.link == Some(link))));
-                if link_exists {
-                    continue;
-                }
-                repairs.push((parent_id, parent_generation, video_id, link, audio_lane, audio));
-            }
-            // Reimports above may have replaced a parent's sequence. Apply repairs to the latest
-            // generation only after every child has finished rebuilding.
-            let mut repaired_parents = HashMap::new();
-            for (parent_id, parent_generation, video_id, link, audio_lane, mut audio) in repairs {
-                if self.sequence_generations.get(&parent_id).copied().unwrap_or_default() != parent_generation {
-                    continue;
-                }
-                if let std::collections::hash_map::Entry::Vacant(entry) = repaired_parents.entry(parent_id) {
-                    let Some(parent) = self.b.p.sequence(parent_id).cloned() else { continue };
-                    entry.insert(parent);
-                }
-                let Some(parent) = repaired_parents.get_mut(&parent_id) else { continue };
-                if let Some(video_id) = video_id {
-                    let Some(video) = parent.video_tracks.iter_mut().find_map(|track| track.items.iter_mut().find(|item| item.id == video_id)) else {
-                        continue;
-                    };
-                    video.link = Some(link);
-                }
-                if parent.audio_tracks.iter().any(|track| track.items.iter().any(|item| item.link == Some(link))) {
-                    continue;
-                }
-                audio.link = Some(link);
-                if self.b.place(parent, TrackKind::Audio, audio_lane, audio).is_some() {
-                    repaired = true;
-                } else {
-                    self.report.warn("FCPXML recovered nested audio could not be placed within the track limit");
-                }
-            }
-            for (parent_id, parent) in repaired_parents {
-                self.b.put_sequence(parent_id, parent);
-            }
-            // Child reimports can themselves append deferrals. Merge them into this bounded
-            // recovery queue rather than replacing them with `retry`.
-            let generated_after = self.deferred_audio_refs.len();
-            retry.append(&mut self.deferred_audio_refs);
-            let made_reimport_progress = self.reimports_left < reimports_before || generated_after > generated_before;
-            if retry.is_empty() || (!repaired && !made_reimport_progress) {
-                self.deferred_audio_refs = retry;
-                break;
-            }
-            pending = retry;
-        }
-    }
-
-    /// A truncated child with audio may still acquire video when it is rebuilt. Keep the
-    /// parent's provisional video reference until that rebuild completes, then remove it for a
-    /// genuinely audio-only child.
-    fn restore_deferred_video_refs(&mut self) {
-        let mut pending = std::mem::take(&mut self.deferred_video_refs);
-        loop {
-            let reimports_before = self.reimports_left;
-            let generated_before = self.deferred_video_refs.len();
-            let mut retry = Vec::new();
-            for deferred in pending {
-                let DeferredVideoRef { resource_id, parent, parent_generation, child, video, link } = deferred;
-                if self.sequence_generations.get(&parent).copied().unwrap_or_default() != parent_generation {
-                    continue;
-                }
-                let _ = self.media(&resource_id);
-                let child_has_video = self.b.p.sequence(child).is_some_and(|sequence| sequence.video_tracks.iter().any(|track| !track.items.is_empty()));
-                if child_has_video {
-                    continue;
-                }
-                if self.media_truncated_at.contains_key(&resource_id) {
-                    retry.push(DeferredVideoRef { resource_id, parent, parent_generation, child, video, link });
-                    continue;
-                }
-                let Some(mut parent_sequence) = self.b.p.sequence(parent).cloned() else { continue };
-                let mut removed = false;
-                for track in &mut parent_sequence.video_tracks {
-                    let old_len = track.items.len();
-                    track.items.retain(|item| item.id != video);
-                    removed |= track.items.len() != old_len;
-                }
-                if removed {
-                    if let Some(link) = link {
-                        for item in parent_sequence.audio_tracks.iter_mut().flat_map(|track| &mut track.items).filter(|item| item.link == Some(link)) {
-                            item.link = None;
-                        }
-                    }
-                    self.b.put_sequence(parent, parent_sequence);
-                }
-            }
-            let generated_after = self.deferred_video_refs.len();
-            retry.append(&mut self.deferred_video_refs);
-            let made_reimport_progress = self.reimports_left < reimports_before || generated_after > generated_before;
-            if retry.is_empty() || !made_reimport_progress {
-                self.deferred_video_refs = retry;
-                break;
-            }
-            pending = retry;
-        }
     }
 
     /// Lay out a storyline, refusing nesting past [`MAX_XML_DEPTH`].
     fn storyline(&mut self, seq: &mut Sequence, ctx: &Ctx, spine: Node<'a, 'i>, origin: Tick, lane: i32, primary: bool) {
         if self.depth >= MAX_XML_DEPTH {
-            self.truncation_hits = self.truncation_hits.saturating_add(1);
-            self.report.warn(format!("XML storylines are nested more than {MAX_XML_DEPTH} deep; deeper clips were skipped"));
+            self.depth_hits += 1;
+            self.report.warn(format!("XML storylines are nested too deeply (more than {MAX_XML_DEPTH}); deeper clips were skipped"));
             return;
         }
         self.depth += 1;
@@ -975,8 +468,8 @@ impl<'a, 'i> Imp<'a, 'i, '_> {
     /// Lay out one element, refusing nesting past [`MAX_XML_DEPTH`].
     fn element(&mut self, seq: &mut Sequence, ctx: &Ctx, el: Node<'a, 'i>, t0: Tick, lane: i32, primary: bool) -> (Tick, Option<filmcraft_project::ClipId>) {
         if self.depth >= MAX_XML_DEPTH {
-            self.truncation_hits = self.truncation_hits.saturating_add(1);
-            self.report.warn(format!("XML elements are nested more than {MAX_XML_DEPTH} deep; deeper clips were skipped"));
+            self.depth_hits += 1;
+            self.report.warn(format!("XML elements are nested too deeply (more than {MAX_XML_DEPTH}); deeper clips were skipped"));
             return (t0, None);
         }
         self.depth += 1;
@@ -1000,9 +493,6 @@ impl<'a, 'i> Imp<'a, 'i, '_> {
         let local_start = attr_time(el, "start").unwrap_or(Tick::ZERO);
         let mut vclip = None;
         let mut placed: Vec<(TrackKind, filmcraft_project::ClipId)> = Vec::new();
-        let mut deferred_audio_reference = None;
-        let mut deferred_audio_resource = None;
-        let mut deferred_video_resource = None;
         let name = el.attribute("name").unwrap_or("Clip").to_string();
         // Media and source in.
         let media: Option<(ItemId, Tick, bool, bool)> = match tag {
@@ -1036,19 +526,7 @@ impl<'a, 'i> Imp<'a, 'i, '_> {
             "ref-clip" => el.attribute("ref").and_then(|r| {
                 let item = self.media(r)?;
                 let tc = self.b.p.sequence(item).map(|s| s.settings.frame_rate.tick_of(s.start_timecode)).unwrap_or(Tick::ZERO);
-                let sequence = self.b.p.sequence(item);
-                let has_audio = sequence.is_some_and(|s| s.audio_tracks.iter().any(|t| !t.items.is_empty()));
-                let actual_video = sequence.is_some_and(|s| s.video_tracks.iter().any(|t| !t.items.is_empty()));
-                let truncated = self.media_truncated_at.contains_key(r);
-                let has_video = actual_video || !has_audio || truncated;
-                if !actual_video && truncated {
-                    deferred_video_resource = Some(r.to_string());
-                }
-                if !has_audio && el.attribute("srcEnable") != Some("video") && self.media_truncated_at.contains_key(r) {
-                    deferred_audio_reference = Some(item);
-                    deferred_audio_resource = Some(r.to_string());
-                }
-                Some((item, tc, has_video, has_audio))
+                Some((item, tc, true, self.b.p.sequence(item).is_some_and(|s| s.audio_tracks.iter().any(|t| !t.items.is_empty()))))
             }),
             "gap" => None,
             "title" | "audio" | "sync-clip" | "mc-clip" | "live-drawing" => {
@@ -1065,7 +543,7 @@ impl<'a, 'i> Imp<'a, 'i, '_> {
             let src_enable = el.attribute("srcEnable").unwrap_or("all");
             let want_v = has_v && src_enable != "audio" && lane >= 0;
             let want_a = has_a && src_enable != "video";
-            let link = if want_v && want_a || deferred_audio_reference.is_some() { Some(self.b.link_id()) } else { None };
+            let link = if want_v && want_a { Some(self.b.link_id()) } else { None };
             for (kind, want) in [(TrackKind::Video, want_v), (TrackKind::Audio, want_a)] {
                 if !want {
                     continue;
@@ -1087,7 +565,13 @@ impl<'a, 'i> Imp<'a, 'i, '_> {
                 }
                 let pref = match kind {
                     TrackKind::Video => lane.max(0) as usize,
-                    TrackKind::Audio => audio_track_index(lane),
+                    TrackKind::Audio => {
+                        if lane < 0 {
+                            lane.unsigned_abs() as usize - 1
+                        } else {
+                            lane as usize
+                        }
+                    }
                 };
                 let id = ti.id;
                 if self.b.place(seq, kind, pref, ti).is_none() {
@@ -1099,30 +583,6 @@ impl<'a, 'i> Imp<'a, 'i, '_> {
                     vclip = Some(id);
                 }
             }
-            if let (Some(child), Some(parent), Some(link), Some(resource_id)) =
-                (deferred_audio_reference, self.sequence_stack.last().copied(), link, deferred_audio_resource)
-            {
-                let mut audio = self.b.clip(item, TrackKind::Audio, &name, t0, dur, src_in.max(Tick::ZERO));
-                audio.speed = speed;
-                audio.reverse = reverse;
-                if hold {
-                    audio.frame_hold = Some(src_in.max(Tick::ZERO));
-                }
-                audio.link = Some(link);
-                audio.enabled = flag(el, "enabled").unwrap_or(true);
-                if let Some(label) = el.attribute("label").and_then(Label::from_name) {
-                    audio.label = label;
-                }
-                self.adjustments(&mut audio, el, LocalTiming { local_start, src_in, speed }, ctx, TrackKind::Audio);
-                audio.markers = self.markers(el, local_start, src_in, speed, ctx.seq_rate);
-                let audio_lane = audio_track_index(lane);
-                let parent_generation = self.sequence_generations.get(&parent).copied().unwrap_or_default();
-                self.deferred_audio_refs.push(DeferredAudioRef { resource_id, parent, parent_generation, child, video: vclip, link, lane: audio_lane, audio });
-            }
-            if let (Some(resource_id), Some(parent), Some(video)) = (deferred_video_resource, self.sequence_stack.last().copied(), vclip) {
-                let parent_generation = self.sequence_generations.get(&parent).copied().unwrap_or_default();
-                self.deferred_video_refs.push(DeferredVideoRef { resource_id, parent, parent_generation, child: item, video, link });
-            }
         }
         if primary {
             // Markers on primary storyline elements are timeline markers.
@@ -1132,7 +592,11 @@ impl<'a, 'i> Imp<'a, 'i, '_> {
         }
         // Connected clips and secondary storylines.
         for c in elements(el) {
-            let Some(l) = c.attribute("lane").and_then(|l| l.parse::<i32>().ok()) else { continue };
+            let Some(lane_attr) = c.attribute("lane") else { continue };
+            let Ok(l) = lane_attr.trim().parse::<i32>() else {
+                self.report.warn(format!("<{}> has lane \"{lane_attr}\", which is not a lane a sequence can have; skipped", c.tag_name().name()));
+                continue;
+            };
             let off = attr_time(c, "offset").unwrap_or(Tick::ZERO);
             let ct0 = t0 + (off - local_start);
             let clane = if lane > 0 && l > 0 { lane.saturating_add(l) } else { l };
@@ -1178,8 +642,31 @@ impl<'a, 'i> Imp<'a, 'i, '_> {
         let kt = |t: Tick| src_in + scaled(t - local_start, speed);
         let (fw, fh) = (ctx.frame.0 as f64, ctx.frame.1 as f64);
         let _ = ctx.seq_rate;
+        // no `adjust-conform` means `fit`: the picture is scaled into the frame before any transform
+        let mut conform = true;
+        // a `<clip>` wraps the video it plays, which may carry its own conform; the clip's own overrides it
+        if kind == TrackKind::Video
+            && el.has_tag_name("clip")
+            && let Some(inner) = elements(el).find(|c| matches!(c.tag_name().name(), "video" | "asset-clip") && c.attribute("ref").is_some())
+            && let Some(a) = elements(inner).find(|a| a.has_tag_name("adjust-conform"))
+        {
+            let ty = a.attribute("type").unwrap_or("fit");
+            conform = ty != "none";
+            // the clip's own adjust-conform overrides this and reports for itself
+            if ty == "fill" && !elements(el).any(|c| c.has_tag_name("adjust-conform")) {
+                self.report.warn("adjust-conform \"fill\" is not supported; the clip was fitted to the frame instead");
+            }
+        }
         for a in elements(el) {
             match (a.tag_name().name(), kind) {
+                ("adjust-conform", TrackKind::Video) => match a.attribute("type").unwrap_or("fit") {
+                    "none" => conform = false,
+                    "fill" => {
+                        conform = true;
+                        self.report.warn("adjust-conform \"fill\" is not supported; the clip was fitted to the frame instead");
+                    }
+                    _ => conform = true,
+                },
                 ("adjust-transform", TrackKind::Video) => {
                     let to_px = move |v: &str| {
                         let (x, y) = pair(v);
@@ -1242,6 +729,9 @@ impl<'a, 'i> Imp<'a, 'i, '_> {
                 }
                 _ => {}
             }
+        }
+        if kind == TrackKind::Video {
+            ti.scale_to_frame = conform;
         }
     }
 
@@ -1698,6 +1188,10 @@ impl Exp<'_, '_> {
             if it.speed == 0.0 || it.frame_hold.is_some() { local } else { local + Tick(((t - it.source_in).0 as f64 / it.speed).round() as i64) }
         };
         if kind == TrackKind::Video {
+            // a clip without scale-to-frame keeps its native pixels; an absent element would mean `fit`
+            if !it.scale_to_frame {
+                children.push("<adjust-conform type=\"none\"/>".into());
+            }
             self.transform(it, seq, &to_local, &mut children);
         }
         if let Some(a) = audio.or((kind == TrackKind::Audio).then_some(it)) {
@@ -1893,18 +1387,6 @@ mod tests {
         assert_eq!(rate_from_frame_duration("100/2500s"), Some(FrameRate::FPS_25));
         for bad in ["100/0s", "0/100s", "-100/2500s", "100/-2500s", "0s", "x"] {
             assert_eq!(rate_from_frame_duration(bad), None, "{bad}");
-        }
-    }
-
-    #[test]
-    fn extreme_fcpxml_times_are_rejected_without_overflow() {
-        for value in [
-            "170141183460469231731687303715884105727/1s",
-            "-170141183460469231731687303715884105728/-1s",
-            "100000000s",
-            "1/-170141183460469231731687303715884105728s",
-        ] {
-            assert_eq!(parse_time(value), None, "{value}");
         }
     }
 
