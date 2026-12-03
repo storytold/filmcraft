@@ -234,6 +234,66 @@ fn undoing_a_move_folded_with_a_removal_reports_no_reorder() {
     assert!(reorders(&mut s).is_empty(), "the step changed more than the order, so the move's order says nothing about it");
 }
 
+/// Two identical blurs (`first` before `second`) around a Rounded Crop, the second one selected.
+fn two_blurs() -> (Session, ClipId, usize, usize) {
+    let (mut s, c) = setup(&["gaussian_blur", "rounded_crop", "gaussian_blur"]);
+    let first = index_of(&s, c, "gaussian_blur");
+    let second = first + 2;
+    s.execute("effects.select", json!({"clip":c.0,"effect":second})).unwrap();
+    (s, c, first, second)
+}
+
+fn selected_index(s: &Session, c: ClipId) -> Option<usize> {
+    s.state.selected_effect.as_ref().and_then(|e| e.index(&stack(s, c)))
+}
+
+#[test]
+fn undoing_moves_grouped_into_one_step_takes_the_selection_back() {
+    // two moves in one step, and a move with a parameter edit in one step
+    for with_param in [false, true] {
+        let (mut s, c, first, second) = two_blurs();
+        let before = stack(&s, c);
+        s.edit_group("Rearrange", |s| {
+            if with_param {
+                s.execute("effects.reorder", json!({"clip":c.0,"from":second,"to":first}))?;
+                s.execute("effects.setParam", json!({"clip":c.0,"effect":first,"param":"blurriness","value":12}))
+            } else {
+                s.execute("effects.reorder", json!({"clip":c.0,"from":first + 1,"to":first}))?;
+                s.execute("effects.reorder", json!({"clip":c.0,"from":second,"to":first}))
+            }
+        })
+        .unwrap();
+        assert_eq!(selected_index(&s, c), Some(first), "param edit: {with_param}");
+        s.drain_events();
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(stack(&s, c), before);
+        assert_eq!(selected_index(&s, c), Some(second), "param edit: {with_param}: Undo takes the selection back to the copy that moved");
+        assert_eq!(reorders(&mut s).len(), 1, "param edit: {with_param}: one order for the clip");
+        s.execute("edit.redo", json!({})).unwrap();
+        assert_eq!(selected_index(&s, c), Some(first), "param edit: {with_param}");
+    }
+}
+
+#[test]
+fn a_group_that_fails_leaves_no_move_behind_for_a_later_undo() {
+    // identical blurs next to each other, so the stacks before and after a swap look the same
+    let (mut s, c) = setup(&["rounded_crop", "gaussian_blur", "gaussian_blur"]);
+    let crop = index_of(&s, c, "rounded_crop");
+    let (first, second) = (crop + 1, crop + 2);
+    s.execute("effects.select", json!({"clip":c.0,"effect":second})).unwrap();
+    let failed = s.edit_group("Rearrange", |s| {
+        s.execute("effects.reorder", json!({"clip":c.0,"from":second,"to":first}))?;
+        s.execute("effects.reorder", json!({"clip":c.0,"from":0,"to":99}))
+    });
+    assert!(failed.is_err());
+    assert_eq!(selected_index(&s, c), Some(second), "the group was rolled back");
+    s.execute("effects.setParam", json!({"clip":c.0,"effect":crop,"param":"left","value":5})).unwrap();
+    s.drain_events();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(reorders(&mut s).is_empty(), "undoing the parameter edit is not the rolled-back move");
+    assert_eq!(selected_index(&s, c), Some(second));
+}
+
 #[test]
 fn undoing_an_edit_that_is_not_a_move_reports_no_reorder() {
     let (mut s, c) = setup(&["gaussian_blur", "rounded_crop"]);

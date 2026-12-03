@@ -1093,6 +1093,7 @@ impl Session {
     pub fn edit_group<R>(&mut self, label: &str, f: impl FnOnce(&mut Session) -> Result<R>) -> Result<R> {
         let (project, state, undo, redo, limit) =
             (self.project.clone(), self.state.clone(), self.history.undo.len(), self.history.redo.clone(), self.history.limit);
+        let moves = self.effect_moves.clone();
         // keep every step the group makes, however many, so the first one can be found afterwards
         self.history.limit = usize::MAX;
         // a panic inside the group must not leave the history unlimited: restore, then let it go on
@@ -1105,10 +1106,13 @@ impl Session {
             s.history.merge_key = None;
             s.project = project.clone();
             s.state = state.clone();
+            s.effect_moves = moves.clone();
             s.bump();
         };
         match (r, first) {
             (Ok(Ok(v)), Some((first, origin))) => {
+                let steps: Vec<Arc<Project>> = self.history.undo[undo..].iter().map(|e| e.1.clone()).collect();
+                self.effect_moves.fold(&steps, &first);
                 self.history.undo.truncate(undo);
                 self.history.undo.push((label.to_string(), first, origin));
                 if self.history.undo.len() > limit {
@@ -1145,11 +1149,14 @@ impl Session {
         }
         let mut earliest = None;
         let mut n = 0;
+        let mut taken_back = Vec::new();
         while self.undo_mark() != mark {
             let Some((_, prev, _)) = self.history.undo.pop() else { break };
+            taken_back.push(prev.clone());
             earliest = Some(prev);
             n += 1;
         }
+        self.effect_moves.forget(&taken_back);
         if let Some(prev) = earliest {
             self.project = prev;
             self.history.merge_key = None;

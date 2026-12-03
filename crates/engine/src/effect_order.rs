@@ -89,6 +89,7 @@ fn inverse(order: &[usize]) -> Vec<usize> {
 /// entry holds: the history never changes an entry's snapshot, while the session's own project can
 /// be replaced outside the history (a changed media file read again, copy on write), so the move is
 /// never matched against that. Weak, so a step the history drops doesn't keep its project alive.
+#[derive(Clone)]
 struct Move {
     /// The snapshot of the step's entry: in the undo list while the move is done, in the redo list
     /// once it is undone.
@@ -99,8 +100,10 @@ struct Move {
     order: Vec<usize>,
 }
 
-/// The effect moves Undo and Redo can still reach ([`Session`]'s `effect_moves`).
-#[derive(Default)]
+/// The effect moves Undo and Redo can still reach ([`Session`]'s `effect_moves`), oldest first.
+/// Code that folds undo steps into one ([`Session::edit_group`]) or takes steps back without Undo
+/// ([`Session::revert_to`]) tells it, with [`Moves::fold`] and [`Moves::forget`].
+#[derive(Clone, Default)]
 pub struct Moves(Vec<Move>);
 
 impl Moves {
@@ -111,15 +114,50 @@ impl Moves {
         self.0.push(Move { step: Arc::downgrade(step), undone: false, seq, clip, order });
     }
 
-    /// Undo (or Redo, `undone`) just took the entry whose snapshot is `taken` and put `left` (the
-    /// project it replaced) in the other list: when that entry is a move's, the move goes with it.
-    /// Answers the move's sequence, clip and order in that direction (reversed for Undo).
-    fn take(&mut self, taken: &Arc<Project>, left: &Arc<Project>, undone: bool) -> Option<(ItemId, ClipId, Vec<usize>)> {
-        let m = self.0.iter_mut().rev().find(|m| m.undone != undone && std::ptr::eq(m.step.as_ptr(), Arc::as_ptr(taken)))?;
-        m.step = Arc::downgrade(left);
-        m.undone = undone;
-        Some((m.seq, m.clip, if undone { inverse(&m.order) } else { m.order.clone() }))
+    /// The undo steps whose snapshots are `steps` became one step holding `into`: their moves go
+    /// with it, one per clip, the moves on a clip composed in the order they were made.
+    pub(crate) fn fold(&mut self, steps: &[Arc<Project>], into: &Arc<Project>) {
+        let on_step = |m: &Move| !m.undone && steps.iter().any(|a| std::ptr::eq(m.step.as_ptr(), Arc::as_ptr(a)));
+        let (folded, mut kept): (Vec<Move>, Vec<Move>) = std::mem::take(&mut self.0).into_iter().partition(on_step);
+        let mut per_clip: Vec<Move> = Vec::new();
+        for m in folded {
+            match per_clip.iter_mut().find(|c| (c.seq, c.clip) == (m.seq, m.clip)) {
+                Some(c) => c.order = compose(&c.order, &m.order),
+                None => per_clip.push(Move { step: Arc::downgrade(into), ..m }),
+            }
+        }
+        kept.extend(per_clip);
+        self.0 = kept;
     }
+
+    /// The undo steps whose snapshots are `steps` were taken back without Undo and won't return.
+    pub(crate) fn forget(&mut self, steps: &[Arc<Project>]) {
+        self.0.retain(|m| m.undone || !steps.iter().any(|a| std::ptr::eq(m.step.as_ptr(), Arc::as_ptr(a))));
+    }
+
+    /// Undo (or Redo, `undone`) just took the entry whose snapshot is `taken` and put `left` (the
+    /// project it replaced) in the other list: the moves of that entry go with it. Answers each
+    /// move's sequence, clip and order in that direction (reversed for Undo).
+    fn take(&mut self, taken: &Arc<Project>, left: &Arc<Project>, undone: bool) -> Vec<(ItemId, ClipId, Vec<usize>)> {
+        let of_entry = |m: &&mut Move| m.undone != undone && std::ptr::eq(m.step.as_ptr(), Arc::as_ptr(taken));
+        let mut out = Vec::new();
+        for m in self.0.iter_mut().filter(|m| of_entry(m)) {
+            m.step = Arc::downgrade(left);
+            m.undone = undone;
+            out.push((m.seq, m.clip, if undone { inverse(&m.order) } else { m.order.clone() }));
+        }
+        out
+    }
+}
+
+/// `first`, then `then`: entry `i` is where the effect at `i` ends up after both. Empty when they
+/// aren't orders of the same stack (an effect was added or removed between the moves), which no
+/// stack accepts.
+fn compose(first: &[usize], then: &[usize]) -> Vec<usize> {
+    if first.len() != then.len() {
+        return Vec::new();
+    }
+    first.iter().map(|i| then.get(*i).copied().unwrap_or(*i)).collect()
 }
 
 /// Points the engine's state that names one of `clip`'s effects by index (the selected effect and
@@ -235,15 +273,18 @@ fn move_effect(s: &mut Session, cmd: &str, clip: ClipId, from: usize, to: usize)
 /// forward again).
 pub(crate) fn follow_history(s: &mut Session, from: &Arc<Project>, undone: bool) {
     let to = s.project.clone();
-    let Some((seq, clip, order)) = s.effect_moves.take(&to, from, undone) else { return };
-    let stack = |p: &Project| p.sequence(seq).and_then(|q| q.find_item(clip)).map(|(_, it)| it.effects.clone());
-    let (Some(before), Some(after)) = (stack(from), stack(&to)) else { return };
-    // a step that did more than the move (folded into a group with other edits) may have changed
-    // the stack too: then the order no longer says where each effect went
-    let mut moved = before.clone();
-    apply_order(&mut moved, &order);
-    if is_permutation(&order, before.len()) && moved == after {
-        follow_move(s, clip, &before, &after, order);
+    for (seq, clip, order) in s.effect_moves.take(&to, from, undone) {
+        let stack = |p: &Project| p.sequence(seq).and_then(|q| q.find_item(clip)).map(|(_, it)| it.effects.clone());
+        let (Some(before), Some(after)) = (stack(from), stack(&to)) else { continue };
+        // a step that did more than the moves (folded into a group with other edits) may have
+        // added or removed effects too: then the order no longer says where each effect went.
+        // Parameter edits in the same step don't matter, only which effect is where.
+        let ids = |v: &[EffectInstance]| v.iter().map(|e| e.effect.clone()).collect::<Vec<_>>();
+        let mut moved = before.clone();
+        apply_order(&mut moved, &order);
+        if is_permutation(&order, before.len()) && ids(&moved) == ids(&after) {
+            follow_move(s, clip, &before, &after, order);
+        }
     }
 }
 
