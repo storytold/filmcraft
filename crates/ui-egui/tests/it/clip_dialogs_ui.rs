@@ -217,6 +217,22 @@ fn close_project_prompt_and_nested_menus() {
 }
 
 #[test]
+fn close_project_prompt_remains_above_the_timeline_settings_menu() {
+    let mut d = Driver::new();
+    d.edit();
+    d.app().tl.track_slider_settings_pos = Some(egui::pos2(670.0, 280.0));
+    d.frames(3);
+    assert!(d.has("timeline.trackSlider.settings.controls"));
+
+    assert_eq!(d.menu("file.closeProject")["dialog"], "closeProject");
+    d.frames(2);
+    assert!(d.has("closeProject.cancel"));
+    d.click("closeProject.cancel");
+    assert!(d.app().ui.clip_dialog.is_none(), "the dialog above the settings menu receives the click");
+    assert!(!d.app().session.project.items.is_empty(), "the project remains open after cancel");
+}
+
+#[test]
 fn subclip_in_the_source_monitor_and_project_menu() {
     let mut d = Driver::demo();
     let r24 = filmcraft_time::FrameRate::FPS_23_976;
@@ -642,7 +658,7 @@ fn close_all_projects_asks_to_save() {
     // nothing unsaved: no question
     d.exec("file.openDemoProject", json!({}));
     let path = std::env::temp_dir().join(format!("fc-close-all-{}.fcproj", std::process::id()));
-    d.exec("file.saveAs", json!({"path": path.to_string_lossy()}));
+    d.ok("ui.menu.invoke", json!({"id": "file.saveAs", "params": {"path": path.to_string_lossy()}}));
     assert!(!d.app().session.is_dirty());
     d.menu("file.closeAllProjects");
     let _ = std::fs::remove_file(&path);

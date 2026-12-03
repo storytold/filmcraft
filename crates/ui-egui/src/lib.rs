@@ -209,6 +209,13 @@ struct NativeTimelineDrop {
     viewport: egui::ViewportId,
 }
 
+/// A file drop claimed by a native Timeline viewport, ready for the next root input pass.
+struct NativeTimelineDrop {
+    paths: Vec<String>,
+    point: egui::Pos2,
+    viewport: egui::ViewportId,
+}
+
 pub struct FilmcraftApp {
     pub session: Session,
     pub(crate) script_practice: Option<panels::script::Practice>,
@@ -375,6 +382,7 @@ pub struct FilmcraftApp {
     fonts_ready: bool,
     pub integrated_titlebar: bool,
     pub last_timeline_width: f32,
+    pub last_timeline_center_x: f32,
     /// The sequence whose view `ui.timeline` holds, and that view as it was last exchanged with
     /// `session.state.timeline_views` (see `sync_timeline_view`).
     timeline_view_of: Option<filmcraft_engine::project::ItemId>,
