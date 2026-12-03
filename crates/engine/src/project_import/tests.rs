@@ -259,7 +259,12 @@ fn importing_a_project_remaps_the_editable_relationships_between_sequences_and_a
 fn a_missing_clip_source_never_binds_to_an_unrelated_destination_item() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("deleted-source.fcproj");
+    let mut target = Session::default();
+    let unrelated = target.execute("file.newSequence", json!({"name":"Unrelated edit"})).unwrap()["sequence"].as_u64().unwrap();
     let mut source = Project::new("Source");
+    while source.next_id < unrelated {
+        source.add_bin("Earlier bin", None);
+    }
     let rate = FrameRate::FPS_24;
     let span = TimeRange::new(Tick::ZERO, rate.tick_of(24));
     let graphic = source.add_item("Old source", Label::Iris, ItemKind::Graphic { width: 1920, height: 1080, rate }, None);
@@ -270,9 +275,7 @@ fn a_missing_clip_source_never_binds_to_an_unrelated_destination_item() {
     source.root.remove_item(graphic);
     std::fs::write(&path, filmcraft_format::encode(&source, false)).unwrap();
 
-    let mut target = Session::default();
-    target.execute("file.newSequence", json!({"name":"Unrelated edit"})).unwrap();
-    assert!(target.project.sequence(graphic).is_some());
+    assert_eq!(graphic, ItemId(unrelated));
     let result = target.execute("file.import", json!({"paths":[path]})).unwrap();
     let seq = result_ids(&result["sequences"])[0];
     let dangling = target.project.sequence(seq).unwrap().video_tracks[0].items[0].item;
