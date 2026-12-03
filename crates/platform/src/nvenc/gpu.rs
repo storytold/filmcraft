@@ -95,10 +95,14 @@ impl Allocation {
             let physical = hal.raw_physical_device();
             if raw.handle() != queue.raw_device().handle()
                 || EXTENSIONS.iter().any(|extension| !hal.enabled_device_extensions().contains(extension))
-                || !hal.enabled_device_extensions().contains(&khr::timeline_semaphore::NAME)
                 || physical_uuid(instance, physical) != cuda_uuid
             {
                 return Err("Vulkan and NVENC do not share a compatible NVIDIA device".into());
+            }
+            // wgpu enables timeline semaphores as a core feature on Vulkan 1.2
+            // and later. This bridge calls the core signal entry point.
+            if hal.shared_instance().instance_api_version().min(instance.get_physical_device_properties(physical).api_version) < vk::API_VERSION_1_2 {
+                return Err("NVENC GPU input requires core Vulkan timeline semaphores".into());
             }
             let mut timeline_feature = vk::PhysicalDeviceTimelineSemaphoreFeatures::default();
             instance.get_physical_device_features2(physical, &mut vk::PhysicalDeviceFeatures2::default().push_next(&mut timeline_feature));
