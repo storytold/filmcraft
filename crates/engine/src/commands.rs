@@ -1848,16 +1848,7 @@ fn build() -> Vec<CommandSpec> {
             let as_sequence = p.get("imageSequence").and_then(Value::as_bool).unwrap_or(false);
             let detect = !as_sequence && s.prefs.media.import_image_sequences && paths.len() == 1;
             for path in paths {
-                if as_sequence || (detect && detect_image_sequence(s, &path)) {
-                    match import_image_sequence(s, &path, bin) {
-                        Ok((id, frames, missing)) => {
-                            ids.push(id.0);
-                            image_sequences.push(json!({"item": id.0, "frames": frames, "missing": missing}));
-                        }
-                        Err(e) => errors.push(format!("{path}: {e}")),
-                    }
-                    continue;
-                }
+                // A project file merges natively, even when the Media Browser asks for image sequences.
                 if crate::project_import::is_project_file(&path) {
                     match crate::project_import::import(s, &path, bin) {
                         Ok(r) => {
@@ -1865,6 +1856,16 @@ fn build() -> Vec<CommandSpec> {
                             reports.push(r);
                         }
                         Err(e) => errors.push(e.to_string()),
+                    }
+                    continue;
+                }
+                if as_sequence || (detect && detect_image_sequence(s, &path)) {
+                    match import_image_sequence(s, &path, bin) {
+                        Ok((id, frames, missing)) => {
+                            ids.push(id.0);
+                            image_sequences.push(json!({"item": id.0, "frames": frames, "missing": missing}));
+                        }
+                        Err(e) => errors.push(format!("{path}: {e}")),
                     }
                     continue;
                 }

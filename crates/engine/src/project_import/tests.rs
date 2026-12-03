@@ -285,6 +285,21 @@ fn a_missing_clip_source_never_binds_to_an_unrelated_destination_item() {
 }
 
 #[test]
+fn a_project_file_imports_as_a_project_when_image_sequence_import_is_requested() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("Cut.fcproj");
+    let mut source = Project::new("Source");
+    source.new_sequence("Imported cut", Default::default(), 1, 0, None);
+    std::fs::write(&path, filmcraft_format::encode(&source, false)).unwrap();
+    let mut target = Session::default();
+    let result = target.execute("file.import", json!({"paths":[path], "imageSequence":true})).unwrap();
+    assert_eq!(result["errors"], json!([]));
+    assert!(result.get("imageSequences").is_none());
+    let seq = result_ids(&result["sequences"])[0];
+    assert_eq!(target.project.item(seq).unwrap().name, "Imported cut");
+}
+
+#[test]
 fn an_invalid_native_project_reports_the_file_and_leaves_the_current_project_alone() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("invalid.fcproj");
