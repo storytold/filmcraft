@@ -549,6 +549,10 @@ pub struct Session {
     /// User preferences (`prefs.*` commands) and where they persist (None = not persisted).
     pub prefs: autosave::Preferences,
     pub prefs_path: Option<std::path::PathBuf>,
+    /// Caption track appearance copied for the next paste-style action.
+    pub caption_style_clipboard: Option<filmcraft_project::CaptionStyle>,
+    /// User-saved caption track appearance presets.
+    pub caption_style_presets: captions::CaptionStyleLibrary,
     /// Auto-save ring + crash-recovery journal (native frontends start it; None = off).
     pub persistence: Option<autosave::Persistence>,
     /// Schema version of the file at `path` as found on disk (older = upgraded on load; the first
@@ -677,6 +681,8 @@ impl Session {
             export_offline: Default::default(),
             prefs: Default::default(),
             prefs_path: None,
+            caption_style_clipboard: None,
+            caption_style_presets: Default::default(),
             persistence: None,
             loaded_schema: filmcraft_format::SCHEMA_VERSION,
             previews: Arc::new(previews::PreviewStore::temp()),
@@ -746,6 +752,7 @@ impl Session {
         self.prefs.apply_hardware_decoding();
         self.media.set_use_proxies(self.prefs.media.enable_proxies);
         self.shortcuts.set_dir(&cfg.data_dir);
+        self.caption_style_presets.set_dir(&cfg.data_dir);
         self.presets.set_dir(&cfg.data_dir);
         self.caption_style_presets.set_dir(&cfg.data_dir);
         self.export_presets.set_dir(&cfg.data_dir);
