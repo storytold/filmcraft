@@ -89,24 +89,46 @@ impl Warm {
     }
 }
 
-/// The sources the clips overlapping `[from, to)` on `seq`'s enabled video tracks read: the
-/// exclusion for the warms a step plans. A warm for one of these sources would move the decoder
-/// off the current batch and make the foreground wait and seek back.
+/// What the clips overlapping `[from, to)` on `seq`'s enabled video tracks read: the exclusion for
+/// the warms a step plans. A warm for one of these would move a decoder off the current batch and
+/// make the foreground wait and seek back.
+#[derive(Default)]
+pub(crate) struct BatchReads {
+    /// The sources of the direct clips in the batch (the renderers read them for this batch, so
+    /// asking the provider for them opens nothing the export would not open anyway).
+    pub sources: Vec<SharedSource>,
+    /// The media items read through nested sequences and multi-camera clips in the batch, found
+    /// from the project alone: the provider is never asked for them, so no file is opened and no
+    /// lookup is recorded (an export's offline report lists only media the render read).
+    pub media: Vec<ItemId>,
+}
+
+impl BatchReads {
+    fn add_media(&mut self, id: ItemId) {
+        if !self.media.contains(&id) {
+            self.media.push(id);
+        }
+    }
+}
+
+/// The exclusion for the warms a step plans (see [`BatchReads`]).
 ///
 /// A direct clip contributes its own source. A nested clip — a nested sequence or a multi-camera
-/// clip — resolves no source of its own (`sources.source` says so), so its decoders are on the
-/// media its own tracks read: every enabled clip in the nested sequence's tracks contributes its
-/// source, followed recursively through nested sequences to [`MAX_NEST_DEPTH`] (the depth the
-/// renderer itself draws at). A nested clip overlapping the batch is taken to read
-/// everything its tracks read: exact overlap through the clip's time mapping would be more
-/// precise, but it is not worth the complexity for a conservative bound — a warm that is skipped
-/// costs nothing, a warm that moves a decoder under the foreground does. Graphics, adjustment
-/// layers and scripts read no media and contribute nothing (a colour matte is a media clip and
-/// resolves like one); a nested clip that the host resolves for its own item (a test source map,
-/// say) contributes that source too.
-pub(crate) fn current_batch_sources(project: &Project, seq_id: ItemId, from: Tick, to: Tick, sources: &dyn SourceProvider) -> Vec<SharedSource> {
-    let mut rendered: Vec<SharedSource> = Vec::new();
-    let Some(seq) = project.sequence(seq_id) else { return rendered };
+/// clip — resolves no source of its own, so its decoders are on the media its own tracks read:
+/// every enabled clip in the nested sequence's tracks contributes its media item (through
+/// [`Project::resolve_media`], so a subclip counts as its media), followed recursively through
+/// nested sequences to [`MAX_NEST_DEPTH`] (the depth the renderer itself draws at). The walk never
+/// asks the provider for a nested clip's media: an unused multi-camera angle would otherwise be
+/// opened on the export thread, and a missing one would be reported offline although the render
+/// never reads it. A nested clip overlapping the batch is taken to read everything its tracks
+/// read, every angle of a multi-camera clip included: exact overlap through the clip's time
+/// mapping would be more precise, but it is not worth the complexity for a conservative bound —
+/// a warm that is skipped costs nothing, a warm that moves a decoder under the foreground does.
+/// Graphics, adjustment layers and scripts read no media and contribute nothing (a colour matte
+/// is a media clip and resolves like one).
+pub(crate) fn current_batch_reads(project: &Project, seq_id: ItemId, from: Tick, to: Tick, sources: &dyn SourceProvider) -> BatchReads {
+    let mut reads = BatchReads::default();
+    let Some(seq) = project.sequence(seq_id) else { return reads };
     for track in &seq.video_tracks {
         if !track.enabled {
             continue;
@@ -115,32 +137,28 @@ pub(crate) fn current_batch_sources(project: &Project, seq_id: ItemId, from: Tic
             if !item.enabled || item.end() <= from || item.start >= to {
                 continue;
             }
-            if let Some(src) = sources.source(item.item)
-                && !rendered.iter().any(|s| Arc::ptr_eq(s, &src))
-            {
-                rendered.push(src);
-            }
             if matches!(project.item(item.item).map(|p| &p.kind), Some(ItemKind::Sequence(_))) {
-                collect_nested_sources(project, item, 1, sources, &mut rendered);
+                collect_nested_media(project, item, 1, &mut reads);
+                continue;
+            }
+            if let Some(src) = sources.source(item.item)
+                && !reads.sources.iter().any(|s| Arc::ptr_eq(s, &src))
+            {
+                reads.sources.push(src);
             }
         }
     }
-    rendered
+    reads
 }
 
-/// The sources the clips in `seq_item`'s own tracks read, appended to `rendered` (deduped).
-/// `depth` is the nesting depth of `seq_item` below the outer sequence (1 = the outer sequence's
-/// own nest); a nest at or past [`MAX_NEST_DEPTH`] reads nothing (the renderer draws nothing
-/// either), so it contributes nothing. Disabled tracks and clips are skipped, and a multi-camera
-/// clip's angles are not separated: the whole sequence's tracks are walked, which is
-/// conservative — a warm skipped because of an angle the clip does not show is harmless.
-fn collect_nested_sources(
-    project: &Project,
-    seq_item: &filmcraft_project::TrackItem,
-    depth: u32,
-    sources: &dyn SourceProvider,
-    rendered: &mut Vec<SharedSource>,
-) {
+/// The media items the clips in `seq_item`'s own tracks read, added to `reads.media` (deduped),
+/// without asking any provider. `depth` is the nesting depth of `seq_item` below the outer
+/// sequence (1 = the outer sequence's own nest); a nest past [`MAX_NEST_DEPTH`] reads nothing
+/// (the renderer draws nothing either), so it contributes nothing. Disabled tracks and clips are
+/// skipped, and a multi-camera clip's angles are not separated: the whole sequence's tracks are
+/// walked, which is conservative — a warm skipped because of an angle the clip does not show is
+/// harmless, and nothing is opened for it.
+fn collect_nested_media(project: &Project, seq_item: &filmcraft_project::TrackItem, depth: u32, reads: &mut BatchReads) {
     if depth > MAX_NEST_DEPTH {
         return;
     }
@@ -154,13 +172,9 @@ fn collect_nested_sources(
                 continue;
             }
             if matches!(project.item(item.item).map(|p| &p.kind), Some(ItemKind::Sequence(_))) {
-                collect_nested_sources(project, item, depth + 1, sources, rendered);
-                continue;
-            }
-            if let Some(src) = sources.source(item.item)
-                && !rendered.iter().any(|s| Arc::ptr_eq(s, &src))
-            {
-                rendered.push(src);
+                collect_nested_media(project, item, depth + 1, reads);
+            } else if let Some((media, _, _)) = project.resolve_media(item.item) {
+                reads.add_media(media);
             }
         }
     }
@@ -170,8 +184,8 @@ fn collect_nested_sources(
 /// one warm per clip. A clip is skipped when it is disabled, on a disabled track, empty, its source
 /// does not resolve (graphics, nested sequences — a nested clip is skipped because each warm
 /// requests the clip's own source, which a nested clip does not have; its inner clips are excluded
-/// from the warms through the caller's `rendered_sources`, see [`current_batch_sources`]), or its
-/// source is shared with a clip being rendered right now — a lookahead seek would move that
+/// from the warms through the caller's `rendered`, see [`current_batch_reads`]), or its
+/// source (or, for media read through a nested clip, its media item) is shared with a clip being rendered right now — a lookahead seek would move that
 /// decoder off the current clip and the renderers would re-seek to it. Only the earliest cut of each source is warmed: a warm of a
 /// later cut would seek that decoder past the earlier one, which the next batch renders first, so
 /// the renderer would wait on a speculative decode and seek back (the later cut is warmed by a
@@ -184,7 +198,7 @@ pub(crate) fn planned_warms(
     window_start: Tick,
     window_end: Tick,
     render_scale: f32,
-    rendered_sources: &[SharedSource],
+    rendered: &BatchReads,
     sources: &dyn SourceProvider,
 ) -> Vec<Warm> {
     if window_end <= window_start {
@@ -203,8 +217,12 @@ pub(crate) fn planned_warms(
             if item.start < window_start || item.start >= window_end {
                 continue;
             }
+            // media a nested clip in the batch reads: skipped before the provider is asked
+            if project.resolve_media(item.item).is_some_and(|(media, _, _)| rendered.media.contains(&media)) {
+                continue;
+            }
             let Some(src) = sources.source(item.item) else { continue };
-            if rendered_sources.iter().any(|s| Arc::ptr_eq(s, &src)) {
+            if rendered.sources.iter().any(|s| Arc::ptr_eq(s, &src)) {
                 continue;
             }
             let Some(size) = source_size(project, item.item) else { continue };
@@ -463,8 +481,8 @@ mod tests {
         let mut p = Project::new("nested");
         let (m_id, g_m) = media_item(&mut p, [1.0, 0.0, 0.0, 1.0]);
         let (u_id, g_u) = media_item(&mut p, [0.0, 0.0, 1.0, 1.0]);
-        // the nested sequence: one track, one clip of M
-        let inner = p.new_sequence("inner", SequenceSettings { width: 320, height: 180, frame_rate: r, ..Default::default() }, 1, 1, None);
+        // the nested sequence: two video tracks (the second empty, a camera slot for a test)
+        let inner = p.new_sequence("inner", SequenceSettings { width: 320, height: 180, frame_rate: r, ..Default::default() }, 2, 1, None);
         let inner_clip = p.make_track_item(m_id, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, r.tick_of(24)), r).unwrap();
         let q = p.sequence_mut(inner).unwrap();
         q.video_tracks[0].items.push(inner_clip);
@@ -504,9 +522,9 @@ mod tests {
         let r = FrameRate::FPS_24;
         let (p, outer, cut_m, cut_u, m_id, _u_id, map) = nested_batch_project(false);
         // the current batch is the nested clip ([0, 24)): the only overlapping clip
-        let rendered = current_batch_sources(&p, outer, Tick::ZERO, r.tick_of(24), &map);
-        let m_src = map.0.get(&m_id).unwrap().clone();
-        assert!(rendered.iter().any(|s| Arc::ptr_eq(s, &m_src)), "the nested clip's media is in the exclusion");
+        let rendered = current_batch_reads(&p, outer, Tick::ZERO, r.tick_of(24), &map);
+        assert_eq!(rendered.media, vec![m_id], "the nested clip's media is in the exclusion");
+        assert!(rendered.sources.is_empty(), "nothing was opened for the nested clip");
         // a window starting after the batch covers both outer cuts
         let warms = planned_warms(&p, outer, r.tick_of(24), r.tick_of(96), 1.0, &rendered, &map);
         let ids: Vec<ClipId> = warms.iter().map(|w| w.clip).collect();
@@ -520,13 +538,59 @@ mod tests {
     fn a_multi_camera_clip_in_the_batch_excludes_the_sources_it_reads() {
         let r = FrameRate::FPS_24;
         let (p, outer, cut_m, cut_u, m_id, _u_id, map) = nested_batch_project(true);
-        let rendered = current_batch_sources(&p, outer, Tick::ZERO, r.tick_of(24), &map);
-        let m_src = map.0.get(&m_id).unwrap().clone();
-        assert!(rendered.iter().any(|s| Arc::ptr_eq(s, &m_src)), "the multi-camera clip's media is in the exclusion");
+        let rendered = current_batch_reads(&p, outer, Tick::ZERO, r.tick_of(24), &map);
+        assert_eq!(rendered.media, vec![m_id], "the multi-camera clip's media is in the exclusion");
+        assert!(rendered.sources.is_empty(), "nothing was opened for the multi-camera clip");
         let warms = planned_warms(&p, outer, r.tick_of(24), r.tick_of(96), 1.0, &rendered, &map);
         let ids: Vec<ClipId> = warms.iter().map(|w| w.clip).collect();
         assert!(!ids.contains(&cut_m), "an outer cut on the media the multi-camera clip reads must not be warmed: {ids:?}");
         assert!(ids.contains(&cut_u), "an outer cut on unrelated media is still warmed: {ids:?}");
+    }
+
+    /// A provider that records every item it is asked for (as the export's recording provider
+    /// does for its offline report) and answers from `map`.
+    struct Asked<'a> {
+        map: &'a SourceMap,
+        asked: Mutex<Vec<ItemId>>,
+    }
+
+    impl SourceProvider for Asked<'_> {
+        fn source(&self, item: ItemId) -> Option<SharedSource> {
+            lock(&self.asked).push(item);
+            self.map.source(item)
+        }
+    }
+
+    /// A multi-camera clip in the batch whose second camera is missing (not in the map, as an
+    /// offline file) and not the angle the clip shows: building the exclusion never asks the
+    /// provider for either camera's media, so the missing angle is neither opened nor recorded,
+    /// and planning the warms asks only for the outer cuts starting in the window.
+    #[test]
+    fn the_exclusion_never_asks_for_the_media_of_a_multi_camera_clip() {
+        let r = FrameRate::FPS_24;
+        let (p, outer, cut_m, cut_u, m_id, u_id, map) = nested_batch_project(true);
+        let mut p = Arc::unwrap_or_clone(p);
+        // camera 2: a second track in the multi-camera source, on media that is offline
+        let (cam2_id, _) = media_item(&mut p, [0.0, 1.0, 0.0, 1.0]);
+        let inner = p.sequence(outer).unwrap().video_tracks[0].items[0].item;
+        let cam2_clip = p.make_track_item(cam2_id, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, r.tick_of(24)), r).unwrap();
+        let q = p.sequence_mut(inner).unwrap();
+        let vtrack = q.video_tracks[1].id;
+        q.video_tracks[1].items.push(cam2_clip);
+        q.multicam.as_mut().unwrap().cameras.push(Camera {
+            name: "Cam 2".into(),
+            video_track: Some(vtrack),
+            audio_tracks: vec![],
+            enabled: true,
+            source: None,
+        });
+        let asked = Asked { map: &map, asked: Mutex::new(Vec::new()) };
+        let rendered = current_batch_reads(&p, outer, Tick::ZERO, r.tick_of(24), &asked);
+        assert!(lock(&asked.asked).is_empty(), "the exclusion asked the provider for {:?}", lock(&asked.asked));
+        assert_eq!(rendered.media, vec![m_id, cam2_id], "both angles count, unopened");
+        let warms = planned_warms(&p, outer, r.tick_of(24), r.tick_of(96), 1.0, &rendered, &asked);
+        assert_eq!(warms.iter().map(|w| w.clip).collect::<Vec<_>>(), vec![cut_u], "the cut on M is excluded: {cut_m:?}");
+        assert_eq!(*lock(&asked.asked), vec![u_id], "only the warmed cut's media was asked for");
     }
 
     #[test]
@@ -534,7 +598,7 @@ mod tests {
         let (p, seq, m) = reel_project();
         let r = FrameRate::FPS_24;
         // a 2 s window starting after the first clip: it covers clips 2 and 3
-        let warms = planned_warms(&p, seq, r.tick_of(24), r.tick_of(72), 1.0, &[], &m);
+        let warms = planned_warms(&p, seq, r.tick_of(24), r.tick_of(72), 1.0, &BatchReads::default(), &m);
         let ids: Vec<ClipId> = warms.iter().map(|w| w.clip).collect();
         let clips = reel_clips(&p, seq);
         assert_eq!(ids, vec![clips[1], clips[2]], "clips 2 and 3 start in the window");
@@ -544,9 +608,9 @@ mod tests {
     fn an_empty_window_warms_nothing() {
         let (p, seq, m) = reel_project();
         let r = FrameRate::FPS_24;
-        let warms = planned_warms(&p, seq, r.tick_of(24), r.tick_of(24), 1.0, &[], &m);
+        let warms = planned_warms(&p, seq, r.tick_of(24), r.tick_of(24), 1.0, &BatchReads::default(), &m);
         assert!(warms.is_empty());
-        let warms = planned_warms(&p, seq, r.tick_of(96), r.tick_of(96), 1.0, &[], &m);
+        let warms = planned_warms(&p, seq, r.tick_of(96), r.tick_of(96), 1.0, &BatchReads::default(), &m);
         assert!(warms.is_empty());
     }
 
@@ -560,7 +624,7 @@ mod tests {
         // clip 2 shares clip 1's source (a cut inside one file): the same source must not be warmed
         let mut shared = m.clone();
         shared.0.insert(items[1], Arc::clone(&running));
-        let warms = planned_warms(&p, seq, r.tick_of(24), r.tick_of(96), 1.0, &[running], &shared);
+        let warms = planned_warms(&p, seq, r.tick_of(24), r.tick_of(96), 1.0, &BatchReads { sources: vec![running], media: vec![] }, &shared);
         assert!(warms.iter().all(|w| w.clip != clips[1]), "clip 2 shares the running source, so it is skipped");
         assert!(warms.iter().any(|w| w.clip == clips[2]), "clips on other sources are warmed");
     }
@@ -576,11 +640,11 @@ mod tests {
         let mut shared = m.clone();
         let src = m.0.get(&items[1]).cloned().expect("clip 2 has a source");
         shared.0.insert(items[3], src);
-        let warms = planned_warms(&p, seq, r.tick_of(24), r.tick_of(96), 1.0, &[], &shared);
+        let warms = planned_warms(&p, seq, r.tick_of(24), r.tick_of(96), 1.0, &BatchReads::default(), &shared);
         let ids: Vec<ClipId> = warms.iter().map(|w| w.clip).collect();
         assert_eq!(ids, vec![clips[1], clips[2]], "clip 4 shares clip 2's source and starts later");
         // once clip 2 is being rendered, the window has moved on and clip 4 is no longer blocked by it
-        let warms = planned_warms(&p, seq, r.tick_of(72), r.tick_of(96), 1.0, &[], &shared);
+        let warms = planned_warms(&p, seq, r.tick_of(72), r.tick_of(96), 1.0, &BatchReads::default(), &shared);
         assert_eq!(warms.iter().map(|w| w.clip).collect::<Vec<_>>(), vec![clips[3]]);
     }
 
@@ -591,12 +655,12 @@ mod tests {
         // a disabled track warms nothing
         let mut q = Arc::unwrap_or_clone(Arc::clone(&p));
         q.sequence_mut(seq).unwrap().video_tracks[0].enabled = false;
-        assert!(planned_warms(&q, seq, r.tick_of(24), r.tick_of(96), 1.0, &[], &m).is_empty());
+        assert!(planned_warms(&q, seq, r.tick_of(24), r.tick_of(96), 1.0, &BatchReads::default(), &m).is_empty());
         // a disabled clip is skipped, the others are warmed
         let mut p2 = Arc::unwrap_or_clone(Arc::clone(&p));
         let target = reel_clips(&p2, seq)[1];
         p2.sequence_mut(seq).unwrap().video_tracks[0].items.iter_mut().find(|i| i.id == target).unwrap().enabled = false;
-        let warms = planned_warms(&p2, seq, r.tick_of(24), r.tick_of(96), 1.0, &[], &m);
+        let warms = planned_warms(&p2, seq, r.tick_of(24), r.tick_of(96), 1.0, &BatchReads::default(), &m);
         assert!(warms.iter().all(|w| w.clip != target));
         assert_eq!(warms.len(), 2, "clips 3 and 4 are warmed");
     }
@@ -635,14 +699,14 @@ mod tests {
         let (start, end) = window_for(r.tick_of(60), last);
         assert!(end <= r.tick_of(96), "the window never runs past the end of the export");
         assert!(end > start, "the window is not empty in the middle of the export");
-        let warms = planned_warms(&p5, seq, start, end, 1.0, &[], &m5);
+        let warms = planned_warms(&p5, seq, start, end, 1.0, &BatchReads::default(), &m5);
         let clips = reel_clips(&p5, seq);
         assert!(warms.iter().all(|w| w.clip != clips[4]), "the clip past the end is never warmed");
         assert!(warms.iter().any(|w| w.clip == clips[3]), "the clip in the window is warmed");
         // a window starting at the end covers nothing
         let (start, end) = window_for(r.tick_of(96), last);
         assert!(end <= start, "the window is empty at the end of the export");
-        assert!(planned_warms(&p5, seq, start, end, 1.0, &[], &m5).is_empty());
+        assert!(planned_warms(&p5, seq, start, end, 1.0, &BatchReads::default(), &m5).is_empty());
     }
 
     #[test]
@@ -718,7 +782,7 @@ mod tests {
         let (p, seq, m) = reel_project();
         let r = FrameRate::FPS_24;
         let start = r.tick_of(48);
-        let warms = planned_warms(&p, seq, start, r.tick_of(96), 1.0, &[], &m);
+        let warms = planned_warms(&p, seq, start, r.tick_of(96), 1.0, &BatchReads::default(), &m);
         assert!(!warms.is_empty());
         let seq_ref = p.sequence(seq).unwrap();
         let clip = seq_ref.video_tracks[0].items.iter().find(|i| i.id == warms[0].clip).unwrap();

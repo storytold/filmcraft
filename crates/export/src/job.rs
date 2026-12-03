@@ -693,12 +693,14 @@ impl Exporter {
     ///
     /// The exclusion of a warm that would move a decoder off the current batch covers every
     /// enabled clip overlapping `[from, to)` on an enabled track: the clip's own source, and the
-    /// sources of the clips in a nested sequence or multi-camera clip's own tracks — such a clip
-    /// resolves no source of its own, but its decoders are on the media its inner clips read, and
-    /// a warm for one of those media at a later position would move that decoder off the batch
-    /// the foreground is rendering. The walk is bounded by [`filmcraft_render::MAX_NEST_DEPTH`]
-    /// and is deliberately all-or-nothing per clip: a graphic, an adjustment layer or a script
-    /// reads no media and contributes nothing.
+    /// media items of the clips in a nested sequence or multi-camera clip's own tracks — such a
+    /// clip resolves no source of its own, but its decoders are on the media its inner clips read,
+    /// and a warm for one of those media at a later position would move that decoder off the
+    /// batch the foreground is rendering. The nested media are found from the project alone, never
+    /// through `sources`, so an angle the clip does not show is neither opened nor reported offline.
+    /// The walk is bounded by [`filmcraft_render::MAX_NEST_DEPTH`] and is deliberately
+    /// all-or-nothing per clip: a graphic, an adjustment layer or a script reads no media and
+    /// contributes nothing.
     fn plan_lookahead(&mut self, f: i64, end: i64, sources: &dyn SourceProvider, progress: &Progress) {
         let Some(la) = self.lookahead.as_ref() else { return };
         if progress.cancel.load(Ordering::Relaxed) {
@@ -716,7 +718,7 @@ impl Exporter {
         let to = rate.tick_of(end);
         // the clips whose frames are being rendered right now: a lookahead seek to one of their
         // sources would move the decoder off the current clip
-        let rendered = lookahead::current_batch_sources(&self.project, self.seq, from, to, sources);
+        let rendered = lookahead::current_batch_reads(&self.project, self.seq, from, to, sources);
         // nothing is requested past the end: clips starting at or after the last rendered frame
         // are never warmed (window_end is exclusive).
         let last = rate.tick_of(self.f1.saturating_sub(1));
