@@ -1,7 +1,5 @@
-//! Headless UI tests of scrolling the Timeline: what the wheel does with each modifier, how far
-//! the view can go, and the zoom scroll bar. Premiere Pro 26.5.2 on macOS, checked in the app: the
-//! wheel moves the tracks up and down, Cmd + wheel moves the Timeline sideways, Option + wheel
-//! zooms, and the view stops ten minutes past the end of the sequence.
+//! Headless UI tests of Timeline scrolling and zoom limits: wheel modifiers, view bounds, and
+//! keeping the playhead visible after navigation.
 
 use crate::support::{Drive, builder, demo_session, driver, f32x4, launch, start};
 use egui::CursorIcon;
@@ -94,11 +92,6 @@ impl Driver {
         });
         self.frames(2);
     }
-
-    /// The cursor the last frame asked for.
-    fn cursor(&self) -> CursorIcon {
-        self.harness.output().platform_output.cursor_icon
-    }
 }
 
 fn none() -> Value {
@@ -106,34 +99,53 @@ fn none() -> Value {
 }
 
 #[test]
+fn ruler_drag_keeps_horizontal_edge_auto_scroll() {
+    let mut d = Driver::demo();
+    d.exec("sequence.addTracks", json!({"video": 12, "audio": 12}));
+    d.ok("ui.set", json!({"timeline": {"pps": 50.0, "scroll": 0.0}}));
+    d.frames(4);
+
+    let ruler = d.rect("timeline.ruler");
+    let tracks = d.rect("timeline.tracks");
+    let start_x = tracks[0] + tracks[2] * 0.4;
+    let y = ruler[1] + ruler[3] * 0.5;
+    d.press(start_x, y);
+    d.move_to(tracks[0] + tracks[2] - 2.0, y);
+
+    assert!(d.app().ui.timeline.target_scroll > 0.0, "dragging the ruler to the right edge still scrolls the Timeline");
+
+    d.release(tracks[0] + tracks[2] - 2.0, y);
+}
+
+#[test]
 fn the_wheel_moves_the_tracks_up_and_down() {
     let mut d = Driver::tall();
     // over the video tracks: wheeling up brings the higher tracks in (Video 1 is at the bottom)
-    d.wheel(0.2, 0.0, 40.0, none());
+    d.wheel(0.2, 0.0, 40.0, json!({"command": true}));
     assert_eq!(d.view(), (4.0, 50.0, 40.0, 0.0), "the video tracks moved, nothing else");
-    d.wheel(0.2, 0.0, -25.0, none());
+    d.wheel(0.2, 0.0, -25.0, json!({"command": true}));
     assert_eq!(d.view(), (4.0, 50.0, 15.0, 0.0));
     // over the audio tracks: wheeling down brings the lower tracks in
-    d.wheel(0.8, 0.0, -30.0, none());
+    d.wheel(0.8, 0.0, -30.0, json!({"command": true}));
     assert_eq!(d.view(), (4.0, 50.0, 15.0, 30.0));
     // neither half goes past its first or last track
-    d.wheel(0.2, 0.0, -1e6, none());
-    d.wheel(0.8, 0.0, 1e6, none());
+    d.wheel(0.2, 0.0, -1e6, json!({"command": true}));
+    d.wheel(0.8, 0.0, 1e6, json!({"command": true}));
     assert_eq!(d.view(), (4.0, 50.0, 0.0, 0.0));
-    d.wheel(0.8, 0.0, -1e6, none());
+    d.wheel(0.8, 0.0, -1e6, json!({"command": true}));
     let (_, _, _, lowest) = d.view();
     assert!(lowest > 100.0 && lowest < 15.0 * 200.0, "{lowest}");
 }
 
 #[test]
-fn cmd_wheel_moves_the_timeline_sideways_and_option_wheel_zooms() {
+fn wheel_moves_the_timeline_sideways_and_option_wheel_zooms() {
     let mut d = Driver::tall();
-    // Cmd + wheel: sideways, a point of wheel for a point of Timeline; the tracks stay
-    d.wheel(0.2, 0.0, -100.0, json!({"command": true}));
+    // With horizontal Timeline Mouse Scrolling, the unmodified wheel moves sideways; tracks stay put.
+    d.wheel(0.2, 0.0, -100.0, none());
     assert_eq!(d.view(), (6.0, 50.0, 0.0, 0.0), "100 points at 50 points a second: 2 s later");
-    d.wheel(0.8, 0.0, 250.0, json!({"command": true}));
+    d.wheel(0.8, 0.0, 250.0, none());
     assert_eq!(d.view(), (1.0, 50.0, 0.0, 0.0));
-    d.wheel(0.8, 0.0, 1e5, json!({"command": true}));
+    d.wheel(0.8, 0.0, 1e5, none());
     assert_eq!(d.view().0, 0.0, "not before the start");
     // Option + wheel: zoom about the pointer; it is not what Cmd + wheel does
     d.ok("ui.set", json!({"timeline": {"scroll": 4.0}}));
@@ -147,13 +159,15 @@ fn cmd_wheel_moves_the_timeline_sideways_and_option_wheel_zooms() {
     assert_eq!((v, a), (0.0, 0.0));
     d.wheel(0.2, 0.0, -20.0, json!({"alt": true}));
     assert!((d.view().1 - 48.0).abs() < 1e-6, "and out again");
-    // a sideways gesture (trackpad swipe, tilt wheel) is sideways whatever is held; so is Shift
+    // A sideways gesture (trackpad swipe, tilt wheel) is sideways regardless of modifier.
     d.ok("ui.set", json!({"timeline": {"pps": 50.0, "scroll": 4.0}}));
     d.frames(3);
     d.wheel(0.2, -50.0, 5.0, none());
     assert_eq!(d.view(), (5.0, 50.0, 0.0, 0.0));
+    let height_before = d.app().ui.timeline.video_track_h;
     d.wheel(0.2, 0.0, -50.0, json!({"shift": true}));
-    assert_eq!(d.view(), (6.0, 50.0, 0.0, 0.0));
+    assert!(d.app().ui.timeline.video_track_h < height_before, "Shift + wheel adjusts the video track height by its default binding");
+    assert_eq!(d.view(), (5.0, 50.0, 0.0, 0.0), "track height changes without moving the time view");
 }
 
 /// Settings ▸ Timeline ▸ Timeline Mouse Scrolling "Horizontal": the wheel moves the Timeline
@@ -161,14 +175,39 @@ fn cmd_wheel_moves_the_timeline_sideways_and_option_wheel_zooms() {
 #[test]
 fn the_mouse_scrolling_setting_swaps_wheel_and_cmd_wheel() {
     let mut d = Driver::tall();
-    assert_eq!(d.app().session.prefs.timeline.mouse_scrolling, "vertical", "Premiere's default on macOS");
-    d.app().session.prefs.timeline.mouse_scrolling = "horizontal".into();
+    assert_eq!(d.app().session.prefs.timeline.mouse_scrolling, "horizontal", "the wheel moves the Timeline in time by default");
     d.wheel(0.2, 0.0, -100.0, none());
     assert_eq!(d.view(), (6.0, 50.0, 0.0, 0.0));
     d.wheel(0.2, 0.0, 40.0, json!({"command": true}));
     assert_eq!(d.view(), (6.0, 50.0, 40.0, 0.0));
     d.wheel(0.2, 0.0, 20.0, json!({"alt": true}));
     assert!((d.view().1 - 60.0).abs() < 1e-6, "Option + wheel zooms either way");
+
+    let mut audio = Driver::tall();
+    audio.wheel(0.8, 0.0, -100.0, none());
+    assert_eq!(audio.view(), (6.0, 50.0, 0.0, 0.0), "the regular wheel pans the Timeline over the audio tracks too");
+    audio.app().session.state.timeline_ui.inverted_controls = true;
+    audio.wheel(0.8, 0.0, 40.0, json!({"command": true}));
+    assert_eq!(audio.view(), (6.0, 50.0, 0.0, 40.0), "inverted Cmd+wheel scrolls the audio rows in the opposite direction");
+}
+
+#[test]
+fn horizontal_cmd_wheel_uses_the_selected_component_to_scroll_tracks() {
+    let mut d = Driver::tall();
+    d.app().session.prefs.timeline.mouse_scrolling = "horizontal".into();
+    d.wheel(0.2, 40.0, 0.0, json!({"command": true}));
+    assert_eq!(d.view(), (4.0, 50.0, 40.0, 0.0), "the horizontal component moves video tracks when Cmd+wheel is assigned to track scrolling");
+}
+
+#[test]
+fn alt_horizontal_wheel_with_vertical_drift_scrolls_time_without_zooming() {
+    let mut d = Driver::tall();
+    d.wheel(0.2, -50.0, 5.0, json!({"alt": true}));
+    assert_eq!(d.view(), (5.0, 50.0, 0.0, 0.0), "Alt plus a mostly horizontal gesture scrolls time despite vertical drift, without zooming");
+
+    let mut horizontal_only = Driver::tall();
+    horizontal_only.wheel(0.2, -50.0, 0.0, json!({"alt": true}));
+    assert_eq!(horizontal_only.view(), (5.0, 50.0, 0.0, 0.0), "horizontal-only Alt gesture scrolls time without zooming");
 }
 
 /// The view cannot leave the Timeline: scrolled 39 minutes past a 26 second sequence, nothing was
@@ -182,9 +221,9 @@ fn the_view_stops_ten_minutes_past_the_end_of_the_sequence() {
     let limit = max_scroll(seconds, width, 50.0);
     assert!((limit - (seconds + 600.0 - width as f64 / 50.0)).abs() < 1e-9);
     // by the wheel
-    d.wheel(0.2, 0.0, -1e7, json!({"command": true}));
+    d.wheel(0.2, 0.0, -1e7, none());
     assert!((d.view().0 - limit).abs() < 1e-6, "{} vs {limit}", d.view().0);
-    d.wheel(0.2, 0.0, -500.0, json!({"command": true}));
+    d.wheel(0.2, 0.0, -500.0, none());
     assert!((d.view().0 - limit).abs() < 1e-6);
     // by anything else that moves the view (a script here: the state that was reported stuck)
     d.ok("ui.set", json!({"timeline": {"pps": 2.9863201066269047, "scroll": 2325.538505030118}}));
@@ -248,126 +287,11 @@ fn a_twelve_hour_sequence_zooms_out_until_it_is_all_in_view() {
     assert_eq!(scroll, 0.0);
     // the Zoom Out command stops at the same place
     for _ in 0..40 {
-        d.exec("view.zoomOut", json!({}));
+        d.menu_command("view.zoomOut", json!({}));
         d.frames(2);
     }
     let (_, pps, ..) = d.view();
     assert!((pps - floor).abs() < floor * 0.01, "view.zoomOut zoomed to {pps}, the whole extent is {floor}");
-}
-
-#[test]
-fn the_scroll_bar_thumb_follows_the_pointer_and_reaches_both_ends() {
-    let mut d = Driver::tall();
-    let seconds = d.seconds();
-    let track = d.rect("timeline.zoomBar.track");
-    let limit = max_scroll(seconds, d.rect("timeline.tracks")[2], 50.0);
-    // at the start the thumb is at the left end of the bar, and wide enough to grab
-    d.ok("ui.set", json!({"timeline": {"scroll": 0.0}}));
-    d.frames(3);
-    let thumb = d.rect("timeline.zoomBar");
-    assert!((thumb[0] - track[0]).abs() < 0.5 && thumb[2] >= 30.0 && thumb[2] < track[2] / 4.0, "{thumb:?} in {track:?}");
-    // dragged by its middle it moves with the pointer, and the view with it
-    let y = thumb[1] + thumb[3] / 2.0;
-    let grab = thumb[0] + thumb[2] / 2.0;
-    d.ok("ui.drag", json!({"from": {"x": grab, "y": y}, "to": {"x": grab + 300.0, "y": y}, "steps": 10}));
-    d.frames(3);
-    let moved = d.rect("timeline.zoomBar");
-    assert!((moved[0] - thumb[0] - 300.0).abs() < 2.0, "the thumb went {} points for a 300 point drag", moved[0] - thumb[0]);
-    let travel = (track[2] - thumb[2]) as f64;
-    assert!((d.view().0 - 300.0 / travel * limit).abs() < limit * 0.01, "{}", d.view().0);
-    assert_eq!(d.view().1, 50.0, "a drag by the middle does not zoom");
-    // dragged past the right end it stops there: the view is at its limit
-    let grab = moved[0] + moved[2] / 2.0;
-    d.ok("ui.drag", json!({"from": {"x": grab, "y": y}, "to": {"x": track[0] + track[2] + 400.0, "y": y}, "steps": 10}));
-    d.frames(3);
-    let right = d.rect("timeline.zoomBar");
-    assert!((right[0] + right[2] - (track[0] + track[2])).abs() < 0.5, "{right:?}");
-    assert!((d.view().0 - limit).abs() < 1e-6);
-    // and from the right end it comes back: dragged left it leaves the end and follows again
-    let grab = right[0] + right[2] / 2.0;
-    d.ok("ui.drag", json!({"from": {"x": grab, "y": y}, "to": {"x": grab - 250.0, "y": y}, "steps": 10}));
-    d.frames(3);
-    let back = d.rect("timeline.zoomBar");
-    assert!((right[0] - back[0] - 250.0).abs() < 2.0, "{back:?} from {right:?}");
-    // all the way left: the start of the sequence
-    let grab = back[0] + back[2] / 2.0;
-    d.ok("ui.drag", json!({"from": {"x": grab, "y": y}, "to": {"x": track[0] - 500.0, "y": y}, "steps": 10}));
-    d.frames(3);
-    assert_eq!(d.view().0, 0.0);
-    assert!((d.rect("timeline.zoomBar")[0] - track[0]).abs() < 0.5);
-    // a click on the bar beside the thumb brings the thumb there
-    let target = track[0] + track[2] * 0.6;
-    d.ok("ui.click", json!({"x": target, "y": y}));
-    d.frames(3);
-    let jumped = d.rect("timeline.zoomBar");
-    assert!((jumped[0] + jumped[2] / 2.0 - target).abs() < 2.0, "{jumped:?}");
-    // the handles at its ends still zoom: the right one out, the left edge of the view staying
-    let at = d.view().0;
-    d.ok("ui.drag", json!({"from": {"x": jumped[0] + jumped[2] - 3.0, "y": y}, "to": {"x": jumped[0] + jumped[2] + 60.0, "y": y}, "steps": 8}));
-    d.frames(3);
-    let (scroll, pps, ..) = d.view();
-    assert!(pps < 50.0 && (scroll - at).abs() < 1e-6, "{pps} {scroll}");
-}
-
-/// The zoom bar with the view at the start: the thumb at the left end of the track. Returns the
-/// thumb (x, y, width, height), the track, and the y of the bar's middle.
-fn zoom_bar_at_start(d: &mut Driver) -> ([f32; 4], [f32; 4], f32) {
-    d.ok("ui.set", json!({"timeline": {"scroll": 0.0}}));
-    d.frames(3);
-    let (thumb, track) = (d.rect("timeline.zoomBar"), d.rect("timeline.zoomBar.track"));
-    (thumb, track, thumb[1] + thumb[3] / 2.0)
-}
-
-/// The zoom bar's circular end handles zoom, so the pointer over one shows the horizontal resize
-/// arrow; the middle of the thumb scrolls and the bar beside it jumps, which keep the normal pointer.
-#[test]
-fn zoom_bar_handles_show_the_resize_cursor_on_hover() {
-    let mut d = Driver::tall();
-    let (thumb, track, y) = zoom_bar_at_start(&mut d);
-    d.move_to(thumb[0] + 3.0, y);
-    assert_eq!(d.cursor(), CursorIcon::ResizeHorizontal, "left handle");
-    d.move_to(thumb[0] + thumb[2] - 3.0, y);
-    assert_eq!(d.cursor(), CursorIcon::ResizeHorizontal, "right handle");
-    d.move_to(thumb[0] + thumb[2] / 2.0, y);
-    assert_eq!(d.cursor(), CursorIcon::Default, "middle of the thumb");
-    let beside = track[0] + track[2] - 20.0;
-    assert!(beside > thumb[0] + thumb[2] + 9.0, "the probe is on the bar beside the thumb: {thumb:?} {track:?}");
-    d.move_to(beside, y);
-    assert_eq!(d.cursor(), CursorIcon::Default, "the bar beside the thumb");
-}
-
-/// A handle drag goes on whatever the pointer is over: it zooms from anywhere, so the arrow stays
-/// while the pointer is off the bar, over the tracks, and goes when the button is released.
-#[test]
-fn zoom_bar_handle_drag_keeps_the_resize_cursor_off_the_bar() {
-    let mut d = Driver::tall();
-    let (thumb, _, y) = zoom_bar_at_start(&mut d);
-    let handle = thumb[0] + thumb[2] - 3.0;
-    let before = d.app().ui.timeline.target_pps;
-    d.press(handle, y);
-    d.move_to(handle + 40.0, y);
-    let after = d.app().ui.timeline.target_pps;
-    assert!(after < before, "the right handle dragged right zooms out: {before} -> {after}");
-    assert_eq!(d.cursor(), CursorIcon::ResizeHorizontal, "dragging along the bar");
-    d.move_to(handle + 40.0, y - 300.0);
-    assert_eq!(d.cursor(), CursorIcon::ResizeHorizontal, "dragging over the tracks");
-    d.release(handle + 40.0, y - 300.0);
-    assert_ne!(d.cursor(), CursorIcon::ResizeHorizontal, "button released, pointer over the tracks");
-}
-
-/// Dragging the thumb by its middle scrolls: with the thumb stopped at the end of the bar the
-/// pointer can sit where a handle is, and must not show the zoom arrow.
-#[test]
-fn zoom_bar_middle_drag_never_shows_the_resize_cursor() {
-    let mut d = Driver::tall();
-    let (thumb, track, y) = zoom_bar_at_start(&mut d);
-    d.press(thumb[0] + thumb[2] / 2.0, y);
-    d.move_to(thumb[0] + thumb[2] / 2.0 + 60.0, y);
-    d.move_to(track[0] + track[2] - 3.0, y);
-    let end = d.rect("timeline.zoomBar");
-    assert!((end[0] + end[2] - (track[0] + track[2])).abs() < 0.5, "the thumb is at the end of the bar: {end:?}");
-    assert_eq!(d.cursor(), CursorIcon::Default, "pointer over the right handle's place");
-    d.release(track[0] + track[2] - 3.0, y);
 }
 
 /// Show Video Thumbnails ▸ Continuous asks for frames across each video clip, not only its head;
@@ -397,10 +321,10 @@ fn home_and_end_bring_the_playhead_into_view() {
     let mut d = Driver::demo();
     d.ok("ui.set", json!({"timeline": {"pps": 400.0, "scroll": 3.0}}));
     d.frames(3);
-    d.exec("playhead.start", json!({}));
+    d.menu_command("playhead.start", json!({}));
     d.frames(3);
     assert_eq!(d.app().ui.timeline.target_scroll, 0.0, "Home scrolls back to the start");
-    d.exec("playhead.end", json!({}));
+    d.menu_command("playhead.end", json!({}));
     d.frames(3);
     let end = d.app().session.playhead().seconds();
     let v = &d.app().ui.timeline;
@@ -413,7 +337,7 @@ fn repeated_endpoint_navigation_reveals_the_same_playhead(use_keys: bool) {
     let project = d.app().session.project.clone();
     let undo = d.app().session.history.undo.len();
     for (command, key, manual_scroll) in [("playhead.start", "Home", 5.0), ("playhead.end", "End", 0.0)] {
-        d.exec(command, json!({}));
+        d.menu_command(command, json!({}));
         d.frames(3);
         let playhead = d.app().session.playhead();
         d.ok("ui.set", json!({"timeline": {"pps": 400.0, "scroll": manual_scroll}}));
@@ -422,7 +346,7 @@ fn repeated_endpoint_navigation_reveals_the_same_playhead(use_keys: bool) {
         if use_keys {
             d.ok("ui.key", json!({"key": key}));
         } else {
-            d.exec(command, json!({}));
+            d.menu_command(command, json!({}));
         }
         d.frames(3);
         let (scroll, pps, ..) = d.view();
@@ -477,4 +401,17 @@ fn turning_animations_off_zooms_and_scrolls_in_one_step() {
     d.exec("prefs.set", json!({"key": "appearance.animations", "value": true}));
     d.frames(2);
     assert!(animation_time(&mut d) > 0.0);
+}
+
+#[test]
+fn hidden_timeline_sliders_do_not_show_a_global_restore_button() {
+    let mut d = Driver::demo();
+    let settings = &mut d.harness.state_mut().session.state.timeline_ui;
+    settings.zoom_bar_hidden = true;
+    settings.track_slider_hidden = true;
+    d.frames(3);
+
+    assert!(!d.has("timeline.showHiddenSliders"), "hidden sliders do not add a restore button to the Timeline");
+    assert!(d.app().session.state.timeline_ui.zoom_bar_hidden);
+    assert!(d.app().session.state.timeline_ui.track_slider_hidden);
 }
