@@ -86,6 +86,8 @@ fn transition_drag_snaps_to_start_center_and_end_at_cut_and_commits_that_span() 
         // Release on the Start at Cut position: the committed transition is exactly the plan.
         let (align, planned, to) = expected.pop().unwrap();
         d.pointer(to, Some(false));
+        // The drop is delivered in the pass after the release.
+        d.frames(1);
         let applied = d.sequence().tracks(kind)[0].transitions.last().unwrap().clone();
         assert_eq!((applied.start, applied.duration, applied.from, applied.to), (planned.start, planned.duration, planned.from, planned.to), "{align}");
         d.exec("edit.undo", json!({}));
