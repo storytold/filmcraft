@@ -1,9 +1,9 @@
 //! Limit agent dispatch to project operations; recording devices, jobs, file I/O,
 //! shell integration, external presets and application preferences stay user-operated.
 use super::*;
-const WRITE: &str = "captions.add captions.delete captions.deleteTrack captions.duplicate captions.hideAll captions.merge captions.move
-captions.newTrack captions.next captions.previous captions.select captions.setStyle captions.setText captions.setTimes
-captions.setTrack captions.showActiveOnly captions.showAll captions.split captions.trim clip.audioChannels
+const WRITE: &str = "captions.add captions.copyStyle captions.delete captions.deleteTrack captions.duplicate captions.hideAll captions.merge
+captions.move captions.newTrack captions.next captions.pasteStyle captions.previous captions.select captions.setStyle captions.setText
+captions.setTimes captions.setTrack captions.showActiveOnly captions.showAll captions.split captions.trim clip.audioChannels
 clip.audioGain clip.automateToSequence clip.breakoutToMono clip.clearPosterFrame clip.createMulticam clip.editSubclip
 clip.enable clip.fieldOptions clip.fillFrame clip.fitToFrame clip.frameHold clip.frameHoldOptions clip.group
 clip.insertFrameHoldSegment clip.interpretFootage clip.link clip.makeSubclip clip.mergeClips clip.modifyTimecode
