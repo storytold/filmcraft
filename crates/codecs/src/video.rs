@@ -862,6 +862,10 @@ pub struct DnxDecoder {
 /// HQX moved to the Table D.1 weights carry none, which is how the two are told apart.
 pub const DNX_COMPRESSOR_NAME: &str = "FilmCraft DNxHR";
 
+/// What the version of our DNxHR MXF exports ends with in the identification set, where an MXF file
+/// has no compressor name: exports from before DNxHR HQX moved to Table D.1 carry the bare version.
+pub const DNX_MXF_VERSION_MARK: &str = "+hqx-d1";
+
 /// Whether `writer` wrote DNxHR HQX (CID 1271) with the Table D.4 quantisation weights, not the
 /// Table D.1 weights SMPTE ST 2019-1 gives it. A stream does not say which table wrote it, and
 /// read with the other one it loses about 24 dB. `writer` is the compressor name of the sample
@@ -869,14 +873,19 @@ pub const DNX_COMPRESSOR_NAME: &str = "FilmCraft DNxHR";
 ///
 /// - ffmpeg (`Lavc62.11.100 dnxhd`) used D.4 until libavcodec 63.1.103 on the 9.0 branch and
 ///   63.20.100 on the way to 9.1 ("fix incorrect luma and chroma weight table usage for CID 1271").
-/// - FilmCraft (`FilmCraft 0.21.0`, from `©too`) used D.4 in every export that carries no
-///   compressor name; later exports carry [`DNX_COMPRESSOR_NAME`].
+///   In MXF, ffmpeg names its libavformat instead (`Lavf62.3.100`), which moved at 63.1.103 and
+///   63.10.100.
+/// - FilmCraft (`FilmCraft 0.21.0`, from `©too` or the MXF identification) used D.4 in every
+///   export that carries no compressor name or [`DNX_MXF_VERSION_MARK`]; later exports carry
+///   [`DNX_COMPRESSOR_NAME`].
 /// - Anything else is read as the standard says.
 pub fn dnx_hqx_written_with_table_d4(writer: &str) -> bool {
-    if let Some(version) = writer.strip_prefix("Lavc") {
+    // the first libavcodec or libavformat minor version with the fix on the way to ffmpeg 9.1
+    let fixed_from = [("Lavc", 20), ("Lavf", 10)].into_iter().find_map(|(library, minor)| Some((writer.strip_prefix(library)?, minor)));
+    if let Some((version, fixed_minor)) = fixed_from {
         let mut numbers = version.split(|c: char| !c.is_ascii_digit()).map(|n| n.parse::<u32>().ok());
         let (Some(Some(major)), Some(Some(minor)), Some(Some(micro))) = (numbers.next(), numbers.next(), numbers.next()) else { return false };
-        return (major, minor, micro) < (63, 1, 103) || (major == 63 && (2..20).contains(&minor));
+        return (major, minor, micro) < (63, 1, 103) || (major == 63 && (2..fixed_minor).contains(&minor));
     }
     writer.strip_prefix("FilmCraft ").is_some_and(|version| version.starts_with(|c: char| c.is_ascii_digit()))
 }
@@ -1437,11 +1446,17 @@ mod dnx_resource_tests {
         for new in ["Lavc63.1.103 dnxhd", "Lavc63.1.104 dnxhd", "Lavc63.20.100 dnxhd", "Lavc63.24.100 dnxhd", "Lavc64.0.100 dnxhd"] {
             assert!(!dnx_hqx_written_with_table_d4(new), "{new}");
         }
+        for old in ["Lavf62.3.100", "Lavf63.1.102", "Lavf63.9.100"] {
+            assert!(dnx_hqx_written_with_table_d4(old), "{old}");
+        }
+        for new in ["Lavf63.1.103", "Lavf63.10.100", "Lavf63.16.100"] {
+            assert!(!dnx_hqx_written_with_table_d4(new), "{new}");
+        }
         // FilmCraft: an export named only by its `©too` version is an old one
         assert!(dnx_hqx_written_with_table_d4("FilmCraft 0.21.0"));
         assert!(!dnx_hqx_written_with_table_d4(DNX_COMPRESSOR_NAME));
         // anyone else, and a name that cannot be read, gets the standard's table
-        for other in ["", "DNxHR HQX", "Avid DNxHR", "Lavc", "Lavc63", "Lavf62.3.100", "FilmCraft"] {
+        for other in ["", "DNxHR HQX", "Avid DNxHR", "Lavc", "Lavc63", "Lavf", "Lavu62.3.100", "FilmCraft"] {
             assert!(!dnx_hqx_written_with_table_d4(other), "{other:?}");
         }
     }
