@@ -19,6 +19,7 @@ neural-voices = ["filmcraft-engine/neural-voices"]
 
 [dependencies]
 craft-control-protocol = { workspace = true }
+craft-nightly = { workspace = true }
 filmcraft-engine = { workspace = true }
 filmcraft-export = { workspace = true }
 # The durable no-follow session record (nightly_session.rs).

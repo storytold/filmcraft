@@ -67,6 +67,8 @@ egui = { workspace = true, features = ["default_fonts", "monochrome_emoji_fonts"
 egui_kittest = { workspace = true, features = ["eframe", "wgpu"] }
 # eframe's own window record type, to hold `window_geometry`'s copy of its format to it.
 egui-winit = { version = "0.37", default-features = false, features = ["serde"] }
+# synthetic DNG footage for the Source Settings dialog test
+filmcraft-dng = { workspace = true, features = ["writer"] }
 tempfile = "3"
 
 # build.rs bakes contributors/contributors.json into the binary (About ▸ Contributors).
