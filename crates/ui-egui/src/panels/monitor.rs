@@ -511,18 +511,29 @@ fn controls_row(
     };
     let rr = Rect::from_min_size(pos2(resolution_x, settings_y), vec2(62.0, 24.0));
     // Flags get their own strip, so the zoom control, the resolution control and any source-drag
-    // controls can never sit on top of them (#4324).
-    let flag_area = if stacked_controls {
-        Rect::from_min_max(pos2(tc_rect.max.x + 6.0, row1.min.y), pos2(row1.max.x - 118.0, row1.max.y))
+    // controls can never sit on top of them (#4324). Where the Source monitor has drag controls
+    // they keep their room first: the strip shrinks (and overflows into its "+N" badge) instead of
+    // pushing the controls out of existence at widths where they used to be available.
+    let (flag_area, drag_area) = if stacked_controls {
+        (Rect::from_min_max(pos2(tc_rect.max.x + 6.0, row1.min.y), pos2(row1.max.x - 118.0, row1.max.y)), None)
     } else {
-        Rect::from_min_max(pos2(zr.max.x + 6.0, row1.min.y), pos2((zr.max.x + 6.0 + MARKER_FLAGS_W).min(rr.min.x - 6.0), row1.max.y))
+        let start = zr.max.x + 6.0;
+        let end = rr.min.x - 6.0;
+        if which == Which::Source && rr.min.x > zr.max.x + 12.0 {
+            // The buttons themselves take at most 3×32 plus two 4-point gaps. Give them that
+            // first; anything narrower than this width had only clipped buttons before.
+            let width = (end - start).clamp(0.0, 104.0);
+            let drag = (width > 0.0).then(|| Rect::from_min_max(pos2(end - width, settings_y), pos2(end, settings_y + 24.0)));
+            let flag_end = (end - width - 6.0).max(start);
+            let flags = Rect::from_min_max(pos2(start, row1.min.y), pos2((start + MARKER_FLAGS_W).min(flag_end), row1.max.y));
+            (flags, drag)
+        } else {
+            (Rect::from_min_max(pos2(start, row1.min.y), pos2((start + MARKER_FLAGS_W).min(end), row1.max.y)), None)
+        }
     };
     marker_flags(app, ui, which, time, flag_area);
-    if which == Which::Source && rr.min.x > zr.max.x + 12.0 {
-        let start = if stacked_controls { zr.max.x + 6.0 } else { flag_area.max.x + 6.0 };
-        if rr.min.x > start + 6.0 {
-            crate::panels::source_drag::controls(app, ui, Rect::from_min_max(pos2(start, settings_y), pos2(rr.min.x - 6.0, settings_y + 24.0)));
-        }
+    if let Some(drag) = drag_area {
+        crate::panels::source_drag::controls(app, ui, drag);
     }
     if separate_source_drag {
         crate::panels::source_drag::controls(app, ui, Rect::from_min_size(pos2(row1.center().x - 52.0, settings_y + 26.0), vec2(104.0, 24.0)));
