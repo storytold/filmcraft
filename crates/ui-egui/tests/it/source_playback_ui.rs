@@ -265,7 +265,10 @@ fn j_and_l_shuttle_the_source_both_ways_and_double_the_speed() {
 /// fast-forwarding slows down, 0 pauses where the playhead is, and the next J reverses.
 #[test]
 fn signed_jl_steps_speed_through_zero_in_both_monitors() {
-    let mut h = Harness::builder().with_step_dt(0.25).with_size(egui::vec2(1280.0, 800.0)).build_eframe(move |_cc| app(5));
+    let mut h = Harness::builder().with_step_dt(0.25).with_size(egui::vec2(1280.0, 800.0)).build_eframe(move |cc| {
+        filmcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
+        app(5)
+    });
     h.step();
     let ctx = h.ctx.clone();
     h.state_mut().session.execute("prefs.set", json!({"key": "playback.jklSignedSpeed", "value": true})).unwrap();
