@@ -523,7 +523,7 @@ fn zoombar_settings_rows(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             _ => {
                 // Custom again: restore the last custom value, never reset it to a default
                 if !settings.playhead_side_custom {
-                    settings.playhead_side_seconds = last_custom_value(settings.playhead_side_last_custom, 3600.0);
+                    settings.playhead_side_seconds = last_custom_value(settings.playhead_side_last_custom, 300.0);
                 }
                 settings.playhead_side_custom = true;
             }
@@ -539,7 +539,7 @@ fn zoombar_settings_rows(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             tl!("Playhead centering range in seconds"),
             egui::Id::unique("timeline-zoombar-side"),
             settings.playhead_side_seconds,
-            HotNumberOptions::new(0.1, (0.1, 3600.0), 1, "s", &app.tokens),
+            HotNumberOptions::new(0.1, (0.1, 300.0), 1, "s", &app.tokens),
         );
         app.auto.add("timeline.zoomBar.settings.playheadSideSeconds", response.rect, "Playhead centering range in seconds");
         if let Some(value) = value {
