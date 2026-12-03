@@ -290,3 +290,25 @@ fn pending_zoom_setting_change_flushes_after_its_popup_stops_drawing() {
     assert_eq!(d.app().session.view_epoch, before + 1, "the app UI pass commits the pending view change even when the settings popup is not drawn");
     assert_eq!(d.harness.ctx.data(|data| data.get_temp::<bool>(key)), None);
 }
+
+#[test]
+fn minimap_color_picker_is_visible_and_interactive_above_its_flyout() {
+    let mut d = Driver::demo();
+    d.app().session.state.timeline_ui.alternate_slider_position = true;
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "timeline.zoomBar", "button": "right"}));
+    let minimap_row = d.rect("timeline.zoomBar.settings.sliderMinimap");
+    d.move_to(minimap_row[0] + minimap_row[2] / 2.0, minimap_row[1] + minimap_row[3] / 2.0);
+    let swatch = d.rect("timeline.zoomBar.settings.positionIndicatorColor.swatch");
+    d.ok("ui.click", json!({"x": swatch[0] + swatch[2] / 2.0, "y": swatch[1] + swatch[3] / 2.0}));
+    d.frames(2);
+
+    let wheel = d.rect("timeline.zoomBar.settings.positionIndicatorColor.wheel");
+    let screen = d.harness.ctx.content_rect();
+    assert!(wheel[0] >= screen.left() && wheel[1] >= screen.top(), "picker starts inside the window: {wheel:?}, {screen:?}");
+    assert!(wheel[0] + wheel[2] <= screen.right() && wheel[1] + wheel[3] <= screen.bottom(), "picker stays inside the window: {wheel:?}, {screen:?}");
+    let before = d.app().session.state.timeline_ui.position_indicator_color.clone();
+    d.ok("ui.click", json!({"x": wheel[0] + wheel[2] / 2.0, "y": wheel[1] + wheel[3] / 2.0}));
+    d.frames(2);
+    assert_ne!(d.app().session.state.timeline_ui.position_indicator_color, before, "the wheel receives clicks above the flyout");
+}
