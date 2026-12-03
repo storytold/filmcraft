@@ -166,7 +166,6 @@
 	Go to Previous Caption Segment	Atteindre le segment de sous-titre précédent
 	Go to Previous Marker	Atteindre le marqueur précédent
 	Go to Split	Atteindre la division
-	Graphics and Titles	Graphiques et titres
 	Graphics…	Graphiques…
 	Green	Vert
 	Group	Grouper
@@ -610,6 +609,11 @@
 	(gap)	(espace vide)
 	Out: {name}	Sortie : {name}
 	In: {name}	Entrée : {name}
+	Previous: {name}	Précédent : {name}
+	Next: {name}	Suivant : {name}
+	Slip: {offset} frame	Glissement : {offset} image
+	Slip: {offset} frames	Glissement : {offset} images
+	at the media limit	à la limite du média
 	Play Around Edit (Space loops, Shift+K once)	Lire autour du point de montage (Espace en boucle, Maj+K une fois)
 	Trim Backward Many	Rogner de plusieurs images en arrière
 	Trim Backward	Rogner en arrière
@@ -3568,6 +3572,22 @@
 	Use Effect Shutter Angle	Utiliser l'angle d'obturation de l'effet
 	Settings	Préférences
 
+# Clip ▸ Source Settings… for camera raw footage (#1065)
+	White Balance	Balance des blancs
+	White balance:	Balance des blancs :
+	As Shot	Telle que prise
+	Temperature:	Température :
+	Tint:	Teinte :
+	As shot: {temperature} K, tint {tint}	Telle que prise : {temperature} K, teinte {tint}
+	Exposure:	Exposition :
+	 stops	 IL
+	Highlights: clipped (highlight recovery is not available yet)	Hautes lumières : écrêtées (la récupération des hautes lumières n’est pas encore disponible)
+	Decode Quality	Qualité du décodage
+	Demosaic:	Dématriçage :
+	High (gradient-corrected)	Haute (corrigée par gradient)
+	Fast (bilinear)	Rapide (bilinéaire)
+	Output color space: scene-linear Rec. 709	Espace colorimétrique de sortie : Rec. 709 linéaire scène
+	Reset to As Shot	Rétablir Telle que prise
 	Appearance Settings…	Réglages d’apparence…
 
 	Add to favorites	Ajouter aux favoris
@@ -3596,6 +3616,7 @@
 	Open a sequence to search its graphics	Ouvrez une séquence pour rechercher dans ses graphiques
 	No text graphics in this sequence. Add text with the Type tool.	Aucun graphique avec du texte dans cette séquence. Ajoutez du texte avec l'outil Texte.
 	No matching text.	Aucun texte ne correspond.
+	Set Playhead	Positionner la tête de lecture
 
 # Marker editing and shared custom colors
 	A range marker needs a positive duration	Un marqueur de plage doit avoir une durée positive
