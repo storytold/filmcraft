@@ -54,7 +54,7 @@ fn meter_scale() -> craft::audio::ui::meter::MeterScale {
 }
 
 /// What a level at the fader's floor reads: the one floor label of the fader, its field and the send slots.
-const FLOOR_LABEL: &str = "−∞";
+pub(crate) const FLOOR_LABEL: &str = "−∞";
 
 /// A level in dB as text: the floor label at the floor, else one decimal.
 fn db_text(db: f64) -> String {

@@ -6,12 +6,13 @@ use std::sync::Arc;
 use craft::behavior::EditEvent;
 use craft::timeline::ui::{LineOwner, TimelineEdit, ValueLineEdit};
 use craft::timeline::{ClipEdge, ClipEdit, ClipId as FwClip, TrimKind};
+use filmcraft_project::mixer::FADER_MIN_DB;
 use filmcraft_project::{ClipId, Sequence, TrackId, TrackItem, TrackKind, TransitionId};
 use filmcraft_time::Tick;
 use serde_json::Value;
 
 use crate::FilmcraftApp;
-use crate::panels::mixer::{FADER_RANGE, FADER_SCALE};
+use crate::panels::mixer::{FADER_RANGE, FADER_SCALE, FLOOR_LABEL};
 use crate::panels::slip_monitor;
 
 /// The previewed clips, transitions and lines of the gesture that runs.
@@ -152,8 +153,10 @@ impl LineGesture {
         };
         // PLAN: a track line carries its own lane's mapping (`timeline_automation::denorm`), not the
         // fader law; only a clip's volume line shows a dB tip until the track lanes' text is wired.
+        // Two decimals and the fader's floor label, as production's level tip reads.
         let tip = position.filter(|_| matches!(owner, LineOwner::Clip(_))).map(|p| {
-            let db = format!("{:+.1}", FADER_SCALE.value_at(&FADER_RANGE, f64::from(p)));
+            let level = FADER_SCALE.value_at(&FADER_RANGE, f64::from(p));
+            let db = if level <= FADER_MIN_DB { FLOOR_LABEL.to_owned() } else { format!("{level:+.2}") };
             tlf!("{db} dB", db)
         });
         LineGesture { tip }
