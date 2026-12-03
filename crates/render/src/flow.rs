@@ -169,7 +169,8 @@ fn work_luma_and_bound(img: &Image, s: usize) -> (Gray, bool) {
                         let i = (yy * img.w + xx) * 4;
                         if let Some(p) = img.px.get(i..i + 4) {
                             for &v in p {
-                                if v.abs() > SHORTCUT_BOUND {
+                                // NaN fails the bound like the serial `v.abs() <= SHORTCUT_BOUND` did
+                                if v.is_nan() || v.abs() > SHORTCUT_BOUND {
                                     row_bound = false;
                                 }
                             }
@@ -1317,6 +1318,24 @@ mod tests {
         b.px[4] = f32::MAX / 4.0; // single channel, single pixel
         assert!(work_luma_and_bound(&a, 1).1);
         assert!(!work_luma_and_bound(&b, 1).1);
+    }
+
+    /// The folded flag is exactly the serial predicate it replaced (`v.abs() <= SHORTCUT_BOUND` for every
+    /// channel), NaN, infinities and the bound itself included, at a decimation that boxes several pixels.
+    #[test]
+    fn work_luma_and_bound_matches_the_serial_predicate() {
+        let next = f32::from_bits(SHORTCUT_BOUND.to_bits() + 1);
+        for v in [f32::NAN, -f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::MAX, -f32::MAX, SHORTCUT_BOUND, -SHORTCUT_BOUND, next, 0.5] {
+            let mut img = Image::new(5, 3);
+            for p in img.px.as_chunks_mut::<4>().0.iter_mut() {
+                p.copy_from_slice(&[0.5, 0.25, 0.125, 1.0]);
+            }
+            img.px[4 * 7 + 2] = v; // one channel of one pixel
+            let serial = img.px.iter().all(|x| x.abs() <= SHORTCUT_BOUND);
+            for s in [1, 2, 4] {
+                assert_eq!(work_luma_and_bound(&img, s).1, serial, "value {v}, decimation {s}");
+            }
+        }
     }
 
     /// c3e2fe: flow_at hole fill / median3 (+ upsample checked for safety).
