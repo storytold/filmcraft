@@ -613,7 +613,10 @@ fn move_clips(s: &mut Session, p: &Value) -> Result<Value> {
         // partner again at its own time; `edit::move_items` keeps the transitions on its
         // unchanged cuts and opens the gap from the clips that change place (a copy keeps the
         // original pair together, so it still skips the partner).
-        if was == Some(start + late) && (!ins || copy) {
+        // a sync-unlocked track opens no gap unless a clip lands on it, so a partner there stays
+        // out of an insert move and leaves the track alone
+        let opens_gap = q.track(track).is_some_and(|t| t.sync_lock);
+        if was == Some(start + late) && (!ins || copy || !opens_gap) {
             continue;
         }
         let start = i64::try_from(start + late).ok().map(Tick).filter(|t| *t <= Tick::MAX).ok_or_else(|| bad(CMD, "`time` is out of range"))?;

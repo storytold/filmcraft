@@ -627,10 +627,13 @@ pub fn move_items(seq: &mut Sequence, moves: &[(ClipId, TrackId, Tick)], insert_
 /// (id, start, end) of every clip it sits on.
 fn transitions_at(seq: &Sequence, clips: &[ClipId]) -> Vec<(TrackId, Transition, Vec<(ClipId, Tick, Tick)>)> {
     let mut out = Vec::new();
+    if clips.is_empty() {
+        return out;
+    }
     for t in seq.all_tracks().filter(|t| !t.locked) {
         for tr in &t.transitions {
-            let ends: Vec<ClipId> = [tr.from, tr.to].into_iter().flatten().collect();
-            if ends.iter().any(|c| clips.contains(c)) {
+            if [tr.from, tr.to].into_iter().flatten().any(|c| clips.contains(&c)) {
+                let ends: Vec<ClipId> = [tr.from, tr.to].into_iter().flatten().collect();
                 let spans = ends.iter().filter_map(|c| t.item(*c).map(|i| (i.id, i.start, i.end()))).collect::<Vec<_>>();
                 if spans.len() == ends.len() {
                     out.push((t.id, tr.clone(), spans));

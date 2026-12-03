@@ -524,6 +524,30 @@ fn an_insert_move_to_the_same_time_keeps_the_partners_crossfade_and_the_pictures
     q.check().unwrap();
 }
 
+/// Sync Lock off on the sound's track keeps that track out of an insert unless a clip lands on
+/// it. A sound that goes back to its own time in an insert move of its picture made its track a
+/// destination, so a later clip there moved by the picture's length.
+#[test]
+fn an_insert_move_to_the_same_time_leaves_a_sync_unlocked_partners_track_alone() {
+    let mut s = demo();
+    let (v_track, v, a_track, a) = pair_in_an_empty_sequence(&mut s, 0.0);
+    let item = s.project.items.values().find(|i| i.has_video() && i.has_audio() && i.as_media().is_some()).map(|i| i.id).unwrap();
+    s.execute("timeline.place", json!({"item": item.0, "seconds": 60.0})).unwrap();
+    let q = s.active_sequence().unwrap();
+    let v2 = q.video_tracks[1].id;
+    let fa = q.audio_tracks[0].items.iter().find(|i| i.id != a.id).cloned().expect("a later clip on A1");
+    let fv = q.video_tracks[0].items.iter().find(|i| i.id != v.id).cloned().expect("a later clip on V1");
+    assert!(fa.start >= a.start + a.duration, "the later clip comes after the partner");
+    s.execute("timeline.setTrack", json!({"track": a_track.0, "syncLock": false})).unwrap();
+    let r = s.execute("timeline.move", json!({"moves": [{"clip": v.id.0, "track": v2.0, "time": v.start.0}], "insert": true})).unwrap();
+    s.active_sequence().unwrap().check().unwrap();
+    assert_eq!(r["moved"], json!([v.id.0]));
+    assert_eq!(state(&s, v.id), (v2, v.start));
+    assert_eq!(state(&s, a.id), (a_track, a.start), "the partner stays under its picture");
+    assert_eq!(state(&s, fa.id), (a_track, fa.start), "a sync-unlocked track with no clip landing on it opens no gap");
+    assert_eq!(state(&s, fv.id), (v_track, fv.start + v.duration), "a sync-locked track still opens the gap");
+}
+
 /// When a clip would start before the sequence start, every clip of the call lands later by the
 /// same amount: a split edit keeps its offset and several listed clips keep their spacing.
 #[test]
