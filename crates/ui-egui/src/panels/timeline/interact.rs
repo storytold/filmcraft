@@ -104,8 +104,8 @@ pub(super) fn preview_drag(
 }
 
 /// The transition a clip drag will leave behind, by the same rule `edit::move_items` applies:
-/// the transition travels when every clip it sits on moves — to one track, by the same (clamped)
-/// offset — and is dropped when only some of its clips move (a partner that stays behind ends the
+/// the transition travels when every clip it sits on moves â€” to one track, by the same (clamped)
+/// offset â€” and is dropped when only some of its clips move (a partner that stays behind ends the
 /// move, as in Premiere), shifted by that offset. The preview draws carried ones where they land,
 /// so a dragged clip's transition follows it instead of lagging behind until the drop, and a cut
 /// transition does not ride along on a clip whose partner stays. Returns the transition's
@@ -282,7 +282,7 @@ fn wheel_scroll(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, layout: &
     //   Shift + wheel    the same, a lot faster
     //   Ctrl + wheel     the tracks under the pointer, up and down
     //   Option + wheel   zoom about the pointer
-    // Settings ▸ Timeline ▸ Timeline Mouse Scrolling "Horizontal" swaps the wheel and Ctrl +
+    // Settings â–¸ Timeline â–¸ Timeline Mouse Scrolling "Horizontal" swaps the wheel and Ctrl +
     // wheel. A sideways gesture (trackpad swipe, tilt wheel) normally scrolls the Timeline in
     // time; a pinch zooms.
     if ui.rect_contains_pointer(rect)
@@ -299,11 +299,14 @@ fn wheel_scroll(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, layout: &
         let inv = app.session.state.timeline_ui.inverted_controls;
         // macOS delivers Shift+wheel sideways (delta.x only): treat it as the wheel's own axis
         let wdy = selected_wheel_component(w.delta);
-        let extra = &app.session.state.timeline_ui.timeline_control_bindings;
         let wheel_name =
             format!("{}{}{}Scroll", if w.command { "Ctrl + " } else { "" }, if w.shift { "Shift + " } else { "" }, if w.alt { "Alt + " } else { "" });
-        let track_height_wheel = extra.first().is_some_and(|s| !s.is_empty() && s == &wheel_name);
-        let fast_scroll = extra.get(1).is_some_and(|s| !s.is_empty() && s == &wheel_name);
+        // The Controls panel edits the active shortcut registry. Read every wheel action from
+        // that same source; timeline_control_bindings is legacy UI state and can be empty even
+        // while the Controls panel displays the registered default.
+        let wheel_binding_matches = |command: &str| app.session.shortcuts.primary(command).is_some_and(|binding| same_wheel_gesture(&binding, &wheel_name));
+        let track_height_wheel = wheel_binding_matches("timeline.adjustTrackHeight");
+        let fast_scroll = wheel_binding_matches("timeline.fastScroll");
         if track_height_wheel && !fast_scroll && wdy != 0.0 {
             let video = p.y < layout.split_y;
             let (height, scroll, window, slots) = if video {
@@ -330,14 +333,12 @@ fn wheel_scroll(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, layout: &
             *scroll = fraction * (slots * *height - window).max(0.0);
             return;
         }
-        let track_scroll_binding = extra.get(2).map_or("", String::as_str);
-        let zoom_binding = extra.get(3).map_or("", String::as_str);
+        let track_scroll = wheel_binding_matches("timeline.scrollTrackRows");
+        let zoom_scroll = wheel_binding_matches("timeline.zoomScroll");
         let default_track_scroll = w.command && !w.shift && !w.alt;
         let default_zoom = w.alt && !w.command && !w.shift;
-        let track_scroll = if track_scroll_binding.is_empty() { default_track_scroll } else { track_scroll_binding == wheel_name };
         let swap = app.session.prefs.timeline.mouse_scrolling == "horizontal";
-        let selected_track_scroll = track_scroll && (!track_scroll_binding.is_empty() || (default_track_scroll && swap));
-        let zoom_scroll = if zoom_binding.is_empty() { default_zoom } else { zoom_binding == wheel_name };
+        let selected_track_scroll = track_scroll;
         if (default_track_scroll && !track_scroll && !zoom_scroll) || (default_zoom && !zoom_scroll && !track_scroll) {
             return;
         }
@@ -363,13 +364,14 @@ fn wheel_scroll(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, layout: &
         } else if w.delta != egui::Vec2::ZERO {
             // A sideways gesture (trackpad swipe, tilt wheel) normally scrolls the Timeline in
             // time. The wheel itself does the same -- up = backwards in time -- and with Shift a
-            // lot faster; Ctrl + wheel moves the tracks up and down. Settings ▸ Timeline ▸
+            // lot faster; Ctrl + wheel moves the tracks up and down. Settings â–¸ Timeline â–¸
             // Timeline Mouse Scrolling "Horizontal" swaps those two.
             if selected_track_scroll {
+                let delta = if inv { -wdy } else { wdy };
                 if p.y < layout.split_y {
-                    app.ui.timeline.v_scroll += if inv { -wdy } else { wdy };
+                    app.ui.timeline.v_scroll += delta;
                 } else {
-                    app.ui.timeline.a_scroll -= if inv { -wdy } else { wdy };
+                    app.ui.timeline.a_scroll -= delta;
                 }
                 return;
             }
@@ -406,6 +408,17 @@ fn selected_wheel_component(delta: egui::Vec2) -> f32 {
     if delta.y == 0.0 { delta.x } else { delta.y }
 }
 
+fn same_wheel_gesture(binding: &str, gesture: &str) -> bool {
+    fn normalize(value: &str) -> String {
+        let value = value.replace('⇧', "Shift").replace('⌥', "Alt").replace('⌘', "Ctrl").to_lowercase();
+        let control = value.contains("ctrl") || value.contains("cmd");
+        let shift = value.contains("shift");
+        let alt = value.contains("alt");
+        format!("{}{}{}scroll", if control { "ctrl" } else { "" }, if shift { "shift" } else { "" }, if alt { "alt" } else { "" })
+    }
+    normalize(binding) == normalize(gesture)
+}
+
 fn is_alt_horizontal_swipe(alt: bool, command: bool, shift: bool, delta: egui::Vec2) -> bool {
     alt && !command && !shift && delta.x.abs() > delta.y.abs()
 }
@@ -414,7 +427,7 @@ fn drag_frame_needs_update(dragged: bool, stopped: bool) -> bool {
     dragged || stopped
 }
 
-/// Cursor feedback: what a press here would grab (#259) — the cursor for it, the trim
+/// Cursor feedback: what a press here would grab (#259) â€” the cursor for it, the trim
 /// bracket on an edge, and the razor's preview line.
 fn hover_cursor(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, layout: &Layout, pos: Option<Pos2>) {
     let ctx = ui.ctx().clone();
@@ -424,7 +437,10 @@ fn hover_cursor(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, layou
     let rate = seq.settings.frame_rate;
     let roll_ripple = app.session.prefs.trim.selection_tool_roll_ripple;
     // ---- cursor feedback: what a press here would grab (#259)
-    if app.tl.drag.is_none()
+    let slider_cursor_hidden = app.tl.zoombar_cursor_lock.is_some() && (app.tl.track_slider_dragging || matches!(app.tl.drag, Some(Drag::ZoomBar { .. })));
+    if slider_cursor_hidden {
+        ctx.set_cursor_icon(CursorIcon::None);
+    } else if app.tl.drag.is_none()
         && let Some(p) = pos
         && area.contains(p)
     {
@@ -447,21 +463,27 @@ fn hover_cursor(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, layou
             CursorIcon::NotAllowed
         } else {
             match (tool, g) {
-                (_, Grab::Edge { .. }) => CursorIcon::ResizeColumn,
-                (Tool::Selection, Grab::Other(Hit::Transition { edge: Some(_), .. })) => CursorIcon::ResizeColumn,
+                (_, Grab::Edge { .. }) => CursorIcon::Default,
+                (Tool::Selection, Grab::Other(Hit::Transition { edge: Some(_), .. })) => CursorIcon::Default,
                 (Tool::Selection, Grab::Other(Hit::Transition { edge: None, .. })) => CursorIcon::Grab,
-                (_, Grab::Other(Hit::WorkArea { edge: Some(_) })) => CursorIcon::ResizeColumn,
+                (_, Grab::Other(Hit::WorkArea { edge: Some(_) })) => CursorIcon::Default,
                 (_, Grab::Other(Hit::WorkArea { edge: None })) => CursorIcon::Grab,
                 (_, Grab::Volume { .. }) if tool == Tool::Pen || mods.command => CursorIcon::Crosshair,
                 (_, Grab::Volume { .. }) => CursorIcon::ResizeVertical,
                 (Tool::Razor, Grab::Other(Hit::Clip { .. })) => CursorIcon::Crosshair,
-                (Tool::Slip | Tool::Slide, Grab::Other(Hit::Clip { .. })) => CursorIcon::ResizeHorizontal,
+                (Tool::Slip | Tool::Slide, Grab::Other(Hit::Clip { .. })) => CursorIcon::Default,
                 (Tool::Hand, _) => CursorIcon::Grab,
                 (Tool::Zoom, _) => CursorIcon::ZoomIn,
                 _ => CursorIcon::Default,
             }
         };
-        ctx.set_cursor_icon(if app.tl.zoombar_point_cursor { CursorIcon::PointingHand } else { cur });
+        ctx.set_cursor_icon(if app.tl.track_slider_point_cursor {
+            CursorIcon::PointingHand
+        } else if app.tl.zoombar_point_cursor {
+            CursorIcon::PointingHand
+        } else {
+            cur
+        });
         // the edge a press here would grab, and the trim it starts (#259)
         if let Grab::Edge { track, clip, edge, kind } = g {
             crate::panels::trim_monitor::paint_hover_bracket(ui.painter(), seq, layout, track, clip, edge, kind);
@@ -799,7 +821,7 @@ fn drag_update(app: &mut FilmcraftApp, ui: &mut egui::Ui, resp: &egui::Response,
         let new = match d {
             Drag::Scrub { initial } => {
                 let mut tt = rate.snap_nearest(t_here.max(Tick::ZERO));
-                // Shift snaps; Settings ▸ Timeline ▸ "Snap playhead in Timeline when Snap is enabled"
+                // Shift snaps; Settings â–¸ Timeline â–¸ "Snap playhead in Timeline when Snap is enabled"
                 if mods.shift || app.session.prefs.timeline.snap_playhead {
                     tt = snap_playhead(app, seq, layout, tt);
                 }
@@ -943,14 +965,28 @@ fn drag_update(app: &mut FilmcraftApp, ui: &mut egui::Ui, resp: &egui::Response,
             app.tl.drag,
             Some(Drag::Trim { .. } | Drag::Roll { .. } | Drag::Stretch { .. } | Drag::Remix { .. } | Drag::Transition { edge: Some(_), .. })
         ) {
-            ctx.set_cursor_icon(CursorIcon::ResizeColumn);
+            ctx.set_cursor_icon(CursorIcon::Default);
         }
         // a slip shows its offset at the pointer as well as in the Slip Monitor
         if matches!(app.tl.drag, Some(Drag::Slip { .. })) {
             crate::panels::slip_monitor::paint_timeline_offset(app, ui.painter(), p);
         }
-        // auto-scroll when dragging near the edges
-        if !matches!(app.tl.drag, Some(Drag::Pan { .. }) | Some(Drag::ZoomBar { .. }) | Some(Drag::Volume(_))) {
+        // auto-scroll when dragging a CLIP near the edges -- a marquee box or a trim/remix handle
+        // is anchored to the pointer and must never have the view slide out from under it. It runs
+        // every frame for as long as the pointer sits in an edge zone -- a stationary hand scrolls
+        // too, so the frame is asked for here (without it the view only moved whenever some other
+        // input happened to repaint). The ramp runs over a long stretch (80 pt at the right edge,
+        // 40 at the left), so it stays gentle well before the edge, and tops out at 9 pt per
+        // 1/60 s on it.
+        if resp.dragged()
+            && !matches!(app.tl.drag, Some(Drag::Pan { .. } | Drag::ZoomBar { .. } | Drag::Volume(_)))
+            && matches!(app.tl.drag, Some(Drag::Move { .. }))
+        {
+            let dt = f64::from(ui.input(|i| i.stable_dt).clamp(1.0 / 240.0, 1.0 / 15.0));
+            let base = 9.0 * dt * 60.0 / app.ui.timeline.pps.max(1e-9);
+            let (left_zone, right_zone) = auto_scroll_zone_widths(layout.content.width());
+            let over_right = if right_zone > 0.0 { ((p.x - (layout.content.max.x - right_zone)) / right_zone).clamp(0.0, 1.0) } else { 0.0 };
+            let over_left = if left_zone > 0.0 { (((layout.content.min.x + left_zone) - p.x) / left_zone).clamp(0.0, 1.0) } else { 0.0 };
             let v = &mut app.ui.timeline;
             if over_right > 0.0 {
                 v.target_scroll += base * f64::from(over_right);
@@ -1246,7 +1282,7 @@ fn drop_targets(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, layou
             crate::panels::clear_drag(ui);
         }
     }
-    // graphics templates from Essential Graphics ▸ Browse: placed on the video track under the pointer
+    // graphics templates from Essential Graphics â–¸ Browse: placed on the video track under the pointer
     if let Some(template) = crate::panels::dragged_template(ui)
         && let Some(p) = drop_pointer(&ctx)
         && layout.content.contains(p)
@@ -1605,7 +1641,7 @@ pub(super) fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence
                         if cmd == "edit.label" {
                             ui.add_enabled_ui(!picked.is_empty(), |ui| {
                                 let menu = ui.menu_button(crate::i18n::t(label), |ui| {
-                                    // the user's label names and colours, as in Edit ▸ Label (#786)
+                                    // the user's label names and colours, as in Edit â–¸ Label (#786)
                                     let labels = app.session.prefs.labels.clone();
                                     for l in filmcraft_project::Label::ALL {
                                         if crate::menus::label_choice(ui, &mut app.auto, &labels, l, "timeline.clipMenu.label").clicked() {
@@ -1633,7 +1669,7 @@ pub(super) fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence
                             continue;
                         }
                         let label = match cmd {
-                            "clip.enable" if all_enabled => tl!("✓ Enable"),
+                            "clip.enable" if all_enabled => tl!("âœ“ Enable"),
                             "clip.link" if linked => tl!("Unlink"),
                             _ => crate::i18n::t(label),
                         };

@@ -2,7 +2,7 @@
 
 use crate::support::{Drive, builder, demo_session, driver, f32x4, launch, screenshot, start};
 use egui::CursorIcon;
-use filmcraft_ui_egui::panels::timeline::max_scroll;
+use filmcraft_ui_egui::panels::timeline::{max_pps, max_scroll, timeline_extent};
 use serde_json::json;
 
 driver! {
@@ -64,6 +64,13 @@ impl Driver {
         self.frames(2);
     }
 
+    /// Move a hidden pointer from its pin. The native warp is intentionally not included in this
+    /// frame's event list: Windows may apply it without reporting a matching egui pointer event.
+    fn move_pinned_to(&mut self, _pin: egui::Pos2, to: egui::Pos2) {
+        self.harness.input_mut().events.push(egui::Event::PointerMoved(to));
+        self.frames(1);
+    }
+
     /// Press the primary button at `(x, y)`.
     fn press(&mut self, x: f32, y: f32) {
         let pos = egui::pos2(x, y);
@@ -95,14 +102,14 @@ impl Driver {
     }
 }
 
-#[test]
-fn shift_drag_hides_the_zoom_bar_cursor_while_the_view_still_moves() {
+pub(super) fn alternate_speed_timeline_drag_moves_right_and_back_without_one_to_one_motion() {
     let mut d = Driver::tall();
     d.app().session.state.timeline_ui.control_alternate_drag_speed = "Shift + Drag".into();
     d.ok("ui.set", json!({"timeline": {"scroll": 0.0}}));
     d.frames(3);
     let thumb = d.rect("timeline.zoomBar");
-    let start = egui::pos2(thumb[0] + thumb[2] * 0.6, thumb[1] + thumb[3] * 0.5);
+    let bar = d.rect("timeline.zoomBar.track");
+    let start = egui::pos2(thumb[0] + thumb[2] * 0.5, thumb[1] + thumb[3] * 0.5);
     d.press(start.x, start.y);
     d.shift(true);
     d.frames(1);
@@ -112,15 +119,425 @@ fn shift_drag_hides_the_zoom_bar_cursor_while_the_view_still_moves() {
     d.frames(1);
 
     assert!(d.app().tl.zoombar_cursor_lock.is_some(), "the active drag takes the cursor capture pin");
-    let moved = pin + egui::vec2(24.0, 0.0);
-    d.harness.input_mut().events.push(egui::Event::PointerMoved(moved));
-    d.frames(1);
+    let right = bar[0] + bar[2] - 1.0;
+    let travel = right - pin.x;
+    let steps = (travel / 16.0).ceil().max(1.0) as usize;
+    let step_dx = travel / steps as f32;
+    let mut previous_thumb_x = thumb[0];
+    let mut previous_scroll = d.view().0;
+    for step in 0..steps {
+        // The cursor is pinned after every physical movement. Send a short move from the pin,
+        // then separately deliver the idle and warp-only frames Windows may produce.
+        d.move_pinned_to(pin, egui::pos2(pin.x + step_dx, pin.y));
+        let current_scroll = d.view().0;
+        let current_thumb = d.rect("timeline.zoomBar");
+        assert!(d.app().tl.drag.is_some(), "the zoom-bar drag remains captured at step {step}");
+        assert!(current_scroll + 1e-6 >= previous_scroll, "rightward input never moves the timeline left: {previous_scroll} -> {current_scroll}");
+        assert!(current_thumb[0] + 0.1 >= previous_thumb_x, "rightward input never moves the thumb left: {previous_thumb_x} -> {}", current_thumb[0]);
+        previous_scroll = current_scroll;
+        previous_thumb_x = current_thumb[0];
+
+        d.frames(1);
+        assert!((d.view().0 - current_scroll).abs() < 1e-6, "idle frame {step} reapplied old mouse motion");
+        if step % 2 == 1 {
+            // Some Windows frames report the warp to the pin; others apply it silently. Exercise
+            // both event orders while the next physical move remains the same pin-relative step.
+            d.harness.input_mut().events.push(egui::Event::PointerMoved(pin));
+            d.frames(1);
+            assert!(d.app().tl.drag.is_some(), "the zoom-bar drag survives reported warp frame {step}");
+            assert!((d.view().0 - current_scroll).abs() < 1e-6, "reported warp frame {step} changed the timeline scroll");
+        }
+    }
     assert_eq!(d.harness.output().platform_output.cursor_icon, CursorIcon::None, "the runtime hides the cursor for the active Shift drag");
-    assert!(d.view().0 > 0.0, "the zoom slider continues to move the timeline while the pointer is hidden");
+    let moved_scroll = d.view().0;
+    let track_width = d.rect("timeline.tracks")[2];
+    assert!(moved_scroll > 0.0, "dragging from the left to the right side moves the timeline while the pointer is hidden");
+    assert!(moved_scroll < max_scroll(d.seconds(), track_width, d.view().1), "Alternate Drag Speed keeps the timeline below a 1x edge-to-edge move");
+    let moved_thumb = d.rect("timeline.zoomBar");
+    assert!(moved_thumb[0] > thumb[0] + 1.0, "the zoom thumb follows the rightward drag: {} -> {}", thumb[0], moved_thumb[0]);
+    assert!(moved_thumb[0] - thumb[0] < travel, "the zoom thumb moves slower than the mouse: {} points vs {travel} points", moved_thumb[0] - thumb[0]);
+    assert!((bar[0] + bar[2] - moved_thumb[0] - moved_thumb[2]).abs() > 1.0, "the slow drag has not been treated as a 1x jump to the right edge");
+
+    // Reverse the same physical path in short pinned deltas, with an idle and warp frame after
+    // each one. This catches jumps or stale drag state on either half of the gesture.
+    let mut previous_thumb_x = moved_thumb[0];
+    for step in 0..steps {
+        d.move_pinned_to(pin, egui::pos2(pin.x - step_dx, pin.y));
+        let current_scroll = d.view().0;
+        let current_thumb = d.rect("timeline.zoomBar");
+        assert!(current_scroll <= previous_scroll + 1e-6, "leftward input never moves the timeline right: {previous_scroll} -> {current_scroll}");
+        assert!(current_thumb[0] <= previous_thumb_x + 0.1, "leftward input never moves the thumb right: {previous_thumb_x} -> {}", current_thumb[0]);
+        previous_scroll = current_scroll;
+        previous_thumb_x = current_thumb[0];
+        d.frames(1);
+        assert!((d.view().0 - current_scroll).abs() < 1e-6, "idle reverse frame {step} reapplied old mouse motion");
+        if step % 2 == 1 {
+            d.harness.input_mut().events.push(egui::Event::PointerMoved(pin));
+            d.frames(1);
+            assert!(d.app().tl.drag.is_some(), "the reverse zoom drag survives reported warp frame {step}");
+            assert!((d.view().0 - current_scroll).abs() < 1e-6, "reverse reported warp frame {step} changed the timeline scroll");
+        }
+    }
+    let returned_scroll = d.view().0;
+    assert!(returned_scroll < moved_scroll, "moving back reverses the hidden-cursor zoom drag: {moved_scroll} -> {returned_scroll}");
+    assert!(returned_scroll.abs() < 1e-6, "moving back to the original pointer point restores the timeline view: {returned_scroll}");
+    let returned_thumb = d.rect("timeline.zoomBar");
+    assert!((returned_thumb[0] - thumb[0]).abs() < 1.0, "moving back to the left edge restores the thumb position: {} -> {}", thumb[0], returned_thumb[0]);
 
     d.shift(false);
-    d.release(moved.x, moved.y);
+    let back = pin;
+    d.release(back.x, back.y);
     assert!(d.app().tl.zoombar_cursor_lock.is_none(), "releasing the drag relinquishes cursor capture");
+}
+
+fn zoom_edge_width_change(alternate: bool, left_edge: bool) -> f32 {
+    let mut d = Driver::tall();
+    d.ok("ui.set", json!({"timeline": {"scroll": 0.0}}));
+    d.frames(3);
+    if alternate {
+        d.app().session.state.timeline_ui.control_alternate_drag_speed = "Shift + Drag".into();
+    }
+    let thumb = d.rect("timeline.zoomBar");
+    let edge_x = if left_edge { thumb[0] + thumb[3] * 0.5 } else { thumb[0] + thumb[2] - thumb[3] * 0.5 };
+    let start = egui::pos2(edge_x, thumb[1] + thumb[3] * 0.5);
+    d.press(start.x, start.y);
+
+    if alternate {
+        d.shift(true);
+        d.frames(1);
+        let pin = start + egui::vec2(0.0, 8.0);
+        d.harness.input_mut().events.push(egui::Event::PointerMoved(pin));
+        d.frames(1);
+        assert!(d.app().tl.zoombar_cursor_lock.is_some(), "the edge Shift drag captures the pointer");
+        let direction = if left_edge { -1.0 } else { 1.0 };
+        d.move_pinned_to(pin, pin + egui::vec2(direction * 80.0, 0.0));
+        assert_eq!(d.cursor(), CursorIcon::None, "the edge Alternate Drag Speed hides the cursor");
+        let after_move = d.rect("timeline.zoomBar")[2];
+        d.frames(1);
+        assert!((d.rect("timeline.zoomBar")[2] - after_move).abs() < 1e-4, "an idle frame cannot replay edge movement");
+        d.harness.input_mut().events.push(egui::Event::PointerMoved(pin));
+        d.frames(1);
+        assert!((d.rect("timeline.zoomBar")[2] - after_move).abs() < 1e-4, "the native warp cannot replay edge movement");
+        d.move_pinned_to(pin, pin + egui::vec2(-direction * 80.0, 0.0));
+        assert!(
+            (d.rect("timeline.zoomBar")[2] - thumb[2]).abs() < (after_move - thumb[2]).abs(),
+            "reversing the hidden edge drag moves the zoom width back toward its start"
+        );
+    } else {
+        let direction = if left_edge { -1.0 } else { 1.0 };
+        d.move_to(start.x + direction * 80.0, start.y);
+    }
+
+    let change = (d.rect("timeline.zoomBar")[2] - thumb[2]).abs();
+    if alternate {
+        d.shift(false);
+    }
+    d.release(start.x, start.y);
+    change
+}
+
+#[test]
+fn alternate_speed_slows_both_timeline_zoom_edge_circles() {
+    for left_edge in [true, false] {
+        let slow = zoom_edge_width_change(true, left_edge);
+        let normal = zoom_edge_width_change(false, left_edge);
+        assert!(
+            slow > 0.0 && slow < normal,
+            "{} zoom edge changes less with Alternate Drag Speed: {slow} < {normal}",
+            if left_edge { "left" } else { "right" }
+        );
+    }
+}
+
+#[test]
+fn maximum_alternate_speed_keeps_timeline_middle_and_both_edges_moving() {
+    for handle in ["middle", "leftCircle", "rightCircle"] {
+        let mut d = Driver::tall();
+        d.app().session.state.timeline_ui.control_alternate_drag_speed = "Shift + Drag".into();
+        d.app().session.state.timeline_ui.shift_drag_speed = 50.0;
+        d.app().session.state.timeline_ui.shift_drag_custom = true;
+        d.ok("ui.set", json!({"timeline": {"pps": 50.0, "scroll": 0.0}}));
+        d.frames(4);
+        assert_eq!(d.app().session.state.timeline_ui.shift_drag_speed, 50.0, "the timeline Alternate Drag Speed setting is at its maximum");
+
+        let thumb = d.rect("timeline.zoomBar");
+        let rail = d.rect("timeline.zoomBar.track");
+        let edge = handle != "middle";
+        let left = handle == "leftCircle";
+        let start = if !edge {
+            egui::pos2(thumb[0] + thumb[2] * 0.55, thumb[1] + thumb[3] * 0.5)
+        } else {
+            egui::pos2(if left { thumb[0] + thumb[3] * 0.5 } else { thumb[0] + thumb[2] - thumb[3] * 0.5 }, thumb[1] + thumb[3] * 0.5)
+        };
+        d.press(start.x, start.y);
+        let pin = start + egui::vec2(8.0, 0.0);
+        d.move_to(pin.x, pin.y);
+        d.shift(true);
+        d.frames(1);
+        assert!(d.app().tl.zoombar_cursor_lock.is_some(), "the maximum-speed {handle} drag captures its pin");
+
+        let before = d.rect("timeline.zoomBar");
+        let before_scroll = d.view().0;
+        let direction = if left { -1.0 } else { 1.0 };
+        let physical_step = 1.0;
+        let target = if edge { pin + egui::vec2(direction * physical_step, 0.0) } else { pin + egui::vec2(physical_step, 0.0) };
+        d.move_pinned_to(pin, target);
+        let moved = d.rect("timeline.zoomBar");
+        let moved_scroll = d.view().0;
+        let changed = if edge { f64::from((moved[2] - before[2]).abs()) } else { (moved_scroll - before_scroll).abs() };
+        assert!(changed > 0.01, "maximum-speed timeline {handle} input moves its control: {before:?} -> {moved:?}, scroll {before_scroll} -> {moved_scroll}");
+        assert!(
+            changed < if edge { f64::from(rail[2]) } else { max_scroll(d.seconds(), d.rect("timeline.tracks")[2], d.view().1) },
+            "one maximum-speed {handle} step does not jump across the entire control"
+        );
+
+        let reverse = if edge { pin - egui::vec2(direction * physical_step, 0.0) } else { pin - egui::vec2(physical_step, 0.0) };
+        d.move_pinned_to(pin, reverse);
+        let returned = d.rect("timeline.zoomBar");
+        let returned_scroll = d.view().0;
+        assert!(
+            if edge {
+                (returned[2] - before[2]).abs() < (moved[2] - before[2]).abs()
+            } else {
+                (returned_scroll - before_scroll).abs() < (moved_scroll - before_scroll).abs()
+            },
+            "reversing maximum-speed {handle} movement returns the timeline toward its starting state"
+        );
+        d.shift(false);
+        d.release(pin.x, pin.y);
+    }
+}
+
+#[test]
+fn timeline_zoom_edge_circles_move_as_mirrored_handles_from_maximum_zoom_to_full_timeline() {
+    let mut d = Driver::tall();
+    d.app().session.state.timeline_ui.playhead_centering = false;
+    d.app().session.state.timeline_ui.max_zoom_seconds = 0.05;
+    d.app().session.state.timeline_ui.max_zoom_custom = true;
+    let content_width = d.rect("timeline.tracks")[2];
+    let rail = d.rect("timeline.zoomBar.track");
+    let duration = timeline_extent(d.seconds());
+    let max_pps = max_pps(content_width, 0.05);
+    let visible_seconds = f64::from(content_width) / max_pps;
+    let start_scroll = ((duration - visible_seconds).max(0.0)) / 2.0;
+    d.ok("ui.set", json!({"timeline": {"pps": max_pps, "scroll": start_scroll}}));
+    d.frames(8);
+
+    let initial_thumb = d.rect("timeline.zoomBar");
+    assert!(initial_thumb[2] < rail[2] * 0.1, "test starts at the configured maximum zoom: thumb {initial_thumb:?}, rail {rail:?}");
+    let initial_left_edge = initial_thumb[0];
+    let initial_right_edge = initial_thumb[0] + initial_thumb[2];
+    let initial_center = (initial_left_edge + initial_right_edge) / 2.0;
+    assert!((initial_center - (rail[0] + rail[2] / 2.0)).abs() < 1.0, "maximum zoom starts centered on the timeline: {initial_center} vs {rail:?}");
+
+    let start = egui::pos2(initial_left_edge + initial_thumb[3] / 2.0, initial_thumb[1] + initial_thumb[3] / 2.0);
+    d.press(start.x, start.y);
+
+    let mut pointer_x = start.x;
+    let mut last_thumb = initial_thumb;
+    let mut verified_edge_capture = false;
+    while pointer_x > rail[0] + 12.0 {
+        pointer_x = (pointer_x - 8.0).max(rail[0] + 12.0);
+        d.harness.input_mut().events.push(egui::Event::PointerMoved(egui::pos2(pointer_x, start.y)));
+        d.frames(1);
+        if !verified_edge_capture {
+            assert!(matches!(d.app().tl.drag, Some(filmcraft_ui_egui::panels::timeline::Drag::ZoomBar { mode: 1, .. })), "the test grabs the left edge circle");
+            verified_edge_capture = true;
+        }
+
+        let thumb = d.rect("timeline.zoomBar");
+        let pointer_movement = pointer_x - start.x;
+        let left_movement = thumb[0] - initial_left_edge;
+        let right_movement = thumb[0] + thumb[2] - initial_right_edge;
+        assert!(thumb[2] > last_thumb[2], "each outward pointer step must widen the zoom window: {last_thumb:?} -> {thumb:?}");
+        assert!(
+            (left_movement - pointer_movement).abs() < 1.0,
+            "the grabbed edge follows the pointer at each step: pointer {pointer_movement}, edge {left_movement}, thumb {thumb:?}"
+        );
+        assert!(
+            (left_movement + right_movement).abs() < 1.0,
+            "the opposite edge moves equally in the opposite direction at each step: left {left_movement}, right {right_movement}"
+        );
+        last_thumb = thumb;
+    }
+
+    pointer_x = rail[0] + 4.0;
+    d.harness.input_mut().events.push(egui::Event::PointerMoved(egui::pos2(pointer_x, start.y)));
+    d.frames(1);
+    let expanded_thumb = d.rect("timeline.zoomBar");
+    assert!((expanded_thumb[0] - rail[0]).abs() < 1.0, "the outward drag reaches the full-timeline zoom limit: {expanded_thumb:?}, rail {rail:?}");
+    assert!(
+        (expanded_thumb[0] + expanded_thumb[2] - (rail[0] + rail[2])).abs() < 1.0,
+        "the opposite edge reaches the other side of the rail equally: {expanded_thumb:?}, rail {rail:?}"
+    );
+    d.release(d.pointer.x, d.pointer.y);
+}
+
+#[test]
+fn timeline_zoom_edge_circles_keep_the_actual_view_center_across_slider_positions() {
+    let mut d = Driver::tall();
+    d.app().session.state.timeline_ui.playhead_centering = false;
+    let view_width = d.rect("timeline.tracks")[2];
+    for pps in [50.0, 100.0, 200.0] {
+        let total_scroll = max_scroll(d.seconds(), view_width, pps);
+        d.ok("ui.set", json!({"timeline": {"pps": pps, "scroll": 0.0}}));
+        d.frames(8);
+        let rail = d.rect("timeline.zoomBar.track");
+        let start_thumb = d.rect("timeline.zoomBar");
+        let rail_center = rail[0] + rail[2] / 2.0;
+        let positions = [
+            (rail[0] + rail[2] / 3.0, "one-third"),
+            (rail_center - 10.0, "10 points before midpoint"),
+            (rail_center + 10.0, "10 points after midpoint"),
+            (rail[0] + rail[2] * 2.0 / 3.0, "two-thirds"),
+        ];
+
+        for (target_center, position_name) in positions {
+            let travel = (rail[2] - start_thumb[2]).max(1.0);
+            let scroll_fraction = ((target_center - rail[0] - start_thumb[2] / 2.0) / travel).clamp(0.0, 1.0);
+            for drag_right_edge in [false, true] {
+                d.ok("ui.set", json!({"timeline": {"pps": pps, "scroll": total_scroll * f64::from(scroll_fraction)}}));
+                d.frames(8);
+                assert!(!d.app().session.state.timeline_ui.playhead_centering, "Playhead Centering stays disabled during this regression case");
+
+                let (scroll_before, pps_before, ..) = d.view();
+                let visible_before = f64::from(view_width) / pps_before;
+                let center_before = scroll_before + visible_before / 2.0;
+                let initial = d.rect("timeline.zoomBar");
+                let actual_thumb_center = initial[0] + initial[2] / 2.0;
+                assert!(
+                    (actual_thumb_center - target_center).abs() < 1.5,
+                    "the test places the {pps}x thumb at {position_name}: {actual_thumb_center} vs {target_center}"
+                );
+
+                let edge_x = if drag_right_edge { initial[0] + initial[2] - initial[3] / 2.0 } else { initial[0] + initial[3] / 2.0 };
+                let start = egui::pos2(edge_x, initial[1] + initial[3] / 2.0);
+                d.press(start.x, start.y);
+                let direction = if drag_right_edge { 1.0 } else { -1.0 };
+                for step in 1..=6 {
+                    let pointer_delta = direction * step as f32 * 8.0;
+                    let pointer = egui::pos2(start.x + pointer_delta, start.y);
+                    d.harness.input_mut().events.push(egui::Event::PointerMoved(pointer));
+                    d.pointer = pointer;
+                    d.frames(1);
+
+                    let thumb = d.rect("timeline.zoomBar");
+                    let timeline = &d.app().ui.timeline;
+                    let scroll = timeline.scroll;
+                    let current_pps = timeline.pps;
+                    let visible = f64::from(view_width) / current_pps;
+                    let center = scroll + visible / 2.0;
+                    let left_time_delta = scroll - scroll_before;
+                    let right_time_delta = (scroll + visible) - (scroll_before + visible_before);
+                    assert!(
+                        thumb[2] > initial[2],
+                        "the dragged edge circle zooms out the actual timeline from {position_name} at {pps}x: {initial:?} -> {thumb:?}"
+                    );
+                    assert!(visible > visible_before, "the actual Timeline view widens from {position_name} at {pps}x: {visible_before} -> {visible}");
+                    assert!(
+                        (left_time_delta + right_time_delta).abs() < 1e-6,
+                        "the visible timeline expands equally around one fixed time center from {position_name} at {pps}x: left {left_time_delta}s, right {right_time_delta}s"
+                    );
+                    assert!(
+                        (center - center_before).abs() < 1e-6,
+                        "the editor's visible timeline center does not translate from {position_name} at {pps}x: {center_before}s -> {center}s"
+                    );
+                }
+                d.release(d.pointer.x, d.pointer.y);
+            }
+        }
+    }
+}
+
+#[test]
+fn increasing_maximum_zoom_level_expands_the_actual_view_around_its_center() {
+    let mut d = Driver::tall();
+    d.app().session.state.timeline_ui.playhead_centering = false;
+    d.app().session.state.timeline_ui.max_zoom_seconds = 0.05;
+    d.app().session.state.timeline_ui.max_zoom_custom = true;
+    let width = d.rect("timeline.tracks")[2];
+    let duration = d.seconds();
+    let pps = max_pps(width, 0.05);
+    let scroll_range = max_scroll(duration, width, pps);
+    d.ok("ui.set", json!({"timeline": {"pps": pps, "scroll": scroll_range * (2.0 / 3.0)}}));
+    d.frames(8);
+
+    let (scroll_before, pps_before, ..) = d.view();
+    let visible_before = f64::from(width) / pps_before;
+    let center_before = scroll_before + visible_before / 2.0;
+
+    d.app().session.state.timeline_ui.max_zoom_seconds = 1.0;
+    d.frames(8);
+
+    let timeline = &d.app().ui.timeline;
+    let visible_after = f64::from(width) / timeline.pps;
+    let center_after = timeline.scroll + visible_after / 2.0;
+    assert!(timeline.pps < pps_before, "raising the minimum visible duration zooms out: {pps_before} -> {}", timeline.pps);
+    assert!(visible_after > visible_before, "the visible Timeline range expands: {visible_before} -> {visible_after}");
+    assert!((center_after - center_before).abs() < 1e-6, "the view expands evenly around its previous time center: {center_before} -> {center_after}");
+}
+
+#[test]
+fn double_click_centers_on_playhead_and_backslash_matches_triple_click() {
+    let mut by_shortcut = Driver::tall();
+    by_shortcut.app().session.state.timeline_ui.smooth_animations = false;
+    by_shortcut.app().ui.focused = filmcraft_ui_egui::dock::PanelKind::Timeline;
+    by_shortcut.ok("ui.set", json!({"timeline": {"pps": 50.0, "scroll": 5.0}}));
+    by_shortcut.frames(3);
+    by_shortcut.ok("ui.key", json!({"key": "\\"}));
+    by_shortcut.frames(3);
+    let (shortcut_scroll, shortcut_pps, ..) = by_shortcut.view();
+    let width = by_shortcut.rect("timeline.tracks")[2];
+    let duration = timeline_extent(by_shortcut.seconds());
+    let expected_pps = (f64::from(width) / duration).min(max_pps(width, by_shortcut.app().session.state.timeline_ui.max_zoom_secs()));
+    assert_eq!(shortcut_scroll, 0.0, "the backslash shortcut starts the view at the sequence beginning");
+    assert!((shortcut_pps - expected_pps).abs() < 1e-9, "backslash fits the full sequence: {shortcut_pps} vs {expected_pps}");
+
+    let mut by_double_click = Driver::tall();
+    by_double_click.app().session.state.timeline_ui.smooth_animations = false;
+    by_double_click.exec("playhead.set", json!({"timecode": "00:01:05:00"}));
+    by_double_click.ok("ui.set", json!({"timeline": {"pps": 200.0, "scroll": 0.0}}));
+    by_double_click.frames(3);
+    assert_eq!(by_double_click.app().session.shortcuts.primary("timeline.sliderCenter").as_deref(), Some("Double Click"));
+    let double_bar = by_double_click.rect("timeline.zoomBar");
+    let double_point = egui::pos2(double_bar[0] + double_bar[2] / 2.0, double_bar[1] + double_bar[3] / 2.0);
+    let double_time = by_double_click.harness.ctx.input(|input| input.time);
+    for index in 0..2 {
+        let events = &mut by_double_click.harness.input_mut().events;
+        events.push(egui::Event::PointerMoved(double_point));
+        events.push(egui::Event::PointerButton { pos: double_point, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+        events.push(egui::Event::PointerButton { pos: double_point, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+        by_double_click.harness.input_mut().time = Some(double_time + index as f64 * 0.1);
+        by_double_click.frames(1);
+    }
+    by_double_click.frames(3);
+    let (_, centered_pps, ..) = by_double_click.view();
+    let centered_scroll = by_double_click.app().ui.timeline.target_scroll;
+    let content_width = by_double_click.rect("timeline.tracks")[2];
+    let view_center = centered_scroll + f64::from(content_width) / centered_pps / 2.0;
+    let playhead_time = by_double_click.app().session.playhead().seconds();
+    assert!((view_center - playhead_time).abs() < 1e-6, "double click centers the actual editor view on the playhead: {view_center} vs {playhead_time}");
+
+    let mut by_triple_click = Driver::tall();
+    by_triple_click.app().session.state.timeline_ui.smooth_animations = false;
+    by_triple_click.ok("ui.set", json!({"timeline": {"pps": 50.0, "scroll": 5.0}}));
+    by_triple_click.frames(3);
+    assert_eq!(by_triple_click.app().session.shortcuts.primary("timeline.sliderExplode").as_deref(), Some("Triple Click"));
+    let bar = by_triple_click.rect("timeline.zoomBar");
+    let point = egui::pos2(bar[0] + bar[2] / 2.0, bar[1] + bar[3] / 2.0);
+    let start_time = by_triple_click.harness.ctx.input(|input| input.time);
+    for index in 0..3 {
+        let events = &mut by_triple_click.harness.input_mut().events;
+        events.push(egui::Event::PointerMoved(point));
+        events.push(egui::Event::PointerButton { pos: point, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+        events.push(egui::Event::PointerButton { pos: point, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+        by_triple_click.harness.input_mut().time = Some(start_time + index as f64 * 0.1);
+        by_triple_click.frames(1);
+    }
+    by_triple_click.frames(3);
+    let (triple_scroll, triple_pps, ..) = by_triple_click.view();
+    assert_eq!(triple_scroll, shortcut_scroll, "triple-click and backslash set the same left edge");
+    assert_eq!(triple_pps, shortcut_pps, "triple-click and backslash produce exactly the same zoom");
 }
 
 #[test]
@@ -264,11 +681,11 @@ fn the_scroll_bar_thumb_follows_the_pointer_and_reaches_both_ends() {
     let jumped = d.rect("timeline.zoomBar");
     assert!((jumped[0] + jumped[2] / 2.0 - target).abs() < 2.0, "{jumped:?}");
     // the handles at its ends still zoom: the right one out, the left edge of the view staying
-    let at = d.view().0;
+    let pps_before = d.view().1;
     d.ok("ui.drag", json!({"from": {"x": jumped[0] + jumped[2] - 3.0, "y": y}, "to": {"x": jumped[0] + jumped[2] + 60.0, "y": y}, "steps": 8}));
     d.frames(3);
-    let (scroll, pps, ..) = d.view();
-    assert!(pps < 50.0 && (scroll - at).abs() < 1e-6, "{pps} {scroll}");
+    let pps = d.view().1;
+    assert!(pps < pps_before, "the right handle zooms out: {pps_before} -> {pps}");
 }
 
 #[test]
@@ -317,6 +734,20 @@ fn zoom_bar_end_handles_show_a_pointer_cursor_on_hover() {
     assert!(beside > thumb[0] + thumb[2] + 9.0, "the probe is on the bar beside the thumb: {thumb:?} {track:?}");
     d.move_to(beside, y);
     assert_eq!(d.cursor(), CursorIcon::Default, "the bar beside the thumb");
+}
+
+#[test]
+fn zoom_bar_end_handles_keep_the_pointer_when_clicked() {
+    for side in ["left", "right"] {
+        let mut d = Driver::tall();
+        let (thumb, _, y) = zoom_bar_at_start(&mut d);
+        let x = if side == "left" { thumb[0] + 3.0 } else { thumb[0] + thumb[2] - 3.0 };
+        d.move_to(x, y);
+        assert_eq!(d.cursor(), CursorIcon::PointingHand, "{side} edge circle before click");
+        d.press(x, y);
+        assert_eq!(d.cursor(), CursorIcon::PointingHand, "{side} edge circle while clicked");
+        d.release(x, y);
+    }
 }
 
 #[test]
@@ -437,11 +868,11 @@ fn zoom_bar_handle_drag_keeps_the_resize_cursor_off_the_bar() {
     d.move_to(handle + 40.0, y);
     let after = d.app().ui.timeline.target_pps;
     assert!(after < before, "the right handle dragged right zooms out: {before} -> {after}");
-    assert_eq!(d.cursor(), CursorIcon::ResizeHorizontal, "dragging along the bar");
+    assert_eq!(d.cursor(), CursorIcon::PointingHand, "dragging along the bar");
     d.move_to(handle + 40.0, y - 300.0);
-    assert_eq!(d.cursor(), CursorIcon::ResizeHorizontal, "dragging over the tracks");
+    assert_eq!(d.cursor(), CursorIcon::PointingHand, "dragging over the tracks");
     d.release(handle + 40.0, y - 300.0);
-    assert_ne!(d.cursor(), CursorIcon::ResizeHorizontal, "button released, pointer over the tracks");
+    assert_eq!(d.cursor(), CursorIcon::Default, "button released, pointer over the tracks");
 }
 
 /// Dragging the thumb by its middle scrolls: with the thumb stopped at the end of the bar the

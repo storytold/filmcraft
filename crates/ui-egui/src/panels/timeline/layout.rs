@@ -165,8 +165,23 @@ pub(crate) fn clamp_zoom_to_width(v: &mut TimelineView, sequence_seconds: f64, w
     }
     let ceiling = max_pps(width, min_view_secs);
     let floor = min_pps(sequence_seconds, width).min(ceiling);
+    let width = f64::from(width);
+    let old_target_pps = v.target_pps;
+    let old_current_pps = v.pps;
+    let old_target_center = v.target_scroll + width / (2.0 * v.target_pps.max(1e-9));
+    let old_current_center = v.scroll + width / (2.0 * v.pps.max(1e-9));
     v.target_pps = v.target_pps.clamp(floor, ceiling);
     v.pps = v.pps.clamp(floor, ceiling);
+    if v.target_pps != old_target_pps {
+        let visible = width / v.target_pps;
+        let range = (timeline_extent(sequence_seconds) - visible).max(0.0);
+        v.target_scroll = (old_target_center - visible / 2.0).clamp(0.0, range);
+    }
+    if v.pps != old_current_pps {
+        let visible = width / v.pps;
+        let range = (timeline_extent(sequence_seconds) - visible).max(0.0);
+        v.scroll = (old_current_center - visible / 2.0).clamp(0.0, range);
+    }
 }
 
 /// Zoom about a time (keeps it under the same screen x).
@@ -234,5 +249,23 @@ mod zoom_width_tests {
 
         clamp_zoom_to_width(&mut view, 100.0, 100.0, 0.4);
         assert_eq!((view.pps, view.target_pps), (250.0, 250.0));
+    }
+
+    #[test]
+    fn tightening_the_maximum_zoom_limit_keeps_the_view_centered() {
+        let mut view = TimelineView { pps: 1_000.0, target_pps: 1_000.0, scroll: 20.0, target_scroll: 20.0, ..Default::default() };
+        let center_before = view.scroll + 100.0 / (2.0 * view.pps);
+        let target_center_before = view.target_scroll + 100.0 / (2.0 * view.target_pps);
+
+        clamp_zoom_to_width(&mut view, 100.0, 100.0, 0.4);
+
+        let center_after = view.scroll + 100.0 / (2.0 * view.pps);
+        let target_center_after = view.target_scroll + 100.0 / (2.0 * view.target_pps);
+        assert!(view.pps < 1_000.0 && view.target_pps < 1_000.0, "the stricter zoom limit widens the view");
+        assert!((center_after - center_before).abs() < 1e-9, "the current view expands around its center: {center_before} -> {center_after}");
+        assert!(
+            (target_center_after - target_center_before).abs() < 1e-9,
+            "the target view expands around its center: {target_center_before} -> {target_center_after}"
+        );
     }
 }

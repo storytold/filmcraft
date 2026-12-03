@@ -301,7 +301,6 @@ fn hot_number_display(ui: &mut Ui, id: egui::Id, value: f64, options: HotNumberO
     let col = if resp.hovered() || resp.dragged() { t.accent_hover } else { t.hot_text };
     ui.painter().galley_with_override_text_color(rect.min + vec2(2.0, 2.0), galley, col);
     if resp.hovered() || resp.dragged() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         let y = rect.max.y - 1.0;
         ui.painter().line_segment([pos2(rect.min.x + 2.0, y), pos2(rect.max.x - 2.0, y)], Stroke::new(1.0, col.gamma_multiply(0.6)));
     }
@@ -415,8 +414,6 @@ pub fn timecode_field(
                 out = Some(Ok(target));
             }
         }
-    } else if resp.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
     }
     if resp.drag_stopped()
         && let Some((_, _, origin)) = ui.data_mut(|d| d.remove_temp::<(i64, f64, egui::Pos2)>(drag_id))
@@ -680,7 +677,7 @@ impl ZoomThumbPart {
     }
 }
 
-/// The horizontal resize cursor of a zoom scroll bar: over either handle of its `thumb`, and for as
+/// The pointing-hand cursor of a zoom scroll bar: over either handle of its `thumb`, and for as
 /// long as a drag of a handle goes on (`handle_grabbed`), which the pointer can take off the bar.
 /// `resp` is the bar's response.
 pub(crate) fn zoom_thumb_cursor(ui: &Ui, resp: &Response, thumb: Rect, handle_grabbed: bool) {
@@ -690,7 +687,7 @@ pub(crate) fn zoom_thumb_cursor(ui: &Ui, resp: &Response, thumb: Rect, handle_gr
         resp.hover_pos().is_some_and(|pos| matches!(ZoomThumbPart::at(thumb, pos), ZoomThumbPart::Left | ZoomThumbPart::Right))
     };
     if on_handle {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
 }
 
@@ -801,6 +798,24 @@ mod tests {
         })
         .textures_delta
         .clear();
+    }
+
+    #[test]
+    fn hot_number_editor_limits_pasted_text_before_processing() {
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("bounded-hot-number");
+        let t = Tokens::for_kind(ThemeKind::Dark);
+        crate::theme::install(&ctx, &t);
+        let mut buf = String::new();
+        let mut draw = |events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                hot_number_editor(ui, "Value", id, 0.0, (0.0, 1000.0), "", &mut buf, false);
+            });
+            output.textures_delta.clear();
+        };
+        draw(Vec::new());
+        draw(vec![egui::Event::Paste("9".repeat(1000))]);
+        assert_eq!(buf.len(), 32, "the TextEdit cap applies before numeric input is processed");
     }
 
     #[test]

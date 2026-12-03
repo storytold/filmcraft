@@ -112,6 +112,8 @@ fn none() -> Value {
 #[test]
 fn the_wheel_moves_the_tracks_up_and_down() {
     let mut d = Driver::tall();
+    d.app().session.prefs.timeline.mouse_scrolling = "vertical".into();
+    assert_eq!(d.app().session.prefs.timeline.mouse_scrolling, "vertical");
     // over the video tracks: wheeling up brings the higher tracks in (Video 1 is at the bottom)
     d.wheel(0.2, 0.0, 40.0, none());
     assert_eq!(d.view(), (4.0, 50.0, 40.0, 0.0), "the video tracks moved, nothing else");
@@ -132,6 +134,7 @@ fn the_wheel_moves_the_tracks_up_and_down() {
 #[test]
 fn cmd_wheel_moves_the_timeline_sideways_and_option_wheel_zooms() {
     let mut d = Driver::tall();
+    d.app().session.prefs.timeline.mouse_scrolling = "vertical".into();
     // Cmd + wheel: sideways, a point of wheel for a point of Timeline; the tracks stay
     d.wheel(0.2, 0.0, -100.0, json!({"command": true}));
     assert_eq!(d.view(), (6.0, 50.0, 0.0, 0.0), "100 points at 50 points a second: 2 s later");
@@ -160,19 +163,40 @@ fn cmd_wheel_moves_the_timeline_sideways_and_option_wheel_zooms() {
     assert_eq!(d.view(), (6.0, 50.0, 0.0, 0.0));
 }
 
+#[test]
+fn regular_wheel_over_either_track_section_scrolls_both_sides_horizontally_together() {
+    let mut d = Driver::tall();
+    for (side, fy) in [("video", 0.2), ("audio", 0.8)] {
+        let (before, zoom_before, video_before, audio_before) = d.view();
+        d.wheel(fy, 0.0, -100.0, none());
+        let (after, zoom_after, video_after, audio_after) = d.view();
+
+        assert!(after > before, "regular scrolling over {side} moves the shared Timeline to the right: {before} -> {after}");
+        assert_eq!(zoom_after, zoom_before, "regular scrolling over {side} does not zoom");
+        assert_eq!(video_after, video_before, "regular scrolling over {side} does not move the video rows vertically");
+        assert_eq!(audio_after, audio_before, "regular scrolling over {side} does not move the audio rows vertically");
+    }
+}
+
 /// Settings ▸ Timeline ▸ Timeline Mouse Scrolling "Horizontal": the wheel moves the Timeline
 /// sideways and Cmd + wheel moves the tracks.
 #[test]
 fn the_mouse_scrolling_setting_swaps_wheel_and_cmd_wheel() {
     let mut d = Driver::tall();
-    assert_eq!(d.app().session.prefs.timeline.mouse_scrolling, "vertical", "Premiere's default on macOS");
-    d.app().session.prefs.timeline.mouse_scrolling = "horizontal".into();
+    assert_eq!(d.app().session.prefs.timeline.mouse_scrolling, "horizontal", "regular scrolling moves the Timeline in time by default");
     d.wheel(0.2, 0.0, -100.0, none());
     assert_eq!(d.view(), (6.0, 50.0, 0.0, 0.0));
     d.wheel(0.2, 0.0, 40.0, json!({"command": true}));
     assert_eq!(d.view(), (6.0, 50.0, 40.0, 0.0));
     d.wheel(0.2, 0.0, 20.0, json!({"alt": true}));
     assert!((d.view().1 - 60.0).abs() < 1e-6, "Option + wheel zooms either way");
+
+    let mut vertical = Driver::tall();
+    vertical.app().session.prefs.timeline.mouse_scrolling = "vertical".into();
+    vertical.wheel(0.2, 0.0, 40.0, none());
+    assert_eq!(vertical.view(), (4.0, 50.0, 40.0, 0.0), "choosing vertical scrolling still moves only the video rows");
+    vertical.wheel(0.2, 0.0, -100.0, json!({"command": true}));
+    assert_eq!(vertical.view(), (6.0, 50.0, 40.0, 0.0), "Cmd+wheel still moves the Timeline when the preference is vertical");
 }
 
 #[test]
@@ -225,6 +249,7 @@ fn pending_zoom_setting_change_flushes_after_its_popup_stops_drawing() {
 #[test]
 fn the_view_stops_ten_minutes_past_the_end_of_the_sequence() {
     let mut d = Driver::tall();
+    d.app().session.prefs.timeline.mouse_scrolling = "vertical".into();
     let seconds = d.seconds();
     let width = d.rect("timeline.tracks")[2];
     assert_eq!(timeline_extent(seconds), seconds + 600.0);
@@ -367,16 +392,16 @@ fn zoom_bar_at_start(d: &mut Driver) -> ([f32; 4], [f32; 4], f32) {
     (thumb, track, thumb[1] + thumb[3] / 2.0)
 }
 
-/// The zoom bar's circular end handles zoom, so the pointer over one shows the horizontal resize
-/// arrow; the middle of the thumb scrolls and the bar beside it jumps, which keep the normal pointer.
+/// The zoom bar's circular end handles zoom, so the pointer over one shows a pointing hand; the
+/// middle of the thumb scrolls and the bar beside it jumps, which keep the normal pointer.
 #[test]
-fn zoom_bar_handles_show_the_resize_cursor_on_hover() {
+fn zoom_bar_handles_show_the_pointing_hand_on_hover() {
     let mut d = Driver::tall();
     let (thumb, track, y) = zoom_bar_at_start(&mut d);
     d.move_to(thumb[0] + 3.0, y);
-    assert_eq!(d.cursor(), CursorIcon::ResizeHorizontal, "left handle");
+    assert_eq!(d.cursor(), CursorIcon::PointingHand, "left handle");
     d.move_to(thumb[0] + thumb[2] - 3.0, y);
-    assert_eq!(d.cursor(), CursorIcon::ResizeHorizontal, "right handle");
+    assert_eq!(d.cursor(), CursorIcon::PointingHand, "right handle");
     d.move_to(thumb[0] + thumb[2] / 2.0, y);
     assert_eq!(d.cursor(), CursorIcon::Default, "middle of the thumb");
     let beside = track[0] + track[2] - 20.0;
@@ -385,10 +410,10 @@ fn zoom_bar_handles_show_the_resize_cursor_on_hover() {
     assert_eq!(d.cursor(), CursorIcon::Default, "the bar beside the thumb");
 }
 
-/// A handle drag goes on whatever the pointer is over: it zooms from anywhere, so the arrow stays
+/// A handle drag goes on whatever the pointer is over: it zooms from anywhere, so the hand stays
 /// while the pointer is off the bar, over the tracks, and goes when the button is released.
 #[test]
-fn zoom_bar_handle_drag_keeps_the_resize_cursor_off_the_bar() {
+fn zoom_bar_handle_drag_keeps_the_pointing_hand_off_the_bar() {
     let mut d = Driver::tall();
     let (thumb, _, y) = zoom_bar_at_start(&mut d);
     let handle = thumb[0] + thumb[2] - 3.0;
@@ -397,11 +422,11 @@ fn zoom_bar_handle_drag_keeps_the_resize_cursor_off_the_bar() {
     d.move_to(handle + 40.0, y);
     let after = d.app().ui.timeline.target_pps;
     assert!(after < before, "the right handle dragged right zooms out: {before} -> {after}");
-    assert_eq!(d.cursor(), CursorIcon::ResizeHorizontal, "dragging along the bar");
+    assert_eq!(d.cursor(), CursorIcon::PointingHand, "dragging along the bar");
     d.move_to(handle + 40.0, y - 300.0);
-    assert_eq!(d.cursor(), CursorIcon::ResizeHorizontal, "dragging over the tracks");
+    assert_eq!(d.cursor(), CursorIcon::PointingHand, "dragging over the tracks");
     d.release(handle + 40.0, y - 300.0);
-    assert_ne!(d.cursor(), CursorIcon::ResizeHorizontal, "button released, pointer over the tracks");
+    assert_eq!(d.cursor(), CursorIcon::Default, "button released, pointer over the tracks");
 }
 
 /// Dragging the thumb by its middle scrolls: with the thumb stopped at the end of the bar the
@@ -526,4 +551,94 @@ fn turning_animations_off_zooms_and_scrolls_in_one_step() {
     d.exec("prefs.set", json!({"key": "appearance.animations", "value": true}));
     d.frames(2);
     assert!(animation_time(&mut d) > 0.0);
+}
+
+#[test]
+fn timeline_wheel_actions_follow_the_active_controls_bindings() {
+    let mut d = Driver::tall();
+    d.ok("ui.set", json!({"timeline": {"scroll": 30.0, "pps": 50.0, "videoTrackHeight": 100.0, "audioTrackHeight": 100.0}}));
+    d.frames(4);
+
+    d.harness.state_mut().session.shortcuts.set_gesture("timeline.fastScroll", "Alt + Shift + Scroll").unwrap();
+    let scroll_before = d.app().ui.timeline.target_scroll;
+    d.wheel(0.5, 0.0, 120.0, json!({"alt": true, "shift": true}));
+    assert!(d.app().ui.timeline.target_scroll < scroll_before - 1.0, "the active Fast Timeline Scroll binding speeds up horizontal scrolling");
+
+    d.harness.state_mut().session.shortcuts.set_gesture("timeline.adjustTrackHeight", "Ctrl + Alt + Shift + Scroll").unwrap();
+    let (video_before, audio_before) = (d.app().ui.timeline.video_track_h, d.app().ui.timeline.audio_track_h);
+    d.wheel(0.2, 0.0, 120.0, json!({"ctrl": true, "alt": true, "shift": true}));
+    assert!(d.app().ui.timeline.video_track_h < video_before, "the active Adjust Track Height binding resizes the video tracks vertically");
+    assert_eq!(d.app().ui.timeline.audio_track_h, audio_before, "the matching gesture only resizes the side under the pointer");
+
+    d.harness.state_mut().session.shortcuts.set_gesture("timeline.scrollTrackRows", "Ctrl + Alt + Scroll").unwrap();
+    let (_, _, video_scroll_before, audio_scroll_before) = d.view();
+    d.wheel(0.2, 0.0, 120.0, json!({"ctrl": true, "alt": true}));
+    let (_, _, video_scroll_after, audio_scroll_after) = d.view();
+    assert!(video_scroll_after > video_scroll_before, "the active Scroll Track Rows binding scrolls rows under the pointer");
+    assert_eq!(audio_scroll_after, audio_scroll_before, "video row scrolling leaves the audio side alone");
+
+    d.harness.state_mut().session.shortcuts.clear("timeline.adjustTrackHeight", None, None).unwrap();
+    d.harness.state_mut().session.shortcuts.set_gesture("timeline.zoomScroll", "Ctrl + Alt + Shift + Scroll").unwrap();
+    let pps_before = d.app().ui.timeline.target_pps;
+    d.wheel(0.5, 0.0, 120.0, json!({"ctrl": true, "alt": true, "shift": true}));
+    assert!(d.app().ui.timeline.target_pps > pps_before, "the active Timeline Zoom binding zooms the time view");
+}
+
+#[test]
+fn inverted_shift_scroll_changes_video_and_audio_track_heights_in_the_same_direction() {
+    let mut d = Driver::tall();
+    d.ok("ui.set", json!({"timeline": {"videoTrackHeight": 100.0, "audioTrackHeight": 100.0}}));
+    d.harness.state_mut().session.state.timeline_ui.inverted_controls = false;
+    d.frames(3);
+
+    assert_eq!(d.app().session.shortcuts.primary("timeline.adjustTrackHeight").as_deref(), Some("Shift+Scroll"));
+    let shift = json!({"shift": true});
+    let (video_before, audio_before) = (d.app().ui.timeline.video_track_h, d.app().ui.timeline.audio_track_h);
+    d.wheel(0.2, 0.0, 120.0, shift.clone());
+    let video_normal = d.app().ui.timeline.video_track_h;
+    assert!(video_normal < video_before, "non-inverted Shift+Scroll moves video height the expected way: {video_before} -> {video_normal}");
+    d.wheel(0.8, 0.0, 120.0, shift.clone());
+    let audio_normal = d.app().ui.timeline.audio_track_h;
+    assert!(audio_normal < audio_before, "non-inverted Shift+Scroll must move audio height the same way: {audio_before} -> {audio_normal}");
+
+    d.harness.state_mut().session.state.timeline_ui.inverted_controls = true;
+    d.ok("ui.set", json!({"timeline": {"videoTrackHeight": 100.0, "audioTrackHeight": 100.0}}));
+    d.frames(2);
+    let (video_inverted_before, audio_inverted_before) = (d.app().ui.timeline.video_track_h, d.app().ui.timeline.audio_track_h);
+    d.wheel(0.2, 0.0, 120.0, shift.clone());
+    let video_inverted = d.app().ui.timeline.video_track_h;
+    assert!(video_inverted > video_inverted_before, "Inverted Scrolling reverses video height direction");
+    d.wheel(0.8, 0.0, 120.0, shift);
+    let audio_inverted = d.app().ui.timeline.audio_track_h;
+    assert!(audio_inverted > audio_inverted_before, "Inverted Scrolling reverses audio height direction too");
+}
+
+#[test]
+fn inverted_ctrl_scroll_reverses_the_expected_direction_on_each_track_side() {
+    let mut d = Driver::tall();
+    d.harness.state_mut().ui.timeline.v_scroll = 60.0;
+    d.harness.state_mut().ui.timeline.a_scroll = 60.0;
+    d.harness.state_mut().session.state.timeline_ui.inverted_controls = false;
+    d.frames(3);
+
+    let (_, _, video_before, audio_before) = d.view();
+    d.wheel(0.2, 0.0, 120.0, json!({"ctrl": true}));
+    let (_, _, video_normal, _) = d.view();
+    assert!(video_normal > video_before, "non-inverted Ctrl+Scroll moves video rows forward: {video_before} -> {video_normal}");
+    d.wheel(0.8, 0.0, 120.0, json!({"ctrl": true}));
+    let (_, _, _, audio_normal) = d.view();
+    assert!(audio_normal < audio_before, "non-inverted Ctrl+Scroll moves audio rows in their expected direction: {audio_before} -> {audio_normal}");
+
+    d.harness.state_mut().session.state.timeline_ui.inverted_controls = true;
+    d.harness.state_mut().ui.timeline.v_scroll = 60.0;
+    d.harness.state_mut().ui.timeline.a_scroll = 60.0;
+    d.frames(2);
+    let (_, _, video_inverted_before, _) = d.view();
+    d.wheel(0.2, 0.0, 120.0, json!({"ctrl": true}));
+    let (_, _, video_inverted, _) = d.view();
+    assert!(video_inverted < video_inverted_before, "Inverted Scrolling reverses video row movement");
+    let (_, _, _, audio_inverted_before) = d.view();
+    d.wheel(0.8, 0.0, 120.0, json!({"ctrl": true}));
+    let (_, _, _, audio_inverted) = d.view();
+    assert!(audio_inverted > audio_inverted_before, "Inverted Scrolling reverses audio row movement too");
 }

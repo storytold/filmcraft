@@ -4,6 +4,12 @@ use crate::icons::{self, Icon};
 use crate::widgets::{HotNumberOptions, hot_number_numeric};
 use filmcraft_project::Sequence;
 
+/// Route cursor hiding through the shared UI runtime so the native cursor remains hidden while
+/// the slider owns a Shift-drag, without substituting a custom cursor image.
+fn hide_slider_cursor(ctx: &egui::Context) {
+    craft_ui::runtime::cursor::request(ctx, craft_behavior::Cursor::Painted(craft_behavior::PaintedCursor::Hidden), craft_behavior::CursorPriority::Drag);
+}
+
 /// The narrowest the zoom scroll bar's thumb gets: room for its two handles and a part between
 /// them to grab.
 const MIN_THUMB_W: f32 = 34.0;
@@ -81,6 +87,21 @@ fn zoom_about_center(v: &mut crate::state::TimelineView, view_w: f32, total: f64
     v.target_pps = new_pps;
     v.scroll = (center - new_vis / 2.0).clamp(0.0, new_range);
     v.target_scroll = v.scroll;
+}
+
+pub(crate) fn fit_timeline_to_sequence(app: &mut FilmcraftApp, view_w: f32, sequence_seconds: f64) {
+    let min_view = app.session.state.timeline_ui.max_zoom_secs();
+    let fit_pps = (view_w.max(1.0) as f64 / timeline_extent(sequence_seconds).max(1e-9)).min(max_pps(view_w, min_view)).max(1e-6);
+    let smooth_animations = app.session.state.timeline_ui.smooth_animations;
+    let view = &mut app.ui.timeline;
+    view.target_pps = fit_pps;
+    view.target_scroll = 0.0;
+    view.fit_pending = false;
+    if !smooth_animations {
+        view.pps = fit_pps;
+        view.scroll = 0.0;
+    }
+    app.tl.zoom_anchor = None;
 }
 
 /// The zoom scroll bar's settings popup content. Opened by right-clicking the bar, and by the
@@ -523,7 +544,7 @@ fn zoombar_settings_rows(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             _ => {
                 // Custom again: restore the last custom value, never reset it to a default
                 if !settings.playhead_side_custom {
-                    settings.playhead_side_seconds = last_custom_value(settings.playhead_side_last_custom, 3600.0);
+                    settings.playhead_side_seconds = last_custom_value(settings.playhead_side_last_custom, 300.0);
                 }
                 settings.playhead_side_custom = true;
             }
@@ -539,7 +560,7 @@ fn zoombar_settings_rows(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             tl!("Playhead centering range in seconds"),
             egui::Id::unique("timeline-zoombar-side"),
             settings.playhead_side_seconds,
-            HotNumberOptions::new(0.1, (0.1, 3600.0), 1, "s", &app.tokens),
+            HotNumberOptions::new(0.1, (0.1, 300.0), 1, "s", &app.tokens),
         );
         app.auto.add("timeline.zoomBar.settings.playheadSideSeconds", response.rect, "Playhead centering range in seconds");
         if let Some(value) = value {
@@ -731,7 +752,9 @@ fn zoombar_settings_rows(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                 // copy this line for every future colour setting.
                 changed |= color_setting(
                     ui,
+                    &mut app.auto,
                     t,
+                    "timeline.zoomBar.settings.positionIndicatorColor",
                     egui::Id::unique("timeline-zoombar-minimap-color"),
                     tl!("Position Indicator Color:"),
                     &mut settings.position_indicator_color,
@@ -739,7 +762,9 @@ fn zoombar_settings_rows(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                 );
                 changed |= color_setting(
                     ui,
+                    &mut app.auto,
                     t,
+                    "timeline.zoomBar.settings.videoIndicatorColor",
                     egui::Id::unique("timeline-zoombar-minimap-video-color"),
                     tl!("Video Indicator Color:"),
                     &mut settings.video_indicator_color,
@@ -747,7 +772,9 @@ fn zoombar_settings_rows(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                 );
                 changed |= color_setting(
                     ui,
+                    &mut app.auto,
                     t,
+                    "timeline.zoomBar.settings.audioIndicatorColor",
                     egui::Id::unique("timeline-zoombar-minimap-audio-color"),
                     tl!("Audio Indicator Color:"),
                     &mut settings.audio_indicator_color,
@@ -755,7 +782,9 @@ fn zoombar_settings_rows(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                 );
                 changed |= color_setting(
                     ui,
+                    &mut app.auto,
                     t,
+                    "timeline.zoomBar.settings.offlineIndicatorColor",
                     egui::Id::unique("timeline-zoombar-minimap-offline-color"),
                     tl!("Offline Indicator Color:"),
                     &mut settings.offline_indicator_color,
@@ -864,6 +893,17 @@ fn key_binding_name(key: egui::Key) -> String {
 /// Modifier presses and all releases are skipped -- the chord completes when the key it modifies
 /// arrives, never when a modifier or its release does.
 fn chord_and_button(events: &[egui::Event], fallback_modifiers: egui::Modifiers) -> Option<String> {
+    // egui can report the physical key that happened to accompany a native clipboard event in
+    // the same frame. The clipboard chord owns that frame before an earlier unrelated key (such
+    // as Space) can reach the application's general shortcut matcher.
+    if fallback_modifiers.command {
+        if events.iter().any(|event| matches!(event, egui::Event::Copy)) {
+            return Some("Ctrl + C".into());
+        }
+        if events.iter().any(|event| matches!(event, egui::Event::Paste(_) | egui::Event::PasteImage(_))) {
+            return Some("Ctrl + V".into());
+        }
+    }
     for e in events {
         match e {
             egui::Event::Key { key, modifiers, pressed: true, .. } if !is_modifier_key(*key) => {
@@ -951,7 +991,7 @@ fn slider_command(track: bool, slot: usize) -> Option<(&'static str, &'static st
         (false, 0) => Some(("timeline.sliderCenter", "Double Click")),
         (false, 1) => Some(("timeline.sliderExplode", "Triple Click")),
         (false, 2) => Some(("timeline.sliderAlternate", "Shift+Drag")),
-        (false, 4) | (true, 4) => Some(("timeline.adjustTrackHeight", "")),
+        (false, 4) | (true, 4) => Some(("timeline.adjustTrackHeight", "Shift+Scroll")),
         (false, 5) => Some(("timeline.fastScroll", "")),
         (false, 6) | (true, 6) => Some(("timeline.scrollTrackRows", "Cmd+Scroll")),
         (false, 7) => Some(("timeline.zoomScroll", "Alt+Scroll")),
@@ -1141,7 +1181,8 @@ fn route_slider_text(app: &FilmcraftApp, ctx: &egui::Context, events: &mut Vec<e
         .enumerate()
         .find(|(i, b)| {
             let owner_available = match *i {
-                0 | 2 => zoom_available || track_available,
+                0 => false,
+                2 => zoom_available || track_available,
                 _ => zoom_available,
             };
             owner_available && !b.is_empty() && b.as_str() == text
@@ -1347,6 +1388,36 @@ mod slider_clipboard_shortcut_tests {
         let mut output = ctx.run_ui(input, |ui| super::route_slider_shortcut(&app, ui.ctx()));
         output.textures_delta.clear();
         assert_eq!(ctx.data(|d| d.get_temp::<usize>(super::zoom_trigger_key())), Some(0));
+    }
+
+    #[test]
+    fn escape_unbinds_a_slider_shortcut_even_when_the_runtime_routes_it_away() {
+        use egui::{Event, Key, RawInput};
+
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", serde_json::json!({})).expect("open a sequence for the Timeline settings");
+        let mut app = crate::FilmcraftApp::new(session);
+        app.ui.focused = crate::dock::PanelKind::Timeline;
+        app.tl.zoombar_settings_pos = Some(egui::pos2(10.0, 10.0));
+        super::set_slider_binding(&mut app, false, 0, "Ctrl + K");
+        let ctx = egui::Context::default();
+        ctx.data_mut(|data| {
+            data.insert_temp(super::controls_listen_key(), Some(0usize));
+            data.insert_temp(super::controls_listen_track_key(), false);
+            data.insert_temp(super::controls_listen_document_epoch_key(), app.session.document_epoch);
+        });
+        let escape = Event::Key { key: Key::Escape, physical_key: Some(Key::Escape), pressed: true, repeat: false, modifiers: Default::default() };
+        let mut output = ctx.run_ui(RawInput { events: vec![escape.clone()], ..Default::default() }, |ui| {
+            crate::framework::note_escape(ui.ctx(), &[escape.clone()]);
+            // Model the runtime consuming Escape before the app's later UI pass.
+            ui.ctx().input_mut(|input| input.events.clear());
+            super::capture_controls(&mut app, ui.ctx());
+        });
+        output.textures_delta.clear();
+
+        assert_eq!(app.session.shortcuts.primary("timeline.sliderCenter"), None, "Escape clears the shortcut instead of binding or retaining a key");
+        assert_eq!(app.session.state.timeline_ui.control_center_on_playhead, "Unbound");
+        assert_eq!(ctx.data(|data| data.get_temp::<Option<usize>>(super::controls_listen_key())), Some(None));
     }
 
     #[test]
@@ -1764,6 +1835,36 @@ fn alternate_down(ctx: &egui::Context, binding: &str) -> bool {
     alternate_drag_binding_captured(ctx, binding) || ctx.input(|i| alternate_down_input(i, binding))
 }
 
+/// Measure the current physical pointer offset from the fixed drag pin. The native cursor is
+/// returned to `pin` after each frame, so each off-pin event is one physical movement increment.
+/// Reading only this frame's pointer events also prevents an idle repaint from reusing the last
+/// position if the platform has not reported its warp yet.
+fn hidden_drag_pointer_delta(ctx: &egui::Context, pin: Pos2) -> egui::Vec2 {
+    let warp_radius = (0.75 / ctx.pixels_per_point().max(0.1)).max(0.25);
+    let warp_radius_sq = warp_radius * warp_radius;
+    let events = ctx.input(|input| input.events.clone());
+    let mut previous = pin;
+    let mut delta = egui::Vec2::ZERO;
+    for event in events {
+        if let egui::Event::PointerMoved(pos) = event {
+            if pos.distance_sq(pin) <= warp_radius_sq {
+                previous = pin;
+            } else {
+                delta += pos - previous;
+                previous = pos;
+            }
+        }
+    }
+    delta
+}
+
+/// Keep the hand pointer on the visible track-slider edge circles, including while a drag moves
+/// the thumb away from the pointer. The runtime request wins over resize cursors from nearby UI.
+pub(super) fn request_track_slider_pointer(ctx: &egui::Context) {
+    ctx.set_cursor_icon(CursorIcon::PointingHand);
+    craft_ui::runtime::cursor::request(ctx, craft_behavior::Cursor::System(craft_behavior::CursorIcon::PointingHand), craft_behavior::CursorPriority::Drag);
+}
+
 fn alternate_down_input(input: &egui::InputState, binding: &str) -> bool {
     if binding == "Unbound" {
         return false;
@@ -2028,7 +2129,7 @@ pub(crate) fn capture_controls(app: &mut FilmcraftApp, ctx: &egui::Context) {
     if !idle {
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
-    if idle || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+    if idle || crate::framework::escape_arrived(ctx) || crate::framework::escape_pressed(ctx) {
         if track {
             set_slider_binding(app, true, slot, "Unbound");
         } else {
@@ -2636,7 +2737,16 @@ fn closest_six(digits: &str) -> String {
 /// code in white. Clicking the swatch (a pointing hand) opens the colour picker -- a hue /
 /// saturation wheel, a brightness slider and a hex field, everything live. ONE call draws the row
 /// and runs its picker; copy that one line to add another colour setting anywhere.
-fn color_setting(ui: &mut egui::Ui, t: &Tokens, id: egui::Id, label: &str, color: &mut String, default: &str) -> bool {
+fn color_setting(
+    ui: &mut egui::Ui,
+    auto: &mut crate::automation::Registry,
+    t: &Tokens,
+    prefix: &str,
+    id: egui::Id,
+    label: &str,
+    color: &mut String,
+    default: &str,
+) -> bool {
     let mut changed = false;
     let row_w = ui.available_width().max(170.0);
     let (row, _) = ui.allocate_exact_size(egui::vec2(row_w, 30.0), Sense::hover());
@@ -2649,6 +2759,7 @@ fn color_setting(ui: &mut egui::Ui, t: &Tokens, id: egui::Id, label: &str, color
     let x0 = row.center().x - group_w / 2.0;
     let swatch = Rect::from_min_size(pos2(x0 + galley.size().x + gap, row.center().y - 11.0), egui::vec2(box_w, 22.0));
     let resp = ui.interact(swatch, id, Sense::click());
+    auto.add_response(&format!("{prefix}.swatch"), &resp, label);
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
@@ -2743,6 +2854,7 @@ fn color_setting(ui: &mut egui::Ui, t: &Tokens, id: egui::Id, label: &str, color
                     }
                 });
             });
+        auto.add(&format!("{prefix}.wheel"), panel.response.rect, label);
         family_push(ui, panel.response.rect);
         ui.data_mut(|d| d.insert_temp(color_rect_key(), panel.response.rect));
         // Working in the picker keeps every menu alive for three more seconds after it stops
@@ -3304,9 +3416,6 @@ pub(super) fn zoom_scrollbar(app: &mut FilmcraftApp, ui: &mut egui::Ui, bar: Rec
     // the slider can run away from the cursor while it zooms. Shift drags hide the cursor (it is
     // pinned), so it stays hidden there.
     app.tl.zoombar_point_cursor = app.tl.zoombar_cursor_lock.is_none() && (on_circle || edge_grab);
-    if app.tl.zoombar_point_cursor {
-        ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
-    }
     // The "you are here" marker on the fixed minimap: the true visible window in the plain linear
     // map, drawn as one blue line (2 pt) with a 1 pt gap to the slider -- above it normally, below
     // it with Alternate Slider Position (where the band sits at the top of the Timeline). The
@@ -3455,22 +3564,11 @@ pub(super) fn zoom_scrollbar(app: &mut FilmcraftApp, ui: &mut egui::Ui, bar: Rec
     let triple = explode_bound;
     let double = center_bound;
     if triple {
-        // triple-click: the whole Timeline in view
-        let v = &mut app.ui.timeline;
-        // fitting the whole Timeline: the floor is the sequence-dependent one (the same value
-        // the fit computes), never a fixed 0.05, or a long sequence can never fit
-        let fit_pps = (view_w.max(1.0) as f64 / timeline_extent(seq_seconds).max(1e-9)).min(max_pps(view_w, min_view)).max(1e-6);
-        v.target_pps = fit_pps;
-        v.target_scroll = 0.0;
-        if !app.session.state.timeline_ui.smooth_animations {
-            v.pps = fit_pps;
-            v.scroll = 0.0;
-        }
-        app.tl.zoom_anchor = None;
+        fit_timeline_to_sequence(app, view_w, seq_seconds);
     } else if double {
         // double-click: the Playhead Centering Range around the playhead
         let side = if app.session.state.timeline_ui.playhead_side_seconds.is_finite() {
-            app.session.state.timeline_ui.playhead_side_seconds.clamp(0.1, 3600.0)
+            app.session.state.timeline_ui.playhead_side_seconds.clamp(0.1, 300.0)
         } else {
             10.0
         };
@@ -3603,17 +3701,11 @@ pub(super) fn zoom_scrollbar(app: &mut FilmcraftApp, ui: &mut egui::Ui, bar: Rec
         if mode == 0 && settings.control_tracks && !decided && !choose_axis {
             return;
         }
-        // While Shift is held in a normal zoom-bar drag the OS cursor is made invisible with a fully
-        // transparent 1x1 cursor bitmap, confined to the app window, and PINNED to the exact
-        // position where Shift went down: every frame it is warped back there, so it never moves
-        // while Shift is held, never hits a screen or window edge, and reappears on release at the
-        // very pixel where it vanished. The invisible cursor plus confinement exist too -- but
-        // winit's own hide must NOT be used, which clips a grabbed + hidden cursor to a one-pixel
-        // rect at the window's center on Windows (winit window_state.rs refresh_os_cursor) and
-        // freezes it. A transparent bitmap avoids that HIDDEN flag entirely, so confinement works.
-        //
-        // The linked vertical resize stays unpinned so its frame delta remains measurable; normal
-        // Shift zoom/pan gestures use the pinned cursor path.
+        // Shift drag hides the system cursor through the shared runtime and asks the platform to
+        // warp it back to the activation point each frame. It stays ungrabbed so Windows continues
+        // delivering physical movement outside the pinned point; the event baseline accounts for
+        // frames where the warp arrives late. Linked vertical resizing stays unpinned so its frame
+        // delta remains measurable.
         let mut shift_dx = 0.0f64;
         let mut shift_dy = 0.0f32;
         let mut track_dy = if just_control { delta.y } else { 0.0 };
@@ -3621,14 +3713,13 @@ pub(super) fn zoom_scrollbar(app: &mut FilmcraftApp, ui: &mut egui::Ui, bar: Rec
             if app.tl.zoombar_cursor_lock.is_none() {
                 app.tl.zoombar_cursor_lock = Some(origin);
                 app.tl.zoombar_cursor_viewport = Some(ui.ctx().viewport_id());
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::CursorGrab(egui::viewport::CursorGrab::Confined));
             }
             let pinned = app.tl.zoombar_cursor_lock.unwrap_or(origin);
-            let now = ui.input(|i| i.pointer.latest_pos().unwrap_or(pinned));
-            shift_dx = if just_control { f64::from(delta.x) } else { f64::from(now.x - pinned.x) };
-            shift_dy = now.y - pinned.y;
+            let physical_motion = hidden_drag_pointer_delta(ui.ctx(), pinned);
+            shift_dx = if just_control { f64::from(delta.x) } else { f64::from(physical_motion.x) };
+            shift_dy = physical_motion.y;
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::CursorPosition(pinned));
-            ui.ctx().set_cursor_image(Some(transparent_cursor()));
+            hide_slider_cursor(ui.ctx());
         } else if let Some(_origin) = app.tl.zoombar_cursor_lock.take() {
             app.tl.zoombar_unlock_catchup = true;
             release_zoombar_cursor(ui.ctx(), app.tl.zoombar_cursor_viewport.take());
@@ -3721,14 +3812,12 @@ pub(super) fn zoom_scrollbar(app: &mut FilmcraftApp, ui: &mut egui::Ui, bar: Rec
                     app.tl.playhead_capture_vis = vis;
                     app.tl.playhead_capture_u = ((ph - v.scroll) / vis.max(1e-9)).clamp(0.0, 1.0);
                 }
-                let old_scroll = v.scroll;
                 zoom_about_center(v, view_w, total, view_w.max(1.0) as f64 / new_vis, min_view);
-                // Keep the opposite edge of the view fixed: the right handle changes the
-                // timeline's right edge while the left handle keeps its right edge in place.
-                let anchored_scroll = if mode == 2 { old_scroll } else { old_scroll + vis - new_vis };
-                let range = (total - new_vis).max(0.0);
-                v.scroll = anchored_scroll.clamp(0.0, range);
-                v.target_scroll = v.scroll;
+                // `zoom_about_center` keeps the actual visible timeline centered at the same
+                // time. Reconstructing scroll from the thumb's screen center here is incorrect:
+                // the thumb width is logarithmic, so its center does not map linearly to the
+                // visible time center. That made an edge drag translate the editor's view,
+                // especially when the thumb started away from the rail's midpoint.
                 app.tl.zoom_anchor = None;
                 // Playhead Centering: while a zoom drags the playhead into the visible range the
                 // view is caught ("gravity"). ONE smooth action afterwards: where the playhead sits
@@ -3806,15 +3895,7 @@ pub(super) fn zoom_scrollbar(app: &mut FilmcraftApp, ui: &mut egui::Ui, bar: Rec
     }
 }
 
-/// A 1x1 fully transparent cursor bitmap: hides the OS cursor without using winit's hidden flag
-/// (which would clip a confined cursor to the window's center on Windows). `Arc<[u8]>` lets the
-/// integration dedupe, but the 4-byte allocation per frame is trivial anyway.
-fn transparent_cursor() -> egui::CustomCursorImage {
-    egui::CustomCursorImage { rgba: [0, 0, 0, 0].into(), size: [1, 1], hotspot: [0, 0] }
-}
-
-/// Release the invisible, confined zoom-bar drag cursor: restore the standard cursor and let the
-/// window edges go. Nothing warps -- the cursor is simply wherever the user's hand left it.
+/// Release the hidden, pinned drag cursor and restore the standard cursor.
 fn release_zoombar_cursor(ctx: &egui::Context, viewport: Option<egui::ViewportId>) {
     ctx.set_cursor_image(None);
     let command = egui::ViewportCommand::CursorGrab(egui::viewport::CursorGrab::None);
@@ -4278,9 +4359,9 @@ pub(super) fn vertical_scrollbar(
                 1u8
             } else if (q.y - circle_b).abs() <= CIRCLE && (q.x - cx).abs() <= CIRCLE {
                 2u8
-            } else if q.y < thumb.min.y + ZONE {
+            } else if q.y >= thumb.min.y - ZONE && q.y < thumb.min.y + ZONE {
                 1u8
-            } else if q.y > thumb.max.y - ZONE {
+            } else if q.y > thumb.max.y - ZONE && q.y <= thumb.max.y + ZONE {
                 2u8
             } else {
                 0u8
@@ -4316,7 +4397,9 @@ pub(super) fn vertical_scrollbar(
         ui.data_mut(|d| d.remove_temp::<TrackResizeState>(resize_key));
         resize = None;
     }
-    let hp = resp.hover_pos().or_else(|| resp.interact_pointer_pos());
+    // The painted end circles extend just beyond the slider's narrow bar response. Use the
+    // actual pointer position so the outer visible edge still claims the cursor.
+    let hp = ui.input(|input| input.pointer.hover_pos()).or_else(|| resp.hover_pos()).or_else(|| resp.interact_pointer_pos());
     // while the MIDDLE is dragged the end circles ignore the pointer entirely (the pinned
     // cursor sits on top of them and used to light their rings up)
     let middle_drag = resp.dragged() && mode == 0;
@@ -4364,24 +4447,20 @@ pub(super) fn vertical_scrollbar(
         tl.track_slider_dragging = true;
         // a drag writes straight through: no Smooth Animations target may fight it
         tl.track_anim = None;
-        // Shift+drag pins the cursor to its press pixel and hides it -- the zoom bar's proven
-        // recipe, adapted to the vertical axis: a fully transparent 1x1 cursor image instead of
-        // winit's hidden flag (which clips a grabbed + hidden cursor to the window's center), a
-        // Confined grab, and a warp back to the pin every frame; the motion is measured by hand
-        // against the pin. Without Shift the drag is ordinary pointer motion.
+        // Shift+drag hides the cursor and warps it back to its press pixel after measuring the
+        // physical movement. Keep the pointer ungrabbed: Windows can stop delivering movement
+        // while a hidden cursor is confined.
         let shift = alternate_down(ui.ctx(), &bindings[2]);
         let mut pinned_dy = 0.0f64;
         if shift && let Some(origin) = ui.input(|i| i.pointer.hover_pos().or(i.pointer.latest_pos())) {
             if tl.zoombar_cursor_lock.is_none() {
                 tl.zoombar_cursor_lock = Some(origin);
                 tl.zoombar_cursor_viewport = Some(ui.ctx().viewport_id());
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::CursorGrab(egui::viewport::CursorGrab::Confined));
             }
             let pinned = tl.zoombar_cursor_lock.unwrap_or(origin);
-            let now = ui.input(|i| i.pointer.latest_pos().unwrap_or(pinned));
-            pinned_dy = f64::from(now.y - pinned.y);
+            pinned_dy = f64::from(hidden_drag_pointer_delta(ui.ctx(), pinned).y);
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::CursorPosition(pinned));
-            ui.ctx().set_cursor_image(Some(transparent_cursor()));
+            hide_slider_cursor(ui.ctx());
         } else if tl.zoombar_cursor_lock.is_some() && !matches!(tl.drag, Some(Drag::ZoomBar { .. })) {
             tl.zoombar_unlock_catchup = true;
             release_zoombar_cursor(ui.ctx(), tl.zoombar_cursor_viewport.take());
@@ -4581,7 +4660,7 @@ fn track_slider_settings_rows(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             (tl!("Explode Slider:"), "Shift + Double Click", 1),
             (tl!("Alternate Drag Speed:"), "Shift + Drag", 2),
             (tl!("Scroll Track Rows:"), "Ctrl + Scroll", 6),
-            (tl!("Adjust Track Height:"), "Unbound", 4),
+            (tl!("Adjust Track Height:"), "Shift + Scroll", 4),
         ],
     );
     controls_arrow(ui, arow, content_w, r.max.x, controls_right, t.text_dim);
@@ -4879,9 +4958,19 @@ mod zoom_drag_scale_tests {
 #[cfg(test)]
 mod controls_tests {
     use super::{
-        SHIFT_CONTENT_RATE, SHIFT_THUMB_RATE, matches_gesture, minimap_clips_fit, minimap_indicator_bounds, minimap_indicator_filled,
-        minimap_indicator_hugs_edges, shift_drag_rate, slider_action_triggered,
+        SHIFT_CONTENT_RATE, SHIFT_THUMB_RATE, hidden_drag_pointer_delta, hide_slider_cursor, matches_gesture,
+        minimap_clips_fit, minimap_indicator_bounds, minimap_indicator_filled, minimap_indicator_hugs_edges, shift_drag_rate, slider_action_triggered,
     };
+
+    #[test]
+    fn alternate_drag_requests_a_hidden_cursor_without_a_custom_bitmap() {
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        let mut output = ctx.run_ui(Default::default(), |ui| hide_slider_cursor(ui.ctx()));
+        assert_eq!(output.platform_output.cursor_icon, egui::CursorIcon::None, "Alternate Drag Speed hides the system cursor");
+        assert!(output.platform_output.cursor_image.is_none(), "the hidden system cursor does not require a custom bitmap");
+        output.textures_delta.clear();
+    }
 
     #[test]
     fn minimap_boundaries_match_per_column_priority_for_overlaps() {
@@ -5001,6 +5090,97 @@ mod controls_tests {
         assert!((SHIFT_CONTENT_RATE * one / (SHIFT_THUMB_RATE * one) - 10.0 / 3.0).abs() < 0.01);
         // the setting scales both rates together, never one slider's alone
         assert!((SHIFT_CONTENT_RATE * ten / (SHIFT_CONTENT_RATE * one) - 100.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn hidden_drag_motion_survives_a_subpixel_rounded_native_warp() {
+        let ctx = egui::Context::default();
+        let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0)));
+        for pixels_per_point in [1.0, 1.1, 1.25, 1.5, 2.0] {
+            ctx.set_pixels_per_point(pixels_per_point);
+            let pin = egui::pos2(100.5, 50.5);
+            let rounded_native_pin = egui::pos2((pin.x * pixels_per_point).round() / pixels_per_point, (pin.y * pixels_per_point).round() / pixels_per_point);
+            let moved = pin + egui::vec2(24.0, 0.0);
+            let measure = |events| {
+                let mut measured = egui::Vec2::ZERO;
+                let mut output = ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| {
+                    measured = hidden_drag_pointer_delta(ui.ctx(), pin)
+                });
+                output.textures_delta.clear();
+                measured
+            };
+            assert_eq!(
+                measure(vec![egui::Event::PointerMoved(moved), egui::Event::PointerMoved(rounded_native_pin)]),
+                egui::vec2(24.0, 0.0),
+                "movement is counted before a rounded native warp in the same frame"
+            );
+            let warp_delta = measure(vec![egui::Event::PointerMoved(rounded_native_pin)]);
+            assert!(
+                warp_delta.length() <= 0.75,
+                "a rounded native warp contributes at most subpixel error at {pixels_per_point} pixels per point: {warp_delta:?}"
+            );
+            assert_eq!(measure(vec![egui::Event::PointerMoved(pin - egui::vec2(12.0, 0.0))]), egui::vec2(-12.0, 0.0), "reverse movement retains its direction after the warp");
+        }
+    }
+
+    #[test]
+    fn hidden_drag_motion_accumulates_multiple_physical_events_in_one_frame() {
+        let ctx = egui::Context::default();
+        let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0)));
+        let pin = egui::pos2(100.0, 50.0);
+        let measure = |events: Vec<egui::Event>| {
+            let mut measured = egui::Vec2::ZERO;
+            let mut output = ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| {
+                measured = hidden_drag_pointer_delta(ui.ctx(), pin);
+            });
+            output.textures_delta.clear();
+            measured
+        };
+
+        assert_eq!(
+            measure(vec![egui::Event::PointerMoved(pin + egui::vec2(24.0, 0.0)), egui::Event::PointerMoved(pin + egui::vec2(32.0, 0.0))]),
+            egui::vec2(32.0, 0.0)
+        );
+    }
+
+    #[test]
+    fn hidden_drag_motion_restarts_from_the_pin_after_a_native_warp_event() {
+        let ctx = egui::Context::default();
+        let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0)));
+        let pin = egui::pos2(100.0, 50.0);
+        let measure = |events| {
+            let mut measured = egui::Vec2::ZERO;
+            let mut output = ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| measured = hidden_drag_pointer_delta(ui.ctx(), pin));
+            output.textures_delta.clear();
+            measured
+        };
+
+        let same_physical_step = pin + egui::vec2(8.0, 0.0);
+        assert_eq!(measure(vec![egui::Event::PointerMoved(same_physical_step)]), egui::vec2(8.0, 0.0));
+        // When Windows reports its warp to the pin, the following physical step is measured from
+        // that pin even if it lands at the same absolute coordinate as before.
+        assert_eq!(measure(vec![egui::Event::PointerMoved(pin), egui::Event::PointerMoved(same_physical_step)]), egui::vec2(8.0, 0.0));
+        // When Windows applies the warp silently, the next event still starts relative to pin.
+        assert_eq!(measure(vec![egui::Event::PointerMoved(same_physical_step)]), egui::vec2(8.0, 0.0));
+    }
+
+    #[test]
+    fn hidden_drag_motion_does_not_reapply_a_stale_pointer_position_on_idle_frames() {
+        let ctx = egui::Context::default();
+        let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0)));
+        let pin = egui::pos2(100.0, 50.0);
+        let mut moved = egui::Vec2::ZERO;
+        let mut output = ctx
+            .run_ui(egui::RawInput { screen_rect, events: vec![egui::Event::PointerMoved(pin + egui::vec2(24.0, 0.0))], ..Default::default() }, |ui| {
+                moved = hidden_drag_pointer_delta(ui.ctx(), pin)
+            });
+        output.textures_delta.clear();
+        assert_eq!(moved, egui::vec2(24.0, 0.0));
+
+        let mut idle = egui::Vec2::ZERO;
+        let mut output = ctx.run_ui(egui::RawInput { screen_rect, ..Default::default() }, |ui| idle = hidden_drag_pointer_delta(ui.ctx(), pin));
+        output.textures_delta.clear();
+        assert_eq!(idle, egui::Vec2::ZERO, "an idle repaint cannot replay the last physical pointer position");
     }
 }
 
