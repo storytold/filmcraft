@@ -171,8 +171,13 @@ impl FilmcraftApp {
         p.rect_filled(bar, 3.0, t.separator);
         p.rect_filled(egui::Rect::from_min_size(bar.min, egui::vec2(bar.width() * f, bar.height())), 3.0, t.accent);
         let (now, font) = (self.now(), Tokens::ui(11.0));
+        // The hint gets its share of the bar: a long job label may shorten itself, never the hint
+        // down to nothing. This depends on the window, so a resize refits even inside the
+        // once-a-second throttle below.
+        let hint_room = 160.0_f32.min(sb.width() * 0.25);
+        let limit = (bar.min.x - 8.0 - (sb.min.x + 10.0) - hint_room).max(0.0);
         let shown = match self.job_text.take().filter(|s| s.job == job.id) {
-            Some(s) if (s.at..s.at + panels::JobText::EVERY).contains(&now) => s,
+            Some(s) if (s.at..s.at + panels::JobText::EVERY).contains(&now) && (s.limit - limit).abs() <= 0.5 => s,
             old => {
                 // The job's own verb: an export says "Exporting", while ingesting, proxies,
                 // scene detection and mask tracking say what they are. Calling every one of them
@@ -180,10 +185,6 @@ impl FilmcraftApp {
                 // tracking job as "Exporting 0%").
                 let verb = job_verb(&job.label);
                 let label = format!("{:.0}%{}", f * 100.0, eta.map(panels::left_text).unwrap_or_default());
-                // The hint gets its share of the bar: a long job label may shorten itself, never
-                // the hint down to nothing.
-                let hint_room = 160.0_f32.min(sb.width() * 0.25);
-                let limit = (bar.min.x - 8.0 - (sb.min.x + 10.0) - hint_room).max(0.0);
                 // room from the start for 100 % and the longest time shown (99:59:59), so no estimate
                 // moves the start of the text
                 let room_tail = format!("… 100%{}", panels::left_text(std::time::Duration::from_secs(100 * 3600 - 1)));
@@ -205,7 +206,7 @@ impl FilmcraftApp {
                     .into_iter()
                     .fold(old.map_or(0.0, |o| o.width), f32::max)
                     .min(limit);
-                panels::JobText { job: job.id, at: now, text, label, width }
+                panels::JobText { job: job.id, at: now, text, label, width, limit }
             }
         };
         let start = bar.min.x - 8.0 - shown.width;
@@ -404,6 +405,47 @@ mod job_status_tests {
         let (later, label) = draw(&mut app, 11.0);
         assert_eq!(label.as_deref(), Some("77% · 23:15 left"));
         assert_eq!(later, start, "the shorter text starts where the longer one did");
+    }
+
+    /// Narrowing the window refits the running job at once: the cached label must not keep its
+    /// old width until the once-a-second progress refresh and cover the hint.
+    #[test]
+    fn narrowing_a_running_job_refits_before_the_progress_throttle_expires() {
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default());
+        let job = filmcraft_engine::Job {
+            id: 11,
+            label: "Ingest: transcode a clip whose name takes a lot of room".into(),
+            progress: Default::default(),
+            result: Default::default(),
+        };
+        let progress = job.progress.clone();
+        progress.total.store(1_000_000, Ordering::Relaxed);
+        progress.done.store(460_000, Ordering::Relaxed);
+        app.session.jobs.push(job);
+        let (ctx, t) = (egui::Context::default(), Tokens::for_kind(crate::theme::ThemeKind::Dark));
+        let draw = |app: &mut FilmcraftApp, sb: egui::Rect, now: f64| {
+            app.set_now_for_test(now);
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                app.job_status(ui, sb, &t);
+            })
+            .textures_delta
+            .clear();
+        };
+        let wide = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 24.0));
+        draw(&mut app, wide, 10.0);
+        let wide_width = app.job_text.as_ref().expect("wide label").width;
+        // Inside JobText::EVERY: the throttle alone would reuse the wide fit.
+        let narrow = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 24.0));
+        draw(&mut app, narrow, 10.5);
+        let limit = {
+            let cancel_x = narrow.max.x - 14.0;
+            let bar_min = cancel_x - 128.0;
+            let hint_room = 160.0_f32.min(narrow.width() * 0.25);
+            (bar_min - 8.0 - (narrow.min.x + 10.0) - hint_room).max(0.0)
+        };
+        let shown = app.job_text.as_ref().expect("the narrow label");
+        assert!(wide_width > limit, "the fixture must start with a label wider than the narrow room: {wide_width} vs {limit}");
+        assert!(shown.width <= limit + 0.01, "the label still covers the hint: {} > {limit}", shown.width);
     }
 
     /// A background job that is not an export says what it is doing. Mask tracking, ingest,

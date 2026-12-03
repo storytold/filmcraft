@@ -80,6 +80,9 @@ pub struct JobText {
     pub label: String,
     /// The widest the text has been for this job.
     pub width: f32,
+    /// The width `text` was fitted to. A narrower window must refit at once, not wait for the
+    /// once-a-second progress refresh.
+    pub limit: f32,
 }
 
 impl JobText {
