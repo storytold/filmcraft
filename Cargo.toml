@@ -116,8 +116,8 @@ rfd = "0.17"
 # Craft Link. These two crates are in craft-libs pull requests that are still open: craft-command
 # (#431) and craft-ipc (#433). They are independent crates, so each pins its own PR head. Move both
 # to the merged commit.
-craft-command = { git = "https://github.com/storytold/craft-libs", version = "=0.1.0", rev = "924abe09023460e91e4f445512e392718666fa86" }
-craft-ipc = { git = "https://github.com/storytold/craft-libs", version = "=0.1.0", rev = "a346c50303129490218ffc2e8f7e646435bd8efe" }
+craft-command = { git = "https://github.com/storytold/craft-libs", version = "=0.1.0", rev = "c6c1ab55f7b3a79d05dbdc5f7aa5be9f82d34d88" }
+craft-ipc = { git = "https://github.com/storytold/craft-libs", version = "=0.1.0", rev = "eb15b43f545156cd34a8377b69cff4c762760af4" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

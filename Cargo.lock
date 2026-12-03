@@ -1445,7 +1445,7 @@ dependencies = [
 [[package]]
 name = "craft-command"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=924abe09023460e91e4f445512e392718666fa86#924abe09023460e91e4f445512e392718666fa86"
+source = "git+https://github.com/storytold/craft-libs?rev=c6c1ab55f7b3a79d05dbdc5f7aa5be9f82d34d88#c6c1ab55f7b3a79d05dbdc5f7aa5be9f82d34d88"
 dependencies = [
  "serde",
  "serde_json",
@@ -1577,7 +1577,7 @@ dependencies = [
 [[package]]
 name = "craft-ipc"
 version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=a346c50303129490218ffc2e8f7e646435bd8efe#a346c50303129490218ffc2e8f7e646435bd8efe"
+source = "git+https://github.com/storytold/craft-libs?rev=eb15b43f545156cd34a8377b69cff4c762760af4#eb15b43f545156cd34a8377b69cff4c762760af4"
 dependencies = [
  "chrono",
  "getrandom 0.2.17",
