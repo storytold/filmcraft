@@ -719,7 +719,7 @@ impl Exporter {
                 } else {
                     // A device failure can prevent readback too. The usual pipeline can still
                     // render the picture on the CPU. Don't encode a pending source as a blank.
-                    let pixels = self.pipe.frame(f, sources);
+                    let pixels = self.pipe.cpu_frame(f, sources);
                     if filmcraft_media::pending::take() {
                         return Err(ExportError::Encode("source not ready after GPU readback failed".into()));
                     }
@@ -741,8 +741,10 @@ mod tests {
     pub(crate) fn a_resident_picture_reads_back_only_when_the_encoder_declines_it() {
         use std::sync::atomic::AtomicUsize;
 
+        use filmcraft_time::Tick;
+
         struct Picture {
-            pixels: Vec<u8>,
+            pixels: Option<Vec<u8>>,
             readbacks: Arc<AtomicUsize>,
         }
 
@@ -755,11 +757,11 @@ mod tests {
             }
             fn read_rgba8(&self) -> Option<Vec<u8>> {
                 self.readbacks.fetch_add(1, Ordering::Relaxed);
-                Some(self.pixels.clone())
+                self.pixels.clone()
             }
         }
 
-        struct Encoder(Option<bool>);
+        struct Encoder(Option<bool>, Vec<u8>);
 
         impl VideoEncoder for Encoder {
             fn sample_entry(&self) -> SampleEntry {
@@ -770,12 +772,12 @@ mod tests {
             }
             fn encode(&mut self, frame: &EncoderFrame) -> Result<Vec<EncodedPacket>> {
                 assert_eq!((frame.width, frame.height, frame.index), (320, 180, 3));
-                assert_eq!(frame.rgba, [19, 53, 221, 255].repeat(320 * 180));
+                assert_eq!(frame.rgba, self.1);
                 Ok(Vec::new())
             }
             fn encode_gpu_rgba8(&mut self, frame: &dyn std::any::Any, index: u64) -> Option<Result<Vec<EncodedPacket>>> {
                 assert_eq!(index, 3);
-                assert!(frame.is::<Vec<u8>>());
+                assert!(frame.is::<Option<Vec<u8>>>());
                 self.0.map(|success| if success { Ok(Vec::new()) } else { Err(ExportError::Encode("driver submit failed".into())) })
             }
             fn flush(&mut self) -> Result<Vec<EncodedPacket>> {
@@ -787,13 +789,42 @@ mod tests {
         let settings = ExportSettings { format: Format::H264, include_audio: false, gpu_rendering: crate::GpuRendering::Off, ..Default::default() };
         let mut job = Exporter::new(project, seq, &settings, &Progress::default()).unwrap();
         let readbacks = Arc::new(AtomicUsize::new(0));
+        let rgba = [19, 53, 221, 255].repeat(320 * 180);
         for (decision, expected_readbacks) in [(Some(true), 0), (Some(false), 0), (None, 1)] {
-            job.venc = Box::new(Encoder(decision));
-            let frame = Frame::Resident(Box::new(Picture { pixels: [19, 53, 221, 255].repeat(320 * 180), readbacks: readbacks.clone() }));
+            job.venc = Box::new(Encoder(decision, rgba.clone()));
+            let frame = Frame::Resident(Box::new(Picture { pixels: Some(rgba.clone()), readbacks: readbacks.clone() }));
             let result = job.encode(frame, job.f0 + 3, &sources);
             assert_eq!(result.is_err(), decision == Some(false));
             assert_eq!(readbacks.load(Ordering::Relaxed), expected_readbacks);
         }
+
+        struct WrongPicture;
+        impl crate::FrameRenderer for WrongPicture {
+            fn caps(&self) -> filmcraft_render::plan::DeviceCaps {
+                filmcraft_render::plan::DeviceCaps::ALL
+            }
+
+            fn render(
+                &mut self,
+                _: &Project,
+                _: ItemId,
+                _: Tick,
+                _: filmcraft_render::RenderOptions,
+                _: &dyn SourceProvider,
+            ) -> Option<filmcraft_render::Image> {
+                Some(filmcraft_render::Image { w: 320, h: 180, px: [1.0, 0.0, 1.0, 1.0].repeat(320 * 180) })
+            }
+        }
+        let expected = job.pipe.frame(job.f0 + 3, &sources).0;
+        crate::reset_frame_renderers_for_tests();
+        crate::register_frame_renderer(|| Some(Box::new(WrongPicture)));
+        let settings = ExportSettings { gpu_rendering: crate::GpuRendering::Auto, ..settings };
+        let mut job = Exporter::new(job.pipe.project.clone(), seq, &settings, &Progress::default()).unwrap();
+        assert_ne!(job.pipe.frame(job.f0 + 3, &sources).0, expected, "the mock GPU renderer is active");
+        job.venc = Box::new(Encoder(None, expected));
+        let frame = Frame::Resident(Box::new(Picture { pixels: None, readbacks: readbacks.clone() }));
+        job.encode(frame, job.f0 + 3, &sources).unwrap();
+        assert_eq!(readbacks.load(Ordering::Relaxed), 2);
     }
 
     const MIB: u64 = 1 << 20;

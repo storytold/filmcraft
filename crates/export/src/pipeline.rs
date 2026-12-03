@@ -286,6 +286,11 @@ impl Pipeline {
         self.pixels(t, sources, self.gpu_pool(t))
     }
 
+    /// Recover a picture without taking a renderer from the next render batch.
+    pub(crate) fn cpu_frame(&self, f: i64, sources: &dyn SourceProvider) -> (Vec<u8>, Vec<f32>) {
+        self.pixels(self.rate.tick_of(f), sources, None)
+    }
+
     pub(crate) fn frame_for_encoder(&self, f: i64, sources: &dyn SourceProvider, accepts_gpu: bool) -> Frame {
         let t = self.rate.tick_of(f);
         let pool = self.gpu_pool(t);
