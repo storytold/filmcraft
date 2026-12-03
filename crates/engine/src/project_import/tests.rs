@@ -377,3 +377,19 @@ fn file_media(path: &str) -> ItemKind {
         identity: None,
     }))
 }
+
+#[test]
+fn a_media_browser_drag_with_a_folder_imports_its_media_without_merging_its_project() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("Other.fcproj");
+    let mut source = Project::new("Source");
+    source.new_sequence("Other edit", Default::default(), 1, 0, None);
+    std::fs::write(&path, filmcraft_format::encode(&source, false)).unwrap();
+    std::fs::write(tmp.path().join("clip.wav"), filmcraft_media::wav::write_wav16(&[0.25; 120], 1, 48_000)).unwrap();
+    let mut target = Session::default();
+    let report = target.execute("mediaBrowser.import", json!({"paths":[tmp.path()],"includeProjects":false})).unwrap();
+    let imported = result_ids(&report["items"]);
+    assert_eq!(imported.len(), 1);
+    assert_eq!(target.project.item(imported[0]).unwrap().name, "clip.wav");
+    assert!(target.project.sequences().next().is_none());
+}
