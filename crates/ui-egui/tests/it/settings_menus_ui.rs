@@ -36,7 +36,7 @@ fn the_timeline_settings_menu_stays_open_while_options_are_toggled() {
 #[test]
 fn the_track_height_actions_set_both_heights_and_close_the_timeline_menu() {
     let mut d = Driver::demo();
-    for (action, height) in [("Expand All Tracks", 64.0), ("Minimize All Tracks", 26.0)] {
+    for action in ["Expand All Tracks", "Minimize All Tracks"] {
         d.ok("ui.click", json!({"id": "timeline.toggle.settings"}));
         d.frames(2);
         assert!(d.has("timeline.settings.showThumbnails"), "the menu opened for {action}");
