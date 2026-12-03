@@ -393,6 +393,42 @@ fn free_edge_lens_blur_plan_keeps_the_clip_blend_mode_over_another_track() {
 }
 
 #[test]
+fn nested_free_edge_multiply_transition_does_not_blend_with_the_parent() {
+    let (mut p, red, ocean, seq, map) = setup();
+    let rate = FrameRate::FPS_24;
+    // the nest: a Multiply clip fading to nothing with Lens Blur, alone on its track
+    let inner = p.new_sequence("inner", SequenceSettings { width: 320, height: 180, frame_rate: rate, ..Default::default() }, 1, 0, None);
+    let a = place(&mut p, inner, 0, red, 0, 48);
+    let s = p.sequence_mut(inner).unwrap();
+    let (_, it) = s.find_item_mut(a).unwrap();
+    it.effect_mut("opacity").unwrap().param_mut("blend").unwrap().value = ParamValue::Choice(Blend::Multiply.index());
+    s.video_tracks[0].transitions.push(filmcraft_project::Transition {
+        id: filmcraft_project::TransitionId(996),
+        effect: filmcraft_project::find_effect("lens_blur").unwrap().instance(),
+        start: rate.tick_of(18),
+        duration: rate.tick_of(12),
+        from: Some(a),
+        to: None,
+        align: Default::default(),
+        reverse: false,
+    });
+    // the parent: a visible lower track under the nested clip (Normal)
+    place(&mut p, seq, 0, ocean, 0, 48);
+    place(&mut p, seq, 1, inner, 0, 48);
+    let opts = RenderOptions::default();
+    for progress in [0.1, 0.5, 0.9] {
+        let t = filmcraft_time::Tick(rate.tick_of(18).0 + (rate.tick_of(12).0 as f64 * progress) as i64);
+        let plan = plan::plan_frame(&p, seq, t, opts, plan::DeviceCaps::ALL, &map);
+        let got = plan::execute_cpu(&plan);
+        let reference = render_sequence(&p, seq, t, opts, &map);
+        assert_eq!((got.w, got.h), (reference.w, reference.h), "progress {progress}");
+        // the nest is drawn alone and composited Normal: the ocean under it is covered, not multiplied
+        let max = max_px_diff(&got.px, &reference.px);
+        assert!(max < 1e-5, "progress {progress}: max diff {max}");
+    }
+}
+
+#[test]
 fn directional_blur_plan_matches_reference_at_progress_fractions() {
     let (mut p, red, ocean, seq, map) = setup();
     place(&mut p, seq, 0, ocean, 0, 48);

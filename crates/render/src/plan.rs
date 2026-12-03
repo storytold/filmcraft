@@ -653,8 +653,18 @@ fn nest_is_plain(project: &Project, seq: &Sequence, nested: &Sequence, ft: Tick,
                 && tr.transitions.iter().any(|t| t.range().contains(ft) && !gpu_transition(&t.effect, effective_progress(t, ft), scale, caps.adjust_side > 0))
         })
         && nested.video_tracks.iter().filter(|tr| tr.enabled).all(|tr| {
-            tr.transitions.iter().any(|x| x.range().contains(ft))
-                || tr.item_at(ft).filter(|i| i.enabled).is_none_or(|i| crate::opacity_blend(i, i.effect_time_at(ft)).1 == Blend::Normal)
+            let normal = |i: &filmcraft_project::TrackItem| crate::opacity_blend(i, i.effect_time_at(ft)).1 == Blend::Normal;
+            match tr.transitions.iter().find(|x| x.range().contains(ft)) {
+                // two clips mix and composite Normal; a transition from or to nothing keeps its one
+                // clip's mode, which flattened would blend with the parent's tracks instead of the
+                // nest's own (the CPU renders the nest alone first): plain only when that clip is Normal
+                Some(x) => match (x.from, x.to) {
+                    (Some(_), Some(_)) => true,
+                    (Some(c), None) | (None, Some(c)) => tr.items.iter().find(|i| i.id == c).is_some_and(normal),
+                    (None, None) => false,
+                },
+                None => tr.item_at(ft).filter(|i| i.enabled).is_none_or(normal),
+            }
         })
 }
 
