@@ -1,10 +1,10 @@
 use std::collections::HashSet;
 
-use filmcraft_project::{BinId, ItemKind, TrackKind, resolve_auto_points};
+use filmcraft_project::{AudioChannels, BinId, ItemKind, ProjectItem, TrackKind, resolve_auto_points};
 
 use super::{
-    Arc, EngineError, ExportSettings, Format, ItemId, Path, PathBuf, PendingExport, Project, Result, Session, Tick, TimeRange, Value, bad, default_export_dir,
-    enqueue, expand_home, file_safe, json, queue_list_json, range_param, settings_from_params, u64_p,
+    Arc, EngineError, ExportSettings, Format, ItemId, Path, PathBuf, PendingExport, Project, QueueItem, Result, Session, Tick, TimeRange, Value, bad,
+    default_export_dir, enqueue, expand_home, file_safe, json, queue_list_json, range_param, settings_from_params, u64_p,
 };
 use crate::commands::{audio_placement_specs, default_seq_settings_for};
 
@@ -29,7 +29,8 @@ pub(super) fn queue_add_bin(s: &mut Session, params: &Value) -> Result<Value> {
             .map(PathBuf::from)
             .ok_or_else(|| bad(COMMAND, "path must be an output directory"))?,
     };
-    let mut names = OutputNames::new(s, &dir)?;
+    let dir = normalized_dir(&dir);
+    let mut names = OutputNames::new(s, &dir, None)?;
     let mut project = s.project.clone();
     let mut items = Vec::new();
     let mut warnings = Vec::new();
@@ -39,39 +40,65 @@ pub(super) fn queue_add_bin(s: &mut Session, params: &Value) -> Result<Value> {
             skipped.push(json!({"item": id.0, "reason": "Project item is missing"}));
             continue;
         };
-        let (sequence, source_item, range) = match &item.kind {
-            ItemKind::Sequence(sequence) if sequence.duration() > Tick::ZERO => {
-                let (range, notes) = range_param(s, &project, id, None, &Value::Null, COMMAND)?;
-                warnings.extend(notes);
-                (id, None, range)
-            }
-            ItemKind::Media(_) | ItemKind::Subclip { .. } => {
-                let Some((_, media, subclip)) = s.project.resolve_media(id).filter(|(_, m, _)| m.info.has_video() || m.info.has_audio()) else {
-                    skipped.push(json!({"item": id.0, "name": item.name, "reason": "Clip has no picture or sound"}));
-                    continue;
-                };
-                let range = subclip
-                    .or_else(|| crate::clip_ops::source_view(s, id).map(|view| view.selected_range()))
-                    .ok_or_else(|| bad(COMMAND, "clip range is missing"))?;
-                filmcraft_export::validate_range(range).map_err(|e| bad(COMMAND, format!("{}: {e}", item.name)))?;
-                let sequence = media_sequence(Arc::make_mut(&mut project), id, &item.name, media, range)?;
-                (sequence, Some(id), Some(TimeRange::new(Tick::ZERO, range.duration)))
-            }
-            _ => {
-                skipped.push(json!({"item": id.0, "name": item.name, "reason": "Item is not a media clip or a nonempty sequence"}));
+        let (sequence, source_item, range) = match prepare_item(s, &mut project, item, &settings, &mut warnings) {
+            Ok(prepared) => prepared,
+            Err(reason) => {
+                skipped.push(json!({"item": id.0, "name": item.name, "reason": reason}));
                 continue;
             }
         };
         let mut settings = settings.clone();
         settings.path = names.take(&item.name, &settings);
         settings.range = range;
+        settings.exclusive_output = true;
         items.push(PendingExport { sequence, settings, source_item });
     }
     if items.is_empty() {
-        return Err(bad(COMMAND, format!("the bin `{}` contains no exportable clips or sequences", bin.name)));
+        let details = skipped.iter().map(|item| item["reason"].as_str().unwrap_or_default()).collect::<Vec<_>>().join(", ");
+        return Err(bad(COMMAND, format!("the bin `{}` contains no exportable clips or sequences ({details})", bin.name)));
     }
     let added = enqueue(s, params, project, preset.as_ref(), items);
     Ok(json!({"added": added, "items": queue_list_json(s), "warnings": warnings, "skipped": skipped}))
+}
+
+fn prepare_item(
+    s: &Session,
+    project: &mut Arc<Project>,
+    item: &ProjectItem,
+    settings: &ExportSettings,
+    warnings: &mut Vec<&'static str>,
+) -> std::result::Result<(ItemId, Option<ItemId>, Option<TimeRange>), String> {
+    let id = item.id;
+    match &item.kind {
+        ItemKind::Sequence(sequence) if sequence.duration() > Tick::ZERO => {
+            let picture = sequence.video_tracks.iter().any(|track| !track.items.is_empty())
+                || settings.burn_captions && sequence.caption_tracks.iter().any(|track| !track.captions.is_empty());
+            let sound = sequence.audio_tracks.iter().any(|track| !track.items.is_empty());
+            require_stream(settings, picture, sound)?;
+            let (range, notes) = range_param(s, project, id, None, &Value::Null, COMMAND).map_err(|e| e.to_string())?;
+            warnings.extend(notes);
+            Ok((id, None, range))
+        }
+        ItemKind::Media(_) | ItemKind::Subclip { .. } => {
+            let (_, media, subclip) = s.project.resolve_media(id).ok_or("Clip source is missing")?;
+            require_stream(settings, media.info.has_video(), media.info.has_audio())?;
+            let range = subclip.or_else(|| crate::clip_ops::source_view(s, id).map(|view| view.selected_range())).ok_or("Clip range is missing")?;
+            filmcraft_export::validate_range(range).map_err(|e| e.to_string())?;
+            let sequence = media_sequence(Arc::make_mut(project), id, &item.name, media, range).map_err(|e| e.to_string())?;
+            Ok((sequence, Some(id), Some(TimeRange::new(Tick::ZERO, range.duration))))
+        }
+        _ => Err("Item is not a media clip or a nonempty sequence".into()),
+    }
+}
+
+fn require_stream(settings: &ExportSettings, picture: bool, sound: bool) -> std::result::Result<(), String> {
+    if settings.has_video() && !picture {
+        return Err(format!("{} export requires picture", settings.format.label()));
+    }
+    if !settings.has_video() && !sound {
+        return Err(format!("{} export requires sound", settings.format.label()));
+    }
+    Ok(())
 }
 
 /// Put the source in a source-matched sequence in the queue snapshot. The live project keeps
@@ -95,7 +122,20 @@ fn media_sequence(project: &mut Project, item: ItemId, name: &str, media: &filmc
             if let Some(channels) = spec.source_channels {
                 clip.source_channels = channels;
             }
-            audio.push(clip);
+            let count = if clip.source_channels.is_empty() {
+                media.info.audio_streams.get(clip.audio_stream).map_or(0, |stream| stream.channels as usize)
+            } else {
+                clip.source_channels.len()
+            };
+            let layout = match count {
+                0 | 1 => AudioChannels::Mono,
+                6.. => AudioChannels::Surround51,
+                _ => AudioChannels::Stereo,
+            };
+            if layout == AudioChannels::Surround51 {
+                settings.audio_master = AudioChannels::Surround51;
+            }
+            audio.push((layout, clip));
         }
     }
     let video_clip = if video {
@@ -113,10 +153,24 @@ fn media_sequence(project: &mut Project, item: ItemId, name: &str, media: &filmc
     if let Some((track, clip)) = sequence.video_tracks.first_mut().zip(video_clip) {
         track.items.push(clip);
     }
-    for (track, clip) in sequence.audio_tracks.iter_mut().zip(audio) {
+    for (track, (layout, clip)) in sequence.audio_tracks.iter_mut().zip(audio) {
+        track.channels = layout;
         track.items.push(clip);
     }
     Ok(seq)
+}
+
+/// Retry may have to use a new name if the earlier attempt wrote files or another writer has
+/// since taken the destination. Leave those files in place and reserve an unused name.
+pub(super) fn retry_path(s: &Session, item: &QueueItem) -> Result<String> {
+    let path = &item.settings.path;
+    let dir = normalized_dir(Path::new(path).parent().unwrap_or_else(|| Path::new(".")));
+    let mut names = OutputNames::new(s, &dir, Some(item.id))?;
+    if output_stems(path, &item.settings).iter().all(|stem| !names.stems.contains(stem)) {
+        Ok(path.clone())
+    } else {
+        Ok(names.take(&item.sequence_name, &item.settings))
+    }
 }
 
 /// Use different stems for every item in the output directory so jobs can share neither media
@@ -127,7 +181,7 @@ struct OutputNames<'a> {
 }
 
 impl<'a> OutputNames<'a> {
-    fn new(s: &Session, dir: &'a Path) -> Result<Self> {
+    fn new(s: &Session, dir: &'a Path, exclude: Option<u64>) -> Result<Self> {
         let entries = match s.services.list_entries(&dir.to_string_lossy()) {
             Some(Ok(entries)) => entries,
             Some(Err(error)) if error.kind() != std::io::ErrorKind::NotFound => return Err(bad(COMMAND, format!("{}: {error}", dir.display()))),
@@ -141,10 +195,12 @@ impl<'a> OutputNames<'a> {
                 names.stems.insert(stem);
             }
         }
-        let dest = absolute_dir(dir);
         for job in &s.export_queue.items {
+            if exclude == Some(job.id) {
+                continue;
+            }
             let path = Path::new(&job.settings.path);
-            if path.parent().is_some_and(|parent| absolute_dir(parent) == dest) {
+            if path.parent().is_some_and(|parent| same_directory(&normalized_dir(parent), dir)) {
                 for stem in output_stems(&job.settings.path, &job.settings) {
                     if job.settings.is_image_sequence() {
                         names.stems.insert(stem.trim_end_matches(|c: char| c.is_ascii_digit()).to_string());
@@ -183,8 +239,35 @@ fn output_stems(path: &str, settings: &ExportSettings) -> Vec<String> {
     paths.iter().filter_map(|path| Path::new(path).file_stem().map(|stem| stem.to_string_lossy().to_lowercase())).collect()
 }
 
-fn absolute_dir(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path)
-        .or_else(|_| std::path::absolute(if path.as_os_str().is_empty() { Path::new(".") } else { path }))
-        .unwrap_or_else(|_| path.to_path_buf())
+/// Resolve existing symlinks before normalizing the tail, even when the output folder has
+/// not yet been created.
+fn normalized_dir(path: &Path) -> PathBuf {
+    use std::path::Component;
+
+    let path = if path.as_os_str().is_empty() { Path::new(".") } else { path };
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut tail = Vec::new();
+    let mut base = PathBuf::new();
+    for ancestor in absolute.ancestors() {
+        if let Ok(resolved) = ancestor.canonicalize() {
+            base = resolved;
+            break;
+        }
+        tail.extend(ancestor.components().next_back());
+    }
+    for component in tail.into_iter().rev() {
+        match component {
+            Component::ParentDir if base.file_name().is_some() => {
+                base.pop();
+            }
+            Component::ParentDir if base.has_root() => {}
+            Component::CurDir => {}
+            component => base.push(component.as_os_str()),
+        }
+    }
+    base
+}
+
+fn same_directory(a: &Path, b: &Path) -> bool {
+    if cfg!(windows) { a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase() } else { a == b }
 }

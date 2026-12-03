@@ -506,7 +506,8 @@ fn write_sidecar(s: &Session, project: &Project, seq: ItemId, settings: &ExportS
     );
     let ext = if format == filmcraft_captions::Format::WebVtt { "vtt" } else { kind };
     let path = format!("{}.{ext}", settings.path.rsplit_once('.').map_or(settings.path.as_str(), |x| x.0));
-    s.services.write_file(&path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    let written = if settings.exclusive_output { s.services.write_file_new(&path, &bytes) } else { s.services.write_file(&path, &bytes) };
+    written.map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     Ok(Some(path))
 }
 
@@ -518,7 +519,13 @@ pub fn spawn_export(s: &mut Session, project: Arc<Project>, seq: ItemId, mut set
     }
     if s.services.export_in_memory() {
         let services = s.services.clone();
-        settings.sink = Some(filmcraft_export::OutputSink(Arc::new(move |path: &str, data: Vec<u8>| services.write_file(path, &data))));
+        let exclusive = settings.exclusive_output;
+        settings.sink =
+            Some(filmcraft_export::OutputSink(Arc::new(
+                move |path: &str, data: Vec<u8>| {
+                    if exclusive { services.write_file_new(path, &data) } else { services.write_file(path, &data) }
+                },
+            )));
     }
     if let Some(dir) = Path::new(&settings.path).parent().filter(|d| !d.as_os_str().is_empty() && !s.services.export_in_memory()) {
         let _ = std::fs::create_dir_all(dir);
@@ -956,9 +963,14 @@ fn queue_cancel(s: &mut Session, p: &Value) -> Result<Value> {
 fn queue_retry(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "export.queue.retry";
     let i = queue_item_p(s, p, cmd)?;
-    let it = &mut s.export_queue.items[i];
+    let it = &s.export_queue.items[i];
     if matches!(it.status, QueueStatus::Encoding | QueueStatus::Ready) {
         return Err(bad(cmd, "only finished, failed or cancelled exports can be retried"));
+    }
+    let next_path = it.settings.exclusive_output.then(|| bin::retry_path(s, it)).transpose()?;
+    let it = &mut s.export_queue.items[i];
+    if let Some(path) = next_path {
+        it.settings.path = path;
     }
     it.status = QueueStatus::Ready;
     it.error = None;

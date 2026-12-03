@@ -177,7 +177,7 @@ fn keyboard_bin_menu_queues_the_bin_and_returns_focus() {
     assert_eq!(items[0]["sourceItem"], clip);
     assert_eq!(items[0]["preset"], "Waveform Audio 48 kHz 16-bit");
     let path = std::path::Path::new(items[0]["path"].as_str().unwrap());
-    assert_eq!(path.parent(), Some(std::path::Path::new("batch-review")));
+    assert!(path.parent().unwrap().ends_with("batch-review"));
     assert_eq!(d.label("status.text"), "1 added to the export queue");
 }
 

@@ -377,6 +377,9 @@ pub struct ExportSettings {
     /// MP4 video outputs require read and write access for fast-start finalization.
     #[serde(skip)]
     pub output_file: Option<Arc<std::fs::File>>,
+    /// Generated names must claim each file at creation, including numbered stills and MXF audio.
+    #[serde(skip)]
+    pub exclusive_output: bool,
 }
 
 /// Colour description of the encoded stream (ITU-T H.273 code points).
@@ -475,6 +478,7 @@ impl Default for ExportSettings {
             signal: ColorSignal::default(),
             sink: None,
             output_file: None,
+            exclusive_output: false,
         }
     }
 }

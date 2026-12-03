@@ -182,7 +182,10 @@ Right-click the bin, or focus it and press **Shift+F10**, then choose **Send to 
 The batch uses the current Export mode settings and Location. If no Location is set, it uses
 the default export directory. Each media clip, subclip or nonempty sequence in the bin or its
 sub-bins gets its own output name. FilmCraft uses the item's range and adds a suffix if the
-name is already in use. Open **Export** and choose **Start Queue** to render the jobs.
+name is already in use. Video formats require picture and audio-only formats require sound.
+Open **Export** and choose **Start Queue** to render the jobs. If a file appears at a queued
+destination before FilmCraft writes it, the job reports a conflict. **Retry** picks another
+name when the old destination is occupied.
 
 The equivalent command is `export.queue.addBin`. Pass `bin` from the Project tree, an optional
 directory `path`, and the usual `preset` or export settings. This works even when no sequence
