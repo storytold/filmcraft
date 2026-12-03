@@ -258,12 +258,12 @@ impl TimelineUiSettings {
         for binding in &mut self.timeline_control_bindings {
             *binding = binding.chars().take(64).collect();
         }
-        self.playhead_side_seconds = if self.playhead_side_seconds.is_finite() { self.playhead_side_seconds.clamp(0.1, 3600.0) } else { 10.0 };
+        self.playhead_side_seconds = if self.playhead_side_seconds.is_finite() { self.playhead_side_seconds.clamp(0.1, 300.0) } else { 10.0 };
         self.control_tracks_angle_left = if self.control_tracks_angle_left.is_finite() { self.control_tracks_angle_left.clamp(30.0, 89.0) } else { 71.565_05 };
         self.control_tracks_angle_right =
             if self.control_tracks_angle_right.is_finite() { self.control_tracks_angle_right.clamp(30.0, 89.0) } else { 71.565_05 };
         self.shift_drag_speed = if self.shift_drag_speed.is_finite() { self.shift_drag_speed.clamp(0.1, 50.0) } else { 1.0 };
-        self.playhead_side_last_custom = if self.playhead_side_last_custom.is_finite() { self.playhead_side_last_custom.clamp(0.1, 3600.0) } else { 15.0 };
+        self.playhead_side_last_custom = if self.playhead_side_last_custom.is_finite() { self.playhead_side_last_custom.clamp(0.1, 300.0) } else { 15.0 };
         self.shift_drag_last_custom = if self.shift_drag_last_custom.is_finite() { self.shift_drag_last_custom.clamp(0.1, 50.0) } else { 1.0 };
         // a non-positive Maximum Zoom Level is "unset": the documented 0.4 s default, never the
         // clamp floor (0.05), or the fallback could no longer apply
