@@ -548,6 +548,35 @@ fn an_insert_move_to_the_same_time_leaves_a_sync_unlocked_partners_track_alone()
     assert_eq!(state(&s, fv.id), (v_track, fv.start + v.duration), "a sync-locked track still opens the gap");
 }
 
+/// A clip that lands on a sync-unlocked track opens the insert's gap there, so a partner on that
+/// track goes back in at its own time and stays under its picture. Without it the gap pushed the
+/// partner away, whether the clip landed after the partner or before it.
+#[test]
+fn an_insert_move_that_lands_a_clip_on_a_sync_unlocked_partners_track_keeps_the_pair_in_sync() {
+    const SEC: i64 = 254_016_000_000;
+    // (pair at, seconds; where the unlinked sound lands, seconds): after the partner, then before it
+    for (pair_at, x_at) in [(0.0, 20), (10.0, 2)] {
+        let mut s = demo();
+        let (_v_track, v, a_track, a) = pair_in_an_empty_sequence(&mut s, pair_at);
+        let tone = s.project.items.values().find(|i| !i.has_video() && i.has_audio() && i.as_media().is_some()).map(|i| i.id).unwrap();
+        s.execute("timeline.place", json!({"item": tone.0, "audioTrack": "A2", "seconds": 30.0, "duration": 2 * SEC})).unwrap();
+        let q = s.active_sequence().unwrap();
+        let v2 = q.video_tracks[1].id;
+        let x = q.audio_tracks[1].items[0].clone();
+        assert!(x.link.is_none(), "the sound on A2 is not linked");
+        s.execute("timeline.setTrack", json!({"track": a_track.0, "syncLock": false})).unwrap();
+        let moves = json!([{"clip": v.id.0, "track": v2.0, "time": v.start.0}, {"clip": x.id.0, "track": a_track.0, "time": x_at * SEC}]);
+        s.execute("timeline.move", json!({"moves": moves, "insert": true})).unwrap();
+        s.active_sequence().unwrap().check().unwrap();
+        let (_, p_start) = state(&s, v.id);
+        let (s_track, s_start) = state(&s, a.id);
+        assert_eq!(p_start, v.start, "the picture keeps its time");
+        assert_eq!(s_track, a_track, "pair at {pair_at} s, sound lands at {x_at} s: the partner keeps its track");
+        assert_eq!(s_start, p_start, "pair at {pair_at} s, sound lands at {x_at} s: the partner stays under its picture");
+        assert_eq!(state(&s, x.id).0, a_track, "the unlinked sound lands on A1");
+    }
+}
+
 /// When a clip would start before the sequence start, every clip of the call lands later by the
 /// same amount: a split edit keeps its offset and several listed clips keep their spacing.
 #[test]

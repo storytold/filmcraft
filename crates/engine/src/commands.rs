@@ -605,6 +605,9 @@ fn move_clips(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let ins = bool_p(p, "insert").unwrap_or(false);
     let copy = bool_p(p, "copy").unwrap_or(false);
+    // the tracks a clip lands on, every planned clip but a partner that goes back to its own place (a clip
+    // asking for a new track lands on a new one): an insert opens its gap there whatever Sync Lock says
+    let lands: Vec<TrackId> = plan.iter().filter(|m| !m.4 && m.3 != Some(m.2 + late)).map(|m| m.1).collect();
     let mut moves: Vec<(ClipId, TrackId, Tick, bool)> = Vec::with_capacity(plan.len());
     for (clip, track, start, was, new_track) in plan {
         // a partner that ends up where it is does not move (its listed clip only changed track) and
@@ -614,8 +617,9 @@ fn move_clips(s: &mut Session, p: &Value) -> Result<Value> {
         // unchanged cuts and opens the gap from the clips that change place (a copy keeps the
         // original pair together, so it still skips the partner).
         // a sync-unlocked track opens no gap unless a clip lands on it, so a partner there stays
-        // out of an insert move and leaves the track alone
-        let opens_gap = q.track(track).is_some_and(|t| t.sync_lock);
+        // out of an insert move and leaves the track alone; when a clip lands there the gap opens
+        // on the track and the partner goes back in at its own time
+        let opens_gap = lands.contains(&track) || q.track(track).is_some_and(|t| t.sync_lock);
         if was == Some(start + late) && (!ins || copy || !opens_gap) {
             continue;
         }
