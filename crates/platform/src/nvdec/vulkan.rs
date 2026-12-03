@@ -78,8 +78,8 @@ struct CudaWaitParams {
 
 type Wait = unsafe extern "C" fn(*const *mut c_void, *const CudaWaitParams, u32, *mut c_void) -> i32;
 type Signal = unsafe extern "C" fn(*const *mut c_void, *const CudaSignalParams, u32, *mut c_void) -> i32;
-type DeviceCopy = unsafe extern "C" fn(u64, u64, usize) -> i32;
-type Synchronize = unsafe extern "C" fn() -> i32;
+type DeviceCopy = unsafe extern "C" fn(u64, u64, usize, *mut c_void) -> i32;
+type CreateStream = unsafe extern "C" fn(*mut *mut c_void, u32) -> i32;
 type Destroy = unsafe extern "C" fn(*mut c_void) -> i32;
 type Free = unsafe extern "C" fn(u64) -> i32;
 
@@ -90,7 +90,9 @@ struct Cuda {
     signal: Signal,
     wait: Wait,
     copy: DeviceCopy,
-    synchronize: Synchronize,
+    create_stream: CreateStream,
+    synchronize: Destroy,
+    destroy_stream: Destroy,
     destroy_memory: Destroy,
     destroy_semaphore: Destroy,
     free: Free,
@@ -118,8 +120,10 @@ impl Cuda {
                 import_semaphore: *library.get(b"cuImportExternalSemaphore\0").map_err(message)?,
                 signal: *library.get(b"cuSignalExternalSemaphoresAsync\0").map_err(message)?,
                 wait: *library.get(b"cuWaitExternalSemaphoresAsync\0").map_err(message)?,
-                copy: *library.get(b"cuMemcpyDtoD_v2\0").map_err(message)?,
-                synchronize: *library.get(b"cuCtxSynchronize\0").map_err(message)?,
+                copy: *library.get(b"cuMemcpyDtoDAsync_v2\0").map_err(message)?,
+                create_stream: *library.get(b"cuStreamCreate\0").map_err(message)?,
+                synchronize: *library.get(b"cuStreamSynchronize\0").map_err(message)?,
+                destroy_stream: *library.get(b"cuStreamDestroy_v2\0").map_err(message)?,
                 destroy_memory: *library.get(b"cuDestroyExternalMemory\0").map_err(message)?,
                 destroy_semaphore: *library.get(b"cuDestroyExternalSemaphore\0").map_err(message)?,
                 free: *library.get(b"cuMemFree_v2\0").map_err(message)?,
@@ -129,8 +133,15 @@ impl Cuda {
         }
     }
 
-    fn import(&self, memory_fd: OwnedFd, semaphore_fd: OwnedFd, allocation_size: u64, size: usize) -> Result<CudaImport<'_>> {
-        let mut imported = CudaImport { cuda: self, memory: std::ptr::null_mut(), semaphore: std::ptr::null_mut(), address: 0 };
+    fn import(self: &Arc<Self>, memory_fd: OwnedFd, semaphore_fd: OwnedFd, allocation_size: u64, size: usize) -> Result<CudaImport> {
+        let mut imported = CudaImport {
+            cuda: self.clone(),
+            context: crate::nvenc::device::Device::new()?,
+            memory: std::ptr::null_mut(),
+            semaphore: std::ptr::null_mut(),
+            stream: std::ptr::null_mut(),
+            address: 0,
+        };
         let memory = CudaMemoryDesc { kind: OPAQUE_FD, handle: CudaHandle::new(&memory_fd), size: allocation_size, flags: 1, reserved: [0; 16] };
         let buffer = CudaBufferDesc { offset: 0, size: size as u64, flags: 0, reserved: [0; 16] };
         let semaphore = CudaSemaphoreDesc { kind: CUDA_TIMELINE_FD, handle: CudaHandle::new(&semaphore_fd), flags: 0, reserved: [0; 16] };
@@ -142,47 +153,54 @@ impl Cuda {
             status((self.map_memory)(&mut imported.address, imported.memory, &buffer), "cuExternalMemoryGetMappedBuffer")?;
             status((self.import_semaphore)(&mut imported.semaphore, &semaphore), "cuImportExternalSemaphore")?;
             let _ = semaphore_fd.into_raw_fd();
+            status((self.create_stream)(&mut imported.stream, 1), "cuStreamCreate")?;
         }
         Ok(imported)
     }
 }
 
-struct CudaImport<'a> {
-    cuda: &'a Cuda,
+struct CudaImport {
+    cuda: Arc<Cuda>,
+    context: crate::nvenc::device::Device,
+    stream: *mut c_void,
     memory: *mut c_void,
     semaphore: *mut c_void,
     address: u64,
 }
 
-impl CudaImport<'_> {
+impl CudaImport {
     fn write(&self, source: u64, bytes: usize, released: u64) -> Result<()> {
         // SAFETY: source remains mapped by NVDEC, destination is the CUDA mapping
-        // of a fresh Vulkan allocation, and both hold this many bytes. Signal the
-        // semaphore on the same legacy stream as the copy. Drain the stream before
+        // of the Vulkan allocation, and both hold this many bytes. Signal the
+        // semaphore on the copy stream. Drain that stream before
         // the caller can unmap the NVDEC source, including on an error.
         unsafe {
             let mut wait = CudaWaitParams { params: [0; 9], flags: 0, reserved: [0; 16] };
             wait.params[0] = released;
-            status((self.cuda.wait)(&self.semaphore, &wait, 1, std::ptr::null_mut()), "cuWaitExternalSemaphoresAsync")?;
-            let copy = (self.cuda.copy)(self.address, source, bytes);
+            status((self.cuda.wait)(&self.semaphore, &wait, 1, self.stream), "cuWaitExternalSemaphoresAsync")?;
+            let copy = (self.cuda.copy)(self.address, source, bytes, self.stream);
             if copy != 0 {
-                let _ = (self.cuda.synchronize)();
-                return status(copy, "cuMemcpyDtoD_v2");
+                let _ = (self.cuda.synchronize)(self.stream);
+                return status(copy, "cuMemcpyDtoDAsync_v2");
             }
             let mut params = CudaSignalParams { params: [0; 9], flags: 0, reserved: [0; 16] };
             params.params[0] = released + 1;
-            let signal = (self.cuda.signal)(&self.semaphore, &params, 1, std::ptr::null_mut());
-            status((self.cuda.synchronize)(), "cuCtxSynchronize")?;
+            let signal = (self.cuda.signal)(&self.semaphore, &params, 1, self.stream);
+            status((self.cuda.synchronize)(self.stream), "cuStreamSynchronize")?;
             status(signal, "cuSignalExternalSemaphoresAsync")
         }
     }
 }
 
-impl Drop for CudaImport<'_> {
+impl Drop for CudaImport {
     fn drop(&mut self) {
-        // SAFETY: the importing CUDA context is still current. Each nonzero handle
+        let Ok(_current) = self.context.push_current() else { return };
+        // SAFETY: the retained importing context is current. Each nonzero handle
         // represents one successful import/map, and write synchronizes before exit.
         unsafe {
+            if !self.stream.is_null() {
+                (self.cuda.destroy_stream)(self.stream);
+            }
             if self.address != 0 {
                 (self.cuda.free)(self.address);
             }
@@ -210,7 +228,7 @@ pub fn open_device(adapter: &wgpu::Adapter, desc: &wgpu::DeviceDescriptor<'_>) -
         let physical = hal.raw_physical_device();
         let mut id = vk::PhysicalDeviceIDProperties::default();
         vk.get_physical_device_properties2(physical, &mut vk::PhysicalDeviceProperties2::default().push_next(&mut id));
-        if id.device_uuid != cuda_uuid()? {
+        if id.device_uuid != open_cuda()?.uuid {
             return Ok(None);
         }
         let extensions = vk.enumerate_device_extension_properties(physical).map_err(message)?;
@@ -327,13 +345,14 @@ impl Drop for SharedBuffer {
     }
 }
 
-fn cuda_uuid() -> Result<[u8; 16]> {
+fn open_cuda() -> Result<Cuda> {
     let device = crate::nvenc::device::Device::new()?;
     let _current = device.push_current()?;
-    Ok(Cuda::current()?.uuid)
+    Cuda::current()
 }
 
 struct Scratch {
+    import: CudaImport,
     buffer: Option<wgpu::Buffer>,
     raw: Arc<SharedBuffer>,
     bytes: usize,
@@ -341,9 +360,11 @@ struct Scratch {
 }
 
 impl Scratch {
-    fn new(device: &wgpu::Device, bytes: usize) -> Result<Self> {
+    fn new(device: &wgpu::Device, cuda: &Arc<Cuda>, bytes: usize) -> Result<Self> {
         let raw = Arc::new(SharedBuffer::new(device, bytes)?);
-        Ok(Self { buffer: None, raw, bytes, released: 0 })
+        let (memory, semaphore) = raw.export(device)?;
+        let import = cuda.import(memory, semaphore, raw.allocation_size, bytes)?;
+        Ok(Self { import, buffer: None, raw, bytes, released: 0 })
     }
 
     fn initialized_buffer(&mut self, device: &wgpu::Device) -> &wgpu::Buffer {
@@ -410,7 +431,7 @@ impl Scratch {
 struct Bridge {
     device: wgpu::Device,
     queue: wgpu::Queue,
-    uuid: [u8; 16],
+    cuda: Arc<Cuda>,
     enabled: Arc<AtomicBool>,
 }
 
@@ -429,8 +450,8 @@ pub fn install(device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Arc<AtomicB
     if !enabled {
         return None;
     }
-    let uuid = cuda_uuid().ok()?;
-    let bridge = BRIDGE.get_or_init(|| Bridge { device: device.clone(), queue: queue.clone(), uuid, enabled: Arc::new(AtomicBool::new(true)) });
+    let cuda = Arc::new(open_cuda().ok()?);
+    let bridge = BRIDGE.get_or_init(|| Bridge { device: device.clone(), queue: queue.clone(), cuda, enabled: Arc::new(AtomicBool::new(true)) });
     (bridge.device == *device).then(|| bridge.enabled.clone())
 }
 
@@ -474,20 +495,14 @@ pub(super) fn receive(transfer: &mut Transfer, source: u64, pitch: u32, coded: (
 
 impl Bridge {
     fn copy(&self, transfer: &mut Transfer, source: u64, pitch: u32, chroma: usize, bytes: usize, geometry: Geometry) -> Result<Resident> {
-        let cuda = Cuda::current()?;
-        if cuda.uuid != self.uuid {
-            return Err("NVDEC is on a different physical GPU".into());
-        }
         let mut scratch = match transfer.0.take() {
             Some(s) if s.bytes == bytes => s,
-            _ => Scratch::new(&self.device, bytes)?,
+            _ => Scratch::new(&self.device, &self.cuda, bytes)?,
         };
         let (_, _, width, height) = geometry.crop;
         let y = self.plane(width, height, wgpu::TextureFormat::R8Unorm);
         let uv = self.plane(width / 2, height / 2, wgpu::TextureFormat::Rg8Unorm);
-        let (memory, semaphore) = scratch.raw.export(&self.device)?;
-        let import = cuda.import(memory, semaphore, scratch.raw.allocation_size, bytes)?;
-        import.write(source, bytes, scratch.released)?;
+        scratch.import.write(source, bytes, scratch.released)?;
 
         let acquire = scratch.ownership(&self.device, true)?;
         let release = scratch.ownership(&self.device, false)?;
@@ -523,7 +538,6 @@ impl Bridge {
                 .map_err(message)?;
         }
         scratch.released += 2;
-        drop(import);
         transfer.0 = Some(scratch);
         let textures =
             filmcraft_gpu::Nv12Textures { device: self.device.clone(), y: y.create_view(&Default::default()), uv: uv.create_view(&Default::default()) };
