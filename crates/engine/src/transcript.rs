@@ -116,14 +116,32 @@ const MAX_TRANSCRIBE_SECONDS: i64 = 6 * 3600;
 const AUDIO_CHUNK_SECONDS: i64 = 300;
 const MAX_AUDIO_CHUNK_BYTES: u64 = 64 * 1024 * 1024;
 
-fn audio_chunk_frames(rate: i64, channels: u32) -> Option<i64> {
-    let bytes_per_frame = u64::from(channels.max(1)).saturating_mul(std::mem::size_of::<f32>() as u64);
-    let max_frames = MAX_AUDIO_CHUNK_BYTES / bytes_per_frame.max(1);
-    if max_frames == 0 {
+fn audio_chunk_frames(rate: i64, source_rate: u32, channels: u32) -> Option<i64> {
+    if channels > filmcraft_media::MAX_AUDIO_CHANNELS {
         return None;
     }
-    let max_frames = i64::try_from(max_frames).unwrap_or(i64::MAX).max(1);
-    Some(AUDIO_CHUNK_SECONDS.saturating_mul(rate).min(max_frames).max(1))
+    let channels = channels.max(1);
+    let bytes_per_frame = u64::from(channels).saturating_mul(std::mem::size_of::<f32>() as u64);
+    let max_frames = MAX_AUDIO_CHUNK_BYTES / bytes_per_frame;
+    // Decoders may add two interpolation samples to the source window.
+    let source_frame_budget = max_frames.checked_sub(2)?;
+    let source_rate =
+        if source_rate == 0 || source_rate > filmcraft_media::MAX_AUDIO_SAMPLE_RATE { filmcraft_media::MAX_AUDIO_SAMPLE_RATE } else { source_rate };
+    let rate = u32::try_from(rate).ok()?;
+    if rate == 0 {
+        return None;
+    }
+    let source_limited = (u128::from(source_frame_budget) * u128::from(rate) / u128::from(source_rate)).min(i64::MAX as u128) as i64;
+    let output_limited = i64::try_from(max_frames).unwrap_or(i64::MAX);
+    let mut frames = AUDIO_CHUNK_SECONDS.saturating_mul(i64::from(rate)).min(output_limited).min(source_limited);
+    while frames > 0 {
+        let source_frames = filmcraft_media::resample_source_frames(frames as usize, source_rate, rate).ok()?.saturating_add(2);
+        if u64::try_from(source_frames).ok()?.saturating_mul(bytes_per_frame) <= MAX_AUDIO_CHUNK_BYTES {
+            return Some(frames);
+        }
+        frames -= 1;
+    }
+    None
 }
 
 /// Mono 16 kHz audio of a media item: `Ok(None)` when it has no audio, `Err` when its audio
@@ -175,8 +193,11 @@ fn item_audio(s: &Session, item: ItemId) -> std::result::Result<Option<Vec<f32>>
     if len > MAX_TRANSCRIBE_SECONDS.saturating_mul(rate) {
         return Err(format!("{name}: longer than {} hours, too long to transcribe in one go", MAX_TRANSCRIBE_SECONDS / 3600));
     }
-    let channels = src.info().audio().map_or(1, |audio| audio.channels);
-    let chunk = audio_chunk_frames(rate, channels).ok_or_else(|| format!("{name}: invalid audio channel count ({channels})"))?;
+    let audio_info = src.info().audio();
+    let channels = audio_info.map_or(1, |audio| audio.channels);
+    let source_rate = audio_info.map_or(filmcraft_media::MAX_AUDIO_SAMPLE_RATE, |audio| audio.sample_rate);
+    let chunk =
+        audio_chunk_frames(rate, source_rate, channels).ok_or_else(|| format!("{name}: invalid audio format ({source_rate} Hz, {channels} channels)"))?;
     let mut out: Vec<f32> = Vec::new();
     out.try_reserve_exact(usize::try_from(len).unwrap_or(0)).map_err(|e| format!("{name}: not enough memory for its audio ({e})"))?;
     let mut start = 0i64;
@@ -611,12 +632,24 @@ mod tests {
     #[test]
     fn audio_chunks_fit_the_buffer_budget_for_wide_sources() {
         for channels in [0, 32, filmcraft_media::MAX_AUDIO_CHANNELS] {
-            let frames = audio_chunk_frames(16_000, channels).unwrap();
+            let frames = audio_chunk_frames(16_000, 16_000, channels).unwrap();
             let bytes_per_frame = u64::from(channels.max(1)) * std::mem::size_of::<f32>() as u64;
             let bytes = u64::try_from(frames).unwrap().saturating_mul(bytes_per_frame);
             assert!(frames > 0, "channels={channels}");
             assert!(bytes <= MAX_AUDIO_CHUNK_BYTES, "channels={channels}, bytes={bytes}");
         }
-        assert!(audio_chunk_frames(16_000, u32::MAX).is_none(), "unrepresentable channel counts are refused safely");
+        assert!(audio_chunk_frames(16_000, 16_000, u32::MAX).is_none(), "unrepresentable channel counts are refused safely");
+    }
+
+    #[test]
+    fn high_sample_rate_audio_chunks_fit_the_source_buffer_budget() {
+        for (source_rate, channels) in [(384_000, 32), (384_000, filmcraft_media::MAX_AUDIO_CHANNELS), (0, 2), (384_001, 2)] {
+            let output_frames = audio_chunk_frames(16_000, source_rate, channels).unwrap() as usize;
+            let effective_source_rate =
+                if source_rate == 0 || source_rate > filmcraft_media::MAX_AUDIO_SAMPLE_RATE { filmcraft_media::MAX_AUDIO_SAMPLE_RATE } else { source_rate };
+            let source_frames = filmcraft_media::resample_source_frames(output_frames, effective_source_rate, 16_000).unwrap() + 2;
+            let source_bytes = source_frames * channels.max(1) as usize * std::mem::size_of::<f32>();
+            assert!(source_bytes <= MAX_AUDIO_CHUNK_BYTES as usize, "rate={source_rate}, channels={channels}, source window uses {source_bytes} bytes");
+        }
     }
 }
