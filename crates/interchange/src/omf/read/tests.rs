@@ -114,18 +114,16 @@ fn million_object_wide_graph_stops_at_discovery_budget() {
         w.set(branch, "OMFI:OOBJ:ObjClass", "omfi:ClassID", b"SEQU");
         references(&mut w, branch, "OMFI:SEQU:Components", children);
     }
-    w.set(FIRST_LEAF, "OMFI:OOBJ:ObjClass", "omfi:ClassID", b"FILL");
-    let bytes = w.finish();
-    let mut c = Container::open(&bytes).unwrap();
-    // Build the decoded graph with distinct object IDs. Cloning the common
-    // filler properties avoids serialising a million equivalent Bento records;
-    // the reader still receives all one million objects and their real edges.
-    let filler = c.objects[&FIRST_LEAF].clone();
-    for &leaf in &leaves[1..] {
-        c.objects.insert(leaf, filler.clone());
+    // Build the full graph through the shared container's public writer API;
+    // its decoded property storage is intentionally private.
+    for &leaf in &leaves {
+        w.set(leaf, "OMFI:OOBJ:ObjClass", "omfi:ClassID", b"FILL");
     }
-    assert!(c.objects.contains_key(&ROOT));
-    assert!(branches.iter().chain(&leaves).all(|id| c.objects.contains_key(id)));
+    let bytes = w.finish();
+    let c = Container::open(&bytes).unwrap();
+    let ids: HashSet<u32> = c.object_ids().collect();
+    assert!(ids.contains(&ROOT));
+    assert!(branches.iter().chain(&leaves).all(|id| ids.contains(id)));
     assert_eq!(1 + branches.len() + leaves.len(), OBJECTS as usize);
 
     let mut report = Report::default();

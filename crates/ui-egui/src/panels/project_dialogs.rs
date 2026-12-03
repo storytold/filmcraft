@@ -72,14 +72,21 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
                     run = Some(("project.freeform.options".into(), json!({"grid": options.grid, "snap": options.snap, "showNames": options.show_names, "showDurations": options.show_durations, "cardSize": options.card_size})));
                 }
             }
-            ProjectDialog::SaveArrangement { name, bin } => {
+            ProjectDialog::SaveArrangement { name, bin, width } => {
                 ui.horizontal(|ui| {
                     ui.label(tl!("Name:"));
                     let r = crate::widgets::accessible_name(ui.add(egui::TextEdit::singleline(name).desired_width(240.0)), "Name");
                     push(app, "projectDialog.name", &r, "Name");
                 });
                 if ok_cancel(app, ui, &mut close) && !name.trim().is_empty() {
-                    run = Some(("project.freeform.saveArrangement".into(), json!({"name": name, "bin": bin})));
+                    // the bin may have been deleted while the dialog was open
+                    match bin.filter(|b| app.session.project.root.find_bin(filmcraft_project::BinId(*b)).is_none()) {
+                        Some(b) => {
+                            app.ui.status = format!("no bin {b}");
+                            close = true;
+                        }
+                        None => run = Some(("project.freeform.saveArrangement".into(), json!({"name": name, "bin": bin, "width": width}))),
+                    }
                 }
             }
         }
@@ -154,9 +161,11 @@ fn metadata_display(app: &mut FilmcraftApp, ui: &mut egui::Ui, columns: &mut Vec
             ui.horizontal(|ui| {
                 let r = ui.button(tl!("Add Property…"));
                 push(app, "projectDialog.addProperty", &r, "Add Property…");
-                if r.clicked() && !filter.trim().is_empty() && !columns.iter().any(|c| c.eq_ignore_ascii_case(filter.trim())) {
-                    // a custom metadata field (typed in the search box)
-                    columns.push(filter.trim().to_string());
+                if r.clicked() && !filter.trim().is_empty() {
+                    let column = filmcraft_engine::project_panel::metadata_column(filter.trim());
+                    if !columns.contains(&column) {
+                        columns.push(column);
+                    }
                 }
             });
         });

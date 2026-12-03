@@ -2,11 +2,11 @@
 
 use std::collections::{HashMap, HashSet};
 
-use filmcraft_time::{FrameRate, Tick};
+use craft_aaf::time::{FrameRate, Tick};
 
 use super::bento::Container;
-use crate::comp::{CClip, CItem, CKind, CTrack, CTransition, Composition, Document, Gain, Source, units_to_ticks};
 use crate::{Error, Report, Result};
+use craft_aaf::model::{CClip, CItem, CKind, CTrack, CTransition, Composition, Document, Gain, Source, units_to_ticks};
 
 type Uid = [u8; 12];
 
@@ -46,7 +46,7 @@ pub(crate) fn read(bytes: &[u8], report: &mut Report) -> Result<Document> {
     let perr = |m: String| Error::Parse { format: "OMF", message: m };
     let c = Container::open(bytes).map_err(perr)?;
     let class_of = |o: u32| c.get(o, "OMFI:OOBJ:ObjClass").and_then(|v| v.get(..4).map(|b| [b[0], b[1], b[2], b[3]]));
-    let head = c.objects.keys().copied().find(|&o| class_of(o) == Some(*b"HEAD")).ok_or_else(|| perr("no OMF header object".into()))?;
+    let head = c.object_ids().find(|&o| class_of(o) == Some(*b"HEAD")).ok_or_else(|| perr("no OMF header object".into()))?;
     let be = c.get(head, "OMFI:HEAD:ByteOrder").is_none_or(|v| v.first() != Some(&0x49));
     let mut r = R {
         c: &c,
@@ -60,18 +60,15 @@ pub(crate) fn read(bytes: &[u8], report: &mut Report) -> Result<Document> {
         remaining_expansion_visits: MAX_EXPANSION_VISITS,
     };
     let mob_list = r.refs(head, "OMFI:HEAD:Mobs");
-    let mob_list = if mob_list.is_empty() {
-        c.objects.keys().copied().filter(|&o| matches!(class_of(o).as_ref(), Some(b"CMOB" | b"MMOB" | b"SMOB"))).collect()
-    } else {
-        mob_list
-    };
+    let mob_list =
+        if mob_list.is_empty() { c.object_ids().filter(|&o| matches!(class_of(o).as_ref(), Some(b"CMOB" | b"MMOB" | b"SMOB"))).collect() } else { mob_list };
     for &m in &mob_list {
         if let Some(id) = r.uid(m, "OMFI:MOBJ:MobID") {
             r.mobs.insert(id, m);
         }
     }
     let md = r.refs(head, "OMFI:HEAD:MediaData");
-    let md = if md.is_empty() { c.objects.keys().copied().filter(|&o| matches!(class_of(o).as_ref(), Some(b"WAVE" | b"AIFC"))).collect() } else { md };
+    let md = if md.is_empty() { c.object_ids().filter(|&o| matches!(class_of(o).as_ref(), Some(b"WAVE" | b"AIFC"))).collect() } else { md };
     for m in md {
         let Some(id) = r.uid(m, "OMFI:MDAT:MobID") else { continue };
         if let Some(d) = c.get(m, "OMFI:WAVE:Data") {
@@ -214,6 +211,7 @@ impl R<'_, '_> {
         let name = self.string(m, "OMFI:MOBJ:Name").unwrap_or_else(|| "Sequence".into());
         let mut comp = Composition {
             name,
+            aaf_mob_id: None,
             rate: FrameRate::FPS_25,
             sample_rate: 48_000,
             width: 1920,

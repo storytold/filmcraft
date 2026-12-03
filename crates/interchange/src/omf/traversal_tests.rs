@@ -1,10 +1,10 @@
 //! Small synthetic Bento graphs; no external media or binary fixtures.
 use super::{ImportOptions, bento::Writer, import, read};
-use crate::{
-    Error, Report,
-    comp::{CItem, Gain},
+use crate::{Error, Report};
+use craft_aaf::{
+    model::{CItem, Gain},
+    time::Tick,
 };
-use filmcraft_time::Tick;
 
 struct Graph {
     w: Writer,
