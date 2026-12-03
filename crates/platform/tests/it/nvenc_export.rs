@@ -183,14 +183,15 @@ fn vulkan_rgba_and_host_rgba_match_after_nvenc_reorders_pictures() {
         eprintln!("no matching Vulkan/CUDA export device");
         return;
     };
-    let (width, height) = (82, 64); // a CPU row is shorter than the Vulkan copy pitch
+    let (width, height) = (322, 192); // above the encoder minimum, with padded Vulkan rows
     let mut settings = settings(String::new(), HardwareEncoding::Auto);
     settings.h264_profile = filmcraft_export::H264Profile::High;
     let encoder = || factory(Format::H264, width, height, FrameRate::FPS_24, &settings);
-    let Some(Ok(mut host)) = encoder() else {
+    if !filmcraft_platform::nvenc::available() {
         eprintln!("no NVENC export session");
         return;
-    };
+    }
+    let mut host = encoder().expect("NVENC accepts the generated fixture").unwrap();
     let mut resident = encoder().expect("second NVENC session").unwrap();
     if !resident.accepts_gpu_rgba8() {
         eprintln!("this NVENC driver does not accept packed RGBA8");
