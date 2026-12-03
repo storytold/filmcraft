@@ -143,6 +143,45 @@ fn list_view_columns_sort_resize_and_rename() {
 }
 
 #[test]
+fn keyboard_bin_menu_queues_the_bin_and_returns_focus() {
+    let mut d = project_driver();
+    d.exec("project.view.set", json!({"view": "list"}));
+    let folder = "Clips for review";
+    let bin = d.exec("file.newBin", json!({"name": folder}))["bin"].as_u64().unwrap();
+    let clip = d.exec("file.newBarsAndTone", json!({"bin": bin, "width": 64, "height": 36, "seconds": 0.25}))["item"].clone();
+    d.ok("ui.set", json!({"export": {"location": "batch-review", "preset": "Waveform Audio 48 kHz 16-bit"}}));
+    d.frames(3);
+
+    let row = d.harness.get_by_label(folder);
+    assert_eq!(row.accesskit_node().role(), egui::Role::TreeItem);
+    row.focus();
+    d.frames(2);
+    assert!(d.harness.get_by_label(folder).is_focused());
+
+    d.harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::F10);
+    d.frames(3);
+    assert!(d.harness.get_by_label("Send to Export Queue").is_focused());
+    d.harness.key_press(egui::Key::Escape);
+    d.frames(2);
+    assert!(d.harness.get_by_label(folder).is_focused());
+    assert_eq!(d.exec("export.queue.list", json!({}))["items"], json!([]));
+
+    d.harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::F10);
+    d.frames(3);
+    d.harness.key_press(egui::Key::Enter);
+    d.frames(2);
+    assert!(d.harness.get_by_label(folder).is_focused());
+    let queue = d.exec("export.queue.list", json!({}));
+    let items = queue["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["sourceItem"], clip);
+    assert_eq!(items[0]["preset"], "Waveform Audio 48 kHz 16-bit");
+    let path = std::path::Path::new(items[0]["path"].as_str().unwrap());
+    assert_eq!(path.parent(), Some(std::path::Path::new("batch-review")));
+    assert_eq!(d.label("status.text"), "1 added to the export queue");
+}
+
+#[test]
 fn a_right_button_drag_does_not_resize_a_list_column() {
     let mut d = project_driver();
     d.exec("project.view.set", json!({"view": "list"}));

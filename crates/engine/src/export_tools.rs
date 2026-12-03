@@ -18,7 +18,7 @@
 //!   initially Match Source – Adaptive High Bitrate) to a default path next to the project.
 //!
 //! Commands: `export.presets.{list,get,save,delete,favorite,import,export}`, `export.formats`,
-//! `export.resolve`, `export.queue.{add,list,start,stop,cancel,retry,remove,move,clear}`,
+//! `export.resolve`, `export.queue.{add,addBin,list,start,stop,cancel,retry,remove,move,clear}`,
 //! `export.quick`; `file.exportMedia` uses the same settings builder.
 
 use std::path::{Path, PathBuf};
@@ -34,6 +34,8 @@ use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, always, bad, bool_p, f64_p, has_seq, str_p, time_p, u64_p};
 use crate::{EngineError, Event, Result, Session};
+
+mod bin;
 
 pub const FILE_FORMAT: &str = "filmcraft.export-presets";
 const LIBRARY_FILE: &str = "export-presets.json";
@@ -669,6 +671,9 @@ pub struct QueueItem {
     pub id: u64,
     pub sequence: ItemId,
     pub sequence_name: String,
+    /// The original media or subclip when `sequence` exists only in the export snapshot.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_item: Option<ItemId>,
     /// Preset the settings came from ("" = custom).
     pub preset: String,
     pub settings: ExportSettings,
@@ -720,7 +725,7 @@ fn item_json(s: &Session, it: &QueueItem) -> Value {
         Some(j) => (j.progress.fraction() as f64, j.progress.status.lock().unwrap_or_else(|e| e.into_inner()).clone()),
         None => (if it.status == QueueStatus::Done { 1.0 } else { 0.0 }, String::new()),
     };
-    json!({
+    let mut value = json!({
         "id": it.id,
         "sequence": it.sequence.0,
         "sequenceName": it.sequence_name,
@@ -738,7 +743,11 @@ fn item_json(s: &Session, it: &QueueItem) -> Value {
         // the finished export's report, as `file.exportMedia` and `jobs.list` give it: the encoder
         // that ran and its warnings (`null` until it is done, and when it failed)
         "result": job.and_then(|j| j.result.lock().unwrap_or_else(|e| e.into_inner()).clone()).and_then(std::result::Result::ok),
-    })
+    });
+    if let Some(item) = it.source_item {
+        value["sourceItem"] = json!(item.0);
+    }
+    value
 }
 
 /// Advance the queue: settle finished encodes, start the next ready item. `wait` encodes all of
@@ -825,7 +834,6 @@ fn queue_add(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let project = s.project.clone();
     let many = seqs.len() * ranges.len() > 1;
-    let mut ids = Vec::new();
     let mut n = 0usize;
     let mut items = Vec::new();
     let mut warnings = Vec::new();
@@ -843,19 +851,32 @@ fn queue_add(s: &mut Session, p: &Value) -> Result<Value> {
             let suffix = if many && (ranges.len() > 1 || str_p(p, "path").is_some_and(|x| !is_folder(&expand_home(x)))) { Some(n) } else { None };
             st.path = output_path(s, p, seq, &st, suffix);
             n += 1;
-            items.push((seq, st));
+            items.push(PendingExport { sequence: seq, settings: st, source_item: None });
         }
     }
-    for (seq, st) in items {
+    let ids = enqueue(s, p, project, preset.as_ref(), items);
+    Ok(json!({"added": ids, "items": queue_list_json(s), "warnings": warnings}))
+}
+
+struct PendingExport {
+    sequence: ItemId,
+    settings: ExportSettings,
+    source_item: Option<ItemId>,
+}
+
+fn enqueue(s: &mut Session, p: &Value, project: Arc<Project>, preset: Option<&ExportPreset>, items: Vec<PendingExport>) -> Vec<u64> {
+    let mut ids = Vec::new();
+    for PendingExport { sequence, settings, source_item } in items {
         s.export_queue.next_id += 1;
         let id = s.export_queue.next_id;
-        let name = s.project.item(seq).map(|i| i.name.clone()).unwrap_or_default();
+        let name = project.item(sequence).map(|i| i.name.clone()).unwrap_or_default();
         s.export_queue.items.push(QueueItem {
             id,
-            sequence: seq,
+            sequence,
             sequence_name: name,
-            preset: preset.as_ref().map(|x| x.name.clone()).unwrap_or_default(),
-            settings: st,
+            source_item,
+            preset: preset.map(|x| x.name.clone()).unwrap_or_default(),
+            settings,
             status: QueueStatus::Ready,
             job: None,
             error: None,
@@ -867,7 +888,7 @@ fn queue_add(s: &mut Session, p: &Value) -> Result<Value> {
         s.export_queue.running = true;
         pump_queue(s, bool_p(p, "wait").unwrap_or(false));
     }
-    Ok(json!({"added": ids, "items": queue_list_json(s), "warnings": warnings}))
+    ids
 }
 
 fn queue_list_json(s: &Session) -> Value {
@@ -1253,6 +1274,14 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             r#"{…settings params,"path":str|dir?,"sequences":[id]?,"ranges":[range]?,"start":bool?,"wait":bool?}"#,
             has_seq,
             queue_add,
+            true,
+        ),
+        spec(
+            "export.queue.addBin",
+            "Send Bin to Export Queue",
+            r#"{…settings params,"bin":id,"path":dir?,"start":bool?,"wait":bool?}"#,
+            always,
+            bin::queue_add_bin,
             true,
         ),
         spec("export.queue.list", "List Export Queue", "{}", always, queue_list, false),

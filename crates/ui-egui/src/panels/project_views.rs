@@ -423,7 +423,18 @@ fn item_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: ItemId, kind: &ItemK
     }
 }
 
-fn bin_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, v: &View, bin: u64, actions: &mut Actions) {
+fn bin_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, v: &View, bin: u64, keyboard_open: bool, actions: &mut Actions) {
+    let label = tl!("Send to Export Queue");
+    let queue = ui.button(label);
+    app.auto.add_response(&format!("{}.binMenu.queue", v.prefix), &queue, label);
+    if keyboard_open {
+        queue.request_focus();
+    }
+    if queue.clicked() {
+        actions.push(("projectPanel.queueBin".into(), json!({"bin": bin})));
+        ui.close();
+    }
+    ui.separator();
     for (label, how) in [(tl!("Open in Place"), "inPlace"), (tl!("Open in New Tab"), "newTab"), (tl!("Open in New Window"), "newWindow")] {
         let b = ui.button(label);
         app.auto.add(&format!("{}.binMenu.{how}", v.prefix), b.rect, label);
@@ -448,6 +459,35 @@ fn bin_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, v: &View, bin: u64, actio
     if ui.button(tl!("Clear")).clicked() {
         actions.push(("project.delete".into(), json!({"items": [bin]})));
         ui.close();
+    }
+}
+
+fn bin_context_menu(app: &mut FilmcraftApp, ui: &egui::Ui, v: &View, bin: &Bin, response: &egui::Response, expanded: Option<bool>, actions: &mut Actions) {
+    let selected = app.ui.project_panel.selected_bin == Some(bin.id.0);
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListBoxOption, response.enabled(), selected, &bin.name));
+    if let Some(expanded) = expanded {
+        ui.ctx().accesskit_node_builder(response.id, |node| {
+            node.set_role(egui::accesskit::Role::TreeItem);
+            node.set_expanded(expanded);
+        });
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(response.rect, 3.0, Stroke::new(1.5, app.tokens.accent), StrokeKind::Inside);
+    }
+
+    let popup = egui::Popup::context_menu(response).accessible_name(bin.name.clone());
+    let popup_id = popup.get_id();
+    let keyboard_open = response.has_focus() && ui.input_mut(|input| input.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
+    let popup = if keyboard_open {
+        popup.at_position(response.rect.left_bottom()).open_memory(egui::SetOpenCommand::Bool(true))
+    } else if popup.is_open() && egui::Popup::position_of_id(ui.ctx(), popup_id).is_none() {
+        popup.at_position(response.rect.left_bottom())
+    } else {
+        popup
+    };
+    let shown = popup.show(|ui| bin_menu(app, ui, v, bin.id.0, keyboard_open, actions));
+    if shown.is_some() && !egui::Popup::is_id_open(ui.ctx(), popup_id) && !ui.input(|input| input.pointer.any_click()) {
+        response.request_focus();
     }
 }
 
@@ -826,7 +866,7 @@ fn list_bin(app: &mut FilmcraftApp, ui: &mut egui::Ui, bin: &Bin, depth: usize, 
         if !rename_field(app, ui, name_r, None, Some(b.id.0), &v.prefix) {
             ui.painter().with_clip_rect(name_r).text(pos2(name_r.min.x + 2.0, r.center().y), Align2::LEFT_CENTER, &b.name, Tokens::ui(lc.font), t.text);
         }
-        app.auto.add(&format!("{}.bin.{}", v.prefix, b.id.0), r.intersect(ui.clip_rect()), &b.name);
+        app.auto.add_response(&format!("{}.bin.{}", v.prefix, b.id.0), &resp.clone().with_new_rect(r.intersect(ui.clip_rect())), &b.name);
         app.auto.add(&format!("{}.bin.{}.toggle", v.prefix, b.id.0), tri, "Expand");
         accept_bin_drop(app, ui, r, b.id.0, actions);
         if resp.drag_started_by(egui::PointerButton::Primary) {
@@ -850,7 +890,7 @@ fn list_bin(app: &mut FilmcraftApp, ui: &mut egui::Ui, bin: &Bin, depth: usize, 
                 app.ui.status = e;
             }
         }
-        resp.context_menu(|ui| bin_menu(app, ui, v, b.id.0, actions));
+        bin_context_menu(app, ui, v, &b, &resp, Some(open), actions);
         if open {
             list_bin(app, ui, &b, depth + 1, filter, row, actions, v, lc);
         }
@@ -1097,7 +1137,7 @@ fn bin_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, r: Rect, b: &Bin, v: &Vie
             resp = resp.on_hover_text(&b.name);
         }
     }
-    app.auto.add(&format!("{}.bin.{}", v.prefix, b.id.0), th, &b.name);
+    app.auto.add_response(&format!("{}.bin.{}", v.prefix, b.id.0), &resp.clone().with_new_rect(th), &b.name);
     accept_bin_drop(app, ui, th, b.id.0, actions);
     if resp.drag_started_by(egui::PointerButton::Primary) {
         crate::panels::start_drag_bin(ui, b.id.0);
@@ -1112,7 +1152,7 @@ fn bin_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, r: Rect, b: &Bin, v: &Vie
             app.ui.status = e;
         }
     }
-    resp.context_menu(|ui| bin_menu(app, ui, v, b.id.0, actions));
+    bin_context_menu(app, ui, v, b, &resp, None, actions);
 }
 
 pub fn icon_view(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, v: &View, filter: &str, actions: &mut Actions) {
