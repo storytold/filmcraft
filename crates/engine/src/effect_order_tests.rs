@@ -186,6 +186,55 @@ fn undo_reports_a_move_on_a_clip_that_is_no_longer_selected() {
 }
 
 #[test]
+fn undo_and_redo_follow_a_move_after_a_changed_media_file_was_read_again() {
+    use crate::media_test_util::{make_movie, session_with, tmp_dir};
+    let movie = tmp_dir("reorder-refresh").join("a.mov");
+    make_movie(&movie, filmcraft_media::DemoScene::Aurora, 160, 90, 12);
+    let (mut s, _, _) = session_with(&[&movie]);
+    let c = s.active_sequence().unwrap().video_tracks[0].items[0].id;
+    for effect in ["rounded_crop", "drop_shadow"] {
+        s.execute("effects.apply", json!({"clips":[c.0],"effect":effect})).unwrap();
+    }
+    let (crop, shadow) = (index_of(&s, c, "rounded_crop"), index_of(&s, c, "drop_shadow"));
+    let selected = |s: &Session| s.state.selected_effect.as_ref().and_then(|e| e.index(&stack(s, c)));
+    // the first look only remembers the file
+    s.execute("media.refreshChanged", json!({})).unwrap();
+    s.execute("effects.select", json!({"clip":c.0,"effect":shadow})).unwrap();
+    s.execute("effects.reorder", json!({"clip":c.0,"from":shadow,"to":crop})).unwrap();
+    let moved = s.project.clone();
+    // a file written again with a different length, read again outside the undo history
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    make_movie(&movie, filmcraft_media::DemoScene::CityNight, 160, 90, 24);
+    let refreshed = s.execute("media.refreshChanged", json!({})).unwrap();
+    assert_eq!(refreshed["refreshed"].as_array().map(Vec::len), Some(1), "{refreshed}");
+    assert!(!Arc::ptr_eq(&moved, &s.project), "the refresh replaced the project");
+    s.drain_events();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(selected(&s), Some(shadow), "Undo takes the selection back with Drop Shadow");
+    assert_eq!(reorders(&mut s).first().map(|r| (r.1[crop], r.1[shadow])), Some((shadow, crop)), "the frontends hear the reverse move");
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    make_movie(&movie, filmcraft_media::DemoScene::Aurora, 160, 90, 12);
+    s.execute("media.refreshChanged", json!({})).unwrap();
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(selected(&s), Some(crop), "Redo moves it forward again");
+    assert_eq!(reorders(&mut s).len(), 1);
+}
+
+#[test]
+fn undoing_a_move_folded_with_a_removal_reports_no_reorder() {
+    let (mut s, c) = setup(&["gaussian_blur", "rounded_crop", "drop_shadow"]);
+    let (blur, shadow) = (index_of(&s, c, "gaussian_blur"), index_of(&s, c, "drop_shadow"));
+    s.edit_group("Move and Remove", |s| {
+        s.execute("effects.reorder", json!({"clip":c.0,"from":shadow,"to":blur}))?;
+        s.execute("effects.remove", json!({"clip":c.0,"index":blur}))
+    })
+    .unwrap();
+    s.drain_events();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(reorders(&mut s).is_empty(), "the step changed more than the order, so the move's order says nothing about it");
+}
+
+#[test]
 fn undoing_an_edit_that_is_not_a_move_reports_no_reorder() {
     let (mut s, c) = setup(&["gaussian_blur", "rounded_crop"]);
     let blur = index_of(&s, c, "gaussian_blur");

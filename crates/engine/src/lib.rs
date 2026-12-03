@@ -1202,7 +1202,7 @@ impl Session {
         let (label, prev, origin) = self.history.undo.pop()?;
         self.history.merge_key = None;
         let cur = std::mem::replace(&mut self.project, prev);
-        effect_order::follow_history(self, &cur);
+        effect_order::follow_history(self, &cur, true);
         self.history.redo.push((label.clone(), cur, origin));
         self.fix_state();
         self.bump();
@@ -1213,7 +1213,7 @@ impl Session {
         let (label, next, origin) = self.history.redo.pop()?;
         self.history.merge_key = None;
         let cur = std::mem::replace(&mut self.project, next);
-        effect_order::follow_history(self, &cur);
+        effect_order::follow_history(self, &cur, false);
         self.history.undo.push((label.clone(), cur, origin));
         self.fix_state();
         self.bump();

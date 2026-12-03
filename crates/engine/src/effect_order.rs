@@ -12,9 +12,9 @@
 //! Some state names an effect by its index: the selected mask and mask-tracking jobs here, and the
 //! frontends' keyframe selection, expanded rows and open editors. A move, and Undo or Redo of one,
 //! reports how the indices changed in [`crate::Event::EffectsReordered`], and the engine's own
-//! state follows the effect it was on. Each move is recorded with the project snapshots on either
-//! side of it ([`Moves`]), so Undo and Redo know exactly which effect went where, whatever is
-//! selected then and even between identical copies of an effect.
+//! state follows the effect it was on. Each move is recorded with the undo step it made ([`Moves`]),
+//! so Undo and Redo know exactly which effect went where, whatever is selected then and even
+//! between identical copies of an effect.
 
 use std::sync::{Arc, Weak};
 
@@ -85,11 +85,15 @@ fn inverse(order: &[usize]) -> Vec<usize> {
     back
 }
 
-/// One effect move: the project before and after it (as the undo history holds them) and how the
-/// clip's effects moved. Weak, so a step the history drops doesn't keep its project alive.
+/// One effect move and the undo step it made. A step is known by the project snapshot its history
+/// entry holds: the history never changes an entry's snapshot, while the session's own project can
+/// be replaced outside the history (a changed media file read again, copy on write), so the move is
+/// never matched against that. Weak, so a step the history drops doesn't keep its project alive.
 struct Move {
-    before: Weak<Project>,
-    after: Weak<Project>,
+    /// The snapshot of the step's entry: in the undo list while the move is done, in the redo list
+    /// once it is undone.
+    step: Weak<Project>,
+    undone: bool,
     seq: ItemId,
     clip: ClipId,
     order: Vec<usize>,
@@ -100,25 +104,21 @@ struct Move {
 pub struct Moves(Vec<Move>);
 
 impl Moves {
-    fn record(&mut self, before: &Arc<Project>, after: &Arc<Project>, seq: ItemId, clip: ClipId, order: Vec<usize>) {
-        // steps the history let go of (trimmed, cleared, or a replaced project) can't come back
-        self.0.retain(|m| m.before.strong_count() > 0 && m.after.strong_count() > 0);
-        self.0.push(Move { before: Arc::downgrade(before), after: Arc::downgrade(after), seq, clip, order });
+    /// `step` is the snapshot of the undo entry the move just pushed.
+    fn record(&mut self, step: &Arc<Project>, seq: ItemId, clip: ClipId, order: Vec<usize>) {
+        // steps the history let go of (trimmed, cleared, Delete Redoable Actions) can't come back
+        self.0.retain(|m| m.step.strong_count() > 0);
+        self.0.push(Move { step: Arc::downgrade(step), undone: false, seq, clip, order });
     }
 
-    /// The move from `from` to `to`, if one was recorded between these exact snapshots, in that
-    /// direction (a recorded move) or the other (its undo, with the order reversed).
-    fn between(&self, from: &Arc<Project>, to: &Arc<Project>) -> Option<(ItemId, ClipId, Vec<usize>)> {
-        let is = |w: &Weak<Project>, a: &Arc<Project>| std::ptr::eq(w.as_ptr(), Arc::as_ptr(a));
-        self.0.iter().rev().find_map(|m| {
-            if is(&m.before, from) && is(&m.after, to) {
-                Some((m.seq, m.clip, m.order.clone()))
-            } else if is(&m.after, from) && is(&m.before, to) {
-                Some((m.seq, m.clip, inverse(&m.order)))
-            } else {
-                None
-            }
-        })
+    /// Undo (or Redo, `undone`) just took the entry whose snapshot is `taken` and put `left` (the
+    /// project it replaced) in the other list: when that entry is a move's, the move goes with it.
+    /// Answers the move's sequence, clip and order in that direction (reversed for Undo).
+    fn take(&mut self, taken: &Arc<Project>, left: &Arc<Project>, undone: bool) -> Option<(ItemId, ClipId, Vec<usize>)> {
+        let m = self.0.iter_mut().rev().find(|m| m.undone != undone && std::ptr::eq(m.step.as_ptr(), Arc::as_ptr(taken)))?;
+        m.step = Arc::downgrade(left);
+        m.undone = undone;
+        Some((m.seq, m.clip, if undone { inverse(&m.order) } else { m.order.clone() }))
     }
 }
 
@@ -220,9 +220,9 @@ fn move_effect(s: &mut Session, cmd: &str, clip: ClipId, from: usize, to: usize)
         stacks = Some((before, it.effects.clone()));
         Ok(())
     })?;
-    if let (Some((_, before_project, _)), Some(seq)) = (s.history.undo.last(), s.state.active_sequence) {
-        let (before_project, after_project) = (before_project.clone(), s.project.clone());
-        s.effect_moves.record(&before_project, &after_project, seq, clip, order.clone());
+    if let (Some((_, step, _)), Some(seq)) = (s.history.undo.last(), s.state.active_sequence) {
+        let step = step.clone();
+        s.effect_moves.record(&step, seq, clip, order.clone());
     }
     if let Some((before, after)) = stacks {
         follow_move(s, clip, &before, &after, order);
@@ -230,13 +230,19 @@ fn move_effect(s: &mut Session, cmd: &str, clip: ClipId, from: usize, to: usize)
     Ok(answer)
 }
 
-/// After Undo or Redo replaced the project `from` with the session's project: when that step was
-/// an effect move, the state that names effects by index follows it back (or forward again).
-pub(crate) fn follow_history(s: &mut Session, from: &Arc<Project>) {
+/// After Undo (`undone`) or Redo replaced the project `from` with the snapshot of the step it took:
+/// when that step was an effect move, the state that names effects by index follows it back (or
+/// forward again).
+pub(crate) fn follow_history(s: &mut Session, from: &Arc<Project>, undone: bool) {
     let to = s.project.clone();
-    let Some((seq, clip, order)) = s.effect_moves.between(from, &to) else { return };
+    let Some((seq, clip, order)) = s.effect_moves.take(&to, from, undone) else { return };
     let stack = |p: &Project| p.sequence(seq).and_then(|q| q.find_item(clip)).map(|(_, it)| it.effects.clone());
-    if let (Some(before), Some(after)) = (stack(from), stack(&to)) {
+    let (Some(before), Some(after)) = (stack(from), stack(&to)) else { return };
+    // a step that did more than the move (folded into a group with other edits) may have changed
+    // the stack too: then the order no longer says where each effect went
+    let mut moved = before.clone();
+    apply_order(&mut moved, &order);
+    if is_permutation(&order, before.len()) && moved == after {
         follow_move(s, clip, &before, &after, order);
     }
 }
