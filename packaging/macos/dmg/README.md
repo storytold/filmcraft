@@ -1,9 +1,8 @@
 # macOS DMG window
 
-What Finder shows when the DMG opens: a 660 × 400 pt background with the app icon and the
-`Applications` link side by side. `package.sh` copies these files into the image; nothing here is
-generated at build time, so the DMG still builds with `hdiutil makehybrid` (no mounted device, no
-Finder scripting on CI, nothing extra installed in the signing job).
+Finder shows a 660 × 400 pt background with the app icon and the `Applications` link side by side
+when browsing the mounted volume. `package.sh` copies these files into the image without generating
+them at build time or scripting Finder.
 
 | File | What |
 |---|---|

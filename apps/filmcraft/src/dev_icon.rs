@@ -2,10 +2,8 @@
 //!
 //! The Linux shell (Wayland *and* X11) resolves the window to a `.desktop` file by app id (set in
 //! `main.rs` via `eframe`'s `with_app_id`) and takes the taskbar / window-list icon from its
-//! `Icon=` entry in the hicolor theme. Packaging installs both
-//! (`packaging/linux/ai.storyteller.filmcraft.desktop` and the hicolor PNGs) — but a source-tree
-//! run has neither, so KDE/GNOME fall back to the generic Wayland icon. The fix is to ensure a
-//! user-level entry for those runs: when no entry for the app id exists in any XDG data dir,
+//! `Icon=` entry in the hicolor theme. A source-tree run without an installed entry shows a
+//! generic Wayland icon in KDE/GNOME. When no entry for the app id exists in any XDG data dir,
 //! install one (plus the hicolor icon PNGs, read from this checkout's `assets/app-icon`, so
 //! nothing is embedded in the binary) into `$XDG_DATA_HOME`/`~/.local/share`. An existing
 //! packaged entry is never overridden; the user-owned dev copy is rewritten when it points at
@@ -16,8 +14,7 @@
 //! `cargo run`s (agents, worktrees, CI) never touch the user's profile. Packaged runs are
 //! excluded even then — AppImage (`APPIMAGE`) mounts at a fresh `/tmp/.mount_*` each launch,
 //! so its `Exec` path changes every time and it ships its own entry, and a Flatpak
-//! (`FLATPAK_ID`) installs its entry through the manifest. `packaging/linux/install.sh` writes the packaged
-//! `Exec=` the same two-layer way as here; keep the two in sync.
+//! (`FLATPAK_ID`) ships its own entry.
 //!
 //! Every failure is logged and skipped — a missing dev icon must never stop the app
 //! ([`AGENTS.md`](/AGENTS.md) rule 13, "never crash").
@@ -204,9 +201,8 @@ fn unescape_string_value(value: &str) -> String {
     out
 }
 
-/// The `.desktop` body: same fields as `packaging/linux/ai.storyteller.filmcraft.desktop`, with
-/// `Exec` pointing at this exact binary (a dev build isn't on `$PATH`, so `TryExec` is left out)
-/// and the icon by theme name.
+/// The `.desktop` body uses the theme's icon name and points `Exec` at this exact binary.
+/// A dev build is typically outside `$PATH`, so omit `TryExec`.
 fn desktop_file_content(app_id: &str, name: &str, exe: &str) -> String {
     let mut out = String::new();
     out.push_str("[Desktop Entry]\n");
@@ -226,7 +222,7 @@ fn desktop_file_content(app_id: &str, name: &str, exe: &str) -> String {
     out
 }
 
-/// Escape `s` for the `Exec=` value's two layers, like `packaging/linux/install.sh`: first the
+/// Escape `s` for the `Exec=` value's two layers: first the
 /// shell layer (`` ` `` `"` `$` `\` get a backslash, and the argument is double-quoted), then
 /// the string layer of the file value (every backslash doubled).
 fn escape_exec_argument(s: &str) -> String {
@@ -264,8 +260,6 @@ impl std::fmt::Display for DevIconError {
 mod tests {
     use super::*;
 
-    /// The entry mirrors the packaged one, derived from the real file so the two cannot drift:
-    /// minus `TryExec` (a dev build isn't on `$PATH`), plus the quoted dev `Exec` path.
     /// The icons the entry installs exist in the checkout.
     #[test]
     fn icon_sources_exist_in_the_checkout() {
@@ -276,22 +270,18 @@ mod tests {
     }
 
     #[test]
-    fn desktop_file_matches_the_packaged_fields() {
-        let packaged = include_str!("../../../packaging/linux/ai.storyteller.filmcraft.desktop");
-        let expected = packaged
-            .lines()
-            .filter(|l| !l.starts_with("TryExec="))
-            .map(|l| if l.starts_with("Exec=") { "Exec=\"/target/debug/filmcraft\" %F" } else { l })
-            .collect::<Vec<_>>()
-            .join("\n")
-            + "\n";
-        let body = desktop_file_content("ai.storyteller.filmcraft", "FilmCraft", "/target/debug/filmcraft");
-        assert_eq!(body, expected);
+    fn desktop_file_matches_the_window_and_dev_binary() {
+        let exe = "/target/debug/filmcraft";
+        let body = desktop_file_content(APP_ID, "FilmCraft", exe);
+        assert!(body.starts_with("[Desktop Entry]\n"));
+        assert!(body.lines().any(|line| line == format!("Icon={APP_ID}")));
+        assert!(body.lines().any(|line| line == format!("StartupWMClass={APP_ID}")));
+        assert_eq!(exec_line(&body).as_deref(), Some(exe));
+        assert!(!body.lines().any(|line| line.starts_with("TryExec=")));
     }
 
-    /// Both layers are escaped, like install.sh: shell first (`` ` `` `"` `$` `\` get a
-    /// backslash), then *every* backslash doubled for the file value — including the escape
-    /// backslashes just added.
+    /// Both layers are escaped: shell first (`` ` `` `"` `$` `\` get a backslash), then
+    /// every backslash is doubled for the file value, including the ones just added.
     #[test]
     fn exec_escapes_both_desktop_entry_layers() {
         assert_eq!(escape_exec_argument("/opt/film craft/filmcraft"), "/opt/film craft/filmcraft");

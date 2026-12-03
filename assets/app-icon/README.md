@@ -36,7 +36,7 @@ the drawing to the three-colour palette and traces the ink. Licence: [LICENSE.tx
 | `filmcraft-macos-512.png` | runtime Dock icon on macOS (embedded by `apps/filmcraft/src/main.rs`) |
 | `filmcraft.icns` | macOS bundle icon (`CFBundleIconFile`) |
 | `filmcraft.ico` | Windows icon, 16–256 px (embedded in `filmcraft.exe` by `apps/filmcraft/build.rs`) |
-| `hicolor/<size>/apps/ai.storyteller.filmcraft.png`, `hicolor/scalable/…svg` | Linux icon theme, used by `packaging/linux/ai.storyteller.filmcraft.desktop` |
+| `hicolor/<size>/apps/ai.storyteller.filmcraft.png`, `hicolor/scalable/…svg` | Linux icon theme, used by the source-build desktop entry |
 
 The web app's `apps/filmcraft-web/web/favicon.png` (128 px) comes from the same artwork.
 
@@ -72,6 +72,5 @@ text.
 | `filmcraft-nightly-macos-512.png` | Runtime Dock icon on macOS |
 
 Input/output hashes and the palette recipe are recorded in
-[`nightly-provenance.json`](nightly-provenance.json). Stable source files are not recoloured:
-`packaging/macos/nightly.sh`, `packaging/linux/nightly.sh` and `packaging/windows/nightly.ps1`
-select these files, and nothing in the stable package does.
+[`nightly-provenance.json`](nightly-provenance.json). The macOS nightly packager and nightly source builds select these files. Stable builds use the
+original icons.

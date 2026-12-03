@@ -307,7 +307,7 @@ fn web(args: &[String]) -> Result<(), String> {
         std::fs::rename(&opt, &bg).map_err(|e| e.to_string())?;
     }
     // index.html loads the glue and the wasm with `?v=<hash of this build>`: hosts cache them as
-    // immutable (packaging/web/_headers), so a new build must change their URLs.
+    // immutable (see docs/web-hosting.md), so a new build must change their URLs.
     let build = {
         let mut h: u64 = 0xcbf2_9ce4_8422_2325; // FNV-1a
         for f in ["filmcraft_web.js", "filmcraft_web_bg.wasm"] {

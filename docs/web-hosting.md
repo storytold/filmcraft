@@ -1,14 +1,12 @@
 # Hosting FilmCraft for the web
 
-`filmcraft-web-<version>.zip` (from the GitHub release, or `packaging/web/package.sh`) holds a
-static site in `filmcraft-web-<version>/`:
+Run `cargo xtask web` to build the static site in `target/web/dist/`. See the [browser build guide](web.md#build-and-run) for prerequisites.
 
 | File | What it is |
 |---|---|
 | `index.html` | The page. It loads everything through relative URLs. |
 | `filmcraft_web.js` | wasm-bindgen glue (generated, ES module) |
 | `filmcraft_web_bg.wasm` | The app, about 13 MB, or 5 MB with compression |
-| `_headers`, `.htaccess` | Sample header rules for Netlify/Cloudflare Pages and Apache |
 
 There is no server-side code. Upload the folder's contents anywhere that serves static files.
 

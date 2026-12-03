@@ -63,7 +63,7 @@ jobs:
     uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
     with:
       os: '["windows-latest"]'
-      # Same craft-fonts commit as ci.yml and release.yml.
+      # Same craft-fonts commit as ci.yml.
       craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
       timeout-minutes: 120
       # The tests run under nextest (the gate installs it), as in `cargo xtask ci` on Linux: each

@@ -33,12 +33,11 @@ nightly_init() {
 
 # Compile only: macOS runs the version query after signing (packaging/macos/nightly-verify.sh).
 nightly_compile_gui() {
-  # Signing material never reaches compilation (the Windows -CheckBuildEnvironment rule).
+  # Keep signing material out of compilation.
   nightly_refuse_signing_env
   # The same prepared identity the artifacts are named after: build.rs refuses a nightly whose
   # version, commit and date disagree.
-  # The same features the official package builds with (packaging/linux/package.sh): without
-  # natural voices the Nightly would quietly have fewer voices than stable.
+  # Match the stable Mac package's natural voice support.
   (cd "$ROOT" && FILMCRAFT_VERSION="$VERSION" FILMCRAFT_BUILD_CHANNEL=nightly-v1 cargo build --release --locked \
     -p filmcraft --features filmcraft/neural-voices --target "$NIGHTLY_RUST_TARGET")
   NIGHTLY_GUI="$CARGO_TARGET_DIR/$NIGHTLY_RUST_TARGET/release/filmcraft"
@@ -46,18 +45,10 @@ nightly_compile_gui() {
   [[ "$(git -C "$ROOT" rev-parse HEAD)" == "$FILMCRAFT_BUILD_SHA" && -z "$(git -C "$ROOT" status --porcelain)" ]] || nightly_die 'source changed during the build'
 }
 
-nightly_build_gui() {
-  nightly_compile_gui
-  local actual
-  actual="$("$NIGHTLY_GUI" --version)" || nightly_die 'side-effect-free nightly version verification failed'
-  [[ "$actual" == "FilmCraft $VERSION (nightly-v1)" ]] || nightly_die 'the built version/flavor is not the prepared identity'
-  [[ "$(git -C "$ROOT" rev-parse HEAD)" == "$FILMCRAFT_BUILD_SHA" && -z "$(git -C "$ROOT" status --porcelain)" ]] || nightly_die 'source changed during the version query'
-}
-
-# Signing material never reaches compilation (the Windows -CheckBuildEnvironment rule).
+# Signing material belongs in the separate trusted step.
 nightly_refuse_signing_env() {
   local name
-  # The signing names release.yml passes, for every platform, and import-cert.sh's outputs.
+  # Reject inherited signing configuration as well as the Mac signing variables.
   for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD KEYCHAIN_PASSWORD APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID \
     MACOS_SIGN_IDENTITY MACOS_KEYCHAIN WINDOWS_CERTIFICATE WINDOWS_CERTIFICATE_PASSWORD AZURE_TENANT_ID AZURE_CLIENT_ID \
     AZURE_CLIENT_SECRET AZURE_SIGNING_ENDPOINT AZURE_SIGNING_ACCOUNT AZURE_CERT_PROFILE LINUX_SIGNING_KEY; do
@@ -71,8 +62,7 @@ nightly_copy_notices() {
     [[ -f "$ROOT/$required" && ! -L "$ROOT/$required" ]] || nightly_die "missing regular app notice: $required"
   done
   copy_docs "$destination"
-  # `copy_docs` (env.sh) copies the licence and README only; nightly-archive.py and
-  # nightly-check.sh require ATTRIBUTION.md in the tar and the macOS bundle.
+  # The macOS nightly bundle also requires ATTRIBUTION.md.
   cp "$ROOT/ATTRIBUTION.md" "$destination/"
 }
 

@@ -5,7 +5,7 @@
 
 MAC_NIGHTLY_APP='FilmCraft Nightly.app'
 MAC_NIGHTLY_ID='ai.storyteller.filmcraft.nightly'
-# The release environment's names, as stable release.yml passes them (packaging/macos/import-cert.sh).
+# The Apple signing and notarization variables used by the local Mac packagers.
 MAC_NIGHTLY_SECRETS=(APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD KEYCHAIN_PASSWORD APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID)
 
 mac_nightly_die() { printf 'error: %s\n' "$*" >&2; exit 2; }

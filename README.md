@@ -45,7 +45,7 @@ Install Rust 1.95 or newer and the [build prerequisites for your platform](docs/
 cargo run --release -p filmcraft
 ```
 
-The desktop app is built for macOS, Windows, and Linux. The Cargo package names currently use `filmcraft` and `filmcraft-cli`. You can list the engine commands with the CLI.
+Botanical packages the desktop app and CLI for macOS. See the [local packaging guide](docs/releasing.md) to build a DMG and CLI ZIP. Linux and Windows source builds are still possible. See the [browser build guide](docs/web.md) to run the web editor locally. The Cargo packages are named `filmcraft` and `filmcraft-cli`.
 
 ```sh
 cargo run --release -p filmcraft-cli -- commands

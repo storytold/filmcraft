@@ -21,7 +21,7 @@ jobs:
     # Tracks @main so suite-wide CI fixes reach every app without a PR in each repository.
     uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
     with:
-      # Same craft-fonts commit as release.yml.
+      # Keep this craft-fonts pin in sync with the other source-build checks.
       craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
       timeout-minutes: 120
       linux-env: FILMCRAFT_REQUIRE_GPU=1

@@ -477,7 +477,7 @@ fn native_options(agent: bool) -> eframe::NativeOptions {
             // Started for an agent (`--control`): open without taking the user's keyboard focus.
             .with_active(!agent)
             .with_icon(app_icon())
-            // Wayland matches the window to `packaging/linux/ai.storyteller.filmcraft.desktop`.
+            // Wayland matches the window to a desktop entry with this app ID.
             .with_app_id(filmcraft_ui_egui::os_window::app_id()),
         event_loop_builder: agent_event_loop(agent),
         ..Default::default()

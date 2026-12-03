@@ -130,7 +130,7 @@ fn atomic_write_new_with(path: &Path, write: impl FnOnce(&mut File) -> io::Resul
         use std::os::unix::fs::PermissionsExt;
         // Like an ordinary file creation: request 0666 and let the process umask decide the
         // effective mode (0644 with the usual 022, 0664 with 002).
-        tempfile::Builder::new().permissions(fs::Permissions::from_mode(0o666)).tempfile_in(&dir)? // NOSONAR
+        tempfile::Builder::new().permissions(fs::Permissions::from_mode(0o666)).tempfile_in(&dir)?
     };
     #[cfg(not(unix))]
     let mut staged = tempfile::NamedTempFile::new_in(&dir)?;
