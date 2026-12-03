@@ -133,8 +133,12 @@ fn short(s: &str) -> String {
 }
 
 impl FilmcraftApp {
+    fn wingman_program_paused(&self) -> bool {
+        !self.playback.playing && !self.session.trim_play.active()
+    }
+
     fn wingman_frame(&self) -> Option<std::sync::Arc<crate::frames::Rgba>> {
-        if self.playback.playing {
+        if !self.wingman_program_paused() {
             return None;
         }
         let active = crate::frames::Target::Sequence(self.session.state.active_sequence?);
@@ -192,7 +196,7 @@ impl Host for FilmcraftApp {
         format!("{:?}:{:?}", st.edit_points, st.gap_selection).hash(&mut hash);
         self.session.state.linked_selection.hash(&mut hash);
         self.session.state.ripple_sequence_markers.hash(&mut hash);
-        let still_frame = (!self.playback.playing).then(|| self.session.sequence_rate().frame_at(self.session.playhead()));
+        let still_frame = self.wingman_program_paused().then(|| self.session.sequence_rate().frame_at(self.session.playhead()));
         format!("{}:{}:{:?}:{}:{still_frame:?}", self.session.document_epoch, self.session.revision, self.session.state.active_sequence, hash.finish())
     }
     fn references(&self) -> &'static [&'static str] {
