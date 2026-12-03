@@ -1294,3 +1294,172 @@ fn playhead_head_is_short_and_sits_on_the_ruler_tick_row() {
         ruler.max.y - 14.0
     );
 }
+
+fn track_edge_height_change(slider: &str, edge: &str, alternate: bool) -> f32 {
+    let mut d = Driver::demo();
+    if alternate {
+        d.harness.state_mut().session.state.timeline_ui.track_control_alternate_drag_speed = "Shift + Drag".into();
+    }
+    let handle = rect_of(&mut d, &format!("timeline.trackSlider.{slider}.{edge}"));
+    let start_height = if slider == "video" { d.heights().0 } else { d.heights().1 };
+    let start = handle.center();
+    let dy = if edge == "topCircle" { 80.0 } else { -80.0 };
+    let mut alternate_change = None;
+
+    if alternate {
+        d.pointer_event(egui::Event::PointerMoved(start));
+        d.pointer_event(egui::Event::PointerButton { pos: start, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
+        d.harness.input_mut().events.push(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
+        let pin = start + egui::vec2(0.0, 8.0);
+        d.harness.input_mut().events.push(egui::Event::PointerMoved(pin));
+        d.frames(1);
+        assert!(d.app().tl.zoombar_cursor_lock.is_some(), "the {slider} {edge} Shift drag captures the pointer");
+        d.pinned_motion(pin, egui::vec2(0.0, dy));
+        assert_eq!(d.harness.output().platform_output.cursor_icon, egui::CursorIcon::None, "the {slider} {edge} Alternate Drag Speed hides the cursor");
+        let moved_height = if slider == "video" { d.heights().0 } else { d.heights().1 };
+        alternate_change = Some((moved_height - start_height).abs());
+        assert!((moved_height - start_height).abs() > 0.1, "the hidden {slider} {edge} drag changes track height");
+        d.frames(1);
+        let idle_height = if slider == "video" { d.heights().0 } else { d.heights().1 };
+        assert!((idle_height - moved_height).abs() < 1e-4, "an idle frame cannot replay the {slider} {edge} movement");
+        d.harness.input_mut().events.push(egui::Event::PointerMoved(pin));
+        d.frames(1);
+        let warp_height = if slider == "video" { d.heights().0 } else { d.heights().1 };
+        assert!((warp_height - moved_height).abs() < 1e-4, "the native warp cannot replay the {slider} {edge} movement");
+        d.pinned_motion(pin, egui::vec2(0.0, -dy));
+        let returned_height = if slider == "video" { d.heights().0 } else { d.heights().1 };
+        assert!(
+            (returned_height - start_height).abs() < (moved_height - start_height).abs(),
+            "reversing the hidden {slider} {edge} drag moves the track height back toward its start"
+        );
+        d.harness.input_mut().events.push(egui::Event::ModifiersChanged(egui::Modifiers::default()));
+        d.harness.input_mut().events.push(egui::Event::PointerButton {
+            pos: pin,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        });
+        d.frames(2);
+    } else {
+        d.drag(&format!("timeline.trackSlider.{slider}.{edge}"), 0.5, dy);
+    }
+
+    let end_height = if slider == "video" { d.heights().0 } else { d.heights().1 };
+    alternate_change.unwrap_or_else(|| (end_height - start_height).abs())
+}
+
+#[test]
+fn shift_scroll_changes_only_the_track_height_under_the_pointer() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"timeline": {"videoTrackHeight": 100.0, "audioTrackHeight": 100.0}}));
+    d.frames(3);
+    let shift = json!({"shift": true});
+    assert_eq!(d.app().session.shortcuts.primary("timeline.adjustTrackHeight").as_deref(), Some("Shift+Scroll"));
+    assert!(
+        d.app().session.state.timeline_ui.timeline_control_bindings[0].is_empty(),
+        "the app default must work without manually populating legacy slider settings"
+    );
+    let (video_before, audio_before) = d.heights();
+    let (scroll_before, pps_before) = (d.app().ui.timeline.target_scroll, d.app().ui.timeline.target_pps);
+    d.ok("ui.scroll", json!({"id": "timeline.tracks", "fx": 0.5, "fy": 0.2, "dy": 120.0, "modifiers": shift.clone()}));
+    d.frames(3);
+    let (video_after, audio_after) = d.heights();
+    assert!(video_after < video_before, "Shift+Scroll over the video tracks changes only video height: {video_before} -> {video_after}");
+    assert_eq!(audio_after, audio_before, "video height adjustment leaves audio height unchanged");
+    assert_eq!(d.app().ui.timeline.target_scroll, scroll_before, "adjusting track height does not pan the timeline horizontally");
+    assert_eq!(d.app().ui.timeline.target_pps, pps_before, "adjusting track height does not zoom the timeline horizontally");
+
+    d.ok("ui.scroll", json!({"id": "timeline.tracks", "fx": 0.5, "fy": 0.8, "dx": 120.0, "dy": 0.0, "modifiers": shift}));
+    d.frames(3);
+    let (video_final, audio_final) = d.heights();
+    assert_eq!(video_final, video_after, "audio height adjustment leaves video height unchanged");
+    assert!(audio_final < audio_after, "Shift+horizontal-wheel over the audio tracks still adjusts vertical track height: {audio_after} -> {audio_final}");
+    assert_eq!(d.app().ui.timeline.target_scroll, scroll_before, "adjusting audio height does not pan the timeline horizontally");
+    assert_eq!(d.app().ui.timeline.target_pps, pps_before, "adjusting audio height does not zoom the timeline horizontally");
+}
+
+#[test]
+fn track_slider_edges_keep_the_runtime_pointer_cursor() {
+    for (slider, edge) in [("video", "topCircle"), ("video", "bottomCircle"), ("audio", "topCircle"), ("audio", "bottomCircle")] {
+        let mut d = Driver::demo();
+        let handle = rect_of(&mut d, &format!("timeline.trackSlider.{slider}.{edge}"));
+        d.pointer_event(egui::Event::PointerMoved(handle.center()));
+        assert_eq!(d.harness.output().platform_output.cursor_icon, egui::CursorIcon::PointingHand, "{slider} {edge} requests a pointer cursor");
+        assert_eq!(
+            craft_ui::runtime::cursor::current(&d.harness.ctx),
+            Some(craft_behavior::Cursor::System(craft_behavior::CursorIcon::PointingHand)),
+            "{slider} {edge} wins the runtime cursor arbitration"
+        );
+    }
+}
+
+#[test]
+fn shift_drag_reverses_the_audio_track_slider_with_the_cursor_hidden() {
+    let mut d = Driver::demo();
+    d.harness.state_mut().session.state.timeline_ui.track_control_alternate_drag_speed = "Shift + Drag".into();
+    let handle = rect_of(&mut d, "timeline.trackSlider.audio.bottomCircle");
+    let start_height = d.heights().1;
+    let start = handle.center();
+    d.pointer_event(egui::Event::PointerMoved(start));
+    d.pointer_event(egui::Event::PointerButton { pos: start, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
+    d.harness.input_mut().events.push(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
+    let pin = start + egui::vec2(0.0, 8.0);
+    d.harness.input_mut().events.push(egui::Event::PointerMoved(pin));
+    d.frames(1);
+
+    d.pinned_motion(pin, egui::vec2(0.0, -32.0));
+    let expanded_height = d.heights().1;
+    assert_eq!(d.harness.output().platform_output.cursor_icon, egui::CursorIcon::None, "the audio slider hides the pointer during alternate drag");
+    assert!(expanded_height > start_height + 0.5, "the audio tracks resize while the pointer is hidden: {start_height} -> {expanded_height}");
+
+    d.pinned_motion(pin, egui::vec2(0.0, 32.0));
+    let returned_height = d.heights().1;
+    assert!(returned_height < expanded_height - 0.5, "moving back reverses the hidden-cursor audio drag: {expanded_height} -> {returned_height}");
+    assert!((returned_height - start_height).abs() < 0.5, "returning the pointer restores audio track height: {start_height} -> {returned_height}");
+
+    d.harness.input_mut().events.push(egui::Event::ModifiersChanged(egui::Modifiers::default()));
+    d.harness.input_mut().events.push(egui::Event::PointerButton {
+        pos: start,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: Default::default(),
+    });
+    d.frames(2);
+    assert!(d.app().tl.zoombar_cursor_lock.is_none(), "releasing the audio drag relinquishes cursor capture");
+}
+
+#[test]
+fn track_slider_shift_drag_uses_its_alternate_speed_setting() {
+    fn height_change(track_speed: f64) -> f32 {
+        let mut d = Driver::demo();
+        {
+            let settings = &mut d.harness.state_mut().session.state.timeline_ui;
+            settings.track_slider_shift_drag_speed = track_speed;
+            settings.track_control_alternate_drag_speed = "Shift + Drag".into();
+        }
+        let handle = rect_of(&mut d, "timeline.trackSlider.video.topCircle");
+        let start_height = d.heights().0;
+        let start = handle.center();
+        d.pointer_event(egui::Event::PointerMoved(start));
+        d.pointer_event(egui::Event::PointerButton { pos: start, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
+        d.harness.input_mut().events.push(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
+        let pin = start + egui::vec2(0.0, 8.0);
+        d.harness.input_mut().events.push(egui::Event::PointerMoved(pin));
+        d.frames(1);
+        d.pinned_motion(pin, egui::vec2(0.0, 40.0));
+        d.heights().0 - start_height
+    }
+
+    let slow = height_change(0.5);
+    let fast = height_change(10.0);
+    assert!(slow > 0.0 && slow < fast, "the track slider Alternate Drag Speed setting changes sensitivity: {slow} < {fast}");
+}
+
+#[test]
+fn alternate_speed_slows_each_track_slider_edge_circle() {
+    for (slider, edge) in [("video", "topCircle"), ("video", "bottomCircle"), ("audio", "topCircle"), ("audio", "bottomCircle")] {
+        let slow = track_edge_height_change(slider, edge, true);
+        let normal = track_edge_height_change(slider, edge, false);
+        assert!(slow > 0.0 && slow < normal, "the {slider} {edge} edge adjusts height more slowly with Alternate Drag Speed: {slow} < {normal}");
+    }
+}
