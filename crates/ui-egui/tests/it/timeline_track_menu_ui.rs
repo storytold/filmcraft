@@ -3,6 +3,7 @@
 
 use crate::support::{Drive, Launch, driver};
 use serde_json::json;
+use std::time::Duration;
 
 driver! {
     Driver;
@@ -70,10 +71,16 @@ fn the_empty_part_of_the_header_column_offers_the_dialogs() {
     let mut d = Driver::demo();
     // short tracks leave room above the top video track: the header column has no track there
     d.ok("ui.set", json!({"timeline": {"videoTrackHeight": 30.0}}));
-    d.frames(4);
+    let mut last_height = None;
+    d.wait_until_for("the compact video track height to settle", Duration::from_secs(3), 2, |d| {
+        let height = d.harness.state().ui.timeline.video_track_h;
+        let settled = last_height.is_some_and(|previous: f32| (height - previous).abs() < 0.05);
+        last_height = Some(height);
+        settled
+    });
     let n = d.harness.state().session.active_sequence().unwrap().video_tracks.len();
     let top = d.expect_rect(&format!("timeline.track.V{n}.sourcePatch"));
-    let (x, y) = (top[0] + 30.0, top[1] - 25.0);
+    let (x, y) = (top[0] + 30.0, top[1] - top[3] / 6.0);
     d.ok("ui.click", json!({"x": x, "y": y, "button": "right"}));
     assert!(d.has("timeline.tracks.menu.addTracks"), "Add Tracks… is offered");
     assert!(d.has("timeline.tracks.menu.deleteTracks"));

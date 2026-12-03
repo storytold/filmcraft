@@ -47,6 +47,26 @@ fn saved_file_is_versioned_and_save_copy_keeps_state() {
 }
 
 #[test]
+fn revert_marks_preserved_sequence_selection_as_a_view_change() {
+    let d = temp_dir("revert-view");
+    let path = d.join("p.fcproj").to_string_lossy().to_string();
+    let mut s = demo();
+    let sequence_ids: Vec<_> = s.project.sequences().map(|sequence| sequence.id).collect();
+    assert!(sequence_ids.len() > 1, "the demo project needs an alternate sequence");
+    s.execute("file.saveAs", json!({"path": path})).unwrap();
+
+    let preserved = sequence_ids[1];
+    s.state.active_sequence = Some(preserved);
+    s.state.open_sequences = vec![preserved];
+    s.execute("file.revert", json!({})).unwrap();
+
+    assert_eq!(s.state.active_sequence, Some(preserved));
+    assert!(!s.is_dirty(), "preserving the selected sequence changes only the project view");
+    assert!(s.has_unsaved_changes(), "the preserved sequence selection must advance the saved view epoch");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
 fn legacy_project_opens_and_first_save_keeps_a_backup() {
     let d = temp_dir("legacy");
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../format/tests/fixtures/v1-edit.fcproj");
@@ -77,6 +97,28 @@ fn legacy_project_opens_and_first_save_keeps_a_backup() {
 }
 
 #[test]
+fn oversized_projects_are_rejected_before_open_and_schema_backup_reads() {
+    let d = temp_dir("project-size-limit");
+    let path = d.join("old.fcproj");
+    let path_text = path.to_string_lossy().to_string();
+    let limit = filmcraft_format::MAX_PROJECT_FILE_BYTES;
+    std::fs::File::create(&path).unwrap().set_len(limit + 1).unwrap();
+    let mut session = Session::default();
+    let error = session.execute("file.open", json!({"path": path_text})).unwrap_err().to_string();
+    assert!(error.contains("byte limit") || error.contains("too large"), "{error}");
+
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../format/tests/fixtures/v1-edit.fcproj");
+    std::fs::copy(fixture, &path).unwrap();
+    session.execute("file.open", json!({"path": path_text})).unwrap();
+    std::fs::File::create(&path).unwrap().set_len(limit + 1).unwrap();
+    let error = session.execute("file.save", json!({})).unwrap_err().to_string();
+    assert!(error.contains("cannot preserve the original project") && error.contains("byte limit"), "{error}");
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), limit + 1, "failed backup must not overwrite the oversized original");
+    assert!(!d.join("old (schema v1 backup).fcproj").exists());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
 fn project_is_named_after_its_file() {
     let d = temp_dir("name");
     let mut s = demo();
@@ -91,20 +133,6 @@ fn project_is_named_after_its_file() {
     assert_eq!(s.project.name, "Apollo 11 - Tranquility");
     s.execute("file.open", json!({"path": c})).unwrap();
     assert_eq!(s.project.name, "Apollo 11 - Tranquility");
-    let _ = std::fs::remove_dir_all(&d);
-}
-
-/// A bounded read refuses an oversize file before its bytes are read (audit: FilmCraft F1).
-#[test]
-fn bounded_read_refuses_a_file_over_the_limit() {
-    let d = temp_dir("bounded-read");
-    let path = d.join("p.fcproj");
-    std::fs::write(&path, b"12345").unwrap();
-    let path = path.to_string_lossy().to_string();
-    assert_eq!(FsServices.read_file_bounded(&path, 5).unwrap(), b"12345");
-    let e = FsServices.read_file_bounded(&path, 4).unwrap_err();
-    assert_eq!(e.kind(), std::io::ErrorKind::InvalidData);
-    assert!(e.to_string().contains("over the 4 byte limit"), "{e}");
     let _ = std::fs::remove_dir_all(&d);
 }
 

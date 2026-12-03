@@ -30,6 +30,24 @@ fn start(s: &mut Session, data: &std::path::Path) {
     s.start_autosave(cfg).unwrap();
 }
 
+#[test]
+fn a_clean_view_change_does_not_write_a_recovery_snapshot() {
+    let d = temp_dir("clean-view-no-journal");
+    let mut s = Session::default();
+    start(&mut s, &d);
+    let session_dir = s.persistence.as_ref().unwrap().session_dir.clone();
+    s.persistence.as_mut().unwrap().flush().unwrap();
+
+    s.view_changed();
+    s.sync_persistence();
+    s.persistence.as_mut().unwrap().flush().unwrap();
+
+    assert!(s.has_unsaved_changes(), "a clean project's view still needs the save/close prompt");
+    assert!(!session_dir.join("snapshot.fcproj").exists(), "clean view-only changes must not serialize the whole project into recovery");
+    s.shutdown();
+    let _ = std::fs::remove_dir_all(d);
+}
+
 fn journaled(s: &mut Session) -> u64 {
     s.poll_persistence();
     s.persistence.as_ref().unwrap().status.journaled_revision
@@ -45,7 +63,7 @@ fn discard_fixture(tag: &str) -> (Session, std::path::PathBuf) {
             let dir = d.join(id);
             std::fs::create_dir(&dir).unwrap();
             std::fs::write(dir.join("snapshot.fcproj"), b"retained snapshot").unwrap();
-            autosave::RecoveryCandidate { id: id.into(), dir, meta: Default::default() }
+            autosave::RecoveryCandidate { id: id.into(), snapshot_path: dir.join("snapshot.fcproj"), dir, meta: Default::default() }
         })
         .collect();
     s.persistence.as_mut().unwrap().candidates = candidates;
@@ -161,6 +179,15 @@ fn crash_recovery_end_to_end() {
     let proj = d.join("film.fcproj").to_string_lossy().to_string();
     // Session A: saved project, then unsaved edits, then a crash.
     let mut a = demo();
+    let timeline_ui = filmcraft_project::TimelineUiSettings {
+        smooth_animations: true,
+        alternate_slider_position: true,
+        playhead_side_seconds: 23.0,
+        shift_drag_speed: 2.5,
+        control_center_on_playhead: "Alt + P".into(),
+        ..Default::default()
+    };
+    a.state.timeline_ui = timeline_ui.clone();
     start(&mut a, &d);
     a.execute("file.saveAs", json!({"path": proj})).unwrap();
     a.execute("sequence.addEdit", json!({"seconds": 1.5})).unwrap();
@@ -174,6 +201,8 @@ fn crash_recovery_end_to_end() {
     let mut b = Session::default();
     start(&mut b, &d);
     assert!(b.recovery_candidates().is_empty(), "a live session's journal is never offered");
+    b.execute("file.open", json!({"path": proj})).unwrap();
+    assert_eq!(b.state.timeline_ui, timeline_ui, "Save and Open preserve project Timeline settings");
     b.shutdown();
     a.persistence.take().unwrap().simulate_crash();
 
@@ -188,6 +217,7 @@ fn crash_recovery_end_to_end() {
     assert_eq!(list[0]["savedAt"].as_str().unwrap().len(), 19);
     c.execute("file.recover", json!({})).unwrap();
     assert_eq!(*c.project, edited);
+    assert_eq!(c.state.timeline_ui, timeline_ui, "recovery restores project Timeline settings");
     assert!(c.is_dirty(), "recovered changes are unsaved");
     assert_eq!(c.path.as_deref(), Some(proj.as_str()));
     assert!(c.recovery_candidates().is_empty());
@@ -195,6 +225,9 @@ fn crash_recovery_end_to_end() {
     // The recovered state is already in C's own journal (a crash now loses nothing).
     assert_eq!(journaled(&mut c), c.revision);
     c.execute("file.save", json!({})).unwrap();
+    let mut reopened = Session::default();
+    reopened.execute("file.open", json!({"path": proj})).unwrap();
+    assert_eq!(reopened.state.timeline_ui, timeline_ui, "saving recovered settings keeps them on the next open");
     wait_for("journal cleared", || {
         c.poll_persistence();
         !c.persistence.as_ref().unwrap().session_dir.join("snapshot.fcproj").exists()
@@ -363,6 +396,16 @@ fn auto_save_ring_rotates_and_can_save_the_project() {
     assert_eq!(*t.project, *s.project);
     assert!(s.is_dirty(), "auto-save does not save the project itself by default");
     s.execute("prefs.set", json!({"key": "autoSave.saveCurrentProject", "value": true})).unwrap();
+    let seq = s.state.active_sequence.unwrap();
+    s.state
+        .timeline_views
+        .insert(seq, filmcraft_project::SequenceView { pps: 53.0, scroll: 2.0, v_scroll: 0.0, a_scroll: 0.0, video_track_h: 70.0, audio_track_h: 32.0 });
+    s.view_changed();
+    s.sync_persistence();
+    s.execute("file.autoSaveNow", json!({})).unwrap();
+    assert_eq!(s.saved_view_epoch, s.view_epoch, "auto-saving the current project also saves its Timeline view");
+    let saved_view = filmcraft_format::decode(&std::fs::read(&proj).unwrap()).unwrap().view.unwrap();
+    assert_eq!(saved_view.sequences.get(&seq).map(|v| (v.pps, v.scroll)), Some((53.0, 2.0)));
     s.execute("sequence.addEdit", json!({"seconds": 5.0})).unwrap();
     s.execute("file.autoSaveNow", json!({})).unwrap();
     wait_for("project saved", || {
@@ -395,6 +438,40 @@ fn scan_keeps_snapshot_when_session_metadata_is_unreadable() {
     let found = autosave::scan_candidates(&d, None);
     assert_eq!(found.len(), 1, "missing metadata still lists the snapshot");
     assert!(sess.join("snapshot.fcproj").is_file());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn recovery_rechecks_snapshot_fingerprint_after_scan() {
+    use sha2::Digest;
+
+    let d = temp_dir("recover-snapshot-changed");
+    let session = autosave::recovery_root(&d).join("123-1");
+    std::fs::create_dir_all(&session).unwrap();
+    let snapshot = filmcraft_format::encode(&filmcraft_project::Project::new("Scanned"), false);
+    let fingerprint: [u8; 32] = sha2::Sha256::digest(&snapshot).into();
+    std::fs::write(session.join("snapshot.fcproj"), &snapshot).unwrap();
+    let metadata = autosave::JournalMeta { snapshot_fingerprint: Some(fingerprint), dirty: true, ..Default::default() };
+    std::fs::write(session.join("session.json"), serde_json::to_vec(&metadata).unwrap()).unwrap();
+
+    let candidate = autosave::scan_candidates(&d, None).pop().unwrap();
+    let replacement = filmcraft_format::encode(&filmcraft_project::Project::new("Replaced"), false);
+    std::fs::write(&candidate.snapshot_path, replacement).unwrap();
+    let error = autosave::load_candidate(&candidate).unwrap_err();
+    assert!(error.contains("changed after"), "{error}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn recovery_scan_leaves_starting_session_directories_alone() {
+    let d = temp_dir("recover-startup-stage");
+    let staging = autosave::recovery_root(&d).join("123-1");
+    std::fs::create_dir_all(&staging).unwrap();
+    assert!(autosave::scan_candidates(&d, None).is_empty());
+    assert!(staging.is_dir(), "a concurrent scan must not remove a just-created directory before its lock is installed");
+    std::fs::write(staging.join(".starting"), []).unwrap();
+    assert!(autosave::scan_candidates(&d, None).is_empty());
+    assert!(staging.is_dir(), "a concurrent scan must leave a session with its startup marker alone");
     let _ = std::fs::remove_dir_all(&d);
 }
 

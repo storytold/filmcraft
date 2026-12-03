@@ -4,6 +4,13 @@ impl FilmcraftApp {
     /// Per-pass shortcut handling: reset the pasted image, rebuild bindings only when the shortcut revision or workspace set changes, and leave unmodified keys
     /// to a focused text field.
     pub(super) fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        panels::timeline::reconcile_controls_capture(self, ctx);
+        // Controls capture owns the whole input pass. Record its input and remove it before any
+        // editor panel can interpret the same key or pointer gesture as an editing command.
+        if panels::timeline::controls_listening(ctx) {
+            panels::timeline::capture_controls(self, ctx);
+            return;
+        }
         // A paste image payload belongs to the paste event in this pass only.
         self.pasted_image = None;
         let workspaces = (dock::names(&self.workspaces), self.ui.workspace.clone());
@@ -70,6 +77,7 @@ impl FilmcraftApp {
         // out, so it still reports the previous pass, and it is true for any focused widget, which
         // would leave the editor without its single-key tool shortcuts while a slider has focus.
         let text_focused = ctx.text_edit_focused();
+        panels::timeline::route_slider_shortcut(self, ctx);
         // read before `input_mut`: the plugin lock must not be taken inside the input lock
         let label_selected = ctx.with_plugin(|s: &mut egui::text_selection::LabelSelectionState| s.has_selection()).unwrap_or(false);
         // Esc cancels a dynamic trim in progress
@@ -427,6 +435,42 @@ mod key_repeat_tests {
         let right = |repeat| Event::Key { key: Key::ArrowRight, physical_key: Some(Key::ArrowRight), pressed: true, repeat, modifiers: Modifiers::NONE };
         assert_eq!(fired(vec![right(false), right(true)]).len(), 1, "one pass consumes every press of the chord");
         assert_eq!(fired(vec![right(true)]), ["playhead.stepForward"]);
+    }
+}
+
+#[cfg(test)]
+mod slider_clipboard_reservation_tests {
+    use crate::{FilmcraftApp, dock::PanelKind};
+    use egui::{Event, Key, Modifiers, RawInput, Rect, pos2};
+
+    #[test]
+    fn a_custom_copy_binding_does_not_leave_space_to_trigger_playback_with_selected_text() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", serde_json::json!({})).unwrap();
+        session.state.timeline_ui.control_settings = "Ctrl + C".into();
+        let mut app = FilmcraftApp::new(session);
+        app.ui.focused = PanelKind::Timeline;
+        app.bindings = super::menus::bindings(&app);
+        let ctx = egui::Context::default();
+        ctx.data_mut(|data| {
+            data.insert_temp(egui::Id::unique("timeline-zoom-slider-rect"), Rect::from_min_max(pos2(0.0, 0.0), pos2(100.0, 100.0)));
+        });
+        let input = RawInput {
+            events: vec![
+                Event::ModifiersChanged(Modifiers::CTRL | Modifiers::COMMAND),
+                Event::PointerMoved(pos2(50.0, 50.0)),
+                Event::Key { key: Key::Space, physical_key: Some(Key::Space), pressed: true, repeat: false, modifiers: Modifiers::NONE },
+                Event::Copy,
+            ],
+            ..Default::default()
+        };
+
+        let mut output = ctx.run_ui(input, |ui| {
+            crate::panels::timeline::route_slider_shortcut(&app, ui.ctx());
+            let fired = ui.ctx().input_mut(|input| app.match_shortcuts(input, false, false, true));
+            assert!(!fired.iter().any(|id| id == "playback.toggle"), "the reserved Ctrl+C must not fall back to the earlier Space event");
+        });
+        output.textures_delta.clear();
     }
 }
 

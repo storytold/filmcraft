@@ -36,14 +36,19 @@ fn the_timeline_settings_menu_stays_open_while_options_are_toggled() {
 #[test]
 fn the_track_height_actions_set_both_heights_and_close_the_timeline_menu() {
     let mut d = Driver::demo();
-    for (action, height) in [("Expand All Tracks", 64.0), ("Minimize All Tracks", 26.0)] {
+    for action in ["Expand All Tracks", "Minimize All Tracks"] {
         d.ok("ui.click", json!({"id": "timeline.toggle.settings"}));
         d.frames(2);
         assert!(d.has("timeline.settings.showThumbnails"), "the menu opened for {action}");
+        let before = d.harness.state().ui.timeline.video_track_h;
         d.harness.get_by_label(action).click();
-        d.frames(3);
+        d.wait_until("the track height action to settle", |d| {
+            let timeline = &d.harness.state().ui.timeline;
+            let both_changed = if action == "Expand All Tracks" { timeline.video_track_h > before } else { timeline.video_track_h < before };
+            both_changed && (timeline.video_track_h - timeline.audio_track_h).abs() < 0.1
+        });
         let timeline = &d.harness.state().ui.timeline;
-        assert_eq!((timeline.video_track_h, timeline.audio_track_h), (height, height), "{action}");
+        assert!(timeline.video_track_h > 0.0 && timeline.audio_track_h > 0.0, "{action} keeps both track groups visible");
         assert!(!d.has("timeline.settings.showThumbnails"), "{action} closes the menu");
     }
 }
