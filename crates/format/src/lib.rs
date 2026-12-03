@@ -53,16 +53,20 @@ pub mod atomic;
 pub mod autosave;
 
 use filmcraft_project::{Project, ProjectView};
+use serde::Deserializer;
+use serde::de::{IgnoredAny, MapAccess, Visitor};
 #[cfg(test)]
 use serde_json::Value;
+use std::fmt;
 
 pub use atomic::{atomic_write, atomic_write_new, atomic_write_no_follow};
 
 pub use craft_fcproj_format::{FORMAT_ID, FormatError, MIGRATIONS, Migration, OLDEST_SCHEMA, SCHEMA_VERSION, detect_version, migrate_with};
 
-/// Largest project file this build will read (256 MiB). Project JSON is read whole, so
-/// larger files would commit several times their size in memory before validation.
+/// Largest project file this build reads (256 MiB). Project JSON is read whole before validation.
 pub const MAX_PROJECT_BYTES: u64 = 256 << 20;
+/// Explicit size-bound name used by project and recovery readers.
+pub const MAX_PROJECT_FILE_BYTES: u64 = MAX_PROJECT_BYTES;
 
 /// A project read from disk.
 #[derive(Debug)]
@@ -90,7 +94,10 @@ pub fn generator() -> String {
 }
 
 fn loaded(env: craft_fcproj_format::EnvelopeIn<Project>, schema_version: u32) -> Loaded {
-    let view = env.view.and_then(|v| serde_json::from_value(v).ok());
+    let view = env.view.and_then(|v| serde_json::from_value(v).ok()).map(|mut view: ProjectView| {
+        view.timeline_ui = view.timeline_ui.checked();
+        view
+    });
     Loaded { project: env.project, schema_version, generator: env.generator, view }
 }
 
@@ -107,13 +114,57 @@ pub fn encode_with_view(project: &Project, view: Option<&ProjectView>, pretty: b
     craft_fcproj_format::encode(project, view, generator(), pretty)
 }
 
+#[derive(Default)]
+struct EnvelopeHeader {
+    has_format: bool,
+    schema_version: Option<u32>,
+}
+
+impl<'de> serde::Deserialize<'de> for EnvelopeHeader {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct HeaderVisitor;
+        impl<'de> Visitor<'de> for HeaderVisitor {
+            type Value = EnvelopeHeader;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a project object")
+            }
+
+            fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+                let mut header = EnvelopeHeader::default();
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "format" => {
+                            header.has_format = true;
+                            map.next_value::<IgnoredAny>()?;
+                        }
+                        "schema_version" => {
+                            header.schema_version = map.next_value()?;
+                        }
+                        _ => {
+                            map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(header)
+            }
+        }
+
+        deserializer.deserialize_map(HeaderVisitor)
+    }
+}
+
 /// Read a project file (any supported schema).
 pub fn decode(bytes: &[u8]) -> Result<Loaded, FormatError> {
-    if bytes.len() as u64 > MAX_PROJECT_BYTES {
-        return Err(FormatError::Corrupt(format!("project file is {} bytes, over the {MAX_PROJECT_BYTES} byte limit", bytes.len())));
+    if bytes.len() as u64 > MAX_PROJECT_FILE_BYTES {
+        return Err(FormatError::Corrupt(format!("project file is {} bytes, over the {MAX_PROJECT_FILE_BYTES} byte limit", bytes.len())));
     }
-    let (env, found) = craft_fcproj_format::decode::<Project>(bytes)?;
-    validate_loaded(loaded(env, found))
+    let header: EnvelopeHeader = serde_json::from_slice(bytes).map_err(|error| FormatError::Corrupt(error.to_string()))?;
+    if header.has_format && header.schema_version.is_none() {
+        return Err(FormatError::NotAProject("project envelope is missing schema_version".into()));
+    }
+    let (env, schema_version) = craft_fcproj_format::decode::<Project>(bytes)?;
+    validate_loaded(loaded(env, schema_version))
 }
 
 /// Refuse only values that would overflow or exhaust memory later (`Sequence::check_bounds`);
@@ -142,7 +193,7 @@ fn validate_loaded(mut loaded: Loaded) -> Result<Loaded, FormatError> {
         match &mut item.kind {
             filmcraft_project::ItemKind::Media(m) => {
                 if let Some(video) = &m.info.video
-                    && (video.width, video.height) != (0, 0)
+                    && (video.width != 0 || video.height != 0)
                 {
                     filmcraft_project::validate_frame_size(video.width, video.height).map_err(|e| FormatError::Corrupt(format!("media `{name}`: {e}")))?;
                 }
@@ -379,7 +430,7 @@ mod tests {
     /// read, opens all the same.
     #[test]
     fn the_view_is_kept_beside_the_project_and_never_stops_a_file_from_opening() {
-        use filmcraft_project::{ItemId, SequenceSettings, SequenceView};
+        use filmcraft_project::{ItemId, SequenceSettings, SequenceView, TimelineUiSettings};
         let mut p = Project::new("Tabs");
         let seq = p.new_sequence("Sequence 01", SequenceSettings::default(), 1, 1, None);
         let view = ProjectView {
@@ -387,7 +438,22 @@ mod tests {
             open_sequences: vec![seq],
             active_sequence: Some(seq),
             sequences: [(seq, SequenceView { pps: 80.0, scroll: 1.5, v_scroll: 0.0, a_scroll: 4.0, video_track_h: 60.0, audio_track_h: 56.0 })].into(),
+            pending_fits: [seq].into(),
             playheads: [(seq, filmcraft_time::Tick(3 * filmcraft_time::TICKS_PER_SECOND))].into(),
+            timeline_ui: TimelineUiSettings {
+                smooth_animations: true,
+                playhead_side_seconds: 17.5,
+                playhead_side_custom: true,
+                shift_drag_speed: 2.5,
+                shift_drag_custom: true,
+                playhead_centering: true,
+                max_zoom_seconds: 0.25,
+                max_zoom_custom: true,
+                playhead_side_last_custom: 20.5,
+                shift_drag_last_custom: 42.5,
+                max_zoom_last_custom: 0.25,
+                ..TimelineUiSettings::default()
+            },
         };
         for pretty in [true, false] {
             let l = decode(&encode_with_view(&p, Some(&view), pretty)).unwrap();
@@ -403,6 +469,14 @@ mod tests {
             let l = decode(&serde_json::to_vec(&doc).unwrap()).unwrap();
             assert_eq!((l.view, &l.project), (None, &p));
         }
+        // one bad slider setting must not throw the rest of the view away: the block falls back
+        // to defaults and the tabs and playheads survive
+        let mut doc: Value = serde_json::from_slice(&encode_with_view(&p, Some(&view), false)).unwrap();
+        doc["view"]["timeline_ui"] = serde_json::json!({"max_zoom_seconds": null, "smooth_animations": true});
+        let l = decode(&serde_json::to_vec(&doc).unwrap()).unwrap();
+        let v = l.view.expect("the view survives one bad slider setting");
+        assert_eq!(v.open_sequences, view.open_sequences);
+        assert_eq!(v.timeline_ui, TimelineUiSettings::default(), "the damaged block falls back to the defaults");
         // unknown ids are not this crate's business (the editor checks them against the project)
         doc["view"] = serde_json::json!({"open_sequences": [424242]});
         assert_eq!(decode(&serde_json::to_vec(&doc).unwrap()).unwrap().view.unwrap().open_sequences, [ItemId(424242)]);
@@ -464,6 +538,23 @@ mod tests {
         assert!(matches!(decode(br#"{"format":"other","schema_version":1}"#), Err(FormatError::NotAProject(_))));
         let b = encode(&Project::new("x"), false);
         assert!(matches!(decode(&b[..b.len() / 2]), Err(FormatError::Corrupt(_))));
+    }
+
+    #[test]
+    fn current_envelope_cannot_fall_back_to_a_legacy_version_field() {
+        for missing_schema in [true, false] {
+            let mut value: Value = serde_json::from_slice(&encode(&Project::new("x"), false)).unwrap();
+            if missing_schema {
+                value.as_object_mut().unwrap().remove("schema_version");
+            } else {
+                value["schema_version"] = Value::Null;
+            }
+            value["version"] = Value::from(SCHEMA_VERSION);
+            value["format"] = Value::from("other");
+            value["items"] = serde_json::json!({});
+            value["root"] = serde_json::json!({});
+            assert!(matches!(decode(&serde_json::to_vec(&value).unwrap()), Err(FormatError::NotAProject(_))));
+        }
     }
 
     #[test]
