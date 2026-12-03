@@ -354,6 +354,13 @@ impl History {
         self.selection_memo.push((Arc::clone(snapshot), selection));
     }
 
+    /// Forget the selections of snapshots that left both stacks. A memo entry holds its snapshot, so
+    /// one left behind keeps a whole discarded project alive. Call after any step is removed.
+    fn prune_selection_memo(&mut self) {
+        let (undo, redo) = (&self.undo, &self.redo);
+        self.selection_memo.retain(|(kept, _)| undo.iter().chain(redo.iter()).any(|(_, project, _)| Arc::ptr_eq(project, kept)));
+    }
+
     /// The selection remembered for `snapshot`, which is not remembered again.
     fn take_selection(&mut self, snapshot: &Arc<Project>) -> Option<Vec<ClipId>> {
         let at = self.selection_memo.iter().position(|(kept, _)| Arc::ptr_eq(kept, snapshot))?;
@@ -365,6 +372,7 @@ impl History {
     pub fn delete_redoable(&mut self) -> usize {
         let n = self.redo.len();
         self.redo.clear();
+        self.prune_selection_memo();
         n
     }
     /// The History panel's Clear History: removes every undo and redo step. The project stays as
@@ -1343,6 +1351,7 @@ impl Session {
             self.history.undo.remove(0);
         }
         self.history.redo.clear();
+        self.history.prune_selection_memo();
         self.history.merge_key = None;
         self.state = st;
         self.drop_stale_gap();
@@ -1398,6 +1407,7 @@ impl Session {
                 if self.history.undo.len() > limit {
                     self.history.undo.remove(0);
                 }
+                self.history.prune_selection_memo();
                 self.history.merge_key = None;
                 Ok(v)
             }

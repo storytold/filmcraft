@@ -1481,6 +1481,44 @@ fn undo_and_redo_bring_back_a_remembered_selection() {
     assert_eq!(s.state.selection, vec![clip]);
 }
 
+#[test]
+fn a_remembered_selection_does_not_outlive_the_step_it_belongs_to() {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let before = std::sync::Arc::clone(&s.project);
+    s.edit("Memo step", |p, _| {
+        p.name = "changed".to_string();
+        Ok(())
+    })
+    .unwrap();
+    s.history.remember_selection(&before, vec![]);
+    drop(before);
+    // Undo moves the step to the redo stack and remembers the selection for its redo.
+    assert_eq!(s.undo().as_deref(), Some("Memo step"));
+    assert_eq!(s.history.selection_memo.len(), 1, "the redo snapshot's selection is kept");
+    // Delete Redoable removes that snapshot from the history, so its memo goes too.
+    assert_eq!(s.history.delete_redoable(), 1);
+    assert!(s.history.selection_memo.is_empty(), "the memo held a discarded project alive");
+
+    // A new edit clears redo the same way.
+    s.edit("Next", |p, _| {
+        p.name = "next".to_string();
+        Ok(())
+    })
+    .unwrap();
+    let kept = std::sync::Arc::clone(&s.project);
+    s.history.remember_selection(&kept, vec![]);
+    s.undo();
+    s.edit("Branch", |p, _| {
+        p.name = "branch".to_string();
+        Ok(())
+    })
+    .unwrap();
+    assert!(
+        s.history.selection_memo.iter().all(|(snap, _)| s.history.undo.iter().chain(s.history.redo.iter()).any(|(_, p, _)| std::sync::Arc::ptr_eq(p, snap)))
+    );
+}
+
 /// #3031: with linked selection on, Enable on an Alt-selected audio clip flips only that clip,
 /// while a linked selection still flips both sides.
 #[test]
