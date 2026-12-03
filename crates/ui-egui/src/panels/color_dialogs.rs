@@ -2,7 +2,7 @@
 
 use craft::ui::contract::Bind;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
-use filmcraft_color::{ColorSpace, WorkingSpace};
+use filmcraft_color::{ColorSpace, HlgSdr, WorkingSpace};
 use serde_json::{Value, json};
 
 use super::command_forms::{self, Accepted, FormOwner};
@@ -25,7 +25,8 @@ impl FormOwner for ColorForm {
                 json!({
                     "workingSpace": fields.text("working"),
                     "wideGamut": fields.bool("wideGamut"),
-                    "autoToneMap": fields.bool("autoToneMap")
+                    "autoToneMap": fields.bool("autoToneMap"),
+                    "hlgSdr": fields.text("hlgSdr")
                 }),
             ),
         };
@@ -76,10 +77,12 @@ pub fn open_interpret(app: &mut FilmcraftApp, ctx: &egui::Context, params: &Valu
 pub fn open_sequence(app: &mut FilmcraftApp, ctx: &egui::Context) -> Result<Value, String> {
     let c = app.session.active_sequence().map(|q| q.settings.color).unwrap_or(filmcraft_color::ColorPipeline::REC709);
     let options = WorkingSpace::ALL.iter().map(|w| (w.id().to_owned(), w.label().into())).collect();
+    let hlg_options = HlgSdr::ALL.iter().map(|h| (h.id().to_owned(), h.label().into())).collect();
     let rows = vec![
         Param::new("working", tl!("Working Color Space"), ParamKind::radio(options, Some(c.working.id().into()))),
         Param::new("wideGamut", tl!("Wide gamut color (composite in BT.2020)"), ParamKind::bool(c.wide_gamut)),
         Param::new("autoToneMap", tl!("Auto tone map media (HDR and log into SDR)"), ParamKind::bool(c.auto_tone_map)),
+        Param::new("hlgSdr", tl!("HLG to SDR conversion:"), ParamKind::radio(hlg_options, Some(c.hlg_sdr.id().into()))),
     ];
     let form = HostedParamDialog::command(ctx, KEY, DialogFields::new(), move |fields| {
         ParamDialog::command(KEY, tl!("Sequence Color Management"), rows.clone()).values(Bind::bound(fields))

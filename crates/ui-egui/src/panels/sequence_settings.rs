@@ -3,7 +3,7 @@
 use craft::ui::contract::Bind;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult, ParamTab};
 use craft::ui::runtime::env::UnitKind;
-use filmcraft_color::WorkingSpace;
+use filmcraft_color::{HlgSdr, WorkingSpace};
 use filmcraft_project::{AudioChannels, SequenceSettings};
 use filmcraft_time::{FrameRate, TimeDisplay};
 use serde_json::{Map, Value, json};
@@ -63,6 +63,7 @@ struct SettingsValues {
     working_space: String,
     wide_gamut: bool,
     auto_tone_map: bool,
+    hlg_sdr: String,
 }
 
 impl SettingsValues {
@@ -98,6 +99,7 @@ impl SettingsValues {
             working_space: f.text("workingSpace").unwrap_or(cur.color.working.id()).into(),
             wide_gamut: f.bool("wideGamut").unwrap_or(cur.color.wide_gamut),
             auto_tone_map: f.bool("autoToneMap").unwrap_or(cur.color.auto_tone_map),
+            hlg_sdr: f.text("hlgSdr").unwrap_or(cur.color.hlg_sdr.id()).into(),
         }
     }
 }
@@ -194,6 +196,9 @@ fn changes(d: &SettingsValues, cur: &SequenceSettings, cur_name: &str) -> Map<St
     }
     if d.auto_tone_map != cur.color.auto_tone_map {
         p.insert("autoToneMap".into(), json!(d.auto_tone_map));
+    }
+    if d.hlg_sdr != cur.color.hlg_sdr.id() {
+        p.insert("hlgSdr".into(), json!(d.hlg_sdr));
     }
     p
 }
@@ -363,6 +368,14 @@ fn make_form(app: &mut FilmcraftApp, ctx: &egui::Context, cur: SequenceSettings,
                         ),
                         Param::new("wideGamut", tl!("Wide gamut color (composite in BT.2020)"), ParamKind::bool(build_cur.color.wide_gamut)),
                         Param::new("autoToneMap", tl!("Auto Tone Map Media (HDR and log into SDR)"), ParamKind::bool(build_cur.color.auto_tone_map)),
+                        Param::new(
+                            "hlgSdr",
+                            tl!("HLG to SDR"),
+                            ParamKind::choice(
+                                HlgSdr::ALL.into_iter().map(|h| (h.id().to_string(), t(h.label()).to_string().into())).collect(),
+                                Some(build_cur.color.hlg_sdr.id().into()),
+                            ),
+                        ),
                     ],
                 )
                 .key("color"),

@@ -865,6 +865,8 @@ pub struct SequenceSettingsDraft {
     pub working_space: String,
     pub wide_gamut: bool,
     pub auto_tone_map: bool,
+    /// A [`filmcraft_color::HlgSdr`] id.
+    pub hlg_sdr: String,
 }
 
 // owed by dialogs-w9: state::SequenceSettingsDraft; remove when its readers migrate
@@ -890,6 +892,7 @@ impl Default for SequenceSettingsDraft {
             working_space: "rec709".into(),
             wide_gamut: false,
             auto_tone_map: true,
+            hlg_sdr: "ootf".into(),
         }
     }
 }

@@ -229,7 +229,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         app.tl.zones = Some(output.zones);
     }
     if let Some(toolbar) = &output.toolbar {
-        toolbar::after(app, toolbar);
+        toolbar::after(app, ui.ctx(), toolbar);
         toolbar::settings(app, ui, &toolbar.settings);
     }
     if let Some(error) = &output.timecode_error {

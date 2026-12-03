@@ -249,6 +249,21 @@ pub fn targets_source(app: &FilmcraftApp, params: &Value) -> bool {
     }
 }
 
+/// Add Marker from a key, a button or a menu, on a marker's frame, opens that marker's Edit Marker
+/// dialog instead of stacking a second marker there. `markers.add` sent through `engine.execute`
+/// always adds, so scripts and agents get the marker they ask for.
+fn open_marker_at_playhead(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Value> {
+    if id != "markers.add" {
+        return None;
+    }
+    let mut params = params.clone();
+    if params.get("target").is_none() && targets_source(app, &params) {
+        params.as_object_mut()?.insert("target".into(), json!("source"));
+    }
+    let marker = crate::panels::marker_properties::open_at_playhead(app, ctx, &params)?;
+    Some(json!({"dialog": "editMarker", "marker": marker}))
+}
+
 /// Run the command `id`: the one entry point of menus, shortcuts and the control channel.
 pub fn invoke(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: Value) -> Result<Value, String> {
     invoke_with_paste(app, ctx, id, params, None)
@@ -532,6 +547,11 @@ fn route(
     }
     if let Some(result) = route_script_transport(app, ctx, id, &mut params) {
         return result;
+    }
+    if !app.engine_call
+        && let Some(reply) = open_marker_at_playhead(app, ctx, id, &params)
+    {
+        return Ok(reply);
     }
     if id == "script.openPanel" {
         let item = params.get("item").and_then(Value::as_u64).ok_or("script.openPanel needs an item")?;

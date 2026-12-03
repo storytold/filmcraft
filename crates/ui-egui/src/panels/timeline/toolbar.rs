@@ -32,7 +32,7 @@ pub(crate) fn nest(ui: &mut Ui, on: bool) -> Response {
 
 /// Maps what the framework's toolbar buttons reported to engine commands. The commands toggle, so no
 /// `on` parameter is sent.
-pub(crate) fn after(app: &mut FilmcraftApp, toolbar: &TimelineToolbar) {
+pub(crate) fn after(app: &mut FilmcraftApp, ctx: &egui::Context, toolbar: &TimelineToolbar) {
     // The lead slot's members come back in the order `toolbar_lead` returned them: Nest first.
     if toolbar.lead.first().is_some_and(Response::clicked) {
         run(app, "sequence.nestSequences", json!({}));
@@ -43,8 +43,11 @@ pub(crate) fn after(app: &mut FilmcraftApp, toolbar: &TimelineToolbar) {
     if toolbar.linked_selection.value().is_some() {
         run(app, "sequence.linkedSelection", json!({}));
     }
-    if toolbar.add_marker.clicked() {
-        run(app, "markers.add", json!({}));
+    // through the menu path, so a marker under the playhead opens instead of stacking
+    if toolbar.add_marker.clicked()
+        && let Err(e) = crate::menus::invoke(app, ctx, "markers.add", json!({"target": "program"}))
+    {
+        app.ui.status = e;
     }
 }
 
