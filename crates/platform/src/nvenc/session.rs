@@ -576,10 +576,10 @@ impl Session {
             }
             l.pitch
         };
-        self.submit_input(input, output, pitch, pts)
+        self.submit_input(input, output, pitch, self.fmt, pts)
     }
 
-    fn submit_input(&mut self, input: *mut c_void, output: *mut c_void, pitch: u32, pts: u64) -> Result<Submitted, String> {
+    fn submit_input(&mut self, input: *mut c_void, output: *mut c_void, pitch: u32, format: u32, pts: u64) -> Result<Submitted, String> {
         let encode = self.api.list.nvEncEncodePicture.ok_or("no nvEncEncodePicture")?;
         let (w, h) = self.size;
         // IDR pictures (every `gop` pictures from the first, in submission = display order) carry the SEI messages
@@ -602,7 +602,7 @@ impl Session {
             e.inputPitch = pitch;
             e.inputBuffer = input;
             e.outputBitstream = output;
-            e.bufferFmt = self.fmt;
+            e.bufferFmt = format;
             e.pictureStruct = NV_ENC_PIC_STRUCT_FRAME;
             e.inputTimeStamp = pts;
             e.inputDuration = 1;

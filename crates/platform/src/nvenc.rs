@@ -398,6 +398,9 @@ impl Nvenc {
             Err(error) => return Some(Err(error)),
         };
         if let Err(error) = self.session.prepare_gpu(slot, frame) {
+            if self.session.gpu_slot_is_mapped(slot) {
+                return Some(Err(error));
+            }
             log::info!("NVENC GPU input unavailable for this export: {error}");
             self.gpu_fallback_packet = oldest;
             self.free.push(slot);

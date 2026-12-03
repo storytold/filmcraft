@@ -1543,13 +1543,18 @@ fn read_rgba8_texture(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu
     let mut enc = device.create_command_encoder(&Default::default());
     enc.copy_texture_to_buffer(
         wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-        wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(pitch), rows_per_image: Some(size.height) } },
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(pitch), rows_per_image: Some(size.height) },
+        },
         size,
     );
     let submission = queue.submit([enc.finish()]);
     let slice = buffer.slice(..);
     let (tx, rx) = std::sync::mpsc::channel();
-    slice.map_async(wgpu::MapMode::Read, move |result| { let _ = tx.send(result); });
+    slice.map_async(wgpu::MapMode::Read, move |result| {
+        let _ = tx.send(result);
+    });
     wait_submission_mapped(device, Some(submission), &rx)?;
     let data = slice.get_mapped_range().ok()?;
     let mut out = Vec::with_capacity((bytes as usize).checked_mul(size.height as usize)?);

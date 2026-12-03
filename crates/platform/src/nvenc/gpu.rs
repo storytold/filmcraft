@@ -14,6 +14,7 @@ const CUDA_OPAQUE_FD: i32 = 1;
 const CUDA_DEDICATED_MEMORY: u32 = 1;
 const CUDA_TIMELINE_FD: i32 = 9;
 const CUDA_NON_BLOCKING_STREAM: u32 = 1;
+const CUDA_DEVICE_MEMORY: i32 = 2;
 
 /// The completed RGBA8 resolve and the queue it was submitted to.
 pub struct Frame {
@@ -260,8 +261,8 @@ pub(super) struct Transfer {
     buffer: wgpu::Buffer,
     raw: Arc<Allocation>,
     rows: (u32, u32),
-    bytes: usize,
     pitch: u32,
+    packed_pitch: u32,
     released: u64,
 }
 
@@ -269,9 +270,9 @@ impl Transfer {
     pub fn new(frame: &Frame, cuda_uuid: [u8; 16]) -> Result<Self> {
         let rows = (frame.texture.width(), frame.texture.height());
         let alignment = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-        let pitch = rows.0.checked_mul(4).and_then(|row| row.div_ceil(alignment).checked_mul(alignment)).ok_or("NVENC picture row size overflows")?;
+        let packed_pitch = rows.0.checked_mul(4).ok_or("NVENC picture row size overflows")?;
+        let pitch = packed_pitch.div_ceil(alignment).checked_mul(alignment).ok_or("NVENC Vulkan row pitch overflows")?;
         let size = u64::from(pitch) * u64::from(rows.1);
-        let bytes = usize::try_from(size).map_err(message)?;
         if size == 0 || size > frame.device.limits().max_buffer_size {
             return Err("the NVENC picture does not fit the Vulkan device".into());
         }
@@ -280,15 +281,15 @@ impl Transfer {
         let buffer = raw.initialized_buffer(frame, size)?;
         let (memory, semaphore) = raw.export(&frame.device)?;
         let cuda = CudaImport::new(memory, semaphore, alloc_size, size)?;
-        Ok(Self { cuda, buffer, raw, rows, bytes, pitch, released: 0 })
+        Ok(Self { cuda, buffer, raw, rows, pitch, packed_pitch, released: 0 })
     }
 
-    pub fn pitch(&self) -> u32 {
-        self.pitch
+    pub fn packed_pitch(&self) -> u32 {
+        self.packed_pitch
     }
 
-    pub fn bytes(&self) -> usize {
-        self.bytes
+    pub fn packed_bytes(&self) -> usize {
+        self.packed_pitch as usize * self.rows.1 as usize
     }
 
     pub fn copy_to(&mut self, frame: &Frame, destination: u64) -> Result<()> {
@@ -342,7 +343,7 @@ impl Transfer {
         unsafe {
             self.raw.vk.signal_semaphore(&vk::SemaphoreSignalInfo::default().semaphore(self.raw.semaphore).value(ready)).map_err(message)?;
         }
-        self.cuda.copy_to(destination, self.bytes, ready)?;
+        self.cuda.copy_to(destination, self.pitch as usize, self.packed_pitch as usize, self.rows.1 as usize, ready)?;
         self.released = next;
         Ok(())
     }
@@ -394,11 +395,33 @@ struct SemaphoreParams {
     reserved: [u32; 16],
 }
 
+// CUDA_MEMCPY2D as used by the v2 Driver API on Linux LP64.
+#[repr(C)]
+struct Copy2d {
+    src_x: usize,
+    src_y: usize,
+    src_type: i32,
+    src_host: *const c_void,
+    src_device: u64,
+    src_array: *mut c_void,
+    src_pitch: usize,
+    dst_x: usize,
+    dst_y: usize,
+    dst_type: i32,
+    dst_host: *mut c_void,
+    dst_device: u64,
+    dst_array: *mut c_void,
+    dst_pitch: usize,
+    width: usize,
+    height: usize,
+}
+
 type ImportMemory = unsafe extern "C" fn(*mut *mut c_void, *const MemoryDesc) -> i32;
 type MapMemory = unsafe extern "C" fn(*mut u64, *mut c_void, *const BufferDesc) -> i32;
 type ImportSemaphore = unsafe extern "C" fn(*mut *mut c_void, *const SemaphoreDesc) -> i32;
 type SemaphoreOp = unsafe extern "C" fn(*const *mut c_void, *const SemaphoreParams, u32, *mut c_void) -> i32;
 type Copy = unsafe extern "C" fn(u64, u64, usize, *mut c_void) -> i32;
+type CopyRows = unsafe extern "C" fn(*const Copy2d) -> i32;
 type CreateStream = unsafe extern "C" fn(*mut *mut c_void, u32) -> i32;
 type HandleOp = unsafe extern "C" fn(*mut c_void) -> i32;
 type Free = unsafe extern "C" fn(u64) -> i32;
@@ -412,6 +435,7 @@ struct CudaImport {
     wait: SemaphoreOp,
     signal: SemaphoreOp,
     copy: Copy,
+    copy_rows: CopyRows,
     sync: HandleOp,
     destroy_stream: HandleOp,
     destroy_memory: HandleOp,
@@ -441,6 +465,7 @@ impl CudaImport {
                 wait: *library.get(b"cuWaitExternalSemaphoresAsync\0").map_err(message)?,
                 signal: *library.get(b"cuSignalExternalSemaphoresAsync\0").map_err(message)?,
                 copy: *library.get(b"cuMemcpyDtoDAsync_v2\0").map_err(message)?,
+                copy_rows: *library.get(b"cuMemcpy2DUnaligned_v2\0").map_err(message)?,
                 sync: *library.get(b"cuStreamSynchronize\0").map_err(message)?,
                 destroy_stream: *library.get(b"cuStreamDestroy_v2\0").map_err(message)?,
                 destroy_memory: *library.get(b"cuDestroyExternalMemory\0").map_err(message)?,
@@ -470,16 +495,36 @@ impl CudaImport {
         }
     }
 
-    fn copy_to(&self, destination: u64, bytes: usize, ready: u64) -> Result<()> {
+    fn copy_to(&self, destination: u64, src_pitch: usize, row_bytes: usize, rows: usize, ready: u64) -> Result<()> {
         let _current = self.context.push_current()?;
         let mut params = SemaphoreParams { params: [0; 9], flags: 0, reserved: [0; 16] };
         params.params[0] = ready;
         // SAFETY: CUDA owns the imported source at this timeline value, and the
-        // destination is a free NVENC slot with the same allocation size. Drain
-        // the stream before any caller can reuse either allocation.
+        // destination is a free packed NVENC slot. Both allocations contain
+        // every row at their respective pitches. Drain any queued work before
+        // either allocation can be reused.
         unsafe {
             check((self.wait)(&self.semaphore, &params, 1, self.stream), "waiting for Vulkan on CUDA")?;
-            let copy = (self.copy)(destination, self.pointer, bytes, self.stream);
+            let copy = if src_pitch == row_bytes {
+                (self.copy)(destination, self.pointer, row_bytes * rows, self.stream)
+            } else {
+                // The unaligned 2D copy accepts Vulkan pitch and packs the
+                // destination. It runs on CUDA's legacy default stream, so
+                // complete the non-blocking semaphore wait before issuing it.
+                check((self.sync)(self.stream), "completing the Vulkan wait")?;
+                let mut desc: Copy2d = std::mem::zeroed();
+                desc.src_type = CUDA_DEVICE_MEMORY;
+                desc.src_device = self.pointer;
+                desc.src_pitch = src_pitch;
+                desc.dst_type = CUDA_DEVICE_MEMORY;
+                desc.dst_device = destination;
+                desc.dst_pitch = row_bytes;
+                desc.width = row_bytes;
+                desc.height = rows;
+                let status = (self.copy_rows)(&desc);
+                check((self.sync)(std::ptr::null_mut()), "completing the packed CUDA copy")?;
+                status
+            };
             let signal = if copy == 0 {
                 params.params[0] = ready + 1;
                 (self.signal)(&self.semaphore, &params, 1, self.stream)
