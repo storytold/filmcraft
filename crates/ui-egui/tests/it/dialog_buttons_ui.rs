@@ -1,5 +1,7 @@
-//! Crash-recovery offers are processed one session at a time.
+//! The crash-recovery offer: every session in one list, with Discard, Not Now and Recover.
 
+use egui::accesskit::Role;
+use egui_kittest::kittest::Queryable;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -53,31 +55,56 @@ fn launch_in(data: &Path) -> Session {
     next
 }
 
-#[test]
-fn recovery_offers_each_session_in_turn_and_discard_all_clears_them() {
-    for all in [false, true] {
-        let data = temp_dir(if all { "all" } else { "one" });
-        crash_in(&data);
-        crash_in(&data);
-        let mut d = Driver::new(launch_in(&data));
-        assert_eq!(d.app().session.recovery_candidates().len(), 2);
-        if all {
-            d.ok("ui.dialog.set", json!({"dialog": "top", "field": "applyToAll", "value": true}));
-        }
-        d.ok("ui.dialog.confirm", json!({"dialog": "top", "choice": "discard"}));
-        d.frames(3);
-        if all {
-            assert!(d.app().session.recovery_candidates().is_empty());
-            assert!(d.ok("ui.inspect", json!({}))["dialogs"].as_array().unwrap().is_empty());
-        } else {
-            assert_eq!(d.app().session.recovery_candidates().len(), 1);
-            assert!(!d.ok("ui.inspect", json!({}))["dialogs"].as_array().unwrap().is_empty());
-            d.ok("ui.dialog.confirm", json!({"dialog": "top", "choice": "recover"}));
-            d.frames(3);
-            assert!(d.app().session.recovery_candidates().is_empty());
-            assert!(d.ok("ui.inspect", json!({}))["dialogs"].as_array().unwrap().is_empty());
-        }
-        drop(d);
-        let _ = std::fs::remove_dir_all(&data);
+impl Driver {
+    fn candidate_ids(&mut self) -> Vec<String> {
+        self.app().session.recovery_candidates().iter().map(|candidate| candidate.id.clone()).collect()
     }
+
+    /// The rows of the offer's session list: the radios shown (the Project panel's view switches are hidden).
+    fn session_rows(&self) -> usize {
+        use egui_kittest::kittest::NodeT as _;
+        self.harness.query_all_by_role(Role::RadioButton).filter(|row| !row.accesskit_node().is_hidden()).count()
+    }
+
+    /// The open dialogs' `ui.inspect` rows.
+    fn dialogs(&mut self) -> Vec<serde_json::Value> {
+        self.ok("ui.inspect", json!({}))["dialogs"].as_array().cloned().unwrap_or_default()
+    }
+}
+
+/// The offer lists every crashed session in one dialog: Discard drops the chosen session and lists the rest, Not Now
+/// closes the offer and keeps every session, and File ▸ Recover Unsaved Changes lists them again.
+#[test]
+fn recovery_lists_every_session_and_not_now_keeps_them() {
+    let data = temp_dir("list");
+    for _ in 0..3 {
+        crash_in(&data);
+    }
+    let mut d = Driver::new(launch_in(&data));
+    d.frames(3);
+    let ids = d.candidate_ids();
+    assert_eq!(ids.len(), 3);
+    assert_eq!(d.session_rows(), ids.len(), "one row per session");
+    // the chosen row is the one Discard drops; the offer stays open on the others
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "document", "value": ids[1]}));
+    d.ok("ui.dialog.confirm", json!({"dialog": "top", "choice": "discard"}));
+    d.frames(3);
+    assert_eq!(d.candidate_ids(), [ids[0].clone(), ids[2].clone()]);
+    assert_eq!(d.dialogs().len(), 1, "the offer lists the sessions left");
+    assert_eq!(d.session_rows(), 2);
+    // Not Now keeps them all
+    d.harness.get_by_role_and_label(Role::Button, "Not Now").click();
+    d.frames(3);
+    assert!(d.dialogs().is_empty());
+    assert_eq!(d.candidate_ids().len(), 2);
+    // the menu offers them again, and Recover takes the chosen one
+    d.menu("file.recover");
+    assert_eq!(d.dialogs().len(), 1);
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "document", "value": ids[2]}));
+    d.ok("ui.dialog.confirm", json!({"dialog": "top", "choice": "recover"}));
+    d.frames(3);
+    assert_eq!(d.candidate_ids(), [ids[0].clone()]);
+    assert!(d.dialogs().is_empty(), "Recover closes the offer");
+    drop(d);
+    let _ = std::fs::remove_dir_all(&data);
 }

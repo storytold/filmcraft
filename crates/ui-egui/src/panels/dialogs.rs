@@ -81,8 +81,7 @@ pub(crate) fn open_audio_gain(app: &mut FilmcraftApp, ctx: &egui::Context) -> Re
 /// Route dialog events once per pass; queued events are consumed only on the pass that receives them.
 pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     if std::mem::take(&mut app.offer_recovery) {
-        let remaining = app.session.recovery_candidates().len();
-        super::recovery::offer(app, ctx, remaining);
+        super::recovery::offer(app, ctx);
     }
     command_forms::pump(app, ctx);
     super::save_prompts::pump(app, ctx);
