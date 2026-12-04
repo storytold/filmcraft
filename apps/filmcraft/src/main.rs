@@ -52,6 +52,10 @@ use chrono::TimeZone;
 use filmcraft_engine::Session;
 use filmcraft_engine::autosave::{AutosaveConfig, default_data_dir};
 use filmcraft_ui_egui::FilmcraftApp;
+use filmcraft_ui_egui::window_state::{
+    DEFAULT_HEIGHT as DEFAULT_WINDOW_HEIGHT, DEFAULT_WIDTH as DEFAULT_WINDOW_WIDTH, DisplayBounds, FILE_NAME as WINDOW_STATE_FILE,
+    MIN_HEIGHT as MIN_WINDOW_HEIGHT, MIN_WIDTH as MIN_WINDOW_WIDTH, WindowState,
+};
 use serde_json::json;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -228,7 +232,7 @@ fn main() -> eframe::Result {
     // `--test-graphics-start <mode>`. It creates the device the window would, then exits.
     let args: Vec<std::ffi::OsString> = arguments.clone();
     let test_setup = |mode| {
-        let mut options = native_options(false);
+        let mut options = native_options(false, None, None);
         graphics::apply(&mut options, mode, eframe::wgpu::Backends::from_env());
         options.wgpu_options.wgpu_setup
     };
@@ -258,6 +262,15 @@ fn main() -> eframe::Result {
     };
     reject_nightly_cli_overrides(nightly, &launch);
     let data_root = launch.data_dir.clone().or_else(default_data_dir);
+    // Agent windows use the requested default geometry and never disturb the interactive user's
+    // saved rectangle. The normal app restores one authoritative FilmCraft-owned state file.
+    let window_state_path = if launch.control_port.is_none() { data_root.as_ref().map(|dir| dir.join(WINDOW_STATE_FILE)) } else { None };
+    let restored_window = window_state_path.as_deref().and_then(WindowState::load);
+    let attached_displays = restored_window.and_then(|_| attached_display_bounds());
+    #[cfg(target_os = "windows")]
+    let restored_window_position = restored_window.and_then(|state| state.physical_position(attached_displays.as_deref()));
+    #[cfg(not(target_os = "windows"))]
+    let restored_window_position: Option<[i32; 2]> = None;
     let log_dir = data_root.as_ref().map(|d| d.join(logging::LOG_DIR));
     log::info!("{} {} ({} {})", filmcraft_ui_egui::os_window::name(), version_text(), std::env::consts::OS, std::env::consts::ARCH);
     // The log file lives next to the crash logs; opened after the arguments, so `--help`,
@@ -341,11 +354,19 @@ fn main() -> eframe::Result {
     // A panic in a FilmCraft started again for it saved the next mode for the next launch.
     let mut next_saved = false;
     let started = loop {
-        let mut options = native_options(launch.control_port.is_some());
+        let mut options = native_options(launch.control_port.is_some(), restored_window, attached_displays.as_deref());
         // Before eframe creates the wgpu instance (e.g. no OpenGL on Windows, see graphics.rs).
         graphics::apply(&mut options, graphics.mode(), backend_override);
         let app_created = Arc::new(AtomicBool::new(false));
-        let creator = app_creator(launch.clone(), graphics.clone(), Arc::clone(&app_created), session_notice.clone());
+        let creator = app_creator(
+            launch.clone(),
+            graphics.clone(),
+            Arc::clone(&app_created),
+            window_state_path.clone(),
+            restored_window,
+            restored_window_position,
+            session_notice.clone(),
+        );
         let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| eframe::run_native(filmcraft_ui_egui::os_window::name(), options, creator)));
         let app_created = app_created.load(Ordering::Relaxed);
         let result = match run {
@@ -464,12 +485,29 @@ fn panic_text(panic: &(dyn std::any::Any + Send)) -> &str {
 }
 
 /// The main window's options; built for each start attempt (they hold a one-shot hook).
-fn native_options(agent: bool) -> eframe::NativeOptions {
+///
+/// A valid saved rectangle replaces the safe default before eframe creates its hidden native
+/// window. Windows position is applied in physical pixels in `app_creator`, after eframe's own
+/// builder application and before the first frame is shown; other platforms use the builder.
+fn native_options(agent: bool, restored: Option<WindowState>, displays: Option<&[DisplayBounds]>) -> eframe::NativeOptions {
+    let mut viewport =
+        egui::ViewportBuilder::default().with_title(filmcraft_ui_egui::os_window::name()).with_inner_size([DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT]);
+    let mut window_builder: Option<eframe::WindowBuilderHook> = None;
+    if let Some(state) = restored {
+        if filmcraft_uses_x11() {
+            viewport = viewport.with_inner_size([state.width, state.height]);
+            if let Some(displays) = displays {
+                let displays = displays.to_vec();
+                // eframe calls this after its size clamp and before creating the native window.
+                window_builder = Some(Box::new(move |viewport| state.apply_clamped_position(viewport, &displays)));
+            }
+        } else {
+            viewport = state.apply_to(viewport, displays);
+        }
+    }
     eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title(filmcraft_ui_egui::os_window::name())
-            .with_inner_size([1600.0, 980.0])
-            .with_min_inner_size([900.0, 560.0])
+        viewport: viewport
+            .with_min_inner_size([MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT])
             .with_drag_and_drop(true)
             .with_fullsize_content_view(true)
             .with_titlebar_shown(false)
@@ -479,9 +517,103 @@ fn native_options(agent: bool) -> eframe::NativeOptions {
             .with_icon(app_icon())
             // Wayland matches the window to `packaging/linux/ai.storyteller.filmcraft.desktop`.
             .with_app_id(filmcraft_ui_egui::os_window::app_id()),
+        window_builder,
         event_loop_builder: agent_event_loop(agent),
         ..Default::default()
     }
+}
+
+/// Enumerate attached displays before native creation so a rectangle saved on a disconnected
+/// monitor does not reopen permanently off-screen. `display-info` reports logical bounds on macOS
+/// and Linux, and physical bounds on Windows.
+fn attached_display_bounds() -> Option<Vec<DisplayBounds>> {
+    let displays = match display_info::DisplayInfo::all() {
+        Ok(displays) => displays,
+        Err(error) => {
+            log::warn!("can't validate restored window position against attached displays: {error}");
+            return None;
+        }
+    };
+    let correct_wayland_scale = cfg!(target_os = "linux") && filmcraft_uses_x11() && display_info_uses_wayland();
+    Some(
+        displays
+            .into_iter()
+            .filter_map(|display| {
+                // Keep Windows bounds in physical pixels for scale-aware initial placement.
+                // Correct display-info's Wayland logical bounds when FilmCraft uses XWayland.
+                let scale = display.scale_factor;
+                let (x, y, width, height) =
+                    normalized_display_bounds(display.x as f32, display.y as f32, display.width as f32, display.height as f32, scale, correct_wayland_scale)?;
+                if !x.is_finite()
+                    || !y.is_finite()
+                    || !width.is_finite()
+                    || !height.is_finite()
+                    || !scale.is_finite()
+                    || scale <= 0.0
+                    || width <= 0.0
+                    || height <= 0.0
+                {
+                    return None;
+                }
+                Some(DisplayBounds {
+                    rect: egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(width, height)),
+                    scale_factor: scale,
+                    primary: display.is_primary,
+                })
+            })
+            .collect(),
+    )
+}
+
+fn normalized_display_bounds(x: f32, y: f32, width: f32, height: f32, scale: f32, correct_wayland_scale: bool) -> Option<(f32, f32, f32, f32)> {
+    if !x.is_finite() || !y.is_finite() || !width.is_finite() || !height.is_finite() || !scale.is_finite() || scale <= 0.0 {
+        return None;
+    }
+    let multiplier = if correct_wayland_scale { scale } else { 1.0 };
+    let bounds = (x * multiplier, y * multiplier, width * multiplier, height * multiplier);
+    [bounds.0, bounds.1, bounds.2, bounds.3].iter().all(|value| value.is_finite()).then_some(bounds)
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn filmcraft_uses_x11() -> bool {
+    std::env::var_os("DISPLAY").is_some() && std::env::var_os("FILMCRAFT_WAYLAND").is_none()
+}
+
+#[cfg(not(all(unix, not(target_os = "macos"))))]
+fn filmcraft_uses_x11() -> bool {
+    false
+}
+
+#[cfg(target_os = "linux")]
+fn display_info_uses_wayland() -> bool {
+    std::env::var_os("WAYLAND_DISPLAY").is_some() || std::env::var("XDG_SESSION_TYPE").is_ok_and(|session| session.to_ascii_lowercase().contains("wayland"))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn display_info_uses_wayland() -> bool {
+    false
+}
+
+/// `ViewportInfo::maximized` is intentionally not refreshed on macOS because winit's query can
+/// deadlock there. AppKit's main-window signal remains current and is safe on the main UI thread.
+fn native_window_maximized() -> Option<bool> {
+    #[cfg(target_os = "macos")]
+    {
+        let mtm = objc2::MainThreadMarker::new()?;
+        let windows = objc2_app_kit::NSApplication::sharedApplication(mtm).windows();
+        root_window_zoom_state(windows.iter().map(|window| (window.title().to_string(), window.isZoomed())), filmcraft_ui_egui::os_window::name())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Some(false)
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn root_window_zoom_state(windows: impl IntoIterator<Item = (String, bool)>, root_title: &str) -> Option<bool> {
+    let mut matching = windows.into_iter().filter(|(title, _)| title == root_title);
+    let (_, zoomed) = matching.next()?;
+    matching.next().is_none().then_some(zoomed)
 }
 
 /// What a Nightly window must say about the previous session (and that it cannot run the stable
@@ -500,10 +632,17 @@ fn app_creator(
     launch: Launch,
     graphics: graphics::GraphicsStart,
     created: Arc<AtomicBool>,
+    window_state_path: Option<std::path::PathBuf>,
+    restored_window: Option<WindowState>,
+    _restored_window_position: Option<[i32; 2]>,
     session_notice: Option<SessionNotice>,
 ) -> eframe::AppCreator<'static> {
     let Launch { control_port, control_input_only, files, demo, startup_flag, recover, data_dir, graphics: _ } = launch;
     Box::new(move |cc| {
+        #[cfg(target_os = "windows")]
+        if let (Some([x, y]), Some(window)) = (_restored_window_position, cc.winit_window()) {
+            window.set_outer_position(winit::dpi::PhysicalPosition::new(x, y));
+        }
         filmcraft_ui_egui::framework::install(&cc.egui_ctx, filmcraft_ui_egui::os_window::app_id())
             .map_err(|error| format!("the UI runtime could not be installed: {error}"))?;
         filmcraft_ui_egui::install_ime_reset_callbacks(&cc.egui_ctx);
@@ -580,6 +719,9 @@ fn app_creator(
             }
         }
         let mut app = FilmcraftApp::new(session);
+        if let Some(path) = window_state_path.clone() {
+            app = app.with_window_state(path, restored_window, native_window_maximized);
+        }
         app.set_startup_update_check(session_notice.is_none());
         if let Some(health) = session_notice {
             // Updated by ArtCraft Launcher, never by the stable updater.
@@ -826,7 +968,7 @@ fn agent_event_loop(agent: bool) -> Option<eframe::EventLoopBuilderHook> {
     // manager showed a "no" cursor. Run through XWayland when it's there; FILMCRAFT_WAYLAND=1
     // keeps the native Wayland backend.
     #[cfg(all(unix, not(target_os = "macos")))]
-    if std::env::var_os("DISPLAY").is_some() && std::env::var_os("FILMCRAFT_WAYLAND").is_none() {
+    if filmcraft_uses_x11() {
         return Some(Box::new(|b| {
             use winit::platform::x11::EventLoopBuilderExtX11;
             b.with_x11();
@@ -924,6 +1066,54 @@ fn project_patterns() -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    /// #1994: a saved rectangle replaces the default before native creation; agent windows keep
+    /// the default and therefore cannot fight with the interactive user's window manager.
+    #[test]
+    fn saved_window_state_is_applied_only_when_requested() {
+        let state = filmcraft_ui_egui::window_state::WindowState { width: 1280.0, height: 720.0, x: Some(80.0), y: Some(60.0), scale_factor: 1.0 };
+        let displays =
+            [super::DisplayBounds { rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1920.0, 1080.0)), scale_factor: 1.0, primary: true }];
+        let restored = super::native_options(false, Some(state), Some(&displays));
+        assert_eq!(restored.viewport.inner_size, Some(egui::vec2(1280.0, 720.0)));
+        let viewport = match restored.window_builder {
+            Some(hook) => hook(restored.viewport),
+            None => restored.viewport,
+        };
+        assert_eq!(viewport.position, (!cfg!(target_os = "windows")).then_some(egui::pos2(80.0, 60.0)));
+
+        let agent = super::native_options(true, None, None);
+        assert_eq!(agent.viewport.inner_size, Some(egui::vec2(super::DEFAULT_WINDOW_WIDTH, super::DEFAULT_WINDOW_HEIGHT)));
+        assert_eq!(agent.viewport.position, None);
+    }
+
+    #[test]
+    fn wayland_display_bounds_are_scaled_for_the_x11_window_backend() {
+        assert_eq!(super::normalized_display_bounds(0.0, 0.0, 960.0, 540.0, 2.0, true), Some((0.0, 0.0, 1920.0, 1080.0)));
+        assert_eq!(super::normalized_display_bounds(0.0, 0.0, 960.0, 540.0, 2.0, false), Some((0.0, 0.0, 960.0, 540.0)));
+    }
+
+    #[test]
+    fn native_maximize_state_selects_only_the_filmcraft_root_window() {
+        let windows = [("Floating panel".to_owned(), true), ("FilmCraft".to_owned(), false)];
+        assert_eq!(super::root_window_zoom_state(windows, "FilmCraft"), Some(false));
+        assert_eq!(super::root_window_zoom_state([("Floating panel".to_owned(), true)], "FilmCraft"), None);
+        assert_eq!(super::root_window_zoom_state([("FilmCraft".to_owned(), true), ("FilmCraft".to_owned(), false)], "FilmCraft"), None);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_restore_sets_physical_position_outside_the_viewport_builder() {
+        let state = filmcraft_ui_egui::window_state::WindowState { width: 1000.0, height: 700.0, x: Some(1500.0), y: Some(100.0), scale_factor: 2.0 };
+        let displays = [
+            super::DisplayBounds { rect: egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1920.0, 1080.0)), scale_factor: 1.0, primary: true },
+            super::DisplayBounds { rect: egui::Rect::from_min_size(egui::pos2(1920.0, 0.0), egui::vec2(3840.0, 2160.0)), scale_factor: 2.0, primary: false },
+        ];
+        let options = super::native_options(false, Some(state), Some(&displays));
+
+        assert_eq!(options.viewport.position, None);
+        assert_eq!(state.physical_position(Some(&displays)), Some([3000, 200]));
+    }
+
     /// A Launcher start hands `main` the profile's own tail: the raw argv (still holding
     /// `--launch-profile`/`--profile-root`) made `args::parse` exit 2 on every Nightly window.
     #[test]
