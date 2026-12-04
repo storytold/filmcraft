@@ -70,6 +70,9 @@ pub const VAProfileH264High: VAProfile = 7;
 pub const VAProfileH264ConstrainedBaseline: VAProfile = 13;
 pub const VAProfileHEVCMain: VAProfile = 17;
 pub const VAProfileHEVCMain10: VAProfile = 18;
+pub const VAProfileVP9Profile0: VAProfile = 19;
+pub const VAProfileVP9Profile2: VAProfile = 20;
+pub const VAProfileAV1Profile0: VAProfile = 21;
 pub const VAEntrypointVLD: VAEntrypoint = 1;
 
 pub const VAConfigAttribRTFormat: VAConfigAttribType = 0;
@@ -407,7 +410,125 @@ pub struct VAIQMatrixBufferHEVC {
     pub ScalingListDC32x32: [u8; 2],
     pub va_reserved: [u32; VA_PADDING_LOW],
 }
-
+ 
+/// AV1 Picture Parameter Buffer (VA-API 1.19+, VAProfileAV1Profile0).
+/// Based on va/va_dec_av1.h.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VAPictureAV1 {
+    pub picture_id: VASurfaceID,
+    pub frame_order_cnt: u32,
+    pub flags: u32,
+    pub va_reserved: [u32; VA_PADDING_LOW],
+}
+ 
+impl VAPictureAV1 {
+    /// An unused entry.
+    pub const INVALID: Self = Self {
+        picture_id: VA_INVALID_SURFACE,
+        frame_order_cnt: 0,
+        flags: 0,
+        va_reserved: [0; VA_PADDING_LOW],
+    };
+}
+ 
+/// `VAPictureParameterBufferAV1` - AV1 picture parameters (VA-API 1.19+).
+/// Based on va/va_dec_av1.h: VAPictureParameterBufferAV1.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VAPictureParameterBufferAV1 {
+    pub CurrPic: VAPictureAV1,
+    pub ReferenceFrames: [VAPictureAV1; 8],
+    pub pic_width_in_luma_samples: u16,
+    pub pic_height_in_luma_samples: u16,
+    pub profile: u8,
+    pub still_picture: u8,
+    pub seq_fields: u32,
+    pub pic_fields: u32,
+    pub bit_depth_luma_minus8: u8,
+    pub bit_depth_chroma_minus8: u8,
+    pub init_qp: u8,
+    pub va_reserved: [u32; VA_PADDING_MEDIUM],
+}
+ 
+/// `VASliceParameterBufferAV1` - AV1 slice/tile group parameters.
+/// Based on va/va_dec_av1.h: VASliceParameterBufferAV1.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VASliceParameterBufferAV1 {
+    pub slice_data_size: u32,
+    pub slice_data_offset: u32,
+    pub slice_data_flag: u32,
+    pub slice_data_byte_offset: u32,
+    pub slice_segment_address: u32,
+    pub RefPicList: [[u8; 8]; 2],
+    pub slice_fields: u32,
+    pub slice_qp_delta: i8,
+    pub tile_cols: u8,
+    pub tile_rows: u8,
+    pub tile_col_start_sb: u16,
+    pub tile_row_start_sb: u16,
+    pub tile_col_size_minus1: u16,
+    pub tile_row_size_minus1: u16,
+    pub va_reserved: [u32; VA_PADDING_LOW],
+}
+ 
+/// VP9 Picture Parameter Buffer (VA-API 1.10+, VAProfileVP9Profile0/Profile2).
+/// Based on va/va_dec_vp9.h.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VAPictureVP9 {
+    pub picture_id: VASurfaceID,
+    pub frame_order_cnt: u32,
+    pub flags: u32,
+    pub va_reserved: [u32; VA_PADDING_LOW],
+}
+ 
+impl VAPictureVP9 {
+    /// An unused entry.
+    pub const INVALID: Self = Self {
+        picture_id: VA_INVALID_SURFACE,
+        frame_order_cnt: 0,
+        flags: 0,
+        va_reserved: [0; VA_PADDING_LOW],
+    };
+}
+ 
+/// `VAPictureParameterBufferVP9` - VP9 picture parameters.
+/// Based on va/va_dec_vp9.h: VAPictureParameterBufferVP9.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VAPictureParameterBufferVP9 {
+    pub CurrPic: VAPictureVP9,
+    pub ReferenceFrames: [VAPictureVP9; 8],
+    pub pic_width_in_luma_samples: u16,
+    pub pic_height_in_luma_samples: u16,
+    pub profile: u8,
+    pub bit_depth_luma_minus8: u8,
+    pub bit_depth_chroma_minus8: u8,
+    pub init_qp: u8,
+    pub frame_fields: u32,
+    pub va_reserved: [u32; VA_PADDING_MEDIUM],
+}
+ 
+/// `VASliceParameterBufferVP9` - VP9 slice parameters.
+/// Based on va/va_dec_vp9.h.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VASliceParameterBufferVP9 {
+    pub slice_data_size: u32,
+    pub slice_data_offset: u32,
+    pub slice_data_flag: u32,
+    pub slice_data_byte_offset: u32,
+    pub slice_segment_address: u32,
+    pub RefPicList: [[u8; 8]; 2],
+    pub slice_fields: u32,
+    pub slice_qp_delta: i8,
+    pub va_reserved: [u32; VA_PADDING_LOW],
+}
+ 
+/// `VAImageFormat`:
+/// Based on va/va.h.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct VAImageFormat {
