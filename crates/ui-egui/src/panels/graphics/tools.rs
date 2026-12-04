@@ -28,8 +28,11 @@ pub(crate) struct GraphicsTools {
 impl Default for GraphicsTools {
     fn default() -> Self {
         let mut pen = PenTool::new();
-        // a graphic's path is a closed outline of corner points
-        pen.mode(PenMode::Corners).shape(PenShape::closed(3));
+        // a graphic's path is a closed outline of corner points, drawn with a rubber band from the last anchor to the
+        // pointer, as production's pen always showed
+        let mut options = craft::draw::ui::pen::PathOptionsSettings::default();
+        options.rubber_band = true;
+        pen.mode(PenMode::Corners).shape(PenShape::closed(3)).path_options(options);
         GraphicsTools { selection: SelectionTool::default(), text: TypeTool::default(), shape: ShapeDragTool::new(), pen }
     }
 }
@@ -372,7 +375,7 @@ impl CanvasTool for SelectionTool {
         let (Some(space), Some(style)) = (cx.space(), cx.style()) else { return };
         let Some(press) = self.press.as_ref().filter(|press| press.dragged) else { return };
         let Some(layer) = &press.layer else { return };
-        let line = style.color(style.tokens.color.overlay.line);
+        let line = style.color(style.tokens.color.overlay.ghost);
         for quad in &layer.quads {
             let points = quad.iter().map(|p| space.view.to_screen(*p + press.by)).collect();
             draw.stroke(&PaintShape::Polygon(points), StrokeWidth::Thin, line);

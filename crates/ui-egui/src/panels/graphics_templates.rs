@@ -107,6 +107,9 @@ fn library_rows(input: &LibraryRows, _: &Env) -> Vec<PresetRow<String>> {
                             let size = egui::vec2(pixels.0 as f32, pixels.1 as f32);
                             let scale = (rect.width() / size.x).min(rect.height() / size.y);
                             let picture = Rect::from_center_size(rect.center(), size * scale);
+                            // A template's frame is transparent: it stands on the canvas surface, as on the Program
+                            // monitor's canvas, so its white titles read.
+                            draw.fill(&craft::ui::primitives::PaintShape::Rect(rect, egui::CornerRadius::ZERO), draw.role(|c| c.surface.canvas));
                             draw.texture(picture, texture, Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)));
                         });
                     }),
@@ -333,8 +336,9 @@ pub(crate) fn template_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip:
                             let row = field.show(ui, |ui, _| {
                                 let mut input = TextField::new(label.clone(), Bind::bound(&mut value)).automation_key(id.clone());
                                 if multiline {
-                                    // grows with its text, as production showed every line of a template's text
-                                    input = input.lines(2).max_lines(usize::MAX);
+                                    // spans the section under its label and grows with its text, as production showed
+                                    // every line of a template's text (as the Source Text area of a text layer)
+                                    input = input.lines(2).max_lines(usize::MAX).sizing(craft::ui::contract::Sizing::FillWidth);
                                 }
                                 input.show(ui)
                             });
@@ -456,10 +460,11 @@ pub(crate) fn responsive_time(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: C
                     }
                 }
                 if meta.roll.mode != RollMode::Off {
-                    // The checks stand in the value column, under the Roll choice, named by their own labels.
+                    // The checks stand in the value column, under the Roll choice, named by their own labels. A column too
+                    // narrow for both puts the second on its own line, its label whole.
                     let side = craft::ui::contract::SideLabel::new().kind(craft::ui::contract::LabelKind::Hidden);
                     Field::new(tl!("Off Screen").to_string()).side(side).show(ui, |ui, _| {
-                        Row::new().show(ui, |ui, _| {
+                        Row::new().wrap(true).show(ui, |ui, _| {
                             for (name, label, mut value) in [
                                 ("startOffScreen", tl!("Start Off Screen"), meta.roll.start_off_screen),
                                 ("endOffScreen", tl!("End Off Screen"), meta.roll.end_off_screen),

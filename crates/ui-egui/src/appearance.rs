@@ -122,6 +122,8 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(craft::imaging::ui::ScopeCells::Plot);
     // Production's monitor rulers wrote their left numbers upright, cut at the strip's edge.
     env.values.set(craft::ui::canvas::RulerNumbers::Upright);
+    // Production's canvases showed no values beside the pointer while a shape was drawn or moved.
+    env.values.set(craft::ui::canvas::ShowReadouts(false));
     // The timeline's and the monitors' zoom bars had a round grip at each end of the thumb.
     env.values.set(craft::ui::style::ZoomEnds::Grips);
     // Production's scroll areas showed a solid bar, its thumb the bar's whole thickness on a tinted track, at rest too.
