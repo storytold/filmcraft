@@ -5,6 +5,13 @@ use serde_json::{Value, json};
 
 use crate::Session;
 
+/// Samples fed to every decoder since the process started and the wall time spent inside them
+/// (ns): the pace playback plans on (`ui-egui` `frames.rs`). Both only grow.
+pub fn decoder_time() -> (u64, u64) {
+    let g = filmcraft_codecs::gop_stats();
+    (g.decoded, g.decode_ns)
+}
+
 /// Decoder / GOP-cache counters since the process started (they only grow: diff two readings to
 /// measure an interval).
 pub fn decode_json() -> Value {
@@ -36,6 +43,8 @@ pub fn decode_json() -> Value {
         "decodeMs": g.decode_ns as f64 / 1e6,
         "decodeMsPerSample": g.decode_ms_per_sample(),
         "framesDecoded": g.frames,
+        // pictures decoded but kept back by their decoder because playback does not show them
+        "hiddenFrames": g.hidden,
         // Settings ▸ Playback ▸ Hardware decoding: pictures from OS hardware decoders vs ours,
         // hardware decoders created, streams handed to software up front, mid-stream fallbacks.
         "hardware": {

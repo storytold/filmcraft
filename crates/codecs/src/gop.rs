@@ -39,6 +39,9 @@ pub struct GopStats {
     /// Pictures decoders output (hardware and software; [`crate::hw::hw_stats`] counts the
     /// hardware ones).
     pub frames: u64,
+    /// Pictures decoded but kept back by their decoder because playback does not show them
+    /// ([`VideoDecoder::set_hidden`]); not in `frames`.
+    pub hidden: u64,
 }
 
 impl GopStats {
@@ -63,6 +66,7 @@ static DECODE_NS: AtomicU64 = AtomicU64::new(0);
 static SKIPPED: AtomicU64 = AtomicU64::new(0);
 static DRAFT: AtomicU64 = AtomicU64::new(0);
 static FRAMES: AtomicU64 = AtomicU64::new(0);
+static HIDDEN: AtomicU64 = AtomicU64::new(0);
 
 /// Count pictures a decoder call output.
 fn count_frames<T>(out: &[T]) {
@@ -89,6 +93,7 @@ pub fn gop_stats() -> GopStats {
         skipped: SKIPPED.load(Ordering::Relaxed),
         draft: DRAFT.load(Ordering::Relaxed),
         frames: FRAMES.load(Ordering::Relaxed),
+        hidden: HIDDEN.load(Ordering::Relaxed),
     }
 }
 
@@ -105,6 +110,7 @@ impl std::ops::Sub for GopStats {
             skipped: self.skipped - o.skipped,
             draft: self.draft - o.draft,
             frames: self.frames - o.frames,
+            hidden: self.hidden - o.hidden,
         }
     }
 }
@@ -346,6 +352,31 @@ struct Pool {
 struct Shared {
     state: Mutex<State>,
     pool: Arc<Pool>,
+    /// What the requests of this cache are waiting for (one entry per request, registered before
+    /// the state's lock is taken): the wanted presentation time, never kept back by a decode run
+    /// for another request ([`crate::Hidden::keep`]), and for a playback request the presentation
+    /// time of the picture shown before it, the pictures between the two being ones playback
+    /// skips ([`crate::Hidden::between`]).
+    wanted: Mutex<Vec<(i64, Option<i64>)>>,
+}
+
+/// A request's entry in [`Shared::wanted`], removed when the request is done.
+struct Wanted<'a>(&'a Mutex<Vec<(i64, Option<i64>)>>, (i64, Option<i64>));
+
+impl<'a> Wanted<'a> {
+    fn enter(list: &'a Mutex<Vec<(i64, Option<i64>)>>, entry: (i64, Option<i64>)) -> Self {
+        list.lock().unwrap_or_else(PoisonError::into_inner).push(entry);
+        Self(list, entry)
+    }
+}
+
+impl Drop for Wanted<'_> {
+    fn drop(&mut self) {
+        let mut list = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(k) = list.iter().position(|&e| e == self.1) {
+            list.swap_remove(k);
+        }
+    }
 }
 
 impl Drop for Shared {
@@ -537,6 +568,14 @@ const FRAME_CACHE_CEILING: usize = 384 << 20;
 /// rather than restarting at the sync sample.
 const CONTINUE_THROUGH: usize = 48;
 
+/// Samples a forward playback request's decode run goes on decoding after its own picture, so the
+/// decoder does not sit idle until the next request arrives. Requests came about 500 times a
+/// second at 960 fps, each decoding about two samples, and the decoder idled 11 % of the time
+/// between them, enough for a stream of reference pictures to fall behind for good. The pictures
+/// decoded ahead are cached for the requests that follow (or kept back when playback does not
+/// show them).
+const RUN_AHEAD: usize = 8;
+
 /// Threads that run the caches' decoding (see [`isolated`]); `None` where none can be made.
 #[cfg(not(target_arch = "wasm32"))]
 fn decode_pool() -> Option<&'static rayon::ThreadPool> {
@@ -657,6 +696,7 @@ impl GopCache {
                 background: false,
             }),
             pool: pool.clone(),
+            wanted: Mutex::new(Vec::new()),
         });
         pool.register(&shared);
         Self { shared, explicit_color, rotation: 0, crop: None, budget: FRAME_CACHE_CEILING }
@@ -825,7 +865,7 @@ impl GopCache {
     /// cache's lock. Such a nested request must not lock again (deadlock): it decodes the frame
     /// with a private decoder instead ([`Self::private_frame`]).
     pub fn frame(&self, s: &dyn VideoSamples, target: i64) -> crate::Result<Arc<VideoFrame>> {
-        self.frame_late(s, target, None)
+        self.frame_late(s, target, None, None)
     }
 
     /// [`Self::frame`] while catching up: frames shown before `late_before` (track units) are
@@ -836,8 +876,14 @@ impl GopCache {
     /// Inside [`filmcraft_media::cancel::with_draft`]`(true, …)` the decoder runs in draft mode
     /// ([`VideoDecoder::set_draft`]); its draft frames are cached for draft requests only, and an
     /// exact request for one re-decodes it.
-    pub fn frame_late(&self, s: &dyn VideoSamples, target: i64, late_before: Option<i64>) -> crate::Result<Arc<VideoFrame>> {
-        let r = self.frame_late_locked(s, target, late_before).map(|t| self.finished(t));
+    ///
+    /// `previous` (track units) is the time of the frame playback shows right before this one
+    /// ([`filmcraft_media::cancel::previous_shown`]): the pictures presented strictly between its
+    /// picture and the wanted one are not shown, and a decoder that can save work on them keeps
+    /// them back ([`VideoDecoder::set_hidden`]). They are not cached; a later request for one
+    /// decodes again from its sync sample, as for an evicted frame.
+    pub fn frame_late(&self, s: &dyn VideoSamples, target: i64, late_before: Option<i64>, previous: Option<i64>) -> crate::Result<Arc<VideoFrame>> {
+        let r = self.frame_late_locked(s, target, late_before, previous).map(|t| self.finished(t));
         self.after_request();
         r
     }
@@ -855,8 +901,14 @@ impl GopCache {
     /// clockwise quarter turns still to apply (0 when it is already upright). The GPU compositor
     /// folds them into the layer's placement for free, where turning a 4K frame on the CPU at
     /// every frame of playback is too slow (#3467).
-    pub fn frame_late_unturned(&self, s: &dyn VideoSamples, target: i64, late_before: Option<i64>) -> crate::Result<(Arc<VideoFrame>, u8)> {
-        let r = self.frame_late_locked(s, target, late_before).map(|t| {
+    pub fn frame_late_unturned(
+        &self,
+        s: &dyn VideoSamples,
+        target: i64,
+        late_before: Option<i64>,
+        previous: Option<i64>,
+    ) -> crate::Result<(Arc<VideoFrame>, u8)> {
+        let r = self.frame_late_locked(s, target, late_before, previous).map(|t| {
             // shortcut: a clean aperture is still cut and turned on the CPU; rare outside camera files
             if !t.raw || self.crop.is_some() { (self.finished(t), 0) } else { (t.frame, self.rotation) }
         });
@@ -866,10 +918,14 @@ impl GopCache {
 
     /// The cached or decoded frame for [`Self::frame_late`] and [`Self::frame_late_unturned`], raw
     /// when it still waits for [`Self::finish`]. The cache's lock is released when this returns.
-    fn frame_late_locked(&self, s: &dyn VideoSamples, target: i64, late_before: Option<i64>) -> crate::Result<Taken> {
+    fn frame_late_locked(&self, s: &dyn VideoSamples, target: i64, late_before: Option<i64>, previous: Option<i64>) -> crate::Result<Taken> {
         let n = s.count();
         let i = s.sample_at(target.max(0)).or_else(|| (n > 0).then(|| n - 1)).ok_or_else(|| CodecError::Decode("empty track".into()))?;
         let want_pts = s.pts(i);
+        // the picture playback shows before this one: the ones in between are skipped
+        let shown_before = previous.and_then(|p| s.sample_at(p.max(0))).map(|k| s.pts(k)).filter(|&lo| lo < want_pts);
+        // registered before the state's lock: a run for another request keeps this picture
+        let _wanted = Wanted::enter(&self.shared.wanted, (want_pts, shown_before));
         let me = self as *const Self as usize;
         if DecodingGuard::active(me) {
             return Ok(Taken { pts: want_pts, frame: self.private_frame(s, i, want_pts, n)?, raw: false });
@@ -916,13 +972,68 @@ impl GopCache {
         if st.intra {
             return self.intra_frame(st, s, i, want_pts);
         }
+        let mut hidden = previous.is_some().then(|| self.hidden(want_pts, late_before));
+        // Forward playback (it says which pictures are late and which it showed before): run ahead.
+        // The pictures up to the next one playback shows (as far ahead as this one is from the one
+        // shown before) are not shown: they are kept back rather than read back.
+        let run_ahead = if late_before.is_some() && shown_before.is_some() { RUN_AHEAD } else { 0 };
+        if let (Some(h), Some(lo)) = (hidden.as_mut(), shown_before)
+            && run_ahead > 0
+        {
+            h.between.push((want_pts, want_pts.saturating_add(want_pts - lo)));
+        }
         // with the lock held: see `isolated`
         let st = &mut *st;
-        isolated(|| self.decode_until(st, s, i, want_pts, late_before, draft))
+        isolated(|| self.decode_until(st, s, i, want_pts, (late_before, hidden, run_ahead), draft))
+    }
+
+    /// What a playback request's decode run need not hand out: for every playback request of this
+    /// cache waiting now (this one included), the pictures strictly between the picture shown
+    /// before it and the one it wants, and the pictures playback has passed (`late_before`),
+    /// except the pictures any request is waiting for. Each request names its own gap, so a run
+    /// that gets the lock first does not hand out a gap of an earlier request. A request that comes
+    /// later for a kept-back picture decodes it again from its sync sample, as for an evicted frame.
+    fn hidden(&self, want_pts: i64, late_before: Option<i64>) -> crate::Hidden {
+        let wanted = self.shared.wanted.lock().unwrap_or_else(PoisonError::into_inner);
+        crate::Hidden {
+            before: late_before.map(|l| l.min(want_pts)),
+            between: wanted.iter().filter_map(|&(want, lo)| lo.map(|lo| (lo, want))).collect(),
+            keep: wanted.iter().map(|&(want, _)| want).collect(),
+        }
+    }
+
+    /// Whether a request of this cache is waiting for the picture presented at `pts`
+    /// ([`Shared::wanted`]). Read when it is asked: requests register before taking the state's
+    /// lock, so one that arrives during a decode run is seen too.
+    fn waited_for(&self, pts: i64) -> bool {
+        self.shared.wanted.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|&(want, _)| want == pts)
+    }
+
+    /// Advance `out_max` over the pictures the decoder kept back ([`VideoDecoder::take_hidden`]):
+    /// they were output as far as the decoder's position is concerned.
+    fn note_hidden(st: &mut State) {
+        let Some(d) = st.decoder.as_mut() else { return };
+        let hidden = d.take_hidden();
+        HIDDEN.fetch_add(hidden.len() as u64, Ordering::Relaxed);
+        if let Some(&max) = hidden.iter().max() {
+            st.out_max = st.out_max.max(max);
+        }
     }
 
     /// Decode (the lock held) until the frame with `want_pts` (sample `i`) is cached; return it.
-    fn decode_until(&self, st: &mut State, s: &dyn VideoSamples, i: usize, want_pts: i64, late_before: Option<i64>, draft: bool) -> crate::Result<Taken> {
+    /// `hints`: frames shown before the first are late; the second says which pictures are not
+    /// shown, which the decoder may keep back ([`Self::hidden`]); the third is how many samples to
+    /// decode on after the frame is cached ([`RUN_AHEAD`]).
+    fn decode_until(
+        &self,
+        st: &mut State,
+        s: &dyn VideoSamples,
+        i: usize,
+        want_pts: i64,
+        hints: (Option<i64>, Option<crate::Hidden>, usize),
+        draft: bool,
+    ) -> crate::Result<Taken> {
+        let (late_before, hidden, mut ahead) = hints;
         let n = s.count();
         let mut key = decode_start(s, i);
         // Continue the running decoder when it has passed the wanted sample's sync sample and
@@ -940,6 +1051,8 @@ impl GopCache {
             key = random_access_at_or_before(s, key, |data| st.decoder.as_ref().and_then(|d| d.is_random_access(data)))?;
             if let Some(d) = st.decoder.as_mut() {
                 d.reset();
+                // pictures kept back before the seek say nothing about the new run's position
+                drop(d.take_hidden());
             }
             st.next = key;
             st.start = key;
@@ -951,6 +1064,8 @@ impl GopCache {
             return Err(CodecError::Decode("no video decoder".into()));
         };
         decoder.set_draft(draft);
+        // set on every run, so a request without playback hints (a scrub, an export) gets every picture
+        decoder.set_hidden(hidden);
         // what this decode produced, kept apart from the cache: eviction may drop the only eligible fallback
         let mut mine: Option<Taken> = None;
         let keep = |mine: &mut Option<Taken>, t: Option<Taken>| {
@@ -960,14 +1075,25 @@ impl GopCache {
                 *mine = Some(t);
             }
         };
+        // set once the wanted frame is cached: what the run decodes after it is for later requests
+        let mut ready = false;
         while st.next < limit {
             if filmcraft_media::cancel::cancelled() {
                 // The decoder state stays consistent (`next`, `out_max`): a later request continues.
                 return Err(CodecError::Cancelled);
             }
             let k = st.next;
-            let data = s.read(k)?;
-            if k != i && s.pts(k) < late && st.decoder.as_ref().is_some_and(|d| d.is_disposable(&data)) {
+            let data = match s.read(k) {
+                Ok(data) => data,
+                // the run ahead stops there; a request for that sample reads it again and gets the error
+                Err(e) if ready => {
+                    log::debug!("decoding ahead stopped at sample {k}: {e}");
+                    break;
+                }
+                Err(e) => return Err(e),
+            };
+            // a late non-reference picture is skipped unread, unless a request of this cache waits for it
+            if k != i && s.pts(k) < late && st.decoder.as_ref().is_some_and(|d| d.is_disposable(&data)) && !self.waited_for(s.pts(k)) {
                 st.next += 1;
                 SKIPPED.fetch_add(1, Ordering::Relaxed);
                 continue;
@@ -975,16 +1101,34 @@ impl GopCache {
             let Some(decoder) = st.decoder.as_mut() else {
                 return Err(CodecError::Decode("no video decoder".into()));
             };
-            let out = timed(|| decoder.decode(&data, s.pts(k)))?;
+            let out = match timed(|| decoder.decode(&data, s.pts(k))) {
+                Ok(out) => out,
+                // The wanted frame is already cached: return it. The decoder may be left part-way
+                // through the sample, so the next request restarts it at a sync sample.
+                Err(e) if ready => {
+                    log::debug!("decoding ahead stopped at sample {k}: {e}");
+                    Self::note_hidden(st);
+                    st.next = usize::MAX;
+                    break;
+                }
+                Err(e) => return Err(e),
+            };
             st.next += 1;
             DECODED.fetch_add(1, Ordering::Relaxed);
+            Self::note_hidden(st);
             keep(&mut mine, self.store_output(st, out, want_pts));
             if st.cached(want_pts, draft).is_some() {
-                break;
+                ready = true;
+                // the frame is ready; a playback run keeps the decoder busy for the next requests
+                if ahead == 0 || st.next >= n {
+                    break;
+                }
+                ahead -= 1;
             }
         }
         if st.cached(want_pts, draft).is_none() {
             let out = st.decoder.as_mut().map(|d| timed(|| d.flush())).unwrap_or_default();
+            Self::note_hidden(st);
             keep(&mut mine, self.store_output(st, out, want_pts));
             st.next = usize::MAX;
         }

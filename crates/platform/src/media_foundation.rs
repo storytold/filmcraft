@@ -9,7 +9,8 @@
 //!
 //! ```text
 //! avcC / hvcC sample ──► Annex B ──► decoder MFT ──DXVA──► NV12 / P010 texture
-//!                                                              │ copy to a staging texture (GPU → CPU)
+//!                                                              │ copy to a ring of staging textures (GPU → CPU),
+//!                                                              │ mapped a few pictures later
 //!                                                              ▼
 //!                                          planar Yuv8 / Yuv16 VideoFrame ──► HybridDecoder
 //! ```
@@ -32,6 +33,7 @@ mod gpu;
 mod mft;
 mod stream;
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -139,6 +141,23 @@ pub struct MfDecoder {
     fed: u64,
     name: &'static str,
     timings: Timings,
+    /// Pictures presented strictly inside this interval are not read back ([`VideoDecoder::set_hidden`]):
+    /// at 960 fps on a 30 fps timeline the copy to system memory was most of the time per picture.
+    hide: Option<filmcraft_codecs::Hidden>,
+    /// Presentation times of the pictures kept back since [`VideoDecoder::take_hidden`].
+    hidden: Vec<i64>,
+    /// Pictures out of the decoder but not handed out yet, in presentation order: copied to a
+    /// readback slot ([`gpu::RING`]), or kept back (no slot), which waits its turn so the decoder
+    /// never reports a later picture before an earlier one.
+    pending: VecDeque<Pending>,
+}
+
+/// A picture in [`MfDecoder::pending`].
+struct Pending {
+    pts: i64,
+    /// The readback slot holding it; `None` for a picture kept back.
+    slot: Option<usize>,
+    geometry: Geometry,
 }
 
 impl MfDecoder {
@@ -173,6 +192,9 @@ impl MfDecoder {
             fail_after: None,
             fed: 0,
             timings: Timings::default(),
+            hide: None,
+            hidden: Vec::new(),
+            pending: VecDeque::new(),
         })
     }
 
@@ -191,16 +213,24 @@ impl MfDecoder {
         self.mft.as_ref().map_or("", Mft::name)
     }
 
+    /// Where in `in_flight` the submitted presentation time of an output stamped `t` is.
+    fn pts_index(&self, t: i64) -> Option<usize> {
+        // the MFT restamped it: pictures come out in presentation order, so the earliest
+        self.in_flight.iter().position(|&p| p == t).or_else(|| self.in_flight.iter().enumerate().min_by_key(|(_, p)| **p).map(|(i, _)| i))
+    }
+
     /// The submitted presentation time an output stamped `t` belongs to.
     fn take_pts(&mut self, t: i64) -> i64 {
-        if let Some(i) = self.in_flight.iter().position(|&p| p == t) {
-            return self.in_flight.swap_remove(i);
-        }
-        // the MFT restamped it: pictures come out in presentation order, so the earliest
-        match self.in_flight.iter().enumerate().min_by_key(|(_, p)| **p).map(|(i, _)| i) {
+        match self.pts_index(t) {
             Some(i) => self.in_flight.swap_remove(i),
             None => t,
         }
+    }
+
+    /// Whether the output stamped `t` is a picture nobody shows ([`VideoDecoder::set_hidden`]).
+    fn hides(&self, t: i64) -> bool {
+        let pts = self.pts_index(t).and_then(|i| self.in_flight.get(i).copied()).unwrap_or(t);
+        self.hide.as_ref().is_some_and(|h| h.hides(pts))
     }
 
     /// A VP9 / AV1 decoder must output the picture size the bitstream declares (H.264 / HEVC
@@ -219,29 +249,65 @@ impl MfDecoder {
         for _ in 0..MAX_OUTPUTS_PER_CALL {
             let Some(mft) = self.mft.as_ref() else { return Ok(()) };
             match mft.poll()? {
-                Poll::NeedInput => return Ok(()),
                 Poll::FormatChanged => self.size_checked = false,
                 Poll::Frame(sample, t) => {
                     if !self.size_checked {
                         self.check_size()?;
                     }
                     let geometry = self.geometry;
-                    let (t0, mut convert) = (Instant::now(), Duration::ZERO);
-                    let frame = self.readback.read(&self.gpu, &sample, self.format, |b| {
-                        let c0 = Instant::now();
-                        let f = biplanar::to_frame(b, &geometry);
-                        convert = c0.elapsed();
-                        f
-                    })?;
-                    self.timings.frames += 1;
-                    self.timings.convert += convert;
-                    self.timings.readback += t0.elapsed().saturating_sub(convert);
+                    if self.hides(t) {
+                        // decoded on the GPU (it stays a reference there), but nobody shows it
+                        let pts = self.take_pts(t);
+                        self.pending.push_back(Pending { pts, slot: None, geometry });
+                        self.release(out, gpu::RING)?;
+                        continue;
+                    }
+                    // free a slot: at most `RING - 1` copies wait while this one is queued
+                    self.release(out, gpu::RING - 1)?;
+                    let t0 = Instant::now();
+                    let slot = self.readback.copy(&self.gpu, &sample, self.format)?;
+                    self.timings.readback += t0.elapsed();
                     let pts = self.take_pts(t);
-                    out.push(DecodedFrame { pts, frame, draft: false });
+                    self.pending.push_back(Pending { pts, slot: Some(slot), geometry });
+                }
+                Poll::NeedInput => {
+                    // hand out what the GPU has finished copying, without waiting for the rest
+                    return self.release(out, usize::MAX);
                 }
             }
         }
         Err("the decoder keeps producing output".into())
+    }
+
+    /// Hand out the pending pictures from the oldest on: kept-back ones at once, copied ones once
+    /// mapped. While more than `keep` copies are pending, mapping waits for the GPU; otherwise it
+    /// stops at the first copy the GPU has not finished.
+    fn release(&mut self, out: &mut Vec<DecodedFrame>, keep: usize) -> std::result::Result<(), String> {
+        while let Some(front) = self.pending.front() {
+            let Some(slot) = front.slot else {
+                let pts = front.pts;
+                self.pending.pop_front();
+                self.hidden.push(pts);
+                continue;
+            };
+            let wait = self.pending.iter().filter(|p| p.slot.is_some()).count() > keep;
+            let geometry = front.geometry;
+            let (t0, mut convert) = (Instant::now(), Duration::ZERO);
+            let frame = self.readback.map(&self.gpu, slot, wait, |b| {
+                let c0 = Instant::now();
+                let f = biplanar::to_frame(b, &geometry);
+                convert = c0.elapsed();
+                f
+            })?;
+            let Some(frame) = frame else { return Ok(()) };
+            self.timings.frames += 1;
+            self.timings.convert += convert;
+            self.timings.readback += t0.elapsed().saturating_sub(convert);
+            if let Some(p) = self.pending.pop_front() {
+                out.push(DecodedFrame { pts: p.pts, frame, draft: false });
+            }
+        }
+        Ok(())
     }
 
     fn feed(&mut self, annex_b: &[u8], pts: i64) -> std::result::Result<Vec<DecodedFrame>, String> {
@@ -325,6 +391,10 @@ impl VideoDecoder for MfDecoder {
             return out;
         }
         let drained = self.mft.as_ref().map(Mft::drain).transpose().and_then(|_| self.collect(&mut out));
+        // every picture still in the readback ring is handed out too, also when draining failed:
+        // `decode` accepted those, and the queue is cleared next
+        let drained = release_after(drained.map(drop), || self.release(&mut out, 0));
+        self.pending.clear();
         if let Err(e) = drained {
             log::warn!("{}: {e} while flushing", self.name);
         }
@@ -346,10 +416,21 @@ impl VideoDecoder for MfDecoder {
         self.first = true;
         self.size_checked = false;
         self.drained = false;
+        self.hidden.clear();
+        // pictures of the run before the seek are not wanted
+        self.pending.clear();
     }
 
     fn name(&self) -> &str {
         self.name
+    }
+
+    fn set_hidden(&mut self, hidden: Option<filmcraft_codecs::Hidden>) {
+        self.hide = hidden;
+    }
+
+    fn take_hidden(&mut self) -> Vec<i64> {
+        std::mem::take(&mut self.hidden)
     }
 
     fn is_random_access(&self, sample: &[u8]) -> Option<bool> {
@@ -365,5 +446,32 @@ impl Drop for MfDecoder {
     fn drop(&mut self) {
         // the decoder MFT is released on whichever thread drops the decoder: it needs COM
         let _ = gpu::ensure_com();
+    }
+}
+
+/// Run `release` whether or not `drained` succeeded, so a failed drain never drops the pictures
+/// already copied for readback; the first error is the one reported.
+fn release_after(drained: std::result::Result<(), String>, release: impl FnOnce() -> std::result::Result<(), String>) -> std::result::Result<(), String> {
+    let released = release();
+    drained.and(released)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::release_after;
+
+    #[test]
+    fn a_failed_drain_still_releases_the_queued_pictures() {
+        for drained in [Ok(()), Err("drain failed".to_string())] {
+            let mut released = false;
+            let r = release_after(drained.clone(), || {
+                released = true;
+                Err("map failed".into())
+            });
+            assert!(released, "{drained:?}");
+            // the drain's error comes first; without one the release's is reported
+            assert_eq!(r, Err(drained.err().unwrap_or_else(|| "map failed".into())));
+        }
+        assert_eq!(release_after(Ok(()), || Ok(())), Ok(()));
     }
 }

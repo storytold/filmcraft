@@ -23,7 +23,13 @@ struct Samples {
     intra: bool,
     resets: Arc<AtomicUsize>,
     decodes: Arc<AtomicUsize>,
+    /// The first read of this sample pauses: it says so on the first channel, then waits for the second.
+    pause: std::sync::Mutex<Option<Pause>>,
+    /// This sample is corrupt: `true` makes reading it fail, `false` makes the decoder reject it.
+    broken: Option<(usize, bool)>,
 }
+
+type Pause = (usize, std::sync::mpsc::SyncSender<()>, std::sync::mpsc::Receiver<()>);
 
 /// Outputs each picture `delay` samples late, like a frame-threaded decoder.
 struct Dec {
@@ -36,6 +42,9 @@ struct Dec {
     limited: bool,
     resets: Arc<AtomicUsize>,
     decodes: Arc<AtomicUsize>,
+    /// pictures presented strictly inside are kept back (like the hardware decoders' readback)
+    hide: Option<crate::Hidden>,
+    hidden: Vec<i64>,
 }
 
 /// A picture whose pixel encodes its index (and, in blue, whether it is a draft picture).
@@ -47,16 +56,30 @@ fn picture((pts, draft): (i64, bool)) -> DecodedFrame {
 impl VideoDecoder for Dec {
     fn decode(&mut self, sample: &[u8], pts: i64) -> crate::Result<Vec<DecodedFrame>> {
         self.decodes.fetch_add(1, Ordering::Relaxed);
+        if sample.len() > 1 {
+            return Err(CodecError::Decode("corrupt sample".into()));
+        }
         // like H.264 draft mode: only non-reference (odd) pictures are approximate
         self.held.push_back((pts, self.draft && sample[0] % 2 == 1));
         let mut out = Vec::new();
         while self.held.len() > self.delay {
-            out.push(picture(self.held.pop_front().expect("held")));
+            let p = self.held.pop_front().expect("held");
+            self.hand_out(p, &mut out);
         }
         Ok(out)
     }
     fn flush(&mut self) -> Vec<DecodedFrame> {
-        self.held.drain(..).map(picture).collect()
+        let mut out = Vec::new();
+        while let Some(p) = self.held.pop_front() {
+            self.hand_out(p, &mut out);
+        }
+        out
+    }
+    fn set_hidden(&mut self, hidden: Option<crate::Hidden>) {
+        self.hide = hidden;
+    }
+    fn take_hidden(&mut self) -> Vec<i64> {
+        std::mem::take(&mut self.hidden)
     }
     fn reset(&mut self) {
         self.resets.fetch_add(1, Ordering::Relaxed);
@@ -80,6 +103,15 @@ impl VideoDecoder for Dec {
     }
 }
 
+impl Dec {
+    fn hand_out(&mut self, p: (i64, bool), out: &mut Vec<DecodedFrame>) {
+        match &self.hide {
+            Some(h) if h.hides(p.0) => self.hidden.push(p.0),
+            _ => out.push(picture(p)),
+        }
+    }
+}
+
 impl VideoSamples for Samples {
     fn count(&self) -> usize {
         self.n
@@ -95,7 +127,20 @@ impl VideoSamples for Samples {
         (i < self.n).then_some(i)
     }
     fn read(&self, i: usize) -> crate::Result<Vec<u8>> {
-        Ok(vec![i as u8])
+        let pause = {
+            let mut p = self.pause.lock().unwrap();
+            if p.as_ref().is_some_and(|(at, _, _)| *at == i) { p.take() } else { None }
+        };
+        if let Some((_, reached, resume)) = pause {
+            reached.send(()).expect("test waits");
+            resume.recv_timeout(Duration::from_secs(10)).expect("resumed");
+        }
+        match self.broken {
+            Some((at, true)) if at == i => Err(CodecError::Decode("unreadable sample".into())),
+            // a second byte marks the sample the decoder rejects
+            Some((at, false)) if at == i => Ok(vec![i as u8, 0]),
+            _ => Ok(vec![i as u8]),
+        }
     }
     fn make_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>> {
         Ok(Box::new(Dec {
@@ -106,12 +151,14 @@ impl VideoSamples for Samples {
             limited: filmcraft_media::cancel::background(),
             resets: self.resets.clone(),
             decodes: self.decodes.clone(),
+            hide: None,
+            hidden: Vec::new(),
         }))
     }
 }
 
 fn samples(n: usize, gop: usize, delay: usize, intra: bool) -> Samples {
-    Samples { n, gop, delay, intra, resets: Default::default(), decodes: Default::default() }
+    Samples { n, gop, delay, intra, resets: Default::default(), decodes: Default::default(), pause: Default::default(), broken: None }
 }
 
 fn index_of(f: &VideoFrame) -> usize {
@@ -133,6 +180,103 @@ fn frames_held_by_a_threaded_decoder_do_not_restart_it() {
     }
     assert_eq!(s.resets.load(Ordering::Relaxed), 1, "only the first request seeks");
     assert!(s.decodes.load(Ordering::Relaxed) <= 60 + 24 + 1);
+}
+
+#[test]
+fn pictures_playback_skips_are_kept_back_without_restarting_the_decoder() {
+    // a source 32 times the timeline's rate (960 fps on 30 fps): playback shows every 32nd picture
+    let s = samples(300, 250, 2, false);
+    let c = GopCache::new(None);
+    for k in 1..=4usize {
+        let i = k * 32;
+        let previous = ((i - 32) * 1000) as i64;
+        assert_eq!(index_of(&c.frame_late(&s, i as i64 * 1000, Some(i as i64 * 1000), Some(previous)).expect("frame")), i);
+    }
+    assert_eq!(s.resets.load(Ordering::Relaxed), 1, "only the first request seeks");
+    {
+        let st = c.shared.state.lock().unwrap();
+        let between: Vec<i64> = st.frames.keys().copied().filter(|p| (33_000..64_000).contains(p) || (97_000..128_000).contains(p)).collect();
+        assert!(between.is_empty(), "pictures playback skips are not handed out: {between:?}");
+    }
+    // a request without playback hints for a skipped picture (a scrub) gets that exact picture
+    assert_eq!(index_of(&c.frame(&s, 100_000).expect("frame")), 100);
+    assert_eq!(index_of(&c.frame(&s, 101_000).expect("frame")), 101, "and its decoder hands every picture out again");
+}
+
+#[test]
+fn catching_up_keeps_back_late_pictures_but_not_one_another_request_waits_for() {
+    let s = samples(300, 250, 2, false);
+    let c = GopCache::new(None);
+    // playback far ahead of the decoder (it starts at sample 0): the frame due now is 160, the one
+    // shown before it 128; another request still waits for 40
+    c.shared.wanted.lock().unwrap().push((40_000, None));
+    assert_eq!(index_of(&c.frame_late(&s, 160_000, Some(160_000), Some(128_000)).expect("frame")), 160);
+    {
+        let st = c.shared.state.lock().unwrap();
+        let below: Vec<i64> = st.frames.keys().copied().filter(|&p| p < 160_000).collect();
+        assert_eq!(below, vec![40_000], "late pictures are kept back, the one another request waits for is not");
+    }
+    c.shared.wanted.lock().unwrap().clear();
+    assert_eq!(index_of(&c.frame(&s, 41_000).expect("frame")), 41, "a later request for a kept-back picture still gets it");
+}
+
+#[test]
+fn catching_up_decodes_a_late_non_reference_picture_another_request_waits_for() {
+    let s = samples(300, 250, 2, false);
+    let c = GopCache::new(None);
+    // as above, but the waiting request wants 41, a non-reference picture catching up skips unread
+    c.shared.wanted.lock().unwrap().push((41_000, None));
+    assert_eq!(index_of(&c.frame_late(&s, 160_000, Some(160_000), Some(128_000)).expect("frame")), 160);
+    {
+        let st = c.shared.state.lock().unwrap();
+        let below: Vec<i64> = st.frames.keys().copied().filter(|&p| p < 160_000).collect();
+        assert_eq!(below, vec![41_000], "the waited-for picture is decoded and cached; the other late ones are not");
+    }
+    c.shared.wanted.lock().unwrap().clear();
+    let resets = s.resets.load(Ordering::Relaxed);
+    assert_eq!(index_of(&c.frame(&s, 41_000).expect("frame")), 41);
+    assert_eq!(s.resets.load(Ordering::Relaxed), resets, "served from the cache, without restarting the decoder");
+}
+
+#[test]
+fn catching_up_sees_a_request_for_a_late_non_reference_picture_made_during_the_run() {
+    let s = samples(300, 250, 2, false);
+    let (reached_tx, reached) = std::sync::mpsc::sync_channel(1);
+    let (resume, resume_rx) = std::sync::mpsc::sync_channel(1);
+    *s.pause.lock().unwrap() = Some((41, reached_tx, resume_rx));
+    let c = GopCache::new(None);
+    // catching up to 160 (no playback picture hints, so only the skip decides); the run pauses
+    // at sample 41, before deciding whether to skip it, while a request for 41 registers
+    std::thread::scope(|scope| {
+        let run = scope.spawn(|| c.frame_late(&s, 160_000, Some(160_000), None).map(|f| index_of(&f)));
+        reached.recv_timeout(Duration::from_secs(10)).expect("the run reaches sample 41");
+        c.shared.wanted.lock().unwrap().push((41_000, None));
+        resume.send(()).expect("run waits");
+        assert_eq!(run.join().expect("run").expect("frame"), 160);
+    });
+    {
+        let st = c.shared.state.lock().unwrap();
+        let below: Vec<i64> = st.frames.keys().copied().filter(|&p| p < 160_000).collect();
+        assert!(below.contains(&41_000), "the picture requested during the run is decoded and cached: {below:?}");
+        assert!(!below.contains(&43_000), "an unrequested late non-reference picture is still skipped: {below:?}");
+    }
+    c.shared.wanted.lock().unwrap().clear();
+    let resets = s.resets.load(Ordering::Relaxed);
+    assert_eq!(index_of(&c.frame(&s, 41_000).expect("frame")), 41);
+    assert_eq!(s.resets.load(Ordering::Relaxed), resets, "served from the cache, without restarting the decoder");
+}
+
+#[test]
+fn a_run_keeps_back_the_gap_of_another_playback_request_waiting() {
+    let s = samples(300, 250, 2, false);
+    let c = GopCache::new(None);
+    // the request for 64 (shown after 32) waits while the one for 96 (shown after 64) decodes
+    c.shared.wanted.lock().unwrap().push((64_000, Some(32_000)));
+    assert_eq!(index_of(&c.frame_late(&s, 96_000, None, Some(64_000)).expect("frame")), 96);
+    let st = c.shared.state.lock().unwrap();
+    let cached: Vec<i64> = st.frames.keys().copied().filter(|&p| p <= 96_000).collect();
+    assert!(cached.iter().all(|p| !(33_000..64_000).contains(p) && !(65_000..96_000).contains(p)), "both gaps are kept back: {cached:?}");
+    assert!(cached.contains(&64_000) && cached.contains(&32_000), "the waiting request's picture and the one before its gap are handed out: {cached:?}");
 }
 
 /// A decoder that, like a slice-threaded one, splits each picture's work over rayon.
@@ -297,13 +441,63 @@ fn intra_frames_decode_in_parallel_once_each() {
 }
 
 #[test]
+fn forward_playback_runs_ahead_so_the_next_frames_are_ready() {
+    let s = samples(300, 250, 2, false);
+    let c = GopCache::new(None);
+    // playback at the stream's own rate: 100 is due, 99 was shown before it
+    assert_eq!(index_of(&c.frame_late(&s, 100_000, Some(100_000), Some(99_000)).expect("frame")), 100);
+    let ahead = c.shared.state.lock().unwrap().frames.keys().filter(|&&p| p > 100_000).count();
+    assert!(ahead > 0, "the run decoded on past its own picture");
+    // the next frames are answered from the cache, without feeding the decoder again
+    let fed = s.decodes.load(Ordering::Relaxed);
+    assert_eq!(index_of(&c.frame_late(&s, 101_000, Some(101_000), Some(100_000)).expect("frame")), 101);
+    assert_eq!(s.decodes.load(Ordering::Relaxed), fed, "frame 101 came from the run ahead");
+}
+
+#[test]
+fn a_failure_while_running_ahead_still_returns_the_requested_frame() {
+    for unreadable in [true, false] {
+        let mut s = samples(300, 250, 2, false);
+        // a sample the run ahead reaches after frame 100 is ready, but before it ends
+        s.broken = Some((102 + 2, unreadable));
+        let c = GopCache::new(None);
+        let f = c.frame_late(&s, 100_000, Some(100_000), Some(99_000));
+        assert_eq!(index_of(&f.expect("the requested frame, not the run ahead's error")), 100, "unreadable {unreadable}");
+        // the broken sample is still an error for a request that needs it
+        assert!(c.frame(&s, 104_000).is_err(), "unreadable {unreadable}");
+        // and what the run ahead decoded before it stays usable
+        assert_eq!(index_of(&c.frame(&s, 101_000).expect("frame")), 101, "unreadable {unreadable}");
+    }
+}
+
+#[test]
+fn a_scrub_does_not_run_ahead() {
+    let s = samples(300, 250, 0, false);
+    let c = GopCache::new(None);
+    assert_eq!(index_of(&c.frame(&s, 100_000).expect("frame")), 100);
+    let st = c.shared.state.lock().unwrap();
+    assert!(st.frames.keys().all(|&p| p <= 100_000), "nothing past the scrubbed-to frame");
+}
+
+#[test]
+fn running_ahead_keeps_back_the_pictures_playback_skips() {
+    let s = samples(300, 250, 0, false);
+    let c = GopCache::new(None);
+    // a 32 times faster source than the timeline: 128 due, 96 shown before, 160 is next
+    assert_eq!(index_of(&c.frame_late(&s, 128_000, Some(128_000), Some(96_000)).expect("frame")), 128);
+    let st = c.shared.state.lock().unwrap();
+    assert!(st.next > 129, "the decoder went on past the frame");
+    assert!(st.frames.keys().all(|&p| p <= 128_000), "the pictures it decoded ahead are not shown: none is read back");
+}
+
+#[test]
 fn catching_up_skips_late_non_reference_samples_only() {
     let s = samples(300, 250, 4, false);
     let c = GopCache::new(None);
     assert_eq!(index_of(&c.frame(&s, 2_000).expect("frame")), 2);
     let before = s.decodes.load(Ordering::Relaxed);
     // playback is behind: frame 41 is due, 7..=40 are late
-    let f = c.frame_late(&s, 41_000, Some(41_000)).expect("frame");
+    let f = c.frame_late(&s, 41_000, Some(41_000), None).expect("frame");
     assert_eq!(index_of(&f), 41, "the wanted (odd, disposable) frame itself is decoded");
     let fed = s.decodes.load(Ordering::Relaxed) - before;
     // samples 7..41 minus the odd ones before 41, plus the decoder's output delay
@@ -321,7 +515,7 @@ fn catching_up_skips_late_non_reference_samples_only() {
     // a prefetch job for frame 41 while frame 30 is due: only frames before 30 are late
     let s3 = samples(300, 250, 0, false);
     let c3 = GopCache::new(None);
-    assert_eq!(index_of(&c3.frame_late(&s3, 41_000, Some(30_000)).expect("frame")), 41);
+    assert_eq!(index_of(&c3.frame_late(&s3, 41_000, Some(30_000), None).expect("frame")), 41);
     assert_eq!(s3.decodes.load(Ordering::Relaxed), 42 - 15, "odd samples 1..=29 skipped");
     for i in 30..41usize {
         assert_eq!(index_of(&c3.frame(&s3, i as i64 * 1000).expect("cached")), i);
@@ -908,7 +1102,7 @@ fn raw_frames_taken_from_the_cache_come_out_rotated() {
             assert_eq!(f.to_rgba8()[..4], [i as u8, 0, 0, 255], "intra {intra} frame {i}");
         }
         // left to the caller, the turn is not done: frame 3 comes as decoded, then turned on request
-        let (f, turns) = c.frame_late_unturned(&s, 3000, None).expect("frame");
+        let (f, turns) = c.frame_late_unturned(&s, 3000, None, None).expect("frame");
         assert_eq!((f.width, f.height, turns), (2, 1, 1), "intra {intra}");
         assert_eq!((c.frame(&s, 3000).expect("frame").width, turns), (1, 1), "intra {intra}");
     }

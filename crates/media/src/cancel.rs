@@ -17,6 +17,15 @@
 //! [`with_background`] marks work nobody waits on interactively (thumbnails of the Project panel,
 //! the Media Browser and the timeline): sources should not keep expensive state, such as a
 //! frame-threaded 4K decoder, for it once it is done.
+//!
+//! [`with_playback_previous`] tells the renderer which frame playback shows right before the
+//! requested one (in the time of what is being rendered, paired with the requested time so that a
+//! nested level the renderer did not map ignores it), and the renderer passes it on to each source
+//! in that source's media time with [`with_previous_shown`]: pictures presented strictly
+//! between the two are never shown, so a decoder may skip the work of handing them out (a
+//! hardware decoder's copy to system memory) while it still decodes them as references. A 960 fps
+//! recording played on a 30 fps timeline shows one picture in 32. The two hints are separate so
+//! that a source reached by a path that does not map the time sees no hint at all.
 
 use std::cell::Cell;
 
@@ -29,6 +38,47 @@ thread_local! {
     static CATCH_UP: Cell<Option<Tick>> = const { Cell::new(None) };
     static DRAFT: Cell<bool> = const { Cell::new(false) };
     static BACKGROUND: Cell<bool> = const { Cell::new(false) };
+    static PLAYBACK_PREVIOUS: Cell<Option<(Tick, Tick)>> = const { Cell::new(None) };
+    static PREVIOUS_SHOWN: Cell<Option<Tick>> = const { Cell::new(None) };
+}
+
+/// Restores a thread-local hint however the closure ends.
+struct Restore<T: Copy + 'static>(&'static std::thread::LocalKey<Cell<T>>, T);
+
+impl<T: Copy + 'static> Drop for Restore<T> {
+    fn drop(&mut self) {
+        self.0.with(|c| c.set(self.1));
+    }
+}
+
+/// Run `f` as the playback request for the frame at `now` whose previous shown frame is at `prev`:
+/// `Some((now, prev))`, both in the time of what is being rendered (sequence time for a sequence,
+/// media time for a single item); `None`: not playback, or nothing shown before. Read by the
+/// renderer only, which maps it into each source's media time ([`with_previous_shown`]) where it
+/// renders the frame at `now`.
+pub fn with_playback_previous<R>(hint: Option<(Tick, Tick)>, f: impl FnOnce() -> R) -> R {
+    let _restore = Restore(&PLAYBACK_PREVIOUS, PLAYBACK_PREVIOUS.with(|c| c.replace(hint)));
+    f()
+}
+
+/// The playback request running on this thread: `(now, previous shown frame)`
+/// ([`with_playback_previous`]).
+pub fn playback_previous() -> Option<(Tick, Tick)> {
+    PLAYBACK_PREVIOUS.with(Cell::get)
+}
+
+/// Run `f` (one source's frame request) knowing that playback shows this source's picture at media
+/// time `prev` right before the requested one: the pictures presented strictly between the two are
+/// not shown. Only a hint: a source may still return them, and one that does not must never let it
+/// change the picture it returns for any time.
+pub fn with_previous_shown<R>(prev: Option<Tick>, f: impl FnOnce() -> R) -> R {
+    let _restore = Restore(&PREVIOUS_SHOWN, PREVIOUS_SHOWN.with(|c| c.replace(prev)));
+    f()
+}
+
+/// The media time of the picture playback shows before the requested one ([`with_previous_shown`]).
+pub fn previous_shown() -> Option<Tick> {
+    PREVIOUS_SHOWN.with(Cell::get)
 }
 
 /// Run `f` as background work when `on` (restoring the previous hint after): a thumbnail, not a
@@ -91,12 +141,21 @@ pub struct Context {
     catch_up: Option<Tick>,
     draft: bool,
     background: bool,
+    playback_previous: Option<(Tick, Tick)>,
+    previous_shown: Option<Tick>,
 }
 
 impl Context {
     /// This thread's hints.
     pub fn current() -> Self {
-        Context { cancel: shared::Context::current(), catch_up: catch_up(), draft: draft(), background: background() }
+        Context {
+            cancel: shared::Context::current(),
+            catch_up: catch_up(),
+            draft: draft(),
+            background: background(),
+            playback_previous: playback_previous(),
+            previous_shown: previous_shown(),
+        }
     }
 
     /// Run `f` with these hints, restoring this thread's however `f` ends (a pool thread must
@@ -119,6 +178,8 @@ impl Context {
             draft: DRAFT.with(|c| c.replace(self.draft)),
             background: BACKGROUND.with(|c| c.replace(self.background)),
         };
+        let _previous = Restore(&PLAYBACK_PREVIOUS, PLAYBACK_PREVIOUS.with(|c| c.replace(self.playback_previous)));
+        let _shown = Restore(&PREVIOUS_SHOWN, PREVIOUS_SHOWN.with(|c| c.replace(self.previous_shown)));
         self.cancel.run(f)
     }
 }
@@ -132,15 +193,21 @@ mod tests {
     #[test]
     fn context_carries_the_hints_to_another_thread_and_restores_its_own() {
         let flag = Arc::new(AtomicBool::new(true));
-        let ctx = with_cancel(&flag, || with_draft(true, || with_background(true, || with_catch_up(Some(Tick(5)), Context::current))));
+        let ctx = with_cancel(&flag, || {
+            with_draft(true, || {
+                with_background(true, || {
+                    with_catch_up(Some(Tick(5)), || with_playback_previous(Some((Tick(8), Tick(7))), || with_previous_shown(Some(Tick(9)), Context::current)))
+                })
+            })
+        });
         std::thread::scope(|s| {
             s.spawn(|| {
-                let seen = with_draft(false, || ctx.clone().run(|| (cancelled(), draft(), background(), catch_up())));
-                assert_eq!(seen, (true, true, true, Some(Tick(5))));
+                let seen = with_draft(false, || ctx.clone().run(|| (cancelled(), draft(), background(), catch_up(), playback_previous(), previous_shown())));
+                assert_eq!(seen, (true, true, true, Some(Tick(5)), Some((Tick(8), Tick(7))), Some(Tick(9))));
                 // a panic inside leaves this thread's own hints in place
                 let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ctx.clone().run(|| panic!("job"))));
                 assert!(r.is_err());
-                assert_eq!((cancelled(), draft(), background(), catch_up()), (false, false, false, None));
+                assert_eq!((cancelled(), draft(), background(), catch_up(), playback_previous(), previous_shown()), (false, false, false, None, None, None));
             });
         });
     }
