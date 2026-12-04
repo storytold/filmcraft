@@ -83,7 +83,8 @@ pub fn name_from(words: &[SeqWord]) -> String {
             // one long word: as much of it as fits
             return format!("{}…", text.chars().take(NAME_CHARS - 1).collect::<String>());
         }
-        if k == NAME_WORDS || name.chars().count() + 1 + text.chars().count() > NAME_CHARS {
+        let space = usize::from(!name.is_empty());
+        if k == NAME_WORDS || name.chars().count() + space + text.chars().count() > NAME_CHARS {
             return format!("{}…", trim(&name));
         }
         if !name.is_empty() {

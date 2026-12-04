@@ -969,3 +969,24 @@ fn a_clips_sections_are_stepped_through_from_its_start_when_another_clip_is_open
     assert_eq!(r["section"]["marker"], mark["marker"], "{r}");
     assert_eq!(s.state.source_item, Some(b));
 }
+
+/// A first word exactly as long as a section name can be is the name whole: no space is counted
+/// before the first word.
+#[test]
+fn a_first_word_that_just_fits_is_the_whole_section_name() {
+    let w = |t: &str| filmcraft_edit::transcript::SeqWord {
+        text: t.into(),
+        start: Tick::ZERO,
+        end: Tick::ZERO,
+        clip: filmcraft_project::ClipId(0),
+        item: ItemId(0),
+        index: 0,
+        track: 0,
+        speaker: None,
+        confidence: 1.0,
+        para: None,
+    };
+    let word = "a".repeat(48);
+    assert_eq!(super::sections::name_from(&[w(&word)]), word);
+    assert_eq!(super::sections::name_from(&[w(&word), w("more")]), format!("{word}…"));
+}
