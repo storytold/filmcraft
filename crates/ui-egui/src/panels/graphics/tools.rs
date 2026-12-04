@@ -375,7 +375,7 @@ impl CanvasTool for SelectionTool {
         let (Some(space), Some(style)) = (cx.space(), cx.style()) else { return };
         let Some(press) = self.press.as_ref().filter(|press| press.dragged) else { return };
         let Some(layer) = &press.layer else { return };
-        let line = style.color(style.tokens.color.overlay.line);
+        let line = style.color(style.tokens.color.overlay.ghost);
         for quad in &layer.quads {
             let points = quad.iter().map(|p| space.view.to_screen(*p + press.by)).collect();
             draw.stroke(&PaintShape::Polygon(points), StrokeWidth::Thin, line);
