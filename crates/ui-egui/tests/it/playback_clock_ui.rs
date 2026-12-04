@@ -130,6 +130,7 @@ fn long_gop_clip() -> Option<std::path::PathBuf> {
 fn play_start(idle_frames: usize, pause: std::time::Duration) -> Option<(usize, f64, bool)> {
     let clip = long_gop_clip()?;
     let mut s = Session::default();
+    s.execute("prefs.set", json!({"key": "playback.startWaitSeconds", "value": 0.1})).unwrap();
     let r = s.execute("file.import", json!({"paths": [clip.to_string_lossy()]})).unwrap();
     let item = r["items"][0].as_u64().unwrap();
     s.execute("file.newSequenceFromClip", json!({"items": [item]})).unwrap();

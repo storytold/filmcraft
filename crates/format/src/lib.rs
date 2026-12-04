@@ -42,7 +42,7 @@
 //! - **v16**: marker authors, named project swatches, and exact marker/clip hex colors.
 //! - **v17**: optional marker URLs, independent of notes and retained across marker-type changes.
 //! - **v18**: camera raw Source Settings on media items (`Interpretation::raw`, #1078), defined in
-//!   storytold/craft-libs. This build does not have the settings yet. Builds from before the
+//!   storytold/craft-libs. Absent settings use the values from the footage. Builds from before the
 //!   craft-libs pin move also wrote Script items as v18; those files read as v18 here and upgrade.
 //! - **v19**: Script Project items with linked takes, marks, and independently positioned thumbnails
 //!   (#2726), defined in storytold/craft-libs.
@@ -330,6 +330,7 @@ mod tests {
         let doc = p.item_mut(script).unwrap().as_script_mut().unwrap();
         doc.next_id = 5;
         doc.slates.push(ScriptSlate {
+            outline_color: ScriptColor::Rose,
             id: ScriptSlateId(3),
             name: "setup".into(),
             thumbnail_line: None,
@@ -352,6 +353,7 @@ mod tests {
         p.next_id = script.0;
         let repaired = decode(&encode(&p, false)).unwrap();
         assert!(repaired.project.next_id > script.0);
+        assert_eq!(repaired.project.item(script).unwrap().as_script().unwrap().slates[0].outline_color, ScriptColor::Rose);
         let take = &repaired.project.item(script).unwrap().as_script().unwrap().slates[0].takes[0];
         assert_eq!(take.source, None);
         assert_eq!(take.source_name, "gone");
@@ -381,6 +383,7 @@ mod tests {
         let mut p = Project::new("Tabs");
         let seq = p.new_sequence("Sequence 01", SequenceSettings::default(), 1, 1, None);
         let view = ProjectView {
+            script_tabs: Default::default(),
             open_sequences: vec![seq],
             active_sequence: Some(seq),
             sequences: [(seq, SequenceView { pps: 80.0, scroll: 1.5, v_scroll: 0.0, a_scroll: 4.0, video_track_h: 60.0, audio_track_h: 56.0 })].into(),
