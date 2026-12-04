@@ -586,3 +586,17 @@ fn source_transcript_marks_the_source_and_inserts_the_selection() {
     assert_eq!(text.last().unwrap().1, "Yes really.", "{text:?}");
     assert_eq!(text.len(), 3);
 }
+
+/// Window ▸ Workspaces ▸ Transcript shows the transcript, whichever tab the Text panel was last
+/// left on.
+#[test]
+fn the_transcript_workspace_opens_on_the_transcript_tab() {
+    let (mut d, _) = talk();
+    d.click_settle("text.tab.Captions", 3);
+    assert_eq!(d.harness.state().ui.text_tab, "Captions");
+    d.ok("ui.menu.invoke", json!({"id": "window.workspace.transcript"}));
+    d.frames(3);
+    assert_eq!(d.harness.state().ui.workspace, "Transcript");
+    assert_eq!(d.harness.state().ui.text_tab, "Transcript");
+    assert!(d.has("text.transcript.word.0"), "the words are on show");
+}
