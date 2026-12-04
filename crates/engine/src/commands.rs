@@ -2322,7 +2322,11 @@ fn build() -> Vec<CommandSpec> {
                 for id in sel {
                     if let Some(it) = p.item(id).cloned() {
                         let bin = p.root.parent_of(id);
-                        let nid = p.add_item(&format!("{} Copy", it.name), it.label, it.kind.clone(), bin);
+                        // the copy's tracks, clips and markers get ids of their own: shared ones
+                        // let a selection or edit meant for one reach the other
+                        let mut kind = it.kind;
+                        kind.reassign_ids(&mut || p.alloc_id());
+                        let nid = p.add_item(&format!("{} Copy", it.name), it.label, kind, bin);
                         if let Some(copy) = p.item_mut(nid) {
                             copy.custom_label_color = it.custom_label_color;
                         }

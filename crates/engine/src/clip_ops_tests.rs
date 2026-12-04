@@ -317,6 +317,23 @@ fn duplicate_lands_in_the_bin_of_its_source() {
 }
 
 #[test]
+fn a_selection_left_from_a_closed_sequence_copy_never_clears_a_clip_from_the_original() {
+    let mut s = demo();
+    let original = s.state.active_sequence.unwrap();
+    s.execute("project.select", json!({"items": [original.0]})).unwrap();
+    let copy = ItemId(s.execute("edit.duplicate", json!({})).unwrap()["items"][0].as_u64().unwrap());
+    s.execute("sequence.open", json!({"item": copy.0})).unwrap();
+    let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id;
+    s.state.selection = vec![clip];
+    s.execute("sequence.close", json!({"item": copy.0})).unwrap();
+    assert_eq!(s.state.active_sequence, Some(original), "closing the copy goes back to the original");
+
+    let before = s.project.sequence(original).unwrap().clone();
+    let _ = s.execute("edit.clear", json!({}));
+    assert_eq!(s.project.sequence(original), Some(&before), "Clear acted on the original through a clip of the copy");
+}
+
+#[test]
 fn consolidate_keeps_counting_leaders_with_distinct_source_rates() {
     let mut s = Session::default();
     s.execute("file.newProject", json!({"name": "Leader rates"})).unwrap();
