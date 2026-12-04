@@ -324,7 +324,7 @@ opens the dialog on a page.
 | Color | stored only (display colour management, EDR monitoring, HDR graphics white) |
 | Graphics | new text layers: smart quotes, ligatures, default font |
 | Labels | the 16 label names and colours (timeline, Project panel, Edit ▸ Label), label defaults for imported movies / video / audio / stills and new sequences, Label Color Presets: JSON files (`{"name", "labels": [16 × {"name", "color": "#rrggbb"}]}`) in `<data dir>/Label Presets`, built in: "Default" (the labels FilmCraft ships with), "Bright" (16 saturated hues) and "Roles" (B-Roll, Footage, Dialogue… named so the label defaults land on matching roles) (`labels.presets`, `labels.importPreset {path}`, `labels.exportPreset {path}`, `labels.deletePreset {name}`; `labels.preset` is the selected one) |
-| Media | Indeterminate Media Timebase (frame rate of stills), Default Media Scaling (Scale to / Set to frame size when a clip of another size is edited in), Enable proxies |
+| Media | Indeterminate Media Timebase (frame rate of stills), Default Media Scaling (Scale to / Set to frame size when a clip of another size is edited in), Enable proxies, Attach camera low-resolution copies as proxies on import |
 | Media Analysis & Transcription | auto-transcribe imported clips (scope "all imported"), speech model, default language / auto-detect, speaker labelling (defaults of `transcript.generate`) |
 | Media Cache | location (`<data dir>/Media Cache` by default; unsaved projects' render previews live there), automatic deletion (older than N days / beyond N GB), Delete… (`mediaCache.clean {all?}`, `mediaCache.info`) |
 | Memory | frame cache budget of the monitors and thumbnails |
@@ -431,6 +431,17 @@ be read, such as "no decoder for Apple Intermediate Codec video".
 | `media.reconnectFullRes {item, path}` | Reconnect Full Resolution Media… | link the full-resolution file of a clip that has a proxy |
 | `media.toggleProxies {enabled?}` | View ▸ Toggle Proxies, monitor button | Preferences ▸ Media ▸ `media.enableProxies` |
 | `media.proxyPresets` | | |
+
+**Camera copies.** Some cameras write a low-resolution copy of each recording beside it under the
+same name, such as DJI's `DJI_…_D.LRF` (H.264) next to `DJI_…_D.MP4`. `file.import` attaches that
+copy as the clip's proxy, in the same undo step, when it passes the Attach Proxies check (duration
+within one frame, same frame rate). Only `<name>.LRF` and `<name>.lrf` are tried, so the folder is
+never listed. The copy is read in place: nothing is copied or transcoded. A copy that does not match
+is left alone and the import goes on without a proxy. Preferences ▸ Media ▸ Attach camera
+low-resolution copies as proxies on import (`media.attachCameraProxies`, on by default) turns the
+lookup off. Like every proxy, it plays only while proxies are on. When ingest copies or transcodes
+the clip into its destination, the camera copy goes along (verified like the clip) and the proxy
+points at it; if that copy fails, the proxy is detached rather than left on the card.
 
 The presets use our own encoders:
 
