@@ -281,16 +281,15 @@ impl FilmcraftApp {
         self.ui.dock = layout;
         self.ui.closed_floating = closed_floating;
         // As in production, an applied Activate brings its panel forward: for a panel in a
-        // floating window the next dock pass raises that window once and the panel is the current
-        // one. A docked panel's tab is already in front. Either way key focus stays where it was:
-        // production's raised window put no focus on a control.
+        // floating window the next dock pass raises that window once. A docked panel's tab is
+        // already in front. Either way key focus stays where it was: production's raised window
+        // put no focus on a control.
         if let Some(panel) = actions.iter().rev().find_map(|action| match action {
             Action::Activate { panel, .. } => Some(*panel),
             _ => None,
         }) && self.ui.dock.floating.iter().any(|window| window.contains(&panel))
         {
             self.dock_raise = Some(panel);
-            self.ui.focused = panel;
         }
         // The live workspace takes the same actions, so its floating windows keep their ids.
         let _ = Arc::make_mut(&mut self.dock_live).apply_all(actions, false, |_| Permissions::ALL);

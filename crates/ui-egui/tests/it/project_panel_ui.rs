@@ -1494,19 +1494,20 @@ fn new_items_land_in_the_bin_the_panel_shows() {
     assert_eq!(in_root(&mut d), root_children, "nothing new in the root");
 }
 
-/// A bin opened in a new window comes to the front as the current panel, and no control of it takes key focus: as
-/// production's, the window shows no focus ring and no keyboard tooltip.
+/// A bin opened in a new window comes to the front and leaves key focus where it was: as production's, no control of
+/// the window takes it, so the window shows no focus ring and no keyboard tooltip.
 #[test]
-fn a_bin_opened_in_a_window_takes_no_key_focus() {
+fn a_bin_opened_in_a_window_leaves_key_focus_where_it_was() {
     let mut d = project_driver();
     let (footage, _) = d.footage();
+    d.frames(2);
+    let before = d.ok("ui.inspect", json!({}))["keyboardFocus"]["widgetId"].clone();
     d.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": footage, "how": "newWindow"}}));
     d.frames(3);
     let panel = d.app().ui.dock.panels().into_iter().copied().find(|p| matches!(p, filmcraft_ui_egui::dock::PanelKind::Bin(_))).expect("floating bin panel");
     assert!(matches!(d.app().ui.dock.place(&panel), Some(craft_behavior::dock::PanelPlace::Floating { .. })));
-    assert_eq!(d.app().ui.focused, panel, "the window's panel is the current one");
-    let focus = d.ok("ui.inspect", json!({}))["keyboardFocus"].clone();
-    assert!(focus.is_null(), "no control has key focus: {focus}");
+    let after = d.ok("ui.inspect", json!({}))["keyboardFocus"]["widgetId"].clone();
+    assert_eq!(after, before, "opening the window moves no key focus");
 }
 
 #[test]
