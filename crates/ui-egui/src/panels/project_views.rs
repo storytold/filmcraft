@@ -91,8 +91,9 @@ impl BinModel<ProjectKey> for FilmBins<'_> {
                     (source.has_video() && !sequence, "film", tl!("Video")),
                     (sequence, "sequence", tl!("Sequence")),
                 ] {
+                    // Production's media badges: the glyph in a light accent blue on the dark chip.
                     if present {
-                        item.tile_badges.push(TileBadge::new(BadgeSlot::EndBottom, BadgeKind::Glyph(IconId::new(glyph)), Tone::Neutral, Some(name.into())));
+                        item.tile_badges.push(TileBadge::new(BadgeSlot::EndBottom, BadgeKind::Glyph(IconId::new(glyph)), Tone::Accent, Some(name.into())));
                     }
                 }
                 let duration = source.duration();

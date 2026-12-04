@@ -324,12 +324,12 @@ pub(crate) fn step(app: &mut FilmcraftApp) {
 
 /// The countdown overlay at the top of the Program monitor, whose panel is `body`.
 pub(crate) fn overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, body: egui::Rect) {
-    // The countdown's digit is large; the phase words are a heading.
+    // The countdown's digit is large; the phase words are a title, as production's 20-point phase line.
     let (text, role) = if let Some(hold) = app.holds.voiceover {
         match hold.phase {
             crate::control_holds::Phase::Countdown(n) => (n.to_string(), TypeRole::Display),
-            crate::control_holds::Phase::Recording => (tl!("● Recording").into(), TypeRole::Heading),
-            crate::control_holds::Phase::Postroll => (tl!("Post-roll").into(), TypeRole::Heading),
+            crate::control_holds::Phase::Recording => (tl!("● Recording").into(), TypeRole::Title),
+            crate::control_holds::Phase::Postroll => (tl!("Post-roll").into(), TypeRole::Title),
         }
     } else {
         let Some(rec) = app.session.voiceover.rec.as_ref().filter(|_| app.playback.playing) else { return };
@@ -337,9 +337,9 @@ pub(crate) fn overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, body: egui::Rec
         if now < rec.record_start {
             (((rec.record_start - now).seconds().ceil().max(1.0) as i64).to_string(), TypeRole::Display)
         } else if rec.punch_out.is_some_and(|out| now >= out) {
-            (tl!("Post-roll").into(), TypeRole::Heading)
+            (tl!("Post-roll").into(), TypeRole::Title)
         } else {
-            (tl!("● Recording").into(), TypeRole::Heading)
+            (tl!("● Recording").into(), TypeRole::Title)
         }
     };
     // One card through every phase: it keeps the room of a digit and of the phases' words, so it does not jump as the
@@ -348,7 +348,7 @@ pub(crate) fn overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, body: egui::Rec
         .tone(Tone::Bad)
         .role(role)
         .reserve(TypeRole::Display, ["0"])
-        .reserve(TypeRole::Heading, [tl!("● Recording"), tl!("Post-roll")])
+        .reserve(TypeRole::Title, [tl!("● Recording"), tl!("Post-roll")])
         .automation_key("voiceover.countdown.overlay")
         .show_over(ui, body, egui::Align2::CENTER_TOP);
 }
