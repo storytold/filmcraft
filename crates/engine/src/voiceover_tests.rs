@@ -271,7 +271,8 @@ fn capture_playback_never_mixes_two_takes_cue_schedules() {
     let (reading, done) = (AtomicBool::new(false), AtomicBool::new(false));
     std::thread::scope(|scope| {
         scope.spawn(|| {
-            // The writer starts once the reader is looping, so the two overlap.
+            // The writer starts once the reader is looping, so the two usually overlap; if the
+            // writer ends first, the last pass below still reads the settled schedule.
             while !reading.load(Ordering::Acquire) {
                 std::thread::yield_now();
             }
