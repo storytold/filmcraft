@@ -68,7 +68,7 @@ signing jobs are refused, and the draft-release job, which needs them, is skippe
 | Linux riscv64 | `filmcraft-<v>-linux-riscv64.tar.gz` | `ubuntu-24.04`, cross-compiled (glibc 2.39+; CLI smoke-tested under QEMU) |
 | AppImage updates | `filmcraft-<v>-linux-{x86_64,aarch64}.AppImage.zsync` | with the AppImage |
 | Flatpak | `filmcraft-<v>-linux-x86_64.flatpak`, `filmcraft-<v>-linux-aarch64.flatpak` | `ubuntu-24.04`, `ubuntu-24.04-arm` (repackaged Linux tarball) |
-| FreeBSD 14 x86_64 | `filmcraft-<v>-freebsd-x86_64.tar.gz` | FreeBSD 14.3 VM on `ubuntu-latest` |
+| FreeBSD 15.1+ x86_64 | `filmcraft-<v>-freebsd-x86_64.tar.gz` | FreeBSD 15.1-STABLE VM on `ubuntu-latest` |
 | Web | `filmcraft-web-<v>.zip`, a static site (see [`packaging/web/README.md`](../packaging/web/README.md)) | `ubuntu-latest` |
 
 `filmcraft --version` and `filmcraft-cli --version` print the version from `Cargo.toml`.
@@ -162,7 +162,7 @@ headless commands and the MCP server in the sandbox
 
 ### FreeBSD
 
-GitHub has no FreeBSD runners, so the `freebsd` job builds in a FreeBSD 14.3 VM
+GitHub has no FreeBSD runners, so the `freebsd` job builds in a FreeBSD 15.1-STABLE VM
 ([vmactions/freebsd-vm](https://github.com/vmactions/freebsd-vm), pinned by commit) on
 `ubuntu-latest`. `packaging/freebsd/package.sh` builds both programs and packs a
 `/usr/local`-style tree as `filmcraft-<v>-freebsd-x86_64.tar.gz`; install it with
