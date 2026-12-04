@@ -950,3 +950,22 @@ fn next_section_goes_on_past_a_marker_that_begins_inside_a_word() {
     let again = s.execute("transcript.goToSection", json!({})).unwrap();
     assert_ne!(again["section"]["marker"], m["marker"], "not the same section again: {again}");
 }
+
+/// Going to a section of a clip that is not the one in the Source monitor: that clip opens at its
+/// start, so its first section is the next one, wherever the other clip's playhead is.
+#[test]
+fn a_clips_sections_are_stepped_through_from_its_start_when_another_clip_is_open() {
+    let (mut s, a) = session();
+    let b = s.active_sequence().unwrap().audio_tracks[0].items[1].item;
+    assert_ne!(a, b);
+    let sec = |x: f64| Tick::from_seconds_f64(x).0;
+    let words: Vec<Value> = [("One", 0.5, 0.8), ("two", 0.8, 1.1), ("three.", 1.1, 1.5)].iter().map(|(w, x, y)| json!({"text": w, "start": sec(*x), "end": sec(*y)})).collect();
+    s.execute("transcript.set", json!({"item": b.0, "transcript": {"words": words}})).unwrap();
+    let mark = s.execute("transcript.markSection", json!({"item": b.0, "from": 0, "to": 2})).unwrap();
+    // the other clip in the Source monitor, its playhead late in it
+    s.execute("source.open", json!({"item": a.0})).unwrap();
+    s.execute("source.setPlayhead", json!({"time": sec(4.0)})).unwrap();
+    let r = s.execute("transcript.goToSection", json!({"item": b.0})).unwrap();
+    assert_eq!(r["section"]["marker"], mark["marker"], "{r}");
+    assert_eq!(s.state.source_item, Some(b));
+}

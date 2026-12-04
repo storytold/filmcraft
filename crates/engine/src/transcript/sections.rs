@@ -218,7 +218,13 @@ fn go_to_section(s: &mut Session, p: &Value) -> Result<Value> {
     let words = view_words(s, p, cmd)?;
     let item = item_p(p, cmd)?;
     let all = sections(&words, &markers_of(s, item));
-    let at = if item.is_some() { s.state.source_playhead } else { s.playhead() };
+    let at = match item.and_then(|i| media_item(s, i)) {
+        None => s.playhead(),
+        Some(media) if s.state.source_item == Some(media) => s.state.source_playhead,
+        // another clip is in the Source monitor: this one opens at its start, so a section there
+        // is the next one
+        Some(media) => crate::clip_ops::source_view(s, media).map_or(Tick::ZERO, |v| v.start) - Tick(1),
+    };
     // where going to a section puts the playhead: where selecting its words puts it, the frame
     // its first word starts on (a marker can begin inside that word); in a clip, not before the
     // clip's start
