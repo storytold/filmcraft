@@ -44,6 +44,8 @@ macro_rules! tlf {
     };
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod agents;
 pub mod appearance;
 // Kept for readers not yet migrated: automation::Registry; remove when they migrate
 pub mod automation;
@@ -306,6 +308,9 @@ pub struct FilmcraftApp {
     /// How the `--control` listener came up (set by the host): `ui.inspect` reports it under
     /// `control`, so a port that failed to bind is visible to agents, not just stderr (#3313).
     pub control_status: Option<ControlStatus>,
+    /// Agents in the open window through the ArtCraft Launcher's switch (set by the host).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub agents: agents::Agents,
     /// The workspace the dock area shows: `ui.dock` stays the saved source of truth, and this
     /// follows it (`dock_ui::sync_live`). One `Arc` across frames, so an idle pass reads no spec.
     pub(crate) dock_live: Arc<dock::Workspace>,
@@ -347,6 +352,9 @@ pub struct FilmcraftApp {
     pub(crate) engine_call: bool,
     /// Backend focus of the root window, as the raw input of the frame reported it.
     pub(crate) native_window_focused: Option<bool>,
+    /// This frame's UI pass got control (injected) input: what it clicks or types is an agent's or a
+    /// script's, not the person's (Settings › AI Integrations refuses to save it).
+    pub(crate) synthetic_pass: bool,
     /// Monotonic host clock for playback, deadlines and hidden work. Never `ctx.input(i.time)`.
     clock_start: web_time::Instant,
     /// The latest time egui itself reported for a layout pass. Native and web hosts supply a

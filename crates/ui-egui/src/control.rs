@@ -740,6 +740,17 @@ pub fn inspect(app: &FilmcraftApp, ctx: &egui::Context) -> Value {
     let size = ctx.content_rect().size();
     // `host` gives the `WindowDialogs` handle; its `with` lends the `DialogHost` that `inspect` reads.
     let dialogs = crate::panels::dialogs::host(ctx).with(|host| craft::automation::dialogs::inspect(host));
+    // Agents in the open window: where the link stands (`port`, `launchFlags`, `error`), the suite's
+    // `AI-MCP` flag and whether the launcher's switch lets agents in now.
+    #[cfg(not(target_arch = "wasm32"))]
+    let agents = {
+        let mut v = serde_json::to_value(app.agents.status()).unwrap_or(Value::Null);
+        v["mcpFlag"] = json!(app.agents.mcp_flag());
+        v["allowed"] = json!(app.agents.allowed());
+        v
+    };
+    #[cfg(target_arch = "wasm32")]
+    let agents = Value::Null;
     json!({
         "window": [size.x, size.y],
         "pixelsPerPoint": ctx.pixels_per_point(),
@@ -748,6 +759,7 @@ pub fn inspect(app: &FilmcraftApp, ctx: &egui::Context) -> Value {
         "input": {"mode": if app.control_input_only { "controlOnly" } else { "interactive" },
             "nativeWindowFocused": app.native_window_focused, "effectiveWindowFocused": ctx.input(|input| input.focused)},
         "control": app.control_status.as_ref().map(|c| json!({"port": c.port, "listening": c.error.is_none(), "error": c.error})),
+        "agents": agents,
         "ui": app.ui,
         "sourcePlayback": {"playing": app.source_playback.clock.playing, "audioClock": app.source_playback.clock.audio_clock, "playhead": app.session.state.source_playhead.0},
         "playback": {"playing": app.playback.playing, "speed": app.playback.speed, "loop": app.playback.looping, "audioClock": app.playback.audio_clock, "dropped": app.playback.meter.counts().1, "shown": app.playback.meter.counts().0, "preroll": app.playback.preroll.is_some()},

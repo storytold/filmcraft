@@ -95,6 +95,8 @@ impl FilmcraftApp {
             native_dialog: None,
             textures: HashMap::new(),
             thumb_used: HashMap::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            agents: Default::default(),
             control_notice: None,
             control_status: None,
             dock_live: Arc::new(dock::Workspace::new(dock::Layout::default())),
@@ -112,6 +114,7 @@ impl FilmcraftApp {
             control_input_only: false,
             engine_call: false,
             native_window_focused: None,
+            synthetic_pass: false,
             clock_start: web_time::Instant::now(),
             ui_clock: 0.0,
             ui_clock_offset: None,
@@ -399,6 +402,10 @@ impl FilmcraftApp {
         frame.set_ui_language(Some(tag.as_str()));
         let ctx = ui.ctx().clone();
         if ctx.current_pass_index() == 0 {
+            // Whether this frame's input carries a control client's injected input (or the window takes control input
+            // only): what it clicks or types is an agent's or a script's. Later passes of the same frame get no new
+            // input, so they keep the first pass's answer.
+            self.synthetic_pass = self.control_input_only || craft::ui::runtime::windows::WindowHost::of(&ctx).injected_pass();
             // Setup and fresh-input handling happen where `RawInput::events` are available. Pass 1+
             // has no new events and must not re-run a click, shortcut or drop.
             self.apply_prefs(&ctx);
