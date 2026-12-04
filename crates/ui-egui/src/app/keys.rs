@@ -4,6 +4,13 @@ impl FilmcraftApp {
     /// Per-pass shortcut handling: reset the pasted image, rebuild bindings only when the shortcut revision or workspace set changes, and leave unmodified keys
     /// to a focused text field.
     pub(super) fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        panels::timeline::reconcile_controls_capture(self, ctx);
+        // Controls capture owns the whole input pass. Record its input and remove it before any
+        // editor panel can interpret the same key or pointer gesture as an editing command.
+        if panels::timeline::controls_listening(ctx) {
+            panels::timeline::capture_controls(self, ctx);
+            return;
+        }
         // A paste image payload belongs to the paste event in this pass only.
         self.pasted_image = None;
         let workspaces = (dock::names(&self.workspaces), self.ui.workspace.clone());
@@ -70,6 +77,7 @@ impl FilmcraftApp {
         // out, so it still reports the previous pass, and it is true for any focused widget, which
         // would leave the editor without its single-key tool shortcuts while a slider has focus.
         let text_focused = ctx.text_edit_focused();
+        panels::timeline::route_slider_shortcut(self, ctx);
         // read before `input_mut`: the plugin lock must not be taken inside the input lock
         let label_selected = ctx.with_plugin(|s: &mut egui::text_selection::LabelSelectionState| s.has_selection()).unwrap_or(false);
         // Esc cancels a dynamic trim in progress
