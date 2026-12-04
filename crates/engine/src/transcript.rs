@@ -371,7 +371,8 @@ fn range_json(r: TimeRange) -> Value {
 fn select(s: &mut Session, p: &Value) -> Result<Value> {
     let r = range_p(s, p, "transcript.select")?;
     let fd = s.sequence_rate().frame_duration();
-    s.edit_sequence("Mark Transcript Selection", |q, _, _| {
+    // clicking from word to word is one undo step, not one per click
+    s.edit_sequence_as("Mark Transcript Selection", Some("transcript.select"), |q, _, _| {
         q.mark_in = Some(r.start);
         q.mark_out = Some(r.end() - fd);
         Ok(())

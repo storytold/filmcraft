@@ -547,3 +547,29 @@ fn pasting_after_the_last_word_starts_where_that_word_ends() {
     assert!(at >= end, "not inside the last word");
     assert!(at - end < rate.frame_duration(), "and less than a frame after it: {at:?} for a word ending at {end:?}");
 }
+
+/// Clicking from word to word marks In and Out each time; a run of such selections is one undo
+/// step, so Undo goes back past them to the last edit, with the marks as they were before it.
+#[test]
+fn selecting_words_one_after_another_is_one_undo_step() {
+    let (mut s, _) = session();
+    let marks = |s: &Session| {
+        let q = s.active_sequence().unwrap();
+        (q.mark_in, q.mark_out)
+    };
+    s.execute("transcript.extract", json!({"from": 1})).unwrap();
+    let (steps, before) = (s.history.undo.len(), marks(&s));
+    for (a, b) in [(0, 0), (2, 3), (3, 4), (0, 4)] {
+        s.execute("transcript.select", json!({"from": a, "to": b})).unwrap();
+    }
+    assert_eq!(s.history.undo.len(), steps + 1, "{:?}", s.history.undo.iter().map(|u| &u.0).collect::<Vec<_>>());
+    assert_ne!(marks(&s), before);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(marks(&s), before, "one undo restores the marks from before the clicks");
+    assert_eq!(texts(&inspect(&mut s)).len(), 5, "and leaves the extract in place");
+    // a selection after another edit is a step of its own again
+    s.execute("transcript.select", json!({"from": 1})).unwrap();
+    s.execute("transcript.editText", json!({"from": 0, "text": "Hi"})).unwrap();
+    s.execute("transcript.select", json!({"from": 2})).unwrap();
+    assert_eq!(s.history.undo.len(), steps + 3);
+}
