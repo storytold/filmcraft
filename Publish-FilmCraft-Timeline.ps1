@@ -13,13 +13,32 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+function Invoke-GitCaptured {
+    param(
+        [Parameter(Mandatory = $true)][string[]] $Arguments,
+        [string] $WorkingDirectory = $script:RepositoryRoot
+    )
+
+    $previousPreference = $ErrorActionPreference
+    try {
+        # Windows PowerShell 5.1 treats redirected native stderr as terminating when this is
+        # Stop. Capture it under Continue and make the explicit Git exit-code check authoritative.
+        $ErrorActionPreference = 'Continue'
+        $output = & git -C $WorkingDirectory @Arguments 2>&1
+        $exitCode = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $previousPreference
+    }
+    return [pscustomobject]@{ ExitCode = $exitCode; Output = @($output) }
+}
+
 function Invoke-GitText {
     param([Parameter(Mandatory = $true)][string[]] $Arguments)
-    $output = & git -C $script:RepositoryRoot @Arguments 2>&1
-    if ($LASTEXITCODE -ne 0) {
-        throw "git $($Arguments -join ' ') failed: $($output -join [Environment]::NewLine)"
+    $result = Invoke-GitCaptured -Arguments $Arguments
+    if ($result.ExitCode -ne 0) {
+        throw "git $($Arguments -join ' ') failed: $($result.Output -join [Environment]::NewLine)"
     }
-    return ($output -join [Environment]::NewLine)
+    return ($result.Output -join [Environment]::NewLine)
 }
 
 function Get-GitHubRepository {
@@ -44,8 +63,8 @@ function Get-GitHubRepository {
 }
 
 function Assert-NoMergeInProgress {
-    $mergeHead = & git -C $script:RepositoryRoot rev-parse --quiet --verify MERGE_HEAD 2>$null
-    if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrEmpty(($mergeHead -join ''))) {
+    $mergeResult = Invoke-GitCaptured @('rev-parse', '--quiet', '--verify', 'MERGE_HEAD')
+    if ($mergeResult.ExitCode -eq 0 -and -not [string]::IsNullOrEmpty(($mergeResult.Output -join ''))) {
         throw 'An unfinished merge is in progress. Complete or abort it before publishing.'
     }
     $conflicts = Invoke-GitText @('diff', '--name-only', '--diff-filter=U')
@@ -54,8 +73,9 @@ function Assert-NoMergeInProgress {
     }
 }
 
-$RepositoryRoot = (& git -C $PSScriptRoot rev-parse --show-toplevel 2>$null | Select-Object -First 1)
-if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($RepositoryRoot)) {
+$rootResult = Invoke-GitCaptured -WorkingDirectory $PSScriptRoot -Arguments @('rev-parse', '--show-toplevel')
+$RepositoryRoot = $rootResult.Output | Select-Object -First 1
+if ($rootResult.ExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($RepositoryRoot)) {
     throw 'Could not locate the Git checkout containing this script.'
 }
 $script:RepositoryRoot = [System.IO.Path]::GetFullPath($RepositoryRoot)
@@ -89,11 +109,13 @@ foreach ($pushUrl in $pushUrls) {
     }
 }
 
-$stagedText = & git -C $RepositoryRoot diff --cached --name-only --no-renames -z -- 2>&1
-if ($LASTEXITCODE -ne 0) {
-    throw "Could not inspect the staged index: $($stagedText -join [Environment]::NewLine)"
+$headBefore = Invoke-GitText @('rev-parse', 'HEAD')
+$treeBefore = Invoke-GitText @('write-tree')
+$stagedResult = Invoke-GitCaptured @('diff-tree', '-r', '--name-only', '--no-renames', '-z', $headBefore, $treeBefore, '--')
+if ($stagedResult.ExitCode -ne 0) {
+    throw "Could not inspect the captured staged tree: $($stagedResult.Output -join [Environment]::NewLine)"
 }
-$stagedPaths = @((($stagedText -join '') -split "`0") | Where-Object { $_.Length -gt 0 })
+$stagedPaths = @((($stagedResult.Output -join '') -split "`0") | Where-Object { $_.Length -gt 0 })
 if ($stagedPaths.Count -eq 0) {
     throw 'There are no staged files to publish.'
 }
@@ -118,54 +140,88 @@ if ($PSBoundParameters.ContainsKey('CommitMessage')) {
     $message = "$CommitTitle`n`n$CommitBody"
 }
 
-$headBefore = Invoke-GitText @('rev-parse', 'HEAD')
-$treeBefore = Invoke-GitText @('write-tree')
-Write-Host "Repository: $RepositoryRoot"
-Write-Host "Branch: $Branch"
-Write-Host "Push destination: $ExpectedPushDestination"
-Write-Host 'Staged paths:'
-$stagedPaths | ForEach-Object { Write-Host "  $_" }
-Write-Host 'Commit message:'
-Write-Host $message
-Write-Host 'Run the required quality gates before publishing.'
-$confirmation = Read-Host 'Type YES to commit and push this staged snapshot'
-if ($confirmation -cne 'YES') {
-    throw 'Publishing cancelled; no commit or push was made.'
-}
-
-Assert-NoMergeInProgress
-$branchNow = Invoke-GitText @('branch', '--show-current')
-$headNow = Invoke-GitText @('rev-parse', 'HEAD')
-$treeNow = Invoke-GitText @('write-tree')
-if ($branchNow -cne $Branch -or $headNow -cne $headBefore -or $treeNow -cne $treeBefore) {
-    throw 'The branch, HEAD, or staged snapshot changed while confirmation was pending; review it again.'
-}
-
-if ($PSBoundParameters.ContainsKey('CommitMessage')) {
-    $commitOutput = & git -C $RepositoryRoot commit -m $CommitMessage 2>&1
-} else {
-    $commitArgs = @('commit', '-m', $CommitTitle)
-    if (-not [string]::IsNullOrEmpty($CommitBody)) {
-        $commitArgs += @('-m', $CommitBody)
+$validatedRemote = "filmcraft-publish-$([guid]::NewGuid().ToString('N'))"
+try {
+    $null = Invoke-GitText @('config', '--local', "remote.$validatedRemote.url", $pushUrls[0])
+    foreach ($pushUrl in $pushUrls) {
+        $repository = Get-GitHubRepository $pushUrl
+        if ($repository -cne $expectedRepository) {
+            throw "Validated origin URL '$pushUrl' does not match '$expectedRepository'."
+        }
+        $null = Invoke-GitText @('config', '--local', '--add', "remote.$validatedRemote.pushurl", $pushUrl)
     }
-    $commitOutput = & git -C $RepositoryRoot @commitArgs 2>&1
-}
-if ($LASTEXITCODE -ne 0) {
-    throw "Commit failed before push: $($commitOutput -join [Environment]::NewLine)"
-}
-Write-Host ($commitOutput -join [Environment]::NewLine)
 
-$committedHead = Invoke-GitText @('rev-parse', 'HEAD')
-$committedTree = Invoke-GitText @('rev-parse', 'HEAD^{tree}')
-$commitLine = Invoke-GitText @('rev-list', '--parents', '-n', '1', 'HEAD')
-$commitParts = @($commitLine -split '\s+' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
-if ($committedTree -cne $treeBefore -or $commitParts.Count -ne 2 -or $commitParts[0] -cne $committedHead -or $commitParts[1] -cne $headBefore) {
-    throw 'The new commit does not contain exactly the reviewed tree as a single-parent commit on the reviewed HEAD; refusing to push.'
-}
+    $pinnedPushUrlsText = Invoke-GitText @('remote', 'get-url', '--push', '--all', $validatedRemote)
+    $pinnedPushUrls = @($pinnedPushUrlsText -split '\r?\n' | Where-Object { -not [string]::IsNullOrEmpty($_) })
+    if ($pinnedPushUrls.Count -ne $pushUrls.Count) {
+        throw 'The temporary remote does not preserve all validated origin push URLs.'
+    }
+    for ($index = 0; $index -lt $pushUrls.Count; $index++) {
+        if ($pinnedPushUrls[$index] -cne $pushUrls[$index]) {
+            throw 'The temporary remote changed a validated origin push URL.'
+        }
+    }
 
-$pushOutput = & git -C $RepositoryRoot push --no-follow-tags $ExpectedPushDestination "refs/heads/${Branch}:refs/heads/${Branch}" 2>&1
-if ($LASTEXITCODE -ne 0) {
-    throw "Push failed after the commit was created locally. The remote may have accepted it despite the error; verify the destination before retrying. $($pushOutput -join [Environment]::NewLine)"
+    Write-Host "Repository: $RepositoryRoot"
+    Write-Host "Branch: $Branch"
+    Write-Host 'Validated push URL(s):'
+    $pinnedPushUrls | ForEach-Object { Write-Host "  $_" }
+    Write-Host 'Staged paths:'
+    $stagedPaths | ForEach-Object { Write-Host "  $_" }
+    Write-Host 'Commit message:'
+    Write-Host $message
+    Write-Host 'Run the required quality gates before publishing.'
+    $confirmation = Read-Host 'Type YES to commit and push this staged snapshot'
+    if ($confirmation -cne 'YES') {
+        throw 'Publishing cancelled; no commit or push was made.'
+    }
+
+    Assert-NoMergeInProgress
+    $branchNow = Invoke-GitText @('branch', '--show-current')
+    $headNow = Invoke-GitText @('rev-parse', 'HEAD')
+    $treeNow = Invoke-GitText @('write-tree')
+    $pinnedPushUrlsNowText = Invoke-GitText @('remote', 'get-url', '--push', '--all', $validatedRemote)
+    $pinnedPushUrlsNow = @($pinnedPushUrlsNowText -split '\r?\n' | Where-Object { -not [string]::IsNullOrEmpty($_) })
+    if ($branchNow -cne $Branch -or $headNow -cne $headBefore -or $treeNow -cne $treeBefore -or $pinnedPushUrlsNow.Count -ne $pinnedPushUrls.Count) {
+        throw 'The branch, HEAD, staged snapshot, or validated push destination changed while confirmation was pending; review it again.'
+    }
+    for ($index = 0; $index -lt $pinnedPushUrls.Count; $index++) {
+        if ($pinnedPushUrlsNow[$index] -cne $pinnedPushUrls[$index]) {
+            throw 'The validated push destination changed while confirmation was pending; review it again.'
+        }
+    }
+
+    if ($PSBoundParameters.ContainsKey('CommitMessage')) {
+        $commitResult = Invoke-GitCaptured @('commit', '-m', $CommitMessage)
+    } else {
+        $commitArgs = @('commit', '-m', $CommitTitle)
+        if (-not [string]::IsNullOrEmpty($CommitBody)) {
+            $commitArgs += @('-m', $CommitBody)
+        }
+        $commitResult = Invoke-GitCaptured $commitArgs
+    }
+    if ($commitResult.ExitCode -ne 0) {
+        throw "Commit failed before push: $($commitResult.Output -join [Environment]::NewLine)"
+    }
+    Write-Host ($commitResult.Output -join [Environment]::NewLine)
+
+    $committedHead = Invoke-GitText @('rev-parse', 'HEAD')
+    $committedTree = Invoke-GitText @('rev-parse', 'HEAD^{tree}')
+    $commitLine = Invoke-GitText @('rev-list', '--parents', '-n', '1', 'HEAD')
+    $commitParts = @($commitLine -split '\s+' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    if ($committedTree -cne $treeBefore -or $commitParts.Count -ne 2 -or $commitParts[0] -cne $committedHead -or $commitParts[1] -cne $headBefore) {
+        throw 'The new commit does not contain exactly the reviewed tree as a single-parent commit on the reviewed HEAD; refusing to push.'
+    }
+
+    $pushResult = Invoke-GitCaptured @('push', '--no-follow-tags', $validatedRemote, "refs/heads/${Branch}:refs/heads/${Branch}")
+    if ($pushResult.ExitCode -ne 0) {
+        throw "Push failed after the commit was created locally. The remote may have accepted it despite the error; verify the destination before retrying. $($pushResult.Output -join [Environment]::NewLine)"
+    }
+    Write-Host ($pushResult.Output -join [Environment]::NewLine)
+} finally {
+    $cleanup = Invoke-GitCaptured @('config', '--local', '--remove-section', "remote.$validatedRemote")
+    if ($cleanup.ExitCode -ne 0 -and ($cleanup.Output -join [Environment]::NewLine) -notmatch 'No such section') {
+        Write-Warning "Could not remove temporary publishing remote '$validatedRemote': $($cleanup.Output -join [Environment]::NewLine)"
+    }
 }
-Write-Host ($pushOutput -join [Environment]::NewLine)
-Write-Host "Published $Branch to $ExpectedPushDestination."
+Write-Host "Published $Branch to the validated push URL(s)."
