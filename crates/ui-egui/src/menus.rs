@@ -1629,7 +1629,7 @@ mod tests {
         app.session.state.timeline_views.insert(active, shown);
         app.session.saved_view_epoch = app.session.view_epoch;
         let ctx = egui::Context::default();
-        ctx.data_mut(|data| data.insert_temp(egui::Id::unique("tl-zoombar-view-pending"), true));
+        ctx.data_mut(|data| data.insert_temp(egui::Id::unique("tl-zoombar-view-pending"), app.session.project_instance.clone()));
 
         let result = invoke_command(&mut app, &ctx, "file.closeProject", json!({}));
 

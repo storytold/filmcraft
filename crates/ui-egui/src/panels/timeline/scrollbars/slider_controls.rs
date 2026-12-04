@@ -1484,11 +1484,26 @@ mod slider_clipboard_shortcut_tests {
         let before = app.session.view_epoch;
         let ctx = egui::Context::default();
         let key = egui::Id::unique("tl-zoombar-view-pending");
-        ctx.data_mut(|d| d.insert_temp(key, true));
+        ctx.data_mut(|d| d.insert_temp(key, app.session.project_instance.clone()));
         let mut output = ctx.run_ui(Default::default(), |ui| super::flush_pending_zoombar_view_change(&mut app, ui.ctx()));
         output.textures_delta.clear();
         assert_eq!(app.session.view_epoch, before + 1);
-        assert_eq!(ctx.data(|d| d.get_temp::<bool>(key)), None);
+        assert_eq!(ctx.data(|d| d.get_temp::<std::sync::Arc<()>>(key)), None);
+    }
+
+    #[test]
+    fn pending_zoom_change_is_not_applied_to_a_replacement_project() {
+        let mut app = crate::FilmcraftApp::new(filmcraft_engine::Session::default());
+        let previous_project = app.session.project_instance.clone();
+        let before = app.session.view_epoch;
+        let ctx = egui::Context::default();
+        let key = egui::Id::unique("tl-zoombar-view-pending");
+        ctx.data_mut(|data| data.insert_temp(key, previous_project));
+        app.session.execute("file.openDemoProject", serde_json::json!({})).expect("switch projects");
+        let mut output = ctx.run_ui(Default::default(), |ui| super::super::flush_pending_zoombar_view_change(&mut app, ui.ctx()));
+        output.textures_delta.clear();
+        assert_eq!(app.session.view_epoch, before);
+        assert_eq!(ctx.data(|data| data.get_temp::<std::sync::Arc<()>>(key)), None);
     }
 
     #[test]

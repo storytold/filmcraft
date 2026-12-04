@@ -199,7 +199,8 @@ fn pending_zoom_setting_change_flushes_after_its_popup_stops_drawing() {
     let mut d = Driver::demo();
     let before = d.app().session.view_epoch;
     let key = egui::Id::unique("tl-zoombar-view-pending");
-    d.harness.ctx.data_mut(|data| data.insert_temp(key, true));
+    let pending_project = d.app().session.project_instance.clone();
+    d.harness.ctx.data_mut(|data| data.insert_temp(key, pending_project));
     let pos = egui::pos2(30.0, 30.0);
     d.harness.input_mut().events.extend([
         egui::Event::PointerMoved(pos),
@@ -207,7 +208,7 @@ fn pending_zoom_setting_change_flushes_after_its_popup_stops_drawing() {
     ]);
     d.frames(1);
     assert_eq!(d.app().session.view_epoch, before, "the setting is not committed before its drag ends");
-    assert_eq!(d.harness.ctx.data(|data| data.get_temp::<bool>(key)), Some(true));
+    assert!(d.harness.ctx.data(|data| data.get_temp::<std::sync::Arc<()>>(key)).is_some());
 
     d.harness.input_mut().events.push(egui::Event::PointerButton {
         pos,
@@ -217,7 +218,7 @@ fn pending_zoom_setting_change_flushes_after_its_popup_stops_drawing() {
     });
     d.frames(1);
     assert_eq!(d.app().session.view_epoch, before + 1, "the app UI pass commits the pending view change even when the settings popup is not drawn");
-    assert_eq!(d.harness.ctx.data(|data| data.get_temp::<bool>(key)), None);
+    assert_eq!(d.harness.ctx.data(|data| data.get_temp::<std::sync::Arc<()>>(key)), None);
 }
 
 /// The view cannot leave the Timeline: scrolled 39 minutes past a 26 second sequence, nothing was

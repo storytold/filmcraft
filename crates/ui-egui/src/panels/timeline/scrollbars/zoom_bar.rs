@@ -401,7 +401,7 @@ pub(super) fn zoombar_settings_rows(
     if changed {
         // the colour wheel and the number fields report every frame of a drag: remember the
         // change, but bump the (cache-invalidating) revision only once the gesture ends
-        ui.data_mut(|d| d.insert_temp(egui::Id::unique("tl-zoombar-view-pending"), true));
+        ui.data_mut(|d| d.insert_temp(egui::Id::unique("tl-zoombar-view-pending"), app.session.project_instance.clone()));
     }
     flush_pending_zoombar_view_change(app, ui.ctx());
 }
