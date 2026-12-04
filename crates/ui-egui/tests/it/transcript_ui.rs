@@ -1108,3 +1108,19 @@ fn words_are_read_with_whether_they_are_selected() {
     assert_eq!(selected(&d, "there"), Some(true));
     assert_eq!(selected(&d, "Hello"), Some(false));
 }
+
+/// An engine command sent over the control channel is the engine's: `edit.clear` clears the
+/// Timeline selection even while transcript words are selected in the tab (the Edit menu acts on
+/// the words).
+#[test]
+fn an_engine_call_to_clear_is_not_taken_by_the_transcript() {
+    let (mut d, _) = talk();
+    let clip = d.harness.state().session.active_sequence().unwrap().audio_tracks[0].items[0].id;
+    d.ok("engine.execute", json!({"command": "timeline.select", "params": {"clips": [clip.0]}}));
+    d.click_settle("text.transcript.word.1", 3);
+    assert!(d.harness.state().ui.transcript_sel.is_some());
+    d.ok("engine.execute", json!({"command": "edit.clear", "params": {}}));
+    d.frames(3);
+    let seq = d.harness.state().session.active_sequence().unwrap().clone();
+    assert!(seq.audio_tracks[0].items.iter().all(|i| i.id != clip), "the selected clip is cleared");
+}

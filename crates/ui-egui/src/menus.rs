@@ -271,8 +271,8 @@ fn sequence_words_selected(app: &FilmcraftApp) -> bool {
 /// The Transcript tab's own Cut, Copy, Paste, Delete or Ripple Delete for the Edit menu command
 /// `id`, when the tab has the keyboard and words of the sequence transcript are selected: the
 /// commands then act on those words (Delete lifts them, Ripple Delete also closes the gap). In the
-/// source view Cut, Delete and Ripple Delete are refused there. With nothing selected, or a text
-/// field in use, the commands keep their usual meaning.
+/// source view Cut, Delete and Ripple Delete are refused there. With nothing selected, a text
+/// field in use, or the command sent as `engine.execute`, the commands keep their usual meaning.
 fn transcript_edit_op(app: &FilmcraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<&'static str> {
     let op = match id {
         "edit.cut" => "cut",
@@ -286,7 +286,8 @@ fn transcript_edit_op(app: &FilmcraftApp, ctx: &egui::Context, id: &str, params:
     // a clip's own words are not cut: the Text panel refuses Cut, Clear and Ripple Delete there
     // rather than letting them fall through to the Timeline clips left selected
     let acts = !app.ui.transcript.source || matches!(op, "cut" | "delete" | "rippleDelete");
-    (in_transcript && acts && !ctx.text_edit_focused() && params.as_object().is_none_or(|map| map.is_empty())).then_some(op)
+    // an engine command sent over the control channel is the engine's, not the tab's
+    (!app.engine_call && in_transcript && acts && !ctx.text_edit_focused() && params.as_object().is_none_or(|map| map.is_empty())).then_some(op)
 }
 
 /// Execute a UI or engine command by id.
