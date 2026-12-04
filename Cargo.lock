@@ -2918,18 +2918,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "filmcraft-av1enc"
-version = "0.21.0"
-dependencies = [
- "craft-video",
- "filmcraft-bitstream",
- "filmcraft-isobmff",
- "filmcraft-testkit",
- "rayon",
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "filmcraft-bitstream"
 version = "0.21.0"
 dependencies = [
@@ -3090,7 +3078,6 @@ dependencies = [
  "craft-tiff",
  "craft-video",
  "filmcraft-audio-dsp",
- "filmcraft-av1enc",
  "filmcraft-codecs",
  "filmcraft-color",
  "filmcraft-frame",

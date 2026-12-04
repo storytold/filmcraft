@@ -19,8 +19,8 @@ pub enum Format {
     #[serde(rename = "hevc", alias = "Hevc")]
     Hevc,
     /// MPEG-4, AV1 Main (8-bit) video + AAC audio. Uses a registered hardware encoder when
-    /// available ([`register_encoder`] / [`register_format_probe`]), falling back to the built-in
-    /// DC-only software baseline encoder (`filmcraft-av1enc`).
+    /// available ([`register_encoder`] / [`register_format_probe`]), falling back to the pure-Rust
+    /// software encoder in `craft-video`.
     #[serde(rename = "av1", alias = "Av1")]
     Av1,
     /// QuickTime, Apple ProRes 422 (HQ unless the settings pick another flavour) + PCM.

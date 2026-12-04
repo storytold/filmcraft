@@ -1425,7 +1425,7 @@ fn av1_is_an_mp4_format_with_builtin_encoder() {
     assert!((b as f64 - 25.4e6).abs() < 0.2e6, "{b}");
     let summary = a.summary(1920, 1088, FrameRate::FPS_25, 48_000, Tick(10 * TICKS_PER_SECOND));
     assert_eq!(summary.format, "AV1 (MP4)");
-    assert!(summary.video.contains("AV1 Main (software baseline, DC-only)"), "{}", summary.video);
+    assert!(summary.video.contains("AV1 Main (software encoder)"), "{}", summary.video);
     assert!(!summary.video.contains("hardware encoder"));
     let e = ExportSettings { bitrate_mode: BitrateMode::Vbr2Pass, ..a.clone() }.validate().unwrap_err();
     assert!(e.to_string().contains("two-pass"), "{e}");
@@ -2166,9 +2166,16 @@ fn av1_vs_h264_1080p_comparison() {
                 let dy = &out.stdout[base..base + y_len];
                 let du = &out.stdout[base + y_len..base + y_len + uv_len];
                 let dv = &out.stdout[base + y_len + uv_len..base + frame_bytes];
-                sy += filmcraft_av1enc::compute_psnr(ry, dy).unwrap();
-                su += filmcraft_av1enc::compute_psnr(ru, du).unwrap();
-                sv += filmcraft_av1enc::compute_psnr(rv, dv).unwrap();
+                let psnr = |a: &[u8], b: &[u8]| {
+                    if a.len() != b.len() || a.is_empty() {
+                        return f64::NEG_INFINITY;
+                    }
+                    let mse = a.iter().zip(b).map(|(&x, &y)| f64::from((x as i16 - y as i16).pow(2))).sum::<f64>() / a.len() as f64;
+                    if mse == 0.0 { f64::INFINITY } else { 10.0 * (255.0_f64 * 255.0_f64 / mse).log10() }
+                };
+                sy += psnr(ry, dy);
+                su += psnr(ru, du);
+                sv += psnr(rv, dv);
             }
             let n = n_frames as f64;
             println!("| {codec_name} | {mode_name} | {} | {:.1} | {:.2} | {:.2} | {:.2} | {:.2} |", rep.bytes, actual_kbps, sy / n, su / n, sv / n, fps);

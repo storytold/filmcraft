@@ -503,7 +503,7 @@ fn video_section(ui: &mut egui::Ui, reg: &mut Reg, s: &mut ExportSettings, t: &T
     }
     match s.video_format() {
         f @ (Format::H264 | Format::Hevc | Format::Av1) => {
-            // H.265 (hardware-only) and AV1 (hardware when available, DC-only software baseline
+            // H.265 (hardware-only) and AV1 (hardware when available, software encoder
             // fallback): one profile, level chosen by the encoder.
             let hevc = f != Format::H264;
             if hevc {
@@ -512,7 +512,7 @@ fn video_section(ui: &mut egui::Ui, reg: &mut Reg, s: &mut ExportSettings, t: &T
                     let encoder_label = if filmcraft_engine::export::hardware_available(Format::Av1) {
                         tl!("Hardware (software AV1 baseline fallback)")
                     } else {
-                        tl!("Software (AV1 baseline, DC-only)")
+                        tl!("Software (AV1)")
                     };
                     row(ui, t, tl!("Encoder"), |ui| ui.label(encoder_label));
                 } else {

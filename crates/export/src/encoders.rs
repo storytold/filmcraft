@@ -550,41 +550,32 @@ pub(crate) fn h264_factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &
     )
 }
 
-/// AV1 Main (our pure-Rust encoder): sRGB/709 RGBA8 → 8-bit limited-range BT.709 4:2:0,
-/// length-prefixed / OBU samples with `av1C` in the sample entry.
+/// AV1 Main (the pure-Rust encoder in craft-video): sRGB/709 RGBA8 → 8-bit limited-range BT.709
+/// 4:2:0, length-prefixed / OBU samples with `av1C` in the sample entry.
 struct Av1Encoder {
-    enc: filmcraft_av1enc::Encoder,
+    enc: craft_video::av1::Encoder,
     w: u32,
     h: u32,
     rate: FrameRate,
     y: Vec<u8>,
     u: Vec<u8>,
     v: Vec<u8>,
+    y16: Vec<u16>,
+    u16: Vec<u16>,
+    v16: Vec<u16>,
     signal: ColorSignal,
 }
 
 impl Av1Encoder {
-    fn packets(&self, ps: Vec<filmcraft_av1enc::Packet>) -> Vec<EncodedPacket> {
+    fn packet(&self, p: craft_video::av1::Packet) -> EncodedPacket {
         let dur = self.rate.den.max(1) as u32;
-        ps.into_iter().map(|p| EncodedPacket { data: p.data, key: p.keyframe, duration: dur, composition_offset: 0 }).collect()
+        EncodedPacket { data: p.data, key: p.keyframe, duration: dur, composition_offset: 0 }
     }
 }
 
 impl VideoEncoder for Av1Encoder {
     fn sample_entry(&self) -> SampleEntry {
-        let av1c = filmcraft_isobmff::Av1Config {
-            seq_profile: 0,
-            seq_level_idx_0: self.enc.seq_level_idx(),
-            seq_tier_0: false,
-            high_bitdepth: false,
-            twelve_bit: false,
-            monochrome: false,
-            chroma_subsampling_x: true,
-            chroma_subsampling_y: true,
-            chroma_sample_position: 0,
-            initial_presentation_delay_minus_one: None,
-            config_obus: self.enc.sequence_header_obu(),
-        };
+        let av1c = filmcraft_isobmff::Av1Config::parse(&self.enc.av1c()).unwrap_or_default();
         let mut e = SampleEntry::av1(av1c, self.w as u16, self.h as u16);
         self.signal.apply_to(&mut e, false);
         e
@@ -600,14 +591,19 @@ impl VideoEncoder for Av1Encoder {
             }
             None => rgba_to_yuv420_8(f.rgba, f.width as usize, f.height as usize, &mut self.y, &mut self.u, &mut self.v),
         });
+        self.y16.clear();
+        self.y16.extend(self.y.iter().map(|&v| u16::from(v)));
+        self.u16.clear();
+        self.u16.extend(self.u.iter().map(|&v| u16::from(v)));
+        self.v16.clear();
+        self.v16.extend(self.v.iter().map(|&v| u16::from(v)));
         let cw = (f.width as usize).div_ceil(2);
-        let frame = filmcraft_av1enc::YuvFrame { y: &self.y, u: &self.u, v: &self.v, y_stride: f.width as usize, uv_stride: cw };
-        let p = self.enc.encode(&frame, f.index as i64 * self.rate.den.max(1)).map_err(|e| ExportError::Encode(e.to_string()))?;
-        Ok(self.packets(vec![p]))
+        let frame = craft_video::av1::Frame { y: &self.y16, u: &self.u16, v: &self.v16, y_stride: f.width as usize, uv_stride: cw };
+        let p = self.enc.encode(&frame).map_err(|e| ExportError::Encode(e.to_string()))?;
+        Ok(vec![self.packet(p)])
     }
     fn flush(&mut self) -> Result<Vec<EncodedPacket>> {
-        let ps = self.enc.flush().map_err(|e| ExportError::Encode(e.to_string()))?;
-        Ok(self.packets(ps))
+        Ok(Vec::new())
     }
 }
 
@@ -618,23 +614,36 @@ pub(crate) fn av1_factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &E
     let (Ok(fps_num), Ok(fps_den)) = (u32::try_from(rate.num), u32::try_from(rate.den)) else {
         return Some(Err(ExportError::Encode("invalid frame rate for AV1 encoder".into())));
     };
-    let mut cfg = filmcraft_av1enc::EncoderConfig::new(w, h, fps_num, fps_den);
+    let mut cfg = craft_video::av1::EncoderConfig::new(w, h, fps_num, fps_den);
     let keyint = s.keyframe_distance.filter(|k| *k > 0).unwrap_or_else(|| ((rate.num as f64 / rate.den.max(1) as f64) * 2.0).round().max(1.0) as u32);
-    cfg.key_int = keyint.max(1);
+    cfg.keyint = keyint.max(1);
     let kbps = s.bitrate_kbps.max(100);
-    let max = s.max_bitrate_kbps.filter(|m| *m >= kbps).unwrap_or_else(|| (u64::from(kbps) * 3 / 2).min(u64::from(u32::MAX)) as u32);
-    cfg.rate_control = match s.bitrate_mode {
-        BitrateMode::Cbr => Some(filmcraft_av1enc::RateControl::Cbr { kbps }),
+    cfg.rate = match s.bitrate_mode {
+        BitrateMode::Cbr => craft_video::av1::RateControl::Bitrate { kbps },
         BitrateMode::Crf => {
             let crf = if s.crf.is_finite() { s.crf } else { DEFAULT_CRF };
-            Some(filmcraft_av1enc::RateControl::ConstantQuality(crf))
+            let qindex = (crf * 4.0).round().clamp(1.0, 255.0) as u8;
+            craft_video::av1::RateControl::ConstantQ(qindex)
         }
-        _ => Some(filmcraft_av1enc::RateControl::Vbr { target_kbps: kbps, max_kbps: max }),
+        _ => craft_video::av1::RateControl::Bitrate { kbps },
     };
-    cfg.spatial_aq = true;
     Some(
-        filmcraft_av1enc::Encoder::new(cfg)
-            .map(|enc| Box::new(Av1Encoder { enc, w, h, rate, y: Vec::new(), u: Vec::new(), v: Vec::new(), signal: s.signal }) as Box<dyn VideoEncoder>)
+        craft_video::av1::Encoder::new(cfg)
+            .map(|enc| {
+                Box::new(Av1Encoder {
+                    enc,
+                    w,
+                    h,
+                    rate,
+                    y: Vec::new(),
+                    u: Vec::new(),
+                    v: Vec::new(),
+                    y16: Vec::new(),
+                    u16: Vec::new(),
+                    v16: Vec::new(),
+                    signal: s.signal,
+                }) as Box<dyn VideoEncoder>
+            })
             .map_err(|e| ExportError::Encode(e.to_string())),
     )
 }
