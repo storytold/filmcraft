@@ -130,6 +130,13 @@ fn apply_selection(app: &mut FilmcraftApp, ctx: &egui::Context, selection: craft
 /// The frame a tile's picture shows: the hovered fraction the grid reported with Hover Scrub on, else 0.3.
 const RESTING_FRACTION: f32 = 0.3;
 
+/// The files a drag carries out of the browser: not folders, and not FilmCraft projects (File ▸
+/// Import or Import from the browser brings a project in; a drag does not).
+fn draggable(entries: &[Entry]) -> std::collections::HashSet<String> {
+    let project = |path: &str| std::path::Path::new(path).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("fcproj"));
+    entries.iter().filter(|entry| !entry.is_dir && !project(&entry.path)).map(|entry| entry.path.clone()).collect()
+}
+
 /// The directory's thumbnail view.
 fn thumbnails(app: &mut FilmcraftApp, ui: &mut egui::Ui, entries: &[Entry]) {
     use crate::drag::DragPayload;
@@ -143,7 +150,7 @@ fn thumbnails(app: &mut FilmcraftApp, ui: &mut egui::Ui, entries: &[Entry]) {
 
     let ctx = ui.ctx().clone();
     let mut selection = held_selection(app);
-    let files: std::collections::HashSet<String> = entries.iter().filter(|entry| !entry.is_dir).map(|entry| entry.path.clone()).collect();
+    let files = draggable(entries);
     let carried = files.clone();
     let carry = Carry::new(move |drag: &ListDrag<String>| {
         if !carried.contains(&drag.grabbed) {
@@ -266,7 +273,7 @@ fn list(app: &mut FilmcraftApp, ui: &mut egui::Ui, entries: &[Entry], columns: &
         })
         .collect();
     let mut selection = held_selection(app);
-    let files: std::collections::HashSet<String> = entries.iter().filter(|entry| !entry.is_dir).map(|entry| entry.path.clone()).collect();
+    let files = draggable(entries);
     let carried_files = files.clone();
     let carry = Carry::new(move |drag: &ListDrag<String>| {
         if !carried_files.contains(&drag.grabbed) {

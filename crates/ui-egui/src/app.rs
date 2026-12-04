@@ -54,6 +54,7 @@ impl FilmcraftApp {
             corner_drag: None,
             holds: Default::default(),
             pending_relink: None,
+            pending_import: false,
             offer_recovery,
             control: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -151,6 +152,11 @@ impl FilmcraftApp {
     /// The relink command and params that a web Locate pick left, taken once.
     pub fn take_pending_relink(&mut self) -> Option<(String, serde_json::Value)> {
         self.pending_relink.take()
+    }
+
+    /// Whether the files reaching the intake now came from File ▸ Import's picker, taken once.
+    pub fn take_pending_import(&mut self) -> bool {
+        std::mem::take(&mut self.pending_import)
     }
 
     /// Install the interface fonts from `source` instead of this build's and system's faces.

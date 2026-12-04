@@ -220,6 +220,9 @@ pub struct FilmcraftApp {
     pub holds: control_holds::CaptureHolds,
     /// The relink command and its params of a web Locate pick; never saved.
     pub(crate) pending_relink: Option<(String, serde_json::Value)>,
+    /// Whether the browser files on their way through the intake were picked by File ▸ Import,
+    /// which imports a project into the current one where a drop opens it; never saved.
+    pub(crate) pending_import: bool,
     /// Whether the startup recovery offer is still to be shown.
     pub(crate) offer_recovery: bool,
     /// The control channel the automation interface serves (`sh.A9`).

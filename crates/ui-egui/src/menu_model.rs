@@ -356,6 +356,10 @@ mod tests {
         for name in crate::dock::WORKSPACES {
             assert!(position(&|it: &Item| it.english.as_deref().unwrap_or(&it.label) == name).is_some(), "no workspace {name}");
         }
+        assert!(
+            position(&|it: &Item| it.command.id == "window.workspace.linedscript" && it.english.as_deref().unwrap_or(&it.label) == "Lined Script").is_some(),
+            "Window ▸ Workspaces lists Lined Script"
+        );
         let editing = position(&|it: &Item| it.english.as_deref().unwrap_or(&it.label) == "Editing");
         let reset = position(&|it: &Item| it.command.id == "window.workspace.reset");
         assert!(matches!((editing, reset), (Some(e), Some(r)) if e < r), "workspaces come before the layout commands: {editing:?} {reset:?}");

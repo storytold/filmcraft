@@ -100,13 +100,15 @@ async fn import_path(path: String, bin: u64) -> Result<Value, String> {
     Err(format!("{path}: timed out loading the file"))
 }
 
-/// Import browser files (no copies): returns `{items, errors, paths}`.
+/// Import browser files (no copies). Project imports also report their sequences and missing media.
 pub async fn import_files(files: Vec<web_sys::File>) -> Value {
     // Capture once per batch: navigation while prewarming must not redirect pending imports.
     let bin = on_ui(|w, _| w.app.import_bin().0).await;
     let mut items = Vec::new();
     let mut errors = Vec::new();
     let mut paths = Vec::new();
+    let mut sequences = Vec::new();
+    let mut documents = Vec::new();
     for f in files {
         let name = f.name();
         let size = f.size() as u64;
@@ -116,7 +118,12 @@ pub async fn import_files(files: Vec<web_sys::File>) -> Value {
             Ok(v) => {
                 items.extend(v.get("items").and_then(Value::as_array).cloned().unwrap_or_default());
                 errors.extend(v.get("errors").and_then(Value::as_array).cloned().unwrap_or_default());
-                crate::recovery::keep_media(&path, &f);
+                if crate::host::is_project(&name) {
+                    sequences.extend(v.get("sequences").and_then(Value::as_array).cloned().unwrap_or_default());
+                    documents.extend(v.get("documents").and_then(Value::as_array).cloned().unwrap_or_default());
+                } else {
+                    crate::recovery::keep_media(&path, &f);
+                }
             }
             Err(e) => errors.push(json!(e)),
         }
@@ -126,7 +133,12 @@ pub async fn import_files(files: Vec<web_sys::File>) -> Value {
         let msg = errors.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; ");
         crate::post(move |w, _| w.app.status(msg));
     }
-    json!({"items": items, "errors": errors, "paths": paths})
+    let mut result = json!({"items": items, "errors": errors, "paths": paths});
+    if !documents.is_empty() {
+        result["sequences"] = json!(sequences);
+        result["documents"] = json!(documents);
+    }
+    result
 }
 
 /// Open a `.fcproj` file picked or dropped by the user.
@@ -162,9 +174,11 @@ pub async fn import_blob(name: String, blob: web_sys::Blob) {
     }
 }
 
-/// Resolve the browser-held files in an intake batch and import or relink them.
+/// Resolve the browser-held files in an intake batch and import or relink them. Files that File ›
+/// Import picked are all imported, projects too (into the current project); dropped projects open.
 pub fn take_dropped(app: &mut FilmcraftApp, files: Vec<craft::platform::open::DroppedFile>) {
     let hint = app.take_pending_relink();
+    let import = app.take_pending_import();
     let mut files: Vec<_> = files.into_iter().filter_map(|f| f.handle.and_then(|h| craft::platform::browser_files::take_file(&h))).collect();
     if let Some((command, params)) = hint
         && !files.is_empty()
@@ -172,7 +186,7 @@ pub fn take_dropped(app: &mut FilmcraftApp, files: Vec<craft::platform::open::Dr
         relink_file(files.remove(0), command, params);
     }
     wasm_bindgen_futures::spawn_local(async move {
-        let (projects, media): (Vec<_>, Vec<_>) = files.into_iter().partition(|f| crate::host::is_project(&f.name()));
+        let (projects, media): (Vec<_>, Vec<_>) = files.into_iter().partition(|f| !import && crate::host::is_project(&f.name()));
         for p in projects {
             if let Err(e) = open_project_file(p).await {
                 crate::post(move |w, _| w.app.status(e));

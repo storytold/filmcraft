@@ -192,7 +192,11 @@ impl FileDialog {
             request.filter(name, &exts)
         }
         match self {
-            Self::OpenFiles { exts } => with_filter(PickRequest::open_many("import"), tl!("Media"), &exts),
+            Self::OpenFiles { exts } => {
+                let request = with_filter(PickRequest::open_many("import"), tl!("Media"), &exts);
+                // a system without the FilmCraft type can still show projects for import
+                if exts.iter().any(|ext| ext == "fcproj") { request.filter(tl!("All files"), &["*"]) } else { request }
+            }
             Self::OpenFile { filter, exts } => with_filter(PickRequest::open("import"), &filter, &exts),
             Self::OpenProject => PickRequest::open("project").filter(tl!("FilmCraft Project"), &["fcproj"]),
             Self::SaveProject { name } => {

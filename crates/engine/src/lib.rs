@@ -43,6 +43,7 @@ pub mod perf;
 pub mod presets;
 pub mod previews;
 pub mod prfpset;
+mod project_import;
 pub mod project_manager;
 pub mod project_panel;
 pub mod project_tools;
@@ -1259,6 +1260,7 @@ impl Session {
         let (label, prev, origin) = self.history.undo.pop()?;
         self.history.merge_key = None;
         let cur = std::mem::replace(&mut self.project, prev);
+        self.fix_import_media_after_history_change(origin.as_deref(), &cur);
         self.history.redo.push((label.clone(), cur, origin));
         self.fix_state();
         self.bump();
@@ -1269,10 +1271,20 @@ impl Session {
         let (label, next, origin) = self.history.redo.pop()?;
         self.history.merge_key = None;
         let cur = std::mem::replace(&mut self.project, next);
+        self.fix_import_media_after_history_change(origin.as_deref(), &cur);
         self.history.undo.push((label.clone(), cur, origin));
         self.fix_state();
         self.bump();
         Some(label)
+    }
+
+    fn fix_import_media_after_history_change(&mut self, origin: Option<&str>, previous: &Project) {
+        if matches!(origin, Some("file.import" | "mediaBrowser.import" | "file.importFromMediaBrowser")) {
+            for id in previous.items.keys().filter(|id| !self.project.items.contains_key(id)) {
+                self.media.remove(*id);
+            }
+            relink::refresh(self);
+        }
     }
 
     /// Drop dangling references after undo/redo/delete.

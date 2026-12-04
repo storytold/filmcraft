@@ -221,6 +221,10 @@ impl MediaPool {
         }
     }
 
+    pub(crate) fn has_stored_path(&self, path: &str) -> bool {
+        self.stored.read().unwrap_or_else(PoisonError::into_inner).contains_key(path)
+    }
+
     /// Forget the stored paths (a new project).
     pub fn clear_stored(&self) {
         self.stored.write().unwrap_or_else(PoisonError::into_inner).clear();

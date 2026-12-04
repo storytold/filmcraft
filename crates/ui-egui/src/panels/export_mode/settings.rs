@@ -491,14 +491,23 @@ fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u
                     }
                 });
             }
+            // the hardware encoder declines 10-bit, all-intra and HDR H.264
+            let h264_declined_by_hw = !hevc && (s.h264_profile == H264Profile::High10 || s.h264_intra_only || (seq_hdr && !s.sdr));
+            // constant QP and the hardware rate controls need a hardware encoder that takes these settings
+            let hw_rate_control = (hevc || s.hardware_encoding == HardwareEncoding::Auto) && !h264_declined_by_hw && filmcraft_engine::export::cqp_available(s.format);
             Field::new(tl!("Bitrate Encoding")).show(ui, |ui, _| {
-                // a hardware encoder has one pass and no constant-quality mode: H.265 offers neither
-                let o = [BitrateMode::Cbr, BitrateMode::Vbr1Pass, BitrateMode::Vbr2Pass, BitrateMode::Crf];
+                // a hardware encoder has one pass and no constant-quality mode: H.265 / AV1 offer neither
+                let o = [BitrateMode::Cbr, BitrateMode::Vbr1Pass, BitrateMode::Vbr2Pass, BitrateMode::Crf, BitrateMode::Cqp];
                 let labels: Vec<(String, Option<&str>)> = o
                     .iter()
                     .map(|m| {
-                        let reason = (hevc && matches!(m, BitrateMode::Vbr2Pass | BitrateMode::Crf))
-                            .then_some(tl!("Hardware encoders support neither two-pass encoding nor constant quality mode"));
+                        let reason = match m {
+                            BitrateMode::Vbr2Pass | BitrateMode::Crf if hevc => {
+                                Some(tl!("Hardware encoders support neither two-pass encoding nor constant quality mode"))
+                            }
+                            BitrateMode::Cqp if !hw_rate_control => Some(tl!("Constant QP needs a hardware encoder that takes these settings")),
+                            _ => None,
+                        };
                         (m.label().to_string(), reason)
                     })
                     .collect();
@@ -517,6 +526,18 @@ fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u
                         .automation_key("export.video.crf");
                     if let Some(crf) = edited(ui, field) {
                         s.crf = crf.round() as f32;
+                    }
+                });
+            } else if s.bitrate_mode == BitrateMode::Cqp {
+                Field::new(tl!("Quantizer (QP)")).show(ui, |ui, _| {
+                    let field = NumberField::new(tl!("Quantizer"), Bind::given(Some(f64::from(s.qp.unwrap_or(23)))))
+                        .range(0.0..=51.0)
+                        .scrub_step(1.0)
+                        .unit("")
+                        .fixed_decimals(0)
+                        .automation_key("export.video.qp");
+                    if let Some(qp) = edited(ui, field) {
+                        s.qp = Some(qp.round() as u32);
                     }
                 });
             } else if let Some(bpp) = s.adaptive_bitrate {
@@ -577,6 +598,52 @@ fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u
                     }
                 });
             });
+            // the hardware rate controls, where the hardware encoder runs a bitrate mode (not constant QP, CRF or software two-pass)
+            if hw_rate_control && !matches!(s.bitrate_mode, BitrateMode::Cqp | BitrateMode::Crf | BitrateMode::Vbr2Pass) {
+                Field::new(tl!("Multipass")).show(ui, |ui, _| {
+                    Row::new().show(ui, |ui, _| {
+                        Checkbox::new(Bind::bound(&mut s.multipass))
+                            .label(tl!("Enable hardware two-pass / multipass rate control"))
+                            .automation_key("export.video.multipass")
+                            .show(ui);
+                    });
+                });
+                Field::new(tl!("Spatial AQ")).show(ui, |ui, _| {
+                    Row::new().show(ui, |ui, _| {
+                        Checkbox::new(Bind::bound(&mut s.spatial_aq))
+                            .label(tl!("Enable spatial adaptive quantization"))
+                            .automation_key("export.video.spatialAq")
+                            .show(ui);
+                    });
+                });
+                Field::new(tl!("Lookahead")).show(ui, |ui, _| {
+                    Row::new().show(ui, |ui, _| {
+                        if let Some(on) = Checkbox::new(Bind::given(s.lookahead.is_some()))
+                            .label(tl!("Enable lookahead frame analysis"))
+                            .automation_key("export.video.lookaheadOn")
+                            .show(ui)
+                            .value()
+                            .copied()
+                        {
+                            s.lookahead = on.then_some(16);
+                        }
+                        if let Some(la) = s.lookahead.as_mut() {
+                            // NVENC bounds lookahead by the B-frames it keeps
+                            let has_bframes = if hevc { s.keyframe_distance.is_none_or(|k| k > 2) } else { s.h264_profile != H264Profile::Baseline };
+                            let max_la: u32 = if has_bframes { 30 } else { 31 };
+                            let field = NumberField::new(tl!("Lookahead"), Bind::given(Some(f64::from((*la).min(max_la)))))
+                                .range(1.0..=f64::from(max_la))
+                                .scrub_step(1.0)
+                                .unit("frames")
+                                .fixed_decimals(0)
+                                .automation_key("export.video.lookaheadFrames");
+                            if let Some(frames) = edited(ui, field) {
+                                *la = (frames as u32).clamp(1, max_la);
+                            }
+                        }
+                    });
+                });
+            }
             // The system's hardware encoder where there is one (VideoToolbox on macOS, NVENC on NVIDIA
             // GPUs on Windows, VA-API on Linux); everything it does not take (two-pass, HDR, MXF) and
             // every machine without one keeps the built-in encoder.
