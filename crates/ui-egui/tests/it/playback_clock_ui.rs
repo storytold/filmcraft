@@ -117,7 +117,7 @@ fn long_gop_clip() -> Option<std::path::PathBuf> {
             Ok(s) if !s.success() => panic!("ffmpeg could not make the fixture: {s}"),
             Ok(_) => {}
         }
-        filmcraft_testkit::publish(&tmp, &path).unwrap_or_else(|e| panic!("publishing the fixture: {e}"));
+        filmcraft_testkit::fixtures::publish(&tmp, &path).unwrap_or_else(|e| panic!("publishing the fixture: {e}"));
     }
     Some(path)
 }
