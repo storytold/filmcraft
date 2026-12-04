@@ -1226,7 +1226,12 @@ fn word(app: &mut FilmcraftApp, ui: &mut egui::Ui, st: &mut TranscriptUi, cx: &S
     let t = app.tokens;
     let w = &cx.content.words[i];
     let filler = st.show_fillers && cx.content.filler[i];
-    let color = if Some(i) == lay.current {
+    let fill = if cx.selected(i) { Some(t.row_selected) } else { result_fill(&t, st.filter, cx, i) };
+    // on the current result's tint every word is in the plain text colour: the dimmer colours
+    // of a filler word and of the word at the playhead do not read against it
+    let color = if fill == Some(hit_fill(&t, true)) {
+        t.text
+    } else if Some(i) == lay.current {
         t.hot_text
     } else if filler {
         t.text_dim
@@ -1240,9 +1245,7 @@ fn word(app: &mut FilmcraftApp, ui: &mut egui::Ui, st: &mut TranscriptUi, cx: &S
     if st.show_low_confidence && w.confidence < LOW_CONFIDENCE {
         text = text.underline();
     }
-    if cx.selected(i) {
-        text = text.background_color(t.row_selected);
-    } else if let Some(fill) = result_fill(&t, st.filter, cx, i) {
+    if let Some(fill) = fill {
         text = text.background_color(fill);
     }
     // the tab draws its own selection; the label does not also select its text
@@ -1430,5 +1433,50 @@ fn finish(app: &mut FilmcraftApp, ui: &egui::Ui, st: &mut TranscriptUi, cx: &Sho
             out.actions.push(("transcript.editText".into(), cx.with_item(json!({"from": e.from, "to": e.to, "text": e.text}))));
         }
         st.editing = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::ThemeKind;
+
+    /// Relative luminance (WCAG) of an opaque colour.
+    fn luminance(c: Color32) -> f32 {
+        let f = |v: u8| {
+            let v = f32::from(v) / 255.0;
+            if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * f(c.r()) + 0.7152 * f(c.g()) + 0.0722 * f(c.b())
+    }
+
+    /// A fill as it is seen: over the background it is painted on.
+    fn over(fill: Color32, back: Color32) -> Color32 {
+        let keep = 1.0 - f32::from(fill.a()) / 255.0;
+        let mix = |f: u8, b: u8| (f32::from(f) + f32::from(b) * keep).round().clamp(0.0, 255.0) as u8;
+        Color32::from_rgb(mix(fill.r(), back.r()), mix(fill.g(), back.g()), mix(fill.b(), back.b()))
+    }
+
+    fn contrast(a: Color32, b: Color32) -> f32 {
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    /// Words read against both result fills in every theme (WCAG 1.4.3 asks for 4.5 to 1). A
+    /// listed result keeps the word's own colour, plain or the dimmer one of a filler word; the
+    /// current result is drawn in the plain text colour.
+    #[test]
+    fn words_read_against_the_result_fills_in_every_theme() {
+        for kind in [ThemeKind::Dark, ThemeKind::Medium, ThemeKind::Light] {
+            let t = Tokens::for_kind(kind);
+            let listed = over(hit_fill(&t, false), t.app_bg);
+            let current = over(hit_fill(&t, true), t.app_bg);
+            for (what, text, fill) in [("a result", t.text, listed), ("a filler word in a result", t.text_dim, listed), ("the current result", t.text, current)]
+            {
+                let ratio = contrast(text, fill);
+                assert!(ratio >= 4.5, "{what} in the {} theme: {ratio:.2} to 1", kind.pref_name());
+            }
+            assert_ne!(listed, current, "the current result is told from the others in the {} theme", kind.pref_name());
+        }
     }
 }
