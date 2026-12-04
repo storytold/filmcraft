@@ -164,7 +164,6 @@
 	Go to Previous Caption Segment	Ir al segmento de subtítulo anterior
 	Go to Previous Marker	Ir al marcador anterior
 	Go to Split	Ir a la división
-	Graphics and Titles	Gráficos y títulos
 	Graphics…	Gráficos…
 	Green	Verde
 	Group	Agrupar
@@ -616,6 +615,11 @@
 	(gap)	(hueco)
 	Out: {name}	Salida: {name}
 	In: {name}	Entrada: {name}
+	Previous: {name}	Anterior: {name}
+	Next: {name}	Siguiente: {name}
+	Slip: {offset} frame	Desplazamiento: {offset} fotograma
+	Slip: {offset} frames	Desplazamiento: {offset} fotogramas
+	at the media limit	en el límite del medio
 	Play Around Edit (Space loops, Shift+K once)	Reproducir alrededor de la edición (Espacio en bucle, Mayús+K una vez)
 	Trim Backward Many	Recortar varios fotogramas hacia atrás
 	Trim Backward	Recortar hacia atrás
@@ -3603,6 +3607,22 @@
 	Notes for this project: to-dos, instructions, frame numbers… Saved with the project.	Notas de este proyecto: tareas pendientes, instrucciones, números de fotograma… Se guardan con el proyecto.
 	Use Effect Shutter Angle	Usar el ángulo de obturación del efecto
 
+# Clip ▸ Source Settings… for camera raw footage (#1065)
+	White Balance	Balance de blancos
+	White balance:	Balance de blancos:
+	As Shot	Como se tomó
+	Temperature:	Temperatura:
+	Tint:	Matiz:
+	As shot: {temperature} K, tint {tint}	Como se tomó: {temperature} K, matiz {tint}
+	Exposure:	Exposición:
+	 stops	 pasos
+	Highlights: clipped (highlight recovery is not available yet)	Altas luces: recortadas (la recuperación de altas luces aún no está disponible)
+	Decode Quality	Calidad de decodificación
+	Demosaic:	Interpolación cromática:
+	High (gradient-corrected)	Alta (con corrección de gradiente)
+	Fast (bilinear)	Rápida (bilineal)
+	Output color space: scene-linear Rec. 709	Espacio de color de salida: Rec. 709 lineal de escena
+	Reset to As Shot	Restablecer a Como se tomó
 	Appearance Settings…	Ajustes de apariencia…
 
 	Add to favorites	Añadir a favoritos
@@ -3636,6 +3656,7 @@
 	Open a sequence to search its graphics	Abre una secuencia para buscar en sus gráficos
 	No text graphics in this sequence. Add text with the Type tool.	Esta secuencia no tiene gráficos con texto. Añade texto con la herramienta Texto.
 	No matching text.	Ningún texto coincide.
+	Set Playhead	Establecer cabezal
 # Markers: the Edit Marker dialog (#2416).
 	Edit Marker…	Editar marcador…
 	In:	Entrada:
