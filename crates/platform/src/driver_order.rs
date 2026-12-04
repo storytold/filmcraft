@@ -16,7 +16,8 @@ use std::sync::OnceLock;
 
 type Init = unsafe extern "C" fn(u32) -> i32;
 
-/// `libcuda.so.1`, kept loaded for the life of the process once `cuInit` succeeded, or why not.
+/// `libcuda.so.1`, kept loaded for the life of the process once `cuInit` succeeded, or why not
+/// (kept too, like the VA-API probe's answer: a driver installed later needs a restart).
 static CUDA: OnceLock<Result<libloading::Library, String>> = OnceLock::new();
 
 /// Load the VA-API driver and then initialise CUDA, once per process. Returns why CUDA is not
@@ -49,6 +50,7 @@ fn init_cuda() -> Result<libloading::Library, String> {
 
 #[cfg(all(test, target_pointer_width = "64"))]
 mod tests {
+    use std::io::Read;
     use std::process::{Command, Stdio};
     use std::sync::{Arc, Barrier};
     use std::time::{Duration, Instant};
@@ -74,7 +76,7 @@ mod tests {
             let mut child = Command::new(&exe)
                 .args(["--exact", "driver_order::tests::concurrent_first_use_of_va_api_and_cuda_does_not_hang", "--test-threads=1"])
                 .env(CHILD, "1")
-                .stdout(Stdio::null())
+                .stdout(Stdio::piped())
                 .stderr(Stdio::null())
                 .spawn()
                 .unwrap();
@@ -91,17 +93,23 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(50));
             };
             let status = status.unwrap_or_else(|| panic!("try {attempt}: the first VA-API and CUDA use hung"));
-            assert!(status.success(), "try {attempt}: the child failed ({status})");
+            let mut out = String::new();
+            child.stdout.take().unwrap().read_to_string(&mut out).unwrap();
+            assert!(status.success() && out.contains("1 passed"), "try {attempt}: the child failed ({status}):\n{out}");
         }
     }
 
     fn first_use_from_several_threads() {
         type Use = fn();
         let uses: [Use; 5] = [
-            || drop(crate::vaapi::va::probe()),
+            || {
+                let _ = crate::vaapi::va::probe();
+            },
             || drop(crate::nvenc::device::Device::new()),
             || drop(crate::nvdec::cuvid::probe()),
-            || drop(crate::nvenc::available()),
+            || {
+                let _ = crate::nvenc::available();
+            },
             || {
                 let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
                 desc.backends = wgpu::Backends::VULKAN;
