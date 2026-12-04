@@ -17,6 +17,10 @@ use crate::dock::PanelKind;
 use crate::panels::panel_state::{TcMode, TcSource, TimecodeRow};
 use crate::theme::Tokens;
 
+fn in_out_duration(marks: (Option<Tick>, Option<Tick>), duration: Tick) -> Tick {
+    (marks.1.unwrap_or(duration) - marks.0.unwrap_or(Tick::ZERO)).max(Tick::ZERO)
+}
+
 /// What a row shows: (value text, caption).
 pub fn row_text(app: &FilmcraftApp, row: &TimecodeRow) -> (String, String) {
     let s = &app.session;
@@ -83,7 +87,7 @@ pub fn row_text(app: &FilmcraftApp, row: &TimecodeRow) -> (String, String) {
         return ("--:--:--:--".into(), if source == TcSource::Source { tlf!("{mode} · no clip", mode) } else { tlf!("{mode} · no sequence", mode) });
     };
     let fmt = |t: Tick, rate: FrameRate, df: bool| format_time(t, rate, df, row.display, v.sample_rate);
-    let (a, b) = (v.marks.0.unwrap_or(Tick::ZERO), v.marks.1.unwrap_or(v.dur));
+    let b = v.marks.1.unwrap_or(v.dur);
     let value = match row.mode {
         TcMode::Current => fmt(v.t, v.rate, v.df),
         TcMode::Media => match v.media {
@@ -91,7 +95,7 @@ pub fn row_text(app: &FilmcraftApp, row: &TimecodeRow) -> (String, String) {
             None => "--:--:--:--".into(),
         },
         TcMode::Duration => fmt(v.dur, v.rate, v.df),
-        TcMode::InOut => fmt((b - a).max(Tick::ZERO), v.rate, v.df),
+        TcMode::InOut => fmt(in_out_duration(v.marks, v.dur), v.rate, v.df),
         TcMode::Remaining => fmt((b - v.t).max(Tick::ZERO), v.rate, v.df),
     };
     let src = match source {
@@ -175,6 +179,28 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     if aresp.on_hover_text(tl!("Add a timecode row")).clicked() {
         app.ui.panels.timecode.rows.push(TimecodeRow { mode: TcMode::Duration, ..rows.last().copied().unwrap_or_default() });
     }
+    let footer_rect = Rect::from_min_max(pos2(rect.min.x + 8.0, ar.min.y), pos2(ar.min.x - 4.0, ar.max.y));
+    let mut footer = ui.new_child(egui::UiBuilder::new().max_rect(footer_rect));
+    footer.set_clip_rect(ui.clip_rect().intersect(footer_rect));
+    let target_id = egui::Id::new("timecode-program-target-frames");
+    let mut target = ui.ctx().data_mut(|data| data.get_temp::<String>(target_id)).unwrap_or_default();
+    footer.horizontal(|ui| {
+        let response = ui.add(egui::TextEdit::singleline(&mut target).hint_text(tl!("Target frames")).desired_width(90.0));
+        let response = response.on_hover_text(tl!("Target duration in Program frames"));
+        app.auto.add_response("timecode.targetFrames", &response, tl!("Target frames"));
+        if response.changed() {
+            ui.ctx().data_mut(|data| data.insert_temp(target_id, target.clone()));
+        }
+        if let (Ok(goal), Some(q)) = (target.trim().parse::<i64>(), app.session.active_sequence())
+            && goal >= 0
+        {
+            let frames = q.settings.frame_rate.frame_at(in_out_duration((q.mark_in, q.mark_out), q.duration()));
+            let diff = frames - goal;
+            let text = if diff > 0 { format!("+{diff}") } else { diff.to_string() };
+            let response = ui.label(&text).on_hover_text(tl!("Program In/Out duration minus target, in frames"));
+            app.auto.add_response("timecode.targetDifference", &response, &text);
+        }
+    });
     for (id, r, l) in elems {
         app.auto.add(&id, r, &l);
     }
