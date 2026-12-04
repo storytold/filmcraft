@@ -1071,12 +1071,14 @@ fn a_word_merged_in_next_to_a_filler_mark_keeps_clear_of_it() {
     let mut t = (*s.project.transcripts[&item]).clone();
     t.words[1].text = filmcraft_project::transcript::FILLER_MARK.into();
     s.execute("transcript.set", json!({"item": item.0, "transcript": serde_json::to_value(&t).unwrap()})).unwrap();
-    // a word added where the mark is: the merge times it across the gap the mark sits in
-    s.execute("transcript.mergeText", json!({"item": item.0, "text": "Hello there world. Second speaker here."})).unwrap();
+    // "Hello world." around the mark becomes three words: they share the time from "Hello" to
+    // "world.", the mark's time in it
+    s.execute("transcript.mergeText", json!({"item": item.0, "text": "Hi there friend. Second speaker here."})).unwrap();
     let after = &s.project.transcripts[&item];
     let mark = after.words.iter().find(|w| w.text == filmcraft_project::transcript::FILLER_MARK).unwrap();
     assert_eq!((mark.start, mark.end), (t.words[1].start, t.words[1].end), "the mark keeps its time");
-    let there = after.words.iter().find(|w| w.text == "there").unwrap();
-    assert!(there.end <= mark.start || there.start >= mark.end, "{there:?} overlaps the mark {mark:?}");
-    assert!(there.start < there.end);
+    for w in after.words.iter().filter(|w| ["Hi", "there", "friend."].contains(&w.text.as_str())) {
+        assert!(w.end <= mark.start || w.start >= mark.end, "{w:?} overlaps the mark {mark:?}");
+        assert!(w.start < w.end, "{w:?}");
+    }
 }
