@@ -99,6 +99,7 @@ use state::UiState;
 use theme::{ThemeKind, Tokens};
 
 mod app;
+pub(crate) use app::gpu_scopes::ScopeInput;
 mod audio;
 mod gpu;
 mod hooks;
@@ -431,6 +432,9 @@ pub struct FilmcraftApp {
 }
 
 pub struct GpuState {
+    scopes: app::gpu_scopes::LiveScopes,
+    presented_view: Option<eframe::wgpu::TextureView>,
+    presented_epoch: u64,
     pub render_state: eframe::egui_wgpu::RenderState,
     pub compositor: filmcraft_gpu::GpuCompositor,
     pub texture: Option<egui::TextureId>,
