@@ -9,8 +9,10 @@
 //! Color Grading configured as the preset to clips (one undo step), `lumetri.presetThumbnails`
 //! renders a folder's thumbnail grid (our Color Grading on the procedural preview picture) to a PNG.
 
+use std::{collections::HashMap, io::Read, sync::Arc};
+
 use filmcraft_color::{ColorSpace, Lut, LutFormat, WorkingSpace};
-use filmcraft_project::{ClipId, ItemId, ItemKind, ParamValue, ProjectLut, TrackKind};
+use filmcraft_project::{ClipId, ItemId, ItemKind, ParamValue, Project, ProjectLut, TrackKind};
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, always, bad, bool_p, clip_p, has_seq, item_p, str_p, time_p};
@@ -54,7 +56,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             preset_thumbnails,
         ),
         query("media.colorInfo", "Media Colour Info", r#"{"item":id}"#, color_info),
-        spec("lut.import", "Import LUT…", &[], r#"{"path":str,"name":str?}"#, always, import),
+        spec("lut.import", "Import LUT…", &[], r#"{"path":str?,"name":str?,"paths":[str]?}"#, always, import),
         query("lut.list", "List LUTs", "{}", list),
         spec("lut.remove", "Remove LUT", &[], r#"{"id":str}"#, always, remove),
         query("lut.export", "Export LUT", r#"{"lut":"lib:<id>"|"builtin:<id>","path":str,"format":"cube"|"3dl"?}"#, export),
@@ -84,40 +86,94 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
     ]
 }
 
-fn import_lut(s: &mut Session, path: &str, name: Option<&str>) -> Result<(String, Value)> {
-    let text = std::fs::read_to_string(path).map_err(|e| bad("lut.import", format!("{path}: {e}")))?;
-    if text.len() > filmcraft_project::MAX_LUT_TEXT_BYTES {
-        return Err(bad("lut.import", format!("{path}: LUT source exceeds the {} byte limit", filmcraft_project::MAX_LUT_TEXT_BYTES)));
+struct StagedLut<'a> {
+    path: &'a str,
+    name: String,
+    format: LutFormat,
+    text: Arc<str>,
+    info: Value,
+}
+
+fn read_lut<'a>(path: &'a str, name: Option<&str>) -> Result<StagedLut<'a>> {
+    let limit = filmcraft_project::MAX_LUT_TEXT_BYTES;
+    let mut text = String::new();
+    std::fs::File::open(path).and_then(|file| file.take(limit as u64 + 1).read_to_string(&mut text)).map_err(|e| bad("lut.import", format!("{path}: {e}")))?;
+    if text.len() > limit {
+        return Err(bad("lut.import", format!("{path}: LUT source exceeds the {limit} byte limit")));
     }
     let fmt = LutFormat::from_path(path).ok_or_else(|| bad("lut.import", "expected a .cube or .3dl file"))?;
     let lut = Lut::parse(&text, Some(fmt)).map_err(|e| bad("lut.import", format!("{path}: {e}")))?;
     let stem = std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "LUT".into());
     let name = name.map(str::to_string).unwrap_or(stem);
-    // re-importing identical content reuses the entry
-    if let Some(l) = s.project.luts.iter().find(|l| *l.text == *text) {
-        return Ok((l.id.clone(), json!({"id": l.id, "ref": format!("lib:{}", l.id), "name": l.name, "reused": true})));
-    }
     let info = json!({
         "size3d": lut.cube.as_ref().map(|c| c.size),
         "size1d": lut.shaper.as_ref().map(|c| c.size()),
         "title": lut.title,
     });
-    let mut id = String::new();
-    s.edit("Import LUT", |pr, _| {
-        id = format!("lut{}", pr.alloc_id());
-        pr.luts.push(ProjectLut {
+    Ok(StagedLut { path, name, format: fmt, text: text.into(), info })
+}
+
+impl StagedLut<'_> {
+    fn reused(&self, project: &Project) -> Option<(String, Value)> {
+        let l = project.luts.iter().find(|l| l.text == self.text)?;
+        Some((l.id.clone(), json!({"id": l.id, "ref": format!("lib:{}", l.id), "name": l.name, "reused": true})))
+    }
+
+    fn insert(&self, project: &mut Project) -> (String, Value) {
+        let id = format!("lut{}", project.alloc_id());
+        let result = json!({"id": id, "ref": format!("lib:{id}"), "name": self.name, "lut": self.info});
+        project.luts.push(ProjectLut {
             id: id.clone(),
-            name: name.clone(),
-            source_path: Some(path.to_string()),
-            format: fmt.extension().into(),
-            text: text.as_str().into(),
+            name: self.name.clone(),
+            source_path: Some(self.path.to_string()),
+            format: self.format.extension().into(),
+            text: self.text.clone(),
         });
-        Ok(())
-    })?;
-    Ok((id.clone(), json!({"id": id, "ref": format!("lib:{id}"), "name": name, "lut": info})))
+        (id, result)
+    }
+}
+
+fn import_lut(s: &mut Session, path: &str, name: Option<&str>) -> Result<(String, Value)> {
+    let lut = read_lut(path, name)?;
+    if let Some(result) = lut.reused(&s.project) {
+        return Ok(result);
+    }
+    s.edit("Import LUT", |pr, _| Ok(lut.insert(pr)))
 }
 
 fn import(s: &mut Session, p: &Value) -> Result<Value> {
+    if let Some(paths) = p.get("paths") {
+        if p.get("path").is_some() || p.get("name").is_some() {
+            return Err(bad("lut.import", "use either paths or a single path and optional name"));
+        }
+        let invalid = || bad("lut.import", "paths must be a non-empty array of file paths");
+        let paths = paths.as_array().filter(|v| !v.is_empty()).ok_or_else(invalid)?;
+        let files: Vec<&str> = paths.iter().map(|v| v.as_str().filter(|v| !v.is_empty()).ok_or_else(invalid)).collect::<Result<_>>()?;
+        let mut unique = HashMap::new();
+        let mut staged = Vec::new();
+        for path in files {
+            let lut = read_lut(path, None)?;
+            staged.push(Arc::clone(unique.entry(lut.text.clone()).or_insert_with(|| Arc::new(lut))));
+        }
+        let mut staged = staged.into_iter();
+        let mut luts = Vec::new();
+        while let Some(lut) = staged.next() {
+            if let Some((_, reused)) = lut.reused(&s.project) {
+                luts.push(reused);
+                continue;
+            }
+            s.edit("Import LUTs", |pr, _| {
+                luts.push(lut.insert(pr).1);
+                for lut in staged {
+                    luts.push(lut.reused(pr).unwrap_or_else(|| lut.insert(pr)).1);
+                }
+                Ok(())
+            })?;
+            break;
+        }
+        let imported = luts.iter().filter(|lut| lut["reused"] != true).count();
+        return Ok(json!({"imported": imported, "luts": luts}));
+    }
     let path = str_p(p, "path").ok_or_else(|| bad("lut.import", "need `path`"))?.to_string();
     Ok(import_lut(s, &path, str_p(p, "name"))?.1)
 }
