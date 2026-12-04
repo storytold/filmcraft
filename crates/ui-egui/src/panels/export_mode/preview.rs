@@ -57,14 +57,16 @@ pub(crate) fn preview_command(app: &mut FilmcraftApp, command: &str, params: &Va
 }
 
 /// Render the export transport and bounded scrubber with stable automation IDs.
-fn preview_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+fn preview_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, sequence: &filmcraft_engine::project::Sequence) {
     let Some((first, last)) = preview_bounds(app) else { return };
-    let rate = app.session.sequence_rate();
+    let rate = sequence.settings.frame_rate;
     let frame = rate.frame_at(app.session.playhead());
-    let drop = app.session.active_sequence().is_some_and(|q| q.settings.drop_frame);
-    let tc = |f| filmcraft_time::format_timecode_frames(f, rate, drop);
-    let response = ui.label(egui::RichText::new(format!("{} / {}", tc(frame), tc(last))).monospace());
-    app.auto.add_response("export.preview.timecode", &response, &format!("{} / {}", tc(frame), tc(last)));
+    let tc = |f| filmcraft_time::format_timecode_frames(f, rate, sequence.settings.drop_frame);
+    // Entire Source displays the timeline endpoint. The scrubber still ends on the last included frame.
+    let end = if app.ui.export.range == "entire" { rate.frame_at(sequence.duration()) } else { last };
+    let label = format!("{} / {}", tc(frame), tc(end));
+    let response = ui.label(egui::RichText::new(&label).monospace());
+    app.auto.add_response("export.preview.timecode", &response, &label);
     let mut at = frame.clamp(first, last);
     let response = ui
         .scope(|ui| {
@@ -171,7 +173,7 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Re
             .id_salt("export-right"),
     );
     egui::ScrollArea::vertical().id_salt("export-preview-details").show(&mut child, |child| {
-        preview_controls(app, child);
+        preview_controls(app, child, &q);
         let ex = &mut app.ui.export;
         let has_work_area = q.work_area.is_some();
         child.add_enabled_ui(!busy, |child| {
