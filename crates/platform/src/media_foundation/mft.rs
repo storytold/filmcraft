@@ -190,6 +190,7 @@ pub enum Poll {
 }
 
 /// An attribute of the decoder's input media type.
+#[derive(Debug, PartialEq)]
 pub enum Attr {
     U32(u32),
     Blob(Vec<u8>),
