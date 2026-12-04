@@ -80,11 +80,11 @@ pub fn chunks(t: &Transcript, p: &Params) -> Vec<std::ops::Range<usize>> {
     merged
 }
 
-fn mfcc_frames(audio: &[f32]) -> (usize, Vec<f32>, Vec<f32>) {
-    let (frames, mel) = crate::mel::mel_energies(audio, N_MELS);
+fn mfcc_frames(audio: &[f32]) -> Result<(usize, Vec<f32>, Vec<f32>), String> {
+    let (frames, mel) = crate::mel::mel_energies(audio, N_MELS)?;
     // per frame: log energies (dB-ish) and the DCT-II of the log mel
-    let mut energy = vec![0f32; frames];
-    let mut mfcc = vec![0f32; frames * N_MFCC];
+    let mut energy = crate::mel::zeroed(frames, "speaker features")?;
+    let mut mfcc = crate::mel::zeroed(frames.checked_mul(N_MFCC).ok_or("the speaker features are too large")?, "speaker features")?;
     let dct: Vec<f32> = (0..N_MFCC * N_MELS)
         .map(|i| {
             let (k, m) = (i / N_MELS, i % N_MELS);
@@ -104,7 +104,7 @@ fn mfcc_frames(audio: &[f32]) -> (usize, Vec<f32>, Vec<f32>) {
             mfcc[f * N_MFCC + k] = (0..N_MELS).map(|m| dct[k * N_MELS + m] * lm[m]).sum();
         }
     }
-    (frames, energy, mfcc)
+    Ok((frames, energy, mfcc))
 }
 
 fn rms_distance(a: &[f32], b: &[f32]) -> f32 {
@@ -131,7 +131,10 @@ pub fn diarize(audio: &[f32], t: &mut Transcript, p: &Params) -> usize {
     if ch.len() > MAX_CLUSTER_CHUNKS {
         return one(t);
     }
-    let (frames, energy, mfcc) = mfcc_frames(audio);
+    // without the memory for the features, every word stays with one speaker
+    let Ok((frames, energy, mfcc)) = mfcc_frames(audio) else {
+        return one(t);
+    };
     // chunk vectors: mean and std of MFCC 1..N over voiced frames
     let dim = 2 * (N_MFCC - 1);
     let mut vecs: Vec<Vec<f32>> = Vec::new();
