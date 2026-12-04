@@ -642,3 +642,31 @@ fn the_current_result_is_brought_into_view() {
     // the second filler is word 1799 now
     assert!(d.find_element("text.transcript.word.1799").is_some(), "the next result is on show");
 }
+
+/// Escape lets go of the selected words and of the In and Out they marked, so an export or a
+/// render afterwards is of the whole sequence again.
+#[test]
+fn escape_clears_the_selected_words_and_their_marks() {
+    let (mut d, _) = talk();
+    let marks = |d: &Driver| {
+        let q = d.harness.state().session.active_sequence().unwrap();
+        (q.mark_in, q.mark_out)
+    };
+    d.click_settle("text.transcript.word.1", 3);
+    d.ok("ui.click", json!({"id": "text.transcript.word.3", "shift": true}));
+    d.frames(3);
+    assert!(marks(&d).0.is_some() && marks(&d).1.is_some());
+    d.ok("ui.key", json!({"key": "Escape"}));
+    d.frames(3);
+    assert!(d.harness.state().ui.transcript_sel.is_none(), "the words are no longer selected");
+    assert_eq!(marks(&d), (None, None), "nor marked");
+
+    // Escape in the correction field only closes the field
+    d.click_settle("text.transcript.word.4", 3);
+    double_click(&mut d, "text.transcript.word.4");
+    assert!(d.has("text.transcript.editor"));
+    d.ok("ui.key", json!({"key": "Escape"}));
+    d.frames(3);
+    assert!(!d.has("text.transcript.editor"));
+    assert!(marks(&d).0.is_some(), "the marks stay");
+}

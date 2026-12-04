@@ -1439,6 +1439,18 @@ fn finish(app: &mut FilmcraftApp, ui: &egui::Ui, st: &mut TranscriptUi, cx: &Sho
     {
         out.actions.push(select_command(cx.view, a, b));
     }
+    // Escape lets go of the selected words and the In and Out they marked (an export after an
+    // edit is then of the whole sequence); in the correction field it only closes the field
+    if app.ui.focused == PanelKind::Text
+        && app.ui.transcript_sel.is_some()
+        && st.editing.is_none()
+        && !out.cancel_edit
+        && !ui.ctx().text_edit_focused()
+        && crate::framework::escape_pressed(ui.ctx())
+    {
+        app.ui.transcript_sel = None;
+        out.actions.push(("markers.clearInOut".into(), if cx.item.is_some() { json!({"target": "source"}) } else { json!({}) }));
+    }
     if let Some(i) = out.start_edit
         && let Some(p) = cx.content.paragraphs.get(cx.para_of(i))
         && let Some(text) = cx.text_of(p.start, p.end.saturating_sub(1))
