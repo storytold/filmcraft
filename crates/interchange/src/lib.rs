@@ -604,9 +604,7 @@ pub fn merge_with_provenance(target: &mut Project, fragment: Imported, bin: Opti
         None => &mut target.root,
     };
     dest.children.extend(root.children);
-    let remap_sequences = |source: &[ItemId]| {
-        source.iter().filter_map(|s| ids.items.get(s).copied()).filter(|s| target.sequence(*s).is_some()).collect()
-    };
+    let remap_sequences = |source: &[ItemId]| source.iter().filter_map(|s| ids.items.get(s).copied()).filter(|s| target.sequence(*s).is_some()).collect();
     (remap_sequences(&sequences), remap_sequences(&source_size_sequences))
 }
 
