@@ -124,6 +124,7 @@ mod linux {
             }
             let geometry = Geometry { crop: info.crop, bits, color: info.color, par: info.par };
             let (front, codec, vendor) = match info.codec {
+                NalCodec::Av1 | NalCodec::Vp9 => return Err("this VA-API decoder only supports H.264 and HEVC".into()),
                 NalCodec::H264 => {
                     if bits != 8 {
                         return Err(format!("{bits}-bit H.264 is not taken"));

@@ -42,6 +42,8 @@ impl NvDecoder {
         let taken = match info.codec {
             NalCodec::H264 => bits == 8,
             NalCodec::Hevc => matches!(bits, 8 | 10),
+            NalCodec::Vp9 => matches!(bits, 8 | 10),
+            NalCodec::Av1 => matches!(bits, 8 | 10),
         };
         if !taken || info.chroma_format_idc != 1 || info.bit_depth_chroma != bits || info.interlaced {
             return Err(format!(
@@ -56,6 +58,8 @@ impl NvDecoder {
         let name = match info.codec {
             NalCodec::H264 => "NVDEC H.264",
             NalCodec::Hevc => "NVDEC HEVC",
+            NalCodec::Vp9 => "NVDEC VP9",
+            NalCodec::Av1 => "NVDEC AV1",
         };
         Ok(Self { session, info, name, primed: false, skip_rasl: false, fed: 0, fail_after: None })
     }
