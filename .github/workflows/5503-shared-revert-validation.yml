@@ -1,0 +1,21 @@
+name: FilmCraft shared Revert validation
+on:
+  push:
+    branches: [fredapps/5503-shared-revert-validation]
+permissions:
+  contents: read
+jobs:
+  revert-dialog:
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
+    with:
+      os: '["ubuntu-24.04"]'
+      craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+      timeout-minutes: 90
+      packages: >-
+        pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev
+        libxrandr-dev libxi-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers
+        libasound2-dev libvulkan1
+      command: |
+        cargo test --locked -p filmcraft-ui-egui --lib revert_focus_tests
+        cargo test --locked -p filmcraft-ui-egui --test it dialog_buttons_ui
+        cargo test --locked -p filmcraft-ui-egui --test it clip_dialogs_ui
