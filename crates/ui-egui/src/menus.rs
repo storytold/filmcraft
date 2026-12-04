@@ -1079,11 +1079,10 @@ fn route(
             }
         }
         "file.recover" if params.as_object().is_none_or(|m| m.is_empty()) => {
-            let remaining = app.session.recovery_candidates().len();
-            if remaining == 0 {
+            if app.session.recovery_candidates().is_empty() {
                 return Err("there are no unsaved changes to recover".into());
             }
-            crate::panels::recovery::offer(app, ctx, remaining);
+            crate::panels::recovery::offer(app, ctx);
             return Ok(json!({"dialog": "recovery"}));
         }
         _ => {}
