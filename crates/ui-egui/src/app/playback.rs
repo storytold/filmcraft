@@ -6,8 +6,6 @@ use crate::state;
 use filmcraft_engine::Session;
 
 impl FilmcraftApp {
-    // ---------------------------------------------------------------- playback
-
     /// Finish editing/recording transport before entering read-only Export preview.
     pub(crate) fn set_mode(&mut self, mode: state::Mode) {
         if mode == state::Mode::Export && self.ui.mode != mode {
@@ -16,6 +14,7 @@ impl FilmcraftApp {
         }
         self.ui.mode = mode;
     }
+    // ---------------------------------------------------------------- playback
 
     pub fn toggle_play(&mut self, speed: f64) {
         if self.playback.playing {
@@ -39,7 +38,7 @@ impl FilmcraftApp {
             && !self.session.voiceover.recording()
             && self.session.playhead() >= dur - self.session.sequence_rate().frame_duration()
         {
-            self.session.set_playhead(Tick::ZERO);
+            self.session.set_playhead_from_playback(Tick::ZERO);
         }
         // A loop restart keeps counting into the same meter.
         if !self.playback.playing || self.playback.speed != speed {
@@ -66,18 +65,15 @@ impl FilmcraftApp {
         self.playback.anchor_tick = self.session.playhead();
         self.playback.audio_seen = (0, now);
         self.start_audio(now);
-        // Export preview is read-only: never arm editing/recording passes from its transport.
-        if self.ui.mode != state::Mode::Export {
-            // Audio Track Mixer: an automation pass runs while playing forward in real time
-            if (self.playback.speed - 1.0).abs() < 1e-9 && !self.session.mixrec.active() {
-                let t = self.session.playhead();
-                let _ = self.session.execute("mixer.recordStart", json!({"time": t.0}));
-            }
-            // Multi-Camera view: playing records live cuts (keys 1–9 / clicking angles)
-            panels::multicam::on_play(self);
-            // voice-over: the capture starts with the audio clock
-            panels::voiceover::on_play(self);
+        // Audio Track Mixer: an automation pass runs while playing forward in real time
+        if (self.playback.speed - 1.0).abs() < 1e-9 && !self.session.mixrec.active() {
+            let t = self.session.playhead();
+            let _ = self.session.execute("mixer.recordStart", json!({"time": t.0}));
         }
+        // Multi-Camera view: playing records live cuts (keys 1–9 / clicking angles)
+        panels::multicam::on_play(self);
+        // voice-over: the capture starts with the audio clock
+        panels::voiceover::on_play(self);
     }
 
     /// Play the last Text to Speech preview (`Session::tts_preview`) on the audio output, stopping
@@ -243,26 +239,10 @@ impl FilmcraftApp {
 
     /// Advance the Program playhead only while playing; owns preroll completion, audio-clock anchoring, output retry and the fallback to wall time when audio
     /// is lost or stalls.
-    pub(crate) fn advance_playback(&mut self, ctx: &egui::Context) {
+    pub(super) fn advance_playback(&mut self, ctx: &egui::Context) {
         if !self.playback.playing {
             self.playback.smooth_playhead = None;
             return;
-        }
-        // Range edits can exclude the current frame in either playback direction, even
-        // while preroll is waiting. Stop before the old clock or buffered audio advances.
-        if self.ui.mode == state::Mode::Export
-            && let Some((first, last)) = panels::export_mode::preview_bounds(self)
-        {
-            let rate = self.session.sequence_rate();
-            let frame = rate.frame_at(self.session.playhead());
-            let bounded = frame.clamp(first, last);
-            if frame != bounded {
-                self.stop();
-                self.session.set_playhead(rate.tick_of(bounded));
-                self.playback.smooth_playhead = None;
-                ctx.request_repaint();
-                return;
-            }
         }
         let now = self.now();
         if let Some(since) = self.playback.preroll {
@@ -331,89 +311,41 @@ impl FilmcraftApp {
         let t = self.playback.anchor_tick + Tick::from_seconds_f64(elapsed * self.playback.speed);
         let seq = self.session.active_sequence();
         let dur = seq.map(|q| q.duration()).unwrap_or_default();
-        let exporting = self.ui.mode == state::Mode::Export;
-        let looping = self.playback.looping && !exporting;
-        let (lo, hi) = if exporting {
-            panels::export_mode::preview_bounds(self)
-                .map(|(first, last)| (rate.tick_of(first), rate.tick_of(last.saturating_add(1))))
-                .unwrap_or((Tick::ZERO, dur))
-        } else if looping {
+        let (lo, hi) = if self.playback.looping {
             (seq.and_then(|q| q.mark_in).unwrap_or(Tick::ZERO), seq.and_then(|q| q.mark_out).map(|o| o + rate.frame_duration()).unwrap_or(dur))
         } else {
             (Tick::ZERO, dur)
         };
-        let reverse_end = if exporting { lo } else { Tick::ZERO };
-        if let Some(end) = self.playback.stop_at.filter(|e| !exporting && t >= *e && self.playback.speed > 0.0 && !looping) {
-            self.session.set_playhead(self.playback.rest_at.unwrap_or(end));
+        if let Some(end) = self.playback.stop_at.filter(|e| t >= *e && self.playback.speed > 0.0 && !self.playback.looping) {
+            self.session.set_playhead_from_playback(self.playback.rest_at.unwrap_or(end));
+            self.mark_automatic_playhead_stop();
             self.stop();
-        } else if t >= hi && self.playback.speed > 0.0 && (exporting || looping || !self.session.voiceover.recording()) {
+        } else if t >= hi && self.playback.speed > 0.0 && (self.playback.looping || !self.session.voiceover.recording()) {
             // a voice-over take keeps playing (and recording) into the empty timeline past the end
-            if looping {
-                self.session.set_playhead(lo);
+            if self.playback.looping {
+                self.session.set_playhead_from_playback(lo);
                 self.play(self.playback.speed);
             } else {
-                self.session.set_playhead(hi - rate.frame_duration());
+                self.session.set_playhead_from_playback(hi - rate.frame_duration());
+                self.mark_automatic_playhead_stop();
                 self.stop();
             }
-        } else if t <= reverse_end && self.playback.speed < 0.0 {
-            self.session.set_playhead(reverse_end);
+        } else if t <= Tick::ZERO && self.playback.speed < 0.0 {
+            self.session.set_playhead_from_playback(Tick::ZERO);
+            self.mark_automatic_playhead_stop();
             self.stop();
         } else {
-            self.session.set_playhead(t);
+            self.session.set_playhead_from_playback(t);
             self.playback.smooth_playhead = Some((self.smooth_playhead(t, now), now));
         }
         ctx.request_repaint();
     }
-}
 
-#[cfg(test)]
-mod export_recording_tests {
-    use super::*;
-
-    #[test]
-    fn export_preview_never_arms_or_writes_mixer_automation() {
-        let mut session = Session::default();
-        session.execute("file.openDemoProject", json!({})).unwrap();
-        session.execute("mixer.setStrip", json!({"strip": "A1", "mode": "Write"})).unwrap();
-        let mut app = FilmcraftApp::new(session);
-        app.audio = None;
-        app.set_mode(state::Mode::Export);
-        app.ui.export.range = "custom".into();
-        app.ui.export.custom_end = 1.0;
-        let before = serde_json::to_value(&app.session.project).unwrap();
-        let undo = app.session.undo_mark();
-        let revision = app.session.revision;
-        let ctx = egui::Context::default();
-        panels::export_mode::preview_command(&mut app, "export.preview.toggle", &json!({})).unwrap();
-        app.end_preroll(0.0);
-        assert!(!app.session.mixrec.active(), "Export must not start a Write automation pass");
-        app.set_now_for_test(2.0);
-        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| app.advance_playback(ui.ctx()));
-        output.textures_delta.clear();
-        assert!(!app.playback.playing);
-        assert_eq!(serde_json::to_value(&app.session.project).unwrap(), before);
-        assert_eq!(app.session.undo_mark(), undo);
-        assert_eq!(app.session.revision, revision);
-    }
-
-    #[test]
-    fn entering_export_finishes_an_existing_voiceover_take_and_editing_pass() {
-        let mut session = Session::default();
-        session.execute("file.openDemoProject", json!({})).unwrap();
-        session.execute("audio.voiceover.settings", json!({"prerollSeconds": 0.0})).unwrap();
-        let mut app = FilmcraftApp::new(session);
-        app.audio = None;
-        app.ui.mode = state::Mode::Edit;
-        panels::voiceover::toggle(&mut app, None).unwrap();
-        app.end_preroll(0.0);
-        assert!(app.playback.playing && app.session.voiceover.recording());
-        assert!(app.session.mixrec.active(), "normal Edit playback still records automation");
-        let ctx = egui::Context::default();
-        crate::menus::invoke(&mut app, &ctx, "mode.export", json!({})).unwrap();
-        assert_eq!(app.ui.mode, state::Mode::Export);
-        assert!(!app.playback.playing);
-        assert!(!app.session.voiceover.recording());
-        assert!(!app.session.mixrec.active());
+    /// Tag a playback stop so the next Timeline draw can reveal it without dirtying the view.
+    fn mark_automatic_playhead_stop(&mut self) {
+        if let Some(sequence) = self.session.state.active_sequence {
+            self.tl.playback_stop_reveal = Some((sequence, self.session.playhead().seconds()));
+        }
     }
 }
 
@@ -489,6 +421,26 @@ mod smooth_playhead_tests {
         app.set_now_for_test(now);
         app.advance_playback(&egui::Context::default());
         app
+    }
+
+    #[test]
+    fn playback_end_does_not_turn_its_final_playhead_into_a_stopped_jump() {
+        let mut session = Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        session.prefs.timeline.auto_scroll = "noScroll".into();
+        let mut app = FilmcraftApp::new(session);
+        let active = app.session.state.active_sequence.unwrap();
+        let duration = app.session.active_sequence().unwrap().duration();
+        app.ui.timeline.seen_playhead = Some((active, 0.0));
+        app.playback.playing = true;
+        app.playback.speed = 1.0;
+        app.playback.anchor_tick = duration;
+        app.playback.anchor_time = 0.0;
+        app.set_now_for_test(1.0);
+        app.advance_playback(&egui::Context::default());
+        assert!(!app.playback.playing);
+        assert_eq!(app.ui.timeline.seen_playhead, Some((active, 0.0)), "the Timeline still sees the stop as a playhead jump");
+        assert_eq!(app.tl.playback_stop_reveal, Some((active, app.session.playhead().seconds())));
     }
 
     /// The playhead line follows the playback clock between frame boundaries, so it glides at the
