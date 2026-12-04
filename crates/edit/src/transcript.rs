@@ -245,8 +245,18 @@ pub fn replaced_text(first: &str, last: &str, query_last: &str, with: &str) -> S
     let lead: String = first.chars().take_while(|c| !c.is_alphanumeric()).collect();
     let tail_at = last.char_indices().rev().take_while(|(_, c)| !c.is_alphanumeric()).last().map_or(last.len(), |(i, _)| i);
     let core_at = last.char_indices().find(|(_, c)| c.is_alphanumeric()).map_or(tail_at, |(i, _)| i).min(tail_at);
-    let matched = trim_word(query_last).chars().count();
-    let rest: String = last[core_at..tail_at].chars().skip(matched).collect();
+    // the match is counted lowercased (as the search compares), then in the word's own characters:
+    // lowercasing can make one character two (`İ`)
+    let matched = trim_word(query_last).chars().flat_map(char::to_lowercase).count();
+    let mut covered = 0;
+    let rest: String = last[core_at..tail_at]
+        .chars()
+        .skip_while(|c| {
+            let skip = covered < matched;
+            covered += c.to_lowercase().count();
+            skip
+        })
+        .collect();
     format!("{lead}{with}{rest}{}", &last[tail_at..])
 }
 

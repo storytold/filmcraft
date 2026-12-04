@@ -395,6 +395,16 @@ fn a_word_heard_through_others_leaves_no_pause_under_it() {
     assert_eq!(pause_ranges(&words, Tick(5 * f), Tick::ZERO, r), [(2, TimeRange::from_bounds(Tick(100 * f), Tick(150 * f)))]);
 }
 
+/// Lowercasing can turn one character into two (`İ` into `i̇`): the rest of the word is counted
+/// in the word's own characters, so nothing the match did not cover is dropped.
+#[test]
+fn a_replacement_counts_the_match_in_the_words_own_characters() {
+    let words = [sw("İstanbul", 0)];
+    assert_eq!(search(&words, "i\u{307}s"), vec![0..1]);
+    assert_eq!(replaced_text("İstanbul", "İstanbul", "i\u{307}s", "X"), "Xtanbul");
+    assert_eq!(replaced_text("İstanbul", "İstanbul", "İs", "X"), "Xtanbul");
+}
+
 /// The straightforward search: restart the query at every position.
 fn naive_search(words: &[SeqWord], query: &str) -> Vec<std::ops::Range<usize>> {
     let q: Vec<String> = query.split_whitespace().map(filmcraft_project::transcript::normalize_word).filter(|s| !s.is_empty()).collect();
