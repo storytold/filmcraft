@@ -1574,6 +1574,13 @@ fn word(app: &mut FilmcraftApp, ui: &mut egui::Ui, st: &mut TranscriptUi, cx: &S
     // (what a click, a drag and the element list test) covers that word and no other
     let resp = ui.add(egui::Label::new(text).selectable(false).wrap_mode(egui::TextWrapMode::Extend).sense(Sense::click_and_drag()));
     app.auto.add(&format!("text.transcript.word.{i}"), resp.rect, &w.text);
+    // assistive technology reads each word as an option of the list, with whether it is selected
+    let selected = cx.selected(i);
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListBoxOption, true, selected, &w.text));
+    ui.ctx().accesskit_node_builder(resp.id, |node| {
+        node.set_role(egui::accesskit::Role::ListBoxOption);
+        node.set_selected(selected);
+    });
     out.drawn.push((i, resp.rect));
     if Some(i) == lay.scroll_to || (lay.follow && Some(i) == lay.current && lay.scroll_to.is_none()) {
         resp.scroll_to_me(Some(egui::Align::Center));

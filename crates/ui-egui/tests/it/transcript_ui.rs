@@ -1084,3 +1084,22 @@ fn a_transcript_export_is_not_written_for_another_sequence() {
     assert!(!path.exists(), "the other sequence's transcript was written");
     assert!(d.harness.state().ui.status.contains("sequence"), "{}", d.harness.state().ui.status);
 }
+
+/// Assistive technology reads each word by its text, as an option of the list that is selected
+/// or not.
+#[test]
+fn words_are_read_with_whether_they_are_selected() {
+    let (mut d, _) = talk();
+    d.click_settle("text.transcript.word.1", 3);
+    d.ok("ui.click", json!({"id": "text.transcript.word.2", "shift": true}));
+    d.frames(3);
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let selected = |d: &Driver, text: &str| {
+        let node = d.harness.get_by_label(text);
+        assert_eq!(node.accesskit_node().role(), egui::accesskit::Role::ListBoxOption, "{text}");
+        node.accesskit_node().is_selected()
+    };
+    assert_eq!(selected(&d, "um"), Some(true));
+    assert_eq!(selected(&d, "there"), Some(true));
+    assert_eq!(selected(&d, "Hello"), Some(false));
+}
