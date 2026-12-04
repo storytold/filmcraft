@@ -24,7 +24,7 @@ use filmcraft_project::transcript::{FILLER_MARK, try_retime};
 use filmcraft_project::{ItemId, Speaker, Transcript, Word};
 use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick, TimeDisplay, format_time};
 
-use super::{has_transcripts, media_item, spec, view_rate, view_words};
+use super::{has_transcripts, index_p, media_item, source_view_p, spec, view_rate, view_words};
 use crate::commands::{CommandSpec, always, bad, f64_p, str_p, u64_p};
 use crate::{EngineError, Result, Session};
 
@@ -158,18 +158,18 @@ fn export(s: &mut Session, p: &Value) -> Result<Value> {
     let source = s.project.transcripts.get(&words[0].item);
     let language = source.map(|t| t.language.clone()).unwrap_or_default();
     let rate = view_rate(s, p);
-    let drop_frame = p.get("item").is_none() && s.active_sequence().is_some_and(|q| q.settings.drop_frame);
+    let of_clip = source_view_p(p);
+    let drop_frame = !of_clip && s.active_sequence().is_some_and(|q| q.settings.drop_frame);
     let tc = |t: Tick| format_time(t, rate, drop_frame, TimeDisplay::Timecode, 48_000);
     let pretty = |v: &Value| serde_json::to_string_pretty(v).map_err(|e| EngineError::Other(e.to_string()));
     let text = match format.as_str() {
         "json" => {
-            let own: Vec<String> =
-                if p.get("item").is_some() { source.map(|t| t.speakers.iter().map(|k| k.name.clone()).collect()).unwrap_or_default() } else { Vec::new() };
+            let own: Vec<String> = if of_clip { source.map(|t| t.speakers.iter().map(|k| k.name.clone()).collect()).unwrap_or_default() } else { Vec::new() };
             pretty(&to_json(&words, gap, &language, &own))?
         }
         "native" => {
             // a clip's transcript goes out as it is stored; the sequence's is built from its words
-            let t = match source.filter(|_| p.get("item").is_some()) {
+            let t = match source.filter(|_| of_clip) {
                 Some(t) => (**t).clone(),
                 None => to_native(&words, &language, source.map(|t| t.source.as_str()).unwrap_or("exported")),
             };
@@ -383,8 +383,8 @@ fn select_source(s: &mut Session, p: &Value) -> Result<Value> {
     let media = media_item(s, item).ok_or_else(|| bad(cmd, "no such media item"))?;
     let t = s.project.transcripts.get(&media).cloned().ok_or_else(|| bad(cmd, "the item has no transcript"))?;
     let view = crate::clip_ops::source_view(s, media).ok_or_else(|| bad(cmd, "the item cannot be shown in the Source monitor"))?;
-    let from = u64_p(p, "from").ok_or_else(|| bad(cmd, "`from` (word index) is required"))? as usize;
-    let to = u64_p(p, "to").map(|n| n as usize).unwrap_or(from);
+    let from = index_p(p, "from", cmd)?.ok_or_else(|| bad(cmd, "`from` (word index) is required"))?;
+    let to = index_p(p, "to", cmd)?.unwrap_or(from);
     let r = tx::media_word_range(&t, from, to, view.rate)
         .ok_or_else(|| bad(cmd, format!("word index out of range (the transcript has {} words)", t.words.len())))?;
     let fd: FrameRate = view.rate;

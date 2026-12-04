@@ -392,3 +392,108 @@ fn filler_marks_come_in_from_a_transcript_file_and_go_back_out() {
     s.execute("transcript.removeFillers", json!({"fillers": []})).unwrap();
     assert!(s.active_sequence().unwrap().duration() < before);
 }
+
+/// Junk parameters to the commands that change a transcript, the clipboard or a file: each is
+/// refused without a panic, with nothing changed and no undo step.
+#[test]
+fn hostile_parameters_are_refused_without_changes() {
+    let (mut s, item) = session();
+    let snap = (*s.project).clone();
+    let undo0 = s.history.undo.len();
+    let huge = "word ".repeat(300_000);
+    let missing = temp("no-such-folder/none.json");
+    let out = temp("hostile.docx");
+    let nowhere = 999_999_999u64;
+    let cases: Vec<(&str, Value)> = vec![
+        ("transcript.editText", json!({})),
+        ("transcript.editText", json!({"from": 0})),
+        ("transcript.editText", json!({"from": 0, "text": 7})),
+        ("transcript.editText", json!({"from": -1, "text": "x"})),
+        ("transcript.editText", json!({"from": 1.5, "text": "x"})),
+        ("transcript.editText", json!({"from": "0", "text": "x"})),
+        ("transcript.editText", json!({"from": 6, "text": "x"})),
+        ("transcript.editText", json!({"from": 0, "to": 99, "text": "x"})),
+        ("transcript.editText", json!({"from": 0, "to": -2, "text": "x"})),
+        ("transcript.editText", json!({"from": 0, "to": "1", "text": "x"})),
+        ("transcript.editText", json!({"from": u64::MAX, "text": "x"})),
+        ("transcript.editText", json!({"from": 1e308, "text": "x"})),
+        ("transcript.editText", json!({"from": 0, "text": "x", "item": nowhere})),
+        ("transcript.replace", json!({})),
+        ("transcript.replace", json!({"query": "   ", "with": "x"})),
+        ("transcript.replace", json!({"query": 5, "with": "x"})),
+        ("transcript.replace", json!({"query": "hello", "with": "x", "index": 99})),
+        ("transcript.replace", json!({"query": "hello", "with": "x", "index": -1})),
+        ("transcript.replace", json!({"query": "hello", "with": "x", "index": "0"})),
+        ("transcript.replace", json!({"query": "hello", "with": "x", "item": nowhere})),
+        ("transcript.setSpeaker", json!({})),
+        ("transcript.setSpeaker", json!({"from": 0})),
+        ("transcript.setSpeaker", json!({"from": 0, "speaker": 7})),
+        ("transcript.setSpeaker", json!({"from": 0, "speaker": "  "})),
+        ("transcript.setSpeaker", json!({"from": 99, "speaker": "A"})),
+        ("transcript.setSpeaker", json!({"from": -1, "speaker": "A"})),
+        ("transcript.setSpeaker", json!({"from": 0, "to": 2.5, "speaker": "A"})),
+        ("transcript.addSpeaker", json!({})),
+        ("transcript.addSpeaker", json!({"name": ""})),
+        ("transcript.addSpeaker", json!({"name": 3})),
+        ("transcript.addSpeaker", json!({"name": "A", "item": nowhere})),
+        ("transcript.removeSpeaker", json!({})),
+        ("transcript.removeSpeaker", json!({"speaker": "Nobody"})),
+        ("transcript.removeSpeaker", json!({"speaker": "Speaker 1", "replaceWith": "Speaker 1"})),
+        ("transcript.splitParagraph", json!({})),
+        ("transcript.splitParagraph", json!({"at": 99})),
+        ("transcript.splitParagraph", json!({"at": -1})),
+        ("transcript.splitParagraph", json!({"at": "1"})),
+        ("transcript.splitParagraph", json!({"at": 0})),
+        ("transcript.mergeParagraphs", json!({})),
+        ("transcript.mergeParagraphs", json!({"from": 0, "to": 99})),
+        ("transcript.mergeParagraphs", json!({"from": 0, "to": 1})),
+        ("transcript.mergeText", json!({})),
+        ("transcript.mergeText", json!({"item": item.0})),
+        ("transcript.mergeText", json!({"item": item.0, "text": "   "})),
+        ("transcript.mergeText", json!({"item": nowhere, "text": "x"})),
+        ("transcript.mergeText", json!({"item": item.0, "text": huge})),
+        ("transcript.mergeText", json!({"item": item.0, "path": missing})),
+        ("transcript.import", json!({})),
+        ("transcript.import", json!({"item": item.0})),
+        ("transcript.import", json!({"item": item.0, "path": missing})),
+        ("transcript.import", json!({"item": nowhere, "path": missing})),
+        ("transcript.export", json!({})),
+        ("transcript.export", json!({"path": out})),
+        ("transcript.export", json!({"path": out, "format": 3})),
+        ("transcript.export", json!({"path": missing})),
+        ("transcript.export", json!({"path": out, "format": "json", "item": nowhere})),
+        ("transcript.selectSource", json!({})),
+        ("transcript.selectSource", json!({"item": item.0})),
+        ("transcript.selectSource", json!({"item": item.0, "from": 99})),
+        ("transcript.selectSource", json!({"item": item.0, "from": -1})),
+        ("transcript.selectSource", json!({"item": item.0, "from": 0, "to": "2"})),
+        ("transcript.selectSource", json!({"item": nowhere, "from": 0})),
+        ("transcript.copy", json!({})),
+        ("transcript.copy", json!({"from": 99})),
+        ("transcript.paste", json!({})),
+        ("transcript.paste", json!({"at": 0})),
+        ("transcript.removeMatches", json!({})),
+        ("transcript.removeMatches", json!({"query": "hello", "mode": "sideways"})),
+        ("transcript.removeMatches", json!({"query": "hello", "mode": 3})),
+        ("transcript.removeFillers", json!({"mode": 3})),
+        ("transcript.removePauses", json!({"mode": ["lift"]})),
+    ];
+    for (id, p) in &cases {
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.execute(id, p.clone())));
+        let shown = if p.to_string().len() > 200 { "(long text)".to_string() } else { p.to_string() };
+        assert!(r.is_ok(), "{id} panicked on {shown}");
+        assert!(r.unwrap().is_err(), "{id} accepted {shown}");
+        assert_eq!(*s.project, snap, "{id} changed the project on {shown}");
+        assert_eq!(s.history.undo.len(), undo0, "{id} left an undo step on {shown}");
+        assert!(s.state.clipboard.is_empty(), "{id} filled the clipboard on {shown}");
+    }
+    assert!(!std::path::Path::new(&out).exists(), "a refused export writes no file");
+
+    // with text on the clipboard, a paste still needs a word it can find
+    s.execute("transcript.copy", json!({"from": 0})).unwrap();
+    for p in [json!({"at": 99}), json!({"at": -1}), json!({"at": 1.5}), json!({"at": "0"}), json!({"mode": "sideways"}), json!({"at": 0, "mode": 3})] {
+        assert!(s.execute("transcript.paste", p.clone()).is_err(), "{p}");
+        assert_eq!(*s.project, snap, "{p}");
+        assert_eq!(s.history.undo.len(), undo0, "{p}");
+    }
+}

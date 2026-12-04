@@ -17,7 +17,7 @@ use filmcraft_project::transcript::{Aligned, align, normalize_word};
 use filmcraft_project::{ItemId, Transcript};
 use filmcraft_time::{TICKS_PER_SECOND, Tick};
 
-use super::{fillers_p, has_transcripts, media_item, min_pause_p, search_options, spec, view_words};
+use super::{fillers_p, has_transcripts, index_p, media_item, min_pause_p, search_options, spec, view_words};
 use crate::commands::{CommandSpec, always, bad, bool_p, f64_p, str_p, u64_p};
 use crate::{EngineError, Result, Session};
 
@@ -51,8 +51,8 @@ pub(super) fn runs(words: &[SeqWord], from: usize, to: usize) -> Vec<Run> {
 
 /// `from` / `to` (inclusive, `to` defaults to `from`) checked against the words.
 fn bounds_p(p: &Value, words: &[SeqWord], cmd: &str) -> Result<(usize, usize)> {
-    let from = u64_p(p, "from").ok_or_else(|| bad(cmd, "`from` (word index) is required"))? as usize;
-    let to = u64_p(p, "to").map(|n| n as usize).unwrap_or(from);
+    let from = index_p(p, "from", cmd)?.ok_or_else(|| bad(cmd, "`from` (word index) is required"))?;
+    let to = index_p(p, "to", cmd)?.unwrap_or(from);
     let (from, to) = (from.min(to), from.max(to));
     if to >= words.len() {
         return Err(bad(cmd, format!("word index out of range (the transcript has {} words)", words.len())));
@@ -157,8 +157,8 @@ fn replace(s: &mut Session, p: &Value) -> Result<Value> {
     let words = view_words(s, p, cmd)?;
     let hits = tx::search_with(&words, query, search_options(p));
     let total = hits.len();
-    let chosen: Vec<std::ops::Range<usize>> = match u64_p(p, "index") {
-        Some(i) => vec![hits.get(i as usize).cloned().ok_or_else(|| bad(cmd, format!("no result {i} (the search has {total} results)")))?],
+    let chosen: Vec<std::ops::Range<usize>> = match index_p(p, "index", cmd)? {
+        Some(i) => vec![hits.get(i).cloned().ok_or_else(|| bad(cmd, format!("no result {i} (the search has {total} results)")))?],
         None if bool_p(p, "all").unwrap_or(true) => hits,
         None => hits.into_iter().take(1).collect(),
     };
@@ -309,7 +309,7 @@ fn gap_p(p: &Value) -> Tick {
 fn split_paragraph(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "transcript.splitParagraph";
     let words = view_words(s, p, cmd)?;
-    let at = u64_p(p, "at").ok_or_else(|| bad(cmd, "`at` (the word the new paragraph starts with) is required"))? as usize;
+    let at = index_p(p, "at", cmd)?.ok_or_else(|| bad(cmd, "`at` (the word the new paragraph starts with) is required"))?;
     let w = words.get(at).ok_or_else(|| bad(cmd, format!("word index out of range (the transcript has {} words)", words.len())))?;
     if tx::paragraphs(&words, gap_p(p)).iter().any(|r| r.start == at) {
         return Err(EngineError::Other("a paragraph already starts at that word".into()));

@@ -68,6 +68,34 @@ fn view_words(s: &Session, p: &Value, cmd: &str) -> Result<Vec<SeqWord>> {
     }
 }
 
+/// Whether the command works on a clip's own transcript (`item`), as [`view_words`] decides it.
+pub(super) fn source_view_p(p: &Value) -> bool {
+    u64_p(p, "item").is_some()
+}
+
+/// A word index from `key`: a whole number, 0 or more. `None` when the key is absent. Anything
+/// else (a negative or fractional number, text) is refused: rounded to an index, it would name a
+/// word the caller did not.
+pub(super) fn index_p(p: &Value, key: &str, cmd: &str) -> Result<Option<usize>> {
+    let Some(v) = p.get(key).filter(|v| !v.is_null()) else { return Ok(None) };
+    v.as_u64()
+        .or_else(|| v.as_f64().filter(|f| f.fract() == 0.0 && (0.0..=9.0e15).contains(f)).map(|f| f as u64))
+        .and_then(|n| usize::try_from(n).ok())
+        .map(Some)
+        .ok_or_else(|| bad(cmd, format!("`{key}` is a word index: a whole number, 0 or more")))
+}
+
+/// `mode`, one of two names: whether it is the second. The first when the key is absent. A value
+/// that is neither name, or is not text, is refused rather than read as the first.
+fn second_mode_p(p: &Value, cmd: &str, first: &str, second: &str) -> Result<bool> {
+    match p.get("mode") {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::String(m)) if m == first => Ok(false),
+        Some(Value::String(m)) if m == second => Ok(true),
+        Some(other) => Err(bad(cmd, format!("`mode` is {first} or {second}, not {other}"))),
+    }
+}
+
 /// The frame rate the words of [`view_words`] are timed against.
 fn view_rate(s: &Session, p: &Value) -> filmcraft_time::FrameRate {
     u64_p(p, "item").and_then(|i| crate::clip_ops::source_view(s, ItemId(i))).map(|v| v.rate).unwrap_or_else(|| s.sequence_rate())
@@ -304,7 +332,7 @@ fn inspect(s: &mut Session, p: &Value) -> Result<Value> {
         }
         v
     };
-    let current = tx::word_at(&words, if p.get("item").is_some() { s.state.source_playhead } else { s.playhead() });
+    let current = tx::word_at(&words, if source_view_p(p) { s.state.source_playhead } else { s.playhead() });
     Ok(json!({
         "words": words.iter().enumerate().map(|(i, w)| word_json(i, w)).collect::<Vec<_>>(),
         "paragraphs": paras,
@@ -396,16 +424,12 @@ fn copy(s: &mut Session, p: &Value) -> Result<Value> {
 /// playhead), pushing what follows later (`mode` `"overwrite"` writes over it instead).
 fn paste(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "transcript.paste";
-    let insert = match str_p(p, "mode") {
-        None | Some("insert") => true,
-        Some("overwrite") => false,
-        Some(other) => return Err(bad(cmd, format!("`mode` is insert or overwrite, not {other:?}"))),
-    };
+    let insert = !second_mode_p(p, cmd, "insert", "overwrite")?;
     if s.state.clipboard.is_empty() {
         return Err(EngineError::Other("nothing to paste: cut or copy text first".into()));
     }
     let rate = s.sequence_rate();
-    let at = match u64_p(p, "at").map(|n| n as usize) {
+    let at = match index_p(p, "at", cmd)? {
         None => s.playhead(),
         Some(i) => {
             let words = sequence_words(s);
@@ -460,11 +484,7 @@ fn rename_speaker(s: &mut Session, p: &Value) -> Result<Value> {
 /// Remove `ranges` from the timeline: `mode` `"extract"` (the default) closes the gaps, `"lift"`
 /// leaves them.
 fn remove_ranges(s: &mut Session, cmd: &str, label: &str, p: &Value, ranges: Vec<TimeRange>) -> Result<Value> {
-    let lift = match str_p(p, "mode") {
-        None | Some("extract") => false,
-        Some("lift") => true,
-        Some(other) => return Err(bad(cmd, format!("`mode` is extract or lift, not {other:?}"))),
-    };
+    let lift = second_mode_p(p, cmd, "extract", "lift")?;
     let n = ranges.len();
     if n == 0 {
         return Ok(json!({"removed": 0, "ticks": 0}));
