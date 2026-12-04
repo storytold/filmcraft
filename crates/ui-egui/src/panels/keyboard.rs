@@ -502,6 +502,7 @@ fn text_panel(app: &mut FilmcraftApp, op: &str) -> Result<Value, String> {
     if op == "showProgramTranscript" {
         app.show_panel(PanelKind::Text);
         app.ui.text_tab = "Transcript".into();
+        app.ui.transcript.source = false;
         return Ok(json!({"tab": "Transcript"}));
     }
     if app.ui.text_tab != "Transcript" {
@@ -512,16 +513,23 @@ fn text_panel(app: &mut FilmcraftApp, op: &str) -> Result<Value, String> {
             _ => Ok(Value::Null),
         };
     }
-    let words = filmcraft_engine::transcript::sequence_words(&app.session);
+    // the transcript on show: the sequence's, or the Source monitor clip's
+    use crate::panels::transcript_cache::View;
+    let view = crate::panels::transcript::view(app).ok_or("no clip is open in the Source monitor")?;
+    let words = match view {
+        View::Sequence => filmcraft_engine::transcript::sequence_words(&app.session),
+        View::Source(item) => filmcraft_engine::transcript::source_words(&app.session, item),
+    };
     if words.is_empty() {
-        return Err("the sequence has no transcript".into());
+        return Err(if view == View::Sequence { "the sequence has no transcript" } else { "the clip has no transcript" }.into());
     }
     let n = words.len();
     let paras = filmcraft_edit::transcript::paragraphs(&words, filmcraft_time::Tick::from_seconds_f64(1.5));
     let para_of = |i: usize| paras.iter().position(|p| p.contains(&i)).unwrap_or(0);
     // a selection left over from a longer transcript (e.g. after `transcript.extract` over the control channel) counts as none, as when drawing
+    let playhead = if view == View::Sequence { app.session.playhead() } else { app.session.state.source_playhead };
     let (anchor, cur) = app.ui.transcript_sel.filter(|(a, b)| *a < n && *b < n).unwrap_or_else(|| {
-        let i = filmcraft_edit::transcript::word_at(&words, app.session.playhead()).unwrap_or(0);
+        let i = filmcraft_edit::transcript::word_at(&words, playhead).unwrap_or(0);
         (i, i)
     });
     let line = |i: usize, d: i64| -> usize {
@@ -543,6 +551,9 @@ fn text_panel(app: &mut FilmcraftApp, op: &str) -> Result<Value, String> {
         "selectToSegmentEnd" => (paras[para_of(cur)].end - 1, true),
         "delete" | "rippleDelete" => {
             let Some((a, b)) = app.ui.transcript_sel else { return Err("select text in the transcript".into()) };
+            if view != View::Sequence {
+                return Err("a clip's own transcript is not cut; Insert or Overwrite the selection, or switch to the sequence transcript".into());
+            }
             let cmd = if op == "delete" { "transcript.lift" } else { "transcript.extract" };
             let r = app.session.execute(cmd, json!({"from": a.min(b), "to": a.max(b)})).map_err(|e| e.to_string())?;
             app.ui.transcript_sel = None;
@@ -552,7 +563,12 @@ fn text_panel(app: &mut FilmcraftApp, op: &str) -> Result<Value, String> {
     };
     app.ui.transcript_sel = Some(if extend { (anchor, to) } else { (to, to) });
     // the playhead follows the caret
-    app.session.set_playhead(words[to].start);
+    match view {
+        View::Sequence => app.session.set_playhead(words[to].start),
+        View::Source(_) => {
+            app.session.execute("source.setPlayhead", json!({"time": words[to].start.0})).map_err(|e| e.to_string())?;
+        }
+    }
     Ok(json!({"selection": [anchor.min(to), anchor.max(to)], "word": to}))
 }
 

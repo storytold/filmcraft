@@ -301,8 +301,9 @@ const ADDED_WORD_TICKS_PER_CHAR: i64 = filmcraft_time::TICKS_PER_SECOND / 15;
 /// around `old`. Changed words are sure (confidence 1) and take the speaker of what they replace.
 pub fn retime(old: &[Word], tokens: &[&str], before: Option<&Word>, after: Option<&Word>) -> Vec<Word> {
     // too different to follow word by word: the whole run is one change
-    try_retime(old, tokens, before, after)
-        .unwrap_or_else(|| retime_steps(old, tokens, before, after, (0..old.len()).map(Aligned::Removed).chain((0..tokens.len()).map(Aligned::Added)).collect()))
+    try_retime(old, tokens, before, after).unwrap_or_else(|| {
+        retime_steps(old, tokens, before, after, (0..old.len()).map(Aligned::Removed).chain((0..tokens.len()).map(Aligned::Added)).collect())
+    })
 }
 
 /// [`retime`], or `None` when the text is too far from the words to follow ([`align`]).
@@ -457,7 +458,8 @@ mod tests {
 
     #[test]
     fn a_correction_keeps_the_time_of_the_words_it_replaces() {
-        let mut t = Transcript { words: vec![w("I", 0, 10), w("love", 10, 30), w("mid", 40, 50), w("term", 50, 60), w("rentals.", 60, 100)], ..Default::default() };
+        let mut t =
+            Transcript { words: vec![w("I", 0, 10), w("love", 10, 30), w("mid", 40, 50), w("term", 50, 60), w("rentals.", 60, 100)], ..Default::default() };
         for x in &mut t.words {
             x.speaker = Some(0);
             x.confidence = 0.5;

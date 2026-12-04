@@ -146,7 +146,10 @@ fn speakers_are_reassigned_added_and_removed() {
     // "world." was the guest: a new name adds the speaker, and the paragraphs follow
     s.execute("transcript.setSpeaker", json!({"from": 2, "speaker": "Guest"})).unwrap();
     let v = inspect(&mut s);
-    assert_eq!(paragraphs(&v), [("Speaker 1".into(), "Hello um".into()), ("Guest".into(), "world.".into()), ("Speaker 2".into(), "Second speaker here.".into())]);
+    assert_eq!(
+        paragraphs(&v),
+        [("Speaker 1".into(), "Hello um".into()), ("Guest".into(), "world.".into()), ("Speaker 2".into(), "Second speaker here.".into())]
+    );
     assert_eq!(v["speakers"], json!(["Speaker 1", "Guest", "Speaker 2"]));
 
     // an existing name is reused, not added again

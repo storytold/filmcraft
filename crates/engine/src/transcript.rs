@@ -53,10 +53,7 @@ pub fn sequence_words(s: &Session) -> Vec<SeqWord> {
 
 /// The words of a media item's transcript as the Text panel's source view lists them (media time).
 pub fn source_words(s: &Session, item: ItemId) -> Vec<SeqWord> {
-    match media_item(s, item).and_then(|m| s.project.transcripts.get(&m).map(|t| tx::source_words(t, m))) {
-        Some(w) => w,
-        None => Vec::new(),
-    }
+    media_item(s, item).and_then(|m| s.project.transcripts.get(&m).map(|t| tx::source_words(t, m))).unwrap_or_default()
 }
 
 /// The words a command works on: the transcript of `item` when it names one (media time, the
@@ -446,8 +443,11 @@ fn remove_pauses(s: &mut Session, p: &Value) -> Result<Value> {
     let keep = Tick::from_seconds_f64(f64_p(p, "keepSeconds").unwrap_or(0.15).max(0.0));
     // `after`: only the pauses that follow these words (one result of a review, or a few)
     let only = indices_p(p, "after");
-    let ranges =
-        tx::pause_ranges(&words, min_pause_p(p), keep, s.sequence_rate()).into_iter().filter(|(i, _)| only.as_ref().is_none_or(|o| o.contains(i))).map(|(_, r)| r).collect();
+    let ranges = tx::pause_ranges(&words, min_pause_p(p), keep, s.sequence_rate())
+        .into_iter()
+        .filter(|(i, _)| only.as_ref().is_none_or(|o| o.contains(i)))
+        .map(|(_, r)| r)
+        .collect();
     remove_ranges(s, "transcript.removePauses", "Remove Pauses", p, ranges)
 }
 
@@ -546,7 +546,15 @@ fn base_commands() -> Vec<CommandSpec> {
             true,
         ),
         spec("transcript.delete", "Delete Transcript", &["Sequence", "Transcript"], r#"{"items":[id]?}"#, has_transcripts, delete, true),
-        spec("transcript.inspect", "Inspect Transcript", &[], r#"{"paragraphGapSeconds":f?,"item":id? (that clip's transcript, media time)}"#, always, inspect, false),
+        spec(
+            "transcript.inspect",
+            "Inspect Transcript",
+            &[],
+            r#"{"paragraphGapSeconds":f?,"item":id? (that clip's transcript, media time)}"#,
+            always,
+            inspect,
+            false,
+        ),
         spec("transcript.search", "Search Transcript", &[], r#"{"query":str,"wholeWord":bool?,"matchCase":bool?,"item":id?}"#, always, search, false),
         spec("transcript.models", "List Speech Models", &[], "{}", always, models, false),
         spec("transcript.downloadModel", "Download Speech Model", &[], r#"{"model":"whisper-base"?}"#, can_download, download_model, true),

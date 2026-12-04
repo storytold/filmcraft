@@ -341,7 +341,7 @@ fn a_paragraph_break_made_by_hand_wins_over_the_speaker_and_the_pause() {
     assert_eq!(paragraphs(&words, gap).len(), 6);
     assert_eq!(paragraphs(&words, Tick(100)), [0..3, 3..6], "the speaker change");
     words[3].para = Some(false);
-    assert_eq!(paragraphs(&words, Tick(100)), [0..6], "joined by hand across the speaker change");
+    assert_eq!(paragraphs(&words, Tick(100)), vec![0..6], "joined by hand across the speaker change");
     words[1].para = Some(true);
     assert_eq!(paragraphs(&words, Tick(100)), [0..1, 1..6], "split by hand inside a speaker's run");
     words[2].para = Some(false);
@@ -353,11 +353,11 @@ fn search_settings_whole_word_and_capitals() {
     let words: Vec<SeqWord> = ["Mid", "term", "rentals.", "A", "rental", "Term"].iter().enumerate().map(|(i, t)| sw(t, i)).collect();
     let all = SearchOptions::default();
     assert_eq!(search_with(&words, "rental", all), [2..3, 4..5]);
-    assert_eq!(search_with(&words, "rental", SearchOptions { whole_word: true, ..all }), [4..5]);
+    assert_eq!(search_with(&words, "rental", SearchOptions { whole_word: true, ..all }), vec![4..5]);
     assert_eq!(search_with(&words, "term", all), [1..2, 5..6]);
-    assert_eq!(search_with(&words, "Term", SearchOptions { match_case: true, ..all }), [5..6]);
+    assert_eq!(search_with(&words, "Term", SearchOptions { match_case: true, ..all }), vec![5..6]);
     assert_eq!(search_with(&words, "mid term", SearchOptions { match_case: true, ..all }), [], "the capital M");
-    assert_eq!(search_with(&words, "Mid term rent", SearchOptions { match_case: true, ..all }), [0..3]);
+    assert_eq!(search_with(&words, "Mid term rent", SearchOptions { match_case: true, ..all }), vec![0..3]);
 }
 
 #[test]

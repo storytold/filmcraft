@@ -114,3 +114,206 @@ fn transcribe_is_disabled_without_speech_to_text() {
     d.frames(3);
     assert_eq!(d.harness.state().session.history.undo.len(), undo, "nothing ran");
 }
+
+/// The Transcript tab on the demo sequence with a transcript on its first A1 clip: the host says
+/// "Hello um there friend.", a 1.4 s pause, the guest "Yes really."
+fn talk() -> (Driver, u64) {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "text.tab.Transcript"}));
+    let probe = demo_session();
+    let a = probe.active_sequence().unwrap().audio_tracks[0].items[0].clone();
+    let tk = |s: f64| a.source_in.0 + (s * filmcraft_time::TICKS_PER_SECOND as f64) as i64;
+    let words: Vec<Value> = [("Hello", 0.2, 0), ("um", 0.6, 0), ("there", 1.0, 0), ("friend.", 1.4, 0), ("Yes", 3.2, 1), ("really.", 3.6, 1)]
+        .iter()
+        .map(|(w, at, speaker)| json!({"text": w, "start": tk(*at), "end": tk(at + 0.4), "speaker": speaker}))
+        .collect();
+    d.ok(
+        "engine.execute",
+        json!({"command": "transcript.set", "params": {"item": a.item.0,
+        "transcript": {"language": "en", "speakers": [{"name": "Host"}, {"name": "Guest"}], "words": words}}}),
+    );
+    d.frames(3);
+    (d, a.item.0)
+}
+
+/// A double-click: both clicks in one frame, since the harness clock steps a quarter of a second a
+/// frame and two clicks a frame apart are two single clicks.
+fn double_click(d: &mut Driver, id: &str) {
+    let e = d.find_element(id).unwrap_or_else(|| panic!("no element {id}"));
+    let r = crate::support::rect_of(&e);
+    let pos = egui::pos2((r[0] + r[2] * 0.5) as f32, (r[1] + r[3] * 0.5) as f32);
+    d.harness.input_mut().events.push(egui::Event::PointerMoved(pos));
+    d.frames(1);
+    for _ in 0..2 {
+        for pressed in [true, false] {
+            d.harness.input_mut().events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+    }
+    d.frames(3);
+}
+
+fn sequence_text(d: &mut Driver) -> Vec<(String, String)> {
+    let r = d.ok("engine.execute", json!({"command": "transcript.inspect", "params": {}}));
+    r["paragraphs"].as_array().unwrap().iter().map(|p| (p["speaker"].as_str().unwrap_or("").to_string(), p["text"].as_str().unwrap().to_string())).collect()
+}
+
+fn label(d: &mut Driver, id: &str) -> String {
+    d.find_element(id).unwrap_or_else(|| panic!("no element {id}"))["label"].as_str().unwrap_or("").to_string()
+}
+
+#[test]
+fn transcript_text_is_corrected_in_place() {
+    let (mut d, _) = talk();
+    d.snapshot("talk");
+    assert!(d.has("text.transcript.pause.3"), "the pause between the speakers is shown: {:?}", d.ids("text.transcript.pause."));
+    // double-click a word: its paragraph becomes a text field
+    double_click(&mut d, "text.transcript.word.2");
+    assert!(d.has("text.transcript.editor"));
+    d.snapshot("correct-text");
+    assert!(d.ids("text.transcript.word.").len() < 6, "the paragraph's words made way for the field");
+    assert_eq!(d.harness.state().ui.transcript.editing.as_ref().unwrap().text, "Hello um there friend.");
+    d.harness.state_mut().ui.transcript.editing.as_mut().unwrap().text = "Hello there, my friend.".into();
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(3);
+    assert_eq!(sequence_text(&mut d)[0].1, "Hello there, my friend.");
+    assert!(!d.has("text.transcript.editor"));
+    let before = d.harness.state().session.active_sequence().unwrap().duration();
+    // Escape leaves the text as it was
+    // the pen button opens the selected word's paragraph the same way
+    d.click_settle("text.transcript.word.4", 3);
+    d.click_settle("text.transcript.edit", 3);
+    assert!(d.has("text.transcript.editor"));
+    d.harness.state_mut().ui.transcript.editing.as_mut().unwrap().text = "No".into();
+    d.ok("ui.key", json!({"key": "Escape"}));
+    d.frames(3);
+    assert_eq!(sequence_text(&mut d)[1].1, "Yes really.");
+    assert_eq!(d.harness.state().session.active_sequence().unwrap().duration(), before, "correcting text never cuts");
+}
+
+#[test]
+fn transcript_speakers_are_changed_from_the_paragraph() {
+    let (mut d, _) = talk();
+    assert_eq!(label(&mut d, "text.transcript.speaker.1"), "Guest");
+    // the speaker's menu gives the paragraph to another speaker
+    d.click_settle("text.transcript.speaker.1", 3);
+    assert!(d.has("text.transcript.speaker.option.Host"), "{:?}", d.ids("text.transcript.speaker."));
+    d.snapshot("speaker-menu");
+    d.click_settle("text.transcript.speaker.option.Host", 3);
+    assert_eq!(sequence_text(&mut d), [("Host".to_string(), "Hello um there friend. Yes really.".to_string())]);
+    d.ok("engine.execute", json!({"command": "edit.undo", "params": {}}));
+    d.frames(2);
+    // rename
+    d.click_settle("text.transcript.speaker.1", 3);
+    d.harness.state_mut().ui.transcript.name_draft = "Dana".into();
+    d.frames(2);
+    d.click_settle("text.transcript.speaker.rename", 3);
+    assert_eq!(sequence_text(&mut d)[1].0, "Dana");
+    assert_eq!(label(&mut d, "text.transcript.speaker.1"), "Dana");
+    // a new name for the first paragraph adds the speaker
+    d.click_settle("text.transcript.speaker.0", 3);
+    d.harness.state_mut().ui.transcript.name_draft = "Producer".into();
+    d.frames(2);
+    d.click_settle("text.transcript.speaker.add", 3);
+    assert_eq!(sequence_text(&mut d)[0].0, "Producer");
+}
+
+#[test]
+fn transcript_paragraphs_split_and_join_from_the_toolbar() {
+    let (mut d, _) = talk();
+    d.click_settle("text.transcript.word.2", 3);
+    d.click_settle("text.transcript.split", 3);
+    assert_eq!(sequence_text(&mut d).iter().map(|p| p.1.as_str()).collect::<Vec<_>>(), ["Hello um", "there friend.", "Yes really."]);
+    // a drag over the words of two paragraphs selects them, and Join makes them one
+    d.ok("ui.drag", json!({"from": {"id": "text.transcript.word.1"}, "to": {"id": "text.transcript.word.3"}}));
+    d.frames(3);
+    assert_eq!(d.harness.state().ui.transcript_sel, Some((1, 3)));
+    let q = d.harness.state().session.active_sequence().unwrap();
+    assert!(q.mark_in.is_some() && q.mark_out.is_some(), "the dragged selection marks In and Out");
+    d.click_settle("text.transcript.merge", 3);
+    assert_eq!(sequence_text(&mut d).iter().map(|p| p.1.as_str()).collect::<Vec<_>>(), ["Hello um there friend.", "Yes really."]);
+}
+
+#[test]
+fn transcript_filters_step_through_and_delete_pauses_and_fillers() {
+    let (mut d, _) = talk();
+    let full = d.harness.state().session.active_sequence().unwrap().duration();
+    d.click_settle("text.transcript.filter", 3);
+    d.click_settle("text.transcript.filter.option.pauses", 3);
+    assert_eq!(label(&mut d, "text.transcript.results"), "1/1 results");
+    d.snapshot("filter-pauses");
+    d.click_settle("text.transcript.delete", 3);
+    let after_pause = d.harness.state().session.active_sequence().unwrap().duration();
+    assert!(full - after_pause > filmcraft_time::Tick::from_seconds_f64(1.0), "the pause is cut out");
+    assert_eq!(label(&mut d, "text.transcript.results"), "No results");
+
+    d.click_settle("text.transcript.filter", 3);
+    d.click_settle("text.transcript.filter.option.fillers", 3);
+    assert_eq!(label(&mut d, "text.transcript.results"), "1/1 results");
+    // lift: the filler goes, the timing stays
+    d.click_settle("text.transcript.deleteMode", 3);
+    d.click_settle("text.transcript.deleteAll", 3);
+    assert_eq!(d.harness.state().session.active_sequence().unwrap().duration(), after_pause);
+    assert_eq!(sequence_text(&mut d)[0].1, "Hello there friend.");
+
+    // one speaker's paragraphs
+    d.click_settle("text.transcript.filter", 3);
+    d.click_settle("text.transcript.filter.option.speakers", 3);
+    assert_eq!(d.harness.state().ui.transcript.speaker.as_deref(), Some("Host"));
+    assert_eq!(d.ids("text.transcript.word.").len(), 3, "only the host's words are listed");
+}
+
+#[test]
+fn transcript_search_results_are_replaced() {
+    let (mut d, _) = talk();
+    d.harness.state_mut().ui.transcript_search = "friend".into();
+    d.frames(3);
+    assert_eq!(label(&mut d, "text.transcript.results"), "1/1 results");
+    d.click_settle("text.transcript.replaceToggle", 3);
+    d.harness.state_mut().ui.transcript.replace_with = "old pal".into();
+    d.frames(2);
+    d.snapshot("replace");
+    d.click_settle("text.transcript.replaceAll", 3);
+    assert_eq!(sequence_text(&mut d)[0].1, "Hello um there old pal.");
+    assert_eq!(label(&mut d, "text.transcript.results"), "No results");
+}
+
+#[test]
+fn source_transcript_marks_the_source_and_inserts_the_selection() {
+    let (mut d, item) = talk();
+    d.ok("ui.set", json!({"workspace": "Text-Based Editing"}));
+    d.frames(2);
+    d.ok("engine.execute", json!({"command": "source.open", "params": {"item": item}}));
+    d.frames(2);
+    assert!(d.has("source.picture") && d.has("program.picture"), "the transcript sits beside both monitors");
+    d.click_settle("text.transcript.view.source", 3);
+    assert!(d.harness.state().ui.transcript.source);
+    assert_eq!(d.ids("text.transcript.word.").len(), 6);
+    assert!(d.has("text.transcript.insert") && !d.has("text.transcript.extract"), "the source view inserts, it does not cut");
+    // select "Yes really.": In and Out go to the Source monitor
+    d.click_settle("text.transcript.word.4", 3);
+    d.ok("ui.click", json!({"id": "text.transcript.word.5", "shift": true}));
+    d.frames(3);
+    let session = &d.harness.state().session;
+    let view = filmcraft_engine::clip_ops::source_view(session, filmcraft_project::ItemId(item)).unwrap();
+    let marked = view.selected_range().duration;
+    assert!(view.mark_in.is_some() && view.mark_out.is_some());
+    assert!(marked >= filmcraft_time::Tick::from_seconds_f64(0.8) && marked <= filmcraft_time::Tick::from_seconds_f64(0.9), "{marked:?}");
+    let before = session.active_sequence().unwrap().duration();
+    d.snapshot("source-view");
+    d.ok("engine.execute", json!({"command": "playhead.end", "params": {}}));
+    d.click_settle("text.transcript.insert", 3);
+    let after = d.harness.state().session.active_sequence().unwrap().duration();
+    assert_eq!(after - before, marked, "the selected words went into the sequence");
+    // back to the sequence transcript: the inserted words are at its end
+    d.click_settle("text.transcript.view.sequence", 3);
+    let text = sequence_text(&mut d);
+    assert_eq!(text.last().unwrap().1, "Yes really.", "{text:?}");
+    assert_eq!(text.len(), 3);
+}

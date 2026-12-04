@@ -1,9 +1,11 @@
 # Transcripts and text-based editing
 
-FilmCraft's Text panel ▸ **Transcript** tab shows the dialogue of the open sequence as text. Select
-words to mark In/Out, then extract or lift them; remove filler words and long pauses in one step;
-turn the transcript into captions. Every action is an engine command (`transcript.*`), so the CLI,
-the control channel and MCP agents can do the same.
+FilmCraft's Text panel ▸ **Transcript** tab shows dialogue as text: the open sequence's, or the
+clip's in the Source monitor. Select words to mark In/Out, then extract or lift them from the
+sequence, or insert or overwrite them from the source clip; correct the text and the speakers
+without touching the timing; step through pauses, filler words and search results and remove them
+one at a time or all at once; turn the transcript into captions. Every action is an engine command
+(`transcript.*`), so the CLI, the control channel and MCP agents can do the same.
 
 ## Model
 
@@ -15,8 +17,18 @@ the control channel and MCP agents can do the same.
   audio tracks are read top first; a word is heard through the first enabled clip whose range
   covers the word's midpoint (duplicates of the same dialogue on lower tracks read once); disabled,
   reversed and frame-hold clips contribute nothing.
+- The **source transcript** is one clip's own words in media time (`item` on the commands below),
+  whatever part of the clip the sequence uses.
+- **Paragraphs** are derived too: a new one starts where the speaker changes or after a gap of 1.5 s
+  (`paragraphGapSeconds`). A word's optional `para` overrides that at the word: `true` always
+  starts a paragraph, `false` never does. Split and Join set it; it is not written when unset.
 - Speaker names come from the clip transcripts, so renaming "Speaker 1" in every transcript renames
   it across the sequence.
+- **Correcting text keeps the timing.** The typed words are aligned with the old ones: words that
+  are unchanged keep their times; a changed run shares the time of the words it replaces (word
+  for word when the counts match, else by length); an added word takes a spoken length from the
+  silence beside its neighbour. Media and cuts are never touched, and a correction that reaches
+  across a cut is applied to each clip's own transcript in one undo step.
 
 ## Commands
 
@@ -25,15 +37,45 @@ the control channel and MCP agents can do the same.
 | `transcript.generate` | Transcribe media items (`items`, else the Project selection, else the media of the sequence's audio clips). Params: `model` (default `whisper-base`), `language` (`auto` = detect), `diarize`, `maxSpeakers`. One undo step. |
 | `transcript.set` | Store a transcript you bring (JSON: `language`, `speakers`, `words` with `text`/`start`/`end`/`speaker`); it is sorted and made well formed. |
 | `transcript.delete` | Remove transcripts. |
-| `transcript.inspect` | The sequence transcript: words (index, text, sequence times, speaker, clip), paragraphs, speakers, the word at the playhead. |
-| `transcript.search` | Word-index ranges matching a phrase (case and punctuation ignored; the last word may be a prefix). |
+| `transcript.inspect` | The sequence transcript, or with `item` that clip's: words (index, text, times, speaker, clip), paragraphs, speakers, the word at the playhead. |
+| `transcript.search` | Word-index ranges matching a phrase (case and punctuation ignored; the last word may be a prefix). `wholeWord`, `matchCase`, `item`. |
 | `transcript.select` | Mark In/Out around words `from..=to` (frame-snapped outward) and move the playhead there. |
+| `transcript.selectSource` | The same for a clip (`item`, `from`, `to`): opens it in the Source monitor and marks source In/Out around the words, ready for `source.insert` / `source.overwrite`. |
 | `transcript.extract` / `transcript.lift` | Extract (ripple) or lift the words' frames on the targeted tracks. |
+| `transcript.editText` | Replace words `from..=to` with `text`, keeping the timing (see Model). `item` for a clip's own transcript. |
+| `transcript.replace` | Find and replace: `query`, `with`, `all` (default) or one result by `index`; `wholeWord`, `matchCase`, `item`. |
+| `transcript.setSpeaker` | Give words `from..=to` to `speaker` (a name, added when new; `null` for none). |
+| `transcript.addSpeaker` / `transcript.removeSpeaker` | Add a speaker name to a clip's transcript / remove one (`replaceWith` gives its words to another). |
 | `transcript.renameSpeaker` | Rename a speaker by name (every transcript) or by index in one `item`. |
-| `transcript.removeFillers` | Ripple-delete filler words (`fillers`, default um/uh/erm/…; phrases such as "you know" allowed). |
-| `transcript.removePauses` | Ripple-delete pauses longer than `minSeconds`, keeping `keepSeconds` of air on both sides. |
+| `transcript.splitParagraph` / `transcript.mergeParagraphs` | Start a paragraph at word `at` / join the paragraphs of words `from..=to`. |
+| `transcript.findPauses` / `transcript.findFillers` | List the pauses longer than `minSeconds` / the filler words, without changing anything. |
+| `transcript.removeFillers` | Remove filler words (`fillers`, default um/uh/erm/…; phrases such as "you know" allowed). `at: [word]` removes only those; `mode: "lift"` leaves the gap. |
+| `transcript.removePauses` | Remove pauses longer than `minSeconds`, keeping `keepSeconds` of air on both sides. `after: [word]` removes only the pauses after those words; `mode: "lift"` leaves the gap. |
+| `transcript.export` | Write the transcript to `path`: `format` `json` (the layout other editors' text panels read and write: segments with speaker and words, seconds), `native` (FilmCraft's own, ticks), `txt` (timecodes, speaker, paragraph) or `csv` (speaker, start, end, text). `item` for one clip. |
+| `transcript.import` | Read a `json` or `native` transcript file into `item`. Segment starts become paragraph starts. |
+| `transcript.mergeText` | Apply a corrected text file (`path`, or `text`) to `item`: the `txt` export after editing, or plain text. Words and speakers change; timing is kept. |
 | `transcript.createCaptions` | Lay the words out as captions on a new caption track (`maxChars`, `lines`, `minSeconds`, `maxSeconds`, `gapFrames`). |
 | `transcript.models` / `transcript.downloadModel` | List the speech models (size, licence, installed) / download one. |
+
+## The Transcript tab
+
+- **Two views**, switched at the bottom left: the sequence transcript and the source transcript
+  (the clip in the Source monitor). With *Follow active monitor* the tab shows whichever monitor
+  was used last. Window ▸ Workspaces ▸ **Text-Based Editing** puts the tab beside both monitors.
+- **Selecting**: click a word, Shift+click or drag for a range. In/Out follow the selection, in
+  the sequence or in the source clip. Lift and Extract (sequence) or Insert and Overwrite (source)
+  are on the toolbar and the right-click menu.
+- **Correcting**: double-click a paragraph (or the pen, or right-click ▸ Correct text) and type.
+  Enter applies, Shift+Enter is a new line, Escape leaves the text as it was.
+- **Speakers**: click a paragraph's speaker to give it to another speaker, add a new name, rename
+  the speaker everywhere, or remove it.
+- **Paragraphs**: Split at the selected word, Join the selected paragraphs.
+- **Filter**: Text (search, with Replace and Replace all), Filler words, Pauses, Speakers. The
+  results bar counts the results and steps through them; Delete removes the current one, Delete all
+  every one, by Extract or Lift. Pauses show inline as `[···]` and filler words in italics.
+- **Files**: Export (transcript JSON, text, CSV); in the menu, Import transcript and Merge with
+  corrected transcript, Re-transcribe (language, separate speakers), what to show, the minimum
+  pause, whole-word and capitals search, and the text size at the bottom right.
 
 ## Speech recognition
 
@@ -95,6 +137,9 @@ Apple-silicon laptop CPU).
 ## Limits
 
 - Transcription runs synchronously inside the command (no background job or progress bar yet).
+- The Transcript tab lays out every word each frame; a transcript of an hour or more draws slowly.
+- A censored-words list, spell check and markers shown inside the transcript are not there yet.
+- Find and replace changes text; "Delete all" works for pauses and filler words, not search results.
 - Track items that refer to a subclip are looked up by the subclip's id, so a transcript made for
   the parent media is not shown through subclip clips yet.
 - Word bounds are only moved across pauses. A start that the alignment places late inside

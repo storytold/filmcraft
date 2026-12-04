@@ -155,7 +155,8 @@ fn export(s: &mut Session, p: &Value) -> Result<Value> {
     let pretty = |v: &Value| serde_json::to_string_pretty(v).map_err(|e| EngineError::Other(e.to_string()));
     let text = match format.as_str() {
         "json" => {
-            let own: Vec<String> = if p.get("item").is_some() { source.map(|t| t.speakers.iter().map(|k| k.name.clone()).collect()).unwrap_or_default() } else { Vec::new() };
+            let own: Vec<String> =
+                if p.get("item").is_some() { source.map(|t| t.speakers.iter().map(|k| k.name.clone()).collect()).unwrap_or_default() } else { Vec::new() };
             pretty(&to_json(&words, gap, &language, &own))?
         }
         "native" => {
@@ -368,7 +369,8 @@ fn select_source(s: &mut Session, p: &Value) -> Result<Value> {
     let view = crate::clip_ops::source_view(s, media).ok_or_else(|| bad(cmd, "the item cannot be shown in the Source monitor"))?;
     let from = u64_p(p, "from").ok_or_else(|| bad(cmd, "`from` (word index) is required"))? as usize;
     let to = u64_p(p, "to").map(|n| n as usize).unwrap_or(from);
-    let r = tx::media_word_range(&t, from, to, view.rate).ok_or_else(|| bad(cmd, format!("word index out of range (the transcript has {} words)", t.words.len())))?;
+    let r = tx::media_word_range(&t, from, to, view.rate)
+        .ok_or_else(|| bad(cmd, format!("word index out of range (the transcript has {} words)", t.words.len())))?;
     let fd: FrameRate = view.rate;
     let (start, end) = (r.start.clamp(view.start, view.end), r.end().clamp(view.start, view.end));
     let out = Tick((end.0 - fd.frame_duration().0).max(start.0));
@@ -391,7 +393,15 @@ pub(super) fn commands() -> Vec<CommandSpec> {
             export,
             false,
         ),
-        spec("transcript.import", "Import Transcript File…", &[], r#"{"item":id,"path":str (.json: the Text panel's export layout, or a native transcript)}"#, always, import, true),
+        spec(
+            "transcript.import",
+            "Import Transcript File…",
+            &[],
+            r#"{"item":id,"path":str (.json: the Text panel's export layout, or a native transcript)}"#,
+            always,
+            import,
+            true,
+        ),
         spec("transcript.mergeText", "Merge Corrected Transcript…", &[], r#"{"item":id,"path":str|"text":str}"#, has_transcripts, merge_text, true),
         spec("transcript.selectSource", "Mark Selected Source Text", &[], r#"{"item":id,"from":word,"to":word?}"#, has_transcripts, select_source, true),
     ]
