@@ -102,13 +102,16 @@ pub(crate) fn open(app: &mut FilmcraftApp, ctx: &egui::Context, menu_id: &str) -
                 )
                 .unit(UnitKind::Percent);
                 general_rows.push(if i == 0 { row } else { row.beside_previous() });
-                general_rows.push(Param::read_only_text(format!("{name}.{axis}.label"), "", axis_label).beside_previous());
+                general_rows.push(Param::content_line(format!("{name}.{axis}.label"), axis_label).beside_previous());
             }
         }
         let mut scratch_rows = Vec::new();
         for (disk, label) in disks() {
             let field = format!("scratch.{disk}");
-            scratch_rows.push(Param::new(field.clone(), label, ParamKind::text("")).browse(PathKind::Folder).hint(tl!("Same as Project")));
+            // Production captioned each location on its own line over the field, Browse… and Same as Project; the
+            // field keeps the caption as its accessible name.
+            scratch_rows.push(Param::content_line(format!("{field}.caption"), tlf!("{label}:", label)));
+            scratch_rows.push(Param::new(field.clone(), label, ParamKind::text("")).browse(PathKind::Folder).hint(tl!("Same as Project")).hide_caption());
             let companion = field.clone();
             let button_key = format!("{field}.same");
             let part = button_key.clone();

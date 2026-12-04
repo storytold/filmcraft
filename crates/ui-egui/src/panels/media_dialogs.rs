@@ -91,7 +91,7 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
                     "proxies",
                     tl!("Create Proxies"),
                     vec![
-                        Param::read_only_text("count", "", tlf!("{n} clip(s) selected.", n = count)).full_width(),
+                        Param::content_line("count", tlf!("{n} clip(s) selected.", n = count)).full_width(),
                         Param::section(tl!("Format and size")),
                         Param::new("preset", "", ParamKind::radio(presets, Some(filmcraft_engine::proxies::DEFAULT_PROXY_PRESET.into()))),
                         Param::section(tl!("Destination")),

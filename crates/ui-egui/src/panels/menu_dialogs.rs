@@ -338,14 +338,14 @@ fn params_for(cmd: &str, info: &Value, fields: &DialogFields) -> Vec<Param> {
         .map(|(k, l)| text(*k, l))
         .collect(),
         "clip.updateMetadata" => vec![
-            Param::read_only_text("note", "", tlf!("Write the metadata of the selected clip(s) ({n}) to XMP files next to their media?", n = info["count"])),
+            Param::content_line("note", tlf!("Write the metadata of the selected clip(s) ({n}) to XMP files next to their media?", n = info["count"])),
             Param::custom("detail", "", |ui, _, _| {
                 Text::new(tl!("Existing XMP files written by other applications are left unchanged.")).shade(Shade::Muted).show(ui)
             })
             .full_width(),
         ],
         "clip.automateToSequence" => vec![
-            Param::read_only_text("sequence", "", tlf!("To {name}", name = info["sequence"].as_str().unwrap_or_default())),
+            Param::content_line("sequence", tlf!("To {name}", name = info["sequence"].as_str().unwrap_or_default())),
             choice("ordering", tl!("Ordering"), &[("sort", tl!("Sort Order")), ("selection", tl!("Selection Order"))], true),
             choice("placement", tl!("Placement"), &[("sequentially", tl!("Sequentially")), ("unnumberedMarkers", tl!("At Unnumbered Markers"))], true),
             choice("method", tl!("Method"), &[("insert", tl!("Insert Edit")), ("overwrite", tl!("Overwrite Edit"))], true),

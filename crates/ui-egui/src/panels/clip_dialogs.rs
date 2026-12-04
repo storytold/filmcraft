@@ -103,7 +103,10 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
     let form_command = command.clone();
     let form_info = info.clone();
     let form = HostedParamDialog::command(ctx, key, fields, move |fields| {
-        ParamDialog::command(key, title, params_for(&form_command, &form_info, fields)).values(Bind::bound(fields))
+        // Nest and Rename open with their name ready to type over (production focused it); the others open with
+        // nothing focused, as the root says.
+        let typed_in = matches!(form_command.as_str(), "clip.nest" | "clip.rename");
+        ParamDialog::command(key, title, params_for(&form_command, &form_info, fields)).values(Bind::bound(fields)).opens_on_field(typed_in)
     });
     Some(command_forms::open(app, ctx, form, Box::new(Owner { command, info })))
 }

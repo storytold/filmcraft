@@ -63,7 +63,7 @@ pub fn open_interpret(app: &mut FilmcraftApp, ctx: &egui::Context, params: &Valu
     options.extend(ColorSpace::ALL.iter().map(|c| (c.id().to_owned(), c.label().into())));
     let rows = vec![
         Param::section(heading),
-        Param::read_only_text("detected", "", detected),
+        Param::content_line("detected", detected),
         // Production's list scrolled in a view about a dozen spaces high, so the dialog stayed compact (row 1589).
         Param::new("space", tl!("Override media colour space:"), ParamKind::radio(options, Some(current))).options_scroll_after(12),
     ];
