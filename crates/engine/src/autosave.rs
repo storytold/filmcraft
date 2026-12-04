@@ -822,7 +822,14 @@ impl Persistence {
         })
     }
 
-    pub(crate) fn send_dirty(&self, project: Arc<Project>, media: Arc<crate::MediaPool>, revision: u64, path: Option<String>, thumbnail: Option<filmcraft_format::Thumbnail>) {
+    pub(crate) fn send_dirty(
+        &self,
+        project: Arc<Project>,
+        media: Arc<crate::MediaPool>,
+        revision: u64,
+        path: Option<String>,
+        thumbnail: Option<filmcraft_format::Thumbnail>,
+    ) {
         self.send(Msg::Dirty(Snapshot { project, media, revision, path, thumbnail }));
     }
 

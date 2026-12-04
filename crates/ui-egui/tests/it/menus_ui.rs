@@ -447,7 +447,7 @@ fn home_recent_projects_show_their_thumbnails() {
     let demo = dir.join("demo.fcproj").to_string_lossy().to_string();
     let empty = dir.join("empty.fcproj").to_string_lossy().to_string();
     // saved with no sequence open, so without a thumbnail
-    Session::default().execute("file.saveAs", json!({"path": empty})).unwrap();
+    filmcraft_engine::Session::default().execute("file.saveAs", json!({"path": empty})).unwrap();
     let mut d = Driver::new();
     d.exec("file.saveAs", json!({"path": demo}));
     d.exec("file.open", json!({"path": empty}));
