@@ -963,3 +963,39 @@ fn a_search_replaced_by_one_as_long_lists_its_results() {
     assert_eq!(d.harness.state().ui.transcript_search, "dog");
     assert_eq!(label(&mut d, "text.transcript.results"), "No results", "the search's results, not the fillers");
 }
+
+/// The word menu's Cut and Copy put the words' text on the system clipboard as the edit keys do.
+#[test]
+fn the_word_menus_cut_and_copy_put_the_text_on_the_system_clipboard() {
+    let (mut d, _) = talk();
+    // a click on a menu entry; the text is in the output of the frame that ran it, or one soon after
+    let choose = |d: &mut Driver, id: &str| {
+        let e = d.find_element(id).unwrap_or_else(|| panic!("no element {id}"));
+        let r = crate::support::rect_of(&e);
+        let pos = egui::pos2((r[0] + r[2] * 0.5) as f32, (r[1] + r[3] * 0.5) as f32);
+        d.harness.input_mut().events.push(egui::Event::PointerMoved(pos));
+        d.frames(1);
+        for pressed in [true, false] {
+            d.harness.input_mut().events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        }
+        let mut found = None;
+        for _ in 0..4 {
+            d.frames(1);
+            found = found.or_else(|| {
+                d.harness.output().platform_output.commands.iter().find_map(|c| match c {
+                    egui::OutputCommand::CopyText(t) => Some(t.clone()),
+                    _ => None,
+                })
+            });
+        }
+        found
+    };
+    d.ok("ui.click", json!({"id": "text.transcript.word.2", "button": "right"}));
+    d.frames(3);
+    assert_eq!(choose(&mut d, "text.transcript.context.copy").as_deref(), Some("there"));
+    assert!(!d.harness.state().session.state.clipboard.is_empty(), "and the clips, for Paste");
+    d.ok("ui.click", json!({"id": "text.transcript.word.5", "button": "right"}));
+    d.frames(3);
+    assert_eq!(choose(&mut d, "text.transcript.context.cut").as_deref(), Some("really."));
+    assert_eq!(sequence_text(&mut d)[1].1, "Yes", "the word was cut");
+}

@@ -1604,20 +1604,21 @@ fn word_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &Shown, lay: &Lay, o
         section_entries(app, ui, cx, lay, out, i, (a, b));
         return;
     }
-    // Cut is Extract by another name (both leave the words on the clipboard); Paste puts the
-    // clipboard before this word, or before the selection when the word is in it
-    for (id, label, cmd) in [
-        ("cut", tl!("Cut"), "transcript.extract"),
-        ("copy", tl!("Copy"), "transcript.copy"),
-        ("extract", tl!("Extract"), "transcript.extract"),
-        ("lift", tl!("Lift"), "transcript.lift"),
-    ] {
+    // Cut and Copy are the Text panel's own, on these words: the clips go on the clipboard for
+    // Paste (Cut is Extract by another name) and their text on the system clipboard
+    for (id, label) in [("cut", tl!("Cut")), ("copy", tl!("Copy"))] {
+        if menu_entry(app, ui, id, label) {
+            out.new_sel = Some((a, b));
+            app.ui.transcript_sel = Some((a, b));
+            out.actions.push((format!("textPanel.{id}"), json!({})));
+        }
+    }
+    // Paste puts the clipboard before this word, or before the selection when the word is in it
+    for (id, label, cmd) in [("extract", tl!("Extract"), "transcript.extract"), ("lift", tl!("Lift"), "transcript.lift")] {
         if menu_entry(app, ui, id, label) {
             out.actions.push((cmd.into(), json!({"from": a, "to": b})));
-            if id != "copy" {
-                out.new_sel = None;
-                app.ui.transcript_sel = None;
-            }
+            out.new_sel = None;
+            app.ui.transcript_sel = None;
         }
     }
     if !app.session.state.clipboard.is_empty() && menu_entry(app, ui, "paste", tl!("Paste before")) {
