@@ -887,3 +887,43 @@ fn reassigning_the_same_speaker_keeps_a_join() {
     let after = s.execute("transcript.inspect", gap).unwrap();
     assert_eq!(after["paragraphs"].as_array().unwrap().len(), 1, "still joined");
 }
+
+/// A word on a lower track can last through words of a higher one, so the words' middles are not
+/// in order. A section is still the words from the first to the last whose middle is inside the
+/// marker, never a word before them whose middle is outside.
+#[test]
+fn a_section_over_words_out_of_middle_order_is_the_words_inside_it() {
+    use filmcraft_edit::transcript::SeqWord;
+    use filmcraft_project::{ClipId, Label, Marker, MarkerId, MarkerKind};
+    let word = |i: usize, a: i64, b: i64| SeqWord {
+        text: format!("w{i}"),
+        start: Tick(a),
+        end: Tick(b),
+        clip: ClipId(1),
+        item: ItemId(1),
+        index: i,
+        track: 0,
+        speaker: None,
+        confidence: 1.0,
+        para: None,
+    };
+    // middles 10, 5, 7
+    let words = [word(0, 0, 20), word(1, 4, 6), word(2, 6, 8)];
+    let marker = |start: i64, end: i64| Marker {
+        url: String::new(),
+        author: String::new(),
+        custom_color: None,
+        id: MarkerId(1),
+        start: Tick(start),
+        duration: Tick(end - start),
+        name: String::new(),
+        comment: String::new(),
+        kind: MarkerKind::Comment,
+        color: Label::Green,
+    };
+    assert_eq!(super::sections::words_of(&words, &marker(4, 8)), Some((1, 2)));
+    assert_eq!(super::sections::words_of(&words, &marker(6, 11)), Some((0, 2)), "one stretch: the word between is in it");
+    assert_eq!(super::sections::words_of(&words, &marker(11, 30)), None);
+    let all = super::sections::sections(&words, &[marker(4, 8)]);
+    assert_eq!((all[0].from, all[0].to), (1, 2));
+}

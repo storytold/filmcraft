@@ -30,23 +30,44 @@ pub struct Section {
     pub to: usize,
 }
 
-/// The words a marker spans: those whose middle is inside its time, so a word it only touches
-/// (the frame it starts on can begin before its first word, inside the word said before) is not
-/// one of them. `None` for an instant marker, or one over no words (silence, or past the end).
+fn mid(w: &SeqWord) -> Tick {
+    Tick(w.start.0 + (w.end.0 - w.start.0) / 2)
+}
+
+/// Whether the words' middles are in order. They are unless a word heard on a lower track lasts
+/// through words of a higher one.
+fn mids_in_order(words: &[SeqWord]) -> bool {
+    words.windows(2).all(|p| mid(&p[0]) <= mid(&p[1]))
+}
+
+/// The words a marker spans: from the first to the last word whose middle is inside its time, so
+/// a word it only touches (the frame it starts on can begin before its first word, inside the
+/// word said before) is not one of them. A section is one stretch of the text: a word between
+/// those two whose middle is outside (a long word through others) is in it too. `None` for an
+/// instant marker, or one over no words (silence, or past the end).
 pub fn words_of(words: &[SeqWord], m: &Marker) -> Option<(usize, usize)> {
+    span_of(words, m, mids_in_order(words))
+}
+
+fn span_of(words: &[SeqWord], m: &Marker, in_order: bool) -> Option<(usize, usize)> {
     if m.duration <= Tick::ZERO {
         return None;
     }
     let end = m.start + m.duration;
-    let mid = |w: &SeqWord| Tick(w.start.0 + (w.end.0 - w.start.0) / 2);
-    let from = words.partition_point(|w| mid(w) < m.start);
-    let to = words.partition_point(|w| mid(w) < end);
-    (from < to).then(|| (from, to - 1))
+    if in_order {
+        let from = words.partition_point(|w| mid(w) < m.start);
+        let to = words.partition_point(|w| mid(w) < end);
+        return (from < to).then(|| (from, to - 1));
+    }
+    let inside = |w: &SeqWord| (m.start..end).contains(&mid(w));
+    Some((words.iter().position(inside)?, words.iter().rposition(inside)?))
 }
 
 /// The sections of `markers` over `words`, in the order they start.
 pub fn sections(words: &[SeqWord], markers: &[Marker]) -> Vec<Section> {
-    let mut out: Vec<Section> = markers.iter().filter_map(|m| words_of(words, m).map(|(from, to)| Section { marker: m.clone(), from, to })).collect();
+    let in_order = mids_in_order(words);
+    let mut out: Vec<Section> =
+        markers.iter().filter_map(|m| span_of(words, m, in_order).map(|(from, to)| Section { marker: m.clone(), from, to })).collect();
     out.sort_by_key(|s| (s.from, s.marker.start, s.marker.id.0));
     out
 }
