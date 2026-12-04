@@ -155,20 +155,23 @@ mod revert_focus_tests {
     #[test]
     fn consecutive_replacement_does_not_inherit_the_old_questions_focus() {
         let ctx = egui::Context::default();
-        let old = egui::Id::new("first-question-cancel");
-        let new = egui::Id::new("replacement-question-cancel");
+        let old = egui::Id::unique("first-question-cancel");
+        let new = egui::Id::unique("replacement-question-cancel");
         let key = egui::Id::unique("revert-question-cancel-focus");
-        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let ctx = ui.ctx();
             let pass = ctx.cumulative_pass_nr();
             ctx.data_mut(|d| d.insert_temp(key, (pass, true, Some(old))));
         });
-        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let ctx = ui.ctx();
             focus_cancel_when_shown(ctx, Some(old));
             let (_, held, asked) = ctx.data(|d| d.get_temp::<(u64, bool, Option<egui::Id>)>(key)).unwrap();
             assert!(held, "the same question retains its focus state");
             assert_eq!(asked, Some(old));
         });
-        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let ctx = ui.ctx();
             focus_cancel_when_shown(ctx, Some(new));
             let (_, held, asked) = ctx.data(|d| d.get_temp::<(u64, bool, Option<egui::Id>)>(key)).unwrap();
             assert!(!held, "a replacement must request Cancel focus again");
