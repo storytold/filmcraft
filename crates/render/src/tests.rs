@@ -161,6 +161,57 @@ fn cross_dissolve_midpoint() {
 }
 
 #[test]
+fn cross_dissolve_continues_outgoing_zoom_and_incoming_movement_through_the_cut() {
+    let (mut p, red, _, seq, map) = setup();
+    let rate = FrameRate::FPS_24;
+    let a = place(&mut p, seq, 0, red, 0, 24);
+    let b = place(&mut p, seq, 0, red, 24, 24);
+    let track = &mut p.sequence_mut(seq).unwrap().video_tracks[0];
+    let scale = track.item_mut(a).unwrap().effect_mut("motion").unwrap().param_mut("scale").unwrap();
+    scale.put_keyframe(rate.tick_of(0), ParamValue::Float(10.0));
+    scale.put_keyframe(rate.tick_of(23), ParamValue::Float(33.0));
+
+    // The incoming matte has a source handle before its first visible frame. Slide it in the
+    // right part of the picture so its edge and the centred outgoing matte can be measured separately.
+    let incoming = track.item_mut(b).unwrap();
+    incoming.source_in = rate.tick_of(12);
+    incoming.speed = 2.0;
+    incoming.reverse = true;
+    let mut transform = filmcraft_project::find_effect("transform").unwrap().instance();
+    let position = transform.param_mut("position").unwrap();
+    position.put_keyframe(incoming.effect_time_at(rate.tick_of(24)), ParamValue::Vec2(Vec2::new(390.0, 90.0)));
+    position.put_keyframe(incoming.effect_time_at(rate.tick_of(34)), ParamValue::Vec2(Vec2::new(450.0, 90.0)));
+    incoming.effects.push(transform);
+    track.transitions.push(filmcraft_project::Transition {
+        id: filmcraft_project::TransitionId(999),
+        effect: filmcraft_project::find_effect("cross_dissolve").unwrap().instance(),
+        start: rate.tick_of(18),
+        duration: rate.tick_of(12),
+        from: Some(a),
+        to: Some(b),
+        align: Default::default(),
+        reverse: false,
+    });
+
+    for planned in [false, true] {
+        let left_edge = |frame, y| {
+            let t = rate.tick_of(frame);
+            let opts = RenderOptions::default();
+            let image = if planned {
+                let plan = plan::plan_frame(&p, seq, t, opts, plan::DeviceCaps::ALL, &map);
+                assert!(matches!(plan, plan::FramePlan::Layers { .. }));
+                plan::execute_cpu(&plan)
+            } else {
+                render_sequence(&p, seq, t, opts, &map)
+            };
+            (0..image.w).find(|&x| image.get(x, y)[3] > 0.05).expect("matte visible during dissolve")
+        };
+        assert!(left_edge(28, 90) + 3 < left_edge(24, 90), "outgoing Motion continues zooming after the cut (planned={planned})");
+        assert!(left_edge(20, 140) + 3 < left_edge(23, 140), "incoming Transform moves before the cut (planned={planned})");
+    }
+}
+
+#[test]
 fn audio_mix_bars_tone() {
     let mut p = Project::new("a");
     let g = GeneratorSource::new(Generator::BarsAndTone, 64, 36, FrameRate::FPS_24, Tick(5 * TICKS_PER_SECOND));

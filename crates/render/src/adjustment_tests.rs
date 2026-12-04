@@ -177,6 +177,21 @@ fn a_transform_replaces_the_picture_below() {
 }
 
 #[test]
+fn a_move_preset_animates_the_adjusted_picture() {
+    let mut s = scene(2);
+    let red = matte(&mut s.p, &mut s.map, [1.0, 0.0, 0.0, 1.0]);
+    place(&mut s.p, s.seq, 0, red);
+    let adj = adjustment(&mut s.p, s.seq, 1);
+    fx(&mut s, adj, "move");
+    set(&mut s, adj, "move", "from", ParamValue::Vec2(Vec2::ZERO));
+    set(&mut s, adj, "move", "to", ParamValue::Vec2(Vec2::new(160.0, 0.0)));
+    set(&mut s, adj, "move", "easing", ParamValue::Choice(0));
+    let at = |frame| render_sequence(&s.p, s.seq, R.tick_of(frame), RenderOptions::default(), &s.map).get(80, 90);
+    assert!(at(12)[3] > 0.99);
+    assert!(at(36)[3] < 0.01, "the moving adjustment uncovers the left of the frame");
+}
+
+#[test]
 fn nested_adjustment_layers_stay_in_their_sequence() {
     let mut s = scene(2);
     let red = matte(&mut s.p, &mut s.map, [1.0, 0.0, 0.0, 1.0]);
