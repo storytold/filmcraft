@@ -123,6 +123,8 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(Letterbox::Surface);
     // Each scope's plot fills its cell, its name over the plot.
     env.values.set(craft::imaging::ui::ScopeCells::Plot);
+    // Production's vectorscopes: a ring ticked in degrees, a half ring and the axes, hairline targets.
+    env.values.set(craft::imaging::ui::VectorscopeGraticule::Degrees);
     // Production's monitor rulers wrote their left numbers upright, cut at the strip's edge.
     env.values.set(craft::ui::canvas::RulerNumbers::Upright);
     // The timeline's and the monitors' zoom bars had a round grip at each end of the thumb.
