@@ -216,8 +216,8 @@ pub fn history_dialogs(app: &mut FilmcraftApp, ctx: &egui::Context) {
     }
 }
 
-/// Marker filtering uses the same sixteen presets as clip labels.
-pub const MARKER_FILTER: [filmcraft_project::Label; 16] = filmcraft_project::Label::ALL;
+/// Marker filtering uses the curated 12-color marker palette.
+pub const MARKER_FILTER: [filmcraft_project::Label; 12] = filmcraft_project::Label::MARKER_PALETTE;
 
 /// A marker's Label menu. An explicit program target keeps panel focus and clip/project
 /// selections from routing colour changes to another item (#1143).
@@ -237,13 +237,22 @@ pub(crate) fn marker_owned_menu(
         let mut p = owner.params();
         p["marker"] = serde_json::json!(marker.id.0);
         p["color"] = serde_json::json!(color);
+        p["setDefault"] = serde_json::json!(true);
         p
     };
     let label = crate::i18n::t("Label");
     let menu = ui.menu_button(label, |ui| {
-        for color in filmcraft_project::Label::ALL {
+        for color in filmcraft_project::Label::MARKER_PALETTE {
             let name = crate::i18n::t(color.name());
-            let r = ui.selectable_label(marker.custom_color.is_none() && color == marker.color, name);
+            let [cr, cg, cb] = super::marker_properties::marker_preset_rgb(app, color);
+            let r = ui
+                .horizontal(|ui| {
+                    let (rect, swatch) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::click());
+                    ui.painter().rect_filled(rect, 2.0, Color32::from_rgb(cr, cg, cb));
+                    ui.painter().rect_stroke(rect, 2.0, egui::Stroke::new(1.0, Color32::from_white_alpha(150)), egui::StrokeKind::Inside);
+                    swatch.union(ui.selectable_label(marker.custom_color.is_none() && color == marker.color, name))
+                })
+                .inner;
             app.auto.add_response(&format!("{prefix}.color.{}", color.name()), &r, name);
             if r.clicked() {
                 if let Err(error) = app.session.execute("markers.edit", params(color.name())) {
@@ -279,10 +288,9 @@ pub(crate) fn marker_owned_menu(
         app.auto.add_response(&format!("{prefix}.customColor"), &response, tl!("Custom Color"));
         if response.clicked() {
             super::marker_properties::open_owned(app, marker, owner);
+            let rgb = super::marker_properties::marker_rgb(app, marker);
             if let Some(draft) = &mut app.ui.marker_properties {
-                draft.color_editor = Some(crate::widgets::color_picker::ColorDraft::new(
-                    marker.custom_color.map_or_else(|| app.session.prefs.labels.rgb(marker.color), |c| c.0),
-                ));
+                draft.color_editor = Some(crate::widgets::color_picker::ColorDraft::new(rgb));
             }
             ui.close();
         }

@@ -487,6 +487,11 @@ pub struct EditorState {
     pub hidden_marker_colors: Vec<filmcraft_project::Label>,
     #[serde(default)]
     pub hidden_custom_marker_colors: Vec<filmcraft_project::HexColor>,
+    /// Default color used when adding new markers (tracks the last color picked by the user).
+    #[serde(default)]
+    pub default_marker_color: Option<filmcraft_project::Label>,
+    #[serde(default)]
+    pub default_marker_custom_color: Option<filmcraft_project::HexColor>,
     /// Sequence markers copied with the clipboard clips (start relative to the copied range).
     #[serde(skip)]
     pub clipboard_markers: Vec<filmcraft_project::Marker>,
@@ -667,6 +672,7 @@ impl Session {
                 linked_selection: true,
                 default_video_transition: "cross_dissolve".into(),
                 default_audio_transition: "constant_power".into(),
+                default_marker_color: Some(filmcraft_project::Label::Green),
                 ..Default::default()
             },
             media: Arc::new(MediaPool::default()),
@@ -705,6 +711,11 @@ impl Session {
             media_stamps: Default::default(),
             media_scan: None,
         }
+    }
+
+    /// Active default color used when creating a new marker without an explicit color.
+    pub fn default_marker_color(&self) -> (filmcraft_project::Label, Option<filmcraft_project::HexColor>) {
+        (self.state.default_marker_color.unwrap_or(filmcraft_project::Label::Green), self.state.default_marker_custom_color)
     }
 
     /// Advance stepped jobs ([`SteppedJob`]) for up to `budget` (at least one step). Returns

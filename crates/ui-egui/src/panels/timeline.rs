@@ -230,6 +230,11 @@ pub enum Drag {
         /// As in [`Drag::Trim`].
         from: Tick,
     },
+    Marker {
+        target: crate::state::SelectedMarker,
+        initial: Tick,
+        current: Tick,
+    },
     /// A transition dragged by an end (`edge`: its duration) or its middle (slides it over the
     /// cut); `start` / `duration` are where it is shown now, committed on release (#224).
     Transition {
