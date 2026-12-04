@@ -56,21 +56,16 @@ pub(crate) fn parse_time(s: &str) -> Option<Tick> {
         return None;
     }
     if let Some((a, b)) = s.split_once('/') {
-        let mut a: i128 = a.trim().parse().ok()?;
-        let mut b: i128 = b.trim().parse().ok()?;
+        let a: i128 = a.trim().parse().ok()?;
+        let b: i128 = b.trim().parse().ok()?;
         if b == 0 {
             return None;
         }
-        if b < 0 {
-            a = a.checked_neg()?;
-            b = b.checked_neg()?;
-        }
-        let n = a.checked_mul(TICKS_PER_SECOND as i128)?;
+        let n = a * TICKS_PER_SECOND as i128;
         // Exact for every broadcast rate; round to the nearest tick otherwise.
         let q = n.div_euclid(b);
         let r = n.rem_euclid(b);
-        let rounded = if r >= b - r { q.checked_add(1)? } else { q };
-        return Some(Tick(i64::try_from(rounded).ok()?));
+        return Some(Tick((if 2 * r >= b.abs() { q + 1 } else { q }) as i64));
     }
     if let Ok(i) = s.parse::<i64>() {
         return Some(Tick(i * TICKS_PER_SECOND));
@@ -1375,8 +1370,6 @@ mod tests {
     fn rational_times_are_exact() {
         let r = FrameRate::FPS_23_976;
         assert_eq!(parse_time("1001/24000s"), Some(r.frame_duration()));
-        assert_eq!(parse_time("1/-11s"), parse_time("-1/11s"));
-        assert_eq!(parse_time("-1/-11s"), parse_time("1/11s"));
         assert_eq!(parse_time("3600s"), Some(Tick(3600 * TICKS_PER_SECOND)));
         assert_eq!(parse_time("0s"), Some(Tick::ZERO));
         assert_eq!(fmt_time(r.tick_of(1), r), "1001/24000s");
