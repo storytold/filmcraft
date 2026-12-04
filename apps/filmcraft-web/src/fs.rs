@@ -396,6 +396,10 @@ impl Services for WebServices {
         Self::entry_reader(path).map(|r| r.len())
     }
 
+    fn file_size_hint(&self, path: &str) -> Option<io::Result<u64>> {
+        Some(Self::entry_reader(path).map(|r| r.len()))
+    }
+
     fn read_range(&self, path: &str, offset: u64, len: usize) -> io::Result<Vec<u8>> {
         filmcraft_media::reader::read_range(&*Self::entry_reader(path)?, offset, len)
     }
