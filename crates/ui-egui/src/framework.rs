@@ -162,6 +162,11 @@ pub fn before_input(ctx: &Context, app: &mut FilmcraftApp) {
     let system = system_appearance(ctx);
     embed::before_input(ctx, |output| {
         app.fired.extend(output.fired);
+        // Paste and Paste Insert stay disabled while FilmCraft's own clipboard is empty, as the menu shows them, but
+        // their keys still paste files or an image from the system clipboard in the Timeline and the Project panel
+        // (#611); `menus::route` tries the system clipboard first and otherwise says why nothing was pasted.
+        let pastes: Vec<_> = output.declined.into_iter().filter(|fired| menus::pastes_system_media(app, fired.command.id.as_ref())).collect();
+        app.fired.extend(pastes);
         links::drain_open_requests(app, ctx, output.opened, output.open_failures);
         let mut commands = CommandInput::new();
         match menus::catalog(app) {

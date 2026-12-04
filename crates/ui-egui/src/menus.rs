@@ -430,9 +430,6 @@ pub(crate) fn state_of(app: &FilmcraftApp, id: &str) -> (bool, Option<bool>) {
         "lumetri.exportCube" => crate::panels::lumetri::graded_clip(app).is_some(),
         "file.clearRecent" => !app.session.prefs.general.recent_projects.is_empty(),
         _ if id.starts_with("view.") => crate::panels::monitor_view::enabled(app, id),
-        // Files or an image on the system clipboard paste in the Timeline and the Project panel (#611); the engine's
-        // own clipboard says nothing about them, so the key must still fire the command there.
-        "edit.paste" | "edit.pasteInsert" if matches!(app.ui.focused, PanelKind::Timeline | PanelKind::Project) => true,
         // The Script panel copies its selected rows as a section and pastes text or a section (`route`); the engine's
         // clipboard says nothing about either.
         "edit.copy" if app.ui.focused == PanelKind::Script => app.ui.script.selected_lines.is_some(),
@@ -1070,9 +1067,7 @@ fn route(
         // Project panel (#611). Copying clips puts their names there as text, so media copied
         // *after* them still wins; while the clipboard still holds those names, Paste of
         // cut/copied clips works (#697).
-        "edit.paste" | "edit.pasteInsert"
-            if params.as_object().is_none_or(|m| m.is_empty()) && matches!(app.ui.focused, PanelKind::Timeline | PanelKind::Project) =>
-        {
+        _ if params.as_object().is_none_or(|m| m.is_empty()) && pastes_system_media(app, id) => {
             if let Some(r) = paste_clipboard_media(app, ctx, id == "edit.pasteInsert", pasted) {
                 return r;
             }
@@ -1213,6 +1208,9 @@ fn put_clip_names_on_system_clipboard(app: &FilmcraftApp, ctx: &egui::Context) {
 /// imported into the shown bin in the Project panel. None when the clipboard holds neither, or still
 /// holds the clip names Copy put there. `pasted` is the content the platform delivered with the
 /// paste event (the web); elsewhere the clipboard is read here.
+///
+/// A Paste key whose command FilmCraft's own clipboard leaves disabled still reaches this in the panels it serves
+/// ([`pastes_system_media`]).
 fn paste_clipboard_media(
     app: &mut FilmcraftApp,
     ctx: &egui::Context,
@@ -1254,6 +1252,12 @@ fn paste_clipboard_media(
     };
     let params = json!({"paths": paths, "insert": insert, "place": app.ui.focused == PanelKind::Timeline, "bin": app.import_bin().0});
     Some(app.session.execute("edit.pasteMedia", params).map_err(|e| e.to_string()))
+}
+
+/// Whether the command `id` pastes files or an image from the system clipboard in the focused panel, so its key runs
+/// it even while the command is disabled.
+pub(crate) fn pastes_system_media(app: &FilmcraftApp, id: &str) -> bool {
+    matches!(id, "edit.paste" | "edit.pasteInsert") && matches!(app.ui.focused, PanelKind::Timeline | PanelKind::Project)
 }
 
 /// Upper bound on the RGBA copy made from a clipboard image, matching the screenshot per-image
