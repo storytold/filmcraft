@@ -71,8 +71,8 @@ pub const VAProfileH264ConstrainedBaseline: VAProfile = 13;
 pub const VAProfileHEVCMain: VAProfile = 17;
 pub const VAProfileHEVCMain10: VAProfile = 18;
 pub const VAProfileVP9Profile0: VAProfile = 19;
-pub const VAProfileVP9Profile2: VAProfile = 20;
-pub const VAProfileAV1Profile0: VAProfile = 21;
+pub const VAProfileVP9Profile2: VAProfile = 21;
+pub const VAProfileAV1Profile0: VAProfile = 32;
 pub const VAEntrypointVLD: VAEntrypoint = 1;
 
 pub const VAConfigAttribRTFormat: VAConfigAttribType = 0;
@@ -448,7 +448,7 @@ pub struct VAPictureParameterBufferAV1 {
     pub bit_depth_luma_minus8: u8,
     pub bit_depth_chroma_minus8: u8,
     pub init_qp: u8,
-    pub va_reserved: [u32; VA_PADDING_MEDIUM],
+    pub va_reserved: [u8; 3],
 }
  
 /// `VASliceParameterBufferAV1` - AV1 slice/tile group parameters.
@@ -470,7 +470,7 @@ pub struct VASliceParameterBufferAV1 {
     pub tile_row_start_sb: u16,
     pub tile_col_size_minus1: u16,
     pub tile_row_size_minus1: u16,
-    pub va_reserved: [u32; VA_PADDING_LOW],
+    pub va_reserved: [u8; 4],
 }
  
 /// VP9 Picture Parameter Buffer (VA-API 1.10+, VAProfileVP9Profile0/Profile2).
@@ -508,7 +508,7 @@ pub struct VAPictureParameterBufferVP9 {
     pub bit_depth_chroma_minus8: u8,
     pub init_qp: u8,
     pub frame_fields: u32,
-    pub va_reserved: [u32; VA_PADDING_MEDIUM],
+    pub va_reserved: [u8; 3],
 }
  
 /// `VASliceParameterBufferVP9` - VP9 slice parameters.
@@ -524,7 +524,19 @@ pub struct VASliceParameterBufferVP9 {
     pub RefPicList: [[u8; 8]; 2],
     pub slice_fields: u32,
     pub slice_qp_delta: i8,
-    pub va_reserved: [u32; VA_PADDING_LOW],
+    pub seg_param: [VASegmentParameterVP9; 8],
+    pub va_reserved: [u8; 4],
+}
+
+/// VP9 segment parameters.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VASegmentParameterVP9 {
+    pub seg_qp_delta: i16,
+    pub seg_lref_frame: u8,
+    pub seg_gref_frame: u8,
+    pub seg_pred_probs: [u8; 3],
+    pub va_reserved: [u8; 1],
 }
  
 /// `VAImageFormat`:

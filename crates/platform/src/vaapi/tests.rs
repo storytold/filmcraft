@@ -15,7 +15,7 @@ use filmcraft_codecs::hw::NalStreamInfo;
 use filmcraft_frame::VideoFrame;
 
 use super::Accel;
-use super::ffi::{self, VAIQMatrixBufferH264, VAPictureH264, VAPictureParameterBufferH264, VASliceParameterBufferH264};
+use super::ffi::{self, VAPictureH264};
 use super::h264::Front;
 use crate::biplanar::{self, Biplanar, Geometry};
 
@@ -145,7 +145,7 @@ impl Accel for Recorder {
             let i = self.ids.iter().position(|&id| id == r.picture_id).expect("reference is a decoder surface");
             assert!(self.decoded[i], "reference surface {i} holds a picture");
         }
-        assert!(_slices.is_empty() == false);
+        assert!(!_slices.is_empty());
         for (_s, data) in _slices {
             assert!(!data.is_empty());
         }
@@ -171,7 +171,7 @@ impl Accel for Recorder {
             let i = self.ids.iter().position(|&id| id == r.picture_id).expect("reference is a decoder surface");
             assert!(self.decoded[i], "reference surface {i} holds a picture");
         }
-        assert!(_slices.is_empty() == false);
+        assert!(!_slices.is_empty());
         for (_s, data) in _slices {
             assert!(!data.is_empty());
         }
