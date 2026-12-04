@@ -97,7 +97,7 @@ impl Tool {
     pub fn icon(self) -> craft::behavior::cursor::IconId {
         use craft::behavior::cursor::IconId;
         IconId::new(match self {
-            Tool::Selection => "mouse_pointer_2",
+            Tool::Selection => "selection_arrow",
             Tool::TrackSelectForward => "track_select_forward",
             Tool::TrackSelectBackward => "track_select_backward",
             Tool::Ripple => "ripple_edit",
