@@ -566,31 +566,42 @@ fn combo(ui: &mut egui::Ui, elems: &mut Elems, id: &str, label: &str, value: &mu
     });
 }
 
+fn matte_preview(hex: &str) -> Option<egui::ecolor::Hsva> {
+    let [r, g, b, a] = filmcraft_color::parse_hex(hex)?;
+    Some(egui::ecolor::Hsva { a, ..egui::ecolor::Hsva::from_srgb([r, g, b].map(|v| (v * 255.0).round() as u8)) })
+}
+
 /// Edit the matte's hex draft while showing the most recent valid color in the swatch.
 fn matte_color(ui: &mut egui::Ui, elems: &mut Elems, pre: &str, p: &mut Value) -> bool {
     let mut hex = p["color"].as_str().unwrap_or_default().to_owned();
     let preview = ui.scope_id().with((pre, "color-preview"));
-    let as_rgb = |[r, g, b, _]: [f32; 4]| [r, g, b].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
-    let mut rgb = filmcraft_color::parse_hex(&hex).map(as_rgb).or_else(|| ui.data(|data| data.get_temp(preview))).unwrap_or_default();
+    let mut color = ui.data(|data| data.get_temp(preview)).unwrap_or_else(|| egui::ecolor::Hsva::from_srgb([0; 3]));
+    // Black and gray have no hex hue. Keep the picker's hue until the actual color changes.
+    if let Some(parsed) = matte_preview(&hex)
+        && parsed.to_srgba_unmultiplied() != color.to_srgba_unmultiplied()
+    {
+        color = parsed;
+    }
+    let hex_help = tl!("Enter #RRGGBB or #RRGGBBAA (AA is opacity).");
     ui.horizontal(|ui| {
         ui.label(tl!("Color:"));
-        let swatch = egui::color_picker::color_edit_button_srgb(ui, &mut rgb);
+        let swatch = egui::color_picker::color_edit_button_hsva(ui, &mut color, egui::color_picker::Alpha::OnlyBlend);
         push(elems, format!("{pre}.color"), &swatch, tl!("Color:"));
         if swatch.changed() {
-            let [r, g, b] = rgb;
-            hex = format!("#{r:02x}{g:02x}{b:02x}");
+            hex = filmcraft_color::to_hex(color.to_srgba_unmultiplied().map(|v| f32::from(v) / 255.0));
         }
-        let field = ui.add(egui::TextEdit::singleline(&mut hex).font(egui::TextStyle::Monospace).desired_width(84.0).hint_text("#RRGGBB").char_limit(32));
+        let field = ui
+            .add(egui::TextEdit::singleline(&mut hex).font(egui::TextStyle::Monospace).desired_width(84.0).hint_text("#RRGGBB").char_limit(32))
+            .on_hover_text(hex_help);
         push(elems, format!("{pre}.color.hex"), &field, tl!("Hex color"));
     });
-    let color = filmcraft_color::parse_hex(&hex);
+    ui.data_mut(|data| data.insert_temp(preview, color));
+    let valid = filmcraft_color::parse_hex(&hex).is_some();
     p["color"] = json!(hex);
-    if let Some(color) = color {
-        ui.data_mut(|data| data.insert_temp(preview, as_rgb(color)));
-    } else {
-        ui.colored_label(ui.visuals().error_fg_color, tl!("Enter six hex digits, for example FF80C0."));
+    if !valid {
+        ui.colored_label(ui.visuals().error_fg_color, hex_help);
     }
-    color.is_some()
+    valid
 }
 
 fn pairs(v: &[&str]) -> Vec<(String, String)> {
@@ -1151,6 +1162,15 @@ pub fn search_bin_rows(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn matte_preview_respects_hex_alpha() {
+        let preview = |hex| matte_preview(hex).map(|c| c.to_srgba_unmultiplied());
+        assert_eq!(preview("#ff000000"), Some([255, 0, 0, 0]));
+        assert_eq!(preview("#ff000080"), Some([255, 0, 0, 128]));
+        assert_eq!(preview("#ff0000"), Some([255, 0, 0, 255]));
+        assert_eq!(preview("#ff000"), None);
+    }
 
     #[test]
     fn every_command_with_a_menu_dialog_can_be_bound() {
