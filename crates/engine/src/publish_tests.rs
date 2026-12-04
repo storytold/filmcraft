@@ -361,7 +361,7 @@ fn an_upload_after_an_export_waits_for_the_file() {
     fake.g(|g| assert_eq!(g.refreshes, 0, "nothing goes to Google before the file exists"));
 
     let (path, data) = video(&dir, 300_000);
-    let report = filmcraft_export::Report { path, frames: 24, seconds: 1.0, bytes: data.len() as u64, render_fps: 24.0, extra_files: Vec::new() };
+    let report = filmcraft_export::Report { path, frames: 24, seconds: 1.0, bytes: data.len() as u64, render_fps: 24.0, ..Default::default() };
     end_export(&export, Ok(report));
     let j = finished(&s, id);
     assert_eq!(j["result"]["path"], "https://www.youtube.com/watch?v=engineVid_1", "{j}");
@@ -380,7 +380,7 @@ fn an_upload_waits_for_the_report_of_a_finished_export() {
     let r = s.execute("publish.youtube.upload", json!({"path": path, "title": "Trip", "afterJob": export.id})).unwrap();
     export.progress.finished.store(true, Ordering::Relaxed);
     std::thread::sleep(Duration::from_millis(400));
-    let report = filmcraft_export::Report { path, frames: 24, seconds: 1.0, bytes: data.len() as u64, render_fps: 24.0, extra_files: Vec::new() };
+    let report = filmcraft_export::Report { path, frames: 24, seconds: 1.0, bytes: data.len() as u64, render_fps: 24.0, ..Default::default() };
     *export.result.lock().unwrap() = Some(Ok(report));
     let j = finished(&s, r["job"].as_u64().unwrap());
     assert_eq!(j["result"]["path"], "https://www.youtube.com/watch?v=engineVid_1", "{j}");

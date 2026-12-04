@@ -541,7 +541,7 @@ fn finish(
         Ok((status, path)) => {
             set_status(prog, &status);
             prog.done.store(prog.total.load(Ordering::Relaxed), Ordering::Relaxed);
-            Ok(filmcraft_export::Report { path, frames: 0, seconds, bytes, render_fps: 0.0, extra_files: Vec::new() })
+            Ok(filmcraft_export::Report { path, frames: 0, seconds, bytes, render_fps: 0.0, extra_files: Vec::new(), ..Default::default() })
         }
         Err(e) => {
             let message = e.to_string();
