@@ -335,3 +335,60 @@ fn source_text_marks_the_source_monitor() {
     assert_eq!(view.selected_range().duration, b - a);
     assert!(s.execute("transcript.selectSource", json!({"item": item.0, "from": 99})).is_err());
 }
+
+/// A transcript file from another editor marks a filler it heard as a word with no text, tagged
+/// as a disfluency. It comes in as a filler mark: listed and cut like a filler word, left out of
+/// what is read (text files, captions), kept by a merge of corrected text, and written back the
+/// way it came.
+#[test]
+fn filler_marks_come_in_from_a_transcript_file_and_go_back_out() {
+    let (mut s, item) = session();
+    // media time of the part of the clip the sequence uses
+    let base = s.active_sequence().unwrap().audio_tracks[0].items[0].source_in.0 as f64 / filmcraft_time::TICKS_PER_SECOND as f64;
+    let word = |text: &str, start: f64, tags: Value| json!({"text": text, "start": base + start, "duration": 0.3, "confidence": 1.0, "eos": false, "tags": tags, "type": "word"});
+    let file = json!({
+        "language": "en-us",
+        "speakers": [{"id": "a", "name": "Host"}],
+        "segments": [{"start": base + 0.2, "duration": 1.6, "speaker": "a", "language": "en-us",
+            "words": [word("Hello", 0.2, json!([])), word("", 0.6, json!(["disfluency"])), word("", 0.95, json!([])), word("world.", 1.0, json!([]))]}],
+    });
+    let path = temp("fillers.json");
+    std::fs::write(&path, file.to_string()).unwrap();
+    s.execute("transcript.import", json!({"item": item.0, "path": path})).unwrap();
+    let source = s.execute("transcript.inspect", json!({"item": item.0})).unwrap();
+    assert_eq!(texts(&source), ["Hello", "[filler]", "world."], "the untagged empty word is dropped");
+
+    // listed as a filler, with no filler word list at all
+    let found = s.execute("transcript.findFillers", json!({"item": item.0, "fillers": []})).unwrap();
+    assert_eq!(found["fillers"].as_array().unwrap().len(), 1);
+    assert_eq!(found["fillers"][0]["from"], 1);
+
+    // out again as it came in; text for reading leaves the mark out
+    let out = temp("fillers-out.json");
+    s.execute("transcript.export", json!({"item": item.0, "path": out})).unwrap();
+    let back: Value = serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+    let words = back["segments"][0]["words"].as_array().unwrap();
+    assert_eq!((words[1]["text"].as_str(), &words[1]["tags"]), (Some(""), &json!(["disfluency"])));
+    assert_eq!(words[0]["tags"], json!([]));
+    let txt = temp("fillers.txt");
+    s.execute("transcript.export", json!({"item": item.0, "path": txt})).unwrap();
+    assert!(std::fs::read_to_string(&txt).unwrap().contains("Hello world."));
+
+    // a corrected text file has no marks in it: the mark stays where it was
+    let merged = s.execute("transcript.mergeText", json!({"item": item.0, "text": "Hello World!"})).unwrap();
+    assert_eq!(merged["changed"], 1);
+    let after = s.execute("transcript.inspect", json!({"item": item.0})).unwrap();
+    assert_eq!(texts(&after), ["Hello", "[filler]", "World!"]);
+    assert_eq!(after["words"][1]["start"], source["words"][1]["start"]);
+
+    // nobody reads a filler mark in a caption
+    assert_eq!(texts(&inspect(&mut s)), ["Hello", "[filler]", "World!"], "the sequence hears the mark too");
+    s.execute("transcript.createCaptions", json!({})).unwrap();
+    let track = s.active_sequence().unwrap().caption_tracks.last().unwrap().clone();
+    let read: Vec<&str> = track.captions.iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(read.join(" "), "Hello World!");
+    // and one cut removes it from the sequence
+    let before = s.active_sequence().unwrap().duration();
+    s.execute("transcript.removeFillers", json!({"fillers": []})).unwrap();
+    assert!(s.active_sequence().unwrap().duration() < before);
+}

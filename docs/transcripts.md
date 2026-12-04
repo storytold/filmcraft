@@ -22,6 +22,11 @@ one at a time or all at once; turn the transcript into captions. Every action is
 - **Paragraphs** are derived too: a new one starts where the speaker changes or after a gap of 1.5 s
   (`paragraphGapSeconds`). A word's optional `para` overrides that at the word: `true` always
   starts a paragraph, `false` never does. Split and Join set it; it is not written when unset.
+- A **filler mark** is a word whose text is `[filler]`: a filler sound the recogniser heard and
+  did not write out. Transcript files from other editors carry these as empty words tagged
+  `disfluency`; `transcript.import` keeps them and `transcript.export` (`json`) writes them back
+  the same way. A mark counts as a filler word whatever the filler list is, and is left out of
+  text and CSV exports and of captions.
 - Speaker names come from the clip transcripts, so renaming "Speaker 1" in every transcript renames
   it across the sequence.
 - **Correcting text keeps the timing.** The typed words are aligned with the old ones: words that

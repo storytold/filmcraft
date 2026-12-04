@@ -55,6 +55,11 @@ impl Word {
     }
 }
 
+/// The text of a word that stands for a filler sound ("um") the recogniser marked without writing
+/// it out. Transcript files from other editors carry these as empty words tagged as a
+/// disfluency; here the mark is a word like any other, so it is seen, selected and cut as one.
+pub const FILLER_MARK: &str = "[filler]";
+
 /// Lower-case `s` and trim punctuation and symbols from both ends (apostrophes inside a word stay:
 /// `"Don't!"` → `"don't"`).
 pub fn normalize_word(s: &str) -> String {

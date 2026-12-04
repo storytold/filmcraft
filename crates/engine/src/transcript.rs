@@ -471,6 +471,8 @@ fn create_captions(s: &mut Session, p: &Value) -> Result<Value> {
         gap_frames: p.get("gapFrames").and_then(Value::as_i64).unwrap_or(d.gap_frames),
         break_pause: d.break_pause,
     };
+    // a filler mark is not something anyone reads
+    let words: Vec<SeqWord> = words.into_iter().filter(|w| w.text != filmcraft_project::transcript::FILLER_MARK).collect();
     let blocks = tx::caption_blocks(&words, &rules, s.sequence_rate());
     let format = str_p(p, "format").and_then(CaptionFormat::from_name).unwrap_or_default();
     let name = str_p(p, "name").unwrap_or("Transcript").to_string();

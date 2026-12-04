@@ -326,7 +326,8 @@ pub fn pause_ranges(words: &[SeqWord], min: Tick, keep: Tick, rate: FrameRate) -
 pub const DEFAULT_FILLERS: &[&str] = &["um", "uh", "umm", "uhm", "erm", "er", "ah", "hmm", "mm", "mhm"];
 
 /// Filler words: word index ranges matching one of `fillers` (each a word or a phrase such as
-/// "you know"; case and punctuation ignored).
+/// "you know"; case and punctuation ignored), and every filler mark
+/// ([`filmcraft_project::transcript::FILLER_MARK`]).
 pub fn find_fillers(words: &[SeqWord], fillers: &[String]) -> Vec<std::ops::Range<usize>> {
     let norm: Vec<String> = words.iter().map(SeqWord::normalized).collect();
     let mut phrases: Vec<Vec<String>> = fillers
@@ -339,6 +340,11 @@ pub fn find_fillers(words: &[SeqWord], fillers: &[String]) -> Vec<std::ops::Rang
     let mut out = Vec::new();
     let mut i = 0;
     while i < norm.len() {
+        if words[i].text == filmcraft_project::transcript::FILLER_MARK {
+            out.push(i..i + 1);
+            i += 1;
+            continue;
+        }
         let hit = phrases.iter().find(|p| i + p.len() <= norm.len() && p.iter().enumerate().all(|(k, w)| norm[i + k] == *w));
         match hit {
             Some(p) => {

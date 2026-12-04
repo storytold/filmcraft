@@ -20,7 +20,7 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 
 use filmcraft_edit::transcript::{self as tx, SeqWord};
-use filmcraft_project::transcript::try_retime;
+use filmcraft_project::transcript::{FILLER_MARK, try_retime};
 use filmcraft_project::{ItemId, Speaker, Transcript, Word};
 use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick, TimeDisplay, format_time};
 
@@ -30,6 +30,9 @@ use crate::{EngineError, Result, Session};
 
 /// The largest transcript file read (a day of speech as JSON is a few megabytes).
 const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
+
+/// The tag a `json` transcript puts on a filler the recogniser heard but did not write out.
+const DISFLUENCY: &str = "disfluency";
 
 fn seconds(t: Tick) -> f64 {
     // milliseconds are as fine as the format's own files are written
@@ -54,8 +57,9 @@ struct Para<'a> {
 }
 
 impl Para<'_> {
+    /// The paragraph as it reads (filler marks left out).
     fn text(&self) -> String {
-        self.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ")
+        self.words.iter().map(|w| w.text.as_str()).filter(|t| *t != FILLER_MARK).collect::<Vec<_>>().join(" ")
     }
 }
 
@@ -86,15 +90,19 @@ fn to_json(words: &[SeqWord], gap: Tick, language: &str, speakers: &[String]) ->
                 "language": language,
                 "speaker": speaker,
                 "start": seconds(p.start),
-                "words": p.words.iter().map(|w| json!({
-                    "confidence": w.confidence,
-                    "duration": seconds(w.end - w.start),
-                    "eos": ends_sentence(&w.text),
-                    "start": seconds(w.start),
-                    "tags": [],
-                    "text": w.text,
-                    "type": "word",
-                })).collect::<Vec<_>>(),
+                "words": p.words.iter().map(|w| {
+                    // a filler mark goes out the way these files carry one: no text, tagged
+                    let filler = w.text == FILLER_MARK;
+                    json!({
+                        "confidence": w.confidence,
+                        "duration": seconds(w.end - w.start),
+                        "eos": ends_sentence(&w.text),
+                        "start": seconds(w.start),
+                        "tags": if filler { vec![DISFLUENCY] } else { Vec::new() },
+                        "text": if filler { "" } else { w.text.as_str() },
+                        "type": "word",
+                    })
+                }).collect::<Vec<_>>(),
             })
         })
         .collect();
@@ -199,9 +207,13 @@ fn from_json(v: &Value, gap: Tick) -> std::result::Result<Transcript, String> {
         let mut first = true;
         for w in seg.get("words").and_then(Value::as_array).into_iter().flatten() {
             let text = w.get("text").and_then(Value::as_str).unwrap_or("").trim();
-            if text.is_empty() {
-                continue;
-            }
+            // a word without text is a filler the recogniser heard and did not write
+            let tagged = w.get("tags").and_then(Value::as_array).is_some_and(|tags| tags.iter().any(|x| x.as_str() == Some(DISFLUENCY)));
+            let text = match (text.is_empty(), tagged) {
+                (false, _) => text,
+                (true, true) => FILLER_MARK,
+                (true, false) => continue,
+            };
             let start = num(w, "start").ok_or_else(|| format!("segment {si}: a word has no `start`"))?;
             let duration = num(w, "duration").unwrap_or(0.0).max(0.0);
             if !(0.0..=1.0e7).contains(&start) || duration > 1.0e7 {
@@ -329,7 +341,10 @@ fn merge_text(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(EngineError::Other("the text is empty".into()));
     }
     let tokens: Vec<&str> = new.iter().map(|(t, _, _)| t.as_str()).collect();
-    let words = try_retime(&old.words, &tokens, None, None)
+    // the text file leaves filler marks out: they are not words someone took away, so they stay
+    let keep_marks = !tokens.contains(&FILLER_MARK);
+    let (marks, spoken): (Vec<Word>, Vec<Word>) = old.words.iter().cloned().partition(|w| keep_marks && w.text == FILLER_MARK);
+    let words = try_retime(&spoken, &tokens, None, None)
         .ok_or_else(|| EngineError::Other("the text is too different from the transcript to merge (is it the text of this clip?)".into()))?;
     let mut t = Transcript { words, ..(*old).clone() };
     let mut changed = 0;
@@ -349,6 +364,7 @@ fn merge_text(s: &mut Session, p: &Value) -> Result<Value> {
             t.words[i].para = Some(true);
         }
     }
+    t.words.extend(marks);
     t.normalize();
     t.check().map_err(|e| bad(cmd, e))?;
     let n = t.words.len();
