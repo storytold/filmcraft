@@ -66,6 +66,24 @@ fn merge_reallocates_ids_and_keeps_links() {
 }
 
 #[test]
+fn merge_remaps_source_size_provenance_into_the_destination_bin() {
+    let mut source = Project::new("source");
+    let first = sequence(&mut source, "First", FrameRate::FPS_25, false);
+    let second = sequence(&mut source, "Second", FrameRate::FPS_25, false);
+    let mut target = Project::new("target");
+    let existing = sequence(&mut target, "Existing", FrameRate::FPS_25, false);
+    let bin = target.add_bin("Imported", None);
+    let fragment = filmcraft_interchange::Imported { project: source, sequences: vec![first, second], source_size_sequences: vec![second] };
+    let (sequences, sized) = filmcraft_interchange::merge_with_provenance(&mut target, fragment, Some(bin));
+    assert_eq!(sequences.len(), 2);
+    assert_eq!(sized, vec![sequences[1]]);
+    assert_ne!(sized[0], existing);
+    assert_eq!(target.root.parent_of(sequences[0]), Some(bin));
+    assert_eq!(target.root.parent_of(sequences[1]), Some(bin));
+    assert_eq!(target.item(sequences[1]).unwrap().name, "Second");
+}
+
+#[test]
 fn otio_import_merges_saved_palette_without_duplicates_or_overflow() {
     use filmcraft_project::HexColor;
     let mut src = Project::new("source");
@@ -117,7 +135,7 @@ fn review_palette_import_fills_missing_names_at_capacity_without_orphans() {
         fragment.custom_color_names.insert(excluded, "New color".into());
         fragment.custom_color_names.insert(unnamed, "Imported name".into());
         fragment.custom_color_names.insert(named, "Do not overwrite".into());
-        merge_into(&mut target, filmcraft_interchange::Imported { project: fragment, sequences: vec![] }, None);
+        merge_into(&mut target, filmcraft_interchange::Imported { project: fragment, sequences: vec![], source_size_sequences: vec![] }, None);
         assert_eq!(target.custom_color_names.get(&unnamed).map(String::as_str), Some("Imported name"));
         assert_eq!(target.custom_color_names.get(&named).map(String::as_str), Some("Keep target name"));
         assert_eq!(target.custom_colors.len(), if count == 64 { 64 } else { 4 });

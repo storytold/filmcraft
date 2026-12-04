@@ -749,10 +749,33 @@ pub(crate) fn import_otio(text: &str, opts: &crate::ImportOptions, report: &mut 
     merge_report(report, shared_report);
     let imported = result.map_err(convert_error)?;
     let mut project = from_project(&imported.project).map_err(|e| crate::Error::Other(e.to_string()))?;
+    let mut source_size_sequences = Vec::new();
+    for (id, item) in &imported.project.items {
+        if !matches!(&item.kind, shared::ItemKind::Sequence(_)) {
+            continue;
+        }
+        // The shared model has already filled in defaults. Inspect the preserved source metadata,
+        // not those values: an explicitly saved 1920×1080 canvas is still explicit.
+        let meta = legacy_or_ext(&item.ext);
+        let dimensions = meta.as_ref().and_then(|m| m.get("settings").or_else(|| m.get("filmcraft_settings"))).and_then(|settings| {
+            let width = settings.get("width")?.as_u64().and_then(|n| u32::try_from(n).ok()).filter(|n| *n > 0)?;
+            let height = settings.get("height")?.as_u64().and_then(|n| u32::try_from(n).ok()).filter(|n| *n > 0)?;
+            Some((width, height))
+        });
+        let id = film::ItemId(id.0);
+        if let Some((width, height)) = dimensions {
+            if let Some(sequence) = project.sequence_mut(id) {
+                sequence.settings.width = width;
+                sequence.settings.height = height;
+            }
+        } else {
+            source_size_sequences.push(id);
+        }
+    }
     for id in &imported.sequences {
         merge_otio_palette(&mut project, imported.project.items.get(id).and_then(|item| legacy_or_ext(&item.ext)).as_ref(), report);
     }
-    Ok(crate::Imported { project, sequences: imported.sequences.into_iter().map(|id| film::ItemId(id.0)).collect() })
+    Ok(crate::Imported { project, sequences: imported.sequences.into_iter().map(|id| film::ItemId(id.0)).collect(), source_size_sequences })
 }
 pub(crate) fn export_otio(project: &film::Project, seq: film::ItemId, opts: &crate::ExportOptions, report: &mut crate::Report) -> crate::Result<String> {
     let project = to_project(project, seq).map_err(|e| crate::Error::Other(e.to_string()))?;
@@ -791,7 +814,7 @@ fn import_shared(text: &str, opts: &crate::ImportOptions, report: &mut crate::Re
     merge_report(report, shared_report);
     let imported = result.map_err(convert_error)?;
     let project = from_project(&imported.project).map_err(|e| crate::Error::Other(e.to_string()))?;
-    Ok(crate::Imported { project, sequences: imported.sequences.into_iter().map(|id| film::ItemId(id.0)).collect() })
+    Ok(crate::Imported { project, sequences: imported.sequences.into_iter().map(|id| film::ItemId(id.0)).collect(), source_size_sequences: Vec::new() })
 }
 
 /// Write `seq` with a shared timeline writer, after noting the marker details it cannot keep.
