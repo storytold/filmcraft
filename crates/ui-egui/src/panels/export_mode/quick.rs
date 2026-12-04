@@ -19,8 +19,16 @@ fn quick_presets(app: &FilmcraftApp) -> Vec<String> {
 
 /// The Quick Export path for the preset's extension `ext`, or None when `path` already fits. No
 /// folder means the default one and no file name the sequence's; another format's extension is
-/// swapped and any other kept, so a typed or chosen name survives a preset change.
-fn quick_file(app: &FilmcraftApp, path: &str, seq_name: &str, ext: &str) -> filmcraft_engine::Result<Option<String>> {
+/// swapped and any other kept, so a typed or chosen name survives a preset change. A name the
+/// preset's export of `seq` would write over project media is skipped.
+fn quick_file(
+    app: &FilmcraftApp,
+    seq: filmcraft_project::ItemId,
+    settings: Option<&filmcraft_export::ExportSettings>,
+    path: &str,
+    seq_name: &str,
+    ext: &str,
+) -> filmcraft_engine::Result<Option<String>> {
     let p = std::path::Path::new(path);
     let folder = path.ends_with(['/', '\\']);
     let dir = if folder { Some(p) } else { p.parent() }.filter(|d| !d.as_os_str().is_empty());
@@ -42,7 +50,8 @@ fn quick_file(app: &FilmcraftApp, path: &str, seq_name: &str, ext: &str) -> film
     let dir = dir.map(std::path::Path::to_path_buf).unwrap_or_else(|| filmcraft_engine::export_tools::default_export_dir(&app.session));
     let output = dir.join(file).to_string_lossy().into_owned();
     if name.is_none() || (!cur.is_empty() && !cur.eq_ignore_ascii_case(ext)) {
-        return filmcraft_engine::export_tools::suggested_export_path(&app.session, output).map(Some);
+        let default = filmcraft_export::ExportSettings::default();
+        return filmcraft_engine::export_tools::suggested_export_path(&app.session, seq, settings.unwrap_or(&default), output).map(Some);
     }
     Ok(Some(output))
 }
@@ -65,7 +74,7 @@ pub fn quick_export(app: &mut FilmcraftApp, ctx: &egui::Context, anchor: egui::P
     let ext = preset.as_ref().map(|p| p.settings.extension()).unwrap_or("mp4");
     let format = preset.as_ref().map(|p| p.settings.format.label()).unwrap_or("MP4");
     let seq_name = app.session.project.item(seq).map(|i| i.name.clone()).unwrap_or_else(|| "Sequence".into());
-    match quick_file(app, &app.ui.export.quick_path, &seq_name, ext) {
+    match quick_file(app, seq, preset.as_ref().map(|p| &p.settings), &app.ui.export.quick_path, &seq_name, ext) {
         Ok(Some(p)) => app.ui.export.quick_path = p,
         Ok(None) => {}
         Err(e) => {

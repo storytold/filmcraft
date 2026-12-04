@@ -550,11 +550,16 @@ pub(crate) fn export_outputs(project: &Project, seq: ItemId, settings: &ExportSe
     files
 }
 
-/// Keep a suggested filename in its folder, skipping names used by source or proxy media.
-pub fn suggested_export_path(s: &Session, path: String) -> Result<String> {
+/// Keep a suggested filename in its folder, skipping names whose export of `seq` with `settings`
+/// would write project media: not only the path but every file `export_outputs` lists, which are
+/// the ones `spawn_export` refuses.
+pub fn suggested_export_path(s: &Session, seq: ItemId, settings: &ExportSettings, path: String) -> Result<String> {
     let files: std::collections::HashSet<_> = project_media_files(s, &s.project).collect();
-    // A typed `~/` names the home folder, as it does when the export runs.
-    let available = |path: &Path| !export_file_keys(Path::new(&expand_home(&path.to_string_lossy()))).any(|key| files.contains(&key));
+    let available = |candidate: &Path| {
+        // A typed `~/` names the home folder, as it does when the export runs.
+        let settings = ExportSettings { path: expand_home(&candidate.to_string_lossy()), ..settings.clone() };
+        !export_outputs(&s.project, seq, &settings).iter().any(|file| export_file_keys(Path::new(file)).any(|key| files.contains(&key)))
+    };
     if available(Path::new(&path)) {
         return Ok(path);
     }
@@ -588,7 +593,7 @@ fn output_path(s: &Session, p: &Value, seq: ItemId, settings: &ExportSettings, s
         },
         _ => path,
     };
-    if automatic { suggested_export_path(s, path) } else { Ok(path) }
+    if automatic { suggested_export_path(s, seq, settings, path) } else { Ok(path) }
 }
 
 /// Write the caption sidecar (`settings.caption_sidecar`) next to `path` for `range` of `seq`.

@@ -236,8 +236,48 @@ fn suggested_export_path_looks_through_a_home_shorthand() {
     // Only where the workspace is under the home folder, as for `queue_folder_paths_expand_home…`.
     let Some(under_home) = crate::media_browser::std_home_dir().and_then(|home| source.strip_prefix(home).ok().map(Path::to_path_buf)) else { return };
     let typed = format!("~/{}", under_home.to_string_lossy());
-    let suggested = crate::export_tools::suggested_export_path(&s, typed.clone()).unwrap();
+    let seq = s.state.active_sequence.unwrap();
+    let suggested = crate::export_tools::suggested_export_path(&s, seq, &filmcraft_export::ExportSettings::default(), typed.clone()).unwrap();
     assert_eq!(suggested, typed.replace("Interview.mp4", "Interview export.mp4"));
+}
+
+/// A suggested name is one the export may write: a name whose numbered stills include project
+/// media is skipped, as the export would refuse it.
+#[test]
+fn suggested_export_path_skips_names_whose_stills_are_project_media() {
+    use filmcraft_export::{ExportSettings, Format};
+    let dir = Scratch::new("suggest-stills");
+    let (mut s, _) = saved_clip(&dir, 6);
+    let seq = s.state.active_sequence.unwrap();
+    let frames = s.execute("export.resolve", json!({"path": dir.path("Interview.png"), "format": "png"})).unwrap()["frames"].as_u64().unwrap();
+    let settings = ExportSettings { format: Format::PngSequence, ..ExportSettings::default() };
+    let suggest = |s: &Session| crate::export_tools::suggested_export_path(s, seq, &settings, dir.path("Interview.png")).unwrap();
+    assert_eq!(suggest(&s), dir.path("Interview.png"), "no still is project media");
+
+    let middle = dir.0.join(format!("Interview{:03}.png", frames / 2));
+    write_still(&middle, [200, 100, 50]);
+    s.execute("file.import", json!({"paths": [&middle]})).unwrap();
+    assert_eq!(suggest(&s), dir.path("Interview export.png"));
+}
+
+/// An OP-Atom export writes `Clip_A1.mxf` beside `Clip.mxf`: a name whose audio file is project
+/// media is skipped, while OP1a, which keeps its audio in the one file, may use it.
+#[test]
+fn suggested_export_path_skips_names_whose_op_atom_audio_is_project_media() {
+    use filmcraft_export::{ExportSettings, Format};
+    let dir = Scratch::new("suggest-op-atom");
+    let (mut s, source) = saved_interview(&dir);
+    let seq = s.state.active_sequence.unwrap();
+    // Only the name of the media matters to the guard.
+    let audio = dir.0.join("Clip_A1.mxf");
+    std::fs::copy(&source, &audio).unwrap();
+    s.execute("file.import", json!({"paths": [&audio]})).unwrap();
+    let suggest = |format| {
+        let settings = ExportSettings { format, ..ExportSettings::default() };
+        crate::export_tools::suggested_export_path(&s, seq, &settings, dir.path("Clip.mxf")).unwrap()
+    };
+    assert_eq!(suggest(Format::MxfOpAtom), dir.path("Clip export.mxf"));
+    assert_eq!(suggest(Format::MxfOp1a), dir.path("Clip.mxf"));
 }
 
 /// A scratch directory under the workspace `target/`, removed when dropped.
