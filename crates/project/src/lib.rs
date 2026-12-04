@@ -413,12 +413,20 @@ impl Project {
             return;
         }
         let mut users = vec![item];
-        for it in self.items.values_mut() {
-            if let ItemKind::Subclip { parent, range, .. } = &mut it.kind
-                && *parent == item
-            {
+        let mut seen = std::collections::HashSet::from([item]);
+        let mut cursor = 0;
+        while cursor < users.len() && users.len() <= self.items.len() {
+            let parent = users[cursor];
+            cursor += 1;
+            for it in self.items.values() {
+                if matches!(&it.kind, ItemKind::Subclip { parent: owner, .. } if *owner == parent) && seen.insert(it.id) {
+                    users.push(it.id);
+                }
+            }
+        }
+        for user in users.iter().copied().filter(|user| *user != item) {
+            if let Some(ItemKind::Subclip { range, .. }) = self.item_mut(user).map(|it| &mut it.kind) {
                 range.start -= delta;
-                users.push(it.id);
             }
         }
         for it in self.items.values_mut() {
@@ -439,6 +447,9 @@ impl Project {
                         }
                     }
                 }
+            }
+            if let ItemKind::Script(doc) = &mut it.kind {
+                std::sync::Arc::make_mut(doc).shift_source_time(&users, delta);
             }
         }
         if let Some(m) = self.item_mut(item).and_then(|i| i.as_media_mut()) {

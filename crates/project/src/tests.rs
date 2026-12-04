@@ -120,6 +120,68 @@ fn media_resolution_bounds_depth_and_preserves_the_outer_range() {
 }
 
 #[test]
+fn media_time_shift_rebases_indirect_subclips_sequences_and_script_marks() {
+    let (mut project, media, sequence) = demo_project();
+    let first = project.add_item(
+        "First subclip",
+        Label::Iris,
+        ItemKind::Subclip { parent: media, range: TimeRange::new(Tick(100), Tick(500)), restrict_trims: false },
+        None,
+    );
+    let nested = project.add_item(
+        "Nested subclip",
+        Label::Iris,
+        ItemKind::Subclip { parent: first, range: TimeRange::new(Tick(150), Tick(100)), restrict_trims: false },
+        None,
+    );
+    let other_media = project.add_item("Other media", Label::Iris, project.item(media).unwrap().kind.clone(), None);
+    let unrelated = project.add_item(
+        "Unrelated subclip",
+        Label::Iris,
+        ItemKind::Subclip { parent: other_media, range: TimeRange::new(Tick(900), Tick(100)), restrict_trims: false },
+        None,
+    );
+    let rate = project.sequence(sequence).unwrap().settings.frame_rate;
+    let mut clip = project.make_track_item(nested, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick(180), Tick(30)), rate).unwrap();
+    clip.frame_hold = Some(Tick(190));
+    project.sequence_mut(sequence).unwrap().video_tracks[0].items.push(clip);
+
+    let mut script = ScriptDocument::from_text("Scene").unwrap();
+    script.slates.push(ScriptSlate {
+        id: ScriptSlateId(2),
+        outline_color: ScriptColor::Default,
+        name: "Scene".into(),
+        thumbnail_line: None,
+        thumbnail_x: None,
+        takes: vec![ScriptTake {
+            id: ScriptTakeId(3),
+            source: Some(nested),
+            source_name: "Nested subclip".into(),
+            start_line: ScriptLineId(1),
+            end_line: ScriptLineId(1),
+            thumbnail_time: None,
+            color: ScriptColor::Blue,
+            line_colors: Vec::new(),
+            offscreen_lines: Vec::new(),
+            marks: vec![ScriptMark { id: ScriptMarkId(4), line: ScriptLineId(1), source_time: Tick(220) }],
+            source_identity: None,
+        }],
+    });
+    let script_id = project.add_item("Script", Label::Iris, ItemKind::Script(std::sync::Arc::new(script)), None);
+
+    project.shift_media_time(media, Tick(20));
+
+    let ItemKind::Subclip { range: first_range, .. } = &project.item(first).unwrap().kind else { panic!("first subclip") };
+    let ItemKind::Subclip { range: nested_range, .. } = &project.item(nested).unwrap().kind else { panic!("nested subclip") };
+    let ItemKind::Subclip { range: unrelated_range, .. } = &project.item(unrelated).unwrap().kind else { panic!("unrelated subclip") };
+    assert_eq!((first_range.start, nested_range.start), (Tick(80), Tick(130)));
+    assert_eq!(unrelated_range.start, Tick(900));
+    let shifted = &project.sequence(sequence).unwrap().video_tracks[0].items[0];
+    assert_eq!((shifted.source_in, shifted.frame_hold), (Tick(160), Some(Tick(170))));
+    assert_eq!(project.item(script_id).unwrap().as_script().unwrap().slates[0].takes[0].marks[0].source_time, Tick(200));
+}
+
+#[test]
 fn placed_auto_points_resolve_once_the_source_size_is_final() {
     let (mut p, clip, seq) = demo_project();
     let src = p.item(clip).and_then(|i| i.as_media()).and_then(|m| m.info.video.clone()).unwrap();
