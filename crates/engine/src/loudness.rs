@@ -131,13 +131,13 @@ fn track_summary(project: &Project, seq: &Sequence, track: TrackId, range: TimeR
 }
 
 fn report(range: Option<TimeRange>, summary: Option<LoudnessSummary>) -> Value {
-    // JSON encodes the meter's non-finite readings as null. LRA is also unavailable with silence.
+    // JSON encodes the meter's non-finite readings as null.
     json!({
         "start": range.map(|r| r.start.0),
         "end": range.map(|r| r.end().0),
         "seconds": range.map_or(0.0, |r| r.duration.seconds()),
         "integratedLufs": summary.map(|m| m.integrated_lufs),
-        "loudnessRangeLu": summary.filter(|m| m.sample_peak_dbfs.is_finite()).map(|m| m.loudness_range_lu),
+        "loudnessRangeLu": summary.filter(|m| m.has_loudness_range).map(|m| m.loudness_range_lu),
         "maxMomentaryLufs": summary.map(|m| m.max_momentary_lufs),
         "maxShortTermLufs": summary.map(|m| m.max_short_term_lufs),
         "samplePeakDbfs": summary.map(|m| m.sample_peak_dbfs),

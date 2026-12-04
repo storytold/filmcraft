@@ -53,6 +53,7 @@ fn loudness_untyped_mono_clip_matches_auto_match_without_an_edit() {
     let integrated = read["integratedLufs"].as_f64().unwrap();
     let direct = filmcraft_audio_dsp::loudness::measure(&[&samples], SR as f64);
     close(integrated, direct.integrated_lufs + 6.0);
+    assert!(read["loudnessRangeLu"].as_f64().is_some_and(f64::is_finite));
     assert!(read["truePeakDbtp"].is_number());
     assert_eq!(read["clip"], clip.0);
     assert_eq!(query["offlineMedia"], json!([]));
@@ -118,10 +119,23 @@ fn loudness_track_stops_before_the_destination_bus_and_clip_ranges_are_intersect
     assert_eq!(c["end"], Tick::from_seconds_f64(4.0).0);
     assert_eq!(c["seconds"], 1.0);
     assert!(c["integratedLufs"].is_number());
+    assert_eq!(c.get("maxShortTermLufs"), Some(&Value::Null));
+    assert_eq!(c.get("loudnessRangeLu"), Some(&Value::Null));
 
     let v = s.execute(QUERY, json!({"of":"clips","clips":[clip.0],"startSeconds":5, "endSeconds":6})).unwrap();
     assert_eq!(v["clips"][0]["seconds"], 0.0);
     assert_eq!(v["clips"][0]["integratedLufs"], Value::Null);
+}
+
+#[test]
+fn loudness_range_is_null_below_gate() {
+    let mut s = session("Stereo", "Standard");
+    let quiet: Vec<_> = tone(1).into_iter().map(|sample| sample * 0.0001).collect();
+    let (_, clip) = place(&mut s, &quiet, 1, "A1");
+    let v = s.execute(QUERY, json!({"of":"clips","clips":[clip.0]})).unwrap();
+    let c = &v["clips"][0];
+    assert!(c["maxShortTermLufs"].as_f64().unwrap() < -70.0);
+    assert_eq!(c.get("loudnessRangeLu"), Some(&Value::Null));
 }
 
 #[test]
