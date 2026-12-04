@@ -211,7 +211,9 @@ fn replace(s: &mut Session, p: &Value) -> Result<Value> {
         None if bool_p(p, "all").unwrap_or(true) => hits,
         None => hits.into_iter().take(1).collect(),
     };
-    let query_last = query.split_whitespace().last().unwrap_or("");
+    // the last query word the search matched by: one with a letter or digit in it (a lone "?" is
+    // not searched for)
+    let query_last = query.split_whitespace().filter(|w| w.chars().any(char::is_alphanumeric)).last().unwrap_or("");
     let mut changes = Vec::new();
     let mut skipped = 0;
     let mut end = 0;

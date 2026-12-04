@@ -863,3 +863,12 @@ fn correcting_the_same_clip_words_twice_differently_is_refused() {
     assert_eq!(texts(&inspect(&mut s)), ["Hey", "um", "world.", "Second", "speaker", "here.", "Hey", "um", "world."]);
     assert_eq!(s.project.transcripts[&item].words[0].text, "Hey");
 }
+
+/// Replace takes the last query word the search matched by: "speak ?" finds "speaker" by
+/// "speak", so what follows "speak" stays.
+#[test]
+fn replace_skips_a_query_word_without_letters() {
+    let (mut s, _) = session();
+    s.execute("transcript.replace", json!({"query": "speak ?", "with": "talk"})).unwrap();
+    assert!(texts(&inspect(&mut s)).contains(&"talker".to_string()));
+}
