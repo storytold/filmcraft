@@ -585,6 +585,48 @@ fn a_push_under_an_adjustment_layer_plans_the_push_then_the_adjustment() {
     }
 }
 
+/// An Additive Dissolve is planned as a transition step the GPU draws, not as one CPU image, and
+/// the plan draws what the CPU renderer draws, forward and reversed, at full and half resolution.
+/// Frames outside the dissolve plan as before.
+#[test]
+fn an_additive_dissolve_plans_as_a_gpu_step_and_matches_the_cpu_renderer() {
+    let mut s = scene(1);
+    let ocean = media(&mut s.p, &mut s.map, GeneratorSource::demo(DemoScene::OceanSunset));
+    let blue = matte(&mut s.p, &mut s.map, [0.1, 0.3, 0.9, 1.0]);
+    let a = place(&mut s.p, s.seq, 0, ocean);
+    clip(&mut s, a).duration = R.tick_of(24);
+    let mut tb = s.p.make_track_item(blue, TrackKind::Video, R.tick_of(24), TimeRange::new(Tick::ZERO, R.tick_of(24)), R).unwrap();
+    tb.scale_to_frame = true;
+    let b = tb.id;
+    s.p.sequence_mut(s.seq).unwrap().video_tracks[0].items.push(tb);
+    for id in ["additive_dissolve", "additive_dissolve_legacy"] {
+        for reverse in [false, true] {
+            s.p.sequence_mut(s.seq).unwrap().video_tracks[0].transitions = vec![filmcraft_project::Transition {
+                id: filmcraft_project::TransitionId(1),
+                effect: find_effect(id).unwrap().instance(),
+                start: R.tick_of(18),
+                duration: R.tick_of(12),
+                from: Some(a),
+                to: Some(b),
+                align: Default::default(),
+                reverse,
+            }];
+            for scale in [1.0, 0.5] {
+                let opts = RenderOptions { scale, ..Default::default() };
+                for f in [20, 24, 27] {
+                    let what = format!("{id}, reverse {reverse}, scale {scale}, frame {f}");
+                    let plan = crate::plan::plan_frame(&s.p, s.seq, R.tick_of(f), opts, crate::plan::DeviceCaps::ALL, &s.map);
+                    let crate::plan::FramePlan::Composite { steps, .. } = &plan else { panic!("{what}: planned as one CPU image") };
+                    assert!(matches!(steps.as_slice(), [crate::plan::PlanStep::Transition { .. }]), "{what}: not one transition step");
+                    assert!(!crate::plan::is_cpu_frame(&s.p, s.seq, R.tick_of(f), opts, crate::plan::DeviceCaps::ALL), "{what}: is_cpu_frame");
+                    let d = max_diff(&crate::plan::execute_cpu(&plan), &render_sequence(&s.p, s.seq, R.tick_of(f), opts, &s.map));
+                    assert!(d < 1e-4, "{what}: plan vs CPU renderer max diff {d}");
+                }
+            }
+        }
+    }
+}
+
 /// The device that composites the plan decides whether an adjustment layer is a step of it: one
 /// without an effect stage, or whose largest texture is smaller than the frame, gets the frame as
 /// one CPU image, and `is_cpu_frame` predicts that for each, so the export doesn't take a renderer

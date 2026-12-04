@@ -19,6 +19,8 @@ pub(super) const UTILITY: &[&str] = &["Video Effects", "Utility"];
 pub(super) const OBSOLETE: &[&str] = &["Video Effects", "Obsolete"];
 /// The Effects panel's Legacy bin.
 pub(super) const LEGACY: &[&str] = &["Legacy", "Video Effects"];
+/// Our own effects, in a top-level bin of their own so the reference editor's folders stay as they are.
+pub(super) const CUSTOM: &[&str] = &["Custom Effects"];
 
 /// Track choices for effects that read another video track (Track Matte Key, Compound Blur…).
 pub const TRACK_CHOICES: &[&str] = &["None", "Video 1", "Video 2", "Video 3", "Video 4", "Video 5", "Video 6", "Video 7", "Video 8"];
@@ -791,6 +793,46 @@ pub(super) fn defs() -> Vec<EffectDef> {
                 ch("position", "Position", &["Outside", "Center", "Inside"], 0),
                 pct("opacity", "Opacity", 100.0),
                 b("only", "Stroke Only", false),
+            ],
+        ),
+        // ---- Custom Effects ----
+        video(
+            "sticker_border",
+            "Sticker Border",
+            CUSTOM,
+            vec![
+                px("width", "Border Width", 70.0, 400.0, 120.0),
+                col("color", "Border Color", [1.0, 1.0, 1.0, 1.0]),
+                px("line_width", "Line Width", 10.0, 60.0, 20.0),
+                px("line_inset", "Line Inset", 28.0, 300.0, 80.0),
+                col("line_color", "Line Color", [0.94, 0.80, 0.80, 1.0]),
+                px("radius", "Corner Radius", 60.0, 400.0, 100.0),
+                px("wobble", "Wobble", 14.0, 100.0, 30.0),
+                px("wobble_size", "Wobble Size", 300.0, 1000.0, 400.0),
+                fs("speed", "Wobble Speed", 8.0, (0.0, 60.0), (0.0, 30.0), "", 1),
+                b("smooth", "Smooth Motion", false),
+                pct("shadow", "Shadow", 25.0),
+                px("shadow_distance", "Shadow Distance", 16.0, 100.0, 40.0),
+                seed(),
+            ],
+        ),
+        video(
+            "torn_paper",
+            "Torn Paper",
+            CUSTOM,
+            vec![
+                px("width", "Paper Margin", 100.0, 400.0, 120.0),
+                col("color", "Paper Color", [0.96, 0.95, 0.92, 1.0]),
+                px("rim", "Torn Edge Width", 26.0, 120.0, 40.0),
+                col("rim_color", "Torn Edge Color", [1.0, 1.0, 1.0, 1.0]),
+                px("roughness", "Roughness", 32.0, 100.0, 40.0),
+                px("tear_size", "Tear Size", 55.0, 600.0, 200.0),
+                pct("grain", "Paper Grain", 60.0),
+                px("radius", "Picture Corner Radius", 0.0, 200.0, 50.0),
+                fs("speed", "Tear Speed", 0.0, (0.0, 60.0), (0.0, 30.0), "", 1),
+                pct("shadow", "Shadow", 30.0),
+                px("shadow_distance", "Shadow Distance", 14.0, 100.0, 40.0),
+                seed(),
             ],
         ),
         // ---- Video ----

@@ -502,3 +502,43 @@ async fn failed_output_stops_the_reader() {
     let ended = tokio::time::timeout(std::time::Duration::from_secs(30), server).await;
     assert!(ended.is_ok(), "the server kept reading after its output failed");
 }
+
+#[tokio::test]
+async fn stdio_server_refuses_to_start_without_roots() {
+    let e = FilmcraftMcp::headless(Session::default()).serve_stdio().await.unwrap_err();
+    assert!(e.to_string().contains("--automation-read-root"), "{e}");
+}
+
+/// Paths in every tool that reaches the engine are checked: `command_run`, `command_batch` and
+/// `media_import` all go through `run`.
+#[tokio::test]
+async fn paths_outside_the_roots_never_reach_the_engine() {
+    let t = tempfile::tempdir().unwrap();
+    let (rd, wr, other) = (t.path().join("in"), t.path().join("out"), t.path().join("other"));
+    for d in [&rd, &wr, &other] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let roots = crate::Roots::new(rd.to_str().unwrap(), wr.to_str().unwrap()).unwrap();
+    let m = FilmcraftMcp::headless(demo()).with_roots(roots);
+    let target = other.join("cut.edl");
+    let e = m.run("file.exportEdl", json!({"path": target.to_string_lossy()})).await.unwrap_err();
+    assert!(e.to_string().contains("outside the write root"), "{e}");
+    assert!(!target.exists(), "nothing was written");
+    let r = m
+        .command_batch(Parameters(BatchParams {
+            steps: vec![BatchStep { id: "file.exportEdl".into(), params: Some(json!({"path": target.to_string_lossy()})) }],
+            stop_on_error: None,
+        }))
+        .await
+        .unwrap();
+    assert_eq!(r.is_error, Some(true));
+    let r = m
+        .media_import(Parameters(MediaImportParams { paths: vec![other.join("a.mp4").to_string_lossy().to_string()], bin: None, image_sequence: None }))
+        .await
+        .unwrap();
+    assert_eq!(r.is_error, Some(true));
+    // inside the write root it works
+    let ok = wr.join("cut.edl");
+    m.run("file.exportEdl", json!({"path": ok.to_string_lossy()})).await.unwrap();
+    assert!(ok.exists());
+}

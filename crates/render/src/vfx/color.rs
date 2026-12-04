@@ -343,15 +343,13 @@ pub(crate) fn cineon_value(v: f32, p: &CineonParams) -> f32 {
 }
 
 /// Noise (and Noise (Legacy)): per-frame random noise added in display space, with grain size.
-pub fn noise(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
-    let amt = fv(e, "amount", cx) / 100.0;
+///
+/// The evaluated parameters (`gpufx::FxOp::eval`, shared with the GPU): `amt` 0..1 of the signal,
+/// `grain` the cell size in working pixels, `frame` the seed of this frame's pattern.
+pub(crate) fn noise_px(img: &mut Image, amt: f32, colored: bool, clip: bool, grain: f32, frame: u64) {
     if amt <= 0.0 {
         return;
     }
-    let colored = bv(e, "color");
-    let clip = bv(e, "clip");
-    let grain = (fv(e, "grain_size", cx).max(1.0) * cx.px_scale).max(1.0);
-    let frame = crate::effects::noise_frame_seed(cx);
     let w = img.w;
     img.px.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
         for x in 0..w {

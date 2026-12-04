@@ -745,3 +745,49 @@ fn corner_pin_handles_move_its_corners() {
     let after: Vec<(f64, f64)> = ["upper_left", "upper_right", "lower_right", "lower_left"].iter().map(|p| d.point(clip, "corner_pin", p)).collect();
     assert_eq!(after, pins);
 }
+
+/// Crop gets a box with eight handles on the picture while it is the selected effect (`clip.crop`
+/// selects it): dragging a side handle cuts from that side, a corner cuts two sides, dragging inside
+/// slides the cut, and each drag is one undo step.
+#[test]
+fn crop_handles_cut_the_picture() {
+    let mut d = Driver::demo();
+    let (clip, _) = d.first_clip();
+    // half size, so every handle is on the monitor
+    d.exec("effects.setParam", json!({"clip": clip, "effect": "motion", "param": "scale", "value": 50.0}));
+    assert!(d.find("program.crop.handle.0").is_none(), "no crop handles before Crop is chosen");
+    d.ok("ui.panel.show", json!({"panel": "FrameSize"}));
+    d.frames(3);
+    d.click("framesize.crop");
+    d.frames(3);
+    for n in 0..8 {
+        assert!(d.find(&format!("program.crop.handle.{n}")).is_some(), "handle {n}");
+    }
+    let pic = d.rect("program.crop.box");
+    d.shot("crop-selected");
+
+    // the left edge (handle 7) dragged in cuts from the left only, in one undo step
+    let undo = d.undo_len();
+    d.drag("program.crop.handle.7", 60.0, 0.0);
+    assert!(d.num(clip, "crop", "left") > 1.0, "the left cut grows");
+    assert_eq!((d.num(clip, "crop", "top"), d.num(clip, "crop", "right"), d.num(clip, "crop", "bottom")), (0.0, 0.0, 0.0), "the other sides are untouched");
+    assert_eq!(d.undo_len(), undo + 1, "one undo step per drag");
+    assert!(d.rect("program.crop.box")[2] < pic[2], "the box gets narrower");
+    d.shot("crop-dragged");
+
+    // a corner (handle 2, bottom right) cuts the right and the bottom
+    d.drag("program.crop.handle.2", -40.0, -20.0);
+    assert!(d.num(clip, "crop", "right") > 1.0 && d.num(clip, "crop", "bottom") > 1.0, "a corner cuts two sides");
+
+    // dragging inside slides the cut: the size stays
+    let (l, r) = (d.num(clip, "crop", "left"), d.num(clip, "crop", "right"));
+    let b = d.rect("program.crop.box");
+    d.drag_from((b[0] + b[2] * 0.5, b[1] + b[3] * 0.5), 15.0, 0.0);
+    let (l2, r2) = (d.num(clip, "crop", "left"), d.num(clip, "crop", "right"));
+    assert!(l2 > l && r2 < r, "the cut slides right: left {l} -> {l2}, right {r} -> {r2}");
+    assert!(((l + r) - (l2 + r2)).abs() < 1e-6, "sliding keeps the width of the cut");
+
+    d.exec("edit.undo", json!({}));
+    d.frames(2);
+    assert!((d.num(clip, "crop", "left") - l).abs() < 1e-6, "undo puts the cut back");
+}

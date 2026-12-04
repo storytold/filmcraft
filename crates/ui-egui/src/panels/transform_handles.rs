@@ -32,11 +32,11 @@ use crate::state::Tool;
 
 /// How close (in points) the pointer must be to a handle or the anchor point to grab it: well
 /// beyond the drawn squares, so the small handles stay easy to take hold of.
-const GRAB: f32 = 8.0;
+pub(super) const GRAB: f32 = 8.0;
 /// The drawn handles, a little smaller than the graphic layers' (7 and 5 points) for precision:
 /// the side of a corner square and of an edge square.
-const CORNER: f32 = 5.0;
-const EDGE: f32 = 4.0;
+pub(super) const CORNER: f32 = 5.0;
+pub(super) const EDGE: f32 = 4.0;
 /// The anchor point, Premiere's ⊕: a circle of this radius with the cross inside it, in thin lines
 /// whose crossing marks the exact point; and how close the pointer must be to take hold of it.
 const ANCHOR_RADIUS: f32 = 7.0;
@@ -91,7 +91,7 @@ struct Placement {
 }
 
 /// A clip and the index of one of its effects.
-type Target = (ClipId, usize);
+pub(super) type Target = (ClipId, usize);
 
 #[derive(Clone, Copy, Debug)]
 struct Drag {
@@ -112,7 +112,7 @@ fn height_param(effect: &str) -> &'static str {
     if effect == "transform" { "scale_height" } else { "scale" }
 }
 
-fn sp(m: &Affine, v: Vec2) -> Pos2 {
+pub(super) fn sp(m: &Affine, v: Vec2) -> Pos2 {
     let q = m.apply(v);
     pos2(q.x as f32, q.y as f32)
 }
@@ -123,7 +123,7 @@ fn quad_of(m: &Affine, size: (u32, u32)) -> [Pos2; 4] {
     [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)].map(|(x, y)| sp(m, Vec2::new(x, y)))
 }
 
-fn inside(quad: &[Pos2; 4], p: Pos2) -> bool {
+pub(super) fn inside(quad: &[Pos2; 4], p: Pos2) -> bool {
     let sides = quad.iter().zip(quad.iter().cycle().skip(1)).map(|(a, b)| (*b - *a).x * (p - *a).y - (*b - *a).y * (p - *a).x);
     let (mut pos, mut neg) = (false, false);
     for s in sides {
@@ -136,7 +136,7 @@ fn inside(quad: &[Pos2; 4], p: Pos2) -> bool {
 /// The handles at `points` pulled into `view`, the part of the monitor on screen: a picture moved
 /// past the monitor's edge keeps every handle in reach (#1393). The picture stays where it is;
 /// only the squares stop at the edge. A `view` with no room leaves them where they are.
-fn within<const N: usize>(points: [Pos2; N], view: Rect) -> [Pos2; N] {
+pub(super) fn within<const N: usize>(points: [Pos2; N], view: Rect) -> [Pos2; N] {
     if !(view.is_finite() && view.is_positive()) {
         return points;
     }
@@ -195,7 +195,7 @@ fn placement(app: &FilmcraftApp, it: &TrackItem, e: &EffectInstance, mt: Tick, p
 
 /// The selected effect (its clip and index), its clip and its definition, while it is an enabled
 /// effect of a selected clip under the playhead.
-fn selected_effect(app: &FilmcraftApp) -> Option<(Target, &TrackItem, &EffectInstance, &'static EffectDef)> {
+pub(super) fn selected_effect(app: &FilmcraftApp) -> Option<(Target, &TrackItem, &EffectInstance, &'static EffectDef)> {
     let sel = app.session.state.selected_effect.as_ref()?;
     if !app.session.state.selection.contains(&sel.clip) {
         return None;
@@ -602,6 +602,9 @@ pub fn monitor_overlay(app: &mut FilmcraftApp, ui: &mut egui::Ui, pic: Rect, fra
     }
     if let Some((sel, pins)) = selected_pins(app, pic, reach, frame) {
         pin_overlay(app, ui, sel, &pins, &mut actions);
+    }
+    if let Some((sel, crop)) = crate::panels::crop_handles::selected_crop(app, pic, reach, frame) {
+        crate::panels::crop_handles::overlay(app, ui, sel, &crop, &mut actions);
     }
     if double
         && app.ui.gfx_edit.is_none()

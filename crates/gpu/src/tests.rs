@@ -299,6 +299,61 @@ fn gpu_push_matches_cpu_with_alpha_and_surrounding_blends() {
     assert_eq!(c.cpu_transitions, 1);
 }
 
+/// Additive Dissolve (and its legacy twin) is drawn by the GPU, not the CPU, and gives the CPU's
+/// picture, with transparent pixels, bright pixels that clamp, and layers drawn around it.
+#[test]
+fn gpu_additive_dissolve_matches_cpu() {
+    let Some((dev, q)) = device() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let mut c = GpuCompositor::new(&dev, &q);
+    let (w, h) = (128usize, 72usize);
+    // bright and partly transparent, so the sum passes 1 and alpha is not always 1
+    let layer = |side: usize| {
+        let px = (0..w * h)
+            .flat_map(|i| {
+                let u = (i % w) as f32 / w as f32;
+                let v = (i / w) as f32 / h as f32;
+                let a = if side == 0 { 0.4 + 0.6 * u } else { 1.0 - 0.7 * v };
+                let (r, g, b) = if side == 0 { (0.9 * u, 0.8, 0.2 + 0.1 * v) } else { (0.7, 0.9 * v, 0.95 * (1.0 - u)) };
+                [r * a, g * a, b * a, a]
+            })
+            .collect();
+        PlanLayer::new(Arc::new(VideoFrame::rgba_f32(w as u32, h as u32, px)), Affine::IDENTITY, 1.0, Blend::Normal)
+    };
+    let mut done = 0u64;
+    for id in ["additive_dissolve", "additive_dissolve_legacy"] {
+        for progress in [0.0, 0.1, 0.25, 0.5, 0.6, 0.75, 0.9, 1.0] {
+            let mut above = layer(1);
+            above.blend = Blend::Multiply;
+            let plan = FramePlan::Composite {
+                width: w,
+                height: h,
+                steps: vec![
+                    PlanStep::Layers(vec![layer(1)]),
+                    PlanStep::Transition {
+                        inputs: [vec![layer(0)], vec![layer(1)]],
+                        effect: filmcraft_project::find_effect(id).unwrap().instance(),
+                        progress,
+                        scale: 1.0,
+                    },
+                    PlanStep::Layers(vec![above]),
+                ],
+            };
+            let cpu = execute_cpu(&plan).over_black_rgba8();
+            c.composite_prepared(&plan, Some(&prepare(&plan)));
+            let (_, _, gpu) = c.read_output().expect("readback");
+            // One byte level tolerates half-float resolve rounding.
+            let worst = cpu.iter().zip(&gpu).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+            assert!(worst <= 1, "{id} at {progress}: the GPU is {worst} levels from the CPU");
+            done += 1;
+        }
+    }
+    assert_eq!(c.gpu_transitions, done, "every one ran on the GPU");
+    assert_eq!(c.cpu_transitions, 0, "none fell back to the CPU");
+}
+
 #[test]
 fn prepared_upload_matches_inline_conversion() {
     let Some((dev, q)) = device() else {

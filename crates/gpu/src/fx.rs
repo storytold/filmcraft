@@ -57,6 +57,12 @@ const OP_BOKEH_BOOST: u32 = 33;
 const OP_BOKEH: u32 = 34;
 const OP_BOKEH_UP: u32 = 35;
 const OP_THREE_WAY: u32 = 36;
+const OP_STROBE: u32 = 37;
+const OP_MOSAIC: u32 = 38;
+const OP_RGB_SPLIT: u32 = 39;
+const OP_NOISE: u32 = 40;
+const OP_STICKER: u32 = 41;
+const OP_TORN: u32 = 42;
 
 type Target = (wgpu::Texture, wgpu::TextureView);
 
@@ -239,6 +245,69 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
         }
         FxOp::HFlip => out.push(step(OP_HFLIP, [0; 4], &[])),
         FxOp::VFlip => out.push(step(OP_VFLIP, [0; 4], &[])),
+        FxOp::Strobe { on, color, blend } => {
+            if *on {
+                out.push(step(OP_STROBE, [0; 4], &[color[0], color[1], color[2], *blend]));
+            }
+        }
+        FxOp::Mosaic { bx, by, soft } => out.push(step(OP_MOSAIC, [*bx, *by, 0, 0], &[*soft])),
+        FxOp::StickerBorder(p) => {
+            if p.active(w as usize, h as usize) {
+                let g = p.geom(w as usize, h as usize);
+                out.push(step(
+                    OP_STICKER,
+                    [p.seed as u32, (p.seed >> 32) as u32, 0, 0],
+                    &[
+                        g.s, g.hx, g.hy, g.r, g.blur, g.d_in, g.d_out, p.band, p.line_w, p.line_in, p.wob, p.size, p.shadow, p.sh_d, p.z, 0.0, p.fill[0],
+                        p.fill[1], p.fill[2], 0.0, p.line[0], p.line[1], p.line[2],
+                    ],
+                ));
+            }
+        }
+        FxOp::TornPaper(p) => {
+            if p.active(w as usize, h as usize) {
+                let g = p.geom(w as usize, h as usize);
+                out.push(step(
+                    OP_TORN,
+                    [p.seed as u32, (p.seed >> 32) as u32, 0, 0],
+                    &[
+                        g.s,
+                        g.hx,
+                        g.hy,
+                        g.r,
+                        g.blur,
+                        g.d_out,
+                        g.reach,
+                        p.band,
+                        p.size,
+                        p.rim,
+                        p.grain,
+                        p.shadow,
+                        p.sh_d,
+                        p.z,
+                        p.edge_w,
+                        0.0,
+                        p.paper[0],
+                        p.paper[1],
+                        p.paper[2],
+                        0.0,
+                        p.rim_col[0],
+                        p.rim_col[1],
+                        p.rim_col[2],
+                    ],
+                ));
+            }
+        }
+        FxOp::RgbSplit { radial, ox, oy, cx, cy, amt, maxd, blend } => {
+            if amt.abs() >= 1e-3 {
+                out.push(step(OP_RGB_SPLIT, [*radial as u32, 0, 0, 0], &[*ox, *oy, *amt, *blend, *cx, *cy, *maxd]));
+            }
+        }
+        FxOp::Noise { amt, colored, clip, grain, frame } => {
+            if *amt > 0.0 {
+                out.push(step(OP_NOISE, [*frame as u32, (*frame >> 32) as u32, *colored as u32, *clip as u32], &[*amt, *grain]));
+            }
+        }
         FxOp::Mirror { cx, cy, nx, ny } => out.push(step(OP_MIRROR, [0; 4], &[*cx, *cy, *nx, *ny])),
         FxOp::Offset { dx, dy, blend } => out.push(step(OP_OFFSET, [0; 4], &[*dx, *dy, *blend])),
         FxOp::AscCdl { slope: s, offset: o, power: p, sat } => {
@@ -282,6 +351,7 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
             vround,
             vfeather,
             aspect,
+            sharpen,
             ..
         } => {
             let ge = [gains[0] * exposure, gains[1] * exposure, gains[2] * exposure];
@@ -320,6 +390,18 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
                 0.0,
             ];
             out.push(step(OP_LUMETRI, [*creative_on as u32, *vignette_on as u32, 0, 0], &p));
+            // Creative ▸ Sharpen: an unsharp mask over the graded picture, the same passes as Unsharp
+            if let Some((rx, ry, amount)) = sharpen {
+                let first = out.len();
+                boxes(rx, false, true, &mut out);
+                boxes(ry, true, true, &mut out);
+                for s in &mut out[first..] {
+                    s.unsharp_blur = true;
+                }
+                let mut s = step(OP_UNSHARP, [0; 4], &[*amount, 0.0]);
+                s.combine = true;
+                out.push(s);
+            }
         }
     }
     out

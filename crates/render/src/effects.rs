@@ -119,12 +119,12 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     if !e.enabled || img.w == 0 || img.h == 0 {
         return;
     }
-    if crate::vfx::apply(img, e, cx) {
-        return;
-    }
     // effects with a GPU implementation: evaluated parameters + CPU reference (`gpufx`)
     if let Some(op) = crate::gpufx::FxOp::eval(e, cx, img.w, img.h).filter(|op| e.effect != "lumetri" || op.gpu_ok()) {
         op.apply(img);
+        return;
+    }
+    if crate::vfx::apply(img, e, cx) {
         return;
     }
     match e.effect.as_str() {

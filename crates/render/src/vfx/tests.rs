@@ -1593,3 +1593,135 @@ fn lengths_past_the_picture_keep_their_fade_and_weighting() {
     let (glint_32, glint_320) = (total(&render("glint", 32.0)), total(&render("glint", 320.0)));
     assert!((glint_32 - glint_320).abs() > 0.01 * glint_32.abs(), "glint weighting follows the requested length: {glint_32} vs {glint_320}");
 }
+
+// ---- Sticker Border (Custom Effects)
+
+fn sticker() -> EffectInstance {
+    let mut e = inst("sticker_border");
+    for (k, v) in [("width", 12.0), ("wobble", 2.0), ("line_width", 0.0), ("shadow", 0.0), ("radius", 6.0), ("wobble_size", 30.0), ("speed", 8.0)] {
+        setf(&mut e, k, v);
+    }
+    e
+}
+
+fn px_at(img: &Image, x: usize, y: usize) -> [f32; 4] {
+    let i = (y * img.w + x) * 4;
+    [img.px[i], img.px[i + 1], img.px[i + 2], img.px[i + 3]]
+}
+
+#[test]
+fn sticker_border_draws_a_band_around_a_smaller_picture() {
+    let img = picture(160, 120);
+    let out = run("sticker_border", &sticker(), &img, &cx());
+    // the picture is whole and in the middle: the centre pixel is still the centre of the picture
+    // (resampled at 3/4 size, so close to the original, not equal)
+    let (a, b) = (px_at(&out, 80, 60), px_at(&img, 80, 60));
+    assert!(a.iter().zip(b).all(|(x, y)| (x - y).abs() < 0.05), "{a:?} vs {b:?}");
+    // the band is white and opaque between the frame edge and the picture
+    let band = px_at(&out, 14, 60);
+    assert!(band[3] > 0.99 && band[..3].iter().all(|c| *c > 0.99), "band {band:?}");
+    // outside the band the frame is empty, so what is under the clip shows
+    assert!(px_at(&out, 0, 0)[3] < 0.01 && px_at(&out, 159, 119)[3] < 0.01);
+}
+
+#[test]
+fn sticker_border_line_sits_inside_the_band_in_its_own_colour() {
+    let mut e = sticker();
+    setf(&mut e, "line_width", 4.0);
+    setf(&mut e, "line_inset", 6.0);
+    let out = run("sticker_border", &e, &picture(160, 120), &cx());
+    let pink = (0..30).any(|x| {
+        let p = px_at(&out, x, 60);
+        p[3] > 0.99 && p[0] > p[1] + 0.15
+    });
+    assert!(pink, "no pink line pixel left of the picture");
+    // a line width of 0 draws none
+    let none = run("sticker_border", &sticker(), &picture(160, 120), &cx());
+    assert!((0..30).all(|x| {
+        let p = px_at(&none, x, 60);
+        p[3] < 0.5 || p[0] <= p[1] + 0.01
+    }));
+}
+
+#[test]
+fn sticker_border_redraws_its_edge_over_time_and_holds_between_steps() {
+    let img = picture(160, 120);
+    let at = |secs: f64, speed: f64| {
+        let mut e = sticker();
+        setf(&mut e, "speed", speed);
+        setf(&mut e, "wobble", 6.0);
+        run("sticker_border", &e, &img, &FxCtx { seconds: secs, ..cx() })
+    };
+    assert_eq!(max_diff(&at(0.0, 8.0), &at(0.05, 8.0)), 0.0, "the same step: the same shape");
+    assert!(max_diff(&at(0.0, 8.0), &at(0.5, 8.0)) > 0.1, "a later step: another shape");
+    assert_eq!(max_diff(&at(0.0, 0.0), &at(3.0, 0.0)), 0.0, "speed 0 holds still");
+}
+
+#[test]
+fn sticker_border_is_a_no_op_without_width_and_survives_tiny_frames() {
+    let img = picture(40, 30);
+    let mut e = sticker();
+    setf(&mut e, "width", 0.0);
+    assert_eq!(max_diff(&run("sticker_border", &e, &img, &cx()), &img), 0.0);
+    // a border much wider than the frame, on frames of every small size
+    let mut wide = sticker();
+    setf(&mut wide, "width", 400.0);
+    setf(&mut wide, "shadow", 50.0);
+    for (w, h) in [(1, 1), (2, 2), (3, 9), (6, 4), (40, 30)] {
+        let out = run("sticker_border", &wide, &picture(w, h), &cx());
+        assert!(out.px.iter().all(|v| v.is_finite()), "{w}x{h}");
+    }
+}
+
+// ---- Torn Paper (Custom Effects)
+
+fn torn() -> EffectInstance {
+    let mut e = inst("torn_paper");
+    for (k, v) in [("width", 14.0), ("roughness", 3.0), ("tear_size", 12.0), ("rim", 4.0), ("shadow", 0.0), ("speed", 0.0)] {
+        setf(&mut e, k, v);
+    }
+    e
+}
+
+#[test]
+fn torn_paper_puts_a_ragged_paper_sheet_around_a_smaller_picture() {
+    let img = picture(160, 120);
+    let out = run("torn_paper", &torn(), &img, &cx());
+    let (a, b) = (px_at(&out, 80, 60), px_at(&img, 80, 60));
+    assert!(a.iter().zip(b).all(|(x, y)| (x - y).abs() < 0.05), "the picture stays in the middle: {a:?} vs {b:?}");
+    // paper: opaque and light, between the picture and the frame edge
+    let paper = px_at(&out, 16, 60);
+    assert!(paper[3] > 0.99 && paper[..3].iter().all(|c| *c > 0.6), "paper {paper:?}");
+    assert!(px_at(&out, 0, 0)[3] < 0.01, "the corner is empty");
+    // the tear is ragged: the outer edge is not the same distance from the frame along the left side
+    let edge_x: Vec<usize> = (20..100).map(|y| (0..40).find(|&x| px_at(&out, x, y)[3] > 0.5).unwrap_or(40)).collect();
+    let (lo, hi) = (edge_x.iter().min().unwrap(), edge_x.iter().max().unwrap());
+    assert!(hi - lo >= 2, "the edge wanders: {lo}..{hi}");
+}
+
+#[test]
+fn torn_paper_holds_still_at_speed_zero_and_redraws_with_speed() {
+    let img = picture(160, 120);
+    let at = |secs: f64, speed: f64| {
+        let mut e = torn();
+        setf(&mut e, "speed", speed);
+        run("torn_paper", &e, &img, &FxCtx { seconds: secs, ..cx() })
+    };
+    assert_eq!(max_diff(&at(0.0, 0.0), &at(5.0, 0.0)), 0.0);
+    assert!(max_diff(&at(0.0, 8.0), &at(0.5, 8.0)) > 0.1);
+}
+
+#[test]
+fn torn_paper_is_a_no_op_without_margin_and_survives_tiny_frames() {
+    let img = picture(40, 30);
+    let mut e = torn();
+    setf(&mut e, "width", 0.0);
+    assert_eq!(max_diff(&run("torn_paper", &e, &img, &cx()), &img), 0.0);
+    let mut wide = torn();
+    setf(&mut wide, "width", 400.0);
+    setf(&mut wide, "roughness", 90.0);
+    setf(&mut wide, "shadow", 50.0);
+    for (w, h) in [(1, 1), (2, 2), (3, 9), (6, 4), (40, 30)] {
+        assert!(run("torn_paper", &wide, &picture(w, h), &cx()).px.iter().all(|v| v.is_finite()), "{w}x{h}");
+    }
+}

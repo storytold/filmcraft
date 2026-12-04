@@ -1,8 +1,19 @@
 use filmcraft_project::{EffectInstance, ParamValue};
 use wgpu::util::DeviceExt;
 
+/// The transitions the GPU draws itself; every other one is rendered on the CPU.
+pub(crate) fn supported(id: &str) -> bool {
+    id == "push" || is_additive(id)
+}
+
+/// Additive Dissolve and its legacy twin, which the CPU mixes the same way.
+fn is_additive(id: &str) -> bool {
+    matches!(id, "additive_dissolve" | "additive_dissolve_legacy")
+}
+
 pub(crate) struct PushStage {
     pipeline: wgpu::RenderPipeline,
+    additive: wgpu::RenderPipeline,
 }
 
 impl PushStage {
@@ -11,27 +22,29 @@ impl PushStage {
             label: Some("push"),
             source: wgpu::ShaderSource::Wgsl(include_str!("transition.wgsl").into()),
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("push"),
-            layout: None,
-            vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: super::ACCUM_FORMAT,
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
-        Self { pipeline }
+        let make = |label: &str, entry: &str| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: None,
+                vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: super::ACCUM_FORMAT,
+                        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        Self { pipeline: make("push", "fs"), additive: make("additive dissolve", "fs_additive") }
     }
 
     pub fn draw(
@@ -43,6 +56,7 @@ impl PushStage {
         effect: &EffectInstance,
         progress: f32,
     ) {
+        let pipeline = if is_additive(&effect.effect) { &self.additive } else { &self.pipeline };
         let value = effect.param("direction").map(|p| p.value.clone()).or_else(|| effect.def().and_then(|d| d.param("direction")).map(|p| p.default.clone()));
         let direction = match value {
             Some(ParamValue::Choice(v)) => v,
@@ -57,7 +71,7 @@ impl PushStage {
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("push-params"), contents: &bytes, usage: wgpu::BufferUsages::UNIFORM });
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("push"),
-            layout: &self.pipeline.get_bind_group_layout(0),
+            layout: &pipeline.get_bind_group_layout(0),
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(inputs[0]) },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(inputs[1]) },
@@ -67,7 +81,7 @@ impl PushStage {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("push") });
         {
             let mut pass = super::accum_pass(&mut encoder, canvas, wgpu::LoadOp::Load);
-            pass.set_pipeline(&self.pipeline);
+            pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &bind, &[]);
             pass.draw(0..3, 0..1);
         }

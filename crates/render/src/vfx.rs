@@ -14,12 +14,12 @@
 mod blur;
 pub(crate) use blur::bokeh;
 pub use blur::{KERNEL_REACH, bokeh_kernel};
-mod color;
+pub(crate) mod color;
 pub(crate) use color::cdl;
-mod distort;
+pub(crate) mod distort;
 mod immersive;
-mod lights;
-mod stylize;
+pub(crate) mod lights;
+pub(crate) mod stylize;
 mod temporal;
 mod text;
 
@@ -489,7 +489,6 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) -> bool {
         "ultra_key" => color::ultra_key(img, e, cx),
         "track_matte" => color::track_matte(img, e, cx),
         "cineon_converter" => color::cineon(img, e, cx),
-        "noise" | "noise_legacy" => color::noise(img, e, cx),
         // Blur & Sharpen
         "channel_blur" => blur::channel_blur(img, e, cx),
         "compound_blur" => blur::compound(img, e, cx),
@@ -513,14 +512,12 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) -> bool {
         "clone" => distort::clone_fx(img, e, cx),
         "auto_align" => distort::auto_align(img, e, cx),
         "rounded_crop" => distort::rounded_crop(img, e, cx),
-        "mosaic" | "mosaic_legacy" => distort::mosaic(img, e, cx),
         "twirl_legacy" => alias(img, "twirl"),
         // Lights & Glows
         "echo_glow" => lights::echo_glow(img, e, cx),
         "edge_glow" => lights::edge_glow(img, e, cx),
         "glint" => lights::glint(img, e, cx),
         "light_leaks" => lights::light_leaks(img, e, cx),
-        "rgb_split" => lights::rgb_split(img, e, cx),
         "volumetric_rays" => lights::volumetric_rays(img, e, cx),
         "wonder_glow" => lights::wonder_glow(img, e, cx),
         "lens_flare" => lights::lens_flare(img, e, cx),

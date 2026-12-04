@@ -536,10 +536,9 @@ pub fn auto_align(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
 
 /// Mosaic (and Mosaic (Legacy)): solid blocks; Softness blends towards a smooth interpolation of
 /// the block colours.
-pub fn mosaic(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
-    let bx = fv(e, "horizontal", cx).max(1.0) as usize;
-    let by = fv(e, "vertical", cx).max(1.0) as usize;
-    let soft = (fv(e, "softness", cx) / 100.0).clamp(0.0, 1.0);
+///
+/// `bx`×`by` blocks, `soft` 0..1 (evaluated by `gpufx::FxOp::eval`, which the GPU shares).
+pub(crate) fn mosaic_px(img: &mut Image, bx: usize, by: usize, soft: f32) {
     let (w, h) = (img.w, img.h);
     let bw = (w as f32 / bx as f32).max(1.0);
     let bh = (h as f32 / by as f32).max(1.0);

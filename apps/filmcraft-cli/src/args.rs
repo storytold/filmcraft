@@ -23,6 +23,8 @@ const VALUED: &[&str] = &[
     "--data-dir",
     "--settings",
     "--gpu-rendering",
+    "--automation-read-root",
+    "--automation-write-root",
 ];
 
 #[derive(Debug, Default)]
@@ -178,6 +180,11 @@ mod tests {
     fn unknown_opt_reports_first_unlisted_option() {
         let allowed = ["--bridge", "--project"];
         assert_eq!(args("mcp --automation-read-root X").unknown_opt(&allowed), Some("--automation-read-root"));
+        let with_roots = ["--bridge", "--automation-read-root", "--automation-write-root"];
+        assert_eq!(args("mcp --automation-read-root a --automation-write-root b").unknown_opt(&with_roots), None);
+        let a = args("mcp --automation-read-root a --automation-write-root b");
+        assert_eq!((a.opt("--automation-read-root"), a.opt("--automation-write-root")), (Some("a"), Some("b")));
+        assert_eq!(a.positionals, ["mcp"], "the folders are option values, not commands");
         assert_eq!(args("mcp --bridge=a --typo=1").unknown_opt(&allowed), Some("--typo"));
         assert_eq!(args("mcp --project p --bridge a").unknown_opt(&allowed), None);
     }

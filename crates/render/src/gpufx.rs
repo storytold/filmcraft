@@ -197,6 +197,45 @@ pub enum FxOp {
         warn: bool,
         warning_color: [f32; 3],
     },
+    /// Strobe Light: while `on` (`seconds % period < duration`, decided at evaluation) the picture
+    /// is mixed with the flash colour (linear) by `blend`.
+    Strobe {
+        on: bool,
+        color: [f32; 3],
+        blend: f32,
+    },
+    /// Mosaic: `bx` × `by` blocks of the picture; `soft` (0..1) blends towards a smooth
+    /// interpolation of the block colours.
+    Mosaic {
+        bx: u32,
+        by: u32,
+        soft: f32,
+    },
+    /// RGB Split: red and blue shifted by `(ox, oy)` (linear) or away from the centre `(cx, cy)`
+    /// by `amt` over `maxd` (radial), mixed with the original by `blend`.
+    RgbSplit {
+        radial: bool,
+        ox: f32,
+        oy: f32,
+        cx: f32,
+        cy: f32,
+        amt: f32,
+        maxd: f32,
+        blend: f32,
+    },
+    /// Noise: per-cell random offsets of the signal (`amt` 0..1) in cells of `grain` working
+    /// pixels, a new pattern per `frame`.
+    Noise {
+        amt: f32,
+        colored: bool,
+        clip: bool,
+        grain: f32,
+        frame: u64,
+    },
+    /// Sticker Border (Custom Effects): see [`crate::vfx::stylize::StickerParams`].
+    StickerBorder(crate::vfx::stylize::StickerParams),
+    /// Torn Paper (Custom Effects): see [`crate::vfx::stylize::TornParams`].
+    TornPaper(crate::vfx::stylize::TornParams),
     Lumetri {
         gains: [f32; 3],
         exposure: f32,
@@ -218,6 +257,9 @@ pub enum FxOp {
         vfeather: f32,
         aspect: f32,
         gpu_capable: bool,
+        /// Creative ▸ Sharpen: the unsharp mask the CPU applies last (blur box radii along x and y,
+        /// amount). The GPU runs it as the steps of [`FxOp::Unsharp`] after the colour step.
+        sharpen: Option<(Vec<u32>, Vec<u32>, f32)>,
     },
 }
 
@@ -259,6 +301,14 @@ pub const GPU_EFFECTS: &[&str] = &[
     "vignette",
     "video_limiter",
     "lumetri",
+    "strobe",
+    "mosaic",
+    "mosaic_legacy",
+    "rgb_split",
+    "noise",
+    "noise_legacy",
+    "sticker_border",
+    "torn_paper",
 ];
 
 /// `Image::transformed` without the mip path: the destination rectangle it writes and the inverse.
@@ -585,6 +635,48 @@ impl FxOp {
                 let wc = dec([c[0], c[1], c[2]]);
                 FxOp::VideoLimiter { max: 1.0 + clip_level / 100.0, comp: comp_val, axis, warn, warning_color: wc }
             }
+            "strobe" => {
+                let period = f(e, "period", cx).max(0.001) as f64;
+                let dur = f(e, "duration", cx) as f64;
+                let c = color(e, "color", cx);
+                FxOp::Strobe { on: (cx.seconds % period) < dur, color: dec([c[0], c[1], c[2]]), blend: f(e, "blend", cx) / 100.0 }
+            }
+            "mosaic" | "mosaic_legacy" => {
+                use crate::vfx::fv;
+                FxOp::Mosaic {
+                    bx: fv(e, "horizontal", cx).max(1.0) as u32,
+                    by: fv(e, "vertical", cx).max(1.0) as u32,
+                    soft: (fv(e, "softness", cx) / 100.0).clamp(0.0, 1.0),
+                }
+            }
+            "rgb_split" => {
+                use crate::vfx::{chv, fv, pv};
+                let amt = fv(e, "amount", cx) * cx.px_scale;
+                let ang = fv(e, "angle", cx).to_radians();
+                let c = pv(e, "center", cx, &Image { w, h, px: Vec::new() });
+                FxOp::RgbSplit {
+                    radial: chv(e, "mode") == 1,
+                    ox: ang.cos() * amt,
+                    oy: ang.sin() * amt,
+                    cx: c.x as f32,
+                    cy: c.y as f32,
+                    amt,
+                    maxd: ((w as f64).hypot(h as f64) / 2.0) as f32,
+                    blend: fv(e, "blend", cx) / 100.0,
+                }
+            }
+            "noise" | "noise_legacy" => {
+                use crate::vfx::{bv, fv};
+                FxOp::Noise {
+                    amt: fv(e, "amount", cx) / 100.0,
+                    colored: bv(e, "color"),
+                    clip: bv(e, "clip"),
+                    grain: (fv(e, "grain_size", cx).max(1.0) * cx.px_scale).max(1.0),
+                    frame: crate::effects::noise_frame_seed(cx),
+                }
+            }
+            "sticker_border" => FxOp::StickerBorder(crate::vfx::stylize::StickerParams::eval(e, cx)),
+            "torn_paper" => FxOp::TornPaper(crate::vfx::stylize::TornParams::eval(e, cx)),
             "lumetri" => {
                 use crate::effects::{curve_param, is_identity_curve, wheel_rgb};
                 let (basic_on, creative_on, vignette_on) = (on(e, "basic_on"), on(e, "creative_on"), on(e, "vignette_on"));
@@ -613,7 +705,12 @@ impl FxOp {
 
                 let hsl_on = b(e, "hsl_on");
 
-                let gpu_capable = !is_hdr && !has_input_lut && !has_look_lut && look == 0 && sharpen.abs() <= 1e-3 && !has_curves && !has_wheels && !hsl_on;
+                let gpu_capable = !is_hdr && !has_input_lut && !has_look_lut && look == 0 && !has_curves && !has_wheels && !hsl_on;
+                // as the CPU applies it (`effects::lumetri`): one unsharp mask over the graded picture
+                let sharpen_pass = (sharpen.abs() > 1e-3).then(|| {
+                    let (rx, ry) = gaussian_boxes(w, h, 1.2 * cx.px_scale.max(0.35), 1.2 * cx.px_scale.max(0.35));
+                    (rx, ry, sharpen.max(-1.0))
+                });
 
                 let bf = |id: &str| if basic_on { f(e, id, cx) } else { 0.0 };
                 let temp = bf("temperature") / 100.0;
@@ -657,6 +754,7 @@ impl FxOp {
                     vfeather,
                     aspect,
                     gpu_capable,
+                    sharpen: sharpen_pass,
                 }
             }
             _ => return None,
@@ -698,6 +796,14 @@ impl FxOp {
                     && r.opacity.is_finite()
                     && r.inv.as_ref().is_none_or(|m| [m.a, m.b, m.c, m.d, m.e, m.f].iter().all(|v| v.is_finite() && v.abs() < 1e7))
             }
+            FxOp::StickerBorder(p) => fin(&[p.band, p.line_w, p.line_in, p.wob, p.size, p.shadow, p.sh_d, p.radius, p.z]) && fin(&p.fill) && fin(&p.line),
+            FxOp::TornPaper(p) => {
+                fin(&[p.band, p.rough, p.size, p.rim, p.grain, p.shadow, p.sh_d, p.radius, p.edge_w, p.z]) && fin(&p.paper) && fin(&p.rim_col)
+            }
+            FxOp::Strobe { color, blend, .. } => fin(color) && blend.is_finite(),
+            FxOp::Mosaic { soft, .. } => soft.is_finite(),
+            FxOp::RgbSplit { ox, oy, cx, cy, amt, maxd, blend, .. } => fin(&[*ox, *oy, *cx, *cy, *amt, *maxd, *blend]),
+            FxOp::Noise { amt, grain, .. } => fin(&[*amt, *grain]),
             FxOp::Mirror { cx, cy, nx, ny } => fin(&[*cx, *cy, *nx, *ny]),
             FxOp::Offset { dx, dy, blend } => fin(&[*dx, *dy, *blend]),
             FxOp::AscCdl { slope, offset, power, sat } => fin(slope) && fin(offset) && fin(power) && sat.is_finite(),
@@ -706,8 +812,30 @@ impl FxOp {
             FxOp::AlphaAdjust { opacity, .. } => opacity.is_finite(),
             FxOp::Vignette { amount, midpoint, roundness, feather, target } => fin(&[*amount, *midpoint, *roundness, *feather]) && fin(target),
             FxOp::VideoLimiter { max, comp, axis, warning_color, .. } => *axis <= 3 && max.is_finite() && comp.is_finite() && fin(warning_color),
-            FxOp::Lumetri { gains, exposure, contrast, hl, sh, wh, bl, sat, faded, vib, st, ht, va, vmid, vround, vfeather, aspect, gpu_capable, .. } => {
+            FxOp::Lumetri {
+                gains,
+                exposure,
+                contrast,
+                hl,
+                sh,
+                wh,
+                bl,
+                sat,
+                faded,
+                vib,
+                st,
+                ht,
+                va,
+                vmid,
+                vround,
+                vfeather,
+                aspect,
+                gpu_capable,
+                sharpen,
+                ..
+            } => {
                 *gpu_capable
+                    && sharpen.as_ref().is_none_or(|(_, _, amount)| amount.is_finite())
                     && fin(gains)
                     && fin(&[*exposure, *contrast, *hl, *sh, *wh, *bl, *sat, *faded, *vib])
                     && fin(st)
@@ -958,6 +1086,19 @@ impl FxOp {
                     }
                 });
             }
+            FxOp::Strobe { on, color: lc, blend } => {
+                if *on {
+                    let (lc, blend) = (*lc, *blend);
+                    img.map_rgb(|o, _, _| [lc[0] + (o[0] - lc[0]) * blend, lc[1] + (o[1] - lc[1]) * blend, lc[2] + (o[2] - lc[2]) * blend]);
+                }
+            }
+            FxOp::StickerBorder(p) => crate::vfx::stylize::sticker_border_px(img, p),
+            FxOp::TornPaper(p) => crate::vfx::stylize::torn_paper_px(img, p),
+            FxOp::Mosaic { bx, by, soft } => crate::vfx::distort::mosaic_px(img, *bx as usize, *by as usize, *soft),
+            FxOp::RgbSplit { radial, ox, oy, cx, cy, amt, maxd, blend } => {
+                crate::vfx::lights::rgb_split_px(img, *radial, (*ox, *oy), (*cx, *cy), *amt, *maxd, *blend)
+            }
+            FxOp::Noise { amt, colored, clip, grain, frame } => crate::vfx::color::noise_px(img, *amt, *colored, *clip, *grain, *frame),
             FxOp::AscCdl { slope, offset, power, sat } => {
                 let (s, o, pw, sat) = (*slope, *offset, *power, *sat);
                 img.map_rgb(|c, _, _| dec(crate::vfx::cdl(enc(c), s, o, pw, sat)));
@@ -1062,6 +1203,7 @@ impl FxOp {
                 vround,
                 vfeather,
                 aspect,
+                sharpen,
                 ..
             } => {
                 let gains = *gains;
@@ -1122,6 +1264,9 @@ impl FxOp {
                     }
                     dec(v)
                 });
+                if let Some((rx, ry, amount)) = sharpen {
+                    crate::effects::unsharp_boxes(img, rx, ry, *amount, 0.0);
+                }
             }
         }
     }

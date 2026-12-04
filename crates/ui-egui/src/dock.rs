@@ -43,10 +43,12 @@ pub enum PanelKind {
     ReferenceMonitor,
     Timecode,
     ProjectNotes,
+    LocalAi,
+    FrameSize,
 }
 
 impl PanelKind {
-    pub const ALL: [PanelKind; 29] = [
+    pub const ALL: [PanelKind; 31] = [
         PanelKind::Project,
         PanelKind::MediaBrowser,
         PanelKind::Libraries,
@@ -76,6 +78,8 @@ impl PanelKind {
         PanelKind::ReferenceMonitor,
         PanelKind::Timecode,
         PanelKind::ProjectNotes,
+        PanelKind::LocalAi,
+        PanelKind::FrameSize,
     ];
     pub fn title(self) -> &'static str {
         display_name(self.context_name())
@@ -112,6 +116,8 @@ impl PanelKind {
             PanelKind::ReferenceMonitor => "Reference Monitor",
             PanelKind::Timecode => "Timecode",
             PanelKind::ProjectNotes => "Project Notes",
+            PanelKind::LocalAi => "Local AI",
+            PanelKind::FrameSize => "Frame Size",
         }
     }
     pub fn id(self) -> String {

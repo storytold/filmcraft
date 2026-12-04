@@ -98,7 +98,9 @@ SUBCOMMANDS
                                 media info as JSON, with MXF / Ogg / BWF details; with
                                 --image-sequence <media> is the first numbered still of a sequence
   bench-decode <media> [--frames N]
-  mcp                           MCP server on stdio (headless, or --bridge to the live app)
+  mcp --automation-read-root DIR --automation-write-root DIR
+                                MCP server on stdio (headless, or --bridge to the live app);
+                                agents can only name files inside the two folders
   help                          this text
   --version                     print the version
 
@@ -573,16 +575,22 @@ async fn cli_render(a: &Args) {
 }
 
 async fn cli_mcp(a: &Args) {
-    if let Some(opt) = a.unknown_opt(&["--bridge", "--project", "--demo", "--data-dir"]) {
+    if let Some(opt) = a.unknown_opt(&["--bridge", "--project", "--demo", "--data-dir", "--automation-read-root", "--automation-write-root"]) {
         usage(format!("unknown mcp option `{opt}`"));
     }
+    // AGENTS.md rule 18: an agent entry point refuses to start without file-access roots.
+    let (Some(read), Some(write)) = (a.opt("--automation-read-root"), a.opt("--automation-write-root")) else {
+        usage("mcp needs --automation-read-root <folder> and --automation-write-root <folder>: agents may only read and write files inside them")
+    };
+    let roots = filmcraft_automation::Roots::new(read, write).unwrap_or_else(|e| usage(e));
     let server = match a.opt("--bridge") {
         Some(addr) => filmcraft_automation::FilmcraftMcp::bridge(addr).unwrap_or_else(|e| usage(e)),
         None => match Backend::open(a) {
             Backend::Local(s) => filmcraft_automation::FilmcraftMcp::headless(*s),
             Backend::Bridge(_) => usage("mcp: use --bridge ADDR to drive a running app"),
         },
-    };
+    }
+    .with_roots(roots);
     if let Err(e) = server.serve_stdio().await {
         fail(format!("mcp: {e}"));
     }

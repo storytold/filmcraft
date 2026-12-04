@@ -61,3 +61,17 @@ fn fs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     }
     return sum*(1.0/f32(count));
 }
+
+// Additive dissolve, as the CPU does it (`transitions/dissolve.rs`): each side is scaled by how far
+// the other has not got (A fades out over the first half, B fades in over the second) and the
+// two are added, clamped at 1.
+@fragment
+fn fs_additive(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    let p = params.image.z;
+    let xy = vec2<u32>(at.xy);
+    if p <= 0.0 { return pixel(0u, xy); }
+    if p >= 1.0 { return pixel(1u, xy); }
+    let ka = min(2.0 * (1.0 - p), 1.0);
+    let kb = min(2.0 * p, 1.0);
+    return min(pixel(0u, xy) * ka + pixel(1u, xy) * kb, vec4(1.0));
+}
