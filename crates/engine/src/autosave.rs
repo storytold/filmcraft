@@ -648,6 +648,14 @@ pub fn view_recovery_project_changed(candidate: &RecoveryCandidate) -> bool {
     read_recovery_snapshot(Path::new(path)).map_or(true, |bytes| snapshot_fingerprint(&bytes) != expected)
 }
 
+fn has_recoverable_view(candidate: &RecoveryCandidate) -> bool {
+    candidate.meta.view_only
+        && candidate.meta.project_path.as_deref().is_some_and(|path| !path.is_empty())
+        && candidate.meta.project_fingerprint.is_some()
+        && !view_recovery_project_changed(candidate)
+        && load_view_candidate(candidate).is_ok()
+}
+
 const SNAPSHOT: &str = "snapshot.fcproj";
 const META: &str = "session.json";
 const PREVIOUS_SNAPSHOT: &str = "snapshot.previous.fcproj";
@@ -738,12 +746,11 @@ fn scan_candidates_with_lock_warnings(data_dir: &Path, skip: Option<&Path>) -> (
             .or(previous)
             .or_else(|| snap.is_file().then(|| (snap.clone(), JournalMeta { dirty: true, ..JournalMeta::default() })))
             .unwrap_or_else(|| (previous_snap.clone(), JournalMeta { dirty: true, ..JournalMeta::default() }));
-        if !meta.dirty {
-            // A clean project's view journal is useful while the app is running, but it is not
-            // unsaved project content and must not be offered as crash recovery.
+        let candidate = RecoveryCandidate { id: e.file_name().to_string_lossy().into_owned(), dir, snapshot_path, meta };
+        if !candidate.meta.dirty && !has_recoverable_view(&candidate) {
             continue;
         }
-        out.push(RecoveryCandidate { id: e.file_name().to_string_lossy().into_owned(), dir, snapshot_path, meta });
+        out.push(candidate);
     }
     out.sort_by(|a, b| b.meta.saved_unix.cmp(&a.meta.saved_unix).then(b.id.cmp(&a.id)));
     (out, unknown_locks)
@@ -783,11 +790,12 @@ fn cleanup_stale_clean_sessions(data_dir: &Path, skip: Option<&Path>) {
                 matching_journal_pair_bytes(&previous_snap, bytes.as_deref(), &dir.join(PREVIOUS_META))
             })
             .flatten();
-        let (_, meta) = current.or(previous).unwrap_or_else(|| {
+        let (snapshot_path, meta) = current.or(previous).unwrap_or_else(|| {
             let path = if snap.is_file() { snap } else { previous_snap };
             (path, JournalMeta { dirty: true, ..JournalMeta::default() })
         });
-        if !meta.dirty {
+        let candidate = RecoveryCandidate { id: entry.file_name().to_string_lossy().into_owned(), dir: dir.clone(), snapshot_path, meta };
+        if !candidate.meta.dirty && !has_recoverable_view(&candidate) {
             let _ = fs::remove_dir_all(&dir);
         }
     }
@@ -851,12 +859,28 @@ pub(crate) struct Sent {
     pub saved_view_epoch: u64,
 }
 
-struct Snapshot {
-    project: Arc<Project>,
-    /// The media pool the project's stored paths resolve through ([`crate::doc_path`]).
-    media: Arc<crate::MediaPool>,
-    revision: u64,
-    path: Option<String>,
+pub(crate) struct Snapshot {
+    pub(crate) project: Arc<Project>,
+    /// Media-path provenance used when writing recovery and auto-save documents.
+    pub(crate) media: Arc<crate::MediaPool>,
+    pub(crate) view: filmcraft_project::ProjectView,
+    pub(crate) revision: u64,
+    /// The session's view counter at this snapshot: a view change to content that is already
+    /// dirty journals again even though `revision` is unchanged.
+    pub(crate) view_epoch: u64,
+    /// Whether the project content was unsaved when this snapshot was taken.
+    pub(crate) content_dirty: bool,
+    pub(crate) path: Option<String>,
+    pub(crate) project_fingerprint: Option<[u8; 32]>,
+}
+
+/// Shared ordering fence for the background and foreground writers of the current project file.
+#[derive(Default)]
+pub(crate) struct ProjectFileFence {
+    pub revision: u64,
+    pub view_epoch: u64,
+    pub path: Option<String>,
+    pub fingerprint: Option<[u8; 32]>,
 }
 
 enum Msg {
@@ -1063,8 +1087,8 @@ impl Persistence {
         })
     }
 
-    pub(crate) fn send_dirty(&self, project: Arc<Project>, media: Arc<crate::MediaPool>, revision: u64, path: Option<String>) {
-        self.send(Msg::Dirty(Snapshot { project, media, revision, path }));
+    pub(crate) fn send_dirty(&self, snapshot: Snapshot) {
+        self.send(Msg::Dirty(Box::new(snapshot)));
     }
 
     pub(crate) fn send_clean(&self) {
@@ -1340,10 +1364,17 @@ impl Worker {
     fn write_journal(&mut self) -> Result<u64, String> {
         let Some(s) = &self.latest else { return Err("no unsaved recovery state to write".into()) };
         let t0 = Instant::now();
-        // Recovery installs the snapshot with `meta.project_path` as its document: stored paths
-        // are relative to the project's own file (#3067).
-        let stored = crate::doc_path::project_for_document(&s.project, s.path.as_deref(), |p| s.media.follow(p));
-        let bytes = filmcraft_format::encode(&stored, false);
+        let metadata_only_view_update = s.content_dirty
+            && view_only_journal_update(s.revision, s.view_epoch, s.content_dirty, self.journaled, self.journaled_view, self.journaled_dirty)
+            && recovery_snapshot_matches(&self.session_dir, &self.meta);
+        let mut bytes = if metadata_only_view_update {
+            None
+        } else if s.content_dirty {
+            let stored = crate::doc_path::project_for_document(&s.project, s.path.as_deref(), |path| s.media.follow(path));
+            Some(filmcraft_format::encode_with_view(&stored, Some(&s.view), false))
+        } else {
+            Some(serde_json::to_vec(&s.view).map_err(|e| format!("recovery view: {e}"))?)
+        };
         let serialize_ms = t0.elapsed().as_secs_f64() * 1000.0;
         let t1 = Instant::now();
         let unix = unix_now();
@@ -1366,8 +1397,9 @@ impl Worker {
             write_recovery_pair(&self.session_dir, bytes, &meta, filmcraft_format::atomic_write)
         } else {
             match write_recovery_metadata(&self.session_dir, &meta, filmcraft_format::atomic_write) {
-                Err(error) if error.kind() == io::ErrorKind::InvalidData && error.to_string().contains("metadata exceeds its size limit") => {
-                    let snapshot = filmcraft_format::encode_with_view(&s.project, Some(&s.view), false);
+                Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::InvalidData) => {
+                    let stored = crate::doc_path::project_for_document(&s.project, s.path.as_deref(), |path| s.media.follow(path));
+                    let snapshot = filmcraft_format::encode_with_view(&stored, Some(&s.view), false);
                     meta.bytes = snapshot.len();
                     meta.snapshot_fingerprint = Some(snapshot_fingerprint(&snapshot));
                     meta.recovery_view = None;
@@ -1433,13 +1465,7 @@ impl Worker {
             (None, _) => (self.data_dir.join(names::AUTO_SAVE_DIR), s.project.name.clone()),
         };
         let unix = unix_now();
-        let t0 = Instant::now();
-        // Stored paths are relative to the file holding them: the timestamped copy in the
-        // auto-save directory, and the project file when Auto Save also saves the project (#3067).
         let dst = dir.join(names::auto_save_name(&name, unix, (self.local_offset)(unix)));
-        let stored = crate::doc_path::project_for_document(&s.project, dst.to_str(), |p| s.media.follow(p));
-        let bytes = filmcraft_format::encode(&stored, false);
-        let serialize_ms = t0.elapsed().as_secs_f64() * 1000.0;
         let autosave_prefix = format!("{}-", names::file_stem(&name));
         let existing_path = (self.autosaved == s.revision)
             .then_some(self.autosaved_path.as_ref())
@@ -1451,8 +1477,22 @@ impl Worker {
             })
             .cloned();
         let view_changed = self.autosaved_view != s.view_epoch;
+        let target = existing_path.as_ref().filter(|_| view_changed).unwrap_or(&dst);
+        let stored = crate::doc_path::project_for_document(&s.project, target.to_str(), |path| s.media.follow(path));
+        let t0 = Instant::now();
+        let bytes = filmcraft_format::encode_with_view(&stored, Some(&s.view), false);
+        if bytes.len() as u64 > filmcraft_format::MAX_PROJECT_FILE_BYTES {
+            let message = format!("auto-save project is {} bytes, over the {} byte limit", bytes.len(), filmcraft_format::MAX_PROJECT_FILE_BYTES);
+            self.error(message.clone());
+            return Err(message);
+        }
+        let serialize_ms = t0.elapsed().as_secs_f64() * 1000.0;
         let t1 = Instant::now();
-        let r = names::write_auto_save(&dir, &name, unix, (self.local_offset)(unix), &bytes, self.prefs.max_versions as usize);
+        let (r, wrote_version) = match existing_path {
+            Some(path) if view_changed => (filmcraft_format::atomic_write(&path, &bytes).map(|()| path), true),
+            Some(path) => (Ok(path), false),
+            None => (names::write_auto_save(&dir, &name, unix, (self.local_offset)(unix), &bytes, self.prefs.max_versions as usize), true),
+        };
         let write_ms = t1.elapsed().as_secs_f64() * 1000.0;
         match r {
             Ok(path) => {
@@ -1466,10 +1506,21 @@ impl Worker {
                 if self.prefs.save_current_project
                     && let Some(p) = &s.path
                 {
-                    let stored = crate::doc_path::project_for_document(&s.project, Some(p.as_str()), |x| s.media.follow(x));
-                    match filmcraft_format::atomic_write(Path::new(p), &filmcraft_format::encode(&stored, false)) {
-                        Ok(()) => {
-                            let _ = self.events.send(WorkerEvent::SavedProject { path: p.clone(), revision: s.revision });
+                    let fence = self.project_file_fence.lock().unwrap_or_else(PoisonError::into_inner);
+                    let is_current = project_snapshot_is_current(p, s.revision, s.view_epoch, &fence);
+                    if is_current {
+                        let stored = crate::doc_path::project_for_document(&s.project, Some(p.as_str()), |path| s.media.follow(path));
+                        let current_bytes = filmcraft_format::encode_with_view(&stored, Some(&s.view), false);
+                        match filmcraft_format::atomic_write(Path::new(p), &current_bytes) {
+                            Ok(()) => {
+                                let _ = self.events.send(WorkerEvent::SavedProject {
+                                    path: p.clone(),
+                                    revision: s.revision,
+                                    view_epoch: s.view_epoch,
+                                    fingerprint: snapshot_fingerprint(&current_bytes),
+                                });
+                            }
+                            Err(e) => self.error(format!("saving {p}: {e}")),
                         }
                     }
                 }
@@ -1538,8 +1589,8 @@ fn write_recovery_metadata(dir: &Path, meta: &JournalMeta, mut write: impl FnMut
     if !meta.dirty || meta.view_only || meta.recovery_view.is_none() || meta.snapshot_fingerprint.is_none() {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "view update has no matching dirty recovery snapshot"));
     }
-    let snapshot = fs::metadata(dir.join(SNAPSHOT))?;
-    if !snapshot.is_file() || snapshot.len() != meta.bytes as u64 {
+    let snapshot = read_recovery_snapshot(&dir.join(SNAPSHOT))?;
+    if snapshot.len() != meta.bytes || meta.snapshot_fingerprint != Some(snapshot_fingerprint(&snapshot)) {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "dirty recovery snapshot changed before its view update"));
     }
     let metadata = serde_json::to_vec_pretty(meta).map_err(io::Error::other)?;
@@ -1555,22 +1606,26 @@ fn write_recovery_metadata(dir: &Path, meta: &JournalMeta, mut write: impl FnMut
     result
 }
 
+fn recovery_snapshot_matches(dir: &Path, meta: &JournalMeta) -> bool {
+    let Ok(snapshot) = read_recovery_snapshot(&dir.join(SNAPSHOT)) else { return false };
+    snapshot.len() == meta.bytes && meta.snapshot_fingerprint == Some(snapshot_fingerprint(&snapshot))
+}
+
 #[cfg(test)]
 mod durability_tests {
     use super::*;
-    use crate::test_support::TestDir;
 
     #[test]
     fn recovery_keeps_original_when_worker_has_stopped() {
-        let data = TestDir::new("pending-destination");
-        let old_dir = recovery_root(&data).join("1-1");
+        let data = tempfile::tempdir().unwrap();
+        let old_dir = recovery_root(data.path()).join("1-1");
         fs::create_dir_all(&old_dir).unwrap();
         let bytes = filmcraft_format::encode(&Project::default(), false);
         let original = old_dir.join(SNAPSHOT);
         fs::write(&original, &bytes).unwrap();
 
         let mut session = crate::Session::default();
-        session.start_autosave(AutosaveConfig::new(data.as_ref().to_path_buf())).unwrap();
+        session.start_autosave(AutosaveConfig::new(data.path().to_path_buf())).unwrap();
         session.persistence.as_mut().unwrap().stop_worker();
         let result = session.execute("file.recover", json!({"id": "1-1"}));
 
@@ -1587,6 +1642,7 @@ mod durability_tests {
         let snapshot = |name: &str, view_epoch| {
             Box::new(Snapshot {
                 project: Arc::new(Project::new(name)),
+                media: Arc::new(crate::MediaPool::default()),
                 view: filmcraft_project::ProjectView::default(),
                 revision: 4,
                 view_epoch,
@@ -1686,7 +1742,16 @@ mod durability_tests {
             debounce: Duration::from_secs(1),
             prefs: AutoSavePrefs::default(),
             events,
-            latest: Some(Snapshot { project, view: new_view.clone(), revision: 4, view_epoch: 2, content_dirty: true, path: None, project_fingerprint: None }),
+            latest: Some(Snapshot {
+                project,
+                media: Arc::new(crate::MediaPool::default()),
+                view: new_view.clone(),
+                revision: 4,
+                view_epoch: 2,
+                content_dirty: true,
+                path: None,
+                project_fingerprint: None,
+            }),
             journaled: 4,
             journaled_view: 1,
             journaled_dirty: Some(true),
@@ -1710,6 +1775,65 @@ mod durability_tests {
     }
 
     #[test]
+    fn dirty_view_overlay_recreates_missing_or_changed_base_snapshot() {
+        for replace_with_same_size in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let session_dir = temp.path().join("session");
+            fs::create_dir_all(&session_dir).unwrap();
+            let project = Arc::new(Project::new("View overlay recovery"));
+            let old_view = filmcraft_project::ProjectView::default();
+            let old_snapshot = filmcraft_format::encode_with_view(&project, Some(&old_view), false);
+            let mut metadata = JournalMeta { dirty: true, bytes: old_snapshot.len(), ..JournalMeta::default() };
+            metadata.snapshot_fingerprint = Some(snapshot_fingerprint(&old_snapshot));
+            write_recovery_pair(&session_dir, &old_snapshot, &metadata, filmcraft_format::atomic_write).unwrap();
+            if replace_with_same_size {
+                fs::write(session_dir.join(SNAPSHOT), vec![b'x'; old_snapshot.len()]).unwrap();
+            } else {
+                fs::remove_file(session_dir.join(SNAPSHOT)).unwrap();
+            }
+
+            let mut latest_view = old_view;
+            latest_view.timeline_ui.zoom_bar_hidden = true;
+            let (events, _received) = channel();
+            let mut worker = Worker {
+                data_dir: temp.path().to_path_buf(),
+                session_dir: session_dir.clone(),
+                local_offset: |_| 0,
+                debounce: Duration::from_secs(1),
+                prefs: AutoSavePrefs::default(),
+                events,
+                latest: Some(Snapshot {
+                    project,
+                    media: Arc::new(crate::MediaPool::default()),
+                    view: latest_view.clone(),
+                    revision: 4,
+                    view_epoch: 2,
+                    content_dirty: true,
+                    path: None,
+                    project_fingerprint: None,
+                }),
+                journaled: 4,
+                journaled_view: 1,
+                journaled_dirty: Some(true),
+                autosaved: 0,
+                autosaved_view: 0,
+                autosaved_path: None,
+                first_pending: Some(Instant::now()),
+                last_change: Instant::now(),
+                next_autosave: Instant::now(),
+                meta: metadata,
+                project_file_fence: Arc::new(Mutex::new(ProjectFileFence::default())),
+            };
+
+            worker.write_journal().unwrap();
+
+            let saved = read_recovery_snapshot(&session_dir.join(SNAPSHOT)).unwrap();
+            assert!(filmcraft_format::decode(&saved).unwrap().view.unwrap().timeline_ui.zoom_bar_hidden);
+            assert!(worker.meta.recovery_view.is_none(), "the full replacement snapshot contains the new view");
+        }
+    }
+
+    #[test]
     fn repeated_dirty_view_updates_cannot_push_the_recovery_deadline_out() {
         let now = Instant::now();
         let project = Arc::new(Project::new("Deadline"));
@@ -1723,6 +1847,7 @@ mod durability_tests {
             events,
             latest: Some(Snapshot {
                 project,
+                media: Arc::new(crate::MediaPool::default()),
                 view: filmcraft_project::ProjectView::default(),
                 revision: 4,
                 view_epoch: 9,
@@ -1808,6 +1933,33 @@ mod durability_tests {
         assert!(session.join(SNAPSHOT).is_file(), "repeated scans must remain read-only");
         cleanup_stale_clean_sessions(dir, None);
         assert!(!session.exists(), "the explicit stale-session cleanup removes clean view-only journals");
+    }
+
+    #[test]
+    fn clean_view_recovery_is_bound_to_the_unchanged_saved_project() {
+        let temp = tempfile::tempdir().unwrap();
+        let project_path = temp.path().join("saved.fcproj");
+        let original = filmcraft_format::encode(&Project::new("Original"), false);
+        fs::write(&project_path, &original).unwrap();
+        let session = recovery_root(temp.path()).join("view-only");
+        fs::create_dir_all(&session).unwrap();
+        let view = filmcraft_project::ProjectView::default();
+        let view_bytes = serde_json::to_vec(&view).unwrap();
+        let meta = JournalMeta {
+            dirty: false,
+            view_only: true,
+            project_path: Some(project_path.to_string_lossy().into_owned()),
+            project_fingerprint: Some(snapshot_fingerprint(&original)),
+            bytes: view_bytes.len(),
+            ..JournalMeta::default()
+        };
+        write_recovery_pair(&session, &view_bytes, &meta, filmcraft_format::atomic_write).unwrap();
+
+        assert_eq!(scan_candidates(temp.path(), None).len(), 1, "a view change for the unchanged project is recoverable");
+        fs::write(&project_path, filmcraft_format::encode(&Project::new("Replaced"), false)).unwrap();
+        assert!(scan_candidates(temp.path(), None).is_empty(), "view settings are not applied to a different project file");
+        cleanup_stale_clean_sessions(temp.path(), None);
+        assert!(!session.exists(), "stale view journals are cleaned instead of being offered");
     }
 
     #[test]
@@ -2019,6 +2171,7 @@ mod project_file_fence_tests {
             events,
             latest: Some(Snapshot {
                 project: Arc::new(Project::new("View update")),
+                media: Arc::new(crate::MediaPool::default()),
                 view: filmcraft_project::ProjectView::default(),
                 revision: 4,
                 view_epoch: 1,
@@ -2075,6 +2228,7 @@ mod project_file_fence_tests {
             events,
             latest: Some(Snapshot {
                 project: Arc::new(Project::new("Stale worker snapshot")),
+                media: Arc::new(crate::MediaPool::default()),
                 view: filmcraft_project::ProjectView::default(),
                 revision: 1,
                 view_epoch: 1,
