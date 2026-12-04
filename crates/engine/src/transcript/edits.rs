@@ -269,12 +269,19 @@ fn set_speaker(s: &mut Session, p: &Value) -> Result<Value> {
             Some(name) => Some(t.speaker_index(name).ok_or_else(|| bad(cmd, "the transcript has too many speakers"))?),
             None => None,
         };
-        for w in t.words.get_mut(r.lo..=r.hi).ok_or_else(|| bad(cmd, "word index out of range"))? {
+        let words = t.words.get_mut(r.lo..=r.hi).ok_or_else(|| bad(cmd, "word index out of range"))?;
+        let (first, last) = (words[0].speaker, words[words.len() - 1].speaker);
+        for w in words {
             w.speaker = index;
             n += 1;
         }
-        unjoin(t, r.lo);
-        unjoin(t, r.hi + 1);
+        // a join made by hand stays where the speaker did not change
+        if first != index {
+            unjoin(t, r.lo);
+        }
+        if last != index {
+            unjoin(t, r.hi + 1);
+        }
     }
     commit(s, "Change Speaker", cmd, next)?;
     Ok(json!({"words": n}))

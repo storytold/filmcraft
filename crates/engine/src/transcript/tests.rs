@@ -872,3 +872,18 @@ fn replace_skips_a_query_word_without_letters() {
     s.execute("transcript.replace", json!({"query": "speak ?", "with": "talk"})).unwrap();
     assert!(texts(&inspect(&mut s)).contains(&"talker".to_string()));
 }
+
+/// Giving words the speaker they already have changes nothing: a paragraph joined by hand across
+/// a pause stays joined.
+#[test]
+fn reassigning_the_same_speaker_keeps_a_join() {
+    let (mut s, _) = session();
+    let gap = json!({"paragraphGapSeconds": 1.0});
+    s.execute("transcript.mergeParagraphs", json!({"from": 2, "to": 3, "paragraphGapSeconds": 1.0})).unwrap();
+    let joined = s.execute("transcript.inspect", gap.clone()).unwrap();
+    assert_eq!(joined["paragraphs"].as_array().unwrap().len(), 1, "joined across the 1.2 s pause");
+    let speaker = joined["words"][3]["speaker"].clone();
+    s.execute("transcript.setSpeaker", json!({"from": 3, "to": 3, "speaker": speaker})).unwrap();
+    let after = s.execute("transcript.inspect", gap).unwrap();
+    assert_eq!(after["paragraphs"].as_array().unwrap().len(), 1, "still joined");
+}
