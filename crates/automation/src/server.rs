@@ -79,6 +79,11 @@ pub struct BatchStep {
     /// Parameters object.
     #[serde(default)]
     pub params: Option<Value>,
+    /// Any other key, such as a misspelled `params`. An atomic batch passes these on to the
+    /// engine, which refuses the batch before any step runs; a plain batch ignores them.
+    #[serde(flatten)]
+    #[schemars(skip)]
+    pub other: serde_json::Map<String, Value>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -656,7 +661,16 @@ impl FilmcraftMcp {
         if p.stop_on_error == Some(false) {
             return Err(McpError::invalid_params("an atomic batch always stops at the first failing step: drop stop_on_error or set it to true", None));
         }
-        let steps: Vec<Value> = p.steps.into_iter().map(|st| json!({"id": st.id, "params": st.params.unwrap_or(json!({}))})).collect();
+        let steps: Vec<Value> = p
+            .steps
+            .into_iter()
+            .map(|st| {
+                let mut step = st.other;
+                step.insert("id".into(), json!(st.id));
+                step.insert("params".into(), st.params.unwrap_or(json!({})));
+                Value::Object(step)
+            })
+            .collect();
         let mut params = json!({"steps": steps});
         if let Some(label) = p.label {
             params["label"] = json!(label);

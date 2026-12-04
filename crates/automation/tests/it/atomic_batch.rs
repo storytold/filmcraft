@@ -140,6 +140,24 @@ async fn an_atomic_batch_refuses_a_step_that_writes_a_file_before_running_any() 
     assert_eq!(c.run("history.list", json!({})).await, history);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn an_atomic_batch_refuses_a_step_with_a_key_it_does_not_know_before_running_any() {
+    let (s, dir) = saved_demo();
+    let mut c = Client::start(s).await;
+    let before = c.saved(&copy(&dir, "before")).await;
+    let history = c.run("history.list", json!({})).await;
+
+    // `param` for `params`: run with default params, the razor would cut at the playhead
+    let steps = [razor(2.0), json!({"id": "timeline.razor", "param": {"seconds": 3.0}})];
+    let r = c.tool("command_batch", json!({"atomic": true, "steps": steps})).await;
+    assert_eq!(r["isError"], true, "{r}");
+    let message = r["content"][0]["text"].as_str().unwrap();
+    assert!(message.contains("step 2") && message.contains("`param`"), "{message}");
+
+    assert_eq!(c.saved(&copy(&dir, "after")).await, before, "no step ran");
+    assert_eq!(c.run("history.list", json!({})).await, history, "no undo step was added");
+}
+
 /// In bridge mode the batch reaches the app as one control request (`engine.execute` of
 /// `command.batch`), so the app runs every step in one go and its rollback covers them all.
 #[tokio::test(flavor = "multi_thread")]

@@ -190,7 +190,10 @@ engine command `command.batch {steps, label?}`, which `command_run`, the control
   log. Run those on their own, before or after the batch. The list is in
   `crates/engine/src/batch.rs`. A batch is also refused while a mixer automation or multi-camera
   recording pass runs: the pass keeps mixer moves and camera cuts in its recorder and writes them
-  into the project when it stops, which a rollback can't take back. Stop the pass first.
+  into the project when it stops, which a rollback can't take back. Stop the pass first. A step
+  with a key other than `id` and `params` (a misspelled `param`) is refused too, through
+  `command_batch` as through `command_run`, so it can't run with default parameters; a plain
+  (non-atomic) `command_batch` ignores such keys.
 - **In the app.** The steps run in the engine as they do headless, without the handling the app
   adds around some commands from its menus and `engine.execute` (the Project panel's Select All, the
   system clipboard after Copy, stopping playback before a step): run those commands on their own.
