@@ -435,7 +435,11 @@ fn paste(s: &mut Session, p: &Value) -> Result<Value> {
             let words = sequence_words(s);
             match (words.get(i), words.last()) {
                 (Some(w), _) => rate.snap_nearest(w.start),
-                (None, Some(last)) if i == words.len() => rate.snap(last.end) + rate.frame_duration(),
+                // after the last word: the first frame that starts at or after its end
+                (None, Some(last)) if i == words.len() => {
+                    let frame = rate.snap(last.end);
+                    if frame < last.end { frame + rate.frame_duration() } else { frame }
+                }
                 _ => return Err(bad(cmd, format!("word index out of range (the transcript has {} words)", words.len()))),
             }
         }

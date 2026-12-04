@@ -530,3 +530,20 @@ fn copying_text_is_journaled_before_the_paste_that_needs_it() {
     let ids: Vec<&str> = s.journal[from..].iter().map(|(id, _)| id.as_str()).collect();
     assert_eq!(ids, ["transcript.copy", "transcript.paste"]);
 }
+
+/// Pasting after the last word starts on the first frame at or after that word's end: no frame
+/// of the last clip is pushed out of place and none is left empty before the pasted text.
+#[test]
+fn pasting_after_the_last_word_starts_where_that_word_ends() {
+    let (mut s, _) = session();
+    let rate = s.sequence_rate();
+    let v = inspect(&mut s);
+    let n = v["words"].as_array().unwrap().len();
+    let end = Tick(v["words"][n - 1]["end"].as_i64().unwrap());
+    s.execute("transcript.copy", json!({"from": 0})).unwrap();
+    let r = s.execute("transcript.paste", json!({"at": n})).unwrap();
+    let at = Tick(r["start"].as_i64().unwrap());
+    assert_eq!(rate.snap(at), at, "on a frame");
+    assert!(at >= end, "not inside the last word");
+    assert!(at - end < rate.frame_duration(), "and less than a frame after it: {at:?} for a word ending at {end:?}");
+}
