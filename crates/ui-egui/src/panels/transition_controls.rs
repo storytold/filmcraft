@@ -11,6 +11,7 @@
 //! `.cancel`.
 
 use craft::behavior::Axis;
+use craft::behavior::dock::SplitSize;
 use craft::behavior::{EditEvent, Mixed};
 use craft::timeline::{
     ClipId as TimelineClipId, ClipInfo, FollowMode, TimeFormat, TimeRange, TimeView, TrackId as TimelineTrackId,
@@ -23,7 +24,6 @@ use craft::ui::buttons::Button;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Entry, LabelScheme, Outcome as _, Props as _, Scroll, Show as _, ShowContainer as _, SizeLimits, Sizing};
 use craft::ui::display::{Divider, Shade, Text};
-use craft::behavior::dock::SplitSize;
 use craft::ui::docking::{DockSizes, SourceKind, SplitArea, SplitFramesCx, tree::FrameRules};
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout_components::Stack;
@@ -83,8 +83,9 @@ pub fn effect_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: Transition
         SourceKind::Divider(_) => Some(std::sync::Arc::from("effectControls.divider")),
         _ => None,
     };
-    let output =
-        SplitArea::pair(tl!("Transition controls"), Axis::X, (0u8, 1u8), SplitSize::Ratio(list_width / room), rules, 0).source_key(&source_key).show_at(ui, rect, |ui, body| {
+    let output = SplitArea::pair(tl!("Transition controls"), Axis::X, (0u8, 1u8), SplitSize::Ratio(list_width / room), rules, 0)
+        .source_key(&source_key)
+        .show_at(ui, rect, |ui, body| {
             for (side, frame) in body.group_frames::<u8>() {
                 if side == 0 {
                     Stack::new().show_at(ui, frame, |ui, _| settings(app, ui, id));
@@ -112,7 +113,9 @@ fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId) {
     Text::new(format!("{seq_name} · {name}")).shade(Shade::Muted).show(ui);
     Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
         FieldGroup::new(tl!("Transition settings")).labels(LabelScheme::Inspector).show(ui, |ui, _| {
-            // Each control starts at the value column; the alignment menu and the check box are as wide as their content.
+            // Each control starts at the group's value column; the alignment menu and the check box are as wide as their
+            // content. The fields fill the group's width, so their controls start where the group's widest label leaves
+            // them and none is cut.
             Field::new(tl!("Duration")).show(ui, |ui, _| {
                 let mut duration = x.duration;
                 let format = TimeFormat::timecode(rate).drop_frame(drop_frame);
@@ -137,7 +140,7 @@ fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId) {
                 }
             });
             Divider::horizontal().show(ui);
-            Field::new(tl!("Alignment")).sizing(Sizing::Content).show(ui, |ui, _| {
+            Field::new(tl!("Alignment")).show(ui, |ui, _| {
                 let entries: Vec<_> = Alignment::MENU
                     .into_iter()
                     .enumerate()
@@ -164,7 +167,7 @@ fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId) {
                 }
             });
             Divider::horizontal().show(ui);
-            Field::new(tl!("Reverse")).sizing(Sizing::Content).show(ui, |ui, _| {
+            Field::new(tl!("Reverse")).show(ui, |ui, _| {
                 let mut reverse = x.reverse;
                 let shown = Checkbox::new(Bind::bound(&mut reverse)).sizing(Sizing::Content).automation_key("effectControls.transition.reverse").show(ui);
                 for event in &shown.events {
