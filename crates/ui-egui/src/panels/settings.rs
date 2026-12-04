@@ -330,6 +330,13 @@ fn appearance_modes(app: &mut FilmcraftApp, ui: &mut Ui, d: &mut SettingsDraft) 
 /// Patch the open dialog's draft (`ui.set {"settings": {"page": "trim", "values": {key: value}}}`).
 pub fn patch(app: &mut FilmcraftApp, p: &Value) -> Result<(), String> {
     let d = app.ui.settings.as_mut().ok_or("the Settings dialog is not open")?;
+    // Settings › AI Integrations names the folders agents may use: control input doesn't fill it in
+    // for the person's next OK (`person_only_agent_settings` covers clicks and typing).
+    if let Some(m) = p.get("values").and_then(Value::as_object)
+        && m.keys().any(|k| k == AGENTS || k.starts_with("integrations."))
+    {
+        return Err(tl!("Only you can change AI Integrations: control input can't set its values.").to_string());
+    }
     if let Some(page) = p.get("page").and_then(Value::as_str) {
         d.page = settings::category(page).ok_or_else(|| format!("unknown settings category `{page}`"))?.id.into();
     }
@@ -1090,6 +1097,13 @@ mod tests {
         assert!(changes.is_empty());
         assert_eq!(get(&d.values, "integrations.readRoot"), &json!(""), "put back");
         assert_eq!(app.session.prefs.integrations.read_root, "");
+
+        // `ui.set` doesn't fill the values in for the person's next OK either.
+        app.ui.settings = Some(d);
+        assert!(patch(&mut app, &json!({"values": {"integrations.readRoot": "/wider"}})).is_err());
+        assert!(patch(&mut app, &json!({"values": {"integrations": {"readRoot": "/wider"}}})).is_err());
+        let mut d = app.ui.settings.take().unwrap();
+        assert_eq!(get(&d.values, "integrations.readRoot"), &json!(""));
 
         // Typed by control input earlier, OK clicked by the person: still not saved.
         put(&mut d.values, "integrations.readRoot", json!("/wider"));

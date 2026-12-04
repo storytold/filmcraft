@@ -42,7 +42,9 @@ clients it supports. FilmCraft writes no client configuration itself.
   hold agents to them yet (`"confined": false`); the folder lock is
   [#4289](https://github.com/storytold/filmcraft/pull/4289).
 - Only the person changes Settings › AI Integrations: `prefs.set` and `prefs.reset` refuse the
-  `integrations` keys, so an agent can't widen its own folders.
+  `integrations` keys, `ui.set` refuses them in the Settings dialog's draft, and the dialog's OK
+  puts back values that control input (`ui.click`, `ui.type`, `ui.key`) changed, so an agent can't
+  widen its own folders.
 
 **Developing FilmCraft.** The repository's `.mcp.json` registers both servers (`filmcraft` = bridge,
 `filmcraft-headless` = demo). Both point at `target/release/filmcraft-cli`, so build it first:
