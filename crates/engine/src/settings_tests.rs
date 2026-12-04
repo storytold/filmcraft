@@ -23,6 +23,23 @@ fn set(s: &mut Session, key: &str, value: Value) {
 }
 
 #[test]
+fn playback_start_wait_defaults_for_older_preferences_and_round_trips() {
+    let old = Preferences::from_value(json!({"playback": {"prerollSeconds": 4.0}}));
+    assert_eq!(old.playback.start_wait(), 0.5);
+    assert_eq!(old.playback.preroll_seconds, 4.0);
+    let mut session = Session::default();
+    set(&mut session, "playback.startWaitSeconds", json!(0.1));
+    let restored = Preferences::from_value(session.prefs.to_value());
+    assert_eq!(restored.playback.start_wait(), 0.1);
+    set(&mut session, "playback.startWaitSeconds", json!(0.0));
+    assert_eq!(session.prefs.playback.start_wait(), 0.1);
+    set(&mut session, "playback.startWaitSeconds", json!(3.0));
+    assert_eq!(session.prefs.playback.start_wait(), 2.0);
+    session.prefs.playback.start_wait_seconds = f64::NAN;
+    assert_eq!(session.prefs.playback.start_wait(), 0.5);
+}
+
+#[test]
 fn interface_language_persists_and_rejects_hostile_values() {
     let dir = tmp_dir("interface-language");
     let path = dir.join("preferences.json");
