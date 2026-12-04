@@ -452,6 +452,22 @@ fn tight_image_matches_full_render() {
     }
 }
 
+/// A title that stands still hands the compositor the very same pixels every frame (so its texture
+/// is reused); moving it, or editing its text, gives a new picture.
+#[test]
+fn a_still_title_reuses_its_picture_and_a_change_makes_a_new_one() {
+    let item = graphic_item(vec![new_text_layer("Still", Vec2::new(60.0, 80.0), 40.0)]);
+    let at = |item: &TrackItem, m: &Affine| render_graphic_tight_frame(item, Tick::ZERO, (220, 160), m, 220, 160).unwrap();
+    let (a, ax, ay) = at(&item, &Affine::IDENTITY);
+    let (b, bx, by) = at(&item, &Affine::IDENTITY);
+    assert!(Arc::ptr_eq(&a, &b) && (ax, ay) == (bx, by));
+    let (moved, mx, _) = at(&item, &Affine::translate(10.0, 0.0));
+    assert!(!Arc::ptr_eq(&a, &moved) && mx > ax);
+    let edited = graphic_item(vec![new_text_layer("Moved on", Vec2::new(60.0, 80.0), 40.0)]);
+    let (c, _, _) = at(&edited, &Affine::IDENTITY);
+    assert!(!Arc::ptr_eq(&a, &c) && c.width > a.width);
+}
+
 /// #3361: Responsive Design – Time remaps the keyframes of the graphic's *layers* only. The clip's
 /// own effects and masks (Opacity, Motion, ...) are read at plain media time, like on any clip,
 /// so trimming a graphic with an outro moves a layer's outro animation with the clip end but not a
