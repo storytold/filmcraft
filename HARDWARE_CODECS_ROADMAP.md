@@ -12,7 +12,7 @@ Each sub-task is linked to exact file paths in this codebase. After completing a
 | Backend | Platform | Decode | Encode | Notes |
 |---------|----------|--------|--------|-------|
 | **VideoToolbox** | macOS | H.264, HEVC (8/10-bit, 4:2:0/4:2:2) | H.264 (opt-in), HEVC (8/10-bit) | `crates/platform/src/videotoolbox.rs`, `videotoolbox_encode.rs` |
-| **Media Foundation / DXVA** | Windows | H.264, HEVC, VP9, AV1 (8/10-bit) | NVENC H.264 (Win/Linux), NVENC HEVC Main 10 HDR (Win) | `crates/platform/src/media_foundation.rs`, `nvenc.rs` |
+| **Media Foundation / DXVA** | Windows | H.264, HEVC, VP9, AV1 (8/10-bit, HDR PQ/HLG) | NVENC H.264 (Win/Linux), NVENC HEVC Main 10 HDR (Win) | `crates/platform/src/media_foundation.rs`, `nvenc.rs` |
 | **NVDEC** | Linux (64-bit) | H.264, HEVC, AV1, VP9 | — | `crates/platform/src/nvdec.rs` |
 | **VA-API** | Linux | H.264, HEVC, AV1, VP9 | — | `crates/platform/src/vaapi.rs` (decode only) |
 | **AMD AMF** | Windows | — | H.264, HEVC (AV1 deferred) | `crates/platform/src/amf/` |
@@ -94,9 +94,10 @@ Each sub-task is linked to exact file paths in this codebase. After completing a
 - **Branch:** `feat/mf-decode-complete`
 - **Files:**
   - `crates/platform/src/media_foundation.rs` — decoder factory, stream info
-  - `crates/platform/src/media_foundation/stream.rs` — format planning, spec mapping
-- **Action:** Verify H.264, HEVC (8/10-bit), AV1 (8/10-bit), VP9 decode. Ensure HDR metadata (Rec.2100 PQ/HLG) passthrough via `ColorSignal`.
-- **Status:** `[ ]` PR/branch: ________  Caveats: ________
+  - `crates/platform/src/media_foundation/stream.rs` — format planning, spec mapping, HDR metadata passthrough
+  - `crates/platform/src/media_foundation/mft.rs` — `Attr` derive for testing
+- **Action:** Verified H.264, HEVC (8/10-bit), AV1 (8/10-bit), VP9 (8/10-bit) decode. Implemented HDR metadata (Rec.2100 PQ/HLG) passthrough via `MF_MT_VIDEO_PRIMARIES`, `MF_MT_TRANSFER_FUNCTION`, `MF_MT_YUV_MATRIX`, `MF_MT_VIDEO_NOMINAL_RANGE` attributes for all codec streams.
+- **Status:** `[x]` PR/branch: `feat/mf-decode-complete` (PR #5514)  Caveats: None - all quality gates pass
 
 ### 2.4 macOS VideoToolbox Decoding (AV1 & VP9)
 - **Branch:** `feat/videotoolbox-decode-av1-vp9`
@@ -220,4 +221,4 @@ All FFI ABI structs/constants must be:
 
 ## Next Action
 
-**Item 2.3 is next:** Sync & complete Windows Media Foundation / D3D11VA decode for AV1, VP9, and HDR metadata (PR `feat/mf-decode-complete` to be created from `upstream/main`).
+**Item 2.4 is next:** macOS VideoToolbox Decoding for AV1 and VP9 (branch `feat/videotoolbox-decode-av1-vp9` to be created from `upstream/main`). Extend to `kCMVideoCodecType_AV1` (Apple Silicon M3/M4+), `kCMVideoCodecType_VP9`. Add runtime `VTIsHardwareDecodeSupported` probing, graceful fallback to software.
