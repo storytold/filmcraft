@@ -312,11 +312,18 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
         let seq = app.session.execute("sequence.inspect", json!({})).map_err(|e| e.to_string())?;
         return Ok(json!({"settings": seq["settings"]}));
     }
-    // New Item and File ▸ New make their item in the bin the Project panel shows (the dialogs of
-    // Sequence and Color Matte take it when they open); a `bin` of the caller wins, null included
-    // (the engine's root)
-    if matches!(id, "file.newAdjustmentLayer" | "file.newBarsAndTone" | "file.newBlackVideo" | "file.newCountingLeader" | "file.newTransparentVideo")
-        && params.get("bin").is_none()
+    // Create items and import from the Media Browser into the shown Project bin. An explicit
+    // `bin`, including null for the project root, takes precedence.
+    if matches!(
+        id,
+        "file.newAdjustmentLayer"
+            | "file.newBarsAndTone"
+            | "file.newBlackVideo"
+            | "file.newCountingLeader"
+            | "file.newTransparentVideo"
+            | "file.importFromMediaBrowser"
+            | "mediaBrowser.import"
+    ) && params.get("bin").is_none()
         && let Some(bin) = crate::panels::project::shown_bin(app)
         && let Some(object) = params.as_object_mut()
     {
@@ -1050,7 +1057,13 @@ fn paste_clipboard_media(app: &mut FilmcraftApp, insert: bool) -> Option<Result<
         },
     };
     let params = json!({"paths": paths, "insert": insert, "place": app.ui.focused == PanelKind::Timeline, "bin": app.import_bin().0});
-    Some(app.session.execute("edit.pasteMedia", params).map_err(|e| e.to_string()))
+    let result = app.session.execute("edit.pasteMedia", params).map_err(|e| e.to_string());
+    if let Ok(value) = &result
+        && let Some(errors) = value.get("errors").and_then(Value::as_array)
+    {
+        app.status(errors.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; "));
+    }
+    Some(result)
 }
 
 /// Upper bound on the RGBA copy made from a clipboard image, matching the screenshot per-image
