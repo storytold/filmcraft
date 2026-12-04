@@ -1059,3 +1059,19 @@ fn a_paragraph_joined_across_speakers_goes_out_one_paragraph_a_speaker() {
     let names = |t: &Transcript| t.words.iter().map(|w| t.speaker_name(w)).collect::<Vec<_>>();
     assert_eq!(names(back), names(&t), "each word keeps its speaker");
 }
+
+#[test]
+fn a_word_merged_in_next_to_a_filler_mark_keeps_clear_of_it() {
+    let (mut s, item) = session();
+    let mut t = (*s.project.transcripts[&item]).clone();
+    t.words[1].text = filmcraft_project::transcript::FILLER_MARK.into();
+    s.execute("transcript.set", json!({"item": item.0, "transcript": serde_json::to_value(&t).unwrap()})).unwrap();
+    // a word added where the mark is: the merge times it across the gap the mark sits in
+    s.execute("transcript.mergeText", json!({"item": item.0, "text": "Hello there world. Second speaker here."})).unwrap();
+    let after = &s.project.transcripts[&item];
+    let mark = after.words.iter().find(|w| w.text == filmcraft_project::transcript::FILLER_MARK).unwrap();
+    assert_eq!((mark.start, mark.end), (t.words[1].start, t.words[1].end), "the mark keeps its time");
+    let there = after.words.iter().find(|w| w.text == "there").unwrap();
+    assert!(there.end <= mark.start || there.start >= mark.end, "{there:?} overlaps the mark {mark:?}");
+    assert!(there.start < there.end);
+}

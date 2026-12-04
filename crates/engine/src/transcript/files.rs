@@ -339,6 +339,32 @@ fn corrected_words(text: &str) -> Vec<(String, Option<String>, bool)> {
     out
 }
 
+/// The filler marks a merge keeps hold their time: a word the merge timed over one (a word added
+/// next to it) keeps only the longer part of its time beside the mark. A word with no time left
+/// beside it is refused rather than the mark shortened, which would change a word nobody edited.
+fn keep_clear_of(words: &mut [Word], marks: &[Word]) -> Result<()> {
+    for w in words.iter_mut() {
+        for m in marks {
+            if w.start >= m.end || w.end <= m.start {
+                continue;
+            }
+            let (before, after) = (m.start - w.start, w.end - m.end);
+            if before <= Tick::ZERO && after <= Tick::ZERO {
+                return Err(EngineError::Other(format!(
+                    "the text puts \"{}\" where a filler mark is, with no time beside it: correct it in the Text panel",
+                    w.text
+                )));
+            }
+            if before >= after {
+                w.end = m.start;
+            } else {
+                w.start = m.end;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// `transcript.mergeText`: a text corrected outside the application replaces the words of `item`'s
 /// transcript. Words that were not touched keep their times; changed ones are re-timed in place.
 fn merge_text(s: &mut Session, p: &Value) -> Result<Value> {
@@ -358,8 +384,9 @@ fn merge_text(s: &mut Session, p: &Value) -> Result<Value> {
     // the text file leaves filler marks out: they are not words someone took away, so they stay
     let keep_marks = !tokens.contains(&FILLER_MARK);
     let (marks, spoken): (Vec<Word>, Vec<Word>) = old.words.iter().cloned().partition(|w| keep_marks && w.text == FILLER_MARK);
-    let words = try_retime(&spoken, &tokens, None, None)
+    let mut words = try_retime(&spoken, &tokens, None, None)
         .ok_or_else(|| EngineError::Other("the text is too different from the transcript to merge (is it the text of this clip?)".into()))?;
+    keep_clear_of(&mut words, &marks)?;
     let mut t = Transcript { words, ..(*old).clone() };
     let mut changed = 0;
     let mut k = 0;
