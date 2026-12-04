@@ -407,6 +407,8 @@ fn choose_file(app: &mut FilmcraftApp, l: Later) {
             Err(e) => e.to_string(),
         }
     };
+    // ids are only unique within a project: one opened while a dialog was open may reuse them
+    let document = app.session.document_epoch;
     match l {
         Later::Export(ext, item) => {
             // named after the clip, or the sequence
@@ -416,10 +418,9 @@ fn choose_file(app: &mut FilmcraftApp, l: Later) {
             };
             // the sequence's transcript is of the sequence it was asked for: not of another one
             // made active while the dialog was open
-            let (document, sequence) = (app.session.document_epoch, app.session.state.active_sequence);
+            let sequence = app.session.state.active_sequence;
             app.pick_ui(FileDialog::save_as(tl!("Transcript"), &[ext], &format!("{name}.{ext}")), move |app, paths| {
                 let Some(path) = paths.into_iter().next() else { return };
-                // ids are only unique within a project: one opened meanwhile may reuse the same ones
                 if app.session.document_epoch != document {
                     app.ui.status = tl!("Not exported: another project is open now. Export its transcript again.").into();
                     return;
@@ -439,6 +440,10 @@ fn choose_file(app: &mut FilmcraftApp, l: Later) {
         Later::Import(item) => {
             app.pick_ui(FileDialog::open_file(tl!("Transcript"), &["json"]), move |app, paths| {
                 let Some(path) = paths.into_iter().next() else { return };
+                if app.session.document_epoch != document {
+                    app.ui.status = tl!("Not imported: another project is open now. Import the transcript again.").into();
+                    return;
+                }
                 let r = app.session.execute("transcript.import", json!({"item": item.0, "path": path}));
                 report(app, r, tl!("Transcript imported").to_string());
             });
@@ -446,6 +451,10 @@ fn choose_file(app: &mut FilmcraftApp, l: Later) {
         Later::Merge(item) => {
             app.pick_ui(FileDialog::open_file(tl!("Corrected transcript text"), &["txt"]), move |app, paths| {
                 let Some(path) = paths.into_iter().next() else { return };
+                if app.session.document_epoch != document {
+                    app.ui.status = tl!("Not merged: another project is open now. Merge the corrected text again.").into();
+                    return;
+                }
                 let r = app.session.execute("transcript.mergeText", json!({"item": item.0, "path": path}));
                 let done = match &r {
                     Ok(v) => tlf!("Merged the corrected text: {n} words changed", n = v["changed"].as_u64().unwrap_or(0)),

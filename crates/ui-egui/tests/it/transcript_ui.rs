@@ -1156,3 +1156,46 @@ fn a_transcript_export_is_not_written_for_another_project() {
     assert!(!written, "the other project's transcript was written");
     assert!(d.harness.state().ui.status.contains("project"), "{}", d.harness.state().ui.status);
 }
+
+/// A file chosen for Import or Merge after another project was opened goes into nothing, though
+/// that project has a clip with the same id.
+#[test]
+fn an_import_or_merge_is_not_applied_to_another_project() {
+    let dir = std::env::temp_dir();
+    let json = dir.join(format!("fc-transcript-ui-{}-import.json", std::process::id()));
+    let txt = dir.join(format!("fc-transcript-ui-{}-merge.txt", std::process::id()));
+    std::fs::write(&txt, "Other words entirely here now.").unwrap();
+    for (entry, file) in [("text.transcript.menu.import", &json), ("text.transcript.menu.merge", &txt)] {
+        let (mut d, item) = talk();
+        d.ok("engine.execute", json!({"command": "transcript.exportFile", "params": {"item": item, "path": json, "format": "json"}}));
+        d.ok("ui.set", json!({"workspace": "Transcript"}));
+        d.frames(2);
+        d.ok("engine.execute", json!({"command": "source.open", "params": {"item": item}}));
+        d.frames(2);
+        d.click_settle("text.transcript.view.source", 3);
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let a = asked.clone();
+        d.harness.state_mut().hooks.run_dialog = Some(Box::new(move |_dialog| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            a.lock().unwrap().push(tx);
+            rx
+        }));
+        d.click_settle("text.transcript.menu", 3);
+        d.click_settle(entry, 3);
+        let answer = asked.lock().unwrap().pop().unwrap_or_else(|| panic!("{entry}: no file dialog"));
+        // the demo project opened again, the same clip with a transcript of its own
+        d.ok("engine.execute", json!({"command": "file.openDemoProject", "params": {}}));
+        let tick = |s| filmcraft_time::Tick::from_seconds_f64(s).0;
+        let at = d.harness.state().session.active_sequence().unwrap().audio_tracks[0].items[0].source_in.0 + tick(0.2);
+        let words = json!([{"text": "Other", "start": at, "end": at + tick(0.4)}]);
+        d.ok("engine.execute", json!({"command": "transcript.set", "params": {"item": item, "transcript": {"language": "en", "words": words}}}));
+        let revision = d.harness.state().session.revision;
+        answer.send(vec![file.to_string_lossy().to_string()]).unwrap();
+        d.frames(4);
+        let (after, status) = (d.harness.state().session.revision, d.harness.state().ui.status.clone());
+        let _ = std::fs::remove_file(&json);
+        assert_eq!(after, revision, "{entry} changed the other project ({status})");
+        assert!(status.contains("project"), "{entry}: {status}");
+    }
+    let _ = std::fs::remove_file(&txt);
+}
