@@ -219,9 +219,15 @@ fn go_to_section(s: &mut Session, p: &Value) -> Result<Value> {
     let item = item_p(p, cmd)?;
     let all = sections(&words, &markers_of(s, item));
     let at = if item.is_some() { s.state.source_playhead } else { s.playhead() };
-    // where going to a section puts the playhead: the frame its first word starts on
+    // where going to a section puts the playhead: where selecting its words puts it, the frame
+    // its first word starts on (a marker can begin inside that word); in a clip, not before the
+    // clip's start
     let rate = view_rate(s, p);
-    let start = |x: &Section| rate.snap(words[x.from].start.max(x.marker.start));
+    let floor = item.and_then(|i| media_item(s, i)).and_then(|m| crate::clip_ops::source_view(s, m)).map(|v| v.start);
+    let start = |x: &Section| {
+        let t = rate.snap(words[x.from].start);
+        floor.map_or(t, |f| t.max(f))
+    };
     // a section the playhead is inside counts as passed going forward; going back, its start is
     // where the playhead goes
     let found = if forward { all.iter().find(|x| start(x) > at) } else { all.iter().rev().find(|x| start(x) < at) };

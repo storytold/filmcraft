@@ -647,7 +647,7 @@ fn sections_are_marked_listed_selected_and_stepped_through() {
         let r = s.execute("transcript.goToSection", json!({})).unwrap();
         let Some(id) = ours(&r) else { break };
         assert!(seen.len() < 20, "stepping ends");
-        assert_eq!(s.playhead(), rate.snap(words[r["section"]["from"].as_u64().unwrap() as usize].start.max(Tick(r["section"]["start"].as_i64().unwrap()))));
+        assert_eq!(s.playhead(), rate.snap(words[r["section"]["from"].as_u64().unwrap() as usize].start));
         seen.push(id);
     }
     let (ia, ib) = (a["marker"].as_u64().unwrap(), b["marker"].as_u64().unwrap());
@@ -926,4 +926,27 @@ fn a_section_over_words_out_of_middle_order_is_the_words_inside_it() {
     assert_eq!(super::sections::words_of(&words, &marker(11, 30)), None);
     let all = super::sections::sections(&words, &[marker(4, 8)]);
     assert_eq!((all[0].from, all[0].to), (1, 2));
+}
+
+/// A marker that begins inside its first word: going to the section puts the playhead on the
+/// frame that word starts on, and Next goes on from there to the section after it, not to the
+/// same one again.
+#[test]
+fn next_section_goes_on_past_a_marker_that_begins_inside_a_word() {
+    let (mut s, _) = session();
+    let rate = s.sequence_rate();
+    let words = super::sequence_words(&s);
+    let fd = rate.frame_duration();
+    // three frames into "Second" (its middle is later), over "Second speaker here."
+    let at = rate.snap(words[3].start) + Tick(3 * fd.0);
+    assert!(at < Tick(words[3].start.0 + (words[3].end.0 - words[3].start.0) / 2));
+    let frames = (words[5].end - at).0 / fd.0 + 1;
+    let m = s.execute("markers.add", json!({"time": at.0, "durationFrames": frames, "name": "Answer"})).unwrap();
+    s.execute("playhead.set", json!({"time": 0})).unwrap();
+    let first = s.execute("transcript.goToSection", json!({})).unwrap();
+    assert_eq!(first["section"]["marker"], m["marker"]);
+    assert_eq!(first["section"]["from"], 3);
+    assert_eq!(s.playhead(), rate.snap(words[3].start));
+    let again = s.execute("transcript.goToSection", json!({})).unwrap();
+    assert_ne!(again["section"]["marker"], m["marker"], "not the same section again: {again}");
 }
