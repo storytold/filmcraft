@@ -16,6 +16,10 @@
 //! - The filter next to the search steps through search results, filler words, pauses or one
 //!   speaker's paragraphs; results can be deleted one at a time or all at once, by extract or lift,
 //!   and search results replaced.
+//! - Sections: a marker with a duration tints the words it spans and writes its name where they
+//!   begin, with a closing mark after the last one. Add Marker (M, or the word's menu) with words
+//!   selected marks them as a section; clicking the name (or Option+click on a tinted word)
+//!   selects the section's words, and the Sections filter steps from one section to the next.
 //!
 //! Every action is an engine command (`transcript.*`); every widget registers an automation id
 //! (`text.transcript.*`).
@@ -24,6 +28,7 @@ use std::sync::Arc;
 
 use egui::{Align2, Color32, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use filmcraft_edit::transcript::{Pause, SearchOptions, word_at};
+use filmcraft_engine::transcript::sections::{self, Section};
 use filmcraft_project::{ItemId, Marker};
 use filmcraft_time::{FrameRate, Tick, TimeDisplay, format_time};
 use serde::{Deserialize, Serialize};
@@ -47,16 +52,18 @@ pub enum Filter {
     Fillers,
     Pauses,
     Speakers,
+    Sections,
 }
 
 impl Filter {
-    const ALL: [Filter; 4] = [Filter::Text, Filter::Fillers, Filter::Pauses, Filter::Speakers];
+    const ALL: [Filter; 5] = [Filter::Text, Filter::Fillers, Filter::Pauses, Filter::Speakers, Filter::Sections];
     fn id(self) -> &'static str {
         match self {
             Filter::Text => "text",
             Filter::Fillers => "fillers",
             Filter::Pauses => "pauses",
             Filter::Speakers => "speakers",
+            Filter::Sections => "sections",
         }
     }
     fn label(self) -> &'static str {
@@ -65,6 +72,7 @@ impl Filter {
             Filter::Fillers => tl!("Filler words"),
             Filter::Pauses => tl!("Pauses"),
             Filter::Speakers => tl!("Speakers"),
+            Filter::Sections => tl!("Sections"),
         }
     }
 }
@@ -144,8 +152,8 @@ struct SizesFor {
     content: Arc<Content>,
     /// The pauses marked in the text (`None`: no marks).
     pauses: Option<Arc<Vec<Pause>>>,
-    /// The words the markers are drawn before.
-    marks: Vec<usize>,
+    /// The words the markers are drawn before, and the word a section's closing mark follows.
+    marks: Vec<(usize, Option<usize>)>,
     /// The list's width, the text size, pixels per point, and whether the speaker has a column.
     metrics: [f32; 3],
     wide: bool,
@@ -236,6 +244,39 @@ fn hit_fill(t: &Tokens, current: bool) -> Color32 {
     if current { t.accent.gamma_multiply(0.4) } else { t.hover }
 }
 
+/// Relative luminance (WCAG 2) of an opaque colour.
+fn luminance(c: Color32) -> f32 {
+    let f = |v: u8| {
+        let v = f32::from(v) / 255.0;
+        if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * f(c.r()) + 0.7152 * f(c.g()) + 0.0722 * f(c.b())
+}
+
+/// The contrast ratio of two opaque colours (WCAG 2: 1 to 21).
+fn contrast(a: Color32, b: Color32) -> f32 {
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// The tint behind a section's words: the marker's colour laid over the list's background, as
+/// strong as it can be while the words on it, all in the text colour, read at 4.5 to 1 (WCAG
+/// 1.4.3). Opaque, so it looks the same wherever it is drawn.
+fn section_fill(t: &Tokens, color: Color32) -> Color32 {
+    let mix = |alpha: f32| {
+        let m = |c: u8, b: u8| (f32::from(c) * alpha + f32::from(b) * (1.0 - alpha)).round() as u8;
+        Color32::from_rgb(m(color.r(), t.app_bg.r()), m(color.g(), t.app_bg.g()), m(color.b(), t.app_bg.b()))
+    };
+    let mut alpha = 0.45;
+    loop {
+        let fill = mix(alpha);
+        if alpha <= 0.1 || contrast(t.text, fill) >= 4.5 {
+            return fill;
+        }
+        alpha -= 0.025;
+    }
+}
+
 /// The media item whose transcript the source view shows: the Source monitor's clip.
 pub(crate) fn source_media(app: &FilmcraftApp) -> Option<ItemId> {
     let item = app.session.state.source_item?;
@@ -260,6 +301,8 @@ enum Later {
     Export(&'static str, Option<ItemId>),
     Import(ItemId),
     Merge(ItemId),
+    /// Mark these words as an unnamed section, then open Edit Marker on it to name it.
+    NameSection(Value),
 }
 
 pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
@@ -279,8 +322,51 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     app.ui.transcript = st;
     run(app, ui, out.actions);
     for l in out.later {
-        choose_file(app, l);
+        match l {
+            Later::NameSection(p) => name_new_section(app, ui.ctx(), p),
+            l => choose_file(app, l),
+        }
     }
+}
+
+/// Mark a section with no name and open Edit Marker on it, its name field ready to type in.
+fn name_new_section(app: &mut FilmcraftApp, ctx: &egui::Context, p: Value) {
+    let item = p.get("item").and_then(Value::as_u64).map(ItemId);
+    match crate::menus::invoke(app, ctx, "transcript.markSection", p) {
+        Ok(v) => {
+            let id = v["marker"].as_u64();
+            let owner = match item {
+                Some(i) => Some(Owner::Source(i.0)),
+                None => app.session.state.active_sequence.map(|q| Owner::Sequence(q.0)),
+            };
+            if let (Some(m), Some(owner)) = (markers_of(app, item).into_iter().find(|m| Some(m.id.0) == id), owner) {
+                super::marker_properties::open_owned(app, &m, owner);
+            }
+        }
+        Err(e) => app.ui.status = e,
+    }
+}
+
+/// Add Marker (M, a monitor's button, the Markers menu) while the Transcript tab has the keyboard
+/// and two or more of its words are selected: the words become a section, named from what they
+/// say. With one word selected, a text field in use, or from `engine.execute`, it is an ordinary
+/// marker at the playhead.
+pub(crate) fn section_from_selection(app: &FilmcraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<(String, Value)> {
+    if id != "markers.add"
+        || app.engine_call
+        || app.ui.focused != PanelKind::Text
+        || app.ui.text_tab != "Transcript"
+        || ctx.text_edit_focused()
+        || !params.as_object().is_none_or(|m| m.is_empty())
+    {
+        return None;
+    }
+    let (a, b) = app.ui.transcript_sel.filter(|(a, b)| a != b)?;
+    let mut p = json!({"from": a.min(b), "to": a.max(b)});
+    if app.ui.transcript.source {
+        p["item"] = json!(source_media(app)?.0);
+    }
+    Some(("transcript.markSection".into(), p))
 }
 
 fn choose_file(app: &mut FilmcraftApp, l: Later) {
@@ -325,6 +411,7 @@ fn choose_file(app: &mut FilmcraftApp, l: Later) {
                 report(app, r, done);
             });
         }
+        Later::NameSection(_) => {}
     }
 }
 
@@ -462,6 +549,8 @@ struct Shown {
     one_item: Option<ItemId>,
     /// The speakers a paragraph can be given to.
     menu_speakers: Vec<String>,
+    /// The sections: the markers with a duration over the words, in the order they start.
+    sections: Vec<Section>,
 }
 
 impl Shown {
@@ -526,11 +615,13 @@ fn shown(app: &mut FilmcraftApp, st: &mut TranscriptUi, item: Option<ItemId>) ->
     if st.filter == Filter::Speakers && st.speaker.as_ref().is_none_or(|s| !content.speakers.contains(s)) {
         st.speaker = content.speakers.first().cloned();
     }
+    let sections = sections::sections(words, &markers_of(app, item));
     let results: Vec<(usize, usize)> = match st.filter {
         Filter::Text => hits.ranges.iter().map(|r| (r.start, r.end - 1)).collect(),
         Filter::Fillers => content.fillers.iter().map(|r| (r.start, r.end - 1)).collect(),
         Filter::Pauses => pauses.iter().map(|p| (p.after, p.after)).collect(),
         Filter::Speakers => content.paragraphs.iter().filter(|p| words[p.start].speaker == st.speaker).map(|p| (p.start, p.end - 1)).collect(),
+        Filter::Sections => sections.iter().map(|x| (x.from, x.to)).collect(),
     };
     st.result = st.result.min(results.len().saturating_sub(1));
     if std::mem::take(&mut st.reveal)
@@ -554,6 +645,7 @@ fn shown(app: &mut FilmcraftApp, st: &mut TranscriptUi, item: Option<ItemId>) ->
         mode: if st.lift { "lift" } else { "extract" },
         one_item,
         menu_speakers,
+        sections,
         content,
     })
 }
@@ -840,7 +932,7 @@ fn results_bar(app: &mut FilmcraftApp, ui: &mut egui::Ui, rb: Rect, st: &mut Tra
         Filter::Speakers => speaker_filter(app, ui, rb, st, cx),
         _ => {}
     }
-    if st.filter != Filter::Speakers && cx.item.is_none() {
+    if !matches!(st.filter, Filter::Speakers | Filter::Sections) && cx.item.is_none() {
         delete_buttons(app, ui, &mut row, st, cx, out);
     }
     result_steps(app, ui, rb, st, cx, out);
@@ -909,12 +1001,23 @@ fn delete_buttons(app: &mut FilmcraftApp, ui: &mut egui::Ui, row: &mut Row, st: 
 /// The result count and the arrows, at the right of the results bar.
 fn result_steps(app: &mut FilmcraftApp, ui: &mut egui::Ui, rb: Rect, st: &mut TranscriptUi, cx: &Shown, out: &mut Asked) {
     let t = app.tokens;
-    let count = if cx.results.is_empty() { tl!("No results").to_string() } else { tlf!("{i}/{n} results", i = st.result + 1, n = cx.results.len()) };
+    let count = match (cx.results.is_empty(), st.filter) {
+        (true, Filter::Sections) => tl!("No sections").to_string(),
+        (true, _) => tl!("No results").to_string(),
+        (false, Filter::Sections) => tlf!("Section {i} of {n}", i = st.result + 1, n = cx.results.len()),
+        (false, _) => tlf!("{i}/{n} results", i = st.result + 1, n = cx.results.len()),
+    };
     ui.painter().text(pos2(rb.max.x - 56.0, rb.center().y), Align2::RIGHT_CENTER, &count, Tokens::ui(11.5), t.text_dim);
     app.auto.add("text.transcript.results", Rect::from_min_max(pos2(rb.max.x - 150.0, rb.min.y), pos2(rb.max.x - 56.0, rb.max.y)), &count);
     for (dx, icon, id, label, step) in [
-        (-50.0, Icon::StepBack, "text.transcript.prevResult", tl!("Previous result"), -1i64),
-        (-24.0, Icon::StepFwd, "text.transcript.nextResult", tl!("Next result"), 1i64),
+        (
+            -50.0,
+            Icon::StepBack,
+            "text.transcript.prevResult",
+            if st.filter == Filter::Sections { tl!("Previous section") } else { tl!("Previous result") },
+            -1i64,
+        ),
+        (-24.0, Icon::StepFwd, "text.transcript.nextResult", if st.filter == Filter::Sections { tl!("Next section") } else { tl!("Next result") }, 1i64),
     ] {
         let r = Rect::from_min_size(pos2(rb.max.x + dx, rb.min.y - 1.0), vec2(24.0, 24.0));
         if !tool_button(app, ui, r, icon, id, label, !cx.results.is_empty()) {
@@ -926,6 +1029,10 @@ fn result_steps(app: &mut FilmcraftApp, ui: &mut egui::Ui, rb: Rect, st: &mut Tr
             st.scroll_to = Some(i);
             let w = &cx.content.words[i];
             out.actions.push(cx.go(if st.filter == Filter::Pauses { w.end } else { w.start }));
+            // a section is a piece of the cut: its words are selected, ready to move or delete
+            if let Some(x) = cx.sections.get(st.result).filter(|_| st.filter == Filter::Sections) {
+                select_section(cx, x, out);
+            }
         }
     }
 }
@@ -975,6 +1082,10 @@ struct Lay {
     /// The markers drawn in the text, in word order, and whose they are.
     marks: Vec<Mark>,
     owner: Option<Owner>,
+    /// The section (an index into `marks`) whose tint is behind word `i`.
+    tint: Vec<Option<usize>>,
+    /// The sections' closing marks: the word each follows, and the section, in word order.
+    ends: Vec<(usize, usize)>,
     dragging: bool,
     pointer: Option<egui::Pos2>,
 }
@@ -992,6 +1103,11 @@ impl Lay {
     fn marks_at(&self, i: usize) -> std::ops::Range<usize> {
         self.marks.partition_point(|m| m.word < i)..self.marks.partition_point(|m| m.word <= i)
     }
+    /// The sections whose closing mark follows word `i`.
+    fn ends_at(&self, i: usize) -> impl Iterator<Item = usize> + '_ {
+        let from = self.ends.partition_point(|e| e.0 < i);
+        self.ends[from..].iter().take_while(move |e| e.0 == i).map(|e| e.1)
+    }
     /// The word the list scrolls to this frame.
     fn target(&self) -> Option<usize> {
         self.scroll_to.or(self.current.filter(|_| self.follow))
@@ -999,29 +1115,45 @@ impl Lay {
 }
 
 /// A marker in the text: drawn before word `word`, the word it sits on or the next one spoken
-/// (the word count: after the last word).
+/// (the word count: after the last word). A section's (`span`: its words) is drawn before its
+/// first word, as its name on its tint.
 struct Mark {
     word: usize,
     color: Color32,
     marker: Marker,
+    span: Option<(usize, usize)>,
+    fill: Color32,
 }
 
-/// The markers of what is shown: the sequence's, or the clip's own in the source view.
-fn marks(app: &FilmcraftApp, cx: &Shown) -> Vec<Mark> {
-    let markers = match cx.item {
+/// The markers of the sequence, or of the clip (`item`) in the source view.
+fn markers_of(app: &FilmcraftApp, item: Option<ItemId>) -> Vec<Marker> {
+    match item {
         Some(i) => filmcraft_engine::clip_ops::source_view(&app.session, i).map(|v| v.markers).unwrap_or_default(),
         None => app.session.active_sequence().map(|q| q.markers.clone()).unwrap_or_default(),
-    };
+    }
+}
+
+/// The markers of what is shown, sections included.
+fn marks(app: &FilmcraftApp, cx: &Shown) -> Vec<Mark> {
     let words = &cx.content.words;
-    let mut out: Vec<Mark> = markers
+    let mut out: Vec<Mark> = markers_of(app, cx.item)
         .into_iter()
         .map(|m| {
             let c = m.custom_color.map_or_else(|| app.session.prefs.labels.rgb(m.color), |c| c.0);
-            Mark { word: words.partition_point(|w| w.end <= m.start), color: Color32::from_rgb(c[0], c[1], c[2]), marker: m }
+            let color = Color32::from_rgb(c[0], c[1], c[2]);
+            let span = cx.sections.iter().find(|x| x.marker.id == m.id).map(|x| (x.from, x.to));
+            let word = span.map_or_else(|| words.partition_point(|w| w.end <= m.start), |s| s.0);
+            Mark { word, color, fill: section_fill(&app.tokens, color), marker: m, span }
         })
         .collect();
     out.sort_by_key(|m| (m.word, m.marker.start));
     out
+}
+
+/// Select a section's words, as one piece (In and Out on them).
+fn select_section(cx: &Shown, x: &Section, out: &mut Asked) {
+    out.new_sel = Some((x.from, x.to));
+    out.actions.push(("transcript.selectSection".into(), cx.with_item(json!({"marker": x.marker.id.0}))));
 }
 
 /// How far past the list's edges a paragraph is still drawn.
@@ -1043,6 +1175,17 @@ fn lay(app: &FilmcraftApp, ui: &egui::Ui, list: Rect, st: &mut TranscriptUi, cx:
         }
     }
     let wide = list.width() >= 430.0;
+    let marks = if st.show_markers { marks(app, cx) } else { Vec::new() };
+    let mut tint = vec![None; words.len()];
+    let mut ends = Vec::new();
+    for (k, m) in marks.iter().enumerate() {
+        if let Some((a, b)) = m.span {
+            // where sections overlap, the one that starts later is on top
+            tint[a..=b].fill(Some(k));
+            ends.push((b, k));
+        }
+    }
+    ends.sort_unstable();
     Lay {
         full: list.width() - 16.0,
         column: if wide { 118.0 } else { 0.0 },
@@ -1054,11 +1197,13 @@ fn lay(app: &FilmcraftApp, ui: &egui::Ui, list: Rect, st: &mut TranscriptUi, cx:
         follow,
         scroll_to: st.scroll_to.take(),
         pause_after,
-        marks: if st.show_markers { marks(app, cx) } else { Vec::new() },
+        marks,
         owner: match cx.item {
             Some(i) => Some(Owner::Source(i.0)),
             None => app.session.state.active_sequence.map(|q| Owner::Sequence(q.0)),
         },
+        tint,
+        ends,
         dragging: st.drag_anchor.is_some() && ui.input(|i| i.pointer.primary_down()),
         pointer: ui.input(|i| i.pointer.latest_pos()),
     }
@@ -1072,7 +1217,7 @@ fn paragraphs(app: &mut FilmcraftApp, ui: &mut egui::Ui, list: Rect, st: &mut Tr
     st.sizes.keep_for(SizesFor {
         content: cx.content.clone(),
         pauses: marks.then(|| cx.pauses.clone()),
-        marks: lay.marks.iter().map(|m| m.word).collect(),
+        marks: lay.marks.iter().map(|m| (m.word, m.span.map(|s| s.1))).collect(),
         metrics: [lay.full, lay.size, ui.ctx().pixels_per_point()],
         wide: lay.wide,
     });
@@ -1145,6 +1290,9 @@ fn paragraph(app: &mut FilmcraftApp, ui: &mut egui::Ui, st: &mut TranscriptUi, c
                         marker_mark(app, ui, cx, lay, out, k);
                     }
                     word(app, ui, st, cx, lay, out, i);
+                    for k in lay.ends_at(i) {
+                        section_end(app, ui, lay, k);
+                    }
                     if lay.pause_after[i] {
                         pause_mark(app, ui, st, cx, lay, out, i);
                     }
@@ -1258,6 +1406,8 @@ fn result_fill(t: &Tokens, filter: Filter, cx: &Shown, i: usize) -> Option<Color
         Filter::Text => cx.hits.flags.get(i).copied().unwrap_or(false),
         Filter::Fillers => cx.content.filler[i],
         Filter::Pauses | Filter::Speakers => return None,
+        // a section has its own tint: only the current one is marked
+        Filter::Sections => false,
     };
     if cx.current.is_some_and(|(a, b)| i >= a && i <= b) { Some(hit_fill(t, true)) } else { listed.then(|| hit_fill(t, false)) }
 }
@@ -1266,10 +1416,14 @@ fn word(app: &mut FilmcraftApp, ui: &mut egui::Ui, st: &mut TranscriptUi, cx: &S
     let t = app.tokens;
     let w = &cx.content.words[i];
     let filler = st.show_fillers && cx.content.filler[i];
-    let fill = if cx.selected(i) { Some(t.row_selected) } else { result_fill(&t, st.filter, cx, i) };
+    let section = lay.tint.get(i).copied().flatten();
+    let tint = section.map(|k| lay.marks[k].fill);
+    let fill = if cx.selected(i) { Some(t.row_selected) } else { result_fill(&t, st.filter, cx, i).or(tint) };
     // on the current result's tint every word is in the plain text colour: the dimmer colours
-    // of a filler word and of the word at the playhead do not read against it
-    let color = if fill == Some(hit_fill(&t, true)) {
+    // of a filler word and of the word at the playhead do not read against it. On a section's
+    // tint too: a filler word keeps its italics, and the word at the playhead is underlined.
+    let on_tint = tint.is_some() && fill == tint;
+    let color = if fill == Some(hit_fill(&t, true)) || on_tint {
         t.text
     } else if Some(i) == lay.current {
         t.hot_text
@@ -1282,7 +1436,7 @@ fn word(app: &mut FilmcraftApp, ui: &mut egui::Ui, st: &mut TranscriptUi, cx: &S
     if filler {
         text = text.italics();
     }
-    if st.show_low_confidence && w.confidence < LOW_CONFIDENCE {
+    if (st.show_low_confidence && w.confidence < LOW_CONFIDENCE) || (on_tint && Some(i) == lay.current) {
         text = text.underline();
     }
     if let Some(fill) = fill {
@@ -1298,6 +1452,12 @@ fn word(app: &mut FilmcraftApp, ui: &mut egui::Ui, st: &mut TranscriptUi, cx: &S
     }
     if resp.double_clicked() {
         out.start_edit = Some(i);
+    } else if resp.clicked()
+        && ui.input(|inp| inp.modifiers.alt)
+        && let Some(x) = section.and_then(|k| cx.sections.iter().find(|x| x.marker.id == lay.marks[k].marker.id))
+    {
+        // Option+click on a section's words selects the whole section
+        select_section(cx, x, out);
     } else if resp.clicked() {
         let shift = ui.input(|inp| inp.modifiers.shift);
         out.new_sel = Some(match (shift, cx.sel) {
@@ -1313,7 +1473,7 @@ fn word(app: &mut FilmcraftApp, ui: &mut egui::Ui, st: &mut TranscriptUi, cx: &S
     {
         out.new_sel = Some((a, i));
     }
-    resp.context_menu(|ui| word_menu(app, ui, cx, out, i));
+    resp.context_menu(|ui| word_menu(app, ui, cx, lay, out, i));
 }
 
 /// One entry of the word's right-click menu; true when it was chosen.
@@ -1327,7 +1487,7 @@ fn menu_entry(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: &str, label: &str) 
 }
 
 /// The word's right-click menu. It acts on the selection when the word is in it, else on the word.
-fn word_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &Shown, out: &mut Asked, i: usize) {
+fn word_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &Shown, lay: &Lay, out: &mut Asked, i: usize) {
     let (a, b) = cx.span().filter(|_| cx.selected(i)).unwrap_or((i, i));
     let words = &cx.content.words;
     if menu_entry(app, ui, "edit", tl!("Correct text")) {
@@ -1347,10 +1507,11 @@ fn word_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &Shown, out: &mut As
                 out.actions.push((cmd.into(), json!({})));
             }
         }
-        if menu_entry(app, ui, "marker", tl!("Add marker")) {
+        if a == b && menu_entry(app, ui, "marker", tl!("Add marker")) {
             out.actions.push(cx.go(words[a].start));
             out.actions.push(("markers.add".into(), json!({"target": "source"})));
         }
+        section_entries(app, ui, cx, lay, out, i, (a, b));
         return;
     }
     // Cut is Extract by another name (both leave the words on the clipboard); Paste puts the
@@ -1382,8 +1543,27 @@ fn word_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &Shown, out: &mut As
         app.ui.transcript_sel = None;
     }
     ui.separator();
-    if menu_entry(app, ui, "marker", tl!("Add marker")) {
+    if a == b && menu_entry(app, ui, "marker", tl!("Add marker")) {
         out.actions.push(("markers.add".into(), json!({"time": words[a].start.0})));
+    }
+    section_entries(app, ui, cx, lay, out, i, (a, b));
+}
+
+/// The word menu's section entries: with words selected, Add marker marks them as a section
+/// (named from them, or with Edit Marker opened to name it); on a section's words, Select section.
+fn section_entries(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &Shown, lay: &Lay, out: &mut Asked, i: usize, (a, b): (usize, usize)) {
+    if a != b {
+        if menu_entry(app, ui, "marker", tl!("Add marker")) {
+            out.actions.push(("transcript.markSection".into(), cx.with_item(json!({"from": a, "to": b}))));
+        }
+        if menu_entry(app, ui, "sectionNamed", tl!("Add marker and name it…")) {
+            out.later.push(Later::NameSection(cx.with_item(json!({"from": a, "to": b, "name": ""}))));
+        }
+    }
+    if let Some(x) = lay.tint.get(i).copied().flatten().and_then(|k| cx.sections.iter().find(|x| x.marker.id == lay.marks[k].marker.id))
+        && menu_entry(app, ui, "selectSection", tl!("Select section"))
+    {
+        select_section(cx, x, out);
     }
 }
 
@@ -1410,6 +1590,9 @@ fn pause_mark(app: &mut FilmcraftApp, ui: &mut egui::Ui, st: &mut TranscriptUi, 
 /// A marker in the text, in its colour. Hovering shows its name, time and comment; a click puts
 /// the playhead on it, a double-click opens Edit Marker, and the menu edits or deletes it.
 fn marker_mark(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &Shown, lay: &Lay, out: &mut Asked, k: usize) {
+    if lay.marks[k].span.is_some() {
+        return section_name(app, ui, cx, lay, out, k);
+    }
     let Mark { color, marker: m, .. } = &lay.marks[k];
     let (rect, resp) = ui.allocate_exact_size(vec2((lay.size * 0.62).round(), lay.size), Sense::click());
     crate::widgets::marker_glyph(ui.painter(), rect.shrink2(vec2(0.0, 1.0)), rect.height() * 0.3, crate::widgets::MarkerPart::Whole, *color);
@@ -1441,6 +1624,74 @@ fn marker_mark(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &Shown, lay: &Lay,
             out.actions.push(("markers.delete".into(), p));
         }
     });
+}
+
+/// A section's name where its words begin: the marker's glyph and name on the section's tint, in
+/// a frame of the marker's colour. Hovering shows its times, words and comment; a click selects
+/// its words, a double-click opens Edit Marker, and the menu selects, edits or deletes it.
+fn section_name(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &Shown, lay: &Lay, out: &mut Asked, k: usize) {
+    let t = app.tokens;
+    let Mark { color, fill, marker: m, span, .. } = &lay.marks[k];
+    let Some(x) = cx.sections.iter().find(|x| x.marker.id == m.id) else { return };
+    let name = if m.name.is_empty() { tl!("Section") } else { m.name.as_str() };
+    // a long name is cut short here; it is whole in the tooltip and in Edit Marker
+    let shown: String = if name.chars().count() > 40 { format!("{}…", name.chars().take(39).collect::<String>()) } else { name.to_string() };
+    let galley = ui.painter().layout_no_wrap(shown, Tokens::semibold((lay.size * 0.85).max(9.0)), t.text);
+    let glyph = (lay.size * 0.55).round();
+    let (rect, resp) = ui.allocate_exact_size(vec2(6.0 + glyph + 5.0 + galley.size().x + 7.0, lay.size + 4.0), Sense::click());
+    let painter = ui.painter();
+    painter.rect_filled(rect, 3.0, *fill);
+    painter.rect_stroke(rect, 3.0, Stroke::new(1.0, *color), StrokeKind::Inside);
+    let g = Rect::from_min_size(pos2(rect.min.x + 6.0, rect.center().y - lay.size * 0.4), vec2(glyph, lay.size * 0.8));
+    crate::widgets::marker_glyph(painter, g, g.height() * 0.3, crate::widgets::MarkerPart::Whole, *color);
+    painter.galley(pos2(g.max.x + 5.0, rect.center().y - galley.size().y / 2.0), galley, t.text);
+    app.auto.add(&format!("text.transcript.section.{}", m.id.0), rect, name);
+    let (a, b) = span.unwrap_or((x.from, x.to));
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_ui(|ui| {
+        ui.label(egui::RichText::new(name).strong());
+        ui.label(lay.times(m.start, m.start + m.duration));
+        ui.label(tlf!("{n} words", n = b + 1 - a));
+        if !m.comment.is_empty() {
+            ui.label(&m.comment);
+        }
+        ui.label(egui::RichText::new(tl!("Click to select the section's words")).color(t.text_dim));
+    });
+    if resp.double_clicked() {
+        if let Some(owner) = lay.owner {
+            super::marker_properties::open_owned(app, m, owner);
+        }
+    } else if resp.clicked() {
+        select_section(cx, x, out);
+    }
+    resp.context_menu(|ui| {
+        if menu_entry(app, ui, "section.select", tl!("Select section")) {
+            select_section(cx, x, out);
+        }
+        let Some(owner) = lay.owner else { return };
+        if menu_entry(app, ui, "marker.edit", tl!("Edit Marker…")) {
+            super::marker_properties::open_owned(app, m, owner);
+        }
+        if menu_entry(app, ui, "marker.delete", tl!("Delete marker")) {
+            let mut p = owner.params();
+            p["marker"] = json!(m.id.0);
+            out.actions.push(("markers.delete".into(), p));
+        }
+    });
+}
+
+/// The mark after a section's last word: a bracket closing it, so where a section ends shows
+/// without its colour.
+fn section_end(app: &mut FilmcraftApp, ui: &mut egui::Ui, lay: &Lay, k: usize) {
+    let t = app.tokens;
+    let m = &lay.marks[k].marker;
+    let (rect, resp) = ui.allocate_exact_size(vec2(6.0, lay.size + 2.0), Sense::hover());
+    let x = rect.max.x - 1.5;
+    let stroke = Stroke::new(2.0, t.text_dim);
+    ui.painter().line_segment([pos2(x, rect.min.y + 1.0), pos2(x, rect.max.y - 1.0)], stroke);
+    ui.painter().line_segment([pos2(rect.min.x, rect.max.y - 1.0), pos2(x, rect.max.y - 1.0)], stroke);
+    let name = if m.name.is_empty() { tl!("Section") } else { m.name.as_str() };
+    app.auto.add(&format!("text.transcript.sectionEnd.{}", m.id.0), rect, name);
+    resp.on_hover_text(tlf!("End of {name}", name = name));
 }
 
 /// Apply what the frame's widgets asked for.
@@ -1509,25 +1760,11 @@ mod tests {
     use super::*;
     use crate::theme::ThemeKind;
 
-    /// Relative luminance (WCAG) of an opaque colour.
-    fn luminance(c: Color32) -> f32 {
-        let f = |v: u8| {
-            let v = f32::from(v) / 255.0;
-            if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
-        };
-        0.2126 * f(c.r()) + 0.7152 * f(c.g()) + 0.0722 * f(c.b())
-    }
-
     /// A fill as it is seen: over the background it is painted on.
     fn over(fill: Color32, back: Color32) -> Color32 {
         let keep = 1.0 - f32::from(fill.a()) / 255.0;
         let mix = |f: u8, b: u8| (f32::from(f) + f32::from(b) * keep).round().clamp(0.0, 255.0) as u8;
         Color32::from_rgb(mix(fill.r(), back.r()), mix(fill.g(), back.g()), mix(fill.b(), back.b()))
-    }
-
-    fn contrast(a: Color32, b: Color32) -> f32 {
-        let (a, b) = (luminance(a), luminance(b));
-        (a.max(b) + 0.05) / (a.min(b) + 0.05)
     }
 
     /// Words read against both result fills in every theme (WCAG 1.4.3 asks for 4.5 to 1). A
@@ -1545,6 +1782,35 @@ mod tests {
                 assert!(ratio >= 4.5, "{what} in the {} theme: {ratio:.2} to 1", kind.pref_name());
             }
             assert_ne!(listed, current, "the current result is told from the others in the {} theme", kind.pref_name());
+        }
+    }
+
+    /// A section's words read on its tint in every theme, whatever the marker's colour: the 16
+    /// label colours, white and black (WCAG 1.4.3: 4.5 to 1). A
+    /// label colour's tint still shows against the list's background, so the section is seen (a
+    /// custom colour can be the background's own; the name and closing mark still show it).
+    #[test]
+    fn words_read_on_every_section_tint_in_every_theme() {
+        let mut colors: Vec<Color32> = filmcraft_project::Label::ALL
+            .iter()
+            .map(|l| {
+                let c = l.rgb();
+                Color32::from_rgb(c[0], c[1], c[2])
+            })
+            .collect();
+        colors.extend([Color32::WHITE, Color32::BLACK]);
+        for kind in [ThemeKind::Dark, ThemeKind::Medium, ThemeKind::Light] {
+            let t = Tokens::for_kind(kind);
+            for &c in &colors {
+                let fill = section_fill(&t, c);
+                let ratio = contrast(t.text, fill);
+                assert!(ratio >= 4.5, "a word on a {c:?} section in the {} theme: {ratio:.2} to 1", kind.pref_name());
+                if c == Color32::WHITE || c == Color32::BLACK {
+                    continue;
+                }
+                let apart = [fill.r().abs_diff(t.app_bg.r()), fill.g().abs_diff(t.app_bg.g()), fill.b().abs_diff(t.app_bg.b())];
+                assert!(apart.iter().any(|&d| d >= 12), "a {c:?} section shows on the {} theme's background ({fill:?})", kind.pref_name());
+            }
         }
     }
 }

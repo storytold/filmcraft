@@ -99,7 +99,7 @@ one at a time or all at once; turn the transcript into captions. Every action is
 - **Speakers**: click a paragraph's speaker to give it to another speaker, add a new name, rename
   the speaker everywhere, or remove it.
 - **Paragraphs**: Split at the selected word, Join the selected paragraphs.
-- **Filter**: Text (search, with Replace and Replace all), Filler words, Pauses, Speakers. The
+- **Filter**: Text (search, with Replace and Replace all), Filler words, Pauses, Speakers, Sections. The
   results bar counts the results and steps through them, bringing the current one into view (also
   when the filter is chosen and after a Delete); Delete removes the current one, Delete all
   every one (search results, filler words or pauses), by Extract or Lift. Pauses show inline as `[···]` and filler words in italics.
@@ -108,6 +108,22 @@ one at a time or all at once; turn the transcript into captions. Every action is
   and comment; click to go there; double-click or right-click to edit, right-click to delete.
   Right-click a word ▸ Add marker puts one there. They can be left out from the menu (Show ▸
   Markers).
+- **Sections**: a marker with a duration is a section of the text. Its words are tinted in the
+  marker's colour, its name (or "Section") is written where they begin, in a frame of that colour
+  with the marker's glyph, and a closing bracket follows its last word, so a section shows without
+  its colour too. The tint is as strong as it can be while the words on it keep 4.5 to 1 contrast
+  in every theme; on it every word is in the plain text colour (filler words keep their italics,
+  the word at the playhead is underlined).
+  - Making one: select two or more words and press M (or Add Marker on a monitor or in the
+    Markers menu): the marker spans those words and is named from them. Right-click ▸ Add marker
+    does the same; Add marker and name it… leaves the name empty and opens Edit Marker to type it.
+    With one word selected M adds an ordinary marker at the playhead.
+  - Using one: click its name (or Option+click one of its words, or right-click ▸ Select section)
+    to select its words, ready to cut, copy, move, lift or extract as one piece. Hover the name
+    for its times, word count and comment; double-click it to edit the marker, right-click to
+    edit or delete it.
+  - The Sections filter lists them in order and its arrows step to the previous or next one,
+    selecting it. Show ▸ Markers off hides sections with the other markers.
 - **Files**: Export (transcript JSON, text, CSV); in the menu, Import transcript and Merge with
   corrected transcript, Re-transcribe (language, separate speakers), what to show, the minimum
   pause, whole-word and capitals search, and the text size at the bottom right.

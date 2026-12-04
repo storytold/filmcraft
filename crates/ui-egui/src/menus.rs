@@ -210,6 +210,10 @@ pub fn invoke(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: Val
     if text_field_window(ctx).is_some() && edits_text(id) {
         return activate_native(app, ctx, id);
     }
+    // Add Marker with words of the transcript selected marks them as a section
+    if let Some((cmd, p)) = crate::panels::transcript::section_from_selection(app, ctx, id, &params) {
+        return invoke_command(app, ctx, &cmd, p);
+    }
     if let Some(reply) = open_marker_at_playhead(app, id, &params) {
         return Ok(reply);
     }

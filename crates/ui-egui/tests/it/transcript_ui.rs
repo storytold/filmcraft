@@ -730,3 +730,102 @@ fn the_source_view_opens_the_clip_being_read() {
     assert!((session.state.source_playhead - word).0.abs() <= frame.0, "at the word: {:?} vs {word:?}", session.state.source_playhead);
     assert_eq!(d.ids("text.transcript.word.").len(), 6, "its words are on show");
 }
+
+/// The section markers of the sequence, as (id, name, start, end).
+fn section_markers(d: &Driver) -> Vec<(u64, String, i64, i64)> {
+    let q = d.harness.state().session.active_sequence().unwrap();
+    q.markers.iter().filter(|m| m.duration.0 > 0).map(|m| (m.id.0, m.name.clone(), m.start.0, (m.start + m.duration).0)).collect()
+}
+
+/// Words selected and M make a section: a marker over those words, named from them. Its name
+/// shows where its words begin and a closing mark after them; clicking the name selects its words;
+/// the Sections filter steps from one section to the next and selects each.
+#[test]
+fn selected_words_become_a_section_that_is_selected_from_its_name() {
+    let (mut d, _) = talk();
+    let before = section_markers(&d).len();
+    // "Hello um there" and M
+    d.click_settle("text.transcript.word.0", 3);
+    d.ok("ui.click", json!({"id": "text.transcript.word.2", "shift": true}));
+    d.frames(3);
+    d.ok("ui.key", json!({"key": "M"}));
+    d.frames(3);
+    let made = section_markers(&d);
+    assert_eq!(made.len(), before + 1, "one marker with a duration was added");
+    let (id, name, ..) = made.iter().find(|m| m.1 == "Hello um there").cloned().unwrap_or_else(|| panic!("named from its words: {made:?}"));
+    assert_eq!(label(&mut d, &format!("text.transcript.section.{id}")), name);
+    assert!(d.find_element(&format!("text.transcript.marker.{id}")).is_none(), "drawn as a section, not as a marker");
+    // the name is before the first word, the closing mark after the last
+    let (s, w0, end, w2, w3) = (
+        at(&mut d, &format!("text.transcript.section.{id}")),
+        at(&mut d, "text.transcript.word.0"),
+        at(&mut d, &format!("text.transcript.sectionEnd.{id}")),
+        at(&mut d, "text.transcript.word.2"),
+        at(&mut d, "text.transcript.word.3"),
+    );
+    assert!(s.0 < w0.0 && end.0 > w2.0 && end.0 < w3.0, "name {s:?} before {w0:?}; end {end:?} between {w2:?} and {w3:?}");
+    d.snapshot("section");
+
+    // one word selected and M: an ordinary marker, not a section
+    d.click_settle("text.transcript.word.4", 3);
+    d.ok("ui.key", json!({"key": "M"}));
+    d.frames(3);
+    assert_eq!(section_markers(&d).len(), before + 1);
+
+    // a click on the name selects the section's words
+    d.click_settle("text.transcript.word.5", 3);
+    d.click_settle(&format!("text.transcript.section.{id}"), 3);
+    assert_eq!(d.harness.state().ui.transcript_sel, Some((0, 2)));
+    let q = d.harness.state().session.active_sequence().unwrap();
+    assert!(q.mark_in.is_some() && q.mark_out.is_some(), "In and Out on the section");
+
+    // Option+click on one of its words does too
+    d.click_settle("text.transcript.word.5", 3);
+    d.ok("ui.click", json!({"id": "text.transcript.word.1", "alt": true}));
+    d.frames(3);
+    assert_eq!(d.harness.state().ui.transcript_sel, Some((0, 2)));
+
+    // a second section, from the word's menu: "Yes really."
+    d.click_settle("text.transcript.word.4", 3);
+    d.ok("ui.click", json!({"id": "text.transcript.word.5", "shift": true}));
+    d.frames(3);
+    d.ok("ui.click", json!({"id": "text.transcript.word.5", "button": "right"}));
+    d.frames(3);
+    d.click_settle("text.transcript.context.marker", 3);
+    assert!(section_markers(&d).iter().any(|m| m.1 == "Yes really"), "{:?}", section_markers(&d));
+
+    // the Sections filter steps through them, each one selected in turn
+    d.click_settle("text.transcript.filter", 3);
+    d.click_settle("text.transcript.filter.option.sections", 3);
+    let count = label(&mut d, "text.transcript.results");
+    assert!(count.starts_with("Section 1 of "), "{count}");
+    assert!(!d.has("text.transcript.delete"), "sections are not deleted from the results bar");
+    d.click_settle("text.transcript.nextResult", 3);
+    assert!(label(&mut d, "text.transcript.results").starts_with("Section 2 of "));
+    let sel = d.harness.state().ui.transcript_sel;
+    assert_eq!(sel, Some((4, 5)), "the next section is selected");
+
+    // hiding markers hides the sections' tint and names too
+    d.harness.state_mut().ui.transcript.show_markers = false;
+    d.frames(2);
+    assert!(d.ids("text.transcript.section.").is_empty());
+}
+
+/// "Add marker and name it…" marks the words as a section with no name and opens Edit Marker on
+/// it; the name typed there is the section's.
+#[test]
+fn a_section_is_named_in_edit_marker() {
+    let (mut d, _) = talk();
+    d.click_settle("text.transcript.word.4", 3);
+    d.ok("ui.click", json!({"id": "text.transcript.word.5", "shift": true}));
+    d.frames(3);
+    d.ok("ui.click", json!({"id": "text.transcript.word.4", "button": "right"}));
+    d.frames(3);
+    d.click_settle("text.transcript.context.sectionNamed", 3);
+    let made = section_markers(&d);
+    let (id, name, ..) = made.last().cloned().expect("a section");
+    assert_eq!(name, "", "left for the editor to name");
+    let draft = d.harness.state().ui.marker_properties.as_ref().expect("Edit Marker is open");
+    assert_eq!(draft.name, "");
+    assert_eq!(label(&mut d, &format!("text.transcript.section.{id}")), "Section");
+}
