@@ -65,6 +65,23 @@ writing them is `crates/format` (`filmcraft-format`); the engine's `file.*` comm
 | 21 | MXF components | MXF audio and picture components may have independent identities and paths; earlier media references, Script items, RAW settings and mask colour ranges keep their representation; no-op step |
 | 22 | Discrete 7.1 audio | Audio tracks, clip channel formats and a sequence's `audio_master` may be discrete 7.1 (`"Surround71"`, WAVE order L, R, C, LFE, Lrs, Rrs, Ls, Rs); existing layouts are unchanged, and older builds refuse v22 instead of failing on, or dropping, the new layout. This build has no 7.1 track yet: it refuses to open a file that uses `"Surround71"` (an unknown channel layout) rather than drop it, and an interchange 7.1 track comes in as adaptive; no-op step |
 
+### Releases
+
+Which released FilmCraft reads which schema. A release refuses a project written in a newer schema
+(see [Newer files](#newer-files)) and opens every older one.
+
+| Release | Writes | Reads |
+|---|---|---|
+| 0.21.0 | v19 | v1 to v19 |
+| the next release after 0.21.0 | v22 | v1 to v22 |
+
+**After 0.21.0, projects are saved in schema v22.** Projects saved by FilmCraft after 0.21.0 need
+that version or a later one: FilmCraft 0.21.0 and earlier refuse them with "this project was saved
+by a newer version of FilmCraft (project schema v22); this build reads up to v19. Update FilmCraft to
+open it." They do not open part of the file. Older projects open and upgrade as before. The first
+save over an older project keeps the original next to it as a backup (see below), and FilmCraft
+0.21.0 can still open that backup.
+
 ### Migrations
 
 Older files are upgraded on load, in memory, by a chain of single-step functions
