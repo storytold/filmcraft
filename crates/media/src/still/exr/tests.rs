@@ -298,6 +298,7 @@ fn still_source_reports_exr() {
     let s = crate::open_bytes("shot.0001.exr", f.into(), &[]).unwrap();
     let v = s.info().video.clone().unwrap();
     assert_eq!(s.info().kind, MediaKind::Still);
+    assert!(s.info().decodes_to_float(), "EXR decodes to f32 RGBA");
     assert_eq!((v.width, v.height, v.codec.as_str(), v.has_alpha), (4, 4, "EXR", true));
     assert_eq!(v.pixel_format, "RGBA 16-bit float");
     let fr = s.video_frame(crate::FrameRequest::full(filmcraft_time::Tick(0))).unwrap();
