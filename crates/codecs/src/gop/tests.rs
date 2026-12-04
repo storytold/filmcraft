@@ -1183,3 +1183,123 @@ fn random_access_search_is_bounded_when_every_claimed_keyframe_is_not_one() {
     let r = filmcraft_media::cancel::with_cancel(&flag, || random_access_at_or_before(&s, 0, |_| Some(true)));
     assert!(matches!(r, Err(CodecError::Cancelled)));
 }
+
+/// Samples whose decoder stops inside the decode of one sample until the test opens a gate.
+struct GatedSamples {
+    inner: Samples,
+    gate: usize,
+    /// (reached the gate, gate open)
+    state: Arc<(std::sync::Mutex<(bool, bool)>, std::sync::Condvar)>,
+}
+
+struct GatedDec {
+    inner: Box<dyn VideoDecoder>,
+    gate: i64,
+    state: Arc<(std::sync::Mutex<(bool, bool)>, std::sync::Condvar)>,
+}
+
+impl VideoDecoder for GatedDec {
+    fn decode(&mut self, sample: &[u8], pts: i64) -> crate::Result<Vec<DecodedFrame>> {
+        if pts == self.gate {
+            let (m, cv) = &*self.state;
+            let mut g = m.lock().unwrap();
+            g.0 = true;
+            cv.notify_all();
+            while !g.1 {
+                g = cv.wait(g).unwrap();
+            }
+        }
+        self.inner.decode(sample, pts)
+    }
+    fn flush(&mut self) -> Vec<DecodedFrame> {
+        self.inner.flush()
+    }
+    fn reset(&mut self) {
+        self.inner.reset()
+    }
+    fn set_draft(&mut self, on: bool) {
+        self.inner.set_draft(on)
+    }
+    fn name(&self) -> &str {
+        "gated"
+    }
+    fn thread_limited(&self) -> bool {
+        self.inner.thread_limited()
+    }
+    fn intra_only(&self) -> bool {
+        self.inner.intra_only()
+    }
+    fn is_disposable(&self, sample: &[u8]) -> bool {
+        self.inner.is_disposable(sample)
+    }
+}
+
+impl VideoSamples for GatedSamples {
+    fn count(&self) -> usize {
+        self.inner.count()
+    }
+    fn pts(&self, i: usize) -> i64 {
+        self.inner.pts(i)
+    }
+    fn sync_before(&self, i: usize) -> usize {
+        self.inner.sync_before(i)
+    }
+    fn sample_at(&self, t: i64) -> Option<usize> {
+        self.inner.sample_at(t)
+    }
+    fn read(&self, i: usize) -> crate::Result<Vec<u8>> {
+        self.inner.read(i)
+    }
+    fn make_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>> {
+        Ok(Box::new(GatedDec { inner: self.inner.make_decoder()?, gate: self.inner.pts(self.gate), state: self.state.clone() }))
+    }
+}
+
+#[test]
+fn a_request_arriving_during_a_cancellable_warm_of_its_frame_takes_the_warmed_frame() {
+    // The export lookahead warms a cut's first frame under a cancel flag; a renderer that asks
+    // for the same frame while that decode runs waits on the cache and is served the warmed
+    // frame: one seek, one decode of the GOP, nothing decoded twice.
+    let gate = 120usize;
+    let s = GatedSamples { inner: samples(300, 100, 0, false), gate, state: Default::default() };
+    let c = GopCache::new(None);
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let renderer_done = std::sync::atomic::AtomicBool::new(false);
+    let (warmed, rendered) = std::thread::scope(|sc| {
+        let warm = sc.spawn(|| filmcraft_media::cancel::with_cancel(&cancel, || c.frame(&s, gate as i64 * 1000)));
+        // the warm is inside the decode of the cut's frame, holding the cache
+        {
+            let (m, cv) = &*s.state;
+            let mut g = m.lock().unwrap();
+            while !g.0 {
+                g = cv.wait(g).unwrap();
+            }
+        }
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (c, s, renderer_done) = (&c, &s, &renderer_done);
+        let render = sc.spawn(move || {
+            started_tx.send(()).unwrap();
+            let f = c.frame(s, gate as i64 * 1000);
+            renderer_done.store(true, Ordering::SeqCst);
+            f
+        });
+        // the renderer is running and making its request; give it time to finish if it could
+        started_rx.recv().unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        let waited = !renderer_done.load(Ordering::SeqCst);
+        // open the gate before asserting, so a failure is reported instead of hanging the scope
+        {
+            let (m, cv) = &*s.state;
+            m.lock().unwrap().1 = true;
+            cv.notify_all();
+        }
+        let joined = (warm.join().unwrap().expect("warmed"), render.join().unwrap().expect("rendered"));
+        assert!(waited, "the renderer waits for the warm instead of decoding on its own");
+        joined
+    });
+    assert_eq!(index_of(&warmed), gate);
+    assert_eq!(index_of(&rendered), gate);
+    assert!(Arc::ptr_eq(&warmed, &rendered), "the renderer is served the warmed frame from the cache");
+    assert_eq!(s.inner.resets.load(Ordering::Relaxed), 1, "one seek, by the warm");
+    assert_eq!(s.inner.decodes.load(Ordering::Relaxed), 21, "samples 100..=120 decoded once each");
+}

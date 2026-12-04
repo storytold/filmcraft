@@ -42,6 +42,46 @@ pub(crate) fn project() -> (Arc<Project>, ItemId, SourceMap) {
     (Arc::new(p), seq, m)
 }
 
+/// A reel: four 1-second clips (24 frames each, a cut every ~1 s), each from a distinct generator
+/// source. Device-free: the frames are pure functions of the generator, so the file an export
+/// produces is the same on every machine. The clips all start before the window the lookahead
+/// looks ahead, so a 2 s window covers the clips that start in the middle of the reel.
+pub(crate) fn reel_project() -> (Arc<Project>, ItemId, SourceMap) {
+    let r = FrameRate::FPS_24;
+    let mut p = Project::new("reel");
+    let mut items = Vec::new();
+    let mut map = SourceMap::default();
+    let colors = [[1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0], [1.0, 1.0, 0.0, 1.0]];
+    for color in colors {
+        let g = GeneratorSource::new(Generator::ColorMatte { color }, 320, 180, r, r.tick_of(24));
+        let info = g.info().clone();
+        let item = p.add_item(
+            &info.name.clone(),
+            Label::Iris,
+            ItemKind::Media(Box::new(MediaClip {
+                media: MediaRef::Generator(g.generator.clone()),
+                info,
+                interpret: Default::default(),
+                mark_in: None,
+                mark_out: None,
+                markers: vec![],
+                offline: false,
+                proxy: None,
+                identity: None,
+            })),
+            None,
+        );
+        map.0.insert(item, Arc::new(g));
+        items.push(item);
+    }
+    let seq = p.new_sequence("reel", SequenceSettings { width: 320, height: 180, frame_rate: r, ..Default::default() }, 1, 1, None);
+    for (i, &item) in items.iter().enumerate() {
+        let v = p.make_track_item(item, TrackKind::Video, r.tick_of(i as i64 * 24), TimeRange::new(Tick::ZERO, r.tick_of(24)), r).unwrap();
+        p.sequence_mut(seq).unwrap().video_tracks[0].items.push(v);
+    }
+    (Arc::new(p), seq, map)
+}
+
 fn tmp(name: &str) -> String {
     let d = std::env::temp_dir().join(format!("fc-export-{}", std::process::id()));
     std::fs::create_dir_all(&d).unwrap();
