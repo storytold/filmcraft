@@ -423,7 +423,8 @@ fn close_question_asks_dont_save_cancel_save_in_that_order() {
     d.edit();
     d.menu("file.closeProject");
     d.frames(2);
-    let order: [(&str, &str); 3] = if cfg!(windows) {
+    // The footer orders by the OS the craft shell runs on, which need not be the machine running the test.
+    let order: [(&str, &str); 3] = if craft_ui::runtime::windows::os_of(&d.harness.ctx) == craft_host::target::Os::Windows {
         [("closeProject.save", "Save"), ("closeProject.dontSave", "Don't Save"), ("closeProject.cancel", "Cancel")]
     } else {
         [("closeProject.dontSave", "Don't Save"), ("closeProject.cancel", "Cancel"), ("closeProject.save", "Save")]
