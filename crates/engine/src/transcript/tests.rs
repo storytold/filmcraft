@@ -240,7 +240,7 @@ fn a_transcript_goes_out_and_comes_back_in() {
 
     // the panel's JSON layout: segments are the paragraphs, times in seconds
     let path = temp("clip.json");
-    let r = s.execute("transcript.export", json!({"path": path, "item": item.0})).unwrap();
+    let r = s.execute("transcript.exportFile", json!({"path": path, "item": item.0})).unwrap();
     assert_eq!((r["words"].as_u64(), r["paragraphs"].as_u64()), (Some(6), Some(3)));
     let v: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(v["segments"].as_array().unwrap().len(), 3);
@@ -263,15 +263,15 @@ fn a_transcript_goes_out_and_comes_back_in() {
     // the project's own layout is exact
     let path = temp("clip.native.json");
     s.execute("transcript.set", json!({"item": item.0, "transcript": serde_json::to_value(&original).unwrap()})).unwrap();
-    s.execute("transcript.export", json!({"path": path, "item": item.0, "format": "native"})).unwrap();
+    s.execute("transcript.exportFile", json!({"path": path, "item": item.0, "format": "native"})).unwrap();
     s.execute("transcript.delete", json!({"items": [item.0]})).unwrap();
     s.execute("transcript.import", json!({"item": item.0, "path": path})).unwrap();
     assert_eq!(s.project.transcripts[&item].words, original.words);
 
     // text and CSV: one paragraph a block or a row, sequence timecodes
     let (txt, csv) = (temp("seq.txt"), temp("seq.csv"));
-    s.execute("transcript.export", json!({"path": txt})).unwrap();
-    s.execute("transcript.export", json!({"path": csv})).unwrap();
+    s.execute("transcript.exportFile", json!({"path": txt})).unwrap();
+    s.execute("transcript.exportFile", json!({"path": csv})).unwrap();
     let text = std::fs::read_to_string(&txt).unwrap();
     let blocks: Vec<&str> = text.trim_end().split("\n\n").collect();
     assert_eq!(blocks.len(), 3, "{text}");
@@ -282,7 +282,7 @@ fn a_transcript_goes_out_and_comes_back_in() {
     assert_eq!(rows.lines().next(), Some("Speaker Name,Start Time,End Time,Text"));
     assert_eq!(rows.lines().count(), 4);
     assert!(rows.lines().nth(1).unwrap().starts_with("\"Host\",\"00:00:"));
-    assert!(s.execute("transcript.export", json!({"path": temp("seq.docx")})).is_err());
+    assert!(s.execute("transcript.exportFile", json!({"path": temp("seq.docx")})).is_err());
     assert!(s.execute("transcript.import", json!({"item": item.0, "path": txt})).is_err(), "a text file is merged, not imported");
 }
 
@@ -291,7 +291,7 @@ fn a_corrected_text_file_is_merged_into_the_timings() {
     let (mut s, item) = session();
     let original = (*s.project.transcripts[&item]).clone();
     let path = temp("clip.txt");
-    s.execute("transcript.export", json!({"path": path, "item": item.0})).unwrap();
+    s.execute("transcript.exportFile", json!({"path": path, "item": item.0})).unwrap();
     let text = std::fs::read_to_string(&path).unwrap();
     // fix a word, drop the filler, rename the second speaker, add a word
     let corrected = text.replace("Hello um world.", "Hello, World.").replace("Speaker 2", "Dana").replace("speaker here.", "speaker is here.");
@@ -365,13 +365,13 @@ fn filler_marks_come_in_from_a_transcript_file_and_go_back_out() {
 
     // out again as it came in; text for reading leaves the mark out
     let out = temp("fillers-out.json");
-    s.execute("transcript.export", json!({"item": item.0, "path": out})).unwrap();
+    s.execute("transcript.exportFile", json!({"item": item.0, "path": out})).unwrap();
     let back: Value = serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
     let words = back["segments"][0]["words"].as_array().unwrap();
     assert_eq!((words[1]["text"].as_str(), &words[1]["tags"]), (Some(""), &json!(["disfluency"])));
     assert_eq!(words[0]["tags"], json!([]));
     let txt = temp("fillers.txt");
-    s.execute("transcript.export", json!({"item": item.0, "path": txt})).unwrap();
+    s.execute("transcript.exportFile", json!({"item": item.0, "path": txt})).unwrap();
     assert!(std::fs::read_to_string(&txt).unwrap().contains("Hello world."));
 
     // a corrected text file has no marks in it: the mark stays where it was
@@ -457,11 +457,11 @@ fn hostile_parameters_are_refused_without_changes() {
         ("transcript.import", json!({"item": item.0})),
         ("transcript.import", json!({"item": item.0, "path": missing})),
         ("transcript.import", json!({"item": nowhere, "path": missing})),
-        ("transcript.export", json!({})),
-        ("transcript.export", json!({"path": out})),
-        ("transcript.export", json!({"path": out, "format": 3})),
-        ("transcript.export", json!({"path": missing})),
-        ("transcript.export", json!({"path": out, "format": "json", "item": nowhere})),
+        ("transcript.exportFile", json!({})),
+        ("transcript.exportFile", json!({"path": out})),
+        ("transcript.exportFile", json!({"path": out, "format": 3})),
+        ("transcript.exportFile", json!({"path": missing})),
+        ("transcript.exportFile", json!({"path": out, "format": "json", "item": nowhere})),
         ("transcript.selectSource", json!({})),
         ("transcript.selectSource", json!({"item": item.0})),
         ("transcript.selectSource", json!({"item": item.0, "from": 99})),

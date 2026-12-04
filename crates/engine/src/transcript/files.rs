@@ -144,9 +144,9 @@ fn to_csv(words: &[SeqWord], gap: Tick, tc: &dyn Fn(Tick) -> String) -> String {
     out
 }
 
-/// `transcript.export`: the sequence transcript, or with `item` that clip's, as a file.
+/// `transcript.exportFile`: the sequence transcript, or with `item` that clip's, as a file.
 fn export(s: &mut Session, p: &Value) -> Result<Value> {
-    let cmd = "transcript.export";
+    let cmd = "transcript.exportFile";
     let path = str_p(p, "path").ok_or_else(|| bad(cmd, "`path` is required"))?.to_string();
     let ext = std::path::Path::new(&path).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
     let format = str_p(p, "format").map(str::to_ascii_lowercase).or(ext).unwrap_or_default();
@@ -401,8 +401,8 @@ fn select_source(s: &mut Session, p: &Value) -> Result<Value> {
 pub(super) fn commands() -> Vec<CommandSpec> {
     vec![
         spec(
-            "transcript.export",
-            "Export Transcript…",
+            "transcript.exportFile",
+            "Export Transcript File…",
             &[],
             r#"{"path":str,"format":"json|native|txt|csv"? (default: from the extension),"item":id? (that clip's transcript),"paragraphGapSeconds":f?}"#,
             has_transcripts,

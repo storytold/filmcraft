@@ -395,7 +395,7 @@ fn choose_file(app: &mut FilmcraftApp, l: Later) {
                 if let Some(i) = item {
                     p["item"] = json!(i.0);
                 }
-                let r = app.session.execute("transcript.export", p);
+                let r = app.session.execute("transcript.exportFile", p);
                 report(app, r, tl!("Transcript exported").to_string());
             });
         }
@@ -798,11 +798,11 @@ fn export_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, bar: Rect, cx: &Shown,
         ui.painter().rect_filled(er, 3.0, t.hover);
     }
     icons::paint(ui.painter(), er.shrink(5.0), Icon::Export, t.icon);
-    app.auto.add("text.transcript.export", er, "Export transcript");
+    app.auto.add("text.transcript.exportFile", er, "Export transcript");
     egui::Popup::menu(&eresp.on_hover_text(tl!("Export transcript"))).show(|ui| {
         for (ext, label) in [("json", tl!("Export transcript (JSON)…")), ("txt", tl!("Export to text file…")), ("csv", tl!("Export to CSV file…"))] {
             let r = ui.button(label);
-            app.auto.add(&format!("text.transcript.export.{ext}"), r.rect, label);
+            app.auto.add(&format!("text.transcript.exportFile.{ext}"), r.rect, label);
             if r.clicked() {
                 out.later.push(Later::Export(ext, cx.item));
                 ui.close();

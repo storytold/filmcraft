@@ -24,7 +24,7 @@ one at a time or all at once; turn the transcript into captions. Every action is
   starts a paragraph, `false` never does. Split and Join set it; it is not written when unset.
 - A **filler mark** is a word whose text is `[filler]`: a filler sound the recogniser heard and
   did not write out. Transcript files from other editors carry these as empty words tagged
-  `disfluency`; `transcript.import` keeps them and `transcript.export` (`json`) writes them back
+  `disfluency`; `transcript.import` keeps them and `transcript.exportFile` (`json`) writes them back
   the same way. A mark counts as a filler word whatever the filler list is, and is left out of
   text and CSV exports and of captions.
 - A **section** is a marker with a duration, read as the words it spans: those whose middle is
@@ -64,7 +64,7 @@ one at a time or all at once; turn the transcript into captions. Every action is
 | `transcript.removeFillers` | Remove filler words (`fillers`, default um/uh/erm/…; phrases such as "you know" allowed). `at: [word]` removes only those; `mode: "lift"` leaves the gap. |
 | `transcript.removePauses` | Remove pauses longer than `minSeconds`, keeping `keepSeconds` of air on both sides. `after: [word]` removes only the pauses after those words; `mode: "lift"` leaves the gap. |
 | `transcript.removeMatches` | Remove every search result for `query` (`wholeWord`, `matchCase`). `at: [word]` removes only those; `mode: "lift"` leaves the gap. |
-| `transcript.export` | Write the transcript to `path`: `format` `json` (the layout other editors' text panels read and write: segments with speaker and words, seconds), `native` (FilmCraft's own, ticks), `txt` (timecodes, speaker, paragraph) or `csv` (speaker, start, end, text). `item` for one clip. |
+| `transcript.exportFile` | Write the transcript to `path`: `format` `json` (the layout other editors' text panels read and write: segments with speaker and words, seconds), `native` (FilmCraft's own, ticks), `txt` (timecodes, speaker, paragraph) or `csv` (speaker, start, end, text). `item` for one clip. |
 | `transcript.import` | Read a `json` or `native` transcript file into `item`. Segment starts become paragraph starts. |
 | `transcript.mergeText` | Apply a corrected text file (`path`, or `text`) to `item`: the `txt` export after editing, or plain text. Words and speakers change; timing is kept. |
 | `transcript.markSection` | Make a section: a marker spanning words `from..=to` (frame-snapped outward), named from its first words unless `name` is given (`""`: no name), with `color` and `comment`. With `item`, a marker of that clip (it opens in the Source monitor). One undo step. |
