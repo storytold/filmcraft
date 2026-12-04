@@ -6,20 +6,32 @@ use craft::ui::buttons::Button;
 use craft::ui::contract::{ActivateOn, Bind, CollectionEvent, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
 use craft::ui::display::{Picture, Shade, Text};
 use craft::ui::layout_components::Row;
+use craft::ui::list::ThumbSize;
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::open::{OpenRequest, request_open};
 use craft::ui::shell::{RecentFile, RecentSort, RecentView, StartAction, StartLayout, StartPlace, StartScreen};
 use craft::ui::style::TypeRole;
-use craft::ui::tile_grid::{Tile, TileGrid};
+use craft::ui::tile_grid::{CardText, GridZoom, Tile, TileGrid};
 use serde_json::json;
 
 use crate::FilmcraftApp;
 
+/// A source card's picture is this many glyphs wide and one glyph (the large thumbnail step) high: production's cards
+/// were about 260 points wide round a 48-point glyph.
+const SOURCE_CARD_GLYPHS: f32 = 5.25;
+
 /// Shows import sources and recent projects.
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
-    let recent: Vec<_> =
-        app.session.prefs.general.recent_projects.iter().take(6).map(|path| RecentFile::new(path.as_str(), crate::menus::recent_name(path))).collect();
+    let recent: Vec<_> = app
+        .session
+        .prefs
+        .general
+        .recent_projects
+        .iter()
+        .take(6)
+        .map(|path| RecentFile::new(path.as_str(), crate::menus::recent_name(path)).icon(IconId::new("sequence")))
+        .collect();
     let cards = [
         ("file.import", tl!("Browse files…"), tl!("Movies, audio and stills from disk"), "folder"),
         ("file.importDemoFootage", tl!("Demo footage"), tl!("Six procedural 1080p clips with sound"), "film"),
@@ -37,11 +49,22 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         .offers_open(false)
         .max_recent(if recent.is_empty() { 0 } else { 6 })
         .section(StartPlace::BeforeRecent, |ui, _| {
-            Text::new(tl!("Import")).role(TypeRole::Heading).show(ui);
+            // Production's page title, larger than a section heading (q842).
+            Text::new(tl!("Import")).role(TypeRole::PageTitle).show(ui);
             Text::new(tl!("Add media to your project. Drop files or folders anywhere in the window, or choose a source below.")).shade(Shade::Muted).show(ui);
             let source = keyed(&cards, |card| card.0);
             // The start page scrolls; the grid takes its full height inside it.
-            let grid = TileGrid::new(tl!("Import")).card().detail_line().activate(ActivateOn::Click).natural_height(true);
+            // Production's source cards: flat, the glyph large in the accent at the start, a glyph high and a little over
+            // five glyphs wide (q842's start page, row 1652).
+            let grid = TileGrid::new(tl!("Import"))
+                .card()
+                .card_text(CardText::Source)
+                .thumb_size(ThumbSize::Large)
+                .zoom(GridZoom::Fixed(f64::from(SOURCE_CARD_GLYPHS)))
+                .aspect(SOURCE_CARD_GLYPHS)
+                .detail_line()
+                .activate(ActivateOn::Click)
+                .natural_height(true);
             let result = grid.show_items(ui, &source, &mut |key, _| {
                 let card = cards.iter().find(|card| card.0 == *key);
                 if let Some((cmd, title, detail, icon)) = card {

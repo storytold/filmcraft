@@ -251,6 +251,14 @@ fn find_dialog_and_search_bins() {
     let ocean = d.item_named("Ocean_Sunset.mp4");
     let items = d.ok("ui.elements", json!({"prefix": format!("project.item.{ocean}")}));
     assert!(!items.as_array().unwrap().is_empty(), "listed under the expanded search bin: {items}");
+    // its matches already count in their own bins: with nothing selected the count line counts each listed item once
+    d.exec("project.select", json!({"items": []}));
+    d.frames(2);
+    let project = &d.app().session.project;
+    let listed = project.items.values().filter(|item| filmcraft_engine::project_panel::listed(project, item)).count();
+    let count = format!("{listed} items");
+    let painted: Vec<String> = crate::support::painted_texts(&d.harness).iter().map(|shape| shape.galley.text().to_owned()).collect();
+    assert!(painted.contains(&count), "the search bin adds nothing to the count line, which reads {count}");
 }
 
 #[test]

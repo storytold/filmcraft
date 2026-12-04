@@ -172,8 +172,10 @@ impl StackDialog for PresetManagerDialog {
                                 .show(ui);
                         })
                         .mark(
+                            // A favourite's star is filled in the attention tone, production's gold, so a favourite reads as marked.
                             PresetMark::new(IconId::new("star_filled"), IconId::new("star"), tl!("Show in the Preset menu"))
-                                .tooltip(tl!("Show in the Preset menu")),
+                                .tooltip(tl!("Show in the Preset menu"))
+                                .on_tone(craft::theme::variant::Tone::Warn),
                         )
                         .show(ui);
                     for event in out.events {

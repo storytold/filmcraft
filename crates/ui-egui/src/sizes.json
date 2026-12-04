@@ -19,6 +19,12 @@
     "size.thumb.card": 110,
     "typography.caption.size": 11,
     "typography.label.size": 12,
-    "typography.mono.size": 12
+    "typography.mono.size": 12,
+    "typography.page_title.line_height": 28,
+    "typography.page_title.size": 22
+  },
+  "comfortable": {
+    "typography.page_title.line_height": 30,
+    "typography.page_title.size": 24
   }
 }
