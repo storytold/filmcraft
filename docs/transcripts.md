@@ -79,6 +79,11 @@ one at a time or all at once; turn the transcript into captions. Every action is
 - **Filter**: Text (search, with Replace and Replace all), Filler words, Pauses, Speakers. The
   results bar counts the results and steps through them; Delete removes the current one, Delete all
   every one (search results, filler words or pauses), by Extract or Lift. Pauses show inline as `[···]` and filler words in italics.
+- **Markers**: the sequence's markers (the clip's own, in the source view) are drawn in the text
+  in their colour, before the word they sit on or the next word spoken. Hover for the name, time
+  and comment; click to go there; double-click or right-click to edit, right-click to delete.
+  Right-click a word ▸ Add marker puts one there. They can be left out from the menu (Show ▸
+  Markers).
 - **Files**: Export (transcript JSON, text, CSV); in the menu, Import transcript and Merge with
   corrected transcript, Re-transcribe (language, separate speakers), what to show, the minimum
   pause, whole-word and capitals search, and the text size at the bottom right.
@@ -143,7 +148,7 @@ Apple-silicon laptop CPU).
 ## Limits
 
 - Transcription runs synchronously inside the command (no background job or progress bar yet).
-- A censored-words list, spell check and markers shown inside the transcript are not there yet.
+- A censored-words list and spell check are not there yet.
 - Track items that refer to a subclip are looked up by the subclip's id, so a transcript made for
   the parent media is not shown through subclip clips yet.
 - Word bounds are only moved across pauses. A start that the alignment places late inside

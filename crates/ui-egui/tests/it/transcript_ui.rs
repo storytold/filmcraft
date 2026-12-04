@@ -352,6 +352,73 @@ fn transcript_search_results_are_deleted_all_at_once() {
     assert_eq!(sequence_text(&mut d).iter().map(|p| p.1.as_str()).collect::<Vec<_>>(), ["Hello um friend.", "Yes really."]);
 }
 
+/// The left edge and the top of an element.
+fn at(d: &mut Driver, id: &str) -> (f64, f64) {
+    let r = crate::support::rect_of(&d.find_element(id).unwrap_or_else(|| panic!("no element {id}")));
+    (r[0], r[1])
+}
+
+#[test]
+fn markers_show_in_the_transcript_at_their_words() {
+    let (mut d, item) = talk();
+    let r = d.ok("engine.execute", json!({"command": "transcript.inspect", "params": {}}));
+    let start = |i: usize| r["words"][i]["start"].as_i64().unwrap();
+    let end = |i: usize| r["words"][i]["end"].as_i64().unwrap();
+    let add = |d: &mut Driver, p: Value| d.ok("engine.execute", json!({"command": "markers.add", "params": p}))["marker"].as_u64().unwrap();
+    // the demo sequence has markers of its own
+    let had = d.ids("text.transcript.marker.");
+    // one inside "there", one in the silence before "Yes", one after the last word
+    let on_word = add(&mut d, json!({"time": (start(2) + end(2)) / 2, "name": "Beat", "comment": "use this"}));
+    let in_pause = add(&mut d, json!({"time": (end(3) + start(4)) / 2, "color": "rose"}));
+    let after = add(&mut d, json!({"time": end(5) + filmcraft_time::TICKS_PER_SECOND, "name": "Out"}));
+    d.frames(3);
+    let id = |m: u64| format!("text.transcript.marker.{m}");
+    assert_eq!(d.ids("text.transcript.marker.").len(), had.len() + 3);
+    assert_eq!(label(&mut d, &id(on_word)), "Beat");
+    assert_eq!(label(&mut d, &id(in_pause)), "Marker", "a marker with no name");
+    // each sits just before its word, on the word's line; the last one after the last word
+    let (m, w, prev) = (at(&mut d, &id(on_word)), at(&mut d, "text.transcript.word.2"), at(&mut d, "text.transcript.word.1"));
+    assert!(m.0 < w.0 && m.0 > prev.0 && (m.1 - w.1).abs() < 8.0, "{m:?} before {w:?}, after {prev:?}");
+    let (m, w) = (at(&mut d, &id(in_pause)), at(&mut d, "text.transcript.word.4"));
+    assert!(m.0 < w.0 && (m.1 - w.1).abs() < 8.0, "{m:?} before {w:?}");
+    let (m, w) = (at(&mut d, &id(after)), at(&mut d, "text.transcript.word.5"));
+    assert!(m.0 > w.0 && (m.1 - w.1).abs() < 8.0, "{m:?} after {w:?}");
+    d.snapshot("markers");
+
+    // a click puts the playhead on the marker; a double-click opens Edit Marker
+    d.click_settle(&id(in_pause), 3);
+    let session = &d.harness.state().session;
+    let marker = session.active_sequence().unwrap().markers.iter().find(|m| m.id.0 == in_pause).unwrap().start;
+    let frame = session.sequence_rate().frame_duration();
+    assert!((session.playhead() - marker).0.abs() < frame.0, "the playhead is on the marker's frame");
+    double_click(&mut d, &id(on_word));
+    let draft = d.harness.state().ui.marker_properties.as_ref().expect("Edit Marker is open");
+    assert_eq!(draft.name, "Beat");
+    d.harness.state_mut().ui.marker_properties = None;
+
+    // markers can be left out of the text
+    d.harness.state_mut().ui.transcript.show_markers = false;
+    d.frames(2);
+    assert!(d.ids("text.transcript.marker.").is_empty());
+    d.harness.state_mut().ui.transcript.show_markers = true;
+
+    // the source view shows the clip's own markers, not the sequence's
+    let probe = demo_session();
+    let a = probe.active_sequence().unwrap().audio_tracks[0].items[0].clone();
+    d.ok("ui.set", json!({"workspace": "Text-Based Editing"}));
+    d.frames(2);
+    d.ok("engine.execute", json!({"command": "source.open", "params": {"item": item}}));
+    let media = a.source_in.0 + filmcraft_time::TICKS_PER_SECOND * 37 / 10;
+    d.ok("engine.execute", json!({"command": "source.setPlayhead", "params": {"time": media}}));
+    let own = add(&mut d, json!({"target": "source", "name": "Clip note"}));
+    d.frames(2);
+    d.click_settle("text.transcript.view.source", 3);
+    let shown = d.ids("text.transcript.marker.");
+    assert!(shown.contains(&id(own)) && !shown.contains(&id(on_word)) && !had.iter().any(|m| shown.contains(m)), "{shown:?}");
+    let (m, w, prev) = (at(&mut d, &id(own)), at(&mut d, "text.transcript.word.5"), at(&mut d, "text.transcript.word.4"));
+    assert!(m.0 < w.0 && m.0 > prev.0, "{m:?} before {w:?}, after {prev:?}");
+}
+
 #[test]
 fn source_transcript_marks_the_source_and_inserts_the_selection() {
     let (mut d, item) = talk();

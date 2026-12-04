@@ -4,7 +4,8 @@
 //! words heard in the active sequence, in sequence time) or the **source** transcript (every word
 //! of the clip in the Source monitor, in media time). Either reads as paragraphs: the speaker at
 //! the left (a menu: give the paragraph to another speaker, rename, add or remove one), the
-//! paragraph's timecodes, then its words, with pauses shown as `[···]` and filler words dimmed.
+//! paragraph's timecodes, then its words, with pauses shown as `[···]`, filler words dimmed and
+//! markers drawn in their colour before the word they sit on.
 //!
 //! - Click a word, Shift+click or drag to select: the selection marks In and Out (in the sequence,
 //!   or in the Source monitor for the source view).
@@ -22,11 +23,12 @@ use std::sync::Arc;
 
 use egui::{Align2, Color32, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use filmcraft_edit::transcript::{Pause, SearchOptions, word_at};
-use filmcraft_project::ItemId;
+use filmcraft_project::{ItemId, Marker};
 use filmcraft_time::{FrameRate, Tick, TimeDisplay, format_time};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::marker_properties::Owner;
 use super::text::{run, speech_available, tool_button};
 use super::transcript_cache::{Content, Hits, View};
 use crate::FilmcraftApp;
@@ -93,6 +95,8 @@ pub struct TranscriptUi {
     pub show_pauses: bool,
     pub show_fillers: bool,
     pub show_low_confidence: bool,
+    /// Draw the sequence's markers (the clip's, in the source view) at the words they sit on.
+    pub show_markers: bool,
     pub auto_scroll: bool,
     /// The shortest silence shown and listed as a pause, in seconds.
     pub min_pause: f32,
@@ -129,6 +133,8 @@ struct SizesFor {
     content: Arc<Content>,
     /// The pauses marked in the text (`None`: no marks).
     pauses: Option<Arc<Vec<Pause>>>,
+    /// The words the markers are drawn before.
+    marks: Vec<usize>,
     /// The list's width, the text size, pixels per point, and whether the speaker has a column.
     metrics: [f32; 3],
     wide: bool,
@@ -138,6 +144,7 @@ impl SizesFor {
     fn same(&self, o: &SizesFor) -> bool {
         Arc::ptr_eq(&self.content, &o.content)
             && self.pauses.as_ref().map(Arc::as_ptr) == o.pauses.as_ref().map(Arc::as_ptr)
+            && self.marks == o.marks
             && self.metrics == o.metrics
             && self.wide == o.wide
     }
@@ -188,6 +195,7 @@ impl Default for TranscriptUi {
             show_pauses: true,
             show_fillers: true,
             show_low_confidence: false,
+            show_markers: true,
             auto_scroll: true,
             min_pause: 1.0,
             lift: false,
@@ -721,6 +729,7 @@ fn menu_show(app: &mut FilmcraftApp, ui: &mut egui::Ui, st: &mut TranscriptUi) {
         ("pauses", tl!("Pauses"), &mut st.show_pauses),
         ("fillers", tl!("Filler words"), &mut st.show_fillers),
         ("lowConfidence", tl!("Low-confidence words"), &mut st.show_low_confidence),
+        ("markers", tl!("Markers"), &mut st.show_markers),
         ("autoScroll", tl!("Follow the playhead"), &mut st.auto_scroll),
     ] {
         let r = ui.checkbox(value, label);
@@ -909,6 +918,9 @@ struct Lay {
     scroll_to: Option<usize>,
     /// Whether a pause is shown after word `i`.
     pause_after: Vec<bool>,
+    /// The markers drawn in the text, in word order, and whose they are.
+    marks: Vec<Mark>,
+    owner: Option<Owner>,
     dragging: bool,
     pointer: Option<egui::Pos2>,
 }
@@ -919,10 +931,43 @@ impl Lay {
         let tc = |x: Tick| format_time(x, self.rate, self.drop_frame, TimeDisplay::Timecode, 48_000);
         format!("{} - {}", tc(from), tc(to))
     }
+    fn timecode(&self, x: Tick) -> String {
+        format_time(x, self.rate, self.drop_frame, TimeDisplay::Timecode, 48_000)
+    }
+    /// The markers drawn before word `i` (`i` the word count: after the last word).
+    fn marks_at(&self, i: usize) -> std::ops::Range<usize> {
+        self.marks.partition_point(|m| m.word < i)..self.marks.partition_point(|m| m.word <= i)
+    }
     /// The word the list scrolls to this frame.
     fn target(&self) -> Option<usize> {
         self.scroll_to.or(self.current.filter(|_| self.follow))
     }
+}
+
+/// A marker in the text: drawn before word `word`, the word it sits on or the next one spoken
+/// (the word count: after the last word).
+struct Mark {
+    word: usize,
+    color: Color32,
+    marker: Marker,
+}
+
+/// The markers of what is shown: the sequence's, or the clip's own in the source view.
+fn marks(app: &FilmcraftApp, cx: &Shown) -> Vec<Mark> {
+    let markers = match cx.item {
+        Some(i) => filmcraft_engine::clip_ops::source_view(&app.session, i).map(|v| v.markers).unwrap_or_default(),
+        None => app.session.active_sequence().map(|q| q.markers.clone()).unwrap_or_default(),
+    };
+    let words = &cx.content.words;
+    let mut out: Vec<Mark> = markers
+        .into_iter()
+        .map(|m| {
+            let c = m.custom_color.map_or_else(|| app.session.prefs.labels.rgb(m.color), |c| c.0);
+            Mark { word: words.partition_point(|w| w.end <= m.start), color: Color32::from_rgb(c[0], c[1], c[2]), marker: m }
+        })
+        .collect();
+    out.sort_by_key(|m| (m.word, m.marker.start));
+    out
 }
 
 /// How far past the list's edges a paragraph is still drawn.
@@ -955,6 +1000,11 @@ fn lay(app: &FilmcraftApp, ui: &egui::Ui, list: Rect, st: &mut TranscriptUi, cx:
         follow,
         scroll_to: st.scroll_to.take(),
         pause_after,
+        marks: if st.show_markers { marks(app, cx) } else { Vec::new() },
+        owner: match cx.item {
+            Some(i) => Some(Owner::Source(i.0)),
+            None => app.session.state.active_sequence.map(|q| Owner::Sequence(q.0)),
+        },
         dragging: st.drag_anchor.is_some() && ui.input(|i| i.pointer.primary_down()),
         pointer: ui.input(|i| i.pointer.latest_pos()),
     }
@@ -968,6 +1018,7 @@ fn paragraphs(app: &mut FilmcraftApp, ui: &mut egui::Ui, list: Rect, st: &mut Tr
     st.sizes.keep_for(SizesFor {
         content: cx.content.clone(),
         pauses: marks.then(|| cx.pauses.clone()),
+        marks: lay.marks.iter().map(|m| m.word).collect(),
         metrics: [lay.full, lay.size, ui.ctx().pixels_per_point()],
         wide: lay.wide,
     });
@@ -1036,9 +1087,18 @@ fn paragraph(app: &mut FilmcraftApp, ui: &mut egui::Ui, st: &mut TranscriptUi, c
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(4.0, 3.0);
                 for i in pr.clone() {
+                    for k in lay.marks_at(i) {
+                        marker_mark(app, ui, cx, lay, out, k);
+                    }
                     word(app, ui, st, cx, lay, out, i);
                     if lay.pause_after[i] {
                         pause_mark(app, ui, st, cx, lay, out, i);
+                    }
+                }
+                // markers after the last word spoken
+                if pr.end == words.len() {
+                    for k in lay.marks_at(words.len()) {
+                        marker_mark(app, ui, cx, lay, out, k);
                     }
                 }
             });
@@ -1254,6 +1314,42 @@ fn pause_mark(app: &mut FilmcraftApp, ui: &mut egui::Ui, st: &mut TranscriptUi, 
         }
         out.clicked_pause = Some(i);
     }
+}
+
+/// A marker in the text, in its colour. Hovering shows its name, time and comment; a click puts
+/// the playhead on it, a double-click opens Edit Marker, and the menu edits or deletes it.
+fn marker_mark(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &Shown, lay: &Lay, out: &mut Asked, k: usize) {
+    let Mark { color, marker: m, .. } = &lay.marks[k];
+    let (rect, resp) = ui.allocate_exact_size(vec2((lay.size * 0.62).round(), lay.size), Sense::click());
+    crate::widgets::marker_glyph(ui.painter(), rect.shrink2(vec2(0.0, 1.0)), rect.height() * 0.3, crate::widgets::MarkerPart::Whole, *color);
+    let name = if m.name.is_empty() { tl!("Marker") } else { m.name.as_str() };
+    app.auto.add(&format!("text.transcript.marker.{}", m.id.0), rect, name);
+    let time = if m.duration > Tick::ZERO { lay.times(m.start, m.start + m.duration) } else { lay.timecode(m.start) };
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_ui(|ui| {
+        ui.label(egui::RichText::new(name).strong());
+        ui.label(&time);
+        if !m.comment.is_empty() {
+            ui.label(&m.comment);
+        }
+    });
+    if resp.double_clicked() {
+        if let Some(owner) = lay.owner {
+            super::marker_properties::open_owned(app, m, owner);
+        }
+    } else if resp.clicked() {
+        out.actions.push(cx.go(m.start));
+    }
+    resp.context_menu(|ui| {
+        let Some(owner) = lay.owner else { return };
+        if menu_entry(app, ui, "marker.edit", tl!("Edit Marker…")) {
+            super::marker_properties::open_owned(app, m, owner);
+        }
+        if menu_entry(app, ui, "marker.delete", tl!("Delete marker")) {
+            let mut p = owner.params();
+            p["marker"] = json!(m.id.0);
+            out.actions.push(("markers.delete".into(), p));
+        }
+    });
 }
 
 /// Apply what the frame's widgets asked for.
