@@ -218,8 +218,12 @@ impl Default for TranscriptUi {
 
 /// A recogniser confidence under this is a word worth a second look.
 const LOW_CONFIDENCE: f32 = 0.6;
-const HIT: Color32 = Color32::from_rgba_premultiplied(0x62, 0x42, 0x0e, 0x66);
-const CURRENT_HIT: Color32 = Color32::from_rgba_premultiplied(0x8a, 0x2b, 0x23, 0x99);
+
+/// The colour behind a result the filter lists, and behind the current one. Both come from the
+/// theme, so they follow it.
+fn hit_fill(t: &Tokens, current: bool) -> Color32 {
+    if current { t.accent.gamma_multiply(0.4) } else { t.hover }
+}
 
 /// The media item whose transcript the source view shows: the Source monitor's clip.
 pub(crate) fn source_media(app: &FilmcraftApp) -> Option<ItemId> {
@@ -1190,13 +1194,13 @@ fn editor(app: &mut FilmcraftApp, ui: &mut egui::Ui, e: &mut Editing, lay: &Lay,
 }
 
 /// The colour behind a word the filter lists: the current result, or another one.
-fn result_fill(filter: Filter, cx: &Shown, i: usize) -> Option<Color32> {
+fn result_fill(t: &Tokens, filter: Filter, cx: &Shown, i: usize) -> Option<Color32> {
     let listed = match filter {
         Filter::Text => cx.hits.flags.get(i).copied().unwrap_or(false),
         Filter::Fillers => cx.content.filler[i],
         Filter::Pauses | Filter::Speakers => return None,
     };
-    if cx.current.is_some_and(|(a, b)| i >= a && i <= b) { Some(CURRENT_HIT) } else { listed.then_some(HIT) }
+    if cx.current.is_some_and(|(a, b)| i >= a && i <= b) { Some(hit_fill(t, true)) } else { listed.then(|| hit_fill(t, false)) }
 }
 
 fn word(app: &mut FilmcraftApp, ui: &mut egui::Ui, st: &mut TranscriptUi, cx: &Shown, lay: &Lay, out: &mut Asked, i: usize) {
@@ -1219,7 +1223,7 @@ fn word(app: &mut FilmcraftApp, ui: &mut egui::Ui, st: &mut TranscriptUi, cx: &S
     }
     if cx.selected(i) {
         text = text.background_color(t.row_selected);
-    } else if let Some(fill) = result_fill(st.filter, cx, i) {
+    } else if let Some(fill) = result_fill(&t, st.filter, cx, i) {
         text = text.background_color(fill);
     }
     // the tab draws its own selection; the label does not also select its text
@@ -1319,7 +1323,7 @@ fn pause_mark(app: &mut FilmcraftApp, ui: &mut egui::Ui, st: &mut TranscriptUi, 
     let listed = st.filter == Filter::Pauses;
     let mut mark = egui::RichText::new("[···]").size(lay.size).color(t.text_faint);
     if listed {
-        mark = mark.background_color(if cx.current.is_some_and(|(a, _)| a == i) { CURRENT_HIT } else { HIT });
+        mark = mark.background_color(hit_fill(&t, cx.current.is_some_and(|(a, _)| a == i)));
     }
     let resp = ui.add(egui::Label::new(mark).selectable(false).sense(Sense::click()));
     app.auto.add(&format!("text.transcript.pause.{i}"), resp.rect, "Pause");
