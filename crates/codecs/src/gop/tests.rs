@@ -1183,3 +1183,65 @@ fn random_access_search_is_bounded_when_every_claimed_keyframe_is_not_one() {
     let r = filmcraft_media::cancel::with_cancel(&flag, || random_access_at_or_before(&s, 0, |_| Some(true)));
     assert!(matches!(r, Err(CodecError::Cancelled)));
 }
+
+#[test]
+fn recovered_picture_is_not_cached_under_an_earlier_stand_in() {
+    // A device picture whose download fails, as after the GPU went away.
+    #[derive(Debug)]
+    struct Lost;
+    impl filmcraft_frame::Nv12Surface for Lost {
+        fn textures(&self) -> &dyn std::any::Any {
+            &()
+        }
+        fn download(&self) -> Result<[Arc<Vec<u8>>; 3], String> {
+            Err("device lost".into())
+        }
+    }
+    /// Resident output that never shows sample 2, so the cache hands out sample 1 for it.
+    struct Resident(Box<dyn VideoDecoder>);
+    impl VideoDecoder for Resident {
+        fn decode(&mut self, sample: &[u8], pts: i64) -> crate::Result<Vec<DecodedFrame>> {
+            let out = self.0.decode(sample, pts)?;
+            if !filmcraft_frame::wants_resident_nv12() {
+                return Ok(out);
+            }
+            let lost = |d: DecodedFrame| DecodedFrame { frame: VideoFrame { data: filmcraft_frame::PixelData::Nv12(Arc::new(Lost)), ..d.frame }, ..d };
+            Ok(out.into_iter().filter(|d| d.pts != 2000).map(lost).collect())
+        }
+        fn flush(&mut self) -> Vec<DecodedFrame> {
+            self.0.flush()
+        }
+        fn reset(&mut self) {
+            self.0.reset()
+        }
+        fn name(&self) -> &str {
+            "resident"
+        }
+    }
+    struct Gpu(Samples);
+    impl VideoSamples for Gpu {
+        fn count(&self) -> usize {
+            self.0.count()
+        }
+        fn pts(&self, i: usize) -> i64 {
+            self.0.pts(i)
+        }
+        fn sync_before(&self, i: usize) -> usize {
+            self.0.sync_before(i)
+        }
+        fn sample_at(&self, t: i64) -> Option<usize> {
+            self.0.sample_at(t)
+        }
+        fn read(&self, i: usize) -> crate::Result<Vec<u8>> {
+            self.0.read(i)
+        }
+        fn make_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>> {
+            Ok(Box::new(Resident(self.0.make_decoder()?)))
+        }
+    }
+    let s = Gpu(samples(4, 4, 0, false));
+    let c = GopCache::new(None);
+    let asked = filmcraft_frame::with_resident_nv12(true, || c.frame(&s, 2000)).expect("recovered frame");
+    assert_eq!(index_of(&asked), 2, "the CPU decode recovers the requested picture");
+    assert_eq!(index_of(&c.frame(&s, 1000).expect("frame 1")), 1, "frame 1 keeps its own picture");
+}

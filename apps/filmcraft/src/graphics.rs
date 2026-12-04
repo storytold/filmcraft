@@ -530,6 +530,33 @@ pub fn apply(options: &mut NativeOptions, mode: Mode, backend_override: Option<B
     apply_for(options, mode, backend_override, cfg!(target_os = "windows"));
 }
 
+/// Use an interop-capable Vulkan device when the Linux NVDEC preview is enabled.
+/// Preserve the normal graphics setup if the selected adapter cannot share frames.
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub fn enable_nvdec_vulkan(options: &mut NativeOptions) {
+    if std::env::var_os("FILMCRAFT_NVDEC_VULKAN").as_deref() != Some(std::ffi::OsStr::new("1")) || std::env::var_os("FILMCRAFT_CPU_COMPOSITE").is_some() {
+        return;
+    }
+    let setup = &options.wgpu_options.wgpu_setup;
+    let WgpuSetup::CreateNew(create) = setup else { return };
+    if !create.instance_descriptor.backends.contains(wgpu::Backends::VULKAN) {
+        return;
+    }
+    let instance = pollster::block_on(setup.new_instance());
+    let adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN));
+    for adapter in adapters.into_iter().filter(|a| a.get_info().vendor == 0x10de) {
+        let desc = (create.device_descriptor)(&adapter);
+        match filmcraft_platform::nvdec::vulkan::open_device(&adapter, &desc) {
+            Ok(Some((device, queue))) => {
+                options.wgpu_options.wgpu_setup = eframe::egui_wgpu::WgpuSetupExisting { instance, adapter, device, queue }.into();
+                return;
+            }
+            Ok(None) => {}
+            Err(err) => log::warn!("NVDEC Vulkan device unavailable: {err}"),
+        }
+    }
+}
+
 fn apply_for(options: &mut NativeOptions, mode: Mode, backend_override: Option<Backends>, windows: bool) {
     let WgpuSetup::CreateNew(create) = &mut options.wgpu_options.wgpu_setup else {
         return;

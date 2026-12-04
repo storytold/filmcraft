@@ -75,7 +75,13 @@ fn draw_picture(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, mv: &cr
     let live = grid || display == DisplayMode::Alpha;
     let cpu_target = target;
     let target = match (app.gpu.as_ref().filter(|_| use_gpu), target) {
-        (Some(g), Target::Sequence(s)) => Target::SequencePlan(s, g.compositor.caps()),
+        (Some(g), Target::Sequence(s)) => {
+            let caps = filmcraft_render::plan::DeviceCaps {
+                resident_nv12: g.resident_nv12.as_ref().is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)),
+                ..g.compositor.caps()
+            };
+            Target::SequencePlan(s, caps)
+        }
         (None, Target::Sequence(s)) if live => Target::SequenceLive(s),
         (_, t) => t,
     };

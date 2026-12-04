@@ -16,6 +16,9 @@ use super::ffi::{
 use crate::biplanar::{Biplanar, Geometry, to_frame};
 use crate::nvenc::device::Device;
 
+#[cfg(test)]
+mod vulkan_probe;
+
 const MAX_SURFACES: u32 = 64;
 const MAX_FRAME_BYTES: usize = 256 * 1024 * 1024;
 const MAX_PACKET_BYTES: usize = 64 * 1024 * 1024;
@@ -54,7 +57,7 @@ impl Api {
         }
     }
 }
-fn status(code: i32, operation: &str) -> Result<(), String> {
+pub(super) fn status(code: i32, operation: &str) -> Result<(), String> {
     if code == 0 { Ok(()) } else { Err(format!("{operation} failed ({code})")) }
 }
 
@@ -117,6 +120,7 @@ struct State {
     surfaces: u32,
     mapped: Cell<Option<u64>>,
     pending: Vec<CUVIDPARSERDISPINFO>,
+    vulkan: super::vulkan::Transfer,
     ready: Vec<(i64, VideoFrame)>,
     error: Option<String>,
 }
@@ -212,7 +216,12 @@ impl State {
         status(unsafe { (self.api.map)(self.decoder, info.picture_index, &mut address, &mut pitch, &mut proc) }, "cuvidMapVideoFrame64")?;
         self.mapped.set(Some(address));
         let mapped = Mapped { api: self.api, decoder: self.decoder, address, outstanding: &self.mapped, active: true };
-        let frame = self.readback(address, pitch);
+        let resident = if self.codec == cudaVideoCodec_H264 && filmcraft_frame::wants_resident_nv12() {
+            super::vulkan::receive(&mut self.vulkan, address, pitch, self.coded, self.geometry)
+        } else {
+            None
+        };
+        let frame = resident.map_or_else(|| self.readback(address, pitch), Ok);
         mapped.unmap()?;
         let frame = frame?;
         self.ready.try_reserve(1).map_err(|e| format!("NVDEC output allocation failed: {e}"))?;
@@ -246,7 +255,7 @@ impl State {
         to_frame(&Biplanar { luma, chroma, stride: pitch as usize, chroma_stride: pitch as usize, rows: self.coded.1 as usize }, &self.geometry)
     }
 }
-fn mapped_layout(coded: (u32, u32), bits: u32, pitch: u32) -> Result<(usize, usize), String> {
+pub(super) fn mapped_layout(coded: (u32, u32), bits: u32, pitch: u32) -> Result<(usize, usize), String> {
     let row_bytes = coded.0.checked_mul(if bits == 10 { 2 } else { 1 }).ok_or("NVDEC row size overflows")?;
     if pitch < row_bytes || pitch == 0 || coded.1 == 0 || !coded.1.is_multiple_of(2) || !matches!(bits, 8 | 10) {
         return Err("NVDEC reported an invalid mapped pitch or size".into());
@@ -390,6 +399,7 @@ impl Session {
             surfaces: 0,
             mapped: Cell::new(None),
             pending: Vec::new(),
+            vulkan: super::vulkan::Transfer::default(),
             ready: Vec::new(),
             error: None,
         })))
@@ -654,6 +664,7 @@ mod tests {
             surfaces: 0,
             mapped: Cell::new(None),
             pending: Vec::new(),
+            vulkan: crate::nvdec::vulkan::Transfer::default(),
             ready: Vec::new(),
             error: None,
         }
