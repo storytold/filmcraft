@@ -103,7 +103,7 @@ fn view_menu_resolutions_and_display_modes() {
     assert_eq!(item("view.display.composite")["checked"], true);
     assert_eq!(item("view.magnification.1600")["label"], "1600%");
     assert_eq!(item("view.clearGuides")["enabled"], false, "no guides yet");
-    assert_eq!(item("graphics.alignFrame.left")["path"], json!(["Graphics and Titles", "Align to Video Frame"]));
+    assert_eq!(item("graphics.alignFrame.left")["path"], json!(["Graphics", "Align to Video Frame"]));
 
     d.menu("view.playbackRes.sixteenth");
     d.menu("view.pausedRes.quarter");
