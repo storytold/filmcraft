@@ -157,6 +157,9 @@ fn audio_gain(app: &mut FilmcraftApp, ctx: &egui::Context) -> bool {
                         crate::widgets::focus_dialog_number(ui, egui::Id::unique(AUDIO_GAIN_FOCUS_ON_OPEN));
                     }
                     let f = ui.add_enabled(active, crate::widgets::number_drag(v).speed(0.1).range(-96.0..=96.0).suffix(" dB"));
+                    if f.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.pointer.any_down()) {
+                        apply = true;
+                    }
                     elems.push((format!("audioGain.{id}.value"), f.rect, format!("{v:.1} dB")));
                     ui.end_row();
                 }
@@ -185,7 +188,7 @@ fn audio_gain(app: &mut FilmcraftApp, ctx: &egui::Context) -> bool {
     if crate::widgets::escape_closes(ctx) {
         keep = false;
     }
-    if keep && (apply || ctx.input(|i| i.key_pressed(egui::Key::Enter) && !i.pointer.any_down())) {
+    if keep && apply {
         let db = match draft.mode.as_str() {
             "set" => draft.set_db,
             "normalizeMax" => draft.max_peak_db,

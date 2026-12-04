@@ -472,6 +472,31 @@ fn audio_gain_dialog_opens_ready_for_keyboard_input() {
 }
 
 #[test]
+fn audio_gain_radio_enter_waits_for_the_normalize_target() {
+    let mut d = Driver::demo();
+    let seq = d.exec("sequence.inspect", json!({}));
+    let clip = seq["audio"][0]["items"][0]["clip"].as_u64().unwrap();
+    d.exec("timeline.select", json!({"clips": [clip]}));
+    let undo = d.undo_len();
+    d.ok("ui.key", json!({"key": "G"}));
+    d.frames(3);
+    d.ok("ui.key", json!({"key": "Tab"}));
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(2);
+    assert_eq!(d.harness.state().ui.audio_gain.mode, "normalizeMax");
+    assert!(d.element("audioGain.ok").is_some(), "Enter on the radio keeps Audio Gain open");
+    assert_eq!(d.undo_len(), undo, "selecting a mode must not edit the clip");
+
+    d.ok("ui.key", json!({"key": "Tab"}));
+    d.ok("ui.type", json!({"text": "-6"}));
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(2);
+    assert!(d.ids("audioGain.").is_empty());
+    let peak = d.exec("clip.audioPeak", json!({"clips": [clip]}))["peakDb"].as_f64().unwrap();
+    assert!((peak + 6.0).abs() < 0.05, "expected -6 dB, got {peak}");
+}
+
+#[test]
 fn audio_gain_dialog_normalizes_the_selection() {
     let mut d = Driver::demo();
     let seq = d.exec("sequence.inspect", json!({}));
