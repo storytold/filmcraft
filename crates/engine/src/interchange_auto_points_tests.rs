@@ -322,6 +322,14 @@ fn otio_offline_picture_keeps_the_default_canvas() {
     assert_eq!(result["linkedMedia"], 0);
     let settings = &session.project.sequence(id).unwrap().settings;
     assert_eq!((settings.width, settings.height), (1920, 1080));
+    let clip = first_clip(&session, id);
+    assert_eq!(motion_point(&clip, "position"), Vec2::new(960., 540.));
+    assert!(motion_point(&clip, "anchor").x.is_nan(), "offline media has no final source size");
+    let found = d.join("portrait.mov");
+    make_movie(&found, DemoScene::OceanSunset, 48, 80, 24);
+    let linked = session.execute("media.relink", json!({"item": clip.item.0, "path": found.to_string_lossy(), "force": true})).unwrap();
+    assert_eq!(linked["relinked"].as_array().unwrap().len(), 1, "{linked}");
+    assert_eq!(motion_point(&first_clip(&session, id), "anchor"), Vec2::new(24., 40.));
     assert_eq!(motion_point(&first_clip(&session, id), "position"), Vec2::new(960., 540.));
     std::fs::remove_dir_all(d).unwrap();
 }

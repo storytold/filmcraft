@@ -199,7 +199,9 @@ fn import_fragment(
                     }
                 }
             }
-            proj.resolve_placed_auto_points(|seq| !before.contains(&seq), |_| true);
+            // Offline file metadata can contain a placeholder size. Keep its anchor automatic
+            // until a successful link supplies the real picture size.
+            proj.resolve_placed_auto_points(|seq| !before.contains(&seq), |source| !is_file_media(source) || linked_items.contains(&source.id));
             Ok(())
         })?;
     }
