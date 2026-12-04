@@ -320,7 +320,8 @@ mod tests {
         let mut shown = Vec::new();
         for _ in 0..2 {
             crate::framework::before_input(&ctx, &app);
-            let output = ctx.run_ui(egui::RawInput::default(), |ui| app.updates_rt.dialogs.run(ui));
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| app.updates_rt.dialogs.run(ui));
+            output.textures_delta.clear();
             shown = Vec::new();
             output.shapes.iter().for_each(|clipped| texts(&clipped.shape, &mut shown));
         }
