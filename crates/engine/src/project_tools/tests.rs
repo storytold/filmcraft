@@ -192,6 +192,20 @@ fn close_commands_and_templates() {
 }
 
 #[test]
+fn project_template_restores_saved_view_state() {
+    let mut s = demo();
+    let dir = tmp_dir("template-view");
+    let path = dir.join("View Template.fcproj").to_string_lossy().to_string();
+    let mut view = s.project_view();
+    view.timeline_ui.playhead_side_seconds = 23.0;
+    s.services.write_file(&path, &filmcraft_format::encode_with_view(&s.project, Some(&view), false)).unwrap();
+
+    s.execute("file.newProjectFromTemplate", json!({"template": path, "force": true})).unwrap();
+
+    assert_eq!(s.state.timeline_ui.playhead_side_seconds, 23.0);
+}
+
+#[test]
 fn export_selection_project_and_ale() {
     let mut s = demo();
     let main = s.state.active_sequence.unwrap();
@@ -409,6 +423,32 @@ fn edit_original_update_metadata_and_clip_items() {
     let r = s.execute("clip.updateMetadata", json!({})).unwrap();
     assert!(r["written"].as_array().unwrap().is_empty() && r["skipped"].as_array().unwrap().len() == 1);
     assert!(std::fs::read_to_string(&side).unwrap().contains("someone else"));
+}
+
+#[test]
+fn external_media_actions_skip_paths_refused_by_the_media_pool() {
+    let dir = tmp_dir("refused-external-media-action");
+    let path = dir.join("take.mp4");
+    make_movie(&path, DemoScene::Aurora, 64, 36, 8);
+    let (mut s, items, _) = session_with(&[&path]);
+    let stored = r"\\192.0.2.1\share\outside.mov";
+    let document = dir.join("project.fcproj").to_string_lossy().into_owned();
+    s.media.add_stored_paths([stored.to_string()], Some(&document));
+    s.edit("replace media path", |project, _| {
+        if let Some(ItemKind::Media(media)) = project.item_mut(items[0]).map(|item| &mut item.kind) {
+            media.media = filmcraft_project::MediaRef::File { path: stored.into() };
+        }
+        Ok(())
+    })
+    .unwrap();
+    s.execute("project.select", json!({"items": [items[0].0]})).unwrap();
+
+    let edit_error = s.execute("edit.editOriginal", json!({})).unwrap_err().to_string();
+    assert!(edit_error.contains("select a clip with a media file"), "{edit_error}");
+    let metadata = s.execute("clip.updateMetadata", json!({})).unwrap();
+    assert!(metadata["written"].as_array().unwrap().is_empty());
+    assert_eq!(metadata["skipped"].as_array().unwrap().len(), 1);
+    assert!(!metadata["skipped"][0]["reason"].as_str().unwrap().is_empty());
 }
 
 #[test]
