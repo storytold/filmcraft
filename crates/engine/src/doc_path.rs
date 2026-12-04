@@ -98,6 +98,7 @@ pub(crate) fn absolutize(p: &mut Project, document: Option<&str>) {
         return;
     }
     let document = document.filter(|d| !d.is_empty()).map(PathBuf::from);
+    rewrite_folders(&mut p.root, &|path| resolve(path, document.as_deref()).unwrap_or_else(|_| path.to_string()));
     for it in p.items.values_mut() {
         if let Some(m) = it.as_media_mut() {
             for r in [&mut m.media].into_iter().chain(m.proxy.iter_mut()) {
@@ -120,6 +121,7 @@ pub(crate) fn resolved_project(p: &Project, follow: impl Fn(&str) -> Result<Stri
 
 fn rewrite_paths(p: &Project, f: impl Fn(&str) -> String) -> Project {
     let mut out = p.clone();
+    rewrite_folders(&mut out.root, &f);
     for it in out.items.values_mut() {
         if let Some(m) = it.as_media_mut() {
             if let MediaRef::File { path } = &mut m.media {
@@ -131,6 +133,17 @@ fn rewrite_paths(p: &Project, f: impl Fn(&str) -> String) -> Project {
         }
     }
     out
+}
+
+fn rewrite_folders(bin: &mut filmcraft_project::Bin, f: &impl Fn(&str) -> String) {
+    if let Some(folder) = &mut bin.linked_folder {
+        *folder = f(folder);
+    }
+    for entry in &mut bin.children {
+        if let filmcraft_project::BinEntry::Bin(child) = entry {
+            rewrite_folders(child, f);
+        }
+    }
 }
 
 /// The string to store for `path` in a document at `document` (made absolute by the caller):

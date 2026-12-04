@@ -15,6 +15,9 @@
 //! | `mediaBrowser.import` | Import (the selection or `paths`; a folder becomes a bin, its sub-folders bins inside it; Project ▸ Ingest settings apply) |
 //! | `mediaBrowser.openInSource` | Open In Source Monitor (Shift+O) |
 //! | `mediaBrowser.probe` | a file's media properties (frame rate, duration, video / audio info), cached |
+//! | `project.linkFolder` | link a Project bin to a source folder and import its media |
+//! | `project.refreshFolder` | add newly discovered media and preserve existing Project items |
+//! | `project.relinkFolder` | verify the moved tree by relative path and reconnect it in one edit |
 //!
 //! Navigation history and the selection are session state ([`BrowserState`]); Favorites, recent
 //! directories and the view settings are preferences ([`MediaBrowserPrefs`]).
@@ -29,6 +32,8 @@ use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, always, bad, bool_p, f64_p, str_p, u64_p};
 use crate::{EngineError, Result, Services, Session};
+
+mod linked;
 
 /// One directory entry as the host reports it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -241,7 +246,11 @@ pub fn base_name(path: &str) -> String {
 /// List a directory: sub-directories first, then files the browser shows (hidden files left out),
 /// each group by name (case-insensitive).
 pub fn list(services: &dyn Services, dir: &str, filter: &str) -> std::io::Result<Vec<Entry>> {
-    let raw = services.list_entries(dir).unwrap_or_else(|| Err(std::io::Error::other("this host cannot list directories")))?;
+    listed(services.list_entries(dir), dir, filter)
+}
+
+fn listed(raw: Option<std::io::Result<Vec<DirEntry>>>, dir: &str, filter: &str) -> std::io::Result<Vec<Entry>> {
+    let raw = raw.unwrap_or_else(|| Err(std::io::Error::other("this host cannot list directories")))?;
     let mut out: Vec<Entry> = raw
         .into_iter()
         .filter(|e| !e.name.starts_with('.'))
@@ -456,9 +465,16 @@ struct Folder {
 /// The files the browser shows in `dir` and its sub-folders, as a tree; `None` when the tree
 /// holds none (or `budget` folders were walked already). A folder that cannot be listed is added
 /// to `errors` rather than silently left out of the import.
-fn walk_folder(services: &dyn Services, dir: &str, depth: usize, budget: &mut usize, errors: &mut Vec<String>) -> Option<Folder> {
-    *budget = budget.checked_sub(1)?;
-    let entries = match list(services, dir, "all") {
+fn walk_folder(services: &dyn Services, dir: &str, depth: usize, budget: &mut usize, errors: &mut Vec<String>, follow_links: bool) -> Option<Folder> {
+    if *budget == 0 {
+        if !follow_links {
+            errors.push(format!("{dir}: folder limit reached"));
+        }
+        return None;
+    }
+    *budget -= 1;
+    let raw = if follow_links { services.list_entries(dir) } else { services.linked_folder_entries(dir) };
+    let entries = match listed(raw, dir, "all") {
         Ok(entries) => entries,
         Err(e) => {
             errors.push(format!("{dir}: {e}"));
@@ -467,15 +483,20 @@ fn walk_folder(services: &dyn Services, dir: &str, depth: usize, budget: &mut us
     };
     let mut folder = Folder { name: base_name(dir), files: Vec::new(), subs: Vec::new() };
     for e in entries {
-        if !e.is_dir {
+        if !follow_links && (e.name.contains(['/', '\\']) || e.name == ".." || cfg!(windows) && e.name.contains(':')) {
+            errors.push(format!("{dir}: invalid directory entry"));
+        } else if !e.is_dir {
             folder.files.push(e.path);
-        } else if depth < FOLDER_IMPORT_MAX_DEPTH
-            && let Some(sub) = walk_folder(services, &e.path, depth + 1, budget, errors)
-        {
+        } else if depth >= FOLDER_IMPORT_MAX_DEPTH {
+            if !follow_links {
+                errors.push(format!("{}: folder depth limit reached", e.path));
+            }
+        } else if let Some(sub) = walk_folder(services, &e.path, depth + 1, budget, errors, follow_links) {
             folder.subs.push(sub);
         }
     }
-    (!folder.files.is_empty() || !folder.subs.is_empty()).then_some(folder)
+    // A linked bin may point at an empty directory and must be reconnectable there too.
+    (!follow_links || !folder.files.is_empty() || !folder.subs.is_empty()).then_some(folder)
 }
 
 /// Add a `file.import` result to the merged one: arrays add up, other values (the Ingest result)
@@ -548,7 +569,7 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
                 Err(_) => files.push(path),
             }
         } else {
-            match walk_folder(&*s.services, &path, 0, &mut budget, &mut walk_errors) {
+            match walk_folder(&*s.services, &path, 0, &mut budget, &mut walk_errors, true) {
                 Some(f) => folders.push(f),
                 None => empty.push(path),
             }
@@ -604,18 +625,21 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
 pub fn item_for_path(s: &Session, path: &str) -> Option<ItemId> {
     // A path that does not resolve on its own (on Windows, a rooted path without a drive) is
     // compared as given, on both sides.
-    let file = |p: &str| crate::doc_path::resolve(p, None).unwrap_or_else(|_| p.to_string());
-    let path = file(path);
+    let path = path_key(path);
     s.project
         .items
         .values()
         .find(|i| {
             i.as_media().is_some_and(|m| {
                 matches!(&m.media, filmcraft_project::MediaRef::File { path: p }
-                    if s.media.follow(p).ok().map(|f| file(&f)).as_deref() == Some(path.as_str()))
+                    if s.media.follow(p).ok().map(|f| path_key(&f)).as_deref() == Some(path.as_str()))
             })
         })
         .map(|i| i.id)
+}
+
+fn path_key(path: &str) -> String {
+    crate::doc_path::resolve(path, None).unwrap_or_else(|_| path.to_string())
 }
 
 fn open_in_source(s: &mut Session, p: &Value) -> Result<Value> {
@@ -803,6 +827,9 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             settings,
         ),
         c("mediaBrowser.import", "Import", r#"{"paths":[str]?,"bin":binId?,"imageSequence":bool?}"#, import),
+        c("project.linkFolder", "Link Folder", r#"{"bin":binId,"path":str}"#, linked::link),
+        c("project.refreshFolder", "Refresh Folder", r#"{"bin":binId}"#, linked::refresh),
+        c("project.relinkFolder", "Relink Folder", r#"{"bin":binId,"path":str}"#, linked::relink),
         CommandSpec {
             id: "mediaBrowser.openInSource",
             label: "Open In Source Monitor",
@@ -822,22 +849,47 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
 
 /// Directory entries through `std::fs` (the desktop host).
 pub fn std_list_entries(dir: &str) -> std::io::Result<Vec<DirEntry>> {
+    read_entries(dir, true)
+}
+
+pub(crate) fn read_entries(dir: &str, follow_links: bool) -> std::io::Result<Vec<DirEntry>> {
     let dir = if dir.is_empty() { "." } else { dir };
-    let rd = std::fs::read_dir(dir)?;
-    Ok(rd
-        .flatten()
-        .map(|e| {
-            // follow symlinks (aliases to folders show as folders)
-            let md = std::fs::metadata(e.path()).ok();
-            let is_dir = md.as_ref().is_some_and(|m| m.is_dir());
-            DirEntry {
-                name: e.file_name().to_string_lossy().to_string(),
-                is_dir,
-                size: md.as_ref().filter(|m| m.is_file()).map(|m| m.len()),
-                modified: md.and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()),
+    let mut entries = Vec::new();
+    for e in std::fs::read_dir(dir)? {
+        let e = match e {
+            Ok(e) => e,
+            Err(_) if follow_links => continue,
+            Err(e) => return Err(e),
+        };
+        let md = if follow_links {
+            std::fs::metadata(e.path()).ok()
+        } else {
+            let m = std::fs::symlink_metadata(e.path())?;
+            #[cfg(windows)]
+            if std::os::windows::fs::MetadataExt::file_attributes(&m) & 0x400 != 0 {
+                continue;
+            } // FILE_ATTRIBUTE_REPARSE_POINT, including junctions
+            if !m.is_file() && !m.is_dir() {
+                continue;
             }
-        })
-        .collect())
+            Some(m)
+        };
+        let is_dir = md.as_ref().is_some_and(|m| m.is_dir());
+        let name = e.file_name();
+        // A lossy name can point at a different file containing the replacement character.
+        let name = if follow_links {
+            name.to_string_lossy().into_owned()
+        } else {
+            name.into_string().map_err(|_| std::io::Error::other("linked folder contains a non-Unicode filename"))?
+        };
+        entries.push(DirEntry {
+            name,
+            is_dir,
+            size: md.as_ref().filter(|m| m.is_file()).map(|m| m.len()),
+            modified: md.and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()),
+        });
+    }
+    Ok(entries)
 }
 
 /// Drives and network locations of the desktop host.

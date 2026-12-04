@@ -261,6 +261,18 @@ fn export_preview_command<'a>(app: &FilmcraftApp, id: &'a str, params: &Value) -
 /// Execute a UI or engine command by id.
 pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut params: Value) -> Result<Value, String> {
     app.ui.script.sync_project(&app.session.project_instance, &app.session.state.script_tabs);
+    if matches!(id, "project.linkFolder" | "project.relinkFolder") && params.get("path").is_none() && !app.engine_call {
+        let command = id.to_owned();
+        let instance = app.session.project_instance.clone();
+        return app.pick(crate::native_dialogs::FileDialog::Folder { at: None }, move |app, paths| {
+            let Some(path) = paths.first() else { return Ok(Value::Null) };
+            if !std::sync::Arc::ptr_eq(&instance, &app.session.project_instance) {
+                return Err(tl!("The project changed while the folder picker was open.").into());
+            }
+            params["path"] = json!(path);
+            app.session.execute(&command, params).map_err(|e| e.to_string())
+        });
+    }
     if let Some(command) = export_preview_command(app, id, &params) {
         return crate::panels::export_mode::preview_command(app, command, &params);
     }

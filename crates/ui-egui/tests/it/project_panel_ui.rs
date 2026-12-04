@@ -395,6 +395,58 @@ fn freeform_view_places_and_stacks_cards() {
 }
 
 #[test]
+fn linked_folder_picker_refreshes_the_open_bin_and_reconnects_it() {
+    // Registered menu rows can extend beyond the scrollable viewport. Bring the actual
+    // control into view before sending the pointer event, as a user would.
+    fn choose(d: &mut Driver, command: &str) {
+        d.click("panel.menu.Project");
+        let row = format!("project.menu.{command}");
+        for _ in 0..8 {
+            let [_, top, _, height] = d.rect("panel.menu.scroll");
+            let [_, y, _, h] = d.rect(&row);
+            if y >= top && y + h <= top + height {
+                d.click(&row);
+                return;
+            }
+            let dy = (top + height / 2.0) - (y + h / 2.0);
+            d.ok("ui.scroll", json!({"id":"panel.menu.scroll","dy":dy}));
+            d.frames(4);
+        }
+        panic!("{command} did not scroll into view");
+    }
+    // The picker is a fake host callback. The only files it can return belong to this test.
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("source");
+    let moved = temp.path().join("moved");
+    std::fs::create_dir(&source).unwrap();
+    let mut d = project_driver();
+    let bin = d.exec("file.newBin", json!({"name":"Recordings"}))["bin"].as_u64().unwrap();
+    d.ok("ui.menu.invoke", json!({"id":"projectPanel.openBin","params":{"bin":bin,"how":"inPlace"}}));
+    let picked = source.to_str().unwrap().to_owned();
+    let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = calls.clone();
+    d.app().hooks.pick_folder = Some(Box::new(move || {
+        count.set(count.get() + 1);
+        Some(picked.clone())
+    }));
+    d.frames(2);
+    choose(&mut d, "project.linkFolder");
+    let id = filmcraft_project::BinId(bin);
+    assert_eq!(calls.get(), 1, "{}", d.app().ui.status);
+    assert!(d.app().session.project.root.find_bin(id).unwrap().linked_folder.is_some(), "{}", d.app().ui.status);
+    let audio = filmcraft_media::wav::write_wav16(&[0.25; 2400], 2, 48_000);
+    std::fs::write(source.join("take.wav"), audio).unwrap();
+    choose(&mut d, "project.refreshFolder");
+    assert_eq!(d.app().session.project.root.find_bin(id).unwrap().children.len(), 1);
+    std::fs::rename(&source, &moved).unwrap();
+    let picked = moved.to_str().unwrap().to_owned();
+    d.app().hooks.pick_folder = Some(Box::new(move || Some(picked.clone())));
+    choose(&mut d, "project.relinkFolder");
+    let folder = d.app().session.project.root.find_bin(id).unwrap().linked_folder.as_deref().unwrap();
+    assert_eq!(std::path::Path::new(folder), moved);
+}
+
+#[test]
 fn metadata_display_dialog_and_view_presets() {
     let mut d = project_driver();
     d.exec("project.view.set", json!({"view": "list"}));

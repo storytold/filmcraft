@@ -1084,37 +1084,42 @@ fn import_source(
     identity: filmcraft_project::MediaIdentity,
     bin: Option<filmcraft_project::BinId>,
 ) -> Result<ItemId> {
-    let mut info = src.info().clone();
+    let (label, kind) = file_item(&s.prefs, path, src.info().clone(), identity);
+    s.media.allow(path);
+    let id = s.edit(&format!("Import {name}"), |p, _| Ok(p.add_item(&name, label, kind, bin)))?;
+    s.media.insert_file(id, path, src);
+    Ok(id)
+}
+
+/// Construct a file-backed project item using the user's normal media-import defaults.
+pub(crate) fn file_item(
+    prefs: &crate::autosave::Preferences,
+    path: &str,
+    mut info: filmcraft_media::MediaInfo,
+    identity: filmcraft_project::MediaIdentity,
+) -> (Label, ItemKind) {
     // Settings ▸ Labels ▸ Label Defaults
-    let label = s.prefs.labels.for_media(info.kind, info.has_video(), info.has_audio());
+    let label = prefs.labels.for_media(info.kind, info.has_video(), info.has_audio());
     // Settings ▸ Media ▸ Indeterminate Media Timebase: the frame rate stills report
     if info.kind == filmcraft_media::MediaKind::Still
         && let Some(v) = info.video.as_mut()
     {
-        v.frame_rate = crate::settings::timebase_rate(&s.prefs.media.indeterminate_timebase);
+        v.frame_rate = crate::settings::timebase_rate(&prefs.media.indeterminate_timebase);
     }
-    let path_s = path.to_string();
-    s.media.allow(path);
-    let id = s.edit(&format!("Import {name}"), |p, _| {
-        Ok(p.add_item(
-            &name,
-            label,
-            ItemKind::Media(Box::new(MediaClip {
-                media: MediaRef::File { path: path_s },
-                info,
-                interpret: Default::default(),
-                mark_in: None,
-                mark_out: None,
-                markers: vec![],
-                offline: false,
-                proxy: None,
-                identity: Some(identity),
-            })),
-            bin,
-        ))
-    })?;
-    s.media.insert_file(id, path, src);
-    Ok(id)
+    (
+        label,
+        ItemKind::Media(Box::new(MediaClip {
+            media: MediaRef::File { path: path.to_string() },
+            info,
+            interpret: Default::default(),
+            mark_in: None,
+            mark_out: None,
+            markers: vec![],
+            offline: false,
+            proxy: None,
+            identity: Some(identity),
+        })),
+    )
 }
 
 /// The optional `bin` of a `file.new…` command: the bin the new item lands in (the project's root

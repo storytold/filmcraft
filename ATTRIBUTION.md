@@ -121,6 +121,7 @@ is traced or derived from Adobe artwork.
 
 | Asset | Where |
 |---|---|
+| Linked-folder refresh and relink test media | The tests in `crates/engine/src/media_browser_tests.rs` and `crates/ui-egui/tests/it/project_panel_ui.rs` generate temporary stereo WAVs from constant sample values with FilmCraft's WAV writer. |
 | UI icons (tools, transport, panels, header) | `crates/ui-egui/src/icons.rs`: vector paths on a 16×16 grid |
 | Script window marks, candle outlines, off-screen notation, and thumbnail frames | `crates/ui-egui/src/panels/script/canvas.rs`: original generic vector shapes drawn with the egui painter |
 | Source and Program range braces and trim hover cues | `crates/ui-egui/src/panels/monitor.rs` and `source_range.rs`: original generic vector shapes by FilmCraft contributors, MIT OR Apache-2.0; no third-party artwork |
