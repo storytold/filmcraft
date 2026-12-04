@@ -680,13 +680,13 @@ fn media_browser_project_menu_imports_into_the_shown_project_bin() {
     source.execute("file.saveAs", json!({"path":path})).unwrap();
     let mut d = Driver::with(Session::default());
     let bin = d.exec("file.newBin", json!({"name":"Selects"}))["bin"].as_u64().unwrap();
-    d.ok("ui.set", json!({"projectPanel":{"bin":bin}}));
+    // the port drives the Project panel through its commands (`ui.set {projectPanel}` is retired)
+    d.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": bin, "how": "inPlace"}}));
     d.ok("ui.panel.show", json!({"panel":"MediaBrowser"}));
     d.exec("mediaBrowser.navigate", json!({"path":dir.path()}));
     d.wait_for("mediaBrowser.entry.Reusable.fcproj");
     d.click("mediaBrowser.entry.Reusable.fcproj");
     d.click("panel.menu.MediaBrowser");
-    d.ok("ui.scroll", json!({"id":"panel.menu.scroll","dy":-1200}));
     d.frames(4);
     d.click("mediaBrowser.menu.import");
     let project = &d.app().session.project;

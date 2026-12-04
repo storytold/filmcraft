@@ -20,10 +20,12 @@ fn rectangles<'a>(shape: &'a Shape, clip: Rect, out: &mut Vec<(&'a egui::epaint:
 }
 
 /// The fill of the dock frame behind the Info panel (the smallest filled rectangle that holds the
-/// body and the header above it) and of the innermost filled rectangle painted behind the body.
-fn painted_surfaces(d: &Driver) -> (Color32, Color32) {
-    let body = d.harness.state().auto.find("panel.Info").expect("Info panel body").rect;
-    let body = Rect::from_min_size(egui::pos2(body[0], body[1]), egui::vec2(body[2], body[3]));
+/// body and reaches the header above it) and of the innermost filled rectangle painted behind the
+/// body. `panel.Info` is the group showing the panel, header included; its lower half is body.
+fn painted_surfaces(d: &mut Driver) -> (Color32, Color32) {
+    let group = d.element("panel.Info").expect("the group showing the Info panel");
+    let group = Rect::from_min_size(egui::pos2(group[0], group[1]), egui::vec2(group[2], group[3]));
+    let body = Rect::from_min_max(egui::pos2(group.min.x + 4.0, group.center().y), group.max - egui::vec2(4.0, 4.0));
     let mut rects = Vec::new();
     for shape in &d.harness.output().shapes {
         rectangles(&shape.shape, shape.clip_rect, &mut rects);
@@ -39,8 +41,8 @@ fn painted_surfaces(d: &Driver) -> (Color32, Color32) {
         .expect("a surface is painted behind the panel body");
     let frame = rects[..=index]
         .iter()
-        // the dock frame holds the header above the body
-        .filter(|(r, clip)| behind(r, clip) && r.rect.top() < body.top() - 0.5)
+        // the dock frame reaches the header at the group's top
+        .filter(|(r, clip)| behind(r, clip) && r.rect.top() <= group.top() + 0.5)
         .min_by(|(a, _), (b, _)| a.rect.area().total_cmp(&b.rect.area()))
         .expect("the dock painted a frame behind the panel and its header");
     (frame.0.fill, inner.fill)
@@ -54,7 +56,7 @@ fn dock_and_panel_body_paint_matching_surfaces_in_both_modes() {
     for theme in ["dark", "light"] {
         d.ok("ui.set", json!({"theme": theme}));
         d.frames(4);
-        let (frame, body) = painted_surfaces(&d);
+        let (frame, body) = painted_surfaces(&mut d);
         assert_eq!(frame, body, "{theme}: dock frame and panel body should meet without a contrasting card");
     }
 }
