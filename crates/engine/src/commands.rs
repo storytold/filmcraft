@@ -1615,6 +1615,8 @@ fn build() -> Vec<CommandSpec> {
         // ================= File =================
         cmd!("file.newProject", "Project…", ["File", "New"], Some("Cmd+Alt+N"), r#"{"name":str}"#, always, |s, p| {
             let name = str_p(p, "name").unwrap_or("Untitled").to_string();
+            let fence_arc = s.project_file_fence.clone();
+            let mut fence = fence_arc.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             crate::masks::discard_jobs(s);
             s.project = std::sync::Arc::new(filmcraft_project::Project::new(&name));
             s.project_instance = std::sync::Arc::new(());
@@ -1627,12 +1629,18 @@ fn build() -> Vec<CommandSpec> {
             }
             s.revision += 1;
             s.saved_revision = s.revision;
+            s.saved_view_epoch = s.view_epoch;
+            fence.revision = s.revision;
+            fence.view_epoch = s.view_epoch;
+            fence.path.clone_from(&s.path);
             s.events.push(crate::Event::ProjectChanged { revision: s.revision });
             // the project as `project_inspect` names it (#1545: an agent needs no extra round trip)
             Ok(json!({"name": name, "revision": s.revision}))
         }),
         cmd!("file.openDemoProject", "Demo Project", ["File", "New"], None, "{}", always, |s, _| {
             let (p, seq) = crate::demo::demo_project(&s.media);
+            let fence_arc = s.project_file_fence.clone();
+            let mut fence = fence_arc.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             s.project = std::sync::Arc::new(p);
             s.project_instance = std::sync::Arc::new(());
             s.document_epoch = s.document_epoch.wrapping_add(1);
@@ -1647,6 +1655,10 @@ fn build() -> Vec<CommandSpec> {
             }
             s.revision += 1;
             s.saved_revision = s.revision;
+            s.saved_view_epoch = s.view_epoch;
+            fence.revision = s.revision;
+            fence.view_epoch = s.view_epoch;
+            fence.path.clone_from(&s.path);
             s.events.push(crate::Event::ProjectChanged { revision: s.revision });
             s.events.push(crate::Event::OpenSequence(seq));
             Ok(json!({"sequence": seq.0}))
@@ -2688,19 +2700,28 @@ fn build() -> Vec<CommandSpec> {
         cmd!("sequence.open", "Open in Timeline", [], None, r#"{"item":id}"#, always, |s, p| {
             let id = item_p(p, "item").ok_or_else(|| bad("sequence.open", "need `item`"))?;
             s.project.sequence(id).ok_or_else(|| bad("sequence.open", "not a sequence"))?;
+            let before = (s.state.active_sequence, s.state.open_sequences.clone());
             s.state.active_sequence = Some(id);
             if !s.state.open_sequences.contains(&id) {
                 s.state.open_sequences.push(id);
             }
             s.state.selection.clear();
             s.events.push(crate::Event::OpenSequence(id));
+            // the open tabs are part of the saved view
+            if before != (s.state.active_sequence, s.state.open_sequences.clone()) {
+                s.view_changed();
+            }
             Ok(Value::Null)
         }),
         cmd!("sequence.close", "Close Sequence", [], None, r#"{"item":id?}"#, has_seq, |s, p| {
             let id = item_p(p, "item").or(s.state.active_sequence).ok_or(EngineError::NoSequence)?;
+            let before = (s.state.active_sequence, s.state.open_sequences.clone());
             s.state.open_sequences.retain(|x| *x != id);
             if s.state.active_sequence == Some(id) {
                 s.state.active_sequence = s.state.open_sequences.last().copied();
+            }
+            if before != (s.state.active_sequence, s.state.open_sequences.clone()) {
+                s.view_changed();
             }
             Ok(Value::Null)
         }),
@@ -2709,12 +2730,16 @@ fn build() -> Vec<CommandSpec> {
             if !s.state.open_sequences.contains(&id) {
                 return Err(bad("sequence.closeOthers", "that sequence is not open"));
             }
+            let before = (s.state.active_sequence, s.state.open_sequences.clone());
             let closed = s.state.open_sequences.len().saturating_sub(1);
             s.state.open_sequences = vec![id];
             if s.state.active_sequence != Some(id) {
                 s.state.active_sequence = Some(id);
                 s.state.selection.clear();
                 s.events.push(crate::Event::OpenSequence(id));
+            }
+            if before != (s.state.active_sequence, s.state.open_sequences.clone()) {
+                s.view_changed();
             }
             Ok(json!({"closed": closed}))
         }),
@@ -2724,8 +2749,13 @@ fn build() -> Vec<CommandSpec> {
             let from = s.state.open_sequences.iter().position(|x| *x == id).ok_or_else(|| bad("sequence.moveTab", "that sequence is not open"))?;
             // past the end is the end
             let to = usize::try_from(to).unwrap_or(usize::MAX).min(s.state.open_sequences.len().saturating_sub(1));
-            let tab = s.state.open_sequences.remove(from);
-            s.state.open_sequences.insert(to, tab);
+            if from != to {
+                let tab = s.state.open_sequences.remove(from);
+                s.state.open_sequences.insert(to, tab);
+                // the tab order is part of the saved view: it must reach the autosave journal even
+                // on a clean project (view-only change: no cache invalidation, project stays clean)
+                s.view_changed();
+            }
             Ok(json!({"index": to}))
         }),
         cmd!("sequence.addEdit", "Add Edit", ["Sequence"], Some("Cmd+K"), r#"{"time":ticks?}"#, has_seq, |s, p| {
@@ -3300,22 +3330,18 @@ fn build() -> Vec<CommandSpec> {
             Ok(Value::Null)
         }),
         // ================= Source monitor =================
-        cmd!("source.open", "Open in Source Monitor", [], None, r#"{"item":id?,"clip":id?,"focus":bool?}"#, always, |s, p| {
+        cmd!("source.open", "Open in Source Monitor", [], None, r#"{"item":id?,"clip":id?}"#, always, |s, p| {
             if let Some(clip) = clip_p(p, "clip") {
                 return crate::source_monitor::open_clip(s, clip);
             }
             let id = item_p(p, "item")
                 .or(s.state.project_selection.first().copied())
                 .ok_or_else(|| bad("source.open", "need `item` (or a Project panel selection)"))?;
-            let source = s.project.item(id).ok_or_else(|| bad("source.open", "no such item"))?;
-            if matches!(source.kind, ItemKind::Script(_)) {
-                return Err(bad("source.open", "Scripts open in the Lined Script panel"));
-            }
+            s.project.item(id).ok_or_else(|| bad("source.open", "no such item"))?;
             s.state.source_item = Some(id);
             // a subclip opens at its In point
             s.state.source_playhead = crate::clip_ops::source_view(s, id).map(|v| v.start).unwrap_or_default();
-            let event = if p.get("focus").and_then(Value::as_bool) == Some(false) { crate::Event::CueSource(id) } else { crate::Event::OpenSource(id) };
-            s.events.push(event);
+            s.events.push(crate::Event::OpenSource(id));
             Ok(Value::Null)
         }),
         // Source panel: Close / Close All, for the clip shown and the list of recent clips (#313)
@@ -4142,28 +4168,6 @@ fn build() -> Vec<CommandSpec> {
                     pr.items.remove(i);
                     pr.root.remove_item(*i);
                 }
-                let invalid_take_sources: std::collections::HashSet<ItemId> = pr
-                    .items
-                    .values()
-                    .filter_map(filmcraft_project::ProjectItem::as_script)
-                    .flat_map(|doc| doc.slates.iter().flat_map(|slate| &slate.takes))
-                    .filter_map(|take| take.source)
-                    .filter(|source| {
-                        !pr.item(*source).is_some_and(|item| match &item.kind {
-                            ItemKind::Media(_) => true,
-                            ItemKind::Subclip { .. } => pr.resolve_media(*source).is_some(),
-                            ItemKind::Sequence(sequence) => sequence.multicam.is_some(),
-                            _ => false,
-                        })
-                    })
-                    .collect();
-                for it in pr.items.values_mut() {
-                    if let Some(doc) = it.as_script_mut() {
-                        for source in gone.iter().chain(&offlined).chain(&retained_subclips).chain(&invalid_take_sources) {
-                            doc.unbind_source(*source);
-                        }
-                    }
-                }
                 let seq_ids: Vec<ItemId> = pr.sequences().map(|q| q.id).collect();
                 for sid in seq_ids {
                     if let Some(q) = pr.sequence_mut(sid) {
@@ -4289,7 +4293,6 @@ fn build() -> Vec<CommandSpec> {
     v.extend(crate::project_panel::commands());
     v.extend(crate::media_browser::commands());
     v.extend(crate::paste_media::commands());
-    v.extend(crate::script_commands::commands());
     // Edit ▸ Label ▸ <colour>, Paste Attributes, subclips, Video / Audio Options, Replace With Clip…
     // and their menu order
     crate::clip_ops::apply_layout(&mut v);
@@ -4373,15 +4376,6 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
             _ => None,
         }
         .ok_or_else(|| bad("keyframe", "no such effect"))?;
-        // the parameter's hard range, as `effects.setParam` checks it (a mask's own parameters have no definition)
-        let range = if p.get("mask").is_none_or(Value::is_null) {
-            e.def().and_then(|d| d.param(&pid)).and_then(|d| match d.kind {
-                filmcraft_project::ParamKind::Float { min, max, .. } => Some((min, max)),
-                _ => None,
-            })
-        } else {
-            None
-        };
         let prm = crate::masks::target_param(e, p, &pid).ok_or_else(|| bad("keyframe", "no such param"))?;
         match op {
             "add" => {
@@ -4389,17 +4383,6 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
                 let added = !prm.remove_keyframe_at(mt_now);
                 if added {
                     prm.add_keyframe(mt_now);
-                    if let Some(v) = p.get("value")
-                        && let Some(k) = prm.keyframes.iter_mut().find(|k| k.time == mt_now)
-                    {
-                        let value = json_to_param(&k.value, v).ok_or_else(|| bad("keyframe", "value has the wrong type"))?;
-                        if let (Some((min, max)), ParamValue::Float(x)) = (range, &value)
-                            && !(min..=max).contains(x)
-                        {
-                            return Err(bad("keyframe", format!("`{pid}` must be between {min} and {max}, got {x}")));
-                        }
-                        k.value = value;
-                    }
                 }
                 reply = json!({"added": added, "mediaTime": mt_now.0});
             }
@@ -5406,6 +5389,8 @@ fn name_project(p: &mut filmcraft_project::Project, name: String) {
 
 fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
     let t0 = web_time::Instant::now();
+    let fence_arc = s.project_file_fence.clone();
+    let mut fence = if adopt { Some(fence_arc.lock().unwrap_or_else(std::sync::PoisonError::into_inner)) } else { None };
     // Save As renames the project after its new file (not an edit: no undo step, not dirty).
     if adopt
         && let Some(name) = project_name_for(path)
@@ -5415,18 +5400,23 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
     }
     // what is open (sequence tabs, how each is shown) goes into the file beside the project
     let view = s.project_view();
-    // media paths are stored relative to the file when they can be (#3067): the session's project
-    // keeps its own paths
-    let stored = crate::doc_path::project_for_document(&s.project, Some(path), |p| s.media.follow(p));
-    let bytes = filmcraft_format::encode_with_view(&stored, Some(&view), false);
+    let bytes = filmcraft_format::encode_with_view(&s.project, Some(&view), false);
     let mut backup = None;
     if adopt && s.path.as_deref() == Some(path) && s.loaded_schema < filmcraft_format::SCHEMA_VERSION {
         let b = schema_backup_path(path, s.loaded_schema);
-        if s.services.read_file(&b).is_err()
-            && let Ok(old) = s.services.read_file_bounded(path, filmcraft_format::MAX_PROJECT_BYTES)
-        {
-            s.services.write_file(&b, &old).map_err(|e| EngineError::Other(format!("{b}: {e}")))?;
-            backup = Some(b);
+        match s.services.file_size(&b) {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => match s.services.read_file_bounded(path, filmcraft_format::MAX_PROJECT_FILE_BYTES) {
+                Ok(old) => {
+                    s.services.write_file(&b, &old).map_err(|e| EngineError::Other(format!("{b}: {e}")))?;
+                    backup = Some(b);
+                }
+                Err(read_error) if read_error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(read_error) => {
+                    return Err(EngineError::Other(format!("cannot preserve the original project before saving: {path}: {read_error}")));
+                }
+            },
+            Err(error) => return Err(EngineError::Other(format!("cannot check the schema-upgrade backup {b}: {error}"))),
         }
     }
     s.services.write_file(path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
@@ -5435,7 +5425,14 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
         s.previews_follow_path();
         s.note_recent_project();
         s.saved_revision = s.revision;
+        // the file now holds this view: a later zoom or scroll is new unsaved state again
+        s.saved_view_epoch = s.view_epoch;
         s.loaded_schema = filmcraft_format::SCHEMA_VERSION;
+        if let Some(fence) = fence.as_mut() {
+            fence.revision = s.revision;
+            fence.view_epoch = s.view_epoch;
+            fence.path.clone_from(&s.path);
+        }
     }
     Ok(json!({"path": path, "bytes": bytes.len(), "ms": t0.elapsed().as_secs_f64() * 1000.0, "backup": backup}))
 }
@@ -5447,9 +5444,6 @@ fn schema_backup_path(path: &str, schema: u32) -> String {
 
 /// Make `proj` the session's project (fresh history, media pool and editor state).
 pub(crate) fn install_project(s: &mut Session, mut proj: filmcraft_project::Project, path: Option<String>, clean: bool) {
-    // Stored paths become the files they name at load; what cannot be followed keeps its stored
-    // path and the pool refuses it (#3067).
-    crate::doc_path::absolutize(&mut proj, path.as_deref());
     let proxies = s.media.use_proxies();
     s.media = std::sync::Arc::new(crate::MediaPool::default());
     s.media.set_use_proxies(proxies);
@@ -5476,19 +5470,25 @@ pub(crate) fn install_project(s: &mut Session, mut proj: filmcraft_project::Proj
     s.revision += 1;
     // A recovered project is unsaved: its saved revision is one that never existed.
     s.saved_revision = if clean { s.revision } else { 0 };
+    s.saved_view_epoch = s.view_epoch;
     s.loaded_schema = filmcraft_format::SCHEMA_VERSION;
     s.events.push(crate::Event::ProjectChanged { revision: s.revision });
     crate::project_tools::warn_untrusted_scratch(s);
 }
 
 fn open_project(s: &mut Session, path: &str) -> Result<Value> {
-    let bytes = s.services.read_file_bounded(path, filmcraft_format::MAX_PROJECT_BYTES).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    let fence_arc = s.project_file_fence.clone();
+    let mut fence = fence_arc.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let bytes = s.services.read_file_bounded(path, filmcraft_format::MAX_PROJECT_FILE_BYTES).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     let loaded = filmcraft_format::decode(&bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     let (from, migrated) = (loaded.schema_version, loaded.migrated());
     crate::masks::discard_jobs(s);
     install_project(s, loaded.project, Some(path.to_string()), true);
     if let Some(view) = loaded.view {
-        s.restore_project_view(view);
+        s.state.timeline_ui = view.timeline_ui.clone().checked();
+        if s.prefs.timeline.restore_open_sequences {
+            s.restore_project_view(view);
+        }
     }
     // the frontend shows the project's active sequence (with its own view, when one was restored)
     if let Some(seq) = s.state.active_sequence {
@@ -5500,6 +5500,9 @@ fn open_project(s: &mut Session, path: &str) -> Result<Value> {
         s.toast(format!("Upgraded project from schema v{from} to v{}; the original is kept as a backup when you save", filmcraft_format::SCHEMA_VERSION));
     }
     let missing = crate::relink::on_open(s);
+    fence.revision = s.revision;
+    fence.view_epoch = s.view_epoch;
+    fence.path.clone_from(&s.path);
     Ok(json!({"path": path, "schemaVersion": from, "migrated": migrated, "missingMedia": missing}))
 }
 
@@ -5512,12 +5515,21 @@ fn recover(s: &mut Session, id: Option<&str>) -> Result<Value> {
     };
     let c = per.candidates.get(idx).cloned().ok_or_else(|| bad("file.recover", "no recovery session"))?;
     let saved_at = per.local_time(c.meta.saved_unix);
+    let fence_arc = s.project_file_fence.clone();
+    let mut fence = fence_arc.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let loaded = crate::autosave::load_candidate(&c).map_err(EngineError::Other)?;
     install_project(s, loaded.project, c.meta.project_path.clone(), false);
+    if let Some(view) = loaded.view {
+        s.restore_project_view(view);
+    }
     if let Some(seq) = s.state.active_sequence {
         s.events.push(crate::Event::OpenSequence(seq));
     }
     crate::relink::on_open(s);
+    fence.revision = s.revision;
+    fence.view_epoch = s.view_epoch;
+    fence.path.clone_from(&s.path);
+    drop(fence);
     // Our own journal must hold the recovered state before the old one is deleted.
     s.sync_persistence();
     let per = s.persistence.as_mut().ok_or_else(|| EngineError::Other("recovery is not running".into()))?;

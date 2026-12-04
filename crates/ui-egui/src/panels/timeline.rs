@@ -23,9 +23,7 @@ use crate::icons::{self, Icon};
 use crate::state::{ThumbnailMode, TimelineView, Tool};
 use crate::theme::Tokens;
 
-use super::timeline_hit::{
-    EDGE_PX, EdgeKind, Grab, edge_geometry, grab_at, hit_secondary, marker_at, marker_range_rect, marker_rect, marker_under_pointer, work_area_rect,
-};
+use super::timeline_hit::{EDGE_PX, EdgeKind, Grab, edge_geometry, grab_at, marker_at, marker_range_rect, marker_rect, marker_under_pointer, work_area_rect};
 pub use super::timeline_hit::{Hit, ROLL_PX, hit, selection_trim_kind};
 
 mod clips;
@@ -48,13 +46,17 @@ use interact::{interact, move_transition_preview, preview_drag};
 #[cfg(test)]
 use layout::new_track_at;
 pub(crate) use layout::reveal_playhead;
-use layout::video_row_tops;
-pub use layout::{Layout, Row, max_scroll, min_pps, scroll_to_reveal, timeline_extent, zoom_about};
+pub use layout::{Layout, Row, max_pps, max_scroll, min_pps, scroll_to_reveal, timeline_extent, zoom_about};
+use layout::{track_scroll_max, video_row_tops};
 #[cfg(test)]
 pub(crate) use menus::{CLIP_MENU, EDIT_POINT_TYPES};
 use ruler::draw_top;
 pub use ruler::ruler_steps;
-use scrollbars::{vertical_scrollbar, zoom_scrollbar};
+pub(crate) use scrollbars::{capture_controls, reconcile_controls_capture};
+pub use scrollbars::{
+    controls_listening, flush_pending_zoombar_view_change, route_forwarded_slider_shortcut, route_slider_shortcut, set_track_slider_hidden, set_zoombar_hidden,
+    sync_slider_bindings, zoombar_cursor_watchdog,
+};
 pub use snap::{hit_json, locate};
 pub(super) use snap::{snap, snap_caption};
 pub(crate) use waveforms::request_peaks;
@@ -109,9 +111,67 @@ pub struct TlState {
     /// Source peak of each cached peak list (keyed by the list's address), for the waveform
     /// display gain: scanning the whole source per clip per frame cost more than drawing.
     peak_max: HashMap<PeakKey, (usize, f32)>,
-    zoom_anchor: Option<(f64, f32)>,
+    pub(crate) zoom_anchor: Option<(f64, f32)>,
     /// The zoom (points a second) the video thumbnails are laid out at while the view is zooming (#1094).
     thumb_pps: Option<f64>,
+    /// While a zoom-bar Shift drag has the OS cursor pinned: the exact position where Shift went
+    /// down. Every frame the cursor is warped back there (invisible, confined to the window), so
+    /// it can never hit any edge and reappears on release at the very same pixel. `None` also when
+    /// no drag has it.
+    pub zoombar_cursor_lock: Option<Pos2>,
+    /// The OS viewport that acquired the confined cursor, so release is sent to that same window.
+    pub zoombar_cursor_viewport: Option<egui::ViewportId>,
+    pub zoombar_track_control: bool,
+    /// One frame after a zoom-bar Shift drag releases the pinned cursor: the unlock warp settles
+    /// as egui pointer motion in that frame, so movement is skipped once to keep it from showing
+    /// up as a bogus reverse nudge on the slider.
+    pub zoombar_unlock_catchup: bool,
+    /// A side track slider is mid-drag this frame: its Shift cursor pin is legitimate (the
+    /// watchdog otherwise only trusts the zoom bar's own drags).
+    pub track_slider_dragging: bool,
+    /// Track slider motion targets for Smooth Animations: `[video height, video scroll, audio
+    /// height, audio scroll]`. The double-click moves land on the OTHER slider and ease there;
+    /// a drag writes straight through and cancels the targets.
+    pub track_anim: Option<[f32; 4]>,
+    /// Scroll applied by playback auto-follow in the last Timeline draw. The next view sync can
+    /// persist it without treating it as a user edit.
+    pub playback_auto_scroll: Option<(ItemId, f64)>,
+    /// Playhead position at a playback stop. The Timeline reveals it on the next draw, then
+    /// records that automatic scroll without marking the view as user-edited.
+    pub playback_stop_reveal: Option<(ItemId, f64)>,
+    /// The track sliders' end-circle ring width, eased between its states while Smooth Animations
+    /// is on (the zoom bar's [`Self::zoombar_ring_w`] on its end) -- one per slider, so the video
+    /// and audio sliders can never fight over one shared number.
+    pub track_ring_w: [f32; 2],
+    /// Playhead Centering is holding the view: a zoom via the zoom bar's edges has brought the
+    /// playhead into view. The center is then pulled toward the playhead GRADUALLY as the view
+    /// keeps collapsing (nothing happens the moment it enters), fully centered after roughly the
+    /// first halving of the visible range. Dragging the slider's middle clears it — that is the
+    /// way out.
+    pub playhead_captured: bool,
+    /// The visible seconds when Playhead Centering caught the playhead: the pull toward it ramps
+    /// in as the view collapses below this. 0.0 when nothing is captured.
+    pub playhead_capture_vis: f64,
+    /// Where in the visible range the playhead sat when it was caught (0 = left edge, 1 = right):
+    /// gravity eases that fraction toward 1/2 as the view collapses.
+    pub playhead_capture_u: f64,
+    /// The pointer is on one of the zoom bar's end circles this frame: the cursor points like a
+    /// link there. Overrides the tracks' grab cursors (which run later in the frame).
+    pub zoombar_point_cursor: bool,
+    pub zoombar_resize_cursor: bool,
+    /// An edge zoom moved: retain the drag cursor state after the pointer leaves the bar. The
+    /// edge-circle pointing-hand affordance has priority over this resize hint.
+    /// The confirmation dialog asking to keep the zoom scroll bar hidden is open.
+    pub zoombar_hide_dialog_open: bool,
+    /// The same "how to bring it back" dialog, for the side track sliders.
+    pub track_hide_dialog_open: bool,
+    /// The track sliders' settings popup: where it sits, or None while closed.
+    pub track_slider_settings_pos: Option<Pos2>,
+    /// The zoom-bar settings popup opened from the Timeline's menu ("Timeline Slider Settings",
+    /// shown only while the bar is hidden): where it sits, or None while closed.
+    pub zoombar_settings_pos: Option<Pos2>,
+    /// Animated ring width of the zoom bar's two end circles (1.5 at rest).
+    pub zoombar_ring_w: f32,
     /// Show Duplicate Frame Markers: the markers of a sequence, with the session revision, the
     /// sequence and the project they were worked out for.
     duplicates: Option<(DuplicatesKey, DuplicateMarkers)>,
@@ -202,6 +262,8 @@ pub enum Drag {
     },
     Slip {
         clip: ClipId,
+        /// The timeline time under the pointer when the button went down.
+        from: Tick,
         /// The media delta `timeline.slip` gets on release (it clamps it at the media's ends).
         delta: Tick,
         /// What the Slip Monitor shows for `delta` (`timeline.slipPreview`), worked out when the
@@ -210,6 +272,8 @@ pub enum Drag {
     },
     Slide {
         clip: ClipId,
+        /// The timeline time under the pointer when the button went down.
+        from: Tick,
         delta: Tick,
     },
     /// An audio clip's Volume line (see [`super::timeline_volume`]).
@@ -257,6 +321,7 @@ pub enum Drag {
         start_v: f32,
         audio: bool,
         start_a: f32,
+        button: egui::PointerButton,
     },
     /// Box selection, shown live: `before` is the selection when the drag began, which Shift or
     /// Ctrl (`add`) keep; the release commits one `timeline.select`.
@@ -288,9 +353,18 @@ fn label_color(app: &FilmcraftApp, l: filmcraft_project::Label) -> Color32 {
 
 /// Draw the Timeline and run its interaction. A missing or damaged active sequence shows the empty state; `stable_dt` is capped, and a project snapshot is kept
 /// while commands mutate the session.
+// one draw pass in visual order (rows, backgrounds, bars, interaction); splitting it would
+// duplicate the layout every helper needs
+#[allow(clippy::cognitive_complexity)]
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let t = app.tokens;
     let ctx = ui.ctx().clone();
+    scrollbars::reconcile_track_slider_settings(app);
+    // the Hide Slider window: a dialog of its own, shown even after the bar itself is gone
+    scrollbars::zoombar_hide_dialog(app, &ctx);
+    // and the sliders' settings, reachable from the Timeline's own menu while they are hidden
+    scrollbars::zoombar_settings_popup(app, ui);
+    scrollbars::track_slider_settings_popup(app, ui);
     let Some(seq_id) = app.session.state.active_sequence else {
         empty_state(app, ui, rect);
         return;
@@ -305,15 +379,55 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     };
     let rate = seq.settings.frame_rate;
     let header_w = app.ui.timeline.header_w;
-    let content = Rect::from_min_max(pos2(rect.min.x + header_w, rect.min.y + TOP_H), pos2(rect.max.x - SCROLLBAR_H, rect.max.y - SCROLLBAR_H));
-    let ruler = Rect::from_min_max(pos2(content.min.x, rect.min.y + TOP_H - RULER_H), pos2(content.max.x, rect.min.y + TOP_H));
+    // Hide Slider / Alternate Slider Position: normally the bar is a band at the bottom edge and
+    // the tracks stop above it; Alternate Slider Position moves the same band to the top edge,
+    // just above the ruler, and everything under it (timecode, toolbar and ruler included) moves
+    // down by its height; hidden the band is gone and the rest fills the whole panel.
+    let slider_placement = scrollbars::timeline_scrollbar_placement(app);
+    let bar_hidden = slider_placement.bar_hidden;
+    let tracks_hidden = slider_placement.tracks_hidden;
+    let side_left = slider_placement.side_left;
+    let side_off = slider_placement.side_off;
+    let bar_top = slider_placement.bar_top;
+    let top_off = slider_placement.top_off;
+    let bottom_off = slider_placement.bottom_off;
+    // `full` is the whole panel (backgrounds, the A/V divider and the zoom band span it);
+    // `rect` below is the body everything else lays out in, shifted when the sliders are left
+    let full = rect;
+    let rect = if side_left { Rect::from_min_max(pos2(rect.min.x + side_off, rect.min.y), rect.max) } else { rect };
+    let content = Rect::from_min_max(
+        pos2(rect.min.x + header_w, rect.min.y + top_off + TOP_H),
+        pos2(rect.max.x - if side_left { 0.0 } else { side_off }, rect.max.y - bottom_off),
+    );
+    let ruler = Rect::from_min_max(pos2(content.min.x, content.min.y - RULER_H), pos2(content.max.x, content.min.y));
     app.last_timeline_width = content.width();
+    app.last_timeline_center_x = content.center().x;
     let painter = ui.painter().clone();
-    painter.rect_filled(rect, 0.0, t.panel_bg);
+    painter.rect_filled(full, 0.0, t.panel_bg);
 
     // ---- sequence tabs strip (top-left header block)
     // ---- animated zoom / scroll
+    let early_zoom = ctx.data(|d| d.get_temp::<usize>(egui::Id::unique("tl-controls-zoom-extra-action")));
+    if matches!(early_zoom, Some(8..=10)) && app.session.state.timeline_ui.playhead_centering {
+        let slot = early_zoom.unwrap_or(8);
+        ctx.data_mut(|d| d.remove_temp::<usize>(egui::Id::unique("tl-controls-zoom-extra-action")));
+        let ph = app.session.playhead().seconds();
+        let view_w = content.width();
+        let v = &mut app.ui.timeline;
+        let visible = ph >= v.scroll && ph <= v.scroll + f64::from(view_w) / v.pps.max(1e-6);
+        v.scroll = (ph - f64::from(view_w) / (2.0 * v.pps.max(1e-6))).max(0.0);
+        v.target_scroll = v.scroll;
+        let factor = if slot == 10 { 1.0 / 1.6 } else { 1.6 };
+        layout::zoom_about(v, factor, ph, view_w, app.session.state.timeline_ui.max_zoom_secs());
+        v.target_scroll = (ph - f64::from(view_w) / (2.0 * v.target_pps.max(1e-6))).max(0.0);
+        if !visible {
+            v.pps = v.target_pps;
+            v.scroll = v.target_scroll;
+        }
+        app.tl.zoom_anchor = Some((ph, content.center().x));
+    }
     animate_view(app, &ctx, content, seq_id, seq);
+    scrollbars::animate_track_sliders(app, &ctx);
     let pps = app.ui.timeline.pps;
     let scroll = app.ui.timeline.scroll;
 
@@ -323,21 +437,28 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let caption_area = Rect::from_min_max(pos2(rect.min.x, content.min.y), pos2(content.max.x, content.min.y + cap_n as f32 * super::timeline_captions::ROW_H));
     let cap_h = if cap_n > 0 { caption_area.height() + DIVIDER_H } else { 0.0 };
     let tracks_area = Rect::from_min_max(pos2(content.min.x, content.min.y + cap_h), content.max);
-    let split_y = tracks_area.min.y + (tracks_area.height() - DIVIDER_H) * app.ui.timeline.split;
+    let split_y = tracks_area.min.y + (tracks_area.height() - DIVIDER_H - MASTER_H).max(0.0) * app.ui.timeline.split;
     let video_area = Rect::from_min_max(pos2(rect.min.x, tracks_area.min.y), pos2(content.max.x, split_y));
     let audio_area = Rect::from_min_max(pos2(rect.min.x, split_y + DIVIDER_H), pos2(content.max.x, tracks_area.max.y - MASTER_H));
+    let nv = seq.video_tracks.len();
+    let na = seq.audio_tracks.len();
+    let min_v = scrollbars::track_min_height(video_area.height(), nv as f32 + 1.0 / 3.0);
+    let min_a = scrollbars::track_min_height(audio_area.height(), na as f32 + 1.0 / 3.0);
+    app.ui.timeline.video_track_h = app.ui.timeline.video_track_h.max(min_v);
+    app.ui.timeline.audio_track_h = app.ui.timeline.audio_track_h.max(min_a);
     let vh = app.ui.timeline.video_track_h;
     let ah = app.ui.timeline.audio_track_h;
     let mut rows = Vec::new();
-    let nv = seq.video_tracks.len();
-    let (video_tops, max_vs) = video_row_tops(video_area, nv, vh, &mut app.ui.timeline.v_scroll);
+    let (video_tops, current_max_vs) = video_row_tops(video_area, nv, vh, &mut app.ui.timeline.v_scroll);
     for ((i, tr), top) in seq.video_tracks.iter().enumerate().zip(video_tops) {
         let rect = Rect::from_min_max(pos2(content.min.x, top), pos2(content.max.x, top + vh));
         rows.push(Row { track: tr.id, kind: TrackKind::Video, index: i, rect, lane: false });
     }
-    let na = seq.audio_tracks.len();
-    let max_as = (na as f32 * ah - audio_area.height()).max(0.0);
-    app.ui.timeline.a_scroll = app.ui.timeline.a_scroll.clamp(0.0, max_as);
+    // a third of a track's height of empty space below the last audio track (space for a new
+    // track), the same reveal the video side keeps above its topmost row
+    let current_max_as = track_scroll_max(na as f32 + 1.0 / 3.0, ah, audio_area.height());
+    app.ui.timeline.a_scroll = app.ui.timeline.a_scroll.clamp(0.0, current_max_as);
+    scrollbars::clamp_track_animation_scroll_targets(app, current_max_vs, current_max_as);
     for (i, tr) in seq.audio_tracks.iter().enumerate() {
         let top = audio_area.min.y + i as f32 * ah - app.ui.timeline.a_scroll;
         let rect = Rect::from_min_max(pos2(content.min.x, top), pos2(content.max.x, top + ah));
@@ -363,10 +484,12 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         if let Some(l) = seq.track(r.track).and_then(|tr| tr.label) {
             painter.rect_filled(row, 0.0, label_color(app, l).gamma_multiply(TRACK_LANE_TINT));
         }
-        painter.line_segment([pos2(row.min.x, r.rect.max.y - 0.5), pos2(row.max.x, r.rect.max.y - 0.5)], Stroke::new(1.0, t.separator));
+        painter.with_clip_rect(clip).line_segment([pos2(row.min.x, r.rect.max.y - 0.5), pos2(row.max.x, r.rect.max.y - 0.5)], Stroke::new(1.0, t.separator));
         // the top video track also gets a line above it
         if r.kind == TrackKind::Video && r.index + 1 == nv {
-            painter.line_segment([pos2(row.min.x, r.rect.min.y + 0.5), pos2(row.max.x, r.rect.min.y + 0.5)], Stroke::new(1.0, t.separator));
+            painter
+                .with_clip_rect(clip)
+                .line_segment([pos2(row.min.x, r.rect.min.y + 0.5), pos2(row.max.x, r.rect.min.y + 0.5)], Stroke::new(1.0, t.separator));
         }
     }
     // in/out shading across tracks
@@ -403,15 +526,26 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     // ---- track headers
     draw_headers(app, ui, seq, &rows, rect, vclip, aclip, &t);
     // divider between video and audio
-    let div = Rect::from_min_max(pos2(rect.min.x, split_y), pos2(content.max.x, split_y + DIVIDER_H));
+    // the divider runs the whole width of the panel, so it passes between the side sliders too
+    let div = Rect::from_min_max(pos2(full.min.x, split_y), pos2(full.max.x, split_y + DIVIDER_H));
     painter.rect_filled(div, 0.0, t.app_bg);
-    let div_resp = ui.interact(div, egui::Id::unique("tl-divider"), Sense::drag());
+    let div_resp = ui.interact(div, egui::Id::unique("tl-divider"), Sense::click_and_drag());
     if div_resp.hovered() || div_resp.dragged() {
         ctx.set_cursor_icon(CursorIcon::ResizeVertical);
     }
+    // a triple click puts the divider back where it started
+    if div_resp.triple_clicked() {
+        app.ui.timeline.split = 0.5;
+        ctx.request_repaint();
+    }
     if div_resp.dragged() {
-        let f = app.ui.timeline.split + div_resp.drag_delta().y / (tracks_area.height() - DIVIDER_H).max(1.0);
-        app.ui.timeline.split = f.clamp(0.1, 0.9);
+        let f = app.ui.timeline.split + div_resp.drag_delta().y / (tracks_area.height() - DIVIDER_H - MASTER_H).max(1.0);
+        // neither side may collapse (the side sliders live on these areas) AND the travel up and
+        // down is equal: the same pad (the Mix row plus the minimum area) on both sides of the
+        // middle. pad <= 0.5, so lo <= 0.5 <= hi always.
+        let th = (tracks_area.height() - DIVIDER_H - MASTER_H).max(1.0);
+        let pad = (30.0 / th).min(0.5);
+        app.ui.timeline.split = f.max(pad).min(1.0 - pad);
     }
     // master track
     let master = Rect::from_min_max(pos2(rect.min.x, tracks_area.max.y - MASTER_H), pos2(content.max.x, tracks_area.max.y));
@@ -425,8 +559,9 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         super::timeline_captions::paint(app, ui, seq, caption_area, &layout, &t);
     }
 
-    // ---- top block: timecode + toggles, ruler
-    draw_top(app, ui, rect, seq, &layout, &t, seq_id);
+    // ---- top block: timecode + toggles, ruler. It stays where it is even when the track
+    // sliders take the left edge (only the headers and tracks move over for them)
+    draw_top(app, ui, Rect::from_min_max(pos2(rect.min.x, rect.min.y + top_off), rect.max), seq, &layout, &t, seq_id);
 
     // ---- playhead
     let ph = app.shown_playhead();
@@ -449,32 +584,135 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         }
     }
 
-    // ---- scroll bars
-    zoom_scrollbar(
+    // ---- scroll bars (the zoom bar is not even called while hidden: nothing of it may run)
+    app.tl.zoombar_point_cursor = false;
+    if !bar_hidden {
+        let bar = if bar_top {
+            // Alternate Slider Position: the same full-width band at the top edge
+            Rect::from_min_max(pos2(full.min.x + 7.0, full.min.y + 2.0), pos2(full.max.x - 7.0, full.min.y + SCROLLBAR_H - 2.0))
+        } else {
+            Rect::from_min_max(pos2(full.min.x + 7.0, full.max.y - SCROLLBAR_H + 2.0), pos2(full.max.x - 7.0, full.max.y - 2.0))
+        };
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique("timeline-zoom-slider-rect"), bar));
+        let frame_seconds = seq.settings.frame_rate.frame_duration().seconds();
+        scrollbars::draw_zoom_scrollbar(app, ui, bar, content.width(), seq, frame_seconds, &t);
+    }
+    if let Some(dy) = ui.data_mut(|d| d.remove_temp::<f32>(egui::Id::unique("timeline-control-tracks-dy"))) {
+        scrollbars::resize_track_heights_from_control(
+            app,
+            &ctx,
+            scrollbars::TrackHeightControlLayout {
+                video_area,
+                audio_area,
+                split_y,
+                video_slots: nv as f32 + 1.0 / 3.0,
+                audio_slots: na as f32 + 1.0 / 3.0,
+                bar_top,
+            },
+            dy,
+        );
+    }
+    if let Some(slot) = ui.ctx().data_mut(|d| d.remove_temp::<usize>(egui::Id::unique("tl-controls-zoom-extra-action"))) {
+        let view_w = content.width();
+        let wheel_delta = ui.ctx().data_mut(|d| d.remove_temp::<f32>(egui::Id::unique("timeline-controls-wheel-delta"))).unwrap_or(0.0);
+        match slot {
+            4 => {
+                let p = ctx.pointer_hover_pos().unwrap_or(content.center());
+                let video = p.y < split_y;
+                let (height, scroll, window, slots) = if video {
+                    (&mut app.ui.timeline.video_track_h, &mut app.ui.timeline.v_scroll, video_area.height(), nv as f32 + 1.0 / 3.0)
+                } else {
+                    (&mut app.ui.timeline.audio_track_h, &mut app.ui.timeline.a_scroll, audio_area.height(), na as f32 + 1.0 / 3.0)
+                };
+                let min = scrollbars::track_min_height(window, slots);
+                let max = 220.0f32.max(min * 2.0);
+                let factor = (wheel_delta / 600.0).clamp(-0.3, 0.3);
+                if factor != 0.0 {
+                    let old_max = (slots * *height - window).max(0.0);
+                    let fraction = if old_max > 0.0 { (*scroll / old_max).clamp(0.0, 1.0) } else { 0.0 };
+                    *height = (*height * (1.0 + factor)).clamp(min, max);
+                    let new_max = (slots * *height - window).max(0.0);
+                    *scroll = fraction * new_max;
+                }
+            }
+            5 => {
+                if wheel_delta != 0.0 {
+                    let sign = if app.session.state.timeline_ui.inverted_controls { 1.0 } else { -1.0 };
+                    app.ui.timeline.target_scroll =
+                        (app.ui.timeline.target_scroll + sign * f64::from(wheel_delta * 10.0) / app.ui.timeline.target_pps.max(1e-6)).max(0.0);
+                    app.ui.timeline.scroll = app.ui.timeline.target_scroll;
+                }
+            }
+            6 => {
+                if wheel_delta != 0.0 {
+                    if ctx.pointer_hover_pos().is_some_and(|p| p.y < split_y) {
+                        app.ui.timeline.v_scroll += wheel_delta;
+                    } else {
+                        app.ui.timeline.a_scroll -= wheel_delta;
+                    }
+                }
+            }
+            7 => {
+                if wheel_delta != 0.0 {
+                    let p = ctx.pointer_hover_pos().unwrap_or(content.center());
+                    let anchor = app.ui.timeline.target_scroll + f64::from(p.x - content.min.x) / app.ui.timeline.target_pps.max(1e-6);
+                    let factor = (1.0 + f64::from(wheel_delta) * 0.01).clamp(0.5, 2.0);
+                    layout::zoom_about(&mut app.ui.timeline, factor, anchor, view_w, app.session.state.timeline_ui.max_zoom_secs());
+                }
+            }
+            8..=10 => {
+                let factor = if slot == 10 { 1.0 / 1.6 } else { 1.6 };
+                let ph = app.session.playhead().seconds();
+                let anchor = if app.session.state.timeline_ui.playhead_centering {
+                    ph
+                } else {
+                    app.ui.timeline.target_scroll + view_w as f64 / (2.0 * app.ui.timeline.target_pps.max(1e-6))
+                };
+                let was_visible = ph >= app.ui.timeline.scroll && ph <= app.ui.timeline.scroll + f64::from(view_w) / app.ui.timeline.pps.max(1e-6);
+                if app.session.state.timeline_ui.playhead_centering {
+                    app.ui.timeline.scroll = (ph - f64::from(view_w) / (2.0 * app.ui.timeline.pps.max(1e-6))).max(0.0);
+                    app.ui.timeline.target_scroll = app.ui.timeline.scroll;
+                }
+                app.tl.zoom_anchor = Some((anchor, content.center().x));
+                layout::zoom_about(&mut app.ui.timeline, factor, anchor, view_w, app.session.state.timeline_ui.max_zoom_secs());
+                if app.session.state.timeline_ui.playhead_centering {
+                    app.ui.timeline.target_scroll = (ph - view_w as f64 / (2.0 * app.ui.timeline.target_pps.max(1e-6))).max(0.0);
+                    if !was_visible {
+                        app.ui.timeline.pps = app.ui.timeline.target_pps;
+                        app.ui.timeline.scroll = app.ui.timeline.target_scroll;
+                    }
+                }
+            }
+            11 | 12 => {
+                app.tl.zoom_anchor = None;
+                let duration = timeline_extent(seq.duration().seconds());
+                app.ui.timeline.target_pps =
+                    (view_w.max(1.0) as f64 / duration.max(1e-9)).min(layout::max_pps(view_w, app.session.state.timeline_ui.max_zoom_secs()));
+                app.ui.timeline.target_scroll = 0.0;
+            }
+            13 => app.ui.tool = Tool::Zoom,
+            14 => {
+                app.ui.timeline.video_track_h = app.ui.timeline.video_track_h.max(min_v * 1.5).max(120.0);
+                app.ui.timeline.audio_track_h = app.ui.timeline.audio_track_h.max(min_a * 1.5).max(120.0);
+            }
+            15 => {
+                app.ui.timeline.video_track_h = min_v;
+                app.ui.timeline.audio_track_h = min_a;
+                app.ui.timeline.v_scroll = 0.0;
+                app.ui.timeline.a_scroll = 0.0;
+            }
+            16 => app.ui.timeline.audio_track_h = (app.ui.timeline.audio_track_h * 1.25).clamp(min_a, 10000.0),
+            17 => app.ui.timeline.audio_track_h = (app.ui.timeline.audio_track_h / 1.25).clamp(min_a, 10000.0),
+            _ => {}
+        }
+    }
+    scrollbars::draw_track_sliders(
         app,
         ui,
-        Rect::from_min_max(pos2(content.min.x, rect.max.y - SCROLLBAR_H + 2.0), pos2(content.max.x, rect.max.y - 2.0)),
-        seq.duration().seconds(),
+        scrollbars::TrackSliderLayout { rect, video_area, audio_area, tracks_area, split_y, nv, na, min_v, min_a, bar_top, side_left, tracks_hidden },
         &t,
     );
-    vertical_scrollbar(
-        ui,
-        Rect::from_min_max(pos2(content.max.x, video_area.min.y), pos2(rect.max.x, video_area.max.y)),
-        &mut app.ui.timeline.v_scroll,
-        max_vs,
-        true,
-        &t,
-        "vs",
-    );
-    vertical_scrollbar(
-        ui,
-        Rect::from_min_max(pos2(content.max.x, audio_area.min.y), pos2(rect.max.x, audio_area.max.y)),
-        &mut app.ui.timeline.a_scroll,
-        max_as,
-        false,
-        &t,
-        "as",
-    );
+    scrollbars::promote_slider_dialogs(app, &ctx);
 
     // ---- interaction
     interact(app, ui, seq, &layout, rect);
@@ -484,6 +722,15 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     if cap_n > 0 {
         super::timeline_captions::interact(app, ui, seq, caption_area, &layout);
     }
+    if app.tl.zoombar_cursor_lock.is_some() && (app.tl.track_slider_dragging || matches!(app.tl.drag, Some(Drag::ZoomBar { .. }))) {
+        scrollbars::hide_slider_cursor(&ctx);
+    } else if app.tl.zoombar_cursor_lock.is_none() {
+        if app.tl.zoombar_point_cursor {
+            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+        } else if app.tl.zoombar_resize_cursor {
+            ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        }
+    }
     let _ = TICKS_PER_SECOND;
 }
 
@@ -491,9 +738,11 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
 /// with animations off, #2325), follows the playhead while playing, brings it into view after a
 /// jump while stopped, and keeps the view inside the sequence's extent.
 fn animate_view(app: &mut FilmcraftApp, ctx: &egui::Context, content: Rect, seq_id: ItemId, seq: &Sequence) {
+    app.tl.playback_auto_scroll = None;
     let dt = ctx.input(|i| i.stable_dt).min(0.05) as f64;
     let empty = seq.duration().seconds() <= 0.0;
     let dur_s = seq.duration().seconds().max(1.0);
+    let min_zoom_view = app.session.state.timeline_ui.max_zoom_secs();
     {
         let v = &mut app.ui.timeline;
         if let Some(p) = v.fit_empty
@@ -503,15 +752,18 @@ fn animate_view(app: &mut FilmcraftApp, ctx: &egui::Context, content: Rect, seq_
             v.fit_empty = None;
         }
         if v.fit_pending && content.width() > 50.0 {
-            v.target_pps = (content.width() as f64 * 0.94 / dur_s).clamp(min_pps(seq.duration().seconds(), content.width()), 24_000.0);
+            // the fit floor is the sequence-dependent one (the whole Timeline in view): a fixed
+            // 0.05 floor stopped a long sequence from ever fitting
+            let ceiling = max_pps(content.width(), min_zoom_view);
+            let fit_floor = min_pps(seq.duration().seconds(), content.width()).min(ceiling);
+            v.target_pps = (content.width() as f64 * 0.94 / dur_s).clamp(fit_floor, ceiling);
             v.target_scroll = 0.0;
             v.fit_pending = false;
             v.fit_empty = empty.then_some(v.target_pps);
         }
-        // however the zoom was set (wheel, keys, the bar, a script), zooming out stops at the extent
-        let floor = min_pps(seq.duration().seconds(), content.width());
-        v.target_pps = v.target_pps.max(floor);
-        v.pps = v.pps.max(floor);
+        // however the zoom was set (wheel, keys, the bar, a script), zooming out stops at the
+        // extent and zooming in stops at the Maximum Zoom Level setting
+        layout::clamp_zoom_to_width(v, seq.duration().seconds(), content.width(), min_zoom_view);
         // eased, or in one step with Settings ▸ Appearance ▸ animations off (#2325)
         let k = if app.session.prefs.appearance.animations { 1.0 - (-dt * 20.0).exp() } else { 1.0 };
         let zooming = (v.pps - v.target_pps).abs() / v.target_pps > 0.001;
@@ -543,6 +795,7 @@ fn animate_view(app: &mut FilmcraftApp, ctx: &egui::Context, content: Rect, seq_
     let auto_scroll = app.session.prefs.timeline.auto_scroll.clone();
     if app.playback.playing && app.ui.timeline.follow && auto_scroll != "noScroll" {
         let v = &mut app.ui.timeline;
+        let before = v.target_scroll;
         let ph = app.session.playhead().seconds();
         let w = content.width() as f64;
         let px = (ph - v.scroll) * v.pps;
@@ -556,9 +809,13 @@ fn animate_view(app: &mut FilmcraftApp, ctx: &egui::Context, content: Rect, seq_
             v.target_scroll = (ph - w * 0.05 / v.pps).max(0.0);
             v.scroll = v.target_scroll;
         }
+        if v.target_scroll != before {
+            app.tl.playback_auto_scroll = Some((seq_id, v.target_scroll));
+        }
     }
     // A jump while stopped (Home, End, edit points, markers) brings the playhead into view.
-    {
+    let automatic_stop = app.tl.playback_stop_reveal.take().is_some_and(|stop| stop == (seq_id, app.session.playhead().seconds()));
+    let revealed_by_playback = {
         let v = &mut app.ui.timeline;
         let ph = app.session.playhead().seconds();
         // another sequence's tab has its own playhead and keeps its own view
@@ -569,9 +826,16 @@ fn animate_view(app: &mut FilmcraftApp, ctx: &egui::Context, content: Rect, seq_
             && !v.fit_pending
             && let Some(s) = scroll_to_reveal(ph, v.target_scroll, v.target_pps, content.width() as f64)
         {
+            let changed = s != v.target_scroll;
             v.target_scroll = s;
             v.scroll = s;
+            automatic_stop && changed
+        } else {
+            false
         }
+    };
+    if revealed_by_playback {
+        app.tl.playback_auto_scroll = Some((seq_id, app.ui.timeline.target_scroll));
     }
     // The view stays inside the Timeline's extent, however it was moved (wheel, scroll bar, zoom,
     // a script): scrolled past it, nothing is in view and the scroll bar has nowhere to show it.
@@ -997,7 +1261,7 @@ mod trim_preview_tests {
         let preview = crate::panels::slip_monitor::preview(&app, clip.id, delta);
         let applied = Tick(preview.as_ref().unwrap()["delta"].as_i64().unwrap());
         assert_ne!(applied, Tick::ZERO, "the demo clip has media to slip into");
-        app.tl.drag = Some(Drag::Slip { clip: clip.id, delta, preview });
+        app.tl.drag = Some(Drag::Slip { clip: clip.id, from: Tick::ZERO, delta, preview });
         let (mut out, mut edited) = (HashMap::new(), HashMap::new());
         preview_drag(&app, &seq, &mut out, &mut edited);
         assert!(out.is_empty(), "nothing moves or changes length");
@@ -1091,7 +1355,35 @@ mod waveform_drag_anchor_tests {
 
 #[cfg(test)]
 mod reveal_tests {
-    use super::scroll_to_reveal;
+    use super::*;
+
+    #[test]
+    fn fitting_an_existing_view_is_saved_before_the_next_sync() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", serde_json::json!({})).unwrap();
+        session.prefs.appearance.animations = false;
+        let sequence = session.state.active_sequence.unwrap();
+        let seq = session.active_sequence().unwrap().clone();
+        let mut app = crate::FilmcraftApp::new(session);
+        let existing =
+            filmcraft_engine::project::SequenceView { pps: 100.0, scroll: 2.0, v_scroll: 0.0, a_scroll: 0.0, video_track_h: 60.0, audio_track_h: 60.0 };
+        app.timeline_view_of = Some(sequence);
+        app.timeline_view_last = Some(existing);
+        app.session.state.timeline_views.insert(sequence, existing);
+        app.ui.timeline.fit_pending = true;
+        app.ui.timeline.pps = existing.pps;
+        app.ui.timeline.target_pps = existing.pps;
+        app.ui.timeline.scroll = existing.scroll;
+        app.ui.timeline.target_scroll = existing.scroll;
+
+        animate_view(&mut app, &egui::Context::default(), Rect::from_min_size(Pos2::ZERO, egui::vec2(1000.0, 300.0)), sequence, &seq);
+        app.sync_timeline_view();
+        let fitted = app.session.state.timeline_views[&sequence];
+        assert!(fitted.pps < existing.pps && fitted.scroll < existing.scroll, "the fitted zoom and pan are stored");
+
+        app.sync_timeline_view();
+        assert_eq!(app.session.state.timeline_views[&sequence], fitted, "the next synchronization does not restore the old view");
+    }
 
     #[test]
     fn home_scrolls_back_to_the_start() {
@@ -1109,6 +1401,80 @@ mod reveal_tests {
         assert_eq!(scroll_to_reveal(5.0, 0.0, 40.0, 800.0), None);
         assert_eq!(scroll_to_reveal(f64::NAN, 0.0, 40.0, 800.0), None);
         assert_eq!(scroll_to_reveal(5.0, 0.0, 0.0, 800.0), None);
+    }
+
+    #[test]
+    fn playback_stop_still_reveals_the_playhead_without_dirtying_the_view() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", serde_json::json!({})).unwrap();
+        let sequence = session.state.active_sequence.unwrap();
+        let seq = session.active_sequence().unwrap().clone();
+        let mut app = crate::FilmcraftApp::new(session);
+        let v = &mut app.ui.timeline;
+        v.fit_pending = false;
+        v.pps = 100.0;
+        v.target_pps = 100.0;
+        v.scroll = 0.0;
+        v.target_scroll = 0.0;
+        v.seen_playhead = Some((sequence, 0.0));
+        let shown = filmcraft_engine::project::SequenceView {
+            pps: 100.0,
+            scroll: 0.0,
+            v_scroll: v.v_scroll,
+            a_scroll: v.a_scroll,
+            video_track_h: v.video_track_h,
+            audio_track_h: v.audio_track_h,
+        };
+        app.timeline_view_of = Some(sequence);
+        app.timeline_view_last = Some(shown);
+        app.session.state.timeline_views.insert(sequence, shown);
+        app.session.saved_view_epoch = app.session.view_epoch;
+
+        let playhead = (seq.duration() - seq.settings.frame_rate.frame_duration()).seconds();
+        app.session.set_playhead_from_playback(seq.duration() - seq.settings.frame_rate.frame_duration());
+        app.tl.playback_stop_reveal = Some((sequence, playhead));
+        animate_view(&mut app, &egui::Context::default(), Rect::from_min_size(Pos2::ZERO, egui::vec2(100.0, 300.0)), sequence, &seq);
+
+        assert!(app.ui.timeline.target_scroll > 0.0, "the stopped playhead is still revealed");
+        assert_eq!(app.tl.playback_auto_scroll, Some((sequence, app.ui.timeline.target_scroll)));
+        app.sync_timeline_view();
+        assert_eq!(app.session.view_epoch, app.session.saved_view_epoch, "the automatic reveal does not make the project view-dirty");
+    }
+
+    #[test]
+    fn explicit_playhead_reveal_clears_playback_scroll_before_sync() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", serde_json::json!({})).unwrap();
+        let sequence = session.state.active_sequence.unwrap();
+        let seq = session.active_sequence().unwrap().clone();
+        session.set_playhead_from_playback(seq.duration() - seq.settings.frame_rate.frame_duration());
+        let mut app = crate::FilmcraftApp::new(session);
+        app.ui.timeline.fit_pending = false;
+        app.ui.timeline.pps = 100.0;
+        app.ui.timeline.target_pps = 100.0;
+        app.ui.timeline.scroll = 0.0;
+        app.ui.timeline.target_scroll = 0.0;
+        app.last_timeline_width = 100.0;
+        let shown = filmcraft_engine::project::SequenceView {
+            pps: 100.0,
+            scroll: 0.0,
+            v_scroll: app.ui.timeline.v_scroll,
+            a_scroll: app.ui.timeline.a_scroll,
+            video_track_h: app.ui.timeline.video_track_h,
+            audio_track_h: app.ui.timeline.audio_track_h,
+        };
+        app.timeline_view_of = Some(sequence);
+        app.timeline_view_last = Some(shown);
+        app.session.state.timeline_views.insert(sequence, shown);
+        app.session.saved_view_epoch = app.session.view_epoch;
+        app.tl.playback_auto_scroll = Some((sequence, 0.0));
+
+        super::reveal_playhead(&mut app, &egui::Context::default());
+
+        assert!(app.ui.timeline.target_scroll > 0.0, "explicit navigation moves the view to the playhead");
+        assert_eq!(app.tl.playback_auto_scroll, None, "manual navigation must not retain playback provenance");
+        app.sync_timeline_view();
+        assert_ne!(app.session.view_epoch, app.session.saved_view_epoch, "the manual view change is saved as a user edit");
     }
 }
 
@@ -1206,7 +1572,8 @@ mod new_track_tests {
     use filmcraft_project::{Project, SequenceSettings};
 
     /// #483: a drop above the top video track adds a video track, one below the last audio track an
-    /// audio track; over a track, between the areas or on the Mix row it adds none.
+    /// audio track -- anywhere in those regions (the Mix row included: the visible gap is small),
+    /// but over a track or between the areas it adds none.
     #[test]
     fn empty_space_past_the_tracks_adds_a_track() {
         let mut p = Project::new("t");
@@ -1230,12 +1597,32 @@ mod new_track_tests {
             v_scroll: 0.0,
             a_scroll: 0.0,
         };
-        let at = |y| new_track_at(&seq, &layout, y, 50.0, 50.0);
+        let at = |y| new_track_at(&seq, &layout, pos2(layout.content.center().x, y), 50.0, 50.0, None);
         assert_eq!(at(40.0), Some((TrackKind::Video, Rect::from_min_max(pos2(0.0, 100.0), pos2(800.0, 150.0)))));
         assert_eq!(at(300.0), Some((TrackKind::Audio, Rect::from_min_max(pos2(0.0, 255.0), pos2(800.0, 305.0)))));
-        for y in [160.0, 202.0, 230.0, 480.0] {
+        // the Mix row counts as "below the last audio track" now, with the same band
+        assert_eq!(at(480.0), Some((TrackKind::Audio, Rect::from_min_max(pos2(0.0, 255.0), pos2(800.0, 305.0)))));
+        // Vertical overflow adds an outer track; a point inside an existing row still does not.
+        assert_eq!(at(-20.0).map(|(k, _)| k), Some(TrackKind::Video), "over the ruler");
+        assert_eq!(at(-400.0).map(|(k, _)| k), Some(TrackKind::Video), "far above the Timeline");
+        assert_eq!(at(900.0).map(|(k, _)| k), Some(TrackKind::Audio), "far below the Timeline");
+        for y in [160.0, 202.0, 230.0] {
             assert_eq!(at(y), None, "y = {y}");
         }
+        let mut overflow = layout.clone();
+        overflow.rows[0].rect = Rect::from_min_max(pos2(0.0, -20.0), pos2(800.0, 30.0));
+        overflow.rows[1].rect = Rect::from_min_max(pos2(0.0, 470.0), pos2(800.0, 520.0));
+        assert_eq!(new_track_at(&seq, &overflow, pos2(400.0, -30.0), 50.0, 50.0, None), None, "an untyped drop above the pane cannot infer a track kind");
+        assert_eq!(
+            new_track_at(&seq, &overflow, pos2(400.0, -30.0), 50.0, 50.0, Some(TrackKind::Video)),
+            Some((TrackKind::Video, Rect::from_min_max(pos2(0.0, -70.0), pos2(800.0, -20.0)))),
+            "a dragged video clip above the pane adds an outer track"
+        );
+        assert_eq!(
+            new_track_at(&seq, &overflow, pos2(400.0, 530.0), 50.0, 50.0, None),
+            Some((TrackKind::Audio, Rect::from_min_max(pos2(0.0, 205.0), pos2(800.0, 255.0)))),
+            "when audio rows are below the pane, a new track is previewed at the top of the audio area"
+        );
     }
 
     #[test]
@@ -1276,8 +1663,9 @@ mod new_track_tests {
         assert_eq!(at(470.0), None, "the Mix row is no track");
     }
 
-    /// #1522: when the video tracks fill the video area, scrolling all the way up still leaves a
-    /// track's height of empty space above the top one, so a drop there can add a fourth track.
+    /// #1522 (cut down to what is usable): when the video tracks fill the video area, scrolling all
+    /// the way up reveals a THIRD of a track's height of empty space above the top one -- just
+    /// enough to drop a clip there and to add a fourth track.
     #[test]
     fn a_full_video_area_scrolls_to_space_for_a_new_track() {
         let mut p = Project::new("t");
@@ -1286,7 +1674,9 @@ mod new_track_tests {
         // video area 0..150 holds V1..V3 exactly; scrolled up as far as it goes
         let area = Rect::from_min_max(pos2(0.0, 0.0), pos2(800.0, 150.0));
         let mut v_scroll = f32::MAX;
-        let (tops, _) = video_row_tops(area, 3, 50.0, &mut v_scroll);
+        let (tops, max_vs) = video_row_tops(area, 3, 50.0, &mut v_scroll);
+        assert!((max_vs - 50.0 / 3.0).abs() < 0.01, "the reveal is a third of a track: {max_vs}");
+        assert!((tops[2] - 50.0 / 3.0).abs() < 0.01, "the topmost row leaves a third of a track above it: {:?}", tops);
         let rows = seq
             .video_tracks
             .iter()
@@ -1310,7 +1700,11 @@ mod new_track_tests {
             v_scroll: 0.0,
             a_scroll: 0.0,
         };
-        assert_eq!(new_track_at(&seq, &layout, 10.0, 50.0, 50.0), Some((TrackKind::Video, Rect::from_min_max(pos2(0.0, 0.0), pos2(800.0, 50.0)))));
+        let (kind, band) =
+            new_track_at(&seq, &layout, pos2(layout.content.center().x, 10.0), 50.0, 50.0, None).expect("a drop in the third of a track adds a video track");
+        assert_eq!(kind, TrackKind::Video);
+        assert!((band.min.y).abs() < 0.01, "{band:?}");
+        assert!((band.max.y - 50.0 / 3.0).abs() < 0.01, "the band is the visible third, never a whole track: {band:?}");
         // scrolled to the bottom, V1..V3 fill the area as before
         let mut v_scroll = 0.0;
         assert_eq!(video_row_tops(area, 3, 50.0, &mut v_scroll).0, vec![100.0, 50.0, 0.0]);
@@ -1371,5 +1765,64 @@ mod waveform_zone_tests {
         assert_eq!(waveform_zone_height(49.0), 47.0);
         // never smaller than the minimum
         assert_eq!(waveform_zone_height(4.0), 8.0);
+    }
+}
+
+#[cfg(test)]
+mod slider_cursor_regression_tests {
+    use super::{Drag, FilmcraftApp, show};
+    use egui::{CursorIcon, Event, PointerButton, RawInput, Rect, pos2, vec2};
+
+    #[test]
+    fn full_timeline_keeps_pointer_cursor_during_either_zoom_edge_drag() {
+        let area = Rect::from_min_size(pos2(0.0, 0.0), vec2(1200.0, 800.0));
+        let screen_rect = Some(area);
+
+        for side in ["left", "right"] {
+            let mut session = filmcraft_engine::Session::default();
+            session.execute("file.openDemoProject", serde_json::json!({})).expect("open demo project");
+            let mut app = FilmcraftApp::new(session);
+            app.session.state.timeline_ui.slider_minimap = false;
+            let ctx = egui::Context::default();
+
+            let mut output = ctx.run_ui(RawInput { screen_rect, ..Default::default() }, |ui| show(&mut app, ui, area));
+            output.textures_delta.clear();
+
+            let element = app.auto.find("timeline.zoomBar").expect("Timeline zoom bar thumb");
+            let thumb = Rect::from_min_size(pos2(element.rect[0], element.rect[1]), vec2(element.rect[2], element.rect[3]));
+            let track_rect = app.auto.find("timeline.zoomBar.track").expect("Timeline zoom bar track").rect;
+            let edge_x = if side == "left" { thumb.min.x + track_rect[3] / 2.0 } else { thumb.max.x - 1.0 };
+            let press = pos2(edge_x, thumb.center().y);
+
+            let mut output = ctx.run_ui(
+                RawInput {
+                    screen_rect,
+                    events: vec![
+                        Event::PointerMoved(press),
+                        Event::PointerButton { pos: press, button: PointerButton::Primary, pressed: true, modifiers: Default::default() },
+                    ],
+                    ..Default::default()
+                },
+                |ui| show(&mut app, ui, area),
+            );
+            output.textures_delta.clear();
+
+            for x in [press.x + if side == "left" { 12.0 } else { -12.0 }, press.x + if side == "left" { 18.0 } else { -18.0 }] {
+                let mut output = ctx
+                    .run_ui(RawInput { screen_rect, events: vec![Event::PointerMoved(pos2(x, press.y))], ..Default::default() }, |ui| show(&mut app, ui, area));
+                assert!(
+                    matches!(app.tl.drag, Some(Drag::ZoomBar { mode: 1 | 2, .. })),
+                    "the {side} zoom edge should remain actively dragged; thumb={thumb:?}, track={:?}, press={press:?}, drag={:?}",
+                    track_rect,
+                    app.tl.drag
+                );
+                assert_eq!(
+                    output.platform_output.cursor_icon,
+                    CursorIcon::PointingHand,
+                    "the complete Timeline frame must keep a pointer cursor during the {side} zoom-edge drag"
+                );
+                output.textures_delta.clear();
+            }
+        }
     }
 }

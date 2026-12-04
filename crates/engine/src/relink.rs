@@ -617,6 +617,24 @@ fn deletable_media(s: &Session, id: ItemId, path: &str) -> bool {
     recorded.is_some_and(|want| identity_of(&*s.services, path).is_ok_and(|have| have == want))
 }
 
+/// Cached project items grouped by canonical file path. A bulk delete builds this once so each
+/// target does not re-canonicalize every cached media path.
+fn cached_items_by_file(s: &Session) -> BTreeMap<PathBuf, Vec<ItemId>> {
+    let mut index = BTreeMap::new();
+    for item in s.project.items.values() {
+        let Some(path) = item.as_media().and_then(|media| match &media.media {
+            MediaRef::File { path } if s.media.cached(item.id).is_some() => Some(path),
+            _ => None,
+        }) else {
+            continue;
+        };
+        let Ok(followed) = s.media.follow(path) else { continue };
+        let Ok(canonical) = std::fs::canonicalize(followed) else { continue };
+        index.entry(canonical).or_insert_with(Vec::new).push(item.id);
+    }
+    index
+}
+
 /// `media.makeOffline {items?, deleteFiles?}`.
 pub fn make_offline(s: &mut Session, p: &Value) -> Result<Value> {
     let items: Vec<ItemId> = match p.get("items").and_then(Value::as_array) {
@@ -634,6 +652,7 @@ pub fn make_offline(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("media.makeOffline", "select file-based media items"));
     }
     let delete = bool_p(p, "deleteFiles").unwrap_or(false);
+    let cached_items = if delete { cached_items_by_file(s) } else { Default::default() };
     s.edit("Make Offline", |proj, _| {
         for (i, _) in &files {
             if let Some(m) = proj.item_mut(*i).and_then(|it| it.as_media_mut()) {
@@ -650,9 +669,14 @@ pub fn make_offline(s: &mut Session, p: &Value) -> Result<Value> {
             // it is a regular media file that is still the one the item was linked to.
             if let Ok(path) = s.media.follow(path)
                 && deletable_media(s, *id, &path)
-                && std::fs::remove_file(&path).is_ok()
             {
-                deleted.push(path.clone());
+                let aliases = std::fs::canonicalize(&path).ok().and_then(|canonical| cached_items.get(&canonical).cloned()).unwrap_or_default();
+                if std::fs::remove_file(&path).is_ok() {
+                    deleted.push(path);
+                    for item in aliases {
+                        s.media.remove(item);
+                    }
+                }
             }
         }
     }
