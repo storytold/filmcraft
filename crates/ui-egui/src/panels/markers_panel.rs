@@ -132,6 +132,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         });
         ui.label(tlf!("{count} selected", count = state.selected.len()));
     });
+    let display = super::time_display::current(app);
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         if shown.is_empty() {
             ui.label(if markers.is_empty() { tl!("No markers") } else { tl!("No matching markers") });
@@ -146,7 +147,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             let [r, g, b] = m.custom_color.map_or_else(|| app.session.prefs.labels.rgb(m.color), |c| c.0);
             ui.painter().rect_filled(Rect::from_min_size(rect.min + vec2(4.0, 6.0), vec2(4.0, 30.0)), 2.0, Color32::from_rgb(r, g, b));
             let name = if m.name.is_empty() { tl!("Marker") } else { &m.name };
-            let time = |tick| filmcraft_time::format_time(tick, rate, drop, filmcraft_time::TimeDisplay::Timecode, 48000);
+            let time = |tick| filmcraft_time::format_time(tick, rate, drop, display, 48000);
             let mut line = time(m.start);
             if m.duration > filmcraft_time::Tick::ZERO {
                 line.push_str(&format!("  ({})", time(m.duration)));

@@ -54,6 +54,7 @@ pub(super) fn draw_top(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, se
         None => {}
     }
     app.auto.add("timeline.timecode", tc_rect, &tc);
+    crate::panels::time_display::readout_menu(app, ui, tc_id, "timeline.timecode");
     // toolbar: 30 × 30 buttons, "on" = #4b4b4b fill
     let mut x = rect.min.x + 12.0;
     let y = rect.min.y + 26.0;

@@ -4,7 +4,7 @@
 
 use super::hot_number_ui::Driver;
 use crate::support::{Drive, builder, demo_session, launch, start};
-use filmcraft_time::{FrameRate, parse_timecode};
+use filmcraft_time::{FrameRate, TimeDisplay, parse_timecode};
 use serde_json::json;
 
 impl Driver {
@@ -197,5 +197,72 @@ fn compact_floating_monitor_timecodes_keep_drag_typing_escape_and_caret_routing(
         let s = &d.harness.state().session;
         assert_eq!(d.frame(), parse_timecode("200", s.sequence_rate(), s.active_sequence().unwrap().settings.drop_frame, 0).unwrap());
         assert!(std::sync::Arc::ptr_eq(&project, &s.project));
+    }
+}
+
+/// The display format of the active sequence.
+fn display(d: &Driver) -> TimeDisplay {
+    d.harness.state().session.active_sequence().unwrap().settings.display
+}
+
+// #5163: the display format is chosen on the time itself, without opening Sequence Settings.
+#[test]
+fn right_clicking_the_time_picks_the_display_format() {
+    let mut d = Driver::with_source();
+    d.set_frame(48);
+    let timecode = d.label("timeline.timecode");
+    d.ok("ui.click", json!({"id": "timeline.timecode", "button": "right"}));
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "timeline.timecode.display.frames"}));
+    d.frames(2);
+    assert_eq!(display(&d), TimeDisplay::Frames);
+    for id in ["timeline.timecode", "program.timecode"] {
+        assert_eq!(d.label(id), d.frame().to_string(), "{id} shows the frame number");
+    }
+    // the same menu on a monitor's time goes back, and neither click moved the playhead or left
+    // the time being typed into
+    d.ok("ui.click", json!({"id": "program.timecode", "button": "right"}));
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "program.timecode.display.timecode"}));
+    d.frames(2);
+    assert_eq!(display(&d), TimeDisplay::Timecode);
+    assert_eq!(d.label("timeline.timecode"), timecode);
+    // one undo step each, as in the dialog
+    d.harness.state_mut().session.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(display(&d), TimeDisplay::Frames);
+}
+
+#[test]
+fn command_clicking_the_time_steps_through_the_display_formats() {
+    let mut d = Driver::with_source();
+    d.set_frame(30);
+    let mut seen = vec![display(&d)];
+    for _ in 0..TimeDisplay::VIDEO.len() {
+        // (a click that started typing would end the stepping here)
+        d.ok("ui.click", json!({"id": "timeline.timecode", "command": true}));
+        d.frames(2);
+        seen.push(display(&d));
+    }
+    for format in TimeDisplay::VIDEO {
+        assert!(seen.contains(&format), "{format:?} is never reached: {seen:?}");
+    }
+    assert_eq!(seen.first(), seen.last(), "wraps around: {seen:?}");
+    assert_eq!(d.frame(), 30, "the playhead stays");
+}
+
+// #3524: a time outside the Timeline and the Source and Program monitors is shown in the
+// sequence's display format too.
+#[test]
+fn the_reference_monitor_time_follows_the_display_format() {
+    let mut d = Driver::with_source();
+    d.ok("ui.panel.show", json!({"panel": "ReferenceMonitor"}));
+    d.set_frame(0);
+    let timecode = d.label("reference.timecode");
+    assert_eq!(timecode, d.label("timeline.timecode"), "parked at the start, where the playhead is");
+    for format in ["feet35", "frames"] {
+        d.harness.state_mut().session.execute("sequence.settings", json!({"videoDisplay": format})).unwrap();
+        d.frames(3);
+        assert_eq!(d.label("reference.timecode"), d.label("timeline.timecode"), "{format}");
+        assert_ne!(d.label("reference.timecode"), timecode, "{format}");
     }
 }
