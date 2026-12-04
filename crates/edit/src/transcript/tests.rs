@@ -405,6 +405,14 @@ fn a_replacement_counts_the_match_in_the_words_own_characters() {
     assert_eq!(replaced_text("İstanbul", "İstanbul", "İs", "X"), "Xtanbul");
 }
 
+/// A filler mark is a filler of its own: a configured phrase does not run on into it.
+#[test]
+fn a_filler_phrase_stops_at_a_filler_mark() {
+    let mark = filmcraft_project::transcript::FILLER_MARK;
+    let words: Vec<SeqWord> = ["a", mark, "a", "filler"].iter().enumerate().map(|(i, t)| sw(t, i)).collect();
+    assert_eq!(find_fillers(&words, &["a filler".to_string()]), [1..2, 2..4]);
+}
+
 /// The straightforward search: restart the query at every position.
 fn naive_search(words: &[SeqWord], query: &str) -> Vec<std::ops::Range<usize>> {
     let q: Vec<String> = query.split_whitespace().map(filmcraft_project::transcript::normalize_word).filter(|s| !s.is_empty()).collect();

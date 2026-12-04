@@ -361,7 +361,10 @@ pub fn find_fillers(words: &[SeqWord], fillers: &[String]) -> Vec<std::ops::Rang
             i += 1;
             continue;
         }
-        let hit = phrases.iter().find(|p| i + p.len() <= norm.len() && p.iter().enumerate().all(|(k, w)| norm[i + k] == *w));
+        // a phrase does not run into a filler mark: the mark is a filler of its own
+        let hit = phrases.iter().find(|p| {
+            i + p.len() <= norm.len() && p.iter().enumerate().all(|(k, w)| norm[i + k] == *w && words[i + k].text != filmcraft_project::transcript::FILLER_MARK)
+        });
         match hit {
             Some(p) => {
                 out.push(i..i + p.len());
