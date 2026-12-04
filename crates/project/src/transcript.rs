@@ -370,16 +370,21 @@ fn retime_steps(old: &[Word], tokens: &[&str], before: Option<&Word>, after: Opt
                 // long pause stays a pause.
                 let s = prev.map(|w| w.end).or(next.map(|w| w.start)).unwrap_or(Tick::ZERO);
                 let e = next.map(|w| w.start).unwrap_or(s).max(s);
-                let len = i64::try_from(total * ADDED_WORD_TICKS_PER_CHAR as i128).unwrap_or(i64::MAX).min(e.0 - s.0);
-                if out.is_empty() && next.is_some() { (Tick(e.0 - len), e) } else { (s, Tick(s.0 + len)) }
+                // in i128: the silence can be wider than the tick range
+                let len = (total * i128::from(ADDED_WORD_TICKS_PER_CHAR)).min(i128::from(e.0) - i128::from(s.0));
+                let at = |t: i128| Tick(i64::try_from(t).unwrap_or(i64::MAX));
+                if out.is_empty() && next.is_some() { (at(i128::from(e.0) - len), e) } else { (s, at(i128::from(s.0) + len)) }
             }
         };
-        let span = (end.0 - start.0) as i128;
+        // in i128: words as far apart as times go span more than the tick range; each share lands
+        // between `start` and `end`, so it fits back in a tick
+        let span = i128::from(end.0) - i128::from(start.0);
+        let share = |done: i128| i64::try_from(i128::from(start.0) + span * done / total).unwrap_or(end.0);
         let mut done = 0i128;
         for (n, t) in come.iter().enumerate() {
-            let a = start.0 + (span * done / total) as i64;
+            let a = share(done);
             done += weights[n];
-            let b = start.0 + (span * done / total) as i64;
+            let b = share(done);
             out.push(Word { text: tokens[*t].to_string(), start: Tick(a), end: Tick(b), speaker, confidence: 1.0, para: if n == 0 { para } else { None } });
         }
     }
@@ -544,5 +549,23 @@ mod tests {
         assert_eq!(t.words[0].normalized(), "um");
         assert_eq!(t.words[1].normalized(), "don't");
         assert_eq!(t.text(), "Um, Don't! go");
+    }
+
+    /// Words as far apart as times go (a stored or imported transcript is not checked for that):
+    /// the span is worked out without overflowing, and the new words share it in order.
+    #[test]
+    fn a_span_wider_than_the_tick_range_is_shared_without_overflow() {
+        let old = [w("x", i64::MIN + 1, i64::MIN + 2), w("y", i64::MAX - 2, i64::MAX - 1)];
+        let out = retime(&old, &["p", "q", "r"], None, None);
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[0].start, Tick(i64::MIN + 1));
+        assert_eq!(out[2].end, Tick(i64::MAX - 1));
+        assert!(out.windows(2).all(|p| p[0].start <= p[0].end && p[0].end <= p[1].start), "{out:?}");
+        // the time added words take out of a silence that wide
+        let before = w("a", i64::MIN + 1, i64::MIN + 2);
+        let after = w("b", i64::MAX - 2, i64::MAX - 1);
+        let out = retime(&[], &["new"], Some(&before), Some(&after));
+        assert_eq!(out[0].end, after.start, "typed first: next to the word after it");
+        assert!(out[0].start < out[0].end && out[0].start > before.end);
     }
 }
