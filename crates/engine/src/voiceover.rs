@@ -24,7 +24,7 @@
 //! mono 32-bit float WAV at the input's sample rate.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -186,11 +186,18 @@ pub struct VoiceOver {
     /// Host input (None = a [`SyntheticInput`] is created on first use).
     pub input: Option<Box<dyn AudioInput>>,
     pub rec: Option<Recording>,
-    capturing: Arc<AtomicBool>,
+    playback: Arc<CapturePlayback>,
     /// Frames already read from the input in this recording (captured before stop).
     captured: Vec<f32>,
     /// A stopped take awaiting a successful save; retries keep its original end point.
     pending_stop: Option<Tick>,
+}
+
+#[derive(Default)]
+struct CapturePlayback {
+    active: AtomicBool,
+    first_cue: AtomicI64,
+    cue_count: AtomicUsize,
 }
 
 impl VoiceOver {
@@ -199,13 +206,20 @@ impl VoiceOver {
     }
     /// Read the input state from the playback worker. A stopped take can still await saving.
     pub fn capture_status(&self) -> impl Fn() -> bool + Send + 'static + use<> {
-        let capturing = self.capturing.clone();
-        move || capturing.load(Ordering::Relaxed)
+        let playback = self.playback.clone();
+        move || playback.active.load(Ordering::Acquire)
+    }
+
+    /// While capturing, the first countdown cue and the number of one-second-spaced beeps.
+    /// An existing output stream can read a new take's schedule without locking.
+    pub fn playback_cues(&self) -> impl Fn() -> Option<(Tick, usize)> + Send + 'static + use<> {
+        let playback = self.playback.clone();
+        move || playback.active.load(Ordering::Acquire).then(|| (Tick(playback.first_cue.load(Ordering::Relaxed)), playback.cue_count.load(Ordering::Relaxed)))
     }
 
     fn stop_input(&mut self) {
         self.input().stop();
-        self.capturing.store(false, Ordering::Relaxed);
+        self.playback.active.store(false, Ordering::Release);
     }
 
     fn input(&mut self) -> &mut Box<dyn AudioInput> {
@@ -228,14 +242,17 @@ pub fn post_input_meter(s: &mut Session) {
 
 /// One countdown beep (1 kHz, 100 ms, −12 dBFS with 5 ms fades) at `sr`.
 pub fn cue_tone(sr: u32) -> Vec<f32> {
+    cue_samples(sr).collect()
+}
+
+/// Samples of a cue, also used to render just the part overlapping a device callback.
+pub fn cue_samples(sr: u32) -> impl ExactSizeIterator<Item = f32> {
     let n = (sr as usize) / 10;
     let f = (sr as usize / 200).max(1);
-    (0..n)
-        .map(|i| {
-            let env = (i.min(n - 1 - i) as f32 / f as f32).min(1.0);
-            0.25 * env * (2.0 * std::f32::consts::PI * 1000.0 * i as f32 / sr as f32).sin()
-        })
-        .collect()
+    (0..n).map(move |i| {
+        let env = (i.min(n - 1 - i) as f32 / f as f32).min(1.0);
+        0.25 * env * (2.0 * std::f32::consts::PI * 1000.0 * i as f32 / sr as f32).sin()
+    })
 }
 
 /// Countdown cue times: one per whole second of pre-roll before the record point, and the record
@@ -388,8 +405,10 @@ fn start(s: &mut Session, p: &Value) -> Result<Value> {
     s.voiceover.captured.clear();
     s.voiceover.pending_stop = None;
     s.voiceover.rec = Some(Recording { seq: seq_id, track, record_start, capture_start, punch_out, format, channel, epoch: s.document_epoch });
-    s.voiceover.capturing.store(true, Ordering::Relaxed);
     let cues: Vec<i64> = if vo.countdown_sound_cues { cue_times(capture_start, record_start).into_iter().map(|t| t.0).collect() } else { Vec::new() };
+    s.voiceover.playback.first_cue.store(cues.first().copied().unwrap_or_default(), Ordering::Relaxed);
+    s.voiceover.playback.cue_count.store(cues.len(), Ordering::Relaxed);
+    s.voiceover.playback.active.store(true, Ordering::Release);
     let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
     Ok(json!({
         "recording": true,

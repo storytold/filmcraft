@@ -29,6 +29,20 @@ pub(crate) fn shuttle_mix_rate(device_rate: u32, speed: f64) -> Option<u32> {
 /// active sequence at device rate `sr` from `device_frame`, with the live project snapshot (edits
 /// made while playing are heard), Output Mapping, the 5.1 mixdown and voice-over cues.
 pub fn playback_mix(session: &Session, seq_id: filmcraft_project::ItemId, sr: u32) -> impl FnMut(i64, &mut [f32], usize) + Send + 'static {
+    let mut mix = sequence_mix(session, seq_id, sr);
+    let cues = panels::voiceover::cues(session, sr);
+    let mute_during_capture = session.prefs.audio.mute_sequence_playback_during_recording;
+    let capture_active = session.voiceover.capture_status();
+    move |cursor, buf, ch| {
+        mix(cursor, buf, ch);
+        if mute_during_capture && capture_active() {
+            buf.fill(0.0);
+        }
+        panels::voiceover::mix_cues(buf, ch, cursor, &cues);
+    }
+}
+
+pub(crate) fn sequence_mix(session: &Session, seq_id: filmcraft_project::ItemId, sr: u32) -> impl FnMut(i64, &mut [f32], usize) + Send + 'static + use<> {
     let project = session.project.clone();
     let provider = session.media.provider(project.clone(), session.services.clone());
     let previews = session.previews.clone();
@@ -36,9 +50,6 @@ pub fn playback_mix(session: &Session, seq_id: filmcraft_project::ItemId, sr: u3
     let map = [session.prefs.audio_hardware.map_left, session.prefs.audio_hardware.map_right];
     // Preferences ▸ Audio ▸ 5.1 Mixdown Type: how a 5.1 Mix plays on a stereo device
     let mixdown = filmcraft_audio_dsp::channels::Mixdown::from_id(&session.prefs.audio.mixdown_type).unwrap_or_default();
-    let cues = panels::voiceover::cues(session, sr);
-    let mute_during_capture = session.prefs.audio.mute_sequence_playback_during_recording;
-    let capture_active = session.voiceover.capture_status();
     previews.live.publish_project(project.clone());
     let mut resampler = None;
     move |cursor: i64, buf: &mut [f32], ch: usize| {
@@ -81,10 +92,6 @@ pub fn playback_mix(session: &Session, seq_id: filmcraft_project::ItemId, sr: u3
         } else {
             filmcraft_engine::settings::map_output(&mix.channels[0], &mix.channels[1.min(mix.channels.len() - 1)], buf, ch, map);
         }
-        if mute_during_capture && capture_active() {
-            buf.fill(0.0);
-        }
-        panels::voiceover::mix_cues(buf, ch, cursor, &cues);
     }
 }
 
