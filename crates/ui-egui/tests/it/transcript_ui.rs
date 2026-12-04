@@ -693,3 +693,21 @@ fn a_word_that_wraps_covers_only_itself() {
         }
     }
 }
+
+/// Words cut from one place can be pasted after the last word, from that word's menu: Paste before
+/// alone could not put them at the end of a paragraph or of the sequence.
+#[test]
+fn cut_words_are_pasted_after_a_word() {
+    let (mut d, _) = talk();
+    let full = d.harness.state().session.active_sequence().unwrap().duration();
+    d.click_settle("text.transcript.word.0", 3);
+    d.ok("ui.key", json!({"key": "Cmd+X"}));
+    d.frames(3);
+    // "um there friend." / "Yes really.": paste after "really."
+    d.ok("ui.click", json!({"id": "text.transcript.word.4", "button": "right"}));
+    d.frames(3);
+    d.click_settle("text.transcript.context.pasteAfter", 3);
+    let text: Vec<String> = sequence_text(&mut d).into_iter().map(|p| format!("{}: {}", p.0, p.1)).collect();
+    assert_eq!(text, ["Host: um there friend.", "Guest: Yes really.", "Host: Hello"]);
+    assert_eq!(d.harness.state().session.active_sequence().unwrap().duration(), full, "nothing was lost");
+}

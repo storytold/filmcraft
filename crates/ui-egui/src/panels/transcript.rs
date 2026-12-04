@@ -1361,6 +1361,13 @@ fn word_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &Shown, out: &mut As
         out.new_sel = None;
         app.ui.transcript_sel = None;
     }
+    // after the word (the selection's last word): the only way to the end of a paragraph or of
+    // the sequence from the text
+    if !app.session.state.clipboard.is_empty() && menu_entry(app, ui, "pasteAfter", tl!("Paste after")) {
+        out.actions.push(("transcript.paste".into(), json!({"at": b + 1})));
+        out.new_sel = None;
+        app.ui.transcript_sel = None;
+    }
     ui.separator();
     if menu_entry(app, ui, "marker", tl!("Add marker")) {
         out.actions.push(("markers.add".into(), json!({"time": words[a].start.0})));
