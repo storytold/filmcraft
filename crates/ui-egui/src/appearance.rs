@@ -16,13 +16,13 @@ use craft::ui::buttons::{ActiveLook, LinkLook, PushButtonLook, SwitchTones, Text
 use craft::ui::choice::ChoiceLook;
 use craft::ui::contract::{FormControls, UncaptionedRows};
 use craft::ui::controls::disclosure::DropdownArrow;
-use craft::ui::dialog::{DialogTitleAlign, PromptLook};
+use craft::ui::dialog::{DialogTitleAlign, PromptLook, SaveQuestionLook};
 use craft::ui::fonts::{EmbeddedFace, Family, FontRef, I18nScripts, SEMIBOLD, UiFonts};
 use craft::ui::list::{ChosenOption, CommandHighlight};
 use craft::ui::menu::{ContextMenuShortcuts, MenuIcons, ValueMark};
 use craft::ui::patterns::form_dialogs::FormLook;
 use craft::ui::patterns::panels::InspectorEmptyLook;
-use craft::ui::runtime::env::{RootEnv, SystemState};
+use craft::ui::runtime::env::{RootEnv, SignSpacing, SystemState};
 use craft::ui::sections::{DialogButtonLook, SectionHeaderLook};
 use craft::ui::style::{InlineHover, ModalBackdrop};
 use craft::ui::tabs::{DialogTabLook, DocumentTabLook};
@@ -112,6 +112,8 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     // Production's gap between docked panels was plain at rest, its line showing only under the pointer.
     env.values.set(craft::ui::docking::SplitterRest::Clear);
     env.values.set(NumberPrecision::Stepped);
+    // Production wrote a space before its percent and degree signs, as before its other units ("100 %", "0.0 °").
+    env.values.set(SignSpacing::Spaced);
     env.values.set(MarkerNames::Tooltip);
     // Production drew the marker flags in the Timeline's ruler and on the monitors' scrub bars, over the work-area bar's
     // top edge, where a press took the marker (L-marker).
@@ -187,6 +189,8 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(SectionHeaderLook::Row);
     // Production's prompts were message boxes apart from its form dialogs: the title at the start, roomier, wider.
     env.values.set(PromptLook::Message);
+    // Its save question (Save Project) was one of its form dialogs, the title on the centre (row 1582).
+    env.values.set(SaveQuestionLook::Dialog);
     // Production's links (the About tab's, the contributors' names, Import's community links) were accent text alone.
     env.values.set(LinkLook::Plain);
     env

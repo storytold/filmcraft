@@ -64,7 +64,8 @@ pub fn open_interpret(app: &mut FilmcraftApp, ctx: &egui::Context, params: &Valu
     let rows = vec![
         Param::section(heading),
         Param::read_only_text("detected", "", detected),
-        Param::new("space", tl!("Override media colour space:"), ParamKind::radio(options, Some(current))),
+        // Production's list scrolled in a view about a dozen spaces high, so the dialog stayed compact (row 1589).
+        Param::new("space", tl!("Override media colour space:"), ParamKind::radio(options, Some(current))).options_scroll_after(12),
     ];
     let form = HostedParamDialog::command(ctx, KEY, DialogFields::new(), move |fields| {
         ParamDialog::command(KEY, tl!("Interpret Footage"), rows.clone()).values(Bind::bound(fields))

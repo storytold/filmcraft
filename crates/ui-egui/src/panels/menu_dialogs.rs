@@ -304,9 +304,11 @@ fn params_for(cmd: &str, info: &Value, fields: &DialogFields) -> Vec<Param> {
             for n in 0..2 {
                 rows.push(choice(format!("row.{n}.column"), "", &columns, false).visible_when("scope", "project"));
                 rows.push(choice(format!("row.{n}.operator"), "", &operators, false).visible_when("scope", "project").beside_previous());
-                // Production's criterion field has no caption; "Find" stays its accessible name.
-                let row = text(format!("row.{n}.text"), tl!("Find")).hide_caption();
-                rows.push(if n == 0 { row } else { row.visible_when("scope", "project") }.beside_previous());
+                // Production's criterion field has no caption; "Find" stays its accessible name. The first is also the
+                // timeline's text, which production captioned "Find:".
+                let row = text(format!("row.{n}.text"), tl!("Find"));
+                let row = if n == 0 { row.hide_caption_when("scope", "project") } else { row.hide_caption().visible_when("scope", "project") };
+                rows.push(row.beside_previous());
             }
             rows.push(choice("match", tl!("Match"), &[("all", tl!("All")), ("any", tl!("Any"))], true).visible_when("scope", "project"));
             rows.push(check("caseSensitive", tl!("Case Sensitive")).visible_when("scope", "project").beside_previous());
@@ -319,7 +321,8 @@ fn params_for(cmd: &str, info: &Value, fields: &DialogFields) -> Vec<Param> {
         "file.newSearchBin" => vec![
             text("name", tl!("Name")),
             choice("column", tl!("Search"), &columns, false),
-            choice("operator", "", &operators, false).beside_previous(),
+            // Production's operator stood on its own line under the column, at the form's start.
+            choice("operator", "", &operators, false),
             text("text", tl!("Find")),
         ],
         "clip.editOffline" => [
@@ -402,7 +405,8 @@ fn params_for(cmd: &str, info: &Value, fields: &DialogFields) -> Vec<Param> {
                     text("name", tl!("Name")),
                     integer("width", tl!("Width"), 1, 16384, UnitKind::Pixels),
                     integer("height", tl!("Height"), 1, 16384, UnitKind::Pixels),
-                    Param::number("seconds", tl!("Duration"), 5.0, 0.1, 2).bounds(Some(0.04), Some(36000.0)).unit(UnitKind::Seconds),
+                    // By whole seconds, as production's drag moved it ("5 s").
+                    Param::number("seconds", tl!("Duration"), 5.0, 1.0, 2).bounds(Some(0.04), Some(36000.0)).unit(UnitKind::Seconds),
                 ]);
             }
             rows

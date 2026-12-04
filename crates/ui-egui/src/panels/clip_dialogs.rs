@@ -447,7 +447,8 @@ fn params_for(command: &str, info: &Value, _fields: &DialogFields) -> Vec<Param>
                     .enabled_when("video", true),
             );
             p.push(text_row("timecode", tl!("Media Start:")));
-            p.push(Param::number("seconds", tl!("Duration:"), 10.0, 0.1, 2).bounds(Some(0.05), Some(86400.0)).unit(UnitKind::Seconds));
+            // Production's duration moved by whole seconds (its drag's default speed), so it read "10 s".
+            p.push(Param::number("seconds", tl!("Duration:"), 10.0, 1.0, 2).bounds(Some(0.05), Some(86400.0)).unit(UnitKind::Seconds));
         }
         "clip.nest" | "clip.rename" => p.push(text_row("name", tl!("Name:")).select_on_focus()),
         "clip.makeSubclip" | "clip.editSubclip" => {
