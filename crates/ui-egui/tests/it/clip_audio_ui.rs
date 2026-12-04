@@ -149,6 +149,23 @@ fn dragging_the_volume_line_changes_the_level() {
     assert_eq!(d.level(pair.audio).0, before, "the drag was one undo step");
 }
 
+/// `ui.timeline.hit` on an audio clip's volume line answers the clip with the `volume` kind, as a press there edits the
+/// level; off the line, on the clip's body, it answers the clip with no kind.
+#[test]
+fn the_timeline_probe_names_the_volume_line() {
+    let (mut d, pair) = Driver::demo(&[]);
+    let (x, y) = centre(d.rect(&format!("timeline.clip.{}.volume", pair.audio)));
+    let hit = d.ok("ui.timeline.hit", json!({"x": x, "y": y}));
+    assert_eq!((hit["hit"].as_str(), hit["clip"].as_u64(), hit["kind"].as_str()), (Some("clip"), Some(pair.audio), Some("volume")), "{hit}");
+    let clip = d.rect(&format!("timeline.clip.{}", pair.audio));
+    // The edge of the clip farther from the line, a few points inside it.
+    let (top, bottom) = (clip[1] + 3.0, clip[1] + clip[3] - 3.0);
+    let away = if y - top > bottom - y { top } else { bottom };
+    let off = d.ok("ui.timeline.hit", json!({"x": x, "y": away}));
+    assert_eq!(off["hit"], "clip", "{off}");
+    assert_ne!(off["kind"], "volume", "off the line the clip's body: {off}");
+}
+
 #[test]
 fn volume_keyframes_on_the_timeline() {
     let (mut d, pair) = Driver::demo(&[]);

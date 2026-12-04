@@ -148,6 +148,23 @@ fn click_selects_a_transition_and_delete_removes_it() {
 /// Dragging a transition's end trims that end only (#224); dragging its middle slides it over the
 /// cut (Custom Start). Each drag is one undo step.
 #[test]
+fn the_timeline_probe_names_a_transition_and_its_ends() {
+    let mut d = Driver::demo();
+    let c = d.crossing();
+    let hit_at = |d: &mut Driver, id: &str| {
+        let (x, y, w, h, _) = d.find(id).unwrap_or_else(|| panic!("no element {id}"));
+        d.ok("ui.timeline.hit", json!({"x": x + w / 2.0, "y": y + h / 2.0}))
+    };
+    let middle = hit_at(&mut d, &format!("timeline.transition.{}", c.id));
+    assert_eq!((middle["hit"].as_str(), middle["transition"].as_u64()), (Some("transition"), Some(c.id)), "{middle}");
+    assert!(middle["edge"].is_null(), "the middle slides: {middle}");
+    let end = hit_at(&mut d, &format!("timeline.transition.{}.out", c.id));
+    assert_eq!((end["hit"].as_str(), end["edge"].as_str()), (Some("transition"), Some("Out")), "{end}");
+    let start = hit_at(&mut d, &format!("timeline.transition.{}.in", c.id));
+    assert_eq!((start["hit"].as_str(), start["edge"].as_str()), (Some("transition"), Some("In")), "{start}");
+}
+
+#[test]
 fn dragging_a_transition_end_or_middle() {
     let mut d = Driver::demo();
     let c = d.crossing();

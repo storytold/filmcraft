@@ -6,14 +6,14 @@ use std::sync::Arc;
 use craft::behavior::EditEvent;
 use craft::timeline::ui::{LineOwner, TimelineEdit, ValueLineEdit};
 use craft::timeline::{ClipEdge, ClipEdit, ClipId as FwClip, TrimKind};
-use filmcraft_project::mixer::FADER_MIN_DB;
+use filmcraft_project::mixer::{FADER_MIN_DB, LANE_VOLUME};
 use filmcraft_project::{ClipId, Sequence, TrackId, TrackItem, TrackKind, TransitionId};
 use filmcraft_time::Tick;
 use serde_json::Value;
 
 use crate::FilmcraftApp;
 use crate::panels::mixer::{FADER_RANGE, FADER_SCALE, FLOOR_LABEL};
-use crate::panels::slip_monitor;
+use crate::panels::{slip_monitor, timeline_automation};
 
 /// The previewed clips, transitions and lines of the gesture that runs.
 #[derive(Clone, Default)]
@@ -87,7 +87,7 @@ impl Preview {
                     _ => {}
                 },
                 TimelineEdit::Line { owner, edit, .. } => match edit {
-                    EditEvent::Update { value, .. } => next.line = Some(LineGesture::of(*owner, value)),
+                    EditEvent::Update { value, .. } => next.line = Some(LineGesture::of(app, *owner, value)),
                     EditEvent::Commit { .. } | EditEvent::Cancel { .. } | EditEvent::Set { .. } => next.line = None,
                     _ => {}
                 },
@@ -146,20 +146,32 @@ impl Preview {
 }
 
 impl LineGesture {
-    fn of(owner: LineOwner, edit: &ValueLineEdit) -> Self {
+    fn of(app: &FilmcraftApp, owner: LineOwner, edit: &ValueLineEdit) -> Self {
         let position = match edit {
             ValueLineEdit::Level { position, .. } | ValueLineEdit::MoveKey { position, .. } | ValueLineEdit::AddKey { position, .. } => Some(*position),
             _ => None,
         };
-        // Missing: a track line carries its own lane's mapping (`timeline_automation::denorm`), not the
-        // fader law, and its tip text is not wired yet; only a clip's volume line shows a dB tip.
-        // Two decimals and the fader's floor label, as production's level tip reads.
-        let tip = position.filter(|_| matches!(owner, LineOwner::Clip(_))).map(|p| {
-            let level = FADER_SCALE.value_at(&FADER_RANGE, f64::from(p));
-            let db = if level <= FADER_MIN_DB { FLOOR_LABEL.to_owned() } else { format!("{level:+.2}") };
-            tlf!("{db} dB", db)
-        });
-        LineGesture { tip }
+        LineGesture { tip: position.and_then(|p| line_tip(app, owner, p)) }
+    }
+}
+
+/// The tip of a drag on `owner`'s line at `position`: the value there, in the line's own mapping. A clip's volume line
+/// and a track's level lanes (volume, sends) read in dB with two decimals and the fader's floor label; a track's other
+/// lanes read the lane's value with two decimals, as production's lane tip did.
+fn line_tip(app: &FilmcraftApp, owner: LineOwner, position: f32) -> Option<String> {
+    let level = |db: f64| {
+        let db = if db <= FADER_MIN_DB { FLOOR_LABEL.to_owned() } else { format!("{db:+.2}") };
+        tlf!("{db} dB", db)
+    };
+    match owner {
+        LineOwner::Clip(_) => Some(level(FADER_SCALE.value_at(&FADER_RANGE, f64::from(position)))),
+        LineOwner::Track(track) => {
+            let tr = app.session.active_sequence()?.track(TrackId(track.0))?;
+            let lane = app.ui.timeline.track_lanes.get(&track.0).cloned().unwrap_or_else(|| LANE_VOLUME.to_owned());
+            let value = timeline_automation::denorm(tr, &lane, position);
+            Some(if timeline_automation::on_fader(&lane) { level(value) } else { format!("{value:.2}") })
+        }
+        _ => None,
     }
 }
 
@@ -423,6 +435,25 @@ mod tests {
         assert_eq!((item.start, item.source_in), (music.start, music.source_in), "the waveform stays anchored at its start");
         assert_eq!(item.duration, span, "the item spans exactly the previewed body, so no media is squeezed");
         assert_same_media(&music, item);
+    }
+
+    /// A track's line reads its own lane: the volume lane in dB, as a clip's volume line does, and the pan lane its
+    /// value on the lane's scale.
+    #[test]
+    fn a_track_lines_tip_reads_its_own_lanes_value() {
+        let (mut app, seq) = demo();
+        let track = seq.audio_tracks[0].id;
+        let owner = LineOwner::Track(craft::timeline::TrackId(track.0));
+        let volume = line_tip(&app, owner, 0.8).expect("a volume tip");
+        assert!(volume.contains("dB"), "the volume lane reads in dB: {volume}");
+        assert_eq!(Some(volume), line_tip(&app, LineOwner::Clip(fw_clip(seq.audio_tracks[0].items[0].id)), 0.8), "as a clip's volume line");
+
+        app.ui.timeline.track_lanes.insert(track.0, filmcraft_project::mixer::LANE_PAN.to_owned());
+        let pan = line_tip(&app, owner, 0.75).expect("a pan tip");
+        assert!(!pan.contains("dB"), "the pan lane is no level: {pan}");
+        let read: f64 = pan.parse().unwrap_or_else(|_| panic!("the pan tip is the lane's value: {pan}"));
+        let tr = app.session.active_sequence().unwrap().track(track).unwrap();
+        assert!((read - timeline_automation::denorm(tr, filmcraft_project::mixer::LANE_PAN, 0.75)).abs() < 0.01, "the value at the position: {pan}");
     }
 
     #[test]

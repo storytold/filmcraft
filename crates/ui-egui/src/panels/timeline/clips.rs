@@ -251,9 +251,7 @@ fn thumbnails(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFace, it
         _ => None,
     });
     let Some(aspect) = aspect.filter(|a| a.is_finite() && *a > 0.0) else { return };
-    // Missing: the lane does not report a clip's width at the settled zoom (`ClipFace` has no `settled_width`), so the
-    // picture's own width is passed, the documented no-ease case of `eased_thumbnail_tiles`: tiles are not stretched
-    // while a zoom eases.
+    // While a zoom eases, the tiles laid out at the settled zoom stretch with the clip, so each keeps its frame.
     let view = &app.ui.timeline;
     let tiles = eased_thumbnail_tiles(
         view.thumbnail_mode,
@@ -262,7 +260,7 @@ fn thumbnails(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFace, it
         (visible.min.x, visible.max.x),
         it.duration,
         rate.frame_duration(),
-        th.width(),
+        th.width() * (face.settled_width / body.width()),
     );
     cx.clipped(th.intersect(visible), |cx| {
         for (x, w, offset) in tiles {

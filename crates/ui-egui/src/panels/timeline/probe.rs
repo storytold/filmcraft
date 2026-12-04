@@ -4,6 +4,8 @@
 use craft::timeline::ui::clips::{CLIP, CLIP_END, CLIP_START};
 use craft::timeline::ui::edge_trim;
 use craft::timeline::ui::ruler::{SCRUB, WORK_BAR, WORK_END, WORK_START};
+use craft::timeline::ui::transition::{TRANSITION, TRANSITION_CUT, TRANSITION_IN, TRANSITION_OUT};
+use craft::timeline::ui::{LineOwner, line_part_owner};
 use craft::timeline::{ClipEdge, TrimKind};
 use craft::ui::runtime::pointer::{press_winner_at, shapes_at};
 use egui::Pos2;
@@ -33,11 +35,9 @@ fn edge_name(edge: ClipEdge) -> &'static str {
 
 /// What the Timeline shows at `pos` for `ui.timeline.hit`: the part the runtime says a press
 /// there would win, named in the protocol's kinds, with `kind` the trim a press of the current
-/// tool with `mods` starts at a clip's edge (null when it would not trim). Before the first
-/// shown pass, and off the shown parts and rows, it answers `none`.
-// Missing: the `transition` and `volume` kinds need the part keys of `TransitionSpans` and of the
-// value line, which the framework does not export; until it does, a press on them answers as the
-// clip or empty space under it.
+/// tool with `mods` starts at a clip's edge (null when it would not trim), or `volume` on a clip's
+/// volume line. A transition's span and its cut answer `transition`, with the edge its end zones resize.
+/// Before the first shown pass, and off the shown parts and rows, it answers `none`.
 pub(crate) fn hit_json(app: &FilmcraftApp, ctx: &egui::Context, pos: Pos2, mods: egui::Modifiers) -> Value {
     let none = json!({"hit": "none"});
     let (Some(axis), Some(zones), Some(seq)) = (app.tl.axis.as_ref(), app.tl.zones.as_ref(), app.session.active_sequence()) else { return none };
@@ -70,6 +70,29 @@ pub(crate) fn hit_json(app: &FilmcraftApp, ctx: &egui::Context, pos: Pos2, mods:
     // the part of a row inside its pane: one scrolled up under the ruler is not over the point there
     let row = app.tl.rows.iter().find(|r| r.visible.min.y <= pos.y && pos.y < r.visible.max.y && pos.x >= r.lane_left);
     let time = row.map(|r| axis.tick_at(pos.x, r.lane_left));
+    if let (Some(part), Some(row)) = (winner, row)
+        && [TRANSITION, TRANSITION_CUT, TRANSITION_IN, TRANSITION_OUT].contains(&part.key)
+        && let Some(id) = part.index
+    {
+        let edge = if part.key == TRANSITION_IN {
+            Some(ClipEdge::In)
+        } else if part.key == TRANSITION_OUT {
+            Some(ClipEdge::Out)
+        } else {
+            None
+        };
+        return json!({"hit": "transition", "track": row.track.0, "transition": id, "edge": edge.map(edge_name)});
+    }
+    // A press on a clip's volume line edits the clip's volume.
+    let on_line = winner.and_then(|p| match line_part_owner(p.key, p.index?)? {
+        LineOwner::Clip(clip) => Some(ClipId(clip.0)),
+        _ => None,
+    });
+    if let Some(clip) = on_line
+        && let Some((tid, _)) = seq.find_item(clip)
+    {
+        return json!({"hit": "clip", "track": tid.0, "clip": clip.0, "edge": Value::Null, "kind": "volume", "time": time.map(|t| t.0)});
+    }
     let clip = winner.filter(|p| p.key == CLIP || p.key == CLIP_START || p.key == CLIP_END).and_then(|p| Some((p.key, ClipId(p.index?))));
     let Some((key, clip)) = clip else {
         return match (row, time) {
