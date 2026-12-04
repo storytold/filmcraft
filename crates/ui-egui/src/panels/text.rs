@@ -569,6 +569,34 @@ fn transcript(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let mut actions: Vec<(String, Value)> = Vec::new();
     let content = app.transcript_cache.content(&app.session);
     let words = &content.words;
+    let running_job = {
+        use std::sync::atomic::Ordering;
+        app.session.jobs.iter().rev().find(|j| j.label.starts_with("Transcribing") && !j.progress.finished.load(Ordering::Relaxed)).cloned()
+    };
+    if let Some(job) = running_job {
+        let c = rect.center();
+        let frac = job.progress.fraction().clamp(0.0, 1.0);
+        let status = job.progress.status.lock().map(|s| s.clone()).unwrap_or_default();
+        ui.painter().text(c - vec2(0.0, 34.0), Align2::CENTER_CENTER, tl!("Transcribing…"), Tokens::semibold(16.0), t.text);
+        if !status.is_empty() {
+            ui.painter().text(c - vec2(0.0, 12.0), Align2::CENTER_CENTER, &status, Tokens::ui(12.0), t.text_dim);
+        }
+        let bar_rect = Rect::from_center_size(c + vec2(0.0, 14.0), vec2(220.0, 18.0));
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(bar_rect));
+        child.add(egui::ProgressBar::new(frac).show_percentage());
+        let cancel_rect = Rect::from_center_size(c + vec2(0.0, 44.0), vec2(100.0, 24.0));
+        let cancel_resp = ui.interact(cancel_rect, egui::Id::unique("text.transcript.cancel"), Sense::click());
+        app.auto.add("text.transcript.cancel", cancel_resp.rect, tl!("Cancel"));
+        let fill = if cancel_resp.hovered() { t.hover } else { t.panel_bg };
+        ui.painter().rect_filled(cancel_rect, 12.0, fill);
+        ui.painter().rect_stroke(cancel_rect, 12.0, egui::Stroke::new(1.0, t.separator), egui::StrokeKind::Inside);
+        ui.painter().text(cancel_rect.center(), Align2::CENTER_CENTER, tl!("Cancel"), Tokens::ui(11.5), t.text);
+        if cancel_resp.clicked() {
+            job.progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+        return;
+    }
     if words.is_empty() {
         let c = rect.center();
         icons::paint(ui.painter(), Rect::from_center_size(c - vec2(0.0, 70.0), vec2(40.0, 40.0)), Icon::Captions, t.text_dim);
@@ -596,9 +624,21 @@ fn transcript(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             e.enabled = Some(available);
         }
         if available && resp.clicked() {
-            actions.push(("transcript.generate".into(), json!({})));
+            actions.push(("transcript.generate".into(), json!({"async": true})));
         } else if !available {
             resp.on_hover_text(note);
+        }
+        if available {
+            let r_all = Rect::from_center_size(c + vec2(0.0, 58.0), vec2(200.0, 24.0));
+            let resp_all = ui.interact(r_all, egui::Id::unique("text.transcript.generateAll"), Sense::click());
+            let fill_all = if resp_all.hovered() { t.hover } else { t.panel_bg };
+            ui.painter().rect_filled(r_all, 12.0, fill_all);
+            ui.painter().rect_stroke(r_all, 12.0, egui::Stroke::new(1.0, t.separator), egui::StrokeKind::Inside);
+            ui.painter().text(r_all.center(), Align2::CENTER_CENTER, tl!("Transcribe all media"), Tokens::ui(11.5), t.text);
+            app.auto.add("text.transcript.generateAll", r_all, "Transcribe all media");
+            if resp_all.clicked() {
+                actions.push(("transcript.generate".into(), json!({"all": true, "async": true})));
+            }
         }
         run(app, ui, actions);
         return;

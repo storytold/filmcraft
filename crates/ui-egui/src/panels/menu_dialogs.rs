@@ -64,6 +64,41 @@ fn push(elems: &mut Elems, id: impl Into<String>, r: &egui::Response, label: imp
     elems.push((id.into(), r.rect, label));
 }
 
+fn whisper_langs() -> Vec<(String, String)> {
+    [
+        ("auto", "Auto-detect"),
+        ("en", "English (en)"),
+        ("hi", "Hindi (hi)"),
+        ("es", "Spanish (es)"),
+        ("fr", "French (fr)"),
+        ("de", "German (de)"),
+        ("it", "Italian (it)"),
+        ("pt", "Portuguese (pt)"),
+        ("ja", "Japanese (ja)"),
+        ("ko", "Korean (ko)"),
+        ("zh", "Chinese (zh)"),
+        ("ar", "Arabic (ar)"),
+        ("bn", "Bengali (bn)"),
+        ("pa", "Punjabi (pa)"),
+        ("ta", "Tamil (ta)"),
+        ("te", "Telugu (te)"),
+        ("mr", "Marathi (mr)"),
+        ("ur", "Urdu (ur)"),
+        ("ru", "Russian (ru)"),
+        ("nl", "Dutch (nl)"),
+        ("tr", "Turkish (tr)"),
+        ("pl", "Polish (pl)"),
+        ("vi", "Vietnamese (vi)"),
+        ("th", "Thai (th)"),
+        ("id", "Indonesian (id)"),
+        ("sv", "Swedish (sv)"),
+        ("uk", "Ukrainian (uk)"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect()
+}
+
 /// Dialog title, automation prefix and OK button text of a command's dialog.
 fn meta(command: &str) -> Option<(&'static str, &'static str, &'static str)> {
     Some(match command {
@@ -79,6 +114,7 @@ fn meta(command: &str) -> Option<(&'static str, &'static str, &'static str)> {
         "sequence.normalizeMixTrack" => (tl!("Normalize Mix Track"), "normalizeMix", tl!("OK")),
         "sequence.simplify" => (tl!("Simplify Sequence"), "simplify", tl!("Simplify")),
         "sequence.transcribe" => (tl!("Transcribe Sequence"), "transcribe", tl!("Transcribe")),
+        "transcript.generate" => (tl!("Transcribe"), "transcribeItem", tl!("Transcribe")),
         "file.saveAsTemplate" => (tl!("Save as Template"), "saveTemplate", tl!("Save")),
         "markers.addFlashCue" => (tl!("Flash Cue Marker"), "flashCue", tl!("OK")),
         "help.systemCompatibilityReport" => (tl!("System Compatibility Report"), "systemReport", tl!("Close")),
@@ -103,6 +139,7 @@ fn dialog_command(id: &str) -> Option<&'static str> {
         "sequence.normalizeMixTrack" => "sequence.normalizeMixTrack",
         "sequence.simplify" => "sequence.simplify",
         "sequence.transcribe" => "sequence.transcribe",
+        "transcript.generate" => "transcript.generate",
         "file.saveAsTemplate" => "file.saveAsTemplate",
         "markers.addFlashCue" => "markers.addFlashCue",
         "file.newColorMatte" => "file.newColorMatte",
@@ -190,6 +227,24 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
     // New Item sends the bin it was clicked in (null = root); the Color Matte dialog takes it
     let carried = if id == "file.newColorMatte" { crate::panels::project::bin_only(params) } else { None };
     let empty = params.as_object().is_none_or(|m| m.is_empty()) || carried.is_some();
+    if id == "transcript.generate" && dialogs && params.get("dialog").and_then(Value::as_bool) == Some(true) {
+        if let Err(e) = enabled(app, id) {
+            app.ui.status = e.clone();
+            return Some(Err(e));
+        }
+        let mut p = match defaults(app, id, id, None) {
+            Ok((d, _)) => d,
+            Err(e) => return Some(Err(e)),
+        };
+        if let Some(items) = params.get("items") {
+            p["items"] = items.clone();
+        }
+        if let Some(all) = params.get("all") {
+            p["all"] = all.clone();
+        }
+        app.ui.extras.dialog = Some(ClipDialogDraft { command: id.into(), params: p, info: Value::Null, error: String::new() });
+        return Some(Ok(json!({"dialog": "transcribeItem"})));
+    }
     // UI commands
     match id {
         "view.dynamicAudioWaveforms" => {
@@ -401,7 +456,12 @@ fn defaults(app: &mut FilmcraftApp, cmd: &str, id: &str, bin: Option<Option<u64>
         }
         "sequence.transcribe" => {
             let tracks: Vec<String> = s.active_sequence().map(|q| (1..=q.audio_tracks.len()).map(|i| format!("A{i}")).collect()).unwrap_or_default();
-            (json!({"language": "auto", "track": "mix", "diarize": true}), json!({"tracks": tracks}))
+            (json!({"language": "auto", "track": "mix", "diarize": true, "async": true}), json!({"tracks": tracks}))
+        }
+        "transcript.generate" => {
+            let ma = &s.prefs.media_analysis;
+            let lang = if ma.language_auto_detect { "auto" } else { ma.default_language.as_str() };
+            (json!({"language": lang, "model": ma.whisper_model, "diarize": ma.speaker_labeling != "off", "async": true}), Value::Null)
         }
         "file.saveAsTemplate" => (json!({"name": s.project.name}), Value::Null),
         "markers.addFlashCue" => (json!({"name": "", "comment": ""}), Value::Null),
@@ -894,7 +954,7 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
                 );
             }
             "sequence.transcribe" => {
-                let langs = pairs(&["auto", "en", "es", "fr", "de", "it", "pt", "ja", "ko", "zh", "nl", "ru"]);
+                let langs = whisper_langs();
                 combo(ui, &mut elems, "transcribe.language", tl!("Language:"), &mut p["language"], &langs);
                 let mut tracks: Vec<(String, String)> = vec![("mix".into(), tl!("Mix").into())];
                 tracks.extend(
@@ -907,6 +967,13 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
                         .map(|t| (t.to_string(), tlf!("Audio on track {t}", t))),
                 );
                 combo(ui, &mut elems, "transcribe.track", tl!("Audio analysis:"), &mut p["track"], &tracks);
+                check(ui, &mut elems, pre, p, "diarize", tl!("Recognize when different speakers are talking"));
+            }
+            "transcript.generate" => {
+                let langs = whisper_langs();
+                combo(ui, &mut elems, "transcribeItem.language", tl!("Language:"), &mut p["language"], &langs);
+                let models = pairs(&["whisper-large-v3-turbo", "whisper-small", "whisper-base", "whisper-tiny"]);
+                combo(ui, &mut elems, "transcribeItem.model", tl!("Model:"), &mut p["model"], &models);
                 check(ui, &mut elems, pre, p, "diarize", tl!("Recognize when different speakers are talking"));
             }
             "file.saveAsTemplate" => text(ui, &mut elems, pre, p, "name", tl!("Template Name:"), 240.0),

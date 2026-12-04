@@ -10,7 +10,7 @@
 //! can still bring their own transcript with `transcript.set`).
 
 use std::collections::{BTreeSet, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, atomic::Ordering};
 
 use serde_json::{Value, json};
 
@@ -85,25 +85,58 @@ fn ids_p(p: &Value, k: &str) -> Option<Vec<ItemId>> {
     p.get(k).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_u64).map(ItemId).collect())
 }
 
-/// Items to transcribe: `items` / `item`, else the Project panel selection, else the media of the
-/// active sequence's enabled audio clips. Subclips resolve to their media; duplicates are removed.
-fn targets(s: &Session, p: &Value) -> Vec<ItemId> {
-    let mut raw = ids_p(p, "items").or_else(|| u64_p(p, "item").map(|i| vec![ItemId(i)])).unwrap_or_default();
-    if raw.is_empty() {
-        raw = s.state.project_selection.clone();
-    }
-    if raw.is_empty()
-        && let Some(q) = s.active_sequence()
-    {
-        raw = q.audio_tracks.iter().flat_map(|t| t.items.iter()).filter(|it| it.enabled).map(|it| it.item).collect();
-    }
-    let mut out = Vec::new();
-    for i in raw {
-        if let Some(m) = media_item(s, i)
-            && !out.contains(&m)
-        {
+fn push_media_target(s: &Session, id: ItemId, out: &mut Vec<ItemId>) {
+    if let Some(m) = media_item(s, id) {
+        if !out.contains(&m) {
             out.push(m);
         }
+    } else if let Some(q) = s.project.sequence(id) {
+        for it in q.audio_tracks.iter().flat_map(|t| t.items.iter()).filter(|it| it.enabled) {
+            if let Some(m) = media_item(s, it.item)
+                && !out.contains(&m)
+            {
+                out.push(m);
+            }
+        }
+    }
+}
+
+fn all_audio_media(s: &Session) -> Vec<ItemId> {
+    s.project
+        .items
+        .values()
+        .filter(|it| matches!(it.kind, ItemKind::Media(_)) && it.has_audio())
+        .map(|it| it.id)
+        .collect()
+}
+
+/// Items to transcribe: `all: true` (all video/audio media in the project), else `items` / `item`,
+/// else the Project panel selection, else the active sequence's enabled audio clips, else all
+/// audio-bearing media in the project. Subclips and sequences resolve to their media; duplicates
+/// are removed.
+fn targets(s: &Session, p: &Value) -> Vec<ItemId> {
+    if bool_p(p, "all") == Some(true) {
+        return all_audio_media(s);
+    }
+    let mut out = Vec::new();
+    if let Some(explicit) = ids_p(p, "items").or_else(|| u64_p(p, "item").map(|i| vec![ItemId(i)])) {
+        for i in explicit {
+            push_media_target(s, i, &mut out);
+        }
+        return out;
+    }
+    for i in &s.state.project_selection {
+        push_media_target(s, *i, &mut out);
+    }
+    if out.is_empty()
+        && let Some(q) = s.active_sequence()
+    {
+        for it in q.audio_tracks.iter().flat_map(|t| t.items.iter()).filter(|it| it.enabled) {
+            push_media_target(s, it.item, &mut out);
+        }
+    }
+    if out.is_empty() {
+        return all_audio_media(s);
     }
     out
 }
@@ -128,12 +161,98 @@ fn speech_err(e: SpeechError) -> EngineError {
     EngineError::Other(e.to_string())
 }
 
-/// The transcriber to use: the installed one, else the named catalogue model.
-fn transcriber(s: &Session, p: &Value) -> Result<Arc<dyn Transcriber>> {
-    if let Some(t) = &s.transcriber {
-        return Ok(t.clone());
+
+/// A background transcription job whose finished transcripts are applied on the main thread.
+#[derive(Clone)]
+pub struct PendingTranscript {
+    pub job: u64,
+    pub epoch: u64,
+    pub baseline: Vec<(ItemId, Option<Arc<Transcript>>)>,
+    pub results: Arc<Mutex<Option<Vec<(ItemId, Transcript)>>>>,
+}
+
+fn transcript_unchanged(current: Option<&Arc<Transcript>>, baseline: Option<&Arc<Transcript>>) -> bool {
+    match (current, baseline) {
+        (Some(cur), Some(prev)) => Arc::ptr_eq(cur, prev),
+        (None, None) => true,
+        _ => false,
     }
-    // Settings ▸ Media Analysis & Transcription ▸ Speech model
+}
+
+/// Apply finished background transcription jobs (one undo step each).
+pub fn poll(s: &mut Session) {
+    let mut i = 0;
+    while i < s.transcript_jobs.len() {
+        let job = s.jobs.iter().find(|j| j.id == s.transcript_jobs[i].job);
+        let finished = job.is_none_or(|j| j.progress.finished.load(Ordering::Relaxed));
+        let cancelled = job.is_some_and(|j| j.progress.cancel.load(Ordering::Relaxed));
+        let err = job.and_then(|j| j.progress.error.lock().ok().and_then(|g| g.clone()));
+        if !finished {
+            i += 1;
+            continue;
+        }
+        let pj = s.transcript_jobs.remove(i);
+        if cancelled {
+            continue;
+        }
+        if let Some(e) = err {
+            s.error_toast("transcript.generate", format!("Transcribe: {e}"));
+            continue;
+        }
+        let Some(done) = pj.results.lock().ok().and_then(|mut g| g.take()) else { continue };
+        if pj.epoch != s.document_epoch {
+            s.error_toast("transcript.generate", "Transcribe: the project was replaced; nothing was changed");
+            continue;
+        }
+        if done.is_empty() {
+            s.toast("No audio found to transcribe");
+            continue;
+        }
+        let baseline = pj.baseline;
+        let unchanged: Vec<(ItemId, Transcript)> = done
+            .into_iter()
+            .filter(|(id, _)| {
+                let base = baseline.iter().find(|(b_id, _)| b_id == id).and_then(|(_, tr)| tr.as_ref());
+                transcript_unchanged(s.project.transcripts.get(id), base)
+            })
+            .collect();
+        if unchanged.is_empty() {
+            s.toast("Transcribe: transcripts were updated while transcribing; kept newer versions");
+            continue;
+        }
+        let n = unchanged.len();
+        if let Err(e) = s.edit("Transcribe", move |pr, _| {
+            for (id, tr) in unchanged {
+                pr.transcripts.insert(id, Arc::new(tr));
+            }
+            Ok(())
+        }) {
+            s.error_toast("transcript.generate", format!("Transcribe: {e}"));
+        } else {
+            s.toast(format!("Transcribed {n} clip(s)"));
+        }
+    }
+}
+
+fn source_audio(src: &dyn filmcraft_media::MediaSource, dur: Tick) -> Option<Vec<f32>> {
+    if !src.info().has_audio() {
+        return None;
+    }
+    let sr = filmcraft_speech::SAMPLE_RATE;
+    let len = dur.to_units_floor(sr as i64).max(0) as usize;
+    let buf = src.audio(0, len, sr).ok()?;
+    Some(filmcraft_speech::downmix(&buf.channels))
+}
+
+enum TranscriberSource {
+    Injected(Arc<dyn Transcriber>),
+    Model { dir: std::path::PathBuf, name: String },
+}
+
+fn prepare_transcriber(s: &Session, p: &Value) -> Result<TranscriberSource> {
+    if let Some(t) = &s.transcriber {
+        return Ok(TranscriberSource::Injected(t.clone()));
+    }
     let model = str_p(p, "model").unwrap_or(&s.prefs.media_analysis.whisper_model);
     if filmcraft_speech::models::find(model).is_none() {
         return Err(speech_err(SpeechError::UnknownModel(model.into())));
@@ -142,7 +261,116 @@ fn transcriber(s: &Session, p: &Value) -> Result<Arc<dyn Transcriber>> {
         return Err(EngineError::Other(NO_SPEECH.into()));
     }
     let dir = models_dir().ok_or_else(|| EngineError::Other("no data directory for speech models".into()))?;
-    filmcraft_speech::load(&dir, model).map_err(speech_err)
+    Ok(TranscriberSource::Model { dir, name: model.to_string() })
+}
+
+fn load_transcriber(src: TranscriberSource) -> Result<Arc<dyn Transcriber>> {
+    match src {
+        TranscriberSource::Injected(t) => Ok(t),
+        TranscriberSource::Model { dir, name } => filmcraft_speech::load(&dir, &name).map_err(speech_err),
+    }
+}
+
+fn spawn_generate(s: &mut Session, items: Vec<ItemId>, src_spec: TranscriberSource, opts: Options) -> Result<Value> {
+    let mut work = Vec::new();
+    let mut baseline = Vec::new();
+    for item in items {
+        let Some(ItemKind::Media(m)) = s.project.item(item).map(|it| &it.kind) else { continue };
+        let Some(src) = s.source(item) else { continue };
+        if src.info().has_audio() {
+            baseline.push((item, s.project.transcripts.get(&item).cloned()));
+            work.push((item, m.duration(), src));
+        }
+    }
+    if work.is_empty() {
+        return Err(EngineError::Other("none of the clips has audio to transcribe".into()));
+    }
+    let id = s.jobs.iter().map(|j| j.id).max().unwrap_or(0) + 1;
+    let count = work.len();
+    let total = (count as u64) * 1000;
+    let job = crate::Job { id, label: "Transcribing".into(), progress: Default::default(), result: Default::default() };
+    job.progress.total.store(total, Ordering::Relaxed);
+    *job.progress.status.lock().unwrap_or_else(|e| e.into_inner()) = "Loading speech model…".into();
+    let results: Arc<Mutex<Option<Vec<(ItemId, Transcript)>>>> = Arc::new(Mutex::new(None));
+    let prog = job.progress.clone();
+    let job_res = job.result.clone();
+    let res_out = results.clone();
+    let run = move || {
+        let t0 = std::time::Instant::now();
+        let mut done = Vec::new();
+        let mut err_msg: Option<String> = None;
+        let transcriber = if prog.cancel.load(Ordering::Relaxed) {
+            None
+        } else {
+            match load_transcriber(src_spec) {
+                Ok(t) => Some(t),
+                Err(e) => {
+                    err_msg = Some(e.to_string());
+                    None
+                }
+            }
+        };
+        if let Some(t) = transcriber {
+            for (idx, (item, dur, src)) in work.into_iter().enumerate() {
+                if prog.cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                let Some(audio) = source_audio(src.as_ref(), dur) else { continue };
+                let base = (idx as u64) * 1000;
+                let prog_cb = &prog;
+                let r = t.transcribe(&audio, &opts, &mut |frac, msg| {
+                    let step = (frac.clamp(0.0, 1.0) * 1000.0) as u64;
+                    prog_cb.done.store(base + step, Ordering::Relaxed);
+                    if let Ok(mut st) = prog_cb.status.lock() {
+                        *st = msg.to_string();
+                    }
+                    !prog_cb.cancel.load(Ordering::Relaxed)
+                });
+                match r {
+                    Ok(mut tr) => {
+                        tr.normalize();
+                        done.push((item, tr));
+                    }
+                    Err(SpeechError::Cancelled) => {
+                        prog.cancel.store(true, Ordering::Relaxed);
+                        break;
+                    }
+                    Err(e) => {
+                        err_msg = Some(e.to_string());
+                        break;
+                    }
+                }
+            }
+        }
+        let cancelled = prog.cancel.load(Ordering::Relaxed);
+        let terminal = if cancelled {
+            Err("cancelled".into())
+        } else if let Some(e) = err_msg {
+            if let Ok(mut er) = prog.error.lock() {
+                *er = Some(e.clone());
+            }
+            Err(e)
+        } else {
+            let n = done.len() as u64;
+            if let Ok(mut out) = res_out.lock() {
+                *out = Some(done);
+            }
+            Ok(filmcraft_export::Report { frames: n, seconds: t0.elapsed().as_secs_f64(), ..Default::default() })
+        };
+        if let Ok(mut jr) = job_res.lock() {
+            *jr = Some(terminal);
+        }
+        prog.done.store(total, Ordering::Relaxed);
+        prog.finished.store(true, Ordering::Relaxed);
+    };
+    let run = crate::export_tools::guard_job(job.progress.clone(), job.result.clone(), run);
+    s.jobs.push(job);
+    s.transcript_jobs.push(PendingTranscript { job: id, epoch: s.document_epoch, baseline, results });
+    #[cfg(not(target_arch = "wasm32"))]
+    std::thread::spawn(run);
+    #[cfg(target_arch = "wasm32")]
+    run();
+    Ok(json!({"job": id, "items": count}))
 }
 
 fn generate(s: &mut Session, p: &Value) -> Result<Value> {
@@ -150,7 +378,7 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
     if items.is_empty() {
         return Err(bad("transcript.generate", "nothing to transcribe (pass `items`, select clips, or open a sequence with audio)"));
     }
-    let t = transcriber(s, p)?;
+    let src_spec = prepare_transcriber(s, p)?;
     // Settings ▸ Media Analysis & Transcription: language (or auto-detect) and speaker labelling
     let ma = &s.prefs.media_analysis;
     let default_language = if ma.language_auto_detect { None } else { Some(ma.default_language.clone()) };
@@ -162,6 +390,10 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
         diarize: bool_p(p, "diarize").unwrap_or(ma.speaker_labeling != "off"),
         max_speakers: u64_p(p, "maxSpeakers").map(|n| n.clamp(1, 32) as usize).unwrap_or(Options::default().max_speakers),
     };
+    if bool_p(p, "async") == Some(true) {
+        return spawn_generate(s, items, src_spec, opts);
+    }
+    let t = load_transcriber(src_spec)?;
     let mut done: Vec<(ItemId, Transcript)> = Vec::new();
     let mut skipped = Vec::new();
     for item in items {
@@ -469,7 +701,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "transcript.generate",
             "Transcribe…",
             &["Sequence", "Transcript"],
-            r#"{"items":[id]?,"model":"whisper-base"?,"language":"en|auto"?,"diarize":bool?,"maxSpeakers":n?}"#,
+            r#"{"items":[id]?,"all":bool?,"model":"whisper-base"?,"language":"en|auto"?,"diarize":bool?,"maxSpeakers":n?}"#,
             can_transcribe,
             generate,
             true,
