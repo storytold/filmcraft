@@ -1309,6 +1309,36 @@ fn zoom_sizes_list_thumbnails_and_the_freeform_canvas() {
     assert!(x > 40.0 && (y - 40.0).abs() < 3.0, "moved to {x},{y}");
 }
 
+/// pj-B3: a Freeform card drag leaves the selection alone, as production's does (only a click selects): held
+/// mid-move and after the release the selection is as it was, and the drag moved the card it started on, not the
+/// selected one.
+#[test]
+fn a_freeform_card_drag_moves_the_card_and_keeps_the_selection() {
+    let mut d = project_driver();
+    let (bin, items) = d.footage();
+    d.exec("project.view.set", json!({"view": "freeform"}));
+    d.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": bin, "how": "inPlace"}}));
+    d.wait_for(&format!("project.item.{}", items[0]));
+    d.frames(3);
+    d.exec("project.select", json!({"items": [items[1]]}));
+    d.frames(2);
+    let place = |d: &mut Driver, i: u64| d.app().session.project.item(ItemId(i)).unwrap().metadata.get(FREEFORM_POS).cloned();
+    let before = (place(&mut d, items[0]), place(&mut d, items[1]));
+    let r = d.rect(&format!("project.item.{}", items[0]));
+    let from = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+    let to = (from.0 + 120.0, from.1 + 30.0);
+    d.ok("ui.drag", json!({"from": {"x": from.0, "y": from.1}, "to": {"x": to.0, "y": to.1}, "steps": 16, "hold": true}));
+    d.frames(2);
+    let selected = |d: &mut Driver| d.app().session.state.project_selection.iter().map(|i| i.0).collect::<Vec<_>>();
+    assert_eq!(selected(&mut d), [items[1]], "mid-move the selection is as it was");
+    d.ok("ui.release", json!({"x": to.0, "y": to.1}));
+    d.frames(4);
+    assert_eq!(selected(&mut d), [items[1]], "after the move too");
+    let after = (place(&mut d, items[0]), place(&mut d, items[1]));
+    assert_ne!(after.0, before.0, "the dragged card moved");
+    assert_eq!(after.1, before.1, "the selected card stayed");
+}
+
 /// #3774 review: zoomed in, the Freeform commands get the width the cards are drawn at, so
 /// Align to Grid keeps the cards in the rows shown instead of an 800-point layout's.
 #[test]

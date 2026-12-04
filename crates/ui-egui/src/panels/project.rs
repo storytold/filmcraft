@@ -821,6 +821,8 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel) {
             // every card at the engine's card size, as production draws them
             .freeform_card_size(Some(prefs.freeform.card_size))
             .freeform_placement(FreePlacement::Canvas)
+            // production's card drag moves the card and leaves the selection alone: only a click selects
+            .freeform_drag_selection(craft::ui::contract::DragSelection::Preserve)
             .zoom_range(zoom_min, zoom_max)
             .root_label(root_label)
             .search_actions([(IconId::new("search"), CommandRef::new("edit.find"))])
