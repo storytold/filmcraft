@@ -674,6 +674,11 @@ fn app_creator(
         app.hooks.raise_without_focus = Some(Box::new(|| {
             window_raise::raise_without_focus();
         }));
+        #[cfg(target_os = "macos")]
+        {
+            let mut raiser = window_raise::ActivationRaiser::new();
+            app.hooks.on_frame = Some(Box::new(move || raiser.poll()));
+        }
         app.hooks.pick_open_file = Some(Box::new(|filter: &str, exts: &[&str]| {
             rfd::FileDialog::new()
                 .add_filter(filmcraft_ui_egui::i18n::t(filter), &file_filters::extensions(exts))
