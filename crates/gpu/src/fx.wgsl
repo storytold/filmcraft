@@ -55,6 +55,9 @@ const OP_BOKEH_BOOST: u32 = 33u;
 const OP_BOKEH: u32 = 34u;
 const OP_BOKEH_UP: u32 = 35u;
 const OP_THREE_WAY: u32 = 36u;
+const OP_GLOW_HIGHLIGHT: u32 = 37u;
+const OP_GLOW_ACCUMULATE: u32 = 38u;
+const OP_GLOW_COMBINE: u32 = 39u;
 
 fn size() -> vec2<i32> {
     return vec2<i32>(i32(u.i0.y), i32(u.i0.z));
@@ -831,6 +834,55 @@ fn pixel(op: u32, p: vec2<i32>) -> vec4<f32> {
             let c = o.rgb / a;
             let res = lumetri_op(c, p);
             return vec4(res * a, a);
+        }
+        case OP_GLOW_HIGHLIGHT: {
+            // `vfx::highlights` (soft = 0.15), then `saturate_image`, then `tint` when i1.x != 0.
+            // All four channels are multiplied by the smoothstep k, as on the CPU.
+            let o = ld(p);
+            let a = o.a;
+            if a <= 1e-6 {
+                return vec4(0.0);
+            }
+            let e = enc(o.rgb / a);
+            let l = luma709(e);
+            let k = smoothstep_fx(u.p0.x, u.p0.x + 0.15, l);
+            var rgb = o.rgb * k;
+            let sat = u.p0.y;
+            if abs(sat - 1.0) >= 1e-4 {
+                let lum = luma709(rgb);
+                rgb = vec3(max(lum + (rgb.x - lum) * sat, 0.0), max(lum + (rgb.y - lum) * sat, 0.0), max(lum + (rgb.z - lum) * sat, 0.0));
+            }
+            if u.i1.x != 0u {
+                // `tint`: replace the hue with the linear colour, keeping its luminance, k = 1
+                let lum = luma709(rgb);
+                rgb = vec3(lum * u.p0.z * 1.5, lum * u.p0.w * 1.5, lum * u.p1.x * 1.5);
+            }
+            return vec4(rgb, a * k);
+        }
+        case OP_GLOW_ACCUMULATE: {
+            // `acc += blurred_weight * src`; a first accumulate (i1.x != 0) initialises the sum
+            // rather than reading it.  All four channels accumulate, as the CPU does.
+            let s = ld(p);
+            let w = u.p0.x;
+            if u.i1.x != 0u {
+                return s * w;
+            }
+            let acc = textureLoad(aux, p, 0);
+            return acc + s * w;
+        }
+        case OP_GLOW_COMBINE: {
+            // `add_image` against the original (src), `gain * acc.rgb`, i1.x = screen.
+            let o = ld(p);
+            let q = textureLoad(aux, p, 0);
+            let add = q.rgb * u.p0.x;
+            if u.i1.x != 0u {
+                let a = vec3(min(add.x, 1.0), min(add.y, 1.0), min(add.z, 1.0));
+                let rgb = o.rgb + a - min(o.rgb, vec3(1.0)) * a;
+                let m = max(max(a.x, a.y), a.z);
+                return vec4(rgb, o.a + (1.0 - o.a) * m);
+            }
+            let m = clamp(max(max(add.x, add.y), add.z), 0.0, 1.0);
+            return vec4(o.rgb + add, o.a + (1.0 - o.a) * m);
         }
         default: {
             let o = ld(p);
