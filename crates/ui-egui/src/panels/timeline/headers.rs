@@ -46,7 +46,7 @@ pub(super) fn draw_headers(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequ
     // right-click on the empty part of the header column (above the top video track, below the last
     // audio track) offers the dialogs; each track's header, added after it, keeps its own menu
     let column = Rect::from_min_max(pos2(rect.min.x, vclip.min.y), pos2(rect.min.x + hw, aclip.max.y));
-    let column_resp = ui.interact(column, egui::Id::unique("hdr-column-menu"), Sense::click());
+    let column_resp = ui.interact(column, ui.make_persistent_id("hdr-column-menu"), Sense::click());
     column_resp.context_menu(|ui| track_column_menu(app, ui, &mut header_menu));
     for r in rows {
         let Some(tr) = seq.track(r.track) else { continue };
@@ -177,7 +177,7 @@ pub(super) fn draw_headers(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequ
                 continue;
             }
             app.auto.add(&format!("timeline.track.{label}.{name}"), edge, "Drag to change the track height");
-            let eresp = ui.interact(edge, egui::Id::unique(("trackh", name, r.track.0)), Sense::drag());
+            let eresp = ui.interact(edge, ui.make_persistent_id(("trackh", name, r.track.0)), Sense::drag());
             if eresp.hovered() || eresp.dragged() {
                 ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
             }
@@ -189,7 +189,7 @@ pub(super) fn draw_headers(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequ
         }
         let resp = ui.interact(
             Rect::from_min_max(pos2(hrect.min.x + 90.0, hrect.min.y + 26.0), hrect.max).intersect(visible),
-            egui::Id::unique(("hdr", r.track.0)),
+            ui.make_persistent_id(("hdr", r.track.0)),
             Sense::click(),
         );
         if resp.double_clicked() {

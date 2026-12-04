@@ -27,6 +27,7 @@ pub enum PanelKind {
     Metadata,
     Program,
     Timeline,
+    Timeline2,
     Tools,
     AudioMeters,
     AudioTrackMixer,
@@ -46,7 +47,7 @@ pub enum PanelKind {
 }
 
 impl PanelKind {
-    pub const ALL: [PanelKind; 29] = [
+    pub const ALL: [PanelKind; 30] = [
         PanelKind::Project,
         PanelKind::MediaBrowser,
         PanelKind::Libraries,
@@ -60,6 +61,7 @@ impl PanelKind {
         PanelKind::Metadata,
         PanelKind::Program,
         PanelKind::Timeline,
+        PanelKind::Timeline2,
         PanelKind::Tools,
         PanelKind::AudioMeters,
         PanelKind::AudioTrackMixer,
@@ -96,6 +98,7 @@ impl PanelKind {
             PanelKind::Metadata => "Metadata",
             PanelKind::Program => "Program",
             PanelKind::Timeline => "Timeline",
+            PanelKind::Timeline2 => "Second Timeline",
             PanelKind::Tools => "Tools",
             PanelKind::AudioMeters => "Audio Meters",
             PanelKind::AudioTrackMixer => "Audio Track Mixer",
@@ -113,6 +116,9 @@ impl PanelKind {
             PanelKind::Timecode => "Timecode",
             PanelKind::ProjectNotes => "Project Notes",
         }
+    }
+    pub fn is_timeline(self) -> bool {
+        matches!(self, PanelKind::Timeline | PanelKind::Timeline2)
     }
     pub fn id(self) -> String {
         format!("{self:?}")
@@ -729,6 +735,11 @@ pub trait LayoutExt {
     /// Put the Timeline panel back where the workspaces keep it (left of the audio meters) after
     /// it was closed, so opening a sequence always has somewhere to show it.
     fn restore_timeline(&mut self);
+    /// Dock [`PanelKind::Timeline2`] stacked below [`PanelKind::Timeline`] so both sequences are
+    /// visible at once (#4682).
+    fn open_stacked_timeline(&mut self);
+    /// Dock or float [`PanelKind::Timeline2`] at `edge` relative to [`PanelKind::Timeline`] (#4682).
+    fn open_split_timeline(&mut self, edge: SeqSplitEdge, float_rect: Option<Rect>);
     /// Add a panel as a tab next to `near` (else Project, Program or the first docked panel).
     fn open_near(&mut self, panel: PanelKind, near: PanelKind);
 }
@@ -767,6 +778,46 @@ impl LayoutExt for Layout {
         }
     }
 
+    fn open_stacked_timeline(&mut self) {
+        if self.contains(&PanelKind::Timeline2) {
+            return;
+        }
+        self.open_split_timeline(SeqSplitEdge::Bottom, None);
+    }
+
+    fn open_split_timeline(&mut self, edge: SeqSplitEdge, float_rect: Option<Rect>) {
+        if self.contains(&PanelKind::Timeline2) {
+            let _ = self.apply(Action::close(PanelKind::Timeline2));
+        }
+        if edge == SeqSplitEdge::Float {
+            let id = self.fresh_window_id();
+            let r = float_rect.unwrap_or_else(|| Rect::from_min_size(pos2(120.0, 220.0), vec2(760.0, 320.0)));
+            self.floating.push(Floating::single(id, vec![PanelKind::Timeline2], 0, r));
+            return;
+        }
+        fn split_around(n: &mut Node<PanelKind>, edge: SeqSplitEdge) -> bool {
+            match n {
+                Node::Tabs { panels, .. } if panels.contains(&PanelKind::Timeline) => {
+                    let existing = std::mem::replace(n, tabs(&[PanelKind::Timeline2], 0));
+                    let second = tabs(&[PanelKind::Timeline2], 0);
+                    *n = match edge {
+                        SeqSplitEdge::Top => vsplit(SplitSize::Ratio(0.5), second, existing),
+                        SeqSplitEdge::Bottom => vsplit(SplitSize::Ratio(0.5), existing, second),
+                        SeqSplitEdge::Left => hsplit(SplitSize::Ratio(0.5), second, existing),
+                        SeqSplitEdge::Right => hsplit(SplitSize::Ratio(0.5), existing, second),
+                        SeqSplitEdge::Float => existing,
+                    };
+                    true
+                }
+                Node::Split { first, second, .. } => split_around(first, edge) || split_around(second, edge),
+                _ => false,
+            }
+        }
+        if !self.root.as_mut().is_some_and(|root| split_around(root, edge)) {
+            self.open_near(PanelKind::Timeline2, PanelKind::Timeline);
+        }
+    }
+
     fn open_near(&mut self, panel: PanelKind, near: PanelKind) {
         let docked = Layout::new(self.root.clone(), Vec::new());
         let anchor = [near, PanelKind::Project, PanelKind::Program]
@@ -792,6 +843,16 @@ impl SeqTabs {
     }
 }
 
+/// Where a torn-off sequence tab should split/dock the Second Timeline (#4682).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeqSplitEdge {
+    Top,
+    Bottom,
+    Left,
+    Right,
+    Float,
+}
+
 /// What the sequence tabs ask for.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SeqAction {
@@ -799,6 +860,14 @@ pub enum SeqAction {
     Close(u64),
     /// A sequence tab was dragged past a neighbour: its new place among the sequence tabs.
     Move(u64, usize),
+    /// A sequence tab was pulled off the tab strip to split or undock the Second Timeline.
+    SplitDrag {
+        id: u64,
+        name: String,
+        prev_active: Option<u64>,
+        pos: egui::Pos2,
+        released: bool,
+    },
     /// A right click: show that sequence and open the Timeline's panel menu there.
     Menu(u64, egui::Pos2),
 }
@@ -906,6 +975,18 @@ pub fn sequence_tabs_width(ui: &egui::Ui, seqs: &SeqTabs) -> f32 {
 /// one, drag to reorder, middle-click to close, the wheel to step through them, and a » list
 /// when they don't fit.
 pub fn sequence_tabs(ui: &mut egui::Ui, strip: Rect, seqs: &SeqTabs, t: &Tokens, reg: &mut crate::automation::Registry) -> Vec<SeqAction> {
+    sequence_tabs_prefixed(ui, strip, seqs, t, reg, "timeline")
+}
+
+/// [`sequence_tabs`] with a configurable automation/id prefix (`"timeline"` or `"timeline2"`).
+pub fn sequence_tabs_prefixed(
+    ui: &mut egui::Ui,
+    strip: Rect,
+    seqs: &SeqTabs,
+    t: &Tokens,
+    reg: &mut crate::automation::Registry,
+    prefix: &str,
+) -> Vec<SeqAction> {
     let mut actions = Vec::new();
     let painter = ui.painter_at(strip);
     let active_at = seqs.open.iter().position(|(id, _)| seqs.active == Some(*id)).unwrap_or(0);
@@ -924,13 +1005,13 @@ pub fn sequence_tabs(ui: &mut egui::Ui, strip: Rect, seqs: &SeqTabs, t: &Tokens,
     while last + 1 < seqs.open.len() && span(first, last + 1) <= room {
         last += 1;
     }
-    let list_id = egui::Id::unique("timeline-tab-list");
+    let list_id = egui::Id::unique((prefix, "timeline-tab-list"));
     let more = (!all_fit).then(|| Rect::from_min_size(pos2(strip.max.x - 22.0, strip.center().y - 10.0), vec2(18.0, 20.0)));
     let mut list_opened = false;
     if let Some(r) = more {
-        let resp = ui.interact(r, egui::Id::unique("timeline-tab-overflow"), Sense::click());
+        let resp = ui.interact(r, egui::Id::unique((prefix, "timeline-tab-overflow")), Sense::click());
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, resp.enabled(), "more tabs"));
-        reg.add_response("timeline.tabs.more", &resp, "more tabs");
+        reg.add_response(&format!("{prefix}.tabs.more"), &resp, "more tabs");
         let c = if resp.hovered() { t.tab_text_active } else { t.tab_text };
         icons::paint(&painter, r.shrink(4.0).translate(vec2(-2.0, 0.0)), Icon::ChevronRight, c);
         icons::paint(&painter, r.shrink(4.0).translate(vec2(2.0, 0.0)), Icon::ChevronRight, c);
@@ -943,7 +1024,7 @@ pub fn sequence_tabs(ui: &mut egui::Ui, strip: Rect, seqs: &SeqTabs, t: &Tokens,
     }
     // The wheel over the strip steps through the tabs: down = next, up = previous, one tab per
     // notch (trackpad scrolling adds up to a notch first), stopping at the ends.
-    let wheel_id = egui::Id::unique("timeline-tab-wheel");
+    let wheel_id = egui::Id::unique((prefix, "timeline-tab-wheel"));
     if ui.rect_contains_pointer(strip) && !seqs.open.is_empty() {
         const NOTCH: f32 = 40.0;
         let total = ui.ctx().data(|d| d.get_temp::<f32>(wheel_id)).unwrap_or(0.0) + crate::panels::timeline::wheel_input(ui.ctx()).delta.y;
@@ -956,6 +1037,13 @@ pub fn sequence_tabs(ui: &mut egui::Ui, strip: Rect, seqs: &SeqTabs, t: &Tokens,
     } else {
         ui.ctx().data_mut(|d| d.remove::<f32>(wheel_id));
     }
+    let split_drag_id = egui::Id::unique((prefix, "seq-split-drag"));
+    let mut active_split_drag = ui.ctx().data(|d| d.get_temp::<(u64, Option<u64>)>(split_drag_id));
+    let escape = ui.ctx().input(|i| i.key_pressed(egui::Key::Escape));
+    if escape && active_split_drag.is_some() {
+        active_split_drag = None;
+        ui.ctx().data_mut(|d| d.remove::<(u64, Option<u64>)>(split_drag_id));
+    }
     let mut x = strip.min.x + DocumentTab::STRIP_INSET;
     let mut tab_responses = Vec::new();
     for (i, (id, name)) in seqs.open.iter().enumerate().take(last + 1).skip(first) {
@@ -964,19 +1052,47 @@ pub fn sequence_tabs(ui: &mut egui::Ui, strip: Rect, seqs: &SeqTabs, t: &Tokens,
         let w = widths.get(i).copied().unwrap_or(0.0);
         let tab_rect = Rect::from_min_size(pos2(x, strip.min.y), vec2(w, strip.height()));
         // a sequence tab keeps its identity when the tabs are reordered under the pointer
-        let resp = ui.interact(tab_rect, egui::Id::unique(("tab-seq", *id)), Sense::click_and_drag());
-        reg.add_response(&format!("timeline.tab.{id}"), &resp, name);
+        let resp = ui.interact(tab_rect, egui::Id::unique((prefix, "tab-seq", *id)), Sense::click_and_drag());
+        reg.add_response(&format!("{prefix}.tab.{id}"), &resp, name);
         let mut closed = false;
-        if let Some(close) = tab.show(ui, &painter, &resp, egui::Id::unique(("tab-close", *id)), t) {
+        if let Some(close) = tab.show(ui, &painter, &resp, egui::Id::unique((prefix, "tab-close", *id)), t) {
             close.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, close.enabled(), tl!("close sequence")));
-            reg.add_response(&format!("timeline.tab.{id}.close"), &close, tl!("close sequence"));
+            reg.add_response(&format!("{prefix}.tab.{id}.close"), &close, tl!("close sequence"));
             if close.clicked() {
                 actions.push(SeqAction::Close(*id));
                 closed = true;
             }
         }
+        if resp.drag_started_by(egui::PointerButton::Primary) && !closed && seqs.open.len() >= 2 {
+            // Remember which sequence was active before this drag started so splitting keeps it in Timeline 1.
+            ui.ctx().data_mut(|d| d.insert_temp(split_drag_id.with("prev"), seqs.active));
+        }
         if (resp.clicked() || resp.drag_started_by(egui::PointerButton::Primary)) && !closed && !is_active {
             actions.push(SeqAction::Open(*id));
+        }
+        if !closed && seqs.open.len() >= 2 {
+            let torn_off = active_split_drag.is_some_and(|(drag_id, _)| drag_id == *id);
+            if resp.dragged_by(egui::PointerButton::Primary)
+                && let Some(pos) = ui.ctx().pointer_latest_pos().or_else(|| resp.interact_pointer_pos())
+            {
+                let outside_strip = pos.y < strip.min.y - 16.0 || pos.y > strip.max.y + 16.0;
+                if torn_off || outside_strip {
+                    let prev_active =
+                        active_split_drag.map(|(_, p)| p).unwrap_or_else(|| ui.ctx().data(|d| d.get_temp::<Option<u64>>(split_drag_id.with("prev"))).flatten());
+                    active_split_drag = Some((*id, prev_active));
+                    ui.ctx().data_mut(|d| d.insert_temp(split_drag_id, (*id, prev_active)));
+                    actions.push(SeqAction::SplitDrag { id: *id, name: name.clone(), prev_active, pos, released: false });
+                }
+            } else if resp.drag_stopped_by(egui::PointerButton::Primary) && torn_off {
+                let prev_active = active_split_drag.and_then(|(_, p)| p);
+                active_split_drag = None;
+                ui.ctx().data_mut(|d| {
+                    d.remove::<(u64, Option<u64>)>(split_drag_id);
+                    d.remove::<Option<u64>>(split_drag_id.with("prev"));
+                });
+                let pos = ui.ctx().pointer_latest_pos().or_else(|| resp.interact_pointer_pos()).unwrap_or(tab_rect.center());
+                actions.push(SeqAction::SplitDrag { id: *id, name: name.clone(), prev_active, pos, released: true });
+            }
         }
         if resp.middle_clicked() {
             actions.push(SeqAction::Close(*id));
@@ -993,7 +1109,8 @@ pub fn sequence_tabs(ui: &mut egui::Ui, strip: Rect, seqs: &SeqTabs, t: &Tokens,
         tab_responses.push(resp);
         x += w + DocumentTab::GAP;
     }
-    if let Some((from, to)) = document_tab_drag(&tab_responses, first)
+    if active_split_drag.is_none()
+        && let Some((from, to)) = document_tab_drag(&tab_responses, first)
         && let Some((id, _)) = seqs.open.get(from)
     {
         actions.push(SeqAction::Move(*id, to));

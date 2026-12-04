@@ -147,7 +147,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, p: PanelKind, rect: Rect)
                 monitor::show(app, ui, rect, monitor::Which::Source);
             }
         }
-        PanelKind::Timeline => timeline::show(app, ui, rect),
+        PanelKind::Timeline => timeline::show_pane(app, ui, rect, PanelKind::Timeline),
+        PanelKind::Timeline2 => timeline::show_pane(app, ui, rect, PanelKind::Timeline2),
         PanelKind::Project => project::show(app, ui, rect),
         PanelKind::Tools => tools::show(app, ui, rect),
         PanelKind::Effects => effects::show(app, ui, rect),
@@ -440,8 +441,17 @@ pub fn panel_menu_area(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
 /// tab's context menu. True when an item asks the menu to close.
 pub(crate) fn panel_items(app: &mut FilmcraftApp, ui: &mut egui::Ui, p: PanelKind) -> bool {
     let mut close = false;
-    if p == PanelKind::Timeline {
+    if p.is_timeline() {
         ui.separator();
+        if p == PanelKind::Timeline {
+            let label = crate::i18n::t("Open Second Timeline");
+            let r = ui.button(label);
+            app.auto.add("panel.menu.Timeline.secondTimeline", r.rect, label);
+            if r.clicked() {
+                app.show_panel(PanelKind::Timeline2);
+                close = true;
+            }
+        }
         let r = ui.add_enabled(app.session.state.active_sequence.is_some(), egui::Button::new(tl!("Reveal Sequence in Project")));
         app.auto.add("panel.menu.Timeline.revealSequence", r.rect, "Reveal Sequence in Project");
         if r.clicked() {

@@ -21,7 +21,7 @@ use craft_ui::runtime::windows::ResizeEdge;
 use egui::{Rect, Sense, Stroke, StrokeKind, vec2};
 use serde_json::{Value, json};
 
-use crate::dock::{self, LayoutExt as _, PanelKind, SeqAction, SeqTabs};
+use crate::dock::{self, LayoutExt as _, PanelKind, SeqAction, SeqSplitEdge, SeqTabs};
 use crate::icons::{self, Icon};
 use crate::theme::Tokens;
 use crate::{FilmcraftApp, panels};
@@ -286,9 +286,11 @@ impl FilmcraftApp {
     /// Only a tab behind another in a docked group: not when Program is floating, closed, already
     /// in front, in a group the user collapsed (minimized, icon-only column or accordion), or in the
     /// Timeline's own group (fronting it would hide the Timeline).
-    fn raise_program_for_timeline(&mut self) {
+    pub(crate) fn raise_program_for_timeline(&mut self) {
         let dock = &self.ui.dock;
-        if dock.is_visible(PanelKind::Program) || tab_group(dock, PanelKind::Program).is_none_or(|group| group.contains(&PanelKind::Timeline)) {
+        if dock.is_visible(PanelKind::Program)
+            || tab_group(dock, PanelKind::Program).is_none_or(|group| group.contains(&PanelKind::Timeline) || group.contains(&PanelKind::Timeline2))
+        {
             return;
         }
         // Program's tab comes to the front without taking the focus from the Timeline.
@@ -387,22 +389,21 @@ impl FilmcraftApp {
         let t = self.tokens;
         let ctx = ui.ctx().clone();
         let blocked = self.modal_open(&ctx);
-        let seqs = SeqTabs {
-            open: self
-                .session
-                .state
-                .open_sequences
-                .iter()
-                .filter_map(|id| {
-                    self.session
-                        .project
-                        .item(*id)
-                        .filter(|item| matches!(item.kind, filmcraft_project::ItemKind::Sequence(_)))
-                        .map(|item| (id.0, item.name.clone()))
-                })
-                .collect(),
-            active: self.session.state.active_sequence.map(|id| id.0),
-        };
+        let open_seqs: Vec<(u64, String)> = self
+            .session
+            .state
+            .open_sequences
+            .iter()
+            .filter_map(|id| {
+                self.session
+                    .project
+                    .item(*id)
+                    .filter(|item| matches!(item.kind, filmcraft_project::ItemKind::Sequence(_)))
+                    .map(|item| (id.0, item.name.clone()))
+            })
+            .collect();
+        let seqs = SeqTabs { open: open_seqs.clone(), active: self.timeline_pane_sequence(PanelKind::Timeline).map(|id| id.0) };
+        let seqs2 = SeqTabs { open: open_seqs, active: self.timeline_pane_sequence(PanelKind::Timeline2).map(|id| id.0) };
         let timeline_title = seqs.open.is_empty().then(|| seqs.label());
         if self.dock_specs.timeline_title != timeline_title {
             self.dock_specs.edit(|specs| specs.timeline_title = timeline_title);
@@ -429,6 +430,7 @@ impl FilmcraftApp {
             .collect();
         let maximized = self.ui.keys.maximized.filter(|panel| self.ui.dock.is_docked(*panel));
         let seq_width = dock::sequence_tabs_width(ui, &seqs);
+        let seq2_width = dock::sequence_tabs_width(ui, &seqs2);
         let workspace = Arc::clone(&self.dock_live);
         let specs = std::mem::replace(&mut self.dock_specs, Tracked::new(FilmSpecs::default()));
         // FilmCraft's window is all groups: drops on all four window edges, Ctrl/Cmd-drag undocks,
@@ -448,7 +450,9 @@ impl FilmcraftApp {
         let mut panels = FilmPanels {
             app: self,
             seqs,
+            seqs2,
             seq_width,
+            seq2_width,
             tokens: t,
             seq_actions: Vec::new(),
             menu: None,
@@ -468,6 +472,12 @@ impl FilmcraftApp {
         let output = area.show(&mut child);
         let FilmPanels { seq_actions, mut menu, seq_menu_viewport, bodies, pressed, .. } = panels;
         self.dock_specs = specs;
+        let tl_split_rect = bodies
+            .iter()
+            .filter(|(p, _, _)| p.is_timeline())
+            .map(|(_, r, _)| *r)
+            .reduce(Rect::union)
+            .unwrap_or_else(|| Rect::from_min_max(egui::pos2(body.min.x, body.center().y), body.max));
         ctx.data_mut(|data| data.insert_temp(bodies_id(), bodies));
         self.dock_windows = output.windows;
         self.register_dock_sources(&ctx, &output.sources);
@@ -481,9 +491,10 @@ impl FilmcraftApp {
         ctx.data_mut(|data| data.insert_temp(key_focus_id(), output.focused));
         let focus_moved = output.focused.filter(|panel| last_focused != Some(*panel));
         if let Some(panel) = pressed.or(output.picked).or(focus_moved) {
-            self.ui.focused = panel;
-            if panel == PanelKind::Timeline {
-                self.raise_program_for_timeline();
+            if panel.is_timeline() {
+                self.focus_timeline_pane(panel, None);
+            } else {
+                self.ui.focused = panel;
             }
         }
         // The fallback delivers a drop once. Keep it until root input drains it, even if
@@ -520,27 +531,45 @@ impl FilmcraftApp {
                 self.dock_focus = focus;
             }
         }
-        for action in seq_actions {
+        for (pane, action) in seq_actions {
             let result = match action {
                 SeqAction::Open(id) => {
-                    let _ = self.apply_dock(Action::activate(PanelKind::Timeline));
-                    self.ui.focused = PanelKind::Timeline;
-                    if self.session.state.active_sequence.map(|item| item.0) == Some(id) {
-                        Ok(Value::Null)
-                    } else {
-                        self.session.execute("sequence.open", json!({"item": id}))
-                    }
+                    let _ = self.apply_dock(Action::activate(pane));
+                    self.focus_timeline_pane(pane, Some(filmcraft_project::ItemId(id)));
+                    Ok(Value::Null)
                 }
-                SeqAction::Close(id) => self.session.execute("sequence.close", json!({"item": id})),
-                SeqAction::Move(id, index) => self.session.execute("sequence.moveTab", json!({"item": id, "index": index})),
-                SeqAction::Menu(id, pos) => {
-                    menu = Some((PanelKind::Timeline, pos, seq_menu_viewport));
-                    self.ui.focused = PanelKind::Timeline;
-                    if self.session.state.active_sequence.map(|item| item.0) == Some(id) {
-                        Ok(Value::Null)
-                    } else {
-                        self.session.execute("sequence.open", json!({"item": id}))
+                SeqAction::Close(id) => {
+                    if self.ui.timeline1_sequence == Some(id) {
+                        self.ui.timeline1_sequence = None;
                     }
+                    if self.ui.timeline2_sequence == Some(id) {
+                        self.ui.timeline2_sequence = None;
+                    }
+                    self.session.execute("sequence.close", json!({"item": id}))
+                }
+                SeqAction::Move(id, index) => self.session.execute("sequence.moveTab", json!({"item": id, "index": index})),
+                SeqAction::SplitDrag { id, name, prev_active, pos, released } => {
+                    let force_float = ctx.input(|i| i.modifiers.command);
+                    let (edge, zone) = seq_split_edge(tl_split_rect, body, pos, force_float);
+                    if !released {
+                        paint_seq_split_overlay(&ctx, tl_split_rect, zone, edge, pos, &name, &t);
+                    } else {
+                        let first_seq = prev_active
+                            .filter(|&p| p != id)
+                            .or_else(|| self.session.state.open_sequences.iter().copied().map(|i| i.0).find(|&other| other != id).or(Some(id)));
+                        self.ui.timeline1_sequence = first_seq;
+                        self.ui.timeline2_sequence = Some(id);
+                        let float_rect = (edge == SeqSplitEdge::Float).then(|| Rect::from_center_size(pos, vec2(760.0, 320.0)));
+                        self.ui.dock.open_split_timeline(edge, float_rect);
+                        self.sync_live();
+                        self.focus_timeline_pane(PanelKind::Timeline2, Some(filmcraft_project::ItemId(id)));
+                    }
+                    Ok(Value::Null)
+                }
+                SeqAction::Menu(id, pos) => {
+                    menu = Some((pane, pos, seq_menu_viewport));
+                    self.focus_timeline_pane(pane, Some(filmcraft_project::ItemId(id)));
+                    Ok(Value::Null)
                 }
             };
             if let Err(error) = result {
@@ -637,10 +666,12 @@ impl FilmcraftApp {
 struct FilmPanels<'a> {
     app: &'a mut FilmcraftApp,
     seqs: SeqTabs,
+    seqs2: SeqTabs,
     /// The width the sequence tabs take in the Timeline's group header.
     seq_width: f32,
+    seq2_width: f32,
     tokens: Tokens,
-    seq_actions: Vec<SeqAction>,
+    seq_actions: Vec<(PanelKind, SeqAction)>,
     /// The ≡ button clicked: its panel and where its menu opens.
     menu: Option<(PanelKind, egui::Pos2, egui::ViewportId)>,
     /// The viewport of the Timeline header whose sequence tab menu was opened this pass.
@@ -693,13 +724,16 @@ impl DockPanels<PanelKind> for FilmPanels<'_> {
         self.app.auto.add(&format!("panel.{}", panel.id()), rect, panel.title());
         if ui.input(|i| i.pointer.any_pressed()) && ui.rect_contains_pointer(rect) {
             self.pressed = Some(*panel);
+            if panel.is_timeline() {
+                self.app.focus_timeline_pane(*panel, None);
+            }
         }
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt(("panel", panel.id())));
         child.set_clip_rect(rect.intersect(ui.clip_rect()));
         // The Timeline is FilmCraft's document view: Tab and the edit chords stay in egui for it.
-        if *panel == PanelKind::Timeline {
+        if panel.is_timeline() {
             crate::framework::host_canvas(ui.ctx(), child.scope_id());
-            if viewport != egui::ViewportId::ROOT {
+            if *panel == PanelKind::Timeline && viewport != egui::ViewportId::ROOT {
                 self.app.native_timeline_file_drop(&child, rect);
             }
         }
@@ -724,8 +758,9 @@ impl DockPanels<PanelKind> for FilmPanels<'_> {
         let Some(active) = panels.get(active).copied() else { return };
         crate::framework::app_style(ui);
         let t = self.tokens;
-        let sequences = active == PanelKind::Timeline && !self.seqs.open.is_empty();
-        let width = if sequences { (self.seq_width + MENU_W).min(ui.available_width() * 2.0 / 3.0).max(MENU_W) } else { MENU_W };
+        let sequences = active.is_timeline() && !self.seqs.open.is_empty();
+        let tab_w = if active == PanelKind::Timeline2 { self.seq2_width } else { self.seq_width };
+        let width = if sequences { (tab_w + MENU_W).min(ui.available_width() * 2.0 / 3.0).max(MENU_W) } else { MENU_W };
         let (header, _) = ui.allocate_exact_size(vec2(width, t.tab_h), Sense::hover());
         // A sizing pass only measures the header: its widgets and their elements are the shown pass's.
         if ui.is_sizing_pass() {
@@ -741,11 +776,12 @@ impl DockPanels<PanelKind> for FilmPanels<'_> {
         let menu = Rect::from_min_max(egui::pos2((header.max.x - MENU_W).max(header.min.x), header.min.y), header.max);
         if sequences {
             let strip = Rect::from_min_max(header.min, egui::pos2(menu.min.x, header.max.y));
-            let actions = dock::sequence_tabs(ui, strip, &self.seqs, &t, &mut self.app.auto);
+            let (tabs_model, prefix) = if active == PanelKind::Timeline2 { (&self.seqs2, "timeline2") } else { (&self.seqs, "timeline") };
+            let actions = dock::sequence_tabs_prefixed(ui, strip, tabs_model, &t, &mut self.app.auto, prefix);
             if actions.iter().any(|a| matches!(a, SeqAction::Menu(..))) {
                 self.seq_menu_viewport = ui.ctx().viewport_id();
             }
-            self.seq_actions.extend(actions);
+            self.seq_actions.extend(actions.into_iter().map(|a| (active, a)));
         }
         let rect = Rect::from_center_size(menu.center(), vec2(18.0, 18.0));
         let response = ui.interact(rect, egui::Id::unique(("panel-menu-button", active.id())), Sense::click());
@@ -780,13 +816,62 @@ fn tab_group(layout: &Layout<PanelKind>, panel: PanelKind) -> Option<Vec<PanelKi
     layout.root.as_ref().and_then(|root| find(root, panel))
 }
 
+/// Map a dragged sequence tab's pointer position to a Premiere-style split zone (`Top`, `Bottom`,
+/// `Left`, `Right`, or `Float`) and its preview highlight rectangle.
+fn seq_split_edge(tl_rect: Rect, workspace_rect: Rect, pos: egui::Pos2, force_float: bool) -> (SeqSplitEdge, Rect) {
+    if force_float || !workspace_rect.contains(pos) || !tl_rect.expand(24.0).contains(pos) {
+        return (SeqSplitEdge::Float, Rect::from_center_size(pos, vec2(170.0, 38.0)));
+    }
+    let rx = ((pos.x - tl_rect.min.x) / tl_rect.width().max(1.0)).clamp(0.0, 1.0);
+    let ry = ((pos.y - tl_rect.min.y) / tl_rect.height().max(1.0)).clamp(0.0, 1.0);
+    let mid_x = tl_rect.center().x;
+    let mid_y = tl_rect.center().y;
+    if ry > 0.58 {
+        (SeqSplitEdge::Bottom, Rect::from_min_max(egui::pos2(tl_rect.min.x, mid_y), tl_rect.max))
+    } else if ry < 0.30 {
+        (SeqSplitEdge::Top, Rect::from_min_max(tl_rect.min, egui::pos2(tl_rect.max.x, mid_y)))
+    } else if rx < 0.32 {
+        (SeqSplitEdge::Left, Rect::from_min_max(tl_rect.min, egui::pos2(mid_x, tl_rect.max.y)))
+    } else if rx > 0.68 {
+        (SeqSplitEdge::Right, Rect::from_min_max(egui::pos2(mid_x, tl_rect.min.y), tl_rect.max))
+    } else {
+        (SeqSplitEdge::Bottom, Rect::from_min_max(egui::pos2(tl_rect.min.x, mid_y), tl_rect.max))
+    }
+}
+
+/// Paint Premiere-style translucent drop-zone highlight and floating sequence tab ghost while
+/// dragging a sequence tab off the strip.
+fn paint_seq_split_overlay(ctx: &egui::Context, tl_rect: Rect, zone: Rect, edge: SeqSplitEdge, pos: egui::Pos2, name: &str, t: &Tokens) {
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("seq-split-overlay")));
+    let is_float = edge == SeqSplitEdge::Float;
+    let accent = if is_float { egui::Color32::from_rgb(245, 166, 35) } else { t.accent };
+    if !is_float {
+        painter.rect_stroke(tl_rect, 2.0, Stroke::new(1.0, t.accent.gamma_multiply(0.45)), StrokeKind::Inside);
+    }
+    painter.rect_filled(zone, 4.0, accent.gamma_multiply(0.24));
+    painter.rect_stroke(zone, 4.0, Stroke::new(2.0, accent), StrokeKind::Inside);
+    let hint = match edge {
+        SeqSplitEdge::Top => tl!("Split Above"),
+        SeqSplitEdge::Bottom => tl!("Split Below (Stacked Timelines)"),
+        SeqSplitEdge::Left => tl!("Split Left"),
+        SeqSplitEdge::Right => tl!("Split Right"),
+        SeqSplitEdge::Float => tl!("Undock Floating Timeline"),
+    };
+    painter.text(zone.center(), egui::Align2::CENTER_CENTER, hint, Tokens::semibold(12.5), egui::Color32::WHITE);
+    let ghost_galley = painter.layout_no_wrap(name.to_string(), Tokens::semibold(11.5), egui::Color32::WHITE);
+    let ghost = Rect::from_min_size(pos + vec2(12.0, 12.0), ghost_galley.size() + vec2(18.0, 10.0));
+    painter.rect_filled(ghost, 4.0, t.panel_bg.gamma_multiply(0.95));
+    painter.rect_stroke(ghost, 4.0, Stroke::new(1.25, accent), StrokeKind::Inside);
+    painter.galley(ghost.min + vec2(9.0, 5.0), ghost_galley, egui::Color32::WHITE);
+}
+
 #[cfg(test)]
 mod tests {
     use craft_behavior::dock::{Action, DockEdge, Node, SplitSize, Target};
     use craft_behavior::flow::Axis;
 
-    use super::tab_group;
-    use crate::dock::{Layout, PanelKind};
+    use super::{seq_split_edge, tab_group};
+    use crate::dock::{Layout, LayoutExt as _, PanelKind, SeqSplitEdge};
 
     /// The Timeline beside a dock column holding Properties and Program, that group minimized or
     /// the column collapsed to icons as asked.
@@ -815,5 +900,27 @@ mod tests {
             {"panel": "Properties", "open": false, "height": null}, {"panel": "Program", "open": false, "height": null}]}}, "floating": []}))
         .unwrap();
         assert_eq!(tab_group(&accordion, PanelKind::Program), None, "an accordion");
+    }
+
+    #[test]
+    fn sequence_tab_split_edges_and_layout_placement() {
+        let ws = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1200.0, 800.0));
+        let tl = egui::Rect::from_min_max(egui::pos2(200.0, 400.0), egui::pos2(1100.0, 780.0));
+        assert_eq!(seq_split_edge(tl, ws, egui::pos2(600.0, 700.0), false).0, SeqSplitEdge::Bottom);
+        assert_eq!(seq_split_edge(tl, ws, egui::pos2(600.0, 440.0), false).0, SeqSplitEdge::Top);
+        assert_eq!(seq_split_edge(tl, ws, egui::pos2(280.0, 560.0), false).0, SeqSplitEdge::Left);
+        assert_eq!(seq_split_edge(tl, ws, egui::pos2(1000.0, 560.0), false).0, SeqSplitEdge::Right);
+        assert_eq!(seq_split_edge(tl, ws, egui::pos2(600.0, 120.0), false).0, SeqSplitEdge::Float);
+        assert_eq!(seq_split_edge(tl, ws, egui::pos2(600.0, 700.0), true).0, SeqSplitEdge::Float);
+
+        let mut layout = Layout::default();
+        for edge in [SeqSplitEdge::Bottom, SeqSplitEdge::Top, SeqSplitEdge::Left, SeqSplitEdge::Right] {
+            layout.open_split_timeline(edge, None);
+            assert!(layout.is_docked(PanelKind::Timeline2), "{edge:?} should dock Timeline2");
+            assert!(layout.floating.is_empty(), "{edge:?} should not float");
+        }
+        layout.open_split_timeline(SeqSplitEdge::Float, None);
+        assert!(!layout.is_docked(PanelKind::Timeline2), "Float should undock Timeline2");
+        assert!(layout.floating.iter().any(|w| w.contains(&PanelKind::Timeline2)));
     }
 }

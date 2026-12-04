@@ -378,6 +378,7 @@ pub struct FilmcraftApp {
     /// The sequence whose view `ui.timeline` holds, and that view as it was last exchanged with
     /// `session.state.timeline_views` (see `sync_timeline_view`).
     timeline_view_of: Option<filmcraft_engine::project::ItemId>,
+    timeline2_view_of: Option<filmcraft_engine::project::ItemId>,
     /// Items imported by an OS file drop, to place on the Timeline at the drop point this frame
     /// (in the coordinates of the viewport the files were dropped on).
     pending_timeline_drop: Option<(Vec<filmcraft_engine::project::ItemId>, egui::Pos2, egui::ViewportId)>,
@@ -393,6 +394,7 @@ pub struct FilmcraftApp {
     /// handling, before any dock body draws: an import can open a different project.
     native_timeline_drops: VecDeque<NativeTimelineDrop>,
     timeline_view_last: Option<filmcraft_engine::project::SequenceView>,
+    timeline2_view_last: Option<filmcraft_engine::project::SequenceView>,
     pub fps: f32,
     last_time: f64,
     bindings: Vec<menus::KeyBinding>,
@@ -403,6 +405,11 @@ pub struct FilmcraftApp {
     /// Keyboard Shortcuts dialog state.
     pub shortcut_editor: panels::shortcuts_dialog::EditorState,
     pub tl: panels::timeline::TlState,
+    pub tl2: panels::timeline::TlState,
+    /// Cross-sequence clip drag hover preview & drop payload shared across the two timelines (#4682).
+    pub(crate) cross_drag: Option<panels::timeline::CrossDragState>,
+    /// Which timeline pane (`Timeline` or `Timeline2`) is currently drawing.
+    pub(crate) drawing_timeline_pane: dock::PanelKind,
     pub(crate) transcript_cache: panels::transcript_cache::TranscriptCache,
     /// Commands from outside the UI (native menu bar), invoked on the UI thread.
     pub command_inbox: Option<Receiver<String>>,

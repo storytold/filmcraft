@@ -86,6 +86,24 @@ impl FilmcraftApp {
         };
         if p == PanelKind::Timeline {
             self.ui.dock.restore_timeline();
+        } else if p == PanelKind::Timeline2 {
+            if self.ui.timeline1_sequence.is_none() {
+                self.ui.timeline1_sequence = self.session.state.active_sequence.map(|i| i.0);
+            }
+            if self.ui.timeline2_sequence.is_none() {
+                let first_seq = self.ui.timeline1_sequence;
+                self.ui.timeline2_sequence = self
+                    .session
+                    .state
+                    .open_sequences
+                    .iter()
+                    .copied()
+                    .map(|i| i.0)
+                    .find(|id| Some(*id) != first_seq)
+                    .or_else(|| self.session.project.sequences().map(|i| i.id.0).find(|id| Some(*id) != first_seq))
+                    .or(first_seq);
+            }
+            self.ui.dock.open_stacked_timeline();
         }
         if !self.ui.dock.contains(&p) {
             let near = match p {
@@ -119,7 +137,11 @@ impl FilmcraftApp {
             }
         }
         let _ = self.apply_dock(craft_behavior::dock::Action::activate(p));
-        self.ui.focused = p;
+        if p.is_timeline() {
+            self.focus_timeline_pane(p, None);
+        } else {
+            self.ui.focused = p;
+        }
     }
 
     /// Reveal in Project: bring the Project panel forward, showing the bin that holds `item` with

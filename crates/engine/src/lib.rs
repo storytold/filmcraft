@@ -16,6 +16,7 @@ pub mod captions;
 pub mod clip_ops;
 pub mod color;
 pub mod commands;
+pub mod cross_sequence;
 pub mod demo;
 pub mod doc_path;
 pub mod essential_sound;
@@ -1178,6 +1179,17 @@ impl Session {
         f: impl FnOnce(&mut Sequence, &mut EditCtx, &mut EditorState) -> Result<R>,
     ) -> Result<R> {
         let seq_id = self.state.active_sequence.ok_or(EngineError::NoSequence)?;
+        self.edit_sequence_id(seq_id, label, merge, f)
+    }
+
+    /// Edit a specific sequence `seq_id` (not necessarily `active_sequence`) in one undo step.
+    pub fn edit_sequence_id<R>(
+        &mut self,
+        seq_id: ItemId,
+        label: &str,
+        merge: Option<&str>,
+        f: impl FnOnce(&mut Sequence, &mut EditCtx, &mut EditorState) -> Result<R>,
+    ) -> Result<R> {
         let media = self.media.clone();
         let body = move |p: &mut Project, st: &mut EditorState| {
             let project_snapshot = std::sync::Arc::new(p.clone());

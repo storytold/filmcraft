@@ -21,7 +21,7 @@ use super::panel_state::InspectorSource;
 pub(crate) fn follow_selection(app: &mut FilmcraftApp) {
     match app.ui.focused {
         PanelKind::Project => app.ui.panels.inspector_source = InspectorSource::Project,
-        PanelKind::Timeline => app.ui.panels.inspector_source = InspectorSource::Timeline,
+        PanelKind::Timeline | PanelKind::Timeline2 => app.ui.panels.inspector_source = InspectorSource::Timeline,
         _ => {}
     }
 }

@@ -92,7 +92,7 @@ impl FilmcraftApp {
         // most specific chords still go first across both scopes (the sort is stable, so the
         // panel still wins a tie). Before matching was exact, the Timeline's `Delete` (Clear)
         // swallowed the app-wide `Shift+Delete` (Ripple Delete) this way (#680).
-        let focused = self.ui.focused.context_name();
+        let focused = if self.ui.focused.is_timeline() { "Timeline" } else { self.ui.focused.context_name() };
         let mut fire = Vec::new();
         let modifiers = i.modifiers;
         // With no text on the system clipboard, egui-winit drops the Ctrl+V press but still

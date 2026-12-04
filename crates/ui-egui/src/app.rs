@@ -111,12 +111,14 @@ impl FilmcraftApp {
             integrated_titlebar: false,
             last_timeline_width: 1000.0,
             timeline_view_of: None,
+            timeline2_view_of: None,
             pending_timeline_drop: None,
             clip_mismatch: None,
             file_drag_hover: None,
             window_files: Vec::new(),
             native_timeline_drops: VecDeque::new(),
             timeline_view_last: None,
+            timeline2_view_last: None,
             fps: 60.0,
             last_time: 0.0,
             bindings: Vec::new(),
@@ -125,6 +127,9 @@ impl FilmcraftApp {
             shortcut_editor: Default::default(),
             graphics_notice: None,
             tl: Default::default(),
+            tl2: Default::default(),
+            cross_drag: None,
+            drawing_timeline_pane: PanelKind::Timeline,
             transcript_cache: Default::default(),
             command_inbox: None,
             v_down: false,
@@ -140,6 +145,94 @@ impl FilmcraftApp {
             workspaces,
             menu_workspaces: Default::default(),
         }
+    }
+
+    /// Sequence shown in `pane` (`Timeline` or `Timeline2`). In single-timeline mode (`Timeline2`
+    /// not open), `Timeline` always follows `session.state.active_sequence`.
+    pub fn timeline_pane_sequence(&self, pane: PanelKind) -> Option<filmcraft_project::ItemId> {
+        let valid = |raw: Option<u64>| raw.map(filmcraft_project::ItemId).filter(|id| self.session.project.sequence(*id).is_some());
+        match pane {
+            PanelKind::Timeline2 => valid(self.ui.timeline2_sequence).or_else(|| {
+                let first = valid(self.ui.timeline1_sequence).or(self.session.state.active_sequence);
+                self.session
+                    .state
+                    .open_sequences
+                    .iter()
+                    .copied()
+                    .find(|id| Some(*id) != first && self.session.project.sequence(*id).is_some())
+                    .or_else(|| self.session.project.sequences().map(|i| i.id).find(|id| Some(*id) != first))
+                    .or(first)
+            }),
+            _ => {
+                if self.ui.dock.is_visible(PanelKind::Timeline2) {
+                    valid(self.ui.timeline1_sequence).or(self.session.state.active_sequence)
+                } else {
+                    self.session.state.active_sequence
+                }
+            }
+        }
+    }
+
+    /// Route focus, Program monitor, active sequence, and per-sequence selection to `pane`
+    /// (`Timeline` or `Timeline2`), optionally switching `pane` to `switch_seq`.
+    pub fn focus_timeline_pane(&mut self, pane: PanelKind, switch_seq: Option<filmcraft_project::ItemId>) {
+        if !pane.is_timeline() {
+            self.ui.focused = pane;
+            return;
+        }
+        let prev_active = self.session.state.active_sequence;
+        // Preserve the current primary sequence pin before focusing Timeline2 for the first time.
+        if pane == PanelKind::Timeline2 && self.ui.timeline1_sequence.is_none() {
+            self.ui.timeline1_sequence = prev_active.map(|i| i.0);
+        }
+        if let Some(prev) = prev_active {
+            self.ui.sequence_selections.insert(prev.0, self.session.state.selection.iter().map(|c| c.0).collect());
+        }
+        let target = switch_seq.filter(|id| self.session.project.sequence(*id).is_some()).or_else(|| self.timeline_pane_sequence(pane));
+        match pane {
+            PanelKind::Timeline => {
+                if let Some(id) = target {
+                    self.ui.timeline1_sequence = Some(id.0);
+                }
+            }
+            PanelKind::Timeline2 => {
+                if let Some(id) = target {
+                    self.ui.timeline2_sequence = Some(id.0);
+                }
+            }
+            _ => {}
+        }
+        self.ui.focused = pane;
+        self.ui.last_timeline = pane;
+        if let Some(target) = target
+            && self.session.state.active_sequence != Some(target)
+        {
+            if self.playback.playing {
+                self.stop();
+            }
+            if !self.session.state.open_sequences.contains(&target) {
+                self.session.state.open_sequences.push(target);
+            }
+            self.session.state.active_sequence = Some(target);
+            let restored: Vec<filmcraft_project::ClipId> = self
+                .ui
+                .sequence_selections
+                .get(&target.0)
+                .map(|ids| {
+                    ids.iter()
+                        .copied()
+                        .map(filmcraft_project::ClipId)
+                        .filter(|cid| self.session.project.sequence(target).is_some_and(|q| q.find_item(*cid).is_some()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            self.session.state.selection = restored;
+            self.session.state.transition_selection.clear();
+            self.session.state.caption_selection.clear();
+            self.session.state.gap_selection = None;
+            self.session.state.edit_points.clear();
+        }
+        self.raise_program_for_timeline();
     }
 
     pub fn with_control(mut self, rx: Receiver<ControlRequest>) -> Self {
@@ -381,7 +474,8 @@ impl FilmcraftApp {
         // observed as this pass's editor.
         self.ime_drawn_editor = None;
         // Only an actual pass counts toward screenshot settlement; hidden logic ticks do not draw.
-        self.timeline_still = if self.ui.timeline.animating() { 0 } else { self.timeline_still.saturating_add(1) };
+        let animating = self.ui.timeline.animating() || (self.ui.dock.is_visible(PanelKind::Timeline2) && self.ui.timeline2.animating());
+        self.timeline_still = if animating { 0 } else { self.timeline_still.saturating_add(1) };
         // This is a real UI pass: the one synthetic step offered to raw_input_hook has been fed to
         // egui now. A hidden logic tick never reaches this point and keeps it pending.
         self.synthetic_pending_step = None;
