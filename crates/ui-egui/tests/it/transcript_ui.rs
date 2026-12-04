@@ -625,3 +625,20 @@ fn a_correction_starts_with_the_clicked_words_selected() {
     d.frames(3);
     assert_eq!(sequence_text(&mut d)[0].1, "Hi then friend.");
 }
+
+/// Choosing a filter brings its first result into view, and deleting one brings the next: Delete
+/// never acts on a word the editor cannot see.
+#[test]
+fn the_current_result_is_brought_into_view() {
+    let mut d = long_talk(2_000, |i| if i == 1_500 || i == 1_800 { "um".into() } else { format!("w{i}") });
+    d.frames(4);
+    assert!(d.find_element("text.transcript.word.1500").is_none(), "the filler is far below the top");
+    d.click_settle("text.transcript.filter", 3);
+    d.click_settle("text.transcript.filter.option.fillers", 4);
+    assert_eq!(label(&mut d, "text.transcript.results"), "1/2 results");
+    assert!(d.find_element("text.transcript.word.1500").is_some(), "the first result is on show");
+    d.click_settle("text.transcript.delete", 4);
+    assert_eq!(label(&mut d, "text.transcript.results"), "1/1 results");
+    // the second filler is word 1799 now
+    assert!(d.find_element("text.transcript.word.1799").is_some(), "the next result is on show");
+}

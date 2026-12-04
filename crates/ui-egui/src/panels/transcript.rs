@@ -124,6 +124,10 @@ pub struct TranscriptUi {
     /// A word to bring into view on the next frame.
     #[serde(skip)]
     pub scroll_to: Option<usize>,
+    /// Bring the current result into view once the results are listed again: after choosing a
+    /// filter, typing a search or deleting a result.
+    #[serde(skip)]
+    pub reveal: bool,
     #[serde(skip)]
     drag_anchor: Option<usize>,
     #[serde(skip)]
@@ -214,6 +218,7 @@ impl Default for TranscriptUi {
             editing: None,
             name_draft: String::new(),
             scroll_to: None,
+            reveal: false,
             drag_anchor: None,
             last_current: None,
             shown: None,
@@ -515,6 +520,11 @@ fn shown(app: &mut FilmcraftApp, st: &mut TranscriptUi, item: Option<ItemId>) ->
         Filter::Speakers => content.paragraphs.iter().filter(|p| words[p.start].speaker == st.speaker).map(|p| (p.start, p.end - 1)).collect(),
     };
     st.result = st.result.min(results.len().saturating_sub(1));
+    if std::mem::take(&mut st.reveal)
+        && let Some(&(i, _)) = results.get(st.result)
+    {
+        st.scroll_to = Some(i);
+    }
     let menu_speakers: Vec<String> = match item.and_then(|i| app.session.project.transcripts.get(&i)) {
         Some(tr) => tr.speakers.iter().map(|k| k.name.clone()).collect(),
         None => content.speakers.clone(),
@@ -591,6 +601,7 @@ fn toolbar(app: &mut FilmcraftApp, ui: &mut egui::Ui, bar: Rect, st: &mut Transc
         // typing searches: the results bar lists what was found
         st.result = 0;
         st.filter = Filter::Text;
+        st.reveal = true;
     }
     let fr = Rect::from_min_size(pos2(bar.min.x + sw + 8.0, bar.min.y + 1.0), vec2(112.0f32.min((bar.width() - sw - 8.0).max(60.0)), 22.0));
     let fresp = crate::widgets::dropdown_text(ui, fr, st.filter.label(), &t, egui::Id::unique("text-transcript-filter"));
@@ -602,6 +613,7 @@ fn toolbar(app: &mut FilmcraftApp, ui: &mut egui::Ui, bar: Rect, st: &mut Transc
             if r.clicked() {
                 st.filter = f;
                 st.result = 0;
+                st.reveal = true;
             }
         }
     });
@@ -859,6 +871,7 @@ fn delete_buttons(app: &mut FilmcraftApp, ui: &mut egui::Ui, row: &mut Row, st: 
             _ => (format!("transcript.{}", cx.mode), json!({"from": a, "to": b})),
         });
         app.ui.transcript_sel = None;
+        st.reveal = true;
     }
     if let Some(r) = row.next(78.0)
         && text_button(app, ui, r, "text.transcript.deleteAll", tl!("Delete all"), has, false)
@@ -871,6 +884,7 @@ fn delete_buttons(app: &mut FilmcraftApp, ui: &mut egui::Ui, row: &mut Row, st: 
             _ => ("transcript.removeFillers".into(), json!({"mode": cx.mode})),
         });
         app.ui.transcript_sel = None;
+        st.reveal = true;
     }
     if let Some(r) = row.next(64.0)
         && text_button(app, ui, r, "text.transcript.deleteMode", if st.lift { tl!("Lift") } else { tl!("Extract") }, true, false)
