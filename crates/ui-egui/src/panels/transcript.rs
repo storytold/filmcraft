@@ -146,7 +146,7 @@ pub struct TranscriptUi {
     #[serde(skip)]
     last_current: Option<usize>,
     #[serde(skip)]
-    shown: Option<(bool, Option<u64>)>,
+    shown: Option<(u64, bool, Option<u64>)>,
     #[serde(skip)]
     sizes: Sizes,
 }
@@ -715,8 +715,9 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, st: &mut Transcri
         crate::dock::placeholder(ui, rect, &t, tl!("Open a clip in the Source monitor to see its transcript"));
         return;
     }
-    // another transcript is on show: what was selected or typed belonged to the last one
-    let showing = (st.source, item.map(|i| i.0).or(app.session.state.active_sequence.map(|i| i.0)));
+    // another transcript is on show: what was selected or typed belonged to the last one. Another
+    // project may reuse the same ids, so it counts too
+    let showing = (app.session.document_epoch, st.source, item.map(|i| i.0).or(app.session.state.active_sequence.map(|i| i.0)));
     if st.shown != Some(showing) {
         if st.shown.is_some() {
             app.ui.transcript_sel = None;

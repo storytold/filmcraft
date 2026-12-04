@@ -1199,3 +1199,17 @@ fn an_import_or_merge_is_not_applied_to_another_project() {
     }
     let _ = std::fs::remove_file(&txt);
 }
+
+/// Words selected in one project are not selected in the next one opened, even where its sequence
+/// and words are the same.
+#[test]
+fn opening_another_project_drops_the_selected_words() {
+    let (mut d, item) = talk();
+    d.click_settle("text.transcript.word.1", 3);
+    assert!(d.harness.state().ui.transcript_sel.is_some());
+    let (id, words) = d.harness.state().session.project.transcripts.iter().find(|(i, _)| i.0 == item).map(|(i, t)| (*i, t.clone())).unwrap();
+    d.ok("engine.execute", json!({"command": "file.openDemoProject", "params": {}}));
+    std::sync::Arc::make_mut(&mut d.harness.state_mut().session.project).transcripts.insert(id, words);
+    d.frames(3);
+    assert_eq!(d.harness.state().ui.transcript_sel, None);
+}
