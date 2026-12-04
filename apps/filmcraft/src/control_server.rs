@@ -154,8 +154,11 @@ fn serve_with_timeout(
 ) -> std::io::Result<()> {
     stream.set_read_timeout(Some(timeout))?;
     stream.set_write_timeout(Some(timeout))?;
-    let read = stream.try_clone()?;
-    serve_lines(read, stream, token, |method, params| {
+    // Read and write through the one socket handle. A `try_clone` duplicate is inheritable on
+    // Windows: a child process started while it is open (the file manager that Reveal starts,
+    // which a control request can do itself) would hold the connection open after the server
+    // closes it, and reset it when the child exits.
+    serve_lines(&stream, &stream, token, |method, params| {
         // Until the app can drain the queue, a request would outlive its 60 s reply wait and
         // still run after startup: reject it instead, so a client retry is the only copy (#3436).
         if !ready.load(Ordering::Relaxed) {
