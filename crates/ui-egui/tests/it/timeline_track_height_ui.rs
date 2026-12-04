@@ -156,3 +156,59 @@ fn playhead_head_is_short_and_sits_on_the_ruler_tick_row() {
         ruler.max.y - 14.0
     );
 }
+
+#[test]
+fn footer_slider_and_shift_drag_resize_all_tracks_together() {
+    let mut d = Driver::demo();
+    d.frames(3);
+    let (v0, a0) = (d.app().ui.timeline.video_track_h, d.app().ui.timeline.audio_track_h);
+
+    // 1. Shift+Drag on V1's resize edge scales both video and audio tracks together.
+    let edge = rect_of(&mut d, "timeline.track.V1.resize");
+    let from = edge.center();
+    let to = egui::pos2(from.x, from.y - 20.0);
+    let mods = egui::Modifiers::SHIFT;
+    d.harness.input_mut().events.push(egui::Event::ModifiersChanged(mods));
+    d.harness.input_mut().events.push(egui::Event::PointerMoved(from));
+    d.frames(1);
+    d.harness.input_mut().events.push(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: mods });
+    d.frames(1);
+    for i in 1..=5 {
+        let f = i as f32 / 5.0;
+        d.harness.input_mut().events.push(egui::Event::PointerMoved(egui::pos2(from.x, from.y + (to.y - from.y) * f)));
+        d.frames(1);
+    }
+    d.harness.input_mut().events.push(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: mods });
+    d.harness.input_mut().events.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    d.frames(3);
+    let (v1, a1) = (d.app().ui.timeline.video_track_h, d.app().ui.timeline.audio_track_h);
+    assert!(v1 > v0 + 8.0 && a1 > a0 + 8.0, "Shift+Drag grew both video and audio tracks: ({v0},{a0}) -> ({v1},{a1})");
+
+    // 2. Footer + / − buttons step all tracks together.
+    let plus = rect_of(&mut d, "timeline.trackHeight.plus");
+    d.ok("ui.click", json!({"x": plus.center().x, "y": plus.center().y}));
+    d.frames(2);
+    let (v2, a2) = (d.app().ui.timeline.video_track_h, d.app().ui.timeline.audio_track_h);
+    assert!(v2 > v1 + 5.0 && a2 > a1 + 5.0, "footer + grew all tracks");
+
+    let minus = rect_of(&mut d, "timeline.trackHeight.minus");
+    d.ok("ui.click", json!({"x": minus.center().x, "y": minus.center().y}));
+    d.frames(2);
+    let (v3, a3) = (d.app().ui.timeline.video_track_h, d.app().ui.timeline.audio_track_h);
+    assert!((v3 - v1).abs() < 1.0 && (a3 - a1).abs() < 1.0, "footer − reversed footer +");
+
+    // 3. Footer Equalize unifies video and audio track heights.
+    d.ok("ui.set", json!({"timeline": {"videoTrackHeight": 80.0, "audioTrackHeight": 40.0}}));
+    d.frames(2);
+    let eq = rect_of(&mut d, "timeline.trackHeight.equalize");
+    d.ok("ui.click", json!({"x": eq.center().x, "y": eq.center().y}));
+    d.frames(2);
+    assert!((d.app().ui.timeline.video_track_h - d.app().ui.timeline.audio_track_h).abs() < 0.5, "Equalize unified video and audio track heights");
+
+    // 4. Footer slider smoothly resizes all tracks together.
+    let slider = rect_of(&mut d, "timeline.trackHeight.slider");
+    d.ok("ui.click", json!({"x": slider.min.x + slider.width() * 0.8, "y": slider.center().y}));
+    d.frames(2);
+    let (vs, as_) = (d.app().ui.timeline.video_track_h, d.app().ui.timeline.audio_track_h);
+    assert!(vs > 100.0 && (vs - as_).abs() < 0.5, "footer slider resized all tracks together: {vs} / {as_}");
+}

@@ -135,3 +135,89 @@ pub(super) fn vertical_scrollbar(ui: &mut egui::Ui, bar: Rect, value: &mut f32, 
         *value = (*value + if invert { -d } else { d }).clamp(0.0, max);
     }
 }
+
+/// Shift both video and audio track heights by `delta` px, preserving relative differences.
+pub(super) fn scale_all_tracks_by(app: &mut FilmcraftApp, delta: f32) {
+    let v = &mut app.ui.timeline;
+    v.video_track_h = (v.video_track_h + delta).clamp(22.0, 220.0);
+    v.audio_track_h = (v.audio_track_h + delta).clamp(22.0, 220.0);
+}
+
+/// Set both video and audio track heights uniformly to `height` px.
+pub(super) fn set_all_track_heights(app: &mut FilmcraftApp, height: f32) {
+    let h = height.clamp(22.0, 220.0);
+    let v = &mut app.ui.timeline;
+    v.video_track_h = h;
+    v.audio_track_h = h;
+}
+
+/// Compact footer control in the bottom-left header gutter: `All  − [slider] +  =`
+/// so users can smoothly resize all tracks together while keeping per-edge dragging intact.
+pub(super) fn all_tracks_height_bar(app: &mut FilmcraftApp, ui: &mut egui::Ui, bar: Rect, t: &Tokens) {
+    if bar.width() < 110.0 || bar.height() < 10.0 {
+        return;
+    }
+    let cy = bar.center().y;
+    let btn_h = (bar.height() - 2.0).clamp(11.0, 14.0);
+    let mut x = bar.min.x + 2.0;
+
+    let label_r = Rect::from_min_size(pos2(x, cy - btn_h * 0.5), vec2(22.0, btn_h));
+    ui.painter().text(label_r.left_center(), egui::Align2::LEFT_CENTER, "All", Tokens::ui(10.0), t.text_dim);
+    x += 23.0;
+
+    let paint_btn = |ui: &mut egui::Ui, r: Rect, id_salt: &str, glyph: &str, tip: &str| -> bool {
+        let resp = ui.interact(r, ui.make_persistent_id(id_salt), Sense::click()).on_hover_text(tip);
+        let fill = if resp.hovered() { t.hover } else { t.separator };
+        ui.painter().rect_filled(r, 2.0, fill);
+        ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, glyph, Tokens::ui(10.5), t.text);
+        resp.clicked()
+    };
+
+    let minus_r = Rect::from_min_size(pos2(x, cy - btn_h * 0.5), vec2(15.0, btn_h));
+    app.auto.add("timeline.trackHeight.minus", minus_r, "Shrink all tracks");
+    if paint_btn(ui, minus_r, "tl-th-minus", "−", "Shrink all tracks") {
+        scale_all_tracks_by(app, -8.0);
+    }
+    x += 18.0;
+
+    let eq_w = 18.0;
+    let plus_w = 15.0;
+    let slider_w = (bar.max.x - x - plus_w - eq_w - 8.0).max(32.0);
+    let slider_r = Rect::from_min_size(pos2(x, cy - btn_h * 0.5), vec2(slider_w, btn_h));
+    let (min_h, max_h) = (22.0_f32, 160.0_f32);
+    let cur_avg = ((app.ui.timeline.video_track_h + app.ui.timeline.audio_track_h) * 0.5).clamp(min_h, max_h);
+    let frac = ((cur_avg - min_h) / (max_h - min_h)).clamp(0.0, 1.0);
+    let rail = Rect::from_center_size(slider_r.center(), vec2(slider_w, 3.0));
+    ui.painter().rect_filled(rail, 1.5, t.separator);
+    let filled = Rect::from_min_max(rail.min, pos2(rail.min.x + rail.width() * frac, rail.max.y));
+    ui.painter().rect_filled(filled, 1.5, egui::Color32::from_rgb(0xfb, 0xbf, 0x24));
+    let knob_x = rail.min.x + rail.width() * frac;
+    let sresp = ui
+        .interact(slider_r, ui.make_persistent_id("tl-th-slider"), Sense::click_and_drag())
+        .on_hover_text("Drag to resize all tracks together (Shift+Drag on any track edge also scales all)");
+    let knob_col = if sresp.hovered() || sresp.dragged() { egui::Color32::from_rgb(0xfb, 0xbf, 0x24) } else { t.text };
+    ui.painter().circle_filled(pos2(knob_x, cy), 4.5, knob_col);
+    ui.painter().circle_stroke(pos2(knob_x, cy), 4.5, Stroke::new(1.0, egui::Color32::from_rgb(18, 18, 20)));
+    app.auto.add("timeline.trackHeight.slider", slider_r, "All tracks height");
+    if (sresp.clicked() || sresp.dragged())
+        && let Some(pos) = sresp.interact_pointer_pos()
+    {
+        let u = ((pos.x - rail.min.x) / rail.width().max(1.0)).clamp(0.0, 1.0);
+        set_all_track_heights(app, min_h + u * (max_h - min_h));
+    }
+    x += slider_w + 3.0;
+
+    let plus_r = Rect::from_min_size(pos2(x, cy - btn_h * 0.5), vec2(plus_w, btn_h));
+    app.auto.add("timeline.trackHeight.plus", plus_r, "Grow all tracks");
+    if paint_btn(ui, plus_r, "tl-th-plus", "+", "Grow all tracks") {
+        scale_all_tracks_by(app, 8.0);
+    }
+    x += plus_w + 3.0;
+
+    let eq_r = Rect::from_min_size(pos2(x, cy - btn_h * 0.5), vec2(eq_w, btn_h));
+    app.auto.add("timeline.trackHeight.equalize", eq_r, "Equalize all track heights");
+    if paint_btn(ui, eq_r, "tl-th-eq", "=", "Equalize all track heights") {
+        let target = ((app.ui.timeline.video_track_h + app.ui.timeline.audio_track_h) * 0.5).clamp(22.0, 220.0);
+        set_all_track_heights(app, target);
+    }
+}

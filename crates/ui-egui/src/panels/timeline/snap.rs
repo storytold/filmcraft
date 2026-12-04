@@ -1,7 +1,7 @@
 use filmcraft_project::{Track, Transition};
 
 use super::layout::Layout;
-use super::{ClipId, FilmcraftApp, Grab, Hit, Pos2, SNAP_PX, Sequence, Tick, Value, grab_at, json};
+use super::{ClipId, FilmcraftApp, Grab, Hit, Pos2, SNAP_PX, Sequence, Tick, Value, json};
 
 /// Snap `t` to nearby candidates (edits, playhead, markers, in/out). Returns snapped tick.
 pub(in super::super) fn snap(app: &mut FilmcraftApp, seq: &Sequence, layout: &Layout, t: Tick, exclude: &[ClipId]) -> Tick {
@@ -127,10 +127,22 @@ pub(in super::super) fn snap_caption(app: &mut FilmcraftApp, seq: &Sequence, lay
 pub fn hit_json(app: &FilmcraftApp, pos: Pos2, mods: egui::Modifiers) -> Value {
     let (Some(layout), Some(seq)) = (app.tl.layout.as_ref(), app.session.active_sequence()) else { return json!({"hit": "none"}) };
     let t = layout.tick_at(pos.x);
-    let grab = grab_at(seq, layout, pos, app.ui.tool, mods, app.session.prefs.trim.selection_tool_roll_ripple);
+    let grab = crate::panels::timeline_hit::grab_at_view(
+        seq,
+        layout,
+        pos,
+        app.ui.tool,
+        mods,
+        app.session.prefs.trim.selection_tool_roll_ripple,
+        Some(&app.ui.timeline),
+    );
     let kind = match grab {
         Grab::Edge { kind, .. } => json!(kind.name()),
         Grab::Volume { .. } => json!("volume"),
+        Grab::VideoLane { lane, .. } => match lane {
+            crate::state::VideoClipLane::Opacity => json!("opacity"),
+            crate::state::VideoClipLane::None => Value::Null,
+        },
         Grab::Other(_) => Value::Null,
     };
     match grab.hit() {
