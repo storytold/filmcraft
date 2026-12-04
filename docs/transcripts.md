@@ -69,7 +69,7 @@ one at a time or all at once; turn the transcript into captions. Every action is
 
 - **Two views**, switched at the bottom left: the sequence transcript and the source transcript
   (the clip in the Source monitor). With *Follow active monitor* the tab shows whichever monitor
-  was used last. Window ▸ Workspaces ▸ **Text-Based Editing** puts the tab beside both monitors.
+  was used last. Window ▸ Workspaces ▸ **Transcript** puts the tab beside both monitors.
 - **Selecting**: click a word, Shift+click or drag for a range. In/Out follow the selection, in
   the sequence or in the source clip. Lift and Extract (sequence) or Insert and Overwrite (source)
   are on the toolbar and the right-click menu.

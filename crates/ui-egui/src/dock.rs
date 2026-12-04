@@ -178,7 +178,7 @@ pub fn display_name(name: &str) -> &str {
 }
 
 pub const WORKSPACES: [&str; 12] =
-    ["Editing", "Assembly", "Color", "Effects", "Audio", "Captions and Graphics", "Lined Script", "Text-Based Editing", "Vertical", "Learning", "Review", "All Panels"];
+    ["Editing", "Assembly", "Color", "Effects", "Audio", "Captions and Graphics", "Lined Script", "Transcript", "Vertical", "Learning", "Review", "All Panels"];
 
 /// The user's workspaces file, beside `preferences.json` in the data directory.
 pub const WORKSPACES_FILE: &str = "workspaces.json";
@@ -732,9 +732,9 @@ fn workspace_root(name: &str) -> Node<PanelKind> {
             hsplit(Ratio(0.67), tabs(&[Script], 0), vsplit(Ratio(0.58), tabs(&[Source, Program, Text], 0), tabs(&[Project, MediaBrowser], 0))),
             bottom_editing(),
         ),
-        // Text-based editing: the transcript beside both monitors, so a clip's words are read and
+        // Transcript: the Text panel beside both monitors, so a clip's words are read and
         // selected while the Source monitor shows them and the Program monitor shows the cut
-        "Text-Based Editing" => vsplit(
+        "Transcript" => vsplit(
             Ratio(0.57),
             hsplit(Ratio(0.32), tabs(&[Text, EffectControls], 0), hsplit(Ratio(0.5), tabs(&[Source, Metadata], 0), tabs(&[Program], 0))),
             hsplit(Ratio(0.29), tabs(&[Project, MediaBrowser, Markers, History], 0), bottom_editing()),

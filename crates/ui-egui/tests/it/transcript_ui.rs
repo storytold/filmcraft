@@ -479,7 +479,7 @@ fn markers_show_in_the_transcript_at_their_words() {
     // the source view shows the clip's own markers, not the sequence's
     let probe = demo_session();
     let a = probe.active_sequence().unwrap().audio_tracks[0].items[0].clone();
-    d.ok("ui.set", json!({"workspace": "Text-Based Editing"}));
+    d.ok("ui.set", json!({"workspace": "Transcript"}));
     d.frames(2);
     d.ok("engine.execute", json!({"command": "source.open", "params": {"item": item}}));
     let media = a.source_in.0 + filmcraft_time::TICKS_PER_SECOND * 37 / 10;
@@ -496,7 +496,7 @@ fn markers_show_in_the_transcript_at_their_words() {
 #[test]
 fn source_transcript_marks_the_source_and_inserts_the_selection() {
     let (mut d, item) = talk();
-    d.ok("ui.set", json!({"workspace": "Text-Based Editing"}));
+    d.ok("ui.set", json!({"workspace": "Transcript"}));
     d.frames(2);
     d.ok("engine.execute", json!({"command": "source.open", "params": {"item": item}}));
     d.frames(2);
