@@ -46,7 +46,9 @@ one at a time or all at once; turn the transcript into captions. Every action is
 | `transcript.search` | Word-index ranges matching a phrase (case and punctuation ignored; the last word may be a prefix). `wholeWord`, `matchCase`, `item`. |
 | `transcript.select` | Mark In/Out around words `from..=to` (frame-snapped outward) and move the playhead there. |
 | `transcript.selectSource` | The same for a clip (`item`, `from`, `to`): opens it in the Source monitor and marks source In/Out around the words, ready for `source.insert` / `source.overwrite`. |
-| `transcript.extract` / `transcript.lift` | Extract (ripple) or lift the words' frames on the targeted tracks. |
+| `transcript.extract` / `transcript.lift` | Extract (ripple) or lift the words' frames on the targeted tracks. The cut goes to the clipboard, as the sequence's own Lift and Extract do. |
+| `transcript.copy` | Put the words `from..=to` (their clips on the targeted tracks) on the clipboard without changing the sequence. |
+| `transcript.paste` | Paste the clipboard before word `at` (the word count: after the last word; absent: at the playhead). Insert by default; `mode: "overwrite"` writes over what is there. |
 | `transcript.editText` | Replace words `from..=to` with `text`, keeping the timing (see Model). `item` for a clip's own transcript. |
 | `transcript.replace` | Find and replace: `query`, `with`, `all` (default) or one result by `index`; `wholeWord`, `matchCase`, `item`. |
 | `transcript.setSpeaker` | Give words `from..=to` to `speaker` (a name, added when new; `null` for none). |
@@ -71,6 +73,11 @@ one at a time or all at once; turn the transcript into captions. Every action is
 - **Selecting**: click a word, Shift+click or drag for a range. In/Out follow the selection, in
   the sequence or in the source clip. Lift and Extract (sequence) or Insert and Overwrite (source)
   are on the toolbar and the right-click menu.
+- **Moving**: in the sequence transcript, Cut (or Extract) and Copy put the selected words' clips
+  on the clipboard; click the word they should go before and Paste. The words and their footage
+  move together, and what follows is pushed later. Edit ▸ Cut, Copy and Paste and their keys act
+  on the selected words while the tab has the keyboard; the right-click menu has Cut, Copy and
+  Paste before.
 - **Correcting**: double-click a paragraph (or the pen, or right-click ▸ Correct text) and type.
   Enter applies, Shift+Enter is a new line, Escape leaves the text as it was.
 - **Speakers**: click a paragraph's speaker to give it to another speaker, add a new name, rename

@@ -18,7 +18,7 @@
 //! | `timeline.increaseVideoHeight` … `timeline.decreaseAudioHeight` | Increase / Decrease Video / Audio Tracks Height | Cmd+= / Cmd+- / Alt+= / Alt+- (Timeline) |
 //! | `timeline.nextScreen` / `timeline.prevScreen` | Show Next / Previous Screen | PageDown / PageUp (Timeline) |
 //! | `projectPanel.*` | Project panel: List / Icon / Toggle View, Hover Scrub, thumbnail size, Move / Extend Selection | (Project) |
-//! | `textPanel.*` | Text panel transcript: word / line / segment navigation and selection, Delete, Ripple Delete, Show Program Transcript | (Text) |
+//! | `textPanel.*` | Text panel transcript: word / line / segment navigation and selection, Delete, Ripple Delete, Cut / Copy / Paste Text, Show Program Transcript | (Text) |
 //! | `mixer.showHideTracks` / `mixer.meterInputOnly` | Audio Track Mixer: Show/Hide Tracks / Meter Input(s) Only | Cmd+Alt+T / Ctrl+Shift+I (Audio Track Mixer) |
 //! | `graphics.beginTextEditing` | Begin Text Editing for a Graphic Layer | Cmd+Alt+' |
 //! | `help.filmcraftHelp` | Help (Premiere Help…) | F1 |
@@ -129,6 +129,9 @@ pub const COMMANDS: &[UiCommand] = &[
     uic!("textPanel.selectToSegmentEnd", "Select to Segment End", [], None),
     uic!("textPanel.delete", "Delete", [], None),
     uic!("textPanel.rippleDelete", "Ripple Delete", [], None),
+    uic!("textPanel.cut", "Cut Text", [], None),
+    uic!("textPanel.copy", "Copy Text", [], None),
+    uic!("textPanel.paste", "Paste Text", [], None),
     uic!("textPanel.showProgramTranscript", "Show Program Transcript", [], None),
     uic!("mixer.showHideTracks", "Show/Hide Tracks…", [], None),
     uic!("mixer.meterInputOnly", "Meter Input(s) Only", [], None),
@@ -498,7 +501,30 @@ fn project_panel(app: &mut FilmcraftApp, op: &str) -> Result<Value, String> {
 
 // ------------------------------------------------------------------ Text panel (transcript)
 
-fn text_panel(app: &mut FilmcraftApp, op: &str) -> Result<Value, String> {
+/// Cut, Copy and Paste in the sequence transcript: the selected words' clips go to the clipboard
+/// (Cut also closes the gap), and Paste inserts them before the selection (the playhead with
+/// nothing selected), so moving words moves the footage.
+fn text_panel_clipboard(app: &mut FilmcraftApp, op: &str) -> Result<Value, String> {
+    if crate::panels::transcript::view(app) != Some(crate::panels::transcript_cache::View::Sequence) {
+        return Err("a clip's own transcript is not cut; Insert or Overwrite the selection, or switch to the sequence transcript".into());
+    }
+    let sel = app.ui.transcript_sel.map(|(a, b)| (a.min(b), a.max(b)));
+    let r = match (op, sel) {
+        ("paste", Some((at, _))) => app.session.execute("transcript.paste", json!({"at": at})),
+        ("paste", None) => app.session.execute("transcript.paste", json!({})),
+        (_, None) => return Err("select text in the transcript".into()),
+        ("cut", Some((a, b))) => app.session.execute("transcript.extract", json!({"from": a, "to": b})),
+        (_, Some((a, b))) => return app.session.execute("transcript.copy", json!({"from": a, "to": b})).map_err(|e| e.to_string()),
+    };
+    // the words moved: what was selected is somewhere else now
+    app.ui.transcript_sel = None;
+    r.map_err(|e| e.to_string())
+}
+
+pub(crate) fn text_panel(app: &mut FilmcraftApp, op: &str) -> Result<Value, String> {
+    if matches!(op, "cut" | "copy" | "paste") && app.ui.text_tab == "Transcript" {
+        return text_panel_clipboard(app, op);
+    }
     if op == "showProgramTranscript" {
         app.show_panel(PanelKind::Text);
         app.ui.text_tab = "Transcript".into();

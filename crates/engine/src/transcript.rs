@@ -356,7 +356,10 @@ fn extract_or_lift(s: &mut Session, p: &Value, extract: bool) -> Result<Value> {
     let cmd = if extract { "transcript.extract" } else { "transcript.lift" };
     let r = range_p(s, p, cmd)?;
     let tg = s.targeting().targeted;
-    s.edit_sequence(if extract { "Extract Text" } else { "Lift Text" }, |q, ctx, _| {
+    // the cut goes to the clipboard, as the sequence's own Lift and Extract do: Paste puts the
+    // words back somewhere else
+    let cut = s.edit_sequence(if extract { "Extract Text" } else { "Lift Text" }, |q, ctx, st| {
+        let cut = crate::commands::cut_range(q, &tg, r, ctx, st.copy_paste_sequence_markers);
         if extract {
             edit::extract(q, &tg, r, ctx);
         } else {
@@ -364,10 +367,58 @@ fn extract_or_lift(s: &mut Session, p: &Value, extract: bool) -> Result<Value> {
         }
         q.mark_in = None;
         q.mark_out = None;
-        Ok(())
+        Ok(cut)
     })?;
+    let copied = crate::commands::store_cut(s, cut);
     s.set_playhead(r.start);
-    Ok(range_json(r))
+    let mut out = range_json(r);
+    out["copied"] = json!(copied);
+    Ok(out)
+}
+
+/// Copy the words `from..=to` (their clips on the targeted tracks) without changing the sequence.
+fn copy(s: &mut Session, p: &Value) -> Result<Value> {
+    let r = range_p(s, p, "transcript.copy")?;
+    let tg = s.targeting().targeted;
+    let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
+    // the copied pieces get ids of their own when pasted; nothing here is written to the project
+    let mut next = s.project.next_id;
+    let (no_limit, from_zero) = (|_: ItemId| None, |_: ItemId| Tick::ZERO);
+    let mut ctx = edit::EditCtx { next_id: &mut next, media_duration: &no_limit, media_start: &from_zero, min_duration: s.sequence_rate().frame_duration() };
+    let cut = crate::commands::cut_range(q, &tg, r, &mut ctx, s.state.copy_paste_sequence_markers);
+    let copied = crate::commands::store_cut(s, cut);
+    let mut out = range_json(r);
+    out["copied"] = json!(copied);
+    Ok(out)
+}
+
+/// Paste the clipboard before word `at` (the word count: after the last word; absent: at the
+/// playhead), pushing what follows later (`mode` `"overwrite"` writes over it instead).
+fn paste(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "transcript.paste";
+    let insert = match str_p(p, "mode") {
+        None | Some("insert") => true,
+        Some("overwrite") => false,
+        Some(other) => return Err(bad(cmd, format!("`mode` is insert or overwrite, not {other:?}"))),
+    };
+    if s.state.clipboard.is_empty() {
+        return Err(EngineError::Other("nothing to paste: cut or copy text first".into()));
+    }
+    let rate = s.sequence_rate();
+    let at = match u64_p(p, "at").map(|n| n as usize) {
+        None => s.playhead(),
+        Some(i) => {
+            let words = sequence_words(s);
+            match (words.get(i), words.last()) {
+                (Some(w), _) => rate.snap_nearest(w.start),
+                (None, Some(last)) if i == words.len() => rate.snap(last.end) + rate.frame_duration(),
+                _ => return Err(bad(cmd, format!("word index out of range (the transcript has {} words)", words.len()))),
+            }
+        }
+    };
+    s.set_playhead(at);
+    crate::commands::paste(s, insert)?;
+    Ok(json!({"start": at.0, "end": s.playhead().0}))
 }
 
 fn rename_speaker(s: &mut Session, p: &Value) -> Result<Value> {
@@ -574,6 +625,16 @@ fn base_commands() -> Vec<CommandSpec> {
         spec("transcript.select", "Mark Selected Text", &[], r#"{"from":word,"to":word?}"#, has_transcript, select, true),
         spec("transcript.extract", "Extract Selected Text", &[], r#"{"from":word,"to":word?}"#, has_transcript, |s, p| extract_or_lift(s, p, true), true),
         spec("transcript.lift", "Lift Selected Text", &[], r#"{"from":word,"to":word?}"#, has_transcript, |s, p| extract_or_lift(s, p, false), true),
+        spec("transcript.copy", "Copy Selected Text", &[], r#"{"from":word,"to":word?}"#, has_transcript, copy, false),
+        spec(
+            "transcript.paste",
+            "Paste Text",
+            &[],
+            r#"{"at":word? (before this word; the word count: after the last),"mode":"insert|overwrite"?}"#,
+            has_seq,
+            paste,
+            true,
+        ),
         spec(
             "transcript.renameSpeaker",
             "Rename Speaker…",

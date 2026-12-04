@@ -105,6 +105,53 @@ fn select_extract_and_lift_by_words() {
 }
 
 #[test]
+fn cut_copy_and_paste_text_moves_the_words() {
+    let (mut s, item, _) = session();
+    assert!(s.execute("transcript.paste", json!({})).is_err(), "nothing cut or copied yet");
+    s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();
+    let before = s.active_sequence().unwrap().duration();
+
+    // cut "Second speaker here." and paste it before "Hello": the words move, nothing is lost
+    let r = s.execute("transcript.extract", json!({"from": 3, "to": 5})).unwrap();
+    assert!(r["copied"].as_u64().unwrap() > 0, "the cut is on the clipboard: {r}");
+    assert_eq!(words(&mut s), ["Hello", "um", "world."]);
+    let cut = before - s.active_sequence().unwrap().duration();
+    s.execute("transcript.paste", json!({"at": 0})).unwrap();
+    assert_eq!(words(&mut s), ["Second", "speaker", "here.", "Hello", "um", "world."]);
+    assert_eq!(s.active_sequence().unwrap().duration(), before);
+    s.active_sequence().unwrap().check().unwrap();
+
+    // copy leaves the sequence as it is; paste after the last word
+    let r = s.execute("transcript.copy", json!({"from": 0})).unwrap();
+    assert!(r["copied"].as_u64().unwrap() > 0, "{r}");
+    assert_eq!(words(&mut s).len(), 6);
+    assert_eq!(s.active_sequence().unwrap().duration(), before);
+    s.execute("transcript.paste", json!({"at": 6})).unwrap();
+    assert_eq!(words(&mut s), ["Second", "speaker", "here.", "Hello", "um", "world.", "Second"]);
+    assert!(s.active_sequence().unwrap().duration() > before);
+    s.active_sequence().unwrap().check().unwrap();
+    // one undo takes the paste back; copying was not an edit, so the next undo is the first paste
+    assert_eq!(s.execute("edit.undo", json!({})).unwrap()["undone"], "Paste Insert");
+    assert_eq!(words(&mut s).len(), 6);
+    assert_eq!(s.execute("edit.undo", json!({})).unwrap()["undone"], "Paste Insert");
+    assert_eq!(words(&mut s), ["Hello", "um", "world."]);
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(words(&mut s).len(), 6);
+
+    // a lift is on the clipboard too, and overwrite puts it back where it was
+    let r = s.execute("transcript.lift", json!({"from": 1, "to": 2})).unwrap();
+    assert!(r["copied"].as_u64().unwrap() > 0, "{r}");
+    assert_eq!(words(&mut s), ["Second", "Hello", "um", "world."]);
+    s.execute("transcript.paste", json!({"mode": "overwrite"})).unwrap();
+    assert_eq!(words(&mut s), ["Second", "speaker", "here.", "Hello", "um", "world."]);
+    assert_eq!(s.active_sequence().unwrap().duration(), before);
+
+    assert!(s.execute("transcript.paste", json!({"at": 99})).is_err());
+    assert!(s.execute("transcript.paste", json!({"mode": "sideways"})).is_err());
+    assert!(cut > Tick::from_seconds_f64(1.0));
+}
+
+#[test]
 fn remove_search_results_by_extract_and_lift() {
     let (mut s, item, _) = session();
     s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();

@@ -9,8 +9,9 @@
 //!
 //! - Click a word, Shift+click or drag to select: the selection marks In and Out (in the sequence,
 //!   or in the Source monitor for the source view).
-//! - Sequence view: Lift / Extract cut the selection out of the timeline. Source view: Insert /
-//!   Overwrite put the selection into it.
+//! - Sequence view: Lift / Extract cut the selection out of the timeline, and Cut, Copy and Paste
+//!   move it: the words' clips go to the clipboard and Paste inserts them before the word chosen.
+//!   Source view: Insert / Overwrite put the selection into it.
 //! - Double-click a paragraph (or the pen) to correct its text; Return applies, Escape cancels.
 //! - The filter next to the search steps through search results, filler words, pauses or one
 //!   speaker's paragraphs; results can be deleted one at a time or all at once, by extract or lift,
@@ -1284,13 +1285,28 @@ fn word_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &Shown, out: &mut As
         }
         return;
     }
-    for (id, label, cmd) in [("extract", tl!("Extract"), "transcript.extract"), ("lift", tl!("Lift"), "transcript.lift")] {
+    // Cut is Extract by another name (both leave the words on the clipboard); Paste puts the
+    // clipboard before this word, or before the selection when the word is in it
+    for (id, label, cmd) in [
+        ("cut", tl!("Cut"), "transcript.extract"),
+        ("copy", tl!("Copy"), "transcript.copy"),
+        ("extract", tl!("Extract"), "transcript.extract"),
+        ("lift", tl!("Lift"), "transcript.lift"),
+    ] {
         if menu_entry(app, ui, id, label) {
             out.actions.push((cmd.into(), json!({"from": a, "to": b})));
-            out.new_sel = None;
-            app.ui.transcript_sel = None;
+            if id != "copy" {
+                out.new_sel = None;
+                app.ui.transcript_sel = None;
+            }
         }
     }
+    if !app.session.state.clipboard.is_empty() && menu_entry(app, ui, "paste", tl!("Paste before")) {
+        out.actions.push(("transcript.paste".into(), json!({"at": a})));
+        out.new_sel = None;
+        app.ui.transcript_sel = None;
+    }
+    ui.separator();
     if menu_entry(app, ui, "marker", tl!("Add marker")) {
         out.actions.push(("markers.add".into(), json!({"time": words[a].start.0})));
     }

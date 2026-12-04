@@ -5,6 +5,7 @@
 //! `transcript-*.png` there; without it no GPU is needed.
 
 use crate::support::{Drive, Launch, builder, demo_session, driver, save_snapshot, with_snapshots};
+use filmcraft_ui_egui::dock::PanelKind;
 use serde_json::{Value, json};
 
 /// The demo sequence with one long clip saying `n` words, two speakers taking turns every 40
@@ -350,6 +351,42 @@ fn transcript_search_results_are_deleted_all_at_once() {
     d.ok("engine.execute", json!({"command": "edit.undo", "params": {}}));
     d.frames(2);
     assert_eq!(sequence_text(&mut d).iter().map(|p| p.1.as_str()).collect::<Vec<_>>(), ["Hello um friend.", "Yes really."]);
+}
+
+#[test]
+fn transcript_text_is_cut_copied_and_pasted_with_the_edit_keys() {
+    let (mut d, _) = talk();
+    let full = d.harness.state().session.active_sequence().unwrap().duration();
+    let text = |d: &mut Driver| sequence_text(d).into_iter().map(|p| format!("{}: {}", p.0, p.1)).collect::<Vec<_>>();
+    // select "Yes really." and Cut: the words and their footage leave the sequence
+    d.click_settle("text.transcript.word.4", 3);
+    d.ok("ui.click", json!({"id": "text.transcript.word.5", "shift": true}));
+    d.frames(3);
+    assert_eq!(d.harness.state().ui.focused, PanelKind::Text, "clicking in the transcript gives it the keyboard");
+    d.ok("ui.menu.invoke", json!({"id": "edit.cut"}));
+    d.frames(3);
+    assert_eq!(text(&mut d), ["Host: Hello um there friend."]);
+    assert!(d.harness.state().session.active_sequence().unwrap().duration() < full);
+    assert!(d.harness.state().ui.transcript_sel.is_none());
+
+    // click "Hello" and Paste: the guest now speaks first, and nothing was lost
+    d.click_settle("text.transcript.word.0", 3);
+    d.ok("ui.menu.invoke", json!({"id": "edit.paste"}));
+    d.frames(3);
+    assert_eq!(text(&mut d), ["Guest: Yes really.", "Host: Hello um there friend."]);
+    assert_eq!(d.harness.state().session.active_sequence().unwrap().duration(), full);
+
+    // Copy leaves the sequence as it is; Paste before a word from its menu adds the words there
+    d.click_settle("text.transcript.word.2", 3);
+    d.ok("ui.menu.invoke", json!({"id": "edit.copy"}));
+    d.frames(2);
+    assert_eq!(d.harness.state().session.active_sequence().unwrap().duration(), full);
+    assert!(!d.harness.state().session.state.clipboard.is_empty());
+    d.ok("ui.click", json!({"id": "text.transcript.word.0", "button": "right"}));
+    d.frames(3);
+    d.click_settle("text.transcript.context.paste", 3);
+    assert_eq!(text(&mut d), ["Host: Hello", "Guest: Yes really.", "Host: Hello um there friend."]);
+    d.snapshot("cut-paste");
 }
 
 /// The left edge and the top of an element.
