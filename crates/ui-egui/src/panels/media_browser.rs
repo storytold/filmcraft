@@ -247,16 +247,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         app.auto.add("mediaBrowser.thumbnailSize", sr, "Thumbnail size");
         // a drag ended by Escape goes back to the size it started from (#580)
         let orig_id = egui::Id::unique("media-browser-thumbnail-size-before-drag");
-        if resp.drag_started() {
-            ui.data_mut(|d| d.insert_temp(orig_id, prefs.thumbnail_size));
-        }
-        let escaped = resp.drag_stopped() && ui.input(|i| i.key_pressed(egui::Key::Escape));
-        if resp.drag_stopped()
-            && let Some(before) = ui.data_mut(|d| d.remove_temp(orig_id))
-            && escaped
-        {
-            sz = before;
-        }
+        let escaped = crate::framework::escape_cancels_drag(ui.ctx(), &resp, orig_id, prefs.thumbnail_size, &mut sz);
         // in UI state while dragging: had the drag changed the preferences already, the command
         // would see nothing new and not write preferences.json
         if sz != shown {
@@ -424,7 +415,7 @@ fn entry_interactions(app: &mut FilmcraftApp, ui: &egui::Ui, resp: &egui::Respon
             exec(app, &ctx, "mediaBrowser.openInSource", json!({"path": e.path}));
         }
     }
-    if resp.drag_started_by(egui::PointerButton::Primary) && !e.is_dir {
+    if resp.drag_started_by(egui::PointerButton::Primary) && !e.is_dir && can_drag_file(&e.path) {
         start_file_drag(app, ui, e);
     }
     resp.context_menu(|ui| {
@@ -465,17 +456,22 @@ fn entry_interactions(app: &mut FilmcraftApp, ui: &egui::Ui, resp: &egui::Respon
     });
 }
 
+fn can_drag_file(path: &str) -> bool {
+    !std::path::Path::new(path).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("fcproj"))
+}
+
 /// Dragging a file imports it (the selection when the file is in it) and carries its items, so
 /// the Project panel, Timeline and monitors accept them; a drop elsewhere undoes the import.
 fn start_file_drag(app: &mut FilmcraftApp, ui: &egui::Ui, e: &Entry) {
-    let paths: Vec<String> = if app.session.browser.selection.contains(&e.path) { app.session.browser.selection.clone() } else { vec![e.path.clone()] };
+    let mut paths = if app.session.browser.selection.contains(&e.path) { app.session.browser.selection.clone() } else { vec![e.path.clone()] };
+    paths.retain(|path| can_drag_file(path));
     // files already in the project are dragged as they are; only the others are imported
     let known: Vec<ItemId> = paths.iter().filter_map(|p| mb::item_for_path(&app.session, p)).collect();
     let fresh: Vec<String> = paths.iter().filter(|p| mb::item_for_path(&app.session, p).is_none()).cloned().collect();
     let before = app.session.history.undo.len();
     let mut items: Vec<u64> = Vec::new();
     if !fresh.is_empty() {
-        let Ok(r) = app.session.execute("mediaBrowser.import", json!({"paths": fresh})) else { return };
+        let Ok(r) = app.session.execute("mediaBrowser.import", json!({"paths": fresh, "bin": app.import_bin().0, "includeProjects": false})) else { return };
         items = r["items"].as_array().map(|a| a.iter().filter_map(Value::as_u64).collect()).unwrap_or_default();
     }
     let all = file_drag_items(&known, &items);
