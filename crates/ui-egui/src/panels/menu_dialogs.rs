@@ -321,8 +321,9 @@ fn params_for(cmd: &str, info: &Value, fields: &DialogFields) -> Vec<Param> {
         "file.newSearchBin" => vec![
             text("name", tl!("Name")),
             choice("column", tl!("Search"), &columns, false),
-            // Production's operator stood on its own line under the column, at the form's start.
-            choice("operator", "", &operators, false),
+            // Production's operator stood on its own line under the column, uncaptioned, at the form's start (an
+            // uncaptioned row's place, UncaptionedRows::Start); "Operator" stays its accessible name.
+            choice("operator", tl!("Operator"), &operators, false).hide_caption(),
             text("text", tl!("Find")),
         ],
         "clip.editOffline" => [
