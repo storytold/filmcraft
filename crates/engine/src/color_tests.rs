@@ -448,6 +448,33 @@ fn export_cube_goes_through_the_host_and_refuses_a_masked_lumetri() {
 }
 
 #[test]
+fn lut_batch_commits_one_project_edit() {
+    let mut s = Session::default();
+    let temp = tempfile::tempdir().unwrap();
+    let paths = ["A", "B", "C"].map(|name| {
+        let path = temp.path().join(format!("{name}.cube"));
+        std::fs::write(&path, format!("TITLE \"{name}\"\nLUT_1D_SIZE 2\n0 0 0\n1 1 1\n")).unwrap();
+        path
+    });
+    let revision = s.revision;
+    let undo = s.undo_mark();
+    s.execute("lut.import", json!({"paths": paths})).unwrap();
+    assert_eq!(s.revision - revision, 1, "one project edit for the batch");
+    let imported = s.project.clone();
+    assert_eq!(imported.luts.len(), 3);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.undo_mark(), undo);
+    assert!(s.project.luts.is_empty());
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(s.project.luts, imported.luts);
+
+    let revision = s.revision;
+    let again = s.execute("lut.import", json!({"paths": paths})).unwrap();
+    assert_eq!(again["imported"], 0);
+    assert_eq!(s.revision, revision);
+}
+
+#[test]
 fn import_lut_batch_groups_undo_and_preserves_the_current_look() {
     let mut s = demo();
     let clip = pick_clip(&mut s);
@@ -462,10 +489,12 @@ fn import_lut_batch_groups_undo_and_preserves_the_current_look() {
 
     let before = s.project.clone();
     let undo = s.undo_mark();
+    let revision = s.revision;
     for p in [json!({"paths":[&swap,&missing]}), json!({"paths":[&swap,4]}), json!({"paths":[]}), json!({"paths":[&swap],"path":&tint})] {
         assert!(s.execute("lut.import", p).is_err());
         assert_eq!(&*s.project, &*before, "failed batches roll back the import");
         assert_eq!(s.undo_mark(), undo);
+        assert_eq!(s.revision, revision);
     }
 
     let result = s.execute("lut.import", json!({"paths":[&swap,&tint,&swap]})).unwrap();
