@@ -202,6 +202,10 @@ fn draw_boxes(
     }
 }
 
+fn has_transform_handles(v: &LayerView, sel_clip: Option<ClipId>, sel_layers: &[usize], editing: Option<&GfxEdit>) -> bool {
+    Some(v.clip) == sel_clip && sel_layers.contains(&v.layer) && editing.is_none_or(|e| e.clip != v.clip.0 || e.layer != v.layer)
+}
+
 /// The cursor over the picture: text, crosshair, a resize/scale handle, or the move icon.
 #[allow(clippy::too_many_arguments)]
 fn set_hover_cursor(
@@ -219,14 +223,14 @@ fn set_hover_cursor(
             Tool::Type | Tool::VerticalType => ui.ctx().set_cursor_icon(egui::CursorIcon::Text),
             Tool::Rectangle | Tool::Ellipse | Tool::Pen => ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair),
             Tool::Selection => {
-                let selected = || views.iter().filter(|v| Some(v.clip) == sel_clip && sel_layers.contains(&v.layer));
+                let selected = || views.iter().filter(|v| has_transform_handles(v, sel_clip, sel_layers, editing.as_ref()));
                 let handle = selected().find_map(|v| resize_handle_cursor(v, p));
                 let radius_handle = selected().find_map(|v| {
                     let centre = v.quad()[0] + (v.quad()[2] - v.quad()[0]) * 0.5;
                     corner_handles(v)?.1.iter().find(|c| (**c - p).length() <= 6.0).map(|c| crate::panels::transform_handles::resize_cursor(*c - centre))
                 });
                 if editing.as_ref().is_some_and(|e| views.iter().any(|v| v.clip.0 == e.clip && v.layer == e.layer && v.hit(p))) {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Move);
                 } else if let Some(icon) = handle {
                     ui.ctx().set_cursor_icon(icon);
                 } else if let Some(icon) = radius_handle {
@@ -267,7 +271,7 @@ fn press(
         let shift = ui.input(|i| i.modifiers.shift);
         let in_edit = edit_view.is_some_and(|v| v.hit(p));
         *drag = None;
-        if in_edit {
+        if in_edit && tool != Tool::Selection {
             if let (Some(v), Some(mut ed)) = (edit_view, editing.clone())
                 && let Some(tp) = text_of(&v.spec)
             {
@@ -289,7 +293,7 @@ fn press(
             match tool {
                 Tool::Selection | Tool::Type | Tool::VerticalType => {
                     // of the selected layers: the anchor point first (it can sit on a handle), then the handles
-                    let selected = || views.iter().filter(|v| Some(v.clip) == sel_clip && sel_layers.contains(&v.layer));
+                    let selected = || views.iter().filter(|v| !in_edit && has_transform_handles(v, sel_clip, sel_layers, editing.as_ref()));
                     let anchor = selected().find(|v| tool == Tool::Selection && (anchor_screen(v) - p).length() <= 7.0);
                     let handle = selected().find_map(|v| handle_points(&v.quad()).iter().position(|c| (*c - p).length() <= 7.0).map(|n| (v.clip, v.layer, n)));
                     let corner = selected()
@@ -303,7 +307,7 @@ fn press(
                     } else if tool == Tool::Type && !views.iter().any(|v| v.is_text() && v.hit(p)) {
                         *drag = Some(DragState { kind: DragKind::NewTextBox, clip: ClipId(0), layer: 0, start: p });
                     } else if tool == Tool::Selection
-                        && let Some(v) = views.iter().find(|v| v.hit(p))
+                        && let Some(v) = edit_view.filter(|_| in_edit).or_else(|| views.iter().find(|v| v.hit(p)))
                     {
                         if editing.is_some() {
                             end_edit(app, ui);

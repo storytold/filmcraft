@@ -1986,6 +1986,50 @@ fn positions(d: &mut Driver, clip: u64) -> Vec<(f64, f64)> {
     l["layers"].as_array().unwrap().iter().map(|x| (num(&x["position"][0]), num(&x["position"][1]))).collect()
 }
 
+/// #5339: a Selection drag moves animated text at the playhead, even with the caret active.
+#[test]
+fn selection_drag_keys_text_position_while_editing() {
+    let mut d = Driver::new();
+    d.exec("playhead.set", json!({"seconds": 0.0}));
+    let (clip, _) = d.point_text();
+    let start = positions(&mut d, clip);
+    d.exec("graphics.set", json!({"clip": clip, "layer": 0, "keyframe": true, "props": {"position": [start[0].0, start[0].1]}}));
+    d.exec("playhead.set", json!({"seconds": 2.0}));
+    d.frames(4);
+    let r = d.rect(&format!("program.layer.{clip}.0"));
+    let grab = (r[0] + r[2] * 0.2, r[1] + r[3] * 0.5);
+
+    d.ok("ui.set", json!({"tool": "Type"}));
+    d.ok("ui.click", json!({"x": grab.0, "y": grab.1}));
+    d.frames(4);
+    d.drag(grab, (r[2] * 0.6, 0.0));
+    let (caret, anchor) = caret(&d);
+    assert_ne!(caret, anchor, "the Type tool still selects characters");
+    assert_eq!(positions(&mut d, clip), start, "the Type drag leaves position alone");
+
+    d.ok("ui.set", json!({"tool": "Selection"}));
+    d.frames(4);
+    assert!(d.harness.state().ui.gfx_edit.is_some(), "the caret is still active");
+    let undo = d.harness.state().session.history.undo.len();
+    d.drag(grab, (60.0, 20.0));
+    let moved = positions(&mut d, clip);
+    assert!(moved[0].0 > start[0].0, "the Selection drag sets a later position: {moved:?}");
+    assert_eq!(d.harness.state().session.history.undo.len(), undo + 1, "one move, one undo step");
+    d.exec("playhead.set", json!({"seconds": 0.0}));
+    assert_eq!(positions(&mut d, clip), start, "the first position key is unchanged");
+    d.exec("playhead.set", json!({"seconds": 2.0}));
+    assert_eq!(positions(&mut d, clip), moved, "the new position is at the playhead");
+    d.exec("edit.undo", json!({}));
+    assert_eq!(positions(&mut d, clip), start, "undo removes the new key");
+    d.exec("edit.redo", json!({}));
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("text-position.fcproj");
+    d.exec("file.saveAs", json!({"path": path}));
+    d.exec("file.open", json!({"path": path}));
+    d.exec("playhead.set", json!({"seconds": 2.0}));
+    assert_eq!(positions(&mut d, clip), moved, "the new key survives reopening");
+}
+
 /// #2186: Shift-click adds layers of a graphic to the selection, Cmd/Ctrl-click takes them out,
 /// and dragging a selected layer moves every selected layer together, as one undo step.
 #[test]
