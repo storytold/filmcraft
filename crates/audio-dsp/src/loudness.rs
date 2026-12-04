@@ -348,11 +348,15 @@ impl LoudnessMeter {
 
     /// Loudness range (EBU Tech 3342), LU. 0 when too little signal.
     pub fn loudness_range(&self) -> f64 {
+        self.gated_loudness_range().unwrap_or(0.0)
+    }
+
+    fn gated_loudness_range(&self) -> Option<f64> {
         let h = &self.lra_hist;
-        let Some(start) = h.relative_gate_bin(-20.0) else { return 0.0 };
+        let start = h.relative_gate_bin(-20.0)?;
         let n: u64 = h.count[start..].iter().sum();
         if n == 0 {
-            return 0.0;
+            return None;
         }
         let percentile = |p: f64| {
             // Nearest-rank on the sorted gated values.
@@ -366,7 +370,7 @@ impl LoudnessMeter {
             }
             Histogram::bin_centre(HIST_BINS - 1)
         };
-        (percentile(0.95) - percentile(0.10)).max(0.0)
+        Some((percentile(0.95) - percentile(0.10)).max(0.0))
     }
 
     /// Maximum absolute sample value over all channels (linear).
@@ -392,9 +396,11 @@ impl LoudnessMeter {
 
     /// Snapshot of all programme measurements.
     pub fn summary(&self) -> LoudnessSummary {
+        let range = self.gated_loudness_range();
         LoudnessSummary {
             integrated_lufs: self.integrated(),
-            loudness_range_lu: self.loudness_range(),
+            loudness_range_lu: range.unwrap_or(0.0),
+            has_loudness_range: range.is_some(),
             max_momentary_lufs: self.max_momentary,
             max_short_term_lufs: self.max_short_term,
             sample_peak_dbfs: 20.0 * self.sample_peak().log10(),
@@ -408,6 +414,8 @@ impl LoudnessMeter {
 pub struct LoudnessSummary {
     pub integrated_lufs: f64,
     pub loudness_range_lu: f64,
+    /// Whether any complete short-term window passed the loudness range gates.
+    pub has_loudness_range: bool,
     pub max_momentary_lufs: f64,
     pub max_short_term_lufs: f64,
     pub sample_peak_dbfs: f64,
@@ -558,6 +566,19 @@ mod tests {
         let x = segments(1000.0, sr, &[(5.0, -80.0)]);
         let m = stereo_measure(&x, sr);
         assert_eq!(m.integrated(), f64::NEG_INFINITY);
+    }
+
+    #[test]
+    fn loudness_range_requires_a_gated_short_term_window() {
+        let sr = 48000.0;
+        let tone = segments(1000.0, sr, &[(1.0, -23.0)]);
+        let mut m = stereo_measure(&tone, sr);
+        assert!(!m.summary().has_loudness_range);
+        m.process(&[&tone, &tone]);
+        m.process(&[&tone, &tone]);
+        let summary = m.summary();
+        assert!(summary.has_loudness_range);
+        assert_eq!(summary.loudness_range_lu, 0.0);
     }
 
     #[test]
