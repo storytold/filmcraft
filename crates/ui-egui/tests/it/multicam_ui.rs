@@ -176,6 +176,27 @@ fn create_multicam_dialog_view_and_live_switching() {
     assert_eq!(d.angles(false), [0]);
 }
 
+/// A multi-camera clip on the timeline leads with its angle and names that angle's camera, as production labelled it
+/// (`[MC1] Cam A.mov`), not the source sequence's own name.
+#[test]
+fn a_multicam_clip_is_labelled_by_its_angle_and_camera() {
+    let (s, items) = session();
+    let mut d = Driver::new(s);
+    d.exec("project.select", json!({"items": items}));
+    d.ok("ui.menu.invoke", json!({"id": "clip.createMulticam"}));
+    d.frames(3);
+    d.click("mcam.method.in");
+    d.click("mcam.ok");
+    assert!(d.ids("mcam.ok").is_empty(), "dialog closed: {}", d.app().ui.status);
+    let src = d.app().session.state.project_selection[0];
+    d.exec("source.open", json!({"item": src.0}));
+    d.exec("playhead.set", json!({"frame": 0}));
+    d.exec("source.overwrite", json!({}));
+    d.frames(4);
+    let texts: Vec<String> = crate::support::painted_texts(&d.harness).iter().map(|t| t.galley.text().to_owned()).collect();
+    assert!(texts.iter().any(|t| t.starts_with("[MC1]") && t.contains("Cam A.mov")), "the clip is labelled by angle and camera: {texts:?}");
+}
+
 #[test]
 fn a_stalled_frame_keeps_a_live_switching_pass_one_undo_step() {
     let (s, items) = session();

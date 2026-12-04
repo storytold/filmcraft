@@ -42,6 +42,27 @@ fn select_reasons(
     choices: &[(String, Option<&str>)],
     description: impl Fn(usize) -> Option<&'static str>,
 ) -> Option<usize> {
+    select_listing(ui, label, key, selected, choices, description, Listing::Capped)
+}
+
+/// How far a select's open list runs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Listing {
+    /// The dropdown's standard share of the window, then it scrolls.
+    Capped,
+    /// Every option down to the screen's edge: production listed the Format and Frame Rate choices whole (q841).
+    Whole,
+}
+
+fn select_listing(
+    ui: &mut egui::Ui,
+    label: &str,
+    key: &str,
+    selected: &str,
+    choices: &[(String, Option<&str>)],
+    description: impl Fn(usize) -> Option<&'static str>,
+    listing: Listing,
+) -> Option<usize> {
     let entries: Vec<_> = choices
         .iter()
         .enumerate()
@@ -62,6 +83,9 @@ fn select_reasons(
     let mut select = Select::new(label.to_owned(), Bind::given(listed.unwrap_or(choices.len())), &entries).automation_key(key.to_owned());
     if listed.is_none() {
         select = select.placeholder(crate::i18n::t(selected).to_string());
+    }
+    if listing == Listing::Whole {
+        select = select.lists_every_option();
     }
     select.show(ui).value().copied()
 }
@@ -244,7 +268,7 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         Field::new(tl!("Format")).show(ui, |ui, _| {
             // a format without an encoder here says why: H.265 and AV1 have hardware encoders only
             let labels: Vec<(String, Option<&str>)> = Format::ALL.iter().map(|f| (f.label().to_string(), unavailable_why(*f))).collect();
-            if let Some(i) = select_reasons(ui, tl!("Format"), "export.format", ex.settings.format.label(), &labels, |_| None) {
+            if let Some(i) = select_listing(ui, tl!("Format"), "export.format", ex.settings.format.label(), &labels, |_| None, Listing::Whole) {
                 let f = Format::ALL[i];
                 if f != ex.settings.format {
                     // Keep size, rate, effects and metadata when switching formats.
@@ -395,8 +419,8 @@ fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u
             }
             if let Some(r) = s.frame_rate {
                 let cur = RATES.iter().find(|(_, x)| *x == r).map(|(l, _)| l.to_string()).unwrap_or_else(|| r.label());
-                let labels: Vec<(String, bool)> = RATES.iter().map(|(l, _)| (l.to_string(), true)).collect();
-                if let Some(i) = select_enabled(ui, tl!("Frame Rate"), "export.video.fps", &cur, &labels, |_| None) {
+                let labels: Vec<(String, Option<&str>)> = RATES.iter().map(|(l, _)| (l.to_string(), None)).collect();
+                if let Some(i) = select_listing(ui, tl!("Frame Rate"), "export.video.fps", &cur, &labels, |_| None, Listing::Whole) {
                     s.frame_rate = Some(RATES[i].1);
                 }
             }

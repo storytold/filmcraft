@@ -284,6 +284,38 @@ fn source_menu_steps_preserve_zero_tick_frame_duration_cursor() {
     }
 }
 
+/// Production's: a hundred missing clips with long paths keep Link Media's actions inside the window, at every
+/// window size.
+#[test]
+fn link_media_large_lists_and_long_paths_keep_actions_on_screen() {
+    for (width, height) in [(1600.0, 980.0), (1024.0, 768.0), (800.0, 600.0)] {
+        let mut s = Session::default();
+        s.execute("file.openDemoProject", json!({})).unwrap();
+        let mut p = (*s.project).clone();
+        let template = p.items.values().find_map(|i| i.as_media()).unwrap().clone();
+        for n in 0..100 {
+            let mut media = template.clone();
+            media.media = MediaRef::File { path: format!("/missing/{}/clip-{n}.mov", "long-project-directory/".repeat(20)) };
+            media.offline = true;
+            let id = p.add_item(&format!("Missing clip {n}"), Label::Iris, ItemKind::Media(Box::new(media)), None);
+            s.offline.missing.push(id);
+        }
+        s.project = Arc::new(p);
+        let (h, tx) = crate::support::launch(s, builder().with_size(egui::vec2(width, height)));
+        let mut d = crate::support::start(Driver::from_parts(h, tx));
+        d.ok("ui.menu.invoke", json!({"id": "media.linkMedia"}));
+        d.frames(8);
+        for id in ["linkMedia.locate", "linkMedia.cancel", "linkMedia.offlineAll", "linkMedia.link"] {
+            let e = d.find_element(id).unwrap_or_else(|| panic!("{id} is shown at {width}x{height}"));
+            let r = crate::support::rect_of(&e);
+            assert!(
+                r[0] >= 0.0 && r[1] >= 0.0 && r[0] + r[2] <= f64::from(width) && r[1] + r[3] <= f64::from(height),
+                "{id} at {r:?} outside {width}x{height}"
+            );
+        }
+    }
+}
+
 #[test]
 fn link_media_dialog_relinks_moved_media() {
     let root = tmp_dir("link");

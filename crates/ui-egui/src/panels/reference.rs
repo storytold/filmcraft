@@ -10,10 +10,10 @@
 use craft::behavior::IconId;
 use craft::theme::Variant;
 use craft::theme::variant::Tone;
-use craft::timeline::ui::FramePreview;
+use craft::timeline::ui::{FramePreview, OutlineAround};
 use craft::ui::bars::{Bar, BarKind};
-use craft::ui::buttons::{Button, IconButton, ToggleButton};
-use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
+use craft::ui::buttons::{ActiveLook, Button, IconButton, ToggleButton};
+use craft::ui::contract::{Bind, Entry, Pad, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::Text;
 use craft::ui::layout_components::Stack;
 use craft::ui::menu::{Menu, MenuItem};
@@ -62,6 +62,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         [Entry::new(RefDisplay::Composite, tl!("Composite Video")).key("composite"), Entry::new(RefDisplay::Scopes, tl!("Video Scopes")).key("scopes")];
     let body = Stack::new()
         .fill()
+        // The view stands in from the panel's edges, as production's area did, so a ganged view's outline shows whole.
+        .pad(Pad::Tight)
         // ---- control bar: timecode · ◀ ▶ · Match Playhead · Gang · [Composite Video ▾]
         .footer(|ui, _| {
             Bar::new(tl!("Reference"), BarKind::Options)
@@ -84,9 +86,14 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                         .show(ui)
                         .clicked();
                     step = if back { -1 } else { i64::from(forward) };
-                    // production's bar buttons are flat until hovered; Gang shows on as the app's toggles do
+                    // production's bar buttons are flat until hovered; Gang shows on in the pressed fill, as
+                    // production's bar painted its on button (`t.pressed`), not the labelled toggles' accent tile
                     matched = Button::new(tl!("Match Playhead")).variant(Variant::GHOST).automation_key("reference.matchPlayhead").show(ui).clicked();
-                    ToggleButton::new(tl!("Gang to Program"), Bind::bound(&mut ganged)).variant(Variant::GHOST).automation_key("reference.gang").show(ui);
+                    ToggleButton::new(tl!("Gang to Program"), Bind::bound(&mut ganged))
+                        .variant(Variant::GHOST)
+                        .active_look(ActiveLook::Pressed)
+                        .automation_key("reference.gang")
+                        .show(ui);
                 });
         })
         .show_at(ui, rect, |ui, _| match st.display {
@@ -105,8 +112,9 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                         }
                     })
                     .automation_key("reference.picture");
+                // Ganged, the whole view is outlined, as the scopes view is, not only the picture.
                 if st.ganged {
-                    preview = preview.outline(Tone::Accent);
+                    preview = preview.outline(Tone::Accent).outline_around(OutlineAround::View);
                 }
                 preview.show(ui);
                 None

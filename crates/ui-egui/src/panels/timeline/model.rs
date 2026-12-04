@@ -138,8 +138,9 @@ impl Storage {
     }
 }
 
-/// The text of the clips whose label is not their name: a hidden name keeps the speed of a retimed clip, which nothing
-/// else on the clip shows.
+/// The text of the clips whose label is not their name: a multi-camera clip leads with its angle (`[MC2]`) and names
+/// that angle's camera, and a hidden name keeps the angle and the speed of a retimed clip, which nothing else on the
+/// clip shows.
 fn clip_names(app: &FilmcraftApp, seq: &Sequence) -> HashMap<u64, String> {
     let view = &app.ui.timeline;
     let mut out = HashMap::new();
@@ -147,6 +148,10 @@ fn clip_names(app: &FilmcraftApp, seq: &Sequence) -> HashMap<u64, String> {
         let names = if seq.video_tracks.iter().any(|v| v.id == tr.id) { view.show_video_names } else { view.show_audio_names };
         for it in &tr.items {
             let mut label = if names { it.name.clone() } else { String::new() };
+            if let Some(m) = it.multicam.filter(|m| m.enabled) {
+                let camera = app.session.project.sequence(it.item).and_then(|nested| nested.cameras().cameras.get(m.angle as usize).map(|c| c.name.clone()));
+                label = if names { format!("[MC{}] {}", m.angle + 1, camera.unwrap_or(label)) } else { format!("[MC{}]", m.angle + 1) };
+            }
             if (it.speed - 1.0).abs() > 1e-6 || it.reverse {
                 let speed = format!("[{}%]", ((if it.reverse { -1.0 } else { 1.0 }) * it.speed * 100.0).round());
                 label = if label.is_empty() { speed } else { format!("{label} {speed}") };
@@ -331,7 +336,8 @@ impl ct::TimelineModel for SequenceModel<'_> {
                         enabled: video.then_some(tr.enabled),
                         muted: (!video).then_some(tr.muted),
                         solo: (!video).then_some(tr.solo),
-                        source_patch: (dest == Some(pid)).then(|| ct::SourcePatch::new(&row.name, true)),
+                        // Every track has its patch slot: an unpatched one stays a target a click patches.
+                        source_patch: Some(ct::SourcePatch::new(&row.name, dest == Some(pid))),
                         actions,
                         detail,
                     }

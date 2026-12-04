@@ -98,7 +98,9 @@ fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which) {
         }
         Divider::horizontal().show(ui);
         for (label, group, current) in [(tl!("Playback Resolution"), "playbackRes", view.res), (tl!("Paused Resolution"), "pausedRes", view.paused_res)] {
-            Menu::submenu_row(ui, label, |ui, _| {
+            // keyed as its rows are, so the control channel opens the submenu by its name
+            let head = format!("{}.settings.{group}", monitor_view::prefix(which));
+            Menu::submenu_row_keyed(ui, label, head, true, None, |ui, _| {
                 for (key, resolution) in monitor_view::RES_NAMES {
                     view_row(app, ui, which, &format!("{group}.{key}"), crate::i18n::t(resolution.label()), current == resolution, false);
                 }

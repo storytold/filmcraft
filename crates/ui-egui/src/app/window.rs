@@ -26,6 +26,8 @@ impl FilmcraftApp {
         }
         self.dock_focus = None;
         self.dock_focus_pass = None;
+        self.dock_raise = None;
+        self.dock_raise_pass = None;
         self.ui.keys.maximized = None;
     }
 

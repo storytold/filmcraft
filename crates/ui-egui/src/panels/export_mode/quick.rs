@@ -5,7 +5,7 @@ use craft::host::PickRequest;
 use craft::theme::variant::Tone;
 use craft::ui::buttons::{Button, Link};
 use craft::ui::contract::overlay::{Anchor, Place};
-use craft::ui::contract::{Bind, CollectionEvent, LeastWidth, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _};
+use craft::ui::contract::{Bind, CollectionEvent, LeastWidth, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing};
 use craft::ui::display::{Icon, Shade, Text};
 use craft::ui::layout::RowAlign;
 use craft::ui::layout_components::Row;
@@ -126,7 +126,12 @@ pub fn quick_export(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui::Re
             close = Button::new(tl!("Close")).automation_key("quickExport.close").show(ui).clicked();
         });
         Text::new(tl!("File Name & Location")).shade(Shade::Muted).show(ui);
-        let edit = TextField::with_codec(tl!("File Name"), Bind::given(name.clone()), NonBlank).enabled(!busy).automation_key("quickExport.path").show(ui);
+        // The name runs across the popover, as production's field.
+        let edit = TextField::with_codec(tl!("File Name"), Bind::given(name.clone()), NonBlank)
+            .enabled(!busy)
+            .sizing(Sizing::FillWidth)
+            .automation_key("quickExport.path")
+            .show(ui);
         typed = edit.value().cloned();
         // Production's folder glyph in the link's accent before the path.
         Row::new().fill_width().show(ui, |ui, _| {
