@@ -35,6 +35,8 @@ struct Api {
 }
 impl Api {
     fn load() -> Result<(Self, libloading::Library), String> {
+        // NVIDIA's drivers start in one order per process (crate::driver_order)
+        crate::driver_order::ready()?;
         // SAFETY: symbols have the signatures in NVIDIA's public headers. The caller
         // retains the returned library until all handles using these pointers are destroyed.
         unsafe {
