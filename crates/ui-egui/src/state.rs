@@ -480,6 +480,12 @@ pub struct UiState {
     /// share of the panel). Dragging the divider sets it (#643).
     #[serde(default)]
     pub effect_controls_split: f32,
+    /// Normalized `[start, end]` zoom window (`0.0..=1.0`) of Effect Controls' keyframe lane
+    /// (#645), paired with the clip it belongs to so switching clips fits the new clip.
+    #[serde(skip)]
+    pub effect_controls_view: (f64, f64),
+    #[serde(skip)]
+    pub effect_controls_view_clip: Option<u64>,
     pub show_menu_bar: bool,
     /// The header bar (Home, Import, Edit, Export, workspaces). An app that embeds FilmCraft can hide it.
     #[serde(default = "shown")]
@@ -1047,6 +1053,8 @@ impl Default for UiState {
             lumetri_grid_folder: None,
             collapsed_fx: vec![],
             effect_controls_split: 0.0,
+            effect_controls_view: (0.0, 1.0),
+            effect_controls_view_clip: None,
             show_menu_bar: true,
             show_header: true,
             show_status_bar: true,

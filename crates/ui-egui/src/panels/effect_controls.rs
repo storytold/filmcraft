@@ -35,6 +35,173 @@ const PROPS_NAV_X: f32 = 26.0;
 /// Properties panel: where a row's value fields end, left of the navigator.
 const PROPS_VALUE_R: f32 = PROPS_NAV_X + NAV_STEP + 12.0;
 
+/// Minimum normalized clip span shown in the zoomed Effect Controls keyframe lane (50× zoom).
+const MIN_EC_SPAN: f64 = 0.02;
+
+/// Normalized `[start, end]` zoom window (`0.0..=1.0`) of Effect Controls' keyframe lane (#645).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct EcView {
+    start: f64,
+    end: f64,
+}
+
+impl EcView {
+    const FULL: Self = Self { start: 0.0, end: 1.0 };
+
+    fn sanitized(start: f64, end: f64) -> Self {
+        if !start.is_finite() || !end.is_finite() || end <= start {
+            return Self::FULL;
+        }
+        let span = (end - start).clamp(MIN_EC_SPAN, 1.0);
+        let s = start.clamp(0.0, 1.0 - span);
+        Self { start: s, end: (s + span).min(1.0) }
+    }
+
+    fn from_app(app: &FilmcraftApp) -> Self {
+        let (s, e) = app.ui.effect_controls_view;
+        Self::sanitized(s, e)
+    }
+
+    fn save(self, app: &mut FilmcraftApp) {
+        let v = Self::sanitized(self.start, self.end);
+        app.ui.effect_controls_view = (v.start, v.end);
+    }
+
+    fn span(self) -> f64 {
+        (self.end - self.start).clamp(MIN_EC_SPAN, 1.0)
+    }
+
+    fn norm_of_fraction(self, clip_f: f64) -> f32 {
+        ((clip_f - self.start) / self.span()) as f32
+    }
+
+    /// Position of timeline tick `tl` across the visible zoomed lane (`0.0` = left edge, `1.0` = right).
+    fn norm_of(self, it: &TrackItem, tl: Tick) -> f32 {
+        let dur = it.duration.0.max(1) as f64;
+        self.norm_of_fraction((tl - it.start).0 as f64 / dur)
+    }
+
+    fn x_of(self, lane: Rect, it: &TrackItem, tl: Tick) -> f32 {
+        lane.min.x + self.norm_of(it, tl) * lane.width()
+    }
+
+    fn tick_of(self, lane: Rect, it: &TrackItem, x: f32) -> Tick {
+        let dur = it.duration.0.max(1) as f64;
+        let lane_f = ((x - lane.min.x) / lane.width().max(1.0)).clamp(0.0, 1.0) as f64;
+        let clip_f = (self.start + lane_f * self.span()).clamp(0.0, 1.0);
+        it.start + Tick((clip_f * dur).round() as i64)
+    }
+
+    fn zoom_around(&mut self, anchor_lane_f: f64, factor: f64) {
+        let anchor_lane_f = anchor_lane_f.clamp(0.0, 1.0);
+        let anchor_clip = self.start + anchor_lane_f * self.span();
+        let new_span = (self.span() * factor).clamp(MIN_EC_SPAN, 1.0);
+        let s = (anchor_clip - anchor_lane_f * new_span).clamp(0.0, 1.0 - new_span);
+        self.start = s;
+        self.end = (s + new_span).min(1.0);
+    }
+
+    fn pan(&mut self, delta_clip: f64) {
+        let span = self.span();
+        self.start = (self.start + delta_clip).clamp(0.0, 1.0 - span);
+        self.end = (self.start + span).min(1.0);
+    }
+}
+
+/// Handle trackpad pinch / Cmd+Scroll / Alt+Scroll zoom and horizontal pan over the keyframe lane.
+fn handle_lane_zoom_pan(ui: &egui::Ui, lane: Rect, view: &mut EcView) {
+    let Some(pos) = ui.ctx().pointer_hover_pos().filter(|p| lane.contains(*p)) else { return };
+    let anchor = ((pos.x - lane.min.x) / lane.width().max(1.0)).clamp(0.0, 1.0) as f64;
+    let (zoom_delta, scroll, mods) = ui.ctx().input(|i| (i.zoom_delta(), i.smooth_scroll_delta, i.modifiers));
+    if (zoom_delta - 1.0).abs() > 1e-3 {
+        view.zoom_around(anchor, 1.0 / f64::from(zoom_delta));
+    } else if (mods.alt || mods.command) && scroll.y.abs() > 0.5 {
+        let factor = if scroll.y > 0.0 { 0.85 } else { 1.18 };
+        view.zoom_around(anchor, factor);
+    } else if view.span() < 0.999 && scroll.x.abs() > 0.5 {
+        let delta = -f64::from(scroll.x) / f64::from(lane.width().max(1.0)) * view.span();
+        view.pan(delta);
+    }
+}
+
+/// Premiere-style dual-handle zoom/pan scrollbar in the Effect Controls footer (#645).
+fn draw_zoom_bar(app: &mut FilmcraftApp, ui: &mut egui::Ui, lane: Rect, footer_center_y: f32, view: &mut EcView) {
+    let t = app.tokens;
+    let btn_w = 18.0;
+    let gap = 6.0;
+    if lane.width() < btn_w * 2.0 + gap * 2.0 + 40.0 {
+        return;
+    }
+    let out_r = Rect::from_center_size(pos2(lane.min.x + btn_w * 0.5, footer_center_y), vec2(btn_w, 16.0));
+    let in_r = Rect::from_center_size(pos2(lane.max.x - btn_w * 0.5, footer_center_y), vec2(btn_w, 16.0));
+    let track = Rect::from_min_max(pos2(out_r.max.x + gap, footer_center_y - 6.0), pos2(in_r.min.x - gap, footer_center_y + 6.0));
+
+    let paint_btn = |r: Rect, label: &str, resp: &egui::Response| {
+        let bg = if resp.hovered() { t.hover } else { t.panel_bg };
+        ui.painter().rect_filled(r, 3.0, bg);
+        ui.painter().rect_stroke(r, 3.0, Stroke::new(1.0, t.separator), egui::StrokeKind::Inside);
+        ui.painter().text(r.center(), Align2::CENTER_CENTER, label, Tokens::semibold(12.0), t.text);
+    };
+    let out_resp = ui.interact(out_r, egui::Id::unique("ec-zoom-out"), Sense::click()).on_hover_text(tl!("Zoom out keyframe timeline"));
+    paint_btn(out_r, "−", &out_resp);
+    app.auto.add("effectControls.zoomOut", out_r, "zoom out");
+    if out_resp.clicked() {
+        view.zoom_around(0.5, 1.35);
+    }
+
+    let in_resp = ui.interact(in_r, egui::Id::unique("ec-zoom-in"), Sense::click()).on_hover_text(tl!("Zoom in keyframe timeline"));
+    paint_btn(in_r, "+", &in_resp);
+    app.auto.add("effectControls.zoomIn", in_r, "zoom in");
+    if in_resp.clicked() {
+        view.zoom_around(0.5, 1.0 / 1.35);
+    }
+
+    // Track background (double-click resets to full clip fit)
+    let track_resp =
+        ui.interact(track.expand2(vec2(0.0, 3.0)), egui::Id::unique("ec-zoom-track"), Sense::click()).on_hover_text(tl!("Double-click to fit clip"));
+    ui.painter().rect_filled(track, 6.0, t.tl_bg);
+    ui.painter().rect_stroke(track, 6.0, Stroke::new(1.0, t.separator), egui::StrokeKind::Inside);
+    app.auto.add("effectControls.zoomTrack", track, "keyframe zoom bar");
+    if track_resp.double_clicked() {
+        *view = EcView::FULL;
+    }
+
+    let tw = track.width().max(1.0);
+    let x0 = track.min.x + view.start as f32 * tw;
+    let x1 = (track.min.x + view.end as f32 * tw).max(x0 + 18.0).min(track.max.x);
+    let pill = Rect::from_min_max(pos2(x0, track.min.y + 1.0), pos2(x1, track.max.y - 1.0));
+    let left_knob = Rect::from_center_size(pos2(pill.min.x, track.center().y), vec2(12.0, 12.0));
+    let right_knob = Rect::from_center_size(pos2(pill.max.x, track.center().y), vec2(12.0, 12.0));
+
+    let l_resp = ui.interact(left_knob.expand(2.0), egui::Id::unique("ec-zoom-left"), Sense::drag()).on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+    let r_resp = ui.interact(right_knob.expand(2.0), egui::Id::unique("ec-zoom-right"), Sense::drag()).on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+    let pill_inner = Rect::from_min_max(pos2((pill.min.x + 6.0).min(pill.center().x), pill.min.y), pos2((pill.max.x - 6.0).max(pill.center().x), pill.max.y));
+    let p_resp = ui.interact(pill_inner, egui::Id::unique("ec-zoom-pill"), Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::Grab);
+
+    if l_resp.dragged() {
+        let df = f64::from(l_resp.drag_delta().x) / f64::from(tw);
+        view.start = (view.start + df).clamp(0.0, view.end - MIN_EC_SPAN);
+    } else if r_resp.dragged() {
+        let df = f64::from(r_resp.drag_delta().x) / f64::from(tw);
+        view.end = (view.end + df).clamp(view.start + MIN_EC_SPAN, 1.0);
+    } else if p_resp.dragged() {
+        let df = f64::from(p_resp.drag_delta().x) / f64::from(tw);
+        view.pan(df);
+    } else if p_resp.double_clicked() {
+        *view = EcView::FULL;
+    }
+
+    let pill_col = if p_resp.hovered() || p_resp.dragged() { t.accent.gamma_multiply(0.55) } else { t.separator.gamma_multiply(1.4) };
+    ui.painter().rect_filled(pill, 5.0, pill_col);
+    for (knob, resp, id) in [(left_knob, &l_resp, "effectControls.zoomLeft"), (right_knob, &r_resp, "effectControls.zoomRight")] {
+        let c = if resp.hovered() || resp.dragged() { t.accent } else { t.text_dim };
+        ui.painter().circle_filled(knob.center(), 5.0, c);
+        ui.painter().circle_stroke(knob.center(), 5.0, Stroke::new(1.0, t.panel_bg));
+        app.auto.add(id, knob, "zoom handle");
+    }
+    app.auto.add("effectControls.zoomThumb", pill, "pan keyframe timeline");
+}
+
 /// Timeline time at which the clip shows media time `m` (where a keyframe sits in the sequence).
 fn timeline_time_of(it: &TrackItem, m: Tick) -> Tick {
     let offset = if it.reverse { it.source_out() - m - Tick(1) } else { m - it.source_in };
@@ -252,12 +419,20 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let half = (head.width() - 6.0) / 2.0;
     pill(ui, Rect::from_min_size(head.min, vec2(half, 24.0)), &tlf!("Source · {name}", name = it.name), false);
     pill(ui, Rect::from_min_size(head.min + vec2(half + 6.0, 0.0), vec2(half, 24.0)), &format!("{} · {}", seq_name(app), it.name), true);
+    // Reset zoom window when switching to a different clip so the new clip fits cleanly.
+    if app.ui.effect_controls_view_clip != Some(clip.0) {
+        app.ui.effect_controls_view_clip = Some(clip.0);
+        app.ui.effect_controls_view = (0.0, 1.0);
+    }
+    let mut view = EcView::from_app(app);
     // keyframe lane header, as Premiere's: a time ruler over the clip's stretch of the sequence,
     // which the playhead's handle rides on, and the clip's bar under it
     let lane = Rect::from_min_max(pos2(split + 4.0, rect.min.y + 4.0), pos2(rect.max.x - 6.0, rect.max.y - 26.0));
+    handle_lane_zoom_pan(ui, lane, &mut view);
+    view.save(app);
     ui.painter().rect_filled(lane, 0.0, t.tl_bg);
     let dur = it.duration.0.max(1) as f64;
-    let lx = |tk: Tick| -> f32 { lane.min.x + (((tk - it.start).0 as f64 / dur) as f32).clamp(0.0, 1.0) * lane.width() };
+    let lx = |tk: Tick| -> f32 { view.x_of(lane, &it, tk) };
     let rate = seq.settings.frame_rate;
     let ruler = Rect::from_min_max(lane.min, pos2(lane.max.x, lane.min.y + RULER_H));
     let bar = Rect::from_min_max(pos2(lane.min.x, ruler.max.y + 4.0), pos2(lane.max.x, ruler.max.y + 4.0 + CLIP_BAR_H));
@@ -267,7 +442,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let body = Rect::from_min_max(pos2(rect.min.x, head.max.y + 4.0), pos2(split, rect.max.y - 26.0));
     let mut actions: Vec<(String, Value)> = Vec::new();
     let selection_area = Rect::from_min_max(pos2(lane.min.x, bar.max.y), lane.max).intersect(ui.clip_rect());
-    let mut keys = Interaction::begin(app, ui, selection_area, clip.0);
+    let mut keys = Interaction::begin(app, ui, selection_area, clip.0, view.span());
     // the rows span the list and the keyframe area: the wheel scrolls anywhere over them and the
     // scrollbar sits at the panel's right edge (#643)
     let mut bui = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(body.min, pos2(lane.max.x, body.max.y))).id_salt("ec-body"));
@@ -414,7 +589,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     // the ruler and the clip's bar, painted after the rows so rows scrolled up under them (their
     // lines and keyframes) stay hidden
     ui.painter().rect_filled(Rect::from_min_max(lane.min, pos2(lane.max.x, bar.max.y)), 0.0, t.tl_bg);
-    paint_ruler(ui.painter(), ruler, &it, rate, seq.settings.drop_frame, &t);
+    paint_ruler(ui.painter(), ruler, &it, rate, seq.settings.drop_frame, view, &t);
     ui.painter().rect_filled(bar.shrink2(vec2(0.0, 2.0)), 2.0, t.clip_bar_bg);
     ui.painter().with_clip_rect(bar).text(pos2(bar.min.x + 4.0, bar.center().y), Align2::LEFT_CENTER, &it.name, Tokens::ui(10.0), t.text);
     // click or drag anywhere on the ruler (or the bar) to move the playhead (after the rows, which
@@ -423,14 +598,15 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     if (sresp.dragged() || sresp.clicked())
         && let Some(pos) = sresp.interact_pointer_pos()
     {
-        let f = ((pos.x - lane.min.x) / lane.width()) as f64;
-        let mut tk = rate.snap_nearest(it.start + Tick((f.clamp(0.0, 1.0) * it.duration.0 as f64) as i64));
+        let lane_f = ((pos.x - lane.min.x) / lane.width().max(1.0)) as f64;
+        let clip_f = view.start + lane_f * view.span();
+        let mut tk = rate.snap_nearest(it.start + Tick((clip_f.clamp(0.0, 1.0) * dur) as i64));
         // Shift snaps the playhead to the clip's keyframes, as it does for a dragged keyframe (#2441). The reach is measured from
         // the pointer itself (not clamped to the clip, as a drag past the lane's edge would be), and the playhead lands on the
         // frame nearest the keyframe: `set_playhead` keeps the playhead on frames, rounding down.
         if ui.input(|i| i.modifiers.shift) {
-            let pointer_tk = it.start + Tick((f * it.duration.0 as f64) as i64);
-            let pixels_per_tick = f64::from(lane.width().max(1.0)) / it.duration.0.max(1) as f64;
+            let pointer_tk = it.start + Tick((clip_f * dur) as i64);
+            let pixels_per_tick = f64::from(lane.width().max(1.0)) / (dur * view.span());
             tk = rate.snap_nearest(selection::snap_scrub(pointer_tk, keys.key_times(), pixels_per_tick, tk));
         }
         app.stop_for_scrub();
@@ -445,18 +621,23 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let dcol = if dresp.hovered() || dresp.dragged() { t.accent } else { t.separator };
     ui.painter().line_segment([pos2(split + 1.5, rect.min.y), pos2(split + 1.5, rect.max.y - 26.0)], Stroke::new(1.0, dcol));
     app.auto.add("effectControls.divider", divider, "divider");
-    // playhead: a handle on the ruler and a line down the lane, while it is on the clip
-    if ph >= it.start && ph <= it.end() {
-        let px = lx(ph);
+    // playhead: a handle on the ruler and a line down the lane, while it is visible in the zoomed lane
+    let ph_norm = view.norm_of(&it, ph);
+    if ph >= it.start && ph <= it.end() && (-0.005..=1.005).contains(&ph_norm) {
+        let px = lx(ph).clamp(lane.min.x, lane.max.x);
         let (top, tip) = (ruler.max.y - 13.0, ruler.max.y);
         let head = vec![pos2(px - 5.0, top), pos2(px + 5.0, top), pos2(px + 5.0, tip - 5.0), pos2(px, tip), pos2(px - 5.0, tip - 5.0)];
         ui.painter().add(egui::Shape::convex_polygon(head, t.playhead, Stroke::NONE));
         ui.painter().line_segment([pos2(px, tip), pos2(px, lane.max.y)], Stroke::new(1.0, t.playhead));
         app.auto.add("effectControls.playhead", Rect::from_min_max(pos2(px - 5.0, top), pos2(px + 5.0, tip)), "playhead");
     }
-    // footer timecode
+    // footer timecode + keyframe zoom/pan bar (#645)
+    let footer_y = rect.max.y - 13.0;
     let tc = filmcraft_time::format_time(ph, seq.settings.frame_rate, seq.settings.drop_frame, filmcraft_time::TimeDisplay::Timecode, 48000);
-    ui.painter().text(pos2(rect.min.x + 10.0, rect.max.y - 13.0), Align2::LEFT_CENTER, tc, Tokens::mono(13.0), t.timecode);
+    let tc_text = if view.span() < 0.995 { format!("{tc}  ({:.1}×)", 1.0 / view.span()) } else { tc };
+    ui.painter().text(pos2(rect.min.x + 10.0, footer_y), Align2::LEFT_CENTER, tc_text, Tokens::mono(12.5), t.timecode);
+    draw_zoom_bar(app, ui, lane, footer_y, &mut view);
+    view.save(app);
     keys.finish(app, ui);
     run(app, ui.ctx(), actions);
 }
@@ -508,12 +689,13 @@ fn seq_name(app: &FilmcraftApp) -> String {
     app.session.state.active_sequence.and_then(|s| app.session.project.item(s)).map(|i| i.name.clone()).unwrap_or_default()
 }
 
-/// The keyframe lane's time ruler: ticks and sequence timecode across the clip's stretch of the
-/// timeline (the lane shows exactly the clip, so the ruler starts at the clip's start).
-fn paint_ruler(p: &egui::Painter, ruler: Rect, it: &TrackItem, rate: filmcraft_time::FrameRate, drop_frame: bool, t: &Tokens) {
+/// The keyframe lane's time ruler: ticks and sequence timecode across the visible zoomed stretch
+/// of the clip.
+fn paint_ruler(p: &egui::Painter, ruler: Rect, it: &TrackItem, rate: filmcraft_time::FrameRate, drop_frame: bool, view: EcView, t: &Tokens) {
     let p = p.with_clip_rect(ruler);
     let dur = it.duration.0.max(1) as f64;
-    let frame_px = ruler.width() as f64 * rate.frame_duration().0.max(1) as f64 / dur;
+    let visible_dur = (dur * view.span()).max(1.0);
+    let frame_px = ruler.width() as f64 * rate.frame_duration().0.max(1) as f64 / visible_dur;
     let base = rate.timecode_base();
     let steps = [
         1,
@@ -537,7 +719,9 @@ fn paint_ruler(p: &egui::Painter, ruler: Rect, it: &TrackItem, rate: filmcraft_t
     // labels far enough apart to read; the small ticks divide the labelled ones evenly
     let label_step = steps.iter().copied().find(|s| *s > 0 && *s as f64 * frame_px >= 80.0);
     let minor = steps.iter().copied().find(|s| *s > 0 && *s as f64 * frame_px >= 8.0 && label_step.is_none_or(|l| l % s == 0));
-    let (f0, f1) = (rate.frame_at(it.start), rate.frame_at(it.end()));
+    let vis_start = it.start + Tick((view.start * dur).floor() as i64);
+    let vis_end = it.start + Tick((view.end * dur).ceil() as i64);
+    let (f0, f1) = (rate.frame_at(vis_start), rate.frame_at(vis_end));
     let base_y = ruler.max.y - 1.0;
     for (step, h, labelled) in [(minor, 3.0, false), (label_step, 7.0, true)] {
         let Some(step) = step else { continue };
@@ -547,7 +731,7 @@ fn paint_ruler(p: &egui::Painter, ruler: Rect, it: &TrackItem, rate: filmcraft_t
             if f > f1 {
                 break;
             }
-            let x = ruler.min.x + ((rate.tick_of(f) - it.start).0 as f64 / dur) as f32 * ruler.width();
+            let x = view.x_of(ruler, it, rate.tick_of(f));
             p.line_segment([pos2(x, base_y - h), pos2(x, base_y)], Stroke::new(1.0, t.tl_ruler_tick));
             if labelled {
                 let label = filmcraft_time::format_time(rate.tick_of(f), rate, drop_frame, filmcraft_time::TimeDisplay::Timecode, 48000);
@@ -783,12 +967,13 @@ pub(crate) fn param_row(
     }
     // keyframes in the lane: draggable diamonds; right-click for interpolation
     if param.is_animated() {
+        let view = EcView::from_app(app);
         let y = r.center().y;
-        let dur = it.duration.0.max(1) as f64;
+        let lane_painter = ui.painter().with_clip_rect(*lane);
         for k in &param.keyframes {
             let tl = timeline_time_of(it, k.time);
-            let f = ((tl - it.start).0 as f64 / dur) as f32;
-            if !(-0.01..=1.01).contains(&f) {
+            let f = view.norm_of(it, tl);
+            if !(-0.02..=1.02).contains(&f) {
                 continue;
             }
             let id = egui::Id::unique(("kf", clip.0, idx, pkey, k.time.0));
@@ -799,7 +984,7 @@ pub(crate) fn param_row(
             app.auto.add(&format!("effectControls.{}.{}.keyframe.{}", e.effect, pkey, k.time.0), kr, "keyframe");
             let selected = app.ui.keyframe_selection.contains(&reference);
             let col = if selected { t.hot_text } else { Color32::from_rgb(0xb0, 0xb0, 0xb0) };
-            selection::paint(ui.painter(), kr, k.interp, col);
+            selection::paint(&lane_painter, kr, k.interp, col);
             if resp.clicked_by(egui::PointerButton::Primary) {
                 actions.push(("playhead.set".into(), json!({"time": tl.0})));
             }
@@ -1469,11 +1654,13 @@ pub(crate) fn graph_rows(
     let (vr, _) = ui.allocate_exact_size(vec2(body.width(), 110.0), Sense::hover());
     let (velr, _) = ui.allocate_exact_size(vec2(body.width(), 64.0), Sense::hover());
     row_line(ui, velr, lane, &t);
+    let view = EcView::from_app(app);
     let speed = it.speed.abs().max(1e-6);
     let dur = it.duration.0.max(1) as f64;
-    // The media time shown at lane fraction `f`; a reversed clip runs backwards from its out point.
-    let to_media = |f: f64| {
-        if it.reverse { it.moving_source_time_at(it.start + Tick((f * dur) as i64)) } else { it.source_in + Tick((f * dur * speed) as i64) }
+    // The media time shown at lane fraction `lane_f`; a reversed clip runs backwards from its out point.
+    let to_media = |lane_f: f64| {
+        let clip_f = (view.start + lane_f * view.span()).clamp(0.0, 1.0);
+        if it.reverse { it.moving_source_time_at(it.start + Tick((clip_f * dur) as i64)) } else { it.source_in + Tick((clip_f * dur * speed) as i64) }
     };
     let x_of = |f: f32| lane.min.x + f * lane.width();
     // samples: one row of curve values per sample (a point's NaN "auto" coordinate is skipped)
@@ -1513,11 +1700,10 @@ pub(crate) fn graph_rows(
     if plot.double_clicked()
         && let Some(pos) = plot.interact_pointer_pos()
     {
-        let f = ((pos.x - lane.min.x) / lane.width().max(1.0)).clamp(0.0, 1.0) as f64;
         // On a frame, so the keyframe navigator (which moves the playhead, kept on frames) can
         // reach the new keyframe; and inside the clip.
         let rate = app.session.active_sequence().map(|q| q.settings.frame_rate).unwrap_or_default();
-        let mut timeline = rate.snap_nearest(Tick(it.start.0.saturating_add((f * dur) as i64)));
+        let mut timeline = rate.snap_nearest(view.tick_of(*lane, it, pos.x));
         if timeline >= it.end() {
             timeline = rate.snap((it.end() - Tick(1)).max(it.start));
         }
@@ -1583,7 +1769,7 @@ pub(crate) fn graph_rows(
         p.add(egui::Shape::line(line, Stroke::new(1.5, curve_color(c))));
     }
     // velocity (units per second, derivative of the sampled value; a point's speed along its path)
-    let secs = (dur * speed / filmcraft_time::TICKS_PER_SECOND as f64 / n as f64).max(1e-9);
+    let secs = (dur * view.span() * speed / filmcraft_time::TICKS_PER_SECOND as f64 / n as f64).max(1e-9);
     let vel: Vec<f64> = vals
         .windows(2)
         .map(|w| {
@@ -1629,7 +1815,8 @@ fn draw_graph_keyframes(
     keys: &mut Interaction,
 ) {
     let t = app.tokens;
-    let to_f = |m: Tick| lane_fraction(it, m);
+    let view = EcView::from_app(app);
+    let to_f = |m: Tick| view.norm_of_fraction(f64::from(lane_fraction(it, m)));
     let x_of = |f: f32| lane.min.x + f * lane.width();
     let y_of = |v: f64| area.max.y - ((v - lo) / (hi - lo)) as f32 * area.height();
     let v_of = |y: f32| lo + ((area.max.y - y) / area.height()) as f64 * (hi - lo);
@@ -1907,7 +2094,7 @@ mod lane_tests {
                             it.start = Tick(start);
                             it.duration = Tick(duration);
                             let ruler = Rect::from_min_size(pos2(10.0, 10.0), vec2(width, RULER_H));
-                            paint_ruler(ui.painter(), ruler, &it, filmcraft_time::FrameRate { num, den }, false, &t);
+                            paint_ruler(ui.painter(), ruler, &it, filmcraft_time::FrameRate { num, den }, false, EcView::FULL, &t);
                         }
                     }
                 }
@@ -1928,7 +2115,7 @@ mod lane_tests {
         let ctx = context();
         let t = Tokens::for_kind(Default::default());
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-            paint_ruler(ui.painter(), Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, RULER_H)), &it, rate, false, &t);
+            paint_ruler(ui.painter(), Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, RULER_H)), &it, rate, false, EcView::FULL, &t);
         });
         out.textures_delta.clear();
         fn texts(s: egui::Shape, out: &mut Vec<String>) {
@@ -2000,7 +2187,7 @@ mod graph_drag_tests {
                 let body = Rect::from_min_size(pos2(8.0, 8.0), vec2(320.0, 200.0));
                 let lane = Rect::from_min_max(pos2(360.0, 8.0), pos2(760.0, 220.0));
                 let mut actions = Vec::new();
-                let mut keys = Interaction::begin(&mut self.app, ui, Rect::NOTHING, self.clip.0);
+                let mut keys = Interaction::begin(&mut self.app, ui, Rect::NOTHING, self.clip.0, 1.0);
                 graph_rows(&mut self.app, ui, body, self.clip, index, None, pd, &effect.params[self.param], &lane, &it, &mut actions, &mut keys);
                 run(&mut self.app, ui.ctx(), actions);
             });
@@ -2038,7 +2225,7 @@ mod graph_drag_tests {
             let body = Rect::from_min_size(pos2(8.0, 8.0), vec2(320.0, 200.0));
             let lane = Rect::from_min_max(pos2(360.0, 8.0), pos2(760.0, 220.0));
             let mut actions = Vec::new();
-            let mut keys = Interaction::begin(&mut d.app, ui, lane, d.clip.0);
+            let mut keys = Interaction::begin(&mut d.app, ui, lane, d.clip.0, 1.0);
             graph_rows(&mut d.app, ui, body, d.clip, index, None, pd, &effect.params[d.param], &lane, &it, &mut actions, &mut keys);
             times = keys.key_times().to_vec();
         });
@@ -2060,7 +2247,7 @@ mod graph_drag_tests {
         let mut out = d.ctx.run_ui(egui::RawInput { time: Some(0.1), ..Default::default() }, |ui| {
             let body = Rect::from_min_size(pos2(8.0, 8.0), vec2(320.0, 200.0));
             let mut actions = Vec::new();
-            let mut keys = Interaction::begin(&mut d.app, ui, lane, d.clip.0);
+            let mut keys = Interaction::begin(&mut d.app, ui, lane, d.clip.0, 1.0);
             graph_rows(&mut d.app, ui, body, d.clip, index, None, pd, &effect.params[d.param], &lane, &it, &mut actions, &mut keys);
             times = keys.key_times().to_vec();
         });

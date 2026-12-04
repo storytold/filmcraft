@@ -829,3 +829,45 @@ fn keyframe_menu_clear_deletes_only_the_clicked_keyframe_of_a_selection() {
     assert_eq!((scale.len(), position), (1, 1), "2 of 3 keyframes remain: {scale:?}");
     assert!(!scale.contains(&time), "the right-clicked Scale keyframe is the one deleted");
 }
+
+#[test]
+fn effect_controls_zoom_and_pan_bar() {
+    let (mut d, clip) = Driver::demo();
+    // Place two tightly clustered Scale keyframes near the middle of the clip.
+    d.seek(2.0);
+    d.exec("effects.setParam", json!({"clip": clip.id, "effect": "motion", "param": "scale", "value": 100.0, "keyframe": true}));
+    d.seek(2.5);
+    d.exec("effects.setParam", json!({"clip": clip.id, "effect": "motion", "param": "scale", "value": 120.0, "keyframe": true}));
+    d.frames(3);
+    let keys = d.parameter(&clip, "motion", "scale").keyframes;
+    let id0 = format!("effectControls.motion.scale.keyframe.{}", keys[0].time.0);
+    let id1 = format!("effectControls.motion.scale.keyframe.{}", keys[1].time.0);
+    let dist_full = (d.rect(&id1)[0] - d.rect(&id0)[0]).abs();
+    assert!(dist_full > 1.0);
+
+    // Click + twice to zoom in; keyframes spread further apart horizontally.
+    d.click("effectControls.zoomIn");
+    d.click("effectControls.zoomIn");
+    d.frames(3);
+    let (s_zoom, e_zoom) = d.harness.state().ui.effect_controls_view;
+    assert!(e_zoom - s_zoom < 0.7, "zooming in narrowed view span: {s_zoom}..{e_zoom}");
+    let dist_zoomed = (d.rect(&id1)[0] - d.rect(&id0)[0]).abs();
+    assert!(dist_zoomed > dist_full * 1.4, "keyframes spread apart when zoomed: {dist_full} -> {dist_zoomed}");
+
+    // Drag the zoom thumb left to pan, shifting the view window.
+    let thumb = d.rect("effectControls.zoomThumb");
+    let tx = thumb[0] + thumb[2] * 0.5;
+    let ty = thumb[1] + thumb[3] * 0.5;
+    d.ok("ui.drag", json!({"from": {"x": tx, "y": ty}, "to": {"x": tx - 30.0, "y": ty}, "steps": 5}));
+    d.frames(3);
+    let (s_pan, _) = d.harness.state().ui.effect_controls_view;
+    assert!(s_pan < s_zoom, "dragging thumb left panned start earlier: {s_zoom} -> {s_pan}");
+
+    // Double-click track resets to full clip fit (0..1).
+    d.frames(30);
+    let track = d.rect("effectControls.zoomTrack");
+    d.ok("ui.click", json!({"x": track[0] + track[2] - 4.0, "y": track[1] + track[3] * 0.5, "count": 2}));
+    d.frames(3);
+    let (s_fit, e_fit) = d.harness.state().ui.effect_controls_view;
+    assert!((s_fit - 0.0).abs() < 1e-6 && (e_fit - 1.0).abs() < 1e-6, "double-click reset to full fit: {s_fit}..{e_fit}");
+}
