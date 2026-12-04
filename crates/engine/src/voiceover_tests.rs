@@ -268,20 +268,32 @@ fn capture_playback_never_mixes_two_takes_cue_schedules() {
     assert_eq!(playback.read(), Some((Tick(7), 2)));
 
     // A take's count is its first cue modulo 5, so a mixed pair is told apart from a whole one.
-    let done = AtomicBool::new(false);
+    let (reading, done) = (AtomicBool::new(false), AtomicBool::new(false));
     std::thread::scope(|scope| {
         scope.spawn(|| {
+            // The writer starts once the reader is looping, so the two overlap.
+            while !reading.load(Ordering::Acquire) {
+                std::thread::yield_now();
+            }
             for take in 1..=300_000_i64 {
                 playback.begin(take, (take % 5) as usize);
             }
             done.store(true, Ordering::Release);
         });
+        reading.store(true, Ordering::Release);
         let mut whole = 0_u32;
-        while !done.load(Ordering::Acquire) {
-            let Some((first, count)) = playback.read() else { continue };
+        loop {
+            // Whether the writer had finished is read before the schedule is, so the last pass reads
+            // the settled schedule: the reader sees at least one whole take however the threads run.
+            let finished = done.load(Ordering::Acquire);
+            let (first, count) = playback.read().expect("a take was begun");
             if (first, count) != (Tick::ZERO, 0) {
                 assert_eq!(count, (first.0 % 5) as usize, "first cue {} with count {count}", first.0);
                 whole += 1;
+            }
+            if finished {
+                assert_eq!((first, count), (Tick(300_000), 0), "the settled schedule is the last take's");
+                break;
             }
         }
         assert!(whole > 0, "the reader never saw a take");
