@@ -66,6 +66,24 @@ fn merge_reallocates_ids_and_keeps_links() {
 }
 
 #[test]
+fn merge_remaps_source_size_provenance_into_the_destination_bin() {
+    let mut source = Project::new("source");
+    let first = sequence(&mut source, "First", FrameRate::FPS_25, false);
+    let second = sequence(&mut source, "Second", FrameRate::FPS_25, false);
+    let mut target = Project::new("target");
+    let existing = sequence(&mut target, "Existing", FrameRate::FPS_25, false);
+    let bin = target.add_bin("Imported", None);
+    let fragment = filmcraft_interchange::Imported { project: source, sequences: vec![first, second], source_size_sequences: vec![second] };
+    let (sequences, sized) = filmcraft_interchange::merge_with_provenance(&mut target, fragment, Some(bin));
+    assert_eq!(sequences.len(), 2);
+    assert_eq!(sized, vec![sequences[1]]);
+    assert_ne!(sized[0], existing);
+    assert_eq!(target.root.parent_of(sequences[0]), Some(bin));
+    assert_eq!(target.root.parent_of(sequences[1]), Some(bin));
+    assert_eq!(target.item(sequences[1]).unwrap().name, "Second");
+}
+
+#[test]
 fn otio_import_merges_saved_palette_without_duplicates_or_overflow() {
     use filmcraft_project::HexColor;
     let mut src = Project::new("source");
