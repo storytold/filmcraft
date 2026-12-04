@@ -25,6 +25,7 @@ use crate::{EngineError, Result, Session};
 
 mod edits;
 mod files;
+pub mod sections;
 
 type Run = fn(&mut Session, &Value) -> Result<Value>;
 type Enabled = fn(&Session) -> std::result::Result<(), String>;
@@ -611,6 +612,7 @@ pub fn commands() -> Vec<CommandSpec> {
     let mut v = base_commands();
     v.extend(edits::commands());
     v.extend(files::commands());
+    v.extend(sections::commands());
     v
 }
 

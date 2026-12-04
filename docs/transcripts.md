@@ -27,6 +27,10 @@ one at a time or all at once; turn the transcript into captions. Every action is
   `disfluency`; `transcript.import` keeps them and `transcript.export` (`json`) writes them back
   the same way. A mark counts as a filler word whatever the filler list is, and is left out of
   text and CSV exports and of captions.
+- A **section** is a marker with a duration, read as the words it spans: those whose middle is
+  inside its time. Sections are ordinary markers (the timeline, the Markers panel and marker
+  export show them); the sequence's in the sequence transcript, a clip's own in its source
+  transcript.
 - Speaker names come from the clip transcripts, so renaming "Speaker 1" in every transcript renames
   it across the sequence.
 - **Correcting text keeps the timing.** The typed words are aligned with the old ones: words that
@@ -62,6 +66,10 @@ one at a time or all at once; turn the transcript into captions. Every action is
 | `transcript.export` | Write the transcript to `path`: `format` `json` (the layout other editors' text panels read and write: segments with speaker and words, seconds), `native` (FilmCraft's own, ticks), `txt` (timecodes, speaker, paragraph) or `csv` (speaker, start, end, text). `item` for one clip. |
 | `transcript.import` | Read a `json` or `native` transcript file into `item`. Segment starts become paragraph starts. |
 | `transcript.mergeText` | Apply a corrected text file (`path`, or `text`) to `item`: the `txt` export after editing, or plain text. Words and speakers change; timing is kept. |
+| `transcript.markSection` | Make a section: a marker spanning words `from..=to` (frame-snapped outward), named from its first words unless `name` is given (`""`: no name), with `color` and `comment`. With `item`, a marker of that clip (it opens in the Source monitor). One undo step. |
+| `transcript.sections` | The sections of the transcript, in order: each duration marker's id, name, first and last word, times and text. A marker with no duration is not a section. `item` for a clip's own. |
+| `transcript.selectSection` | Mark the words of section `marker` as In and Out (the Source monitor's with `item`), as `transcript.select` does. |
+| `transcript.goToSection` | Go to the next section after the playhead (`direction: "previous"`: the one before) and select its words; `{"section": null}` when there is none. |
 | `transcript.createCaptions` | Lay the words out as captions on a new caption track (`maxChars`, `lines`, `minSeconds`, `maxSeconds`, `gapFrames`). |
 | `transcript.models` / `transcript.downloadModel` | List the speech models (size, licence, installed) / download one. |
 

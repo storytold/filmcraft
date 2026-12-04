@@ -477,6 +477,24 @@ fn hostile_parameters_are_refused_without_changes() {
         ("transcript.removeMatches", json!({"query": "hello", "mode": 3})),
         ("transcript.removeFillers", json!({"mode": 3})),
         ("transcript.removePauses", json!({"mode": ["lift"]})),
+        ("transcript.markSection", json!({})),
+        ("transcript.markSection", json!({"from": 99})),
+        ("transcript.markSection", json!({"from": 0, "to": 99})),
+        ("transcript.markSection", json!({"from": -1})),
+        ("transcript.markSection", json!({"from": "0"})),
+        ("transcript.markSection", json!({"from": 0, "to": 1.5})),
+        ("transcript.markSection", json!({"from": 0, "name": 7})),
+        ("transcript.markSection", json!({"from": 0, "color": "plaid"})),
+        ("transcript.markSection", json!({"from": 0, "item": nowhere})),
+        ("transcript.markSection", json!({"from": 99, "item": item.0})),
+        ("transcript.selectSection", json!({})),
+        ("transcript.selectSection", json!({"marker": "1"})),
+        ("transcript.selectSection", json!({"marker": nowhere})),
+        ("transcript.selectSection", json!({"marker": -1})),
+        ("transcript.goToSection", json!({"direction": "sideways"})),
+        ("transcript.goToSection", json!({"direction": 1})),
+        ("transcript.goToSection", json!({"item": nowhere})),
+        ("transcript.sections", json!({"item": nowhere})),
     ];
     for (id, p) in &cases {
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.execute(id, p.clone())));
@@ -572,4 +590,102 @@ fn selecting_words_one_after_another_is_one_undo_step() {
     s.execute("transcript.editText", json!({"from": 0, "text": "Hi"})).unwrap();
     s.execute("transcript.select", json!({"from": 2})).unwrap();
     assert_eq!(s.history.undo.len(), steps + 3);
+}
+
+/// Sections: markers with a duration over words. One is made from words (named from them, or as
+/// given), listed with its words, selected as In and Out, and stepped to from the playhead; an
+/// instant marker is not a section. In the source view they are the clip's own markers.
+#[test]
+fn sections_are_marked_listed_selected_and_stepped_through() {
+    let (mut s, item) = session();
+    let rate = s.sequence_rate();
+    let words = super::sequence_words(&s);
+    let undo = s.history.undo.len();
+    let a = s.execute("transcript.markSection", json!({"from": 0, "to": 2})).unwrap();
+    assert_eq!(a["name"], "Hello um world", "named from its words, without the closing stop");
+    assert_eq!(s.history.undo.len(), undo + 1, "one undo step");
+    let b = s.execute("transcript.markSection", json!({"from": 3, "to": 5, "name": "Answer", "color": "rose"})).unwrap();
+    s.execute("markers.add", json!({"time": words[1].start.0, "name": "Beat"})).unwrap();
+    let q = s.active_sequence().unwrap();
+    let m = q.markers.iter().find(|m| m.id.0 == b["marker"].as_u64().unwrap()).unwrap();
+    assert_eq!(m.name, "Answer");
+    assert_eq!(m.start, rate.snap(words[3].start), "it starts on the frame of its first word");
+    assert!(m.start + m.duration >= words[5].end && m.start + m.duration - rate.frame_duration() < words[5].end, "and ends on the frame after its last");
+
+    let listed = s.execute("transcript.sections", json!({})).unwrap();
+    let got: Vec<(String, u64, u64, String)> = listed["sections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| (x["name"].as_str().unwrap().into(), x["from"].as_u64().unwrap(), x["to"].as_u64().unwrap(), x["text"].as_str().unwrap().into()))
+        .filter(|x| x.0 != "Beat")
+        .collect();
+    assert!(got.contains(&("Hello um world".into(), 0, 2, "Hello um world.".into())), "{got:?}");
+    assert!(got.contains(&("Answer".into(), 3, 5, "Second speaker here.".into())), "{got:?}");
+    assert!(!listed.to_string().contains("\"name\":\"Beat\""), "an instant marker is not a section");
+
+    // select a section: its words are marked In and Out
+    s.execute("transcript.selectSection", json!({"marker": b["marker"]})).unwrap();
+    let q = s.active_sequence().unwrap();
+    let span = tx_range(&words, 3, 5, rate);
+    assert_eq!((q.mark_in, q.mark_out), (Some(span.0), Some(span.1 - rate.frame_duration())));
+
+    // step through them from the start
+    s.execute("playhead.set", json!({"time": 0})).unwrap();
+    let ours = |v: &Value| v["section"]["marker"].as_u64();
+    let mut seen = Vec::new();
+    loop {
+        let r = s.execute("transcript.goToSection", json!({})).unwrap();
+        let Some(id) = ours(&r) else { break };
+        assert!(seen.len() < 20, "stepping ends");
+        assert_eq!(s.playhead(), rate.snap(words[r["section"]["from"].as_u64().unwrap() as usize].start.max(Tick(r["section"]["start"].as_i64().unwrap()))));
+        seen.push(id);
+    }
+    let (ia, ib) = (a["marker"].as_u64().unwrap(), b["marker"].as_u64().unwrap());
+    let (pa, pb) = (seen.iter().position(|x| *x == ia).unwrap(), seen.iter().position(|x| *x == ib).unwrap());
+    assert!(pa < pb, "in the order they are spoken: {seen:?}");
+    // past the last one, Previous goes back to the one before it
+    let back = s.execute("transcript.goToSection", json!({"direction": "previous"})).unwrap();
+    assert_eq!(ours(&back), Some(seen[seen.len() - 2]));
+
+    // the source view: the clip's own markers, with the clip open in the Source monitor
+    let before = s.active_sequence().unwrap().markers.clone();
+    let c = s.execute("transcript.markSection", json!({"item": item.0, "from": 4, "to": 5, "name": ""})).unwrap();
+    assert_eq!(s.active_sequence().unwrap().markers, before, "the sequence's markers are left alone");
+    assert_eq!(s.state.source_item, Some(item));
+    let own = s.execute("transcript.sections", json!({"item": item.0})).unwrap();
+    let own = own["sections"].as_array().unwrap();
+    assert_eq!(own.len(), 1);
+    assert_eq!((own[0]["marker"].clone(), own[0]["name"].clone(), own[0]["text"].clone()), (c["marker"].clone(), json!(""), json!("speaker here.")));
+    s.execute("transcript.selectSection", json!({"item": item.0, "marker": c["marker"]})).unwrap();
+    let view = crate::clip_ops::source_view(&s, item).unwrap();
+    assert!(view.mark_in.is_some() && view.mark_out.is_some());
+}
+
+/// A word range's frames: start, and the frame after the end.
+fn tx_range(words: &[filmcraft_edit::transcript::SeqWord], a: usize, b: usize, rate: filmcraft_time::FrameRate) -> (Tick, Tick) {
+    let r = filmcraft_edit::transcript::word_range(words, a, b, rate).unwrap();
+    (r.start, r.end())
+}
+
+#[test]
+fn a_section_is_named_from_its_first_words() {
+    use super::sections::name_from;
+    let w = |t: &str| filmcraft_edit::transcript::SeqWord {
+        text: t.into(),
+        start: Tick::ZERO,
+        end: Tick::ZERO,
+        clip: filmcraft_project::ClipId(0),
+        item: ItemId(0),
+        index: 0,
+        track: 0,
+        speaker: None,
+        confidence: 1.0,
+        para: None,
+    };
+    assert_eq!(name_from(&[w("Well,"), w("[filler]"), w("it"), w("started.")]), "Well, it started");
+    let long: Vec<_> = "one two three four five six seven eight".split(' ').map(w).collect();
+    assert_eq!(name_from(&long), "one two three four five six…");
+    assert_eq!(name_from(&[w("Supercalifragilisticexpialidocious-and-then-some-more-words")]), "Supercalifragilisticexpialidocious-and-then-som…");
+    assert_eq!(name_from(&[]), "");
 }
