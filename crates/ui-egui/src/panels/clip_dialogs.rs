@@ -1,7 +1,7 @@
 //! Edit / Clip / File menu dialogs (M3.10): Paste Attributes, Remove Attributes, Offline File,
 //! Make Subclip, Edit Subclip, Modify ▸ Audio Channels, Modify ▸ Timecode, Frame Hold Options,
 //! Field Options, Clip Speed / Duration, Nest… (Nested Sequence Name), Rename…, and the Close Project,
-//! Open Project and Quit "save changes?" prompts.
+//! Open Project, New Project and Quit "save changes?" prompts.
 //!
 //! The open dialog lives in `UiState::clip_dialog` (serde): the engine command it runs and the
 //! parameters being edited — the same JSON the command takes — so agents can open a dialog from
@@ -31,10 +31,12 @@
 //! - Close Project `closeProject.save`, `closeProject.dontSave`, `closeProject.cancel`;
 //! - Open Project (asked once the project to open is chosen, see [`ask_before_open`])
 //!   `openProject.save`, `openProject.dontSave`, `openProject.cancel`;
+//! - New Project (File ▸ New ▸ Project… over unsaved changes) `newProject.save`,
+//!   `newProject.dontSave`, `newProject.cancel`;
 //! - Quit (asked when the window is closed with unsaved changes, see [`intercept_quit`])
 //!   `quit.save`, `quit.dontSave`, `quit.cancel`.
 //!
-//! Close Project, Open Project and Quit ask with the suite's shared unsaved-changes dialog
+//! Close Project, Open Project, New Project and Quit ask with the suite's shared unsaved-changes dialog
 //! ([`show_unsaved`]), Don't Save · Cancel · Save.
 
 use crate::widgets::CenteredDialog as _;
@@ -80,6 +82,7 @@ fn unsaved(command: &str) -> Option<(&'static str, CloseScope)> {
         "file.closeProject" => ("closeProject", CloseScope::Close),
         "app.quit" => ("quit", CloseScope::Quit),
         "file.open" => ("openProject", CloseScope::Close),
+        "file.newProject" => ("newProject", CloseScope::Close),
         _ => return None,
     })
 }
@@ -144,7 +147,8 @@ pub fn route(app: &mut FilmcraftApp, id: &str, params: &Value) -> Option<Result<
     if id == "file.saveAll" && app.session.path.is_none() {
         return Some(app.file_dialog("file.save", params));
     }
-    if (id == "file.closeProject" && !app.session.is_dirty()) || id == "app.quit" {
+    // New Project replaces the project as Open does: with unsaved changes it asks the same question first
+    if (matches!(id, "file.closeProject" | "file.newProject") && !app.session.is_dirty()) || id == "app.quit" {
         return None;
     }
     let prefix = meta(id).map(|m| m.1).or(unsaved(id).map(|u| u.0))?;
@@ -301,12 +305,12 @@ fn defaults(app: &FilmcraftApp, id: &str) -> (Value, Value) {
                 json!({"duration": it.as_ref().map_or(0, |i| i.duration.0), "speed": speed.abs(), "fps": fps, "maintainPitch": maintain_pitch}),
             )
         }
-        "file.closeProject" => (json!({}), asked_over(s)),
+        "file.closeProject" | "file.newProject" => (json!({}), asked_over(s)),
         _ => (json!({}), Value::Null),
     }
 }
 
-/// The info of the Close Project, Open Project and Quit prompts: the project they are asked over
+/// The info of the Close Project, Open Project, New Project and Quit prompts: the project they are asked over
 /// (`Session::document_epoch`). When another project replaces it, the prompt closes.
 fn asked_over(s: &filmcraft_engine::Session) -> Value {
     json!({"project": s.document_epoch})
@@ -723,7 +727,7 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     app.ui.clip_dialog = Some(d);
 }
 
-/// Draw the unsaved-changes question of Close Project, Open Project and Quit, the suite's shared
+/// Draw the unsaved-changes question of Close Project, Open Project, New Project and Quit, the suite's shared
 /// dialog (Don't Save · Cancel · Save, Enter saves, Escape cancels), and act on its answer. A
 /// failed save keeps the question open with the reason under it.
 pub fn show_unsaved(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
@@ -880,7 +884,8 @@ fn save_then_leave(app: &mut FilmcraftApp, ctx: &egui::Context, mut d: ClipDialo
 }
 
 /// Go on after the unsaved-changes prompt (Don't Save, or Save once it saved): close the project,
-/// then for Quit close the window; for Open open the chosen project instead of closing.
+/// then for Quit close the window; for Open open the chosen project, and for New Project make the
+/// new one, instead of closing.
 fn leave(app: &mut FilmcraftApp, ctx: &egui::Context, prompt: &ClipDialogDraft) {
     let command = prompt.command.as_str();
     // Quit ▸ Don't Save discards the changes: closing the project also clears their recovery
@@ -895,6 +900,11 @@ fn leave(app: &mut FilmcraftApp, ctx: &egui::Context, prompt: &ClipDialogDraft) 
     if command == "app.quit" {
         app.quit_confirmed = true;
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+    if command == "file.newProject"
+        && let Err(e) = app.session.execute("file.newProject", json!({}))
+    {
+        app.ui.status = e.to_string();
     }
     if command == "file.open"
         && let Some(path) = prompt.params["path"].as_str()

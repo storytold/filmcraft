@@ -678,6 +678,28 @@ fn close_all_projects_asks_to_save() {
     assert!(d.app().session.project.items.is_empty(), "closed at once");
 }
 
+/// File ▸ New ▸ Project… replaced a project with unsaved changes without asking; like Open, it asks
+/// Save / Don't Save / Cancel first, and makes the new project at once when nothing is unsaved.
+#[test]
+fn new_project_asks_to_save() {
+    let mut d = Driver::demo();
+    d.edit();
+    assert_eq!(d.menu("file.newProject")["dialog"], "newProject");
+    assert!(d.has("newProject.save") && d.has("newProject.dontSave") && d.has("newProject.cancel"));
+    d.click("newProject.cancel");
+    assert!(!d.app().session.project.items.is_empty() && d.app().session.is_dirty(), "Cancel keeps the project and its changes");
+    assert!(d.app().ui.clip_dialog.is_none());
+    d.menu("file.newProject");
+    d.click("newProject.dontSave");
+    assert!(d.app().session.project.items.is_empty() && !d.app().session.is_dirty(), "a new project, the changes discarded");
+    assert!(d.app().ui.clip_dialog.is_none());
+    // nothing unsaved: no question
+    let epoch = d.app().session.document_epoch;
+    d.menu("file.newProject");
+    assert!(d.app().ui.clip_dialog.is_none(), "no question without unsaved changes");
+    assert_ne!(d.app().session.document_epoch, epoch, "a new project at once");
+}
+
 /// File ▸ Revert discards the changes, so Enter must not answer Revert: Cancel has the focus, and
 /// Enter keeps the changes. Revert still reverts when clicked.
 #[test]
