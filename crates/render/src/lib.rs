@@ -430,7 +430,7 @@ pub fn caption_overlays(seq: &Sequence, t: Tick, w: usize, h: usize) -> Vec<film
     filmcraft_captions::burn::sequence_overlays(seq, t, w, h)
 }
 
-fn with_opacity(mut img: Image, op: f32) -> Image {
+pub(crate) fn with_opacity(mut img: Image, op: f32) -> Image {
     img.scale_alpha(op);
     img
 }
