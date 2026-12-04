@@ -509,7 +509,11 @@ fn hostile_parameters_are_refused_without_changes() {
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.execute(id, p.clone())));
         let shown = if p.to_string().len() > 200 { "(long text)".to_string() } else { p.to_string() };
         assert!(r.is_ok(), "{id} panicked on {shown}");
-        assert!(r.unwrap().is_err(), "{id} accepted {shown}");
+        // `execute` turns a handler's panic into an error of its own: that is a panic too
+        match r.unwrap() {
+            Ok(_) => panic!("{id} accepted {shown}"),
+            Err(e) => assert!(!e.to_string().contains("internal error in"), "{id} panicked on {shown}: {e}"),
+        }
         assert_eq!(*s.project, snap, "{id} changed the project on {shown}");
         assert_eq!(s.history.undo.len(), undo0, "{id} left an undo step on {shown}");
         assert!(s.state.clipboard.is_empty(), "{id} filled the clipboard on {shown}");
