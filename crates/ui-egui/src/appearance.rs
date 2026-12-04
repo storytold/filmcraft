@@ -147,6 +147,10 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(HeaderLayout::LabelTarget);
     // Production's path names its current place in the plain text of its ancestors.
     env.values.set(BreadcrumbLook::Plain);
+    // Production's Import page stands a page margin from the window's edges (q842).
+    env.values.set(craft::ui::shell::GreetingInset::PageMargin);
+    // Production's recent projects: one line each, the folder dim after the name, under a heading with no rule.
+    env.values.set(craft::ui::shell::RecentRowLook::Inline);
     // Production's inspectors with nothing selected show only their quiet message in the middle, with no header.
     env.values.set(InspectorEmptyLook::Caption);
     // An icon toggle or a segment that is on shows the pressed fill with its glyph in the text colour, as most of
