@@ -22,6 +22,7 @@ use craft::ui::list::{ChosenOption, CommandHighlight};
 use craft::ui::menu::{ContextMenuShortcuts, MenuIcons, ValueMark};
 use craft::ui::patterns::form_dialogs::FormLook;
 use craft::ui::patterns::panels::InspectorEmptyLook;
+use craft::ui::patterns::form_dialogs::{GuideOrientationChoice, OrientationControl, OrientationOrder};
 use craft::ui::runtime::env::{RootEnv, SystemState};
 use craft::ui::sections::{DialogButtonLook, SectionHeaderLook};
 use craft::ui::style::{InlineHover, ModalBackdrop};
@@ -109,6 +110,8 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(DocumentTabLook::Underline);
     // A dialog's categories are filled tabs, apart from the underlined tabs of the panels.
     env.values.set(DialogTabLook::Filled);
+    // Production's Add Guide offered the orientation as radio buttons, Vertical first.
+    env.values.set(GuideOrientationChoice::new(OrientationControl::Radios, OrientationOrder::VerticalFirst));
     // Production's gap between docked panels was plain at rest, its line showing only under the pointer.
     env.values.set(craft::ui::docking::SplitterRest::Clear);
     env.values.set(NumberPrecision::Stepped);
