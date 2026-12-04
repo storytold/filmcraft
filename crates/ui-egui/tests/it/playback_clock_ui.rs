@@ -144,7 +144,7 @@ fn play_start(idle_frames: usize, pause: std::time::Duration) -> Option<(usize, 
     let item = r["items"][0].as_u64().unwrap();
     s.execute("file.newSequenceFromClip", json!({"items": [item]})).unwrap();
     s.set_playhead(Tick::from_seconds_f64(6.0));
-    let mut app = FilmcraftApp::new(s);
+    let mut app = FilmcraftApp::new(s, &egui::Context::default());
     app.audio = Some(Box::new(FakeOut { played: Arc::new(AtomicU64::new(0)), per_poll: 800, started: false, note: None }));
     let mut h = Harness::builder().with_size(egui::vec2(1280.0, 800.0)).with_step_dt(1.0 / 60.0).build_eframe(move |cc| {
         filmcraft_ui_egui::framework::install_headless(&cc.egui_ctx);

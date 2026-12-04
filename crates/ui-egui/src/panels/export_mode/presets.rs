@@ -8,7 +8,7 @@ use craft::ui::dialog::{Dialog, DialogId, DialogResult, DialogStack, StackDialog
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::Row;
 use craft::ui::patterns::presets::{
-    PresetBrowser, PresetEvent, PresetFns, PresetListLook, PresetMark, PresetRow, PresetRowMenu, PresetSource, PresetState, PresetView,
+    PresetBrowser, PresetEvent, PresetFns, PresetListStyle, PresetMark, PresetRow, PresetRowMenu, PresetSource, PresetState, PresetView,
 };
 use craft::ui::sections::{DialogRole, FooterButton};
 use craft::ui::text::TextField;
@@ -158,7 +158,7 @@ impl StackDialog for PresetManagerDialog {
                     let out = PresetBrowser::new(tl!("Presets"), Bind::bound(&mut self.state), &source)
                         .selection(Bind::given(selection.clone()))
                         .view_lock(PresetView::List)
-                        .list_look(PresetListLook::Names)
+                        .list_style(PresetListStyle::Names)
                         .toolbar(true)
                         .search_key("presetManager.search")
                         .row_menu(PresetRowMenu::Off)

@@ -651,17 +651,21 @@ fn choosing_a_project_in_the_import_dialog_adds_its_sequence_to_the_current_bin(
     source.execute("file.newSequence", json!({"name":"Reusable cut"})).unwrap();
     source.execute("file.saveAs", json!({"path":path})).unwrap();
 
-    let mut app = FilmcraftApp::new(Session::default());
-    let bin = app.session.execute("file.newBin", json!({"name":"Selects"})).unwrap()["bin"].as_u64().unwrap();
-    let name = app.session.project.name.clone();
-    app.ui.project_panel.bin = Some(bin);
-    app.hooks.pick_files = Some(Box::new(move |exts| {
-        assert!(exts.contains(&"fcproj"));
-        vec![path.to_string_lossy().into_owned()]
-    }));
-    let result = app.file_dialog("file.import", &json!({})).unwrap();
-    let sequence = ItemId(result["sequences"][0].as_u64().unwrap());
-    assert_eq!(app.session.project.item(sequence).unwrap().name, "Reusable cut");
+    // the port's picker is the framework's file service: answer File ▸ Import's request with the project
+    use craft::host::{Files, Picked};
+    let (mut d, files) = scripted_driver(Session::default());
+    let bin = d.exec("file.newBin", json!({"name":"Selects"}))["bin"].as_u64().unwrap();
+    let name = d.app().session.project.name.clone();
+    d.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": bin, "how": "inPlace"}}));
+    let requests = files.requests().len();
+    d.ok("ui.menu.invoke", json!({"id": "file.import", "params": {}}));
+    d.wait_until("import picker", |_| files.requests().len() > requests);
+    let request = files.requests().last().cloned().unwrap();
+    assert!(request.filters.iter().any(|filter| filter.extensions.iter().any(|ext| ext == "fcproj")), "the import picker offers projects");
+    files.answer_next(Picked::Paths(vec![path])).unwrap();
+    d.wait_until("imported sequence", |d| d.app().session.project.sequences().any(|sequence| sequence.name == "Reusable cut"));
+    let app = d.app();
+    let sequence = app.session.project.sequences().find(|sequence| sequence.name == "Reusable cut").unwrap().id;
     assert_eq!(app.session.project.root.parent_of(sequence).unwrap().0, bin);
     assert_eq!(app.session.project.name, name);
     assert!(app.session.path.is_none());

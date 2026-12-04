@@ -293,7 +293,8 @@ impl WorkspacePrefs {
         saved.extend(set.builtin.iter().filter_map(|b| set.overrides.get(&b.id).and_then(|w| entry(&b.name, w))));
         let current = set.current();
         let last = current.and_then(|c| set.edited.get(&c.id).and_then(|w| entry(&c.name, w)));
-        WorkspacePrefs { saved, current: current.map_or_else(|| set.current.clone(), |c| c.name.clone()), last }
+        // the set holds the built-in Lined Script, so a saved one is changes to it
+        WorkspacePrefs { saved, current: current.map_or_else(|| set.current.clone(), |c| c.name.clone()), last, lined_script_builtin: true }
     }
 
     pub fn load(path: &std::path::Path) -> Self {

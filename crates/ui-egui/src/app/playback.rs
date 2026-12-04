@@ -460,7 +460,7 @@ mod preroll_tests {
             session.execute("file.openDemoProject", json!({})).unwrap();
             session.execute("prefs.set", json!({"key": "playback.startWaitSeconds", "value": cap})).unwrap();
             let ctx = egui::Context::default();
-            let mut app = FilmcraftApp::new(session);
+            let mut app = FilmcraftApp::new(session, &ctx);
             app.audio = None;
             app.play(1.0);
             let mut frames = 0;
