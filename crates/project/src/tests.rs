@@ -409,3 +409,109 @@ fn sequence_display_format_round_trips_and_old_files_load_as_timecode() {
     let old: SequenceSettings = serde_json::from_value(v).unwrap();
     assert_eq!(old.display, TimeDisplay::Timecode);
 }
+
+#[test]
+fn reassigned_sequence_ids_are_all_new_and_its_references_follow_them() {
+    let (mut p, clip, seq) = demo_project();
+    let rate = FrameRate::FPS_24;
+    let marker = |id: u64| Marker {
+        url: String::new(),
+        author: String::new(),
+        custom_color: None,
+        id: MarkerId(id),
+        start: Tick(0),
+        duration: Tick(0),
+        name: String::new(),
+        comment: String::new(),
+        kind: MarkerKind::Comment,
+        color: Label::Iris,
+    };
+    let mut v = Vec::new();
+    for at in [0, 48] {
+        let mut it = p.make_track_item(clip, TrackKind::Video, rate.tick_of(at), TimeRange::new(Tick(0), rate.tick_of(48)), rate).unwrap();
+        it.markers.push(marker(p.alloc_id()));
+        v.push(it);
+    }
+    let mut a = p.make_track_item(clip, TrackKind::Audio, Tick(0), TimeRange::new(Tick(0), rate.tick_of(48)), rate).unwrap();
+    let (link, group) = (p.alloc_id(), p.alloc_id());
+    (v[0].link, a.link) = (Some(link), Some(link));
+    (v[0].group, v[1].group) = (Some(group), Some(group));
+    let transition = Transition {
+        id: TransitionId(p.alloc_id()),
+        effect: effect::find_effect("opacity").unwrap().instance(),
+        start: rate.tick_of(36),
+        duration: rate.tick_of(24),
+        from: Some(v[0].id),
+        to: Some(v[1].id),
+        align: TransitionAlign::CenterAtCut,
+        reverse: false,
+    };
+    let submix = Track::new(TrackId(p.alloc_id()), TrackKind::Audio, "Submix 1".into());
+    let mut captions = CaptionTrack::new(TrackId(p.alloc_id()), "Subtitle".into(), CaptionFormat::Cea608);
+    captions.captions.push(Caption {
+        id: ClipId(p.alloc_id()),
+        start: Tick(0),
+        duration: Tick(TICKS_PER_SECOND),
+        text: "Hello".into(),
+        speaker: None,
+        cue_id: None,
+        settings: String::new(),
+    });
+    let seq_marker = marker(p.alloc_id());
+    let q = p.sequence_mut(seq).unwrap();
+    q.video_tracks[0].items = v;
+    q.video_tracks[0].transitions.push(transition);
+    q.audio_tracks[0].items.push(a);
+    q.audio_tracks[0].mixer.sends.push(TrackSend::new(submix.id));
+    q.audio_tracks[0].mixer.output = Some(submix.id);
+    q.submix_tracks.push(submix);
+    q.caption_tracks.push(captions);
+    q.markers.push(seq_marker);
+    let (v1, a1) = (q.video_tracks[0].id, q.audio_tracks[0].id);
+    q.multicam = Some(MulticamSource {
+        cameras: vec![Camera { name: "Camera 1".into(), video_track: Some(v1), audio_tracks: vec![a1], enabled: true, source: Some(clip) }],
+        audio: MulticamAudio::default(),
+        sync: String::new(),
+    });
+
+    let original = p.sequence(seq).unwrap().clone();
+    let mut copy = original.clone();
+    copy.reassign_ids(&mut || p.alloc_id());
+
+    // every id the sequence owns, of any kind
+    fn owned(q: &Sequence) -> Vec<u64> {
+        let mut ids: Vec<u64> = q.markers.iter().map(|m| m.id.0).collect();
+        for t in q.all_tracks().chain(&q.submix_tracks) {
+            ids.push(t.id.0);
+            for c in &t.items {
+                ids.push(c.id.0);
+                ids.extend(c.markers.iter().map(|m| m.id.0));
+                ids.extend(c.link.into_iter().chain(c.group));
+            }
+            ids.extend(t.transitions.iter().map(|tr| tr.id.0));
+        }
+        for t in &q.caption_tracks {
+            ids.push(t.id.0);
+            ids.extend(t.captions.iter().map(|c| c.id.0));
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    }
+    let (old, new) = (owned(&original), owned(&copy));
+    assert_eq!(old.len(), new.len(), "the copy owns as many ids as its source");
+    assert!(new.iter().all(|id| !old.contains(id)), "the copy shares no id with its source");
+    assert!(new.iter().all(|id| *id < p.next_id), "the copy's ids come from the project's allocator");
+
+    let (cv, ca) = (&copy.video_tracks[0], &copy.audio_tracks[0]);
+    let tr = &cv.transitions[0];
+    assert_eq!((tr.from, tr.to), (Some(cv.items[0].id), Some(cv.items[1].id)), "the transition joins the copy's own clips");
+    assert!(cv.items[0].link.is_some() && cv.items[0].link == ca.items[0].link, "linked partners stay linked");
+    assert!(cv.items[0].group.is_some() && cv.items[0].group == cv.items[1].group, "grouped clips stay grouped");
+    let submix = copy.submix_tracks[0].id;
+    assert_eq!((ca.mixer.sends[0].target, ca.mixer.output), (submix, Some(submix)), "sends and outputs reach the copy's submix");
+    let cam = &copy.multicam.as_ref().unwrap().cameras[0];
+    assert_eq!((cam.video_track, cam.audio_tracks.as_slice()), (Some(cv.id), [ca.id].as_slice()), "cameras name the copy's tracks");
+    assert!(copy.all_tracks().flat_map(|t| &t.items).all(|c| c.item == clip), "clips still play their source item");
+    assert_eq!(cam.source, Some(clip), "a camera still names the item it came from");
+}
