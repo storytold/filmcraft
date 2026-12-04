@@ -1124,6 +1124,43 @@ mod tests {
         assert_eq!(app.session.prefs.integrations.read_root, "/mine");
     }
 
+    /// The dialog itself notices control input: Reset… clicked by an agent on AI Integrations, then
+    /// OK clicked by the person, keeps the saved values and the dialog open.
+    #[test]
+    fn reset_by_control_input_is_not_saved_by_the_persons_ok() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default());
+        let mut agents = app.session.prefs.integrations.clone();
+        agents.read_root = "/mine".into();
+        app.session.set_agent_settings(agents).unwrap();
+        open(&mut app, "integrations").unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let app = app.with_control(rx);
+        let mut h = Harness::builder().with_size(vec2(1400.0, 1000.0)).build_eframe(move |cc| {
+            crate::framework::install_headless(&cc.egui_ctx);
+            app
+        });
+        h.run_steps(4);
+        // the agent's `ui.click`, through the app's input hook as in the running app
+        let (req, reply) = crate::control::ControlRequest::new("ui.click", json!({"id": "settings.reset"}));
+        tx.send(req).unwrap();
+        for _ in 0..20 {
+            let ctx = h.ctx.clone();
+            let mut raw = std::mem::take(h.input_mut());
+            eframe::App::raw_input_hook(h.state_mut(), &ctx, &mut raw);
+            *h.input_mut() = raw;
+            h.step();
+        }
+        assert_eq!(reply.try_recv().unwrap()["ok"], json!(true));
+        assert_ne!(*get(&h.state().ui.settings.as_ref().unwrap().values, "integrations.readRoot"), json!("/mine"), "reset in the draft");
+        h.get_by_label("OK").click();
+        h.run_steps(3);
+        assert_eq!(h.state().session.prefs.integrations.read_root, "/mine");
+        let d = h.state().ui.settings.as_ref().expect("the dialog stays open");
+        assert_eq!(*get(&d.values, "integrations.readRoot"), json!("/mine"), "put back");
+        assert!(!d.message.is_empty());
+    }
+
     /// A save that failed after the session took the values is tried again by the next OK, instead
     /// of the dialog closing with the change missing from the preferences file.
     #[test]
