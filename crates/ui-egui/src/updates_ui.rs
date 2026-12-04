@@ -7,7 +7,7 @@ use crate::FilmcraftApp;
 #[cfg(not(target_arch = "wasm32"))]
 use craft_ui::dialog::DialogHost;
 #[cfg(not(target_arch = "wasm32"))]
-use craft_update::stack_dialogs::{CheckChoice, UpdateCheckDialog};
+use craft_update::stack_dialogs::{CheckChoice, UpdateCheckDialog, UpdateWords};
 #[cfg(not(target_arch = "wasm32"))]
 use craft_update::updater::{Action, Status, Updater};
 
@@ -35,7 +35,7 @@ impl Default for Runtime {
     fn default() -> Self {
         Self {
             #[cfg(not(target_arch = "wasm32"))]
-            updater: Updater::new(&crate::UPDATE_APP, env!("CARGO_PKG_VERSION")),
+            updater: Updater::new(&crate::UPDATE_APP, env!("CARGO_PKG_VERSION")).with_translator(translate),
             #[cfg(not(target_arch = "wasm32"))]
             dialogs: DialogHost::new(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -49,6 +49,43 @@ impl Default for Runtime {
             manual_window_open: false,
         }
     }
+}
+
+/// The updater's messages under the update prompt in the interface language: craft-update passes its
+/// English text and the values of its `{name}` placeholders each time it draws.
+#[cfg(not(target_arch = "wasm32"))]
+fn translate(text: &str, args: &[(&str, &str)]) -> String {
+    crate::i18n::fmt(crate::i18n::t(text), args)
+}
+
+/// The check dialog's words in the interface language. Two of them have their wording in the catalogs
+/// under FilmCraft's own keys: the menu item with its ellipsis (the dialog's title has none) and the
+/// result message that names `{version}` and the app. They are bridged here to the dialog's
+/// `{app} {running}` placeholders; a language without those rows keeps the English.
+#[cfg(not(target_arch = "wasm32"))]
+fn update_words() -> UpdateWords {
+    use craft_i18n::{WordSet, Words};
+    fn own(key: &str) -> Option<&str> {
+        Some(crate::i18n::t(key)).filter(|text| *text != key)
+    }
+    UpdateWords::english().localized_in(&Words::new(|word| match word.english {
+        "Check for Updates" => own("Check for Updates…").map(|text| text.trim_end_matches('…').to_owned()),
+        "{app} {running} is the newest version." => own("FilmCraft {version} is currently the newest version available.")
+            .map(|text| text.replace("FilmCraft", "{app}").replace("{version}", "{running}")),
+        english => Some(crate::i18n::t(english).to_owned()),
+    }))
+}
+
+/// The English texts of the update dialogs, for the catalog scan (`i18n/tests.rs`): the check
+/// dialog's words, and the updater's own messages that `translate` handles. The update prompt's
+/// own words are drawn by craft-ui from the host's catalogs, which FilmCraft does not use.
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn update_texts() -> Vec<&'static str> {
+    use craft_i18n::WordSet;
+    let mut out: Vec<&'static str> = UpdateWords::WORDS.iter().map(|word| word.english).collect();
+    out.extend(["Couldn't start the update ({error})", "Save or close your open work first; the update restarts the app."]);
+    out
 }
 
 impl FilmcraftApp {
@@ -165,16 +202,16 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     #[cfg(target_arch = "wasm32")]
     if app.updates_rt.manual_window_open {
         let mut open = true;
-        egui::Window::new(crate::i18n::t("FilmCraft Updates"))
+        egui::Window::new(tl!("FilmCraft Updates"))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .pivot(egui::Align2::CENTER_CENTER)
             .default_pos(ctx.content_rect().center())
             .show(&ctx, |ui| {
-                ui.label(crate::i18n::t("Update check is not supported in the web browser."));
+                ui.label(tl!("Update check is not supported in the web browser."));
                 ui.add_space(8.0);
-                if ui.button(crate::i18n::t("OK")).clicked() {
+                if ui.button(tl!("OK")).clicked() {
                     app.updates_rt.manual_window_open = false;
                 }
             });
@@ -208,7 +245,7 @@ fn sync_check_dialog(rt: &mut Runtime) {
     if let Some(dialog) = rt.dialogs.get_mut::<UpdateCheckDialog>() {
         dialog.set_status(status);
     } else {
-        let mut dialog = UpdateCheckDialog::new(env!("CARGO_PKG_VERSION"));
+        let mut dialog = UpdateCheckDialog::new(env!("CARGO_PKG_VERSION")).words(update_words());
         dialog.set_status(status);
         rt.dialogs.open(dialog);
     }
@@ -245,6 +282,56 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
             updater.tick(&ctx);
         }
+    }
+
+    /// The updater's messages go through the interface language and fill their placeholders; a text
+    /// the catalog lacks stays English.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn translate_follows_the_interface_language() {
+        crate::i18n::set_current(crate::i18n::Language::De);
+        assert_eq!(translate("{panel} — coming in a later milestone", &[("panel", "Titel")]), "Titel – kommt in einem späteren Meilenstein");
+        let missing = "The update could not be installed: {reason}";
+        assert_eq!(translate(missing, &[("reason", "disk full")]), "The update could not be installed: disk full");
+        assert!(update_texts().contains(&"Check for Updates"));
+        crate::i18n::set_current(crate::i18n::Language::En);
+    }
+
+    /// The check result dialog's title and its up-to-date message in French come from the rows the
+    /// catalog already has under other keys, with the dialog's own values filled in.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn up_to_date_dialog_is_french() {
+        fn texts(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| texts(shape, out)),
+                egui::Shape::Text(t) => out.push(t.galley.text().to_owned()),
+                _ => {}
+            }
+        }
+        crate::i18n::set_current(crate::i18n::Language::Fr);
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default());
+        let mut dialog = UpdateCheckDialog::new("1.2.3").words(update_words());
+        dialog.set_status(Status::UpToDate);
+        app.updates_rt.dialogs.open(dialog);
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        ctx.global_style_mut(|style| style.animation_time = 0.0);
+        let mut shown = Vec::new();
+        for _ in 0..2 {
+            crate::framework::before_input(&ctx, &app);
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| app.updates_rt.dialogs.run(ui));
+            output.textures_delta.clear();
+            shown = Vec::new();
+            output.shapes.iter().for_each(|clipped| texts(&clipped.shape, &mut shown));
+        }
+        crate::i18n::set_current(crate::i18n::Language::En);
+        assert!(shown.iter().any(|text| text == "Rechercher les mises à jour"), "title in French: {shown:?}");
+        assert!(
+            shown.iter().any(|text| text.contains("est actuellement la version la plus récente disponible") && text.contains("1.2.3")),
+            "message in French: {shown:?}"
+        );
+        assert!(!shown.iter().any(|text| text.contains("is the newest version")), "no English left: {shown:?}");
     }
 
     #[test]
