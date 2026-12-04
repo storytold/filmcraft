@@ -562,6 +562,7 @@
 	Create a caption track or import a caption file.	Создание дорожки субтитров или импорт файла субтитров.
 	Create new caption track	Создать новую дорожку субтитров
 	Import captions file…	Импортировать файл субтитров…
+	Import Captions…	Импортировать файл субтитров…
 	New {format} track	Новая дорожка {format}
 	Add caption at playhead	Добавить субтитр в позиции курсора
 	Split caption at playhead	Разделить субтитр в позиции курсора

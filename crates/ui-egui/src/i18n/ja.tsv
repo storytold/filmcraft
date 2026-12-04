@@ -589,6 +589,7 @@
 	Create a caption track or import a caption file.	キャプショントラックを作成するか、キャプションファイルを読み込んでください。
 	Create new caption track	新規キャプショントラックを作成
 	Import captions file…	キャプションファイルを読み込み…
+	Import Captions…	キャプションファイルを読み込み…
 	New {format} track	新規 {format} トラック
 	Add caption at playhead	再生ヘッドの位置にキャプションを追加
 	Split caption at playhead	再生ヘッドの位置でキャプションを分割

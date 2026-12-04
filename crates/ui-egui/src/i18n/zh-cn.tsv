@@ -578,6 +578,7 @@
 	Create a caption track or import a caption file.	创建字幕轨道或导入字幕文件。
 	Create new caption track	创建新字幕轨道
 	Import captions file…	导入字幕文件…
+	Import Captions…	导入字幕文件…
 	New {format} track	新建 {format} 轨道
 	Add caption at playhead	在播放头处添加字幕
 	Split caption at playhead	在播放头处拆分字幕
