@@ -263,6 +263,11 @@ fn export_preview_command<'a>(app: &FilmcraftApp, id: &'a str, params: &Value) -
     }
 }
 
+/// Whether the Text panel has the keyboard with words of the sequence transcript selected.
+fn sequence_words_selected(app: &FilmcraftApp) -> bool {
+    app.ui.focused == PanelKind::Text && app.ui.text_tab == "Transcript" && !app.ui.transcript.source && app.ui.transcript_sel.is_some()
+}
+
 /// The Transcript tab's own Cut, Copy, Paste, Delete or Ripple Delete for the Edit menu command
 /// `id`, when the tab has the keyboard and words of the sequence transcript are selected: the
 /// commands then act on those words (Delete lifts them, Ripple Delete also closes the gap). In the
@@ -1168,6 +1173,11 @@ pub fn menu_items(app: &FilmcraftApp) -> Vec<MenuItem> {
             && let Some(enabled) = crate::panels::script::history_enabled(app, &it.id)
         {
             it.enabled = enabled;
+        }
+        // with words of the sequence transcript selected these act on the words (see
+        // `transcript_edit_op`), whether or not a Timeline clip is selected
+        if matches!(it.id.as_str(), "edit.cut" | "edit.copy" | "edit.clear" | "edit.rippleDelete") && sequence_words_selected(app) {
+            it.enabled = true;
         }
         if let Some(on) = engine_toggle(&app.session, &it.id) {
             it.checked = Some(on);

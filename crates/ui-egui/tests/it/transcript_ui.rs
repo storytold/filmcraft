@@ -1043,3 +1043,17 @@ fn delete_from_the_edit_menu_leaves_the_timeline_alone_in_the_source_view() {
         assert_eq!(*d.harness.state().session.active_sequence().unwrap(), before, "{id} changed the sequence");
     }
 }
+
+/// With transcript words selected and no Timeline clip, Edit ▸ Cut, Copy, Clear and Ripple Delete
+/// are enabled: they act on the words.
+#[test]
+fn the_edit_menu_is_enabled_for_selected_words() {
+    let (mut d, _) = talk();
+    d.ok("engine.execute", json!({"command": "timeline.select", "params": {"clips": []}}));
+    d.click_settle("text.transcript.word.1", 3);
+    let items = d.ok("ui.menu.list", json!({}));
+    for id in ["edit.cut", "edit.copy", "edit.clear", "edit.rippleDelete"] {
+        let it = items.as_array().unwrap().iter().find(|it| it["id"] == id).unwrap_or_else(|| panic!("no {id}"));
+        assert_eq!(it["enabled"], true, "{id}");
+    }
+}
