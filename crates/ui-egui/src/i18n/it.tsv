@@ -3734,3 +3734,151 @@
 	Toggle Color Grading Section	Attiva/disattiva sezione di gradazione colore
 	Color Grading Section	Sezione di gradazione colore
 	Read Video Scopes	Leggi oscilloscopi video
+
+# Lined Script, the Three-Way Color Corrector, relinking, LUT and MP3 export and other strings the
+# missing-translations report listed.
+	0. Export Script text	0. Esporta il testo della sceneggiatura
+	1 frame ({seconds} s)	1 fotogramma ({seconds} s)
+	1. Import Text	1. Importa testo
+	2. Add clips	2. Aggiungi clip
+	3. Follow candles	3. Segui le barre di copertura
+	4. Add marks	4. Aggiungi contrassegni
+	A candle shows a take's row coverage. Double-click a candle or thumbnail to open Source; press Space to play.	Una barra di copertura mostra le righe coperte da una ripresa. Fai doppio clic su una barra o una miniatura per aprirla in Sorgente; premi Spazio per riprodurre.
+	AV1 needs a hardware encoder; none was found on this machine, and FilmCraft has no software AV1 encoder yet.	AV1 richiede un codificatore hardware; su questo computer non ne è stato trovato nessuno e FilmCraft non ha ancora un codificatore AV1 software.
+	Add Another Candle	Aggiungi un'altra barra di copertura
+	Add Script Mark	Aggiungi contrassegno di sceneggiatura
+	Add Track	Aggiungi traccia
+	Add a mark at the Source playhead; cues the selected candle's source if needed	Aggiunge un contrassegno all'indicatore di riproduzione di Sorgente; se serve, carica la sorgente della barra selezionata
+	Add or edit Page on the selected line	Aggiungi o modifica la pagina sulla riga selezionata
+	Add or edit Scene on the selected line	Aggiungi o modifica la scena sulla riga selezionata
+	Cancel relink	Annulla ricollegamento
+	Candle Color	Colore barra di copertura
+	Candle color	Colore barra di copertura
+	Cannot read script as UTF-8 text: {error}	Impossibile leggere la sceneggiatura come testo UTF-8: {error}
+	Cannot read script: {error}	Impossibile leggere la sceneggiatura: {error}
+	Caption Export Settings	Impostazioni di esportazione dei sottotitoli
+	Caption Track	Traccia sottotitoli
+	Change Sequence Settings	Cambia impostazioni sequenza
+	Change the sequence to match the clip's settings?	Vuoi cambiare la sequenza per adattarla alle impostazioni della clip?
+	Choose a script	Scegli una sceneggiatura
+	Choose linked take ({count})	Scegli la ripresa collegata ({count})
+	Clear History	Cancella cronologia
+	Clear Offscreen	Togli fuori campo
+	Click to cue Source; Command/Ctrl-drag to move this mark to another script line	Fai clic per caricarla in Sorgente; trascina con Command/Ctrl per spostare questo contrassegno su un'altra riga della sceneggiatura
+	Clip Mismatch Warning	Avviso di clip non corrispondente
+	Clip: {settings}	Clip: {settings}
+	Command-drag (Mac) or Ctrl-drag (Windows) to adjust candle length	Trascina con Command (Mac) o Ctrl (Windows) per regolare la lunghezza della barra
+	Confirm Same Footage and Relink	Conferma che è lo stesso girato e ricollega
+	Cube LUT	LUT Cube
+	Delete Clips	Elimina clip
+	Delete Line	Elimina riga
+	Delete Mark	Elimina contrassegno
+	Delete Redoable Actions	Elimina azioni ripetibili
+	Delete Track	Elimina traccia
+	Delete the dimmed actions after the current state? They cannot be redone.	Vuoi eliminare le azioni in grigio dopo lo stato corrente? Non potranno essere ripetute.
+	Double-click to edit Page	Fai doppio clic per modificare la pagina
+	Double-click to edit Scene	Fai doppio clic per modificare la scena
+	Drag the tab to move the panel	Trascina la scheda per spostare il pannello
+	Drag to change script wrapping	Trascina per cambiare l'a capo della sceneggiatura
+	Drag to change the script's left margin	Trascina per cambiare il margine sinistro della sceneggiatura
+	Duration: {tc}	Durata: {tc}
+	Edit Line	Modifica riga
+	End: {tc}	Fine: {tc}
+	Export .cube…	Esporta .cube…
+	Exported {path} as {format}, from its file extension	{path} esportato come {format}, in base all'estensione del file
+	Exported {path}; not in the LUT: {effects}	{path} esportato; non inclusi nella LUT: {effects}
+	FilmCraft cannot confirm this is the same footage used by linked Script takes.	FilmCraft non può confermare che sia lo stesso girato usato dalle riprese collegate nella sceneggiatura.
+	Find in Project	Trova nel progetto
+	Find in Script	Trova nella sceneggiatura
+	Get started with Script	Inizia con la sceneggiatura
+	Hide FilmCraft	Nascondi FilmCraft
+	Hide Others	Nascondi altre
+	Highlight Balance	Bilanciamento luci
+	Highlight Hue	Tonalità luci
+	Highlight Level	Livello luci
+	Highlight Softness	Morbidezza luci
+	If it is the same footage, confirm the relink to preserve their marks. Otherwise cancel and replace the takes in Script.	Se è lo stesso girato, conferma il ricollegamento per conservarne i contrassegni. Altrimenti annulla e sostituisci le riprese nella sceneggiatura.
+	Import Text…	Importa testo…
+	Insert Line Below	Inserisci riga sotto
+	Jump to {caption} label	Vai all'etichetta {caption}
+	Keep Existing Settings	Mantieni le impostazioni attuali
+	Left margin	Margine sinistro
+	Lined Script	Sceneggiatura lineata
+	Looks for a newer FilmCraft release and offers to update.	Cerca una versione più recente di FilmCraft e propone l'aggiornamento.
+	MP3	MP3
+	MP3 48 kHz 320 kbps	MP3 48 kHz 320 kbps
+	MPEG audio (.mp3), joint stereo 48 kHz at 320 kbps	Audio MPEG (.mp3), joint stereo 48 kHz a 320 kbps
+	Mark Offscreen	Segna fuori campo
+	Mark or clear the selected candle rows as off-screen	Segna o togli come fuori campo le righe selezionate della barra
+	Midtone Balance	Bilanciamento mezzitoni
+	Midtone Hue	Tonalità mezzitoni
+	Midtone Level	Livello mezzitoni
+	Move Left	Sposta a sinistra
+	Move Right	Sposta a destra
+	Next match (Enter)	Risultato successivo (Invio)
+	No matches	Nessun risultato
+	Open Script	Apri sceneggiatura
+	Page	Pagina
+	Pasted text exceeds the 4 MiB limit.	Il testo incollato supera il limite di 4 MiB.
+	Plain text .txt supported.	È supportato il testo semplice .txt.
+	Plain-text script	Sceneggiatura in testo semplice
+	Previous match (Shift+Enter)	Risultato precedente (Shift+Invio)
+	Reattach this candle's source first.	Ricollega prima la sorgente di questa barra.
+	Rebind to Selected Project Clip	Ricollega alla clip selezionata nel progetto
+	Reconnect every matching candle in all scripts. Matching footage keeps its marks; other replacements require review.	Ricollega ogni barra corrispondente in tutte le sceneggiature. Il girato corrispondente conserva i contrassegni; le altre sostituzioni vanno controllate.
+	Reconnected {count} Script candle(s)	Barre di sceneggiatura ricollegate: {count}
+	Relink canceled; Script marks were preserved.	Ricollegamento annullato; i contrassegni della sceneggiatura sono stati conservati.
+	Replace and Clear Marks	Sostituisci e cancella i contrassegni
+	Replace matching candles and clear their marks?	Vuoi sostituire le barre corrispondenti e cancellarne i contrassegni?
+	Replace take?	Vuoi sostituire la ripresa?
+	Responsive Design – Time remaps the graphic's layer keyframes; clip effects like Opacity and Motion keep media time	Design reattivo – tempo rimappa i fotogrammi chiave dei livelli della grafica; gli effetti della clip come Opacità e Movimento seguono il tempo del media
+	Review Script marks	Controlla i contrassegni della sceneggiatura
+	Save your .txt file as UTF-8 plain text, then choose Import Text… above. Or choose New to write a script.	Salva il file .txt come testo semplice UTF-8, poi scegli Importa testo… qui sopra. Oppure scegli Nuovo per scrivere una sceneggiatura.
+	Script	Sceneggiatura
+	Script Thumbnail Back	Miniatura sceneggiatura indietro
+	Script Thumbnail Forward	Miniatura sceneggiatura avanti
+	Script help	Guida della sceneggiatura
+	Script section copied	Sezione della sceneggiatura copiata
+	Script settings	Impostazioni sceneggiatura
+	Script text exceeds the 4 MiB import limit	Il testo della sceneggiatura supera il limite di importazione di 4 MiB
+	Script text needs room for five leading setup lines	Il testo della sceneggiatura deve lasciare spazio a cinque righe iniziali di impostazione
+	Search text	Cerca testo
+	Select a candle row, find the matching frame in Source, then click the diamond Mark button in Script. Click a mark to return to that frame.	Seleziona una riga di una barra, trova il fotogramma corrispondente in Sorgente, poi fai clic sul pulsante a rombo Contrassegna nella sceneggiatura. Fai clic su un contrassegno per tornare a quel fotogramma.
+	Select one available media clip, subclip, or multicamera source in Project first.	Seleziona prima nel progetto una clip media disponibile, una sottoclip o una sorgente multicamera.
+	Select rows, then drag a clip from the Project panel onto the selection.	Seleziona delle righe, poi trascina una clip dal pannello Progetto sulla selezione.
+	Sequence: {settings}	Sequenza: {settings}
+	Set Work Area Bar In Point	Imposta l'attacco della barra dell'area di lavoro
+	Set Work Area Bar Out Point	Imposta lo stacco della barra dell'area di lavoro
+	Set as Default Transition	Imposta come transizione predefinita
+	Set selected candle rows to the current color; right-click for palette	Applica il colore corrente alle righe selezionate della barra; clic destro per la tavolozza
+	Shadow Balance	Bilanciamento ombre
+	Shadow Hue	Tonalità ombre
+	Shadow Level	Livello ombre
+	Shadow Softness	Morbidezza ombre
+	Shadow Threshold	Soglia ombre
+	Show line numbers	Mostra i numeri di riga
+	Show row colors	Mostra i colori delle righe
+	Source In/Out is only 1 frame. Choose Entire Source to export the whole sequence.	L'attacco/stacco della sorgente è di un solo fotogramma. Scegli Intera sorgente per esportare l'intera sequenza.
+	Start: {tc}	Inizio: {tc}
+	Take	Ripresa
+	Text size	Dimensione testo
+	The control server can't listen on 127.0.0.1:{port}: {error}	Il server di controllo non può restare in ascolto su 127.0.0.1:{port}: {error}
+	This clip does not match the sequence settings.	Questa clip non corrisponde alle impostazioni della sequenza.
+	This preference is not available yet.	Questa preferenza non è ancora disponibile.
+	This replacement could be different footage. Old script marks would point to the wrong frames.	Questa sostituzione potrebbe essere un girato diverso. I vecchi contrassegni della sceneggiatura punterebbero ai fotogrammi sbagliati.
+	This updates every matching candle in all scripts.	Questo aggiorna ogni barra corrispondente in tutte le sceneggiature.
+	Three-Way Color Corrector	Correttore colore a tre vie
+	Thumbnail size	Dimensione miniature
+	Time Format	Formato del tempo
+	Toggle Script Offscreen	Attiva/disattiva fuori campo nella sceneggiatura
+	Tonal Range	Gamma tonale
+	Transparency Grid	Griglia di trasparenza
+	Untitled Script	Sceneggiatura senza titolo
+	When enabled, GIF transparency is on/off: alpha below 128 is transparent; 128 and above is opaque.	Se attivo, la trasparenza GIF è solo on/off: un alfa sotto 128 è trasparente, da 128 in su è opaco.
+	Work Area Bar	Barra dell'area di lavoro
+	Wrap margin	Margine di a capo
+	no Korean font is installed on this system; the interface stays in English	nessun font coreano è installato su questo sistema; l'interfaccia resta in inglese
+	{current} of {count}	{current} di {count}
+	{frames} frames ({seconds} s)	{frames} fotogrammi ({seconds} s)
+	{name} already exists, so nothing was exported. To replace it, choose it in the save dialog.	{name} esiste già, quindi non è stato esportato nulla. Per sostituirlo, sceglilo nella finestra di salvataggio.
+	{n} Script-linked clip(s) still need review. Select each remaining source to relink.	Clip collegate alla sceneggiatura ancora da controllare: {n}. Seleziona ogni sorgente rimanente per ricollegarla.
