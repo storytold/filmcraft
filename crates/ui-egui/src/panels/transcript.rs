@@ -401,8 +401,15 @@ fn choose_file(app: &mut FilmcraftApp, l: Later) {
                 Some(i) => i.name.clone(),
                 None => tl!("Transcript").to_string(),
             };
+            // the sequence's transcript is of the sequence it was asked for: not of another one
+            // made active while the dialog was open
+            let sequence = app.session.state.active_sequence;
             app.pick_ui(FileDialog::save_as(tl!("Transcript"), &[ext], &format!("{name}.{ext}")), move |app, paths| {
                 let Some(path) = paths.into_iter().next() else { return };
+                if item.is_none() && app.session.state.active_sequence != sequence {
+                    app.ui.status = tl!("Not exported: another sequence is active now. Export its transcript again.").into();
+                    return;
+                }
                 let mut p = json!({"path": path, "format": ext});
                 if let Some(i) = item {
                     p["item"] = json!(i.0);

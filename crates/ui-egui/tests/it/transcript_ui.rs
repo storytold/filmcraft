@@ -1057,3 +1057,30 @@ fn the_edit_menu_is_enabled_for_selected_words() {
         assert_eq!(it["enabled"], true, "{id}");
     }
 }
+
+/// An export of the sequence transcript is of the sequence it was asked for: when another becomes
+/// active while the save dialog is open, nothing is written.
+#[test]
+fn a_transcript_export_is_not_written_for_another_sequence() {
+    let (mut d, item) = talk();
+    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let a = asked.clone();
+    d.harness.state_mut().hooks.run_dialog = Some(Box::new(move |_dialog| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        a.lock().unwrap().push(tx);
+        rx
+    }));
+    d.click_settle("text.transcript.exportFile", 3);
+    d.click_settle("text.transcript.exportFile.json", 3);
+    let answer = asked.lock().unwrap().pop().expect("the save dialog");
+    let first = d.harness.state().session.state.active_sequence;
+    // a sequence of the transcribed clip: it has a transcript too
+    d.ok("engine.execute", json!({"command": "file.newSequenceFromClip", "params": {"items": [item]}}));
+    assert_ne!(d.harness.state().session.state.active_sequence, first);
+    let path = std::env::temp_dir().join(format!("fc-transcript-ui-{}-other.json", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    answer.send(vec![path.to_string_lossy().to_string()]).unwrap();
+    d.frames(4);
+    assert!(!path.exists(), "the other sequence's transcript was written");
+    assert!(d.harness.state().ui.status.contains("sequence"), "{}", d.harness.state().ui.status);
+}
