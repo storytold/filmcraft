@@ -293,7 +293,8 @@ impl FilmcraftApp {
         {
             audio.recover();
         }
-        let reading = if self.playback.audio_clock { self.audio.as_ref().and_then(|a| a.played_frames().map(|f| (f, a.sample_rate()))) } else { None };
+        let reading =
+            if self.playback.audio_clock { self.audio.as_ref().and_then(|a| a.playback_position_frames().map(|f| (f, a.sample_rate()))) } else { None };
         if self.playback.audio_clock && reading.is_none() {
             // A device error relinquishes its clock immediately. Resume from the displayed
             // frame, rather than jumping to the old wall-clock anchor after buffered playback.
@@ -308,12 +309,12 @@ impl FilmcraftApp {
             self.ui.status = tl!("Audio output failed: playing without sound (check Settings > Audio Hardware)").into();
         }
         if let Some((f, sr)) = reading {
-            if f != self.playback.audio_seen.0 {
-                self.playback.audio_seen = (f, now);
+            if f as u64 != self.playback.audio_seen.0 {
+                self.playback.audio_seen = (f as u64, now);
             } else if now - self.playback.audio_seen.1 >= AUDIO_STALL_S {
                 // the device stopped consuming samples: continue from where the audio got to on
                 // the wall clock, without sound
-                let played = if sr > 0 { f as f64 / sr as f64 } else { 0.0 };
+                let played = if sr > 0 { f / f64::from(sr) } else { 0.0 };
                 self.playback.anchor_tick += Tick::from_seconds_f64(played * self.playback.speed);
                 self.playback.anchor_time = now;
                 self.playback.audio_clock = false;
@@ -325,7 +326,7 @@ impl FilmcraftApp {
             }
         }
         let elapsed = match reading {
-            Some((f, sr)) if self.playback.audio_clock && sr > 0 => f as f64 / sr as f64,
+            Some((f, sr)) if self.playback.audio_clock && sr > 0 => f / f64::from(sr),
             _ => now - self.playback.anchor_time,
         };
         let t = self.playback.anchor_tick + Tick::from_seconds_f64(elapsed * self.playback.speed);
@@ -552,6 +553,85 @@ mod smooth_playhead_tests {
             }
             last = Some(drawn);
         }
+    }
+
+    /// The frame the Program monitor shows is the frame of the device clock's reading at each
+    /// pass. With a clock that runs on between device callbacks, a 119.88 fps sequence drawn 240
+    /// times a second shows every frame; with one that moves once per 480-frame buffer (100 times
+    /// a second) it cannot, whatever the display does (#5421).
+    #[test]
+    fn on_the_audio_clock_a_120_fps_sequence_shows_every_frame_the_clock_reaches() {
+        let frames_shown = |device_step: u64| {
+            let mut session = Session::default();
+            session.execute("file.openDemoProject", json!({})).unwrap();
+            session.execute("sequence.settings", json!({"fps": 119.88})).unwrap();
+            let mut app = FilmcraftApp::new(session);
+            let played = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+            app.audio = Some(Box::new(BufferedDevice(played.clone())));
+            app.playback.playing = true;
+            app.playback.speed = 1.0;
+            app.playback.audio_clock = true;
+            app.playback.anchor_tick = Tick::ZERO;
+            let ctx = egui::Context::default();
+            let rate = app.session.sequence_rate();
+            let mut shown = std::collections::BTreeSet::new();
+            for pass in 0..240 {
+                let now = f64::from(pass) / 240.0;
+                played.store((now * 48_000.0) as u64 / device_step * device_step, std::sync::atomic::Ordering::Relaxed);
+                app.set_now_for_test(now);
+                app.advance_playback(&ctx);
+                shown.insert(rate.frame_at(app.session.playhead()));
+            }
+            assert!(app.playback.playing && app.playback.audio_clock, "still playing on the device clock");
+            shown
+        };
+        let (running_on, per_buffer) = (frames_shown(1), frames_shown(480));
+        let last = running_on.last().copied().unwrap_or(0);
+        let missed: Vec<i64> = (0..last).filter(|f| !running_on.contains(f)).collect();
+        assert!(last > 100 && missed.is_empty(), "frames never shown up to {last}: {missed:?}");
+        assert!(per_buffer.len() < running_on.len(), "a clock stepping once per buffer shows fewer frames: {} against {}", per_buffer.len(), running_on.len());
+    }
+
+    /// A 120 Hz repaint can land after a video boundary but before the next audio sample.
+    #[test]
+    fn on_the_audio_clock_a_subsample_boundary_does_not_skip_a_video_frame() {
+        struct FractionalDevice(std::sync::Arc<std::sync::atomic::AtomicU64>);
+
+        impl crate::AudioOut for FractionalDevice {
+            fn sample_rate(&self) -> u32 {
+                48_000
+            }
+            fn start(&mut self, _: Box<dyn FnMut(&mut [f32], usize) + Send>) -> Result<u32, String> {
+                Ok(48_000)
+            }
+            fn stop(&mut self) {}
+            fn played_frames(&self) -> Option<u64> {
+                self.playback_position_frames().map(|frames| frames as u64)
+            }
+            fn playback_position_frames(&self) -> Option<f64> {
+                Some(f64::from_bits(self.0.load(std::sync::atomic::Ordering::Relaxed)))
+            }
+        }
+
+        let mut session = Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        session.execute("sequence.settings", json!({"fps": 119.88})).unwrap();
+        let mut app = FilmcraftApp::new(session);
+        let played = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        app.audio = Some(Box::new(FractionalDevice(played.clone())));
+        app.playback.playing = true;
+        app.playback.speed = 1.0;
+        app.playback.audio_clock = true;
+        app.playback.anchor_tick = Tick::ZERO;
+        let ctx = egui::Context::default();
+        let rate = app.session.sequence_rate();
+        for (now, expected) in [(0.025_041_666, 3), (0.033_375, 4)] {
+            played.store((now * 48_000.0_f64).to_bits(), std::sync::atomic::Ordering::Relaxed);
+            app.set_now_for_test(now);
+            app.advance_playback(&ctx);
+            assert_eq!(rate.frame_at(app.session.playhead()), expected);
+        }
+        assert!(app.playback.audio_clock);
     }
 
     /// Stopped, the drawn playhead is the session playhead.
