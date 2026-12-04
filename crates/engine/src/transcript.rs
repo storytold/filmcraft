@@ -91,11 +91,12 @@ pub(super) fn source_view_p(p: &Value) -> bool {
 /// word the caller did not.
 pub(super) fn index_p(p: &Value, key: &str, cmd: &str) -> Result<Option<usize>> {
     let Some(v) = p.get(key).filter(|v| !v.is_null()) else { return Ok(None) };
-    v.as_u64()
-        .or_else(|| v.as_f64().filter(|f| f.fract() == 0.0 && (0.0..=9.0e15).contains(f)).map(|f| f as u64))
-        .and_then(|n| usize::try_from(n).ok())
-        .map(Some)
-        .ok_or_else(|| bad(cmd, format!("`{key}` is a word index: a whole number, 0 or more")))
+    whole(v).map(Some).ok_or_else(|| bad(cmd, format!("`{key}` is a word index: a whole number, 0 or more")))
+}
+
+/// A whole number, 0 or more, as an index (`3` or `3.0`; not `-1`, `1.5` or `"3"`).
+fn whole(v: &Value) -> Option<usize> {
+    v.as_u64().or_else(|| v.as_f64().filter(|f| f.fract() == 0.0 && (0.0..=9.0e15).contains(f)).map(|f| f as u64)).and_then(|n| usize::try_from(n).ok())
 }
 
 /// `mode`, one of two names: whether it is the second. The first when the key is absent. A value
@@ -563,9 +564,13 @@ fn remove_ranges(s: &mut Session, cmd: &str, label: &str, p: &Value, ranges: Vec
     Ok(json!({"removed": n, "ticks": total.0, "seconds": total.0 as f64 / TICKS_PER_SECOND as f64}))
 }
 
-/// Word indices from the array `k` (`None` when the key is absent).
-fn indices_p(p: &Value, k: &str) -> Option<Vec<usize>> {
-    p.get(k).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_u64).map(|n| n as usize).collect())
+/// Word indices from the array `k`: `None` when the key is absent or null (every one), an empty
+/// array for none. Anything else (one number instead of an array, an entry that is not a word
+/// index) is refused: read as absent, it would remove every one instead of those named.
+fn indices_p(p: &Value, k: &str, cmd: &str) -> Result<Option<Vec<usize>>> {
+    let Some(v) = p.get(k).filter(|v| !v.is_null()) else { return Ok(None) };
+    let refused = || bad(cmd, format!("`{k}` is a list of word indices, such as [3]"));
+    v.as_array().ok_or_else(refused)?.iter().map(|x| whole(x).ok_or_else(refused)).collect::<Result<Vec<_>>>().map(Some)
 }
 
 pub(crate) fn fillers_p(p: &Value) -> Vec<String> {
@@ -583,7 +588,7 @@ fn remove_pauses(s: &mut Session, p: &Value) -> Result<Value> {
     let words = sequence_words(s);
     let keep = Tick::from_seconds_f64(f64_p(p, "keepSeconds").unwrap_or(0.15).max(0.0));
     // `after`: only the pauses that follow these words (one result of a review, or a few)
-    let only = indices_p(p, "after");
+    let only = indices_p(p, "after", "transcript.removePauses")?;
     let ranges = tx::pause_ranges(&words, min_pause_p(p), keep, s.sequence_rate())
         .into_iter()
         .filter(|(i, _)| only.as_ref().is_none_or(|o| o.contains(i)))
@@ -595,7 +600,7 @@ fn remove_pauses(s: &mut Session, p: &Value) -> Result<Value> {
 fn remove_fillers(s: &mut Session, p: &Value) -> Result<Value> {
     let words = sequence_words(s);
     // `at`: only the filler words that start at these words
-    let only = indices_p(p, "at");
+    let only = indices_p(p, "at", "transcript.removeFillers")?;
     let hits: Vec<_> = tx::find_fillers(&words, &fillers_p(p)).into_iter().filter(|h| only.as_ref().is_none_or(|o| o.contains(&h.start))).collect();
     let ranges = tx::filler_ranges(&words, &hits, s.sequence_rate());
     remove_ranges(s, "transcript.removeFillers", "Remove Filler Words", p, ranges)
@@ -606,7 +611,7 @@ fn remove_matches(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "transcript.removeMatches";
     let q = str_p(p, "query").filter(|q| !q.trim().is_empty()).ok_or_else(|| bad(cmd, "`query` is required"))?;
     let words = sequence_words(s);
-    let only = indices_p(p, "at");
+    let only = indices_p(p, "at", cmd)?;
     let hits: Vec<_> = tx::search_with(&words, q, search_options(p)).into_iter().filter(|h| only.as_ref().is_none_or(|o| o.contains(&h.start))).collect();
     let ranges = tx::filler_ranges(&words, &hits, s.sequence_rate());
     remove_ranges(s, cmd, "Remove Search Results", p, ranges)

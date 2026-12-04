@@ -767,3 +767,24 @@ fn an_item_that_is_not_an_id_is_refused_not_read_as_the_sequence() {
     // null is no item: the sequence transcript
     assert!(s.execute("transcript.findPauses", json!({"item": null})).is_ok());
 }
+
+/// A filter of results that is not a list of word indices is refused: read as absent, it would
+/// remove every result instead of the one named. An empty list removes none.
+#[test]
+fn a_malformed_filter_removes_nothing() {
+    let (mut s, _) = session();
+    let snap = (*s.project).clone();
+    for (id, args) in [
+        ("transcript.removeMatches", json!({"query": "e", "at": 0})),
+        ("transcript.removeMatches", json!({"query": "e", "at": [0.5]})),
+        ("transcript.removeMatches", json!({"query": "e", "at": ["0"]})),
+        ("transcript.removeFillers", json!({"at": 1})),
+        ("transcript.removePauses", json!({"minSeconds": 0.5, "after": 2})),
+    ] {
+        assert!(s.execute(id, args.clone()).is_err(), "{id} accepted {args}");
+        assert_eq!(*s.project, snap, "{id} changed the project on {args}");
+    }
+    let r = s.execute("transcript.removeFillers", json!({"at": []})).unwrap();
+    assert_eq!(r["removed"], 0);
+    assert_eq!(*s.project, snap);
+}
