@@ -114,10 +114,14 @@ fn split_track_item(track: &mut Track, t: Tick, ctx: &mut EditCtx, links: &mut H
     let mut right = left.clone();
     let cut = t - left.start;
     left.duration = cut;
+    left.fades.fade_out = Tick::ZERO;
+    left.clamp_fades();
     let new_id = ClipId(ctx.alloc());
     right.id = new_id;
     right.start = t;
     right.duration -= cut;
+    right.fades.fade_in = Tick::ZERO;
+    right.clamp_fades();
     if !right.reverse && right.frame_hold.is_none() {
         right.source_in += Tick((cut.0 as f64 * right.speed.abs()).round() as i64);
     } else if right.reverse {
@@ -798,6 +802,7 @@ pub fn move_edge(it: &mut TrackItem, edge: Edge, d: Tick, move_start: bool) {
             it.duration += d;
         }
     }
+    it.clamp_fades();
 }
 
 /// Trim one edge of an item (Selection-tool edge drag = Regular; Ripple tool = Ripple).
@@ -1180,6 +1185,7 @@ pub fn rate_stretch_items(seq: &mut Sequence, clips: &[ClipId], edge: Edge, delt
             it.start += d;
         }
         it.duration = new_dur;
+        it.clamp_fades();
         it.speed = speed;
     }
     Ok(speed)

@@ -272,6 +272,81 @@ impl EdgeKind {
 
 /// What a press of a tool at a point grabs: a clip edge and the trim it starts, or whatever else
 /// is there.
+/// Width/height of a clip's corner fade handle box (px). Sits cleanly inside the top strip
+/// (`body.min.y + 0.5..+8.0`) so normal edge trims below the top corner remain untouched.
+pub const FADE_HANDLE_W: f32 = 9.0;
+pub const FADE_HANDLE_H: f32 = 7.5;
+
+/// Screen rect of a clip's quick corner fade handle (`Edge::In` top-left, `Edge::Out` top-right).
+/// Slides horizontally to the fade's endpoint once `fade > 0`, and hides on very narrow/short clips.
+pub fn fade_handle_rect(body: Rect, fade_in: Tick, fade_out: Tick, duration: Tick, edge: Edge) -> Option<Rect> {
+    if body.width() < 26.0 || body.height() < 16.0 || duration <= Tick::ZERO {
+        return None;
+    }
+    let y0 = body.min.y + 0.5;
+    let half = FADE_HANDLE_W * 0.5;
+    let min_cx = body.min.x + half + 1.0;
+    let max_cx = body.max.x - half - 1.0;
+    let rect = match edge {
+        Edge::In => {
+            if fade_in > Tick::ZERO {
+                let x = body.min.x + (fade_in.0 as f64 / duration.0 as f64) as f32 * body.width();
+                let cx = x.clamp(min_cx, max_cx);
+                Rect::from_min_size(pos2(cx - half, y0), vec2(FADE_HANDLE_W, FADE_HANDLE_H))
+            } else {
+                Rect::from_min_size(pos2(body.min.x + 2.0, y0), vec2(FADE_HANDLE_W, FADE_HANDLE_H))
+            }
+        }
+        Edge::Out => {
+            if fade_out > Tick::ZERO {
+                let x = body.max.x - (fade_out.0 as f64 / duration.0 as f64) as f32 * body.width();
+                let cx = x.clamp(min_cx, max_cx);
+                Rect::from_min_size(pos2(cx - half, y0), vec2(FADE_HANDLE_W, FADE_HANDLE_H))
+            } else {
+                Rect::from_min_size(pos2(body.max.x - 2.0 - FADE_HANDLE_W, y0), vec2(FADE_HANDLE_W, FADE_HANDLE_H))
+            }
+        }
+    };
+    Some(rect)
+}
+
+/// The clip corner fade handle under `pos`, if any.
+pub fn fade_handle_at(seq: &Sequence, layout: &Layout, pos: Pos2) -> Option<(TrackId, ClipId, Edge)> {
+    if !layout.content.contains(pos) {
+        return None;
+    }
+    let row = layout.row_at(pos.y)?;
+    let tr = seq.track(row.track)?;
+    let shown = layout.shown(row);
+    if !shown.contains(pos) {
+        return None;
+    }
+    let body_y = row.rect.shrink2(vec2(0.0, 1.0));
+    let mut best: Option<(ClipId, Edge, bool)> = None;
+    for it in &tr.items {
+        let x0 = layout.x_of(it.start);
+        let x1 = layout.x_of(it.end());
+        if x1 < layout.content.min.x || x0 > layout.content.max.x {
+            continue;
+        }
+        let body = Rect::from_min_max(pos2(x0, body_y.min.y), pos2(x1, body_y.max.y));
+        for edge in [Edge::In, Edge::Out] {
+            if let Some(hr) = fade_handle_rect(body, it.fades.fade_in, it.fades.fade_out, it.duration, edge)
+                && hr.expand2(vec2(1.5, 0.5)).contains(pos)
+            {
+                let active = match edge {
+                    Edge::In => it.fades.fade_in > Tick::ZERO,
+                    Edge::Out => it.fades.fade_out > Tick::ZERO,
+                };
+                if best.is_none_or(|(_, _, prev_active)| active && !prev_active) {
+                    best = Some((it.id, edge, active));
+                }
+            }
+        }
+    }
+    best.map(|(clip, edge, _)| (row.track, clip, edge))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Grab {
     Edge {
@@ -279,6 +354,12 @@ pub enum Grab {
         clip: ClipId,
         edge: Edge,
         kind: EdgeKind,
+    },
+    /// A clip's quick corner fade-in or fade-out handle.
+    Fade {
+        track: TrackId,
+        clip: ClipId,
+        edge: Edge,
     },
     /// An audio clip's Volume line (Selection and Pen tools): a drag changes the level, a Pen or
     /// Cmd/Ctrl click adds a keyframe.
@@ -297,7 +378,7 @@ impl Grab {
     pub fn hit(self) -> Hit {
         match self {
             Grab::Edge { track, clip, edge, .. } => Hit::Clip { track, clip, edge: Some(edge) },
-            Grab::Volume { track, clip } => Hit::Clip { track, clip, edge: None },
+            Grab::Fade { track, clip, .. } | Grab::Volume { track, clip } => Hit::Clip { track, clip, edge: None },
             Grab::Other(h) => h,
         }
     }
@@ -307,6 +388,13 @@ impl Grab {
 /// tools trim at a clip edge and which trim they start. `roll_ripple` is Settings ▸ Trim ▸ "Allow
 /// Selection tool to choose Roll and Ripple trims without modifier key".
 pub fn grab_at(seq: &Sequence, layout: &Layout, pos: Pos2, tool: Tool, mods: Modifiers, roll_ripple: bool) -> Grab {
+    if tool == Tool::Selection
+        && !mods.command
+        && !mods.shift
+        && let Some((track, clip, edge)) = fade_handle_at(seq, layout, pos)
+    {
+        return Grab::Fade { track, clip, edge };
+    }
     let h = hit(seq, layout, pos);
     if let Hit::Clip { track, clip, edge: None } = h
         && matches!(tool, Tool::Selection | Tool::Pen)
@@ -390,6 +478,7 @@ pub(crate) mod tests {
             source_channels: Vec::new(),
             audio_stream: 0,
             graphic: None,
+            fades: Default::default(),
         }
     }
 

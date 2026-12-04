@@ -161,8 +161,15 @@ pub fn clip_item_to(it: &TrackItem, range: TimeRange) -> Option<TrackItem> {
             c.source_in += src(head);
         }
     }
+    if a > it.start {
+        c.fades.fade_in = Tick::ZERO;
+    }
+    if b < it.end() {
+        c.fades.fade_out = Tick::ZERO;
+    }
     c.start = a;
     c.duration = b - a;
+    c.clamp_fades();
     Some(c)
 }
 
@@ -201,6 +208,7 @@ mod tests {
             source_channels: Vec::new(),
             audio_stream: 0,
             graphic: None,
+            fades: Default::default(),
         }
     }
 

@@ -230,6 +230,14 @@ pub enum Drag {
         /// As in [`Drag::Trim`].
         from: Tick,
     },
+    /// A clip's quick corner fade handle dragged horizontally (`duration` is previewed live and
+    /// committed via `clip.setFade` on release).
+    Fade {
+        clip: ClipId,
+        edge: filmcraft_edit::Edge,
+        initial: Tick,
+        duration: Tick,
+    },
     /// A transition dragged by an end (`edge`: its duration) or its middle (slides it over the
     /// cut); `start` / `duration` are where it is shown now, committed on release (#224).
     Transition {
