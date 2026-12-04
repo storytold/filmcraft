@@ -435,15 +435,18 @@ pub fn show_scopes(app: &FilmcraftApp, ui: &mut egui::Ui, view: ScopesView<'_>, 
     let codes = if st.scale == Scale::Float { LevelCodes::Float } else { LevelCodes::Bits8 };
     let range = Params { clamp: st.clamp, ..Params::default() }.range();
     let scale = if nits { LevelScale::nits(10_000.0) } else { LevelScale::percent(range, codes) };
-    // the colour-bar targets of the chosen amplitude, one box per colour as production drew them
+    // the colour-bar targets of both amplitudes, one box per colour each as production drew them: the chosen
+    // amplitude's strong and captioned, the other's weak
     let m = sf.map_or_else(|| st.color_space.resolve(false), |sf| sf.space).matrix();
     let red = sc::red_angle(m);
-    let targets: Vec<ScopeTarget> = sc::targets(m, st.targets.amplitude())
-        .map(|tg| {
-            let (hue, saturation) = polar(tg.cb, tg.cr, red);
-            ScopeTarget::new(hue, saturation, tg.name, true)
-        })
+    let targets: Vec<ScopeTarget> = [Targets::Percent75, Targets::Percent100]
         .into_iter()
+        .flat_map(|amp| {
+            sc::targets(m, amp.amplitude()).map(|tg| {
+                let (hue, saturation) = polar(tg.cb, tg.cr, red);
+                ScopeTarget::new(hue, saturation, tg.name, amp == st.targets)
+            })
+        })
         .collect();
     let channels: Vec<ScopeChannel<'_>> = counts
         .and_then(|(_, c)| c.histogram.as_ref())

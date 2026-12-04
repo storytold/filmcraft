@@ -12,7 +12,7 @@ use craft::theme::Variant;
 use craft::theme::variant::Tone;
 use craft::timeline::ui::FramePreview;
 use craft::ui::bars::{Bar, BarKind};
-use craft::ui::buttons::{Button, IconButton, ToggleButton};
+use craft::ui::buttons::{ActiveLook, Button, IconButton, ToggleButton};
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::Text;
 use craft::ui::layout_components::Stack;
@@ -84,9 +84,14 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                         .show(ui)
                         .clicked();
                     step = if back { -1 } else { i64::from(forward) };
-                    // production's bar buttons are flat until hovered; Gang shows on as the app's toggles do
+                    // production's bar buttons are flat until hovered; Gang shows on in the pressed fill, as
+                    // production's bar painted its on button (`t.pressed`), not the labelled toggles' accent tile
                     matched = Button::new(tl!("Match Playhead")).variant(Variant::GHOST).automation_key("reference.matchPlayhead").show(ui).clicked();
-                    ToggleButton::new(tl!("Gang to Program"), Bind::bound(&mut ganged)).variant(Variant::GHOST).automation_key("reference.gang").show(ui);
+                    ToggleButton::new(tl!("Gang to Program"), Bind::bound(&mut ganged))
+                        .variant(Variant::GHOST)
+                        .active_look(ActiveLook::Pressed)
+                        .automation_key("reference.gang")
+                        .show(ui);
                 });
         })
         .show_at(ui, rect, |ui, _| match st.display {
