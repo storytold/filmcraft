@@ -259,6 +259,10 @@ pub trait MediaSource: Send + Sync {
     fn audio_info(&self) -> Option<&AudioStreamInfo> {
         self.info().audio()
     }
+    /// Whether this resolved source is the silent fallback used to render offline media.
+    fn is_offline_slate(&self) -> bool {
+        false
+    }
     /// The EXIF Orientation the decoder applied to this source's still picture, as the
     /// `image` crate reports it: the mapping from the file's stored pixel coordinates
     /// to the upright picture [`video_frame`](Self::video_frame) returns. Anything
