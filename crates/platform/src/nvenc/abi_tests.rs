@@ -621,6 +621,8 @@ fn bit_field_masks_match_the_header() {
     assert_eq!(HEVC_PIXEL_BIT_DEPTH_MASK >> HEVC_PIXEL_BIT_DEPTH_SHIFT, 7, "pixelBitDepthMinus8 is 3 bits");
 }
 
+// The expected AV1 layout and depth/flags values below were derived by hand from the NVIDIA
+// nvEncodeAPI.h 12.1 definitions.
 #[test]
 fn av1_layout_and_depth_flags_match_nvidia_api_12_1() {
     assert_eq!((size_of::<NV_ENC_CONFIG_AV1>(), align_of::<NV_ENC_CONFIG_AV1>()), (1552, 8));
