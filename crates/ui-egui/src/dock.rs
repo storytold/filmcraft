@@ -870,17 +870,7 @@ impl LayoutExt for Layout {
             .into_iter()
             .find(|candidate| docked.contains(candidate))
             .or_else(|| docked.panels().first().map(|first| **first));
-        // The panel takes the tab right after its anchor, as production's dock opened it (Timecode beside Source),
-        // not the group's last; the dock refuses a `before` outside the anchor's group, and then it is appended.
-        let after = anchor.and_then(|anchor| {
-            let panels = docked.panels();
-            panels.iter().position(|listed| **listed == anchor).and_then(|at| panels.get(at + 1)).map(|next| **next)
-        });
-        if let (Some(anchor), Some(next)) = (anchor, after)
-            && self.apply(Action::open_at(panel, anchor, craft::behavior::dock::DockPlacement::tab(Some(next)))).is_ok()
-        {
-            return;
-        }
+        // The panel joins its anchor's group as its last tab, after the tabs the group already holds.
         let _ = self.apply(Action::open(panel, anchor));
     }
 }
@@ -970,6 +960,15 @@ mod tests {
         d.open_near(PanelKind::Info, PanelKind::Source);
         assert!(d.is_visible(PanelKind::Info));
         assert_eq!(d.root, Some(hsplit(SplitSize::Ratio(0.5), tabs(&[PanelKind::Effects, PanelKind::Info], 1), tabs(&[PanelKind::Markers], 0))));
+    }
+
+    /// A panel opened beside an anchor joins the anchor's group after every tab it holds, so the tabs already there
+    /// keep their places.
+    #[test]
+    fn open_near_adds_the_panel_after_the_groups_tabs() {
+        let mut d = Layout::new(Some(tabs(&[PanelKind::Project, PanelKind::MediaBrowser, PanelKind::Info], 0)), Vec::new());
+        d.open_near(PanelKind::Events, PanelKind::Project);
+        assert_eq!(d.root, Some(tabs(&[PanelKind::Project, PanelKind::MediaBrowser, PanelKind::Info, PanelKind::Events], 3)));
     }
 
     /// A workspace file written before FilmCraft saved craft-ui workspaces still opens, and a
