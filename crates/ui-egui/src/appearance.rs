@@ -162,8 +162,6 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(BreadcrumbLook::Plain);
     // Production's Import page stands a page margin from the window's edges (q842).
     env.values.set(craft::ui::shell::GreetingInset::PageMargin);
-    // Production's recent projects: one line each, the folder dim after the name, under a heading with no rule.
-    env.values.set(craft::ui::shell::RecentRowLook::Inline);
     // Production's Project list kept the label chips in a strip of their own before the Name column, so a name had the
     // column's whole width.
     env.values.set(craft::ui::table::LabelChips::Strip);
