@@ -494,7 +494,8 @@ fn video_section(ui: &mut egui::Ui, s: &mut ExportSettings, seq_w: u32, seq_h: u
             // the hardware encoder declines 10-bit, all-intra and HDR H.264
             let h264_declined_by_hw = !hevc && (s.h264_profile == H264Profile::High10 || s.h264_intra_only || (seq_hdr && !s.sdr));
             // constant QP and the hardware rate controls need a hardware encoder that takes these settings
-            let hw_rate_control = (hevc || s.hardware_encoding == HardwareEncoding::Auto) && !h264_declined_by_hw && filmcraft_engine::export::cqp_available(s.format);
+            let hw_rate_control =
+                (hevc || s.hardware_encoding == HardwareEncoding::Auto) && !h264_declined_by_hw && filmcraft_engine::export::cqp_available(s.format);
             Field::new(tl!("Bitrate Encoding")).show(ui, |ui, _| {
                 // a hardware encoder has one pass and no constant-quality mode: H.265 / AV1 offer neither
                 let o = [BitrateMode::Cbr, BitrateMode::Vbr1Pass, BitrateMode::Vbr2Pass, BitrateMode::Crf, BitrateMode::Cqp];
