@@ -363,7 +363,7 @@ fn transcript_text_is_cut_copied_and_pasted_with_the_edit_keys() {
     d.ok("ui.click", json!({"id": "text.transcript.word.5", "shift": true}));
     d.frames(3);
     assert_eq!(d.harness.state().ui.focused, PanelKind::Text, "clicking in the transcript gives it the keyboard");
-    d.ok("ui.menu.invoke", json!({"id": "edit.cut"}));
+    d.ok("ui.key", json!({"key": "Cmd+X"}));
     d.frames(3);
     assert_eq!(text(&mut d), ["Host: Hello um there friend."]);
     assert!(d.harness.state().session.active_sequence().unwrap().duration() < full);
@@ -371,7 +371,7 @@ fn transcript_text_is_cut_copied_and_pasted_with_the_edit_keys() {
 
     // click "Hello" and Paste: the guest now speaks first, and nothing was lost
     d.click_settle("text.transcript.word.0", 3);
-    d.ok("ui.menu.invoke", json!({"id": "edit.paste"}));
+    d.ok("ui.key", json!({"key": "Cmd+V"}));
     d.frames(3);
     assert_eq!(text(&mut d), ["Guest: Yes really.", "Host: Hello um there friend."]);
     assert_eq!(d.harness.state().session.active_sequence().unwrap().duration(), full);
@@ -387,6 +387,43 @@ fn transcript_text_is_cut_copied_and_pasted_with_the_edit_keys() {
     d.click_settle("text.transcript.context.paste", 3);
     assert_eq!(text(&mut d), ["Host: Hello", "Guest: Yes really.", "Host: Hello um there friend."]);
     d.snapshot("cut-paste");
+}
+
+#[test]
+fn delete_keys_act_on_the_selected_transcript_words() {
+    let (mut d, _) = talk();
+    let length = |d: &mut Driver| d.harness.state().session.active_sequence().unwrap().duration();
+    let text = |d: &mut Driver| sequence_text(d).into_iter().map(|p| format!("{}: {}", p.0, p.1)).collect::<Vec<_>>();
+    let full = length(&mut d);
+    // Option+delete with "um" selected lifts it: the word goes, the sequence keeps its length
+    d.click_settle("text.transcript.word.1", 3);
+    d.ok("ui.key", json!({"key": "Alt+Backspace"}));
+    d.frames(3);
+    assert_eq!(text(&mut d), ["Host: Hello there friend.", "Guest: Yes really."]);
+    assert_eq!(length(&mut d), full);
+    assert!(d.harness.state().ui.transcript_sel.is_none());
+
+    // the delete key with "there friend." selected also closes the gap
+    d.click_settle("text.transcript.word.1", 3);
+    d.ok("ui.click", json!({"id": "text.transcript.word.2", "shift": true}));
+    d.frames(3);
+    d.ok("ui.key", json!({"key": "Backspace"}));
+    d.frames(3);
+    assert_eq!(text(&mut d), ["Host: Hello", "Guest: Yes really."]);
+    let shorter = length(&mut d);
+    assert!(shorter < full);
+
+    // Edit > Clear and Edit > Ripple Delete act on the selected words too, not on Timeline clips
+    d.click_settle("text.transcript.word.1", 3);
+    d.ok("ui.menu.invoke", json!({"id": "edit.clear"}));
+    d.frames(3);
+    assert_eq!(text(&mut d), ["Host: Hello", "Guest: really."]);
+    assert_eq!(length(&mut d), shorter);
+    d.click_settle("text.transcript.word.1", 3);
+    d.ok("ui.menu.invoke", json!({"id": "edit.rippleDelete"}));
+    d.frames(3);
+    assert_eq!(text(&mut d), ["Host: Hello"]);
+    assert!(length(&mut d) < shorter);
 }
 
 /// The left edge and the top of an element.

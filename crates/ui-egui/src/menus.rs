@@ -260,15 +260,17 @@ fn export_preview_command<'a>(app: &FilmcraftApp, id: &'a str, params: &Value) -
 }
 
 /// Execute a UI or engine command by id.
-/// The Transcript tab's own Cut, Copy or Paste for the Edit menu command `id`, when the tab has
-/// the keyboard and words of the sequence transcript are selected: the commands then act on those
-/// words. With nothing selected there, or a text field in use, the commands keep their usual
-/// meaning.
-fn transcript_clipboard_op(app: &FilmcraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<&'static str> {
+/// The Transcript tab's own Cut, Copy, Paste, Delete or Ripple Delete for the Edit menu command
+/// `id`, when the tab has the keyboard and words of the sequence transcript are selected: the
+/// commands then act on those words (Delete lifts them, Ripple Delete also closes the gap). With
+/// nothing selected there, or a text field in use, the commands keep their usual meaning.
+fn transcript_edit_op(app: &FilmcraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<&'static str> {
     let op = match id {
         "edit.cut" => "cut",
         "edit.copy" => "copy",
         "edit.paste" | "edit.pasteInsert" => "paste",
+        "edit.clear" => "delete",
+        "edit.rippleDelete" => "rippleDelete",
         _ => return None,
     };
     let in_transcript = app.ui.focused == PanelKind::Text && app.ui.text_tab == "Transcript" && !app.ui.transcript.source && app.ui.transcript_sel.is_some();
@@ -461,7 +463,7 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
     if menu && app.ui.focused == PanelKind::Script && crate::panels::script::history_enabled(app, id).is_some() {
         return crate::panels::script::execute(app, id, params);
     }
-    if let Some(op) = transcript_clipboard_op(app, ctx, id, &params) {
+    if let Some(op) = transcript_edit_op(app, ctx, id, &params) {
         return crate::panels::keyboard::text_panel(app, op);
     }
     if app.ui.focused == PanelKind::Script && params.as_object().is_none_or(|map| map.is_empty()) && matches!(id, "edit.copy" | "edit.paste") {

@@ -77,7 +77,9 @@ one at a time or all at once; turn the transcript into captions. Every action is
   on the clipboard; click the word they should go before and Paste. The words and their footage
   move together, and what follows is pushed later. Edit ▸ Cut, Copy and Paste and their keys act
   on the selected words while the tab has the keyboard; the right-click menu has Cut, Copy and
-  Paste before.
+  Paste before. The delete key extracts the selected words (the gap closes) and Option+delete lifts
+  them (a gap is left); Edit ▸ Clear and Edit ▸ Ripple Delete do the same from the menu. The
+  arrow keys move by word and line, Shift extends the selection.
 - **Correcting**: double-click a paragraph (or the pen, or right-click ▸ Correct text) and type.
   Enter applies, Shift+Enter is a new line, Escape leaves the text as it was.
 - **Speakers**: click a paragraph's speaker to give it to another speaker, add a new name, rename
