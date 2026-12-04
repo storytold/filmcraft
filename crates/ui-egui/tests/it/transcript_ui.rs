@@ -328,6 +328,31 @@ fn transcript_search_results_are_replaced() {
 }
 
 #[test]
+fn transcript_search_results_are_deleted_all_at_once() {
+    let (mut d, _) = talk();
+    let full = d.harness.state().session.active_sequence().unwrap().duration();
+    d.harness.state_mut().ui.transcript_search = "the".into();
+    d.frames(3);
+    assert_eq!(label(&mut d, "text.transcript.results"), "1/1 results");
+    // lift: the word goes, the timing stays
+    d.click_settle("text.transcript.deleteMode", 3);
+    d.click_settle("text.transcript.deleteAll", 3);
+    assert_eq!(d.harness.state().session.active_sequence().unwrap().duration(), full);
+    assert_eq!(sequence_text(&mut d).iter().map(|p| p.1.as_str()).collect::<Vec<_>>(), ["Hello um friend.", "Yes really."]);
+    assert_eq!(label(&mut d, "text.transcript.results"), "No results");
+    // extract: the sequence gets shorter, and one undo brings the word back
+    d.click_settle("text.transcript.deleteMode", 3);
+    d.harness.state_mut().ui.transcript_search = "friend".into();
+    d.frames(3);
+    d.click_settle("text.transcript.deleteAll", 3);
+    assert!(d.harness.state().session.active_sequence().unwrap().duration() < full);
+    assert_eq!(sequence_text(&mut d).iter().map(|p| p.1.as_str()).collect::<Vec<_>>(), ["Hello um", "Yes really."]);
+    d.ok("engine.execute", json!({"command": "edit.undo", "params": {}}));
+    d.frames(2);
+    assert_eq!(sequence_text(&mut d).iter().map(|p| p.1.as_str()).collect::<Vec<_>>(), ["Hello um friend.", "Yes really."]);
+}
+
+#[test]
 fn source_transcript_marks_the_source_and_inserts_the_selection() {
     let (mut d, item) = talk();
     d.ok("ui.set", json!({"workspace": "Text-Based Editing"}));

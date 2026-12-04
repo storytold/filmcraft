@@ -105,6 +105,42 @@ fn select_extract_and_lift_by_words() {
 }
 
 #[test]
+fn remove_search_results_by_extract_and_lift() {
+    let (mut s, item, _) = session();
+    s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();
+    let before = s.active_sequence().unwrap().duration();
+    assert!(s.execute("transcript.removeMatches", json!({"query": " "})).is_err(), "a query is required");
+    let r = s.execute("transcript.removeMatches", json!({"query": "nothing like this"})).unwrap();
+    assert_eq!(r["removed"], 0, "{r}");
+
+    // extract: every result is cut out in one undo step (the last query word may be a prefix)
+    let r = s.execute("transcript.removeMatches", json!({"query": "S", "matchCase": true})).unwrap();
+    assert_eq!(r["removed"], 1, "capitals count when asked: {r}");
+    s.execute("edit.undo", json!({})).unwrap();
+    let r = s.execute("transcript.removeMatches", json!({"query": "s"})).unwrap();
+    assert_eq!(r["removed"], 2, "Second and speaker: {r}");
+    assert_eq!(words(&mut s), ["Hello", "um", "world.", "here."]);
+    assert!(s.active_sequence().unwrap().duration() < before - Tick::from_seconds_f64(0.8));
+    s.active_sequence().unwrap().check().unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(words(&mut s).len(), 6);
+    assert_eq!(s.active_sequence().unwrap().duration(), before);
+
+    // `at`: only the result that starts at that word
+    let r = s.execute("transcript.removeMatches", json!({"query": "s", "at": [4]})).unwrap();
+    assert_eq!(r["removed"], 1, "{r}");
+    assert_eq!(words(&mut s), ["Hello", "um", "world.", "Second", "here."]);
+
+    // lift: the words go, nothing moves
+    let now = s.active_sequence().unwrap().duration();
+    let r = s.execute("transcript.removeMatches", json!({"query": "hello um", "mode": "lift"})).unwrap();
+    assert_eq!(r["removed"], 1, "{r}");
+    assert_eq!(s.active_sequence().unwrap().duration(), now);
+    assert_eq!(words(&mut s), ["world.", "Second", "here."]);
+    assert!(s.execute("transcript.removeMatches", json!({"query": "here", "mode": "sideways"})).is_err());
+}
+
+#[test]
 fn remove_fillers_pauses_and_create_captions() {
     let (mut s, item, _) = session();
     s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();

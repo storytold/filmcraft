@@ -460,6 +460,17 @@ fn remove_fillers(s: &mut Session, p: &Value) -> Result<Value> {
     remove_ranges(s, "transcript.removeFillers", "Remove Filler Words", p, ranges)
 }
 
+/// Remove every search result (or only those starting at the words `at`) from the timeline.
+fn remove_matches(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "transcript.removeMatches";
+    let q = str_p(p, "query").filter(|q| !q.trim().is_empty()).ok_or_else(|| bad(cmd, "`query` is required"))?;
+    let words = sequence_words(s);
+    let only = indices_p(p, "at");
+    let hits: Vec<_> = tx::search_with(&words, q, search_options(p)).into_iter().filter(|h| only.as_ref().is_none_or(|o| o.contains(&h.start))).collect();
+    let ranges = tx::filler_ranges(&words, &hits, s.sequence_rate());
+    remove_ranges(s, cmd, "Remove Search Results", p, ranges)
+}
+
 fn create_captions(s: &mut Session, p: &Value) -> Result<Value> {
     let words = sequence_words(s);
     let d = CaptionRules::default();
@@ -588,6 +599,15 @@ fn base_commands() -> Vec<CommandSpec> {
             r#"{"fillers":[str]?,"mode":"extract|lift"?,"at":[word]? (only the filler words starting at these words)}"#,
             has_transcript,
             remove_fillers,
+            true,
+        ),
+        spec(
+            "transcript.removeMatches",
+            "Remove Search Results",
+            &[],
+            r#"{"query":str,"wholeWord":bool?,"matchCase":bool?,"mode":"extract|lift"?,"at":[word]? (only the results starting at these words)}"#,
+            has_transcript,
+            remove_matches,
             true,
         ),
         spec(

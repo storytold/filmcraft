@@ -824,12 +824,16 @@ fn delete_buttons(app: &mut FilmcraftApp, ui: &mut egui::Ui, row: &mut Row, st: 
         });
         app.ui.transcript_sel = None;
     }
-    if st.filter != Filter::Text
-        && let Some(r) = row.next(78.0)
+    if let Some(r) = row.next(78.0)
         && text_button(app, ui, r, "text.transcript.deleteAll", tl!("Delete all"), has, false)
     {
-        let cmd = if st.filter == Filter::Pauses { "transcript.removePauses" } else { "transcript.removeFillers" };
-        out.actions.push((cmd.into(), json!({"minSeconds": st.min_pause, "mode": cx.mode})));
+        out.actions.push(match st.filter {
+            Filter::Pauses => ("transcript.removePauses".into(), json!({"minSeconds": st.min_pause, "mode": cx.mode})),
+            Filter::Text => {
+                ("transcript.removeMatches".into(), json!({"query": cx.query, "wholeWord": st.whole_word, "matchCase": st.match_case, "mode": cx.mode}))
+            }
+            _ => ("transcript.removeFillers".into(), json!({"mode": cx.mode})),
+        });
         app.ui.transcript_sel = None;
     }
     if let Some(r) = row.next(64.0)

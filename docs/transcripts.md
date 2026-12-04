@@ -56,6 +56,7 @@ one at a time or all at once; turn the transcript into captions. Every action is
 | `transcript.findPauses` / `transcript.findFillers` | List the pauses longer than `minSeconds` / the filler words, without changing anything. |
 | `transcript.removeFillers` | Remove filler words (`fillers`, default um/uh/erm/…; phrases such as "you know" allowed). `at: [word]` removes only those; `mode: "lift"` leaves the gap. |
 | `transcript.removePauses` | Remove pauses longer than `minSeconds`, keeping `keepSeconds` of air on both sides. `after: [word]` removes only the pauses after those words; `mode: "lift"` leaves the gap. |
+| `transcript.removeMatches` | Remove every search result for `query` (`wholeWord`, `matchCase`). `at: [word]` removes only those; `mode: "lift"` leaves the gap. |
 | `transcript.export` | Write the transcript to `path`: `format` `json` (the layout other editors' text panels read and write: segments with speaker and words, seconds), `native` (FilmCraft's own, ticks), `txt` (timecodes, speaker, paragraph) or `csv` (speaker, start, end, text). `item` for one clip. |
 | `transcript.import` | Read a `json` or `native` transcript file into `item`. Segment starts become paragraph starts. |
 | `transcript.mergeText` | Apply a corrected text file (`path`, or `text`) to `item`: the `txt` export after editing, or plain text. Words and speakers change; timing is kept. |
@@ -77,7 +78,7 @@ one at a time or all at once; turn the transcript into captions. Every action is
 - **Paragraphs**: Split at the selected word, Join the selected paragraphs.
 - **Filter**: Text (search, with Replace and Replace all), Filler words, Pauses, Speakers. The
   results bar counts the results and steps through them; Delete removes the current one, Delete all
-  every one, by Extract or Lift. Pauses show inline as `[···]` and filler words in italics.
+  every one (search results, filler words or pauses), by Extract or Lift. Pauses show inline as `[···]` and filler words in italics.
 - **Files**: Export (transcript JSON, text, CSV); in the menu, Import transcript and Merge with
   corrected transcript, Re-transcribe (language, separate speakers), what to show, the minimum
   pause, whole-word and capitals search, and the text size at the bottom right.
@@ -142,9 +143,7 @@ Apple-silicon laptop CPU).
 ## Limits
 
 - Transcription runs synchronously inside the command (no background job or progress bar yet).
-- The Transcript tab lays out every word each frame; a transcript of an hour or more draws slowly.
 - A censored-words list, spell check and markers shown inside the transcript are not there yet.
-- Find and replace changes text; "Delete all" works for pauses and filler words, not search results.
 - Track items that refer to a subclip are looked up by the subclip's id, so a transcript made for
   the parent media is not shown through subclip clips yet.
 - Word bounds are only moved across pauses. A start that the alignment places late inside
