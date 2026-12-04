@@ -34,7 +34,7 @@ impl Practice {
                 item.as_media().is_some_and(|clip| !clip.offline && clip.info.video.is_some() && clip.media == MediaRef::Generator(Generator::Demo(scene)))
             });
             let source = if let Some(item) = existing {
-                Arc::make_mut(&mut session.project).items.insert(item.id, item.clone());
+                session.project_mut().items.insert(item.id, item.clone());
                 item.id
             } else {
                 filmcraft_engine::demo::add_generator(&mut examples, &session.media, GeneratorSource::demo(scene), scene.file_name(), Label::Iris, None)
@@ -42,7 +42,7 @@ impl Practice {
             example_sources.push((scene, source));
         }
         // Opening Help only needs its example sources. Copy the other project items on the first practice operation.
-        let project = Arc::make_mut(&mut session.project);
+        let project = session.project_mut();
         project.next_id = live.project.next_id;
         project.items.extend(examples.items.clone());
         let item = project.add_item(tl!("Help"), Label::Blue, ItemKind::Script(Arc::new(doc)), None);
@@ -81,7 +81,7 @@ impl Practice {
         }
         project.items.extend(examples.items.iter().map(|(id, item)| (*id, item.clone())));
         let item = project.add_item(tl!("Help"), Label::Blue, ItemKind::Script(doc), None);
-        session.project = Arc::new(project);
+        session.set_project(Arc::new(project));
         item
     }
 }
@@ -344,7 +344,7 @@ pub(super) fn open_example(app: &mut FilmcraftApp, source: ItemId, time: Option<
     let help = app.script_practice.as_mut().ok_or(tl!("Open Help first"))?;
     let monitor = help.preview.get_or_insert_with(|| {
         let mut session = Session::new(app.session.services.clone());
-        session.project = help.examples.clone();
+        session.set_project(help.examples.clone());
         session.project_instance = app.session.project_instance.clone();
         session.media = app.session.media.clone();
         session.prefs = app.session.prefs.clone();
