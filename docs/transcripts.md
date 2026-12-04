@@ -73,8 +73,10 @@ one at a time or all at once; turn the transcript into captions. Every action is
   With *Follow active monitor* the tab shows whichever monitor was used last.
   Window ▸ Workspaces ▸ **Transcript** puts the tab beside both monitors and shows it.
 - **Selecting**: click a word, Shift+click or drag for a range. In/Out follow the selection, in
-  the sequence or in the source clip. Lift and Extract (sequence) or Insert and Overwrite (source)
-  are on the toolbar and the right-click menu.
+  the sequence or in the source clip; clicks one after another are one undo step. Escape lets go
+  of the selection and of the In and Out it marked, so an export afterwards is of the whole
+  sequence. Lift and Extract (sequence) or Insert and Overwrite (source) are on the toolbar and the
+  right-click menu.
 - **Moving**: in the sequence transcript, Cut (or Extract) and Copy put the selected words' clips
   on the clipboard; click the word they should go before and Paste. The words and their footage
   move together, and what follows is pushed later. Edit ▸ Cut, Copy and Paste and their keys act
@@ -83,13 +85,15 @@ one at a time or all at once; turn the transcript into captions. Every action is
   sequence). The delete key extracts the selected words (the gap closes) and Option+delete lifts
   them (a gap is left); Edit ▸ Clear and Edit ▸ Ripple Delete do the same from the menu. The
   arrow keys move by word and line, Shift extends the selection.
-- **Correcting**: double-click a paragraph (or the pen, or right-click ▸ Correct text) and type.
+- **Correcting**: double-click a word (or select words and press the pen, or right-click ▸ Correct
+  text): its paragraph becomes a text field with those words selected, so typing replaces them.
   Enter applies, Shift+Enter is a new line, Escape leaves the text as it was.
 - **Speakers**: click a paragraph's speaker to give it to another speaker, add a new name, rename
   the speaker everywhere, or remove it.
 - **Paragraphs**: Split at the selected word, Join the selected paragraphs.
 - **Filter**: Text (search, with Replace and Replace all), Filler words, Pauses, Speakers. The
-  results bar counts the results and steps through them; Delete removes the current one, Delete all
+  results bar counts the results and steps through them, bringing the current one into view (also
+  when the filter is chosen and after a Delete); Delete removes the current one, Delete all
   every one (search results, filler words or pauses), by Extract or Lift. Pauses show inline as `[···]` and filler words in italics.
 - **Markers**: the sequence's markers (the clip's own, in the source view) are drawn in the text
   in their colour, before the word they sit on or the next word spoken. Hover for the name, time
