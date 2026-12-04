@@ -813,6 +813,13 @@ pub(crate) fn register_answers<'a, const N: usize>(
     let mut ids = Vec::with_capacity(N);
     for ((suffix, label), (rect, id)) in answers.into_iter().zip(buttons) {
         app.auto.add(&format!("{pre}.{suffix}"), rect, label);
+        // Keep the Revert question's earlier automation IDs as aliases.
+        if pre == "revert" {
+            let alias = match suffix { "revert" => Some("revert.yes"), "cancel" => Some("revert.no"), _ => None };
+            if let Some(alias) = alias {
+                app.auto.add(alias, rect, label);
+            }
+        }
         if pointer.is_some_and(|p| rect.contains(p)) {
             craft_ui::runtime::cursor::request(
                 ctx,

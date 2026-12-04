@@ -713,6 +713,7 @@ fn enter_does_not_revert() {
     let edited = d.v1(0).label;
     assert_eq!(d.menu("file.revert")["dialog"], "revert");
     assert!(d.has("revert.revert") && d.has("revert.cancel"));
+    assert!(d.has("revert.yes") && d.has("revert.no"), "previous automation IDs remain available");
     d.ok("ui.key", json!({"key": "Enter"}));
     d.frames(3);
     assert!(d.app().session.is_dirty() && d.v1(0).label == edited, "Enter kept the changes");
@@ -722,6 +723,29 @@ fn enter_does_not_revert() {
     d.click("revert.revert");
     assert!(!d.app().session.is_dirty() && d.v1(0).label == saved, "Revert reverted");
     assert!(d.app().dialog.is_none());
+}
+
+/// Both earlier Revert automation IDs still act on the shared question.
+#[test]
+fn revert_legacy_automation_buttons_cancel_and_confirm() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut d = Driver::demo();
+    d.exec("file.saveAs", json!({"path": tmp.path().join("revert.fcproj").to_string_lossy()}));
+    let saved = d.v1(0).label;
+    d.edit();
+    let edited = d.v1(0).label;
+    d.menu("file.revert");
+    d.click("revert.no");
+    assert!(d.app().session.is_dirty() && d.v1(0).label == edited, "the old No ID cancels");
+    d.menu("file.revert");
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(3);
+    assert!(d.app().session.is_dirty() && d.v1(0).label == edited, "Enter on the reopened question keeps the edit");
+    if !d.has("revert.yes") {
+        d.menu("file.revert");
+    }
+    d.click("revert.yes");
+    assert!(!d.app().session.is_dirty() && d.v1(0).label == saved, "the old Yes ID reverts");
 }
 
 /// Clip ▸ Rename… asked for nothing and failed with "need `name`": it opens a Rename dialog with

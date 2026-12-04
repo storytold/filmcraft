@@ -3,7 +3,7 @@
 //! `panels::settings`.
 //!
 //! Automation ids: `recovery.item.<n>`, `recovery.recover`, `recovery.discard`, `recovery.later`;
-//! `revert.revert`, `revert.cancel`; `overwrite.replace`, `overwrite.cancel`.
+//! `revert.revert`, `revert.cancel` (also `revert.yes`, `revert.no`); `overwrite.replace`, `overwrite.cancel`.
 
 use craft_quit::{CloseAnswer, CloseScope};
 use craft_ui::dialog::UnsavedChangesDialog;
@@ -137,15 +137,44 @@ fn focus_cancel_when_shown(ctx: &egui::Context, cancel: Option<egui::Id>) {
     let key = egui::Id::unique("revert-question-cancel-focus");
     let pass = ctx.cumulative_pass_nr();
     // the last pass the question showed in, and whether Cancel has held the focus since it appeared
-    let (last, held) = ctx.data(|d| d.get_temp::<(u64, bool)>(key)).unwrap_or_default();
-    let mut held = held && last.saturating_add(1) >= pass;
+    let (last, held, asked) = ctx.data(|d| d.get_temp::<(u64, bool, Option<egui::Id>)>(key)).unwrap_or_default();
+    let mut held = held && last.saturating_add(1) >= pass && asked == cancel;
     if !held && let Some(id) = cancel {
         held = ctx.memory(|m| m.has_focus(id));
         if !held {
             craft_ui::runtime::focus::request(ctx, craft_ui::runtime::focus::FocusTarget::Id(id));
         }
     }
-    ctx.data_mut(|d| d.insert_temp(key, (pass, held)));
+    ctx.data_mut(|d| d.insert_temp(key, (pass, held, cancel)));
+}
+
+#[cfg(test)]
+mod revert_focus_tests {
+    use super::focus_cancel_when_shown;
+
+    #[test]
+    fn consecutive_replacement_does_not_inherit_the_old_questions_focus() {
+        let ctx = egui::Context::default();
+        let old = egui::Id::new("first-question-cancel");
+        let new = egui::Id::new("replacement-question-cancel");
+        let key = egui::Id::unique("revert-question-cancel-focus");
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            let pass = ctx.cumulative_pass_nr();
+            ctx.data_mut(|d| d.insert_temp(key, (pass, true, Some(old))));
+        });
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            focus_cancel_when_shown(ctx, Some(old));
+            let (_, held, asked) = ctx.data(|d| d.get_temp::<(u64, bool, Option<egui::Id>)>(key)).unwrap();
+            assert!(held, "the same question retains its focus state");
+            assert_eq!(asked, Some(old));
+        });
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            focus_cancel_when_shown(ctx, Some(new));
+            let (_, held, asked) = ctx.data(|d| d.get_temp::<(u64, bool, Option<egui::Id>)>(key)).unwrap();
+            assert!(!held, "a replacement must request Cancel focus again");
+            assert_eq!(asked, Some(new));
+        });
+    }
 }
 
 /// "“cut.fcproj” already exists in “edits”. Do you want to replace it?" for a save dialog's answer

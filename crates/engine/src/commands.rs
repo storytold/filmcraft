@@ -267,6 +267,15 @@ pub(crate) fn named_items(s: &Session, spec: &CommandSpec, p: &Value) -> Option<
 pub(crate) fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: cmd.into(), msg: msg.into() }
 }
+/// The agent settings (`integrations`, Settings ▸ AI Integrations) decide where agents may open and
+/// save files, so no command changes them: an agent could otherwise widen its own folders. Only the
+/// Settings dialog does ([`Session::set_agent_settings`]).
+fn refuse_agent_settings(cmd: &str, key: &str) -> Result<()> {
+    if key == "integrations" || key.starts_with("integrations.") {
+        return Err(bad(cmd, "the agent settings (`integrations`) are changed only in Settings ▸ AI Integrations, by the person using FilmCraft"));
+    }
+    Ok(())
+}
 /// A call that only reports, so it is not journaled although its command edits: `sequence.settings`
 /// with nothing to change (`null` or `{}`) answers the settings, as `sequence.inspect` does (#1540).
 pub(crate) fn reports_only(id: &str, p: &Value) -> bool {
@@ -2104,10 +2113,12 @@ fn build() -> Vec<CommandSpec> {
         cmd!("prefs.set", "Set Preferences", [], None, r#"{"key":str,"value":any}|{"values":{key:value}}"#, always, |s, p| {
             let mut next = s.prefs.clone();
             if let Some(k) = str_p(p, "key") {
+                refuse_agent_settings("prefs.set", k)?;
                 next.set(k, p.get("value").cloned().ok_or_else(|| bad("prefs.set", "need `value`"))?).map_err(|e| bad("prefs.set", e))?;
             }
             if let Some(m) = p.get("values").and_then(Value::as_object) {
                 for (k, v) in m {
+                    refuse_agent_settings("prefs.set", k)?;
                     next.set(k, v.clone()).map_err(|e| bad("prefs.set", e))?;
                 }
             }
@@ -2117,11 +2128,13 @@ fn build() -> Vec<CommandSpec> {
         cmd!("prefs.reset", "Reset Preferences", [], None, r#"{"category":str?}"#, always, |s, p| {
             let next = match str_p(p, "category") {
                 Some(c) => {
+                    refuse_agent_settings("prefs.reset", c)?;
                     let mut n = s.prefs.clone();
                     n.reset_category(c).map_err(|e| bad("prefs.reset", e))?;
                     n
                 }
-                None => Default::default(),
+                // Everything else back to its defaults; the agent settings stay the person's.
+                None => crate::autosave::Preferences { integrations: s.prefs.integrations.clone(), ..Default::default() },
             };
             s.set_prefs(next).map_err(|e| EngineError::Other(format!("saving preferences: {e}")))?;
             Ok(s.prefs.to_value())

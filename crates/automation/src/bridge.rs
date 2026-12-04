@@ -1,5 +1,11 @@
 //! Client for the desktop app's JSON-lines control protocol. A connection per request in flight,
 //! reused once its reply is in; reconnect on failure.
+//!
+//! Two ways in: `filmcraft --control` takes the token on every request (`FILMCRAFT_CONTROL_TOKEN`,
+//! [`BridgeClient::new`]); the server the app runs for agents (the ArtCraft Launcher's switch,
+//! `craft_automation::agents::AgentLink`) takes the challenge handshake once per connection
+//! ([`BridgeClient::signed_in`]): the app first proves it holds the token, and the token itself never
+//! crosses the wire.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -18,10 +24,19 @@ const MAX_IDLE: usize = 4;
 
 type Conn = (BufReader<tokio::net::tcp::OwnedReadHalf>, tokio::net::tcp::OwnedWriteHalf);
 
+/// How a connection proves it may drive the app.
+enum Auth {
+    /// The token in every request line (`filmcraft --control`), inherited from the same
+    /// owner-controlled environment as the desktop app.
+    PerRequest(Option<String>),
+    /// The challenge handshake once per connection (the agent link's server), with the token from
+    /// the app's token file.
+    Handshake(String),
+}
+
 pub struct BridgeClient {
     addr: String,
-    /// Inherited from the same owner-controlled environment as the desktop app.
-    token: Option<String>,
+    auth: Auth,
     /// Connections with no request in flight. A request takes one (or opens one) for its whole
     /// round trip and puts it back only once the reply is read, so a slow or abandoned request
     /// never holds up the others or leaves its late reply for the next one to read (#1538).
@@ -33,12 +48,21 @@ impl BridgeClient {
     /// `addr` such as `127.0.0.1:9886` (loopback only). Reads `FILMCRAFT_CONTROL_TOKEN`
     /// from the environment; the desktop app requires this credential on every request.
     pub fn new(addr: impl Into<String>) -> Result<Self, AutomationError> {
-        let addr = addr.into();
+        Self::with_auth(addr.into(), Auth::PerRequest(std::env::var("FILMCRAFT_CONTROL_TOKEN").ok()))
+    }
+
+    /// The open app's agent server at `addr` (`127.0.0.1:<port>` from its connection file), signing in
+    /// with the challenge handshake and `token` (from the token file the connection names).
+    pub fn signed_in(addr: impl Into<String>, token: String) -> Result<Self, AutomationError> {
+        Self::with_auth(addr.into(), Auth::Handshake(token))
+    }
+
+    fn with_auth(addr: String, auth: Auth) -> Result<Self, AutomationError> {
         let host = addr.rsplit_once(':').map(|(h, _)| h).unwrap_or(&addr);
         if !matches!(host, "127.0.0.1" | "localhost" | "[::1]" | "::1") {
             return Err(AutomationError::BadRequest(format!("bridge address must be loopback, got `{addr}`")));
         }
-        Ok(Self { addr, token: std::env::var("FILMCRAFT_CONTROL_TOKEN").ok(), idle: Mutex::new(Vec::new()), next_id: AtomicU64::new(1) })
+        Ok(Self { addr, auth, idle: Mutex::new(Vec::new()), next_id: AtomicU64::new(1) })
     }
 
     /// Run engine command `id` in the app. A blocking export (`file.exportMedia` with
@@ -88,7 +112,11 @@ impl BridgeClient {
                 None => self.connect().await?,
             };
             let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-            let line = craft_control_protocol::request_line(id, self.token.as_deref(), method, &params);
+            let token = match &self.auth {
+                Auth::PerRequest(token) => token.as_deref(),
+                Auth::Handshake(_) => None,
+            };
+            let line = craft_control_protocol::request_line(id, token, method, &params);
             let res: Result<Value, AutomationError> = async {
                 let gone = |e: &std::io::Error| {
                     matches!(e.kind(), std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::NotConnected)
@@ -157,17 +185,76 @@ impl BridgeClient {
         let s = tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(&self.addr))
             .await
             .map_err(|_| AutomationError::Bridge(format!("timed out connecting to {}", self.addr)))?
-            .map_err(|e| AutomationError::Bridge(format!(
+            .map_err(|e| AutomationError::Bridge(self.cannot_connect(&e)))?;
+        let (r, w) = s.into_split();
+        let mut conn = (BufReader::new(r), w);
+        if let Auth::Handshake(token) = &self.auth {
+            self.handshake(&mut conn, token).await?;
+        }
+        Ok(conn)
+    }
+
+    /// Why a connection failed and what to do, for the way this client signs in: the agent link's
+    /// server comes and goes with the app and the launcher's switch; `--control` needs its token.
+    fn cannot_connect(&self, e: &std::io::Error) -> String {
+        match self.auth {
+            Auth::Handshake(_) => format!(
+                "cannot connect to FilmCraft on {} ({e}): it may have quit or stopped taking agents; open FilmCraft again and check that ArtCraft Launcher › Settings › AI agents lets agents use it",
+                self.addr
+            ),
+            Auth::PerRequest(_) => format!(
                 "cannot connect to {} ({e}); start the app with `filmcraft --control <port>` and set FILMCRAFT_CONTROL_TOKEN to the same 64-hex-character value on both sides (see docs/control-protocol.md)",
                 self.addr
-            )))?;
-        let (r, w) = s.into_split();
-        Ok((BufReader::new(r), w))
+            ),
+        }
+    }
+
+    /// The challenge handshake (`craft_automation::security::ServerHandshake`): send a nonce, check the
+    /// app's proof that it holds the token, then send this side's proof. Nothing derived from the
+    /// token is sent before the app has proved itself, so a program that took the port of an app
+    /// that quit learns nothing.
+    async fn handshake(&self, conn: &mut Conn, token: &str) -> Result<(), AutomationError> {
+        use craft_automation::security::{AUTH_METHOD, CHALLENGE_METHOD, ProofRole, generate_nonce, handshake_proof, proof_matches};
+        let refused = |why: &str| AutomationError::Bridge(format!("FilmCraft on {} refused the agent connection: {why}", self.addr));
+        let client_nonce = generate_nonce().map_err(|e| AutomationError::Bridge(e.to_string()))?;
+        let challenge = self.auth_frame(conn, CHALLENGE_METHOD, json!({"clientNonce": client_nonce})).await?;
+        if challenge.get("ok") != Some(&Value::Bool(true)) {
+            return Err(refused(challenge.get("error").and_then(Value::as_str).unwrap_or("no challenge")));
+        }
+        let field = |key: &str| challenge.pointer(&format!("/result/{key}")).and_then(Value::as_str).unwrap_or_default().to_string();
+        let (server_nonce, server_proof) = (field("serverNonce"), field("serverProof"));
+        if !proof_matches(token, ProofRole::Server, &client_nonce, &server_nonce, &server_proof) {
+            return Err(AutomationError::Bridge(format!(
+                "the program on {} did not prove it is the FilmCraft that published the agent connection; start FilmCraft again",
+                self.addr
+            )));
+        }
+        let proof = handshake_proof(token, ProofRole::Client, &client_nonce, &server_nonce).map_err(|e| AutomationError::Bridge(e.to_string()))?;
+        let signed = self.auth_frame(conn, AUTH_METHOD, json!({"proof": proof})).await?;
+        if signed.get("ok") != Some(&Value::Bool(true)) {
+            return Err(refused(signed.get("error").and_then(Value::as_str).unwrap_or("authentication failed")));
+        }
+        Ok(())
+    }
+
+    /// One handshake frame (id 0; requests count from 1) and its reply.
+    async fn auth_frame(&self, conn: &mut Conn, method: &str, params: Value) -> Result<Value, AutomationError> {
+        let line = format!("{}\n", json!({"id": 0, "method": method, "params": params}));
+        conn.1.write_all(line.as_bytes()).await.map_err(|e| AutomationError::Bridge(e.to_string()))?;
+        let mut buf = String::new();
+        let n = tokio::time::timeout(Duration::from_secs(10), conn.0.read_line(&mut buf))
+            .await
+            .map_err(|_| AutomationError::Bridge(format!("{} did not answer the sign-in", self.addr)))?
+            .map_err(|e| AutomationError::Bridge(e.to_string()))?;
+        if n == 0 {
+            return Err(AutomationError::Bridge(format!("{} closed the connection during the sign-in", self.addr)));
+        }
+        serde_json::from_str(&buf).map_err(|_| AutomationError::Bridge(Self::wrong_server(&self.addr)))
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::sync::Arc;
     use tokio::net::TcpListener;
@@ -416,12 +503,90 @@ mod tests {
         let mut b = BridgeClient::new(addr).unwrap();
         // Inject directly to avoid mutating the process environment in parallel tests.
         let token = "0123456789abcdef".repeat(4);
-        b.token = Some(token.clone());
+        b.auth = Auth::PerRequest(Some(token.clone()));
         b.call("ui.inspect", json!({})).await.unwrap();
         b.execute("file.saveAs", json!({"path": "/owner/project.fcproj"})).await.unwrap();
         let seen = seen.lock().await;
         assert_eq!(seen.len(), 2);
         assert!(seen.iter().all(|request| request["token"] == token));
         assert_eq!(seen[1]["params"]["params"]["path"], "/owner/project.fcproj");
+    }
+
+    pub(crate) const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const OTHER: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+
+    /// A stand-in for the agent link's server (`craft_automation::server`): the challenge handshake
+    /// with `token`, then every request answered with `{"window": true}`. Every line is recorded.
+    pub(crate) async fn agent_server(token: &'static str) -> (String, Arc<Mutex<Vec<Value>>>) {
+        use craft_automation::security::{AuthStep, ServerHandshake};
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        tokio::spawn(async move {
+            while let Ok((s, _)) = listener.accept().await {
+                let log = log.clone();
+                tokio::spawn(async move {
+                    let (r, mut w) = s.into_split();
+                    let mut lines = BufReader::new(r).lines();
+                    let mut handshake = ServerHandshake::new();
+                    let mut signed_in = false;
+                    while let Ok(Some(line)) = lines.next_line().await {
+                        log.lock().await.push(serde_json::from_str::<Value>(&line).unwrap());
+                        let reply = if signed_in {
+                            let req: Value = serde_json::from_str(&line).unwrap();
+                            json!({"id": req["id"], "ok": true, "result": {"window": true}})
+                        } else {
+                            let (reply, step) = handshake.reply(&line, token);
+                            signed_in = step == AuthStep::Authenticated;
+                            if step == AuthStep::Rejected {
+                                let _ = w.write_all(format!("{reply}\n").as_bytes()).await;
+                                break;
+                            }
+                            reply
+                        };
+                        w.write_all(format!("{reply}\n").as_bytes()).await.unwrap();
+                    }
+                });
+            }
+        });
+        (addr, seen)
+    }
+
+    /// An agent connection that can't be reached (the app quit after publishing it) points to
+    /// opening FilmCraft and the launcher's switch, not to `--control` and its token.
+    #[tokio::test]
+    async fn a_lost_agent_connection_says_to_open_filmcraft() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        drop(listener);
+        let err = BridgeClient::signed_in(addr, TOKEN.to_string()).unwrap().call("ui.inspect", json!({})).await.unwrap_err().to_string();
+        assert!(err.contains("AI agents"), "{err}");
+        assert!(!err.contains("FILMCRAFT_CONTROL_TOKEN"), "{err}");
+    }
+
+    /// The agent link's server takes the challenge handshake once per connection: the token never
+    /// crosses the wire, in the sign-in or in the requests after it.
+    #[tokio::test]
+    async fn a_signed_in_client_reaches_the_agent_server_without_sending_the_token() {
+        let (addr, seen) = agent_server(TOKEN).await;
+        let b = BridgeClient::signed_in(addr, TOKEN.to_string()).unwrap();
+        assert_eq!(b.call("ui.inspect", json!({})).await.unwrap(), json!({"window": true}));
+        assert_eq!(b.call("ui.inspect", json!({})).await.unwrap(), json!({"window": true}));
+        let seen = seen.lock().await;
+        assert!(!serde_json::to_string(&*seen).unwrap().contains(TOKEN), "{seen:?}");
+        assert_eq!(seen.iter().filter(|line| line["method"] == "auth.challenge").count(), 1, "one sign-in for the reused connection");
+    }
+
+    /// A program on the port that doesn't hold the token (it took the port of an app that quit)
+    /// can't answer the challenge: the client stops before it sends anything derived from the token.
+    #[tokio::test]
+    async fn a_server_without_the_token_gets_no_proof() {
+        let (addr, seen) = agent_server(OTHER).await;
+        let b = BridgeClient::signed_in(addr, TOKEN.to_string()).unwrap();
+        let err = b.call("ui.inspect", json!({})).await.unwrap_err().to_string();
+        assert!(err.contains("did not prove"), "{err}");
+        let seen = seen.lock().await;
+        assert!(seen.iter().all(|line| line["method"] == "auth.challenge"), "nothing after the challenge: {seen:?}");
     }
 }
