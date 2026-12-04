@@ -64,6 +64,8 @@ pub(crate) fn open_audio_gain(app: &mut FilmcraftApp, ctx: &egui::Context) -> Re
                 Param::number(format!("{id}.value"), "", 0.0, 0.1, 1)
                     .bounds(Some(-96.0), Some(96.0))
                     .unit(UnitKind::Decibels)
+                    // Production's gain fields wrote their tenth ("0.0 dB") where its other form numbers trimmed (q837).
+                    .keep_decimals()
                     .under_option(id)
                     .beside_previous()
                     .enabled_when("mode", id),
@@ -89,7 +91,7 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     super::marker_properties::poll(app, ctx);
     super::custom_colors::poll(app, ctx);
     super::palette_manager::poll(app, ctx);
-    super::link_media::poll(app, ctx);
+    super::media_dialogs::poll_link_media(app, ctx);
     super::shortcuts::poll(app, ctx);
     super::clip_mismatch::poll(app, ctx);
     super::recovery::poll(app, ctx);
