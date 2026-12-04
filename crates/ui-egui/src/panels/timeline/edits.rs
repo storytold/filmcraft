@@ -65,10 +65,11 @@ fn apply_one(app: &mut FilmcraftApp, ctx: &egui::Context, edit: &TimelineEdit) {
             let name = label.and_then(|c| filmcraft_project::Label::ALL.get(c.0 as usize).map(|l| l.name())).unwrap_or("");
             exec(app, "timeline.setTrack", json!({"track": track.0, "label": name}));
         }
-        // Missing: `TimelineEdit::TrackHeight` carries no starting height (`from`), so Cancel keeps the last height.
-        TimelineEdit::TrackHeight { track, height, .. } => {
+        // A cancelled drag goes back to the height the track had before it.
+        TimelineEdit::TrackHeight { track, height, from, .. } => {
             let shown = match height {
                 DragEvent::Begin(h) | DragEvent::Update(h) | DragEvent::Commit(h) | DragEvent::Set(h) => Some(*h),
+                DragEvent::Cancel => Some(*from),
                 _ => None,
             };
             if let Some(h) = shown {
@@ -166,12 +167,11 @@ fn clip(app: &mut FilmcraftApp, event: &EditEvent<ClipEdit>) {
     }
     let Some(edit) = committed(event) else { return };
     match edit {
-        // Missing: `ClipEdit::Move` carries no insert flag, so a move always commits as an overwrite.
-        ClipEdit::Move { clips, delta, track_delta, new_track, copy, .. } => {
+        ClipEdit::Move { clips, delta, track_delta, new_track, copy, insert, .. } => {
             if *delta == Tick::ZERO && *track_delta == 0 && !*new_track {
                 return;
             }
-            let (copy, insert) = (*copy, false);
+            let (copy, insert) = (*copy, *insert);
             let (moves, captions) = {
                 let Some(seq) = app.session.active_sequence() else { return };
                 let mut seen = std::collections::HashSet::new();
