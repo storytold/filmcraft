@@ -281,14 +281,16 @@ impl FilmcraftApp {
         self.ui.dock = layout;
         self.ui.closed_floating = closed_floating;
         // As in production, an applied Activate brings its panel forward: for a panel in a
-        // floating window the next dock pass focuses it once, which raises that window. A docked
-        // panel's tab is already in front, and key focus stays where it was.
+        // floating window the next dock pass raises that window once and the panel is the current
+        // one. A docked panel's tab is already in front. Either way key focus stays where it was:
+        // production's raised window put no focus on a control.
         if let Some(panel) = actions.iter().rev().find_map(|action| match action {
             Action::Activate { panel, .. } => Some(*panel),
             _ => None,
         }) && self.ui.dock.floating.iter().any(|window| window.contains(&panel))
         {
-            self.dock_focus = Some(panel);
+            self.dock_raise = Some(panel);
+            self.ui.focused = panel;
         }
         // The live workspace takes the same actions, so its floating windows keep their ids.
         let _ = Arc::make_mut(&mut self.dock_live).apply_all(actions, false, |_| Permissions::ALL);
@@ -371,6 +373,7 @@ impl FilmcraftApp {
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body).id_salt("filmcraft-dock-area"));
         child.set_clip_rect(body.intersect(ui.clip_rect()));
         let focus = self.dock_focus_pass;
+        let raise = self.dock_raise_pass;
         let focused = self.ui.focused;
         let mut panels = FilmPanels { app: self, open, active, seq_events: Vec::new() };
         let mut area = DockArea::new(DOCK_KEY, Bind::given(workspace), &specs, &mut panels, config).current_panel(focused);
@@ -379,6 +382,9 @@ impl FilmcraftApp {
         }
         if let Some(panel) = focus {
             area = area.focus(panel);
+        }
+        if let Some(panel) = raise {
+            area = area.raise(panel);
         }
         let output = area.show(&mut child);
         let FilmPanels { seq_events, .. } = panels;

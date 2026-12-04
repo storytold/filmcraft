@@ -1494,6 +1494,21 @@ fn new_items_land_in_the_bin_the_panel_shows() {
     assert_eq!(in_root(&mut d), root_children, "nothing new in the root");
 }
 
+/// A bin opened in a new window comes to the front as the current panel, and no control of it takes key focus: as
+/// production's, the window shows no focus ring and no keyboard tooltip.
+#[test]
+fn a_bin_opened_in_a_window_takes_no_key_focus() {
+    let mut d = project_driver();
+    let (footage, _) = d.footage();
+    d.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": footage, "how": "newWindow"}}));
+    d.frames(3);
+    let panel = d.app().ui.dock.panels().into_iter().copied().find(|p| matches!(p, filmcraft_ui_egui::dock::PanelKind::Bin(_))).expect("floating bin panel");
+    assert!(matches!(d.app().ui.dock.place(&panel), Some(craft_behavior::dock::PanelPlace::Floating { .. })));
+    assert_eq!(d.app().ui.focused, panel, "the window's panel is the current one");
+    let focus = d.ok("ui.inspect", json!({}))["keyboardFocus"].clone();
+    assert!(focus.is_null(), "no control has key focus: {focus}");
+}
+
 #[test]
 fn new_items_land_in_the_bin_of_the_panel_they_were_made_in() {
     // #4093: a floating bin panel makes its items in its own bin while the Project panel shows

@@ -313,13 +313,20 @@ pub struct FilmcraftApp {
     pub(crate) dock_id: Option<egui::Id>,
     /// Where the dock area floated panels last pass, for docking commands run outside it.
     pub(crate) dock_float_space: Option<craft::ui::docking::FloatSpace<PanelKind>>,
-    /// The panel the app brought forward since the last dock pass (the last applied Activate): the
-    /// next pass asks the dock area to focus it once, which raises its floating window.
+    /// The panel the app asked to take key focus since the last dock pass (`ui.set {focused}`, a
+    /// cue that moves into Source's group): the next pass asks the dock area to focus it once.
     pub(crate) dock_focus: Option<PanelKind>,
     /// The panel this pass asks the dock area to focus: `dock_focus` as the pass began. The
     /// request belongs to the whole pass, and the shell can run its body more than once in a pass
     /// (a measuring run before the real one), so every run passes it.
     pub(crate) dock_focus_pass: Option<PanelKind>,
+    /// The floating panel the app brought forward since the last dock pass (the last applied
+    /// Activate): the next pass asks the dock area to raise its window once. Key focus stays where
+    /// it was, as production's raised window put no focus on a control.
+    pub(crate) dock_raise: Option<PanelKind>,
+    /// The panel this pass asks the dock area to raise: `dock_raise` as the pass began, for every
+    /// run of the pass, as `dock_focus_pass`.
+    pub(crate) dock_raise_pass: Option<PanelKind>,
     /// The panel whose group held key focus after the last dock pass (`DockOutput::focused`): a
     /// change of it (an access click or the keyboard moving focus into another group) focuses
     /// that panel, as a press in its body does.
