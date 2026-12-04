@@ -7,7 +7,7 @@
 //! A range of the sequence transcript can run through several clips; it is resolved into the run of
 //! media words behind each one ([`runs`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use serde_json::{Value, json};
@@ -118,33 +118,51 @@ type Change = (ItemId, usize, usize, String);
 /// and two changes that would make the same words read differently are refused. Otherwise one of
 /// them would be dropped while the correction reported success.
 fn settle(transcripts: &BTreeMap<ItemId, Arc<Transcript>>, changes: Vec<Change>, cmd: &str) -> Result<Vec<Change>> {
-    let shared = |item: ItemId| changes.iter().filter(|c| c.0 == item).count() > 1;
+    let mut per_item: BTreeMap<ItemId, usize> = BTreeMap::new();
+    for c in &changes {
+        *per_item.entry(c.0).or_default() += 1;
+    }
     let reads_so = |c: &Change| {
         transcripts.get(&c.0).and_then(|t| t.words.get(c.1..=c.2)).is_some_and(|w| w.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ") == c.3)
     };
+    // a long clip selected twice is many changes of one word: kept in a set and scanned in order,
+    // not compared pair by pair
+    let mut seen: BTreeSet<Change> = BTreeSet::new();
     let mut out: Vec<Change> = Vec::new();
     for c in &changes {
         let tokens: Vec<&str> = c.3.split_whitespace().collect();
-        let each: Vec<Change> = if shared(c.0) && tokens.len() == c.2 + 1 - c.1 {
+        let each: Vec<Change> = if per_item[&c.0] > 1 && tokens.len() == c.2 + 1 - c.1 {
             tokens.iter().enumerate().map(|(k, t)| (c.0, c.1 + k, c.1 + k, t.to_string())).collect()
         } else {
             vec![c.clone()]
         };
         for c in each {
-            if !out.contains(&c) {
+            if seen.insert(c.clone()) {
                 out.push(c);
             }
         }
     }
-    for (i, a) in out.iter().enumerate() {
-        for b in &out[i + 1..] {
-            if a.0 == b.0 && a.1 <= b.2 && b.1 <= a.2 && !(reads_so(a) && reads_so(b)) {
-                return Err(bad(cmd, "the selection reaches the same words of a clip twice and corrects them differently; correct one of them"));
+    // two changes overlap when one starts before the other ends; in order of where they start, a
+    // change overlaps an earlier one when it starts before the furthest end so far. They conflict
+    // unless both leave their words as they read.
+    let unchanged: Vec<bool> = out.iter().map(reads_so).collect();
+    let mut order: Vec<usize> = (0..out.len()).collect();
+    order.sort_by_key(|&i| (out[i].0, out[i].1, out[i].2));
+    let mut reach: Option<(ItemId, usize, Option<usize>)> = None;
+    for i in order {
+        let (item, lo, hi, _) = &out[i];
+        let (all, changing) = match reach.filter(|r| r.0 == *item) {
+            Some((_, all, changing)) => {
+                if all >= *lo && (!unchanged[i] || changing.is_some_and(|h| h >= *lo)) {
+                    return Err(bad(cmd, "the selection reaches the same words of a clip twice and corrects them differently; correct one of them"));
+                }
+                (all.max(*hi), if unchanged[i] { changing } else { Some(changing.map_or(*hi, |h| h.max(*hi))) })
             }
-        }
+            None => (*hi, (!unchanged[i]).then_some(*hi)),
+        };
+        reach = Some((*item, all, changing));
     }
-    out.retain(|c| !reads_so(c));
-    Ok(out)
+    Ok(out.into_iter().zip(unchanged).filter(|(_, same)| !same).map(|(c, _)| c).collect())
 }
 
 /// `transcript.editText`: the selected words read `text` from now on. The new words take the time
