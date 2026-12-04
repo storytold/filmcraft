@@ -23,7 +23,7 @@ pub mod render;
 pub mod sfnt;
 
 pub use fonts::{FaceId, Resolved, families, picker_families, resolve};
-pub use layout::{Align, Caps, Glyph, Layout, Line, ParagraphStyle, StyleRun, TextStyle, layout, layout_rich, measure};
+pub use layout::{Align, Caps, Glyph, Layout, Line, ParagraphStyle, StyleRun, TextStyle, break_offsets, layout, layout_rich, measure};
 pub use mask::StrokeKind;
 pub use raster::{Mask, Path, Xform};
 

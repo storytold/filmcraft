@@ -68,20 +68,22 @@ fn lin(c: [u8; 4]) -> [f32; 4] {
     [srgb_to_linear(c[0] as f32 / 255.0) * a, srgb_to_linear(c[1] as f32 / 255.0) * a, srgb_to_linear(c[2] as f32 / 255.0) * a, a]
 }
 
-/// Word-wrap one line to `max_w` pixels.
+/// Word-wrap one line to `max_w` pixels, breaking where the line-breaking rules allow: at spaces,
+/// and between the words of Thai, which is written without them. A word wider than the line
+/// stays whole (the overlay is clipped to the frame).
 fn wrap(line: &str, ts: &TextStyle, max_w: f32) -> Vec<String> {
     let mut out = Vec::new();
-    let mut cur = String::new();
-    for word in line.split(' ') {
-        let cand = if cur.is_empty() { word.to_string() } else { format!("{cur} {word}") };
-        if !cur.is_empty() && filmcraft_text::measure(&cand, ts) > max_w {
-            out.push(std::mem::take(&mut cur));
-            cur = word.to_string();
-        } else {
-            cur = cand;
+    let mut start = 0;
+    let mut fits: Option<usize> = None;
+    for end in filmcraft_text::break_offsets(line) {
+        let wide = line.get(start..end).is_some_and(|cand| filmcraft_text::measure(cand.trim_end(), ts) > max_w);
+        if wide && let Some(at) = fits {
+            out.push(line.get(start..at).unwrap_or_default().trim_end().to_string());
+            start = at;
         }
+        fits = Some(end);
     }
-    out.push(cur);
+    out.push(line.get(start..).unwrap_or_default().trim_end().to_string());
     out
 }
 
@@ -358,6 +360,26 @@ mod tests {
         let mut canvas = vec![0.0f32; 640 * 360 * 4];
         o.composite_onto(&mut canvas, 640, 360);
         assert!(canvas.chunks(4).any(|p| p[0] > 0.9));
+    }
+
+    #[test]
+    fn thai_wraps_between_words() {
+        // Thai has no spaces between words: the line breaks between them, never inside one.
+        let sentence = "ภาษาไทยเป็นภาษาที่เขียนติดกันโดยไม่เว้นวรรคระหว่างคำ";
+        let ts = caption_style("", "", 40.0);
+        let max_w = filmcraft_text::measure(sentence, &ts) / 3.0;
+        let lines = wrap(sentence, &ts, max_w);
+        assert!(lines.len() >= 3, "{lines:?}");
+        assert_eq!(lines.concat(), sentence);
+        let words = filmcraft_text::break_offsets(sentence);
+        let mut at = 0;
+        for l in &lines[..lines.len() - 1] {
+            at += l.len();
+            assert!(words.contains(&at), "a line ends inside a word: {lines:?}");
+        }
+        // Latin still wraps at spaces, with none left at the line ends.
+        let lines = wrap("one two three four five six", &ts, filmcraft_text::measure("one two three", &ts));
+        assert_eq!(lines, ["one two three", "four five six"]);
     }
 
     #[test]
