@@ -80,6 +80,8 @@ fn load() -> Result<Api, String> {
 
 #[cfg(target_os = "linux")]
 fn load() -> Result<Api, String> {
+    // NVIDIA's drivers start in one order per process (crate::driver_order)
+    crate::driver_order::ready()?;
     // SAFETY: runtime-load NVIDIA's driver and use the signatures from nvEncodeAPI.h.
     // The library lives alongside the immutable function table, for the process lifetime.
     unsafe {

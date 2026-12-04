@@ -69,7 +69,6 @@ mod cuda {
     use super::c_void;
     use std::marker::PhantomData;
     use std::rc::Rc;
-    type Init = unsafe extern "C" fn(u32) -> i32;
     type GetDevice = unsafe extern "C" fn(*mut i32, i32) -> i32;
     type Retain = unsafe extern "C" fn(*mut *mut c_void, i32) -> i32;
     type Release = unsafe extern "C" fn(i32) -> i32;
@@ -96,18 +95,16 @@ mod cuda {
     impl Device {
         pub const KIND: u32 = super::super::ffi::NV_ENC_DEVICE_TYPE_CUDA;
         pub fn new() -> Result<Self, String> {
+            // `cuInit` runs once per process, in the order that keeps it from racing the VA-API
+            // driver's own (crate::driver_order).
+            crate::driver_order::ready()?;
             // SAFETY: CUDA driver API signatures from NVIDIA's public Driver API reference.
             // Resolve all symbols before retaining; keep the library alive until after release.
             unsafe {
                 let library = libloading::Library::new("libcuda.so.1").map_err(|e| format!("no NVIDIA CUDA driver: {e}"))?;
-                let init: libloading::Symbol<Init> = library.get(b"cuInit\0").map_err(|e| e.to_string())?;
                 let get: libloading::Symbol<GetDevice> = library.get(b"cuDeviceGet\0").map_err(|e| e.to_string())?;
                 let retain: libloading::Symbol<Retain> = library.get(b"cuDevicePrimaryCtxRetain\0").map_err(|e| e.to_string())?;
                 let release: Release = *library.get(b"cuDevicePrimaryCtxRelease_v2\0").map_err(|e| e.to_string())?;
-                let st = init(0);
-                if st != 0 {
-                    return Err(format!("cuInit failed ({st})"));
-                }
                 let mut ordinal = 0;
                 let st = get(&mut ordinal, 0);
                 if st != 0 {

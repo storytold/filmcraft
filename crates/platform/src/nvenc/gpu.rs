@@ -614,16 +614,8 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    /// The NVIDIA VA-API driver calls `cuInit` while it is being loaded, under the
-    /// dynamic loader lock, and `cuInit` itself loads libraries. A first `cuInit` here
-    /// racing the VA-API tests' first driver load deadlocks, so load that driver first.
-    fn load_va_driver_first() {
-        let _ = crate::vaapi::va::probe();
-    }
-
     #[test]
     fn rejected_copy_submit_hands_nothing_to_cuda_and_leaves_no_queue_wait() {
-        load_va_driver_first();
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
         desc.backends = wgpu::Backends::VULKAN;
         let adapters = pollster::block_on(wgpu::Instance::new(desc).enumerate_adapters(wgpu::Backends::VULKAN));
@@ -683,7 +675,6 @@ mod tests {
 
     #[test]
     fn failed_cuda_sync_keeps_the_imports_alive() {
-        load_va_driver_first();
         // SAFETY: loading the CUDA driver runs only its library initializers.
         let (Ok(context), Ok(library)) = (Device::new(), unsafe { libloading::Library::new("libcuda.so.1") }) else {
             eprintln!("no CUDA device");
