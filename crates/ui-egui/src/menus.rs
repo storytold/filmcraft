@@ -55,6 +55,8 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("export.preview.stepBack", "Step Back 1 Frame", [], None),
     uic!("export.preview.stepForward", "Step Forward 1 Frame", [], None),
     uic!("playback.toggle", "Play/Stop", [], Some("Space")),
+    uic!("playback.toggleOther", "Play/Stop, Other Way", [], Some("Ctrl+Shift+Space")),
+    uic!("playback.toggleStopReturn", "Toggle Stop Returns to Start", [], None),
     uic!("playback.forward", "Shuttle Right", [], Some("L")),
     uic!("playback.stop", "Shuttle Stop", [], Some("K")),
     uic!("playback.reverse", "Shuttle Left", [], Some("J")),
@@ -542,7 +544,7 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
             return Ok(json!({"playing": app.source_playback.clock.playing}));
         }
         "source.playback.stop" => {
-            app.stop_source();
+            app.stop_source_to(app.session.prefs.playback.stop_returns_to_start);
             return Ok(Value::Null);
         }
         "playback.toggle"
@@ -554,6 +556,20 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
         "playback.toggle" => {
             app.toggle_play(1.0);
             return Ok(json!({"playing": app.playback.playing}));
+        }
+        // the other way: the stop goes where the setting does not
+        "playback.toggleOther" if targets_source(app, &params) => {
+            app.toggle_source_play_to(!app.session.prefs.playback.stop_returns_to_start)?;
+            return Ok(json!({"playing": app.source_playback.clock.playing}));
+        }
+        "playback.toggleOther" => {
+            app.toggle_play_to(!app.session.prefs.playback.stop_returns_to_start, 1.0);
+            return Ok(json!({"playing": app.playback.playing}));
+        }
+        "playback.toggleStopReturn" => {
+            let on = !app.session.prefs.playback.stop_returns_to_start;
+            app.session.execute("prefs.set", json!({"key": "playback.stopReturnsToStart", "value": on})).map_err(|e| e.to_string())?;
+            return Ok(json!({"stopReturnsToStart": on}));
         }
         // L / J: pressing again in the same direction doubles the speed, up to 8×
         "playback.forward" | "playback.reverse" if targets_source(app, &params) => {
@@ -587,10 +603,11 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
             return Ok(json!({"speed": app.playback.speed}));
         }
         "playback.stop" => {
+            let back = app.session.prefs.playback.stop_returns_to_start;
             if targets_source(app, &params) {
-                app.stop_source();
+                app.stop_source_to(back);
             } else {
-                app.stop();
+                app.stop_playback(back);
             }
             return Ok(Value::Null);
         }
@@ -610,6 +627,8 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
                 app.session.set_playhead(i);
             }
             app.play(1.0);
+            // a range start: a stop goes back to it, even when it cut into playback
+            app.mark_stop_origin();
             app.playback.stop_at = out;
             app.playback.rest_at = marked_out;
             return Ok(Value::Null);
