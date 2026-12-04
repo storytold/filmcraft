@@ -99,12 +99,17 @@ fn is_mogrt(path: &str) -> bool {
 
 const MOGRT: &str = "FilmCraft does not open Adobe .mogrt files (or other applications' template packages); it reads only its own .fcgt graphics templates";
 
+/// Whether [`find_template`] reads `key` as the path of a template file (rather than an id or a name).
+pub(crate) fn names_a_file(key: &str) -> bool {
+    key.to_ascii_lowercase().ends_with(&format!(".{TEMPLATE_EXTENSION}")) || key.contains('/') || key.contains('\\')
+}
+
 /// Find a template by id, name (case-insensitive) or `.fcgt` path.
 pub fn find_template(s: &Session, key: &str) -> Result<LibraryEntry> {
     if is_mogrt(key) {
         return Err(EngineError::Other(MOGRT.into()));
     }
-    if key.to_ascii_lowercase().ends_with(&format!(".{TEMPLATE_EXTENSION}")) || key.contains('/') || key.contains('\\') {
+    if names_a_file(key) {
         let b = s.services.read_file(key).map_err(|e| EngineError::Other(format!("{key}: {e}")))?;
         let t = GraphicsTemplate::from_bytes(&b).map_err(|e| EngineError::Other(format!("{key}: {e}")))?;
         return Ok(LibraryEntry { template: t, path: Some(key.to_string()) });

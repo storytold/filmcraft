@@ -153,7 +153,7 @@ driven one app can drive the others.
 
 `command_batch {"atomic": true, "steps": [{id, params}], "label": "Rough cut"}` sends the steps to the
 engine command `command.batch {steps, label?}`, which `command_run`, the control channel's
-`engine.execute` and `filmcraft-cli exec` also reach:
+`engine.execute`, `filmcraft-cli exec` and `filmcraft-cli run --atomic` ([§2b](#2b-command-line-interface)) also reach:
 
 - **One call.** The steps run in order inside one engine call. Headless, the server takes the
   session lock once for the whole batch, so no other request runs between two of its steps; in bridge
@@ -163,7 +163,8 @@ engine command `command.batch {steps, label?}`, which `command_run`, the control
   plain batch: `{completed, failed: 0, results: [{ok, result}]}`.
 - **All or nothing.** A failing step rolls back every step before it: the project, the selection
   and the rest of the editor state (playhead, open sequences, clipboard), the undo and redo history,
-  the modified flag and any preference a step changed (Selection Follows Playhead) are as they were.
+  the modified flag, any preference a step changed (Selection Follows Playhead) and the Events log
+  are as they were; the batch's own failure is the one new Events entry.
   The reply is an `isError` result that names the step (`step 4 of 4 (timeline.trim) failed: …; the
   batch was rolled back and nothing was applied`). The project revision still moves on, so frame
   caches refresh. `atomic` always stops at the first failure: `stop_on_error: false` with it, or a
@@ -174,13 +175,16 @@ engine command `command.batch {steps, label?}`, which `command_run`, the control
   `history.clear`, `history.deleteRedoable`), or acts outside the project in a way a rollback can't
   take back: saving, opening, closing and the other `file.*` commands except the `file.new…` items;
   imports, relinking, proxies and other commands that read or write files (`media.*`,
-  `captions.import` / `export`, `markers.exportCsv`, Color Grading LUT files with `path`); exports and
+  `captions.import` / `export`, `markers.exportCsv`, Color Grading LUT files with `path`,
+  `graphics.template.apply` with a template file's path instead of a template's id or name); exports and
   the export queue (`export.*`), renders and render files; background jobs (scene detection, mask
   tracking, transcription, speech); mixer and multi-camera recording and live trim playback; the
   user's settings and libraries (`prefs.*`, `shortcuts.*`, `presets.*` except `presets.apply`,
   `lut.*`, `labels.*`, caption style and Essential Sound presets, graphics templates); and the Events
   log. Run those on their own, before or after the batch. The list is in
-  `crates/engine/src/batch.rs`.
+  `crates/engine/src/batch.rs`. A batch is also refused while a mixer automation or multi-camera
+  recording pass runs: the pass keeps mixer moves and camera cuts in its recorder and writes them
+  into the project when it stops, which a rollback can't take back. Stop the pass first.
 - **In the app.** The steps run in the engine as they do headless, without the handling the app
   adds around some commands from its menus and `engine.execute` (the Project panel's Select All, the
   system clipboard after Copy, stopping playback before a step): run those commands on their own.
@@ -326,6 +330,7 @@ filmcraft-cli --project p.fcproj export out --preset "YouTube 1080p Full HD" --s
 filmcraft-cli export --list-presets prores       # built-in + user presets (--data-dir for another library)
 filmcraft-cli --project p.fcproj exec export.queue.add preset="Apple ProRes 422 HQ" path=renders/ start=true wait=true
 echo '{"id":"file.newBin","params":{"name":"Selects"}}' | filmcraft-cli --project p.fcproj --save run -
+filmcraft-cli --project p.fcproj --save --atomic run rough-cut.jsonl   # all lines or none, one undo step
 filmcraft-cli --project p.fcproj --save exec command.batch '{"steps":[{"id":"timeline.razor","params":{"seconds":2}},{"id":"timeline.razor","params":{"seconds":3}}]}'   # all or nothing, one undo step
 filmcraft-cli --bridge 127.0.0.1:9886 exec window.workspace.color   # the running app
 ```
@@ -334,6 +339,15 @@ filmcraft-cli --bridge 127.0.0.1:9886 exec window.workspace.color   # the runnin
 strings; dotted keys nest (`color.r=1`). `run` prints one JSON line per command
 (`{"line","id","ok","result"|"error"}`) and stops at the first failure unless `--keep-going`.
 `--save` writes back to `--project`; `--save-as path` writes elsewhere.
+
+`run --atomic` applies the whole script or none of it ([Atomic batches](#atomic-batches)). It reads
+and checks every line first (a line that is not JSON or has no `id` is a usage error, exit 2, before
+any line runs), then sends them all as one `command.batch`: one undo step headless, and one request
+to the app with `--bridge`. On success it prints the same line per command as `run`. When a line is
+refused or fails, nothing is applied, no line is reported as done and `--save` / `--save-as` don't
+run; it prints one `{"atomic": true, "ok": false, "error", "lines"}` and exits 1. The error names
+the step (`step 2 of 2 (timeline.trim) failed: …`): step N is the script's Nth command, and `lines`
+gives each command's line number. `--atomic` with `--keep-going` is a usage error.
 
 Runs that save over the project they opened take turns, so parallel scripts don't lose edits. Each
 holds an OS lock on `.<name>.lock` next to the project from before it reads the file until it exits;

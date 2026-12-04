@@ -8,7 +8,8 @@ use crate::batch::refusal;
 use crate::commands::command_specs;
 
 /// Parameter keys that name a file or a folder, or make a command wait for its background job.
-const OUTSIDE_KEYS: &[&str] = &["path", "paths", "dir", "folder", "destination", "wait"];
+/// `template` takes a template's id, its name, or the path of a template file to read.
+const OUTSIDE_KEYS: &[&str] = &["path", "paths", "dir", "folder", "destination", "wait", "template"];
 
 /// Commands with such a key that means something else.
 const NOT_OUTSIDE: &[(&str, &str)] = &[
@@ -31,7 +32,8 @@ fn every_command_that_names_a_file_or_waits_for_a_job_is_refused_in_a_batch() {
             if !c.params.contains(&format!("\"{key}\":")) || NOT_OUTSIDE.contains(&(c.id, *key)) {
                 continue;
             }
-            let params = Value::Object(Map::from_iter([(key.to_string(), json!("x"))]));
+            // a value that reads as a file path wherever a key takes either a name or a path
+            let params = Value::Object(Map::from_iter([(key.to_string(), json!("folder/file"))]));
             if refusal(c.id, &params).is_none() {
                 allowed.push(format!("{} ({key})", c.id));
             }
@@ -61,6 +63,34 @@ fn a_failed_batch_puts_back_a_preference_a_step_changed() {
     assert!(s.execute("command.batch", json!({"steps": steps})).is_err());
     assert!(s.prefs == prefs, "the preference is as it was");
     assert_eq!(s.state.selection_follows_playhead, prefs.timeline.selection_follows_playhead);
+}
+
+/// A rolled-back step's message describes a change that is gone, so the Events panel doesn't keep
+/// it: the batch's own failure is the only new entry.
+#[test]
+fn a_failed_batch_leaves_no_events_log_entry_of_its_steps() {
+    let mut s = demo();
+    let before: Vec<u64> = s.log.entries.iter().map(|e| e.id).collect();
+    // Toggle Audio During Scrubbing tells the user what it did
+    let steps = json!([{"id": "audio.toggleScrubbing"}, failing_step()]);
+    assert!(s.execute("command.batch", json!({"steps": steps})).is_err());
+    let new: Vec<_> = s.log.entries.iter().filter(|e| !before.contains(&e.id)).collect();
+    assert!(new.iter().all(|e| e.level == crate::panels::Level::Error), "{new:?}");
+}
+
+/// While an automation pass records, the mixer keeps what a step sets in its recorder, outside the
+/// undo history; a rolled-back batch must not come back when the pass stops and writes it.
+#[test]
+fn a_failed_batch_during_an_automation_pass_writes_no_automation() {
+    let mut s = demo();
+    s.execute("mixer.setStrip", json!({"strip": "A1", "mode": "Touch"})).unwrap();
+    s.execute("mixer.recordStart", json!({"time": 0})).unwrap();
+    let project = s.project.clone();
+    let second = filmcraft_time::TICKS_PER_SECOND;
+    let set = json!({"id": "mixer.setValue", "params": {"strip": "A1", "lane": "volume", "value": -10.0, "time": second}});
+    assert!(s.execute("command.batch", json!({"steps": [set, failing_step()]})).is_err());
+    s.execute("mixer.recordStop", json!({"time": 5 * second})).unwrap();
+    assert!(*s.project == *project, "the pass wrote the rolled-back step's automation");
 }
 
 /// Malformed batches are errors that change nothing, whatever the junk.

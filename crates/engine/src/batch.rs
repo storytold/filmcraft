@@ -3,16 +3,18 @@
 //! The steps run in order inside [`Session::edit_group`], so the edits they make are one undo
 //! step, named `label` (default [`DEFAULT_LABEL`]). When a step fails, every step before it is
 //! rolled back: the project, the editor state (selection, playhead, clipboard…), the undo and redo
-//! history, the modified flag and the preferences are as they were, and the error names the
-//! failing step. The batch is one call to [`Session::execute`], so no other command runs between
-//! its steps: the MCP server holds the session lock once for it, and the desktop app runs it as one
-//! control-channel request.
+//! history, the modified flag, the preferences and the Events log are as they were, and the error
+//! names the failing step. The batch is one call to [`Session::execute`], so no other command runs
+//! between its steps: the MCP server holds the session lock once for it, and the desktop app runs
+//! it as one control-channel request.
 //!
 //! A rollback can only put back what lives in the session. Every step is therefore checked before
 //! the first one runs, and the batch is refused when a step is not an engine command (the app's
 //! interface commands, `tool.*` and `window.*`, are not), when it changes the undo history, or when
 //! [`refusal`] says it acts outside the project: files written, read or deleted, background jobs,
-//! recording and live playback, the user's settings and libraries.
+//! recording and live playback, the user's settings and libraries. A batch is also refused while a
+//! mixer automation or multi-camera recording pass runs, since the pass keeps what steps set in its
+//! recorder and writes it into the project when it stops.
 
 use serde_json::{Value, json};
 
@@ -110,8 +112,22 @@ const OUTSIDE_COMMANDS: &[&str] = &[
     "trim.tick",
 ];
 
-/// Commands that stay inside the project unless given a `path`, which makes them read a file.
-const OUTSIDE_WITH_PATH: &[&str] = &["lumetri.setInputLut", "lumetri.setLook"];
+/// Commands that stay inside the project unless a parameter names a file, which they then read:
+/// (command, parameter, whether its value names a file).
+const READS_A_FILE_WHEN: &[(&str, &str, fn(&Value) -> bool)] = &[
+    ("lumetri.setInputLut", "path", given),
+    ("lumetri.setLook", "path", given),
+    // a template's id, its name, or the path of a template file
+    ("graphics.template.apply", "template", template_file),
+];
+
+fn given(v: &Value) -> bool {
+    !v.is_null()
+}
+
+fn template_file(v: &Value) -> bool {
+    v.as_str().is_some_and(crate::graphic_templates::names_a_file)
+}
 
 /// Commands that change the undo history itself.
 const HISTORY: &[&str] = &["edit.undo", "edit.redo", "history.clear", "history.deleteRedoable"];
@@ -125,8 +141,8 @@ pub fn refusal(id: &str, params: &Value) -> Option<&'static str> {
         return Some("it changes the undo history");
     }
     let family = OUTSIDE_FAMILIES.iter().any(|f| id.starts_with(f)) && !PROJECT_ONLY.contains(&id);
-    let with_path = OUTSIDE_WITH_PATH.contains(&id) && params.get("path").is_some_and(|p| !p.is_null());
-    if family || with_path || OUTSIDE_COMMANDS.contains(&id) {
+    let reads_a_file = READS_A_FILE_WHEN.iter().any(|(cmd, key, names_a_file)| *cmd == id && params.get(*key).is_some_and(names_a_file));
+    if family || reads_a_file || OUTSIDE_COMMANDS.contains(&id) {
         return Some("it acts outside the project (files, background jobs, recording, settings or libraries), which a rollback can't take back");
     }
     None
@@ -175,8 +191,18 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         Some(Value::String(l)) if !l.trim().is_empty() => l.clone(),
         Some(_) => return Err(bad(CMD, "`label` must be a non-empty string")),
     };
+    // a running pass keeps what steps set (mixer moves, camera cuts) in its recorder, outside the
+    // undo history, and writes it into the project when it stops: a rollback can't take that back
+    if s.mixrec.active() || s.mcrec.active() {
+        return Err(bad(
+            CMD,
+            "a mixer automation or multi-camera recording pass is running, and a rollback can't take back what it records: stop the pass first; nothing ran",
+        ));
+    }
     let total = steps.len();
     let (clean, prefs, events, journal) = (!s.is_dirty(), s.prefs.clone(), s.events.len(), s.journal.len());
+    // the Events panel's log: a rolled-back step's messages describe a change that is gone
+    let log = s.log.clone();
     // Copy Caption Track Style keeps its style in the session, not in the editor state
     let caption_style = s.caption_style_clipboard.clone();
     // the batch is a step of its own: its first edit must not fold into a drag made before it
@@ -198,6 +224,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         Err(mut e) => {
             // the events of the rolled-back steps (toasts, panels to reveal) describe changes that are gone
             s.events.truncate(events);
+            s.log = log;
             s.caption_style_clipboard = caption_style;
             // a step may have changed a preference as a side effect (Selection Follows Playhead)
             if s.prefs != prefs

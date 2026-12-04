@@ -18,9 +18,12 @@ struct Client {
 
 impl Client {
     async fn start(s: Session) -> Self {
+        Self::serve(FilmcraftMcp::headless(s)).await
+    }
+    async fn serve(server: FilmcraftMcp) -> Self {
         let (tx, server_in) = tokio::io::duplex(1 << 22);
         let (server_out, rx) = tokio::io::duplex(1 << 22);
-        tokio::spawn(FilmcraftMcp::headless(s).serve_io(server_in, server_out));
+        tokio::spawn(server.serve_io(server_in, server_out));
         let mut c = Self { tx, rx: BufReader::new(rx).lines(), id: 0 };
         c.request("initialize", json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}})).await;
         c.send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).await;
@@ -133,4 +136,43 @@ async fn an_atomic_batch_refuses_a_step_that_writes_a_file_before_running_any() 
     assert!(!written.exists(), "the refused step wrote nothing");
     assert_eq!(c.saved(&copy(&dir, "after")).await, before, "the step before it did not run either");
     assert_eq!(c.run("history.list", json!({})).await, history);
+}
+
+/// In bridge mode the batch reaches the app as one control request (`engine.execute` of
+/// `command.batch`), so the app runs every step in one go and its rollback covers them all.
+#[tokio::test(flavor = "multi_thread")]
+async fn over_the_bridge_an_atomic_batch_is_one_request() {
+    // a stand-in for the app's control channel that keeps every request it answers
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let (seen, mut requests) = tokio::sync::mpsc::unbounded_channel::<Value>();
+    tokio::spawn(async move {
+        while let Ok((conn, _)) = listener.accept().await {
+            let (r, mut w) = conn.into_split();
+            let mut lines = BufReader::new(r).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let req: Value = serde_json::from_str(&line).unwrap();
+                let n = req["params"]["params"]["steps"].as_array().map_or(0, Vec::len);
+                let reply = json!({"id": req["id"], "ok": true, "result": {"steps": n, "results": vec![Value::Null; n]}});
+                let _ = seen.send(req);
+                if w.write_all(format!("{reply}\n").as_bytes()).await.is_err() {
+                    break;
+                }
+            }
+        }
+    });
+    let mut c = Client::serve(FilmcraftMcp::bridge(&addr).unwrap()).await;
+    while requests.try_recv().is_ok() {}
+
+    let steps = [razor(2.0), razor(3.0), json!({"id": "edit.deselectAll"})];
+    let r = c.tool("command_batch", json!({"atomic": true, "steps": steps})).await;
+    assert_eq!(r["isError"], false, "{r}");
+    let mut sent = Vec::new();
+    while let Ok(req) = requests.try_recv() {
+        sent.push(req);
+    }
+    assert_eq!(sent.len(), 1, "one request for the whole batch: {sent:?}");
+    assert_eq!(sent[0]["params"]["command"], "command.batch", "{sent:?}");
+    let ids: Vec<&str> = sent[0]["params"]["params"]["steps"].as_array().unwrap().iter().filter_map(|s| s["id"].as_str()).collect();
+    assert_eq!(ids, ["timeline.razor", "timeline.razor", "edit.deselectAll"], "every step, in order");
 }

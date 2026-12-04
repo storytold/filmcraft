@@ -243,6 +243,8 @@ or `--bridge 127.0.0.1:9886` to drive the running app. Tools: `command_list`, `c
 `command_batch` with `atomic: true` sends its steps as one engine command, `command.batch`: one
 session lock headless, one `engine.execute` request in bridge mode, one undo step, and a failing step
 rolls the whole batch back ([agents.md § Atomic batches](agents.md#atomic-batches)).
+`filmcraft-cli --bridge 127.0.0.1:9886 --atomic run script.jsonl` does the same for a script: all of
+its lines reach the app as one `command.batch` request.
 Annotations, argument checking, errors and export progress / cancellation:
 [agents.md § Conventions](agents.md#conventions).
 
