@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::sync::Mutex;
 
@@ -79,27 +79,35 @@ impl BridgeClient {
     }
 
     /// Call a control method; returns `result` or the app's error.
+    ///
+    /// Only a request that was never written is resent. Once the app may have read it, the command
+    /// may have run, and the app keeps no request ids to drop a repeat, so a later failure (no
+    /// reply, timeout, a reply it would not send) is reported instead of run twice.
     pub async fn call(&self, method: &str, params: Value) -> Result<Value, AutomationError> {
+        let gone =
+            |e: &std::io::Error| matches!(e.kind(), std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::NotConnected);
         for attempt in 0..2 {
             // A retry gets a fresh connection: the failed one may have been closed by an app restart.
-            let idle = if attempt == 0 { self.idle.lock().await.pop() } else { None };
+            let idle = if attempt == 0 { self.take_idle().await } else { None };
             let mut conn = match idle {
                 Some(c) => c,
                 None => self.connect().await?,
             };
             let id = self.next_id.fetch_add(1, Ordering::Relaxed);
             let line = craft_control_protocol::request_line(id, self.token.as_deref(), method, &params);
+            if let Err((e, sent)) = write_request(&mut conn.1, line.as_bytes()).await {
+                // Bytes that reached the socket may reach the app, which runs a request left
+                // without its newline when the connection closes, so only an unsent one is resent.
+                if attempt == 0 && !sent {
+                    continue;
+                }
+                return Err(if gone(&e) {
+                    AutomationError::Bridge(format!("{} closed the connection without a reply", self.addr))
+                } else {
+                    AutomationError::Bridge(e.to_string())
+                });
+            }
             let res: Result<Value, AutomationError> = async {
-                let gone = |e: &std::io::Error| {
-                    matches!(e.kind(), std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::NotConnected)
-                };
-                conn.1.write_all(line.as_bytes()).await.map_err(|e| {
-                    if gone(&e) {
-                        AutomationError::Bridge(format!("{} closed the connection without a reply", self.addr))
-                    } else {
-                        AutomationError::Bridge(e.to_string())
-                    }
-                })?;
                 let mut buf = String::new();
                 let n = tokio::time::timeout(Duration::from_secs(90), conn.0.read_line(&mut buf))
                     .await
@@ -130,20 +138,29 @@ impl BridgeClient {
                 Ok(v)
             }
             .await;
-            match res {
-                Ok(v) => {
-                    let mut idle = self.idle.lock().await;
-                    if idle.len() < MAX_IDLE {
-                        idle.push(conn);
-                    }
-                    drop(idle);
-                    return craft_control_protocol::reply_result(&v).map_err(AutomationError::App);
-                }
-                Err(_) if attempt == 0 => {}
-                Err(e) => return Err(e),
+            let v = res?;
+            let mut idle = self.idle.lock().await;
+            if idle.len() < MAX_IDLE {
+                idle.push(conn);
             }
+            drop(idle);
+            return craft_control_protocol::reply_result(&v).map_err(AutomationError::App);
         }
         Err(AutomationError::Bridge("unreachable".into()))
+    }
+
+    /// An idle connection that is still open. Nothing is owed on one, so a connection that reads
+    /// as closed, failed or holding stray bytes (the app restarted or hung up since its last reply)
+    /// is dropped here, before a request is written to it and then cannot be safely resent.
+    async fn take_idle(&self) -> Option<Conn> {
+        let mut idle = self.idle.lock().await;
+        while let Some(mut conn) = idle.pop() {
+            // `timeout` polls the read once before the zero deadline: still pending means open and quiet.
+            if tokio::time::timeout(Duration::ZERO, conn.0.fill_buf()).await.is_err() {
+                return Some(conn);
+            }
+        }
+        None
     }
 
     /// The peer answered but not as the control server does (`{"ok": …}` per line): another
@@ -164,6 +181,20 @@ impl BridgeClient {
         let (r, w) = s.into_split();
         Ok((BufReader::new(r), w))
     }
+}
+
+/// Write a whole request. On failure, also says whether any of its bytes were sent.
+async fn write_request<W: AsyncWrite + Unpin>(w: &mut W, bytes: &[u8]) -> Result<(), (std::io::Error, bool)> {
+    let mut sent = 0;
+    while sent < bytes.len() {
+        match w.write(&bytes[sent..]).await {
+            Ok(0) => return Err((std::io::ErrorKind::WriteZero.into(), sent > 0)),
+            Ok(n) => sent += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err((e, sent > 0)),
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -408,6 +439,95 @@ mod tests {
         let seen = seen.lock().await;
         assert_eq!(seen.len(), 2);
         assert_eq!(seen[1]["params"]["command"], "sequence.inspect");
+    }
+
+    /// A request the app has read may have run, so a failure after that is reported, not resent:
+    /// the resend used to run the command a second time.
+    #[tokio::test]
+    async fn a_request_the_app_read_is_not_resent() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let (seen, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Ok((s, _)) = listener.accept().await {
+                let seen = seen.clone();
+                tokio::spawn(async move {
+                    let (r, _w) = s.into_split();
+                    if let Ok(Some(line)) = BufReader::new(r).lines().next_line().await {
+                        let _ = seen.send(line);
+                    }
+                });
+            }
+        });
+        let b = BridgeClient::new(addr).unwrap();
+        b.execute("timeline.addTitle", json!({})).await.unwrap_err();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let mut received = 0;
+        while rx.try_recv().is_ok() {
+            received += 1;
+        }
+        assert_eq!(received, 1, "the request reached the app {received} times");
+    }
+
+    /// A socket that takes `room` bytes, then fails as a hung-up peer does.
+    struct Cut {
+        room: usize,
+    }
+
+    impl AsyncWrite for Cut {
+        fn poll_write(mut self: std::pin::Pin<&mut Self>, _: &mut std::task::Context<'_>, buf: &[u8]) -> std::task::Poll<std::io::Result<usize>> {
+            let n = buf.len().min(self.room);
+            self.room -= n;
+            std::task::Poll::Ready(if n == 0 { Err(std::io::ErrorKind::BrokenPipe.into()) } else { Ok(n) })
+        }
+        fn poll_flush(self: std::pin::Pin<&mut Self>, _: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+        fn poll_shutdown(self: std::pin::Pin<&mut Self>, _: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    /// The object can reach the app without its newline, and the app runs it at end of stream,
+    /// so a write cut short anywhere after its first byte must not count as unsent.
+    #[tokio::test]
+    async fn a_request_cut_short_counts_as_sent() {
+        let line = craft_control_protocol::request_line(1, None, "engine.execute", &json!({}));
+        let (_, sent) = write_request(&mut Cut { room: line.len() - 1 }, line.as_bytes()).await.unwrap_err();
+        assert!(sent, "a request missing only its newline was reported unsent");
+        let (_, sent) = write_request(&mut Cut { room: 0 }, line.as_bytes()).await.unwrap_err();
+        assert!(!sent, "a request no byte of which was written was reported sent");
+    }
+
+    /// An idle connection the app closed since its last reply (an app restart) is not used: the
+    /// next call goes out on a fresh connection and succeeds.
+    #[tokio::test]
+    async fn an_idle_connection_the_app_closed_is_replaced() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let (closed_tx, closed_rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let mut closed_tx = Some(closed_tx);
+            while let Ok((s, _)) = listener.accept().await {
+                let (r, mut w) = s.into_split();
+                let mut lines = BufReader::new(r).lines();
+                if let Ok(Some(line)) = lines.next_line().await {
+                    let req: Value = serde_json::from_str(&line).unwrap();
+                    let reply = format!("{}\n", json!({"id": req["id"], "ok": true, "result": "done"}));
+                    let _ = w.write_all(reply.as_bytes()).await;
+                }
+                // One request per connection, then hang up, as an app that restarts does.
+                drop((lines, w));
+                if let Some(tx) = closed_tx.take() {
+                    let _ = tx.send(());
+                }
+            }
+        });
+        let b = BridgeClient::new(addr).unwrap();
+        assert_eq!(b.call("ui.inspect", json!({})).await.unwrap(), json!("done"));
+        closed_rx.await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(b.call("ui.inspect", json!({})).await.unwrap(), json!("done"));
     }
 
     #[tokio::test]
