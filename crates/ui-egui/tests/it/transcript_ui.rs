@@ -600,3 +600,28 @@ fn the_transcript_workspace_opens_on_the_transcript_tab() {
     assert_eq!(d.harness.state().ui.text_tab, "Transcript");
     assert!(d.has("text.transcript.word.0"), "the words are on show");
 }
+
+/// Double-clicking a word to correct it selects that word in the field, so typing replaces it;
+/// the pen button does the same for the selected words.
+#[test]
+fn a_correction_starts_with_the_clicked_words_selected() {
+    let (mut d, _) = talk();
+    double_click(&mut d, "text.transcript.word.2");
+    assert!(d.has("text.transcript.editor"));
+    d.frames(2);
+    d.ok("ui.type", json!({"text": "then"}));
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(3);
+    assert_eq!(sequence_text(&mut d)[0].1, "Hello um then friend.");
+
+    // two selected words, then the pen: both are selected in the field
+    d.click_settle("text.transcript.word.0", 3);
+    d.ok("ui.click", json!({"id": "text.transcript.word.1", "shift": true}));
+    d.frames(3);
+    d.click_settle("text.transcript.edit", 3);
+    d.frames(2);
+    d.ok("ui.type", json!({"text": "Hi"}));
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(3);
+    assert_eq!(sequence_text(&mut d)[0].1, "Hi then friend.");
+}

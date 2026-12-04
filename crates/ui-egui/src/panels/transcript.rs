@@ -80,6 +80,9 @@ pub struct Editing {
     pub original: String,
     /// The text field has yet to take the keyboard.
     pub focus: bool,
+    /// The characters to select once the field has the keyboard: the words the correction was
+    /// opened on, so typing replaces them.
+    pub select: Option<(usize, usize)>,
 }
 
 /// The Transcript tab's own state (kept with the workspace, except what is being typed).
@@ -1202,6 +1205,16 @@ fn editor(app: &mut FilmcraftApp, ui: &mut egui::Ui, e: &mut Editing, lay: &Lay,
             .return_key(Some(egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, egui::Key::Enter))),
     );
     app.auto.add("text.transcript.editor", resp.rect, "Correct text");
+    // the words it was opened on are selected once the field has the keyboard (egui collapses a
+    // selection to a caret in a field that does not have it yet)
+    if resp.has_focus()
+        && let Some((a, b)) = e.select.take()
+    {
+        let mut state = egui::text_edit::TextEditState::load(ui.ctx(), resp.id).unwrap_or_default();
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(a), egui::text::CCursor::new(b))));
+        state.store(ui.ctx(), resp.id);
+        ui.ctx().request_repaint();
+    }
     if e.focus {
         resp.request_focus();
         e.focus = false;
@@ -1412,10 +1425,17 @@ fn finish(app: &mut FilmcraftApp, ui: &egui::Ui, st: &mut TranscriptUi, cx: &Sho
     {
         out.actions.push(select_command(cx.view, a, b));
     }
-    if let Some(p) = out.start_edit.and_then(|i| cx.content.paragraphs.get(cx.para_of(i)))
+    if let Some(i) = out.start_edit
+        && let Some(p) = cx.content.paragraphs.get(cx.para_of(i))
         && let Some(text) = cx.text_of(p.start, p.end.saturating_sub(1))
     {
-        st.editing = Some(Editing { from: p.start, to: p.end.saturating_sub(1), original: text.clone(), text, focus: true });
+        // the selected words when the word is among them, else the word itself, inside the paragraph
+        let (a, b) = cx.span().filter(|&(a, b)| a <= i && i <= b).unwrap_or((i, i));
+        let (a, b) = (a.max(p.start), b.min(p.end.saturating_sub(1)));
+        let chars = |from: usize, to: usize| cx.text_of(from, to).map_or(0, |t| t.chars().count());
+        let start = if a > p.start { chars(p.start, a - 1) + 1 } else { 0 };
+        let select = Some((start, start + chars(a, b)));
+        st.editing = Some(Editing { from: p.start, to: p.end.saturating_sub(1), original: text.clone(), text, focus: true, select });
     }
     if out.cancel_edit {
         st.editing = None;
