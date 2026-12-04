@@ -78,6 +78,10 @@ impl PanelKind {
         PanelKind::ProjectNotes,
     ];
     pub fn title(self) -> &'static str {
+        display_name(self.context_name())
+    }
+    /// Panel name used in saved shortcut contexts and control responses.
+    pub fn context_name(self) -> &'static str {
         match self {
             PanelKind::Project => "Project",
             PanelKind::MediaBrowser => "Media Browser",
@@ -165,15 +169,23 @@ fn vsplit(size: SplitSize, a: Node<PanelKind>, b: Node<PanelKind>) -> Node<Panel
     Node::split(Axis::Y, size, a, b)
 }
 
+/// Display label for a panel or shortcut context.
+pub fn display_name(name: &str) -> &str {
+    match name {
+        "Script" => "Lined Script",
+        other => other,
+    }
+}
+
 pub const WORKSPACES: [&str; 11] =
-    ["Editing", "Assembly", "Color", "Effects", "Audio", "Captions and Graphics", "Vertical", "Script", "Learning", "Review", "All Panels"];
+    ["Editing", "Assembly", "Color", "Effects", "Audio", "Captions and Graphics", "Lined Script", "Vertical", "Learning", "Review", "All Panels"];
 
 /// The user's workspaces file, beside `preferences.json` in the data directory.
 pub const WORKSPACES_FILE: &str = "workspaces.json";
 
 /// Window ▸ Workspaces: the user's own workspaces and saved changes to the built-in ones, and the
 /// workspace in use (reopened at launch).
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct WorkspacePrefs {
     pub saved: Vec<SavedWorkspace>,
@@ -183,7 +195,21 @@ pub struct WorkspacePrefs {
     /// Premiere (#2421). Reset to Saved Layout still returns to the saved layout.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last: Option<SavedWorkspace>,
+    /// Written once the built-in Lined Script workspace exists. A file without it predates the
+    /// built-in, so a saved `Lined Script` in it is the user's own workspace, not changes to the
+    /// built-in. A missing field reads as false; new preferences start true.
+    #[serde(default)]
+    pub lined_script_builtin: bool,
 }
+
+impl Default for WorkspacePrefs {
+    fn default() -> Self {
+        Self { saved: Vec::new(), current: String::new(), last: None, lined_script_builtin: true }
+    }
+}
+
+/// The user's own workspace saved as `Lined Script` before the built-in took that name.
+pub const RENAMED_CUSTOM_LINED_SCRIPT: &str = "Lined Script (custom)";
 
 /// A named workspace. Each representation stays as JSON so one unreadable entry does not
 /// lose the rest of the preferences. `workspace` is readable by the previous release, with
@@ -225,7 +251,47 @@ impl WorkspacePrefs {
         }) else {
             return Self::default();
         };
-        serde_json::from_slice(&bytes).unwrap_or_default()
+        let mut prefs: Self = serde_json::from_slice(&bytes).unwrap_or_default();
+        prefs.keep_custom_lined_script();
+        // Before #5364 the built-in Lined Script workspace was named `Script`. A file still on it
+        // opens the restored built-in. A saved `Script` is the user's own workspace and stays theirs.
+        if prefs.current == "Script" && !prefs.saved.iter().any(|entry| entry.name == "Script") {
+            prefs.current = "Lined Script".into();
+            if let Some(last) = prefs.last.as_mut().filter(|last| last.name == "Script") {
+                last.name = prefs.current.clone();
+            }
+        }
+        prefs
+    }
+    /// A file from before the built-in Lined Script may hold the user's own workspace whose menu
+    /// command is the built-in's (`window.workspace.linedscript`): "Lined Script", or any name
+    /// with the same slug. Keep its layout under a distinct name whose command is free, and keep
+    /// it current if it was. Preferences already marked are left alone.
+    fn keep_custom_lined_script(&mut self) {
+        if self.lined_script_builtin {
+            return;
+        }
+        self.lined_script_builtin = true;
+        let builtin = slug("Lined Script");
+        if !self.saved.iter().any(|entry| slug(&entry.name) == builtin) {
+            return;
+        }
+        let taken = |saved: &[SavedWorkspace], name: &str| saved.iter().any(|entry| slug(&entry.name) == slug(name));
+        let mut name = RENAMED_CUSTOM_LINED_SCRIPT.to_string();
+        let mut n = 2;
+        while taken(&self.saved, &name) {
+            name = format!("{RENAMED_CUSTOM_LINED_SCRIPT} {n}");
+            n += 1;
+        }
+        for entry in self.saved.iter_mut().filter(|entry| slug(&entry.name) == builtin) {
+            entry.name = name.clone();
+        }
+        if slug(&self.current) == builtin {
+            self.current = name.clone();
+        }
+        if let Some(last) = self.last.as_mut().filter(|last| slug(&last.name) == builtin) {
+            last.name = name;
+        }
     }
     pub fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
         if let Some(d) = path.parent() {
@@ -267,7 +333,8 @@ pub fn names(prefs: &WorkspacePrefs) -> Vec<String> {
 
 /// The workspace called `query` (any case, spaces optional).
 pub fn find(prefs: &WorkspacePrefs, query: &str) -> Option<String> {
-    names(prefs).into_iter().find(|n| slug(n) == slug(query))
+    let key = slug(query);
+    names(prefs).into_iter().find(|n| slug(n) == key)
 }
 
 /// A workspace as saved: the user's saved version, else the built-in default. An entry that
@@ -658,7 +725,9 @@ fn workspace_root(name: &str) -> Node<PanelKind> {
             ),
             tabs(&[EssentialGraphics, Properties], 0),
         ),
-        "Script" => vsplit(
+        // Lined Script: the script fills the upper left, the monitors and the project beside it, and the
+        // timeline across the bottom
+        "Lined Script" => vsplit(
             Ratio(0.76),
             hsplit(Ratio(0.67), tabs(&[Script], 0), vsplit(Ratio(0.58), tabs(&[Source, Program, Text], 0), tabs(&[Project, MediaBrowser], 0))),
             bottom_editing(),
@@ -786,19 +855,103 @@ pub enum SeqAction {
     Menu(u64, egui::Pos2),
 }
 
+/// The shared appearance of document tabs in Timeline and Lined Script.
+pub(crate) struct DocumentTab {
+    label: std::sync::Arc<egui::Galley>,
+    selected: bool,
+    show_close: bool,
+}
+
+impl DocumentTab {
+    pub(crate) const STRIP_INSET: f32 = 12.0;
+    pub(crate) const GAP: f32 = 8.0;
+
+    pub(crate) fn new(painter: &egui::Painter, name: &str, selected: bool, closable: bool) -> Self {
+        let label = painter.layout_no_wrap(name.to_owned(), Tokens::ui(12.0), egui::Color32::WHITE);
+        Self { label, selected, show_close: selected && closable }
+    }
+
+    fn label_offset(&self) -> f32 {
+        8.0 + if self.show_close { 16.0 } else { 0.0 }
+    }
+
+    pub(crate) fn width(&self) -> f32 {
+        self.label_offset() + self.label.size().x + 8.0
+    }
+
+    /// Draw inside the caller's tab hit target. The caller handles document-specific actions.
+    pub(crate) fn show(self, ui: &mut egui::Ui, painter: &egui::Painter, tab: &egui::Response, close_id: egui::Id, t: &Tokens) -> Option<egui::Response> {
+        tab.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, tab.enabled(), self.selected, self.label.text()));
+        ui.ctx().accesskit_node_builder(tab.id, |node| {
+            node.set_role(egui::accesskit::Role::Tab);
+            node.set_selected(self.selected);
+        });
+        paint_widget_focus(painter, tab, t);
+        let rect = tab.rect;
+        let label_x = rect.left() + self.label_offset();
+        let label_right = (label_x + self.label.size().x).min(rect.right() - 8.0);
+        let col = if self.selected || tab.hovered() { t.tab_text_active } else { t.tab_text };
+        let text = painter.with_clip_rect(Rect::from_min_max(rect.min, pos2(rect.right() - 8.0, rect.bottom())));
+        text.galley_with_override_text_color(pos2(label_x, rect.center().y - self.label.size().y / 2.0), self.label, col);
+        if self.selected && label_right > label_x {
+            let y = rect.bottom() - 2.0;
+            painter.line_segment([pos2(label_x, y), pos2(label_right, y)], Stroke::new(1.0, t.tab_text_active));
+        }
+        if !self.show_close {
+            return None;
+        }
+        let cross = Rect::from_center_size(pos2(rect.left() + 10.0, rect.center().y), vec2(8.0, 8.0));
+        let close = ui.interact(cross.expand(4.0), close_id, Sense::click());
+        let stroke = Stroke::new(1.2, if close.hovered() { t.tab_text_active } else { t.tab_text });
+        painter.line_segment([cross.left_top(), cross.right_bottom()], stroke);
+        painter.line_segment([cross.right_top(), cross.left_bottom()], stroke);
+        paint_widget_focus(painter, &close, t);
+        Some(close)
+    }
+}
+
+/// Return a move in the full document order. Timeline may render a slice starting at `first`.
+pub(crate) fn document_tab_drag(tabs: &[egui::Response], first: usize) -> Option<(usize, usize)> {
+    for (i, tab) in tabs.iter().enumerate() {
+        let index = first + i;
+        let home = tab.id.with("drag-origin");
+        let dragging = tab.dragged_by(egui::PointerButton::Primary);
+        if !dragging && !tab.drag_stopped() {
+            continue;
+        }
+        if tab.drag_started_by(egui::PointerButton::Primary) {
+            tab.ctx.data_mut(|d| d.insert_temp(home, index));
+        }
+        let cancelled = crate::framework::escape_pressed(&tab.ctx) || crate::framework::escape_arrived(&tab.ctx);
+        if cancelled || tab.drag_stopped() {
+            let origin = tab.ctx.data_mut(|d| d.remove_temp::<usize>(home));
+            if cancelled && let Some(origin) = origin {
+                if dragging {
+                    tab.ctx.stop_dragging();
+                }
+                return Some((index, origin));
+            }
+            continue;
+        }
+        if let Some(pointer) = tab.interact_pointer_pos() {
+            if i.checked_sub(1).and_then(|prev| tabs.get(prev)).is_some_and(|prev| pointer.x < prev.rect.center().x) {
+                return Some((index, index - 1));
+            }
+            if tabs.get(i + 1).is_some_and(|next| pointer.x > next.rect.center().x) {
+                return Some((index, index + 1));
+            }
+        }
+    }
+    None
+}
+
 fn sequence_widths(ui: &egui::Ui, seqs: &SeqTabs) -> Vec<f32> {
-    seqs.open
-        .iter()
-        .map(|(id, name)| {
-            let label = ui.painter().layout_no_wrap(name.clone(), Tokens::ui(12.0), egui::Color32::WHITE).size().x;
-            label + 16.0 + if seqs.active == Some(*id) { 16.0 } else { 0.0 }
-        })
-        .collect()
+    seqs.open.iter().map(|(id, name)| DocumentTab::new(ui.painter(), name, seqs.active == Some(*id), true).width()).collect()
 }
 
 /// The width [`sequence_tabs`] needs to show every open sequence.
 pub fn sequence_tabs_width(ui: &egui::Ui, seqs: &SeqTabs) -> f32 {
-    sequence_widths(ui, seqs).iter().map(|w| w + 8.0).sum::<f32>() + 12.0
+    sequence_widths(ui, seqs).iter().map(|w| w + DocumentTab::GAP).sum::<f32>() + DocumentTab::STRIP_INSET
 }
 
 /// Draw the Timeline panel's sequence tabs in `strip`: one tab per open sequence, × on the active
@@ -808,12 +961,11 @@ pub fn sequence_tabs(ui: &mut egui::Ui, strip: Rect, seqs: &SeqTabs, t: &Tokens,
     let mut actions = Vec::new();
     let painter = ui.painter_at(strip);
     let active_at = seqs.open.iter().position(|(id, _)| seqs.active == Some(*id)).unwrap_or(0);
-    let text_y = strip.center().y;
     // Which tabs fit. The active tab is always shown: tabs before it are left out until it
     // fits, then as many after it as there is room for. The » list reaches the rest.
     let widths = sequence_widths(ui, seqs);
-    let span = |from: usize, to: usize| widths.get(from..=to).map_or(0.0, |w| w.iter().sum::<f32>() + 8.0 * w.len() as f32);
-    let room = strip.width() - 12.0;
+    let span = |from: usize, to: usize| widths.get(from..=to).map_or(0.0, |w| w.iter().sum::<f32>() + DocumentTab::GAP * w.len() as f32);
+    let room = strip.width() - DocumentTab::STRIP_INSET;
     let all_fit = span(0, seqs.open.len().saturating_sub(1)) <= room;
     let room = if all_fit { room } else { room - 24.0 };
     let mut first = 0;
@@ -856,60 +1008,24 @@ pub fn sequence_tabs(ui: &mut egui::Ui, strip: Rect, seqs: &SeqTabs, t: &Tokens,
     } else {
         ui.ctx().data_mut(|d| d.remove::<f32>(wheel_id));
     }
-    let mut x = strip.min.x + 12.0;
-    let mut seq_rects: Vec<(u64, Rect)> = Vec::new();
-    let mut dragged: Option<u64> = None;
+    let mut x = strip.min.x + DocumentTab::STRIP_INSET;
+    let mut tab_responses = Vec::new();
     for (i, (id, name)) in seqs.open.iter().enumerate().take(last + 1).skip(first) {
         let is_active = seqs.active == Some(*id);
-        let galley = painter.layout_no_wrap(name.clone(), Tokens::ui(12.0), if is_active { t.tab_text_active } else { t.tab_text });
-        let close_w = if is_active { 16.0 } else { 0.0 };
+        let tab = DocumentTab::new(&painter, name, is_active, true);
         let w = widths.get(i).copied().unwrap_or(0.0);
         let tab_rect = Rect::from_min_size(pos2(x, strip.min.y), vec2(w, strip.height()));
         // a sequence tab keeps its identity when the tabs are reordered under the pointer
         let resp = ui.interact(tab_rect, egui::Id::unique(("tab-seq", *id)), Sense::click_and_drag());
-        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, resp.enabled(), is_active, name));
-        ui.ctx().accesskit_node_builder(resp.id, |node| {
-            node.set_role(egui::accesskit::Role::Tab);
-            node.set_selected(is_active);
-        });
-        paint_widget_focus(&painter, &resp, t);
-        seq_rects.push((*id, tab_rect));
-        if resp.dragged_by(egui::PointerButton::Primary) {
-            dragged = Some(*id);
-        }
-        // Escape puts a dragged tab back where it was (egui ends the drag on Escape, #580)
-        let home = egui::Id::unique(("tab-seq-home", *id));
-        if resp.drag_started_by(egui::PointerButton::Primary) {
-            ui.data_mut(|d| d.insert_temp(home, i));
-        }
-        if resp.drag_stopped()
-            && let Some(at) = ui.data_mut(|d| d.remove_temp::<usize>(home))
-            && ui.input(|input| input.key_pressed(egui::Key::Escape))
-        {
-            actions.push(SeqAction::Move(*id, at));
-        }
         reg.add_response(&format!("timeline.tab.{id}"), &resp, name);
-        let label_x = tab_rect.min.x + 8.0 + close_w;
-        let col = if is_active || resp.hovered() { t.tab_text_active } else { t.tab_text };
-        let label_w = galley.size().x;
-        painter.galley_with_override_text_color(pos2(label_x, text_y - galley.size().y / 2.0), galley, col);
         let mut closed = false;
-        if is_active {
-            // × closes the sequence's tab (the sequence stays in the project)
-            let cr = Rect::from_center_size(pos2(tab_rect.min.x + 10.0, text_y), vec2(8.0, 8.0));
-            let cresp = ui.interact(cr.expand(4.0), egui::Id::unique(("tab-close", *id)), Sense::click());
-            cresp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, cresp.enabled(), "close sequence"));
-            reg.add_response(&format!("timeline.tab.{id}.close"), &cresp, "close sequence");
-            let cc = if cresp.hovered() { t.tab_text_active } else { t.tab_text };
-            painter.line_segment([cr.left_top(), cr.right_bottom()], Stroke::new(1.2, cc));
-            painter.line_segment([cr.right_top(), cr.left_bottom()], Stroke::new(1.2, cc));
-            paint_widget_focus(&painter, &cresp, t);
-            if cresp.clicked() {
+        if let Some(close) = tab.show(ui, &painter, &resp, egui::Id::unique(("tab-close", *id)), t) {
+            close.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, close.enabled(), tl!("close sequence")));
+            reg.add_response(&format!("timeline.tab.{id}.close"), &close, tl!("close sequence"));
+            if close.clicked() {
                 actions.push(SeqAction::Close(*id));
                 closed = true;
             }
-            let uy = strip.max.y - 2.0;
-            painter.line_segment([pos2(label_x, uy), pos2(label_x + label_w, uy)], Stroke::new(1.0, t.tab_text_active));
         }
         if (resp.clicked() || resp.drag_started_by(egui::PointerButton::Primary)) && !closed && !is_active {
             actions.push(SeqAction::Open(*id));
@@ -926,22 +1042,13 @@ pub fn sequence_tabs(ui: &mut egui::Ui, strip: Rect, seqs: &SeqTabs, t: &Tokens,
             let ppp = ui.ctx().pixels_per_point().max(1e-3);
             actions.push(SeqAction::Menu(*id, pos2((at.x * ppp).round() / ppp, ((at.y * ppp).floor() + 1.0) / ppp)));
         }
-        x += w + 8.0;
+        tab_responses.push(resp);
+        x += w + DocumentTab::GAP;
     }
-    // Dragging a sequence tab sideways: it changes places with a neighbour when the pointer
-    // passes that neighbour's middle.
-    if let Some(id) = dragged
-        && let Some(px) = ui.input(|i| i.pointer.latest_pos()).map(|p| p.x)
-        && let Some(at) = seq_rects.iter().position(|(s, _)| *s == id)
-        && let Some(index) = seqs.open.iter().position(|(s, _)| *s == id)
+    if let Some((from, to)) = document_tab_drag(&tab_responses, first)
+        && let Some((id, _)) = seqs.open.get(from)
     {
-        let before = at.checked_sub(1).and_then(|k| seq_rects.get(k));
-        let after = seq_rects.get(at + 1);
-        if before.is_some_and(|(_, r)| px < r.center().x) {
-            actions.push(SeqAction::Move(id, index.saturating_sub(1)));
-        } else if after.is_some_and(|(_, r)| px > r.center().x) {
-            actions.push(SeqAction::Move(id, index + 1));
-        }
+        actions.push(SeqAction::Move(*id, to));
     }
     // the » list: every open sequence, the shown one ticked
     let list_open = ui.ctx().data(|d| d.get_temp::<bool>(list_id)).unwrap_or(false);
@@ -1043,7 +1150,12 @@ mod tests {
             "floating": [{"root": {"Split": {"axis": "Vertical", "size": {"FixedFirst": 100.0},
                 "first": {"Tabs": {"panels": ["Info"], "active": 0}}, "second": {"Tabs": {"panels": ["Effects"], "active": 0}}}},
                 "rect": [10.0, 20.0, 300.0, 304.0]}]}, "hidden": []});
-        let prefs = WorkspacePrefs { saved: vec![SavedWorkspace { name: "Mine".into(), workspace, ..Default::default() }], current: "Mine".into(), last: None };
+        let prefs = WorkspacePrefs {
+            saved: vec![SavedWorkspace { name: "Mine".into(), workspace, ..Default::default() }],
+            current: "Mine".into(),
+            last: None,
+            lined_script_builtin: true,
+        };
         let loaded = saved_docking(&prefs, "Mine");
         assert!(loaded.is_docked(PanelKind::Tools) && loaded.is_visible(PanelKind::Info) && loaded.is_visible(PanelKind::Effects), "{loaded:?}");
         let root = loaded.root.as_ref().unwrap();
@@ -1090,11 +1202,36 @@ mod tests {
         assert_eq!(*size, SplitSize::FixedFirst(300.0));
         assert_eq!(saved_docking(&prefs, "Broken"), workspace("Broken"));
         let saved = SavedWorkspace { name: "Mine".into(), workspace: serde_json::to_value(Workspace::new(mine.clone())).unwrap(), ..Default::default() };
-        let prefs = WorkspacePrefs { saved: vec![saved], current: "Mine".into(), last: None };
+        let prefs = WorkspacePrefs { saved: vec![saved], current: "Mine".into(), last: None, lined_script_builtin: true };
         let text = serde_json::to_string(&prefs).unwrap();
         assert!(!text.contains("\"layout\":{\"Split\""), "{text}");
         let back: WorkspacePrefs = serde_json::from_str(&text).unwrap();
         assert_eq!(saved_docking(&back, "Mine"), mine);
+    }
+
+    #[test]
+    fn a_legacy_workspace_sharing_the_lined_script_command_gets_a_free_one() {
+        let saved = |name: &str| SavedWorkspace { name: name.into(), ..Default::default() };
+        // A legacy custom "linedscript" shares the built-in's command id, and the first suffixed
+        // name's command is taken by "lined script (custom)".
+        let mut prefs = WorkspacePrefs {
+            saved: vec![saved("linedscript"), saved("lined script (custom)")],
+            current: "linedscript".into(),
+            last: Some(saved("linedscript")),
+            lined_script_builtin: false,
+        };
+        prefs.keep_custom_lined_script();
+        let names: Vec<&str> = prefs.saved.iter().map(|entry| entry.name.as_str()).collect();
+        assert_eq!(names, ["Lined Script (custom) 2", "lined script (custom)"]);
+        assert_eq!(prefs.current, "Lined Script (custom) 2");
+        assert_eq!(prefs.last.as_ref().map(|last| last.name.as_str()), Some("Lined Script (custom) 2"));
+        let slugs: std::collections::HashSet<String> = prefs.saved.iter().map(|entry| slug(&entry.name)).collect();
+        assert_eq!(slugs.len(), 2, "every saved workspace keeps its own menu command");
+        assert!(!slugs.contains(&slug("Lined Script")), "the built-in's command is free");
+        // Marked preferences are left alone, including saved changes to the built-in.
+        let mut marked = WorkspacePrefs { saved: vec![saved("Lined Script")], current: "Lined Script".into(), last: None, lined_script_builtin: true };
+        marked.keep_custom_lined_script();
+        assert_eq!(marked.saved[0].name, "Lined Script");
     }
 
     #[test]
@@ -1287,7 +1424,8 @@ mod tests {
             saved: Vec<OldSaved>,
         }
         let read = |layout: &Layout| {
-            let prefs = WorkspacePrefs { saved: vec![SavedWorkspace::new("Mine", layout).unwrap()], current: "Mine".into(), last: None };
+            let prefs =
+                WorkspacePrefs { saved: vec![SavedWorkspace::new("Mine", layout).unwrap()], current: "Mine".into(), last: None, lined_script_builtin: true };
             let text = serde_json::to_string(&prefs).unwrap();
             assert_eq!(saved_docking(&serde_json::from_str(&text).unwrap(), "Mine"), *layout, "{text}");
             let old: OldPrefs = serde_json::from_str(&text).unwrap();
