@@ -117,7 +117,8 @@ pub(crate) fn param_row(app: &mut FilmcraftApp, b: &mut RowsBuild, at: ParamAt<'
         RowKind::property(pd.animatable.then_some(animated), (animated && graphable).then_some(open), navigator, mask.is_none()),
         crate::i18n::t(pd.label).to_owned(),
     )
-    .depth(if mask.is_some() { 2 } else { 1 })
+    // A mask's properties stand at its effect's property indent, as production's did, under the mask's own row.
+    .depth(1)
     .enabled(enabled)
     .bounds(craft::timeline::time::TimeRange::new(craft::timeline::time::Tick(it.start.0), craft::timeline::time::Tick(it.duration.0)))
     .automation_key(format!("effectControls.{}.{pkey}", e.effect));

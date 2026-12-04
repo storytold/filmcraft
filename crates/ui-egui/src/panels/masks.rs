@@ -102,6 +102,32 @@ pub(crate) fn canvas_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let knots = path.vertices.iter().map(|v| Knot::new(point(v.p), point(v.p + v.t_in), point(v.p + v.t_out), !v.is_corner())).collect();
     let mut paths = vec![EditPath::new(key, vec![EditSubpath::new(knots, path.closed)]).copies(false)];
     let canvas_rect = ui.max_rect();
+    let merge = format!("mask:{}:{}:{}", sel.clip.0, sel.effect, sel.mask);
+    let target = json!({"clip": sel.clip.0, "effect": sel.effect, "mask": sel.mask});
+    // The feather and expansion handles first: their contours lie under the path's anchors and handles, as
+    // production drew them (the handles' presses go by their hit priority, not by this order).
+    if path.closed {
+        let outline: Vec<_> = path.flatten(0.5).into_iter().map(point).collect();
+        // the feather handle sits half the feather outside the expansion contour and moves at twice the pointer
+        let mut handles = vec![
+            OffsetHandle::new(0, tl!("Feather"), feather, expansion + feather / 2.0, OffsetMark::Circle, OffsetPlace::Top).rate(2.0).min(0.0),
+            OffsetHandle::new(1, tl!("Expansion"), expansion, expansion, OffsetMark::Diamond, OffsetPlace::Bottom),
+        ];
+        let output = OffsetHandles::new(tl!("Mask offsets"), &outline, Bind::bound(&mut handles))
+            .automation_key("program.mask")
+            .object_transform(to_doc)
+            .show_at(ui, canvas_rect);
+        for event in output.edit.events {
+            // Begin carries no value: the gesture starts from the mask's own numbers
+            let value = |key: u64, current: f64| event.value().and_then(|handles| handles.iter().find(|h| h.key == key)).map_or(current, |h| h.value);
+            let mut params = target.clone();
+            params["feather"] = json!(value(0, feather));
+            params["expansion"] = json!(value(1, expansion));
+            if let Err(err) = crate::value_edit::run(app, &event, "masks.set", params, &merge) {
+                app.ui.status = err;
+            }
+        }
+    }
     let out = BezierOverlay::new(tl!("Mask path"), Bind::bound(&mut paths), &app.ui.mask_vertices)
         .automation_key("program.mask")
         .object_transform(to_doc)
@@ -121,8 +147,6 @@ pub(crate) fn canvas_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     if let Some(selection) = out.select {
         app.ui.mask_vertices = selection;
     }
-    let merge = format!("mask:{}:{}:{}", sel.clip.0, sel.effect, sel.mask);
-    let target = json!({"clip": sel.clip.0, "effect": sel.effect, "mask": sel.mask});
     for event in out.edit.events {
         let event = event
             .map(|paths| paths.first().and_then(|p| p.subpaths.first()).map_or(Value::Null, |sub| filmcraft_engine::masks::path_to_json(&mask_path_of(sub))));
@@ -158,28 +182,6 @@ pub(crate) fn canvas_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         params["at"] = json!([p.x, p.y]);
         if let Err(err) = app.session.execute("masks.addVertex", params) {
             app.ui.status = err.to_string();
-        }
-    }
-    if path.closed {
-        let outline: Vec<_> = path.flatten(0.5).into_iter().map(point).collect();
-        // the feather handle sits half the feather outside the expansion contour and moves at twice the pointer
-        let mut handles = vec![
-            OffsetHandle::new(0, tl!("Feather"), feather, expansion + feather / 2.0, OffsetMark::Circle, OffsetPlace::Top).rate(2.0).min(0.0),
-            OffsetHandle::new(1, tl!("Expansion"), expansion, expansion, OffsetMark::Diamond, OffsetPlace::Bottom),
-        ];
-        let output = OffsetHandles::new(tl!("Mask offsets"), &outline, Bind::bound(&mut handles))
-            .automation_key("program.mask")
-            .object_transform(to_doc)
-            .show_at(ui, canvas_rect);
-        for event in output.edit.events {
-            // Begin carries no value: the gesture starts from the mask's own numbers
-            let value = |key: u64, current: f64| event.value().and_then(|handles| handles.iter().find(|h| h.key == key)).map_or(current, |h| h.value);
-            let mut params = target.clone();
-            params["feather"] = json!(value(0, feather));
-            params["expansion"] = json!(value(1, expansion));
-            if let Err(err) = crate::value_edit::run(app, &event, "masks.set", params, &merge) {
-                app.ui.status = err;
-            }
         }
     }
     let n = path.vertices.len();
@@ -381,7 +383,7 @@ pub(crate) fn mask_rows(
             rows::param_row(app, b, ParamAt { clip, it, idx, e, mask: Some(k), pd }, mt);
         }
         let content = RowContent::MaskInverted { effect: idx, mask: k };
-        b.infos.push(PropertyRowInfo::new(rows::row_key(clip, &content), RowKind::Plain, tl!("Inverted")).depth(2));
+        b.infos.push(PropertyRowInfo::new(rows::row_key(clip, &content), RowKind::Plain, tl!("Inverted")).depth(1));
         b.content.push(content);
         b.lanes.push(LaneKeys::default());
     }

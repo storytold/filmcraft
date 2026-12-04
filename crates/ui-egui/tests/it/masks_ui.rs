@@ -116,6 +116,31 @@ fn create_and_edit_masks_on_the_monitor() {
     d.shot("mask-edited");
 }
 
+/// A mask's properties stand in their effect's property column, as production's did: the mask's stopwatches line up
+/// with the effect's own, so a mask's longer names keep the same room.
+#[test]
+fn a_masks_properties_line_up_with_their_effects_properties() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Effects"}));
+    let seq = d.exec("sequence.inspect", json!({}));
+    let clip = &seq["video"][0]["items"][0];
+    let (id, start, dur) = (clip["clip"].as_u64().unwrap(), clip["start"].as_i64().unwrap(), clip["duration"].as_i64().unwrap());
+    d.exec("playhead.set", json!({"time": start + dur / 2}));
+    d.exec("timeline.select", json!({"clips": [id]}));
+    d.exec("effects.apply", json!({"effect": "gaussian_blur"}));
+    d.frames(4);
+    for fx in ["motion", "time_remap"] {
+        d.ok("ui.click", json!({"id": format!("effectControls.effect.{fx}.twirl")}));
+        d.frames(2);
+    }
+    d.ok("ui.click", json!({"id": "effectControls.gaussian_blur.mask.ellipse"}));
+    d.frames(3);
+    let own = d.rect("effectControls.gaussian_blur.blurriness.stopwatch");
+    reveal_in_effect_controls(&mut d, "effectControls.gaussian_blur.mask0.feather.stopwatch", Driver::rect);
+    let mask = d.rect("effectControls.gaussian_blur.mask0.feather.stopwatch");
+    assert!((mask[0] - own[0]).abs() < 1.0, "the mask's stopwatch at x {} stands in the effect's column at x {}", mask[0], own[0]);
+}
+
 /// The selected mask's outline and handles are drawn on the Program monitor only while its clip
 /// is selected, as Motion's box is: selecting another clip, or none, hides them (#1341).
 #[test]
