@@ -85,9 +85,18 @@ pub struct BatchStep {
 pub struct BatchParams {
     /// Commands to run in order.
     pub steps: Vec<BatchStep>,
-    /// Stop at the first failing step (default true).
+    /// Stop at the first failing step (default true). An atomic batch always stops there.
     #[serde(default)]
     pub stop_on_error: Option<bool>,
+    /// All or nothing (default false): the steps run as one engine command (`command.batch`) and
+    /// make one undo step; a failing step rolls back every step before it. Steps that act outside
+    /// the project (files, exports, background jobs, settings, undo history) are refused before
+    /// any step runs.
+    #[serde(default)]
+    pub atomic: Option<bool>,
+    /// Name of an atomic batch's undo step (default "Batch").
+    #[serde(default)]
+    pub label: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -374,10 +383,16 @@ impl FilmcraftMcp {
 
     #[tool(
         title = "Run several commands",
-        description = "Run several commands in order: {steps: [{id, params?}], stop_on_error?: true}. Returns {completed, failed, results: [{ok, result | error}]}; each edit is its own undo step.",
+        description = "Run several commands in order: {steps: [{id, params?}], stop_on_error?: true, atomic?: false, label?}. Returns {completed, failed, results: [{ok, result | error}]}. Each edit is its own undo step, unless atomic: true: then the batch is all or nothing, one undo step named `label` (default \"Batch\"), a failing step rolls back the whole batch, and steps that act outside the project (files, exports, jobs, settings, undo) are refused before any step runs.",
         annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = false, open_world_hint = false)
     )]
     async fn command_batch(&self, Parameters(p): Parameters<BatchParams>) -> Result<CallToolResult, McpError> {
+        if p.atomic == Some(true) {
+            return self.atomic_batch(p).await;
+        }
+        if p.label.is_some() {
+            return Err(McpError::invalid_params("`label` names the undo step of an atomic batch: add \"atomic\": true", None));
+        }
         let stop = p.stop_on_error.unwrap_or(true);
         let on = match self.on().await {
             Ok(on) => on,
@@ -634,6 +649,27 @@ fn folders_reply(mut folders: Value) -> Value {
 }
 
 impl FilmcraftMcp {
+    /// `command_batch` with `atomic: true`: the steps go to the engine as one `command.batch`, so
+    /// the session lock (headless) or the app's control channel (bridge) is taken once for all of
+    /// them, and a failure leaves nothing applied.
+    async fn atomic_batch(&self, p: BatchParams) -> Result<CallToolResult, McpError> {
+        if p.stop_on_error == Some(false) {
+            return Err(McpError::invalid_params("an atomic batch always stops at the first failing step: drop stop_on_error or set it to true", None));
+        }
+        let steps: Vec<Value> = p.steps.into_iter().map(|st| json!({"id": st.id, "params": st.params.unwrap_or(json!({}))})).collect();
+        let mut params = json!({"steps": steps});
+        if let Some(label) = p.label {
+            params["label"] = json!(label);
+        }
+        Ok(match self.run("command.batch", params).await {
+            Ok(v) => {
+                let results: Vec<Value> = v["results"].as_array().cloned().unwrap_or_default().into_iter().map(|r| json!({"ok": true, "result": r})).collect();
+                ok_json(&json!({"completed": results.len(), "failed": 0, "results": results}))
+            }
+            Err(e) => fail(e),
+        })
+    }
+
     async fn screenshot(&self, b: &BridgeClient, panel: Option<String>, max: u32) -> Result<CallToolResult, McpError> {
         // The desktop bridge needs a pathname, so use a freshly-created,
         // owner-only directory rather than exposing image bytes at a
@@ -674,7 +710,7 @@ impl FilmcraftMcp {
     }
 }
 
-const INSTRUCTIONS: &str = "FilmCraft video editor (Premiere Pro-class). Every edit is an engine command: `command_list` to discover ids/params, `command_run` to execute (undoable; `command_batch` runs several). `doc_inspect` (or `project_inspect`/`sequence_inspect`) returns ids you can pass to commands; `render_preview` shows the result; `agent_folders` tells where to put files for FilmCraft and where it saves. With the open app the `ui_*` tools drive its window: `ui_elements` lists clickable ids, `ui_click`/`ui_drag`/`ui_key` operate it, `ui_screenshot` shows it. Time is in ticks: 254016000000 per second (commands also accept `seconds`, `frame` or `timecode`).";
+const INSTRUCTIONS: &str = "FilmCraft video editor (Premiere Pro-class). Every edit is an engine command: `command_list` to discover ids/params, `command_run` to execute (undoable; `command_batch` runs several, with `atomic: true` as one all-or-nothing undo step). `doc_inspect` (or `project_inspect`/`sequence_inspect`) returns ids you can pass to commands; `render_preview` shows the result; `agent_folders` tells where to put files for FilmCraft and where it saves. With the open app the `ui_*` tools drive its window: `ui_elements` lists clickable ids, `ui_click`/`ui_drag`/`ui_key` operate it, `ui_screenshot` shows it. Time is in ticks: 254016000000 per second (commands also accept `seconds`, `frame` or `timecode`).";
 
 /// Resources: the project (as `doc_inspect`) and the command catalog (as `command_list`).
 const DOCUMENT_URI: &str = "filmcraft://document";

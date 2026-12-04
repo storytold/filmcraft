@@ -12,6 +12,7 @@
 
 pub mod aaf_omf;
 pub mod autosave;
+pub mod batch;
 pub mod captions;
 pub mod clip_ops;
 pub mod color;
@@ -1470,6 +1471,8 @@ mod audio_placement_tests;
 mod autosave_tests;
 #[cfg(test)]
 mod avi_import_tests;
+#[cfg(test)]
+mod batch_tests;
 #[cfg(test)]
 mod clip_mismatch_tests;
 #[cfg(test)]

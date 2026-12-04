@@ -105,7 +105,7 @@ claude mcp add filmcraft -- filmcraft-cli mcp
 |---|---|---|
 | `command_list` | both | every command: id, label, menu, shortcut, params, enabled now (`filter`, `enabled_only`) |
 | `command_run` | both | run a command `{id, params}`; edits are undoable |
-| `command_batch` | both | run several commands in order `{steps: [{id, params}], stop_on_error}` → `{completed, failed, results}` |
+| `command_batch` | both | run several commands in order `{steps: [{id, params}], stop_on_error}` → `{completed, failed, results}`, each edit its own undo step; with `atomic: true` (and an optional `label`) the batch is all or nothing and one undo step ([Atomic batches](#atomic-batches)) |
 | `doc_inspect` | both | the project tree and the active sequence in one call (`project_inspect` + `sequence_inspect`) |
 | `render_preview` | both | same as `render_frame` |
 | `project_inspect` | both | bins and items with ids, types, durations; active sequence |
@@ -139,6 +139,8 @@ driven one app can drive the others.
 - **Strict arguments.** An unknown tool argument is a JSON-RPC `-32602` error that names it and the
   accepted ones (`unknown argument "filtr" for command_list; expected: enabled_only, filter`), not a
   silently ignored key. `command_run.params` goes to the command unchanged.
+- **Atomic batches.** `command_batch` with `atomic: true` is all or nothing: one undo step, and a
+  failing step rolls the whole batch back ([Atomic batches](#atomic-batches)).
 - **Errors.** A failing command is an `isError` result with the engine's message. A line that is not
   JSON gets a `-32700` parse error (id `null`) and the server keeps serving. A command that panics is
   reported as `internal error: …`, and the session stays usable.
@@ -146,6 +148,42 @@ driven one app can drive the others.
   `filmcraft://commands` (the command catalog, as `command_list`), both `application/json`. For MCP
   2026-07-28 clients such as current Claude Code, list and read results carry the `ttlMs` and
   `cacheScope` hints that revision requires.
+
+### Atomic batches
+
+`command_batch {"atomic": true, "steps": [{id, params}], "label": "Rough cut"}` sends the steps to the
+engine command `command.batch {steps, label?}`, which `command_run`, the control channel's
+`engine.execute` and `filmcraft-cli exec` also reach:
+
+- **One call.** The steps run in order inside one engine call. Headless, the server takes the
+  session lock once for the whole batch, so no other request runs between two of its steps; in bridge
+  mode the app runs the batch as one control-channel request.
+- **One undo step.** The edits make one undo step named `label` (default "Batch"); one `edit.undo`
+  takes the whole batch back. A batch that edits nothing adds no step. The reply has the shape of a
+  plain batch: `{completed, failed: 0, results: [{ok, result}]}`.
+- **All or nothing.** A failing step rolls back every step before it: the project, the selection
+  and the rest of the editor state (playhead, open sequences, clipboard), the undo and redo history,
+  the modified flag and any preference a step changed (Selection Follows Playhead) are as they were.
+  The reply is an `isError` result that names the step (`step 4 of 4 (timeline.trim) failed: …; the
+  batch was rolled back and nothing was applied`). The project revision still moves on, so frame
+  caches refresh. `atomic` always stops at the first failure: `stop_on_error: false` with it, or a
+  `label` without it, is a `-32602` error.
+- **Refused steps.** Every step is checked before the first one runs. The batch is refused, with
+  nothing run, when a step is not an engine command (the app's interface commands such as `tool.*`
+  and `window.*`), is itself `command.batch`, changes the undo history (`edit.undo`, `edit.redo`,
+  `history.clear`, `history.deleteRedoable`), or acts outside the project in a way a rollback can't
+  take back: saving, opening, closing and the other `file.*` commands except the `file.new…` items;
+  imports, relinking, proxies and other commands that read or write files (`media.*`,
+  `captions.import` / `export`, `markers.exportCsv`, Color Grading LUT files with `path`); exports and
+  the export queue (`export.*`), renders and render files; background jobs (scene detection, mask
+  tracking, transcription, speech); mixer and multi-camera recording and live trim playback; the
+  user's settings and libraries (`prefs.*`, `shortcuts.*`, `presets.*` except `presets.apply`,
+  `lut.*`, `labels.*`, caption style and Essential Sound presets, graphics templates); and the Events
+  log. Run those on their own, before or after the batch. The list is in
+  `crates/engine/src/batch.rs`.
+- **In the app.** The steps run in the engine as they do headless, without the handling the app
+  adds around some commands from its menus and `engine.execute` (the Project panel's Select All, the
+  system clipboard after Copy, stopping playback before a step): run those commands on their own.
 
 ### Long exports: progress and cancellation
 
@@ -248,6 +286,9 @@ Notes:
   that ends partway through a frame counts that frame.
 - `engine.execute` also runs UI-only commands (`tool.razor`, `playback.toggle`,
   `window.workspace.color`, `window.panel.<name>`).
+- `engine.execute {"command": "command.batch", "params": {"steps": [{id, params}], "label"?}}` runs
+  engine commands as one all-or-nothing undo step in one request ([Atomic
+  batches](#atomic-batches)); UI-only commands can't be its steps.
 - A command that works on the selection is disabled ("no clips selected", "select a clip in the
   Project panel") until something is selected, unless the call names its targets under a key the
   command documents (`clips` / `clip` for timeline clips, `items` / `item` for project items):
@@ -285,6 +326,7 @@ filmcraft-cli --project p.fcproj export out --preset "YouTube 1080p Full HD" --s
 filmcraft-cli export --list-presets prores       # built-in + user presets (--data-dir for another library)
 filmcraft-cli --project p.fcproj exec export.queue.add preset="Apple ProRes 422 HQ" path=renders/ start=true wait=true
 echo '{"id":"file.newBin","params":{"name":"Selects"}}' | filmcraft-cli --project p.fcproj --save run -
+filmcraft-cli --project p.fcproj --save exec command.batch '{"steps":[{"id":"timeline.razor","params":{"seconds":2}},{"id":"timeline.razor","params":{"seconds":3}}]}'   # all or nothing, one undo step
 filmcraft-cli --bridge 127.0.0.1:9886 exec window.workspace.color   # the running app
 ```
 

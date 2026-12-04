@@ -1,0 +1,230 @@
+//! `command.batch`: several commands as one all-or-nothing edit (#4152).
+//!
+//! The steps run in order inside [`Session::edit_group`], so the edits they make are one undo
+//! step, named `label` (default [`DEFAULT_LABEL`]). When a step fails, every step before it is
+//! rolled back: the project, the editor state (selection, playhead, clipboard…), the undo and redo
+//! history, the modified flag and the preferences are as they were, and the error names the
+//! failing step. The batch is one call to [`Session::execute`], so no other command runs between
+//! its steps: the MCP server holds the session lock once for it, and the desktop app runs it as one
+//! control-channel request.
+//!
+//! A rollback can only put back what lives in the session. Every step is therefore checked before
+//! the first one runs, and the batch is refused when a step is not an engine command (the app's
+//! interface commands, `tool.*` and `window.*`, are not), when it changes the undo history, or when
+//! [`refusal`] says it acts outside the project: files written, read or deleted, background jobs,
+//! recording and live playback, the user's settings and libraries.
+
+use serde_json::{Value, json};
+
+use crate::commands::{CommandSpec, NamedKeys, always, bad};
+use crate::{EngineError, Result, Session};
+
+const CMD: &str = "command.batch";
+
+/// The undo step's name when the caller gives no `label`.
+pub const DEFAULT_LABEL: &str = "Batch";
+
+/// Command families (id prefixes) that work outside the project: files and folders (`file.`
+/// saves, opens, exports, imports; `media.` relinks, proxies, offline files), the export queue and
+/// presets, the user's settings and libraries (preferences, shortcuts, effect presets, LUTs, label
+/// colours), speech synthesis and voice-over recording, background jobs and the Events log.
+const OUTSIDE_FAMILIES: &[&str] = &[
+    "file.",
+    "export.",
+    "media.",
+    "mediaBrowser.",
+    "mediaCache.",
+    "prefs.",
+    "shortcuts.",
+    "presets.",
+    "lut.",
+    "labels.",
+    "tts.",
+    "audio.voiceover.",
+    "jobs.",
+    "events.",
+];
+
+/// Commands of [`OUTSIDE_FAMILIES`] that only make or change project items.
+const PROJECT_ONLY: &[&str] = &[
+    "file.newSequence",
+    "file.newSequenceFromClip",
+    "file.newBin",
+    "file.newBinFromSelection",
+    "file.newSearchBin",
+    "file.newOfflineFile",
+    "file.newAdjustmentLayer",
+    "file.newBarsAndTone",
+    "file.newBlackVideo",
+    "file.newColorMatte",
+    "file.newCountingLeader",
+    "file.newTransparentVideo",
+    "presets.apply",
+];
+
+/// Commands of other families that write, read or delete files, start background jobs, download,
+/// record or play back live, change a library kept outside the project, or open another program.
+const OUTSIDE_COMMANDS: &[&str] = &[
+    "captions.export",
+    "captions.import",
+    "captions.stylePreset.delete",
+    "captions.stylePreset.save",
+    "clip.extractAudio",
+    "clip.sceneEditDetection",
+    "clip.updateMetadata",
+    "clipMixer.release",
+    "clipMixer.touch",
+    "edit.editOriginal",
+    "edit.pasteMedia",
+    "essentialSound.deletePreset",
+    "essentialSound.savePreset",
+    "graphics.newFromFile",
+    "graphics.template.export",
+    "graphics.template.install",
+    "graphics.template.remove",
+    "graphics.template.thumbnail",
+    "lumetri.exportCube",
+    "lumetri.presetThumbnails",
+    "markers.exportCsv",
+    "masks.track",
+    "mixer.recordStart",
+    "mixer.recordStop",
+    "mixer.release",
+    "mixer.touch",
+    "multicam.recordStart",
+    "multicam.recordStop",
+    "project.ingestSettings",
+    "sequence.deleteRenderFiles",
+    "sequence.deleteRenderFilesInToOut",
+    "sequence.renderAudio",
+    "sequence.renderEffectsInToOut",
+    "sequence.renderInToOut",
+    "sequence.renderSelection",
+    "sequence.transcribe",
+    "transcript.downloadModel",
+    "transcript.generate",
+    "trim.cancelDynamic",
+    "trim.playAround",
+    "trim.shuttle",
+    "trim.shuttleStop",
+    "trim.tick",
+];
+
+/// Commands that stay inside the project unless given a `path`, which makes them read a file.
+const OUTSIDE_WITH_PATH: &[&str] = &["lumetri.setInputLut", "lumetri.setLook"];
+
+/// Commands that change the undo history itself.
+const HISTORY: &[&str] = &["edit.undo", "edit.redo", "history.clear", "history.deleteRedoable"];
+
+/// Why the command `id` called with `params` can't run inside a batch, or None when it can.
+pub fn refusal(id: &str, params: &Value) -> Option<&'static str> {
+    if id == CMD {
+        return Some("batches can't be nested");
+    }
+    if HISTORY.contains(&id) {
+        return Some("it changes the undo history");
+    }
+    let family = OUTSIDE_FAMILIES.iter().any(|f| id.starts_with(f)) && !PROJECT_ONLY.contains(&id);
+    let with_path = OUTSIDE_WITH_PATH.contains(&id) && params.get("path").is_some_and(|p| !p.is_null());
+    if family || with_path || OUTSIDE_COMMANDS.contains(&id) {
+        return Some("it acts outside the project (files, background jobs, recording, settings or libraries), which a rollback can't take back");
+    }
+    None
+}
+
+/// One checked step: an engine command that may run in a batch, and its parameters (an object).
+struct Step {
+    id: String,
+    params: Value,
+}
+
+/// Every step of `p`, checked before any of them runs.
+fn steps(p: &Value) -> Result<Vec<Step>> {
+    let list = p.get("steps").and_then(Value::as_array).ok_or_else(|| bad(CMD, "`steps` must be a list of {\"id\", \"params\"}"))?;
+    let mut out = Vec::with_capacity(list.len());
+    for (i, step) in list.iter().enumerate() {
+        let n = i + 1;
+        let fields = step.as_object().ok_or_else(|| bad(CMD, format!("step {n} must be an object {{\"id\", \"params\"}}")))?;
+        if let Some(k) = fields.keys().find(|k| !matches!(k.as_str(), "id" | "params")) {
+            return Err(bad(CMD, format!("step {n}: unknown key `{k}` (a step takes `id` and `params`); nothing ran")));
+        }
+        let id = fields.get("id").and_then(Value::as_str).ok_or_else(|| bad(CMD, format!("step {n} needs an `id` (a command id); nothing ran")))?;
+        let params = match fields.get("params") {
+            None | Some(Value::Null) => json!({}),
+            Some(v @ Value::Object(_)) => v.clone(),
+            Some(_) => return Err(bad(CMD, format!("step {n} ({id}): `params` must be an object; nothing ran"))),
+        };
+        if crate::commands::find(id).is_none() {
+            return Err(bad(
+                CMD,
+                format!("step {n}: unknown command `{id}` (the app's interface commands, such as tool.* and window.*, can't run in a batch); nothing ran"),
+            ));
+        }
+        if let Some(why) = refusal(id, &params) {
+            return Err(bad(CMD, format!("step {n} ({id}) can't run in a batch: {why}; nothing ran")));
+        }
+        out.push(Step { id: id.to_string(), params });
+    }
+    Ok(out)
+}
+
+fn run(s: &mut Session, p: &Value) -> Result<Value> {
+    let steps = steps(p)?;
+    let label = match p.get("label") {
+        None | Some(Value::Null) => DEFAULT_LABEL.to_string(),
+        Some(Value::String(l)) if !l.trim().is_empty() => l.clone(),
+        Some(_) => return Err(bad(CMD, "`label` must be a non-empty string")),
+    };
+    let total = steps.len();
+    let (clean, prefs, events, journal) = (!s.is_dirty(), s.prefs.clone(), s.events.len(), s.journal.len());
+    // Copy Caption Track Style keeps its style in the session, not in the editor state
+    let caption_style = s.caption_style_clipboard.clone();
+    // the batch is a step of its own: its first edit must not fold into a drag made before it
+    s.history.merge_key = None;
+    let r = s.edit_group(&label, |s| {
+        let mut results = Vec::with_capacity(total);
+        for (i, step) in steps.into_iter().enumerate() {
+            let result = s.execute(&step.id, step.params).map_err(|e| {
+                EngineError::Other(format!("step {} of {total} ({}) failed: {e}; the batch was rolled back and nothing was applied", i + 1, step.id))
+            })?;
+            results.push(result);
+        }
+        Ok(results)
+    });
+    // `execute` journals the batch itself when it succeeds; the steps are part of that entry
+    s.journal.truncate(journal);
+    match r {
+        Ok(results) => Ok(json!({"steps": results.len(), "results": results})),
+        Err(mut e) => {
+            // the events of the rolled-back steps (toasts, panels to reveal) describe changes that are gone
+            s.events.truncate(events);
+            s.caption_style_clipboard = caption_style;
+            // a step may have changed a preference as a side effect (Selection Follows Playhead)
+            if s.prefs != prefs
+                && let Err(why) = s.set_prefs(prefs)
+            {
+                e = EngineError::Other(format!("{e} (the preferences were put back but could not be saved: {why})"));
+            }
+            // a new revision for the restored project (frame caches refresh), modified only if it was before
+            s.bump();
+            if clean {
+                s.saved_revision = s.revision;
+            }
+            Err(e)
+        }
+    }
+}
+
+pub(crate) fn commands() -> Vec<CommandSpec> {
+    vec![CommandSpec {
+        id: CMD,
+        label: "Run Commands as One Step",
+        menu: &[],
+        shortcut: None,
+        params: r#"{"steps":[{"id":str,"params":{}}],"label":str="Batch"} (all or nothing: one undo step; a failing step rolls back the whole batch; commands that act outside the project are refused before any step runs)"#,
+        enabled: always,
+        run,
+        journal: true,
+        named: NamedKeys::NONE,
+    }]
+}
