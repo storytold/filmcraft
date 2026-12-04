@@ -729,7 +729,7 @@ impl Shortcuts {
         }
     }
 
-    // PLAN: a method, not `fn load_legacy(dir: &Path)`: the converter needs the catalog to tell a cleared key from a default.
+    // A method, not `fn load_legacy(dir: &Path)`: the converter needs the catalog to tell a cleared key from a default.
     /// The sets in the per-file layout of earlier versions: the user's preset files and the active
     /// set. `None` when there are none.
     fn load_legacy(&self, dir: &Path) -> Option<Profiles> {

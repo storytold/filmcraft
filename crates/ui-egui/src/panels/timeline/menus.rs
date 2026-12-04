@@ -13,7 +13,7 @@ use filmcraft_project::{ClipId, MarkerId, Sequence, TrackId, TrackItem};
 use filmcraft_time::Tick;
 use serde_json::json;
 
-/// The Timeline's open context menu (tl.A8): one target per request, so no state of an earlier menu survives.
+/// The Timeline's open context menu: one target per request, so no state of an earlier menu survives.
 pub struct TimelineMenus {
     target: Option<MenuTarget>,
     anchor: Anchor,
@@ -26,7 +26,7 @@ impl Default for TimelineMenus {
     }
 }
 
-/// What a Timeline menu request is about (tl.A8).
+/// What a Timeline menu request is about.
 #[derive(Clone, Debug, PartialEq)]
 pub enum MenuTarget {
     /// A clip's body, the selection holding the clip; with none, the time area away from any track, where the menu acts
@@ -100,7 +100,7 @@ fn context_target(app: &mut FilmcraftApp, track: Option<TrackId>, target: Option
                 let kind = match kind {
                     TrimKind::Ripple => "ripple",
                     TrimKind::Roll => "roll",
-                    // The lane resolves Trim, Ripple or Roll for an edge (tl.T22).
+                    // The lane resolves Trim, Ripple or Roll for an edge.
                     _ => "trim",
                 };
                 let edge = if edge == filmcraft_edit::Edge::In { "in" } else { "out" };

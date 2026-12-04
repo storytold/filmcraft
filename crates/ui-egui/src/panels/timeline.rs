@@ -46,14 +46,14 @@ pub type PeakKey = (ItemId, usize);
 pub struct TlState {
     /// The cached waveform peaks.
     pub peaks: waveforms::PeakCache,
-    /// The old peak map; the writer removes it with its readers (tl.A1: `peaks` is now the `PeakCache`).
-    // owed by dialogs-w5: TlState::peak_maps (panels/menu_dialogs.rs); remove when its readers migrate
+    /// The old peak map; the writer removes it with its readers (`peaks` is now the `PeakCache`).
+    // Kept for its reader in panels/menu_dialogs.rs; remove when it migrates
     pub peak_maps: Arc<Mutex<std::collections::HashMap<PeakKey, Arc<Vec<(f32, f32)>>>>>,
     /// The Duplicate Frame Markers.
     pub duplicates: clips::DuplicateCache,
-    /// The thumbnail tiles the clip painter wants and the textures `clips::pump` uploaded for them (tl.A1, tl.A5).
+    /// The thumbnail tiles the clip painter wants and the textures `clips::pump` uploaded for them.
     pub thumbs: clips::ThumbWants,
-    /// The live gesture preview (tl.A1, tl.A3).
+    /// The live gesture preview.
     pub preview: preview::Preview,
     /// The open Timeline menu.
     pub menus: menus::TimelineMenus,
@@ -176,7 +176,6 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         let nest_on = !shared.session.state.sequences_as_clips;
         // A sequence with no saved view is fitted when it is first shown.
         let fit = tv.fit_requested;
-        // PLAN: assumed `craft::ui::runtime::env::with_env` is the public path of the framework's env scope
         let output = craft::ui::runtime::env::with_env(
             ui,
             |scope| {

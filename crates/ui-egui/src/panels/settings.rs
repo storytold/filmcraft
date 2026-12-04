@@ -10,12 +10,6 @@
 //! `settings.<key>` (`settings.<key>.browse` for folder fields, `settings.labels.colors.<label>.name`
 //! and `.color`, `settings.mediaCache.clean`).
 
-// PLAN: shell-w7 removes `mod theme_favorites;` from lib.rs (the file is deleted here).
-// PLAN: assumed widget outputs: `Button::show(ui).clicked: bool`, `AppearancePageOutput { changed: bool,
-// favorite_toggled: Option<ThemeId> }`, `Srgba { r, g, b }` as f32 and `Srgba::from(Rgba)`; the colour dialog is
-// `widgets::color_picker::show_dialog` (widgets-w6, wd.A26).
-// PLAN: assumed `FilmcraftApp::pick_ui(PickRequest, impl FnOnce(&mut FilmcraftApp, Picked) + 'static)` (sh.A23, shell-w10).
-
 use craft::behavior::ColumnWidth;
 use craft::font_catalog::Catalog;
 use craft::font_manager::picker::FontPicker;
@@ -38,7 +32,6 @@ use craft::ui::patterns::presets::{
 };
 use craft::ui::runtime::open::{OpenRequest, request_open};
 use craft::ui::runtime::requests::ColorRequest;
-// PLAN: assumed `craft::ui::menu::MenuItem` (ui-widgets `menu/item.rs`) is re-exported at this path.
 use craft::ui::menu::MenuItem;
 use craft::ui::runtime::env::Label as UiLabel;
 use craft::ui::text::TextField;
@@ -461,7 +454,7 @@ impl<'a> SettingsModel<'a> {
         let picker =
             PresetPicker::new(UiLabel::from(name.to_string()), Bind::given(held), &source, Bind::bound(&mut self.draft.presets_state)).field(PickerField::Name);
         let export_labels = labels.clone();
-        // PLAN: the export bytes are empty: the file is written by `LabelPreset::export` once the pick answers.
+        // The export bytes are empty: the file is written by `LabelPreset::export` once the pick answers.
         let files = PresetFiles::new("labelPresets", name, &["json"]).replace(false).reveal_folder(true).export(move |key: Option<&String>| {
             let stem = key.cloned().unwrap_or_else(|| export_labels.preset.clone());
             Some(PresetExport::new(format!("{stem}.json"), Vec::new()))
@@ -803,9 +796,9 @@ impl PreferencesDraft for SettingsModel<'_> {
     }
 }
 
-// PLAN: assumed `widgets::color_picker::show_dialog(app, ui, &mut Option<ColorRequest>) -> Option<(String, Srgba)>` (widgets-w6, wd.A26):
-// draws the open colour dialog and returns its answer on the pass it arrives; no contract row names it. Until it is
-// written a request is withdrawn unanswered, so the window does not wait on a dialog that never shows.
+// Missing: a colour dialog for the preferences window (`widgets::color_picker` has no `show_dialog` that draws the
+// open dialog and returns its answer on the pass it arrives). Until there is one a request is withdrawn unanswered,
+// so the window does not wait on a dialog that never shows.
 fn show_color_dialog(app: &mut FilmcraftApp, ui: &mut Ui, picking: &mut Option<ColorRequest>) -> Option<(String, Srgba)> {
     let _ = (app, ui);
     picking.take();

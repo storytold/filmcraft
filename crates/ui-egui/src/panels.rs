@@ -122,7 +122,7 @@ impl SteadyTexts {
     }
 
     /// The text last shown under `key`, or `make`'s when that is [`SteadyTexts::EVERY`] old at `now`.
-    // owed by export-w3, panels-w9: SteadyTexts::get (panels/export_mode/queue.rs, events.rs); remove when its readers migrate
+    // Kept for readers not yet migrated: SteadyTexts::get (panels/export_mode/queue.rs, events.rs); remove when they migrate
     pub fn get(&mut self, key: &str, now: f64, make: impl FnOnce() -> String) -> String {
         self.sample(key, now, make)
     }

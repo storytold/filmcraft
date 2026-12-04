@@ -78,7 +78,7 @@ impl FilmcraftApp {
             self.apply_tooltips(ctx);
         }
         if prev.as_ref().is_none_or(|q| q.general.interface_language != p.general.interface_language) {
-            // PLAN: assumed `i18n::apply_language(app, ctx, saved_code)` (shell-w16): maps the code, installs fonts,
+            // `apply_language` maps the code, installs fonts,
             // falls back to English with the status text when the script is not covered, then `set_lang`.
             i18n::apply_language(self, ctx, &p.general.interface_language);
         }

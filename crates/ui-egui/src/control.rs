@@ -324,7 +324,7 @@ fn screenshot_params(ctx: &egui::Context, p: &Value) -> Result<ScreenshotParams,
         if params.region.is_some() {
             return Err("`region` and `panel` or `id` exclude each other".into());
         }
-        // PLAN: `Reply::Screenshot` takes a rect, so a named part is placed from the access tree of the frame last
+        // `Reply::Screenshot` takes a rect, so a named part is placed from the access tree of the frame last
         // presented when the request runs; the framework re-checks it against the window at admission and the
         // capture is issued after the settle passes. A part that moves in between needs a symbolic region there.
         params.region = Some(keyed_rect(ctx, &key)?);
@@ -738,8 +738,7 @@ fn keyboard_focus(ctx: &egui::Context) -> Value {
 /// open dialogs.
 pub fn inspect(app: &FilmcraftApp, ctx: &egui::Context) -> Value {
     let size = ctx.content_rect().size();
-    // PLAN: sh.A26 writes `dialogs::inspect(&panels::dialogs::host(ctx))`, but `host` gives the `WindowDialogs`
-    // handle; its `with` lends the `DialogHost` that `inspect` reads.
+    // `host` gives the `WindowDialogs` handle; its `with` lends the `DialogHost` that `inspect` reads.
     let dialogs = crate::panels::dialogs::host(ctx).with(|host| craft::automation::dialogs::inspect(host));
     json!({
         "window": [size.x, size.y],

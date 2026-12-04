@@ -50,7 +50,7 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
     let mut actions = Vec::new();
     Stack::new().fill().show(&mut child, |ui, _| {
         Bar::new(tl!("Transcript"), BarKind::Tool).show(ui, |ui, _| {
-            // Select Find Box focuses the shown tab's search field by the Text panel's find key (review-1 #7).
+            // Select Find Box focuses the shown tab's search field by the Text panel's find key.
             let mut search = TextField::search(tl!("Search transcript"), Bind::bound(&mut app.ui.transcript_search))
                 .placeholder(tl!("Search"))
                 .automation_key("text.transcript.search");
@@ -115,7 +115,7 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
                     let out = WordRun::new(tl!("Transcript words"), &run, Bind::bound(&mut range))
                         .current(current)
                         .automation_key(format!("text.transcript.paragraph.{pi}"))
-                        // production's word keys, by the word's place in the whole transcript (L-18)
+                        // production's word keys, by the word's place in the whole transcript
                         .word_keys("text.transcript.word")
                         .show(ui);
                     match out.edit.value() {

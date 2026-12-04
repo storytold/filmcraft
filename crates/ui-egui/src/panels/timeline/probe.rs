@@ -35,7 +35,7 @@ fn edge_name(edge: ClipEdge) -> &'static str {
 /// there would win, named in the protocol's kinds, with `kind` the trim a press of the current
 /// tool with `mods` starts at a clip's edge (null when it would not trim). Before the first
 /// shown pass, and off the shown parts and rows, it answers `none`.
-// PLAN: the `transition` and `volume` kinds need the part keys of `TransitionSpans` and of the
+// Missing: the `transition` and `volume` kinds need the part keys of `TransitionSpans` and of the
 // value line, which the framework does not export; until it does, a press on them answers as the
 // clip or empty space under it.
 pub(crate) fn hit_json(app: &FilmcraftApp, ctx: &egui::Context, pos: Pos2, mods: egui::Modifiers) -> Value {
@@ -93,7 +93,6 @@ pub(crate) fn hit_json(app: &FilmcraftApp, ctx: &egui::Context, pos: Pos2, mods:
         };
         let left = row.map_or(0.0, |r| r.lane_left);
         let distance = (pos.x - axis.x_of(at, left)).abs();
-        // PLAN: assumed `fn timeline_tool(Tool) -> TimelineTool` (timeline-w9, `pub(super)`), the one tool mapping.
         let tool = super::timeline_tool(app.ui.tool);
         let no_modifier = app.session.prefs.trim.selection_tool_roll_ripple;
         edge_trim(tool, mods.command, mods.shift, no_modifier, distance, has_partner, zones)

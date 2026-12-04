@@ -1,4 +1,4 @@
-//! Volume and automation lines of the Timeline (tl.A6).
+//! Volume and automation lines of the Timeline.
 
 use craft::timeline::{ValueKey, ValueLineInfo};
 use filmcraft_project::{ClipId, TrackId};

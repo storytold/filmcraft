@@ -177,7 +177,7 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     // Production's hot numbers took no hover fill: the pointer lit their text and underlined it (L-sync7a).
     env.values.set(InlineHover::Plain);
     env.values.set(FormControls::Fill);
-    // Production's right-click menus show no shortcut column; its menu bar's menus do (q769).
+    // Production's right-click menus show no shortcut column; its menu bar's menus do.
     env.values.set(ContextMenuShortcuts::Hidden);
     // Production's menus are text only: no row shows an icon (row 240).
     env.values.set(MenuIcons::Hidden);

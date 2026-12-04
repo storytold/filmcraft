@@ -79,7 +79,7 @@ fn preview_transport(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     {
         app.ui.status = e;
     }
-    // Production's ids, so the buttons keep `export.preview.first|stepBack|toggle|stepForward|last` (L-18).
+    // Production's ids, so the buttons keep `export.preview.first|stepBack|toggle|stepForward|last`.
     let ids = [
         (TransportButton::GoToIn, "first"),
         (TransportButton::StepBack, "stepBack"),
@@ -243,7 +243,7 @@ fn preview_details(
     })
     .extent(PictureSize::Fill)
     .automation_key("export.preview");
-    // An audio-only export names itself in the middle of the black picture (q672).
+    // An audio-only export names itself in the middle of the black picture.
     let picture = if video { picture } else { picture.placeholder(tl!("Audio only")) };
     picture.show(ui);
     preview_transport(app, ui);

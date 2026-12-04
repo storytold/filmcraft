@@ -109,7 +109,7 @@ impl FilmcraftApp {
                             cancel_job |= progress.show(ui).cancelled;
                         })
                         .show(ui, |ui, _| {
-                            // carried: shell-w8 review-1 #2 (framework rows carried to the next framework batch): `status.text`
+                            // Missing: production keyed this text `status.text`; `StatusMessage` takes no automation key.
                             StatusMessage::new(hint.clone()).show(ui);
                         });
                     surface_clicked |= bar.output.surface_clicked;
@@ -118,7 +118,7 @@ impl FilmcraftApp {
             .body(|ui, _, app: &mut FilmcraftApp| {
                 panels::dialogs::windows(app, ui);
                 if app.ui.fullscreen_program {
-                    // PLAN: the backdrop and the hidden pointer of `ScreenMode::FullScreen` belong to the shell's full-screen mode (framework); the body draws the monitor only.
+                    // The backdrop and the hidden pointer of `ScreenMode::FullScreen` belong to the framework shell's full-screen mode; the body draws the monitor only.
                     let full = ui.max_rect();
                     panels::monitor::show(app, ui, full, panels::monitor::Which::Program);
                     return;
@@ -261,7 +261,7 @@ impl FilmcraftApp {
         )
         .paragraph(msg)
         .answers([
-            // carried: shell-w8 review-1 (framework rows carried to the next framework batch): the keys `error.save` and `error.dismiss`
+            // Missing: production keyed these buttons `error.save` and `error.dismiss`; this prompt does not key them yet.
             FooterButton::new(tl!("Save Project").to_string(), DialogRole::Accept).stays_open(true),
             FooterButton::new(tl!("Continue").to_string(), DialogRole::Cancel),
         ]);

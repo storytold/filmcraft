@@ -364,7 +364,6 @@ fn without_bins(layout: &Layout) -> Layout {
     let mut layout = layout.clone();
     let bins: Vec<PanelKind> = layout.panels().into_iter().copied().filter(|p| matches!(p, PanelKind::Bin(_))).collect();
     for bin in bins {
-        // PLAN: assumed `Action::close(panel)`
         let _ = layout.apply(Action::close(bin));
     }
     layout

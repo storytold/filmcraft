@@ -120,7 +120,7 @@ pub fn install_headless(ctx: &Context) {
     install_headless_with(ctx, Arc::new(NoWindows), HostServices::headless());
 }
 
-/// The one start of the global font catalog, with `filmcraft_text`'s bundled faces added (pf.A4).
+/// The one start of the global font catalog, with `filmcraft_text`'s bundled faces added.
 pub fn start_font_catalog(fonts: craft::font_catalog::app::AppFonts) -> &'static Arc<craft::font_catalog::Catalog> {
     static STARTED: OnceLock<&'static Arc<craft::font_catalog::Catalog>> = OnceLock::new();
     STARTED.get_or_init(|| {

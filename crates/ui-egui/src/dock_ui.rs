@@ -578,7 +578,7 @@ impl DockPanels<PanelKind> for FilmPanels<'_> {
     }
 
     /// Production keyed the Project and Media Browser panels' own menu rows `project.menu.<row>` and
-    /// `mediaBrowser.menu.<row>`, apart from the button (L-18); the other panels' rows stay under the button's key.
+    /// `mediaBrowser.menu.<row>`, apart from the button, as production keyed them; the other panels' rows stay under the button's key.
     fn menu_rows_key(&self, panel: &PanelKind) -> Option<Arc<str>> {
         match panel {
             PanelKind::Project => Some("project.menu".into()),

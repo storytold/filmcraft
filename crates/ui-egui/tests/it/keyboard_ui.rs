@@ -59,7 +59,7 @@ fn premiere_table_has_no_dangling_ids_or_new_conflicts() {
 }
 
 /// A Premiere `.kys` picked through the dialog's Import shows the engine's message and changes no binding (#2489).
-// PLAN: the old-preset half needs shell-w13's legacy fixture; the Import item has no documented id, so it is found by
+// Missing: the old-preset half needs a legacy shortcut-set fixture. The Import item has no documented id, so it is found by
 // its label.
 #[test]
 fn importing_an_old_preset_and_a_premiere_file_through_the_dialog() {

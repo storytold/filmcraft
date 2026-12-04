@@ -87,7 +87,7 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
     let actions = Rc::new(RefCell::new(Vec::<(String, Value)>::new()));
     Stack::new().fill().show(&mut child, |ui, _| {
         Bar::new(tl!("Graphics"), BarKind::Tool).show(ui, |ui, _| {
-            // Select Find Box focuses the shown tab's search field by the Text panel's find key (review-1 #7).
+            // Select Find Box focuses the shown tab's search field by the Text panel's find key.
             let mut search = TextField::search(tl!("Search graphics text"), Bind::bound(&mut app.ui.graphics_search))
                 .placeholder(tl!("Search"))
                 .automation_key("text.graphics.search");

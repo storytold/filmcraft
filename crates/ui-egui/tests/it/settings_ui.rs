@@ -190,7 +190,7 @@ fn playhead_jumps_to_a_press_on_the_ruler() {
 
 // The automation ids of the Label Color Presets row's buttons are the framework's (`NamedPresetRow` parts `import`,
 // `export`, `folder`, `delete`; its `save` is the new-preset name prompt, not the file Save…). `ui.pick {files}`
-// answers the host `Files` pick (sh.A22); `craft::ui::runtime::frame::take_output` reads `FrameOutput` (pf.C11k).
+// answers the host `Files` pick; `craft::ui::runtime::frame::take_output` reads `FrameOutput`.
 const LOAD: &str = "settings.labelPresets.import";
 const SAVE: &str = "settings.labelPresets.export";
 const FOLDER: &str = "settings.labelPresets.folder";
@@ -217,7 +217,7 @@ fn label_color_presets() {
     };
 
     d.menu("app.settings.labels");
-    // Delete is reported disabled on a built-in, and a click on it reaches the button, which refuses it (q733)
+    // Delete is reported disabled on a built-in, and a click on it reaches the button, which refuses it
     let found = d.ok("ui.elements", json!({"prefix": DELETE}));
     let delete = found.as_array().and_then(|els| els.iter().find(|e| e["id"] == DELETE)).cloned();
     assert_eq!(delete.as_ref().map(|e| e["enabled"].clone()), Some(json!(false)), "Delete is disabled on a built-in preset: {found}");

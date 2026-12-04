@@ -78,7 +78,7 @@ struct Made {
     from: Option<u64>,
 }
 
-/// The cached waveform peaks of the Timeline's clips (tl.A5).
+/// The cached waveform peaks of the Timeline's clips.
 #[derive(Default)]
 pub struct PeakCache {
     shown: HashMap<PeakKey, Peaks>,
@@ -313,7 +313,7 @@ pub(super) fn source_peaks(src: &dyn filmcraft_media::MediaSource, stream: usize
 
 /// Waveform peaks of audio stream `stream` of `item` (a clip's `audio_stream`), submitting the job that makes them when
 /// none shows or runs.
-// PLAN: with no context the queue is the one `clips::pump` built; monitors-w11 passes its `ctx` when it replaces this caller.
+// With no context the queue is the one `clips::pump` built; a caller that has a `ctx` can call `peaks.request` with it.
 pub(crate) fn request_peaks(app: &mut FilmcraftApp, item: ItemId, stream: usize) -> Option<Arc<Vec<(f32, f32)>>> {
     app.tl.peaks.request(app, None, item, stream)
 }

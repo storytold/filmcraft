@@ -84,7 +84,7 @@ pub struct ScriptUi {
     #[serde(skip)]
     edit_caret_byte: Option<usize>,
     /// The editor opened since the last pass that showed it: that pass sends it the focus, once.
-    // PLAN: the sheet's sc.A2 field list has no flag for "the editor opened"; `ScriptEditor::focus` must be set only in
+    // `ScriptEditor::focus` must be set only in
     // the pass the editor opens, so this one-shot flag carries the request from the event that opens it to that pass.
     #[serde(skip)]
     focus_editor: bool,

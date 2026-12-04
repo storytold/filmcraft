@@ -1,4 +1,4 @@
-//! The clip content painter of the Timeline (tl.A5): thumbnails, waveforms, the fx badge, media-end triangles, the
+//! The clip content painter of the Timeline: thumbnails, waveforms, the fx badge, media-end triangles, the
 //! through-edit mark, the empty end of a nest and the duplicate frame stripes, over the fill and name the clip lane draws.
 
 use std::cell::RefCell;
@@ -46,7 +46,7 @@ const THUMBNAIL_WIDTH: u32 = 160;
 /// A thumbnail tile's picture: (item, media time, width asked for).
 type ThumbKey = (ItemId, Tick, u32);
 
-/// The video frames the clip painter wants (tl.A5). The painter only has `&FilmcraftApp` and uploading a picture takes
+/// The video frames the clip painter wants. The painter only has `&FilmcraftApp` and uploading a picture takes
 /// the app mutably, so the painter lists the tiles it wants and [`pump`] uploads them with `&mut app` before the next
 /// pass is shown; the painter draws what an earlier pump uploaded.
 #[derive(Default)]
@@ -80,7 +80,7 @@ impl ThumbWants {
     }
 }
 
-/// The Duplicate Frame Markers worked out for the Timeline (tl.A5).
+/// The Duplicate Frame Markers worked out for the Timeline.
 #[derive(Default)]
 pub struct DuplicateCache {
     /// The newest markers that arrived, with what they were worked out for.
@@ -251,7 +251,9 @@ fn thumbnails(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFace, it
         _ => None,
     });
     let Some(aspect) = aspect.filter(|a| a.is_finite() && *a > 0.0) else { return };
-    // PLAN: q447 gives the lane's settled width (`ClipFace::settled_width`); until it lands the picture's own width is the documented no-ease case of `eased_thumbnail_tiles`.
+    // Missing: the lane does not report a clip's width at the settled zoom (`ClipFace` has no `settled_width`), so the
+    // picture's own width is passed, the documented no-ease case of `eased_thumbnail_tiles`: tiles are not stretched
+    // while a zoom eases.
     let view = &app.ui.timeline;
     let tiles = eased_thumbnail_tiles(
         view.thumbnail_mode,

@@ -424,7 +424,7 @@ pub(crate) fn state_of(app: &FilmcraftApp, id: &str) -> (bool, Option<bool>) {
         _ => None,
     };
     let enabled = match id {
-        // the one source the Text panel's action, the menu and the control channel read (R-q286)
+        // the one source the Text panel's action, the menu and the control channel read
         "transcript.generate" => crate::panels::text::transcript::filmcraft_speech_available(app),
         // the clip the Color Grading panel shows, with its grade on: what Export .cube… exports
         "lumetri.exportCube" => crate::panels::lumetri::graded_clip(app).is_some(),
@@ -486,7 +486,7 @@ fn set_language(app: &mut FilmcraftApp, ctx: &egui::Context, code: &str, pref: &
     // The preference is updated in memory before it is written, so a failed write (read-only
     // or full disk) still switches the interface; it only can't be remembered for next time.
     let saved = app.session.execute("prefs.set", json!({"key": "general.interfaceLanguage", "value": pref}));
-    // PLAN: assumed `i18n::apply_language(app, ctx, code: &str)` (shell-w16): fonts, the coverage fallback and `set_lang`
+    // Installs the fonts, the coverage fallback and the language.
     crate::i18n::apply_language(app, ctx, code);
     if let Err(e) = saved {
         app.ui.status = tlf!("The language changed but could not be saved: {e}", e);
@@ -912,7 +912,6 @@ fn route(
             return Ok(json!({"loop": app.playback.looping}));
         }
         "view.zoomIn" | "view.zoomOut" | "view.zoomToSequence" => {
-            // PLAN: assumed `craft::timeline::ui::TimeCommand` converts into a `CommandRef` (timeline `view.rs:171`)
             use craft::timeline::ui::view::TimeCommand;
             let command = match id {
                 "view.zoomIn" => TimeCommand::ZoomIn,
@@ -1337,11 +1336,11 @@ pub fn external_commands() -> Vec<filmcraft_engine::shortcuts::CommandInfo> {
 /// right by these spaces and the mark is painted in the room they leave, centred 10 points from the
 /// row's left edge. The two agree at the default font and size; one constant keeps every gutter
 /// (menu bar, right-click menus) the same width.
-// owed by effects-w9: the menu gutter of menus::checked_entry; remove when its readers migrate
+// Kept for readers not yet migrated: the menu gutter of menus::checked_entry; remove when they migrate
 const GUTTER: &str = "      ";
 
 /// A checkmark in the left gutter of the menu row `row`.
-// owed by effects-w9: menus::checked_entry; remove when its readers migrate
+// Kept for readers not yet migrated: menus::checked_entry; remove when they migrate
 fn paint_check(ui: &egui::Ui, row: egui::Rect) {
     let c = row.left_center() + egui::vec2(10.0, 0.0);
     let st = egui::Stroke::new(1.5, ui.visuals().text_color());
@@ -1353,7 +1352,7 @@ fn paint_check(ui: &egui::Ui, row: egui::Rect) {
 /// checkable rows around it. `checked` is as in [`MenuItem::checked`]: `None` is a command,
 /// reported to accessibility as a plain button; `Some` is a checkable row, reported with its state
 /// and showing the checkmark when true.
-// owed by effects-w9: menus::checked_entry; remove when its readers migrate
+// Kept for readers not yet migrated: menus::checked_entry; remove when they migrate
 pub fn checked_entry(ui: &mut egui::Ui, label: &str, enabled: bool, checked: Option<bool>) -> egui::Response {
     let r = ui.add_enabled(enabled, egui::Button::new(format!("{GUTTER}{label}")));
     r.widget_info(|| match checked {
@@ -1367,7 +1366,7 @@ pub fn checked_entry(ui: &mut egui::Ui, label: &str, enabled: bool, checked: Opt
 }
 
 /// A menu tree entry for display / `ui.menu.list`.
-// owed by platform-w7, platform-w10: menus::MenuItem (HostHooks::menu_changed, apps/filmcraft/src/native_menu.rs); remove when its readers migrate
+// Kept for readers not yet migrated: menus::MenuItem (HostHooks::menu_changed, apps/filmcraft/src/native_menu.rs); remove when they migrate
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct MenuItem {
     pub id: String,

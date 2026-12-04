@@ -1,4 +1,4 @@
-//! The Timeline's toolbar host slot (tl.A7): the Nest member before the framework's buttons, the
+//! The Timeline's toolbar host slot: the Nest member before the framework's buttons, the
 //! mapping of the framework buttons' responses to engine commands, and the display settings popover.
 
 use craft::behavior::IconId;

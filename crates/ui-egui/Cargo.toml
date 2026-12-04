@@ -30,14 +30,14 @@ craft = { workspace = true, features = [
     "text",
     "audio",
     "imaging",
-    # PLAN: assumed: pj.A2's `ProjectPanelUi::main` is a craft-browse `BinState` (project-w4); no sheet adds the feature
+    # The project panel's bins are a craft-browse `BinState`.
     "browse",
     # The GPU compositor turns down a software rasterizer (`craft::gpu::startup::software_rasterizer`), on the web too.
     "gpu-startup",
 ] }
-# owed by audio-w7, audio-w9, audio-w12, dialogs-w3, effects-w14, export-w5, graphics-w4, monitors-w10, panels-w9, project-w6, project-w7 (and the restored theme.rs, rtl.rs): direct `craft_ui::` paths; remove when its readers migrate
+# Kept for readers not yet migrated: direct `craft_ui::` paths; remove when they migrate
 craft-ui = { workspace = true }
-# owed by effects-w9, export-w3, audio-w13, dialogs-w11, project-w9: direct `craft_behavior::` paths; remove when its readers migrate
+# Kept for readers not yet migrated: direct `craft_behavior::` paths; remove when they migrate
 craft-behavior = { workspace = true }
 filmcraft-time = { workspace = true }
 filmcraft-geom = { workspace = true }

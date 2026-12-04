@@ -56,9 +56,9 @@ pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
     }) else {
         return;
     };
-    // PLAN: shell-w13's twin and copy rules (`follow_twins`, #773, #1333) apply to each command of
-    // `ShortcutsOutput::edited` once the framework carries it (lead ruling, shell-w14 #3); until then a dialog
-    // edit does not follow twins.
+    // Missing: the twin and copy rules (`follow_twins`, #773, #1333) should apply to each command a dialog edit
+    // changes, but the framework's `ShortcutsOutput` does not report the edited commands yet; until it does, a
+    // dialog edit does not follow twins.
     if let Some(keymap) = keymap {
         app.session.shortcuts.preview(&keymap);
     }

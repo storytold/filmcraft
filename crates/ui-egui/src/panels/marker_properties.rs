@@ -189,7 +189,7 @@ fn stale(app: &FilmcraftApp, held: &Held) -> Option<&'static str> {
 
 /// Runs each pass: closes a dialog whose marker went stale, takes its answer, and serves its Add Color and Open Link requests.
 pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
-    // `UiState::marker_properties` is `Option<Held>` (tl.A11).
+    // `UiState::marker_properties` is `Option<Held>`.
     let Some(held) = app.ui.marker_properties.clone() else { return };
     let host = super::dialogs::host(ctx);
     let id = held.dialog;

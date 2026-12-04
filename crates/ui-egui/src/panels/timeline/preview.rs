@@ -1,4 +1,4 @@
-//! The live gesture preview the model reads (tl.A3).
+//! The live gesture preview the model reads.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -39,7 +39,7 @@ struct ClipGesture {
 }
 
 /// What a running value-line drag shows: its tip. The drag runs its command live, so the line
-/// itself needs no preview (q746).
+/// itself needs no preview.
 #[derive(Clone)]
 struct LineGesture {
     tip: Option<String>,
@@ -151,8 +151,8 @@ impl LineGesture {
             ValueLineEdit::Level { position, .. } | ValueLineEdit::MoveKey { position, .. } | ValueLineEdit::AddKey { position, .. } => Some(*position),
             _ => None,
         };
-        // PLAN: a track line carries its own lane's mapping (`timeline_automation::denorm`), not the
-        // fader law; only a clip's volume line shows a dB tip until the track lanes' text is wired.
+        // Missing: a track line carries its own lane's mapping (`timeline_automation::denorm`), not the
+        // fader law, and its tip text is not wired yet; only a clip's volume line shows a dB tip.
         // Two decimals and the fader's floor label, as production's level tip reads.
         let tip = position.filter(|_| matches!(owner, LineOwner::Clip(_))).map(|p| {
             let level = FADER_SCALE.value_at(&FADER_RANGE, f64::from(p));

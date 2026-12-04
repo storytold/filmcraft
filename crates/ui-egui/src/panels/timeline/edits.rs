@@ -1,4 +1,4 @@
-//! The one dispatch for every `TimelineEdit` the Timeline panel reports (tl.A2).
+//! The one dispatch for every `TimelineEdit` the Timeline panel reports.
 //!
 //! Each arm turns an edit into engine commands, so a gesture is one undo step and reproducible over the control
 //! channel. Gestures with a running value go through `value_edit::run`, which owns the undo mark. Nothing is stored
@@ -61,11 +61,11 @@ fn apply_one(app: &mut FilmcraftApp, ctx: &egui::Context, edit: &TimelineEdit) {
         },
         TimelineEdit::Switch { track, switch, value, exclusive, .. } => switch_track(app, *track, *switch, *value, *exclusive),
         TimelineEdit::Label { track, label, .. } => {
-            // PLAN: assumed a `MarkerColor` index into `Label::ALL`
+            // A `MarkerColor` is an index into `Label::ALL`.
             let name = label.and_then(|c| filmcraft_project::Label::ALL.get(c.0 as usize).map(|l| l.name())).unwrap_or("");
             exec(app, "timeline.setTrack", json!({"track": track.0, "label": name}));
         }
-        // carried: timeline-w11 review-1 #8 (`TimelineEdit::TrackHeight { from: f32, .. }`, timeline-w3 tl.T42): Cancel keeps the last height until it lands
+        // Missing: `TimelineEdit::TrackHeight` carries no starting height (`from`), so Cancel keeps the last height.
         TimelineEdit::TrackHeight { track, height, .. } => {
             let shown = match height {
                 DragEvent::Begin(h) | DragEvent::Update(h) | DragEvent::Commit(h) | DragEvent::Set(h) => Some(*h),
@@ -166,7 +166,7 @@ fn clip(app: &mut FilmcraftApp, event: &EditEvent<ClipEdit>) {
     }
     let Some(edit) = committed(event) else { return };
     match edit {
-        // carried: timeline-w11 review-1 #7 (`ClipEdit::Move { insert: bool, .. }`, timeline-w1 tl.T1): Move commits as an overwrite until it lands
+        // Missing: `ClipEdit::Move` carries no insert flag, so a move always commits as an overwrite.
         ClipEdit::Move { clips, delta, track_delta, new_track, copy, .. } => {
             if *delta == Tick::ZERO && *track_delta == 0 && !*new_track {
                 return;
@@ -286,7 +286,6 @@ fn select(app: &mut FilmcraftApp, change: &SelectionChange<craft::timeline::Clip
         SelectionChange::Toggle(id) => {
             let caption = app.session.active_sequence().is_some_and(|seq| is_caption(seq, id.0));
             if caption {
-                // PLAN: assumed `captions.select {captions, add, toggle}`
                 exec(app, "captions.select", json!({"captions": [id.0], "add": true, "toggle": true}));
             } else {
                 exec(app, "timeline.select", json!({"clips": [id.0], "toggle": true, "linked": !unlinked}));
@@ -422,7 +421,6 @@ fn switch_track(app: &mut FilmcraftApp, track: craft::timeline::TrackId, switch:
 
 /// A value line's gesture: the engine command that sets what the line shows, as one undo step.
 fn line(app: &mut FilmcraftApp, owner: LineOwner, event: &EditEvent<ValueLineEdit>) {
-    // PLAN: assumed `SliderScale::value_at(&self, &RangeInclusive<f64>, f64) -> f64` (au.A28)
     let db = |position: f32| FADER_SCALE.value_at(&FADER_RANGE, f64::from(position));
     match (owner, event) {
         // a drag between two keyframes moves both by the change of the level under the pointer
@@ -515,7 +513,6 @@ fn line(app: &mut FilmcraftApp, owner: LineOwner, event: &EditEvent<ValueLineEdi
         LineOwner::Track(track) => {
             let Some(tr) = seq.track(TrackId(track.0)) else { return };
             let lane = app.ui.timeline.track_lanes.get(&track.0).cloned().unwrap_or_else(|| LANE_VOLUME.to_string());
-            // PLAN: assumed `timeline_automation::denorm(&Track, &str, f32) -> f64` made `pub(super)` (timeline-w13)
             let value = |position: f32| super::super::timeline_automation::denorm(tr, &lane, position);
             let base = json!({"strip": tr.name, "lane": lane});
             let key = format!("line:track:{}:{lane}", track.0);

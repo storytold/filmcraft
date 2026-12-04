@@ -254,7 +254,7 @@ pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
     });
 }
 
-/// The voice-over record button as an owned `TrackAction` (au.A35).
+/// The voice-over record button as an owned `TrackAction`.
 pub(crate) struct TrackActionData {
     /// The action's id.
     pub id: craft::timeline::ActionId,

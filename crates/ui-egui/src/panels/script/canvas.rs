@@ -157,7 +157,7 @@ pub(super) fn content(app: &mut FilmcraftApp, ui: &mut egui::Ui, doc: &Arc<Scrip
     let setup_data = setup_rows(app, doc, &indices);
     // A recording pass makes its take's rows timing buttons.
     let recording = app.ui.script.screening.filter(|pass| pass.recording).map(|pass| pass.take());
-    // Help staggers its examples in two lanes beside its text (q824).
+    // Help staggers its examples in two lanes beside its text.
     let practicing = app.ui.script.item.is_none();
     let setups: Vec<ScriptSetupInfo<'_>> = setup_data
         .iter()
@@ -180,7 +180,7 @@ pub(super) fn content(app: &mut FilmcraftApp, ui: &mut egui::Ui, doc: &Arc<Scrip
         })
         .collect();
     // Thumbnails are fetched before the show, which holds the panel's state; the component paints what was fetched.
-    // PLAN: the sheet fetches the visible setups' textures first, but which setups are in view is known only from the
+    // Which setups are in view is known only from the
     // show's geometry, so every setup's texture is asked for; `app.thumbnail` returns a cached texture after the first.
     let width = thumbnail_width(&app.ui.script).round() as u32;
     let wanted: Vec<(u64, ItemId, Tick)> = setup_data

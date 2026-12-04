@@ -61,8 +61,6 @@ impl FilmcraftApp {
     /// the same frame neither counts toward a screenshot's settling nor issues one: its layout is
     /// not the one presented. The input waiters are the framework's to judge there
     /// (`injected_idle_at_pass_end` keeps a step a discarded pass carried in flight).
-    // PLAN: shell-w7 calls this at the end of `app.rs` `ui_inner` (after `graphics_notice::show`), where the base called
-    // `drain_ui_requests` and `capture::issue`.
     pub(super) fn control_after_pass(&mut self, ctx: &egui::Context) {
         let document = Some(self.control_document());
         let Some(channel) = self.control.as_mut() else { return };
@@ -78,7 +76,6 @@ impl FilmcraftApp {
 
     /// The app is exiting: every waiting screenshot and input reply gets an error now, rather
     /// than a timeout once the transport gives up.
-    // PLAN: shell-w7 calls this from `app.rs` `on_exit`, where the base called `capture::cancel_all`.
     pub(super) fn cancel_control(&mut self) {
         let Some(channel) = self.control.as_mut() else { return };
         let finished = channel.captures.cancel_all(QUITTING);
