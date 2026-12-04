@@ -34,6 +34,50 @@ fn yuv_code_range_uniforms() {
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
 }
 
+/// 10-bit 4:2:0 with an alpha plane uploads as its codes (`R16Unorm`) where the device has 16-bit
+/// normalized textures, with the same picture as the half-float upload and the CPU; plans
+/// prepared for such a compositor leave those planes unconverted.
+#[test]
+fn raw_16bit_planes_match_half_floats() {
+    let Some((dev, q)) = device() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let mut raw = GpuCompositor::new(&dev, &q);
+    if !raw.uploads_raw_16bit() {
+        eprintln!("no 16-bit normalized textures on this adapter; skipping");
+        return;
+    }
+    let (w, h) = (64u32, 16u32);
+    let (cw, ch) = (w / 2, h / 2);
+    let y: Vec<u16> = (0..w * h).map(|i| (64 + (i % w) * 876 / w) as u16).collect();
+    // (gentle chroma ramps: the shader's bilinear chroma vs the CPU's differ on steep ones)
+    let u: Vec<u16> = (0..cw * ch).map(|i| (448 + (i / cw) * 64 / ch) as u16).collect();
+    let v: Vec<u16> = (0..cw * ch).map(|i| (600 - (i % cw) * 64 / cw) as u16).collect();
+    let a: Vec<u16> = (0..w * h).map(|i| ((i / w) * 1023 / (h - 1)) as u16).collect();
+    let frame = Arc::new(VideoFrame {
+        width: w,
+        height: h,
+        data: PixelData::Yuv16 { planes: [Arc::new(y), Arc::new(u), Arc::new(v)], chroma: Chroma::C420, bits: 10, alpha: Some(Arc::new(a)) },
+        color: filmcraft_color::ColorInfo::REC709,
+        par: (1, 1),
+        pts: Default::default(),
+    });
+    let plan = FramePlan::Layers { width: w as usize, height: h as usize, layers: vec![PlanLayer::new(frame, Affine::IDENTITY, 1.0, Blend::Normal)] };
+    let skipped = prepare_with(&plan, true);
+    assert!(skipped.layers.iter().all(Option::is_none), "raw 16-bit planes are not converted");
+    raw.composite_prepared(&plan, Some(&skipped));
+    let (_, _, raw_px) = raw.read_output().expect("raw readback");
+    let mut half = GpuCompositor::new(&dev, &q);
+    half.composite_prepared(&plan, Some(&prepare(&plan)));
+    let (_, _, half_px) = half.read_output().expect("half-float readback");
+    let cpu = execute_cpu(&plan).over_black_rgba8();
+    let max = |a: &[u8], b: &[u8]| a.iter().zip(b).map(|(x, y)| x.abs_diff(*y)).max().unwrap_or(0);
+    assert!(max(&raw_px, &half_px) <= 1, "raw vs half floats: {}", max(&raw_px, &half_px));
+    let (p99, mean, _) = super::blend_tests::stats8(&cpu, &raw_px, &vec![true; (w * h) as usize]);
+    assert!(p99 <= 6 && mean < 1.5, "raw vs CPU: p99 {p99}, mean {mean}");
+}
+
 #[test]
 fn yuv_code_range_gpu_matches_cpu() {
     let Some((dev, q)) = device() else {
@@ -290,16 +334,26 @@ fn prepared_upload_matches_inline_conversion() {
         ],
     };
     let image = FramePlan::Image(filmcraft_render::Image { w: w as usize, h: h as usize, px: f32_layer });
+    // Both upload modes: half floats (forced, so devices with 16-bit normalized textures cover it
+    // too) and the codes as they are where the device has them. A plan is prepared for the mode
+    // of the compositor that draws it, as the frame workers do (`prepare_with` with
+    // `uploads_raw_16bit`); mixing the modes is a different picture by up to a level, which
+    // `raw_16bit_planes_match_half_floats` bounds (it is exact on some GPUs, not on lavapipe).
+    let modes: &[bool] = if GpuCompositor::new(&dev, &q).uploads_raw_16bit() { &[false, true] } else { &[false] };
     for plan in [layers, image] {
-        let mut a = GpuCompositor::new(&dev, &q);
-        a.composite(&plan);
-        let inline = a.read_output().expect("readback");
-        let mut b = GpuCompositor::new(&dev, &q);
-        let prep = prepare(&plan);
-        assert!(prep.bytes() > 0);
-        b.composite_prepared(&plan, Some(&prep));
-        let prepared = b.read_output().expect("readback");
-        assert!(inline == prepared, "prepared upload differs");
+        for &raw16 in modes {
+            let mut a = GpuCompositor::new(&dev, &q);
+            a.raw16 = raw16;
+            a.composite(&plan);
+            let inline = a.read_output().expect("readback");
+            let mut b = GpuCompositor::new(&dev, &q);
+            b.raw16 = raw16;
+            let prep = prepare_with(&plan, raw16);
+            assert!(prep.bytes() > 0);
+            b.composite_prepared(&plan, Some(&prep));
+            let prepared = b.read_output().expect("readback");
+            assert!(inline == prepared, "prepared upload differs (raw 16-bit uploads: {raw16})");
+        }
     }
 }
 
@@ -504,7 +558,7 @@ fn fast_half_float_conversion_matches_the_reference_for_every_value() {
 }
 
 /// HDR and wide-gamut Y'CbCr on a Rec. 709 sequence (#965): the shader's colour management
-/// (curve, HLG OOTF, BT.2020 → 709 matrix, BT.2390 tone mapping, desaturation) matches the CPU
+/// (curve, HLG OOTF, BT.2446 A / BT.2390 tone mapping, BT.2020 → 709, desaturation) matches the CPU
 /// running the same `InputTransform`.
 #[test]
 fn hdr_input_gpu_matches_cpu() {
@@ -520,18 +574,27 @@ fn hdr_input_gpu_matches_cpu() {
     let y: Vec<u16> = (0..h).flat_map(|_| (0..w).map(|x| (64 + x * 876 / 255) as u16)).collect();
     let cb: Vec<u16> = (0..h).flat_map(|r| std::iter::repeat_n(chroma[r as usize].0, w as usize)).collect();
     let cr: Vec<u16> = (0..h).flat_map(|r| std::iter::repeat_n(chroma[r as usize].1, w as usize)).collect();
-    let data = PixelData::Yuv16 { planes: [Arc::new(y), Arc::new(cb), Arc::new(cr)], chroma: Chroma::C444, bits: 10, alpha: None };
+    let data = PixelData::Yuv16 { planes: [Arc::new(y), Arc::new(cb.clone()), Arc::new(cr.clone())], chroma: Chroma::C444, bits: 10, alpha: None };
     let hdr = |transfer| ColorInfo { matrix: Matrix::Bt2020Ncl, transfer, primaries: Primaries::Bt2020, range: Range::Limited };
+    let broadcast = ColorPipeline { hlg_sdr: filmcraft_color::HlgSdr::Bt2446, ..ColorPipeline::REC709 };
     let cases = [
-        ("HLG", hdr(Transfer::Hlg), None),
-        ("PQ", hdr(Transfer::Pq), None),
-        ("PQ 4000 cd/m²", hdr(Transfer::Pq), Some(4000.0)),
-        ("BT.2020 SDR", ColorInfo { primaries: Primaries::Bt2020, ..ColorInfo::REC709 }, None),
+        ("HLG OOTF", hdr(Transfer::Hlg), None, ColorPipeline::REC709),
+        ("HLG BT.2446 A", hdr(Transfer::Hlg), None, broadcast),
+        ("HLG full range", ColorInfo { range: Range::Full, ..hdr(Transfer::Hlg) }, None, ColorPipeline::REC709),
+        ("PQ", hdr(Transfer::Pq), None, ColorPipeline::REC709),
+        ("PQ 4000 cd/m²", hdr(Transfer::Pq), Some(4000.0), ColorPipeline::REC709),
+        ("BT.2020 SDR", ColorInfo { primaries: Primaries::Bt2020, ..ColorInfo::REC709 }, None, ColorPipeline::REC709),
     ];
-    for (name, color, peak) in cases {
+    for (name, color, peak, pipe) in cases {
+        let data = if color.range == Range::Full {
+            let y = (0..h).flat_map(|_| (0..w).map(|x| (x * 1023 / 255) as u16)).collect();
+            PixelData::Yuv16 { planes: [Arc::new(y), Arc::new(cb.clone()), Arc::new(cr.clone())], chroma: Chroma::C444, bits: 10, alpha: None }
+        } else {
+            data.clone()
+        };
         let frame = Arc::new(VideoFrame { width: w, height: h, data: data.clone(), color, par: (1, 1), pts: Default::default() });
         let cs = ColorSpace::from_info(&color);
-        let t = Arc::new(InputTransform::new(cs, color.range, &ColorPipeline::REC709, peak));
+        let t = Arc::new(InputTransform::new(cs, color.range, &pipe, peak));
         assert!(t.gpu_params().is_some(), "{name}");
         let layer = PlanLayer { input: Some(t), ..PlanLayer::new(frame.clone(), Affine::IDENTITY, 1.0, Blend::Normal) };
         let plan = FramePlan::Layers { width: w as usize, height: h as usize, layers: vec![layer] };
@@ -539,6 +602,8 @@ fn hdr_input_gpu_matches_cpu() {
         c.composite(&plan);
         let (_, _, gpu) = c.read_output().expect("readback");
         let error = cpu.iter().zip(&gpu).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+        c.composite_prepared(&plan, Some(&prepare(&plan)));
+        assert_eq!(c.read_output().expect("prepared readback").2, gpu, "{name}: prepared matches inline upload");
         // and the stage does something: the default decode of the same frame is far off
         let plain = FramePlan::Layers { width: w as usize, height: h as usize, layers: vec![PlanLayer::new(frame, Affine::IDENTITY, 1.0, Blend::Normal)] };
         c.composite(&plain);

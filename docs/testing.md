@@ -17,6 +17,34 @@ changes process-wide state (a global switch, pool, panic hook or fault injection
 stays a binary of its own in `tests/`. Select one file's tests with its module path:
 `cargo test -p filmcraft-codecs --test it mxf_oracle::`.
 
+## Windows UI integration tests on many-core machines
+
+Prefer `cargo nextest run -p filmcraft-ui-egui`. The repository supports nextest (version
+0.9.150 or newer, as required by `.config/nextest.toml`), which runs each test in a separate
+process; `cargo xtask ci` uses it when installed. Nextest does not run doctests, so run
+`cargo test -p filmcraft-ui-egui --doc` separately when needed.
+
+With `cargo test -p filmcraft-ui-egui --test it`, many tests share one process and Rayon's
+global pool. On many-core Windows hosts, nested render jobs have been reported to exhaust a
+Rayon worker's stack and abort the binary with `STATUS_STACK_OVERFLOW` (`0xc00000fd`), even
+when the tests pass individually ([#5287](https://github.com/storytold/filmcraft/issues/5287)).
+If using `cargo test`, give its newly spawned threads a 16 MiB minimum stack for this invocation.
+In PowerShell, run the override in a child shell so the parent's environment stays unchanged,
+including an inherited empty value on Windows PowerShell 5.1:
+
+```powershell
+powershell.exe -NoProfile -Command '$env:RUST_MIN_STACK = 16777216; cargo test -p filmcraft-ui-egui --test it; exit $LASTEXITCODE'
+```
+
+If PowerShell 7 is installed, `pwsh` can replace `powershell.exe`. `-NoProfile` avoids loading
+profile customizations in the child. The explicit `exit` preserves Cargo's native exit code
+in the caller's `$LASTEXITCODE`, including a failing test run.
+
+Keep this a test-invocation override rather than putting it in `.cargo/config.toml` or the
+user/machine environment: a persistent override also changes development app runs and can
+hide genuine stack overflows. This workaround addresses test-runner concurrency; it is not
+an application stack-size change.
+
 ## 1. Kinds of tests
 
 | Kind | Where | Examples |
@@ -301,7 +329,7 @@ project's sequences through a simulated 48 kHz device and counts dropouts, mixin
 For visual work, drive the real app:
 
 ```sh
-cargo run --release -p filmcraft -- --control 9876
+cargo run --release -p filmcraft -- --control 9886
 ```
 
 Then script it over the control channel or MCP: run commands, click by automation id,
