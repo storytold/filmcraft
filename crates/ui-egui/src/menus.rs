@@ -1146,6 +1146,9 @@ pub fn menu_items(app: &FilmcraftApp) -> Vec<MenuItem> {
             it.checked = crate::panels::monitor_view::checked(app, &it.id).or(crate::panels::menu_dialogs::checked(app, &it.id));
             it.enabled &= crate::panels::monitor_view::enabled(app, &it.id);
         }
+        if let Some(panel) = it.id.strip_prefix("window.panel.").and_then(|rest| PanelKind::ALL.iter().copied().find(|p| p.id() == rest)) {
+            it.checked = Some(app.ui.dock.contains(&panel));
+        }
     }
     crate::panels::workspaces::menu(app, &mut v);
     open_recent(&mut v, &app.session, |n| app.ui.language.tr(n).to_string());
@@ -1784,5 +1787,18 @@ mod tests {
         harness.run_steps(4);
         assert!(harness.query_by_label_contains("Save All").is_none(), "File menu should close");
         assert!(harness.query_by_label_contains("Undo").is_some(), "Edit menu should open on hover");
+    }
+
+    #[test]
+    fn window_menu_checks_open_panels() {
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default());
+        let checked = |app: &FilmcraftApp, id: &str| menu_items(app).into_iter().find(|it| it.id == id).and_then(|it| it.checked);
+        assert_eq!(checked(&app, "window.panel.Timeline"), Some(true));
+        assert_eq!(checked(&app, "window.panel.Script"), Some(false));
+        app.show_panel(PanelKind::Script);
+        assert_eq!(checked(&app, "window.panel.Script"), Some(true));
+        // Deterministic default_menu_items() keeps checked: None for parity tooling.
+        let default_tl = default_menu_items().into_iter().find(|it| it.id == "window.panel.Timeline").unwrap();
+        assert_eq!(default_tl.checked, None);
     }
 }
