@@ -625,22 +625,22 @@ fn finish(host: &craft::ui::shell::WindowDialogs, mut update: Update) {
 
 fn run_link_request(app: &mut FilmcraftApp, request: RelinkRequest<u64>, mut params: Value, slot: Located) -> Update {
     match request {
-        RelinkRequest::Search { key, folder, exact_names } => {
+        RelinkRequest::Search { key, folder, exact_names, .. } => {
             params["folder"] = json!(folder);
             params["item"] = json!(key);
             params["exactName"] = json!(exact_names);
             search(app, params)
         }
-        RelinkRequest::Locate { key } => {
+        RelinkRequest::Locate { key, .. } => {
             params["item"] = json!(key);
             locate(app, params, slot);
             Update::default()
         }
-        RelinkRequest::Link { key, path } => {
+        RelinkRequest::Link { key, path, .. } => {
             params["item"] = json!(key);
             relink_to(app, params, path.to_string_lossy().into_owned())
         }
-        RelinkRequest::Offline { key } => match app.session.execute("media.makeOffline", json!({"items": [key]})) {
+        RelinkRequest::Offline { key, .. } => match app.session.execute("media.makeOffline", json!({"items": [key]})) {
             Ok(_) => Update { clear: true, skip: Some(key), ..Update::default() },
             Err(e) => Update { message: Some(e.to_string()), ..Update::default() },
         },
