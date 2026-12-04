@@ -497,8 +497,19 @@ pub fn caption_properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect)
     let tc = |x: filmcraft_time::Tick| format_time(x, rate, df, TimeDisplay::Timecode, 48_000);
     let mut actions: Vec<(String, Value)> = Vec::new();
     let mut bui = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(14.0, 8.0))).id_salt("props-caption"));
+    // the same plate header Properties has for clips and graphics
     let (hr, _) = bui.allocate_exact_size(vec2(bui.available_width(), 30.0), Sense::hover());
-    bui.painter().text(pos2(hr.min.x, hr.center().y), Align2::LEFT_CENTER, format!("C{} · {}", track_idx + 1, track_name), Tokens::semibold(12.5), t.text);
+    crate::metal::plate(bui.painter(), hr.shrink2(vec2(0.0, 1.0)), 6, t.tl_header_bg);
+    crate::widgets::elided_text(
+        bui.painter(),
+        pos2(hr.min.x + 12.0, hr.center().y),
+        Align2::LEFT_CENTER,
+        &format!("C{} · {}", track_idx + 1, track_name),
+        Tokens::semibold(13.0),
+        t.text,
+        hr.width() - 24.0,
+    );
+    bui.add_space(6.0);
     bui.label(egui::RichText::new(tl!("Text")).size(12.0).color(t.text_dim));
     let key = egui::Id::unique(("props-cap-text", c.id.0));
     let mut buf = bui.data(|d| d.get_temp::<String>(key)).unwrap_or_else(|| c.text.clone());
@@ -516,31 +527,38 @@ pub fn caption_properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect)
         actions.push(("captions.setText".into(), json!({"caption": c.id.0, "text": buf})));
     }
     bui.add_space(8.0);
-    for (edge, label, val) in [("in", tl!("In"), c.start), ("out", tl!("Out"), c.end())] {
-        bui.horizontal(|ui| {
-            ui.add_sized(vec2(70.0, 22.0), egui::Label::new(egui::RichText::new(label).size(12.0).color(t.text_dim)));
-            let key = egui::Id::unique(("props-cap-tc", c.id.0, edge));
-            let mut buf = ui.data(|d| d.get_temp::<String>(key)).unwrap_or_else(|| tc(val));
-            let resp = crate::widgets::accessible_name(
-                ui.add(egui::TextEdit::singleline(&mut buf).id(key.with("te")).desired_width(100.0).font(Tokens::mono(11.5))),
-                if edge == "in" { "In" } else { "Out" },
-            );
-            app.auto.add(&format!("properties.caption.{edge}"), resp.rect, &tc(val));
-            if resp.has_focus() {
-                ui.data_mut(|d| d.insert_temp(key, buf.clone()));
-            } else {
-                ui.data_mut(|d| d.remove::<String>(key));
+    // the timing on a card of its own
+    egui::Frame::new().fill(t.tl_header_bg).stroke(egui::Stroke::new(1.0, t.separator)).corner_radius(8).inner_margin(egui::Margin::symmetric(10, 8)).show(
+        &mut bui,
+        |bui| {
+            bui.set_width(bui.available_width());
+            for (edge, label, val) in [("in", tl!("In"), c.start), ("out", tl!("Out"), c.end())] {
+                bui.horizontal(|ui| {
+                    ui.add_sized(vec2(70.0, 22.0), egui::Label::new(egui::RichText::new(label).size(12.0).color(t.text_dim)));
+                    let key = egui::Id::unique(("props-cap-tc", c.id.0, edge));
+                    let mut buf = ui.data(|d| d.get_temp::<String>(key)).unwrap_or_else(|| tc(val));
+                    let resp = crate::widgets::accessible_name(
+                        ui.add(egui::TextEdit::singleline(&mut buf).id(key.with("te")).desired_width(100.0).font(Tokens::mono(11.5))),
+                        if edge == "in" { "In" } else { "Out" },
+                    );
+                    app.auto.add(&format!("properties.caption.{edge}"), resp.rect, &tc(val));
+                    if resp.has_focus() {
+                        ui.data_mut(|d| d.insert_temp(key, buf.clone()));
+                    } else {
+                        ui.data_mut(|d| d.remove::<String>(key));
+                    }
+                    if resp.lost_focus() && buf.trim() != tc(val) {
+                        let k = if edge == "in" { "startTimecode" } else { "endTimecode" };
+                        actions.push(("captions.setTimes".into(), json!({"caption": c.id.0, k: buf.trim()})));
+                    }
+                });
             }
-            if resp.lost_focus() && buf.trim() != tc(val) {
-                let k = if edge == "in" { "startTimecode" } else { "endTimecode" };
-                actions.push(("captions.setTimes".into(), json!({"caption": c.id.0, k: buf.trim()})));
-            }
-        });
-    }
-    bui.horizontal(|ui| {
-        ui.add_sized(vec2(70.0, 22.0), egui::Label::new(egui::RichText::new(tl!("Duration")).size(12.0).color(t.text_dim)));
-        ui.label(egui::RichText::new(tc(c.duration)).font(Tokens::mono(11.5)).color(t.text));
-    });
+            bui.horizontal(|ui| {
+                ui.add_sized(vec2(70.0, 22.0), egui::Label::new(egui::RichText::new(tl!("Duration")).size(12.0).color(t.text_dim)));
+                ui.label(egui::RichText::new(tc(c.duration)).font(Tokens::mono(11.5)).color(t.text));
+            });
+        },
+    );
     run(app, ui, actions);
 }
 
@@ -644,9 +662,29 @@ fn transcript(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let rate = app.session.sequence_rate();
     let df = app.session.active_sequence().is_some_and(|q| q.settings.drop_frame);
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list.shrink(6.0)).id_salt("transcript-list"));
-    egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt("transcript-scroll").show(&mut child, |ui| {
+    egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt("transcript-scroll").show_viewport(&mut child, |ui, viewport| {
         ui.set_width(list.width() - 16.0);
+        // Only the paragraphs in view lay out their words: a long transcript made a label for every
+        // word on every frame (docs/performance.md). The others take the height they had when last
+        // laid out, kept per paragraph for this width and this many paragraphs and words.
+        let heights_id = ui.scope_id().with("transcript-paragraph-heights");
+        let shape = (paras.len(), words.len(), ui.available_width().to_bits());
+        let mut heights: ParagraphHeights = ui
+            .data(|d| d.get_temp::<ParagraphHeights>(heights_id))
+            .filter(|h| h.shape == shape)
+            .unwrap_or_else(|| ParagraphHeights { shape, heights: vec![f32::NAN; paras.len()] });
+        let origin = ui.cursor().top();
+        let gap = ui.spacing().item_spacing.y;
         for (pi, pr) in paras.iter().enumerate() {
+            let known = heights.heights.get(pi).copied().filter(|h| h.is_finite());
+            let at = ui.cursor().top() - origin;
+            if let Some(h) = known
+                && (at + h < viewport.min.y || at > viewport.max.y)
+            {
+                ui.allocate_space(vec2(ui.available_width(), (h - gap).max(0.0)));
+                continue;
+            }
+            let start = ui.cursor().top();
             let w0 = &words[pr.start];
             let head = format!("{}  {}", w0.speaker.as_deref().unwrap_or(tl!("Speaker")), format_time(w0.start, rate, df, TimeDisplay::Timecode, 48_000));
             let hr = ui.label(egui::RichText::new(head).size(11.0).color(t.text_dim).strong());
@@ -677,9 +715,21 @@ fn transcript(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                 }
             });
             ui.add_space(8.0);
+            if let Some(h) = heights.heights.get_mut(pi) {
+                *h = ui.cursor().top() - start;
+            }
         }
+        ui.data_mut(|d| d.insert_temp(heights_id, heights));
     });
     run(app, ui, actions);
+}
+
+/// The laid-out height of each transcript paragraph, for the panel width and the paragraph and word
+/// counts in `shape`; NaN for a paragraph not laid out yet.
+#[derive(Clone)]
+struct ParagraphHeights {
+    shape: (usize, usize, u32),
+    heights: Vec<f32>,
 }
 
 fn filmcraft_speech_available(app: &FilmcraftApp) -> bool {

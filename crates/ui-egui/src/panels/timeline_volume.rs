@@ -231,7 +231,7 @@ pub fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, layou
     let rate = seq.settings.frame_rate;
     let mut next = held;
     let mut acts: Vec<(&str, Value)> = Vec::new();
-    for r in layout.rows.iter().filter(|r| r.kind == TrackKind::Audio && !r.lane) {
+    for r in layout.rows.iter().filter(|r| r.kind == TrackKind::Audio && !r.lane && r.folded.is_none()) {
         let Some(tr) = seq.track(r.track).filter(|t| !t.locked) else { continue };
         let row = r.rect.intersect(area);
         if row.height() <= 0.0 {

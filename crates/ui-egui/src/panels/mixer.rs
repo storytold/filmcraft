@@ -142,17 +142,21 @@ pub fn poll_meters(app: &mut FilmcraftApp, ui: &egui::Ui) -> HashMap<u64, Vec<[f
 /// One bar per channel (level, peak hold) with a clip light on top; 5.1 meters carry channel names.
 fn draw_meters(ui: &egui::Ui, r: Rect, m: &[[f32; 2]], channels: usize, t: &Tokens) {
     let p = ui.painter();
-    p.rect_filled(r, 0.0, t.meter_bg);
+    // a hardware meter: a well set into the strip, LED segments, and a clip light that glows
+    crate::metal::well(p, r, 3, t.meter_bg);
     let n = channels.max(1);
     let gap = if n > 2 { 1.0 } else { 2.0 };
     let w = (r.width() - gap * (n as f32 - 1.0)) / n as f32;
     for c in 0..n {
         let v = m.get(c).copied().unwrap_or([-90.0; 2]);
-        let br = Rect::from_min_size(pos2(r.min.x + c as f32 * (w + gap), r.min.y + 6.0), vec2(w, r.height() - 6.0));
+        let br = Rect::from_min_size(pos2(r.min.x + c as f32 * (w + gap), r.min.y + 7.0), vec2(w, r.height() - 7.0));
         crate::widgets::meter_bar(p, br, v[0], v[1], t);
-        // clip light
-        let lr = Rect::from_min_size(pos2(br.min.x, r.min.y), vec2(w, 4.0));
-        p.rect_filled(lr, 0.0, if v[1] >= -0.1 { RED } else { t.meter_clip_off });
+        let lr = Rect::from_min_size(pos2(br.min.x, r.min.y + 1.0), vec2(w, 4.0));
+        if v[1] >= -0.1 {
+            crate::metal::lit(p, lr, 1, RED);
+        } else {
+            crate::metal::well(p, lr, 1, t.meter_clip_off);
+        }
     }
 }
 
@@ -184,6 +188,44 @@ fn shown(app: &FilmcraftApp, tr: &Track, lane: &str, now: filmcraft_time::Tick) 
 
 fn small_text(ui: &egui::Ui, pos: egui::Pos2, align: Align2, s: &str, size: f32, c: Color32) {
     ui.painter().text(pos, align, s, Tokens::ui(size), c);
+}
+
+/// A channel strip's faceplate: brushed metal with a screw in each bottom corner, each strip's
+/// screws turned its own way (from `seed`) as on a real desk.
+fn paint_strip_plate(p: &egui::Painter, sr: Rect, seed: u64, t: &Tokens) {
+    crate::metal::plate(p, sr, 6, t.control_surface);
+    let turn = (seed % 7) as f32 * 0.9;
+    for (k, o) in [sr.left_bottom() + vec2(8.0, -7.0), sr.right_bottom() + vec2(-8.0, -7.0)].into_iter().enumerate() {
+        crate::metal::screw(p, o, 2.8, turn + k as f32 * 1.3);
+    }
+}
+
+/// The cap of a fader whose groove is `track`, centred at height `cy`.
+fn fader_cap(track: Rect, cy: f32) -> Rect {
+    // narrow enough to leave the scale labels to its left uncovered
+    Rect::from_center_size(pos2(track.center().x, cy), vec2(20.0, 26.0))
+}
+
+/// A console fader: a black groove lit in `col` from the cap down, and a wedge cap with grip
+/// ridges and an index line in `col`. `hover` brightens the cap.
+fn paint_fader(p: &egui::Painter, track: Rect, cap: Rect, col: Color32, hover: bool) {
+    let groove = track.expand2(vec2(1.5, 0.0));
+    crate::metal::well(p, groove.expand(1.5), 4, Color32::BLACK);
+    let lit = Rect::from_min_max(pos2(groove.min.x, cap.center().y), groove.max).shrink(1.0);
+    if lit.height() > 0.0 {
+        p.rect_filled(lit.expand(1.5), 3.0, col.gamma_multiply(0.16));
+        p.rect_filled(lit, 2.0, col.gamma_multiply(0.75));
+    }
+    crate::metal::fader_cap(p, cap, col, hover);
+}
+
+/// A turned pan knob of radius `r` at `kc`: the value arc from the centre to `pan` (−100 … 100)
+/// in `col`, around a knurled metal knob whose pointer shows the same value.
+fn paint_knob(p: &egui::Painter, kc: egui::Pos2, r: f32, pan: f64, col: Color32, hover: bool, t: &Tokens) {
+    let x = ((pan + 100.0) / 200.0).clamp(0.0, 1.0) as f32;
+    crate::metal::knob_arc(p, kc, r + 4.0, 0.5, x, col);
+    let angle = std::f32::consts::PI * (0.75 + 1.5 * x);
+    crate::metal::knob(p, kc, r, angle, t.fader_knob, col, hover);
 }
 
 fn slot_box(ui: &mut egui::Ui, r: Rect, text: &str, filled: bool, dim: bool, t: &Tokens, id: egui::Id) -> egui::Response {
@@ -604,8 +646,7 @@ fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx, id: TrackId, s
     let ap = format!("mixer.{label}");
     let is_master = id == MASTER_STRIP;
     let sid = json!(id.0);
-    ui.painter().rect_filled(sr, 3.0, t.control_surface);
-    ui.painter().line_segment([pos2(sr.max.x + 1.0, sr.min.y), pos2(sr.max.x + 1.0, sr.max.y)], Stroke::new(1.0, t.separator));
+    paint_strip_plate(ui.painter(), sr, id.0, &t);
     let x = sr.min.x;
     let w = sr.width();
     let mut y = sr.min.y + 4.0;
@@ -735,18 +776,12 @@ fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx, id: TrackId, s
             small_text(ui, pos2(x + 26.0, yy), Align2::RIGHT_CENTER, &s, 9.0, t.text_dim);
             ui.painter().line_segment([pos2(x + 28.0, yy), pos2(x + 31.0, yy)], Stroke::new(1.0, t.text_faint));
         }
-        ui.painter().rect_filled(track, 2.0, t.control_well);
-        ui.painter().rect_stroke(track, 2.0, Stroke::new(1.0, t.control_border), StrokeKind::Inside);
         let vol = shown(app, &tr, LANE_VOLUME, cx.now);
-        let cy = ypos(vol);
-        let cap = Rect::from_center_size(pos2(track.center().x, cy), vec2(18.0, 26.0));
+        let cap = fader_cap(track, ypos(vol));
         let fresp =
             ui.interact(cap.expand(3.0), egui::Id::unique((&ap, "fader")), Sense::click_and_drag()).on_hover_text(tl!("Volume (drag; double-click: 0 dB)"));
         let held = app.session.previews.live.get(id, LANE_VOLUME).is_some();
-        let col = if fresp.dragged() || held { t.accent } else { t.control_handle };
-        ui.painter().rect_filled(cap, 3.0, t.control_handle_bg);
-        ui.painter().rect_stroke(cap, 3.0, Stroke::new(2.0, col), StrokeKind::Inside);
-        ui.painter().line_segment([pos2(cap.min.x + 5.0, cy), pos2(cap.max.x - 5.0, cy)], Stroke::new(2.0, col));
+        paint_fader(ui.painter(), track, cap, t.accent, fresp.hovered() || fresp.dragged() || held);
         app.auto.add(&format!("{ap}.fader"), cap, &format!("Volume {}", db_text(vol)));
         if fresp.dragged() {
             let dy = fresp.drag_delta().y;
@@ -797,14 +832,22 @@ fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx, id: TrackId, s
         }
     }
     // ---- name
-    let nr = Rect::from_min_max(pos2(x, sr.max.y - name_h), sr.max);
-    ui.painter().line_segment([pos2(nr.min.x + 4.0, nr.min.y), pos2(nr.max.x - 4.0, nr.min.y)], Stroke::new(1.0, t.separator));
+    // the name sits in a recessed label well between the bottom screws
+    let nr = Rect::from_min_max(pos2(x + 15.0, sr.max.y - name_h), pos2(sr.max.x - 15.0, sr.max.y - 2.0));
+    crate::metal::well(ui.painter(), nr, 3, t.meter_bg);
     if is_master {
         small_text(ui, nr.center(), Align2::CENTER_CENTER, tl!("Mix"), 12.0, t.text);
     } else {
-        small_text(ui, pos2(nr.min.x + 6.0, nr.center().y), Align2::LEFT_CENTER, &label, 12.0, t.text);
-        let name = ui.painter().with_clip_rect(Rect::from_min_max(pos2(nr.min.x + 26.0, nr.min.y), nr.max).intersect(ui.clip_rect()));
-        name.text(pos2(nr.min.x + 30.0, nr.center().y), Align2::LEFT_CENTER, &tr.name, Tokens::ui(12.0), t.text);
+        small_text(ui, pos2(nr.min.x + 4.0, nr.center().y), Align2::LEFT_CENTER, &label, 11.5, t.accent);
+        crate::widgets::elided_text(
+            ui.painter(),
+            pos2(nr.min.x + 26.0, nr.center().y),
+            Align2::LEFT_CENTER,
+            &tr.name,
+            Tokens::ui(11.5),
+            t.text,
+            nr.max.x - 3.0 - (nr.min.x + 26.0),
+        );
     }
     app.auto.add(&format!("{ap}.name"), nr, &tr.name);
 }
@@ -821,12 +864,9 @@ fn pan_knob(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx, id: TrackId
     // ---- pan knob
     let pan = shown(app, &tr, LANE_PAN, cx.now);
     let kc = pos2(sr.center().x, y + 20.0);
-    let kr = Rect::from_center_size(kc, vec2(38.0, 38.0));
+    let kr = Rect::from_center_size(kc, vec2(46.0, 46.0));
     let kresp = ui.interact(kr, egui::Id::unique((&ap, "pan")), Sense::click_and_drag()).on_hover_text(tl!("Pan / balance (drag; double-click: centre)"));
-    let ring = if kresp.hovered() || kresp.dragged() { t.tab_text_active } else { t.control_handle_dim };
-    ui.painter().circle_stroke(kc, 16.0, Stroke::new(2.0, ring));
-    let ang = (pan / 100.0) as f32 * 135f32.to_radians();
-    ui.painter().line_segment([kc, kc + vec2(ang.sin(), -ang.cos()) * 14.0], Stroke::new(2.0, ring));
+    paint_knob(ui.painter(), kc, 14.0, pan, t.accent, kresp.hovered() || kresp.dragged(), &t);
     small_text(ui, pos2(kc.x - 22.0, kc.y + 17.0), Align2::CENTER_CENTER, "L", 11.0, t.hot_text);
     small_text(ui, pos2(kc.x + 22.0, kc.y + 17.0), Align2::CENTER_CENTER, "R", 11.0, t.hot_text);
     app.auto.add(&format!("{ap}.pan"), kr, "Pan");
@@ -1020,7 +1060,7 @@ pub fn clip_mixer(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         let sr = Rect::from_min_max(pos2(x, rect.min.y + 4.0), pos2(x + sw, view.max.y - 4.0));
         let label = format!("A{}", i + 1);
         let ap = format!("clipMixer.{label}");
-        ui.painter().rect_filled(sr, 3.0, t.control_surface);
+        paint_strip_plate(ui.painter(), sr, tr.id.0, &t);
         let clip = tr.item_at(now).filter(|c| c.enabled);
         let active = clip.is_some();
         let dimc = |c: Color32| if active { c } else { c.gamma_multiply(0.4) };
@@ -1050,9 +1090,7 @@ pub fn clip_mixer(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         let kc = pos2(sr.center().x, sr.min.y + 36.0);
         let kr = Rect::from_center_size(kc, vec2(30.0, 30.0));
         let kresp = ui.interact(kr, egui::Id::unique((&ap, "pan")), Sense::click_and_drag());
-        ui.painter().circle_stroke(kc, 14.0, Stroke::new(2.0, dimc(t.control_handle_dim)));
-        let ang = (pan / 100.0) as f32 * 135f32.to_radians();
-        ui.painter().line_segment([kc, kc + vec2(ang.sin(), -ang.cos()) * 12.0], Stroke::new(2.0, dimc(t.control_handle_dim)));
+        paint_knob(ui.painter(), kc, 11.0, pan, dimc(t.accent), kresp.hovered() || kresp.dragged(), &t);
         small_text(ui, pos2(kc.x - 18.0, kc.y + 16.0), Align2::CENTER_CENTER, "L", 11.0, dimc(t.hot_text));
         small_text(ui, pos2(kc.x + 18.0, kc.y + 16.0), Align2::CENTER_CENTER, "R", 11.0, dimc(t.hot_text));
         small_text(ui, pos2(kc.x, kc.y + 26.0), Align2::CENTER_CENTER, &format!("{pan:.1}"), 11.5, dimc(t.hot_text));
@@ -1110,13 +1148,9 @@ pub fn clip_mixer(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                 let s = if d <= FADER_MIN_DB { "-∞".to_string() } else { format!("{}", d as i32) };
                 small_text(ui, pos2(sr.min.x + 26.0, ypos(d)), Align2::RIGHT_CENTER, &s, 9.0, t.text_dim);
             }
-            ui.painter().rect_filled(track, 2.0, t.control_well);
-            let cy = ypos(vol);
-            let cap = Rect::from_center_size(pos2(track.center().x, cy), vec2(18.0, 26.0));
+            let cap = fader_cap(track, ypos(vol));
             let fresp = ui.interact(cap.expand(3.0), egui::Id::unique((&ap, "fader")), Sense::click_and_drag());
-            ui.painter().rect_filled(cap, 3.0, t.control_handle_bg);
-            ui.painter().rect_stroke(cap, 3.0, Stroke::new(2.0, dimc(t.control_handle)), StrokeKind::Inside);
-            ui.painter().line_segment([pos2(cap.min.x + 5.0, cy), pos2(cap.max.x - 5.0, cy)], Stroke::new(2.0, dimc(t.control_handle)));
+            paint_fader(ui.painter(), track, cap, dimc(t.accent), fresp.hovered() || fresp.dragged());
             app.auto.add(&format!("{ap}.fader"), cap, &format!("Clip volume {}", db_text(vol)));
             if fresp.dragged() && active && fresp.drag_delta().y != 0.0 {
                 set(&mut acts, "volume", "level", pos_to_db(db_to_pos(vol) - fresp.drag_delta().y / track.height()), fresp.drag_started());
@@ -1154,9 +1188,20 @@ pub fn clip_mixer(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         if vresp.drag_stopped() {
             release(&mut acts, "volume");
         }
-        let name = ui.painter().with_clip_rect(sr.intersect(ui.clip_rect()));
-        name.text(pos2(sr.min.x + 6.0, sr.max.y - 10.0), Align2::LEFT_CENTER, &label, Tokens::ui(12.0), t.text);
-        name.text(pos2(sr.min.x + 30.0, sr.max.y - 10.0), Align2::LEFT_CENTER, &tr.name, Tokens::ui(12.0), t.text);
+        // the name in a recessed label well between the bottom screws
+        let nr = Rect::from_min_max(pos2(sr.min.x + 15.0, sr.max.y - 20.0), pos2(sr.max.x - 15.0, sr.max.y - 2.0));
+        crate::metal::well(ui.painter(), nr, 3, t.meter_bg);
+        let name = ui.painter().with_clip_rect(nr.shrink2(vec2(2.0, 0.0)).intersect(ui.clip_rect()));
+        name.text(pos2(nr.min.x + 4.0, nr.center().y), Align2::LEFT_CENTER, &label, Tokens::ui(11.5), t.accent);
+        crate::widgets::elided_text(
+            &name,
+            pos2(nr.min.x + 26.0, nr.center().y),
+            Align2::LEFT_CENTER,
+            &tr.name,
+            Tokens::ui(11.5),
+            t.text,
+            nr.max.x - 3.0 - (nr.min.x + 26.0),
+        );
     }
     ui.data_mut(|d| d.insert_temp(kf_id, write_kf));
     run_actions(app, &ui.ctx().clone(), acts);

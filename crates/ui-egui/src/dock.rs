@@ -1039,7 +1039,18 @@ pub(crate) fn paint_widget_focus(painter: &egui::Painter, response: &egui::Respo
 
 /// Placeholder body for panels that are not implemented yet.
 pub fn placeholder(ui: &mut egui::Ui, rect: Rect, t: &Tokens, text: &str) {
-    ui.painter().text(rect.center(), Align2::CENTER_CENTER, text, Tokens::ui(12.0), t.text_faint);
+    // the message on a soft card of its own, so an empty panel reads as resting, not broken; a
+    // long message wraps to the panel's width instead of running past its edges
+    let wrap = (rect.width() - 48.0).max(60.0);
+    let mut job = egui::text::LayoutJob::simple(text.to_string(), Tokens::ui(12.0), t.text_dim, wrap);
+    job.halign = egui::Align::Center;
+    let g = ui.painter().layout_job(job);
+    let card = Rect::from_center_size(rect.center(), g.size() + egui::vec2(36.0, 24.0)).intersect(rect.shrink(6.0));
+    if card.width() > 40.0 && card.height() > 20.0 {
+        crate::metal::plate(ui.painter(), card, 10, t.tl_header_bg);
+    }
+    let at = pos2(rect.center().x, rect.center().y - g.size().y / 2.0);
+    ui.painter().with_clip_rect(rect.intersect(ui.clip_rect())).galley(at, g, t.text_dim);
 }
 
 #[cfg(test)]

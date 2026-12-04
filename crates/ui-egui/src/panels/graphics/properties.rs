@@ -159,7 +159,8 @@ impl Ctx<'_> {
     }
     fn row(&self, ui: &mut egui::Ui, label: &str) -> (Rect, egui::Ui) {
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
-        ui.painter().text(pos2(r.min.x + 18.0, r.center().y), Align2::LEFT_CENTER, label, Tokens::ui(12.0), self.t.text_dim);
+        crate::widgets::elided_text(ui.painter(), pos2(r.min.x + 18.0, r.center().y), Align2::LEFT_CENTER, label, Tokens::ui(12.0), self.t.text_dim, 106.0);
+        crate::widgets::paint_value_well(ui.painter(), Rect::from_min_max(pos2(r.min.x + 126.0, r.min.y + 2.0), pos2(r.max.x - 2.0, r.max.y - 2.0)), &self.t);
         let v = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(Rect::from_min_max(pos2(r.min.x + 130.0, r.min.y + 3.0), pos2(r.max.x - 6.0, r.max.y - 3.0)))
@@ -309,14 +310,7 @@ fn section_header(ui: &mut egui::Ui, app: &mut FilmcraftApp, name: &str, t: &Tok
     let key = format!("gfx:{name}");
     let open = !app.ui.collapsed_fx.contains(&key);
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
-    ui.painter().line_segment([r.left_top(), r.right_top()], Stroke::new(1.0, t.separator));
-    icons::paint(
-        ui.painter(),
-        Rect::from_center_size(pos2(r.min.x + 6.0, r.center().y), vec2(10.0, 10.0)),
-        if open { Icon::ChevronDown } else { Icon::ChevronRight },
-        t.text_dim,
-    );
-    ui.painter().text(pos2(r.min.x + 18.0, r.center().y), Align2::LEFT_CENTER, crate::i18n::t(name), Tokens::semibold(13.0), t.text);
+    crate::widgets::paint_section_plate(ui.painter(), r, open, crate::i18n::t(name), resp.hovered(), t);
     app.auto.add(&format!("graphics.section.{}", name.replace(' ', "")), r, name);
     if resp.clicked() {
         if open {

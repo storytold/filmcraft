@@ -934,12 +934,16 @@ fn list_bin(app: &mut FilmcraftApp, ui: &mut egui::Ui, bin: &Bin, depth: usize, 
 
 /// An item's thumbnail at `t` (None: the poster frame or a third in) fitted into `r`.
 fn thumb(app: &mut FilmcraftApp, ui: &egui::Ui, r: Rect, it: &filmcraft_project::ProjectItem, at: Option<Tick>) {
-    ui.painter().rect_filled(r, 2.0, Color32::from_rgb(12, 12, 12));
+    // the picture sits in a well behind a pane of glass
+    crate::metal::well(ui.painter(), r, 4, Color32::from_rgb(12, 12, 12));
     let tt = at.or_else(|| filmcraft_engine::keyboard::poster_frame(it)).unwrap_or(Tick(it.duration().0 * 3 / 10));
     let ctx = ui.ctx().clone();
     let w = (r.width() as u32).clamp(96, 320);
     if let Some((tex, sz)) = app.thumbnail(&ctx, it.id, quantize(tt), w) {
         ui.painter().image(tex, crate::panels::monitor::fit(r, sz.x, sz.y), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        if r.height() > 24.0 {
+            crate::metal::glass(ui.painter(), r, 4, app.tokens.accent, false);
+        }
     } else {
         icons::paint(
             ui.painter(),
@@ -974,9 +978,17 @@ fn card(app: &mut FilmcraftApp, ui: &mut egui::Ui, r: Rect, id: ItemId, pre: &st
     let th = Rect::from_min_size(r.min, vec2(r.width(), r.width() * 9.0 / 16.0));
     let selected = app.session.state.project_selection.contains(&id);
     let card_bg = Rect::from_min_max(th.min - vec2(6.0, 6.0), pos2(th.max.x + 6.0, r.max.y + 2.0));
-    ui.painter().rect_filled(card_bg, 4.0, if selected { t.row_selected } else { t.panel_bg });
+    // each clip is a metal card, lighter under the pointer and lit at its edge when selected
+    let base = if selected {
+        t.row_selected
+    } else if resp.hovered() {
+        crate::metal::mix(t.tl_header_bg, Color32::WHITE, 0.06)
+    } else {
+        t.tl_header_bg
+    };
+    crate::metal::plate(ui.painter(), card_bg, 7, base);
     if selected {
-        ui.painter().rect_stroke(card_bg, 4.0, Stroke::new(1.5, t.accent), StrokeKind::Inside);
+        ui.painter().rect_stroke(card_bg, 7.0, Stroke::new(1.5, t.accent), StrokeKind::Inside);
         app.auto.add(&format!("{pre}.item.{}.selected", id.0), card_bg.intersect(ui.clip_rect()), "Selected");
     }
     let at = hover_time(app, ui, &resp, th, &it);
@@ -1072,24 +1084,35 @@ fn bin_card(app: &mut FilmcraftApp, ui: &mut egui::Ui, r: Rect, b: &Bin, v: &Vie
     let mut resp = ui.interact(r.expand(2.0), egui::Id::unique((&v.prefix, "bincard", b.id.0)), Sense::click_and_drag());
     let selected = app.ui.project_panel.selected_bin == Some(b.id.0);
     let bg = Rect::from_min_max(th.min - vec2(6.0, 6.0), pos2(th.max.x + 6.0, r.max.y + 2.0));
-    ui.painter().rect_filled(bg, 4.0, if selected { t.row_selected } else { t.panel_bg });
+    // A metal card that stands off the panel, lighter under the pointer, the folder in a well.
+    let base = if selected {
+        t.row_selected
+    } else if resp.hovered() {
+        crate::metal::mix(t.tl_header_bg, Color32::WHITE, 0.06)
+    } else {
+        t.tl_header_bg
+    };
+    crate::metal::plate(ui.painter(), bg, 7, base);
     if selected {
-        ui.painter().rect_stroke(bg, 4.0, Stroke::new(1.5, t.accent), StrokeKind::Inside);
+        ui.painter().rect_stroke(bg, 7.0, Stroke::new(1.5, t.accent), StrokeKind::Inside);
     }
-    ui.painter().rect_filled(th, 2.0, Color32::from_gray(26));
+    crate::metal::well(ui.painter(), th, 5, Color32::from_gray(26));
     icons::paint(ui.painter(), Rect::from_center_size(th.center(), vec2(th.height() * 0.6, th.height() * 0.6)), Icon::Folder, BIN_COLOR);
     let mut n = Vec::new();
     b.all_items(&mut n);
     let f = font(app);
     let nr = Rect::from_min_max(pos2(th.min.x, th.max.y + 2.0), pos2(th.max.x, th.max.y + 20.0));
     if !rename_field(app, ui, nr, None, Some(b.id.0), &v.prefix) {
-        let cg = ui.painter().layout_no_wrap(tlf!("{n} items", n = n.len()), Tokens::ui(f - 1.5), t.text_dim);
-        let cw = cg.size().x;
-        ui.painter().galley(pos2(th.max.x - cw, th.max.y + 11.0 - cg.size().y / 2.0), cg, t.text_dim);
-        // The name gets only what is left beside the count. At the smallest icon sizes that can be
-        // narrower than one letter and "…", which the layout still emits, so the name is also
-        // clipped to its slot and never runs into the count (#2632).
-        let slot = Rect::from_min_max(nr.min, pos2((nr.max.x - cw - 6.0).max(nr.min.x), nr.max.y));
+        // The count is a badge on the thumbnail's corner, so the name has the whole width under it.
+        let cg = ui.painter().layout_no_wrap(tlf!("{n} items", n = n.len()), Tokens::ui(f - 2.0), t.text);
+        let badge = Rect::from_min_size(pos2(th.max.x - cg.size().x - 12.0, th.min.y + 4.0), cg.size() + vec2(8.0, 2.0));
+        if badge.min.x > th.min.x + 4.0 {
+            ui.painter().rect_filled(badge, 4.0, Color32::from_black_alpha(150));
+            ui.painter().galley(badge.min + vec2(4.0, 1.0), cg, t.text);
+        }
+        // At the smallest icon sizes the slot can be narrower than one letter and "…", which the layout
+        // still emits, so the name is also clipped to its slot (#2632).
+        let slot = nr;
         let g = elided_name(ui, &b.name, Tokens::ui(f - 0.5), t.text, slot.width());
         let elided = g.elided || g.size().x > slot.width();
         ui.painter().with_clip_rect(slot).galley(pos2(th.min.x, th.max.y + 11.0 - g.size().y / 2.0), g, t.text);

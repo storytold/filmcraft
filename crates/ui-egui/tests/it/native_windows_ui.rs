@@ -237,10 +237,14 @@ fn rect(element: &Value) -> egui::Rect {
 /// already-flattened fallback. Only drops over a Timeline track with the preference on place a clip.
 #[test]
 fn files_dropped_on_the_native_timeline_reach_the_track_once() {
+    // Lumetri Scopes: a viewer, which floats in an OS window of its own (tool panels float in the app
+    // window); a drop on it only imports to the bin.
     let dir = tempfile::tempdir().unwrap();
-    for (panel, element, enabled, expected) in
-        [("Timeline", "timeline.track.V1.target", true, 1), ("Timeline", "timeline.track.V1.target", false, 0), ("Info", "panel.Info", true, 0)]
-    {
+    for (panel, element, enabled, expected) in [
+        ("Timeline", "timeline.track.V1.target", true, 1),
+        ("Timeline", "timeline.track.V1.target", false, 0),
+        ("LumetriScopes", "panel.LumetriScopes", true, 0),
+    ] {
         let mut d = Driver::new(5);
         d.harness.state_mut().session.prefs.timeline.drop_import_to_timeline = enabled;
         d.float(panel, [900.0, 120.0, 680.0, 420.0]);

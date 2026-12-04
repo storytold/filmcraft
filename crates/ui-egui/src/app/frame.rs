@@ -66,6 +66,12 @@ impl FilmcraftApp {
         }
         let status_h = if self.ui.show_status_bar { 20.0 } else { 0.0 };
         let body = egui::Rect::from_min_max(egui::pos2(full.min.x + 1.0, header.max.y + 1.0), egui::pos2(full.max.x - 1.0, full.max.y - status_h - 2.0));
+        // The start screen ends once a project is chosen: a card or button moved on to editing, or a
+        // project the Open dialog picked has a path now.
+        if self.ui.start_screen && (self.ui.mode != state::Mode::Import || self.session.path.is_some()) {
+            self.ui.start_screen = false;
+            self.ui.mode = state::Mode::Edit;
+        }
         match self.ui.mode {
             state::Mode::Edit => self.dock_area(ui, body),
             state::Mode::Import => panels::import_mode::show(self, ui, body),

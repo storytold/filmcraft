@@ -141,7 +141,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::click());
             let t = app.tokens;
             if selected || response.hovered() {
-                ui.painter().rect_filled(rect, 3.0, if selected { t.row_selected } else { t.hover });
+                ui.painter().rect_filled(rect.shrink2(egui::vec2(2.0, 1.0)), 5.0, if selected { t.accent.gamma_multiply(0.25) } else { t.hover });
             }
             let [r, g, b] = m.custom_color.map_or_else(|| app.session.prefs.labels.rgb(m.color), |c| c.0);
             ui.painter().rect_filled(Rect::from_min_size(rect.min + vec2(4.0, 6.0), vec2(4.0, 30.0)), 2.0, Color32::from_rgb(r, g, b));

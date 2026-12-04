@@ -18,7 +18,7 @@ use craft_ui::docking::{
 };
 use craft_ui::patterns::dock::DockArea;
 use craft_ui::runtime::windows::ResizeEdge;
-use egui::{Rect, Sense, Stroke, StrokeKind, vec2};
+use egui::{Color32, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use serde_json::{Value, json};
 
 use crate::dock::{self, LayoutExt as _, PanelKind, SeqAction, SeqTabs};
@@ -113,7 +113,11 @@ impl PanelSpecs<PanelKind> for FilmSpecs {
             PanelKind::Program | PanelKind::Source | PanelKind::ReferenceMonitor | PanelKind::LumetriScopes => WindowKind::Document,
             _ => WindowKind::Tool,
         };
-        PanelSpec::new(title).window_kind(kind).allow_native(true)
+        // The viewers and the Timeline can float in an OS window of their own (a second display); the
+        // tool panels float inside the app window, where their title bar carries FilmCraft's As Tab
+        // and Dock buttons (`floating_buttons`).
+        let native = kind == WindowKind::Document || *panel == PanelKind::Timeline;
+        PanelSpec::new(title).window_kind(kind).allow_native(native)
     }
 }
 
@@ -440,7 +444,12 @@ impl FilmcraftApp {
             .close_others_item(true)
             .float_on_empty_drop(false)
             .title_bar_docks(false)
-            .wheel_selects_tabs(true);
+            .wheel_selects_tabs(true)
+            // Docked panels stay square; a floating one is a window: rounded, its panels inside keeping to
+            // its corners, with a close button on its title bar. Tabs carry their own close button.
+            .floating_rounded_body(true)
+            .close_button(true)
+            .tab_close_buttons(true);
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body).id_salt("filmcraft-dock-area"));
         child.set_clip_rect(body.intersect(ui.clip_rect()));
         // One request per bring-forward: a later pass does not take the stacking back.
@@ -471,6 +480,7 @@ impl FilmcraftApp {
         ctx.data_mut(|data| data.insert_temp(bodies_id(), bodies));
         self.dock_windows = output.windows;
         self.register_dock_sources(&ctx, &output.sources);
+        self.floating_buttons(&ctx, &output.sources);
         if output.float_space.is_some() {
             self.dock_float_space = output.float_space;
         }
@@ -566,6 +576,60 @@ impl FilmcraftApp {
             data.insert_temp(app_focus_id(), self.ui.focused);
         });
         panels::panel_menu_popup(self, ui);
+    }
+
+    /// On each floating window's title bar, at its end: As Tab puts the window's panel back as a tab in
+    /// the group of the docked panel last in use, Dock puts it beside that group. Both run
+    /// `window.dockPanel`, as a drag onto that group would.
+    fn floating_buttons(&mut self, ctx: &egui::Context, sources: &[DockSource<PanelKind>]) {
+        let t = self.tokens;
+        let anchor = if self.ui.dock.is_docked(self.ui.focused) { self.ui.focused } else { PanelKind::Program };
+        let grips: Vec<(PanelKind, Rect)> = sources
+            .iter()
+            .filter(|s| s.viewport == egui::ViewportId::ROOT)
+            .filter_map(|s| match &s.kind {
+                SourceKind::WindowGrip(panel) => Some((*panel, s.rect)),
+                _ => None,
+            })
+            .collect();
+        let mut chosen = None;
+        for (panel, grip) in grips {
+            let buttons = [(tl!("As Tab"), "center", "asTab"), (tl!("Dock"), "right", "dock")];
+            let font = Tokens::ui(11.5);
+            let mut x = grip.max.x - 6.0;
+            let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique(("float-buttons", panel.id())));
+            let painter = ctx.layer_painter(layer);
+            for (label, zone, id) in buttons.iter().rev() {
+                let galley = painter.layout_no_wrap(label.to_string(), font.clone(), t.text);
+                let w = galley.size().x + 16.0;
+                let r = Rect::from_min_size(pos2(x - w, grip.center().y - 10.0), vec2(w, 20.0));
+                x = r.min.x - 6.0;
+                if r.min.x < grip.min.x + 40.0 {
+                    continue;
+                }
+                let resp = egui::Area::new(egui::Id::unique(("float-button", panel.id(), *id)))
+                    .order(egui::Order::Foreground)
+                    .fixed_pos(r.min)
+                    .show(ctx, |ui| ui.allocate_rect(Rect::from_min_size(r.min, r.size()), Sense::click()))
+                    .inner;
+                // Numbered by window, as the window's move and resize grips are.
+                let index = self.ui.dock.floating.iter().position(|window| window.contains(&panel)).unwrap_or(0);
+                self.auto.add(&format!("panel.float.{index}.{id}"), r, label);
+                let fill = if resp.hovered() { t.accent } else { t.hover };
+                painter.rect_filled(r, 6.0, fill);
+                painter.rect_stroke(r, 6.0, egui::Stroke::new(1.0, t.separator), egui::StrokeKind::Inside);
+                painter.galley(r.center() - galley.size() / 2.0, galley, if resp.hovered() { Color32::WHITE } else { t.text });
+                if resp.clicked() {
+                    chosen = Some((panel, *zone));
+                }
+            }
+        }
+        if let Some((panel, zone)) = chosen {
+            let params = json!({"panel": panel.id(), "anchor": anchor.id(), "zone": zone});
+            if let Err(e) = crate::menus::invoke(self, ctx, "window.dockPanel", params) {
+                self.ui.status = e;
+            }
+        }
     }
 
     /// Automation ids for the dock area's gesture sources: `panel.tab.<Panel>`, `panel.drag.<Panel>`

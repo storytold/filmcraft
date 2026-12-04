@@ -1,5 +1,5 @@
 use super::layout::{min_pps, timeline_extent};
-use super::{Drag, FilmcraftApp, Rect, Sense, Stroke, Tokens, pos2, vec2};
+use super::{Drag, FilmcraftApp, Rect, Sense, Tokens, pos2, vec2};
 use crate::widgets::ZoomThumbPart;
 
 /// The narrowest the zoom scroll bar's thumb gets: room for its two handles and a part between
@@ -23,19 +23,13 @@ fn zoom_thumb(bar: Rect, seq_seconds: f64, scroll: f64, pps: f64) -> (f32, f32, 
 /// Draw the zoom scroll bar: the thumb reflects the visible range, a press beside it centres the thumb under the pointer, and the thumb and track are
 /// registered for automation.
 pub(super) fn zoom_scrollbar(app: &mut FilmcraftApp, ui: &mut egui::Ui, bar: Rect, seq_seconds: f64, t: &Tokens) {
-    let p = ui.painter();
-    p.rect_filled(bar, bar.height() / 2.0, t.separator);
     let v = &mut app.ui.timeline;
     let vis = bar.width() as f64 / v.pps;
     let total = timeline_extent(seq_seconds).max(vis);
     let (left, w, per_point) = zoom_thumb(bar, seq_seconds, v.scroll, v.pps);
     let thumb = Rect::from_min_max(pos2(left, bar.min.y), pos2(left + w, bar.max.y));
     let hover = ui.rect_contains_pointer(thumb);
-    p.rect_filled(thumb, thumb.height() / 2.0, if hover { t.scroll_thumb_hover } else { t.scroll_thumb });
-    for x in [thumb.min.x + thumb.height() / 2.0, thumb.max.x - thumb.height() / 2.0] {
-        p.circle_filled(pos2(x, thumb.center().y), 4.5, t.panel_bg);
-        p.circle_stroke(pos2(x, thumb.center().y), 4.5, Stroke::new(1.5, t.icon_active));
-    }
+    crate::widgets::paint_zoom_bar(ui.painter(), bar, thumb, hover, t);
     app.auto.add("timeline.zoomBar", thumb, "zoom scroll bar");
     app.auto.add("timeline.zoomBar.track", bar, "zoom scroll bar track");
     let resp = ui.interact(bar, egui::Id::unique("tl-zoombar"), Sense::click_and_drag());

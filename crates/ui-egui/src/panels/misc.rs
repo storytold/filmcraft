@@ -95,9 +95,9 @@ pub fn history(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         let mut row = |ui: &mut egui::Ui, label: &str, icon: Option<Icon>, current: bool, dim: bool| -> bool {
             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::click());
             if current {
-                ui.painter().rect_filled(r, 0.0, t.row_selected);
+                ui.painter().rect_filled(r.shrink2(egui::vec2(2.0, 1.0)), 5.0, t.accent.gamma_multiply(0.25));
             } else if resp.hovered() {
-                ui.painter().rect_filled(r, 0.0, t.hover);
+                ui.painter().rect_filled(r.shrink2(egui::vec2(2.0, 1.0)), 5.0, t.hover);
             }
             if let Some(icon) = icon {
                 icons::paint(ui.painter(), history_icon_rect(r), icon, if dim { t.text_faint } else { t.icon });
@@ -310,53 +310,81 @@ pub fn markers(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     super::markers_panel::show(app, ui, rect);
 }
 
+/// A group of read-outs on a card of its own, with room below it.
+fn info_card<R>(ui: &mut egui::Ui, t: &crate::theme::Tokens, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let inner = egui::Frame::new()
+        .fill(t.tl_header_bg)
+        .stroke(egui::Stroke::new(1.0, t.separator))
+        .corner_radius(8)
+        .inner_margin(egui::Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui)
+        })
+        .inner;
+    ui.add_space(8.0);
+    inner
+}
+
 pub fn info(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let t = app.tokens;
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(8.0)));
     let ui = &mut child;
+    // one read-out: its name, then its value cut with "…" to the card's width (whole on hover)
     let line = |ui: &mut egui::Ui, k: &str, v: String| {
         ui.horizontal(|ui| {
-            ui.add_sized(vec2(90.0, 16.0), egui::Label::new(egui::RichText::new(k).color(t.text_dim)));
-            ui.label(v);
+            ui.add_sized(vec2(96.0, 18.0), egui::Label::new(egui::RichText::new(k).color(t.text_dim)).truncate());
+            ui.add(egui::Label::new(v).truncate());
         });
     };
-    if let Some(item) = super::metadata::target(app).and_then(|id| app.session.project.item(id)).cloned() {
-        let header = ui.label(egui::RichText::new(&item.name).strong());
-        app.auto.add_response("info.item", &header, &item.name);
-        line(ui, tl!("Type:"), crate::i18n::t(item.type_label()).to_string());
-        if let Some(m) = item.as_media() {
-            if let Some(v) = &m.info.video {
-                line(ui, tl!("Video:"), format!("{} fps, {} x {} ({:.4})", v.frame_rate.label(), v.width, v.height, v.par.0 as f32 / v.par.1 as f32));
-                line(ui, tl!("Codec:"), v.codec.clone());
-            }
-            if let Some(a) = m.info.audio() {
-                line(ui, tl!("Audio:"), format!("{} Hz - {} ch - {}", a.sample_rate, a.channels, a.codec));
-            }
+    // the cards scroll, so a short panel never pushes text past its edge
+    egui::ScrollArea::vertical().id_salt("info-scroll").auto_shrink([false, false]).show(ui, |ui| {
+        if let Some(item) = super::metadata::target(app).and_then(|id| app.session.project.item(id)).cloned() {
+            info_card(ui, &t, |ui| {
+                let header = ui.add(egui::Label::new(egui::RichText::new(&item.name).strong().size(13.0)).truncate());
+                app.auto.add_response("info.item", &header, &item.name);
+                ui.add_space(2.0);
+                line(ui, tl!("Type:"), crate::i18n::t(item.type_label()).to_string());
+                if let Some(m) = item.as_media() {
+                    if let Some(v) = &m.info.video {
+                        line(ui, tl!("Video:"), format!("{} fps, {} x {} ({:.4})", v.frame_rate.label(), v.width, v.height, v.par.0 as f32 / v.par.1 as f32));
+                        line(ui, tl!("Codec:"), v.codec.clone());
+                    }
+                    if let Some(a) = m.info.audio() {
+                        line(ui, tl!("Audio:"), format!("{} Hz - {} ch - {}", a.sample_rate, a.channels, a.codec));
+                    }
+                }
+                line(ui, tl!("Duration:"), format_time(item.duration(), item.frame_rate(), false, TimeDisplay::Timecode, 48000));
+            });
         }
-        line(ui, tl!("Duration:"), format_time(item.duration(), item.frame_rate(), false, TimeDisplay::Timecode, 48000));
-        ui.separator();
-    }
-    if let Some(seq) = app.session.active_sequence() {
-        let name = app.session.state.active_sequence.and_then(|s| app.session.project.item(s)).map(|i| i.name.clone()).unwrap_or_default();
-        let header = ui.label(egui::RichText::new(&name).strong());
-        app.auto.add_response("info.sequence", &header, &name);
-        line(
-            ui,
-            tl!("Settings:"),
-            format!("{}x{} · {} fps · {} Hz", seq.settings.width, seq.settings.height, seq.settings.frame_rate.label(), seq.settings.sample_rate),
-        );
-        line(ui, tl!("Playhead:"), format_time(app.session.playhead(), seq.settings.frame_rate, seq.settings.drop_frame, TimeDisplay::Timecode, 48000));
-        for (i, tr) in seq.video_tracks.iter().enumerate().rev() {
-            let at = tr.item_at(app.session.playhead()).map(|x| x.name.clone()).unwrap_or_default();
-            line(ui, &tlf!("Video {n}:", n = i + 1), at);
+        if let Some(seq) = app.session.active_sequence() {
+            let name = app.session.state.active_sequence.and_then(|s| app.session.project.item(s)).map(|i| i.name.clone()).unwrap_or_default();
+            info_card(ui, &t, |ui| {
+                let header = ui.add(egui::Label::new(egui::RichText::new(&name).strong().size(13.0)).truncate());
+                app.auto.add_response("info.sequence", &header, &name);
+                ui.add_space(2.0);
+                line(
+                    ui,
+                    tl!("Settings:"),
+                    format!("{}x{} · {} fps · {} Hz", seq.settings.width, seq.settings.height, seq.settings.frame_rate.label(), seq.settings.sample_rate),
+                );
+                line(ui, tl!("Playhead:"), format_time(app.session.playhead(), seq.settings.frame_rate, seq.settings.drop_frame, TimeDisplay::Timecode, 48000));
+            });
+            info_card(ui, &t, |ui| {
+                for (i, tr) in seq.video_tracks.iter().enumerate().rev() {
+                    let at = tr.item_at(app.session.playhead()).map(|x| x.name.clone()).unwrap_or_default();
+                    line(ui, &tlf!("Video {n}:", n = i + 1), at);
+                }
+                for (i, tr) in seq.audio_tracks.iter().enumerate() {
+                    let at = tr.item_at(app.session.playhead()).map(|x| x.name.clone()).unwrap_or_default();
+                    line(ui, &tlf!("Audio {n}:", n = i + 1), at);
+                }
+            });
         }
-        for (i, tr) in seq.audio_tracks.iter().enumerate() {
-            let at = tr.item_at(app.session.playhead()).map(|x| x.name.clone()).unwrap_or_default();
-            line(ui, &tlf!("Audio {n}:", n = i + 1), at);
-        }
-    }
-    ui.separator();
-    line(ui, tl!("UI:"), tlf!("{fps} fps · {n} frames queued", fps = format!("{:.0}", app.fps), n = app.frames.queue_len()));
+        info_card(ui, &t, |ui| {
+            line(ui, tl!("UI:"), tlf!("{fps} fps · {n} frames queued", fps = format!("{:.0}", app.fps), n = app.frames.queue_len()));
+        });
+    });
 }
 
 #[cfg(test)]

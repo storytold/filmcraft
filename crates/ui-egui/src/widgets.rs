@@ -442,16 +442,11 @@ pub fn letter_toggle_clipped(ui: &mut Ui, rect: Rect, clip: Rect, letter: &str, 
         return resp;
     }
     let p = ui.painter().with_clip_rect(visible.intersect(ui.clip_rect()));
-    let bg = if on {
-        on_color
-    } else if resp.hovered() {
-        t.hover
+    // a machined key when off, lit in its colour when on
+    if on {
+        crate::metal::lit(&p, rect, 3, on_color);
     } else {
-        Color32::TRANSPARENT
-    };
-    p.rect_filled(rect, 2.0, bg);
-    if !on {
-        p.rect_stroke(rect, 2.0, Stroke::new(1.0, t.separator), StrokeKind::Inside);
+        crate::metal::raised(&p, rect, 3, t.control_handle_bg, resp.hovered(), resp.is_pointer_button_down_on());
     }
     p.text(rect.center(), Align2::CENTER_CENTER, letter, Tokens::semibold(10.5), if on { Color32::BLACK } else { t.text_dim });
     resp
@@ -533,6 +528,63 @@ impl CenteredDialog for egui::Window<'_> {
 }
 
 /// Level meter bar (dBFS), vertical.
+/// A properties section's header in `r` (Properties, for clips, graphics and captions alike): a
+/// metal plate, lighter under the pointer, with the open / closed chevron and the title.
+pub fn paint_section_plate(p: &egui::Painter, r: Rect, open: bool, title: &str, hovered: bool, t: &Tokens) {
+    let base = if hovered { crate::metal::mix(t.tl_header_bg, Color32::WHITE, 0.05) } else { t.tl_header_bg };
+    crate::metal::plate(p, r.shrink2(vec2(0.0, 1.0)), 6, base);
+    icons::paint(
+        p,
+        Rect::from_center_size(pos2(r.min.x + 10.0, r.center().y), vec2(10.0, 10.0)),
+        if open { Icon::ChevronDown } else { Icon::ChevronRight },
+        t.text_dim,
+    );
+    elided_text(p, pos2(r.min.x + 22.0, r.center().y), Align2::LEFT_CENTER, title, Tokens::semibold(13.0), t.text, r.width() - 56.0);
+}
+
+/// The recessed well a properties row shows its values in, when there is room for one.
+pub fn paint_value_well(p: &egui::Painter, r: Rect, t: &Tokens) {
+    if r.width() > 20.0 && r.height() > 8.0 {
+        crate::metal::well(p, r, 5, t.field_bg);
+    }
+}
+
+/// One line of `text` at `pos` (its left edge, vertically by `align`), cut to `max_width` with a
+/// trailing "…" so it never runs past its box. Returns whether it was cut, so the caller can show
+/// the whole text on hover.
+pub fn elided_text(p: &egui::Painter, pos: egui::Pos2, align: Align2, text: &str, font: egui::FontId, color: Color32, max_width: f32) -> bool {
+    let mut job = egui::text::LayoutJob::single_section(text.to_owned(), egui::TextFormat::simple(font, color));
+    job.wrap.max_width = max_width.max(0.0);
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    job.wrap.overflow_character = Some('…');
+    let g = p.layout_job(job);
+    let cut = g.elided || g.size().x > max_width;
+    let at = align.anchor_size(pos, g.size()).min;
+    p.with_clip_rect(Rect::from_min_size(pos2(pos.x, at.y), vec2(max_width.max(0.0), g.size().y)).intersect(p.clip_rect())).galley(at, g, color);
+    cut
+}
+
+/// A zoom scroll bar (the Timeline's and the monitors'): a recessed groove under a metal thumb with
+/// grip ridges in its middle and a lit tab at each end, the ends that zoom when dragged.
+pub fn paint_zoom_bar(p: &egui::Painter, bar: Rect, thumb: Rect, hover: bool, t: &Tokens) {
+    let rad = (bar.height() / 2.0).min(6.0) as u8;
+    crate::metal::well(p, bar, rad, t.meter_bg);
+    let thumb = thumb.shrink2(vec2(0.0, 1.0));
+    crate::metal::raised(p, thumb, rad, t.control_handle_bg, hover, false);
+    let c = thumb.center();
+    if thumb.width() > 34.0 {
+        for dx in [-4.0, 0.0, 4.0] {
+            p.line_segment([pos2(c.x + dx, thumb.min.y + 3.0), pos2(c.x + dx, thumb.max.y - 3.0)], Stroke::new(1.0, Color32::from_black_alpha(130)));
+            p.line_segment([pos2(c.x + dx + 1.0, thumb.min.y + 3.0), pos2(c.x + dx + 1.0, thumb.max.y - 3.0)], Stroke::new(1.0, Color32::from_white_alpha(40)));
+        }
+    }
+    for x in [thumb.min.x + 5.0, thumb.max.x - 5.0] {
+        let tab = Rect::from_center_size(pos2(x, c.y), vec2(3.0, (thumb.height() - 5.0).max(3.0)));
+        p.rect_filled(tab, 1.5, if hover { t.accent } else { t.accent.gamma_multiply(0.7) });
+    }
+}
+
 pub fn meter_bar(painter: &egui::Painter, rect: Rect, db: f32, peak_db: f32, t: &Tokens) {
     // Premiere: green gradient (#579f51 → #70dc5d), yellow above −12 dB, red above −3 dB.
     let norm = |d: f32| ((d + 60.0) / 60.0).clamp(0.0, 1.0);
@@ -558,6 +610,13 @@ pub fn meter_bar(painter: &egui::Painter, rect: Rect, db: f32, peak_db: f32, t: 
                 Color32::from_rgb(lerp(0x57, 0x70), lerp(0x9f, 0xdc), lerp(0x51, 0x5d))
             };
             painter.rect_filled(Rect::from_min_max(pos2(rect.min.x, y0), pos2(rect.max.x, y1)), 0.0, c);
+        }
+        // the lit part reads as a column of LEDs
+        let lit = rect.max.y - h;
+        let mut y = rect.max.y - 3.0;
+        while y > lit {
+            painter.hline(rect.x_range(), y, Stroke::new(1.0, Color32::from_black_alpha(110)));
+            y -= 3.0;
         }
     }
     let py = (rect.max.y - rect.height() * norm(peak_db)).min(rect.max.y - 1.0);

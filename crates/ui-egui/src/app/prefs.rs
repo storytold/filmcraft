@@ -47,10 +47,42 @@ impl FilmcraftApp {
         }
     }
 
+    /// With UI Scale on Auto, the interface follows the window's size: at three quarters of the
+    /// screen or more it shows at its normal scale, and a smaller window shrinks it in step (5 %
+    /// steps, down to 70 %) so panels keep their content in view. A zoom by hand (Ctrl+- / Ctrl++)
+    /// turns the fit off until View ▸ Reset Interface Zoom. Without a known screen size (tests,
+    /// some platforms) it does nothing.
+    fn fit_zoom_to_window(&mut self, ctx: &egui::Context) {
+        if self.session.prefs.appearance.ui_scale_factor().is_some() {
+            self.fit_zoom = None;
+            return;
+        }
+        let zoom = ctx.zoom_factor();
+        if self.fit_zoom.is_some_and(|last| (zoom - last).abs() > 1e-3) {
+            self.fit_zoom_off = true;
+            self.fit_zoom = None;
+        }
+        if self.fit_zoom_off {
+            return;
+        }
+        let Some(monitor) = ctx.input(|i| i.viewport().monitor_size).filter(|m| m.x > 0.0 && m.y > 0.0) else { return };
+        // the window's size at zoom 1, in the same points as the screen's
+        let window = ctx.content_rect().size() * zoom;
+        let k = (window.x / (monitor.x * 0.75)).min(window.y / (monitor.y * 0.75));
+        let fit = ((k.clamp(0.7, 1.0) * 20.0).round() / 20.0).clamp(0.7, 1.0);
+        if (fit - zoom).abs() > 1e-3 {
+            ctx.set_zoom_factor(fit);
+        }
+        self.fit_zoom = Some(fit);
+    }
+
     /// View ▸ Reset Interface Zoom: the scale Settings ▸ Appearance ▸ UI Scale asks for (the
-    /// system's with Auto), undoing any session zoom (#2253).
+    /// system's with Auto), undoing any session zoom (#2253), and the interface follows the
+    /// window's size again.
     /// Returns the zoom factor set (egui reports it from the next pass on).
     pub(crate) fn reset_ui_zoom(&mut self, ctx: &egui::Context) -> f32 {
+        self.fit_zoom_off = false;
+        self.fit_zoom = None;
         let native = ctx.native_pixels_per_point().filter(|v| v.is_finite() && *v > 0.0).unwrap_or(1.0);
         let zoom = self.session.prefs.appearance.ui_scale_factor().map_or(1.0, |scale| scale / native);
         ctx.set_zoom_factor(zoom);
@@ -87,6 +119,7 @@ impl FilmcraftApp {
     /// play after rendering, audio device).
     pub fn apply_prefs(&mut self, ctx: &egui::Context) {
         self.apply_ui_scale(ctx);
+        self.fit_zoom_to_window(ctx);
         // Appearance Mode ▸ Sync with system: follow the system while running. The host reports
         // changes as they happen (no polling) and wakes the UI only when the value changes.
         if self.applied_prefs.is_some() {

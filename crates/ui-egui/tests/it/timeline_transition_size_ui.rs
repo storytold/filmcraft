@@ -15,7 +15,8 @@ driver! {
 fn a_transition_fills_a_compact_track_and_sits_below_the_name_on_a_tall_one() {
     let mut d = Driver::demo();
     let id = d.harness.state().session.active_sequence().unwrap().video_tracks[0].transitions[0].id.0;
-    let (name, row) = (format!("timeline.transition.{id}"), "timeline.track.V1.sourcePatch");
+    // the colour strip runs the track's full height, so it stands for the row
+    let (name, row) = (format!("timeline.transition.{id}"), "timeline.track.V1.color");
     // tall: a strip for the clip's name above it
     d.ok("ui.set", json!({"timeline": {"videoTrackHeight": 96.0}}));
     d.frames(4);

@@ -148,7 +148,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, layout: &
     if app.ui.timeline.track_lanes.is_empty() {
         return;
     }
-    let rows: Vec<Row> = layout.rows.iter().filter(|r| r.kind == TrackKind::Audio).cloned().collect();
+    let rows: Vec<Row> = layout.rows.iter().filter(|r| r.kind == TrackKind::Audio && r.folded.is_none()).cloned().collect();
     let drag: Option<KfDrag> = ui.data(|d| d.get_temp(drag_id()));
     let pointer = ui.input(|i| i.pointer.interact_pos());
     let mut acts: Vec<(&str, serde_json::Value)> = Vec::new();

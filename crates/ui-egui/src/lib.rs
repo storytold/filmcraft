@@ -63,6 +63,7 @@ pub mod ime_composer;
 mod ime_reset;
 pub mod links;
 pub mod menus;
+pub mod metal;
 pub mod native_dialogs;
 pub mod notices;
 pub mod os_window;
@@ -423,6 +424,11 @@ pub struct FilmcraftApp {
     applied_prefs: Option<filmcraft_engine::autosave::Preferences>,
     /// Settings ▸ Appearance ▸ UI Scale last applied, with the system scale it was applied for.
     applied_ui_scale: Option<(Option<f32>, f32)>,
+    /// The zoom the window-size fit last set, while the interface follows the window's size; `None`
+    /// once the user zooms by hand (Ctrl+- / Ctrl++), until View ▸ Reset Interface Zoom.
+    fit_zoom: Option<f32>,
+    /// The user zoomed by hand: the window-size fit leaves the zoom alone.
+    fit_zoom_off: bool,
     workspace_restored: bool,
     /// Window ▸ Workspaces: saved layouts ([`dock::WORKSPACES_FILE`] in the data directory).
     pub workspaces: dock::WorkspacePrefs,

@@ -108,7 +108,7 @@ pub(super) fn paint_duplicate_stripes(
     }
 }
 
-fn lighten(c: Color32, f: f32) -> Color32 {
+pub(super) fn lighten(c: Color32, f: f32) -> Color32 {
     let l = |v: u8| (v as f32 + (255.0 - v as f32) * f).round() as u8;
     Color32::from_rgb(l(c.r()), l(c.g()), l(c.b()))
 }
@@ -179,6 +179,20 @@ pub fn zoomed_thumbnail_tiles(
     tiles.into_iter().map(|(x, t)| (x0 + (x - x0) * r, tile_w * r, t)).collect()
 }
 
+/// A clip's colour on the timeline: its own colour when one was picked, else its label's; an
+/// audio clip shares its label with its video partner, so it leans toward the audio hue and the
+/// two read apart at a glance.
+pub(super) fn clip_color(app: &FilmcraftApp, it: &TrackItem, kind: TrackKind, t: &Tokens) -> Color32 {
+    match it.custom_label_color {
+        Some(c) => {
+            let [r, g, b] = c.0;
+            Color32::from_rgb(r, g, b)
+        }
+        None if kind == TrackKind::Audio => crate::metal::mix(label_color(app, it.label), t.clip_audio_tint, 0.5),
+        None => label_color(app, it.label),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_clip(
     app: &mut FilmcraftApp,
@@ -191,13 +205,7 @@ pub(super) fn draw_clip(
     t: &Tokens,
     rate: FrameRate,
 ) {
-    let base = it.custom_label_color.map_or_else(
-        || label_color(app, it.label),
-        |c| {
-            let [r, g, b] = c.0;
-            Color32::from_rgb(r, g, b)
-        },
-    );
+    let base = clip_color(app, it, kind, t);
     let inr = in_range(app, it);
     let fill = if !it.enabled {
         // Keep the configured label hue when disabled, with an opaque darker fill (#1190).
@@ -209,9 +217,20 @@ pub(super) fn draw_clip(
     } else {
         base
     };
-    p.rect_filled(body, 0.0, fill);
-    // 1 pt lighter top edge
-    p.line_segment([pos2(body.min.x, body.min.y + 0.5), pos2(body.max.x, body.min.y + 0.5)], Stroke::new(1.0, lighten(fill, 0.15)));
+    // the clip is a glass card: inset a hair so neighbours part, rounded once it is wide enough,
+    // and shaded from a lighter top to a darker bottom
+    let card = body.shrink2(vec2(0.5, 1.0));
+    let rad: u8 = if card.width() > 12.0 && card.height() > 12.0 { 4 } else { 1 };
+    let corners = egui::CornerRadius::same(rad);
+    // Level of detail: a clip only a few points wide (many clips in view) is a plain block, four
+    // vertices; the shaded glass card, whose meshes cost a few hundred, is for clips wide enough
+    // to show it. A thousand clips fitted into view cost what a plain timeline did.
+    let detailed = card.width() >= DETAIL_MIN_W;
+    if detailed {
+        crate::metal::gradient(p, card, corners, lighten(fill, 0.10), crate::metal::mix(fill, Color32::BLACK, 0.18));
+    } else {
+        p.rect_filled(card, corners, fill);
+    }
     let name_h = 16.0;
     let w = body.width();
     // video thumbnails, aspect-correct, below the name band: the head frame, head and tail, or
@@ -249,11 +268,17 @@ pub(super) fn draw_clip(
             }
         }
     }
-    // waveform (audio): rectified, lower 40 %
+    // waveform (audio): rectified, lower 40 %; lit against the clip, where a video clip has frames
     if kind == TrackKind::Audio && app.ui.timeline.show_waveforms && w > 3.0 {
-        draw_waveform(app, p, body, it, Color32::from_rgb(fill.r() / 2, fill.g() / 2, fill.b() / 2));
+        draw_waveform(app, p, body, it, crate::metal::mix(fill, Color32::WHITE, 0.55));
     }
     let clip_p = p.with_clip_rect(body.shrink2(vec2(1.0, 0.0)).intersect(p.clip_rect()));
+    // a dark strip under the name so it reads over the frames, then the glass over the whole card
+    let band = Rect::from_min_max(card.min, pos2(card.max.x, (card.min.y + name_h).min(card.max.y)));
+    p.rect_filled(band, egui::CornerRadius { nw: rad, ne: rad, sw: 0, se: 0 }, Color32::from_black_alpha(70));
+    if it.enabled && detailed {
+        crate::metal::glass(p, card, rad, fill, selected);
+    }
     // name band (View ▸ the wrench menu's Show Video Names / Show Audio Names)
     // a hidden name keeps the multicam angle and the speed, which say something the name does not
     let names = if kind == TrackKind::Video { app.ui.timeline.show_video_names } else { app.ui.timeline.show_audio_names };
@@ -266,11 +291,17 @@ pub(super) fn draw_clip(
         let speed = format!("[{}%]", ((if it.reverse { -1.0 } else { 1.0 }) * it.speed * 100.0).round());
         label = if label.is_empty() { speed } else { format!("{label} {speed}") };
     }
+    // The name stops short of the fx badge at the header's end instead of running under it.
+    let fx_badge = (it.has_standard_effects() || it.has_modified_intrinsics()) && w > 40.0;
+    let name_p = if fx_badge { clip_p.with_clip_rect(clip_p.clip_rect().intersect(Rect::everything_left_of(body.max.x - 20.0))) } else { clip_p.clone() };
     if w > 24.0 && !label.is_empty() {
-        clip_p.text(
+        // cut with "…" where the clip (or its fx badge) ends, not mid-letter
+        let name_end = if fx_badge { body.max.x - 20.0 } else { body.max.x - 4.0 };
+        crate::widgets::elided_text(
+            &name_p,
             pos2(body.min.x + 6.0, body.min.y + 8.5),
             Align2::LEFT_CENTER,
-            label,
+            &label,
             Tokens::ui(11.5),
             if it.custom_label_color.is_some() && u32::from(fill.r()) * 299 + u32::from(fill.g()) * 587 + u32::from(fill.b()) * 114 > 140_000 {
                 Color32::BLACK
@@ -279,10 +310,11 @@ pub(super) fn draw_clip(
             } else {
                 t.text_faint
             },
+            name_end - (body.min.x + 6.0),
         );
     }
     // fx badge right-aligned in the header (italic-ish "fx")
-    if (it.has_standard_effects() || it.has_modified_intrinsics()) && w > 40.0 {
+    if fx_badge {
         let col = if it.has_standard_effects() { Color32::from_rgb(0xe8, 0xc5, 0x4a) } else { Color32::from_rgb(0x91, 0xa2, 0xac) };
         clip_p.text(
             pos2(body.max.x - 6.0, body.min.y + 8.5),
@@ -308,13 +340,18 @@ pub(super) fn draw_clip(
         let tr = pos2(body.max.x, body.min.y);
         clip_p.add(egui::Shape::convex_polygon(vec![tr, tr + vec2(0.0, tri), tr - vec2(tri, 0.0)], Color32::from_white_alpha(220), Stroke::NONE));
     }
-    // 1 pt black separator at the clip's left edge
-    p.line_segment([pos2(body.min.x + 0.5, body.min.y), pos2(body.min.x + 0.5, body.max.y)], Stroke::new(1.0, Color32::BLACK));
+    // the glass rim parts neighbouring clips; a disabled clip, which has no glass, gets a plain one
+    if !it.enabled || !detailed {
+        p.rect_stroke(card, corners, Stroke::new(1.0, Color32::BLACK), StrokeKind::Outside);
+    }
     if selected {
-        p.rect_stroke(body.shrink(1.0), 0.0, Stroke::new(1.0, Color32::BLACK), StrokeKind::Inside);
-        p.rect_stroke(body, 0.0, Stroke::new(2.0, t.clip_selected_border), StrokeKind::Inside);
+        p.rect_stroke(card.shrink(1.0), corners, Stroke::new(1.0, Color32::BLACK), StrokeKind::Inside);
+        p.rect_stroke(card, corners, Stroke::new(2.0, t.clip_selected_border), StrokeKind::Inside);
     }
 }
+
+/// The narrowest clip, in points, drawn as a shaded glass card; narrower ones are plain blocks.
+const DETAIL_MIN_W: f32 = 28.0;
 
 /// 45° hatching over `r` (transitions, and the empty end of a nested sequence clip).
 pub(super) fn paint_hatch(p: &egui::Painter, r: Rect) {
@@ -329,33 +366,41 @@ pub(super) fn paint_hatch(p: &egui::Painter, r: Rect) {
 
 pub(super) fn draw_transition(p: &egui::Painter, r: Rect, trn: &filmcraft_project::Transition, selected: bool, t: &Tokens) {
     let cp = p.with_clip_rect(r.intersect(p.clip_rect()));
-    cp.rect_filled(r, 0.0, Color32::from_black_alpha(90));
-    paint_hatch(p, r);
     let audio = matches!(trn.effect.def().map(|d| d.kind), Some(filmcraft_project::EffectKind::AudioTransition));
-    if audio {
-        // crossing fade curves
-        let n = 16;
-        let a: Vec<Pos2> = (0..=n)
+    // a tinted glass tile over the cut, with the outgoing and incoming fades crossing on it
+    let card = r.shrink2(vec2(1.0, 1.5));
+    let rad: u8 = if card.width() > 10.0 && card.height() > 10.0 { 4 } else { 1 };
+    let corners = egui::CornerRadius::same(rad);
+    crate::metal::gradient(&cp, card, corners, t.accent.gamma_multiply(0.55), crate::metal::mix(t.accent, Color32::BLACK, 0.55).gamma_multiply(0.85));
+    let fades = card.shrink2(vec2(3.0, (card.height() * 0.22).min(8.0)));
+    let n = 20;
+    let curve = |rising: bool| -> Vec<Pos2> {
+        (0..=n)
             .map(|i| {
-                pos2(r.min.x + r.width() * i as f32 / n as f32, r.min.y + r.height() * (1.0 - ((i as f32 / n as f32) * std::f32::consts::FRAC_PI_2).sin()))
+                let u = i as f32 / n as f32;
+                let s = 0.5 - 0.5 * (u * std::f32::consts::PI).cos();
+                let y = if rising { 1.0 - s } else { s };
+                pos2(fades.min.x + fades.width() * u, fades.min.y + fades.height() * y)
             })
-            .collect();
-        let b: Vec<Pos2> = (0..=n)
-            .map(|i| {
-                pos2(r.min.x + r.width() * i as f32 / n as f32, r.min.y + r.height() * (1.0 - ((i as f32 / n as f32) * std::f32::consts::FRAC_PI_2).cos()))
-            })
-            .collect();
-        cp.add(egui::Shape::line(a, Stroke::new(1.0, Color32::WHITE)));
-        cp.add(egui::Shape::line(b, Stroke::new(1.0, Color32::WHITE)));
+            .collect()
+    };
+    for (rising, alpha) in [(false, 140), (true, 230)] {
+        cp.add(egui::Shape::line(curve(rising), Stroke::new(1.5, Color32::from_white_alpha(alpha))));
     }
-    cp.rect_stroke(r, 0.0, Stroke::new(1.0, Color32::from_rgb(0xeb, 0xeb, 0xeb)), StrokeKind::Inside);
+    crate::metal::glass(&cp, card, rad, t.accent, selected);
     if selected {
-        cp.rect_stroke(r, 0.0, Stroke::new(2.0, t.accent), StrokeKind::Inside);
+        cp.rect_stroke(card, corners, Stroke::new(2.0, t.clip_selected_border), StrokeKind::Inside);
     }
-    if r.width() > 34.0 && !audio {
+    if r.width() > 40.0 && card.height() > 24.0 && !audio {
         let name = trn.effect.def().map(|d| d.name).unwrap_or(&trn.effect.effect);
-        let tr = Rect::from_min_size(r.min + vec2(2.0, 2.0), vec2((r.width() - 4.0).min(80.0), 13.0));
-        cp.rect_filled(tr, 0.0, Color32::from_black_alpha(170));
-        cp.text(pos2(tr.min.x + 3.0, tr.center().y), Align2::LEFT_CENTER, name, Tokens::ui(10.5), Color32::from_rgb(0xd9, 0xd9, 0xd9));
+        let tr = Rect::from_min_size(card.min + vec2(3.0, 3.0), vec2((card.width() - 6.0).min(90.0), 14.0));
+        cp.rect_filled(tr, 3.0, Color32::from_black_alpha(150));
+        cp.with_clip_rect(tr.intersect(cp.clip_rect())).text(
+            pos2(tr.min.x + 4.0, tr.center().y),
+            Align2::LEFT_CENTER,
+            name,
+            Tokens::ui(10.0),
+            Color32::from_rgb(0xe6, 0xe6, 0xe6),
+        );
     }
 }

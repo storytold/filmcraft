@@ -81,11 +81,36 @@ pub fn install_headless_with(ctx: &Context, system: Arc<dyn WindowSystem>) {
 pub fn before_input(ctx: &Context, app: &FilmcraftApp) {
     let mode = if app.ui.dark { Mode::Dark } else { Mode::Light };
     let root = RootEnv::new().mode(mode).scale(Scale::new(ctx.zoom_factor()));
+    let root = match &*THEME {
+        Some(theme) => root.library_theme(Arc::clone(theme)),
+        None => root,
+    };
     let window_input = if app.control_input_only { WindowInput::Dropped } else { WindowInput::Live };
     embed::before_input(ctx, |_output| {
         FrameInput::new(root).commands(CommandInput::new().overrides(Arc::clone(&OVERRIDES))).host(Arc::clone(&HOST)).window_input(window_input)
     });
 }
+
+/// FilmCraft's look for the runtime's panels, tabs, menus and dialogs: the suite's default theme with square docked
+/// panels, rounded floating windows and controls, and a one-pixel two-tone bevel on raised surfaces for a little depth.
+/// `None` only if the suite default were missing or the id refused, when the runtime keeps its own default.
+static THEME: LazyLock<Option<Arc<craft_theme::ThemeDef>>> = LazyLock::new(|| {
+    let mut def = craft_theme::builtins().iter().find(|t| t.id.as_str() == craft_theme::SUITE_DEFAULT)?.clone();
+    def.id = craft_theme::ThemeId::parse("filmcraft.rounded").ok()?;
+    // Docked panels meet square, edge to edge (`surface` and `panel` at 0); only floating windows,
+    // controls and buttons keep rounded corners.
+    let radius = craft_theme::RadiusSet { sm: 3.0, control: 6.0, surface: 0.0, window: 12.0, panel: 0.0, button: 6.0, pill: 999.0 };
+    def.shape = Some(craft_theme::ShapeSeed {
+        radius: Some(radius),
+        radius_offset: None,
+        button_radius: None,
+        edge: Some(craft_theme::EdgeSeed::Bevel { width: 1.0 }),
+        knob: None,
+        wells: None,
+        grip: None,
+    });
+    Some(Arc::new(def))
+});
 
 /// How many events of one frame's raw input came after its first pointer press: the runtime gives a pass at most one
 /// press, as its last pointer event, and holds those events for the front of the next frame's input.

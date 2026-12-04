@@ -1553,6 +1553,8 @@ mod tests;
 #[cfg(test)]
 mod timeline_move_tests;
 #[cfg(test)]
+mod track_group_tests;
+#[cfg(test)]
 mod track_params_tests;
 #[cfg(test)]
 mod transcript_tests;

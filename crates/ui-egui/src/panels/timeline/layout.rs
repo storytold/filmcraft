@@ -9,6 +9,9 @@ pub struct Row {
     pub rect: Rect,
     /// An audio track showing a track keyframe lane, which hides its clips' Volume lines.
     pub lane: bool,
+    /// The track group this row folds (`timeline.toggleGroup`): the row stands for every member
+    /// of its kind, shows all their clips and edits none of them; `track` is the member it sits at.
+    pub folded: Option<u32>,
 }
 
 #[derive(Clone, Debug)]

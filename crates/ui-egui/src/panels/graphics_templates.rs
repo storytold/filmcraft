@@ -126,10 +126,13 @@ fn thumb_texture(ctx: &egui::Context, e: &LibraryEntry) -> egui::TextureHandle {
 
 fn tab_button(ui: &mut egui::Ui, r: Rect, label: &str, on: bool, t: &Tokens) -> egui::Response {
     let resp = ui.interact(r, egui::Id::unique(("eg-tab", label)), Sense::click());
+    // one segment of a segmented control: the shown tab stands up as a metal key
     if on {
-        ui.painter().line_segment([pos2(r.min.x + 6.0, r.max.y - 1.5), pos2(r.max.x - 6.0, r.max.y - 1.5)], Stroke::new(2.0, t.accent));
+        crate::metal::raised(ui.painter(), r.shrink(2.0), 5, t.control_handle_bg, false, false);
+    } else if resp.hovered() {
+        ui.painter().rect_filled(r.shrink(2.0), 5.0, t.hover);
     }
-    ui.painter().text(r.center(), Align2::CENTER_CENTER, label, Tokens::semibold(12.0), if on { t.text } else { t.text_dim });
+    ui.painter().text(r.center(), Align2::CENTER_CENTER, label, Tokens::semibold(12.0), if on { t.accent } else { t.text_dim });
     resp
 }
 
@@ -142,11 +145,14 @@ pub fn essential_graphics(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect)
         _ if crate::panels::graphics::graphic_selected(app) => "edit",
         _ => "browse",
     };
-    let head = Rect::from_min_size(rect.min, vec2(rect.width(), 30.0));
+    let head = Rect::from_min_size(rect.min, vec2(rect.width(), 34.0));
     ui.painter().line_segment([head.left_bottom(), head.right_bottom()], Stroke::new(1.0, t.separator));
+    // Browse and Edit as a segmented control in a recessed well
+    let seg = Rect::from_min_size(pos2(head.min.x + 8.0, head.min.y + 4.0), vec2(164.0, 26.0));
+    crate::metal::well(ui.painter(), seg, 7, t.field_bg);
     let mut elems: Elems = Vec::new();
     for (i, (id, label)) in [("browse", tl!("Browse")), ("edit", tl!("Edit"))].into_iter().enumerate() {
-        let r = Rect::from_min_size(pos2(head.min.x + 8.0 + i as f32 * 80.0, head.min.y), vec2(76.0, 30.0));
+        let r = Rect::from_min_size(pos2(seg.min.x + 2.0 + i as f32 * 80.0, seg.min.y), vec2(80.0, seg.height()));
         if tab_button(ui, r, label, tab == id, &t).clicked() {
             app.ui.gfx_templates.tab = id.into();
         }
@@ -225,31 +231,48 @@ fn browse(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     for e in row {
                         let (r, resp) = ui.allocate_exact_size(card, Sense::click_and_drag());
                         let on = selected.as_deref() == Some(e.template.id.as_str());
-                        ui.painter().rect_filled(
-                            r,
-                            4.0,
-                            if on {
-                                t.row_selected
-                            } else if resp.hovered() {
-                                t.hover
-                            } else {
-                                t.field_bg
-                            },
-                        );
+                        // a metal card, lighter under the pointer, the preview in a rounded well under glass
+                        let base = if on {
+                            t.row_selected
+                        } else if resp.hovered() {
+                            crate::metal::mix(t.tl_header_bg, Color32::WHITE, 0.06)
+                        } else {
+                            t.tl_header_bg
+                        };
+                        crate::metal::plate(ui.painter(), r, 8, base);
                         let ir = Rect::from_min_size(r.min + vec2(5.0, 5.0), vec2(card.x - 10.0, 84.0));
                         // dark checker-free backdrop so white titles read
-                        ui.painter().rect_filled(ir, 2.0, Color32::from_rgb(0x2a, 0x30, 0x3a));
+                        crate::metal::well(ui.painter(), ir, 6, Color32::from_rgb(0x2a, 0x30, 0x3a));
                         let tex = thumb_texture(ui.ctx(), e);
                         let sz = tex.size_vec2();
                         let k = (ir.width() / sz.x).min(ir.height() / sz.y);
                         let tr = Rect::from_center_size(ir.center(), sz * k);
                         ui.painter().image(tex.id(), tr, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-                        ui.painter().text(pos2(r.min.x + 6.0, ir.max.y + 6.0), Align2::LEFT_TOP, crate::i18n::t(&e.template.name), Tokens::ui(11.5), t.text);
+                        crate::metal::glass(ui.painter(), ir, 6, t.tl_header_bg, resp.hovered());
+                        // names and categories stay inside the card, cut with "…" (the hover shows the description)
+                        let text_w = r.width() - 12.0;
+                        crate::widgets::elided_text(
+                            ui.painter(),
+                            pos2(r.min.x + 6.0, ir.max.y + 6.0),
+                            Align2::LEFT_TOP,
+                            crate::i18n::t(&e.template.name),
+                            Tokens::ui(11.5),
+                            t.text,
+                            text_w,
+                        );
                         let category = crate::i18n::t(&e.template.category);
                         let sub = if e.path.is_some() { tlf!("{category} · My Template", category) } else { category.to_string() };
-                        ui.painter().text(pos2(r.min.x + 6.0, ir.max.y + 20.0), Align2::LEFT_TOP, sub, Tokens::ui(10.0), t.text_faint);
+                        crate::widgets::elided_text(
+                            ui.painter(),
+                            pos2(r.min.x + 6.0, ir.max.y + 20.0),
+                            Align2::LEFT_TOP,
+                            &sub,
+                            Tokens::ui(10.0),
+                            t.text_faint,
+                            text_w,
+                        );
                         if on {
-                            ui.painter().rect_stroke(r, 4.0, Stroke::new(1.5, t.accent), StrokeKind::Inside);
+                            ui.painter().rect_stroke(r, 8.0, Stroke::new(1.5, t.accent), StrokeKind::Inside);
                         }
                         elems.push((format!("gfxTemplates.item.{}", e.template.id), r, e.template.name.clone()));
                         let resp = resp.on_hover_text(crate::i18n::t(&e.template.description));

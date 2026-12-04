@@ -1516,8 +1516,8 @@ mod marquee_tests {
         let mut l = layout(0.0, 0.0);
         let band = Rect::from_min_max(pos2(0.0, 320.0), pos2(1000.0, 380.0));
         l.rows = vec![
-            Row { track: seq.video_tracks[0].id, kind: TrackKind::Video, index: 0, rect: band, lane: false },
-            Row { track: seq.audio_tracks[0].id, kind: TrackKind::Audio, index: 0, rect: band, lane: false },
+            Row { track: seq.video_tracks[0].id, kind: TrackKind::Video, index: 0, rect: band, lane: false, folded: None },
+            Row { track: seq.audio_tracks[0].id, kind: TrackKind::Audio, index: 0, rect: band, lane: false, folded: None },
         ];
         let picked = marquee_clips(&seq, &l, Rect::from_min_max(pos2(150.0, 330.0), pos2(250.0, 360.0)));
         assert_eq!(picked, vec![ClipId(2)]);

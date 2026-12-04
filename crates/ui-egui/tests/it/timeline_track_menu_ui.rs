@@ -65,6 +65,45 @@ fn a_track_header_menu_adds_and_deletes_tracks() {
     assert!(d.harness.state().dialog.is_some(), "Add Tracks… opens its dialog");
 }
 
+/// Tracks picked with a click and Ctrl / Cmd + click on their headers group from the header menu,
+/// and come apart from it again.
+/// A point on track `label`'s header where a click picks it: the name's line, under its buttons.
+fn header_name_point(d: &mut Driver, label: &str) -> (f64, f64) {
+    let sync = d.expect_rect(&format!("timeline.track.{label}.syncLock"));
+    (sync[0] + sync[2] + 30.0, sync[1] + sync[3] + 10.0)
+}
+
+#[test]
+fn picked_track_headers_group_and_ungroup_from_the_header_menu() {
+    let mut d = Driver::demo();
+    let groups = |d: &Driver| {
+        let q = d.harness.state().session.active_sequence().unwrap();
+        (q.audio_tracks[0].group, q.audio_tracks[1].group)
+    };
+    let (x1, y1) = header_name_point(&mut d, "A1");
+    d.ok("ui.click", json!({"x": x1, "y": y1}));
+    let (x2, y2) = header_name_point(&mut d, "A2");
+    d.ok("ui.click", json!({"x": x2, "y": y2, "modifiers": {"command": true}}));
+    assert!(d.has("timeline.track.A1.selected") && d.has("timeline.track.A2.selected"), "both headers are picked");
+    d.ok("ui.click", json!({"x": x2, "y": y2, "button": "right"}));
+    d.ok("ui.click", json!({"id": "timeline.track.A2.menu.groupTracks"}));
+    d.frames(2);
+    let (a, b) = groups(&d);
+    assert!(a.is_some() && a == b, "A1 and A2 share a group: {a:?} {b:?}");
+    // the new group folds into one row at once, its arrow there to open it
+    assert!(d.has("timeline.track.A1.fold"), "the folded group shows its arrow");
+    assert!(!d.has("timeline.track.A2.syncLock"), "A2 is inside the folded row");
+    d.ok("ui.click", json!({"id": "timeline.track.A1.fold"}));
+    d.frames(2);
+    assert!(d.has("timeline.track.A2.syncLock"), "unfolded, A2 has its row again");
+    assert!(d.has("timeline.track.A1.group"), "the group shows on the header");
+    // Ungroup Tracks on one member parts the group
+    d.ok("ui.click", json!({"x": x1, "y": y1, "button": "right"}));
+    d.ok("ui.click", json!({"id": "timeline.track.A1.menu.ungroupTracks"}));
+    d.frames(2);
+    assert_eq!(groups(&d), (None, None));
+}
+
 #[test]
 fn the_empty_part_of_the_header_column_offers_the_dialogs() {
     let mut d = Driver::demo();
