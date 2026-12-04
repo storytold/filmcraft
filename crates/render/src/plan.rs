@@ -39,6 +39,8 @@ pub struct PlanLayer {
     /// Maps frame pixels (0..w, 0..h) to output pixels — or, with [`fx`](Self::fx), working-image
     /// pixels (0..fx.size).
     pub matrix: Affine,
+    /// Keep the bounded slate raster and clamp its own edges in the CPU executor.
+    pub offline_slate: bool,
     pub opacity: f32,
     /// How the layer combines with what is under it ([`crate::blend::composite`]).
     pub blend: Blend,
@@ -68,7 +70,7 @@ pub struct LayerFx {
 impl PlanLayer {
     /// A layer drawing `frame` directly.
     pub fn new(frame: Arc<VideoFrame>, matrix: Affine, opacity: f32, blend: Blend) -> Self {
-        Self { frame, matrix, opacity, blend, fx: None, input: None }
+        Self { frame, matrix, offline_slate: false, opacity, blend, fx: None, input: None }
     }
 
     /// Size of the picture the matrix places: the working image with effects, else the frame.
@@ -585,16 +587,26 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
         let time = crate::video_source_time(item, t, src.info().frame_rate());
         // The GPU turns the frame as decoded, the container's display rotation folded into the
         // layer's matrix or its effect stage: turning a 4K frame on the CPU is too slow to play (#3467).
-        let Ok((frame, turns)) = src.video_frame_unturned(FrameRequest { time, scale: want }) else { return };
+        let Ok((filmcraft_media::RenderFrame { frame, offline_slate }, turns)) = src.video_frame_unturned_for_render(FrameRequest { time, scale: want }) else {
+            return;
+        };
         let upright = |f: &VideoFrame| if turns % 2 == 1 { (f.height, f.width) } else { (f.width, f.height) };
         let cs = crate::colorman::source_space(project, item.item, &frame);
         // HDR and wide-gamut media on a Rec. 709 sequence is converted on the GPU too (#965); log
         // media and other pipelines are converted on the CPU (below), and so are blended
         // in-between frames (Frame Blending / Optical Flow on speed-changed or rate-conformed clips)
         let pipe = &seq.settings.color;
-        let input = if crate::colorman::needs_management(pipe, cs, &frame) { crate::colorman::gpu_input(project, item.item, pipe, cs, &frame) } else { None };
-        let plain = (input.is_some() || !crate::colorman::needs_management(pipe, cs, &frame))
-            && crate::media_interpolation(item, t, &src, seq.settings.frame_rate).is_none();
+        let needs_management = crate::colorman::needs_management(pipe, cs, &frame);
+        let (frame, input, plain) = if offline_slate {
+            // Convert synthetic pixels before placement so color overrides cannot turn one
+            // small slate into an output-sized frame or cause a second read of a failed decoder.
+            let frame = if needs_management { cpu_frame(crate::colorman::decode(project, item.item, &frame, 1, pipe)) } else { frame };
+            (frame, None, true)
+        } else {
+            let input = if needs_management { crate::colorman::gpu_input(project, item.item, pipe, cs, &frame) } else { None };
+            let plain = (input.is_some() || !needs_management) && crate::media_interpolation(item, t, &src, seq.settings.frame_rate).is_none();
+            (frame, input, plain)
+        };
         if plain && !chain.is_empty() {
             // GPU effect stage: the working image the CPU would decode (`base_layer`), the
             // effects evaluated for it, placed as `item_layer` places it
@@ -618,11 +630,11 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
             };
             let ops: Option<Vec<FxOp>> = chain.iter().map(|e| FxOp::eval(e, &cx, lw, lh).filter(FxOp::gpu_ok)).collect();
             if let Some(ops) = ops {
-                let m = Affine::scale(opts.scale as f64, opts.scale as f64)
-                    .then_apply(&motion)
-                    .then_apply(&Affine::scale(1.0 / px_scale as f64, 1.0 / px_scale as f64));
+                let y_scale = if offline_slate { lh as f64 / size.1.max(1) as f64 } else { px_scale as f64 };
+                let m =
+                    Affine::scale(opts.scale as f64, opts.scale as f64).then_apply(&motion).then_apply(&Affine::scale(1.0 / px_scale as f64, 1.0 / y_scale));
                 let fx = LayerFx { size: (lw as u32, lh as u32), decimation: n as u32, turns, ops };
-                out.push(PlanLayer { frame, matrix: m, opacity: op * extra_opacity, blend: bl, fx: Some(Arc::new(fx)), input });
+                out.push(PlanLayer { frame, matrix: m, offline_slate, opacity: op * extra_opacity, blend: bl, fx: Some(Arc::new(fx)), input });
                 return;
             }
         } else if plain {
@@ -635,12 +647,14 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
                 Some(small) => Arc::new(small),
                 None => frame,
             };
-            let px_scale = upright(&frame).0 as f64 / size.0.max(1) as f64;
+            let (fw, fh) = upright(&frame);
+            let px_scale = fw as f64 / size.0.max(1) as f64;
+            let y_scale = if offline_slate { fh as f64 / size.1.max(1) as f64 } else { px_scale };
             let m = Affine::scale(opts.scale as f64, opts.scale as f64)
                 .then_apply(&motion)
-                .then_apply(&Affine::scale(1.0 / px_scale, 1.0 / px_scale))
+                .then_apply(&Affine::scale(1.0 / px_scale, 1.0 / y_scale))
                 .then_apply(&quarter_turns(turns, frame.width as f64, frame.height as f64));
-            out.push(PlanLayer { input, ..PlanLayer::new(frame, m, op * extra_opacity, bl) });
+            out.push(PlanLayer { input, offline_slate, ..PlanLayer::new(frame, m, op * extra_opacity, bl) });
             return;
         }
     }
@@ -756,6 +770,8 @@ fn execute_layers(canvas: &mut crate::Image, layers: &[PlanLayer]) {
         };
         let placed = if l.matrix == Affine::scale(width as f64, height as f64) && src.w == 1 && src.h == 1 {
             crate::Image::filled(width, height, src.get(0, 0))
+        } else if l.offline_slate {
+            src.transform_slate(width, height, &l.matrix)
         } else {
             src.transformed(width, height, &l.matrix)
         };

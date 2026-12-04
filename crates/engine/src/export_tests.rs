@@ -82,6 +82,126 @@ fn an_export_does_not_read_the_monitors_source() {
     assert!(s.media.cached(items[0]).is_none(), "the export opened the monitors' source");
 }
 
+#[test]
+fn software_png_export_preserves_opaque_offline_slate_edges() {
+    let dir = Scratch::new("offline-slate-alpha");
+    let movie = dir.0.join("missing.mov");
+    crate::media_test_util::make_movie(&movie, filmcraft_media::DemoScene::Dunes, 64, 36, 2);
+    let (mut s, items, seq) = crate::media_test_util::session_with(&[&movie]);
+    let project = std::sync::Arc::make_mut(&mut s.project);
+    let video = project.item_mut(items[0]).unwrap().as_media_mut().unwrap().info.video.as_mut().unwrap();
+    (video.width, video.height) = (1920, 1080);
+    let sequence = project.sequence_mut(seq).unwrap();
+    (sequence.settings.width, sequence.settings.height) = (1920, 1080);
+    let clip = &mut sequence.video_tracks[0].items[0];
+    let motion = clip.effect_mut("motion").unwrap();
+    let center = filmcraft_project::ParamValue::Vec2(filmcraft_geom::Vec2::new(960.0, 540.0));
+    for key in ["anchor", "position"] {
+        motion.params.get_mut(key).unwrap().value = center.clone();
+    }
+    let project = dir.path("offline.fcproj");
+    s.execute("file.projectSettings.general", json!({"renderer": "software"})).unwrap();
+    s.execute("file.saveAs", json!({"path": project})).unwrap();
+    std::fs::remove_file(&movie).unwrap();
+    s.execute("file.open", json!({"path": project})).unwrap();
+
+    let export_slate = |s: &mut Session, name| {
+        let result = s
+            .execute(
+                "file.exportMedia",
+                json!({
+                    "sequence": seq.0, "format": "png", "alpha": true, "path": dir.path(name),
+                    "range": "custom", "startTime": 0, "endTime": s.sequence_rate().frame_duration().0, "wait": true
+                }),
+            )
+            .unwrap();
+        image::open(result["path"].as_str().unwrap()).unwrap().into_rgba8()
+    };
+    let pixels = export_slate(&mut s, "slate.png");
+    assert_eq!(pixels.dimensions(), (1920, 1080));
+    for (x, y, pixel) in pixels.enumerate_pixels() {
+        assert_eq!(pixel.0[3], 255, "offline slate at ({x}, {y})");
+    }
+
+    let sequence = std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap();
+    let motion = sequence.video_tracks[0].items[0].effect_mut("motion").unwrap();
+    motion.params.get_mut("position").unwrap().value = filmcraft_project::ParamValue::Vec2(filmcraft_geom::Vec2::new(976.0, 540.0));
+    let shifted = export_slate(&mut s, "shifted.png");
+    for (x, y, pixel) in shifted.enumerate_pixels() {
+        assert_eq!(pixel.0[3], if x < 16 { 0 } else { 255 }, "shifted offline slate at ({x}, {y})");
+    }
+}
+
+#[test]
+fn gpu_frame_plan_preserves_a_bounded_slates_full_source_extent() {
+    use filmcraft_render::plan::{DeviceCaps, execute_cpu, plan_frame};
+
+    let dir = Scratch::new("slate-plan-extent");
+    let movie = dir.0.join("missing.mov");
+    crate::media_test_util::make_movie(&movie, filmcraft_media::DemoScene::Dunes, 64, 36, 2);
+    let (mut s, items, seq) = crate::media_test_util::session_with(&[&movie]);
+    let project = std::sync::Arc::make_mut(&mut s.project);
+    let video = project.item_mut(items[0]).unwrap().as_media_mut().unwrap().info.video.as_mut().unwrap();
+    (video.width, video.height) = (3440, 1440);
+    let sequence = project.sequence_mut(seq).unwrap();
+    (sequence.settings.width, sequence.settings.height) = (3440, 1440);
+    let motion = sequence.video_tracks[0].items[0].effect_mut("motion").unwrap();
+    for key in ["anchor", "position"] {
+        motion.params.get_mut(key).unwrap().value = filmcraft_project::ParamValue::Vec2(filmcraft_geom::Vec2::new(1720.0, 720.0));
+    }
+    std::fs::remove_file(&movie).unwrap();
+    s.media.clear();
+    for color_space in [None, Some(filmcraft_color::ColorSpace::Linear709)] {
+        std::sync::Arc::make_mut(&mut s.project).item_mut(items[0]).unwrap().as_media_mut().unwrap().interpret.color_space = color_space;
+        let provider = s.media.full_res_provider(s.project.clone(), s.services.clone());
+        let options = filmcraft_render::RenderOptions { scale: 0.5, ..Default::default() };
+        let plan = plan_frame(&s.project, seq, filmcraft_time::Tick::ZERO, options, DeviceCaps::ALL, &provider);
+        let filmcraft_render::plan::FramePlan::Layers { layers, .. } = &plan else { panic!("expected the slate to remain a compositing layer") };
+        assert_eq!((layers[0].frame.width, layers[0].frame.height), (1280, 535));
+        assert!(layers[0].offline_slate);
+        let frame = execute_cpu(&plan);
+        assert_eq!((frame.w, frame.h), (1720, 720));
+        for (x, y) in [(0, 0), (1719, 0), (0, 719), (1719, 719)] {
+            assert_eq!(frame.get(x, y)[3], 1.0, "slate corner ({x}, {y})");
+        }
+    }
+
+    // A mask ending at the source midpoint also ends at the placed slate midpoint, even
+    // though the two axes rounded differently. The GPU plan uses the CPU layer for the mask.
+    let project = std::sync::Arc::make_mut(&mut s.project);
+    let clip = &mut project.sequence_mut(seq).unwrap().video_tracks[0].items[0];
+    let mut mask = filmcraft_project::Mask::new("upper half", filmcraft_project::MaskPath::rect(0.0, 0.0, 3440.0, 720.0));
+    mask.feather.value = filmcraft_project::ParamValue::Float(0.0);
+    clip.effect_mut("opacity").unwrap().masks.push(mask);
+    let provider = s.media.full_res_provider(s.project.clone(), s.services.clone());
+    let options = filmcraft_render::RenderOptions { scale: 0.5, ..Default::default() };
+    let frame = execute_cpu(&plan_frame(&s.project, seq, filmcraft_time::Tick::ZERO, options, DeviceCaps::ALL, &provider));
+    let above = frame.get(860, 359)[3];
+    let below = frame.get(860, 360)[3];
+    assert!((0.6..0.75).contains(&above) && (0.25..0.4).contains(&below), "mask midpoint coverage: {above}, {below}");
+
+    // Posterize Time samples the slate at the prior frame and reapplies the effect before it.
+    let project = std::sync::Arc::make_mut(&mut s.project);
+    let sequence = project.sequence_mut(seq).unwrap();
+    let second_frame = sequence.settings.frame_rate.frame_duration();
+    let clip = &mut sequence.video_tracks[0].items[0];
+    let mut black_white = filmcraft_project::effect::find_effect("black_white").unwrap().instance();
+    black_white.masks = std::mem::take(&mut clip.effect_mut("opacity").unwrap().masks);
+    clip.effects.push(black_white);
+    let render_second = |s: &Session| {
+        let provider = s.media.full_res_provider(s.project.clone(), s.services.clone());
+        execute_cpu(&plan_frame(&s.project, seq, second_frame, options, DeviceCaps::ALL, &provider))
+    };
+    let direct = render_second(&s);
+    let mut posterize = filmcraft_project::effect::find_effect("posterize_time").unwrap().instance();
+    posterize.params.get_mut("rate").unwrap().value = filmcraft_project::ParamValue::Float(1.0);
+    std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().video_tracks[0].items[0].effects.push(posterize);
+    let sampled = render_second(&s);
+    for y in [359, 360] {
+        assert_eq!(sampled.get(860, y), direct.get(860, y), "temporal mask at row {y}");
+    }
+}
+
 /// A scratch directory under the workspace `target/`, removed when dropped.
 struct Scratch(PathBuf);
 
@@ -716,6 +836,143 @@ fn queue_orders_cancels_and_retries() {
     // clear finished
     s.execute("export.queue.clear", json!({})).unwrap();
     assert!(queue(&mut s).is_empty());
+}
+
+#[test]
+fn queued_export_reads_a_missing_file_restored_after_a_project_switch() {
+    let dir = Scratch::new("queue-restored-media");
+    let movie = dir.0.join("returned.mov");
+    let backup = dir.0.join("parked.mov");
+    crate::media_test_util::make_movie(&movie, filmcraft_media::DemoScene::Aurora, 160, 90, 12);
+    let (mut s, items, seq) = crate::media_test_util::session_with(&[&movie]);
+    let request = |path: &str| {
+        json!({
+            "sequence": seq.0, "format": "wav", "path": path, "wait": true,
+            "range": "custom", "startSeconds": 0, "endSeconds": 0.25
+        })
+    };
+    let control = dir.path("control.wav");
+    let queued = dir.path("queued.wav");
+    s.execute("file.exportMedia", request(&control)).unwrap();
+    s.execute("file.saveAs", json!({"path": dir.path("original.fcproj")})).unwrap();
+
+    std::fs::rename(&movie, &backup).unwrap();
+    s.media.clear();
+    s.media.full_res_source(&s.project, items[0], &*s.services).unwrap();
+    assert_eq!(s.media.offline_status(items[0]).unwrap().reason, filmcraft_render::offline::OfflineReason::Missing);
+    s.execute("export.queue.add", request(&queued)).unwrap();
+    s.execute("file.newProject", json!({"name": "Other", "force": true})).unwrap();
+    std::fs::rename(&backup, &movie).unwrap();
+
+    s.execute("export.queue.start", json!({"wait": true})).unwrap();
+    assert_eq!(std::fs::read(&queued).unwrap(), std::fs::read(&control).unwrap());
+}
+
+/// Verify a queue item releases its captured pool when export setup fails before a job starts.
+#[test]
+fn queued_export_releases_its_media_pool_when_start_fails() {
+    let mut s = demo();
+    let dir = Scratch::new("queue-start-failure");
+    s.execute("export.queue.add", json!({"path": dir.path("output.wav"), "format": "wav"})).unwrap();
+    s.export_queue.items[0].sequence = filmcraft_project::ItemId(u64::MAX);
+    s.export_queue.items[0].settings.caption_sidecar = Some("srt".into());
+    assert!(s.export_queue.items[0].media.is_some());
+    s.execute("export.queue.start", json!({"wait": true})).unwrap();
+    assert_eq!(s.export_queue.items[0].status, crate::export_tools::QueueStatus::Failed);
+    assert!(s.export_queue.items[0].media.is_none(), "a failed queue start must release its captured pool");
+}
+
+/// Verify document transitions detach media pools while existing readers retain their original path context.
+#[test]
+fn project_changes_isolate_media_pools() {
+    let mut s = demo();
+    for (command, params) in [
+        ("file.newProject", json!({"name": "Fresh"})),
+        ("file.closeProject", json!({"force": true})),
+        ("file.closeAllProjects", json!({})),
+        ("file.openDemoProject", json!({})),
+    ] {
+        let previous = s.media.clone();
+        let stored = "old/clip.wav";
+        let document = std::env::temp_dir().join("old-project").join("cut.fcproj");
+        let document_text = document.to_string_lossy();
+        let resolved = document.parent().unwrap().join(stored).to_string_lossy().into_owned();
+        previous.add_stored_paths([stored.to_string()], Some(&document_text));
+        assert_eq!(previous.follow(stored).unwrap(), resolved);
+        s.execute(command, params).unwrap();
+        assert!(!std::sync::Arc::ptr_eq(&previous, &s.media), "{command} must isolate the new project's media");
+        assert_eq!(s.media.follow(stored).unwrap(), stored, "{command} must not inherit an old project's stored path");
+        assert_eq!(previous.follow(stored).unwrap(), resolved, "an in-flight reader keeps its original path context");
+    }
+}
+
+/// Compare queued and retried WAV output with the original document after switching and closing documents.
+#[test]
+fn queued_export_keeps_its_media_pool_after_a_project_switch() {
+    use filmcraft_media::DemoScene;
+    use filmcraft_project::MediaRef;
+
+    let dir = Scratch::new("queued-old-project");
+    let old = dir.0.join("old");
+    let new = dir.0.join("new");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::create_dir_all(&new).unwrap();
+    let old_media = old.join("tone.mov");
+    let new_media = new.join("tone.mov");
+    crate::media_test_util::make_movie(&old_media, DemoScene::Aurora, 160, 90, 12);
+    crate::media_test_util::make_movie(&new_media, DemoScene::CityNight, 160, 90, 12);
+    let (mut setup, items, _) = crate::media_test_util::session_with(&[&old_media]);
+    std::sync::Arc::make_mut(&mut setup.project).item_mut(items[0]).unwrap().as_media_mut().unwrap().media = MediaRef::File { path: "tone.mov".into() };
+    let old_project = old.join("cut.fcproj");
+    let new_project = new.join("cut.fcproj");
+    setup.execute("file.saveAs", json!({"path": old_project.to_string_lossy()})).unwrap();
+    std::fs::copy(&old_project, &new_project).unwrap();
+
+    let mut s = Session::default();
+    s.execute("file.open", json!({"path": old_project.to_string_lossy()})).unwrap();
+    let old_control = dir.path("old-control.wav");
+    let new_control = dir.path("new-control.wav");
+    let queued = dir.path("queued.wav");
+    let export = |path: &str| json!({"preset": "Waveform Audio 48 kHz 16-bit", "path": path, "range": "custom", "startSeconds": 0, "endSeconds": 0.25});
+    s.execute("file.exportMedia", {
+        let mut request = export(&old_control);
+        request["wait"] = json!(true);
+        request
+    })
+    .unwrap();
+    let original_media = s.media.clone();
+    let added = s.execute("export.queue.add", export(&queued)).unwrap();
+    let id = added["added"][0].as_u64().unwrap();
+    let captured = |s: &Session| s.export_queue.items[0].media.clone().expect("a queued item keeps its pool");
+    assert!(std::sync::Arc::ptr_eq(&captured(&s), &original_media));
+    s.execute("file.open", json!({"path": new_project.to_string_lossy()})).unwrap();
+    assert!(!std::sync::Arc::ptr_eq(&s.media, &original_media));
+    assert!(std::sync::Arc::ptr_eq(&captured(&s), &original_media));
+    s.execute("file.exportMedia", {
+        let mut request = export(&new_control);
+        request["wait"] = json!(true);
+        request
+    })
+    .unwrap();
+    assert_ne!(std::fs::read(&old_control).unwrap(), std::fs::read(&new_control).unwrap(), "the two project-relative media files must produce different audio");
+    s.execute("export.queue.start", json!({"wait": true})).unwrap();
+    assert_eq!(queue(&mut s).iter().find(|item| item["id"] == id).unwrap()["status"], "done");
+    assert_eq!(std::fs::read(&queued).unwrap(), std::fs::read(&old_control).unwrap(), "the queued export must use the old project's media file");
+    assert!(s.export_queue.items[0].media.is_none(), "the initial completion releases its captured pool");
+    for close in [false, true] {
+        if close {
+            s.execute("file.closeProject", json!({"force": true})).unwrap();
+        }
+        s.execute("export.queue.retry", json!({"id": id, "start": true, "wait": true})).unwrap();
+        assert_eq!(queue(&mut s).iter().find(|item| item["id"] == id).unwrap()["status"], "done");
+        assert_eq!(std::fs::read(&queued).unwrap(), std::fs::read(&old_control).unwrap(), "retry must retain the original document's media context");
+        assert!(s.export_queue.items[0].media.is_none(), "each retry releases its captured pool");
+        assert_eq!(s.export_queue.items[0].media_context.open_sources(), 0, "retry context keeps no readers");
+    }
+    // finished, the item lets the old project's pool go: the queue's history holds no readers
+    assert!(s.export_queue.items[0].media.is_none(), "a finished item keeps no pool");
+    drop(s);
+    assert_eq!(std::sync::Arc::strong_count(&original_media), 1, "nothing else holds the old pool");
 }
 
 #[test]

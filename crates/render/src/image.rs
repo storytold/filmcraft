@@ -107,6 +107,15 @@ impl Image {
     /// Resample `self` into a `w`×`h` image through `m` (maps source pixels → destination pixels).
     /// Uses bilinear filtering, with a box pre-filter (mip level) when minifying by more than 2×.
     pub fn transformed(&self, w: usize, h: usize, m: &Affine) -> Image {
+        self.transform(w, h, m, false)
+    }
+
+    /// Clamp taps within the slate, while leaving pixels outside its transformed geometry clear.
+    pub(crate) fn transform_slate(&self, w: usize, h: usize, m: &Affine) -> Image {
+        self.transform(w, h, m, true)
+    }
+
+    fn transform(&self, w: usize, h: usize, m: &Affine, clamp_edges: bool) -> Image {
         if self.w == 0 || self.h == 0 || w == 0 || h == 0 {
             return Image::new(w, h);
         }
@@ -117,8 +126,12 @@ impl Image {
         let minify = 1.0 / sx.min(sy).max(1e-6);
         if minify >= 2.0 && self.w >= 4 && self.h >= 4 {
             let half = self.downsample2();
-            let m2 = m.then_apply(&Affine::scale(2.0, 2.0));
-            return half.transformed(w, h, &m2);
+            let rescale = if clamp_edges && half.w > 0 && half.h > 0 {
+                Affine::scale(self.w as f64 / half.w as f64, self.h as f64 / half.h as f64)
+            } else {
+                Affine::scale(2.0, 2.0)
+            };
+            return half.transform(w, h, &m.then_apply(&rescale), clamp_edges);
         }
         if w == 0 || h == 0 {
             return Image::new(0, 0);
@@ -137,10 +150,17 @@ impl Image {
                 let px = x as f64 + 0.5;
                 let (u, v) =
                     if axis_aligned { (inv.a * px + inv.e, inv.d * py + inv.f) } else { (inv.a * px + inv.c * py + inv.e, inv.b * px + inv.d * py + inv.f) };
-                if u < -1.0 || v < -1.0 || u > self.w as f64 + 1.0 || v > self.h as f64 + 1.0 {
-                    continue;
-                }
-                let s = self.sample_bilinear(u as f32, v as f32);
+                let s = if clamp_edges {
+                    if !(0.0..self.w as f64).contains(&u) || !(0.0..self.h as f64).contains(&v) {
+                        continue;
+                    }
+                    self.sample_bilinear_clamped(u as f32, v as f32)
+                } else {
+                    if u < -1.0 || v < -1.0 || u > self.w as f64 + 1.0 || v > self.h as f64 + 1.0 {
+                        continue;
+                    }
+                    self.sample_bilinear(u as f32, v as f32)
+                };
                 row[x * 4..x * 4 + 4].copy_from_slice(&s);
             }
         });

@@ -35,7 +35,7 @@ pub use cache::FrameCache;
 pub use generators::{DemoScene, Generator};
 pub use reader::{ByteReader, ReaderOpener, SharedReader};
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Clone, Debug, thiserror::Error)]
 pub enum MediaError {
     #[error("unsupported media: {0}")]
     Unsupported(String),
@@ -242,10 +242,25 @@ impl FrameRequest {
     }
 }
 
+/// A decoded picture and whether it replaces an unavailable source frame.
+pub struct RenderFrame {
+    pub frame: Arc<VideoFrame>,
+    pub offline_slate: bool,
+}
+
 pub trait MediaSource: Send + Sync {
     fn info(&self) -> &MediaInfo;
     /// The frame displayed at media time `req.time`.
     fn video_frame(&self, req: FrameRequest) -> Result<Arc<VideoFrame>>;
+    /// A frame for compositing. Offline sources identify the bounded raster as a slate so it
+    /// can fill its original source rectangle without blending in transparent filter taps.
+    fn video_frame_for_render(&self, req: FrameRequest) -> Result<RenderFrame> {
+        self.video_frame(req).map(|frame| RenderFrame { frame, offline_slate: false })
+    }
+    /// The unturned compositor input, preserving the distinction between decoded and substituted frames.
+    fn video_frame_unturned_for_render(&self, req: FrameRequest) -> Result<(RenderFrame, u8)> {
+        self.video_frame_unturned(req).map(|(frame, turns)| (RenderFrame { frame, offline_slate: false }, turns))
+    }
     /// Like [`video_frame`](Self::video_frame), but a source may leave the container's display
     /// rotation to the caller: the frame comes with the clockwise quarter turns still to apply
     /// to it (0: upright, as `video_frame` returns it).
