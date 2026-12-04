@@ -157,6 +157,50 @@ mod deferred_audio_tests {
     }
 
     #[test]
+    fn cached_truncated_media_is_kept_when_retry_exceeds_media_limit() {
+        let document =
+            crate::xml::parse(r#"<fcpxml><resources><media id="cached" name="Cached"><sequence><spine/></sequence></media></resources></fcpxml>"#).unwrap();
+        let resource = super::child(super::child(document.root_element(), "resources").unwrap(), "media").unwrap();
+        let opts = ImportOptions::default();
+        let mut report = Report::default();
+        let mut builder = Builder::new("cached retry");
+        let cached = builder.reserve_sequence("Cached", filmcraft_project::SequenceSettings::default(), None);
+        builder.put_sequence(cached, empty_sequence(filmcraft_project::SequenceSettings::default()));
+        let mut imp = Imp {
+            b: builder,
+            opts: &opts,
+            report: &mut report,
+            formats: HashMap::new(),
+            asset_nodes: HashMap::new(),
+            assets: HashMap::new(),
+            media_nodes: HashMap::from([("cached".to_string(), resource)]),
+            media_items: HashMap::from([("cached".to_string(), cached)]),
+            media_component: HashMap::new(),
+            media_active: (0..crate::MAX_NESTING_DEPTH).map(|index| format!("active-{index}")).collect(),
+            sequence_stack: Vec::new(),
+            deferred_audio_refs: Vec::new(),
+            deferred_video_refs: Vec::new(),
+            deferred_depth_refs: Vec::new(),
+            sequence_revisions: HashMap::new(),
+            truncation_hits: 0,
+            media_limit_hits: 0,
+            xml_limit_hits: 0,
+            media_truncated_at: HashMap::from([(
+                "cached".to_string(),
+                super::TruncationBudget { media_depth: 0, xml_baseline: 128, media_limited: false, xml_limited: true, has_nested_media: false },
+            )]),
+            reimports_left: 1,
+            effects: HashMap::new(),
+            depth: 0,
+            media_xml_base: Some(0),
+        };
+
+        assert_eq!(imp.media("cached"), Some(cached));
+        assert_eq!(imp.reimports_left, 1, "a retry that cannot start must not consume its retry budget");
+        assert_eq!(imp.media_items.get("cached"), Some(&cached));
+    }
+
+    #[test]
     fn deferred_audio_repairs_parent_chains_and_keeps_each_reference_adjustment() {
         let opts = ImportOptions::default();
         let mut report = Report::default();
@@ -216,6 +260,7 @@ mod deferred_audio_tests {
             deferred_audio_refs: std::mem::take(&mut deferred),
             deferred_video_refs: Vec::new(),
             deferred_depth_refs: Vec::new(),
+            sequence_revisions: HashMap::new(),
             truncation_hits: 0,
             media_limit_hits: 0,
             xml_limit_hits: 0,
@@ -274,6 +319,7 @@ mod deferred_audio_tests {
             deferred_audio_refs: Vec::new(),
             deferred_video_refs: vec![DeferredVideoRef { parent, child, lane: 0, video: deferred }],
             deferred_depth_refs: Vec::new(),
+            sequence_revisions: HashMap::new(),
             truncation_hits: 0,
             media_limit_hits: 0,
             xml_limit_hits: 0,
@@ -327,6 +373,7 @@ mod deferred_audio_tests {
                 DeferredVideoRef { parent: middle, child, lane: 0, video: deferred_middle },
             ],
             deferred_depth_refs: Vec::new(),
+            sequence_revisions: HashMap::new(),
             truncation_hits: 0,
             media_limit_hits: 0,
             xml_limit_hits: 0,
@@ -393,6 +440,7 @@ mod deferred_audio_tests {
             deferred_audio_refs: Vec::new(),
             deferred_video_refs: Vec::new(),
             deferred_depth_refs: Vec::new(),
+            sequence_revisions: HashMap::new(),
             truncation_hits: 0,
             media_limit_hits: 0,
             xml_limit_hits: 0,
@@ -455,6 +503,7 @@ mod deferred_audio_tests {
             ],
             deferred_video_refs: Vec::new(),
             deferred_depth_refs: Vec::new(),
+            sequence_revisions: HashMap::new(),
             truncation_hits: 0,
             media_limit_hits: 0,
             xml_limit_hits: 0,
@@ -507,6 +556,8 @@ struct Imp<'a, 'i, 'r> {
     deferred_audio_refs: Vec<DeferredAudioRef>,
     deferred_video_refs: Vec<DeferredVideoRef>,
     deferred_depth_refs: Vec<DeferredDepthRef<'a, 'i>>,
+    /// Generation of each sequence layout; deferred references from an older layout are stale.
+    sequence_revisions: HashMap<ItemId, u64>,
     /// Nested media, storylines or elements cut off by the depth limits.
     truncation_hits: usize,
     media_limit_hits: usize,
@@ -547,6 +598,7 @@ struct DeferredVideoRef {
     video: TrackItem,
 }
 
+#[derive(Clone, Copy)]
 struct DeferredDepthRef<'a, 'i> {
     parent: ItemId,
     node: Node<'a, 'i>,
@@ -555,6 +607,8 @@ struct DeferredDepthRef<'a, 'i> {
     t0: Tick,
     lane: i32,
     primary: bool,
+    revision: u64,
+    reserved_video: Option<filmcraft_project::ClipId>,
 }
 
 #[derive(Clone, Copy)]
@@ -609,6 +663,7 @@ pub(crate) fn import(text: &str, opts: &ImportOptions, report: &mut Report) -> R
         deferred_audio_refs: Vec::new(),
         deferred_video_refs: Vec::new(),
         deferred_depth_refs: Vec::new(),
+        sequence_revisions: HashMap::new(),
         truncation_hits: 0,
         media_limit_hits: 0,
         xml_limit_hits: 0,
@@ -859,6 +914,11 @@ impl<'a, 'i> Imp<'a, 'i, '_> {
                 self.report.warn(format!("recursive FCPXML media resource {id:?} ignored (cached dependency cycle)"));
                 return None;
             }
+            // Keep an already imported (possibly XML-truncated) sequence when its retry would
+            // exceed the media limit. A retry that cannot start must not erase cached content.
+            if depth >= crate::MAX_NESTING_DEPTH {
+                return Some(*i);
+            }
             // Imported with a nested one cut off: import it again (into the same item) where that
             // one now fits.
             let shallower = self.media_truncated_at.get(id).is_some_and(|previous| {
@@ -932,6 +992,8 @@ impl<'a, 'i> Imp<'a, 'i, '_> {
 
     fn sequence(&mut self, s: Node<'a, 'i>, name: &str, bin: Option<BinId>, reuse: Option<ItemId>) -> ItemId {
         if let Some(id) = reuse {
+            let revision = self.sequence_revisions.entry(id).or_default();
+            *revision = revision.saturating_add(1);
             // Deferred clips belong to the sequence layout that created them. A shallower retry
             // replaces that layout, so carrying its pending clips forward can restore stale or
             // duplicate audio (especially for audio-only references without a video clip id).
@@ -1070,11 +1132,42 @@ impl<'a, 'i> Imp<'a, 'i, '_> {
                 let Some(mut parent) = self.b.p.sequence(deferred.parent).cloned() else {
                     continue;
                 };
+                if self.sequence_revisions.get(&deferred.parent).copied().unwrap_or_default() != deferred.revision {
+                    continue;
+                }
                 let ctx = Ctx { seq_rate: deferred.seq_rate, frame: deferred.frame };
                 self.sequence_stack.push(deferred.parent);
-                self.element(&mut parent, &ctx, deferred.node, deferred.t0, deferred.lane, deferred.primary);
+                let revision = deferred.revision;
+                self.deferred_depth_refs.push(deferred);
+                let (_, recovered_video) = self.element(&mut parent, &ctx, deferred.node, deferred.t0, deferred.lane, deferred.primary);
                 self.sequence_stack.pop();
-                self.b.put_sequence(deferred.parent, parent);
+                if let Some(index) = self
+                    .deferred_depth_refs
+                    .iter()
+                    .position(|next| next.parent == deferred.parent && next.node.range() == range && next.revision == deferred.revision)
+                {
+                    self.deferred_depth_refs.remove(index);
+                }
+                if self.sequence_revisions.get(&deferred.parent).copied().unwrap_or_default() == revision {
+                    let still_deferred = self.deferred_depth_refs.iter().any(|next| next.parent == deferred.parent && next.node.range() == range);
+                    if !still_deferred
+                        && let Some(reserved) = deferred.reserved_video
+                        && recovered_video != Some(reserved)
+                    {
+                        for track in &mut parent.video_tracks {
+                            for transition in &mut track.transitions {
+                                if transition.from == Some(reserved) {
+                                    transition.from = None;
+                                }
+                                if transition.to == Some(reserved) {
+                                    transition.to = None;
+                                }
+                            }
+                            track.transitions.retain(|transition| transition.from.is_some() || transition.to.is_some());
+                        }
+                    }
+                    self.b.put_sequence(deferred.parent, parent);
+                }
             }
             pending = std::mem::take(&mut self.deferred_depth_refs);
         }
@@ -1150,7 +1243,15 @@ impl<'a, 'i> Imp<'a, 'i, '_> {
             let clip = from.or(to).map(|c| c.0);
             let placed_track = seq.video_tracks.iter().position(|track| clip.is_some_and(|clip| track.item(clip).is_some()));
             let deferred_track = clip.and_then(|clip| self.deferred_video_refs.iter().find(|deferred| deferred.video.id == clip).map(|deferred| deferred.lane));
-            let track_index = placed_track.or_else(|| deferred_track.filter(|track| self.b.ensure_tracks(seq, TrackKind::Video, track.saturating_add(1))));
+            let deferred_depth_track = clip.and_then(|clip| {
+                let parent = self.sequence_stack.last().copied()?;
+                self.deferred_depth_refs
+                    .iter()
+                    .find(|deferred| deferred.parent == parent && deferred.reserved_video == Some(clip))
+                    .map(|deferred| deferred.lane.max(0) as usize)
+            });
+            let transition_track = deferred_track.or(deferred_depth_track);
+            let track_index = placed_track.or_else(|| transition_track.filter(|track| self.b.ensure_tracks(seq, TrackKind::Video, track.saturating_add(1))));
             if let Some(t) = track_index.and_then(|index| seq.video_tracks.get_mut(index)) {
                 t.transitions.push(Transition { id, effect, start, duration: dur, from: from.map(|f| f.0), to: to.map(|t| t.0), align, reverse: false });
                 t.sort();
@@ -1172,6 +1273,46 @@ impl<'a, 'i> Imp<'a, 'i, '_> {
         out
     }
 
+    fn defer_depth_limited_ref(&mut self, el: Node<'a, 'i>, ctx: &Ctx, t0: Tick, lane: i32, primary: bool) -> Option<Option<filmcraft_project::ClipId>> {
+        if !el.has_tag_name("ref-clip") || self.media_active.len() < crate::MAX_NESTING_DEPTH {
+            return None;
+        }
+        let reference = el.attribute("ref")?;
+        if self.media_items.contains_key(reference) || self.media_active.contains(reference) {
+            return None;
+        }
+        let parent = self.sequence_stack.last().copied()?;
+        let source_range = el.range();
+        let reserved_video = self
+            .deferred_depth_refs
+            .iter()
+            .find(|deferred| deferred.parent == parent && deferred.node.range() == source_range)
+            .and_then(|deferred| deferred.reserved_video)
+            .or_else(|| (lane >= 0 && el.attribute("srcEnable") != Some("audio")).then(|| filmcraft_project::ClipId(self.b.alloc())));
+        let revision = self.sequence_revisions.get(&parent).copied().unwrap_or_default();
+        self.deferred_depth_refs.push(DeferredDepthRef {
+            parent,
+            node: el,
+            frame: ctx.frame,
+            seq_rate: ctx.seq_rate,
+            t0,
+            lane,
+            primary,
+            revision,
+            reserved_video,
+        });
+        self.truncation_hits = self.truncation_hits.saturating_add(1);
+        self.media_limit_hits = self.media_limit_hits.saturating_add(1);
+        self.report.warn(format!("FCPXML media resource {reference:?} is nested too deeply; reference deferred for retry"));
+        Some(reserved_video)
+    }
+
+    fn assign_reserved_video_id(item: &mut TrackItem, reserved: Option<filmcraft_project::ClipId>) {
+        if let Some(id) = reserved {
+            item.id = id;
+        }
+    }
+
     /// Lay out one storyline element at timeline time `t0`. Returns (timeline end, video clip).
     fn element_inner(
         &mut self,
@@ -1183,19 +1324,15 @@ impl<'a, 'i> Imp<'a, 'i, '_> {
         primary: bool,
     ) -> (Tick, Option<filmcraft_project::ClipId>) {
         let tag = el.tag_name().name();
-        if tag == "ref-clip"
-            && self.media_active.len() >= crate::MAX_NESTING_DEPTH
-            && let Some(reference) = el.attribute("ref")
-            && !self.media_items.contains_key(reference)
-            && !self.media_active.contains(reference)
-            && let Some(parent) = self.sequence_stack.last().copied()
-        {
-            self.deferred_depth_refs.push(DeferredDepthRef { parent, node: el, frame: ctx.frame, seq_rate: ctx.seq_rate, t0, lane, primary });
-            self.truncation_hits = self.truncation_hits.saturating_add(1);
-            self.media_limit_hits = self.media_limit_hits.saturating_add(1);
-            self.report.warn(format!("FCPXML media resource {reference:?} is nested too deeply; reference deferred for retry"));
-            return (t0, None);
+        if let Some(reserved_video) = self.defer_depth_limited_ref(el, ctx, t0, lane, primary) {
+            return (t0, reserved_video);
         }
+        let existing_reserved_video = self.sequence_stack.last().and_then(|parent| {
+            self.deferred_depth_refs
+                .iter()
+                .find(|deferred| deferred.parent == *parent && deferred.node.range() == el.range())
+                .and_then(|deferred| deferred.reserved_video)
+        });
         let dur = attr_time(el, "duration").unwrap_or(Tick::ZERO);
         let local_start = attr_time(el, "start").unwrap_or(Tick::ZERO);
         let mut vclip = None;
@@ -1268,6 +1405,7 @@ impl<'a, 'i> Imp<'a, 'i, '_> {
                 }
                 let mut ti = self.b.clip(item, kind, &name, t0, dur, src_in.max(Tick::ZERO));
                 if kind == TrackKind::Video {
+                    Self::assign_reserved_video_id(&mut ti, existing_reserved_video);
                     let (fit, warn_fill) = crate::timeline_model::fcpxml_clip_conform(el);
                     ti.scale_to_frame = fit;
                     if warn_fill {
@@ -1304,6 +1442,7 @@ impl<'a, 'i> Imp<'a, 'i, '_> {
             }
             if deferred_video_reference && lane >= 0 {
                 let mut video = self.b.clip(item, TrackKind::Video, &name, t0, dur, src_in.max(Tick::ZERO));
+                Self::assign_reserved_video_id(&mut video, existing_reserved_video);
                 let video_id = video.id;
                 let (fit, warn_fill) = crate::timeline_model::fcpxml_clip_conform(el);
                 video.scale_to_frame = fit;

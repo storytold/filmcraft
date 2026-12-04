@@ -422,18 +422,27 @@ fn media_cut_off_by_xml_layout_is_complete_when_revisited_at_the_same_media_dept
 fn xml_only_retry_can_move_to_a_deeper_media_depth_without_nested_media() {
     let nested_reference = format!(
         "{}<ref-clip lane=\"1\" ref=\"m0\" offset=\"0s\" duration=\"1s\"/>{}",
-        "<gap lane=\"1\" offset=\"0s\" duration=\"1s\"><spine lane=\"1\">".repeat(125),
-        "</spine></gap>".repeat(125)
+        "<gap lane=\"1\" offset=\"0s\" duration=\"1s\"><spine lane=\"1\">".repeat(63),
+        "</spine></gap>".repeat(63)
     );
-    let xml = format!(
-        r#"<fcpxml version="1.10"><resources>
+    let resources = r#"<resources>
           <format id="f" frameDuration="1/24s" width="1920" height="1080"/>
           <asset id="a" name="Picture" hasVideo="1" duration="2s" format="f" src="picture.mov"/>
           <media id="m0" name="M0"><sequence format="f"><spine>
             <asset-clip ref="a" name="Connected picture" lane="1" duration="1s"/>
           </spine></sequence></media>
           <media id="m1" name="M1"><sequence format="f"><spine><ref-clip ref="m0" duration="1s"/></spine></sequence></media>
-        </resources><library><event>
+        </resources>"#;
+    let deep_xml = format!(
+        r#"<fcpxml version="1.10">{resources}<library><event>
+          <project name="Deep"><sequence format="f"><spine>{nested_reference}</spine></sequence></project>
+        </event></library></fcpxml>"#
+    );
+    let (deep_import, _) = import(deep_xml.as_bytes(), Format::Fcpxml, None).unwrap();
+    let first_m0 = deep_import.project.sequences().find(|item| item.name == "M0").and_then(|item| deep_import.project.sequence(item.id)).unwrap();
+    assert!(first_m0.video_tracks.iter().flat_map(|track| &track.items).all(|clip| clip.name != "Connected picture"));
+    let xml = format!(
+        r#"<fcpxml version="1.10">{resources}<library><event>
           <project name="Deep"><sequence format="f"><spine>{nested_reference}</spine></sequence></project>
           <project name="Shallow"><sequence format="f"><spine><ref-clip ref="m1" duration="1s"/></spine></sequence></project>
         </event></library></fcpxml>"#
@@ -479,11 +488,16 @@ fn shallower_media_retry_does_not_replace_a_complete_layout_with_a_worse_xml_lay
 #[test]
 fn depth_limited_reference_is_retried_after_its_target_becomes_available() {
     let mut media = String::new();
-    for i in 0..64 {
+    for i in 0..63 {
         media.push_str(&format!(r#"<media id="m{i}" name="M{i}"><sequence><spine><ref-clip ref="m{}" duration="1s"/></spine></sequence></media>"#, i + 1));
     }
     media.push_str(
-        r#"<media id="m64" name="M64"><sequence><spine>
+        r#"<media id="m63" name="M63"><sequence><spine>
+          <ref-clip ref="m64" name="Deferred target" duration="1s"/>
+          <transition name="Cross Dissolve" offset="1s" duration="1/24s"/>
+          <asset-clip ref="picture" name="Adjacent" offset="1s" duration="1s"/>
+        </spine></sequence></media>
+        <media id="m64" name="M64"><sequence><spine>
           <asset-clip ref="picture" name="Recovered target" duration="1s"/>
         </spine></sequence></media>
         <asset id="picture" name="Picture" hasVideo="1" duration="2s" src="picture.mov"/>"#,
@@ -502,6 +516,12 @@ fn depth_limited_reference_is_retried_after_its_target_becomes_available() {
         "clips={:?}; report={report}",
         m63.video_tracks.iter().flat_map(|track| &track.items).map(|clip| &clip.name).collect::<Vec<_>>()
     );
+    let transitions: Vec<_> = m63.video_tracks.iter().flat_map(|track| &track.transitions).collect();
+    assert_eq!(transitions.len(), 1, "tracks={:?}", m63.video_tracks);
+    let transition = transitions[0];
+    let clips: Vec<_> = m63.video_tracks.iter().flat_map(|track| &track.items).map(|clip| clip.id).collect();
+    assert!(transition.from.is_some_and(|id| clips.contains(&id)), "transition={transition:?}, clips={clips:?}");
+    assert!(transition.to.is_some_and(|id| clips.contains(&id)), "transition={transition:?}, clips={clips:?}");
     let m64_sequence = imported.project.sequence(m64.id).unwrap();
     assert!(m64_sequence.video_tracks.iter().flat_map(|track| &track.items).any(|clip| clip.name == "Recovered target"));
 }
