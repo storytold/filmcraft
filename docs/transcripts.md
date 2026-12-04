@@ -53,6 +53,7 @@ one at a time or all at once; turn the transcript into captions. Every action is
 | `transcript.extract` / `transcript.lift` | Extract (ripple) or lift the words' frames on the targeted tracks. The cut goes to the clipboard, as the sequence's own Lift and Extract do. |
 | `transcript.copy` | Put the words `from..=to` (their clips on the targeted tracks) on the clipboard without changing the sequence. |
 | `transcript.paste` | Paste the clipboard before word `at` (the word count: after the last word; absent: at the playhead). Insert by default; `mode: "overwrite"` writes over what is there. |
+| `transcript.move` | Move the words `from..=to` and their clips (targeted tracks) before word `at` (the word count: after the last word), in one undo step: where they were closes up, what follows `at` moves later, and the moved words are selected where they land. The clipboard is left as it was. Refused when `at` is one of the words or the word after them. |
 | `transcript.editText` | Replace words `from..=to` with `text`, keeping the timing (see Model). `item` for a clip's own transcript. |
 | `transcript.replace` | Find and replace: `query`, `with`, `all` (default) or one result by `index`; `wholeWord`, `matchCase`, `item`. |
 | `transcript.setSpeaker` | Give words `from..=to` to `speaker` (a name, added when new; `null` for none). |
@@ -93,6 +94,11 @@ one at a time or all at once; turn the transcript into captions. Every action is
   sequence). The delete key extracts the selected words (the gap closes) and Option+delete lifts
   them (a gap is left); Edit ▸ Clear and Edit ▸ Ripple Delete do the same from the menu. The
   arrow keys move by word and line, Shift extends the selection.
+- **Dragging bites**: with words selected, a blue grip shows in the gutter left of them. Drag it:
+  a thin blue line marks the gap between words nearest the pointer (any gap is a cut point), and
+  the list scrolls near its top and bottom edge. Drop to move the words and their footage there
+  (`transcript.move`, one undo step); they stay selected. Dropped on or next to the words
+  themselves, nothing moves. Cut and Paste do the same from the keyboard.
 - **Correcting**: double-click a word (or select words and press the pen, or right-click ▸ Correct
   text): its paragraph becomes a text field with those words selected, so typing replaces them.
   Enter applies, Shift+Enter is a new line, Escape leaves the text as it was.

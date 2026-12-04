@@ -16,6 +16,8 @@
 //! - The filter next to the search steps through search results, filler words, pauses or one
 //!   speaker's paragraphs; results can be deleted one at a time or all at once, by extract or lift,
 //!   and search results replaced.
+//! - Moving: in the sequence view a grip beside the selected words drags them; a blue line shows
+//!   the gap between words they will go to, and dropping moves them and their footage there.
 //! - Sections: a marker with a duration tints the words it spans and writes its name where they
 //!   begin, with a closing mark after the last one. Add Marker (M, or the word's menu) with words
 //!   selected marks them as a section; clicking the name (or Option+click on a tinted word)
@@ -138,6 +140,9 @@ pub struct TranscriptUi {
     pub reveal: bool,
     #[serde(skip)]
     drag_anchor: Option<usize>,
+    /// The selected words being dragged by their grip, to be moved where they are dropped.
+    #[serde(skip)]
+    moving: Option<(usize, usize)>,
     #[serde(skip)]
     last_current: Option<usize>,
     #[serde(skip)]
@@ -228,6 +233,7 @@ impl Default for TranscriptUi {
             scroll_to: None,
             reveal: false,
             drag_anchor: None,
+            moving: None,
             last_current: None,
             shown: None,
             sizes: Sizes::default(),
@@ -599,6 +605,8 @@ struct Asked {
     commit_sel: bool,
     commit_edit: Option<Editing>,
     cancel_edit: bool,
+    /// The words drawn this frame and where (in the list's scrolled space).
+    drawn: Vec<(usize, Rect)>,
 }
 
 /// What the tab reads this frame, or `None` when the transcript has no words.
@@ -670,6 +678,7 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, st: &mut Transcri
         st.editing = None;
         st.result = 0;
         st.drag_anchor = None;
+        st.moving = None;
         st.shown = Some(showing);
     }
     let Some(cx) = shown(app, st, item) else {
@@ -1065,7 +1074,8 @@ fn replace_row(app: &mut FilmcraftApp, ui: &mut egui::Ui, rr: Rect, st: &mut Tra
 
 /// How the paragraph list is laid out and what it follows this frame.
 struct Lay {
-    /// The list's width, and the speaker column's (0 when the panel is narrow).
+    /// The list's width, and where the words begin: after the speaker column, or (narrow, the
+    /// speaker over the words) after a gutter for the selection's grip.
     full: f32,
     column: f32,
     wide: bool,
@@ -1166,7 +1176,7 @@ fn lay(app: &FilmcraftApp, ui: &egui::Ui, list: Rect, st: &mut TranscriptUi, cx:
         None => (app.session.playhead(), app.session.sequence_rate(), app.session.active_sequence().is_some_and(|q| q.settings.drop_frame)),
     };
     let current = word_at(words, ph);
-    let follow = st.auto_scroll && current != st.last_current && st.editing.is_none() && st.drag_anchor.is_none();
+    let follow = st.auto_scroll && current != st.last_current && st.editing.is_none() && st.drag_anchor.is_none() && st.moving.is_none();
     st.last_current = current;
     let mut pause_after = vec![false; words.len()];
     if st.show_pauses || st.filter == Filter::Pauses {
@@ -1188,7 +1198,7 @@ fn lay(app: &FilmcraftApp, ui: &egui::Ui, list: Rect, st: &mut TranscriptUi, cx:
     ends.sort_unstable();
     Lay {
         full: list.width() - 16.0,
-        column: if wide { 118.0 } else { 0.0 },
+        column: if wide { 118.0 } else { 12.0 },
         wide,
         size: st.text_size.clamp(9.0, 28.0),
         rate,
@@ -1252,7 +1262,84 @@ fn paragraphs(app: &mut FilmcraftApp, ui: &mut egui::Ui, list: Rect, st: &mut Tr
                 }
                 ui.add_space(10.0);
             }
+            if cx.item.is_none() && st.editing.is_none() {
+                mover(app, ui, st, cx, &lay, out);
+            }
         });
+}
+
+/// How far into the list's edge a dragged bite scrolls it.
+const EDGE_SCROLL: f32 = 28.0;
+
+/// The grip beside the selected words, and where they go while it is dragged: a blue line at
+/// the gap between words nearest the pointer (every gap is a cut point), and on release the move
+/// (`transcript.move`: one undo step). A drop on the words themselves or next to them leaves them
+/// where they are. The keyboard does the same with Cut and Paste.
+fn mover(app: &mut FilmcraftApp, ui: &mut egui::Ui, st: &mut TranscriptUi, cx: &Shown, lay: &Lay, out: &mut Asked) {
+    let t = app.tokens;
+    let Some((a, b)) = st.moving.or(cx.span()) else { return };
+    let mine: Vec<Rect> = out.drawn.iter().filter(|(i, _)| (a..=b).contains(i)).map(|(_, r)| *r).collect();
+    let (Some(first), Some(last)) = (mine.first(), mine.last()) else {
+        st.moving = None;
+        return;
+    };
+    // the grip: a bar in the gutter left of the words, as tall as the lines they are on
+    let words_left = out.drawn.iter().map(|(_, r)| r.min.x).fold(f32::INFINITY, f32::min);
+    let grip = Rect::from_min_max(pos2(words_left - 8.0, first.min.y), pos2(words_left - 2.0, last.max.y));
+    let resp = ui.interact(grip.expand2(vec2(3.0, 0.0)), egui::Id::unique("text-transcript-move"), Sense::drag());
+    let active = resp.hovered() || resp.dragged();
+    ui.painter().rect_filled(grip, 2.0, if active { t.accent_hover } else { t.accent });
+    for k in 0..((grip.height() / 6.0) as usize).clamp(1, 6) {
+        let y = grip.min.y + 4.0 + k as f32 * 5.0;
+        if y + 1.0 < grip.max.y {
+            ui.painter().line_segment([pos2(grip.min.x + 1.5, y), pos2(grip.max.x - 1.5, y)], Stroke::new(1.0, t.app_bg));
+        }
+    }
+    app.auto.add("text.transcript.move", grip, tl!("Drag to move the selected words"));
+    let resp = resp.on_hover_cursor(egui::CursorIcon::Grab).on_hover_text(tl!("Drag to move the selected words"));
+    if resp.drag_started() {
+        st.moving = Some((a, b));
+    }
+    let Some((a, b)) = st.moving else { return };
+    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+    let gap = lay.pointer.and_then(|p| drop_gap(&out.drawn, p, cx.content.words.len()));
+    let at = gap.map(|(at, _, _)| at).filter(|at| !(a..=b + 1).contains(at));
+    if let (Some(at), Some((_, x, y))) = (at, gap) {
+        // the cut point: a thin blue line between the words
+        let line = Rect::from_min_max(pos2(x - 1.0, y.min), pos2(x + 1.0, y.max));
+        ui.painter().rect_filled(line, 1.0, t.hot_text);
+        app.auto.add(&format!("text.transcript.drop.{at}"), line, tl!("Drop here"));
+    }
+    // near the list's top or bottom edge the list scrolls on
+    if let Some(p) = lay.pointer {
+        let clip = ui.clip_rect();
+        if p.y < clip.min.y + EDGE_SCROLL {
+            ui.scroll_with_delta(vec2(0.0, 8.0));
+        } else if p.y > clip.max.y - EDGE_SCROLL {
+            ui.scroll_with_delta(vec2(0.0, -8.0));
+        }
+    }
+    if !resp.dragged() || resp.drag_stopped() {
+        st.moving = None;
+        if let Some(at) = at.filter(|_| resp.drag_stopped()) {
+            let n = b - a;
+            out.actions.push(("transcript.move".into(), json!({"from": a, "to": b, "at": at})));
+            out.new_sel = Some(if at > b { (at - n - 1, at - 1) } else { (at, at + n) });
+        }
+    }
+}
+
+/// The gap between words nearest `p`: the word it goes before (`n`, the word count: after the
+/// last), and where its line is drawn (x, and the line's top and bottom).
+fn drop_gap(drawn: &[(usize, Rect)], p: egui::Pos2, n: usize) -> Option<(usize, f32, egui::Rangef)> {
+    // the word nearest the pointer, on its line first
+    let dist = |r: &Rect| {
+        let dy = if p.y < r.min.y { r.min.y - p.y } else { (p.y - r.max.y).max(0.0) };
+        let dx = if p.x < r.min.x { r.min.x - p.x } else { (p.x - r.max.x).max(0.0) };
+        dy * 4.0 + dx
+    };
+    let &(i, r) = drawn.iter().min_by(|x, y| dist(&x.1).total_cmp(&dist(&y.1)))?;
+    Some(if p.x < r.center().x { (i, r.min.x - 2.0, r.y_range()) } else { ((i + 1).min(n), r.max.x + 2.0, r.y_range()) })
 }
 
 /// Draw paragraph `pi`; returns the room it took.
@@ -1267,6 +1354,8 @@ fn paragraph(app: &mut FilmcraftApp, ui: &mut egui::Ui, st: &mut TranscriptUi, c
                 ui.set_width(lay.column - 8.0);
                 speaker_label(app, ui, st, cx, out, pi);
             });
+        } else {
+            ui.add_space((lay.column - ui.spacing().item_spacing.x).max(0.0));
         }
         ui.vertical(|ui| {
             ui.set_width(lay.full - lay.column);
@@ -1447,6 +1536,7 @@ fn word(app: &mut FilmcraftApp, ui: &mut egui::Ui, st: &mut TranscriptUi, cx: &S
     // (what a click, a drag and the element list test) covers that word and no other
     let resp = ui.add(egui::Label::new(text).selectable(false).wrap_mode(egui::TextWrapMode::Extend).sense(Sense::click_and_drag()));
     app.auto.add(&format!("text.transcript.word.{i}"), resp.rect, &w.text);
+    out.drawn.push((i, resp.rect));
     if Some(i) == lay.scroll_to || (lay.follow && Some(i) == lay.current && lay.scroll_to.is_none()) {
         resp.scroll_to_me(Some(egui::Align::Center));
     }

@@ -829,3 +829,83 @@ fn a_section_is_named_in_edit_marker() {
     assert_eq!(draft.name, "");
     assert_eq!(label(&mut d, &format!("text.transcript.section.{id}")), "Section");
 }
+
+/// The middle of an element, or a point at a fraction of its width (`fx`) and height.
+fn point_in(d: &mut Driver, id: &str, fx: f64) -> egui::Pos2 {
+    let r = crate::support::rect_of(&d.find_element(id).unwrap_or_else(|| panic!("no element {id}")));
+    egui::pos2((r[0] + r[2] * fx) as f32, (r[1] + r[3] * 0.5) as f32)
+}
+
+/// Press at `from`, move to `to` a frame at a time, and leave the button down.
+fn drag_to(d: &mut Driver, from: egui::Pos2, to: egui::Pos2) {
+    d.harness.input_mut().events.push(egui::Event::PointerMoved(from));
+    d.frames(1);
+    d.harness.input_mut().events.push(egui::Event::PointerButton {
+        pos: from,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    d.frames(1);
+    for k in 1..=8 {
+        d.harness.input_mut().events.push(egui::Event::PointerMoved(from + (to - from) * (k as f32 / 8.0)));
+        d.frames(1);
+    }
+}
+
+fn release(d: &mut Driver, at: egui::Pos2) {
+    d.harness.input_mut().events.push(egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    d.frames(3);
+}
+
+/// Selected words have a grip beside them. Dragging it shows a line at the gap between words the
+/// pointer is nearest; dropping moves the words and their footage there, in one undo step, and
+/// they stay selected. A drop next to the words themselves changes nothing.
+#[test]
+fn selected_words_are_dragged_to_another_place() {
+    let (mut d, _) = talk();
+    let length = |d: &Driver| d.harness.state().session.active_sequence().unwrap().duration();
+    let text = |d: &mut Driver| sequence_text(d).into_iter().map(|p| format!("{}: {}", p.0, p.1)).collect::<Vec<_>>();
+    let full = length(&d);
+    assert!(!d.has("text.transcript.move"), "no grip with nothing selected");
+    d.click_settle("text.transcript.word.4", 3);
+    d.ok("ui.click", json!({"id": "text.transcript.word.5", "shift": true}));
+    d.frames(3);
+    assert!(d.has("text.transcript.move"));
+    // the grip is beside the words, over none of them
+    let grip = crate::support::rect_of(&d.find_element("text.transcript.move").unwrap());
+    for id in d.ids("text.transcript.word.") {
+        let w = crate::support::rect_of(&d.find_element(&id).unwrap());
+        assert!(grip[0] + grip[2] <= w[0] + 0.5 || w[1] + w[3] <= grip[1] || grip[1] + grip[3] <= w[1], "the grip {grip:?} covers {id} {w:?}");
+    }
+
+    // dropped just after one of its own words: no line, nothing moves
+    let (from, beside) = (point_in(&mut d, "text.transcript.move", 0.5), point_in(&mut d, "text.transcript.word.5", 0.9));
+    drag_to(&mut d, from, beside);
+    assert!(d.ids("text.transcript.drop.").is_empty(), "{:?}", d.ids("text.transcript.drop."));
+    release(&mut d, beside);
+    assert_eq!(text(&mut d), ["Host: Hello um there friend.", "Guest: Yes really."]);
+
+    // to the start of "Hello": the line is drawn before it, and the drop moves the words there
+    let steps = d.harness.state().session.history.undo.len();
+    let (from, target) = (point_in(&mut d, "text.transcript.move", 0.5), point_in(&mut d, "text.transcript.word.0", 0.2));
+    drag_to(&mut d, from, target);
+    assert_eq!(d.ids("text.transcript.drop."), ["text.transcript.drop.0"]);
+    let line = crate::support::rect_of(&d.find_element("text.transcript.drop.0").unwrap());
+    assert!(line[0] < at(&mut d, "text.transcript.word.0").0, "the line is before the word");
+    release(&mut d, target);
+    assert_eq!(text(&mut d), ["Guest: Yes really.", "Host: Hello um there friend."]);
+    assert_eq!(length(&d), full, "nothing lost, no gap left");
+    assert_eq!(d.harness.state().ui.transcript_sel, Some((0, 1)), "the moved words stay selected");
+    assert_eq!(d.harness.state().session.history.undo.len(), steps + 1, "one undo step");
+    assert!(d.ids("text.transcript.drop.").is_empty());
+    d.snapshot("moved");
+    d.ok("ui.key", json!({"key": "Cmd+Z"}));
+    d.frames(3);
+    assert_eq!(text(&mut d), ["Host: Hello um there friend.", "Guest: Yes really."]);
+}
