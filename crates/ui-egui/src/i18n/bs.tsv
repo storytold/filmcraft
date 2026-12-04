@@ -465,9 +465,6 @@
 	Discard	Odbaci
 	Recover	Oporavi
 	Not Now	Ne sada
-	Are you sure you want to discard your changes to '{file}'?	Jeste li sigurni da želite odbaciti promjene u '{file}'?
-	Yes	Da
-	No	Ne
 	Add media to your project. Drop files or folders anywhere in the window, or choose a source below.	Dodajte medije u projekat. Ispustite datoteke ili foldere bilo gdje u prozoru ili odaberite izvor ispod.
 	Browse files…	Pregledaj datoteke…
 	Movies, audio and stills from disk	Filmovi, zvuk i fotografije s diska
@@ -809,8 +806,6 @@
 	None	Ništa
 	Always Deinterlace	Uvijek ukloni preplitanje
 	Flicker Removal	Uklanjanje treperenja
-	Save changes to “{project_name}” before closing?	Sačuvati promjene u „{project_name}” prije zatvaranja?
-	Don't Save	Nemoj sačuvati
 	All media is online.	Svi mediji su dostupni.
 	{name} (copy)	{name} (kopija)
 	Offline	Van mreže

@@ -483,9 +483,6 @@
 	Discard	Verwerfen
 	Recover	Wiederherstellen
 	Not Now	Nicht jetzt
-	Are you sure you want to discard your changes to '{file}'?	Möchtest du deine Änderungen an „{file}“ wirklich verwerfen?
-	Yes	Ja
-	No	Nein
 	Add media to your project. Drop files or folders anywhere in the window, or choose a source below.	Füge deinem Projekt Medien hinzu. Zieh Dateien oder Ordner irgendwo ins Fenster oder wähle unten eine Quelle.
 	Browse files…	Dateien durchsuchen…
 	Movies, audio and stills from disk	Filme, Audio und Standbilder von der Festplatte
@@ -832,8 +829,6 @@
 	None	Keine
 	Always Deinterlace	Immer Deinterlacing anwenden
 	Flicker Removal	Flimmerentfernung
-	Save changes to “{project_name}” before closing?	Änderungen an „{project_name}“ vor dem Schließen speichern?
-	Don't Save	Nicht speichern
 	All media is online.	Alle Medien sind online.
 	{name} (copy)	{name} (Kopie)
 	Offline	Offline

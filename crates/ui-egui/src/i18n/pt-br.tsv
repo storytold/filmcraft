@@ -454,12 +454,9 @@
 	Discard	Descartar
 	Recover	Recuperar
 	Not Now	Agora não
-	Are you sure you want to discard your changes to '{file}'?	Tem certeza de que deseja descartar as alterações em '{file}'?
 	Replace File	Substituir arquivo
 	“{file}” already exists in “{folder}”. Do you want to replace it?	“{file}” já existe em “{folder}”. Deseja substituí-lo?
 	Replace	Substituir
-	Yes	Sim
-	No	Não
 	Add media to your project. Drop files or folders anywhere in the window, or choose a source below.	Adicione mídia ao projeto. Solte arquivos ou pastas em qualquer lugar da janela ou escolha uma origem abaixo.
 	Browse files…	Procurar arquivos…
 	Movies, audio and stills from disk	Filmes, áudio e imagens estáticas do disco
@@ -806,8 +803,6 @@
 	None	Nenhum
 	Always Deinterlace	Sempre desentrelaçar
 	Flicker Removal	Remover cintilação
-	Save changes to “{project_name}” before closing?	Salvar as alterações em “{project_name}” antes de fechar?
-	Don't Save	Não salvar
 	All media is online.	Toda a mídia está online.
 	{name} (copy)	{name} (cópia)
 	Offline	Offline

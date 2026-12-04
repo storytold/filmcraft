@@ -99,6 +99,8 @@ craft-behavior = { git = "https://github.com/storytold/craft-libs", rev = "a4db7
 # The runtime host (ui-egui `framework`): the app's host services, window services, binding overrides and theme mode.
 craft-host = { git = "https://github.com/storytold/craft-libs", rev = "a4db799563c9ccd7217e1731ec34c58f6ba57248" }
 craft-window = { git = "https://github.com/storytold/craft-libs", rev = "a4db799563c9ccd7217e1731ec34c58f6ba57248" }
+# `CloseScope` and `CloseAnswer` of the shared unsaved-changes dialog (ui-egui `clip_dialogs`).
+craft-quit = { git = "https://github.com/storytold/craft-libs", rev = "a4db799563c9ccd7217e1731ec34c58f6ba57248" }
 craft-keymap = { git = "https://github.com/storytold/craft-libs", rev = "a4db799563c9ccd7217e1731ec34c58f6ba57248" }
 craft-theme = { git = "https://github.com/storytold/craft-libs", rev = "a4db799563c9ccd7217e1731ec34c58f6ba57248" }
 # egui 0.37: bundled fonts are opt-in, and the monochrome symbol/emoji faces moved to their own

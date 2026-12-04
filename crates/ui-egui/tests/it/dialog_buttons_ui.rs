@@ -1,5 +1,5 @@
 //! Dialog buttons show the pointing hand while hovered: the crash-recovery prompt (Discard, Not Now,
-//! Recover), the Revert confirmation (Yes, No) and Settings (Help, Reset…, OK, Cancel). egui leaves
+//! Recover), the Revert confirmation (Cancel, Revert) and Settings (Help, Reset…, OK, Cancel). egui leaves
 //! `Visuals::interact_cursor` unset, so each dialog's `button` helper asks for the hand itself.
 
 use std::path::{Path, PathBuf};
@@ -95,7 +95,7 @@ fn revert_confirmation_buttons_show_the_pointing_hand() {
     s.execute("sequence.addEdit", json!({"seconds": 1.5})).unwrap();
     let mut d = Driver::new(s);
     d.menu("file.revert");
-    d.assert_pointing_hand(&["revert.yes", "revert.no"]);
+    d.assert_pointing_hand(&["revert.revert", "revert.cancel"]);
     drop(d);
     let _ = std::fs::remove_dir_all(&data);
 }

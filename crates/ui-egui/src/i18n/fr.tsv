@@ -452,12 +452,9 @@
 	Discard	Ignorer
 	Recover	Récupérer
 	Not Now	Pas maintenant
-	Are you sure you want to discard your changes to '{file}'?	Voulez-vous vraiment ignorer vos modifications de « {file} » ?
 	Replace File	Remplacer le fichier
 	“{file}” already exists in “{folder}”. Do you want to replace it?	« {file} » existe déjà dans « {folder} ». Voulez-vous le remplacer ?
 	Replace	Remplacer
-	Yes	Oui
-	No	Non
 	Add media to your project. Drop files or folders anywhere in the window, or choose a source below.	Ajoutez des médias à votre projet. Déposez des fichiers ou des dossiers n'importe où dans la fenêtre ou choisissez une source ci-dessous.
 	Browse files…	Parcourir les fichiers…
 	Movies, audio and stills from disk	Films, audio et images fixes depuis le disque
@@ -804,8 +801,6 @@
 	None	Aucun
 	Always Deinterlace	Toujours désentrelacer
 	Flicker Removal	Suppression du scintillement
-	Save changes to “{project_name}” before closing?	Enregistrer les modifications de « {project_name} » avant de fermer ?
-	Don't Save	Ne pas enregistrer
 	All media is online.	Tous les médias sont en ligne.
 	{name} (copy)	{name} (copie)
 	Offline	Hors ligne

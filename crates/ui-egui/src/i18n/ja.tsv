@@ -456,12 +456,9 @@
 	Discard	破棄
 	Recover	復元
 	Not Now	後で
-	Are you sure you want to discard your changes to '{file}'?	「{file}」への変更を破棄してもよろしいですか？
 	Replace File	ファイルを置き換え
 	“{file}” already exists in “{folder}”. Do you want to replace it?	「{file}」は「{folder}」に既に存在します。置き換えますか？
 	Replace	置き換え
-	Yes	はい
-	No	いいえ
 	Add media to your project. Drop files or folders anywhere in the window, or choose a source below.	プロジェクトにメディアを追加します。ウィンドウ内の任意の場所にファイルまたはフォルダーをドロップするか、下のソースを選択してください。
 	Browse files…	ファイルを参照…
 	Movies, audio and stills from disk	ディスク上のムービー、オーディオ、静止画
@@ -812,8 +809,6 @@
 	None	なし
 	Always Deinterlace	常にインターレース解除
 	Flicker Removal	フリッカー除去
-	Save changes to “{project_name}” before closing?	閉じる前に「{project_name}」への変更を保存しますか？
-	Don't Save	保存しない
 	All media is online.	すべてのメディアがオンラインです。
 	{name} (copy)	{name} (コピー)
 	Offline	オフライン

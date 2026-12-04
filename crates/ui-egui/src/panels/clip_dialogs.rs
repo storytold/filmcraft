@@ -33,8 +33,13 @@
 //!   `openProject.save`, `openProject.dontSave`, `openProject.cancel`;
 //! - Quit (asked when the window is closed with unsaved changes, see [`intercept_quit`])
 //!   `quit.save`, `quit.dontSave`, `quit.cancel`.
+//!
+//! Close Project, Open Project and Quit ask with the suite's shared unsaved-changes dialog
+//! ([`show_unsaved`]), Don't Save · Cancel · Save.
 
 use crate::widgets::CenteredDialog as _;
+use craft_quit::{CloseAnswer, CloseScope};
+use craft_ui::dialog::{UnsavedChangesDialog, UnsavedChangesOutput};
 use egui::RichText;
 use filmcraft_project::{AudioChannelMap, AudioChannels, ItemKind, TrackKind};
 use serde_json::{Value, json};
@@ -65,9 +70,16 @@ fn meta(command: &str) -> Option<(&'static str, &'static str)> {
         "clip.fieldOptions" => (tl!("Field Options"), "fieldOptions"),
         "clip.speedDuration" => (tl!("Clip Speed / Duration"), "speedDuration"),
         "clip.rename" => (tl!("Rename"), "rename"),
-        "file.closeProject" => (tl!("Save Project"), "closeProject"),
-        "app.quit" => (tl!("Save Project"), "quit"),
-        "file.open" => (tl!("Save Project"), "openProject"),
+        _ => return None,
+    })
+}
+
+/// Automation prefix and close scope of the unsaved-changes question a command asks.
+fn unsaved(command: &str) -> Option<(&'static str, CloseScope)> {
+    Some(match command {
+        "file.closeProject" => ("closeProject", CloseScope::Close),
+        "app.quit" => ("quit", CloseScope::Quit),
+        "file.open" => ("openProject", CloseScope::Close),
         _ => return None,
     })
 }
@@ -135,7 +147,7 @@ pub fn route(app: &mut FilmcraftApp, id: &str, params: &Value) -> Option<Result<
     if (id == "file.closeProject" && !app.session.is_dirty()) || id == "app.quit" {
         return None;
     }
-    meta(id)?;
+    let prefix = meta(id).map(|m| m.1).or(unsaved(id).map(|u| u.0))?;
     if id == "clip.rename" && rename_target(app).is_none() {
         let e = tl!("Select one clip (or a linked clip) in the Timeline, or one item in the Project panel, to rename").to_string();
         app.ui.status = e.clone();
@@ -147,7 +159,7 @@ pub fn route(app: &mut FilmcraftApp, id: &str, params: &Value) -> Option<Result<
     }
     let (params, info) = defaults(app, id);
     app.ui.clip_dialog = Some(ClipDialogDraft { command: id.into(), params, info, error: String::new() });
-    Some(Ok(json!({"dialog": meta(id).map(|m| m.1)})))
+    Some(Ok(json!({"dialog": prefix})))
 }
 
 /// Opening the project at `path` from the UI with unsaved changes: Save / Don't Save / Cancel is
@@ -373,22 +385,17 @@ fn frames(ui: &mut egui::Ui, elems: &mut Elems, pre: &str, p: &mut Value, key: &
 /// Draw the open dialog, if any.
 pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let Some(mut d) = app.ui.clip_dialog.clone() else { return };
+    // the unsaved-changes question is drawn by `show_unsaved`
+    if unsaved(&d.command).is_some() {
+        return;
+    }
     crate::widgets::revert_drag_on_escape(ctx, egui::Id::unique("clip-dialog-before-drag"), &mut d);
     let Some((title, pre)) = meta(&d.command) else {
         app.ui.clip_dialog = None;
         return;
     };
-    // a save prompt asked over a project that another one has replaced since (a script opened,
-    // created or closed to it) closes without acting on the new project
-    if d.info["project"].as_u64().is_some_and(|p| p != app.session.document_epoch) {
-        app.ui.clip_dialog = None;
-        return;
-    }
     let mut elems: Elems = Vec::new();
     let mut action: Option<&'static str> = None;
-    let project_name = app.session.project.name.clone();
-    // a never-saved project is saved through the Save dialog
-    let can_save = app.session.path.is_some() || crate::native_dialogs::FileDialog::SaveProject { name: String::new() }.available(&app.hooks);
     // the title is translated; the window keeps one id whatever the interface language
     let id = egui::Id::unique(("clip-dialog", pre));
     egui::Window::new(title).id(id).collapsible(false).resizable(false).default_width(360.0).centered(ctx).show(ctx, |ui| {
@@ -662,28 +669,6 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
                     }
                 }
             }
-            "file.closeProject" | "app.quit" | "file.open" => {
-                ui.label(tlf!("Save changes to “{project_name}” before closing?", project_name));
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    let r = ui.button(tl!("Cancel"));
-                    push(&mut elems, format!("{pre}.cancel"), &r, "Cancel");
-                    if r.clicked() {
-                        action = Some("cancel");
-                    }
-                    let r = ui.button(tl!("Don't Save"));
-                    push(&mut elems, format!("{pre}.dontSave"), &r, "Don't Save");
-                    if r.clicked() {
-                        action = Some("dontSave");
-                    }
-                    let r = ui.add_enabled(can_save, egui::Button::new(tl!("Save")));
-                    push(&mut elems, format!("{pre}.save"), &r, "Save");
-                    if r.clicked() {
-                        action = Some("save");
-                    }
-                });
-                return;
-            }
             _ => {}
         }
         if !d.error.is_empty() {
@@ -709,10 +694,7 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     if crate::widgets::escape_closes(ctx) {
         action = Some("cancel");
     }
-    if action.is_none()
-        && ctx.input(|i| i.key_pressed(egui::Key::Enter) && !i.pointer.any_down())
-        && !matches!(d.command.as_str(), "file.closeProject" | "app.quit" | "file.open")
-    {
+    if action.is_none() && ctx.input(|i| i.key_pressed(egui::Key::Enter) && !i.pointer.any_down()) {
         action = Some("ok");
     }
     if action.is_some() {
@@ -736,66 +718,165 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
                 Err(e) => d.error = e.to_string(),
             }
         }
-        Some("dontSave") => {
-            leave(app, ctx, &d);
-            return;
-        }
-        Some("save") => {
-            if app.session.path.is_some() {
-                // the save failed: the prompt stays, with the reason in the status bar
-                if let Err(e) = app.session.execute("file.save", json!({})) {
-                    app.ui.status = e.to_string();
-                    app.ui.clip_dialog = Some(d);
-                    return;
-                }
-                leave(app, ctx, &d);
-                return;
-            }
-            // A new project: Save As, then go on once it is saved. The host's dialog may answer
-            // in a later frame (Linux and Windows run it off the UI thread), so going on is part
-            // of its answer, not of this frame (#2211); a cancelled dialog shows the prompt again.
-            app.ui.clip_dialog = None;
-            let (prompt, ctx2) = (d.clone(), ctx.clone());
-            // the project the dialog saves (not one opened, created or closed to meanwhile)
-            let project = app.session.document_epoch;
-            let name = format!("{}.fcproj", app.session.project.name);
-            let r = app.pick(crate::native_dialogs::FileDialog::SaveProject { name }, move |app, paths| {
-                if app.session.document_epoch != project {
-                    return Ok(Value::Null);
-                }
-                // a newer prompt (Quit asked while Close Project's dialog was open) is the one to
-                // finish or to show again
-                let newer = matches!(app.ui.clip_dialog.as_ref().map(|c| c.command.as_str()), Some("app.quit" | "file.closeProject" | "file.open"));
-                let prompt = if newer { app.ui.clip_dialog.take().unwrap_or(prompt) } else { prompt };
-                let Some(path) = paths.into_iter().next() else {
-                    // cancelled: the prompt again, unless another dialog is open now
-                    if app.ui.clip_dialog.is_none() {
-                        app.ui.clip_dialog = Some(prompt);
-                    }
-                    return Ok(Value::Null);
-                };
-                let r = app.session.execute("file.saveAs", json!({"path": path})).map_err(|e| e.to_string());
-                match &r {
-                    Ok(_) if !app.session.is_dirty() => leave(app, &ctx2, &prompt),
-                    Ok(_) => app.ui.clip_dialog = Some(prompt),
-                    // the save failed: the prompt stays, with the reason in the status bar
-                    Err(e) => {
-                        app.ui.status = e.clone();
-                        app.ui.clip_dialog = Some(prompt);
-                    }
-                }
-                r
-            });
-            // no dialog shown (another one is open): the prompt stays, with the reason
-            if let Err(e) = r {
-                app.ui.status = e;
-                app.ui.clip_dialog = Some(d);
-            }
-            return;
-        }
         _ => {}
     }
     app.ui.clip_dialog = Some(d);
+}
+
+/// Draw the unsaved-changes question of Close Project, Open Project and Quit, the suite's shared
+/// dialog (Don't Save · Cancel · Save, Enter saves, Escape cancels), and act on its answer. A
+/// failed save keeps the question open with the reason under it.
+pub fn show_unsaved(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    let Some(mut d) = app.ui.clip_dialog.clone() else { return };
+    let Some((pre, scope)) = unsaved(&d.command) else { return };
+    // a save prompt asked over a project that another one has replaced since (a script opened,
+    // created or closed to it) closes without acting on the new project
+    if d.info["project"].as_u64().is_some_and(|p| p != app.session.document_epoch) {
+        app.ui.clip_dialog = None;
+        return;
+    }
+    let mut dialog = UnsavedChangesDialog::new(scope, app.session.project.name.clone()).document_wording(true);
+    if !d.error.is_empty() {
+        dialog = dialog.reason(d.error.clone());
+    }
+    let out = show_question(app, ui, "unsaved", dialog);
+    let answers = [("dontSave", "Don't Save"), ("cancel", "Cancel"), ("save", "Save")];
+    register_answers(app, &out.response, pre, answers);
+    let Some(answer) = out.answer else { return };
+    let ctx = ui.ctx().clone();
+    match answer.answer {
+        CloseAnswer::Cancel => app.ui.clip_dialog = None,
+        CloseAnswer::DontSave => leave(app, &ctx, &d),
+        CloseAnswer::Save => {
+            // a never-saved project is saved through the Save dialog: without one, Save can't go on
+            let can_save = app.session.path.is_some() || crate::native_dialogs::FileDialog::SaveProject { name: String::new() }.available(&app.hooks);
+            if can_save {
+                save_then_leave(app, &ctx, d);
+            } else {
+                d.error = tl!("This project can't be saved here: no Save dialog is available.").into();
+                app.ui.clip_dialog = Some(d);
+            }
+        }
+    }
+}
+
+/// Shows the shared unsaved-changes `dialog` for the question `kind`. Shown without a dialog host,
+/// the dialog keeps its open state for the session under its id and closes itself when answered,
+/// so the same id would stay closed when the app asks again (Cancel, then Quit again; a failed
+/// save that keeps the question). Each question asked after an answer therefore gets an id of its
+/// own, and the dialog sits in a `Ui` of its own, so its id does not depend on what else the
+/// frame shows.
+pub(crate) fn show_question(app: &mut FilmcraftApp, ui: &mut egui::Ui, kind: &str, dialog: UnsavedChangesDialog) -> UnsavedChangesOutput {
+    let mut scope = ui.new_child(egui::UiBuilder::new().id_salt(("unsaved-question", kind, app.ui.unsaved_answered)));
+    let out = dialog.show(&mut scope);
+    if out.answer.is_some() || out.closed.is_some() {
+        app.ui.unsaved_answered = app.ui.unsaved_answered.wrapping_add(1);
+    }
+    out
+}
+
+/// Registers the shared dialog's answer buttons, `answers` (automation suffix, label) in the order
+/// it gives them, as `<pre>.<suffix>`: they are the clickable widgets of its footer row, left to
+/// right. On Windows the shared footer puts the accepting answer (the last one) first. A hovered
+/// answer shows the pointing hand, as the app's other dialog buttons do. Returns each registered
+/// answer's suffix with its button's widget id; none while the row is not laid out yet.
+pub(crate) fn register_answers<'a, const N: usize>(
+    app: &mut FilmcraftApp,
+    dialog: &egui::Response,
+    pre: &str,
+    mut answers: [(&'a str, &'a str); N],
+) -> Vec<(&'a str, egui::Id)> {
+    let ctx = &dialog.ctx;
+    if craft_ui::runtime::windows::os_of(ctx) == craft_host::target::Os::Windows {
+        answers.rotate_right(1);
+    }
+    let clickable: Vec<(egui::Rect, egui::Id)> = ctx.viewport(|v| {
+        v.this_pass.widgets.get_layer(dialog.layer_id).filter(|w| w.sense.senses_click() && dialog.rect.contains_rect(w.rect)).map(|w| (w.rect, w.id)).collect()
+    });
+    // Only the innermost ones: the layer's own `Area` senses a click over the whole dialog (egui's
+    // bring-to-front), and a widget that holds others would pass for one more button of the row.
+    let mut buttons: Vec<(egui::Rect, egui::Id)> =
+        clickable.iter().copied().filter(|(r, _)| !clickable.iter().any(|(inner, _)| inner != r && r.contains_rect(*inner))).collect();
+    let Some(bottom) = buttons.iter().map(|(r, _)| r.center().y).max_by(f32::total_cmp) else { return Vec::new() };
+    buttons.retain(|(r, _)| (r.center().y - bottom).abs() < r.height() / 2.0);
+    buttons.sort_by(|a, b| a.0.min.x.total_cmp(&b.0.min.x));
+    buttons.dedup_by_key(|(r, _)| *r);
+    if buttons.len() != N {
+        return Vec::new();
+    }
+    // the pointer over an answer, with the dialog the layer it is on
+    let pointer = ctx.pointer_hover_pos().filter(|p| ctx.layer_id_at(*p) == Some(dialog.layer_id));
+    let mut ids = Vec::with_capacity(N);
+    for ((suffix, label), (rect, id)) in answers.into_iter().zip(buttons) {
+        app.auto.add(&format!("{pre}.{suffix}"), rect, label);
+        if pointer.is_some_and(|p| rect.contains(p)) {
+            craft_ui::runtime::cursor::request(
+                ctx,
+                craft_behavior::Cursor::System(craft_behavior::CursorIcon::PointingHand),
+                craft_behavior::CursorPriority::Hover,
+            );
+        }
+        ids.push((suffix, id));
+    }
+    ids
+}
+
+/// Save answered: save the project, then go on ([`leave`]); a project never saved asks where with
+/// the Save dialog first. A failed save keeps the question, with the reason.
+fn save_then_leave(app: &mut FilmcraftApp, ctx: &egui::Context, mut d: ClipDialogDraft) {
+    if app.session.path.is_some() {
+        // the save failed: the prompt stays, with the reason
+        if let Err(e) = app.session.execute("file.save", json!({})) {
+            app.ui.status = e.to_string();
+            d.error = e.to_string();
+            app.ui.clip_dialog = Some(d);
+            return;
+        }
+        leave(app, ctx, &d);
+        return;
+    }
+    // A new project: Save As, then go on once it is saved. The host's dialog may answer
+    // in a later frame (Linux and Windows run it off the UI thread), so going on is part
+    // of its answer, not of this frame (#2211); a cancelled dialog shows the prompt again.
+    app.ui.clip_dialog = None;
+    let (prompt, ctx2) = (d.clone(), ctx.clone());
+    // the project the dialog saves (not one opened, created or closed to meanwhile)
+    let project = app.session.document_epoch;
+    let name = format!("{}.fcproj", app.session.project.name);
+    let r = app.pick(crate::native_dialogs::FileDialog::SaveProject { name }, move |app, paths| {
+        if app.session.document_epoch != project {
+            return Ok(Value::Null);
+        }
+        // a newer prompt (Quit asked while Close Project's dialog was open) is the one to
+        // finish or to show again
+        let newer = app.ui.clip_dialog.as_ref().is_some_and(|c| unsaved(&c.command).is_some());
+        let mut prompt = if newer { app.ui.clip_dialog.take().unwrap_or(prompt) } else { prompt };
+        let Some(path) = paths.into_iter().next() else {
+            // cancelled: the prompt again, unless another dialog is open now
+            if app.ui.clip_dialog.is_none() {
+                app.ui.clip_dialog = Some(prompt);
+            }
+            return Ok(Value::Null);
+        };
+        let r = app.session.execute("file.saveAs", json!({"path": path})).map_err(|e| e.to_string());
+        match &r {
+            Ok(_) if !app.session.is_dirty() => leave(app, &ctx2, &prompt),
+            Ok(_) => app.ui.clip_dialog = Some(prompt),
+            // the save failed: the prompt stays, with the reason
+            Err(e) => {
+                app.ui.status = e.clone();
+                prompt.error = e.clone();
+                app.ui.clip_dialog = Some(prompt);
+            }
+        }
+        r
+    });
+    // no dialog shown (another one is open): the prompt stays, with the reason
+    if let Err(e) = r {
+        app.ui.status = e.clone();
+        d.error = e;
+        app.ui.clip_dialog = Some(d);
+    }
 }
 
 /// Go on after the unsaved-changes prompt (Don't Save, or Save once it saved): close the project,
@@ -912,6 +993,6 @@ pub(crate) mod tests {
 
     #[test]
     fn every_command_with_a_clip_dialog_can_be_bound() {
-        assert_dialog_commands_bindable("clip_dialogs::meta", |id| meta(id).is_some(), &[]);
+        assert_dialog_commands_bindable("clip_dialogs::meta", |id| meta(id).is_some() || unsaved(id).is_some(), &[]);
     }
 }

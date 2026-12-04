@@ -443,9 +443,6 @@
 	Discard	Göz Ardı Et
 	Recover	Kurtar
 	Not Now	Şimdi Değil
-	Are you sure you want to discard your changes to '{file}'?	'{file}' üzerindeki değişikliklerinizi göz ardı etmek istediğinizden emin misiniz?
-	Yes	Evet
-	No	Hayır
 	Add media to your project. Drop files or folders anywhere in the window, or choose a source below.	Projenize medya ekleyin. Dosyaları veya klasörleri pencerenin herhangi bir yerine bırakın veya aşağıdan bir kaynak seçin.
 	Browse files…	Dosyalara göz at…
 	Movies, audio and stills from disk	Diskten filmler, sesler ve sabit görüntüler
@@ -788,8 +785,6 @@
 	None	Yok
 	Always Deinterlace	Her Zaman Taramayı Kaldır
 	Flicker Removal	Kırpışmayı Kaldırma
-	Save changes to “{project_name}” before closing?	Kapatmadan önce “{project_name}” üzerindeki değişiklikler kaydedilsin mi?
-	Don't Save	Kaydetme
 	All media is online.	Tüm medyalar çevrimiçi.
 	{name} (copy)	{name} (kopya)
 	Offline	Çevrimdışı
