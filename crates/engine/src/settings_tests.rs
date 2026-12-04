@@ -61,6 +61,10 @@ fn interface_language_persists_and_rejects_hostile_values() {
     }
     set(&mut s, "general.interfaceLanguage", json!("cs"));
     assert_eq!(Preferences::load(&path).general.interface_language, "cs");
+    // Arabic is stored as `ar`, not a locale tag
+    assert!(s.execute("prefs.set", json!({"key": "general.interfaceLanguage", "value": "ar-SA"})).is_err());
+    set(&mut s, "general.interfaceLanguage", json!("ar"));
+    assert_eq!(Preferences::load(&path).general.interface_language, "ar");
     set(&mut s, "general.interfaceLanguage", json!("pl"));
     assert_eq!(Preferences::load(&path).general.interface_language, "pl");
     // Swedish is stored as `sv`, not a locale tag
