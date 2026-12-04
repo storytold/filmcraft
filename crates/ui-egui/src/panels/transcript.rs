@@ -37,7 +37,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::marker_properties::Owner;
-use super::text::{run, speech_available, tool_button};
+use super::text::{speech_available, tool_button};
 use super::transcript_cache::{Content, Hits, View};
 use crate::FilmcraftApp;
 use crate::dock::PanelKind;
@@ -373,6 +373,18 @@ pub(crate) fn section_from_selection(app: &FilmcraftApp, ctx: &egui::Context, id
         p["item"] = json!(source_media(app)?.0);
     }
     Some(("transcript.markSection".into(), p))
+}
+
+/// The actions of one gesture, in order: one that fails stops the rest (an Insert after the marks
+/// for it failed would insert what was marked before) and its error goes on the status line.
+fn run(app: &mut FilmcraftApp, ui: &egui::Ui, actions: Vec<(String, Value)>) {
+    let ctx = ui.ctx().clone();
+    for (cmd, p) in actions {
+        if let Err(e) = crate::menus::invoke(app, &ctx, &cmd, p) {
+            app.ui.status = e;
+            break;
+        }
+    }
 }
 
 fn choose_file(app: &mut FilmcraftApp, l: Later) {
@@ -779,8 +791,14 @@ fn tool(app: &mut FilmcraftApp, id: &str, cx: &Shown, split_at: Option<usize>, o
         "text.transcript.split" => out.actions.push(("transcript.splitParagraph".into(), cx.with_item(json!({"at": split_at})))),
         "text.transcript.merge" => out.actions.push(("transcript.mergeParagraphs".into(), cx.with_item(range))),
         "text.transcript.edit" => out.start_edit = cx.span().map(|s| s.0),
-        "text.transcript.insert" => out.actions.push(("source.insert".into(), json!({}))),
-        "text.transcript.overwrite" => out.actions.push(("source.overwrite".into(), json!({}))),
+        "text.transcript.insert" | "text.transcript.overwrite" => {
+            // the keys move the selection, not the Source marks: the selected words are marked
+            // first, and the edit runs only when that worked (see `run`)
+            if let Some((a, b)) = cx.span() {
+                out.actions.push(select_command(cx.view, a, b));
+            }
+            out.actions.push((id.replacen("text.transcript.", "source.", 1), json!({})));
+        }
         "text.transcript.lift" | "text.transcript.extract" => {
             app.ui.transcript_sel = None;
             out.actions.push((id.replacen("text.", "", 1), range));

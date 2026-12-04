@@ -751,7 +751,7 @@ fn caption_style_preset_save_dialog(app: &mut FilmcraftApp, ctx: &egui::Context,
     });
 }
 
-pub(super) fn run(app: &mut FilmcraftApp, ui: &egui::Ui, actions: Vec<(String, Value)>) {
+fn run(app: &mut FilmcraftApp, ui: &egui::Ui, actions: Vec<(String, Value)>) {
     let ctx = ui.ctx().clone();
     for (cmd, p) in actions {
         if let Err(e) = crate::menus::invoke(app, &ctx, &cmd, p) {

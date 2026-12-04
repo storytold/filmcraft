@@ -999,3 +999,24 @@ fn the_word_menus_cut_and_copy_put_the_text_on_the_system_clipboard() {
     assert_eq!(choose(&mut d, "text.transcript.context.cut").as_deref(), Some("really."));
     assert_eq!(sequence_text(&mut d)[1].1, "Yes", "the word was cut");
 }
+
+/// Words selected with the keys (which move the selection, not the Source marks) are what Insert
+/// puts in the sequence.
+#[test]
+fn words_selected_with_the_keys_are_what_insert_puts_in() {
+    let (mut d, item) = talk();
+    d.ok("ui.set", json!({"workspace": "Transcript"}));
+    d.frames(2);
+    d.ok("engine.execute", json!({"command": "source.open", "params": {"item": item}}));
+    d.frames(2);
+    d.click_settle("text.transcript.view.source", 3);
+    d.click_settle("text.transcript.word.4", 3);
+    d.ok("ui.menu.invoke", json!({"id": "textPanel.selectNextWord"}));
+    d.frames(3);
+    assert_eq!(d.harness.state().ui.transcript_sel, Some((4, 5)));
+    let before = d.harness.state().session.active_sequence().unwrap().duration();
+    d.ok("engine.execute", json!({"command": "playhead.end", "params": {}}));
+    d.click_settle("text.transcript.insert", 3);
+    let added = d.harness.state().session.active_sequence().unwrap().duration() - before;
+    assert!(added >= filmcraft_time::Tick::from_seconds_f64(0.8) && added <= filmcraft_time::Tick::from_seconds_f64(0.9), "both words went in: {added:?}");
+}
