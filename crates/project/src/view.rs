@@ -257,7 +257,7 @@ impl Default for TimelineUiSettings {
 impl TimelineUiSettings {
     /// Validate settings read from a project file before they reach UI geometry or controls.
     ///
-    /// Playhead side seconds and its last Custom value are clamped to 0.1–3600 (fallbacks 10 and
+    /// Playhead side seconds and its last Custom value are clamped to 0.1–300 (fallbacks 10 and
     /// 15); Shift-drag speed and its last Custom value to 0.1–50 (fallback 1); Maximum Zoom and its
     /// last Custom value to 0.05–3 seconds (fallback 0.4); and track-slider Shift-drag speed and
     /// its last Custom value to 0.1–10 (fallback 1). Non-finite values use those fallbacks, and a
@@ -273,12 +273,12 @@ impl TimelineUiSettings {
         for binding in &mut self.timeline_control_bindings {
             *binding = binding.chars().take(64).collect();
         }
-        self.playhead_side_seconds = if self.playhead_side_seconds.is_finite() { self.playhead_side_seconds.clamp(0.1, 3600.0) } else { 10.0 };
+        self.playhead_side_seconds = if self.playhead_side_seconds.is_finite() { self.playhead_side_seconds.clamp(0.1, 300.0) } else { 10.0 };
         self.control_tracks_angle_left = if self.control_tracks_angle_left.is_finite() { self.control_tracks_angle_left.clamp(30.0, 89.0) } else { 71.565_05 };
         self.control_tracks_angle_right =
             if self.control_tracks_angle_right.is_finite() { self.control_tracks_angle_right.clamp(30.0, 89.0) } else { 71.565_05 };
         self.shift_drag_speed = if self.shift_drag_speed.is_finite() { self.shift_drag_speed.clamp(0.1, 50.0) } else { 1.0 };
-        self.playhead_side_last_custom = if self.playhead_side_last_custom.is_finite() { self.playhead_side_last_custom.clamp(0.1, 3600.0) } else { 15.0 };
+        self.playhead_side_last_custom = if self.playhead_side_last_custom.is_finite() { self.playhead_side_last_custom.clamp(0.1, 300.0) } else { 15.0 };
         self.shift_drag_last_custom = if self.shift_drag_last_custom.is_finite() { self.shift_drag_last_custom.clamp(0.1, 50.0) } else { 1.0 };
         // a non-positive Maximum Zoom Level is "unset": the documented 0.4 s default, never the
         // clamp floor (0.05), or the fallback could no longer apply
@@ -488,8 +488,8 @@ mod tests {
         assert_eq!(min.track_slider_shift_drag_last_custom, 0.1);
 
         let max = TimelineUiSettings {
-            playhead_side_seconds: 3600.0,
-            playhead_side_last_custom: 3600.0,
+            playhead_side_seconds: 300.0,
+            playhead_side_last_custom: 300.0,
             shift_drag_speed: 50.0,
             shift_drag_last_custom: 50.0,
             max_zoom_seconds: 3.0,
@@ -499,8 +499,8 @@ mod tests {
             ..Default::default()
         }
         .checked();
-        assert_eq!(max.playhead_side_seconds, 3600.0);
-        assert_eq!(max.playhead_side_last_custom, 3600.0);
+        assert_eq!(max.playhead_side_seconds, 300.0);
+        assert_eq!(max.playhead_side_last_custom, 300.0);
         assert_eq!(max.shift_drag_speed, 50.0);
         assert_eq!(max.shift_drag_last_custom, 50.0);
         assert_eq!(max.max_zoom_seconds, 3.0);
@@ -510,7 +510,7 @@ mod tests {
 
         let outside = TimelineUiSettings {
             playhead_side_seconds: 0.09,
-            playhead_side_last_custom: 3600.1,
+            playhead_side_last_custom: 300.1,
             shift_drag_speed: 0.09,
             shift_drag_last_custom: 50.1,
             max_zoom_seconds: 0.049,
@@ -521,7 +521,7 @@ mod tests {
         }
         .checked();
         assert_eq!(outside.playhead_side_seconds, 0.1);
-        assert_eq!(outside.playhead_side_last_custom, 3600.0);
+        assert_eq!(outside.playhead_side_last_custom, 300.0);
         assert_eq!(outside.shift_drag_speed, 0.1);
         assert_eq!(outside.shift_drag_last_custom, 50.0);
         assert_eq!(outside.max_zoom_seconds, 0.05);
