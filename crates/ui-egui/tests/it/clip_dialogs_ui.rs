@@ -414,6 +414,35 @@ fn quitting_with_unsaved_changes_asks_to_save() {
     d.confirm_quit("Don't Save");
 }
 
+/// The Save changes? prompt is a modal like the Revert confirmation: it dims and blocks the app,
+/// so it cannot be mistaken for one of the other centred windows. Quit, Close Project and Open all
+/// ask with it.
+#[test]
+fn the_save_prompt_is_a_modal_like_the_revert_confirmation() {
+    let mut d = Driver::demo();
+    d.edit();
+    let picked = std::env::temp_dir().join("fc-save-prompt-modal.fcproj").to_string_lossy().into_owned();
+    d.app().hooks.pick_open_project = Some(Box::new(move || Some(picked.clone())));
+    let modal_open = |d: &Driver| d.harness.ctx.memory(|m| m.top_modal_layer().is_some());
+    assert!(!modal_open(&d));
+    for id in ["quit", "closeProject", "openProject"] {
+        match id {
+            "quit" => d.request_close(),
+            "closeProject" => {
+                d.menu("file.closeProject");
+            }
+            _ => {
+                d.menu("file.open");
+            }
+        }
+        d.frames(2);
+        assert!(d.has(&format!("{id}.cancel")));
+        assert!(modal_open(&d), "the {id} prompt must be a modal");
+        d.click(&format!("{id}.cancel"));
+        assert!(!modal_open(&d), "Cancel closes the modal");
+    }
+}
+
 /// #1943: the macOS menu bar's Quit (Cmd+Q) sends `app.quit` to the command inbox; with unsaved
 /// changes that closes the window through the prompt instead of quitting outright.
 #[test]
