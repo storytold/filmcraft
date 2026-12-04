@@ -581,6 +581,673 @@ mod tests {
         }
     }
 
+    /// Frames inside a Lens Blur transition (forward and reversed), which plans as a GPU
+    /// composite, export on the GPU and match the CPU.
+    #[test]
+    fn lens_blur_frames_export_on_the_gpu() {
+        let Some(mut r) = ExportRenderer::new() else {
+            eprintln!("SKIPPED (gpu lens_blur export): no adapter");
+            return;
+        };
+        let rate = filmcraft_time::FrameRate::FPS_24;
+        let mut p = Project::new("x");
+        let mut m = SourceMap::default();
+        let mut clips = Vec::new();
+        for (i, scene) in [filmcraft_media::DemoScene::OceanSunset, filmcraft_media::DemoScene::Forest].into_iter().enumerate() {
+            // textured sources: a wrong radius, offset or sampling coordinate shows up in the parity check
+            let g = GeneratorSource::new(Generator::Demo(scene), 320, 180, rate, Tick(4 * TICKS_PER_SECOND));
+            let info = g.info().clone();
+            let media = MediaClip {
+                media: MediaRef::Generator(g.generator.clone()),
+                info,
+                interpret: Default::default(),
+                mark_in: None,
+                mark_out: None,
+                markers: vec![],
+                offline: false,
+                proxy: None,
+                identity: None,
+            };
+            let item = p.add_item(&format!("c{i}"), Label::Iris, ItemKind::Media(Box::new(media)), None);
+            m.0.insert(item, Arc::new(g));
+            clips.push(item);
+        }
+        let seq = p.new_sequence("s", SequenceSettings { width: 320, height: 180, frame_rate: rate, ..Default::default() }, 1, 0, None);
+        let mut ids = Vec::new();
+        for (k, item) in clips.into_iter().enumerate() {
+            let it = p.make_track_item(item, TrackKind::Video, rate.tick_of(24 * k as i64), TimeRange::new(Tick::ZERO, rate.tick_of(24)), rate).unwrap();
+            ids.push(it.id);
+            p.sequence_mut(seq).unwrap().video_tracks[0].items.push(it);
+        }
+        let opts = RenderOptions::default();
+        for (id, reverse) in [("lens_blur", false), ("lens_blur", true)] {
+            p.sequence_mut(seq).unwrap().video_tracks[0].transitions = vec![filmcraft_project::Transition {
+                id: filmcraft_project::TransitionId(1),
+                effect: filmcraft_project::find_effect(id).unwrap().instance(),
+                start: rate.tick_of(18),
+                duration: rate.tick_of(12),
+                from: ids.first().copied(),
+                to: ids.get(1).copied(),
+                align: Default::default(),
+                reverse,
+            }];
+            for f in [20, 24, 27] {
+                let t = rate.tick_of(f);
+                assert!(!filmcraft_render::plan::is_cpu_frame(&p, seq, t, opts, r.caps()), "{id} takes a GPU renderer");
+                let before = r.compositor.gpu_transitions;
+                let gpu = r.render(&p, seq, t, opts, &m).expect("GPU lens_blur frame");
+                assert_eq!(r.compositor.gpu_transitions, before + 1, "{id}: drawn on the GPU");
+                assert_parity(&filmcraft_render::render_sequence(&p, seq, t, opts, &m), &gpu, &format!("{id} reverse={reverse} frame {f}"));
+                let (w8, h8, gpu8) = r.render_rgba8(&p, seq, t, opts, &m).expect("GPU lens_blur RGBA8 frame");
+                assert_eq!(r.compositor.gpu_transitions, before + 2, "{id}: render_rgba8 drawn on the GPU");
+                assert_eq!((w8, h8), (gpu.w, gpu.h));
+                assert_eq!(gpu8, gpu.over_black_rgba8(), "{id} reverse={reverse} frame {f}: render_rgba8 matches float frame over black");
+            }
+        }
+    }
+
+    /// Frames inside a Blur Dissolve transition (forward and reversed), which plans as a GPU
+    /// composite (both sides blurred with the same Gaussian passes the effects stage runs),
+    /// export on the GPU and match the CPU.
+    #[test]
+    fn blur_dissolve_frames_export_on_the_gpu() {
+        let Some(mut r) = ExportRenderer::new() else {
+            eprintln!("SKIPPED (gpu blur_dissolve export): no adapter");
+            return;
+        };
+        let rate = filmcraft_time::FrameRate::FPS_24;
+        let mut p = Project::new("x");
+        let mut m = SourceMap::default();
+        let mut clips = Vec::new();
+        for (i, scene) in [filmcraft_media::DemoScene::OceanSunset, filmcraft_media::DemoScene::Forest].into_iter().enumerate() {
+            // textured sources: a wrong radius, offset or sampling coordinate shows up in the parity check
+            let g = GeneratorSource::new(Generator::Demo(scene), 320, 180, rate, Tick(4 * TICKS_PER_SECOND));
+            let info = g.info().clone();
+            let media = MediaClip {
+                media: MediaRef::Generator(g.generator.clone()),
+                info,
+                interpret: Default::default(),
+                mark_in: None,
+                mark_out: None,
+                markers: vec![],
+                offline: false,
+                proxy: None,
+                identity: None,
+            };
+            let item = p.add_item(&format!("c{i}"), Label::Iris, ItemKind::Media(Box::new(media)), None);
+            m.0.insert(item, Arc::new(g));
+            clips.push(item);
+        }
+        let seq = p.new_sequence("s", SequenceSettings { width: 320, height: 180, frame_rate: rate, ..Default::default() }, 1, 0, None);
+        let mut ids = Vec::new();
+        for (k, item) in clips.into_iter().enumerate() {
+            let it = p.make_track_item(item, TrackKind::Video, rate.tick_of(24 * k as i64), TimeRange::new(Tick::ZERO, rate.tick_of(24)), rate).unwrap();
+            ids.push(it.id);
+            p.sequence_mut(seq).unwrap().video_tracks[0].items.push(it);
+        }
+        let opts = RenderOptions::default();
+        for (id, reverse) in [("blur_dissolve", false), ("blur_dissolve", true)] {
+            // The default 40 px blur (sigma 20) is planned on the GPU (an effect stage runs the
+            // box passes).
+            let effect = filmcraft_project::find_effect(id).unwrap().instance();
+            p.sequence_mut(seq).unwrap().video_tracks[0].transitions = vec![filmcraft_project::Transition {
+                id: filmcraft_project::TransitionId(1),
+                effect,
+                start: rate.tick_of(18),
+                duration: rate.tick_of(12),
+                from: ids.first().copied(),
+                to: ids.get(1).copied(),
+                align: Default::default(),
+                reverse,
+            }];
+            for f in [20, 24, 27] {
+                let t = rate.tick_of(f);
+                let cpu = filmcraft_render::render_sequence(&p, seq, t, opts, &m);
+                if r.compositor.fx.is_none() {
+                    // a device without an effect stage plans the frame on the CPU (same picture)
+                    assert!(filmcraft_render::plan::is_cpu_frame(&p, seq, t, opts, r.caps()), "{id} takes a GPU renderer");
+                    let gpu = r.render(&p, seq, t, opts, &m).expect("blur_dissolve frame");
+                    assert_eq!(gpu.px, cpu.px, "{id}: the CPU fallback matches the CPU reference");
+                    let (w8, h8, gpu8) = r.render_rgba8(&p, seq, t, opts, &m).expect("blur_dissolve RGBA8 frame");
+                    assert_eq!((w8, h8), (gpu.w, gpu.h));
+                    assert_eq!(gpu8, gpu.over_black_rgba8(), "{id} reverse={reverse} frame {f}: render_rgba8 matches float frame over black");
+                    continue;
+                }
+                assert!(!filmcraft_render::plan::is_cpu_frame(&p, seq, t, opts, r.caps()), "{id} takes a GPU renderer");
+                let before = r.compositor.gpu_transitions;
+                let gpu = r.render(&p, seq, t, opts, &m).expect("GPU blur_dissolve frame");
+                assert_eq!(r.compositor.gpu_transitions, before + 1, "{id}: drawn on the GPU");
+                assert_parity(&cpu, &gpu, &format!("{id} reverse={reverse} frame {f}"));
+                let (w8, h8, gpu8) = r.render_rgba8(&p, seq, t, opts, &m).expect("GPU blur_dissolve RGBA8 frame");
+                assert_eq!(r.compositor.gpu_transitions, before + 2, "{id}: render_rgba8 drawn on the GPU");
+                assert_eq!((w8, h8), (gpu.w, gpu.h));
+                assert_eq!(gpu8, gpu.over_black_rgba8(), "{id} reverse={reverse} frame {f}: render_rgba8 matches float frame over black");
+            }
+        }
+    }
+
+    /// Frames inside a Flare transition (forward and reversed), which plans as a GPU
+    /// composite, export on the GPU and match the CPU.
+    #[test]
+    fn flare_frames_export_on_the_gpu() {
+        let Some(mut r) = ExportRenderer::new() else {
+            eprintln!("SKIPPED (gpu flare export): no adapter");
+            return;
+        };
+        let rate = filmcraft_time::FrameRate::FPS_24;
+        let mut p = Project::new("x");
+        let mut m = SourceMap::default();
+        let mut clips = Vec::new();
+        for (i, scene) in [filmcraft_media::DemoScene::OceanSunset, filmcraft_media::DemoScene::Forest].into_iter().enumerate() {
+            // textured sources: a wrong radius, offset or sampling coordinate shows up in the parity check
+            let g = GeneratorSource::new(Generator::Demo(scene), 320, 180, rate, Tick(4 * TICKS_PER_SECOND));
+            let info = g.info().clone();
+            let media = MediaClip {
+                media: MediaRef::Generator(g.generator.clone()),
+                info,
+                interpret: Default::default(),
+                mark_in: None,
+                mark_out: None,
+                markers: vec![],
+                offline: false,
+                proxy: None,
+                identity: None,
+            };
+            let item = p.add_item(&format!("c{i}"), Label::Iris, ItemKind::Media(Box::new(media)), None);
+            m.0.insert(item, Arc::new(g));
+            clips.push(item);
+        }
+        let seq = p.new_sequence("s", SequenceSettings { width: 320, height: 180, frame_rate: rate, ..Default::default() }, 1, 0, None);
+        let mut ids = Vec::new();
+        for (k, item) in clips.into_iter().enumerate() {
+            let it = p.make_track_item(item, TrackKind::Video, rate.tick_of(24 * k as i64), TimeRange::new(Tick::ZERO, rate.tick_of(24)), rate).unwrap();
+            ids.push(it.id);
+            p.sequence_mut(seq).unwrap().video_tracks[0].items.push(it);
+        }
+        let opts = RenderOptions::default();
+        for (id, reverse) in [("flare", false), ("flare", true)] {
+            p.sequence_mut(seq).unwrap().video_tracks[0].transitions = vec![filmcraft_project::Transition {
+                id: filmcraft_project::TransitionId(1),
+                effect: filmcraft_project::find_effect(id).unwrap().instance(),
+                start: rate.tick_of(18),
+                duration: rate.tick_of(12),
+                from: ids.first().copied(),
+                to: ids.get(1).copied(),
+                align: Default::default(),
+                reverse,
+            }];
+            for f in [20, 24, 27] {
+                let t = rate.tick_of(f);
+                assert!(!filmcraft_render::plan::is_cpu_frame(&p, seq, t, opts, r.caps()), "{id} takes a GPU renderer");
+                let before = r.compositor.gpu_transitions;
+                let gpu = r.render(&p, seq, t, opts, &m).expect("GPU flare frame");
+                assert_eq!(r.compositor.gpu_transitions, before + 1, "{id}: drawn on the GPU");
+                assert_parity(&filmcraft_render::render_sequence(&p, seq, t, opts, &m), &gpu, &format!("{id} reverse={reverse} frame {f}"));
+                let (w8, h8, gpu8) = r.render_rgba8(&p, seq, t, opts, &m).expect("GPU flare RGBA8 frame");
+                assert_eq!(r.compositor.gpu_transitions, before + 2, "{id}: render_rgba8 drawn on the GPU");
+                assert_eq!((w8, h8), (gpu.w, gpu.h));
+                assert_eq!(gpu8, gpu.over_black_rgba8(), "{id} reverse={reverse} frame {f}: render_rgba8 matches float frame over black");
+            }
+        }
+    }
+
+    /// Frames inside a Zoom Blur transition (forward and reversed), which plans as a GPU
+    /// composite, export on the GPU and match the CPU.
+    #[test]
+    fn zoom_blur_frames_export_on_the_gpu() {
+        let Some(mut r) = ExportRenderer::new() else {
+            eprintln!("SKIPPED (gpu zoom_blur export): no adapter");
+            return;
+        };
+        let rate = filmcraft_time::FrameRate::FPS_24;
+        let mut p = Project::new("x");
+        let mut m = SourceMap::default();
+        let mut clips = Vec::new();
+        for (i, scene) in [filmcraft_media::DemoScene::OceanSunset, filmcraft_media::DemoScene::Forest].into_iter().enumerate() {
+            // textured sources: a wrong radius, offset or sampling coordinate shows up in the parity check
+            let g = GeneratorSource::new(Generator::Demo(scene), 320, 180, rate, Tick(4 * TICKS_PER_SECOND));
+            let info = g.info().clone();
+            let media = MediaClip {
+                media: MediaRef::Generator(g.generator.clone()),
+                info,
+                interpret: Default::default(),
+                mark_in: None,
+                mark_out: None,
+                markers: vec![],
+                offline: false,
+                proxy: None,
+                identity: None,
+            };
+            let item = p.add_item(&format!("c{i}"), Label::Iris, ItemKind::Media(Box::new(media)), None);
+            m.0.insert(item, Arc::new(g));
+            clips.push(item);
+        }
+        let seq = p.new_sequence("s", SequenceSettings { width: 320, height: 180, frame_rate: rate, ..Default::default() }, 1, 0, None);
+        let mut ids = Vec::new();
+        for (k, item) in clips.into_iter().enumerate() {
+            let it = p.make_track_item(item, TrackKind::Video, rate.tick_of(24 * k as i64), TimeRange::new(Tick::ZERO, rate.tick_of(24)), rate).unwrap();
+            ids.push(it.id);
+            p.sequence_mut(seq).unwrap().video_tracks[0].items.push(it);
+        }
+        let opts = RenderOptions::default();
+        for (id, reverse) in [("zoom_blur", false), ("zoom_blur", true)] {
+            p.sequence_mut(seq).unwrap().video_tracks[0].transitions = vec![filmcraft_project::Transition {
+                id: filmcraft_project::TransitionId(1),
+                effect: filmcraft_project::find_effect(id).unwrap().instance(),
+                start: rate.tick_of(18),
+                duration: rate.tick_of(12),
+                from: ids.first().copied(),
+                to: ids.get(1).copied(),
+                align: Default::default(),
+                reverse,
+            }];
+            for f in [20, 24, 27] {
+                let t = rate.tick_of(f);
+                assert!(!filmcraft_render::plan::is_cpu_frame(&p, seq, t, opts, r.caps()), "{id} takes a GPU renderer");
+                let before = r.compositor.gpu_transitions;
+                let gpu = r.render(&p, seq, t, opts, &m).expect("GPU zoom_blur frame");
+                assert_eq!(r.compositor.gpu_transitions, before + 1, "{id}: drawn on the GPU");
+                assert_parity(&filmcraft_render::render_sequence(&p, seq, t, opts, &m), &gpu, &format!("{id} reverse={reverse} frame {f}"));
+                let (w8, h8, gpu8) = r.render_rgba8(&p, seq, t, opts, &m).expect("GPU zoom_blur RGBA8 frame");
+                assert_eq!(r.compositor.gpu_transitions, before + 2, "{id}: render_rgba8 drawn on the GPU");
+                assert_eq!((w8, h8), (gpu.w, gpu.h));
+                assert_eq!(gpu8, gpu.over_black_rgba8(), "{id} reverse={reverse} frame {f}: render_rgba8 matches float frame over black");
+            }
+        }
+    }
+
+    /// Frames inside a Directional Blur transition (forward and reversed), which plans as a GPU
+    /// composite, export on the GPU and match the CPU.
+    #[test]
+    fn directional_blur_frames_export_on_the_gpu() {
+        let Some(mut r) = ExportRenderer::new() else {
+            eprintln!("SKIPPED (gpu directional_blur export): no adapter");
+            return;
+        };
+        let rate = filmcraft_time::FrameRate::FPS_24;
+        let mut p = Project::new("x");
+        let mut m = SourceMap::default();
+        let mut clips = Vec::new();
+        for (i, scene) in [filmcraft_media::DemoScene::OceanSunset, filmcraft_media::DemoScene::Forest].into_iter().enumerate() {
+            // textured sources: a wrong radius, offset or sampling coordinate shows up in the parity check
+            let g = GeneratorSource::new(Generator::Demo(scene), 320, 180, rate, Tick(4 * TICKS_PER_SECOND));
+            let info = g.info().clone();
+            let media = MediaClip {
+                media: MediaRef::Generator(g.generator.clone()),
+                info,
+                interpret: Default::default(),
+                mark_in: None,
+                mark_out: None,
+                markers: vec![],
+                offline: false,
+                proxy: None,
+                identity: None,
+            };
+            let item = p.add_item(&format!("c{i}"), Label::Iris, ItemKind::Media(Box::new(media)), None);
+            m.0.insert(item, Arc::new(g));
+            clips.push(item);
+        }
+        let seq = p.new_sequence("s", SequenceSettings { width: 320, height: 180, frame_rate: rate, ..Default::default() }, 1, 0, None);
+        let mut ids = Vec::new();
+        for (k, item) in clips.into_iter().enumerate() {
+            let it = p.make_track_item(item, TrackKind::Video, rate.tick_of(24 * k as i64), TimeRange::new(Tick::ZERO, rate.tick_of(24)), rate).unwrap();
+            ids.push(it.id);
+            p.sequence_mut(seq).unwrap().video_tracks[0].items.push(it);
+        }
+        let opts = RenderOptions::default();
+        for (id, reverse) in [("directional_blur_transition", false), ("directional_blur_transition", true)] {
+            p.sequence_mut(seq).unwrap().video_tracks[0].transitions = vec![filmcraft_project::Transition {
+                id: filmcraft_project::TransitionId(1),
+                effect: filmcraft_project::find_effect(id).unwrap().instance(),
+                start: rate.tick_of(18),
+                duration: rate.tick_of(12),
+                from: ids.first().copied(),
+                to: ids.get(1).copied(),
+                align: Default::default(),
+                reverse,
+            }];
+            for f in [20, 24, 27] {
+                let t = rate.tick_of(f);
+                assert!(!filmcraft_render::plan::is_cpu_frame(&p, seq, t, opts, r.caps()), "{id} takes a GPU renderer");
+                let before = r.compositor.gpu_transitions;
+                let gpu = r.render(&p, seq, t, opts, &m).expect("GPU directional_blur frame");
+                assert_eq!(r.compositor.gpu_transitions, before + 1, "{id}: drawn on the GPU");
+                assert_parity(&filmcraft_render::render_sequence(&p, seq, t, opts, &m), &gpu, &format!("{id} reverse={reverse} frame {f}"));
+                let (w8, h8, gpu8) = r.render_rgba8(&p, seq, t, opts, &m).expect("GPU directional_blur RGBA8 frame");
+                assert_eq!(r.compositor.gpu_transitions, before + 2, "{id}: render_rgba8 drawn on the GPU");
+                assert_eq!((w8, h8), (gpu.w, gpu.h));
+                assert_eq!(gpu8, gpu.over_black_rgba8(), "{id} reverse={reverse} frame {f}: render_rgba8 matches float frame over black");
+            }
+        }
+    }
+
+    /// Frames inside a Cross Zoom transition (forward and reversed), which plans as a GPU
+    /// composite, export on the GPU and match the CPU.
+    #[test]
+    fn cross_zoom_frames_export_on_the_gpu() {
+        let Some(mut r) = ExportRenderer::new() else {
+            eprintln!("SKIPPED (gpu cross_zoom export): no adapter");
+            return;
+        };
+        let rate = filmcraft_time::FrameRate::FPS_24;
+        let mut p = Project::new("x");
+        let mut m = SourceMap::default();
+        let mut clips = Vec::new();
+        for (i, scene) in [filmcraft_media::DemoScene::OceanSunset, filmcraft_media::DemoScene::Forest].into_iter().enumerate() {
+            // textured sources: a wrong radius, offset or sampling coordinate shows up in the parity check
+            let g = GeneratorSource::new(Generator::Demo(scene), 320, 180, rate, Tick(4 * TICKS_PER_SECOND));
+            let info = g.info().clone();
+            let media = MediaClip {
+                media: MediaRef::Generator(g.generator.clone()),
+                info,
+                interpret: Default::default(),
+                mark_in: None,
+                mark_out: None,
+                markers: vec![],
+                offline: false,
+                proxy: None,
+                identity: None,
+            };
+            let item = p.add_item(&format!("c{i}"), Label::Iris, ItemKind::Media(Box::new(media)), None);
+            m.0.insert(item, Arc::new(g));
+            clips.push(item);
+        }
+        let seq = p.new_sequence("s", SequenceSettings { width: 320, height: 180, frame_rate: rate, ..Default::default() }, 1, 0, None);
+        let mut ids = Vec::new();
+        for (k, item) in clips.into_iter().enumerate() {
+            let it = p.make_track_item(item, TrackKind::Video, rate.tick_of(24 * k as i64), TimeRange::new(Tick::ZERO, rate.tick_of(24)), rate).unwrap();
+            ids.push(it.id);
+            p.sequence_mut(seq).unwrap().video_tracks[0].items.push(it);
+        }
+        let opts = RenderOptions::default();
+        for (id, reverse) in [("cross_zoom", false), ("cross_zoom", true)] {
+            p.sequence_mut(seq).unwrap().video_tracks[0].transitions = vec![filmcraft_project::Transition {
+                id: filmcraft_project::TransitionId(1),
+                effect: filmcraft_project::find_effect(id).unwrap().instance(),
+                start: rate.tick_of(18),
+                duration: rate.tick_of(12),
+                from: ids.first().copied(),
+                to: ids.get(1).copied(),
+                align: Default::default(),
+                reverse,
+            }];
+            for f in [20, 24, 27] {
+                let t = rate.tick_of(f);
+                assert!(!filmcraft_render::plan::is_cpu_frame(&p, seq, t, opts, r.caps()), "{id} takes a GPU renderer");
+                let before = r.compositor.gpu_transitions;
+                let gpu = r.render(&p, seq, t, opts, &m).expect("GPU cross_zoom frame");
+                assert_eq!(r.compositor.gpu_transitions, before + 1, "{id}: drawn on the GPU");
+                assert_parity(&filmcraft_render::render_sequence(&p, seq, t, opts, &m), &gpu, &format!("{id} reverse={reverse} frame {f}"));
+                let (w8, h8, gpu8) = r.render_rgba8(&p, seq, t, opts, &m).expect("GPU cross_zoom RGBA8 frame");
+                assert_eq!(r.compositor.gpu_transitions, before + 2, "{id}: render_rgba8 drawn on the GPU");
+                assert_eq!((w8, h8), (gpu.w, gpu.h));
+                assert_eq!(gpu8, gpu.over_black_rgba8(), "{id} reverse={reverse} frame {f}: render_rgba8 matches float frame over black");
+            }
+        }
+    }
+
+    /// Frames inside a Glow transition (forward and reversed), which plans as a GPU
+    /// composite, export on the GPU and match the CPU. The blur radius stays in the
+    /// small range the one-pass shader reproduces exactly (sigma <= 1.0).
+    #[test]
+    fn glow_frames_export_on_the_gpu() {
+        let Some(mut r) = ExportRenderer::new() else {
+            eprintln!("SKIPPED (gpu glow export): no adapter");
+            return;
+        };
+        let rate = filmcraft_time::FrameRate::FPS_24;
+        let mut p = Project::new("x");
+        let mut m = SourceMap::default();
+        let mut clips = Vec::new();
+        for (i, scene) in [filmcraft_media::DemoScene::OceanSunset, filmcraft_media::DemoScene::Forest].into_iter().enumerate() {
+            // textured sources: a wrong radius, offset or sampling coordinate shows up in the parity check
+            let g = GeneratorSource::new(Generator::Demo(scene), 320, 180, rate, Tick(4 * TICKS_PER_SECOND));
+            let info = g.info().clone();
+            let media = MediaClip {
+                media: MediaRef::Generator(g.generator.clone()),
+                info,
+                interpret: Default::default(),
+                mark_in: None,
+                mark_out: None,
+                markers: vec![],
+                offline: false,
+                proxy: None,
+                identity: None,
+            };
+            let item = p.add_item(&format!("c{i}"), Label::Iris, ItemKind::Media(Box::new(media)), None);
+            m.0.insert(item, Arc::new(g));
+            clips.push(item);
+        }
+        let seq = p.new_sequence("s", SequenceSettings { width: 320, height: 180, frame_rate: rate, ..Default::default() }, 1, 0, None);
+        let mut ids = Vec::new();
+        for (k, item) in clips.into_iter().enumerate() {
+            let it = p.make_track_item(item, TrackKind::Video, rate.tick_of(24 * k as i64), TimeRange::new(Tick::ZERO, rate.tick_of(24)), rate).unwrap();
+            ids.push(it.id);
+            p.sequence_mut(seq).unwrap().video_tracks[0].items.push(it);
+        }
+        let mut effect = filmcraft_project::find_effect("glow").unwrap().instance();
+        effect.params.get_mut("radius").unwrap().value = filmcraft_project::ParamValue::Float(1.5);
+        let opts = RenderOptions::default();
+        for (id, reverse) in [("glow", false), ("glow", true)] {
+            p.sequence_mut(seq).unwrap().video_tracks[0].transitions = vec![filmcraft_project::Transition {
+                id: filmcraft_project::TransitionId(1),
+                effect: effect.clone(),
+                start: rate.tick_of(18),
+                duration: rate.tick_of(12),
+                from: ids.first().copied(),
+                to: ids.get(1).copied(),
+                align: Default::default(),
+                reverse,
+            }];
+            for f in [20, 24, 27] {
+                let t = rate.tick_of(f);
+                assert!(!filmcraft_render::plan::is_cpu_frame(&p, seq, t, opts, r.caps()), "{id} takes a GPU renderer");
+                let before = r.compositor.gpu_transitions;
+                let gpu = r.render(&p, seq, t, opts, &m).expect("GPU glow frame");
+                assert_eq!(r.compositor.gpu_transitions, before + 1, "{id}: drawn on the GPU");
+                assert_parity(&filmcraft_render::render_sequence(&p, seq, t, opts, &m), &gpu, &format!("{id} reverse={reverse} frame {f}"));
+                let (w8, h8, gpu8) = r.render_rgba8(&p, seq, t, opts, &m).expect("GPU glow RGBA8 frame");
+                assert_eq!(r.compositor.gpu_transitions, before + 2, "{id}: render_rgba8 drawn on the GPU");
+                assert_eq!((w8, h8), (gpu.w, gpu.h));
+                assert_eq!(gpu8, gpu.over_black_rgba8(), "{id} reverse={reverse} frame {f}: render_rgba8 matches float frame over black");
+            }
+        }
+    }
+
+    /// Frames inside a Whip transition (forward and reversed), which plans as a GPU composite,
+    /// export on the GPU and match the CPU.
+    #[test]
+    fn whip_frames_export_on_the_gpu() {
+        let Some(mut r) = ExportRenderer::new() else {
+            eprintln!("SKIPPED (gpu whip export): no adapter");
+            return;
+        };
+        let rate = filmcraft_time::FrameRate::FPS_24;
+        let mut p = Project::new("x");
+        let mut m = SourceMap::default();
+        let mut clips = Vec::new();
+        for (i, scene) in [filmcraft_media::DemoScene::OceanSunset, filmcraft_media::DemoScene::Forest].into_iter().enumerate() {
+            let g = GeneratorSource::demo(scene);
+            let info = g.info().clone();
+            let media = MediaClip {
+                media: MediaRef::Generator(g.generator.clone()),
+                info,
+                interpret: Default::default(),
+                mark_in: None,
+                mark_out: None,
+                markers: vec![],
+                offline: false,
+                proxy: None,
+                identity: None,
+            };
+            let item = p.add_item(&format!("c{i}"), Label::Iris, ItemKind::Media(Box::new(media)), None);
+            m.0.insert(item, Arc::new(g));
+            clips.push(item);
+        }
+        let seq = p.new_sequence("s", SequenceSettings { width: 320, height: 180, frame_rate: rate, ..Default::default() }, 1, 0, None);
+        let mut ids = Vec::new();
+        for (k, item) in clips.into_iter().enumerate() {
+            let it = p.make_track_item(item, TrackKind::Video, rate.tick_of(24 * k as i64), TimeRange::new(Tick::ZERO, rate.tick_of(24)), rate).unwrap();
+            ids.push(it.id);
+            p.sequence_mut(seq).unwrap().video_tracks[0].items.push(it);
+        }
+        let opts = RenderOptions::default();
+        for (id, reverse) in [("whip", false), ("whip", true)] {
+            p.sequence_mut(seq).unwrap().video_tracks[0].transitions = vec![filmcraft_project::Transition {
+                id: filmcraft_project::TransitionId(1),
+                effect: filmcraft_project::find_effect(id).unwrap().instance(),
+                start: rate.tick_of(18),
+                duration: rate.tick_of(12),
+                from: ids.first().copied(),
+                to: ids.get(1).copied(),
+                align: Default::default(),
+                reverse,
+            }];
+            for f in [20, 24, 27] {
+                let t = rate.tick_of(f);
+                assert!(!filmcraft_render::plan::is_cpu_frame(&p, seq, t, opts, r.caps()), "{id} takes a GPU renderer");
+                let before = r.compositor.gpu_transitions;
+                let gpu = r.render(&p, seq, t, opts, &m).expect("GPU whip frame");
+                assert_eq!(r.compositor.gpu_transitions, before + 1, "{id}: drawn on the GPU");
+                assert_parity(&filmcraft_render::render_sequence(&p, seq, t, opts, &m), &gpu, &format!("{id} reverse={reverse} frame {f}"));
+                let (w8, h8, gpu8) = r.render_rgba8(&p, seq, t, opts, &m).expect("GPU whip RGBA8 frame");
+                assert_eq!(r.compositor.gpu_transitions, before + 2, "{id}: render_rgba8 drawn on the GPU");
+                assert_eq!((w8, h8), (gpu.w, gpu.h));
+                assert_eq!(gpu8, gpu.over_black_rgba8(), "{id} reverse={reverse} frame {f}: render_rgba8 matches float frame over black");
+            }
+        }
+    }
+
+    /// Frames inside a Radial Blur transition (forward and reversed), which plans as a GPU
+    /// composite, export on the GPU and match the CPU.
+    #[test]
+    fn radial_blur_frames_export_on_the_gpu() {
+        let Some(mut r) = ExportRenderer::new() else {
+            eprintln!("SKIPPED (gpu radial_blur export): no adapter");
+            return;
+        };
+        let rate = filmcraft_time::FrameRate::FPS_24;
+        let mut p = Project::new("x");
+        let mut m = SourceMap::default();
+        let mut clips = Vec::new();
+        for (i, scene) in [filmcraft_media::DemoScene::OceanSunset, filmcraft_media::DemoScene::Forest].into_iter().enumerate() {
+            // textured sources: a wrong radius, offset or sampling coordinate shows up in the parity check
+            let g = GeneratorSource::new(Generator::Demo(scene), 320, 180, rate, Tick(4 * TICKS_PER_SECOND));
+            let info = g.info().clone();
+            let media = MediaClip {
+                media: MediaRef::Generator(g.generator.clone()),
+                info,
+                interpret: Default::default(),
+                mark_in: None,
+                mark_out: None,
+                markers: vec![],
+                offline: false,
+                proxy: None,
+                identity: None,
+            };
+            let item = p.add_item(&format!("c{i}"), Label::Iris, ItemKind::Media(Box::new(media)), None);
+            m.0.insert(item, Arc::new(g));
+            clips.push(item);
+        }
+        let seq = p.new_sequence("s", SequenceSettings { width: 320, height: 180, frame_rate: rate, ..Default::default() }, 1, 0, None);
+        let mut ids = Vec::new();
+        for (k, item) in clips.into_iter().enumerate() {
+            let it = p.make_track_item(item, TrackKind::Video, rate.tick_of(24 * k as i64), TimeRange::new(Tick::ZERO, rate.tick_of(24)), rate).unwrap();
+            ids.push(it.id);
+            p.sequence_mut(seq).unwrap().video_tracks[0].items.push(it);
+        }
+        let opts = RenderOptions::default();
+        for (id, reverse) in [("radial_blur", false), ("radial_blur", true)] {
+            p.sequence_mut(seq).unwrap().video_tracks[0].transitions = vec![filmcraft_project::Transition {
+                id: filmcraft_project::TransitionId(1),
+                effect: filmcraft_project::find_effect(id).unwrap().instance(),
+                start: rate.tick_of(18),
+                duration: rate.tick_of(12),
+                from: ids.first().copied(),
+                to: ids.get(1).copied(),
+                align: Default::default(),
+                reverse,
+            }];
+            for f in [20, 24, 27] {
+                let t = rate.tick_of(f);
+                assert!(!filmcraft_render::plan::is_cpu_frame(&p, seq, t, opts, r.caps()), "{id} takes a GPU renderer");
+                let before = r.compositor.gpu_transitions;
+                let gpu = r.render(&p, seq, t, opts, &m).expect("GPU radial_blur frame");
+                assert_eq!(r.compositor.gpu_transitions, before + 1, "{id}: drawn on the GPU");
+                assert_parity(&filmcraft_render::render_sequence(&p, seq, t, opts, &m), &gpu, &format!("{id} reverse={reverse} frame {f}"));
+                let (w8, h8, gpu8) = r.render_rgba8(&p, seq, t, opts, &m).expect("GPU radial_blur RGBA8 frame");
+                assert_eq!(r.compositor.gpu_transitions, before + 2, "{id}: render_rgba8 drawn on the GPU");
+                assert_eq!((w8, h8), (gpu.w, gpu.h));
+                assert_eq!(gpu8, gpu.over_black_rgba8(), "{id} reverse={reverse} frame {f}: render_rgba8 matches float frame over black");
+            }
+        }
+    }
+
+    /// Frames inside an Earthquake transition (forward and reversed), which plans as a GPU
+    /// composite, export on the GPU and match the CPU.
+    #[test]
+    fn earthquake_frames_export_on_the_gpu() {
+        let Some(mut r) = ExportRenderer::new() else {
+            eprintln!("SKIPPED (gpu earthquake export): no adapter");
+            return;
+        };
+        let rate = filmcraft_time::FrameRate::FPS_24;
+        let mut p = Project::new("x");
+        let mut m = SourceMap::default();
+        let mut clips = Vec::new();
+        for (i, scene) in [filmcraft_media::DemoScene::OceanSunset, filmcraft_media::DemoScene::Forest].into_iter().enumerate() {
+            // textured sources: a wrong radius, offset or sampling coordinate shows up in the parity check
+            let g = GeneratorSource::new(Generator::Demo(scene), 320, 180, rate, Tick(4 * TICKS_PER_SECOND));
+            let info = g.info().clone();
+            let media = MediaClip {
+                media: MediaRef::Generator(g.generator.clone()),
+                info,
+                interpret: Default::default(),
+                mark_in: None,
+                mark_out: None,
+                markers: vec![],
+                offline: false,
+                proxy: None,
+                identity: None,
+            };
+            let item = p.add_item(&format!("c{i}"), Label::Iris, ItemKind::Media(Box::new(media)), None);
+            m.0.insert(item, Arc::new(g));
+            clips.push(item);
+        }
+        let seq = p.new_sequence("s", SequenceSettings { width: 320, height: 180, frame_rate: rate, ..Default::default() }, 1, 0, None);
+        let mut ids = Vec::new();
+        for (k, item) in clips.into_iter().enumerate() {
+            let it = p.make_track_item(item, TrackKind::Video, rate.tick_of(24 * k as i64), TimeRange::new(Tick::ZERO, rate.tick_of(24)), rate).unwrap();
+            ids.push(it.id);
+            p.sequence_mut(seq).unwrap().video_tracks[0].items.push(it);
+        }
+        let opts = RenderOptions::default();
+        for (id, reverse) in [("earthquake", false), ("earthquake", true)] {
+            p.sequence_mut(seq).unwrap().video_tracks[0].transitions = vec![filmcraft_project::Transition {
+                id: filmcraft_project::TransitionId(1),
+                effect: filmcraft_project::find_effect(id).unwrap().instance(),
+                start: rate.tick_of(18),
+                duration: rate.tick_of(12),
+                from: ids.first().copied(),
+                to: ids.get(1).copied(),
+                align: Default::default(),
+                reverse,
+            }];
+            for f in [20, 24, 27] {
+                let t = rate.tick_of(f);
+                assert!(!filmcraft_render::plan::is_cpu_frame(&p, seq, t, opts, r.caps()), "{id} takes a GPU renderer");
+                let before = r.compositor.gpu_transitions;
+                let gpu = r.render(&p, seq, t, opts, &m).expect("GPU earthquake frame");
+                assert_eq!(r.compositor.gpu_transitions, before + 1, "{id}: drawn on the GPU");
+                assert_parity(&filmcraft_render::render_sequence(&p, seq, t, opts, &m), &gpu, &format!("{id} reverse={reverse} frame {f}"));
+                let (w8, h8, gpu8) = r.render_rgba8(&p, seq, t, opts, &m).expect("GPU earthquake RGBA8 frame");
+                assert_eq!(r.compositor.gpu_transitions, before + 2, "{id}: render_rgba8 drawn on the GPU");
+                assert_eq!((w8, h8), (gpu.w, gpu.h));
+                assert_eq!(gpu8, gpu.over_black_rgba8(), "{id} reverse={reverse} frame {f}: render_rgba8 matches float frame over black");
+            }
+        }
+    }
+
     /// Frames inside a Push transition (forward and reversed), which plans as a GPU composite,
     /// export on the GPU and match the CPU; a transition it cannot draw stays a CPU frame.
     #[test]
@@ -593,8 +1260,9 @@ mod tests {
         let mut p = Project::new("x");
         let mut m = SourceMap::default();
         let mut clips = Vec::new();
-        for (i, color) in [[0.9, 0.2, 0.1, 1.0], [0.1, 0.4, 0.95, 1.0]].into_iter().enumerate() {
-            let g = GeneratorSource::new(Generator::ColorMatte { color }, 320, 180, rate, Tick(4 * TICKS_PER_SECOND));
+        for (i, scene) in [filmcraft_media::DemoScene::OceanSunset, filmcraft_media::DemoScene::Forest].into_iter().enumerate() {
+            // textured sources: a wrong radius, offset or sampling coordinate shows up in the parity check
+            let g = GeneratorSource::new(Generator::Demo(scene), 320, 180, rate, Tick(4 * TICKS_PER_SECOND));
             let info = g.info().clone();
             let media = MediaClip {
                 media: MediaRef::Generator(g.generator.clone()),
