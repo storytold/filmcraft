@@ -45,6 +45,8 @@ log = { workspace = true }
 roxmltree = { workspace = true }
 chrono = { workspace = true }
 craft-docpath = { workspace = true }
+# The agent settings saved in the preferences (`integrations`); no UI and no network, every target.
+craft-control = { workspace = true }
 web-time = "1"
 image = { version = "0.25", default-features = false, features = ["png", "gif"] }
 

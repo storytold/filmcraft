@@ -43,6 +43,7 @@ pub mod hardware_encode;
 pub mod hybrid;
 #[cfg(target_os = "windows")]
 pub mod media_foundation;
+pub mod memory;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod nvdec;
 #[cfg(any(target_os = "windows", all(target_os = "linux", target_pointer_width = "64")))]
@@ -62,6 +63,7 @@ pub mod videotoolbox;
 pub mod videotoolbox_encode;
 
 pub use hybrid::HybridDecoder;
+pub use memory::total_physical_memory;
 
 /// What [`register`] made available.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,10 +74,20 @@ pub enum Availability {
     Unavailable(&'static str),
 }
 
-/// Register the platform's hardware video decoders (call once at startup; repeated calls are
-/// harmless). Streams they do not take, and every stream while hardware decoding is Off, keep
-/// using FilmCraft's own decoders.
+/// Register the platform's hardware video decoders and scale the default GOP frame budget
+/// with physical RAM (call once at startup; repeated calls are harmless). Streams they do not
+/// take, and every stream while hardware decoding is Off, keep using FilmCraft's own decoders.
 pub fn register() -> Availability {
+    static MEM_BUDGET_INIT: std::sync::Once = std::sync::Once::new();
+    MEM_BUDGET_INIT.call_once(|| {
+        if let Some(total_bytes) = memory::total_physical_memory() {
+            let budget = memory::default_frame_budget_for_ram(total_bytes);
+            let gib = total_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
+            log::info!("System RAM: {:.1} GiB, configured GOP frame budget: {} MB", gib, budget >> 20);
+            filmcraft_codecs::set_frame_budget(budget);
+        }
+    });
+
     #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
     {
         filmcraft_export::register_encoder(nvenc::export::factory);
@@ -110,9 +122,15 @@ pub fn register() -> Availability {
         filmcraft_export::register_hdr_probe(filmcraft_export::Format::Hevc, amf::hevc_hdr_available);
         filmcraft_export::register_hdr_probe(filmcraft_export::Format::Hevc, qsv::hevc_hdr_available);
         filmcraft_export::register_hdr_probe(filmcraft_export::Format::Av1, qsv::av1_hdr_available);
+        filmcraft_export::register_format_probe(filmcraft_export::Format::Av1, nvenc::av1_available);
+        filmcraft_export::register_hdr_probe(filmcraft_export::Format::Av1, nvenc::av1_hdr_available);
+        filmcraft_export::register_cqp_probe(filmcraft_export::Format::H264, nvenc::available);
+        filmcraft_export::register_cqp_probe(filmcraft_export::Format::Hevc, nvenc::hevc_available);
+        filmcraft_export::register_cqp_probe(filmcraft_export::Format::Hevc, qsv::hevc_available);
         nvenc::warm_hevc_probe();
         amf::warm_hevc_probe();
         qsv::warm_hevc_probe();
+        nvenc::warm_av1_probe();
         qsv::warm_av1_probe();
     }
     #[cfg(target_os = "windows")]
@@ -124,9 +142,9 @@ pub fn register() -> Availability {
         // and an NVIDIA card encodes on the card. Asking NVENC first instead would count its
         // "no NVIDIA GPU" answer as a declined hardware export on every AMD machine.
         ENCODERS.call_once(|| {
-            filmcraft_export::register_encoder(qsv::export::factory);
             filmcraft_export::register_encoder(nvenc::export::factory);
             filmcraft_export::register_encoder(amf::export::factory);
+            filmcraft_export::register_encoder(qsv::export::factory);
         });
         filmcraft_codecs::register_video_decoder(media_foundation_factory);
         filmcraft_codecs::hw::set_hw_backend("Media Foundation");

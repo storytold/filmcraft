@@ -197,7 +197,7 @@ no media outside its range, so there a kept In is moved to the subclip's first o
 the result's `sourceInClamped: [ids]` (present with `keepSourceIn`) names the clips it was moved for.
 
 **Colour** (`crates/engine/src/color.rs`): `sequence.colorSettings {workingSpace: rec709|rec2100-pq|
-rec2100-hlg, wideGamut, autoToneMap}`, `clip.interpretFootage {items?, colorSpace?: auto|<id>, pixelAspect?: [num, den]|file}`,
+rec2100-hlg, wideGamut, autoToneMap, hlgSdr?: ootf|bt2446}`, `clip.interpretFootage {items?, colorSpace?: auto|<id>, pixelAspect?: [num, den]|file}`,
 `color.spaces`, `media.colorInfo {item}`; LUTs: `lut.import {path, name?}`, `lut.list`,
 `lut.remove {id}`, `lut.export {lut, path, format?}`, `lumetri.setInputLut` / `lumetri.setLook
 {clip?, lut: lib:<id>|builtin:<id>|"", path?}`, `lumetri.setSection {clip?, section, on?}`,
@@ -208,7 +208,7 @@ result's `leftOut` names what a LUT cannot hold: vignette, sharpen, HSL Secondar
 and the clip's other effects; Rec. 709 sequences without wide gamut only; the Color Grading panel menu
 entry `panel.menu.LumetriColor.exportCube` asks for the path). Without
 params the menu entries open dialogs (ids `colorDialog.space.<id>`, `colorDialog.working.<id>`,
-`colorDialog.wideGamut`, `colorDialog.autoToneMap`, `colorDialog.ok|cancel`). Color Grading panel ids:
+`colorDialog.wideGamut`, `colorDialog.autoToneMap`, `colorDialog.hlgSdr.<id>`, `colorDialog.ok|cancel`). Color Grading panel ids:
 `lumetri.input_lut`, `lumetri.look_lut`, `lumetri.switch.<section>`, `lumetri.section.<section>`,
 `lumetri.match.*`; HDR scopes: `scopes.hdrWaveform`. `file.exportMedia {sdr: true}` exports an HDR
 sequence as tone-mapped SDR.
@@ -220,6 +220,19 @@ sequence as tone-mapped SDR.
 `deletePreset {name}`, `shortcuts.export` / `import {path}`, `shortcuts.audit`. Keys use `Cmd` (⌘ /
 Ctrl), `Ctrl` (macOS ⌃), `Alt`, `Shift`. The dialog (Edit ▸ Keyboard Shortcuts…, ⌥⌘K) uses ids
 `shortcuts.*` (`shortcuts.key.K`, `shortcuts.cell.<command>`, `shortcuts.ok`, …).
+
+## Agents in the open window
+
+While ArtCraft Launcher › Settings › AI agents lets agents use FilmCraft, the app runs a second
+server for them (`craft_automation::agents::AgentLink`), separate from `--control`: loopback only,
+on Settings › AI Integrations › Control Port (0 picks a free one), with the token in `agent-token`
+in the data folder (created owner-only) and the connection in `agent-connection.json` beside it.
+It speaks the same methods and the same JSON lines without a `token` field: a connection first
+authenticates once with the challenge handshake (`auth.challenge {clientNonce}` answered with
+`{serverNonce, serverProof}`, then `auth {proof}`; HMAC-SHA256 proofs keyed by the token, as in
+`craft_automation::security`), or with `auth {token}`. `filmcraft-cli mcp` finds it by itself
+([agents.md](agents.md#agents-in-the-open-window)); `ui.inspect` reports it under `agents`
+(`port`, `launchFlags`, `error`, `mcpFlag`, `allowed`).
 
 ## MCP
 `filmcraft-cli mcp` serves MCP on stdio: headless (in-process session; `--demo` / `--project p.fcproj`)
