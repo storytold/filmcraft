@@ -24,7 +24,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
-use crate::dock::PanelKind;
 use crate::native_dialogs::FileDialog;
 use crate::state::ClipDialogDraft;
 
@@ -322,7 +321,7 @@ fn defaults(app: &mut FilmcraftApp, cmd: &str, id: &str, bin: Option<Option<u64>
     let s = &mut app.session;
     Ok(match cmd {
         "edit.find" => {
-            let timeline = app.ui.focused == PanelKind::Timeline && s.active_sequence().is_some();
+            let timeline = app.ui.focused.is_timeline() && s.active_sequence().is_some();
             let last = s.state.find.clone();
             let rows = match &last {
                 Some(f) if f.scope == "project" => {

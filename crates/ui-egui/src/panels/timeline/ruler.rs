@@ -29,22 +29,17 @@ pub(super) fn draw_top(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, se
     let ruler = layout.ruler;
     // background of the whole top block
     p.rect_filled(Rect::from_min_max(rect.min, pos2(rect.max.x, ruler.max.y)), 0.0, t.panel_bg);
-    // current timecode: Premiere's big blue timecode
-    let tc = format_time(app.session.playhead(), rate, seq.settings.drop_frame, seq.settings.display, seq.settings.sample_rate as i64);
+    // current timecode: Premiere's big blue timecode (shows this pane's own sequence playhead)
+    let ph = if app.session.state.active_sequence == Some(seq_id) {
+        app.shown_playhead()
+    } else {
+        app.session.state.playheads.get(&seq_id).copied().unwrap_or(Tick::ZERO)
+    };
+    let tc = format_time(ph, rate, seq.settings.drop_frame, seq.settings.display, seq.settings.sample_rate as i64);
     let tc_rect = Rect::from_min_size(pos2(rect.min.x + 14.0, rect.min.y + 4.0), vec2(hw - 20.0, 20.0));
-    let tc_id = egui::Id::unique(("timeline-tc", seq_id));
-    match crate::widgets::timecode_field(
-        ui,
-        tc_id,
-        tc_rect,
-        &tc,
-        app.session.playhead(),
-        Tick::ZERO,
-        rate,
-        seq.settings.drop_frame,
-        seq.settings.display,
-        t.timecode,
-    ) {
+    app.auto.add("timeline.timecode", tc_rect, &tc);
+    let tc_id = ui.make_persistent_id(("timeline-tc", seq_id));
+    match crate::widgets::timecode_field(ui, tc_id, tc_rect, &tc, ph, Tick::ZERO, rate, seq.settings.drop_frame, seq.settings.display, t.timecode) {
         Some(Ok(time)) => {
             if let Err(e) = app.session.execute("playhead.set", json!({"time": time.0})) {
                 app.ui.status = e.to_string();
@@ -67,7 +62,7 @@ pub(super) fn draw_top(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, se
     ];
     for (icon, key, on, toggle, tip) in toggles {
         let r = Rect::from_min_size(pos2(x, y), vec2(28.0, 28.0));
-        let resp = ui.interact(r, egui::Id::unique(("tl-toggle", key)), Sense::click()).on_hover_text(tip);
+        let resp = ui.interact(r, ui.make_persistent_id(("tl-toggle", key)), Sense::click()).on_hover_text(tip);
         app.auto.add(&format!("timeline.toggle.{key}"), r, tip);
         if toggle && on {
             p.rect_filled(r, 4.0, t.pressed);

@@ -164,6 +164,22 @@ pub struct MarqueeAnchor {
     pub video: bool,
 }
 
+/// Live cross-sequence clip drag hover preview & drop payload shared between `Timeline` and
+/// `Timeline2` (#4682).
+#[derive(Clone, Debug)]
+pub struct CrossDragState {
+    pub from_pane: crate::dock::PanelKind,
+    pub to_pane: crate::dock::PanelKind,
+    pub from_seq: ItemId,
+    pub to_seq: ItemId,
+    pub clips: Vec<ClipId>,
+    pub anchor_clip: ClipId,
+    pub anchor_track: Option<(TrackKind, usize)>,
+    pub target_time: Tick,
+    pub insert: bool,
+    pub preview: Result<Vec<filmcraft_engine::cross_sequence::CrossDropPreviewItem>, String>,
+}
+
 #[derive(Clone, Debug)]
 pub enum Drag {
     Scrub {
@@ -171,6 +187,8 @@ pub enum Drag {
     },
     Move {
         clips: Vec<ClipId>,
+        /// The specific clip grabbed under the pointer (anchors cross-sequence time/track drops).
+        anchor_clip: ClipId,
         grab_tick: Tick,
         start_track: TrackId,
         offset: Tick,
@@ -286,20 +304,49 @@ fn label_color(app: &FilmcraftApp, l: filmcraft_project::Label) -> Color32 {
     crate::panels::settings::label_color(app, l)
 }
 
-/// Draw the Timeline and run its interaction. A missing or damaged active sequence shows the empty state; `stable_dt` is capped, and a project snapshot is kept
-/// while commands mutate the session.
+/// Draw the primary Timeline and run its interaction.
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
+    show_pane(app, ui, rect, crate::dock::PanelKind::Timeline);
+}
+
+/// Draw either the primary Timeline (`PanelKind::Timeline`) or the Second Timeline
+/// (`PanelKind::Timeline2`), isolating per-panel view, egui IDs, and automation prefixes (#4682).
+pub fn show_pane(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, pane: crate::dock::PanelKind) {
+    if pane == crate::dock::PanelKind::Timeline2 {
+        std::mem::swap(&mut app.ui.timeline, &mut app.ui.timeline2);
+        std::mem::swap(&mut app.tl, &mut app.tl2);
+        let prev_pane = app.drawing_timeline_pane;
+        app.drawing_timeline_pane = pane;
+        let auto_start = app.auto.elements.len();
+        ui.push_id("timeline2", |ui| show_inner(app, ui, rect, pane));
+        for e in &mut app.auto.elements[auto_start..] {
+            if let Some(rest) = e.id.strip_prefix("timeline.") {
+                e.id = format!("timeline2.{rest}");
+            }
+        }
+        app.drawing_timeline_pane = prev_pane;
+        std::mem::swap(&mut app.ui.timeline, &mut app.ui.timeline2);
+        std::mem::swap(&mut app.tl, &mut app.tl2);
+    } else {
+        app.drawing_timeline_pane = crate::dock::PanelKind::Timeline;
+        show_inner(app, ui, rect, pane);
+    }
+}
+
+/// Draw one Timeline pane and run its interaction. A missing or damaged sequence shows the empty
+/// state; `stable_dt` is capped, and a project snapshot is kept while commands mutate the session.
+fn show_inner(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, pane: crate::dock::PanelKind) {
     let t = app.tokens;
     let ctx = ui.ctx().clone();
-    let Some(seq_id) = app.session.state.active_sequence else {
+    let Some(seq_id) = app.timeline_pane_sequence(pane) else {
         empty_state(app, ui, rect);
         return;
     };
-    // A damaged project can name an active sequence that no longer exists.
+    // A damaged project can name a sequence that no longer exists.
     // Keep the immutable project snapshot alive while UI commands mutate the session.
     // Cloning a sequence here copies every clip and effect on every redraw.
     let project = app.session.project.clone();
-    let Some(seq) = app.session.state.active_sequence.and_then(|id| project.sequence(id)) else {
+    let Some(seq) = project.sequence(seq_id) else {
         empty_state(app, ui, rect);
         return;
     };
@@ -400,12 +447,17 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         }
     }
 
+    // Cross-sequence drag hover preview over this destination timeline (#4682).
+    if let Some(cd) = app.cross_drag.clone().filter(|cd| cd.to_pane == pane && cd.to_seq == seq_id) {
+        draw_cross_drag_preview(app, &painter, seq, &rows, &layout, content, vclip, aclip, &cd, &t);
+    }
+
     // ---- track headers
     draw_headers(app, ui, seq, &rows, rect, vclip, aclip, &t);
     // divider between video and audio
     let div = Rect::from_min_max(pos2(rect.min.x, split_y), pos2(content.max.x, split_y + DIVIDER_H));
     painter.rect_filled(div, 0.0, t.app_bg);
-    let div_resp = ui.interact(div, egui::Id::unique("tl-divider"), Sense::drag());
+    let div_resp = ui.interact(div, ui.make_persistent_id("tl-divider"), Sense::drag());
     if div_resp.hovered() || div_resp.dragged() {
         ctx.set_cursor_icon(CursorIcon::ResizeVertical);
     }
@@ -428,8 +480,12 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     // ---- top block: timecode + toggles, ruler
     draw_top(app, ui, rect, seq, &layout, &t, seq_id);
 
-    // ---- playhead
-    let ph = app.shown_playhead();
+    // ---- playhead (each pane shows its own sequence's playhead)
+    let ph = if app.session.state.active_sequence == Some(seq_id) {
+        app.shown_playhead()
+    } else {
+        app.session.state.playheads.get(&seq_id).copied().unwrap_or(Tick::ZERO)
+    };
     let px = layout.x_of(ph);
     if px >= content.min.x - 1.0 && px <= content.max.x + 1.0 {
         // a short head on the tick row, as in Effect Controls, so it leaves the markers and timecodes clear
@@ -485,6 +541,71 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         super::timeline_captions::interact(app, ui, seq, caption_area, &layout);
     }
     let _ = TICKS_PER_SECOND;
+}
+
+/// Paint the hover preview of a cross-sequence clip drag over the destination timeline (#4682).
+#[allow(clippy::too_many_arguments)]
+fn draw_cross_drag_preview(
+    app: &mut FilmcraftApp,
+    painter: &egui::Painter,
+    seq: &Sequence,
+    rows: &[Row],
+    layout: &Layout,
+    content: Rect,
+    vclip: Rect,
+    aclip: Rect,
+    cd: &CrossDragState,
+    t: &Tokens,
+) {
+    match &cd.preview {
+        Ok(items) => {
+            for item in items {
+                let clip_rect = if item.kind == TrackKind::Video { vclip } else { aclip };
+                let band = rows.iter().find(|r| r.kind == item.kind && r.index == item.dest_track).map(|r| r.rect).or_else(|| {
+                    let h = if item.kind == TrackKind::Video { app.ui.timeline.video_track_h } else { app.ui.timeline.audio_track_h };
+                    if item.kind == TrackKind::Video {
+                        let top = rows.iter().filter(|r| r.kind == TrackKind::Video).map(|r| r.rect.min.y).fold(layout.split_y, f32::min);
+                        let extra = item.dest_track.saturating_sub(seq.video_tracks.len()) as f32;
+                        let y1 = top - extra * h;
+                        Some(Rect::from_min_max(pos2(content.min.x, y1 - h), pos2(content.max.x, y1)))
+                    } else {
+                        let bot = rows.iter().filter(|r| r.kind == TrackKind::Audio).map(|r| r.rect.max.y).fold(layout.split_y + DIVIDER_H, f32::max);
+                        let extra = item.dest_track.saturating_sub(seq.audio_tracks.len()) as f32;
+                        let y0 = bot + extra * h;
+                        Some(Rect::from_min_max(pos2(content.min.x, y0), pos2(content.max.x, y0 + h)))
+                    }
+                });
+                let Some(band) = band else { continue };
+                let body = Rect::from_min_max(
+                    pos2(layout.x_of(item.start), band.min.y + 1.0),
+                    pos2(layout.x_of(item.start + item.duration).max(layout.x_of(item.start) + 2.0), band.max.y - 1.0),
+                );
+                let visible = body.intersect(clip_rect).intersect(content);
+                if visible.width() <= 0.0 || visible.height() <= 0.0 {
+                    continue;
+                }
+                let p = painter.with_clip_rect(clip_rect.intersect(content));
+                let fill = if cd.insert { t.accent.gamma_multiply(0.5) } else { t.accent.gamma_multiply(0.35) };
+                p.rect_filled(body, 3.0, fill);
+                p.rect_stroke(body, 3.0, Stroke::new(1.5, t.accent), StrokeKind::Inside);
+                if body.height() >= 18.0 {
+                    p.text(body.left_top() + vec2(4.0, 2.0), Align2::LEFT_TOP, &item.name, Tokens::ui(11.0), t.text);
+                }
+                app.auto.add(&format!("timeline.crossDropPreview.{}", item.clip.0), visible, &item.name);
+            }
+        }
+        Err(reason) => {
+            if let Some((kind, idx)) = cd.anchor_track
+                && let Some(row) = rows.iter().find(|r| r.kind == kind && r.index == idx)
+            {
+                let vis = row.rect.intersect(if kind == TrackKind::Video { vclip } else { aclip }).intersect(content);
+                if vis.is_positive() {
+                    painter.rect_filled(vis, 0.0, Color32::from_rgba_unmultiplied(210, 60, 60, 75));
+                    app.auto.add("timeline.crossDropRejected", vis, reason);
+                }
+            }
+        }
+    }
 }
 
 /// The timeline view's animated state: eases zoom and scroll toward their targets (or jumps
@@ -606,7 +727,11 @@ fn draw_clips(
 ) {
     // ---- clips
     let visible = (layout.tick_at(content.min.x - 2.0), layout.tick_at(content.max.x + 2.0));
-    let selection: Vec<ClipId> = app.session.state.selection.clone();
+    let selection: Vec<ClipId> = if app.session.state.active_sequence == Some(seq_id) {
+        app.session.state.selection.clone()
+    } else {
+        app.ui.sequence_selections.get(&seq_id.0).map(|v| v.iter().copied().map(ClipId).collect()).unwrap_or_default()
+    };
     let mut previews: HashMap<ClipId, (Tick, Tick, Option<TrackId>)> = HashMap::new(); // live drag preview: (start, dur, track)
     // clips whose media changes in the preview (a trimmed or rolled edge): drawn from the edited
     // item, so the waveform and thumbnail stay where the media is instead of squeezing (#374)
@@ -812,7 +937,7 @@ fn mix_volume(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, r: Rect
     let (resp, nv) = crate::widgets::hot_number(
         &mut vui,
         tl!("Mix"),
-        egui::Id::unique("timeline-mix-volume"),
+        ui.make_persistent_id("timeline-mix-volume"),
         db.max(FADER_MIN_DB),
         crate::widgets::HotNumberOptions::new(0.1, (FADER_MIN_DB, FADER_MAX_DB), 1, "", &app.tokens),
     );
@@ -839,7 +964,7 @@ fn empty_state(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         ui.painter().text(rect.center() + vec2(0.0, 50.0), Align2::CENTER_CENTER, hint, Tokens::ui(12.0), t.text_dim);
     }
     let b = Rect::from_center_size(rect.center() + vec2(0.0, 20.0), vec2(170.0, 26.0));
-    let resp = ui.interact(b, egui::Id::unique("tl-open-demo"), Sense::click());
+    let resp = ui.interact(b, ui.make_persistent_id("tl-open-demo"), Sense::click());
     app.auto.add("timeline.openDemo", b, "Open Demo Project");
     ui.painter().rect_filled(b, 13.0, if resp.hovered() { t.accent_hover } else { t.accent });
     ui.painter().text(b.center(), Align2::CENTER_CENTER, tl!("Open Demo Project"), Tokens::semibold(12.0), Color32::WHITE);

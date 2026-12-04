@@ -3431,6 +3431,15 @@ fn build() -> Vec<CommandSpec> {
             move_clips
         ),
         cmd!(
+            "timeline.copyToSequence",
+            "Copy Clips to Sequence",
+            [],
+            None,
+            r#"{"fromSequence":id,"toSequence":id,"clips":[id],"anchorClip":id?,"targetTrack":id|"new"?,"targetKind":"video|audio"?,"time":ticks,"insert":bool=false}"#,
+            has_seq,
+            crate::cross_sequence::copy_to_sequence
+        ),
+        cmd!(
             "timeline.trim",
             "Trim Edit",
             [],

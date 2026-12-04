@@ -491,8 +491,9 @@ fn start_drag(
             // as in Premiere Pro, a drag with the tool moves what it just selected
             if resp.drag_started() {
                 let clips = app.session.state.selection.clone();
-                (!clips.is_empty()).then_some(Drag::Move {
+                clips.first().copied().map(|anchor_clip| Drag::Move {
                     clips,
+                    anchor_clip,
                     grab_tick: t,
                     start_track: track,
                     offset: Tick::ZERO,
@@ -546,7 +547,16 @@ fn start_drag(
             }
             if resp.drag_started() {
                 let clips = app.session.state.selection.clone();
-                Some(Drag::Move { clips, grab_tick: t, start_track: track, offset: Tick::ZERO, track_delta: 0, new_track: None, copy: mods.alt })
+                Some(Drag::Move {
+                    clips,
+                    anchor_clip: clip,
+                    grab_tick: t,
+                    start_track: track,
+                    offset: Tick::ZERO,
+                    track_delta: 0,
+                    new_track: None,
+                    copy: mods.alt,
+                })
             } else {
                 None
             }
@@ -714,32 +724,39 @@ fn drag_update(app: &mut FilmcraftApp, ui: &mut egui::Ui, resp: &egui::Response,
                 }
                 Some(Drag::Pan { last: p, start_scroll, start_v, audio, start_a })
             }
-            Drag::Move { clips, grab_tick, start_track, .. } => {
-                let raw = rate.snap_nearest(t_here - grab_tick);
-                // snap the moved block's start or end
-                let first = clips.iter().filter_map(|c| seq.find_item(*c).map(|(_, i)| i.start)).min().unwrap_or_default();
-                let last = clips.iter().filter_map(|c| seq.find_item(*c).map(|(_, i)| i.end())).max().unwrap_or_default();
-                let s1 = snap(app, seq, layout, first + raw, &clips) - first;
-                let offset = if s1 != raw { s1 } else { snap(app, seq, layout, last + raw, &clips) - last };
-                let offset = offset.max(-first);
-                let cur_row = layout.row_at(p.y);
-                let start_row = layout.rows.iter().find(|r| r.track == start_track);
-                let track_delta = match (cur_row, start_row) {
-                    (Some(c), Some(s)) if c.kind == s.kind => c.index as i32 - s.index as i32,
-                    _ => 0,
-                };
-                if move_is_locked(seq, &clips, track_delta) {
-                    ctx.set_cursor_icon(CursorIcon::NotAllowed);
-                    Some(Drag::Move { clips, grab_tick, start_track, offset: Tick::ZERO, track_delta: 0, new_track: None, copy: mods.alt })
+            Drag::Move { clips, anchor_clip, grab_tick, start_track, .. } => {
+                if try_cross_sequence_hover(app, &ctx, seq, &clips, anchor_clip, grab_tick, p, mods) {
+                    Some(Drag::Move { clips, anchor_clip, grab_tick, start_track, offset: Tick::ZERO, track_delta: 0, new_track: None, copy: mods.alt })
                 } else {
-                    // A linked or multitrack selection gets one destination per source track.
-                    let new_track = start_row
-                        .filter(|_| clips.iter().all(|c| seq.find_item(*c).is_some_and(|(tid, _)| seq.track(tid).is_some_and(|t| !t.locked))))
-                        .and_then(|s| {
-                            let (vh, ah) = (app.ui.timeline.video_track_h, app.ui.timeline.audio_track_h);
-                            new_track_at(seq, layout, p.y, vh, ah).filter(|(kind, _)| *kind == s.kind)
-                        });
-                    Some(Drag::Move { clips, grab_tick, start_track, offset, track_delta, new_track, copy: mods.alt })
+                    if app.cross_drag.as_ref().is_some_and(|cd| cd.from_pane == app.drawing_timeline_pane) {
+                        app.cross_drag = None;
+                    }
+                    let raw = rate.snap_nearest(t_here - grab_tick);
+                    // snap the moved block's start or end
+                    let first = clips.iter().filter_map(|c| seq.find_item(*c).map(|(_, i)| i.start)).min().unwrap_or_default();
+                    let last = clips.iter().filter_map(|c| seq.find_item(*c).map(|(_, i)| i.end())).max().unwrap_or_default();
+                    let s1 = snap(app, seq, layout, first + raw, &clips) - first;
+                    let offset = if s1 != raw { s1 } else { snap(app, seq, layout, last + raw, &clips) - last };
+                    let offset = offset.max(-first);
+                    let cur_row = layout.row_at(p.y);
+                    let start_row = layout.rows.iter().find(|r| r.track == start_track);
+                    let track_delta = match (cur_row, start_row) {
+                        (Some(c), Some(s)) if c.kind == s.kind => c.index as i32 - s.index as i32,
+                        _ => 0,
+                    };
+                    if move_is_locked(seq, &clips, track_delta) {
+                        ctx.set_cursor_icon(CursorIcon::NotAllowed);
+                        Some(Drag::Move { clips, anchor_clip, grab_tick, start_track, offset: Tick::ZERO, track_delta: 0, new_track: None, copy: mods.alt })
+                    } else {
+                        // A linked or multitrack selection gets one destination per source track.
+                        let new_track = start_row
+                            .filter(|_| clips.iter().all(|c| seq.find_item(*c).is_some_and(|(tid, _)| seq.track(tid).is_some_and(|t| !t.locked))))
+                            .and_then(|s| {
+                                let (vh, ah) = (app.ui.timeline.video_track_h, app.ui.timeline.audio_track_h);
+                                new_track_at(seq, layout, p.y, vh, ah).filter(|(kind, _)| *kind == s.kind)
+                            });
+                        Some(Drag::Move { clips, anchor_clip, grab_tick, start_track, offset, track_delta, new_track, copy: mods.alt })
+                    }
                 }
             }
             Drag::Trim { clip, edge, mode, from, linked, .. } => seq.find_item(clip).map(|(_, it)| {
@@ -874,21 +891,30 @@ fn commit_drag(app: &mut FilmcraftApp, ctx: &egui::Context, resp: &egui::Respons
     if resp.drag_stopped() {
         // a drag Escape cancelled (#580) commits nothing
         let cancelled = std::mem::take(&mut app.tl.cancelled);
+        if cancelled {
+            app.cross_drag = None;
+        }
         if !cancelled && let Some(d) = app.tl.drag.take() {
             let r = match d {
-                Drag::Move { clips, offset, track_delta, new_track, copy, .. } if offset != Tick::ZERO || track_delta != 0 || new_track.is_some() => {
-                    // #1104: dropped past the last track, the clips go onto a new one
-                    let to = |tid| new_track.map_or_else(|| json!(shift_track(seq, tid, track_delta).unwrap_or(tid).0), |_| json!("new"));
-                    let mut seen = std::collections::HashSet::new();
-                    let moves: Vec<Value> = clips
-                        .iter()
-                        .filter(|c| seen.insert(**c))
-                        .filter_map(|c| seq.find_item(*c).map(|(tid, it)| json!({"clip": c.0, "track": to(tid), "time": (it.start + offset).max(Tick::ZERO).0})))
-                        .collect();
-                    // Option held while dropping copies (Premiere: Option-drag duplicates)
-                    let copying = copy || mods.alt;
-                    let captions = track_select_drag_captions(app, copying, mods.command);
-                    Some(app.session.execute("timeline.move", json!({"moves": moves, "insert": mods.command, "linked": false, "copy": copying, "captions": captions})))
+                Drag::Move { clips, offset, track_delta, new_track, copy, .. } => {
+                    if let Some(cd) = app.cross_drag.take().filter(|c| c.from_pane == app.drawing_timeline_pane) {
+                        Some(commit_cross_sequence_drop(app, cd, mods.command))
+                    } else if offset != Tick::ZERO || track_delta != 0 || new_track.is_some() {
+                        // #1104: dropped past the last track, the clips go onto a new one
+                        let to = |tid| new_track.map_or_else(|| json!(shift_track(seq, tid, track_delta).unwrap_or(tid).0), |_| json!("new"));
+                        let mut seen = std::collections::HashSet::new();
+                        let moves: Vec<Value> = clips
+                            .iter()
+                            .filter(|c| seen.insert(**c))
+                            .filter_map(|c| seq.find_item(*c).map(|(tid, it)| json!({"clip": c.0, "track": to(tid), "time": (it.start + offset).max(Tick::ZERO).0})))
+                            .collect();
+                        // Option held while dropping copies (Premiere: Option-drag duplicates)
+                        let copying = copy || mods.alt;
+                        let captions = track_select_drag_captions(app, copying, mods.command);
+                        Some(app.session.execute("timeline.move", json!({"moves": moves, "insert": mods.command, "linked": false, "copy": copying, "captions": captions})))
+                    } else {
+                        None
+                    }
                 }
                 Drag::Trim { clip, edge, mode, delta, linked, .. } if delta != Tick::ZERO => Some(app.session.execute(
                     "timeline.trim",
@@ -1226,7 +1252,7 @@ fn effect_drop_preview(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence
 pub(super) fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, layout: &Layout, rect: Rect) {
     let ctx = ui.ctx().clone();
     let area = Rect::from_min_max(pos2(layout.content.min.x, layout.ruler.min.y), layout.content.max);
-    let resp = ui.interact(area, egui::Id::unique("timeline-area"), Sense::click_and_drag());
+    let resp = ui.interact(area, ui.make_persistent_id("timeline-area"), Sense::click_and_drag());
     let pos = resp.hover_pos().or(resp.interact_pointer_pos());
     let mods = ctx.input(|i| i.modifiers);
     let tool = app.ui.tool;
@@ -1339,11 +1365,11 @@ pub(super) fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence
 
     // ---- context menu on clips (right-clicking an unselected clip selects it first); on a clip's
     // edge, the edit point menu instead (right-clicking an unselected edit point selects it first)
-    let edit_point_menu_id = egui::Id::unique("timeline.editPointMenu.target");
+    let edit_point_menu_id = ui.make_persistent_id("timeline.editPointMenu.target");
     // the clip right-clicked, remembered while its menu is open: Unlink leaves only it selected
-    let menu_clip_id = egui::Id::unique("timeline.clipMenu.clip");
+    let menu_clip_id = ui.make_persistent_id("timeline.clipMenu.clip");
     // right-clicking empty time between clips selects the gap and opens its menu (#648, #668)
-    let gap_menu_id = egui::Id::unique("timeline.gapMenu.open");
+    let gap_menu_id = ui.make_persistent_id("timeline.gapMenu.open");
     if resp.secondary_clicked()
         && let Some(p) = resp.interact_pointer_pos()
     {
@@ -1357,7 +1383,7 @@ pub(super) fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence
         ctx.data_mut(|d| d.insert_temp::<Option<EditPointTarget>>(edit_point_menu_id, None));
     }
     // on a marker of the ruler, the marker menu instead (right-clicking a marker selects it first)
-    let marker_menu_id = egui::Id::unique("timeline.markerMenu.target");
+    let marker_menu_id = ui.make_persistent_id("timeline.markerMenu.target");
     if resp.secondary_clicked()
         && let Some(p) = resp.interact_pointer_pos()
     {
@@ -1368,7 +1394,7 @@ pub(super) fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence
         ctx.data_mut(|d| d.insert_temp(marker_menu_id, marker.map(|m| m.id)));
     }
     // on the ruler away from a marker, the ruler's own menu, not the clip menu of an earlier press
-    let ruler_menu_id = egui::Id::unique("timeline.rulerMenu.open");
+    let ruler_menu_id = ui.make_persistent_id("timeline.rulerMenu.open");
     if resp.secondary_clicked()
         && let Some(p) = resp.interact_pointer_pos()
     {
@@ -1491,6 +1517,94 @@ pub(super) fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence
     drop_targets(app, ui, seq, layout);
 
     app.auto.add("timeline.tracks", layout.content, "tracks");
+}
+
+/// Check if a clip drag has moved over the other visible Timeline panel showing a different
+/// sequence, updating `app.cross_drag` with the shared engine preview (#4682).
+#[allow(clippy::too_many_arguments)]
+fn try_cross_sequence_hover(
+    app: &mut FilmcraftApp,
+    ctx: &egui::Context,
+    src_seq: &Sequence,
+    clips: &[ClipId],
+    anchor_clip: ClipId,
+    grab_tick: Tick,
+    p: Pos2,
+    mods: egui::Modifiers,
+) -> bool {
+    use crate::dock::{LayoutExt as _, PanelKind};
+    let from_pane = app.drawing_timeline_pane;
+    let to_pane = if from_pane == PanelKind::Timeline { PanelKind::Timeline2 } else { PanelKind::Timeline };
+    if !app.ui.dock.is_visible(to_pane) {
+        return false;
+    }
+    let Some(other_layout) = app.tl2.layout.as_ref() else {
+        return false;
+    };
+    if !other_layout.content.contains(p) {
+        return false;
+    }
+    let (Some(from_seq), Some(to_seq)) = (app.timeline_pane_sequence(from_pane), app.timeline_pane_sequence(to_pane)) else {
+        return false;
+    };
+    if from_seq == to_seq {
+        return false;
+    }
+    let Some(dst_seq) = app.session.project.sequence(to_seq) else {
+        return false;
+    };
+    let anchor_start = src_seq.find_item(anchor_clip).map(|(_, it)| it.start).unwrap_or(grab_tick);
+    let target_time = (other_layout.tick_at(p.x) - (grab_tick - anchor_start)).max(Tick::ZERO);
+    let anchor_track = other_layout.row_at(p.y).map(|r| (r.kind, r.index)).or_else(|| {
+        new_track_at(dst_seq, other_layout, p.y, app.ui.timeline2.video_track_h, app.ui.timeline2.audio_track_h).map(|(k, _)| (k, dst_seq.tracks(k).len()))
+    });
+    let targeted = filmcraft_engine::cross_sequence::sequence_targeted(&app.session, to_seq);
+    let preview = filmcraft_engine::cross_sequence::preview_cross_copy(src_seq, dst_seq, &targeted, clips, Some(anchor_clip), anchor_track, target_time)
+        .map_err(|e| e.to_string());
+    if preview.is_err() {
+        ctx.set_cursor_icon(CursorIcon::NotAllowed);
+    } else {
+        ctx.set_cursor_icon(CursorIcon::Copy);
+    }
+    app.cross_drag = Some(super::CrossDragState {
+        from_pane,
+        to_pane,
+        from_seq,
+        to_seq,
+        clips: clips.to_vec(),
+        anchor_clip,
+        anchor_track,
+        target_time,
+        insert: mods.command,
+        preview,
+    });
+    ctx.request_repaint();
+    true
+}
+
+/// Commit a cross-sequence clip drop via the registered `timeline.copyToSequence` command (#4682).
+fn commit_cross_sequence_drop(app: &mut FilmcraftApp, cd: super::CrossDragState, insert: bool) -> filmcraft_engine::Result<Value> {
+    let mut params = json!({
+        "fromSequence": cd.from_seq.0,
+        "toSequence": cd.to_seq.0,
+        "clips": cd.clips.iter().map(|c| c.0).collect::<Vec<_>>(),
+        "anchorClip": cd.anchor_clip.0,
+        "time": cd.target_time.0,
+        "insert": insert,
+    });
+    if let Some((kind, idx)) = cd.anchor_track
+        && let Some(dst) = app.session.project.sequence(cd.to_seq)
+    {
+        params["targetKind"] = json!(if kind == TrackKind::Audio { "audio" } else { "video" });
+        if let Some(tr) = dst.tracks(kind).get(idx) {
+            params["targetTrack"] = json!(tr.id.0);
+        } else {
+            params["targetTrack"] = json!("new");
+        }
+    }
+    let res = app.session.execute("timeline.copyToSequence", params)?;
+    app.focus_timeline_pane(cd.to_pane, Some(cd.to_seq));
+    Ok(res)
 }
 
 #[cfg(test)]

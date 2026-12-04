@@ -171,7 +171,11 @@ fn handle_ui_set(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Outc
         return err(e);
     }
     if let Some(f) = s("focused").and_then(PanelKind::from_name) {
-        app.ui.focused = f;
+        if f.is_timeline() {
+            app.focus_timeline_pane(f, None);
+        } else {
+            app.ui.focused = f;
+        }
     }
     if let Some(r) = s("playbackRes") {
         app.ui.program.res =
@@ -262,6 +266,26 @@ fn handle_ui_set(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Outc
 /// The `timeline` part of a `ui.set` payload: playback zoom and scroll, fit, track heights
 /// and the thumbnail mode.
 fn set_timeline(app: &mut FilmcraftApp, p: &Value) -> Result<(), String> {
+    if let Some(tl2) = p.get("timeline2") {
+        if let Some(seq) = tl2.get("sequence").and_then(Value::as_u64) {
+            app.ui.timeline2_sequence = Some(seq);
+        }
+        if let Some(v) = tl2.get("pps").and_then(Value::as_f64) {
+            app.ui.timeline2.pps = v;
+            app.ui.timeline2.target_pps = v;
+            app.ui.timeline2.fit_pending = false;
+        }
+        if let Some(v) = tl2.get("scroll").and_then(Value::as_f64) {
+            app.ui.timeline2.scroll = v;
+            app.ui.timeline2.target_scroll = v;
+        }
+        if let Some(v) = tl2.get("videoTrackHeight").and_then(Value::as_f64) {
+            app.ui.timeline2.video_track_h = v as f32;
+        }
+        if let Some(v) = tl2.get("audioTrackHeight").and_then(Value::as_f64) {
+            app.ui.timeline2.audio_track_h = v as f32;
+        }
+    }
     let Some(tl) = p.get("timeline") else { return Ok(()) };
     if let Some(v) = tl.get("pps").and_then(Value::as_f64) {
         app.ui.timeline.target_pps = v;
