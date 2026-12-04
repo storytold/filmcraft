@@ -414,6 +414,14 @@ fn drag_frame_needs_update(dragged: bool, stopped: bool) -> bool {
     dragged || stopped
 }
 
+fn slip_delta(from: Tick, pointer_tick: Tick, rate: filmcraft_time::FrameRate) -> Tick {
+    -(rate.snap_nearest(pointer_tick - from))
+}
+
+fn slip_delta_for_frame(from: Tick, pointer_tick: Tick, previous: Tick, rate: filmcraft_time::FrameRate, stopped: bool, has_release_position: bool) -> Tick {
+    if stopped && !has_release_position { previous } else { slip_delta(from, pointer_tick, rate) }
+}
+
 /// Cursor feedback: what a press here would grab (#259) — the cursor for it, the trim
 /// bracket on an edge, and the razor's preview line.
 fn hover_cursor(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, layout: &Layout, pos: Option<Pos2>) {
@@ -837,11 +845,12 @@ struct DragUpdate<'a> {
     p: Pos2,
     t_here: Tick,
     stopped: bool,
+    has_release_position: bool,
 }
 
 impl DragUpdate<'_> {
     fn apply(self, d: Drag) -> Option<Drag> {
-        let Self { app, ui, ctx, seq, layout, p, t_here, stopped } = self;
+        let Self { app, ui, ctx, seq, layout, p, t_here, stopped, has_release_position } = self;
         let rate = seq.settings.frame_rate;
         let mods = ctx.input(|i| i.modifiers);
         match d {
@@ -928,11 +937,7 @@ impl DragUpdate<'_> {
                 Drag::Roll { left, right, delta, from }
             }),
             Drag::Slip { clip, from, delta: was, preview } => {
-                // When egui reports an outside release through the Timeline response, its
-                // interact position can fall back to the press origin. Keep the last accepted
-                // slip in that case; a real move back to the origin already updated `was` to 0.
-                let at_origin = t_here == from;
-                let delta = if stopped && at_origin && was != Tick::ZERO { was } else { -(rate.snap_nearest(t_here - from)) };
+                let delta = slip_delta_for_frame(from, t_here, was, rate, stopped, has_release_position);
                 // the four-up follows the drag frame by frame; a pointer still within one frame keeps it
                 let preview = if delta == was && preview.is_some() {
                     preview
@@ -1005,7 +1010,8 @@ fn drag_update(app: &mut FilmcraftApp, ui: &mut egui::Ui, resp: &egui::Response,
     // position and the last PointerMoved event when the final motion and button release arrive in
     // one input pass. If a drag ended outside the response without a release event here, keep its
     // last accepted update rather than trusting a stale interact position.
-    let pointer_pos = released_drag_pointer_pos(app, &ctx)
+    let release_pos = released_drag_pointer_pos(app, &ctx);
+    let pointer_pos = release_pos
         .or_else(|| if stopped && !response_stopped { None } else { ctx.input(|i| i.pointer.latest_pos()).or_else(|| resp.interact_pointer_pos()) });
     // ---- drag
     if !app.tl.cancelled
@@ -1014,7 +1020,7 @@ fn drag_update(app: &mut FilmcraftApp, ui: &mut egui::Ui, resp: &egui::Response,
         && let Some(d) = app.tl.drag.clone()
     {
         let t_here = layout.tick_at(p.x);
-        let new = DragUpdate { app, ui, ctx: &ctx, seq, layout, p, t_here, stopped }.apply(d);
+        let new = DragUpdate { app, ui, ctx: &ctx, seq, layout, p, t_here, stopped, has_release_position: release_pos.is_some() }.apply(d);
         app.tl.drag = new.filter(|drag| {
             let blocked = drag_is_locked(&app.session, seq, drag);
             if blocked {
@@ -1848,6 +1854,14 @@ mod marquee_tests {
         output.textures_delta.clear();
 
         assert_eq!(found, Some(position));
+    }
+
+    #[test]
+    fn slip_release_at_press_tick_clears_previous_offset() {
+        let rate = filmcraft_time::FrameRate::FPS_24;
+        let previous = rate.tick_of(3);
+        assert_eq!(slip_delta_for_frame(Tick::ZERO, Tick::ZERO, previous, rate, true, true), Tick::ZERO);
+        assert_eq!(slip_delta_for_frame(Tick::ZERO, Tick::ZERO, previous, rate, true, false), previous);
     }
 
     #[test]

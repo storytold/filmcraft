@@ -24,6 +24,19 @@ pub struct FileDialogState {
     recovery_content_confirmed: HashSet<String>,
 }
 
+fn clear_recovery_confirmation(state: &mut FileDialogState) {
+    if let Some(key) = state.recovery_confirmation_key.take() {
+        state.recovery_content_confirmed.remove(&key);
+    }
+    state.recovery_confirmation_id = None;
+}
+
+fn recovery_dialog_open_after_frame(state: &mut FileDialogState, requested_open: bool, has_candidates: bool) -> bool {
+    let keep_open = requested_open && has_candidates;
+    if !keep_open { clear_recovery_confirmation(state); }
+    keep_open
+}
+
 fn recovery_check_results_key() -> egui::Id {
     egui::Id::unique("recovery-content-check-results")
 }
@@ -99,6 +112,7 @@ pub fn show_recovery(app: &mut FilmcraftApp, ctx: &egui::Context) -> bool {
     let list = app.session.execute("file.recoveryList", json!({})).unwrap_or_default();
     let mut items = list.as_array().cloned().unwrap_or_default();
     if items.is_empty() {
+        clear_recovery_confirmation(&mut app.file_dialogs);
         return false;
     }
     let candidates = app.session.recovery_candidates().to_vec();
@@ -119,13 +133,11 @@ pub fn show_recovery(app: &mut FilmcraftApp, ctx: &egui::Context) -> bool {
     {
         let key = recovery_cache_key(candidate);
         if app.file_dialogs.recovery_confirmation_key.as_deref() != Some(key.as_str()) {
-            app.file_dialogs.recovery_confirmation_id = None;
-            app.file_dialogs.recovery_confirmation_key = None;
+            clear_recovery_confirmation(&mut app.file_dialogs);
         } else if app.file_dialogs.recovery_content_checked.contains(&key) && !app.file_dialogs.recovery_content_pending.contains(&key) {
             let changed = app.file_dialogs.recovery_content_changed.contains(&key);
             let confirmed = app.file_dialogs.recovery_content_confirmed.remove(&key);
-            app.file_dialogs.recovery_confirmation_id = None;
-            app.file_dialogs.recovery_confirmation_key = None;
+            clear_recovery_confirmation(&mut app.file_dialogs);
             if !changed || confirmed {
                 match app.session.execute("file.recover", json!({ "id": id })) {
                     Ok(_) => return false,
@@ -297,7 +309,7 @@ pub fn show_recovery(app: &mut FilmcraftApp, ctx: &egui::Context) -> bool {
         });
     });
     app.file_dialogs.recovery_choice = choice;
-    open && !app.session.recovery_candidates().is_empty()
+    recovery_dialog_open_after_frame(&mut app.file_dialogs, open, !app.session.recovery_candidates().is_empty())
 }
 
 pub fn show_revert(app: &mut FilmcraftApp, ctx: &egui::Context) -> bool {
@@ -413,5 +425,20 @@ mod recovery_revalidation_tests {
     fn recovery_content_check_panic_requires_confirmation_instead_of_sticking_pending() {
         assert!(super::recovery_check_result(|| panic!("synthetic comparison failure")));
         assert!(!super::recovery_check_result(|| false));
+    }
+
+    #[test]
+    fn closing_recovery_revokes_pending_confirmation() {
+        let key = "candidate:generation".to_string();
+        let mut state = FileDialogState {
+            recovery_confirmation_id: Some("candidate".to_string()),
+            recovery_confirmation_key: Some(key.clone()),
+            recovery_content_confirmed: std::collections::HashSet::from([key.clone()]),
+            ..FileDialogState::default()
+        };
+        assert!(!super::recovery_dialog_open_after_frame(&mut state, false, true));
+        assert!(state.recovery_confirmation_id.is_none());
+        assert!(state.recovery_confirmation_key.is_none());
+        assert!(!state.recovery_content_confirmed.contains(&key));
     }
 }

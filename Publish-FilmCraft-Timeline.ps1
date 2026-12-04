@@ -155,6 +155,14 @@ if ($LASTEXITCODE -ne 0) {
 }
 Write-Host ($commitOutput -join [Environment]::NewLine)
 
+$committedHead = Invoke-GitText @('rev-parse', 'HEAD')
+$committedTree = Invoke-GitText @('rev-parse', 'HEAD^{tree}')
+$commitLine = Invoke-GitText @('rev-list', '--parents', '-n', '1', 'HEAD')
+$commitParts = @($commitLine -split '\s+' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+if ($committedTree -cne $treeBefore -or $commitParts.Count -ne 2 -or $commitParts[0] -cne $committedHead -or $commitParts[1] -cne $headBefore) {
+    throw 'The new commit does not contain exactly the reviewed tree as a single-parent commit on the reviewed HEAD; refusing to push.'
+}
+
 $pushOutput = & git -C $RepositoryRoot push --no-follow-tags $ExpectedPushDestination "refs/heads/${Branch}:refs/heads/${Branch}" 2>&1
 if ($LASTEXITCODE -ne 0) {
     throw "Push failed after the commit was created locally. The remote may have accepted it despite the error; verify the destination before retrying. $($pushOutput -join [Environment]::NewLine)"
