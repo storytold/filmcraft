@@ -536,6 +536,16 @@ fn depth_limited_reference_is_retried_after_its_target_becomes_available() {
     );
     let transitions: Vec<_> = m63.video_tracks.iter().flat_map(|track| &track.transitions).collect();
     assert_eq!(transitions.len(), 3, "tracks={:?}", m63.video_tracks);
+    for (track_index, track) in m63.video_tracks.iter().enumerate() {
+        for transition in &track.transitions {
+            for endpoint in [transition.from, transition.to].into_iter().flatten() {
+                assert!(
+                    track.items.iter().any(|clip| clip.id == endpoint),
+                    "transition endpoint {endpoint:?} must stay with its clips on video track {track_index}"
+                );
+            }
+        }
+    }
     let clips: Vec<_> = m63.video_tracks.iter().flat_map(|track| &track.items).collect();
     let pair_ids: Vec<_> =
         clips.iter().filter(|clip| matches!(clip.name.as_str(), "Deferred pair first" | "Deferred pair second")).map(|clip| clip.id).collect();

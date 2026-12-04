@@ -1166,6 +1166,12 @@ impl<'a, 'i> Imp<'a, 'i, '_> {
                 if self.sequence_revisions.get(&deferred.parent).copied().unwrap_or_default() == revision {
                     let still_deferred = self.deferred_depth_refs.iter().any(|next| next.parent == deferred.parent && next.node.range() == range);
                     if !still_deferred
+                        && let Some(recovered) = recovered_video
+                        && let Some(destination) = parent.video_tracks.iter().position(|track| track.items.iter().any(|clip| clip.id == recovered))
+                    {
+                        self.move_deferred_transitions(&mut parent, recovered, destination);
+                    }
+                    if !still_deferred
                         && let Some(reserved) = deferred.reserved_video
                         && recovered_video != Some(reserved)
                     {
