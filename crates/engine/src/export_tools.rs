@@ -27,7 +27,7 @@ use std::sync::atomic::Ordering;
 
 use filmcraft_export::presets::{DEFAULT_PRESET, preset_key};
 use filmcraft_export::{BitrateMode, ExportPreset, ExportSettings, Format, GpuRendering, HardwareEncoding};
-use filmcraft_project::{ItemId, MediaRef, Project};
+use filmcraft_project::{ItemId, MediaClip, MediaRef, Project};
 use filmcraft_time::{FrameRate, Tick, TimeRange};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -496,23 +496,65 @@ fn export_file_keys(path: &Path) -> impl Iterator<Item = ExportFile> + use<> {
     std::iter::once(ExportFile::Path(real)).chain(identity)
 }
 
+/// The files a media item reads: its file and proxy and, for an image sequence, the stills after
+/// the first, which the item finds by their numbers.
+pub(crate) fn media_files(s: &Session, m: &MediaClip) -> Vec<String> {
+    let follow = |media: &MediaRef| match media {
+        MediaRef::File { path } => s.media.follow(path).ok(),
+        MediaRef::Generator(_) => None,
+    };
+    let primary = follow(&m.media);
+    let mut files: Vec<String> = primary.iter().cloned().chain(m.proxy.as_ref().and_then(follow)).collect();
+    if m.info.kind == filmcraft_media::MediaKind::ImageSequence
+        && let Some(first) = &primary
+    {
+        files.extend(crate::media_pool::image_sequence_frames(first, &*s.services).unwrap_or_default().into_iter().flatten().filter(|still| still != first));
+    }
+    files
+}
+
 fn project_media_files<'a>(s: &'a Session, project: &'a Project) -> impl Iterator<Item = ExportFile> + 'a {
-    project
-        .items
-        .values()
-        .filter_map(|i| i.as_media())
-        .flat_map(|m| std::iter::once(&m.media).chain(&m.proxy))
-        .filter_map(|media| {
-            let MediaRef::File { path } = media else { return None };
-            s.media.follow(path).ok()
-        })
-        .flat_map(|file| export_file_keys(Path::new(&file)))
+    project.items.values().filter_map(|i| i.as_media()).flat_map(move |m| media_files(s, m)).flat_map(|file| export_file_keys(Path::new(&file)))
+}
+
+/// The numbered stills of an image sequence export that are already on disk. They are a still per
+/// frame, so one directory listing stands in for a lookup of each.
+fn existing_stills(project: &Project, seq: ItemId, settings: &ExportSettings) -> Vec<String> {
+    let Some(count) = sequence_frames(project, seq, settings) else { return Vec::new() };
+    let first = filmcraft_export::image_sequence_path(&settings.path, 0, count);
+    let dir = Path::new(&first).parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    // Folded to lower case: on a case-insensitive file system `shot000.PNG` is `Shot000.png`.
+    let fold = |name: &std::ffi::OsStr| name.to_string_lossy().to_lowercase();
+    let listed: std::collections::HashSet<String> = std::fs::read_dir(dir).map(|d| d.flatten().map(|e| fold(&e.file_name())).collect()).unwrap_or_default();
+    (0..count)
+        .map(|n| filmcraft_export::image_sequence_path(&settings.path, n, count))
+        .filter(|still| Path::new(still).file_name().is_some_and(|name| listed.contains(&fold(name))))
+        .collect()
+}
+
+/// The files an export of `seq` creates or truncates, none of which may be project media: its
+/// path, an OP-Atom export's audio files beside it, and for an image sequence, which never writes
+/// `settings.path`, the numbered stills already on disk.
+pub(crate) fn export_outputs(project: &Project, seq: ItemId, settings: &ExportSettings) -> Vec<String> {
+    if settings.is_image_sequence() {
+        return existing_stills(project, seq, settings);
+    }
+    let mut files = vec![settings.path.clone()];
+    if settings.format == filmcraft_export::Format::MxfOpAtom
+        && settings.has_audio()
+        && let Some(q) = project.sequence(seq)
+    {
+        let channels = settings.resolve(q.settings.width, q.settings.height, q.settings.frame_rate, q.settings.sample_rate).channels;
+        files.extend(filmcraft_export::opatom_audio_paths(&settings.path, channels as usize));
+    }
+    files
 }
 
 /// Keep a suggested filename in its folder, skipping names used by source or proxy media.
 pub fn suggested_export_path(s: &Session, path: String) -> Result<String> {
     let files: std::collections::HashSet<_> = project_media_files(s, &s.project).collect();
-    let available = |path: &Path| !export_file_keys(path).any(|key| files.contains(&key));
+    // A typed `~/` names the home folder, as it does when the export runs.
+    let available = |path: &Path| !export_file_keys(Path::new(&expand_home(&path.to_string_lossy()))).any(|key| files.contains(&key));
     if available(Path::new(&path)) {
         return Ok(path);
     }
@@ -588,12 +630,13 @@ pub fn spawn_export(s: &mut Session, project: Arc<Project>, seq: ItemId, mut set
     if let Some(dir) = Path::new(&settings.path).parent().filter(|d| !d.as_os_str().is_empty() && !s.services.export_in_memory()) {
         let _ = std::fs::create_dir_all(dir);
     }
-    // Check the final path before sidecars or the muxer can write, including when a queued job starts.
-    let output: Vec<_> = export_file_keys(Path::new(&settings.path)).collect();
-    if project_media_files(s, &project).any(|file| output.contains(&file))
-        || (!Arc::ptr_eq(&project, &s.project) && project_media_files(s, &s.project).any(|file| output.contains(&file)))
-    {
-        return Err(bad("export", format!("{} is project media. Choose another destination", settings.path)));
+    // Check every file the export writes before sidecars or the muxer can, including when a queued job starts.
+    let mut media: std::collections::HashSet<ExportFile> = project_media_files(s, &project).collect();
+    if !Arc::ptr_eq(&project, &s.project) {
+        media.extend(project_media_files(s, &s.project));
+    }
+    if let Some(file) = export_outputs(&project, seq, &settings).into_iter().find(|file| export_file_keys(Path::new(file)).any(|key| media.contains(&key))) {
+        return Err(bad("export", format!("{file} is project media. Choose another destination")));
     }
     write_sidecar(s, &project, seq, &settings)?;
     let id = s.jobs.iter().map(|j| j.id).max().unwrap_or(0) + 1;
@@ -655,9 +698,9 @@ fn file_name(path: &str) -> String {
     Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.to_string())
 }
 
-/// For an image sequence, the first and last numbered stills it writes: it never writes
-/// `settings.path` itself. They are counted the way `export.resolve` counts `frames` (#4009).
-fn sequence_files(project: &Project, seq: ItemId, settings: &ExportSettings) -> Option<(String, String)> {
+/// How many numbered stills an image sequence export writes, counted the way `export.resolve`
+/// counts `frames` (#4009).
+fn sequence_frames(project: &Project, seq: ItemId, settings: &ExportSettings) -> Option<u64> {
     if !settings.is_image_sequence() {
         return None;
     }
@@ -665,7 +708,13 @@ fn sequence_files(project: &Project, seq: ItemId, settings: &ExportSettings) -> 
     let range = filmcraft_export::export_range(project, seq, settings).ok()?;
     let r = settings.resolve(q.settings.width, q.settings.height, q.settings.frame_rate, q.settings.sample_rate);
     let (f0, f1) = filmcraft_export::frame_span(r.rate, range);
-    let count = u64::try_from(f1.saturating_sub(f0)).ok().filter(|n| *n > 0)?;
+    u64::try_from(f1.saturating_sub(f0)).ok().filter(|n| *n > 0)
+}
+
+/// For an image sequence, the first and last numbered stills it writes: it never writes
+/// `settings.path` itself.
+fn sequence_files(project: &Project, seq: ItemId, settings: &ExportSettings) -> Option<(String, String)> {
+    let count = sequence_frames(project, seq, settings)?;
     Some((filmcraft_export::image_sequence_path(&settings.path, 0, count), filmcraft_export::image_sequence_path(&settings.path, count - 1, count)))
 }
 
