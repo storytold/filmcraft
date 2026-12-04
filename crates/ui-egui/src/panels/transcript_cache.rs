@@ -179,14 +179,15 @@ mod tests {
         assert_eq!(source.filler, [false, true, false]);
         assert_eq!(source.speakers, ["Host", "Guest"]);
         assert_eq!(source.paragraphs, [0..2, 2..3]);
-        assert_eq!(cache.pauses(Tick::from_seconds_f64(1.0)).len(), 1);
         assert_eq!(cache.pauses(Tick::from_seconds_f64(3.0)).len(), 0);
+        assert_eq!(cache.pauses(Tick::from_seconds_f64(1.0)).len(), 1);
+        assert!(cache.hits("ye", SearchOptions { whole_word: true, ..Default::default() }).ranges.is_empty());
         let hits = cache.hits("ye", SearchOptions::default());
         assert_eq!(hits.ranges, vec![2..3]);
         assert_eq!(hits.flags, [false, false, true]);
-        assert!(cache.hits("ye", SearchOptions { whole_word: true, ..Default::default() }).ranges.is_empty());
-        // back to the sequence: another view, other content; the same query, options and pause
-        // threshold give what a cache that never saw the source gives
+        // back to the sequence: another view, other content. The query, options and pause
+        // threshold last asked for in the source are asked for again, so only the view change
+        // can refresh them; they give what a cache that never saw the source gives
         let sequence = cache.view_content(&s, View::Sequence);
         assert!(!Arc::ptr_eq(&source, &sequence));
         let mut fresh = TranscriptCache::default();
