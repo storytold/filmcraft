@@ -65,7 +65,7 @@ pub(crate) fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, ctx
         .collect();
     let prefix = monitor_view::prefix(which);
     let width = ui.available_width().max(1.0);
-    let (mut time_view, mut fitted) = time_view(app, which, ctx, width);
+    let (mut time_view, mut fitted) = time_view(app, ui, which, ctx, width);
     let mut playhead = ctx.time;
     let follow = match app.session.prefs.timeline.auto_scroll.as_str() {
         "noScroll" => FollowMode::None,
@@ -176,7 +176,7 @@ pub(crate) fn waveform(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, 
         Some(pairs) if pairs.is_empty() => WaveData::Silent,
         Some(pairs) => WaveData::buckets(pairs, 256.0 * TICKS_PER_SAMPLE_48K / filmcraft_time::TICKS_PER_SECOND as f64, ctx.origin),
     };
-    let (mut view, _) = time_view(app, which, ctx, ui.available_width().max(1.0));
+    let (mut view, _) = time_view(app, ui, which, ctx, ui.available_width().max(1.0));
     let mut playhead = ctx.time;
     let source = if which == Which::Source { source_drag::payload(app, true, true) } else { None };
     let drag = source.map(|source| {
@@ -184,7 +184,8 @@ pub(crate) fn waveform(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, 
         let preview = drag.preview(app);
         (drag, preview)
     });
-    let output = TimelineView::new(tl!("Time"), Bind::bound(&mut view), ctx.format, ctx.end).plain().show(ui, |ui, _| {
+    // The strip's origin, so the room its fit leaves before the origin stays and the wave lines up under the strip.
+    let output = TimelineView::new(tl!("Time"), Bind::bound(&mut view), ctx.format, ctx.end).plain().fit_origin(ctx.origin).show(ui, |ui, _| {
         let mut wave = WaveformStrip::new(tl!("Waveform"), data)
             .in_out((ctx.mark_in, ctx.mark_out))
             .playhead(Bind::bound(&mut playhead))
@@ -212,12 +213,13 @@ pub(crate) fn waveform(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, 
     }
 }
 
-fn time_view(app: &FilmcraftApp, which: Which, ctx: &StripCtx, width: f32) -> (TimeView, bool) {
+fn time_view(app: &FilmcraftApp, ui: &egui::Ui, which: Which, ctx: &StripCtx, width: f32) -> (TimeView, bool) {
     let zoom = monitor_view::view(app, which).time_zoom;
     if zoom.is_none() {
         // The strip's own fit (`TimelineView::fit_origin`), so the view it is handed is the one it keeps: an empty
         // sequence's zero span would otherwise ask for a zoom the strip corrects, and writes back, every pass.
-        return (TimeView::fit(filmcraft_time::TimeRange::from_bounds(ctx.origin, ctx.end.max(ctx.origin)), width, 0.0), true);
+        let tokens = &craft::ui::runtime::env::Env::of(ui).tokens;
+        return (TimelineView::origin_fit(tokens, ctx.origin, ctx.end, width), true);
     }
     let [a, b] = zoom.filter(|[a, b]| a.is_finite() && b.is_finite() && a < b).map(|[a, b]| [a.clamp(0.0, 1.0), b.clamp(0.0, 1.0)]).unwrap_or([0.0, 1.0]);
     let span = (ctx.end - ctx.origin).seconds().max(0.000_001);
