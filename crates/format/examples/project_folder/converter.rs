@@ -107,12 +107,18 @@ fn assemble(folder: &Path, manifest: &Manifest, destination: &Path) -> io::Resul
     encode_at(folder, read_records(folder, manifest)?, destination)
 }
 
-fn encode_at(folder: &Path, mut records: ProjectRecords, destination: &Path) -> io::Result<Vec<u8>> {
+fn encode_at(folder: &Path, records: ProjectRecords, destination: &Path) -> io::Result<Vec<u8>> {
+    Ok(decode_at(folder, records, destination)?.0)
+}
+
+/// The standard document for `records` at `destination`, and the project the ordinary reader
+/// makes of it (with its repairs, such as a raised `next_id`).
+fn decode_at(folder: &Path, mut records: ProjectRecords, destination: &Path) -> io::Result<(Vec<u8>, filmcraft_project::Project)> {
     paths::rebase(&mut records, &folder.join(ROOT), destination)?;
     let document = records.into_document().map_err(invalid)?;
     let bytes = serde_json::to_vec(&document)?;
-    filmcraft_format::decode(&bytes).map_err(invalid)?;
-    Ok(bytes)
+    let project = filmcraft_format::decode(&bytes).map_err(invalid)?.project;
+    Ok((bytes, project))
 }
 
 fn write_payload(folder: &Path, value: Value, write_new: &mut impl FnMut(&Path, &[u8]) -> io::Result<()>) -> io::Result<String> {

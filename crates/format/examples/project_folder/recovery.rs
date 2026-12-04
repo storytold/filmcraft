@@ -1,9 +1,12 @@
 //! History is reachable from a single snapshot of the root. Rescue reads only the
 //! envelope and the selected sequence's transitive project-item dependencies.
-use super::{MANIFEST_LIMIT, Manifest, ROOT, check_hash, check_manifest, digest, encode_at, invalid, load_payload, read_member, read_records, revisions};
+use super::{
+    MANIFEST_LIMIT, Manifest, ROOT, check_hash, check_manifest, decode_at, digest, encode_at, invalid, load_payload, read_member, read_records, revisions,
+};
 use craft_fcproj_format::records::ProjectRecords;
 use filmcraft_format::{MAX_PROJECT_BYTES, atomic_write_new};
-use filmcraft_project::{ItemId, ItemKind, Project, ProjectItem};
+use filmcraft_project::{ItemId, ItemKind, Narration, Project, ProjectItem, ProjectLut, SourceGraphic, Transcript};
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::{io, path::Path};
@@ -113,6 +116,24 @@ pub(in super::super) fn rescue(folder: &Path, revision: &str, sequence: u64, out
     atomic_write_new(output, &encode_at(folder, records, output)?)
 }
 
+/// The stored value as the project reader reads it, `None` when absent.
+fn read<T: DeserializeOwned>(value: Option<&Value>) -> io::Result<Option<T>> {
+    value.map(T::deserialize).transpose().map_err(invalid)
+}
+
+/// Whether two stored values are the same to the project reader. Saving from the editor
+/// rewrites legacy fields (a media item's `info.audio` becomes `info.audio_streams`) and
+/// writes defaults out, so raw JSON equality would call an untouched record changed.
+fn same<T: DeserializeOwned + PartialEq>(past: Option<&Value>, present: Option<&Value>) -> io::Result<bool> {
+    Ok(read::<T>(past)? == read::<T>(present)?)
+}
+
+fn same_sidecars(past: &Value, present: &Value, key: &str) -> io::Result<bool> {
+    let entry = |field: &str| (past[field].get(key), present[field].get(key));
+    let (transcripts, graphics, narrations) = (entry("transcripts"), entry("source_graphics"), entry("narrations"));
+    Ok(same::<Transcript>(transcripts.0, transcripts.1)? && same::<SourceGraphic>(graphics.0, graphics.1)? && same::<Narration>(narrations.0, narrations.1)?)
+}
+
 pub(in super::super) fn restore_copy(folder: &Path, expected: &str, historical: &str, sequence: u64) -> io::Result<(u64, String)> {
     let root = folder.join(ROOT);
     let current = read_member(&root, MANIFEST_LIMIT)?;
@@ -121,38 +142,49 @@ pub(in super::super) fn restore_copy(folder: &Path, expected: &str, historical: 
     }
     let manifest = serde_json::from_slice(&current)?;
     let mut live = read_records(folder, &manifest)?;
+    // One reading of the records just loaded gives the destination bin and the id counter the
+    // standard reader repairs. The writer checks its locked base again before publishing.
+    let copy = ProjectRecords { envelope: live.envelope.clone(), bins: live.bins.clone(), items: live.items.clone() };
+    let (_, project) = decode_at(folder, copy, &root)?;
     let mut recovered = extract(folder, &at(folder, historical)?, sequence)?;
     let past = &recovered.envelope["project"];
     let present = live.envelope.get_mut("project").filter(|value| value.is_object()).ok_or_else(|| invalid("missing current project metadata"))?;
-    if past.get("luts") != present.get("luts") {
+    let luts = |project: &Value| read::<Vec<ProjectLut>>(project.get("luts")).map(Option::unwrap_or_default);
+    if luts(past)? != luts(present)? {
         return Err(invalid("project LUT library changed; use rescue to export the historical sequence"));
     }
     for (&id, value) in &recovered.items {
         if id == sequence {
             continue;
         }
-        let key = id.to_string();
-        if live.items.get(&id) != Some(value) || SIDECARS.iter().any(|field| past[field].get(&key) != present[field].get(&key)) {
+        if !same::<ProjectItem>(Some(value), live.items.get(&id))? || !same_sidecars(past, present, &id.to_string())? {
             return Err(invalid(format!("dependency item {id} changed or is missing; use rescue to export the historical sequence")));
         }
     }
-    let project = filmcraft_format::decode(&super::assemble(folder, &manifest, &root)?).map_err(invalid)?.project;
-    // The standard reader repairs low next_id values. Include this historical cut's
-    // internal IDs too, even if they were deleted from the live project.
-    let mut item = recovered.items.remove(&sequence).ok_or_else(|| invalid("missing selected sequence"))?;
-    let old_project_next = past["next_id"].as_u64().ok_or_else(|| invalid("missing historical id counter"))?;
-    let mut historical_cut = Project::new("");
-    historical_cut.items.insert(ItemId(sequence), serde_json::from_value(item.clone())?);
-    let id = project.next_id.max(old_project_next).max(historical_cut.max_id().saturating_add(1));
-    if id >= Project::MAX_NEXT_ID {
+    let mut item: ProjectItem = serde_json::from_value(recovered.items.remove(&sequence).ok_or_else(|| invalid("missing selected sequence"))?)?;
+    // Hand out ids past every id the live project or this cut's history has used. The copy's
+    // tracks, clips, markers and the rest get fresh ids too, so it shares none with the live
+    // cut: commands find clips by id, and a shared id would act on both cuts.
+    let first = project.next_id.max(past["next_id"].as_u64().ok_or_else(|| invalid("missing historical id counter"))?);
+    if first >= Project::MAX_NEXT_ID {
         return Err(invalid("project id limit reached"));
     }
-    item["id"] = json!(id);
-    item["created"] = json!(id);
-    item["name"] = json!(format!("{} (Recovered)", item["name"].as_str().ok_or_else(|| invalid("missing sequence name"))?));
-    live.items.insert(id, item);
+    let mut next = first;
+    let mut alloc = || {
+        next += 1;
+        next - 1
+    };
+    let id = alloc();
+    item.kind.reassign_ids(&mut alloc);
+    if next > Project::MAX_NEXT_ID {
+        return Err(invalid("project id limit reached"));
+    }
+    item.id = ItemId(id);
+    item.created = id;
+    item.name = format!("{} (Recovered)", item.name);
+    live.items.insert(id, serde_json::to_value(&item)?);
     present["items"].as_array_mut().ok_or_else(|| invalid("missing inventory"))?.push(json!(id));
-    present["next_id"] = json!(id + 1);
+    present["next_id"] = json!(next);
     for field in SIDECARS {
         if let Some(value) = past[field].get(sequence.to_string()) {
             present[field][id.to_string()] = value.clone();

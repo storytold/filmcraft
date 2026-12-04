@@ -8,8 +8,10 @@ use converter::{
     unpack,
 };
 use filmcraft_format::{SCHEMA_VERSION, atomic_write_new};
+use filmcraft_project::{ItemId, ItemKind, ProjectItem, Sequence};
 use serde_json::Value;
 use serde_json::json;
+use std::collections::BTreeSet;
 use std::{fs, io, path::Path};
 use tempfile::tempdir;
 
@@ -446,6 +448,31 @@ fn moving_a_sequence_survives_writer_death_at_each_publication_boundary() {
     }
 }
 
+/// `kind` with its own ids renumbered from 1, so two copies of one cut compare equal.
+fn canonical(mut kind: ItemKind) -> ItemKind {
+    let mut next = 0;
+    kind.reassign_ids(&mut || {
+        next += 1;
+        next
+    });
+    kind
+}
+
+/// The ids a sequence owns: tracks, clips, captions, transitions and markers.
+fn owned_ids(q: &Sequence) -> BTreeSet<u64> {
+    let mut ids: BTreeSet<u64> = q.markers.iter().map(|m| m.id.0).collect();
+    for track in q.all_tracks().chain(&q.submix_tracks) {
+        ids.insert(track.id.0);
+        ids.extend(track.items.iter().flat_map(|clip| std::iter::once(clip.id.0).chain(clip.markers.iter().map(|m| m.id.0))));
+        ids.extend(track.transitions.iter().map(|t| t.id.0));
+    }
+    for track in &q.caption_tracks {
+        ids.insert(track.id.0);
+        ids.extend(track.captions.iter().map(|c| c.id.0));
+    }
+    ids
+}
+
 #[test]
 fn historical_cut_restores_as_a_new_sequence_and_keeps_todays_edits() {
     let tmp = tempdir().unwrap();
@@ -484,17 +511,25 @@ fn historical_cut_restores_as_a_new_sequence_and_keeps_todays_edits() {
     let result_bytes = fs::read(out).unwrap();
     let reopened = filmcraft_format::decode(&result_bytes).unwrap();
     assert_eq!(reopened.schema_version, SCHEMA_VERSION);
-    assert!(reopened.project.sequence(filmcraft_project::ItemId(id)).is_some());
+    assert!(reopened.project.sequence(ItemId(id)).is_some());
     let result: Value = serde_json::from_slice(&result_bytes).unwrap();
+    // The copy is the historical cut under its own ids: commands find clips by id, so an id it
+    // shared with another sequence would let an edit meant for one cut act on the other.
+    let copy = reopened.project.item(ItemId(id)).unwrap();
+    let historical: ProjectItem = serde_json::from_value(past["project"]["items"]["73"].clone()).unwrap();
+    assert_eq!(canonical(copy.kind.clone()), canonical(historical.kind));
+    let copy_ids = owned_ids(copy.as_sequence().unwrap());
+    assert!(!copy_ids.is_empty());
+    for other in reopened.project.sequences().filter(|item| item.id.0 != id) {
+        assert!(copy_ids.is_disjoint(&owned_ids(other.as_sequence().unwrap())), "shares ids with {}", other.name);
+    }
+    assert!(result["project"]["next_id"].as_u64().unwrap() > reopened.project.max_id());
+    // Everything else is today's project.
     let mut expected = edited;
-    let mut copy = past["project"]["items"]["73"].clone();
-    copy["id"] = json!(id);
-    copy["created"] = json!(id);
-    copy["name"] = json!(format!("{} (Recovered)", copy["name"].as_str().unwrap()));
-    expected["project"]["items"][id.to_string()] = copy;
+    expected["project"]["items"][id.to_string()] = result["project"]["items"][id.to_string()].clone();
     let nested = expected["project"]["root"]["children"][0]["Bin"]["children"].as_array_mut().unwrap().iter_mut().find_map(|v| v.get_mut("Bin")).unwrap();
     nested["children"].as_array_mut().unwrap().push(json!({"Item":id}));
-    expected["project"]["next_id"] = json!(id + 1);
+    expected["project"]["next_id"] = result["project"]["next_id"].clone();
     assert_eq!(result, expected);
     assert!(restore_copy(&folder, &current_revision, &base, 73).unwrap_err().to_string().contains("stale"));
     assert!(restore_copy(&folder, &restored, &base, 5).is_err());
@@ -571,4 +606,30 @@ fn a_deleted_sequence_recovers_into_the_root_and_corrupt_history_cannot_be_used(
     let error = restore_copy(&folder, &next, &base, 73).unwrap_err();
     assert!(error.to_string().contains("damaged archived manifest"));
     assert_eq!(fs::read(folder.join(ROOT)).unwrap(), root);
+}
+
+#[test]
+fn a_legacy_project_saved_by_the_editor_restores_against_its_unchanged_sources() {
+    let tmp = tempdir().unwrap();
+    let folder = tmp.path().join("project");
+    let legacy = tmp.path().join("legacy.fcproj");
+    fs::write(&legacy, fixture("v1-edit.fcproj")).unwrap();
+    pack(&legacy, &folder, atomic_write_new).unwrap();
+    let checked_out = tmp.path().join("base.fcproj");
+    let base = checkout(&folder, &checked_out).unwrap();
+    let packed: Value = serde_json::from_slice(&fs::read(&checked_out).unwrap()).unwrap();
+    // Save from the editor: read and write the project as the app does, changing only the cut.
+    let mut project = filmcraft_format::decode(&fs::read(&checked_out).unwrap()).unwrap().project;
+    project.item_mut(ItemId(21)).unwrap().name = "Today's cut".into();
+    let saved = tmp.path().join("saved.fcproj");
+    fs::write(&saved, filmcraft_format::encode(&project, false)).unwrap();
+    let today = save(&folder, &base, &saved).unwrap();
+    let written: Value = serde_json::from_slice(&fs::read(&saved).unwrap()).unwrap();
+    assert_ne!(written["project"]["items"]["5"], packed["project"]["items"]["5"], "the editor rewrote the untouched media record");
+    let (id, _) = restore_copy(&folder, &today, &base, 21).unwrap();
+    let out = tmp.path().join("result");
+    unpack(&folder, &out).unwrap();
+    let reopened = filmcraft_format::decode(&fs::read(out).unwrap()).unwrap().project;
+    assert!(reopened.sequence(ItemId(id)).is_some());
+    assert_eq!(reopened.item(ItemId(21)).unwrap().name, "Today's cut");
 }

@@ -153,9 +153,11 @@ Run `project_folder history FOLDER` to list revision numbers and digests, newest
 Use `project_folder restore-copy FOLDER BASE_REVISION HISTORICAL_REVISION SEQUENCE_ID`
 to add the old cut alongside the current one. The result prints the new project item ID
 and revision. The copy goes into the current cut's bin, or the root if the original
-was removed. Existing media and nested sequences keep their IDs. If a required source
-is missing or changed, its attached data changed, or the project LUT library differs,
-use `rescue` to export the historical cut as a separate project.
+was removed. The copy's tracks, clips, markers and transitions get new IDs, so editing
+one cut never changes the other. Existing media and nested sequences keep their IDs. If a
+required source is missing or changed, its attached data changed, or the project LUT
+library differs, use `rescue` to export the historical cut as a separate project. Sources
+saved again by the editor without changes still count as unchanged.
 
 `project_folder rescue FOLDER HISTORICAL_REVISION SEQUENCE_ID NEW_FILE.fcproj` writes
 a standard project with the selected cut, its transitive sources and a fresh root bin.
