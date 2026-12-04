@@ -1275,8 +1275,10 @@ fn word(app: &mut FilmcraftApp, ui: &mut egui::Ui, st: &mut TranscriptUi, cx: &S
     if let Some(fill) = fill {
         text = text.background_color(fill);
     }
-    // the tab draws its own selection; the label does not also select its text
-    let resp = ui.add(egui::Label::new(text).selectable(false).sense(Sense::click_and_drag()));
+    // the tab draws its own selection; the label does not also select its text. A word is never
+    // broken over two lines: one that does not fit starts the next line whole, so its rectangle
+    // (what a click, a drag and the element list test) covers that word and no other
+    let resp = ui.add(egui::Label::new(text).selectable(false).wrap_mode(egui::TextWrapMode::Extend).sense(Sense::click_and_drag()));
     app.auto.add(&format!("text.transcript.word.{i}"), resp.rect, &w.text);
     if Some(i) == lay.scroll_to || (lay.follow && Some(i) == lay.current && lay.scroll_to.is_none()) {
         resp.scroll_to_me(Some(egui::Align::Center));

@@ -670,3 +670,26 @@ fn escape_clears_the_selected_words_and_their_marks() {
     assert!(!d.has("text.transcript.editor"));
     assert!(marks(&d).0.is_some(), "the marks stay");
 }
+
+/// A word that does not fit at the end of a line starts the next one whole: its rectangle is one
+/// line high and covers no other word, so a click or a drag over a word finds that word.
+#[test]
+fn a_word_that_wraps_covers_only_itself() {
+    let mut d = long_talk(120, |i| if i % 7 == 6 { format!("together{i}.") } else { format!("w{i}") });
+    d.frames(4);
+    let rects: Vec<(String, [f64; 4])> = d
+        .ids("text.transcript.word.")
+        .into_iter()
+        .map(|id| {
+            let r = crate::support::rect_of(&d.find_element(&id).unwrap());
+            (id, r)
+        })
+        .collect();
+    assert!(rects.len() > 20, "{} words drawn", rects.len());
+    for (i, (a, ra)) in rects.iter().enumerate() {
+        for (b, rb) in &rects[i + 1..] {
+            let overlap = ra[0] < rb[0] + rb[2] - 0.5 && rb[0] < ra[0] + ra[2] - 0.5 && ra[1] < rb[1] + rb[3] - 0.5 && rb[1] < ra[1] + ra[3] - 0.5;
+            assert!(!overlap, "{a} {ra:?} covers {b} {rb:?}");
+        }
+    }
+}
