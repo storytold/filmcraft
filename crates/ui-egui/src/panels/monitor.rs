@@ -206,7 +206,7 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
     let prefix = if which == Which::Program { "program" } else { "source" };
     let canvas_id = ui.make_persistent_id((prefix, if reference { "reference-canvas" } else { "picture-canvas" }));
     // The document is in square pixels (the frame's width times its pixel aspect), as the canvas
-    // controls of graphics, masks and transform handles place their parts (gr.A10).
+    // controls of graphics, masks and transform handles place their parts.
     let aspect = monitor_view::pixel_aspect(app, which);
     let doc = DocRect::new(0.0, 0.0, f64::from(frame.0) * aspect, f64::from(frame.1));
     let size = PixelSize::new(doc.width().round() as u32, frame.1);

@@ -7,7 +7,7 @@
 
 use craft::behavior::dock::{WorkspaceChrome, WorkspaceError, WorkspaceKeeps};
 use craft::ui::dialog::{DialogResult, dialog_id};
-use craft::ui::patterns::dock::{EditWorkspacesAction, HostedEditWorkspaces, HostedNewWorkspace, NewWorkspace};
+use craft::ui::patterns::dock::{EditWorkspacesAction, HostedEditWorkspaces, HostedNewWorkspace, NewWorkspace, WorkspaceRemoval};
 use craft::ui::patterns::form_dialogs::ListManagerLayout;
 use serde_json::{Value, json};
 
@@ -22,7 +22,7 @@ const EDIT_KEY: &str = "workspace.edit";
 
 /// `window.workspace.*`: switch (`window.workspace.<name>`), `reset`, `saveChanges`,
 /// `saveAs {name?}` (no name: open the dialog), `edit`, `rename {from, to}`, `delete {name}`.
-// PLAN: the caller in `menus.rs` (shell-w9) passes its `ctx`, which opening a dialog needs
+// `ctx` is needed to open a dialog.
 pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
     let ws = id.strip_prefix("window.workspace.")?;
     let arg = |k: &str| params.get(k).and_then(Value::as_str).map(str::to_string);
@@ -156,7 +156,9 @@ fn open_edit(app: &mut FilmcraftApp, ctx: &egui::Context) -> Result<Value, Strin
     let dialog = HostedEditWorkspaces::new(&app.workspaces)
         .automation_key("workspaces.edit")
         // Production listed the workspaces first, then the name with Rename, with Delete and Close in the foot.
-        .layout(ListManagerLayout::Stacked);
+        .layout(ListManagerLayout::Stacked)
+        // Its one Delete button read Restore Original on a changed built-in workspace.
+        .removal(WorkspaceRemoval::Switching);
     let _ = super::dialogs::host(ctx).with(|host| host.open_unless_open(dialog).ok());
     Ok(json!({"dialog": "editWorkspaces", "workspaces": dock::names(&app.workspaces)}))
 }
@@ -175,7 +177,6 @@ pub(crate) fn workspace_rows(app: &FilmcraftApp) -> Vec<craft::menu::Row> {
         .map(|n| {
             let on = n == app.ui.workspace;
             let command = format!("window.workspace.{}", slug(&n));
-            // PLAN: assumed `crate::i18n::{I18N, lang}` (shell-w16)
             let label = crate::menus::UI_COMMANDS.iter().find(|cmd| cmd.id == command).map_or(n.as_str(), |cmd| cmd.label);
             craft::menu::Row::new(&["Window", "Workspaces"], command.as_str(), crate::i18n::I18N.t(crate::i18n::lang(), label).to_string())
                 .english(label)
@@ -215,7 +216,6 @@ pub fn dialogs(app: &mut FilmcraftApp, ctx: &egui::Context) {
             app.ui.status = e;
         }
     }
-    // PLAN: assumed `HostedEditWorkspaces::refresh(&WorkspaceSet<P>)` (shell-w3, sh.C9)
     host.with(|h| {
         if let Some(dialog) = h.get_dyn_mut(edit_id).and_then(|d| d.downcast_mut::<HostedEditWorkspaces<PanelKind>>()) {
             dialog.refresh(&app.workspaces);

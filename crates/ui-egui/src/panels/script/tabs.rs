@@ -85,7 +85,7 @@ fn close(app: &mut FilmcraftApp, item: Option<u64>) {
 }
 
 /// The tab strip over the panel: select, close (the shown tab's close button sits before its title), and reorder by
-/// drag or the framework strip's Cmd+] and Cmd+[ (Ctrl off macOS; q822). A switch away from a row being edited
+/// drag or the framework strip's Cmd+] and Cmd+[ (Ctrl off macOS), the framework's tab-move keys. A switch away from a row being edited
 /// first commits the row, and stays put when that fails.
 pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     // Help closes only while another tab stays open to show.

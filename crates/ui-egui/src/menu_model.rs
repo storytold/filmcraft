@@ -1,5 +1,5 @@
 //! The menu bar model: the nine menus built from the app's state, and the per-pass sync of the
-//! menu bar the framework draws and the native menu (sh.A3).
+//! menu bar the framework draws and the native menu.
 
 use craft::menu::{
     Gate, ItemRole, ItemState, LanguageChoice, LanguageLabels, LanguageMenu, LanguageRow, LayoutOptions, MenuBar, MenuRole, Node, Row, ThemeChoice,
@@ -128,7 +128,6 @@ fn rows(app: &FilmcraftApp) -> Vec<Row> {
 
 /// The Appearance choice the theme client shows: the system mode, or the theme of the shown mode's slot.
 fn current_theme(app: &FilmcraftApp) -> ThemeChoice {
-    // PLAN: assumed `craft::theme::ModeChoice` is reachable at this path (theme `selection.rs:15`)
     use craft::theme::ModeChoice;
     let shown = app.theme.shown();
     let dark = match shown.mode {
@@ -168,7 +167,7 @@ pub fn build(app: &FilmcraftApp) -> MenuBar {
     if let Some(view) = bar.menus.iter_mut().find(|m| m.role == MenuRole::View) {
         view.children.push(appearance);
     }
-    // Every command row is automation-addressable as `menu.<command id>` (L-18).
+    // Every command row is automation-addressable as `menu.<command id>`, production's ids.
     fn key_rows(nodes: &mut [Node]) {
         for node in nodes {
             match node {
@@ -210,7 +209,6 @@ pub fn build(app: &FilmcraftApp) -> MenuBar {
 
 /// The themes of Settings ▸ Appearance ▸ Color Theme as Appearance rows, from the one table of saved names.
 fn theme_rows() -> Vec<ThemeRow> {
-    // PLAN: assumed `appearance::COLOR_THEMES: [(command suffix, saved name, English label); 3]` (shell-w16)
     crate::appearance::COLOR_THEMES
         .iter()
         .map(|(_, saved, name)| {
@@ -229,7 +227,6 @@ pub(crate) fn sync(app: &mut FilmcraftApp, ctx: &egui::Context) {
     // The rows read the preferences, the workspaces and the theme client, which carry no revision to key on, so the
     // bar is laid out and given its keymap and states each pass, and `app.menu_bar` is written (its revision moves)
     // only when the result differs from what it holds.
-    // PLAN: assumed `Tracked::new(value)` and `Shortcuts::keymap(&self) -> &Keymap` (sh.A14, shell-w13)
     let mut fresh = Tracked::new(build(app));
     apply_keymap(&mut fresh, app.session.shortcuts.keymap());
     let states: std::collections::HashMap<String, (bool, Option<bool>)> =
@@ -308,7 +305,6 @@ mod tests {
         let ctx = egui::Context::default();
         let mut app = default_app();
         assert!(app.session.project.items.is_empty() && !app.session.is_enabled("edit.copy"), "the premise: nothing to copy");
-        // PLAN: assumed `GfxEdit: Default` (gr.A15 keeps the type)
         app.ui.gfx_edit = Some(Default::default());
         let seen = Rc::new(RefCell::new(None));
         app.native_menu = Some(NativeMenu::new(Box::new(Recorder(seen.clone()))));

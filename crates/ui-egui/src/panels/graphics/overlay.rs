@@ -110,7 +110,7 @@ struct SelectedLayer<'a> {
 }
 
 impl SelectedLayer<'_> {
-    /// The undo merge key of the layer's edits (K-6).
+    /// The undo merge key of the layer's edits.
     fn merge_key(&self) -> String {
         format!("graphics:{}:{}", self.view.clip.0, self.view.layer)
     }

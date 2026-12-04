@@ -410,7 +410,6 @@ fn without_bins(layout: &Layout) -> Layout {
     let mut layout = layout.clone();
     let bins: Vec<PanelKind> = layout.panels().into_iter().copied().filter(|p| matches!(p, PanelKind::Bin(_))).collect();
     for bin in bins {
-        // PLAN: assumed `Action::close(panel)`
         let _ = layout.apply(Action::close(bin));
     }
     layout
@@ -1044,6 +1043,15 @@ mod tests {
         d.open_near(PanelKind::Info, PanelKind::Source);
         assert!(d.is_visible(PanelKind::Info));
         assert_eq!(d.root, Some(hsplit(SplitSize::Ratio(0.5), tabs(&[PanelKind::Effects, PanelKind::Info], 1), tabs(&[PanelKind::Markers], 0))));
+    }
+
+    /// A panel opened beside an anchor joins the anchor's group after every tab it holds, so the tabs already there
+    /// keep their places.
+    #[test]
+    fn open_near_adds_the_panel_after_the_groups_tabs() {
+        let mut d = Layout::new(Some(tabs(&[PanelKind::Project, PanelKind::MediaBrowser, PanelKind::Info], 0)), Vec::new());
+        d.open_near(PanelKind::Events, PanelKind::Project);
+        assert_eq!(d.root, Some(tabs(&[PanelKind::Project, PanelKind::MediaBrowser, PanelKind::Info, PanelKind::Events], 3)));
     }
 
     /// A workspace file written before FilmCraft saved craft-ui workspaces still opens, and a

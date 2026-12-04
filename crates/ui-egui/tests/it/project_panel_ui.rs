@@ -343,7 +343,7 @@ fn metadata_display_dialog_and_view_presets() {
     d.exec("project.view.set", json!({"view": "icon", "fontSize": "large"}));
     d.click("panel.menu.Project");
     d.click("project.menu.manageViewPresets");
-    // Manage's rows keep production's keys, `projectDialog.preset.<slot>` from 1 (L-18), its Done button `close` (q598)
+    // Manage's rows keep production's keys, `projectDialog.preset.<slot>` from 1, its Done button `close`
     assert!(!d.has("projectDialog.row.0"), "a slot row is keyed by its slot, not its position");
     d.click("projectDialog.preset.1");
     d.click("projectDialog.restore");

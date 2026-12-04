@@ -47,7 +47,7 @@ fn ctrl_plus_does_what_ctrl_equals_does_and_the_interface_zoom_can_be_reset() {
     assert_eq!(d.harness.ctx.zoom_factor(), 1.0);
 }
 
-/// q743: the interface zoom steps are registered View commands, not keys read past the dispatcher, so the
+/// The interface zoom steps are registered View commands, not keys read past the dispatcher, so the
 /// automation interface and the menu step the interface as the keys do.
 #[test]
 fn the_interface_zoom_steps_are_view_commands() {

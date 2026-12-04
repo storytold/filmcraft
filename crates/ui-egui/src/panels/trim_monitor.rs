@@ -115,7 +115,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         Some("roll") => MonitorKind::Roll,
         _ => MonitorKind::Trim,
     };
-    // PLAN: monitor_info emits only out/in for edge, including roll; kind identifies a roll.
+    // `monitor_info` emits only out/in for edge, including roll; kind identifies a roll.
     let side = if kind == MonitorKind::Roll {
         TrimSide::Both
     } else {

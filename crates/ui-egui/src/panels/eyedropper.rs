@@ -70,7 +70,7 @@ pub fn prepare(app: &mut FilmcraftApp) {
     let Some(seq) = app.session.state.active_sequence else { return };
     let Some(sequence) = app.session.active_sequence() else { return };
     let rate = sequence.settings.frame_rate;
-    // the canvas's document is in square pixels (q630)
+    // the canvas's document is in square pixels
     let width = f64::from(sequence.settings.width) * crate::panels::monitor_view::pixel_aspect(app, crate::panels::monitor::Which::Program);
     let height = f64::from(sequence.settings.height);
     let frame = rate.frame_at(app.session.playhead());

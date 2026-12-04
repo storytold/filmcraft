@@ -109,31 +109,31 @@ pub fn set_lang(ctx: &egui::Context, lang: Lang) {
 }
 
 /// Translates an English UI string into the language shown (the `tl!` macro, for literals).
-// owed by audio-w7, audio-w8, audio-w9, audio-w10, audio-w11, dialogs-w3, dialogs-w4, dialogs-w5, dialogs-w7, dialogs-w8, dialogs-w9, effects-w9, effects-w12, effects-w13, effects-w14, effects-w15, export-w3, export-w4, export-w5, export-w6, graphics-w2, graphics-w3, graphics-w4, graphics-w5, monitors-w10, monitors-w11, monitors-w12, monitors-w14, monitors-w15, monitors-w16, panels-w7, panels-w9, platform-w7, project-w6, project-w7, project-w8, widgets-w5, widgets-w6: i18n::t; remove when its readers migrate to `I18N.t(lang(), ..)`
+// Kept for readers not yet migrated: i18n::t; remove when they move to `I18N.t(lang(), ..)`
 pub fn t(text: &str) -> &str {
     I18N.t(lang(), text)
 }
 
 /// Like [`t`], for an English string that needs a disambiguating `context`.
-// owed by the readers of i18n::tr_ctx; remove when they migrate to `I18N.tc(lang(), ..)`
+// Kept for the readers of i18n::tr_ctx; remove when they migrate to `I18N.tc(lang(), ..)`
 pub fn tr_ctx<'a>(context: &str, text: &'a str) -> &'a str {
     I18N.tc(lang(), context, text)
 }
 
 /// Fills `{name}` placeholders; unknown ones stay as written.
-// owed by the readers of i18n::fmt; remove when they migrate to `craft::i18n::fmt`
+// Kept for the readers of i18n::fmt; remove when they migrate to `craft::i18n::fmt`
 pub fn fmt(template: &str, args: &[(&str, &str)]) -> String {
     craft::i18n::fmt(template, args)
 }
 
 /// Uppercases `text` for the language shown (Turkish-aware).
-// owed by the readers of i18n::to_uppercase; remove when they migrate to `Folder::to_upper`
+// Kept for the readers of i18n::to_uppercase; remove when they migrate to `Folder::to_upper`
 pub fn to_uppercase(text: &str) -> String {
     craft::i18n::Folder::new(code(lang())).to_upper(text)
 }
 
 /// Lowercases `text` for the language shown (Turkish-aware).
-// owed by the readers of i18n::to_lowercase; remove when they migrate to the framework's folding
+// Kept for the readers of i18n::to_lowercase; remove when they migrate to the framework's folding
 pub fn to_lowercase(text: &str) -> String {
     if craft::i18n::Folder::new(code(lang())).turkic() {
         let mapped: String = text
@@ -152,7 +152,7 @@ pub fn to_lowercase(text: &str) -> String {
 }
 
 /// Matches a search query against both the source and the displayed label.
-// owed by the readers of i18n::matches_query; remove when they migrate to `Folder::fold`
+// Kept for the readers of i18n::matches_query; remove when they migrate to `Folder::fold`
 pub fn matches_query(text: &str, query: &str) -> bool {
     fn fold_query(s: &str) -> String {
         s.replace('İ', "i").replace('\u{0307}', "").to_lowercase()

@@ -1,4 +1,4 @@
-//! What the Timeline does with a hovering and a released drop (tl.A7): the preview rule per payload
+//! What the Timeline does with a hovering and a released drop: the preview rule per payload
 //! type, the command a release runs, and the empty state's drop target.
 
 use std::any::Any;
@@ -157,7 +157,7 @@ fn video_row<'s>(seq: &'s Sequence, spot: &Spot) -> Option<&'s filmcraft_project
 }
 
 fn template_preview(app: &FilmcraftApp, seq: &Sequence, spot: &Spot) -> Option<DropPreview> {
-    // PLAN: the old preview was 60 pt wide; a rule has no time axis, so the outline covers the default still duration
+    // A rule has no time axis, so the outline covers the default still duration
     let span = TimeRange::new(spot.at, app.session.prefs.timeline.still_duration(seq.settings.frame_rate));
     Some(match video_row(seq, spot) {
         Some(track) => DropPreview::outline(lane_id(track.id), span),
@@ -175,7 +175,7 @@ struct Landing {
     locked: bool,
 }
 
-// PLAN: the drop reports a row and a frame-snapped time, not a clip; the clip is the one on the row at that time
+// The drop reports a row and a frame-snapped time, not a clip; the clip is the one on the row at that time
 fn landing(seq: &Sequence, spot: &Spot) -> Option<Landing> {
     let track = seq.track(TrackId(spot.track?.0))?;
     let it = track.items.iter().find(|i| i.start <= spot.at && spot.at < i.end())?;

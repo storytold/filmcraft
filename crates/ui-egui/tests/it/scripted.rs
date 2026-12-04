@@ -517,3 +517,23 @@ fn engine_execute_leaves_the_ui_alone_for_every_dialog_command() {
     assert_eq!(r["dynamicAudioWaveforms"], json!(false), "{r}");
     assert_eq!(d.inspect()["ui"]["extras"]["dynamic_waveforms"], json!(false));
 }
+
+/// An edit in the Keyboard Shortcuts dialog follows the twin and copy rules, as `shortcuts.clear` does (#773, #1333):
+/// File ▸ Close losing Cmd+W takes Close Sequence's copy of it in the Timeline along, and the dialog's Undo gives both
+/// back in one step.
+#[test]
+fn a_dialog_edit_of_file_close_takes_close_sequences_copy_of_its_key() {
+    let mut d = Driver::demo();
+    let has_close_key = |d: &mut Driver, id: &str| d.harness.state().session.shortcuts.for_command(id).iter().any(|(keys, _)| keys == "Cmd+W");
+    assert!(has_close_key(&mut d, "sequence.close"), "Close Sequence starts with its copy of Cmd+W");
+    d.ok("ui.menu.invoke", json!({"id": "app.keyboardShortcuts"}));
+    d.frames(2);
+    d.dialog_set("command", json!("file.close"));
+    d.dialog_set("remove", json!("Cmd+W"));
+    d.frames(1);
+    assert!(!has_close_key(&mut d, "file.close"), "the edit removes File ▸ Close's key");
+    assert!(!has_close_key(&mut d, "sequence.close"), "and Close Sequence's copy of it");
+    d.ok("ui.click", json!({"label": "Undo"}));
+    d.frames(1);
+    assert!(has_close_key(&mut d, "file.close") && has_close_key(&mut d, "sequence.close"), "one Undo gives both back");
+}

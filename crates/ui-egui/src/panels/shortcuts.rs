@@ -27,6 +27,8 @@ fn options() -> Options {
         // Production's preset row offered no summary.
         o.summary = false;
         o.import_formats = vec![Format::new("filmcraft", "FilmCraft shortcuts", &["json"]), Format::new("premiere", "Premiere Pro shortcuts", &["kys"])];
+        // An edit in the dialog follows the twin and copy rules of `shortcuts.set` and `shortcuts.clear`.
+        o.after_edit = Some(Box::new(filmcraft_engine::shortcuts::follow_twins_after_edit));
     })
 }
 
@@ -56,9 +58,6 @@ pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
     }) else {
         return;
     };
-    // PLAN: shell-w13's twin and copy rules (`follow_twins`, #773, #1333) apply to each command of
-    // `ShortcutsOutput::edited` once the framework carries it (lead ruling, shell-w14 #3); until then a dialog
-    // edit does not follow twins.
     if let Some(keymap) = keymap {
         app.session.shortcuts.preview(&keymap);
     }

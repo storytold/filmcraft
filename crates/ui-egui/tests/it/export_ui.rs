@@ -383,7 +383,7 @@ fn sample_size_lists_every_size_and_greys_out_what_the_format_cannot_store() {
             d.click("export.audio.bits");
         }
     };
-    // a greyed-out size is reported disabled, and a click on it reaches the list, which refuses it (q733)
+    // a greyed-out size is reported disabled, and a click on it reaches the list, which refuses it
     let click_greyed = |d: &mut Driver, id: &str| {
         let found = d.ok("ui.elements", json!({"prefix": id}));
         let entry = found.as_array().and_then(|els| els.iter().find(|e| e["id"] == id)).cloned();

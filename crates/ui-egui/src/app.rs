@@ -28,7 +28,6 @@ impl FilmcraftApp {
         session.shortcuts.register_external(menus::external_commands());
         session.shortcuts.register_fixed(crate::framework::fixed_overrides());
         let offer_recovery = !session.recovery_candidates().is_empty();
-        // PLAN: assumed dock::builtin_set() -> Vec<NamedWorkspace<PanelKind>> (shell-w12, sh.A8)
         let workspaces = session
             .prefs_path
             .as_ref()
@@ -41,7 +40,6 @@ impl FilmcraftApp {
         // The code of the saved language (`system` resolved); `i18n::apply_language` installs its fonts, and
         // falls back to English when none cover it, on the first logic pass.
         let language = i18n::code(i18n::lang_for_pref(&session.prefs.general.interface_language, &[])).to_owned();
-        // PLAN: assumed appearance::open_store(saved: &Value, ctx: &egui::Context) -> SuiteClient (shell-w16 finding 2: the wake repaints `ctx`)
         // A session whose preferences are not persisted (tests, a run with no data folder) keeps its theme
         // selection to itself rather than sharing the suite folder with every suite app on the machine.
         let theme = appearance::open_store(&session.prefs.appearance.last_suite, ctx, session.prefs_path.is_none());
@@ -80,7 +78,7 @@ impl FilmcraftApp {
                 move || ctx.request_repaint()
             })),
             ui: UiState { language, ..UiState::default() },
-            // owed by the readers listed at these fields in `FilmcraftApp`; remove when its readers migrate
+            // Kept for the readers listed at these fields in `FilmcraftApp`; remove when they migrate
             hooks: HostHooks::default(),
             auto: Default::default(),
             frames,
@@ -271,7 +269,6 @@ impl FilmcraftApp {
             return;
         }
         let code = self.ui.language.clone();
-        // PLAN: assumed i18n::apply_language(app: &mut FilmcraftApp, ctx: &egui::Context, code: &str) (shell-w16)
         i18n::apply_language(self, ctx, &code);
         self.fonts_ready = true;
         ctx.request_repaint();
@@ -370,7 +367,6 @@ impl FilmcraftApp {
         panels::voiceover::step(self);
         self.theme.sync();
         appearance::save_accepted(self);
-        // PLAN: shell-w6 owns drain_control's body (the ControlChannel drain)
         self.drain_control(ctx);
         self.handle_shortcuts(ctx);
         self.logic_background(ctx, now);

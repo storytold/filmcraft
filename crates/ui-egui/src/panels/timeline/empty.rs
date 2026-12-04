@@ -1,4 +1,4 @@
-//! The Timeline's empty state (tl.A7): shown while no sequence is open. It offers the demo project and
+//! The Timeline's empty state: shown while no sequence is open. It offers the demo project and
 //! takes project items and files to make the first sequence.
 
 use craft::theme::Variant;

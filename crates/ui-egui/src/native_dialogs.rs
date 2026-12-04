@@ -125,7 +125,7 @@ pub(crate) const EXPORT_SAVE_DIALOGS: [(&str, &str, &str); 7] = [
 ];
 
 /// A native file dialog. Filters are a name and extensions without dots.
-// owed by dialogs-w4, dialogs-w5, dialogs-w7, effects-w9, effects-w13, effects-w14, export-w3, export-w6, graphics-w2, platform-w7: native_dialogs::FileDialog; remove when its readers migrate
+// Kept for readers not yet migrated: native_dialogs::FileDialog; remove when they migrate
 #[derive(Clone, Debug)]
 pub enum FileDialog {
     /// Choose one or more files (File ▸ Import; one file where only the first is used).
@@ -145,12 +145,12 @@ pub enum FileDialog {
     Relink { exts: Vec<String>, hint: crate::RelinkHint },
 }
 
-// owed by dialogs-w4, dialogs-w5, dialogs-w7, effects-w9, effects-w13, effects-w14, export-w3, export-w6, graphics-w2, platform-w7: native_dialogs::FileDialog; remove when its readers migrate
+// Kept for readers not yet migrated: native_dialogs::FileDialog; remove when they migrate
 fn strings(v: &[&str]) -> Vec<String> {
     v.iter().map(|s| (*s).to_string()).collect()
 }
 
-// owed by dialogs-w4, dialogs-w5, dialogs-w7, effects-w9, effects-w13, effects-w14, export-w3, export-w6, graphics-w2, platform-w7: native_dialogs::FileDialog; remove when its readers migrate
+// Kept for readers not yet migrated: native_dialogs::FileDialog; remove when they migrate
 impl FileDialog {
     pub fn open_files(exts: &[&str]) -> Self {
         Self::OpenFiles { exts: strings(exts) }
@@ -183,7 +183,7 @@ impl FileDialog {
     }
 }
 
-// owed by dialogs-w3, dialogs-w4, dialogs-w5, dialogs-w7, effects-w9, effects-w13, effects-w14, export-w4, export-w5, export-w6, graphics-w2: FileDialog readers until they move to PickRequest
+// Kept for the FileDialog readers until they move to PickRequest.
 impl FileDialog {
     /// The host request that shows this dialog.
     fn request(self) -> PickRequest {
@@ -219,13 +219,13 @@ impl FileDialog {
     }
 }
 
-// owed by dialogs-w3, dialogs-w4, dialogs-w5, dialogs-w7, effects-w9, effects-w13, effects-w14, export-w4, export-w5, export-w6, graphics-w2: FileDialog readers until they move to PickRequest
+// Kept for the FileDialog readers until they move to PickRequest.
 /// The chosen paths of `picked` as text, the form the FileDialog continuations take.
 fn path_strings(picked: &Picked) -> Vec<String> {
     picked.paths().iter().map(|p| p.to_string_lossy().into_owned()).collect()
 }
 
-// owed by dialogs-w3, dialogs-w4, dialogs-w5, dialogs-w7, effects-w9, effects-w13, effects-w14, export-w4, export-w5, export-w6, graphics-w2: FileDialog readers until they move to PickRequest
+// Kept for the FileDialog readers until they move to PickRequest.
 impl FilmcraftApp {
     /// [`Self::pick`] for a [`FileDialog`]: `then` gets the chosen paths (none when cancelled), and
     /// an error it returns goes to the status line.

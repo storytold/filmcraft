@@ -110,8 +110,7 @@ impl FilmcraftApp {
                             cancel_job |= progress.show(ui).cancelled;
                         })
                         .show(ui, |ui, _| {
-                            // carried: shell-w8 review-1 #2 (framework rows carried to the next framework batch): `status.text`
-                            StatusMessage::new(hint.clone()).show(ui);
+                            StatusMessage::new(hint.clone()).automation_key("status.text").show(ui);
                         });
                     surface_clicked |= bar.output.surface_clicked;
                 },
@@ -119,7 +118,7 @@ impl FilmcraftApp {
             .body(|ui, _, app: &mut FilmcraftApp| {
                 panels::dialogs::windows(app, ui);
                 if app.ui.fullscreen_program {
-                    // PLAN: the backdrop and the hidden pointer of `ScreenMode::FullScreen` belong to the shell's full-screen mode (framework); the body draws the monitor only.
+                    // The backdrop and the hidden pointer of `ScreenMode::FullScreen` belong to the framework shell's full-screen mode; the body draws the monitor only.
                     let full = ui.max_rect();
                     panels::monitor::show(app, ui, full, panels::monitor::Which::Program);
                     return;
@@ -261,10 +260,10 @@ impl FilmcraftApp {
             tl!("Something went wrong while drawing the window. Your project is still open; save it to be safe.").to_string(),
         )
         .paragraph(msg)
+        .automation_key("error")
         .answers([
-            // carried: shell-w8 review-1 (framework rows carried to the next framework batch): the keys `error.save` and `error.dismiss`
-            FooterButton::new(tl!("Save Project").to_string(), DialogRole::Accept).stays_open(true),
-            FooterButton::new(tl!("Continue").to_string(), DialogRole::Cancel),
+            FooterButton::new(tl!("Save Project").to_string(), DialogRole::Accept).stays_open(true).key("save"),
+            FooterButton::new(tl!("Continue").to_string(), DialogRole::Cancel).key("dismiss"),
         ]);
         if let Some(path) = craft::platform::logs::crash::log_path() {
             prompt = prompt.note(tlf!("Details: {path}", path = path.display()));

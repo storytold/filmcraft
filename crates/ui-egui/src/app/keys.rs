@@ -52,7 +52,7 @@ impl FilmcraftApp {
         if fired.source == FireSource::Key && self.apply_key_rules(ctx, &id, fired.phase, &mut params) {
             return;
         }
-        // q628 (recorded cross-owner edit, panels-w8): the Text panel toolbar's Extract and Lift clear the transcript
+        // The Text panel toolbar's Extract and Lift clear the transcript
         // selection once they ran, as production's toolbar did; a shortcut, the palette and automation leave it.
         let from_toolbar = matches!(fired.source, FireSource::Pointer | FireSource::Access);
         match menus::invoke_with_paste(self, ctx, &id, params, pasted) {

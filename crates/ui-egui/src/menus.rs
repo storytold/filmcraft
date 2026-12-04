@@ -425,15 +425,12 @@ pub(crate) fn state_of(app: &FilmcraftApp, id: &str) -> (bool, Option<bool>) {
         _ => None,
     };
     let enabled = match id {
-        // the one source the Text panel's action, the menu and the control channel read (R-q286)
+        // the one source the Text panel's action, the menu and the control channel read
         "transcript.generate" => crate::panels::text::transcript::filmcraft_speech_available(app),
         // the clip the Color Grading panel shows, with its grade on: what Export .cube… exports
         "lumetri.exportCube" => crate::panels::lumetri::graded_clip(app).is_some(),
         "file.clearRecent" => !app.session.prefs.general.recent_projects.is_empty(),
         _ if id.starts_with("view.") => crate::panels::monitor_view::enabled(app, id),
-        // Files or an image on the system clipboard paste in the Timeline and the Project panel (#611); the engine's
-        // own clipboard says nothing about them, so the key must still fire the command there.
-        "edit.paste" | "edit.pasteInsert" if matches!(app.ui.focused, PanelKind::Timeline | PanelKind::Project) => true,
         // The Script panel copies its selected rows as a section and pastes text or a section (`route`); the engine's
         // clipboard says nothing about either.
         "edit.copy" if app.ui.focused == PanelKind::Script => app.ui.script.selected_lines.is_some(),
@@ -487,7 +484,7 @@ fn set_language(app: &mut FilmcraftApp, ctx: &egui::Context, code: &str, pref: &
     // The preference is updated in memory before it is written, so a failed write (read-only
     // or full disk) still switches the interface; it only can't be remembered for next time.
     let saved = app.session.execute("prefs.set", json!({"key": "general.interfaceLanguage", "value": pref}));
-    // PLAN: assumed `i18n::apply_language(app, ctx, code: &str)` (shell-w16): fonts, the coverage fallback and `set_lang`
+    // Installs the fonts, the coverage fallback and the language.
     crate::i18n::apply_language(app, ctx, code);
     if let Err(e) = saved {
         app.ui.status = tlf!("The language changed but could not be saved: {e}", e);
@@ -920,7 +917,6 @@ fn route(
             return Ok(json!({"loop": app.playback.looping}));
         }
         "view.zoomIn" | "view.zoomOut" | "view.zoomToSequence" => {
-            // PLAN: assumed `craft::timeline::ui::TimeCommand` converts into a `CommandRef` (timeline `view.rs:171`)
             use craft::timeline::ui::view::TimeCommand;
             let command = match id {
                 "view.zoomIn" => TimeCommand::ZoomIn,
@@ -1079,9 +1075,7 @@ fn route(
         // Project panel (#611). Copying clips puts their names there as text, so media copied
         // *after* them still wins; while the clipboard still holds those names, Paste of
         // cut/copied clips works (#697).
-        "edit.paste" | "edit.pasteInsert"
-            if params.as_object().is_none_or(|m| m.is_empty()) && matches!(app.ui.focused, PanelKind::Timeline | PanelKind::Project) =>
-        {
+        _ if params.as_object().is_none_or(|m| m.is_empty()) && pastes_system_media(app, id) => {
             if let Some(r) = paste_clipboard_media(app, ctx, id == "edit.pasteInsert", pasted) {
                 return r;
             }
@@ -1221,6 +1215,9 @@ fn put_clip_names_on_system_clipboard(app: &FilmcraftApp, ctx: &egui::Context) {
 /// imported into the shown bin in the Project panel. None when the clipboard holds neither, or still
 /// holds the clip names Copy put there. `pasted` is the content the platform delivered with the
 /// paste event (the web); elsewhere the clipboard is read here.
+///
+/// A Paste key whose command FilmCraft's own clipboard leaves disabled still reaches this in the panels it serves
+/// ([`pastes_system_media`]).
 fn paste_clipboard_media(
     app: &mut FilmcraftApp,
     ctx: &egui::Context,
@@ -1268,6 +1265,12 @@ fn paste_clipboard_media(
         app.status(errors.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; "));
     }
     Some(result)
+}
+
+/// Whether the command `id` pastes files or an image from the system clipboard in the focused panel, so its key runs
+/// it even while the command is disabled.
+pub(crate) fn pastes_system_media(app: &FilmcraftApp, id: &str) -> bool {
+    matches!(id, "edit.paste" | "edit.pasteInsert") && matches!(app.ui.focused, PanelKind::Timeline | PanelKind::Project)
 }
 
 /// Upper bound on the RGBA copy made from a clipboard image, matching the screenshot per-image
@@ -1350,11 +1353,11 @@ pub fn external_commands() -> Vec<filmcraft_engine::shortcuts::CommandInfo> {
 /// right by these spaces and the mark is painted in the room they leave, centred 10 points from the
 /// row's left edge. The two agree at the default font and size; one constant keeps every gutter
 /// (menu bar, right-click menus) the same width.
-// owed by effects-w9: the menu gutter of menus::checked_entry; remove when its readers migrate
+// Kept for readers not yet migrated: the menu gutter of menus::checked_entry; remove when they migrate
 const GUTTER: &str = "      ";
 
 /// A checkmark in the left gutter of the menu row `row`.
-// owed by effects-w9: menus::checked_entry; remove when its readers migrate
+// Kept for readers not yet migrated: menus::checked_entry; remove when they migrate
 fn paint_check(ui: &egui::Ui, row: egui::Rect) {
     let c = row.left_center() + egui::vec2(10.0, 0.0);
     let st = egui::Stroke::new(1.5, ui.visuals().text_color());
@@ -1366,7 +1369,7 @@ fn paint_check(ui: &egui::Ui, row: egui::Rect) {
 /// checkable rows around it. `checked` is as in [`MenuItem::checked`]: `None` is a command,
 /// reported to accessibility as a plain button; `Some` is a checkable row, reported with its state
 /// and showing the checkmark when true.
-// owed by effects-w9: menus::checked_entry; remove when its readers migrate
+// Kept for readers not yet migrated: menus::checked_entry; remove when they migrate
 pub fn checked_entry(ui: &mut egui::Ui, label: &str, enabled: bool, checked: Option<bool>) -> egui::Response {
     let r = ui.add_enabled(enabled, egui::Button::new(format!("{GUTTER}{label}")));
     r.widget_info(|| match checked {
@@ -1380,7 +1383,7 @@ pub fn checked_entry(ui: &mut egui::Ui, label: &str, enabled: bool, checked: Opt
 }
 
 /// A menu tree entry for display / `ui.menu.list`.
-// owed by platform-w7, platform-w10: menus::MenuItem (HostHooks::menu_changed, apps/filmcraft/src/native_menu.rs); remove when its readers migrate
+// Kept for readers not yet migrated: menus::MenuItem (HostHooks::menu_changed, apps/filmcraft/src/native_menu.rs); remove when they migrate
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct MenuItem {
     pub id: String,

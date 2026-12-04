@@ -50,7 +50,7 @@ impl ScriptUi {
             take_scroll: tab.map_or(0.0, |tab| tab.take_scroll),
             tabs: previous.tabs,
             project: previous.project,
-            // PLAN: the sheet has `open_document` cancel the prompt by id, but it has no `Context`; it keeps the id and
+            // `open_document` has no `Context` to cancel the prompt by id; it keeps the id and
             // `rebind_answer` cancels a prompt whose rebind is no longer pending.
             rebind_prompt: previous.rebind_prompt,
             shown_revision: previous.shown_revision,

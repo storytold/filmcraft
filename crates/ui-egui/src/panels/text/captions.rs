@@ -10,7 +10,7 @@ use craft::ui::bars::{Bar, BarItem, BarItems, BarKind};
 use craft::ui::contract::{Bind, CollectionEvent, Entry, Pad, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
 use craft::ui::display::Text;
 use craft::ui::layout_components::Stack;
-use craft::ui::list::{LeadColumn, List, ListRow, RowEvent};
+use craft::ui::list::{LeadAlign, LeadColumn, List, ListRow, RowEvent};
 use craft::ui::pickers::Select;
 use craft::ui::style::SurfaceKind;
 use craft::ui::text::{FieldLook, TextField};
@@ -174,7 +174,8 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     let Some((index, c)) = track.captions.iter().enumerate().find(|(_, caption)| caption.id == *id) else {
                         return ListRow::new("");
                     };
-                    let mut lead = LeadColumn::new("00:00:00:00").text(format!("{}", index + 1));
+                    // The number heads the caption's stack of times, and the text stands at the row's top beside it.
+                    let mut lead = LeadColumn::new("00:00:00:00").align(LeadAlign::Top).text(format!("{}", index + 1));
                     for (edge, label, val) in [("in", tl!("Caption in"), c.start), ("out", tl!("Caption out"), c.end())] {
                         let actions = pending.clone();
                         let caption = c.id;

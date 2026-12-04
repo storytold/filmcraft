@@ -45,7 +45,7 @@ macro_rules! tlf {
 }
 
 pub mod appearance;
-// owed by audio-w8, widgets-w6, dialogs-w3 (via crate::credits): automation::Registry; remove when its readers migrate
+// Kept for readers not yet migrated: automation::Registry; remove when they migrate
 pub mod automation;
 pub mod control;
 pub mod control_holds;
@@ -105,7 +105,7 @@ use audio::shuttle_mix_rate;
 pub use audio::{AUDIO_RETRY_S, AUDIO_STALL_S, playback_mix};
 pub use gpu::gpu_compositor_unsupported;
 pub use hooks::{AudioDevices, AudioOut};
-// owed by platform-w7, platform-w9, platform-w10, widgets-w6, dialogs-w7: HostHooks, ClipboardMedia, RelinkHint, SystemThemeFn; remove when its readers migrate
+// Kept for readers not yet migrated: HostHooks, ClipboardMedia, RelinkHint, SystemThemeFn; remove when they migrate
 pub use hooks::{ClipboardMedia, HostHooks, RelinkHint, SystemThemeFn};
 
 pub(crate) use native_dialogs::EXPORT_SAVE_DIALOGS;
@@ -117,29 +117,29 @@ pub enum Dialog {
     /// Settings (Preferences window; page in `UiState::settings`).
     Preferences,
     /// "Recover unsaved changes from `<time>`?" (shown at startup when a dead session left some).
-    // owed by dialogs-w3: Dialog::Recovery; remove when its readers migrate
+    // Kept for readers not yet migrated: Dialog::Recovery; remove when they migrate
     Recovery,
     /// "Are you sure you want to discard your changes?" (File ▸ Revert).
-    // owed by dialogs-w3: Dialog::RevertConfirm; remove when its readers migrate
+    // Kept for readers not yet migrated: Dialog::RevertConfirm; remove when they migrate
     RevertConfirm,
     /// Clip ▸ Audio Gain… (G).
-    // owed by dialogs-w3: Dialog::AudioGain; remove when its readers migrate
+    // Kept for readers not yet migrated: Dialog::AudioGain; remove when they migrate
     AudioGain,
     /// Sequence ▸ Delete Tracks….
-    // owed by dialogs-w3: Dialog::DeleteTracks; remove when its readers migrate
+    // Kept for readers not yet migrated: Dialog::DeleteTracks; remove when they migrate
     DeleteTracks,
     /// Sequence ▸ Add Tracks….
-    // owed by dialogs-w3: Dialog::AddTracks; remove when its readers migrate
+    // Kept for readers not yet migrated: Dialog::AddTracks; remove when they migrate
     AddTracks,
     /// Sequence ▸ Sequence Settings….
-    // owed by dialogs-w3, dialogs-w9: Dialog::SequenceSettings; remove when its readers migrate
+    // Kept for readers not yet migrated: Dialog::SequenceSettings; remove when they migrate
     SequenceSettings,
     /// Set Transition Duration (double-click a transition in the Timeline).
-    // owed by dialogs-w3, effects-w15: Dialog::TransitionDuration; remove when its readers migrate
+    // Kept for readers not yet migrated: Dialog::TransitionDuration; remove when they migrate
     TransitionDuration,
     /// Clip Mismatch Warning: the first clip put in an empty sequence doesn't match its settings
     /// (Settings ▸ Timeline ▸ Show Clip Mismatch Warning dialog; `panels::clip_mismatch`).
-    // owed by dialogs-w3: Dialog::ClipMismatch; remove when its readers migrate
+    // Kept for readers not yet migrated: Dialog::ClipMismatch; remove when they migrate
     ClipMismatch,
 }
 
@@ -225,24 +225,24 @@ pub struct FilmcraftApp {
     pub(crate) pending_import: bool,
     /// Whether the startup recovery offer is still to be shown.
     pub(crate) offer_recovery: bool,
-    /// The control channel the automation interface serves (`sh.A9`).
+    /// The control channel the automation interface serves.
     pub(crate) control: Option<craft::automation::ControlChannel>,
     /// The running control server; dropping it stops the server, so the app holds it beside `control`.
-    #[allow(dead_code)] // held for its drop (platform-w7 review-1 #4)
+    #[allow(dead_code)] // held for its drop
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) control_listener: Option<craft::automation::server::Listening>,
-    /// The file panels the app's frame pumps (q668).
-    #[allow(dead_code)] // P3(shell-w8): sh.A21; the frame's pump is q668
+    /// The file panels the app's frame pumps on the main window's dialog host each pass; the app is their one owner.
+    #[allow(dead_code)]
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) file_panels: Option<craft::dialogs::service::FilePanels>,
     /// The menu bar the framework draws, rebuilt when the commands change.
-    #[allow(dead_code)] // P3(shell-w9): sh.A21
+    #[allow(dead_code)]
     pub(crate) menu_bar: craft::ui::contract::Tracked<craft::menu::MenuBar>,
     /// The native menu on platforms that have one.
-    #[allow(dead_code)] // P3(shell-w9): sh.A21
+    #[allow(dead_code)]
     pub native_menu: Option<craft::menu::NativeMenu>,
     /// The intake of OS open requests, set by the web `start` (`None` by default).
-    #[allow(dead_code)] // P3(shell-w10): sh.A21
+    #[allow(dead_code)]
     pub(crate) intake: Option<craft::platform::open::IntakeSender>,
     /// Where the app colour editor gets its system panel from.
     pub color_panel: widgets::color_picker::ColorPanelSource,
@@ -257,12 +257,12 @@ pub struct FilmcraftApp {
     /// The open hosted forms.
     pub(crate) forms: panels::command_forms::OpenForms,
     /// The mask pen in progress.
-    #[allow(dead_code)] // P3(effects-w12): sh.A21
+    #[allow(dead_code)]
     pub(crate) mask_pen: Option<panels::masks::MaskPen>,
     /// The armed eyedropper.
     pub(crate) eyedropper: panels::eyedropper::EyedropperSession,
     /// The graphics tools' state.
-    #[allow(dead_code)] // P3(graphics-w5): sh.A21
+    #[allow(dead_code)]
     pub(crate) graphics_tools: panels::graphics::GraphicsTools,
     /// The suite's theme store.
     pub(crate) theme: craft::theme_store::SuiteClient,
@@ -271,9 +271,9 @@ pub struct FilmcraftApp {
     pub(crate) command_states: craft::ui::contract::Tracked<craft::ui::runtime::commands::CommandStates>,
     pub(crate) template_watch: craft::platform::watch::FileWatch<()>,
     pub ui: UiState,
-    // owed by platform-w7, platform-w9, platform-w10, dialogs-w4, dialogs-w5, dialogs-w8, export-w5, export-w6, export-w7, effects-w14, dialogs-w9, dialogs-w10: app.hooks; remove when its readers migrate
+    // Kept for readers not yet migrated: app.hooks; remove when they migrate
     pub hooks: HostHooks,
-    // owed by audio-w7, audio-w8, audio-w9, audio-w10, audio-w11, dialogs-w3, dialogs-w4, dialogs-w5, dialogs-w7, dialogs-w8, dialogs-w9, effects-w9, effects-w12, effects-w13, effects-w14, effects-w15, export-w3, export-w6, graphics-w2, graphics-w3, graphics-w4, monitors-w10, monitors-w11, monitors-w12, monitors-w13, monitors-w14, monitors-w15, monitors-w16, panels-w7, panels-w9, project-w6, project-w7, project-w8 (and the unowned notices.rs): app.auto; remove when its readers migrate
+    // Kept for readers not yet migrated: app.auto; remove when they migrate
     pub auto: automation::Registry,
     pub frames: Arc<FrameServer>,
     /// Video Scopes signals and images, computed off the UI pass.
@@ -401,10 +401,10 @@ pub struct FilmcraftApp {
     pub fps: f32,
     last_time: f64,
     pub tl: panels::timeline::TlState,
-    /// The audio meters' levels per strip (au.A29).
+    /// The audio meters' levels per strip.
     pub meters: std::collections::HashMap<u64, Vec<craft::audio::ui::meter::ChannelLevel>>,
     pub(crate) transcript_cache: panels::transcript_cache::TranscriptCache,
-    // owed by dialogs-w11, graphics-w6, project-w9: test readers until they move to the control channel's edit-command path (sh.A21)
+    // Kept for test readers until they move to the control channel's edit-command path
     /// Commands from outside the UI (native menu bar), invoked on the UI thread.
     pub command_inbox: Option<std::sync::mpsc::Receiver<String>>,
     /// GPU compositor (when running on wgpu): device state + compositor + the egui texture it feeds.
@@ -418,7 +418,7 @@ pub struct FilmcraftApp {
     /// Settings ▸ Appearance ▸ UI Scale last applied, with the system scale it was applied for.
     applied_ui_scale: Option<(Option<f32>, f32)>,
     workspace_restored: bool,
-    /// The app's workspaces (sh.A8): built with `.edits(WorkspaceEdits::UntilSaved)`.
+    /// The app's workspaces: built with `.edits(WorkspaceEdits::UntilSaved)`.
     pub workspaces: craft::behavior::dock::WorkspaceSet<PanelKind>,
 }
 

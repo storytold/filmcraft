@@ -166,7 +166,7 @@ const FILLED: u32 = 0;
 const EMPTY: u32 = 1;
 
 /// One row per slot, labelled `{n}. {name}`; the entry's id is the 1-based slot, and the row is keyed
-/// `projectDialog.preset.<slot>`, production's key (L-18).
+/// `projectDialog.preset.<slot>`, production's key.
 fn preset_entries(app: &FilmcraftApp) -> Vec<ListManagerEntry> {
     (0..filmcraft_engine::project_panel::PRESET_SLOTS)
         .map(|i| {

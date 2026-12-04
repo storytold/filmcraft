@@ -135,7 +135,7 @@ fn tab_selected(driver: &Driver, name: &str) -> bool {
 }
 
 /// Production's `script_tabs_close_views_and_restore_internal_help_even_with_closed_project_items` (#5364), with
-/// slot 4's checks of the tab strip kept.
+/// the port's checks of the tab strip kept.
 #[test]
 fn script_tabs_close_views_and_restore_internal_help_even_with_closed_project_items() {
     let mut driver = Driver::new();
@@ -159,7 +159,7 @@ fn script_tabs_close_views_and_restore_internal_help_even_with_closed_project_it
     driver.frames(2);
     driver.ok("ui.click", json!({"id":"script.line.2"}));
     assert_eq!(driver.harness.state().ui.script.selected_lines, Some((2, 2)), "select the second row before switching tabs");
-    // The framework's tab strips move the lead on an arrow and show its tab on Space (q822), where production's
+    // The framework's tab strips move the lead on an arrow and show its tab on Space, where production's
     // Script strip showed it on the arrow.
     driver.ok("ui.focus", json!({"id":format!("script.tab.{first}")}));
     driver.ok("ui.key", json!({"key":"ArrowRight"}));
@@ -200,7 +200,7 @@ fn point(rect: [f64; 4], fx: f64) -> egui::Pos2 {
 }
 
 /// Production's `dragging_script_tabs_reorders_the_views_and_escape_restores_the_starting_position` (#5364), with its
-/// Help tab steps; the held drag and the key move follow the framework's tab strip (q827, q822).
+/// Help tab steps; the held drag and the key move follow the framework's tab strip.
 #[test]
 fn dragging_script_tabs_reorders_the_views_and_escape_restores_the_starting_position() {
     let mut d = Driver::new();
@@ -219,7 +219,7 @@ fn dragging_script_tabs_reorders_the_views_and_escape_restores_the_starting_posi
     assert_eq!(d.harness.state().ui.script.item, None, "dragging Help activates its practice view");
 
     // A held drag back to the strip's start, then Escape: Help stays where it started. Production reordered the strip
-    // during the hold; the framework's tab strip moves a tab at the release (q827 A), so the held drag leaves the order.
+    // during the hold; the framework's tab strip moves a tab at the release, so the held drag leaves the order.
     let before_hold = d.rect(first)[0];
     let start = point(d.rect(help), 0.75);
     let end = point(d.rect(first), 0.05);
@@ -255,7 +255,7 @@ fn dragging_script_tabs_reorders_the_views_and_escape_restores_the_starting_posi
     assert!(d.rect(second)[0] < d.rect(help)[0], "Escape returns Help to its original end of the strip");
 
     // The framework's tab strips move the focused tab earlier with Cmd+[ (Ctrl off macOS), where production's Script
-    // strip used Shift+Left, as its arrows follow the framework's strips (q822).
+    // strip used Shift+Left, as its arrows follow the framework's strips.
     d.ok("ui.focus", json!({"id":help}));
     d.ok("ui.key", json!({"key":"OpenBracket","command":true}));
     assert!(d.rect(first)[0] < d.rect(help)[0] && d.rect(help)[0] < d.rect(second)[0]);
@@ -2041,7 +2041,7 @@ fn help_edits_and_marks_reset_on_navigation_without_touching_project_history() {
     assert_eq!(marks(&mut driver), example_marks);
 }
 
-/// q829: a Help section pasted into a project script keeps a take's link only to a clip of that project, as
+/// A Help section pasted into a project script keeps a take's link only to a clip of that project, as
 /// production's `script.pasteSection` does (f2c4a49a): Help's private example clips arrive unlinked, and an example
 /// that is the user's own demo clip keeps its link.
 #[test]

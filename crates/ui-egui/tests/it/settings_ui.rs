@@ -190,11 +190,46 @@ fn playhead_jumps_to_a_press_on_the_ruler() {
 
 // The automation ids of the Label Color Presets row's buttons are the framework's (`NamedPresetRow` parts `import`,
 // `export`, `folder`, `delete`; its `save` is the new-preset name prompt, not the file Save…). `ui.pick {files}`
-// answers the host `Files` pick (sh.A22); `craft::ui::runtime::frame::take_output` reads `FrameOutput` (pf.C11k).
+// answers the host `Files` pick; `craft::ui::runtime::frame::take_output` reads `FrameOutput`.
 const LOAD: &str = "settings.labelPresets.import";
 const SAVE: &str = "settings.labelPresets.export";
 const FOLDER: &str = "settings.labelPresets.folder";
 const DELETE: &str = "settings.labelPresets.delete";
+
+/// Settings ▸ Labels: a label's swatch opens a colour dialog over the window. OK puts its colour in the draft (applied
+/// with the window's OK); Cancel leaves the label's colour as it was.
+#[test]
+fn a_label_swatch_opens_a_colour_dialog_whose_ok_sets_the_draft() {
+    let mut d = Driver::demo();
+    d.menu("app.settings.labels");
+    let before = d.draft()["values"]["labels"]["colors"]["rose"]["color"].clone();
+
+    d.click("settings.labels.colors.rose.color");
+    d.frames(2);
+    assert!(d.has("settings.color.picker.hex"), "the swatch opens the colour dialog");
+    d.click("settings.color.picker.hex");
+    d.ok("ui.key", json!({"key": "Cmd+A"}));
+    d.ok("ui.type", json!({"text": "#102030"}));
+    d.frames(2);
+    d.click("settings.color.cancel");
+    d.frames(2);
+    assert!(!d.has("settings.color.picker.hex"), "Cancel closes the dialog");
+    assert_eq!(d.draft()["values"]["labels"]["colors"]["rose"]["color"], before, "Cancel leaves the colour");
+
+    d.click("settings.labels.colors.rose.color");
+    d.frames(2);
+    d.click("settings.color.picker.hex");
+    d.ok("ui.key", json!({"key": "Cmd+A"}));
+    d.ok("ui.type", json!({"text": "#102030"}));
+    d.frames(2);
+    d.click("settings.color.ok");
+    d.frames(2);
+    assert!(!d.has("settings.color.picker.hex"), "OK closes the dialog");
+    assert_eq!(d.draft()["values"]["labels"]["colors"]["rose"]["color"], "#102030", "OK sets the label's colour in the draft");
+    assert_ne!(d.pref("labels.colors.rose.color"), "#102030", "the window's OK applies it, not the dialog's");
+    d.click("settings.ok");
+    assert_eq!(d.pref("labels.colors.rose.color"), "#102030", "applied with the window's OK");
+}
 
 /// Settings ▸ Labels ▸ Label Color Presets: built-in presets can't be deleted; a bad import writes nothing and a
 /// good one is copied into the presets folder and chosen; Save writes the dialog's labels; Show Folder queues the
@@ -217,7 +252,7 @@ fn label_color_presets() {
     };
 
     d.menu("app.settings.labels");
-    // Delete is reported disabled on a built-in, and a click on it reaches the button, which refuses it (q733)
+    // Delete is reported disabled on a built-in, and a click on it reaches the button, which refuses it
     let found = d.ok("ui.elements", json!({"prefix": DELETE}));
     let delete = found.as_array().and_then(|els| els.iter().find(|e| e["id"] == DELETE)).cloned();
     assert_eq!(delete.as_ref().map(|e| e["enabled"].clone()), Some(json!(false)), "Delete is disabled on a built-in preset: {found}");

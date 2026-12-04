@@ -20,6 +20,22 @@ impl Driver {
         start(Driver { harness, tx })
     }
 
+    /// The demo with a host file service whose picks stay open until `ui.pick` answers them, as a user with the file
+    /// dialog on screen.
+    fn picking() -> Self {
+        use craft::host::ScriptedFiles;
+        use craft::window::system::NoWindows;
+        use filmcraft_ui_egui::framework::{HostServices, install_headless_with};
+        let s = demo_session();
+        let (tx, rx) = channel();
+        let services = HostServices { files: std::sync::Arc::new(ScriptedFiles::held()), ..HostServices::headless() };
+        let harness = builder().build_eframe(move |cc| {
+            install_headless_with(&cc.egui_ctx, std::sync::Arc::new(NoWindows), services);
+            FilmcraftApp::new(s, &cc.egui_ctx).with_control(rx)
+        });
+        start(Driver { harness, tx })
+    }
+
     fn key(&mut self, key: &str) {
         self.ok("ui.key", json!({"key": key}));
         self.frames(3);
@@ -58,28 +74,46 @@ fn premiere_table_has_no_dangling_ids_or_new_conflicts() {
     }
 }
 
-/// A Premiere `.kys` picked through the dialog's Import shows the engine's message and changes no binding (#2489).
-// PLAN: the old-preset half needs shell-w13's legacy fixture; the Import item has no documented id, so it is found by
-// its label.
-#[test]
-fn importing_an_old_preset_and_a_premiere_file_through_the_dialog() {
-    let mut d = Driver::new();
-    let file = std::env::temp_dir().join(format!("filmcraft-keyboard-ui-{}.kys", std::process::id()));
-    std::fs::write(&file, b"<not a shortcut set>").unwrap();
-    let path = file.to_string_lossy().into_owned();
-    d.harness.state_mut().hooks.run_dialog = Some(Box::new(move |_dialog| {
-        let (tx, rx) = channel();
-        tx.send(vec![path.clone()]).unwrap();
-        rx
-    }));
-    let before = d.app().session.shortcuts.revision();
-    d.ok("ui.menu.invoke", json!({"id": "help.shortcuts"}));
-    d.frames(3);
+/// Picks `path` through the open Keyboard Shortcuts dialog's Import: the item opens the host's file pick, which
+/// `ui.pick` answers. The Import item has no documented id, so it is found by its label.
+fn import_through_the_dialog(d: &mut Driver, path: &std::path::Path) {
     let found = d.ok("ui.elements", json!({"prefix": "shortcuts."}));
     let import = found.as_array().unwrap().iter().find(|e| e.to_string().contains("Import")).unwrap_or_else(|| panic!("no Import item: {found}"))["id"].clone();
     d.ok("ui.click", json!({"id": import}));
+    d.frames(2);
+    d.ok("ui.pick", json!({"files": [path.to_string_lossy()]}));
     d.frames(4);
-    let _ = std::fs::remove_file(&file);
+}
+
+/// A preset file an earlier FilmCraft wrote, picked through the dialog's Import, becomes a set of the dialog whose keys
+/// OK puts in force; a Premiere `.kys` shows the engine's message and changes no binding (#2489).
+#[test]
+fn importing_an_old_preset_and_a_premiere_file_through_the_dialog() {
+    let mut d = Driver::picking();
+    let dir = std::env::temp_dir().join(format!("filmcraft-keyboard-ui-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // An earlier version's preset: the whole set of bindings, here Add Edit alone on a key it does not have today.
+    let old = dir.join("Old Set.json");
+    let preset = json!({"format": "filmcraft-keyboard-shortcuts", "name": "Old Set", "bindings": [{"command": "sequence.addEdit", "keys": "Cmd+Alt+F9"}]});
+    std::fs::write(&old, preset.to_string()).unwrap();
+    let keys = craft::keymap::Trigger::parse("Cmd+Alt+F9").unwrap().portable();
+    assert_ne!(d.app().session.shortcuts.primary("sequence.addEdit"), Some(keys.clone()));
+    d.ok("ui.menu.invoke", json!({"id": "help.shortcuts"}));
+    d.frames(3);
+    import_through_the_dialog(&mut d, &old);
+    d.ok("ui.click", json!({"id": "shortcuts.ok"}));
+    d.frames(3);
+    assert_eq!(d.app().session.shortcuts.primary("sequence.addEdit"), Some(keys), "the old preset's keys are in force");
+
+    // A Premiere file is no shortcut set.
+    let kys = dir.join("premiere.kys");
+    std::fs::write(&kys, b"<not a shortcut set>").unwrap();
+    let before = d.app().session.shortcuts.revision();
+    d.ok("ui.menu.invoke", json!({"id": "help.shortcuts"}));
+    d.frames(3);
+    import_through_the_dialog(&mut d, &kys);
+    let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(d.app().session.shortcuts.revision(), before, "a file that is no shortcut set changes nothing");
 }
 

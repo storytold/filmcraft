@@ -10,12 +10,6 @@
 //! `settings.<key>` (`settings.<key>.browse` for folder fields, `settings.labels.colors.<label>.name`
 //! and `.color`, `settings.mediaCache.clean`).
 
-// PLAN: shell-w7 removes `mod theme_favorites;` from lib.rs (the file is deleted here).
-// PLAN: assumed widget outputs: `Button::show(ui).clicked: bool`, `AppearancePageOutput { changed: bool,
-// favorite_toggled: Option<ThemeId> }`, `Srgba { r, g, b }` as f32 and `Srgba::from(Rgba)`; the colour dialog is
-// `widgets::color_picker::show_dialog` (widgets-w6, wd.A26).
-// PLAN: assumed `FilmcraftApp::pick_ui(PickRequest, impl FnOnce(&mut FilmcraftApp, Picked) + 'static)` (sh.A23, shell-w10).
-
 use craft::behavior::ColumnWidth;
 use craft::font_catalog::Catalog;
 use craft::font_manager::picker::FontPicker;
@@ -28,6 +22,7 @@ use craft::ui::choice::Swatch;
 use craft::ui::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::Text;
 use craft::ui::layout_components::Grid;
+use craft::ui::menu::MenuItem;
 use craft::ui::patterns::form_dialogs::PathRow;
 use craft::ui::patterns::preferences::{
     GroupSpec, PageArrangement, PageSpec, PrefValue, PreferencesDraft, PreferencesLayout, PreferencesModel, PreferencesState, PreferencesWindow, RowKind,
@@ -36,11 +31,9 @@ use craft::ui::patterns::preferences::{
 use craft::ui::patterns::presets::{
     NamedPresetEvent, NamedPresetRow, NamedPresetStyle, PickerField, PresetExport, PresetFileRequest, PresetFiles, PresetPicker, PresetRow, PresetSource,
 };
+use craft::ui::runtime::env::Label as UiLabel;
 use craft::ui::runtime::open::{OpenRequest, request_open};
 use craft::ui::runtime::requests::ColorRequest;
-// PLAN: assumed `craft::ui::menu::MenuItem` (ui-widgets `menu/item.rs`) is re-exported at this path.
-use craft::ui::menu::MenuItem;
-use craft::ui::runtime::env::Label as UiLabel;
 use craft::ui::text::TextField;
 use egui::Ui;
 use filmcraft_engine::settings::{self, Category, Field, Kind, Row};
@@ -76,10 +69,25 @@ pub struct SettingsDraft {
     pub window: PreferencesState,
     /// The colour dialog the window or a swatch opened, until it answers.
     #[serde(skip)]
-    pub picking: Option<ColorRequest>,
+    pub picking: Option<ColorPick>,
     /// The Label Color Presets picker's state.
     #[serde(skip)]
     pub presets_state: craft::ui::patterns::presets::PresetState<String>,
+}
+
+/// The colour dialog a Preferences swatch opened: what it was asked for and the colour being edited.
+#[derive(Clone, Debug)]
+pub struct ColorPick {
+    request: ColorRequest,
+    value: craft::color_ui::ui::PickedColor,
+}
+
+impl ColorPick {
+    /// The dialog for `request`, opening on its colour (black for a request with none).
+    fn new(request: ColorRequest) -> Self {
+        let value = craft::color_ui::ui::PickedColor::rgb(request.color.unwrap_or(Srgba::BLACK));
+        ColorPick { request, value }
+    }
 }
 
 /// The Help page of the Settings window.
@@ -426,7 +434,7 @@ impl<'a> SettingsModel<'a> {
                 let color = crate::panels::labels::rgba(&prefs, *l, None);
                 let swatch = Swatch::new(UiLabel::from(l.name().to_string()), color).picker(ck.clone()).automation_key(format!("settings.{ck}")).show(ui);
                 if let Some(request) = swatch.pick_color {
-                    self.draft.picking = Some(request);
+                    self.draft.picking = Some(ColorPick::new(request));
                 }
             }
         });
@@ -461,7 +469,7 @@ impl<'a> SettingsModel<'a> {
         let picker =
             PresetPicker::new(UiLabel::from(name.to_string()), Bind::given(held), &source, Bind::bound(&mut self.draft.presets_state)).field(PickerField::Name);
         let export_labels = labels.clone();
-        // PLAN: the export bytes are empty: the file is written by `LabelPreset::export` once the pick answers.
+        // The export bytes are empty: the file is written by `LabelPreset::export` once the pick answers.
         let files = PresetFiles::new("labelPresets", name, &["json"]).replace(false).reveal_folder(true).export(move |key: Option<&String>| {
             let stem = key.cloned().unwrap_or_else(|| export_labels.preset.clone());
             Some(PresetExport::new(format!("{stem}.json"), Vec::new()))
@@ -764,7 +772,7 @@ impl PreferencesModel for SettingsModel<'_> {
     }
 
     fn nested(&mut self, ui: &mut Ui) {
-        if let Some((key, color)) = show_color_dialog(self.app, ui, &mut self.draft.picking) {
+        if let Some((key, color)) = show_color_dialog(ui, &mut self.draft.picking) {
             self.set_color(&key, color);
         }
     }
@@ -803,13 +811,29 @@ impl PreferencesDraft for SettingsModel<'_> {
     }
 }
 
-// PLAN: assumed `widgets::color_picker::show_dialog(app, ui, &mut Option<ColorRequest>) -> Option<(String, Srgba)>` (widgets-w6, wd.A26):
-// draws the open colour dialog and returns its answer on the pass it arrives; no contract row names it. Until it is
-// written a request is withdrawn unanswered, so the window does not wait on a dialog that never shows.
-fn show_color_dialog(app: &mut FilmcraftApp, ui: &mut Ui, picking: &mut Option<ColorRequest>) -> Option<(String, Srgba)> {
-    let _ = (app, ui);
+/// The colour dialog a swatch opened, drawn in the window's viewport over its page: the app's colour editor inline,
+/// as production's swatch opened its editor in place. OK answers the request's row with the colour and ends the
+/// dialog; Cancel, Escape or its close box end it with the row unchanged.
+fn show_color_dialog(ui: &mut Ui, picking: &mut Option<ColorPick>) -> Option<(String, Srgba)> {
+    use craft::ui::dialog::{Dialog, DialogResult};
+    use craft::ui::sections::{DialogRole, FooterButton};
+    let pick = picking.as_mut()?;
+    let title = pick.request.title.clone().unwrap_or_else(|| tl!("Color Picker").into());
+    // Open for as long as a request waits: each request opens it afresh.
+    let mut open = true;
+    let shown = Dialog::new(title)
+        .automation_key("settings.color")
+        .opened(craft::ui::contract::Bind::bound(&mut open))
+        .buttons([FooterButton::new(tl!("Cancel"), DialogRole::Cancel).key("cancel"), FooterButton::new(tl!("OK"), DialogRole::Accept).key("ok")])
+        .show(ui, |ui, _| {
+            let _ = crate::widgets::color_picker::show(ui, "settings.color.picker", &mut pick.value, None, craft::color_ui::ui::ColorPickerLayout::Compact);
+        });
+    let answer = shown.output.result(|| (pick.request.key.clone(), pick.value.color))?;
     picking.take();
-    None
+    match answer {
+        DialogResult::Ok(answer) => Some(answer),
+        _ => None,
+    }
 }
 
 /// Draw the window; returns whether it stays open.
@@ -830,8 +854,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut Ui) -> bool {
     if let Some(page) = page {
         draft.page = page;
     }
-    if pick.is_some() {
-        draft.picking = pick;
+    if let Some(request) = pick {
+        draft.picking = Some(ColorPick::new(request));
     }
     if closed {
         return false;

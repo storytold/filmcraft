@@ -45,11 +45,11 @@ pub struct KeysState {
     /// Track heights before Expand / Minimize All Tracks (pressing again restores them).
     pub saved_heights: Option<[f32; 2]>,
     /// Icon view columns in the last frame (Move Selection Up / Down step).
-    // owed by shell-w14: KeysState::icon_columns (no writer since the Project panel's views moved to MediaBin); remove with the Move / Extend ids
+    // No writer since the Project panel's views moved to MediaBin; remove with the Move / Extend ids.
     pub icon_columns: usize,
 }
 
-// owed by shell-w14: KeysState::icon_columns starts at one column; remove with the Move / Extend ids
+// `KeysState::icon_columns` starts at one column; remove with the Move / Extend ids.
 impl Default for KeysState {
     fn default() -> Self {
         Self { maximized: None, saved_heights: None, icon_columns: 1 }
@@ -229,8 +229,6 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             Ok(Value::Null)
         }
-        // PLAN: project-w4 routes `viewList`, `viewIcon`, `toggleView` and `hoverScrub` in `project::route`: the
-        // fallback of this file for them goes with `project_panel`.
         _ if id.starts_with("projectPanel.") => crate::panels::project::route(app, ctx, &id["projectPanel.".len()..], params)?,
         _ if id.starts_with("textPanel.") => text_panel(app, &id["textPanel.".len()..]),
         _ => return None,
@@ -313,8 +311,6 @@ fn focus_find_box(ctx: &egui::Context, mode: crate::state::Mode, panel: PanelKin
 /// Scrolls the timeline by one screen of its time area, forward or back. With no timeline row shown there is no
 /// screen to page by: nothing changes and the result says so.
 fn screen_page(app: &mut FilmcraftApp, forward: bool) -> Result<Value, String> {
-    // PLAN: assumed `app.tl.rows` rows carry `rect` and `lane_left` (tl.A1, timeline-w9), and `TimeView` (tl.A11,
-    // shell-w12) has `start` (seconds) and `points_per_second`.
     let Some(row) = app.tl.rows.first() else { return Err("the timeline is not shown".into()) };
     let width = f64::from(row.rect.right() - row.lane_left);
     let tv = &mut app.ui.timeline;
@@ -449,11 +445,11 @@ fn text_panel(app: &mut FilmcraftApp, op: &str) -> Result<Value, String> {
 }
 
 /// egui temp-data key: the panel rect whose search field should take focus.
-// owed by widgets-w5: keyboard::take_search_focus; remove when its readers migrate
+// Kept for readers not yet migrated: keyboard::take_search_focus; remove when they migrate
 pub const FOCUS_SEARCH: &str = "fc-focus-search";
 
 /// Called by search fields: take focus when Select Find Box targets the panel they sit in.
-// owed by widgets-w5: keyboard::take_search_focus; remove when its readers migrate
+// Kept for readers not yet migrated: keyboard::take_search_focus; remove when they migrate
 pub fn take_search_focus(ui: &egui::Ui, field: egui::Rect, resp: &egui::Response) {
     let id = egui::Id::unique(FOCUS_SEARCH);
     let Some(panel) = ui.ctx().data(|d| d.get_temp::<egui::Rect>(id)) else { return };

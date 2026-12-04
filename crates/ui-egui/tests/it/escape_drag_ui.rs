@@ -30,7 +30,7 @@ impl Driver {
             if escape && k == 6 {
                 self.send(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() });
             }
-            // A user releases Escape before pressing it again (q742): without the release, the next drag's
+            // A user releases Escape before pressing it again: without the release, the next drag's
             // Escape is a held key's repeat, as egui and the runtime count it.
             if escape && k == 7 {
                 self.send(egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: false, repeat: false, modifiers: Default::default() });

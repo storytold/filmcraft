@@ -112,6 +112,10 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(DialogTabLook::Filled);
     // Production's Add Guide offered the orientation as radio buttons, Vertical first.
     env.values.set(GuideOrientationChoice::new(OrientationControl::Radios, OrientationOrder::VerticalFirst));
+    // The status bar's message reads small and quiet under the panels.
+    env.values.set(craft::ui::bars::StatusMessageLook::Caption);
+    // Production's Events rows lay straight on the panel, with no well under them.
+    env.values.set(craft::ui::list::LogListLook::Plain);
     // Production's gap between docked panels was plain at rest, its line showing only under the pointer.
     env.values.set(craft::ui::docking::SplitterRest::Clear);
     env.values.set(NumberPrecision::Stepped);
@@ -193,7 +197,7 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     // Production's hot numbers took no hover fill: the pointer lit their text and underlined it (L-sync7a).
     env.values.set(InlineHover::Plain);
     env.values.set(FormControls::Fill);
-    // Production's right-click menus show no shortcut column; its menu bar's menus do (q769).
+    // Production's right-click menus show no shortcut column; its menu bar's menus do.
     env.values.set(ContextMenuShortcuts::Hidden);
     // Production's menus are text only: no row shows an icon (row 240).
     env.values.set(MenuIcons::Hidden);

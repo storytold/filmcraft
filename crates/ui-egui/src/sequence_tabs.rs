@@ -1,4 +1,4 @@
-//! Sequence tabs in the Timeline group header (tl.A9).
+//! Sequence tabs in the Timeline group header.
 
 use craft::ui::docking;
 use craft::ui::tabs::{DocumentTab, DocumentTabs, DocumentTabsEvent, TabAlign, TabCloses};

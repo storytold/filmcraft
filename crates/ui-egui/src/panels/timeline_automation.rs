@@ -56,7 +56,7 @@ fn range(tr: &Track, key: &str) -> (f64, f64, bool) {
 }
 
 /// Whether lane `key` is a level on the fader's scale.
-fn on_fader(key: &str) -> bool {
+pub(crate) fn on_fader(key: &str) -> bool {
     key == LANE_VOLUME || key.starts_with("send.")
 }
 

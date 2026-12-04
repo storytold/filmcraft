@@ -1,4 +1,4 @@
-//! The one builder for the Timeline's and the monitors' marker menus (tl.A13).
+//! The one builder for the Timeline's and the monitors' marker menus.
 
 use craft::keymap::CommandRef;
 use craft::menu::{Item, Node};

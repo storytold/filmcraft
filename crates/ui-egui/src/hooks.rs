@@ -29,7 +29,7 @@ pub trait AudioOut {
         None
     }
     /// Stands in for a hardware note, for automation (`ui.set {audio}`); `None` ends the stand-in.
-    // PLAN: the sheet's `Note` type exists nowhere the app can name (`filmcraft_audio` has none; the desktop's is private), so the stand-in takes the text `note` returns
+    // No `Note` type is reachable from here (`filmcraft_audio` has none; the desktop's is private), so the stand-in takes the text `note` returns
     fn simulate_note(&self, _note: Option<String>) {}
 }
 
@@ -45,7 +45,7 @@ pub struct AudioDevices {
 }
 
 /// Host hooks for native file dialogs etc.
-// owed by platform-w7, platform-w9, platform-w10, widgets-w6, dialogs-w4, dialogs-w5, dialogs-w8, dialogs-w9, dialogs-w10, effects-w14, export-w5, export-w6, export-w7: app.hooks and its pickers; remove when its readers migrate
+// Kept for readers not yet migrated: app.hooks and its pickers; remove when they migrate
 #[derive(Default)]
 pub struct HostHooks {
     pub pick_files: Option<Box<dyn FnMut(&[&str]) -> Vec<String>>>,
@@ -101,7 +101,7 @@ pub struct HostHooks {
 }
 
 /// What [`HostHooks::clipboard_media`] found on the system clipboard.
-// owed by platform-w7, platform-w10: ClipboardMedia; remove when its readers migrate
+// Kept for readers not yet migrated: ClipboardMedia; remove when they migrate
 pub enum ClipboardMedia {
     /// Files copied in the file manager.
     Files(Vec<String>),
@@ -110,12 +110,12 @@ pub enum ClipboardMedia {
 }
 
 /// Reads the system appearance (Settings ▸ Appearance ▸ Appearance Mode ▸ Sync with system).
-// owed by platform-w7: SystemThemeFn (apps/filmcraft/src/appearance.rs); remove when its readers migrate
+// Kept for readers not yet migrated: SystemThemeFn (apps/filmcraft/src/appearance.rs); remove when they migrate
 pub type SystemThemeFn = Box<dyn Fn(&egui::Context) -> Option<egui::Theme>>;
 
 /// The command a [`HostHooks::pick_file_for_relink`] caller runs with the chosen file, for hosts
 /// that can only run it later.
-// owed by platform-w7, platform-w9, dialogs-w7: RelinkHint; remove when its readers migrate
+// Kept for readers not yet migrated: RelinkHint; remove when they migrate
 #[derive(Clone, Debug)]
 pub struct RelinkHint {
     /// `media.relink`, `media.attachProxies` or `media.reconnectFullRes`.

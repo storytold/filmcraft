@@ -389,7 +389,6 @@ fn a_saved_layout_wins_over_an_older_remembered_one() {
 
 /// The workspace switcher in the header offers the actions of Window ▸ Workspaces under the list:
 /// Reset, Save Changes, Save as New Workspace… and Edit Workspaces….
-// PLAN: the switcher's row ids (`header.workspaces.*`) are shell-w8's
 #[test]
 fn the_header_workspace_menu_saves_resets_and_opens_the_dialogs() {
     let data = data_dir("header");

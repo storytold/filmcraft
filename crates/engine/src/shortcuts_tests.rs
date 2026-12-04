@@ -56,16 +56,17 @@ fn clear_close_sequence_also_clears_file_close() {
     assert_eq!(runs(&s.shortcuts, "Cmd+W", Some("Timeline"), p), None);
     s.execute("shortcuts.set", json!({"command": "sequence.addEdit", "keys": "Cmd+W", "add": true})).unwrap();
     assert_eq!(runs(&s.shortcuts, "Cmd+W", None, p).as_deref(), Some("sequence.addEdit"));
-    // the same clear made in the shortcuts dialog, which edits the keymap and reports the command
+    // the same clear made in the shortcuts dialog, whose rule after an edit of one command follows the twins
     let mut s = Session::default();
     let file_close = CommandRef::new("file.close");
     {
         let (k, _, _) = s.shortcuts.edit();
+        let before = k.clone();
         for b in k.bindings(&file_close).into_iter().filter(|b| b.scope.as_ref().is_none_or(|sc| sc.is_app())) {
             k.remove(&file_close, &b);
         }
+        crate::shortcuts::follow_twins_after_edit(k, &file_close, &before);
     }
-    s.shortcuts.follow_twins(&file_close);
     s.shortcuts.notify_changed();
     assert!(s.shortcuts.for_command("file.close").is_empty(), "{:?}", s.shortcuts.for_command("file.close"));
     assert_eq!(runs(&s.shortcuts, "Cmd+W", None, p), None);

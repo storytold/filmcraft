@@ -70,7 +70,7 @@ impl Tool {
     }
     /// The command that selects this tool: the id the rail, the keyboard editor and the shortcut
     /// hints use.
-    // PLAN: `tool.rectangle` and `tool.ellipse` are new command ids (the base had none for them)
+    // `tool.rectangle` and `tool.ellipse` are newer command ids than the rest.
     pub fn command_id(self) -> &'static str {
         match self {
             Tool::Selection => "tool.selection",
@@ -97,7 +97,7 @@ impl Tool {
     pub fn icon(self) -> craft::behavior::cursor::IconId {
         use craft::behavior::cursor::IconId;
         IconId::new(match self {
-            Tool::Selection => "mouse_pointer_2",
+            Tool::Selection => "selection_arrow",
             Tool::TrackSelectForward => "track_select_forward",
             Tool::TrackSelectBackward => "track_select_backward",
             Tool::Ripple => "ripple_edit",
@@ -430,84 +430,82 @@ pub struct UiState {
     #[serde(skip)]
     pub markers_panel: crate::panels::markers_panel::State,
     /// The Marker Properties dialog's glue, held while it is open.
-    // PLAN: assumed `marker_properties::Held` (timeline-w17, tl.A10)
     #[serde(skip)]
     pub marker_properties: Option<crate::panels::marker_properties::Held>,
     /// The saved code of the interface language (`i18n::LANGUAGES`).
     #[serde(default)]
     pub language: String,
     /// Add Tracks dialog draft.
-    // owed by dialogs-w3: UiState::add_tracks; remove when its readers migrate
+    // Kept for readers not yet migrated: UiState::add_tracks; remove when they migrate
     #[serde(default)]
     pub add_tracks: AddTracksDraft,
     /// Audio Gain dialog draft (mode, dB values).
-    // owed by dialogs-w3: UiState::audio_gain; remove when its readers migrate
+    // Kept for readers not yet migrated: UiState::audio_gain; remove when they migrate
     #[serde(default)]
     pub audio_gain: AudioGainDraft,
     /// Edit / Clip / File menu dialog (Paste Attributes, Make Subclip, Frame Hold Options, …;
     /// open when Some). See `panels::clip_dialogs`.
-    // owed by dialogs-w4, project-w8: UiState::clip_dialog; remove when its readers migrate
+    // Kept for readers not yet migrated: UiState::clip_dialog; remove when they migrate
     #[serde(default)]
     pub clip_dialog: Option<ClipDialogDraft>,
     /// Create Proxies dialog (open when Some).
-    // owed by dialogs-w7: UiState::create_proxies; remove when its readers migrate
+    // Kept for readers not yet migrated: UiState::create_proxies; remove when they migrate
     #[serde(default)]
     pub create_proxies: Option<ProxyDraft>,
     /// Delete Tracks dialog draft.
-    // owed by dialogs-w3: UiState::delete_tracks; remove when its readers migrate
+    // Kept for readers not yet migrated: UiState::delete_tracks; remove when they migrate
     #[serde(default)]
     pub delete_tracks: DeleteTracksDraft,
     /// Edit Cameras dialog (open when Some).
-    // owed by monitors-w14: UiState::edit_cameras; remove when its readers migrate
+    // Kept for readers not yet migrated: UiState::edit_cameras; remove when they migrate
     #[serde(default)]
     pub edit_cameras: Option<EditCamerasDraft>,
     /// Expanded bins in the project list view.
-    // owed by dialogs-w5: UiState::expanded_bins; remove when its readers migrate
+    // Kept for readers not yet migrated: UiState::expanded_bins; remove when they migrate
     pub expanded_bins: Vec<u64>,
     /// Link Media dialog (open when Some).
-    // owed by dialogs-w7: UiState::link_media; remove when its readers migrate
+    // Kept for readers not yet migrated: UiState::link_media; remove when they migrate
     #[serde(default)]
     pub link_media: Option<LinkMediaDraft>,
     /// Make Offline dialog: Some(delete files?) while open.
-    // owed by dialogs-w7: UiState::make_offline; remove when its readers migrate
+    // Kept for readers not yet migrated: UiState::make_offline; remove when they migrate
     #[serde(default)]
     pub make_offline: Option<bool>,
     /// Free-draw (pen) mask being placed on the Program monitor (Effect Controls ▸ pen icon).
-    // owed by effects-w12, monitors-w13: UiState::mask_pen; remove when its readers migrate
+    // Kept for readers not yet migrated: UiState::mask_pen; remove when they migrate
     #[serde(default)]
     pub mask_pen: Option<MaskPenDraft>,
     /// Project Manager dialog (open when Some).
-    // owed by dialogs-w7: UiState::project_manager; remove when its readers migrate
+    // Kept for readers not yet migrated: UiState::project_manager; remove when they migrate
     #[serde(default)]
     pub project_manager: Option<ProjectManagerDraft>,
-    // owed by dialogs-w5: UiState::project_search; remove when its readers migrate
+    // Kept for readers not yet migrated: UiState::project_search; remove when they migrate
     pub project_search: String,
     /// Effect presets: the preset being renamed / the Save Preset dialog (open when Some).
-    // owed by effects-w13: UiState::save_preset; remove when its readers migrate
+    // Kept for readers not yet migrated: UiState::save_preset; remove when they migrate
     #[serde(default)]
     pub save_preset: Option<SavePresetDraft>,
     /// Sequence Settings dialog draft.
-    // owed by dialogs-w9: UiState::sequence_settings; remove when its readers migrate
+    // Kept for readers not yet migrated: UiState::sequence_settings; remove when they migrate
     #[serde(default)]
     pub sequence_settings: SequenceSettingsDraft,
     /// Color Grading scopes visible in the Program monitor area.
-    // owed by monitors-w10: UiState::show_scopes; remove when its readers migrate
+    // Kept for readers not yet migrated: UiState::show_scopes; remove when they migrate
     pub show_scopes: bool,
     /// Synchronize / Merge Clips / Create Multi-Camera Source Sequence dialog (open when Some).
-    // owed by monitors-w14: UiState::sync_dialog; remove when its readers migrate
+    // Kept for readers not yet migrated: UiState::sync_dialog; remove when they migrate
     #[serde(default)]
     pub sync_dialog: Option<SyncDraft>,
     /// Open Text Properties dialog (the wrench in the Properties panel's Text section).
-    // owed by graphics-w3: UiState::text_props_dialog; remove when its readers migrate
+    // Kept for readers not yet migrated: UiState::text_props_dialog; remove when they migrate
     #[serde(default)]
     pub text_props_dialog: Option<TextPropsDialog>,
     /// Set Transition Duration dialog draft (double-click a transition).
-    // owed by effects-w15: UiState::transition_duration; remove when its readers migrate
+    // Kept for readers not yet migrated: UiState::transition_duration; remove when they migrate
     #[serde(default)]
     pub transition_duration: TransitionDurationDraft,
     pub tool: Tool,
     /// The Tools rail's remembered state.
-    // PLAN: assumed `panels::tools::ToolRailState` (timeline-w16)
     #[serde(skip)]
     pub tool_rail: crate::panels::tools::ToolRailState,
     pub mode: Mode,
@@ -532,7 +530,7 @@ pub struct UiState {
     /// Collapsed effect sections in Effect Controls ("clip:index").
     pub collapsed_fx: Vec<String>,
     /// Essential Sound's preset picker (view, zoom, toggled groups, filter); session state, not saved.
-    // owed by shell-w12 (K-45): UiState::essential_sound_presets, a recorded cross-owner edit (q660)
+    // Session state like the other preset pickers, so no saved key is added.
     #[serde(skip)]
     pub essential_sound_presets: craft::ui::patterns::presets::PresetState<String>,
     /// Width of Effect Controls' effect list, left of the keyframe area (points; 0 = the default
@@ -595,10 +593,10 @@ pub struct UiState {
     /// Effect Controls: the keyframe drag in progress, as a time offset.
     #[serde(skip)]
     pub key_drag: filmcraft_time::Tick,
-    /// Effect Controls: the graph editor's value range per panel (ef.A3).
+    /// Effect Controls: the graph editor's value range per panel.
     #[serde(skip)]
     pub graph_ranges: std::collections::HashMap<String, craft::timeline::ui::GraphRange>,
-    /// Effect Controls: the mask path's selected vertices (ef.A3).
+    /// Effect Controls: the mask path's selected vertices.
     #[serde(skip)]
     pub mask_vertices: craft::draw::ui::pen::PathSelection,
     /// Color Grading: the curve channel, the reference to match and the face detection toggle.
@@ -647,10 +645,10 @@ pub struct UiState {
     /// Multi-Camera Record On/Off (key 0): playing in the Multi-Camera view records cuts.
     #[serde(default = "yes")]
     pub multicam_record: bool,
-    /// The monitors' transient view state, Source then Program (mn.A5).
+    /// The monitors' transient view state, Source then Program.
     #[serde(skip)]
     pub monitors: [MonitorRuntime; 2],
-    /// Which monitor the open New Guide or Manage Guides dialog acts on (mn.A5).
+    /// Which monitor the open New Guide or Manage Guides dialog acts on.
     #[serde(skip)]
     pub guide_dialog: Option<crate::panels::monitor::Which>,
     /// M3.11 menu items: their dialog, Dynamic Audio Waveforms, the Media Browser selection. See
@@ -694,7 +692,7 @@ pub struct GfxEdit {
     /// numeric index.
     #[serde(default)]
     pub fingerprint: u64,
-    /// The panel last accepted while the session runs (gr.A15).
+    /// The panel last accepted while the session runs.
     #[serde(skip)]
     pub panel: Option<crate::dock::PanelKind>,
     /// The editor takes the keyboard focus in its next pass, once: set when a session starts.
@@ -723,7 +721,7 @@ impl Default for UiState {
             marker_properties: None,
             markers_panel: Default::default(),
             language: "en".to_owned(),
-            // owed by the readers listed at these fields; remove when its readers migrate
+            // Kept for the readers listed at these fields; remove when they migrate
             add_tracks: AddTracksDraft::default(),
             audio_gain: AudioGainDraft::default(),
             clip_dialog: None,
@@ -808,7 +806,7 @@ impl Default for UiState {
 
 /// An open Edit / Clip / File menu dialog: the engine command it runs on OK and the parameters
 /// being edited (the same JSON the command takes, so agents can fill it with `ui.set`).
-// owed by dialogs-w4, dialogs-w5: state::ClipDialogDraft; remove when its readers migrate
+// Kept for readers not yet migrated: state::ClipDialogDraft; remove when they migrate
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ClipDialogDraft {
     pub command: String,
@@ -821,7 +819,7 @@ pub struct ClipDialogDraft {
 }
 
 /// Save Preset dialog (Effect Controls ▸ right-click an effect ▸ Save Preset…).
-// owed by effects-w13: state::SavePresetDraft; remove when its readers migrate
+// Kept for readers not yet migrated: state::SavePresetDraft; remove when they migrate
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SavePresetDraft {
     pub clip: u64,
@@ -837,7 +835,7 @@ pub struct SavePresetDraft {
 /// timebase is `fps_num`/`fps_den`; `mix`: `Stereo`, `Mono`, `5.1` or `Adaptive`; `working_space`:
 /// a [`filmcraft_color::WorkingSpace`] id. `scale_motion` is "Scale motion effects proportionally
 /// when changing frame size", on by default as in Premiere.
-// owed by dialogs-w9: state::SequenceSettingsDraft; remove when its readers migrate
+// Kept for readers not yet migrated: state::SequenceSettingsDraft; remove when they migrate
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SequenceSettingsDraft {
@@ -869,7 +867,7 @@ pub struct SequenceSettingsDraft {
     pub hlg_sdr: String,
 }
 
-// owed by dialogs-w9: state::SequenceSettingsDraft; remove when its readers migrate
+// Kept for readers not yet migrated: state::SequenceSettingsDraft; remove when they migrate
 impl Default for SequenceSettingsDraft {
     fn default() -> Self {
         Self {
@@ -899,7 +897,7 @@ impl Default for SequenceSettingsDraft {
 
 /// Clip ▸ Synchronize…, Merge Clips… and Create Multi-Camera Source Sequence… share one draft;
 /// `kind` says which dialog it is (`synchronize`, `merge`, `multicam`).
-// owed by monitors-w14: state::SyncDraft; remove when its readers migrate
+// Kept for readers not yet migrated: state::SyncDraft; remove when they migrate
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SyncDraft {
@@ -926,7 +924,7 @@ pub struct SyncDraft {
     pub message: String,
 }
 
-// owed by monitors-w14: state::SyncDraft; remove when its readers migrate
+// Kept for readers not yet migrated: state::SyncDraft; remove when they migrate
 impl Default for SyncDraft {
     fn default() -> Self {
         Self {
@@ -949,7 +947,7 @@ impl Default for SyncDraft {
 
 /// Draft of the Text Properties dialog of a text layer: its type (point text, or paragraph text
 /// wrapped in a box) and text styling.
-// owed by graphics-w4: state::TextPropsDialog; remove when its readers migrate
+// Kept for readers not yet migrated: state::TextPropsDialog; remove when they migrate
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct TextPropsDialog {
     pub clip: u64,
@@ -964,7 +962,7 @@ pub struct TextPropsDialog {
 
 /// The Set Transition Duration dialog (double-click a transition in the Timeline): which
 /// transition, and its duration in frames.
-// owed by effects-w15: state::TransitionDurationDraft; remove when its readers migrate
+// Kept for readers not yet migrated: state::TransitionDurationDraft; remove when they migrate
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TransitionDurationDraft {
@@ -973,7 +971,7 @@ pub struct TransitionDurationDraft {
 }
 
 /// File ▸ Link Media… (shown automatically when a project opens with missing media).
-// owed by dialogs-w7: state::LinkMediaDraft; remove when its readers migrate
+// Kept for readers not yet migrated: state::LinkMediaDraft; remove when they migrate
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LinkMediaDraft {
@@ -999,7 +997,7 @@ pub struct LinkMediaDraft {
     pub pending_script_mark_relink: Option<serde_json::Value>,
 }
 
-// owed by dialogs-w7: state::LinkMediaDraft; remove when its readers migrate
+// Kept for readers not yet migrated: state::LinkMediaDraft; remove when they migrate
 impl Default for LinkMediaDraft {
     fn default() -> Self {
         Self {
@@ -1024,7 +1022,7 @@ impl Default for LinkMediaDraft {
 }
 
 /// File ▸ Project Manager….
-// owed by dialogs-w7: state::ProjectManagerDraft; remove when its readers migrate
+// Kept for readers not yet migrated: state::ProjectManagerDraft; remove when they migrate
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProjectManagerDraft {
@@ -1042,7 +1040,7 @@ pub struct ProjectManagerDraft {
     pub message: String,
 }
 
-// owed by dialogs-w7: state::ProjectManagerDraft; remove when its readers migrate
+// Kept for readers not yet migrated: state::ProjectManagerDraft; remove when they migrate
 impl Default for ProjectManagerDraft {
     fn default() -> Self {
         Self {
@@ -1061,7 +1059,7 @@ impl Default for ProjectManagerDraft {
 }
 
 /// Clip ▸ Proxy ▸ Create Proxies….
-// owed by dialogs-w7: state::ProxyDraft; remove when its readers migrate
+// Kept for readers not yet migrated: state::ProxyDraft; remove when they migrate
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProxyDraft {
@@ -1072,7 +1070,7 @@ pub struct ProxyDraft {
 }
 
 /// A pen mask in progress: vertices placed so far, in clip pixels (`[x, y, tangent x, tangent y]`).
-// owed by effects-w12: state::MaskPenDraft; remove when its readers migrate
+// Kept for readers not yet migrated: state::MaskPenDraft; remove when they migrate
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct MaskPenDraft {
     pub clip: u64,
@@ -1081,7 +1079,7 @@ pub struct MaskPenDraft {
 }
 
 /// The Edit Cameras dialog: camera names and on/off per angle of a multi-camera source.
-// owed by monitors-w14: state::EditCamerasDraft; remove when its readers migrate
+// Kept for readers not yet migrated: state::EditCamerasDraft; remove when they migrate
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EditCamerasDraft {
@@ -1095,7 +1093,7 @@ pub struct EditCamerasDraft {
 /// "Before First Track"), and the type of the audio and submix tracks (`standard` / `stereo`,
 /// `5.1`, `adaptive`, `mono`). Premiere's defaults: one video track and one audio track after the
 /// last ones, no submix track.
-// owed by dialogs-w3: state::AddTracksDraft; remove when its readers migrate
+// Kept for readers not yet migrated: state::AddTracksDraft; remove when they migrate
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AddTracksDraft {
@@ -1109,7 +1107,7 @@ pub struct AddTracksDraft {
     pub submix_type: String,
 }
 
-// owed by dialogs-w3: state::AddTracksDraft; remove when its readers migrate
+// Kept for readers not yet migrated: state::AddTracksDraft; remove when they migrate
 impl Default for AddTracksDraft {
     fn default() -> Self {
         Self { video: 1, video_after: 0, audio: 1, audio_after: 0, audio_type: "standard".into(), submix: 0, submix_after: 0, submix_type: "stereo".into() }
@@ -1117,7 +1115,7 @@ impl Default for AddTracksDraft {
 }
 
 /// The Audio Gain dialog (Clip ▸ Audio Gain…, G).
-// owed by dialogs-w3: state::AudioGainDraft; remove when its readers migrate
+// Kept for readers not yet migrated: state::AudioGainDraft; remove when they migrate
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AudioGainDraft {
@@ -1131,7 +1129,7 @@ pub struct AudioGainDraft {
 
 /// The Delete Tracks dialog (Sequence ▸ Delete Tracks…): per kind, whether to delete and which
 /// track (`"empty"` = All Empty Tracks, or a track name such as `"V2"` / `"C2"`).
-// owed by dialogs-w3: state::DeleteTracksDraft; remove when its readers migrate
+// Kept for readers not yet migrated: state::DeleteTracksDraft; remove when they migrate
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DeleteTracksDraft {
@@ -1143,7 +1141,7 @@ pub struct DeleteTracksDraft {
     pub captions_target: String,
 }
 
-// owed by dialogs-w3: state::DeleteTracksDraft; remove when its readers migrate
+// Kept for readers not yet migrated: state::DeleteTracksDraft; remove when they migrate
 impl Default for DeleteTracksDraft {
     fn default() -> Self {
         Self { video: false, video_target: "empty".into(), audio: false, audio_target: "empty".into(), captions: false, captions_target: "empty".into() }

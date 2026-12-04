@@ -11,7 +11,7 @@ use craft::ui::contract::{BodyCx, CollectionEvent, PopupKind, Props as _, Show a
 use craft::ui::patterns::dock::{SwitcherActions, SwitcherKind, WorkspaceSwitcher};
 use craft::ui::runtime::commands::CommandRef;
 use craft::ui::shell::{Title, TitleBar, TitleCentre};
-use craft::ui::style::Variant;
+use craft::ui::style::{TypeRole, Variant};
 use craft::ui::tabs::{Tab, TabKind, TabStrip};
 
 use crate::FilmcraftApp;
@@ -74,8 +74,9 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
             }
             let current = MODES.iter().position(|mode| *mode == app.ui.mode).unwrap_or(1);
             // The mode tabs are as wide as their titles, so the menus follow them and the title
-            // keeps the rest of the bar.
-            let strip = TabStrip::new(tl!("Mode").to_string()).kind(TabKind::Text).sizing(Sizing::Content).shown(current);
+            // keeps the rest of the bar. They stand apart as large tabs, in the large regular type,
+            // above the menus beside them.
+            let strip = TabStrip::new(tl!("Mode").to_string()).kind(TabKind::Text).large().sizing(Sizing::Content).shown(current);
             let tabs = strip.show_items(ui, &ModeTabs, &mut |at, _| {
                 let mode = MODES[*at];
                 let label = match mode {
@@ -83,7 +84,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
                     Mode::Edit => tl!("Edit"),
                     Mode::Export => tl!("Export"),
                 };
-                Tab::new(label.to_string()).automation_key(format!("header.mode.{}", mode_key(mode)))
+                Tab::new(label.to_string()).text_role(TypeRole::BodyLarge).automation_key(format!("header.mode.{}", mode_key(mode)))
             });
             for event in tabs.response.events {
                 if let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event

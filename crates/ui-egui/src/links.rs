@@ -90,7 +90,7 @@ pub(crate) fn drain_open_requests(app: &mut crate::FilmcraftApp, ctx: &egui::Con
             route_failures(app, vec![(request, error)]);
         }
     }
-    // A `Reveal` worker reports a late failure into `open_failures` (`open::run`, pf.C11c).
+    // A `Reveal` worker reports a late failure into `open_failures` (`open::run`).
     route_failures(app, failures);
 }
 

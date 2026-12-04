@@ -84,7 +84,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         // strip (Essential Sound); the tab bodies below keep the panel's full width.
         let tabs = Stack::new().pad(Pad::Regular).fill_width().show(ui, |ui, _| {
             // Production's shown inner tab was semibold over an underline in the text colour: the strong text-tab look,
-            // scoped to this strip (q819).
+            // scoped to this strip.
             let strip = TabStrip::new(tl!("Text").to_string()).kind(TabKind::Text).spacing(craft::ui::tabs::TabSpacing::Wide);
             craft::ui::runtime::env::with_env(
                 ui,

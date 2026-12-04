@@ -70,8 +70,8 @@ fn a_stalled_audio_device_does_not_freeze_playback() {
 
 crate::support::driver!(Driver);
 
-/// q747: a playback hold set over automation shows in the Program monitor as playback does: its
-/// playing badge appears and its Play-Stop toggle shows pressed (q750), and the hold being taken
+/// A playback hold set over automation shows in the Program monitor as playback does: its
+/// playing badge appears and its Play-Stop toggle shows pressed, and the hold being taken
 /// away takes both with it.
 #[test]
 fn a_playback_hold_shows_the_program_monitor_playing() {

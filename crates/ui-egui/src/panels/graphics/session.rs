@@ -316,8 +316,8 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         end(app);
         return;
     }
-    // The canvas works in square document units (frame width times pixel aspect, q630): pre-scale
-    // x by the document's width over the frame's, taken from graphics-w4's `program_doc`.
+    // The canvas works in square document units (frame width times pixel aspect): pre-scale
+    // x by the document's width over the frame's, taken from `program_doc`.
     let Some((doc, frame)) = super::overlay::program_doc(app) else {
         end(app);
         return;
