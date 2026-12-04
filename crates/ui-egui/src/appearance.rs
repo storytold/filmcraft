@@ -111,6 +111,8 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(DialogTabLook::Filled);
     // The status bar's message reads small and quiet under the panels.
     env.values.set(craft::ui::bars::StatusMessageLook::Caption);
+    // Production's Events rows lay straight on the panel, with no well under them.
+    env.values.set(craft::ui::list::LogListLook::Plain);
     // Production's gap between docked panels was plain at rest, its line showing only under the pointer.
     env.values.set(craft::ui::docking::SplitterRest::Clear);
     env.values.set(NumberPrecision::Stepped);
