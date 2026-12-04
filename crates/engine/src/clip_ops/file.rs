@@ -228,6 +228,13 @@ pub(super) fn close_project(s: &mut Session, p: &Value) -> Result<Value> {
     if s.path.take().is_some() {
         s.previews.reset_temp();
     }
+    // The closed project's clips will not be asked for again: drop the decoded frames, the
+    // decoders behind them and the plane buffers now, instead of sitting on gigabytes until the
+    // next project happens to fill the same budget. A frame a worker is decoding right now is left
+    // alone (its cache lock is held), so this cannot interrupt anything.
+    filmcraft_codecs::release_idle();
+    filmcraft_frame::pool::trim_planes();
+    filmcraft_frame::pool::trim_f32();
     s.revision += 1;
     s.saved_revision = s.revision;
     s.events.push(crate::Event::ProjectChanged { revision: s.revision });
