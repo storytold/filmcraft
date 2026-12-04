@@ -817,3 +817,17 @@ fn copying_words_with_nothing_under_them_is_refused() {
     assert!(s.execute("transcript.copy", json!({"from": 0, "to": 2})).is_err());
     assert_eq!(s.state.clipboard, held, "the clipboard keeps what it held");
 }
+
+/// With no words in the sequence transcript, 0 is after the last word: the paste goes to the
+/// playhead. Any other index is still refused.
+#[test]
+fn pasting_at_word_zero_of_no_words_pastes_at_the_playhead() {
+    let (mut s, item) = session();
+    s.execute("transcript.copy", json!({"from": 0, "to": 2})).unwrap();
+    s.execute("transcript.delete", json!({"items": [item.0]})).unwrap();
+    assert!(super::sequence_words(&s).is_empty());
+    let playhead = s.playhead();
+    assert!(s.execute("transcript.paste", json!({"at": 1})).is_err());
+    let r = s.execute("transcript.paste", json!({"at": 0})).unwrap();
+    assert_eq!(r["start"].as_i64(), Some(playhead.0));
+}

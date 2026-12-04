@@ -440,17 +440,21 @@ fn copy(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(out)
 }
 
-/// Paste the clipboard before word `at` (the word count: after the last word; absent: at the
-/// playhead), pushing what follows later (`mode` `"overwrite"` writes over it instead).
+/// Paste the clipboard before word `at` (the word count: after the last word; absent, or 0 with
+/// no words: at the playhead), pushing what follows later (`mode` `"overwrite"` writes over it
+/// instead).
 fn paste(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "transcript.paste";
     let insert = !second_mode_p(p, cmd, "insert", "overwrite")?;
     if s.state.clipboard.is_empty() {
         return Err(EngineError::Other("nothing to paste: cut or copy text first".into()));
     }
+    let words = sequence_words(s);
     let at = match index_p(p, "at", cmd)? {
         None => s.playhead(),
-        Some(i) => before_word(&sequence_words(s), i, s.sequence_rate()).ok_or_else(|| bad(cmd, "word index out of range"))?,
+        // after the last word of none: where the playhead is
+        Some(0) if words.is_empty() => s.playhead(),
+        Some(i) => before_word(&words, i, s.sequence_rate()).ok_or_else(|| bad(cmd, "word index out of range"))?,
     };
     s.set_playhead(at);
     crate::commands::paste(s, insert)?;
