@@ -469,8 +469,6 @@ mod tests {
         assert_eq!(received, 1, "the request reached the app {received} times");
     }
 
-    /// An idle connection the app closed since its last reply (an app restart) is not used: the
-    /// next call goes out on a fresh connection and succeeds.
     /// A socket that takes `room` bytes, then fails as a hung-up peer does.
     struct Cut {
         room: usize,
@@ -501,6 +499,8 @@ mod tests {
         assert!(!sent, "a request no byte of which was written was reported sent");
     }
 
+    /// An idle connection the app closed since its last reply (an app restart) is not used: the
+    /// next call goes out on a fresh connection and succeeds.
     #[tokio::test]
     async fn an_idle_connection_the_app_closed_is_replaced() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
