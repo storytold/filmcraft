@@ -69,10 +69,25 @@ pub struct SettingsDraft {
     pub window: PreferencesState,
     /// The colour dialog the window or a swatch opened, until it answers.
     #[serde(skip)]
-    pub picking: Option<ColorRequest>,
+    pub picking: Option<ColorPick>,
     /// The Label Color Presets picker's state.
     #[serde(skip)]
     pub presets_state: craft::ui::patterns::presets::PresetState<String>,
+}
+
+/// The colour dialog a Preferences swatch opened: what it was asked for and the colour being edited.
+#[derive(Clone, Debug)]
+pub struct ColorPick {
+    request: ColorRequest,
+    value: craft::color_ui::ui::PickedColor,
+}
+
+impl ColorPick {
+    /// The dialog for `request`, opening on its colour (black for a request with none).
+    fn new(request: ColorRequest) -> Self {
+        let value = craft::color_ui::ui::PickedColor::rgb(request.color.unwrap_or(Srgba::BLACK));
+        ColorPick { request, value }
+    }
 }
 
 /// The Help page of the Settings window.
@@ -419,7 +434,7 @@ impl<'a> SettingsModel<'a> {
                 let color = crate::panels::labels::rgba(&prefs, *l, None);
                 let swatch = Swatch::new(UiLabel::from(l.name().to_string()), color).picker(ck.clone()).automation_key(format!("settings.{ck}")).show(ui);
                 if let Some(request) = swatch.pick_color {
-                    self.draft.picking = Some(request);
+                    self.draft.picking = Some(ColorPick::new(request));
                 }
             }
         });
@@ -757,7 +772,7 @@ impl PreferencesModel for SettingsModel<'_> {
     }
 
     fn nested(&mut self, ui: &mut Ui) {
-        if let Some((key, color)) = show_color_dialog(self.app, ui, &mut self.draft.picking) {
+        if let Some((key, color)) = show_color_dialog(ui, &mut self.draft.picking) {
             self.set_color(&key, color);
         }
     }
@@ -796,13 +811,29 @@ impl PreferencesDraft for SettingsModel<'_> {
     }
 }
 
-// Missing: a colour dialog for the preferences window (`widgets::color_picker` has no `show_dialog` that draws the
-// open dialog and returns its answer on the pass it arrives). Until there is one a request is withdrawn unanswered,
-// so the window does not wait on a dialog that never shows.
-fn show_color_dialog(app: &mut FilmcraftApp, ui: &mut Ui, picking: &mut Option<ColorRequest>) -> Option<(String, Srgba)> {
-    let _ = (app, ui);
+/// The colour dialog a swatch opened, drawn in the window's viewport over its page: the app's colour editor inline,
+/// as production's swatch opened its editor in place. OK answers the request's row with the colour and ends the
+/// dialog; Cancel, Escape or its close box end it with the row unchanged.
+fn show_color_dialog(ui: &mut Ui, picking: &mut Option<ColorPick>) -> Option<(String, Srgba)> {
+    use craft::ui::dialog::{Dialog, DialogResult};
+    use craft::ui::sections::{DialogRole, FooterButton};
+    let pick = picking.as_mut()?;
+    let title = pick.request.title.clone().unwrap_or_else(|| tl!("Color Picker").into());
+    // Open for as long as a request waits: each request opens it afresh.
+    let mut open = true;
+    let shown = Dialog::new(title)
+        .automation_key("settings.color")
+        .opened(craft::ui::contract::Bind::bound(&mut open))
+        .buttons([FooterButton::new(tl!("Cancel"), DialogRole::Cancel).key("cancel"), FooterButton::new(tl!("OK"), DialogRole::Accept).key("ok")])
+        .show(ui, |ui, _| {
+            let _ = crate::widgets::color_picker::show(ui, "settings.color.picker", &mut pick.value, None, craft::color_ui::ui::ColorPickerLayout::Compact);
+        });
+    let answer = shown.output.result(|| (pick.request.key.clone(), pick.value.color))?;
     picking.take();
-    None
+    match answer {
+        DialogResult::Ok(answer) => Some(answer),
+        _ => None,
+    }
 }
 
 /// Draw the window; returns whether it stays open.
@@ -823,8 +854,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut Ui) -> bool {
     if let Some(page) = page {
         draft.page = page;
     }
-    if pick.is_some() {
-        draft.picking = pick;
+    if let Some(request) = pick {
+        draft.picking = Some(ColorPick::new(request));
     }
     if closed {
         return false;
