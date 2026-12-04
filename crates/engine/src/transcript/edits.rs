@@ -18,7 +18,7 @@ use filmcraft_project::{ItemId, Transcript};
 use filmcraft_time::{TICKS_PER_SECOND, Tick};
 
 use super::{fillers_p, has_transcripts, index_p, media_item, min_pause_p, search_options, spec, view_words};
-use crate::commands::{CommandSpec, always, bad, bool_p, f64_p, str_p, u64_p};
+use crate::commands::{CommandSpec, always, bad, bool_p, f64_p, str_p};
 use crate::{EngineError, Result, Session};
 
 /// The media words behind a run of consecutive view words: words `lo..=hi` of `item`'s transcript.
@@ -237,8 +237,8 @@ fn set_speaker(s: &mut Session, p: &Value) -> Result<Value> {
 /// The transcripts a speaker command works on: `item`'s, else those heard in the active sequence,
 /// else every one.
 fn speaker_items(s: &Session, p: &Value, cmd: &str) -> Result<Vec<ItemId>> {
-    if let Some(i) = u64_p(p, "item") {
-        let item = media_item(s, ItemId(i)).filter(|m| s.project.transcripts.contains_key(m)).ok_or_else(|| bad(cmd, "the item has no transcript"))?;
+    if let Some(i) = super::item_p(p, cmd)? {
+        let item = media_item(s, i).filter(|m| s.project.transcripts.contains_key(m)).ok_or_else(|| bad(cmd, "the item has no transcript"))?;
         return Ok(vec![item]);
     }
     let mut heard: Vec<ItemId> = Vec::new();

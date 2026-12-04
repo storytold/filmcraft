@@ -13,8 +13,8 @@ use filmcraft_edit::transcript::{self as tx, SeqWord};
 use filmcraft_project::{ItemId, Marker};
 use filmcraft_time::Tick;
 
-use super::{has_transcripts, index_p, media_item, spec, view_rate, view_words};
-use crate::commands::{CommandSpec, always, bad, u64_p};
+use super::{has_transcripts, index_p, item_p, media_item, spec, view_rate, view_words};
+use crate::commands::{CommandSpec, always, bad};
 use crate::{EngineError, Result, Session};
 
 /// The most words, and characters, a section's name takes from its text; a longer name can always
@@ -74,9 +74,9 @@ pub fn name_from(words: &[SeqWord]) -> String {
 }
 
 /// The markers the view's sections come from: the sequence's, or the clip's own with `item`.
-fn markers_of(s: &Session, p: &Value) -> Vec<Marker> {
-    match u64_p(p, "item") {
-        Some(i) => media_item(s, ItemId(i)).and_then(|m| crate::clip_ops::source_view(s, m)).map(|v| v.markers).unwrap_or_default(),
+fn markers_of(s: &Session, item: Option<ItemId>) -> Vec<Marker> {
+    match item {
+        Some(i) => media_item(s, i).and_then(|m| crate::clip_ops::source_view(s, m)).map(|v| v.markers).unwrap_or_default(),
         None => s.active_sequence().map(|q| q.markers.clone()).unwrap_or_default(),
     }
 }
@@ -115,7 +115,7 @@ fn mark_section(s: &mut Session, p: &Value) -> Result<Value> {
             add[key] = v.clone();
         }
     }
-    let item = u64_p(p, "item");
+    let item = item_p(p, cmd)?;
     let (start, end) = match item {
         None => {
             let rate = s.sequence_rate();
@@ -155,15 +155,15 @@ fn mark_section(s: &mut Session, p: &Value) -> Result<Value> {
 /// `transcript.sections`: the sections of the transcript, in order.
 fn list(s: &mut Session, p: &Value) -> Result<Value> {
     let words = view_words(s, p, "transcript.sections")?;
-    let all = sections(&words, &markers_of(s, p));
+    let all = sections(&words, &markers_of(s, item_p(p, "transcript.sections")?));
     Ok(json!({"sections": all.iter().map(|x| section_json(x, &words)).collect::<Vec<_>>()}))
 }
 
 /// Mark the section's words as In and Out: in the sequence, or in the Source monitor's clip.
-fn select_words(s: &mut Session, p: &Value, x: &Section) -> Result<()> {
-    match u64_p(p, "item") {
+fn select_words(s: &mut Session, item: Option<ItemId>, x: &Section) -> Result<()> {
+    match item {
         None => s.execute("transcript.select", json!({"from": x.from, "to": x.to}))?,
-        Some(i) => s.execute("transcript.selectSource", json!({"item": i, "from": x.from, "to": x.to}))?,
+        Some(i) => s.execute("transcript.selectSource", json!({"item": i.0, "from": x.from, "to": x.to}))?,
     };
     Ok(())
 }
@@ -174,11 +174,12 @@ fn select_section(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "transcript.selectSection";
     let id = p.get("marker").and_then(Value::as_u64).ok_or_else(|| bad(cmd, "`marker` (a marker id) is required"))?;
     let words = view_words(s, p, cmd)?;
-    let markers = markers_of(s, p);
+    let item = item_p(p, cmd)?;
+    let markers = markers_of(s, item);
     let m = markers.iter().find(|m| m.id.0 == id).ok_or_else(|| bad(cmd, "no such marker in this transcript"))?;
     let (from, to) = words_of(&words, m).ok_or_else(|| EngineError::Other("the marker spans no words: give it a duration over the text".into()))?;
     let x = Section { marker: m.clone(), from, to };
-    select_words(s, p, &x)?;
+    select_words(s, item, &x)?;
     Ok(section_json(&x, &words))
 }
 
@@ -194,8 +195,9 @@ fn go_to_section(s: &mut Session, p: &Value) -> Result<Value> {
         Some(other) => return Err(bad(cmd, format!("`direction` is next or previous, not {other}"))),
     };
     let words = view_words(s, p, cmd)?;
-    let all = sections(&words, &markers_of(s, p));
-    let at = if u64_p(p, "item").is_some() { s.state.source_playhead } else { s.playhead() };
+    let item = item_p(p, cmd)?;
+    let all = sections(&words, &markers_of(s, item));
+    let at = if item.is_some() { s.state.source_playhead } else { s.playhead() };
     // where going to a section puts the playhead: the frame its first word starts on
     let rate = view_rate(s, p);
     let start = |x: &Section| rate.snap(words[x.from].start.max(x.marker.start));
@@ -203,7 +205,7 @@ fn go_to_section(s: &mut Session, p: &Value) -> Result<Value> {
     // where the playhead goes
     let found = if forward { all.iter().find(|x| start(x) > at) } else { all.iter().rev().find(|x| start(x) < at) };
     let Some(x) = found.cloned() else { return Ok(json!({"section": null})) };
-    select_words(s, p, &x)?;
+    select_words(s, item, &x)?;
     Ok(json!({"section": section_json(&x, &words)}))
 }
 

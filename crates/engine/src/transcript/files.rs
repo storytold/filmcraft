@@ -24,8 +24,8 @@ use filmcraft_project::transcript::{FILLER_MARK, try_retime};
 use filmcraft_project::{ItemId, Speaker, Transcript, Word};
 use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick, TimeDisplay, format_time};
 
-use super::{has_transcripts, index_p, media_item, source_view_p, spec, view_rate, view_words};
-use crate::commands::{CommandSpec, always, bad, f64_p, str_p, u64_p};
+use super::{has_transcripts, index_p, item_p, media_item, source_view_p, spec, view_rate, view_words};
+use crate::commands::{CommandSpec, always, bad, f64_p, str_p};
 use crate::{EngineError, Result, Session};
 
 /// The largest transcript file read (a day of speech as JSON is a few megabytes).
@@ -238,7 +238,7 @@ fn lang(s: &str) -> String {
 }
 
 fn target_item(s: &Session, p: &Value, cmd: &str) -> Result<ItemId> {
-    let item = u64_p(p, "item").map(ItemId).ok_or_else(|| bad(cmd, "`item` is required"))?;
+    let item = item_p(p, cmd)?.ok_or_else(|| bad(cmd, "`item` is required"))?;
     media_item(s, item).ok_or_else(|| bad(cmd, "no such media item"))
 }
 
@@ -379,7 +379,7 @@ fn merge_text(s: &mut Session, p: &Value) -> Result<Value> {
 /// monitor's In and Out (the clip opens there), ready for Insert or Overwrite.
 fn select_source(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "transcript.selectSource";
-    let item = u64_p(p, "item").map(ItemId).ok_or_else(|| bad(cmd, "`item` is required"))?;
+    let item = item_p(p, cmd)?.ok_or_else(|| bad(cmd, "`item` is required"))?;
     let media = media_item(s, item).ok_or_else(|| bad(cmd, "no such media item"))?;
     let t = s.project.transcripts.get(&media).cloned().ok_or_else(|| bad(cmd, "the item has no transcript"))?;
     let view = crate::clip_ops::source_view(s, media).ok_or_else(|| bad(cmd, "the item cannot be shown in the Source monitor"))?;

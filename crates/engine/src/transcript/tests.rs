@@ -737,3 +737,33 @@ fn words_are_moved_before_another_word_in_one_undo_step() {
     }
     assert_eq!(texts(&inspect(&mut s)), ["Hello", "um", "world.", "Second", "speaker", "here."]);
 }
+
+/// `item` that is not an item id (text, a fraction) is refused, not read as "no item": the command
+/// would then work on the whole sequence transcript instead of one clip's, or on another clip.
+#[test]
+fn an_item_that_is_not_an_id_is_refused_not_read_as_the_sequence() {
+    let (mut s, item) = session();
+    let snap = (*s.project).clone();
+    let out = temp("not-an-item.json");
+    let _ = std::fs::remove_file(&out);
+    for bad_item in [json!(item.0.to_string()), json!(item.0 as f64 + 0.5), json!([item.0])] {
+        for (id, args) in [
+            ("transcript.editText", json!({"from": 0, "text": "Hi"})),
+            ("transcript.setSpeaker", json!({"from": 0, "speaker": "Ann"})),
+            ("transcript.addSpeaker", json!({"name": "Ann"})),
+            ("transcript.markSection", json!({"from": 0, "to": 1})),
+            ("transcript.exportFile", json!({"path": out})),
+            ("transcript.findPauses", json!({})),
+            ("transcript.sections", json!({})),
+            ("transcript.goToSection", json!({})),
+        ] {
+            let mut args = args;
+            args["item"] = bad_item.clone();
+            assert!(s.execute(id, args.clone()).is_err(), "{id} accepted {args}");
+            assert_eq!(*s.project, snap, "{id} changed the project on {args}");
+        }
+    }
+    assert!(!std::path::Path::new(&out).exists(), "nothing was exported");
+    // null is no item: the sequence transcript
+    assert!(s.execute("transcript.findPauses", json!({"item": null})).is_ok());
+}

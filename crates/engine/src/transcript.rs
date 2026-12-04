@@ -57,12 +57,24 @@ pub fn source_words(s: &Session, item: ItemId) -> Vec<SeqWord> {
     media_item(s, item).and_then(|m| s.project.transcripts.get(&m).map(|t| tx::source_words(t, m))).unwrap_or_default()
 }
 
+/// `item`, the clip whose own transcript a command works on: an item id. `None` when the key is
+/// absent or null (the sequence transcript). Anything else (text, a fraction, a negative number)
+/// is refused: read as absent, the command would work on the whole sequence instead; rounded, on
+/// another item.
+pub(super) fn item_p(p: &Value, cmd: &str) -> Result<Option<ItemId>> {
+    let Some(v) = p.get("item").filter(|v| !v.is_null()) else { return Ok(None) };
+    v.as_u64()
+        .or_else(|| v.as_f64().filter(|f| f.fract() == 0.0 && (0.0..=9.0e15).contains(f)).map(|f| f as u64))
+        .map(|i| Some(ItemId(i)))
+        .ok_or_else(|| bad(cmd, "`item` is an item id: a whole number"))
+}
+
 /// The words a command works on: the transcript of `item` when it names one (media time, the
 /// source view), else the sequence transcript.
 fn view_words(s: &Session, p: &Value, cmd: &str) -> Result<Vec<SeqWord>> {
-    match u64_p(p, "item") {
+    match item_p(p, cmd)? {
         Some(i) => {
-            let item = media_item(s, ItemId(i)).filter(|m| s.project.transcripts.contains_key(m)).ok_or_else(|| bad(cmd, "the item has no transcript"))?;
+            let item = media_item(s, i).filter(|m| s.project.transcripts.contains_key(m)).ok_or_else(|| bad(cmd, "the item has no transcript"))?;
             Ok(source_words(s, item))
         }
         None => Ok(sequence_words(s)),
@@ -71,7 +83,7 @@ fn view_words(s: &Session, p: &Value, cmd: &str) -> Result<Vec<SeqWord>> {
 
 /// Whether the command works on a clip's own transcript (`item`), as [`view_words`] decides it.
 pub(super) fn source_view_p(p: &Value) -> bool {
-    u64_p(p, "item").is_some()
+    p.get("item").is_some_and(|v| !v.is_null())
 }
 
 /// A word index from `key`: a whole number, 0 or more. `None` when the key is absent. Anything
@@ -99,7 +111,7 @@ fn second_mode_p(p: &Value, cmd: &str, first: &str, second: &str) -> Result<bool
 
 /// The frame rate the words of [`view_words`] are timed against.
 fn view_rate(s: &Session, p: &Value) -> filmcraft_time::FrameRate {
-    u64_p(p, "item").and_then(|i| crate::clip_ops::source_view(s, ItemId(i))).map(|v| v.rate).unwrap_or_else(|| s.sequence_rate())
+    item_p(p, "").ok().flatten().and_then(|i| crate::clip_ops::source_view(s, i)).map(|v| v.rate).unwrap_or_else(|| s.sequence_rate())
 }
 
 fn has_transcript(s: &Session) -> std::result::Result<(), String> {
