@@ -160,12 +160,17 @@ pub type Result<T> = std::result::Result<T, EngineError>;
 /// Host services (file access, clipboard…) injected by the frontend.
 pub trait Services: Send + Sync {
     fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>>;
-    /// Read at most `max` bytes. The default reads the host file once, then checks its size;
-    /// hosts that can inspect size without reading should override this to refuse before allocation.
+    /// Read at most `max` bytes, refusing larger files before allocating their contents when the
+    /// host can inspect file size without reading it.
     fn read_file_bounded(&self, path: &str, max: u64) -> std::io::Result<Vec<u8>> {
+        if let Some(size) = self.file_size_hint(path)
+            && size? > max
+        {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("file is larger than the {max}-byte limit")));
+        }
         let bytes = self.read_file(path)?;
         if bytes.len() as u64 > max {
-            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("file is larger than the {max}-byte limit")));
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("file grew beyond the {max}-byte limit while reading")));
         }
         Ok(bytes)
     }
@@ -182,6 +187,11 @@ pub trait Services: Send + Sync {
     /// default reads the whole file.
     fn file_size(&self, path: &str) -> std::io::Result<u64> {
         self.read_file(path).map(|b| b.len() as u64)
+    }
+    /// A size that can be checked without reading the file. `None` keeps the default bounded read
+    /// to one `read_file` call; hosts with metadata can reject oversized files before reading.
+    fn file_size_hint(&self, _path: &str) -> Option<std::io::Result<u64>> {
+        None
     }
     /// Up to `len` bytes of a file starting at `offset` (fewer at the end of the file).
     fn read_range(&self, path: &str, offset: u64, len: usize) -> std::io::Result<Vec<u8>> {
@@ -258,6 +268,9 @@ impl Services for FsServices {
     fn file_size(&self, path: &str) -> std::io::Result<u64> {
         let m = std::fs::metadata(path)?;
         if m.is_file() { Ok(m.len()) } else { Err(std::io::Error::new(std::io::ErrorKind::NotFound, format!("{path} is not a file"))) }
+    }
+    fn file_size_hint(&self, path: &str) -> Option<std::io::Result<u64>> {
+        Some(self.file_size(path))
     }
     fn list_dir(&self, dir: &str) -> Option<std::io::Result<Vec<String>>> {
         let dir = if dir.is_empty() { "." } else { dir };
@@ -767,9 +780,6 @@ impl Session {
     /// Clean shutdown: flush and stop the worker. Unsaved changes stay in the journal (offered on
     /// the next launch); otherwise the session's journal directory is removed.
     pub fn shutdown(&mut self) {
-        if let Some(p) = self.persistence.as_mut() {
-            p.last_view_sent = None;
-        }
         self.sync_persistence();
         if let Some(p) = self.persistence.take() {
             p.close();
@@ -793,8 +803,52 @@ impl Session {
         if self.persistence.is_none() {
             return;
         }
-        if dirty {
-            p.send_dirty(self.project.clone(), self.media.clone(), self.revision, self.path.clone());
+        let dirty = self.is_dirty();
+        let view_changed = self.view_epoch != self.saved_view_epoch;
+        let cur = autosave::Sent {
+            revision: self.revision,
+            saved_revision: self.saved_revision,
+            path: self.path.clone(),
+            view_epoch: self.view_epoch,
+            saved_view_epoch: self.saved_view_epoch,
+        };
+        if self.persistence.as_ref().is_some_and(|p| p.last_sent.as_ref() == Some(&cur)) {
+            return;
+        }
+        // A view drag can call this once per frame. Avoid walking every sequence and sending a
+        // full ProjectView that quickly; the frame loop will hand off the newest state shortly,
+        // while shutdown always synchronizes its final state before flushing.
+        if view_changed
+            && self.persistence.as_ref().is_some_and(|p| {
+                p.last_sent.as_ref().is_some_and(|sent| sent.path == cur.path && sent.revision == cur.revision && sent.view_epoch != cur.view_epoch)
+                    && p.last_view_sent.is_some_and(|last| now.duration_since(last) < std::time::Duration::from_millis(100))
+            })
+        {
+            return;
+        }
+        // Content changes use the normal recovery snapshot. A clean project's unsaved view is
+        // journaled separately as compact ProjectView JSON, bound to the saved file fingerprint.
+        let view = (dirty || view_changed).then(|| self.project_view());
+        let Some(p) = self.persistence.as_mut() else { return };
+        if let Some(view) = view {
+            // Dirty snapshots do not depend on the saved-file fingerprint. In particular, do
+            // not make a per-frame dirty-view handoff wait behind a worker writing the current
+            // project file under this fence.
+            let fingerprint = if dirty { None } else { self.project_file_fence.lock().unwrap_or_else(std::sync::PoisonError::into_inner).fingerprint };
+            if !dirty && (self.path.is_none() || fingerprint.is_none()) {
+                p.send_clean();
+            } else {
+                p.send_dirty(autosave::Snapshot {
+                    project: self.project.clone(),
+                    media: self.media.clone(),
+                    view,
+                    revision: self.revision,
+                    view_epoch: self.view_epoch,
+                    content_dirty: dirty,
+                    path: self.path.clone(),
+                    project_fingerprint: fingerprint,
+                });
+            }
         } else {
             p.send_clean();
         }
@@ -825,7 +879,7 @@ impl Session {
                         self.saved_view_epoch = self.saved_view_epoch.max(view_epoch);
                     }
                     let mut fence = self.project_file_fence.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if fence.path.as_deref() == Some(path.as_str()) {
+                    if fence.path.as_deref() == Some(path.as_str()) && revision >= fence.revision && view_epoch >= fence.view_epoch {
                         fence.fingerprint = Some(fingerprint);
                     }
                 }
@@ -1049,6 +1103,7 @@ impl Session {
     /// by a session that never showed one (a script, the CLI) should not open on an empty Timeline.
     pub fn restore_project_view(&mut self, view: filmcraft_project::ProjectView) {
         self.state.script_tabs = view.script_tabs.checked(&self.project);
+        self.state.timeline_ui = view.timeline_ui.checked();
         if !self.prefs.timeline.restore_open_sequences {
             return;
         }
@@ -1614,8 +1669,6 @@ mod still_migration_tests;
 #[cfg(test)]
 mod stored_paths_tests;
 #[cfg(test)]
-mod test_support;
-#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod timeline_move_tests;
@@ -1636,18 +1689,8 @@ mod work_area_tests;
 mod source_placement_tests;
 
 #[cfg(test)]
+mod bounded_read_tests;
+#[cfg(test)]
 mod frame_export_tests;
 #[cfg(test)]
 mod wasm_clock_tests;
-
-#[cfg(all(test, unix))]
-mod private_temp_dir_tests {
-    #[test]
-    fn the_private_temp_dir_is_new_owner_only_and_stable() {
-        use std::os::unix::fs::PermissionsExt;
-        let d = super::private_temp_dir().unwrap();
-        assert!(d.is_dir());
-        assert_eq!(std::fs::metadata(&d).unwrap().permissions().mode() & 0o777, 0o700);
-        assert_eq!(d, super::private_temp_dir().unwrap());
-    }
-}

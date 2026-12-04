@@ -2030,8 +2030,13 @@ fn build() -> Vec<CommandSpec> {
             let keep = s.state.active_sequence;
             let r = open_project(s, &path)?;
             if let Some(k) = keep.filter(|k| s.project.sequence(*k).is_some()) {
+                let restored_active = s.state.active_sequence;
+                let restored_open = s.state.open_sequences.clone();
                 s.state.active_sequence = Some(k);
                 s.state.open_sequences = vec![k];
+                if s.state.active_sequence != restored_active || s.state.open_sequences != restored_open {
+                    s.project_view_changed();
+                }
             }
             Ok(r)
         }),
@@ -2752,8 +2757,8 @@ fn build() -> Vec<CommandSpec> {
             if from != to {
                 let tab = s.state.open_sequences.remove(from);
                 s.state.open_sequences.insert(to, tab);
-                // the tab order is part of the saved view: it must reach the autosave journal even
-                // on a clean project (view-only change: no cache invalidation, project stays clean)
+                // The tab order is part of the saved view. It reaches the recovery journal while
+                // content is dirty; a clean project keeps the view pending for its save prompt.
                 s.view_changed();
             }
             Ok(json!({"index": to}))
@@ -5478,6 +5483,7 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
             fence.revision = s.revision;
             fence.view_epoch = s.view_epoch;
             fence.path.clone_from(&s.path);
+            fence.fingerprint = Some(crate::autosave::snapshot_fingerprint(&bytes));
         }
     }
     Ok(json!({"path": path, "bytes": bytes.len(), "ms": t0.elapsed().as_secs_f64() * 1000.0, "backup": backup}))
@@ -5549,6 +5555,7 @@ fn open_project(s: &mut Session, path: &str) -> Result<Value> {
     fence.revision = s.revision;
     fence.view_epoch = s.view_epoch;
     fence.path.clone_from(&s.path);
+    fence.fingerprint = Some(crate::autosave::snapshot_fingerprint(&bytes));
     Ok(json!({"path": path, "schemaVersion": from, "migrated": migrated, "missingMedia": missing}))
 }
 
@@ -5563,11 +5570,34 @@ fn recover(s: &mut Session, id: Option<&str>) -> Result<Value> {
     let saved_at = per.local_time(c.meta.saved_unix);
     let fence_arc = s.project_file_fence.clone();
     let mut fence = fence_arc.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let loaded = crate::autosave::load_candidate(&c).map_err(EngineError::Other)?;
-    install_project(s, loaded.project, c.meta.project_path.clone(), false);
-    if let Some(view) = loaded.view {
+    let (project, view, clean_view_recovery, loaded_schema, base_fingerprint) = if !c.meta.dirty && c.meta.view_only {
+        let path = c
+            .meta
+            .project_path
+            .as_deref()
+            .filter(|path| !path.is_empty())
+            .ok_or_else(|| EngineError::Other("the saved project path for this view recovery is missing".into()))?;
+        let expected =
+            c.meta.project_fingerprint.ok_or_else(|| EngineError::Other("the saved project fingerprint for this view recovery is missing".into()))?;
+        let base = s.services.read_file_bounded(path, filmcraft_format::MAX_PROJECT_FILE_BYTES).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+        if crate::autosave::snapshot_fingerprint(&base) != expected {
+            return Err(EngineError::Other("the saved project changed after these view settings were captured; rescan recovery candidates".into()));
+        }
+        let loaded = filmcraft_format::decode(&base).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+        let view = crate::autosave::load_view_candidate(&c).map_err(EngineError::Other)?;
+        (loaded.project, Some(view), true, loaded.schema_version, Some(expected))
+    } else {
+        let loaded = crate::autosave::load_candidate(&c).map_err(EngineError::Other)?;
+        (loaded.project, loaded.view, false, filmcraft_format::SCHEMA_VERSION, None)
+    };
+    install_project(s, project, c.meta.project_path.clone(), clean_view_recovery);
+    if let Some(view) = view {
         s.restore_project_view(view);
+        if clean_view_recovery {
+            s.view_changed();
+        }
     }
+    s.loaded_schema = loaded_schema;
     if let Some(seq) = s.state.active_sequence {
         s.events.push(crate::Event::OpenSequence(seq));
     }
@@ -5575,6 +5605,7 @@ fn recover(s: &mut Session, id: Option<&str>) -> Result<Value> {
     fence.revision = s.revision;
     fence.view_epoch = s.view_epoch;
     fence.path.clone_from(&s.path);
+    fence.fingerprint = base_fingerprint;
     drop(fence);
     // Our own journal must hold the recovered state before the old one is deleted.
     s.sync_persistence();

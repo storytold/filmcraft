@@ -30,6 +30,56 @@ fn start(s: &mut Session, data: &std::path::Path) {
     s.start_autosave(cfg).unwrap();
 }
 
+#[test]
+fn a_clean_view_change_does_not_write_a_recovery_snapshot() {
+    let d = temp_dir("clean-view-no-journal");
+    let mut s = Session::default();
+    start(&mut s, &d);
+    let session_dir = s.persistence.as_ref().unwrap().session_dir.clone();
+    s.persistence.as_mut().unwrap().flush().unwrap();
+
+    s.view_changed();
+    s.sync_persistence();
+    s.persistence.as_mut().unwrap().flush().unwrap();
+
+    assert!(s.has_unsaved_changes(), "a clean project's view still needs the save/close prompt");
+    assert!(!session_dir.join("snapshot.fcproj").exists(), "clean view-only changes must not serialize the whole project into recovery");
+    s.shutdown();
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn clean_project_view_changes_are_recoverable_after_a_crash() {
+    let d = temp_dir("recover-clean-view");
+    let project_path = d.join("saved.fcproj").to_string_lossy().to_string();
+    let mut a = demo();
+    start(&mut a, &d);
+    a.execute("file.saveAs", json!({"path": project_path})).unwrap();
+    a.state.timeline_ui.zoom_bar_hidden = true;
+    a.view_changed();
+    a.sync_persistence();
+    a.persistence.as_mut().unwrap().flush().unwrap();
+    assert!(!a.is_dirty());
+    assert!(a.has_unsaved_changes(), "the view differs from the saved project even though its content is clean");
+    a.persistence.take().unwrap().simulate_crash();
+
+    let mut recovered = Session::default();
+    start(&mut recovered, &d);
+    assert_eq!(recovery_ids(&mut recovered).len(), 1, "the unsaved view remains a recovery candidate");
+    recovered.execute("file.recover", json!({})).unwrap();
+    assert_eq!(recovered.project.name, a.project.name);
+    assert!(recovered.state.timeline_ui.zoom_bar_hidden);
+    assert!(!recovered.is_dirty(), "view recovery restores the saved project content");
+    assert!(recovered.has_unsaved_changes(), "the recovered view remains unsaved until the user saves it");
+    recovered.execute("file.save", json!({})).unwrap();
+    let mut reopened = Session::default();
+    reopened.execute("file.open", json!({"path": project_path})).unwrap();
+    assert!(reopened.state.timeline_ui.zoom_bar_hidden, "saving the recovered view persists it to the project");
+    recovered.shutdown();
+    reopened.shutdown();
+    let _ = std::fs::remove_dir_all(d);
+}
+
 fn journaled(s: &mut Session) -> u64 {
     s.poll_persistence();
     s.persistence.as_ref().unwrap().status.journaled_revision
