@@ -93,8 +93,12 @@ craft-time = { version = "0.1.0", git = "https://github.com/storytold/craft-libs
 craft-captions = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "a4db799563c9ccd7217e1731ec34c58f6ba57248" }
 
 # ui
-# Shared frontend components; keep this dependency above the engine boundary.
-craft-ui = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "a4db799563c9ccd7217e1731ec34c58f6ba57248" }
+# Shared frontend components, with the cloud feature (Open/Save pages, share dialog, account
+# badge): craft-ui and craft-cloud are on the same storytold/craft-libs revision. No app here
+# connects a CloudBackend/ShareBackend yet; see crates/ui-egui/src/cloud.rs. craft-ui's standalone
+# `serde` and `native-windows` features were absorbed into craft-window and the new ui-* split
+# crates upstream, so only `cloud` remains here.
+craft-ui = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "a4db799563c9ccd7217e1731ec34c58f6ba57248", features = ["cloud"] }
 craft-behavior = { git = "https://github.com/storytold/craft-libs", rev = "a4db799563c9ccd7217e1731ec34c58f6ba57248" }
 # The runtime host (ui-egui `framework`): the app's host services, window services, binding overrides and theme mode.
 craft-host = { git = "https://github.com/storytold/craft-libs", rev = "a4db799563c9ccd7217e1731ec34c58f6ba57248" }
@@ -111,6 +115,9 @@ eframe = { version = "0.37", default-features = false }
 egui_kittest = "0.37"
 # craft-update: app-specific pretend versions apply to startup and manual checks.
 craft-update = { git = "https://github.com/storytold/craft-libs", version = "=0.1.0", rev = "a4db799563c9ccd7217e1731ec34c58f6ba57248", features = ["ui"] }
+# Vendor-neutral cloud contracts (Entry, Capability, Files/Sharing traits). No IO, no provider
+# names: buildable for the web and testable with no service. Same revision as craft-ui above.
+craft-cloud = { git = "https://github.com/storytold/craft-libs", rev = "a4db799563c9ccd7217e1731ec34c58f6ba57248" }
 rfd = "0.17"
 
 [workspace.lints.rust]
