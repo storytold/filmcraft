@@ -89,7 +89,8 @@ one at a time or all at once; turn the transcript into captions. Every action is
 - **Moving**: in the sequence transcript, Cut (or Extract) and Copy put the selected words' clips
   on the clipboard; click the word they should go before and Paste. The words and their footage
   move together, and what follows is pushed later. Edit ▸ Cut, Copy and Paste and their keys act
-  on the selected words while the tab has the keyboard; the right-click menu has Cut, Copy,
+  on the selected words while the tab has the keyboard (Cut and Copy also put the words' text
+  on the system clipboard, to paste into a script or a message); the right-click menu has Cut, Copy,
   Paste before and Paste after (after the last word, to reach the end of a paragraph or of the
   sequence). The delete key extracts the selected words (the gap closes) and Option+delete lifts
   them (a gap is left); Edit ▸ Clear and Edit ▸ Ripple Delete do the same from the menu. The

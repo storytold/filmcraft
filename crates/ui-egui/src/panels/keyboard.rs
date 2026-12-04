@@ -248,7 +248,7 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
             Some(r) => r,
             None => project_panel(app, &id["projectPanel.".len()..]),
         },
-        _ if id.starts_with("textPanel.") => text_panel(app, &id["textPanel.".len()..]),
+        _ if id.starts_with("textPanel.") => text_panel_in(app, ctx, &id["textPanel.".len()..]),
         _ => return None,
     };
     if let Err(e) = &r {
@@ -519,6 +519,30 @@ fn text_panel_clipboard(app: &mut FilmcraftApp, op: &str) -> Result<Value, Strin
     // the words moved: what was selected is somewhere else now
     app.ui.transcript_sel = None;
     r.map_err(|e| e.to_string())
+}
+
+/// `text_panel`, and for Cut and Copy of transcript words their text on the system clipboard too:
+/// the clips go on the app's clipboard for Paste in the transcript, the words for pasting anywhere
+/// else (a script, an email).
+pub(crate) fn text_panel_in(app: &mut FilmcraftApp, ctx: &egui::Context, op: &str) -> Result<Value, String> {
+    let text = (matches!(op, "cut" | "copy") && app.ui.text_tab == "Transcript").then(|| selected_transcript_text(app)).flatten();
+    let r = text_panel(app, op);
+    if let (Ok(_), Some(text)) = (&r, text) {
+        crate::menus::remember_stale_clipboard_media(app);
+        ctx.copy_text(text);
+    }
+    r
+}
+
+/// The words selected in the sequence transcript, as one text.
+fn selected_transcript_text(app: &FilmcraftApp) -> Option<String> {
+    if app.ui.transcript.source {
+        return None;
+    }
+    let (a, b) = app.ui.transcript_sel.map(|(a, b)| (a.min(b), a.max(b)))?;
+    let words = filmcraft_engine::transcript::sequence_words(&app.session);
+    let text: Vec<&str> = words.get(a..=b)?.iter().map(|w| w.text.as_str()).collect();
+    Some(text.join(" "))
 }
 
 pub(crate) fn text_panel(app: &mut FilmcraftApp, op: &str) -> Result<Value, String> {

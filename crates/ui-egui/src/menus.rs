@@ -468,7 +468,7 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
         return crate::panels::script::execute(app, id, params);
     }
     if let Some(op) = transcript_edit_op(app, ctx, id, &params) {
-        return crate::panels::keyboard::text_panel(app, op);
+        return crate::panels::keyboard::text_panel_in(app, ctx, op);
     }
     if app.ui.focused == PanelKind::Script && params.as_object().is_none_or(|map| map.is_empty()) && matches!(id, "edit.copy" | "edit.paste") {
         if ctx.text_edit_focused() {
@@ -1015,7 +1015,7 @@ fn text_command(id: &str, mac: bool) -> Option<TextCommand> {
 
 /// Snapshot OS files/image present at Copy/Cut. Many platforms keep a previous file list after
 /// `copy_text`, so Paste would otherwise import those files instead of the clips (#697).
-fn remember_stale_clipboard_media(app: &mut FilmcraftApp) {
+pub(crate) fn remember_stale_clipboard_media(app: &mut FilmcraftApp) {
     app.stale_clipboard_media = app.hooks.clipboard_media.as_mut().and_then(|f| f()).as_ref().map(clipboard_media_key);
 }
 

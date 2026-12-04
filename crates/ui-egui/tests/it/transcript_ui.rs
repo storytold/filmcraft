@@ -909,3 +909,39 @@ fn selected_words_are_dragged_to_another_place() {
     d.frames(3);
     assert_eq!(text(&mut d), ["Host: Hello um there friend.", "Guest: Yes really."]);
 }
+
+/// Copy and Cut in the transcript put the selected words' text on the system clipboard as well
+/// as their clips on the app's own, so the words can be pasted into a script or an email while
+/// Paste in the transcript still moves the footage.
+#[test]
+fn copied_words_are_text_on_the_system_clipboard_too() {
+    let (mut d, _) = talk();
+    // the text is in the output of the frame that ran the command, or of one soon after
+    let copied = |d: &mut Driver| {
+        let mut found = None;
+        for _ in 0..4 {
+            found = found.or_else(|| {
+                d.harness.output().platform_output.commands.iter().find_map(|c| match c {
+                    egui::OutputCommand::CopyText(t) => Some(t.clone()),
+                    _ => None,
+                })
+            });
+            d.frames(1);
+        }
+        found
+    };
+    d.click_settle("text.transcript.word.0", 3);
+    d.ok("ui.click", json!({"id": "text.transcript.word.2", "shift": true}));
+    d.frames(3);
+    d.ok("ui.menu.invoke", json!({"id": "edit.copy"}));
+    assert_eq!(copied(&mut d).as_deref(), Some("Hello um there"));
+    assert!(!d.harness.state().session.state.clipboard.is_empty(), "and the clips, for Paste");
+    d.frames(2);
+    d.click_settle("text.transcript.word.4", 3);
+    d.ok("ui.click", json!({"id": "text.transcript.word.5", "shift": true}));
+    d.frames(3);
+    // the Text panel's own Cut (its key) does the same
+    d.ok("ui.menu.invoke", json!({"id": "textPanel.cut"}));
+    assert_eq!(copied(&mut d).as_deref(), Some("Yes really."));
+    assert_eq!(sequence_text(&mut d).len(), 1, "the words were cut");
+}
