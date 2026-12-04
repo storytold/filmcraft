@@ -23,6 +23,23 @@ fn set(s: &mut Session, key: &str, value: Value) {
 }
 
 #[test]
+fn playback_start_wait_defaults_for_older_preferences_and_round_trips() {
+    let old = Preferences::from_value(json!({"playback": {"prerollSeconds": 4.0}}));
+    assert_eq!(old.playback.start_wait(), 0.5);
+    assert_eq!(old.playback.preroll_seconds, 4.0);
+    let mut session = Session::default();
+    set(&mut session, "playback.startWaitSeconds", json!(0.1));
+    let restored = Preferences::from_value(session.prefs.to_value());
+    assert_eq!(restored.playback.start_wait(), 0.1);
+    set(&mut session, "playback.startWaitSeconds", json!(0.0));
+    assert_eq!(session.prefs.playback.start_wait(), 0.1);
+    set(&mut session, "playback.startWaitSeconds", json!(3.0));
+    assert_eq!(session.prefs.playback.start_wait(), 2.0);
+    session.prefs.playback.start_wait_seconds = f64::NAN;
+    assert_eq!(session.prefs.playback.start_wait(), 0.5);
+}
+
+#[test]
 fn interface_language_persists_and_rejects_hostile_values() {
     let dir = tmp_dir("interface-language");
     let path = dir.join("preferences.json");
@@ -126,7 +143,9 @@ fn categories_follow_premiere_order() {
             "playback",
             "plugins",
             "timeline",
-            "trim"
+            "trim",
+            // FilmCraft's own: the agent settings, after the reference categories
+            "integrations"
         ]
     );
 }
@@ -880,6 +899,10 @@ fn hardware_decoding_setting_drives_the_decoder_switch() {
     set(&mut s, "playback.hardwareDecoding", json!("auto"));
     assert!(filmcraft_codecs::hw::hardware_decoding());
     assert!(settings::field("playback.hardwareDecoding").is_some_and(|f| f.wired && matches!(f.kind, Kind::Choice(_))));
+    // External Video Output has nothing behind it yet: it stays in the schema and round-trips, and
+    // the dialog greys it out with the "not available yet" hint instead of pretending it works.
+    let transmit = settings::field("playback.enableTransmit").expect("playback.enableTransmit");
+    assert!(!transmit.wired && transmit.unavailable, "External Video Output must not claim to work");
 }
 
 /// Settings ▸ Timeline ▸ "Place files dropped onto the Timeline directly on the Timeline": on by default.
@@ -1250,4 +1273,45 @@ fn selection_follows_playhead_is_in_the_settings_registry() {
     assert_eq!(cat, "timeline");
     assert!(matches!(f.kind, Kind::Bool));
     assert_eq!(settings::field("timeline.selectionFollowsPlayhead").map(|f| f.key), Some("timeline.selectionFollowsPlayhead"));
+}
+
+/// The agent settings (Settings ▸ AI Integrations) name the folders agents may use, so no command
+/// changes them: an agent could otherwise widen its own folders over `prefs.set` or put them back to
+/// the defaults with `prefs.reset`. The dialog saves them through `set_agent_settings`.
+#[test]
+fn commands_leave_the_agent_settings_alone() {
+    let dir = tmp_dir("agent-settings");
+    let path = dir.join("preferences.json");
+    let mut s = Session { prefs_path: Some(path.clone()), ..Session::default() };
+    let mut mine = s.prefs.integrations.clone();
+    mine.read_root = dir.join("in").to_string_lossy().into_owned();
+    s.set_agent_settings(mine.clone()).unwrap();
+    assert_eq!(Preferences::load(&path).integrations, mine, "the dialog's way in saves them");
+
+    let wider = json!(dir.parent().unwrap_or(&dir).to_string_lossy());
+    for params in [json!({"key": "integrations.readRoot", "value": wider}), json!({"values": {"integrations.writeRoot": wider}})] {
+        assert!(s.execute("prefs.set", params.clone()).is_err(), "{params}");
+    }
+    assert!(s.execute("prefs.reset", json!({"category": "integrations"})).is_err());
+    s.execute("prefs.reset", json!({})).unwrap();
+    assert_eq!(s.prefs.integrations, mine, "a full reset keeps them");
+    assert_eq!(Preferences::load(&path).integrations, mine);
+    // Every other setting still goes through the commands.
+    set(&mut s, "autoSave.maxVersions", json!(7));
+}
+
+/// A save that fails leaves the agent settings as they were, so the dialog's next OK sees the change
+/// again and retries instead of closing with the old settings on disk.
+#[test]
+fn a_failed_agent_settings_save_changes_nothing() {
+    let dir = tmp_dir("agent-settings-fail");
+    // The preferences file's place is taken by a folder: every save fails.
+    let path = dir.join("preferences.json");
+    std::fs::create_dir_all(&path).unwrap();
+    let mut s = Session { prefs_path: Some(path), ..Session::default() };
+    let before = s.prefs.integrations.clone();
+    let mut mine = before.clone();
+    mine.read_root = dir.join("in").to_string_lossy().into_owned();
+    assert!(s.set_agent_settings(mine).is_err());
+    assert_eq!(s.prefs.integrations, before);
 }

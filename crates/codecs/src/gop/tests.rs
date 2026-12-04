@@ -819,6 +819,194 @@ fn long_gop_continue_does_not_restart_for_the_next_frame() {
     assert!(s.decodes.load(Ordering::Relaxed) - decodes <= 8 + 2);
 }
 
+/// #3467: a rotated stream's frames are cached raw while the decoder runs (the lock held), and
+/// only the frames requests take are rotated, off the lock; the result replaces the raw frame.
+#[test]
+fn rotation_waits_for_the_frames_requests_take() {
+    let s = samples(60, 30, 0, false);
+    let c = GopCache::new(None).with_rotation(1);
+    let raw = |c: &GopCache| c.shared.state.lock().unwrap().raw.iter().map(|p| p / 1000).collect::<Vec<_>>();
+    let cached = |c: &GopCache, i: i64| c.shared.state.lock().unwrap().frames.get(&(i * 1000)).cloned().expect("cached");
+    let f5 = c.frame(&s, 5_000).expect("frame");
+    assert_eq!(index_of(&f5), 5);
+    // decoding up to frame 5 rotated none of the frames before it
+    assert_eq!(raw(&c), vec![0, 1, 2, 3, 4]);
+    assert!(Arc::ptr_eq(&cached(&c, 5), &f5));
+    // a cache hit finishes the raw frame once; the next hit gets that same frame
+    let f3 = c.frame(&s, 3_000).expect("frame");
+    assert_eq!(index_of(&f3), 3);
+    assert_eq!(raw(&c), vec![0, 1, 2, 4]);
+    assert!(Arc::ptr_eq(&c.frame(&s, 3_000).expect("frame"), &f3));
+    assert_eq!(s.decodes.load(Ordering::Relaxed), 6);
+    // without crop or rotation nothing waits
+    let plain = GopCache::new(None);
+    assert_eq!(index_of(&plain.frame(&s, 5_000).expect("frame")), 5);
+    assert!(raw(&plain).is_empty());
+}
+
+/// Samples whose pictures are `w`×`h`: the index in the first pixel, 255 everywhere else.
+struct Wide(Samples, usize, usize);
+struct WideDec(Box<dyn VideoDecoder>, usize, usize);
+impl VideoDecoder for WideDec {
+    fn decode(&mut self, sample: &[u8], pts: i64) -> crate::Result<Vec<DecodedFrame>> {
+        let (w, h) = (self.1, self.2);
+        Ok(self.0.decode(sample, pts)?.into_iter().map(|d| widen(d, w, h)).collect())
+    }
+    fn flush(&mut self) -> Vec<DecodedFrame> {
+        let (w, h) = (self.1, self.2);
+        self.0.flush().into_iter().map(|d| widen(d, w, h)).collect()
+    }
+    fn reset(&mut self) {
+        self.0.reset()
+    }
+    fn name(&self) -> &str {
+        "wide"
+    }
+    fn intra_only(&self) -> bool {
+        self.0.intra_only()
+    }
+}
+fn widen(d: DecodedFrame, w: usize, h: usize) -> DecodedFrame {
+    let mut px = vec![255; w * h * 4];
+    px[..4].copy_from_slice(&[index_of(&d.frame) as u8, 0, 0, 255]);
+    DecodedFrame { frame: VideoFrame::rgba8(w as u32, h as u32, px), ..d }
+}
+impl VideoSamples for Wide {
+    fn count(&self) -> usize {
+        self.0.count()
+    }
+    fn pts(&self, i: usize) -> i64 {
+        self.0.pts(i)
+    }
+    fn sync_before(&self, i: usize) -> usize {
+        self.0.sync_before(i)
+    }
+    fn sample_at(&self, t: i64) -> Option<usize> {
+        self.0.sample_at(t)
+    }
+    fn read(&self, i: usize) -> crate::Result<Vec<u8>> {
+        self.0.read(i)
+    }
+    fn make_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>> {
+        Ok(Box::new(WideDec(self.0.make_decoder()?, self.1, self.2)))
+    }
+}
+
+/// #3467: a rotated frame really is turned, whether it is decoded for the request or taken raw
+/// from the cache later.
+#[test]
+fn raw_frames_taken_from_the_cache_come_out_rotated() {
+    // long-GOP and intra-only (ProRes, DNx) decoding alike
+    for intra in [false, true] {
+        let s = Wide(samples(30, 30, 0, intra), 2, 1);
+        let c = GopCache::new(None).with_rotation(1);
+        // frame 4 is decoded for the request, frame 2 taken raw from the cache afterwards
+        for i in [4usize, 2] {
+            let f = c.frame(&s, i as i64 * 1000).expect("frame");
+            assert_eq!((f.width, f.height), (1, 2), "intra {intra} frame {i}");
+            // a clockwise quarter turn puts the left pixel on top
+            assert_eq!(f.to_rgba8()[..4], [i as u8, 0, 0, 255], "intra {intra} frame {i}");
+        }
+        // left to the caller, the turn is not done: frame 3 comes as decoded, then turned on request
+        let (f, turns) = c.frame_late_unturned(&s, 3000, None).expect("frame");
+        assert_eq!((f.width, f.height, turns), (2, 1, 1), "intra {intra}");
+        assert_eq!((c.frame(&s, 3000).expect("frame").width, turns), (1, 1), "intra {intra}");
+    }
+}
+
+/// The pixel at (x, y) of a frame, as RGBA.
+fn px(f: &VideoFrame, x: usize, y: usize) -> [u8; 4] {
+    let rgba = f.to_rgba8();
+    let at = (y * f.width as usize + x) * 4;
+    [rgba[at], rgba[at + 1], rgba[at + 2], rgba[at + 3]]
+}
+
+/// #3467: every display rotation swaps or keeps the size of a non-square clip and puts the marked
+/// pixel (top left as stored) where a clockwise turn puts it, for frames decoded for the request
+/// and for frames taken raw from the cache alike.
+#[test]
+fn every_quarter_turn_of_a_non_square_clip_is_right() {
+    // marked pixel after 1, 2 and 3 clockwise quarter turns of a 3×2 picture: (x, y)
+    let marked = [(1, 0), (2, 1), (0, 2)];
+    for (turns, (x, y)) in (1u8..4).zip(marked) {
+        let s = Wide(samples(30, 30, 0, false), 3, 2);
+        let c = GopCache::new(None).with_rotation(turns);
+        let size = if turns % 2 == 1 { (2, 3) } else { (3, 2) };
+        for i in [4usize, 2] {
+            let f = c.frame(&s, i as i64 * 1000).expect("frame");
+            assert_eq!((f.width, f.height), size, "turns {turns} frame {i}");
+            assert_eq!(px(&f, x, y), [i as u8, 0, 0, 255], "turns {turns} frame {i}");
+            assert_eq!(px(&f, 0, 0) == [i as u8, 0, 0, 255], (x, y) == (0, 0));
+        }
+        // a second hit gets the finished frame, not a second turn
+        let again = c.frame(&s, 2_000).expect("frame");
+        assert_eq!(px(&again, x, y), [2, 0, 0, 255], "turns {turns}");
+    }
+}
+
+/// #3467: the clean aperture is cut before the turn, for decoded and raw-cached frames.
+#[test]
+fn crop_and_rotation_compose_on_raw_frames() {
+    // 4×2 picture, marked pixel (0, 0); keep the 2×2 block at x = 0: marked pixel stays top left,
+    // then a clockwise quarter turn moves it to the top right of the 2×2 result
+    let region = Region { x: 0, y: 0, w: 2, h: 2 };
+    let s = Wide(samples(30, 30, 0, false), 4, 2);
+    let c = GopCache::new(None).with_crop(Some(region)).with_rotation(1);
+    for i in [4usize, 2] {
+        let f = c.frame(&s, i as i64 * 1000).expect("frame");
+        assert_eq!((f.width, f.height), (2, 2), "frame {i}");
+        assert_eq!(px(&f, 1, 0), [i as u8, 0, 0, 255], "frame {i}");
+    }
+    // the block at x = 2 holds no marked pixel at all
+    let c = GopCache::new(None).with_crop(Some(Region { x: 2, y: 0, w: 2, h: 2 })).with_rotation(1);
+    let f = c.frame(&s, 4_000).expect("frame");
+    assert!((0..2).all(|x| (0..2).all(|y| px(&f, x, y) == [255; 4])));
+}
+
+/// #3467: a raw frame decoded as a draft is still a draft once finished, and no exact request is
+/// served it.
+#[test]
+fn raw_draft_frames_are_not_served_to_exact_requests() {
+    let s = samples(300, 250, 3, false);
+    let c = GopCache::new(None).with_rotation(1);
+    for i in 0..8usize {
+        let f = filmcraft_media::cancel::with_draft(true, || c.frame(&s, i as i64 * 1000)).expect("frame");
+        assert_eq!((index_of(&f), is_draft(&f)), (i, i % 2 == 1), "frame {i}");
+    }
+    let resets = s.resets.load(Ordering::Relaxed);
+    // finishing the raw frame kept its draft mark
+    assert!(c.shared.state.lock().unwrap().drafts.contains(&5_000));
+    // an exact request decodes frame 5 again and gets an exact, rotated one
+    let f = c.frame(&s, 5_000).expect("frame");
+    assert!(!is_draft(&f) && index_of(&f) == 5);
+    assert_eq!(s.resets.load(Ordering::Relaxed), resets + 1);
+    assert!(!c.shared.state.lock().unwrap().drafts.contains(&5_000));
+    // an exact even frame is served from the cache
+    assert!(!is_draft(&c.frame(&s, 4_000).expect("frame")));
+    assert_eq!(s.resets.load(Ordering::Relaxed), resets + 1);
+}
+
+/// #3467: eviction drops a frame from `frames`, `raw`, `drafts` and the byte count together, and
+/// what is left still comes out rotated.
+#[test]
+fn evicting_raw_frames_keeps_the_cache_consistent() {
+    let s = Wide(samples(200, 200, 0, false), 2, 1);
+    let mut c = GopCache::new(None).with_rotation(1);
+    c.budget = 0;
+    let n = MIN_FRAMES as i64 + 30;
+    for i in 0..n {
+        assert_eq!(c.frame(&s, i * 1000).expect("frame").width, 1);
+    }
+    let st = c.shared.state.lock().unwrap();
+    assert!(st.frames.len() < n as usize, "some frames were evicted");
+    assert!(st.raw.iter().chain(st.drafts.iter()).all(|p| st.frames.contains_key(p)), "no mark outlives its frame");
+    assert_eq!(st.bytes, st.frames.values().map(|f| f.byte_size()).sum::<usize>());
+    drop(st);
+    // decoding up to an evicted frame again still turns it
+    let f = c.frame(&s, 1_000).expect("frame");
+    assert_eq!((f.width, f.height), (1, 2));
+}
+
 #[test]
 fn release_idle_empties_idle_caches_and_leaves_one_in_use_alone() {
     let pool = Arc::new(Pool::new(MAX_LIVE_DECODERS, IDLE, FRAME_BUDGET).tiered(RECENT, HARD_DECODERS));
@@ -852,4 +1040,311 @@ fn release_idle_empties_idle_caches_and_leaves_one_in_use_alone() {
     pool.release_idle();
     assert_eq!(pool.bytes.load(Ordering::Relaxed), 0);
     assert_eq!(pool.decoders.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn frame_budget_clamping_logic() {
+    let (pool, per_cache) = clamp_frame_budgets(FRAME_BUDGET);
+    assert_eq!(pool, 1 << 30);
+    assert_eq!(per_cache, 384 << 20); // exactly 3/8 of 1 GiB, matching FRAME_CACHE_CEILING
+
+    let (small_pool, small_cache) = clamp_frame_budgets(100);
+    assert_eq!(small_pool, 256 << 20);
+    assert_eq!(small_cache, (256 << 20) * 3 / 8);
+
+    let (large_pool, large_cache) = clamp_frame_budgets(usize::MAX);
+    assert_eq!(large_pool, (4u64 << 30).min(usize::MAX as u64) as usize);
+    assert_eq!(large_cache, 384 << 20); // capped at FRAME_CACHE_CEILING (384 MiB)
+
+    // active_frame_budget returns a valid non-zero budget without modifying global state
+    assert!(active_frame_budget() >= 256 << 20);
+}
+
+#[test]
+fn pool_with_updated_budget_trims_at_new_budget_not_at_base() {
+    // Start with a large budget: 44 bytes held does NOT exceed it.
+    let pool = Arc::new(Pool::new(usize::MAX, Duration::ZERO, 1 << 30));
+    let (a, b) = (samples(300, 250, 0, false), samples(300, 250, 0, false));
+    let (ca, cb) = (GopCache::in_pool(None, pool.clone()), GopCache::in_pool(None, pool.clone()));
+
+    assert_eq!(index_of(&ca.frame(&a, 10_000).expect("frame")), 10);
+    assert_eq!(pool.bytes.load(Ordering::Relaxed), 44);
+
+    // Update pool's budget to 40 bytes (smaller than 44).
+    pool.budget_val.store(40, Ordering::Relaxed);
+
+    // Requesting frame on cb must trigger trim_frames and trim idle ca down to 40 bytes.
+    assert_eq!(index_of(&cb.frame(&b, 5_000).expect("frame")), 5);
+    assert_eq!(pool.bytes.load(Ordering::Relaxed), 40);
+}
+
+#[test]
+fn eviction_reaches_interior_frames_when_both_ends_are_protected() {
+    // 1×1 RGBA pictures (4 bytes): the budget is the 64-frame playback reserve
+    let mut c = GopCache::new(None);
+    c.budget = 0;
+    let budget = c.cache_budget(4);
+    let mut st = c.shared.state.lock().unwrap();
+    st.pin = 0;
+    let pic = || VideoFrame::rgba8(1, 1, vec![0; 4]);
+    c.store_finished(&mut st, 0, pic(), false);
+    // each new decode is the newest frame and the request is the oldest: both ends protected
+    for k in 1..500 {
+        c.store_finished(&mut st, k * 1000, pic(), false);
+    }
+    assert!(st.bytes <= budget, "{} bytes cached over a {budget}-byte budget", st.bytes);
+    assert!(st.frames.contains_key(&0) && st.frames.contains_key(&499_000));
+}
+
+#[test]
+fn two_frames_over_the_ceiling_keep_only_the_requested_one() {
+    // two ~200 MiB RGBA frames (zeroed, never touched) are over the 384 MiB ceiling together
+    let c = GopCache::new(None);
+    let mut st = c.shared.state.lock().unwrap();
+    st.pin = 0;
+    let big = || VideoFrame::rgba8(8192, 6400, vec![0; 8192 * 6400 * 4]);
+    c.store_finished(&mut st, 0, big(), false);
+    let second = c.store_finished(&mut st, 1000, big(), false);
+    assert!(st.bytes <= FRAME_CACHE_CEILING, "{} bytes cached over the ceiling", st.bytes);
+    assert!(st.frames.contains_key(&0), "the requested frame is kept");
+    // the frame a decode produced is handed back even though the cache had to drop it (another request owns the pin)
+    assert!(!st.frames.contains_key(&1000));
+    assert_eq!((second.width, second.height), (8192, 6400));
+}
+
+#[test]
+fn a_decode_whose_only_fallback_was_evicted_still_returns_it() {
+    // two ~200 MiB frames around the pin: the cache keeps the newest one and drops the older, which is the
+    // only frame at or before the wanted pts
+    let c = GopCache::new(None);
+    let mut st = c.shared.state.lock().unwrap();
+    st.pin = 1000;
+    let big = |pts| crate::video::DecodedFrame { pts, frame: VideoFrame::rgba8(8192, 6400, vec![0; 8192 * 6400 * 4]), draft: false };
+    let nearest = c.store_output(&mut st, vec![big(0), big(2000)], 1500).expect("the frame at 0");
+    assert_eq!(nearest.pts, 0);
+    assert!(!st.frames.contains_key(&0), "the cache dropped it");
+    assert_eq!((nearest.frame.width, nearest.frame.height), (8192, 6400));
+}
+
+/// Every sample claims to be a keyframe but none can start a decode: the search for a random-access
+/// sample gives up after a bounded number of probes instead of reading them all.
+#[test]
+fn random_access_search_is_bounded_when_every_claimed_keyframe_is_not_one() {
+    struct Aliased {
+        reads: std::sync::atomic::AtomicUsize,
+    }
+    impl VideoSamples for Aliased {
+        fn count(&self) -> usize {
+            1 << 20
+        }
+        fn pts(&self, i: usize) -> i64 {
+            i as i64
+        }
+        fn sync_before(&self, i: usize) -> usize {
+            i
+        }
+        fn sample_at(&self, t: i64) -> Option<usize> {
+            usize::try_from(t).ok()
+        }
+        fn read(&self, _: usize) -> crate::Result<Vec<u8>> {
+            self.reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Ok(vec![0; 16])
+        }
+        fn make_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>> {
+            Err(crate::CodecError::Unsupported("test".into()))
+        }
+    }
+    let s = Aliased { reads: Default::default() };
+    struct Huge(Aliased);
+    impl VideoSamples for Huge {
+        fn count(&self) -> usize {
+            self.0.count()
+        }
+        fn pts(&self, i: usize) -> i64 {
+            self.0.pts(i)
+        }
+        fn sync_before(&self, i: usize) -> usize {
+            i
+        }
+        fn sample_at(&self, t: i64) -> Option<usize> {
+            self.0.sample_at(t)
+        }
+        fn read(&self, i: usize) -> crate::Result<Vec<u8>> {
+            self.0.read(i)
+        }
+        fn sample_size(&self, _: usize) -> Option<u64> {
+            Some(MAX_RANDOM_ACCESS_PROBE_BYTES as u64 + 1)
+        }
+        fn make_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>> {
+            self.0.make_decoder()
+        }
+    }
+    // a candidate declared larger than the byte budget is refused without being read
+    let h = Huge(Aliased { reads: Default::default() });
+    assert!(random_access_at_or_before(&h, 100, |_| Some(true)).is_err());
+    assert_eq!(h.0.reads.load(std::sync::atomic::Ordering::Relaxed), 0);
+    assert!(random_access_at_or_before(&s, 1 << 19, |_| Some(false)).is_err());
+    assert!(s.reads.load(std::sync::atomic::Ordering::Relaxed) <= MAX_RANDOM_ACCESS_PROBES);
+    // a sample that can start a decode ends the search at once
+    assert_eq!(random_access_at_or_before(&s, 100, |_| Some(true)).unwrap(), 100);
+    assert_eq!(random_access_at_or_before(&s, 0, |_| Some(false)).unwrap(), 0);
+    // a container that cannot say a sample's size: the oversized candidate is refused after its one read
+    struct Unsized(Aliased);
+    impl VideoSamples for Unsized {
+        fn count(&self) -> usize {
+            self.0.count()
+        }
+        fn pts(&self, i: usize) -> i64 {
+            self.0.pts(i)
+        }
+        fn sync_before(&self, i: usize) -> usize {
+            i
+        }
+        fn sample_at(&self, t: i64) -> Option<usize> {
+            self.0.sample_at(t)
+        }
+        fn read(&self, _: usize) -> crate::Result<Vec<u8>> {
+            self.0.reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Ok(vec![0; MAX_RANDOM_ACCESS_PROBE_BYTES + 1])
+        }
+        fn make_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>> {
+            self.0.make_decoder()
+        }
+    }
+    let u = Unsized(Aliased { reads: Default::default() });
+    assert!(random_access_at_or_before(&u, 100, |_| Some(true)).is_err());
+    assert_eq!(u.0.reads.load(std::sync::atomic::Ordering::Relaxed), 1);
+    // a cancelled request is refused even when the search starts at sample zero
+    let flag = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let r = filmcraft_media::cancel::with_cancel(&flag, || random_access_at_or_before(&s, 0, |_| Some(true)));
+    assert!(matches!(r, Err(CodecError::Cancelled)));
+}
+
+#[test]
+fn low_configured_budget_is_not_enlarged_by_large_frame_reserve() {
+    let mut c = GopCache::new(None);
+    let low_budget = 32 << 20;
+    c.budget = low_budget;
+    let eight_mib = 8 << 20;
+    assert!(c.cache_budget(eight_mib) <= low_budget);
+    assert_eq!(c.cache_budget(eight_mib), low_budget);
+}
+
+#[test]
+fn inherited_budget_tracks_global_updates_while_explicit_limit_is_preserved() {
+    let pool = Arc::new(Pool::new(MAX_LIVE_DECODERS, IDLE, FRAME_BUDGET));
+    pool.cache_budget_val.store(64 << 20, Ordering::Relaxed);
+    let inherited = GopCache::in_pool(None, pool.clone());
+    let mut explicit = GopCache::in_pool(None, pool.clone());
+    explicit.budget = 32 << 20;
+
+    // Increase pool's per-cache budget: inherited cache tracks it (up to FRAME_CACHE_CEILING), explicit stays at 32 MiB.
+    pool.cache_budget_val.store(128 << 20, Ordering::Relaxed);
+    assert_eq!(inherited.cache_budget(4 << 20), 128 << 20);
+    assert_eq!(explicit.cache_budget(4 << 20), 32 << 20);
+
+    // Above FRAME_CACHE_CEILING: inherited cache is still capped at FRAME_CACHE_CEILING.
+    pool.cache_budget_val.store(FRAME_CACHE_CEILING * 2, Ordering::Relaxed);
+    assert_eq!(inherited.cache_budget(4 << 20), FRAME_CACHE_CEILING);
+    assert_eq!(explicit.cache_budget(4 << 20), 32 << 20);
+}
+
+#[test]
+#[ignore = "allocates ~2.1 GiB of 4K RGBA8 frames to benchmark 1.0 / 1.5 / 2.5 GiB pool tiers"]
+fn bench_4k_multi_clip_scrub_across_ram_tiers() {
+    struct FourKSamples {
+        gop: usize,
+        resets: Arc<AtomicUsize>,
+        decodes: Arc<AtomicUsize>,
+    }
+    struct FourKDec {
+        resets: Arc<AtomicUsize>,
+        decodes: Arc<AtomicUsize>,
+    }
+    impl VideoDecoder for FourKDec {
+        fn decode(&mut self, _sample: &[u8], pts: i64) -> crate::Result<Vec<DecodedFrame>> {
+            self.decodes.fetch_add(1, Ordering::Relaxed);
+            // 3840x2160 RGBA8 frame = 33,177,600 bytes (~31.64 MiB), non-zero to fault physical pages
+            let frame = VideoFrame::rgba8(3840, 2160, vec![16u8; 3840 * 2160 * 4]);
+            Ok(vec![DecodedFrame { pts, frame, draft: false }])
+        }
+        fn flush(&mut self) -> Vec<DecodedFrame> {
+            Vec::new()
+        }
+        fn reset(&mut self) {
+            self.resets.fetch_add(1, Ordering::Relaxed);
+        }
+        fn name(&self) -> &str {
+            "4k-test"
+        }
+    }
+    impl VideoSamples for FourKSamples {
+        fn count(&self) -> usize {
+            self.gop
+        }
+        fn pts(&self, i: usize) -> i64 {
+            i as i64 * 1000
+        }
+        fn sync_before(&self, i: usize) -> usize {
+            i / self.gop * self.gop
+        }
+        fn sample_at(&self, t: i64) -> Option<usize> {
+            let i = (t / 1000) as usize;
+            (i < self.gop).then_some(i)
+        }
+        fn read(&self, i: usize) -> crate::Result<Vec<u8>> {
+            Ok(vec![i as u8])
+        }
+        fn make_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>> {
+            Ok(Box::new(FourKDec { resets: self.resets.clone(), decodes: self.decodes.clone() }))
+        }
+    }
+
+    for (label, budget) in [("1.0 GiB (main / <16 GiB)", 1024 << 20), ("1.5 GiB (16 GiB tier)", 1536 << 20), ("2.5 GiB (32 GiB tier)", 2560 << 20)] {
+        let pool = Arc::new(Pool::new(HARD_DECODERS, Duration::ZERO, budget));
+        let clips = 6usize;
+        let gop = 11usize; // 11 * 31.64 MiB = 348.05 MiB per clip (within 384 MiB ceiling)
+        let s: Vec<FourKSamples> = (0..clips).map(|_| FourKSamples { gop, resets: Default::default(), decodes: Default::default() }).collect();
+        let c: Vec<GopCache> = (0..clips).map(|_| GopCache::in_pool(None, pool.clone())).collect();
+
+        let before = gop_stats();
+        let t0 = Instant::now();
+        // Forward scrub across 6 clips (end of each 11-frame GOP)
+        for k in 0..clips {
+            let _ = c[k].frame(&s[k], 10_000).expect("forward frame");
+        }
+        let t_fwd = t0.elapsed();
+        let t1 = Instant::now();
+        // Scrub back one frame earlier on each clip (most recently visited back to earliest)
+        for k in (0..clips).rev() {
+            let _ = c[k].frame(&s[k], 9_000).expect("reverse scrub frame");
+        }
+        let t_rev = t1.elapsed();
+        let delta = gop_stats() - before;
+        let total_resets: usize = s.iter().map(|x| x.resets.load(Ordering::Relaxed)).sum();
+        let total_decodes: usize = s.iter().map(|x| x.decodes.load(Ordering::Relaxed)).sum();
+        let resident_mib = pool.bytes.load(Ordering::Relaxed) as f64 / (1024.0 * 1024.0);
+        println!(
+            "{label}: hits={} misses={} seeks={} decoded={total_decodes} resets={total_resets} evicted={} resident={resident_mib:.1} MiB fwd_ms={:.1} rev_scrub_ms={:.1}",
+            delta.hits,
+            delta.misses,
+            delta.seeks,
+            delta.evicted,
+            t_fwd.as_secs_f64() * 1e3,
+            t_rev.as_secs_f64() * 1e3,
+        );
+        match budget {
+            b if b == 1024 << 20 => {
+                assert_eq!((delta.hits, delta.misses, total_resets, total_decodes, delta.evicted), (3, 9, 9, 96, 64));
+            }
+            b if b == 1536 << 20 => {
+                assert_eq!((delta.hits, delta.misses, total_resets, total_decodes, delta.evicted), (5, 7, 7, 76, 28));
+            }
+            b if b == 2560 << 20 => {
+                assert_eq!((delta.hits, delta.misses, total_resets, total_decodes, delta.evicted), (6, 6, 6, 66, 0));
+            }
+            _ => {}
+        }
+        drop(c);
+    }
 }

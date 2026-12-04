@@ -5,7 +5,7 @@
 use filmcraft_time::FrameRate;
 use serde::{Deserialize, Serialize};
 
-use crate::settings::{AudioCodec, AudioSettings, BitrateMode, ExportEffects, LoudnessNormalization, MxfVideoCodec, Scaling};
+use crate::settings::{AudioCodec, AudioSettings, BitrateMode, ExportEffects, H264Profile, LoudnessNormalization, MxfVideoCodec, Scaling};
 use crate::{ExportSettings, Format};
 
 /// A named set of export settings (`path` and `range` are left empty).
@@ -46,6 +46,18 @@ fn h264(size: Option<(u32, u32)>, kbps: u32, max_kbps: u32) -> ExportSettings {
     }
 }
 
+fn av1(size: Option<(u32, u32)>, kbps: u32, max_kbps: u32) -> ExportSettings {
+    ExportSettings {
+        format: Format::Av1,
+        frame_size: size,
+        bitrate_kbps: kbps,
+        max_bitrate_kbps: Some(max_kbps),
+        bitrate_mode: BitrateMode::Vbr1Pass,
+        audio: AudioSettings { codec: AudioCodec::Aac, sample_rate: Some(48_000), channels: 2, bitrate_kbps: 320, bits: 16, ..Default::default() },
+        ..Default::default()
+    }
+}
+
 /// Integrated loudness of the short-form presets: the level the video platforms play speech and
 /// music at, so they neither turn the export down nor squash it.
 pub const SHORT_FORM_LUFS: f64 = -14.0;
@@ -60,6 +72,20 @@ fn short_form(kbps: u32, max_kbps: u32) -> ExportSettings {
 
 fn adaptive(bpp: f32) -> ExportSettings {
     ExportSettings { adaptive_bitrate: Some(bpp), max_bitrate_kbps: None, ..h264(None, 10_000, 0) }
+}
+
+/// H.264 High 10 at the sequence's size and constant quality `crf`: a 10-bit master or (all-intra)
+/// intermediate.
+fn high10(crf: f32, intra: bool) -> ExportSettings {
+    ExportSettings {
+        h264_profile: H264Profile::High10,
+        h264_intra_only: intra,
+        bitrate_mode: BitrateMode::Crf,
+        crf,
+        max_bitrate_kbps: None,
+        render_at_max_depth: true,
+        ..h264(None, 50_000, 0)
+    }
 }
 
 fn mov(format: Format, profile: &str) -> ExportSettings {
@@ -109,7 +135,7 @@ pub fn builtin_presets() -> Vec<ExportPreset> {
     let web = "Web & Social";
     let bc = "Broadcast";
     let vertical = ExportSettings { scaling: Scaling::ScaleToFill, ..h264(Some((1080, 1920)), 12_000, 16_000) };
-    vec![
+    let mut presets = vec![
         p(DEFAULT_PRESET, ms, "H.264 at the sequence's frame size and rate; bitrate adapts to the frame size (0.2 bits per pixel)", adaptive(0.2)),
         p("Match Source – Adaptive Medium Bitrate", ms, "H.264 at the sequence's frame size and rate; 0.1 bits per pixel", adaptive(0.1)),
         p("Match Source – Adaptive Low Bitrate", ms, "H.264 at the sequence's frame size and rate; 0.05 bits per pixel", adaptive(0.05)),
@@ -158,6 +184,18 @@ pub fn builtin_presets() -> Vec<ExportPreset> {
         p("Avid DNxHR HQ", bc, "QuickTime, DNxHR HQ (8-bit 4:2:2), 24-bit 48 kHz PCM", mov(Format::DnxHr, "hq")),
         p("Avid DNxHR SQ", bc, "QuickTime, DNxHR SQ (8-bit 4:2:2), 24-bit 48 kHz PCM", mov(Format::DnxHr, "sq")),
         p("Avid DNxHR LB", bc, "QuickTime, DNxHR LB (8-bit 4:2:2), 24-bit 48 kHz PCM", mov(Format::DnxHr, "lb")),
+        p(
+            "H.264 High 10 Master",
+            bc,
+            "H.264 High 10 (10-bit 4:2:0) at the sequence's size, constant quality CRF 16, AAC 320 kbps; a 10-bit master",
+            high10(16.0, false),
+        ),
+        p(
+            "H.264 High 10 Intra",
+            bc,
+            "H.264 High 10 Intra (10-bit 4:2:0, every frame a keyframe), CRF 12, AAC 320 kbps; an edit-friendly intermediate",
+            high10(12.0, true),
+        ),
         p("APV 422-10", bc, "QuickTime, APV 422-10 (10-bit 4:2:2), 24-bit 48 kHz PCM", mov(Format::Apv, "422-10")),
         p("APV 422-12", bc, "QuickTime, APV 422-12 (12-bit 4:2:2), 24-bit 48 kHz PCM", mov(Format::Apv, "422-12")),
         p("MXF OP1a DNxHR HQ", bc, "MXF OP1a, DNxHR HQ (8-bit 4:2:2), 24-bit 48 kHz PCM, start timecode", mxf(Format::MxfOp1a, MxfVideoCodec::Dnxhr, "hq")),
@@ -210,8 +248,23 @@ pub fn builtin_presets() -> Vec<ExportPreset> {
                 ..Default::default()
             },
         ),
+        p(
+            "MP3 48 kHz 320 kbps",
+            "Audio Only",
+            "MPEG audio (.mp3), joint stereo 48 kHz at 320 kbps",
+            ExportSettings {
+                format: Format::Mp3,
+                audio: AudioSettings { codec: AudioCodec::Mp3, sample_rate: Some(48_000), channels: 2, bitrate_kbps: 320, bits: 16, ..Default::default() },
+                ..Default::default()
+            },
+        ),
         p("FLAC 48 kHz 24-bit", "Audio Only", "FLAC, stereo 48 kHz 24-bit, lossless", audio_only(Format::Flac, 24)),
-    ]
+    ];
+    if crate::available(Format::Av1) {
+        presets.push(p("AV1 1080p Full HD", web, "AV1 1920×1080, VBR 1 pass, 14 Mbps target, AAC 320 kbps", av1(Some((1920, 1080)), 14_000, 18_000)));
+        presets.push(p("AV1 2160p 4K Ultra HD", web, "AV1 3840×2160, VBR 1 pass, 35 Mbps target, AAC 320 kbps", av1(Some((3840, 2160)), 35_000, 45_000)));
+    }
+    presets
 }
 
 /// A built-in preset by name ([`preset_key`] comparison).

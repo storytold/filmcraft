@@ -414,6 +414,78 @@ pub fn font_families() -> Vec<FontFamily> {
     vec![FontFamily::Proportional, FontFamily::Monospace, FontFamily::Name("semibold".into()), FontFamily::Name("medium".into())]
 }
 
+type PinnedColors = [(craft_theme::ColorToken, Color32); 13];
+
+struct CachedTheme {
+    colors: PinnedColors,
+    definition: Arc<craft_theme::ThemeDef>,
+}
+
+/// The craft suite's theme pinned to FilmCraft's palette.
+///
+/// The dock's panes, tab strips and headers are drawn by craft-ui against its own token set, while
+/// the panels' bodies draw FilmCraft's (`Tokens::panel_bg`). Left to the suite's defaults the two
+/// disagree, and every panel shows the suite's grey card inside the app's panel — a box inside a
+/// box. Pinning the suite's surfaces to the app's colours makes the pane and its body one block.
+///
+/// Keep one definition per theme kind while its pinned colors match. The accessible contrast
+/// preference can change those colors without changing the kind. Reusing the definition on
+/// unchanged frames lets the suite keep its token caches. Without a built-in theme, keep the
+/// suite's defaults.
+pub fn craft_theme(t: &Tokens) -> Option<Arc<craft_theme::ThemeDef>> {
+    use std::sync::Mutex;
+
+    static THEMES: Mutex<[Option<CachedTheme>; 3]> = Mutex::new([None, None, None]);
+    let colors = pinned_colors(t);
+    let mut themes = THEMES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let [dark, medium, light] = &mut *themes;
+    let slot = match t.kind {
+        ThemeKind::Dark => dark,
+        ThemeKind::Medium => medium,
+        ThemeKind::Light => light,
+    };
+    if let Some(cached) = slot.as_ref().filter(|cached| cached.colors == colors) {
+        return Some(Arc::clone(&cached.definition));
+    }
+    let definition = Arc::new(craft_theme_of(colors)?);
+    *slot = Some(CachedTheme { colors, definition: Arc::clone(&definition) });
+    Some(definition)
+}
+
+fn pinned_colors(t: &Tokens) -> PinnedColors {
+    use craft_theme::ColorToken;
+    [
+        (ColorToken::SurfaceBackground, t.app_bg),
+        (ColorToken::SurfaceCanvas, t.plot_bg),
+        // The tab strip and the panels' headers sit on the window chrome.
+        (ColorToken::SurfaceChrome, t.tab_bg),
+        (ColorToken::SurfacePanel, t.panel_bg),
+        (ColorToken::SurfaceRaised, t.control_surface),
+        (ColorToken::SurfaceControl, t.control_surface),
+        (ColorToken::SurfaceSunken, t.field_bg),
+        (ColorToken::SurfaceKnob, t.control_well),
+        (ColorToken::LineBorder, t.separator),
+        (ColorToken::LineControlEdge, t.control_border),
+        (ColorToken::TextNormal, t.text),
+        (ColorToken::TextMuted, t.text_dim),
+        (ColorToken::TextFaint, t.text_faint),
+    ]
+}
+
+fn craft_theme_of(colors: PinnedColors) -> Option<craft_theme::ThemeDef> {
+    use craft_theme::{Pins, Rgba};
+    let builtins = craft_theme::builtins();
+    let mut def = builtins.iter().find(|def| def.id.as_str() == craft_theme::SUITE_DEFAULT).or_else(|| builtins.first())?.clone();
+    // Not `craft.`, which is the built-ins' namespace.
+    if let Ok(id) = craft_theme::ThemeId::parse("filmcraft.app") {
+        def.id = id;
+    }
+    def.name = "FilmCraft".to_owned();
+    let pins: Pins = colors.into_iter().map(|(token, c)| (token, Rgba([c.r(), c.g(), c.b(), c.a()]))).collect();
+    def.pins = craft_theme::ModePins { light: pins.clone(), dark: pins };
+    Some(def)
+}
+
 /// Install the Latin UI fonts, Chinese fallback (craft-fonts or an installed face), Japanese
 /// craft-fonts, Arabic and Hebrew fallbacks (craft-fonts or installed faces, `crate::rtl`) and
 /// egui visuals. Document names keep their glyphs in every interface language.
@@ -432,7 +504,7 @@ pub fn install(ctx: &egui::Context, t: &Tokens) {
     add_craft_fonts(&mut fonts);
     crate::cjk::install(&mut fonts);
     crate::rtl::install(&mut fonts);
-    ctx.set_fonts(fonts);
+    craft_ui::fonts::load(ctx, fonts);
     apply_visuals(ctx, t);
 }
 

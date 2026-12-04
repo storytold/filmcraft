@@ -457,3 +457,138 @@ async fn parallel_bridge_render_frames_each_return_their_own_frame() {
     }
     assert_eq!(playhead.load(std::sync::atomic::Ordering::SeqCst), 200, "the playhead must end where it started");
 }
+
+/// A client that floods malformed lines and never reads its output stalls its own input: parse
+/// errors wait for the writer instead of piling up in memory without bound.
+#[tokio::test(flavor = "multi_thread")]
+async fn unread_parse_errors_stall_the_input() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let (mut tx, server_in) = tokio::io::duplex(4096);
+    let (server_out, rx) = tokio::io::duplex(4096);
+    tokio::spawn(FilmcraftMcp::headless(Session::default()).serve_io(server_in, server_out));
+    // Each 2-byte line answers with a ~100-byte error: far more than the pipes, the read buffer and the queue hold.
+    const LINES: usize = 1 << 16;
+    let junk = "x\n".repeat(LINES);
+    // The write stays in this task and is polled alongside the reads; a spawned task would drop `tx` on
+    // completion and end the server while replies are still queued.
+    let mut write = std::pin::pin!(tx.write_all(junk.as_bytes()));
+    // With the output unread the server stops reading, so the write stays pending.
+    let early = tokio::time::timeout(std::time::Duration::from_millis(500), &mut write).await;
+    assert!(early.is_err(), "the server kept reading input while its output was not read: {early:?}");
+    // Reading the output lets the input drain, and the pending write completes.
+    let drain = async {
+        let mut lines = tokio::io::BufReader::new(rx).lines();
+        let first: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(first["error"]["code"], -32700, "{first}");
+        for n in 1..LINES {
+            let got = lines.next_line().await.unwrap();
+            assert!(got.is_some(), "replies stopped after {n} of {LINES}");
+        }
+    };
+    let both = tokio::time::timeout(std::time::Duration::from_secs(120), async { tokio::join!(write, drain) });
+    let (written, ()) = both.await.expect("the drain stalled: input stopped being read");
+    written.expect("the pending write completes once the output is read");
+}
+
+/// When the output fails, the reader stops: the server ends instead of waiting on an input whose replies cannot be delivered.
+#[tokio::test(flavor = "multi_thread")]
+async fn failed_output_stops_the_reader() {
+    use tokio::io::AsyncWriteExt;
+    let (mut tx, server_in) = tokio::io::duplex(4096);
+    let (server_out, rx) = tokio::io::duplex(4096);
+    drop(rx);
+    let server = tokio::spawn(FilmcraftMcp::headless(Session::default()).serve_io(server_in, server_out));
+    tx.write_all(b"x\n").await.unwrap(); // `tx` stays open: only a failed output can end the server
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(30), server).await;
+    assert!(ended.is_ok(), "the server kept reading after its output failed");
+}
+
+// ---- live mode: the open window through the ArtCraft Launcher's switch ----
+
+use crate::bridge::tests::{TOKEN, agent_server};
+use crate::live::LiveConfig;
+
+/// A live session over the data folder `dir`, with the launcher's switch given by `allowed` and no
+/// app to start.
+fn live(dir: &std::path::Path, allowed: fn() -> bool) -> FilmcraftMcp {
+    let mut config = LiveConfig::new(dir.to_path_buf(), Box::new(|| Ok(Session::default())));
+    config.allowed = allowed;
+    config.default_folder = Some(dir.join("Agents"));
+    FilmcraftMcp::live(config)
+}
+
+/// Publishes a window at `addr` in `dir`, as the app's agent link does: the token file and the
+/// connection file naming it.
+fn publish(dir: &std::path::Path, addr: &str) {
+    let token_file = dir.join("agent-token");
+    std::fs::write(&token_file, TOKEN).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&token_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let port = addr.rsplit_once(':').unwrap().1.parse().unwrap();
+    craft_control::agents::write_connection(dir, &craft_control::agents::Connection::new(port, token_file, "FilmCraft test")).unwrap();
+}
+
+/// Settings ▸ AI Integrations saved in `dir`, as the app saves them.
+fn save_agent_settings(dir: &std::path::Path, settings: Value) {
+    std::fs::write(dir.join("preferences.json"), json!({"integrations": settings}).to_string()).unwrap();
+}
+
+/// Switch on and the app open: tool calls land in its window, found through the connection file.
+#[tokio::test]
+async fn live_calls_go_to_the_open_window_while_the_switch_allows() {
+    let dir = tempfile::tempdir().unwrap();
+    let (addr, seen) = agent_server(TOKEN).await;
+    publish(dir.path(), &addr);
+    let m = live(dir.path(), || true);
+    let r = m.ui_inspect().await.unwrap();
+    assert_ne!(r.is_error, Some(true), "{r:?}");
+    assert!(seen.lock().await.iter().any(|line| line["method"] == "ui.inspect"));
+}
+
+/// Switch off: the app doesn't listen (`filmcraft_ui_egui::agents` tests that side), so the session
+/// works without a window and says why the window tools can't run, without asking to open the app.
+#[tokio::test]
+async fn live_without_the_switch_works_without_a_window() {
+    let dir = tempfile::tempdir().unwrap();
+    save_agent_settings(dir.path(), json!({"whenAppClosed": "error"}));
+    let m = live(dir.path(), || false);
+    assert!(m.run("command.list", json!({})).await.unwrap().is_array());
+    let r = m.ui_inspect().await.unwrap();
+    assert_eq!(r.is_error, Some(true));
+    assert!(serde_json::to_string(&r.content).unwrap().contains("open FilmCraft window"), "{r:?}");
+}
+
+/// Switch on but the app closed (a connection file a crashed launch left, nothing listening): the
+/// closed-app choice saved in FilmCraft's preferences decides.
+#[tokio::test]
+async fn live_with_the_app_closed_follows_the_saved_choice() {
+    let dir = tempfile::tempdir().unwrap();
+    let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().to_string();
+    publish(dir.path(), &gone);
+
+    save_agent_settings(dir.path(), json!({"whenAppClosed": "error"}));
+    let err = live(dir.path(), || true).run("command.list", json!({})).await.unwrap_err().to_string();
+    assert!(err.contains("FilmCraft"), "{err}");
+
+    save_agent_settings(dir.path(), json!({"whenAppClosed": "headless"}));
+    assert!(live(dir.path(), || true).run("command.list", json!({})).await.unwrap().is_array());
+}
+
+/// `agent_folders` tells the folders the window gives agents (the person's, else the default
+/// agent folder) and that FilmCraft doesn't hold agents to them.
+#[tokio::test]
+async fn agent_folders_names_the_saved_folders_and_that_they_are_not_enforced() {
+    let dir = tempfile::tempdir().unwrap();
+    let mine = dir.path().join("mine");
+    save_agent_settings(dir.path(), json!({"readRoot": mine.to_string_lossy()}));
+    let m = live(dir.path(), || true);
+    let r = m.agent_folders().await.unwrap();
+    let text = r.content[0].as_text().unwrap().text.clone();
+    let v: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["read_folder"], json!(mine.to_string_lossy()));
+    assert_eq!(v["write_folder"], json!(dir.path().join("Agents").to_string_lossy()), "an empty setting is the default agent folder");
+    assert_eq!(v["confined"], json!(false));
+}
