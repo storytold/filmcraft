@@ -477,6 +477,7 @@ pub(crate) fn mask_cell(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId,
 /// frame / continuously; clicking while a track runs stops it) and the tracking-method menu.
 pub fn path_value(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, effect: usize, mask: Option<usize>) {
     use craft::behavior::IconId;
+    use craft::theme::ControlSize;
     use craft::ui::buttons::{IconButton, ToggleButton};
     use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, Trigger};
     use craft::ui::display::{Shade, Text};
@@ -490,6 +491,8 @@ pub fn path_value(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, effec
     let base = format!("effectControls.{}.mask{k}", e.effect);
     let target = filmcraft_engine::masks::MaskSel { clip, effect, mask: k };
     let running = app.session.mask_jobs.iter().find(|j| j.target == target).map(|j| j.job);
+    // The buttons take the small size of the row's own buttons (its stopwatch, navigator and reset), as production's
+    // compact track buttons, so the row keeps room for its name.
     for (icon, dir, frames, id, tip) in [
         ("track_mask_backward", "backward", None, "back", tl!("Track selected mask backward")),
         ("track_mask_backward_frame", "backward", Some(1), "backFrame", tl!("Track selected mask backward 1 frame")),
@@ -501,12 +504,13 @@ pub fn path_value(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, effec
             ToggleButton::new(tl!("Stop tracking"), Bind::given(true))
                 .icon(IconSpec::svg(IconId::new(icon)))
                 .icon_only()
+                .size(ControlSize::Sm)
                 .automation_key(key)
                 .show(ui)
                 .value()
                 .is_some()
         } else {
-            IconButton::new(IconId::new(icon)).label(tip.to_string()).tooltip(tip).automation_key(key).show(ui).clicks > 0
+            IconButton::new(IconId::new(icon)).label(tip.to_string()).tooltip(tip).size(ControlSize::Sm).automation_key(key).show(ui).clicks > 0
         };
         if clicked {
             let result = if let Some(job) = running {
@@ -529,6 +533,7 @@ pub fn path_value(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, effec
     let method = IconButton::new(IconId::new("wrench"))
         .label(tl!("Tracking method"))
         .tooltip(tlf!("Tracking method: {method}", method = crate::i18n::t(m.track_method.label())))
+        .size(ControlSize::Sm)
         .automation_key(format!("{base}.trackMethod"))
         .show(ui);
     let mut picked = None;
