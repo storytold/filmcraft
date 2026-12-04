@@ -416,9 +416,14 @@ fn choose_file(app: &mut FilmcraftApp, l: Later) {
             };
             // the sequence's transcript is of the sequence it was asked for: not of another one
             // made active while the dialog was open
-            let sequence = app.session.state.active_sequence;
+            let (document, sequence) = (app.session.document_epoch, app.session.state.active_sequence);
             app.pick_ui(FileDialog::save_as(tl!("Transcript"), &[ext], &format!("{name}.{ext}")), move |app, paths| {
                 let Some(path) = paths.into_iter().next() else { return };
+                // ids are only unique within a project: one opened meanwhile may reuse the same ones
+                if app.session.document_epoch != document {
+                    app.ui.status = tl!("Not exported: another project is open now. Export its transcript again.").into();
+                    return;
+                }
                 if item.is_none() && app.session.state.active_sequence != sequence {
                     app.ui.status = tl!("Not exported: another sequence is active now. Export its transcript again.").into();
                     return;

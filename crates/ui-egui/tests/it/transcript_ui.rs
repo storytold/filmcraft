@@ -1124,3 +1124,35 @@ fn an_engine_call_to_clear_is_not_taken_by_the_transcript() {
     let seq = d.harness.state().session.active_sequence().unwrap().clone();
     assert!(seq.audio_tracks[0].items.iter().all(|i| i.id != clip), "the selected clip is cleared");
 }
+
+/// Nor for another project opened while the save dialog is open, though its ids are the same.
+#[test]
+fn a_transcript_export_is_not_written_for_another_project() {
+    let (mut d, item) = talk();
+    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let a = asked.clone();
+    d.harness.state_mut().hooks.run_dialog = Some(Box::new(move |_dialog| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        a.lock().unwrap().push(tx);
+        rx
+    }));
+    d.click_settle("text.transcript.exportFile", 3);
+    d.click_settle("text.transcript.exportFile.json", 3);
+    let answer = asked.lock().unwrap().pop().expect("the save dialog");
+    let first = d.harness.state().session.state.active_sequence;
+    // the demo project opened again, with a transcript on the same clip: the same ids
+    d.ok("engine.execute", json!({"command": "file.openDemoProject", "params": {}}));
+    assert_eq!(d.harness.state().session.state.active_sequence, first);
+    let tick = |s| filmcraft_time::Tick::from_seconds_f64(s).0;
+    let at = d.harness.state().session.active_sequence().unwrap().audio_tracks[0].items[0].source_in.0 + tick(0.2);
+    let words = json!([{"text": "Other", "start": at, "end": at + tick(0.4)}]);
+    d.ok("engine.execute", json!({"command": "transcript.set", "params": {"item": item, "transcript": {"language": "en", "words": words}}}));
+    let path = std::env::temp_dir().join(format!("fc-transcript-ui-{}-other-project.json", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    answer.send(vec![path.to_string_lossy().to_string()]).unwrap();
+    d.frames(4);
+    let written = path.exists();
+    let _ = std::fs::remove_file(&path);
+    assert!(!written, "the other project's transcript was written");
+    assert!(d.harness.state().ui.status.contains("project"), "{}", d.harness.state().ui.status);
+}
