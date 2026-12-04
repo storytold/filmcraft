@@ -831,3 +831,16 @@ fn pasting_at_word_zero_of_no_words_pastes_at_the_playhead() {
     let r = s.execute("transcript.paste", json!({"at": 0})).unwrap();
     assert_eq!(r["start"].as_i64(), Some(playhead.0));
 }
+
+/// Filler marks are not read, so a transcript of nothing else has no captions: Create Captions
+/// says so and adds no empty caption track.
+#[test]
+fn captions_from_filler_marks_only_are_refused() {
+    let (mut s, item) = session();
+    let mark = filmcraft_project::transcript::FILLER_MARK;
+    let words: Vec<Value> = s.project.transcripts[&item].words.iter().map(|w| json!({"text": mark, "start": w.start.0, "end": w.end.0})).collect();
+    s.execute("transcript.set", json!({"item": item.0, "transcript": {"words": words}})).unwrap();
+    let tracks = s.active_sequence().unwrap().caption_tracks.len();
+    assert!(s.execute("transcript.createCaptions", json!({})).is_err());
+    assert_eq!(s.active_sequence().unwrap().caption_tracks.len(), tracks, "no caption track");
+}

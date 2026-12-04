@@ -640,6 +640,9 @@ fn create_captions(s: &mut Session, p: &Value) -> Result<Value> {
     // a filler mark is not something anyone reads
     let words: Vec<SeqWord> = words.into_iter().filter(|w| w.text != filmcraft_project::transcript::FILLER_MARK).collect();
     let blocks = tx::caption_blocks(&words, &rules, s.sequence_rate());
+    if blocks.is_empty() {
+        return Err(bad("transcript.createCaptions", "the transcript has no text to caption (only filler marks)"));
+    }
     let format = str_p(p, "format").and_then(CaptionFormat::from_name).unwrap_or_default();
     let name = str_p(p, "name").unwrap_or("Transcript").to_string();
     let n = blocks.len();
