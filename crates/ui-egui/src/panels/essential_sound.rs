@@ -16,6 +16,7 @@ use craft::ui::list::{List, ListRow, TreeLeaves};
 use craft::ui::patterns::presets::{NamedPresetEvent, NamedPresetRow, NamedPresetStyle, PickerField, PresetPicker, PresetRow, PresetSource, PresetState};
 use craft::ui::pickers::Select;
 use craft::ui::runtime::env::UnitKind;
+use craft::ui::text::NumberLook;
 use craft::ui::sections::{FooterEdge, HeaderStrength, Panel, Section as UiSection, TitleRow};
 use craft::ui::tabs::{Tab, TabKind, TabStrip};
 use craft::ui::text::{FieldLook, NumberField};
@@ -97,25 +98,28 @@ struct Shown {
     range: std::ops::RangeInclusive<f64>,
     scale: f64,
     unit: Option<Unit>,
+    /// The smallest change, which also gives the decimals the value shows: a tenth for the 0 to 10 amounts ("5.0"),
+    /// whole steps for milliseconds ("800 ms").
+    step: f64,
 }
 
 impl Shown {
     /// The stored value as it is, with no unit.
     fn plain(range: std::ops::RangeInclusive<f64>) -> Self {
-        Self { range, scale: 1.0, unit: None }
+        Self { range, scale: 1.0, unit: None, step: 0.1 }
     }
 }
 
 fn slider(ui: &mut egui::Ui, actions: &Actions, label: &str, key: &str, value: f64, shown: Shown, enabled: bool) {
-    let Shown { range, scale, unit } = shown;
-    // The value as text in the value colour at the row's end, framed only while edited, with its step's decimals
-    // ("5.0"); a slot's slider, whose switch above names it, has its value on its own line, as production's.
+    let Shown { range, scale, unit, step } = shown;
+    // The value as plain text at the row's end, framed only while edited, with its step's decimals ("5.0"), as
+    // production read its sound values beside their sliders; a slot's slider, whose switch above names it, has its
+    // value on its own line, as production's.
     let layout = if label.is_empty() { SliderFieldLayout::Inline } else { SliderFieldLayout::Stacked };
     let mut field = SliderField::new(label.to_string(), Bind::given(value), range)
-        .step(0.1)
+        .step(step)
         .layout(layout)
         .field_decimals(FieldDecimals::Step)
-        .field_look(FieldLook::Inline)
         .field_sizing(craft::ui::contract::Sizing::Content)
         .enabled(enabled)
         .automation_key(format!("essentialSound.{key}"));
@@ -124,7 +128,12 @@ fn slider(ui: &mut egui::Ui, actions: &Actions, label: &str, key: &str, value: f
         Some(Unit::Text(text)) => field = field.unit(text),
         None => {}
     }
-    let out = field.show(ui);
+    let out = craft::ui::runtime::env::with_env(ui, 
+        |overrides| {
+            overrides.values.set(NumberLook::Plain);
+        },
+        |ui| field.show(ui),
+    );
     edits(actions, key, out.edit.events, scale);
 }
 
@@ -138,7 +147,10 @@ fn slot(ui: &mut egui::Ui, actions: &Actions, label: &str, key: &str, value: Slo
 
 fn pick(ui: &mut egui::Ui, actions: &Actions, key: &str, value: &str, names: &[&str], enabled: bool) {
     let entries: Vec<_> = names.iter().map(|name| Entry::new((*name).to_string(), crate::i18n::t(name).to_string())).collect();
-    let out = Select::new(tl!("Preset"), Bind::given(value.to_string()), &entries).enabled(enabled).automation_key(format!("essentialSound.{key}")).show(ui);
+    // The list spans the panel, as production's preset lists.
+    let out = Select::new(tl!("Preset"), Bind::given(value.to_string()), &entries)
+        .sizing(Sizing::FillWidth)
+        .enabled(enabled).automation_key(format!("essentialSound.{key}")).show(ui);
     edits(actions, key, out.events, 1.0);
 }
 
@@ -495,9 +507,10 @@ fn ducking(ui: &mut egui::Ui, actions: &Actions, st: &EssentialSound, enabled: b
         edits(actions, "ducking.againstUntyped", out.edit.events, 1.0);
     });
     slider(ui, actions, tl!("Sensitivity"), "ducking.sensitivity", st.ducking.sensitivity, Shown::plain(0.0..=10.0), enabled);
-    let decibels = Shown { range: -40.0..=0.0, scale: 1.0, unit: Some(Unit::Kind(UnitKind::Decibels)) };
+    let decibels = Shown { range: -40.0..=0.0, scale: 1.0, unit: Some(Unit::Kind(UnitKind::Decibels)), step: 0.1 };
     slider(ui, actions, tl!("Reduce By"), "ducking.reduceDb", st.ducking.reduce_db, decibels, enabled);
-    let milliseconds = Shown { range: 0.0..=5000.0, scale: 0.001, unit: Some(Unit::Text("ms")) };
+    // Fades are stored in hundredths of a second, so they move in tens of milliseconds.
+    let milliseconds = Shown { range: 0.0..=5000.0, scale: 0.001, unit: Some(Unit::Text("ms")), step: 10.0 };
     slider(ui, actions, tl!("Fades"), "ducking.fadeS", st.ducking.fade_s * 1000.0, milliseconds, enabled);
     if Button::new(tl!("Generate Keyframes")).enabled(enabled).automation_key("essentialSound.generateDucking").show(ui).clicked() {
         command(actions, "essentialSound.generateDucking", json!({}));
@@ -515,7 +528,8 @@ fn footer(ui: &mut egui::Ui, actions: &Actions, st: &EssentialSound) {
                 .unit_kind(UnitKind::Decibels)
                 .range(-24.0..=15.0)
                 .step(0.1)
-                .enabled(st.volume.on)
+                // Production showed the level in the value colour with Clip Volume off too; it takes no edit then.
+                .read_only(!st.volume.on)
                 .automation_key("essentialSound.volume.levelDb.value")
                 .show(ui);
             edits(actions, "volume.levelDb", field.edit.events.into_iter().filter_map(|event| event.filter_map(|value| value)), 1.0);
