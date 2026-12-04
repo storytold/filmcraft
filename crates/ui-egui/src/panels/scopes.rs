@@ -23,6 +23,7 @@ use craft::imaging::ui::{
     ChannelColor, ChannelOverlay, HistogramSet, LevelCodes, LevelFrame, LevelScale, ScopeChannel, ScopeTarget, VectorscopeFrame, VideoScope, VideoScopeFrame,
     VideoScopes,
 };
+use craft::theme::ControlSize;
 use craft::theme::variant::Tone;
 use craft::ui::bars::{Bar, BarKind};
 use craft::ui::buttons::IconButton;
@@ -32,6 +33,7 @@ use craft::ui::display::{Divider, Text};
 use craft::ui::layout_components::Stack;
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::pickers::Select;
+use craft::ui::runtime::env::with_env;
 use egui::{Rect, Response};
 use filmcraft_scopes::{self as sc, Brightness, ColorSpace, ParadeType, Params, Scale, ScopeKind, Signal, Targets, WaveformType};
 
@@ -169,7 +171,13 @@ fn footer(ui: &mut egui::Ui, st: &ScopesState, space: ColorSpace) -> Vec<String>
     Bar::new(tl!("Video Scopes"), BarKind::Status)
         .trailing(|ui, _| {
             let wrench = IconButton::new(IconId::new("wrench")).label(tl!("Scope settings")).automation_key("scopes.wrench").show(ui);
-            picked = Menu::new(tl!("Scope settings")).opened_by(&wrench.response, Trigger::Click).show(ui, |ui, _| settings_menu(st, ui)).inner.flatten();
+            // The settings menu is the app's one menu size, as the right-click menu over the plots and production's
+            // wrench menu: not the status bar's small controls it opens from.
+            picked = with_env(
+                ui,
+                |env| env.size = Some(ControlSize::Md),
+                |ui| Menu::new(tl!("Scope settings")).opened_by(&wrench.response, Trigger::Click).show(ui, |ui, _| settings_menu(st, ui)).inner.flatten(),
+            );
             Checkbox::new(Bind::bound(&mut clamp)).label(tl!("Clamp Signal")).automation_key("scopes.clamp").show(ui);
             Select::new(tl!("Signal scale"), Bind::bound(&mut scale), &entries).automation_key("scopes.scale").show(ui);
         })
