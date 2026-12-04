@@ -151,6 +151,9 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(craft::ui::shell::GreetingInset::PageMargin);
     // Production's recent projects: one line each, the folder dim after the name, under a heading with no rule.
     env.values.set(craft::ui::shell::RecentRowLook::Inline);
+    // Production's Project list kept the label chips in a strip of their own before the Name column, so a name had the
+    // column's whole width.
+    env.values.set(craft::ui::table::LabelChips::Strip);
     // Production's inspectors with nothing selected show only their quiet message in the middle, with no header.
     env.values.set(InspectorEmptyLook::Caption);
     // An icon toggle or a segment that is on shows the pressed fill with its glyph in the text colour, as most of
