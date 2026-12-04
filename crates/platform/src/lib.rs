@@ -205,7 +205,11 @@ pub fn registered() -> bool {
 pub fn hardware_decoder_for(entry: &filmcraft_isobmff::SampleEntry) -> bool {
     #[cfg(target_os = "macos")]
     {
-        filmcraft_codecs::hw::NalStreamInfo::from_entry(entry).and_then(|r| r.ok()).is_some_and(|info| videotoolbox::VtDecoder::new(info).is_ok())
+        filmcraft_codecs::hw::NalStreamInfo::from_entry(entry)
+            .and_then(|r| r.ok())
+            .map(filmcraft_codecs::hw::StreamInfo::Nal)
+            .or_else(|| filmcraft_codecs::hw::FrameStreamInfo::from_entry(entry)?.ok().map(filmcraft_codecs::hw::StreamInfo::Frame))
+            .is_some_and(|info| videotoolbox::VtDecoder::new(info).is_ok())
     }
     #[cfg(target_os = "windows")]
     {
@@ -229,13 +233,15 @@ pub fn hardware_decoder_for(entry: &filmcraft_isobmff::SampleEntry) -> bool {
 }
 
 /// The VideoToolbox factory: a [`HybridDecoder`] around [`videotoolbox::VtDecoder`] for `avcC` /
-/// `hvcC` streams VideoToolbox can decode in hardware, `None` otherwise.
+/// `hvcC` / `vpcC` / `av1C` streams VideoToolbox can decode in hardware, `None` otherwise.
 #[cfg(target_os = "macos")]
 pub fn videotoolbox_factory(entry: &filmcraft_isobmff::SampleEntry) -> Option<filmcraft_codecs::Result<Box<dyn filmcraft_codecs::VideoDecoder>>> {
     if !filmcraft_codecs::hw::hardware_decoding() {
         return None;
     }
-    let info = filmcraft_codecs::hw::NalStreamInfo::from_entry(entry)?.ok()?;
+    let info = filmcraft_codecs::hw::NalStreamInfo::from_entry(entry)
+        .and_then(|r| r.ok().map(filmcraft_codecs::hw::StreamInfo::Nal))
+        .or_else(|| filmcraft_codecs::hw::FrameStreamInfo::from_entry(entry)?.ok().map(filmcraft_codecs::hw::StreamInfo::Frame))?;
     match videotoolbox::VtDecoder::new(info.clone()) {
         Ok(vt) => Some(Ok(Box::new(HybridDecoder::new(Box::new(vt), entry.clone(), info)))),
         Err(why) => {

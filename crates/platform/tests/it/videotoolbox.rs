@@ -81,7 +81,7 @@ fn mid_stream_failure_continues_in_software() {
         let Some(path) = named(&ff, name) else { continue };
         let s = read_stream(&path);
         let info = NalStreamInfo::from_entry(&s.entry).unwrap().unwrap();
-        let Ok(_) = VtDecoder::new(info.clone()) else {
+        let Ok(_) = VtDecoder::new(filmcraft_codecs::hw::StreamInfo::Nal(info.clone())) else {
             eprintln!("SKIPPED: no VideoToolbox hardware decoder for {name}");
             continue;
         };
@@ -89,7 +89,7 @@ fn mid_stream_failure_continues_in_software() {
         // fail at the first sample, inside the first GOP, at a sync sample and just after one
         let k = (1..s.samples.len()).find(|&i| s.sync[i]).unwrap();
         for fail_at in [0, 5, k, k + 1, k + 9] {
-            let mut vt = VtDecoder::new(info.clone()).unwrap();
+            let mut vt = VtDecoder::new(filmcraft_codecs::hw::StreamInfo::Nal(info.clone())).unwrap();
             vt.fail_after(fail_at as u64);
             let mut d = HybridDecoder::new(Box::new(vt), s.entry.clone(), info.clone());
             let before = filmcraft_codecs::hw::hw_stats().fallbacks;
@@ -180,7 +180,7 @@ fn damaged_samples_and_parameter_sets_never_crash_or_hang() {
             let samples: Vec<_> = s.samples.iter().take(12).cloned().collect();
             bounded(&format!("{name} record round {round}"), Duration::from_secs(60), move || {
                 let Some(info) = (if hevc { NalStreamInfo::from_hvcc(&r) } else { NalStreamInfo::from_avcc(&r) }).ok() else { return };
-                let Ok(mut vt) = VtDecoder::new(info) else { return };
+                let Ok(mut vt) = VtDecoder::new(filmcraft_codecs::hw::StreamInfo::Nal(info)) else { return };
                 for (smp, pts) in &samples {
                     if vt.decode(smp, *pts).is_err() {
                         break;
