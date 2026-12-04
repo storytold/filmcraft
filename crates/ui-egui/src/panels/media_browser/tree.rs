@@ -4,10 +4,10 @@ use std::borrow::Cow;
 
 use craft::behavior::{DisplayOrder, IconId, ItemSource, Selection};
 use craft::ui::contract::{ActivateOn, Bind, CollectionEvent, Entry, Props as _, SelectMode, ShowCollection as _};
-use craft::ui::list::{List, ListRow, RowInk};
+use craft::ui::list::{HueTarget, List, ListRow, RowInk};
 use craft::ui::menu::Menu;
 use craft::ui::primitives::IconSpec;
-use craft::ui::style::TypeRole;
+use craft::ui::style::{DataColor, TypeRole};
 use egui::Ui;
 use serde_json::json;
 
@@ -145,9 +145,11 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut Ui, current_dir: &str) {
             if row.path.is_none() {
                 return if row.key.is_empty() { line.ink(RowInk::Dimmed).enabled(false) } else { line.heading().role(TypeRole::Caption).ink(RowInk::Dimmed) };
             }
-            // A section's places carry their glyph; the folders opened under them show only their names.
-            if row.depth == 0 {
-                line = line.icon(IconSpec::svg(IconId::new(row.icon)));
+            // A section's places carry their section's glyph; the folders opened under them a folder in production's
+            // folder orange, as the entries list draws its folders.
+            line = line.icon(IconSpec::svg(IconId::new(row.icon)));
+            if row.depth > 0 {
+                line = line.hue(DataColor::new(egui::Color32::from(crate::panels::labels::FOLDER)), HueTarget::Icon);
             }
             if row.expandable { line.group(row.open) } else { line }
         });
