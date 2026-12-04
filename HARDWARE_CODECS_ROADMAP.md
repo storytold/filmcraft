@@ -60,12 +60,17 @@ Each sub-task is linked to exact file paths in this codebase. After completing a
 ## Phase 2: Complete Hardware Decoding (Zero-Copy Timeline Playback)
 
 ### 2.1 Linux NVDEC AV1 (and VP9)
-- **Branch:** `feat/nvdec-av1-vp9`
+- **Branch:** `feat/linux-nvdec-av1-vp9`
 - **Files:**
   - `crates/platform/src/nvdec.rs` — decoder factory
   - `crates/platform/src/nvdec/cuvid.rs` — CUVID FFI
-- **Action:** Extend `cudaVideoCodec_AV1` (8-bit Main, 10-bit Main 10) and `cudaVideoCodec_VP9` support. Add runtime probe for GPU capability.
-- **Status:** `[ ]` PR/branch: ________  Caveats: Need NVIDIA GPU with AV1/VP9 decode support
+  - `crates/platform/src/nvdec/ffi.rs` — FFI constants
+  - `crates/platform/src/media_foundation/stream.rs` — Windows D3D11VA planning
+  - `crates/codecs/src/hw.rs` — codec enum & helpers
+  - `crates/codecs/src/video.rs` — disposable checks
+  - `crates/platform/src/nvdec/abi_tests.rs` — ABI layout tests
+- **Action:** Extended `cudaVideoCodec_AV1` (8-bit Main, 10-bit Main 10) and `cudaVideoCodec_VP9` support. Added runtime probe for GPU capability. Updated Windows D3D11VA planning for VP9/AV1.
+- **Status:** `[x]` PR/branch: `feat/linux-nvdec-av1-vp9` (PR #5512)  Caveats: Need NVIDIA GPU with AV1/VP9 decode support
 
 ### 2.1a AV1 Encoder Development Branches (craft-libs integration)
 - **Branch:** `feat/av1enc-partitioning` (666 commits ahead of main)
@@ -220,11 +225,11 @@ All FFI ABI structs/constants must be:
 
 **Item 1.3 is complete.** The `feat/av1enc-software` branch has been synced with upstream/main. The duplicate DC-only FilmCraft AV1 encoder (`crates/av1enc/`) was replaced with craft-libs `craft_video::av1::Encoder` from the pinned craft-libs revision. The software AV1 encoder is registered in `video_factories()` and automatically used as fallback when hardware AV1 returns `Ok(None)`. All i18n catalogs (16 languages) updated with "Software (AV1 baseline, DC-only)" labels. PR #1182 updated and all quality gates pass.
 
+**Item 2.1 is complete.** The `feat/linux-nvdec-av1-vp9` branch has been created and pushed (PR #5512). Linux NVDEC now supports AV1 (8-bit Main & 10-bit Main 10) and VP9 (8-bit Profile 0 & 10-bit Profile 2) decoding via nvcuvid. All FFI constants transcribed from MIT-licensed `ffnvcodec` headers, ABI layout tests added.
+
 Next up: **Phase 2** — Complete Hardware Decoding (Zero-Copy Timeline Playback)
 
-**Item 2.1** — Linux NVDEC AV1 (and VP9): Extend `crates/platform/src/nvdec.rs` and `crates/platform/src/nvdec/cuvid.rs` to support `cudaVideoCodec_AV1` (8-bit Main & 10-bit Main 10) and `cudaVideoCodec_VP9`. Add runtime probe for GPU capability.
-
-**Item 2.2** — Linux VA-API Decoding (H.264, HEVC, AV1, VP9): Add `VAProfileAV1Profile0` (8/10-bit), `VAProfileVP9Profile0`/`Profile2` to VA-API decoder.
+**Item 2.2** — Linux VA-API Decoding (H.264, HEVC, AV1, VP9): Add `VAProfileAV1Profile0` (8/10-bit), `VAProfileVP9Profile0`/`Profile2` to VA-API decoder. Extend `crates/platform/src/vaapi.rs`, `vaapi/av1.rs`, `vaapi/vp9.rs`, `vaapi/ffi.rs`.
 
 **Item 2.3** — Windows D3D11VA / Media Foundation Codec Completeness: Verify H.264, HEVC (8/10-bit), AV1 (8/10-bit), VP9 decode with HDR metadata (Rec.2100 PQ/HLG) passthrough via `ColorSignal`.
 
