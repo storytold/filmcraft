@@ -309,7 +309,7 @@ fn marker_and_clip_aliases_resolve_to_the_same_unchanged_presets() {
         let id = s.execute("markers.add", json!({"color":alias.to_lowercase()})).unwrap()["marker"].as_u64().unwrap();
         let marker = s.active_sequence().unwrap().markers.iter().find(|m| m.id.0 == id).unwrap();
         assert_eq!(marker.color, preset);
-        assert_eq!(marker.rgb(), preset.rgb());
+        assert_eq!(marker.rgb(), preset.marker_rgb());
         s.execute("edit.label", json!({"clips":[clip.0],"label":alias})).unwrap();
         assert_eq!(s.active_sequence().unwrap().find_item(clip).unwrap().1.label, preset);
         s.execute("markers.filterColors", json!({"color":alias,"visible":false})).unwrap();
@@ -517,4 +517,71 @@ fn custom_marker_filters_share_show_all_and_reject_invalid_updates() {
     assert!(s.is_enabled("markers.showAllMarkerColors"));
     s.execute("markers.showAllMarkerColors", json!({})).unwrap();
     assert!(s.state.hidden_custom_marker_colors.is_empty());
+}
+
+#[test]
+fn clip_marker_edit_move_delete_and_default_color_tracking() {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let seq_info = s.execute("sequence.inspect", json!({})).unwrap();
+    let clip_id = seq_info["video"][0]["items"][0]["clip"].as_u64().unwrap();
+    let rate = s.sequence_rate();
+    let clip_start = s.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clip_id)).unwrap().1.start;
+
+    // Default green marker uses Option A deep forest green (#0D4A22) and 12 curated presets.
+    assert_eq!(Label::MARKER_PALETTE.len(), 12);
+    assert_eq!(Label::Green.marker_rgb(), [0x0d, 0x4a, 0x22]);
+
+    // Seed a clip marker on the first clip (as imported from Premiere XML or scene detection).
+    let clip_m_time = clip_start + rate.tick_of(12);
+    let mid = {
+        let proj = std::sync::Arc::make_mut(&mut s.project);
+        let id = proj.alloc_id();
+        let seq_id = s.state.active_sequence.unwrap();
+        let seq = proj.sequence_mut(seq_id).unwrap();
+        let (_, it) = seq.find_item_mut(filmcraft_project::ClipId(clip_id)).unwrap();
+        let media_t = it.moving_source_time_at(clip_m_time);
+        it.markers.push(filmcraft_project::Marker {
+            id: filmcraft_project::MarkerId(id),
+            start: media_t,
+            duration: filmcraft_time::Tick::ZERO,
+            name: "Clip Beat".into(),
+            comment: String::new(),
+            url: String::new(),
+            author: String::new(),
+            kind: filmcraft_project::MarkerKind::Comment,
+            color: Label::Green,
+            custom_color: None,
+        });
+        id
+    };
+    let m0 = s.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clip_id)).unwrap().1.markers[0].clone();
+    assert_eq!(m0.color, Label::Green);
+
+    // Edit clip marker name, color (with setDefault: true), and timeline time in 1 undo step.
+    let history = s.history.undo.len();
+    let new_time = clip_start + rate.tick_of(24);
+    s.execute(
+        "markers.edit",
+        json!({"target": "clip", "clip": clip_id, "marker": mid, "name": "Renamed Clip", "color": "Rose", "time": new_time.0, "setDefault": true}),
+    )
+    .unwrap();
+    assert_eq!(s.history.undo.len(), history + 1);
+    let m1 = s.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clip_id)).unwrap().1.markers[0].clone();
+    assert_eq!(m1.name, "Renamed Clip");
+    assert_eq!(m1.color, Label::Rose);
+    let (_, it) = s.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clip_id)).unwrap();
+    assert_eq!(it.timeline_time_of(m1.start), new_time);
+
+    // Subsequent `markers.add` without explicit color uses the last selected color (`Rose`).
+    s.execute("timeline.select", json!({"clips": []})).unwrap();
+    let seq_m = s.execute("markers.add", json!({"name": "Follow Default"})).unwrap()["marker"].as_u64().unwrap();
+    let sm = s.active_sequence().unwrap().markers.iter().find(|m| m.id.0 == seq_m).unwrap();
+    assert_eq!(sm.color, Label::Rose);
+
+    // Delete clip marker and undo restores it cleanly.
+    s.execute("markers.delete", json!({"target": "clip", "clip": clip_id, "marker": mid})).unwrap();
+    assert!(s.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clip_id)).unwrap().1.markers.is_empty());
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clip_id)).unwrap().1.markers.len(), 1);
 }

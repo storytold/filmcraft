@@ -31,6 +31,21 @@ pub(super) fn marker_menu(app: &mut FilmcraftApp, ctx: &egui::Context, ui: &mut 
     }
 }
 
+/// The menu of a right-clicked clip marker (automation ids `timeline.clipMarkerMenu.<item>`).
+pub(super) fn clip_marker_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, marker: MarkerId) {
+    let Some(seq_id) = app.session.state.active_sequence else {
+        ui.close();
+        return;
+    };
+    let Some(marker) = app.session.active_sequence().and_then(|q| q.find_item(clip)).and_then(|(_, it)| it.markers.iter().find(|m| m.id == marker)).cloned()
+    else {
+        ui.close();
+        return;
+    };
+    let owner = super::super::marker_properties::Owner::Clip { sequence: seq_id.0, clip: clip.0 };
+    crate::panels::misc::marker_owned_menu(app, ui, &marker, "timeline.clipMarkerMenu", owner);
+}
+
 pub(crate) const CLIP_MENU: &[&[(&str, &str)]] = &[
     &[
         ("Cut", "edit.cut"),

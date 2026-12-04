@@ -197,7 +197,7 @@ pub(crate) fn route(s: &mut Session, id: &str, p: &Value) -> Result<Option<Value
             let duration = duration(p, &view, id)?.min(Tick(view.end.0.saturating_sub(time.0)));
             let name = text(p, "name", id)?.unwrap_or_default().to_string();
             let comment = text(p, "comment", id)?.unwrap_or_default().to_string();
-            let (color, custom_color) = color(p, id)?.unwrap_or((Label::Green, None));
+            let (color, custom_color) = color(p, id)?.unwrap_or_else(|| s.default_marker_color());
             let author = crate::commands::marker_author_p(p, id)?.unwrap_or_default();
             let root = view.media;
             let marker = s.edit("Add Source Marker", |pr, _| {

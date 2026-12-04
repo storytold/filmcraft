@@ -417,6 +417,13 @@ pub enum GuideDialog {
     },
 }
 
+/// A marker actively selected on the Timeline (ruler sequence marker or on-clip marker).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SelectedMarker {
+    Sequence(u64),
+    Clip { clip: u64, marker: u64 },
+}
+
 /// The colour parameter an armed eyedropper fills (`effects.setParam` arguments).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Eyedropper {
@@ -513,6 +520,9 @@ pub struct UiState {
     /// Effect Controls: the selected keyframes, highlighted in the keyframe lane (a click selects one).
     #[serde(default)]
     pub keyframe_selection: Vec<KeyframeRef>,
+    /// Marker actively selected on the Timeline (highlights in amber-gold; Delete removes only it).
+    #[serde(skip)]
+    pub selected_marker: Option<SelectedMarker>,
     /// Essential Sound sub-tab: "Edit" or "Browse".
     #[serde(default)]
     pub essential_sound_tab: String,
@@ -1056,6 +1066,7 @@ impl Default for UiState {
             failed_link: None,
             eyedropper: None,
             keyframe_selection: Vec::new(),
+            selected_marker: None,
             essential_sound_tab: "Edit".into(),
             tts: Default::default(),
             export: Default::default(),

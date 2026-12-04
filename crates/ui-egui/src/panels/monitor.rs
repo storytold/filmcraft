@@ -1354,7 +1354,10 @@ fn paint_ruler_markers(
     shows: &impl Fn(Tick) -> bool,
 ) {
     for m in markers {
-        let c = m.custom_color.map_or_else(|| app.session.prefs.labels.rgb(m.color), |c| c.0);
+        if !super::marker_properties::marker_visible(app, m) {
+            continue;
+        }
+        let c = super::marker_properties::marker_rgb(app, m);
         let c = Color32::from_rgb(c[0], c[1], c[2]);
         let glyph = |time| Rect::from_min_size(pos2(xof(time) - 3.5, bar.min.y), vec2(7.0, 10.0));
         if m.duration > Tick::ZERO {
