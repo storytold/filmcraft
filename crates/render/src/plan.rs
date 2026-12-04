@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use filmcraft_frame::VideoFrame;
 use filmcraft_geom::Affine;
-use filmcraft_media::FrameRequest;
+use filmcraft_media::{FrameRequest, SharedSource};
 use filmcraft_project::{ItemId, ItemKind, Project, Sequence, TrackItem};
 use filmcraft_time::Tick;
 
@@ -589,6 +589,7 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
         let resident = caps.resident_nv12 && !filmcraft_media::cancel::draft();
         let request = FrameRequest { time, scale: want };
         let Ok((frame, turns)) = filmcraft_frame::with_resident_nv12(resident, || src.video_frame_unturned(request)) else { return };
+        let frame = recoverable(frame, &src, request, turns);
         let upright = |f: &VideoFrame| if turns % 2 == 1 { (f.height, f.width) } else { (f.width, f.height) };
         let cs = crate::colorman::source_space(project, item.item, &frame);
         // HDR and wide-gamut media on a Rec. 709 sequence is converted on the GPU too (#965); log
@@ -652,6 +653,31 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
     if let Some((img, op2, _)) = crate::item_layer(project, seq, item, t, opts, sources, &tc) {
         out.push(PlanLayer::new(cpu_frame(img), Affine::IDENTITY, op2 * extra_opacity, bl));
     }
+}
+
+/// `frame`, a device-resident picture that a CPU consumer (effects or colour management the GPU
+/// does not run, a plan composited on the CPU) may have to read back: when the device cannot give
+/// it up, the picture is decoded again on the CPU, as `src` returns it for `request`, instead of
+/// turning transparent.
+pub(crate) fn recoverable(frame: Arc<VideoFrame>, src: &SharedSource, request: FrameRequest, turns: u8) -> Arc<VideoFrame> {
+    if !matches!(frame.data, filmcraft_frame::PixelData::Nv12(_)) {
+        return frame;
+    }
+    let src = src.clone();
+    Arc::new(VideoFrame::clone(&frame).with_cpu_recovery(move |cause| {
+        log::warn!("Downloading the NVDEC picture failed, decoding it again on the CPU: {cause}");
+        let (cpu, cpu_turns) = filmcraft_frame::with_resident_nv12(false, || src.video_frame_unturned(request)).map_err(|e| e.to_string())?;
+        // The device picture is as decoded, `turns` still to apply; a source may hand the CPU picture over already upright (4:2:0 planes turn back exactly)
+        let back = match (cpu_turns, turns) {
+            (have, want) if have == want => 0,
+            (0, want) => (4 - want % 4) % 4,
+            _ => {
+                log::warn!("The CPU decode turns the picture differently than the device picture");
+                return Err("the CPU decode turns the picture differently".into());
+            }
+        };
+        Ok(VideoFrame::clone(&cpu).rotated(back))
+    }))
 }
 
 /// Maps a `w`×`h` frame's pixels to the frame turned clockwise by `q` quarter turns, as

@@ -52,6 +52,44 @@ pub trait Nv12Surface: std::fmt::Debug + Send + Sync {
     fn download(&self) -> Result<[Arc<Vec<u8>>; 3], String>;
 }
 
+/// A resident picture that is decoded again on the CPU when its planes cannot be downloaded
+/// ([`VideoFrame::with_cpu_recovery`]); the GPU keeps sampling the device's textures.
+struct Recovering {
+    inner: Arc<dyn Nv12Surface>,
+    size: (u32, u32),
+    recover: Box<dyn Fn(&str) -> Result<VideoFrame, String> + Send + Sync>,
+    /// The planes once got (the device's or the CPU's), failure included: one CPU decode per picture
+    planes: std::sync::OnceLock<Result<[Arc<Vec<u8>>; 3], String>>,
+}
+
+impl std::fmt::Debug for Recovering {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Recovering").field("inner", &self.inner).field("size", &self.size).finish_non_exhaustive()
+    }
+}
+
+impl Nv12Surface for Recovering {
+    fn textures(&self) -> &dyn std::any::Any {
+        self.inner.textures()
+    }
+
+    fn download(&self) -> Result<[Arc<Vec<u8>>; 3], String> {
+        self.planes
+            .get_or_init(|| {
+                let cause = match self.inner.download() {
+                    Ok(planes) => return Ok(planes),
+                    Err(cause) => cause,
+                };
+                let cpu = (self.recover)(&cause)?;
+                match cpu.data {
+                    PixelData::Yuv8 { planes, chroma: Chroma::C420, alpha: None } if (cpu.width, cpu.height) == self.size => Ok(planes),
+                    _ => Err(format!("the picture decoded again on the CPU does not match the device picture ({cause})")),
+                }
+            })
+            .clone()
+    }
+}
+
 thread_local! {
     static RESIDENT_NV12: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -145,6 +183,19 @@ impl VideoFrame {
     pub fn with_pts(mut self, pts: Tick) -> Self {
         self.pts = pts;
         self
+    }
+
+    /// This frame, with a device-resident picture falling back to `recover` when the device cannot
+    /// give its planes up: `recover` gets the download's error and returns the same picture decoded on
+    /// the CPU. A frame of any other kind is returned as it is.
+    pub fn with_cpu_recovery(self, recover: impl Fn(&str) -> Result<VideoFrame, String> + Send + Sync + 'static) -> VideoFrame {
+        match self.data {
+            PixelData::Nv12(inner) => {
+                let size = (self.width, self.height);
+                VideoFrame { data: PixelData::Nv12(Arc::new(Recovering { inner, size, recover: Box::new(recover), planes: Default::default() })), ..self }
+            }
+            _ => self,
+        }
     }
 
     /// Return CPU pixels, retaining the original frame metadata.
