@@ -209,6 +209,61 @@ fn generate_refuses_offline_audio_without_replacing_its_transcript() {
 }
 
 #[test]
+fn generate_uses_an_online_proxy_after_the_original_was_missing() {
+    let (mut s, _, _) = session();
+    let item = ItemId(
+        s.execute("file.newOfflineFile", json!({"name": "Missing Original", "seconds": 4, "video": true, "audio": true})).unwrap()["item"].as_u64().unwrap(),
+    );
+    {
+        let media = Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap();
+        media.media = MediaRef::File { path: "missing-original.testav".into() };
+        media.offline = false;
+    }
+    s.services = Arc::new(MissingOriginalWithProxy);
+    s.media.register_opener(online_proxy_opener);
+
+    let slate = s.source(item).unwrap();
+    assert!(slate.is_offline_slate());
+    assert_eq!(s.media.offline_status(item).unwrap().reason, filmcraft_render::offline::OfflineReason::Missing);
+
+    Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap().proxy = Some(MediaRef::File { path: "online-proxy.testproxy".into() });
+    s.media.set_use_proxies(true);
+    let proxy = s.source(item).unwrap();
+    assert!(!proxy.is_offline_slate());
+    assert!(s.media.offline_status(item).is_some(), "the original's previous missing status remains cached");
+
+    let result = s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();
+    assert_eq!(result["items"][0]["item"], item.0, "{result}");
+    assert_eq!(s.project.transcripts[&item].words[0].text, "Hello");
+}
+
+struct MissingOriginalWithProxy;
+
+impl crate::Services for MissingOriginalWithProxy {
+    fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        if path.ends_with("missing-original.testav") { Err(std::io::Error::new(std::io::ErrorKind::NotFound, path.to_string())) } else { Ok(vec![0]) }
+    }
+
+    fn write_file(&self, _: &str, _: &[u8]) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn online_proxy_opener(name: &str, _: Arc<[u8]>) -> Option<filmcraft_media::Result<SharedSource>> {
+    if !name.ends_with(".testproxy") {
+        return None;
+    }
+    let src = filmcraft_media::generators::GeneratorSource::new(
+        filmcraft_media::Generator::Demo(filmcraft_media::DemoScene::Aurora),
+        64,
+        32,
+        filmcraft_time::FrameRate::FPS_24,
+        Tick::from_seconds_f64(4.0),
+    );
+    Some(Ok(Arc::new(src)))
+}
+
+#[test]
 fn generate_keeps_audio_when_only_video_decode_is_unreadable() {
     let (mut s, _, _) = session();
     s.transcriber = Some(Arc::new(FixedTranscriber {

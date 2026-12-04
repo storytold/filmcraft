@@ -173,10 +173,14 @@ fn item_audio(s: &Session, item: ItemId) -> std::result::Result<Option<Vec<f32>>
     if filmcraft_media::pending::take() {
         return Err(format!("{name}: media is still loading"));
     }
-    if let Some(offline) = s.media.offline_status(item) {
-        if offline.reason != filmcraft_render::offline::OfflineReason::Unreadable {
-            return Err(format!("{name}: media is offline: {}", offline.error));
-        }
+    // The recorded status may belong to the missing original even when resolve selected a live
+    // proxy. Only the resolved source tells us whether this read would return the silent slate.
+    let offline_status = s.media.offline_status(item);
+    if src.is_offline_slate() {
+        let detail = offline_status.as_ref().map_or_else(|| "offline fallback source".to_string(), |offline| offline.error.clone());
+        return Err(format!("{name}: media is offline: {detail}"));
+    }
+    if let Some(offline) = offline_status.filter(|offline| offline.reason == filmcraft_render::offline::OfflineReason::Unreadable) {
         // Unreadable is also recorded when a readable file's video decoder fails. Re-open the
         // original to distinguish that wrapper (which forwards audio) from a silent SlateSource.
         let Some(MediaRef::File { path }) = project_item.as_media().map(|media| &media.media) else {
