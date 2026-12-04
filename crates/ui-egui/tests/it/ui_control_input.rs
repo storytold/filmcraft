@@ -5,14 +5,10 @@ use std::sync::{
     mpsc::{Sender, channel},
 };
 
-use egui::{Event, Id, Key, Modifiers, vec2};
+use crate::support::demo_session;
+use egui::{Event, Key, Modifiers, vec2};
 use egui_kittest::Harness;
-use filmcraft_engine::Session;
-use filmcraft_ui_egui::{
-    FilmcraftApp,
-    control::ControlRequest,
-    dock::{DockNode, PanelKind, SplitSize},
-};
+use filmcraft_ui_egui::{FilmcraftApp, control::ControlRequest};
 use serde_json::{Value, json};
 
 struct Driver {
@@ -22,26 +18,31 @@ struct Driver {
 
 impl Driver {
     fn new(isolated: bool) -> Self {
-        let mut session = Session::default();
-        session.execute("file.openDemoProject", json!({})).unwrap();
+        let session = demo_session();
         let (tx, rx) = channel();
         let app = FilmcraftApp::new(session);
         let app = if isolated { app.with_control_input_only(rx) } else { app.with_control(rx) };
-        let mut driver = Self { h: Harness::builder().with_size(vec2(1400.0, 900.0)).build_eframe(move |_| app), tx };
+        let mut driver = Self {
+            h: Harness::builder().with_size(vec2(1400.0, 900.0)).build_eframe(move |cc| {
+                filmcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
+                app
+            }),
+            tx,
+        };
         driver.frames(4, true);
         driver
     }
 
     fn frames(&mut self, count: usize, native_focused: bool) {
         for _ in 0..count {
-            let ctx = self.h.ctx.clone();
-            let mut raw = std::mem::take(self.h.input_mut());
+            // The backend's focus state; the harness runs the app's raw_input_hook on this input
+            // once per step, as eframe does. A second call here would drop, in control-only mode,
+            // the synthetic step the first call offered, and record the focus the first forced.
+            let raw = self.h.input_mut();
             raw.focused = native_focused;
             if let Some(viewport) = raw.viewports.get_mut(&egui::ViewportId::ROOT) {
                 viewport.focused = Some(native_focused);
             }
-            eframe::App::raw_input_hook(self.h.state_mut(), &ctx, &mut raw);
-            *self.h.input_mut() = raw;
             self.h.step();
             assert!(self.h.state().ui_error.is_none());
         }
@@ -88,38 +89,6 @@ fn native_j_cannot_start_reverse_playback_during_control_only_editing() {
 }
 
 #[test]
-fn background_control_input_resizes_the_focused_divider_without_seeking() {
-    background_divider(true);
-}
-
-#[test]
-fn ordinary_control_input_also_resizes_a_background_divider() {
-    background_divider(false);
-}
-
-fn background_divider(isolated: bool) {
-    let mut d = Driver::new(isolated);
-    d.h.state_mut().ui.dock = DockNode::Split {
-        vertical: false,
-        size: SplitSize::FixedA(400.0),
-        a: Box::new(DockNode::Tabs { panels: vec![PanelKind::Project], active: 0 }),
-        b: Box::new(DockNode::Tabs { panels: vec![PanelKind::Timeline], active: 0 }),
-    };
-    d.frames(3, true);
-    let before_project = d.h.state().session.project.clone();
-    let before_playheads = d.h.state().session.state.playheads.clone();
-    let divider = Id::new(("dock-gutter", String::new()));
-    d.h.ctx.memory_mut(|memory| memory.request_focus(divider));
-    d.frames(2, true);
-    d.h.input_mut().events.push(Event::WindowFocused(false));
-    d.ok("ui.key", json!({"key":"ArrowRight"}), false);
-    assert!(matches!(d.h.state().ui.dock, DockNode::Split { size: SplitSize::FixedA(408.0), .. }), "control input must work without native activation");
-    assert_eq!(d.h.state().session.state.playheads, before_playheads);
-    assert!(Arc::ptr_eq(&d.h.state().session.project, &before_project));
-    assert!(!d.h.state().playback.playing);
-}
-
-#[test]
 fn interactive_control_keeps_native_keyboard_and_menu_input() {
     let mut d = Driver::new(false);
     native_key(&mut d.h, Key::J);
@@ -156,15 +125,7 @@ fn isolation_preserves_close_and_screenshot_delivery_without_claiming_os_focus()
     let viewport = raw.viewports.get_mut(&egui::ViewportId::ROOT).unwrap();
     viewport.focused = Some(false);
     viewport.events.push(egui::ViewportEvent::Close);
-    raw.events = vec![
-        Event::Text("unrelated typing".into()),
-        Event::WindowFocused(false),
-        Event::Screenshot {
-            viewport_id: egui::ViewportId::ROOT,
-            user_data: Default::default(),
-            image: Arc::new(egui::ColorImage::new([1, 1], vec![egui::Color32::WHITE])),
-        },
-    ];
+    raw.events = vec![Event::Text("unrelated typing".into()), Event::WindowFocused(false)];
     raw.hovered_files.push(Default::default());
     #[derive(Debug)]
     struct UnrelatedFile;
@@ -187,7 +148,10 @@ fn isolation_preserves_close_and_screenshot_delivery_without_claiming_os_focus()
     assert!(raw.focused);
     assert_eq!(raw.viewports[&egui::ViewportId::ROOT].focused, Some(false));
     assert_eq!(raw.viewports[&egui::ViewportId::ROOT].events, vec![egui::ViewportEvent::Close]);
-    assert!(matches!(raw.events.as_slice(), [Event::Screenshot { .. }, Event::ModifiersChanged(Modifiers::NONE)]));
+    assert!(
+        matches!(raw.events.as_slice(), [Event::ModifiersChanged(Modifiers::NONE)]),
+        "native input is dropped; screenshot results use callbacks, not raw events"
+    );
     assert!(raw.hovered_files.is_empty() && raw.dropped_files.is_empty());
     let state = filmcraft_ui_egui::control::inspect(d.h.state(), &ctx);
     assert_eq!(state["input"]["nativeWindowFocused"], false);

@@ -219,6 +219,9 @@ fn timecode_marker_and_in_point_sync_within_one_frame() {
     for (it, t) in [(items[0], rate.tick_of(event_frame_a)), (items[1], rate.snap(at_b))] {
         let m = p.item_mut(it).unwrap().as_media_mut().unwrap();
         m.markers.push(Marker {
+            url: String::new(),
+            author: String::new(),
+            custom_color: None,
             id: MarkerId(900 + it.0),
             start: t,
             duration: Tick::ZERO,
@@ -458,7 +461,14 @@ fn multicam_clip_structure_and_render() {
     let provider = s.media.provider(s.project.clone(), s.services.clone());
     let edit_id = s.state.active_sequence.unwrap();
     let t10 = FrameRate::FPS_24.tick_of(10);
-    let plan = filmcraft_render::plan::plan_frame(&s.project, edit_id, t10, filmcraft_render::RenderOptions::default(), &provider);
+    let plan = filmcraft_render::plan::plan_frame(
+        &s.project,
+        edit_id,
+        t10,
+        filmcraft_render::RenderOptions::default(),
+        filmcraft_render::plan::DeviceCaps::ALL,
+        &provider,
+    );
     match &plan {
         filmcraft_render::plan::FramePlan::Layers { layers, .. } => {
             assert_eq!(layers.len(), 1);
@@ -555,6 +565,141 @@ fn live_switch_recording_from_playback_clock() {
     // stopped: a key press switches the clip at the playhead instead of cutting
     s.execute("multicam.cut", json!({"camera": 2, "frame": 10})).unwrap();
     assert_eq!(v1(&s), vec![(0, 1)]);
+}
+
+#[test]
+fn mixed_recording_cuts_preserve_audio_scope() {
+    let (mut s, _, _, _) = mc_session("switch");
+    s.execute("multicam.audioFollowsVideo", json!({"enabled": true})).unwrap();
+    let before = s.project.clone();
+    s.execute("multicam.recordStart", json!({"frame": 0})).unwrap();
+    let cut = |s: &mut Session, frame: i64, camera: u64, video_only: bool| {
+        s.execute("multicam.cut", json!({"frame": frame, "camera": camera, "videoOnly": video_only})).unwrap();
+    };
+    cut(&mut s, 12, 3, true);
+    assert_eq!(a1(&s), [(0, 0), (12, 0)]);
+    cut(&mut s, 24, 2, false);
+    cut(&mut s, 48, 3, true);
+    assert_eq!(a1(&s), [(0, 0), (12, 0), (24, 1), (48, 1)], "a video-only cut keeps the preceding audio live");
+    cut(&mut s, 72, 3, false);
+    cut(&mut s, 72, 2, true);
+    s.execute("multicam.recordStop", json!({"frame": 84})).unwrap();
+    assert_eq!(v1(&s), [(0, 0), (12, 2), (24, 1), (48, 2), (72, 1), (84, 0)]);
+    assert_eq!(a1(&s), [(0, 0), (12, 0), (24, 1), (48, 1), (72, 2), (84, 0)]);
+    let q = s.active_sequence().unwrap();
+    for frame in [0, 12, 24, 48, 72, 84] {
+        let t = q.settings.frame_rate.tick_of(frame);
+        let video = q.video_tracks[0].item_at(t).unwrap();
+        let audio = q.audio_tracks[0].item_at(t).unwrap();
+        assert!(video.link.is_some() && video.link == audio.link, "paired splits remain linked at frame {frame}");
+    }
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project, before);
+}
+
+#[test]
+fn recorded_video_only_cut_keeps_audio_for_a_later_camera_edit() {
+    let (mut s, _, _, _) = mc_session("switch");
+    s.execute("multicam.audioFollowsVideo", json!({"enabled": true})).unwrap();
+    s.execute("multicam.recordStart", json!({"frame": 0})).unwrap();
+    s.execute("multicam.cut", json!({"frame": 24, "camera": 2})).unwrap();
+    s.execute("multicam.cut", json!({"frame": 48, "camera": 3, "videoOnly": true})).unwrap();
+    s.execute("multicam.recordStop", json!({"frame": 84})).unwrap();
+    s.execute("multicam.cutToCamera", json!({"frame": 60, "camera": 1})).unwrap();
+    assert_eq!(v1(&s), [(0, 0), (24, 1), (48, 2), (60, 0), (84, 0)]);
+    assert_eq!(a1(&s), [(0, 0), (24, 1), (48, 1), (60, 0), (84, 0)], "the later edit switches linked audio from frame 60");
+}
+
+#[test]
+fn recorded_audio_change_keeps_its_matching_picture_edit() {
+    let (mut s, _, _, _) = mc_session("switch");
+    s.execute("multicam.audioFollowsVideo", json!({"enabled": true})).unwrap();
+    s.execute("multicam.recordStart", json!({"frame": 0})).unwrap();
+    s.execute("multicam.cut", json!({"frame": 12, "camera": 2, "videoOnly": true})).unwrap();
+    s.execute("multicam.cut", json!({"frame": 24, "camera": 2})).unwrap();
+    s.execute("multicam.cut", json!({"frame": 36, "camera": 2})).unwrap();
+    s.execute("multicam.recordStop", json!({"frame": 84})).unwrap();
+    assert_eq!(v1(&s), [(0, 0), (12, 1), (24, 1), (84, 0)], "retain the audio change but heal the repeated switch");
+    assert_eq!(a1(&s), [(0, 0), (12, 0), (24, 1), (84, 0)]);
+    s.execute("multicam.switchAngle", json!({"frame": 30, "camera": 3})).unwrap();
+    assert_eq!(v1(&s), [(0, 0), (12, 1), (24, 2), (84, 0)]);
+    assert_eq!(a1(&s), [(0, 0), (12, 0), (24, 2), (84, 0)]);
+}
+
+#[test]
+fn video_only_recording_preserves_the_rendered_audio_fades() {
+    let (mut s, _, _, _) = mc_session("switch");
+    let clip = s.active_sequence().unwrap().audio_tracks[0].items[0].id.0;
+    for edge in ["in", "out"] {
+        s.execute("sequence.applyAudioTransition", json!({"clip": clip, "edge": edge, "frames": 40})).unwrap();
+    }
+    let mix = |s: &Session| {
+        let provider = s.media.provider(s.project.clone(), s.services.clone());
+        filmcraft_render::audio::mix_sequence(&s.project, s.active_sequence().unwrap(), 0, 4 * 48_000, &provider).channels
+    };
+    let before = mix(&s);
+    assert!(before[0].iter().any(|sample| sample.abs() > 1e-3));
+    s.execute("multicam.audioFollowsVideo", json!({"enabled": true})).unwrap();
+    s.execute("multicam.recordStart", json!({"frame": 0})).unwrap();
+    for (frame, camera) in [(12, 2), (24, 3), (72, 2)] {
+        s.execute("multicam.cut", json!({"frame": frame, "camera": camera, "videoOnly": true})).unwrap();
+    }
+    s.execute("multicam.recordStop", json!({"frame": 84})).unwrap();
+    let after = mix(&s);
+    for (a, b) in before.iter().flatten().zip(after.iter().flatten()) {
+        assert!((a - b).abs() < 1e-5, "a picture-only cut changed a faded sample: {a} vs {b}");
+    }
+    let seq = s.active_sequence().unwrap();
+    let audio = &seq.audio_tracks[0];
+    assert_eq!(audio.transitions.len(), 2);
+    assert_eq!(audio.transitions[0].to, Some(audio.items.first().unwrap().id));
+    assert_eq!(audio.transitions[1].from, Some(audio.items.last().unwrap().id));
+    for (picture, sound) in seq.video_tracks[0].items.iter().zip(&audio.items) {
+        assert_eq!(picture.range(), sound.range());
+        assert!(picture.link.is_some() && picture.link == sound.link);
+    }
+    let fade = audio.transitions[0].id.0;
+    let middle = audio.item_at(seq.settings.frame_rate.tick_of(30)).unwrap().id.0;
+    for frames in [6, 40] {
+        s.execute("sequence.setTransition", json!({"transition": fade, "frames": frames})).unwrap();
+        let seq = s.active_sequence().unwrap();
+        assert_eq!(seq.audio_tracks[0].transitions[0].duration, seq.settings.frame_rate.tick_of(frames));
+    }
+    s.execute("clip.audioGain", json!({"clips": [middle], "mode": "set", "db": -6.0})).unwrap();
+    let adjusted = mix(&s);
+    let window = 60_000..62_000; // frame 30, inside both the middle piece and the fade-in
+    let gain = 10.0_f32.powf(-6.0 / 20.0);
+    assert!(before[0][window.clone()].iter().any(|v| v.abs() > 1e-3));
+    for (old, new) in before[0][window.clone()].iter().zip(&adjusted[0][window]) {
+        assert!((new - old * gain).abs() < 1e-5, "the fade must follow the audio piece under the playhead");
+    }
+}
+
+#[test]
+fn overlapping_multicam_fades_use_the_later_transition_in_the_overlap() {
+    let (mut s, _, _, _) = mc_session("switch");
+    let clip = s.active_sequence().unwrap().audio_tracks[0].items[0].id.0;
+    s.execute("sequence.applyAudioTransition", json!({"clip": clip, "edge": "in", "frames": 12})).unwrap();
+    s.execute("sequence.applyAudioTransition", json!({"clip": clip, "edge": "out", "frames": 48})).unwrap();
+    let fade_in = s.active_sequence().unwrap().audio_tracks[0].transitions[0].id.0;
+    // Frames 52..60 of a 96-frame clip initially contain only the fade-out.
+    let render_overlap = |s: &Session| {
+        let provider = s.media.provider(s.project.clone(), s.services.clone());
+        filmcraft_render::audio::mix_sequence(&s.project, s.active_sequence().unwrap(), 52 * 2000, 8 * 2000, &provider).channels
+    };
+    let fade_out_alone = render_overlap(&s);
+    assert!(fade_out_alone[0].iter().any(|sample| sample.abs() > 1e-3));
+    s.execute("sequence.setTransition", json!({"transition": fade_in, "frames": 72})).unwrap();
+    let check = |s: &Session| {
+        for (actual, expected) in render_overlap(s).iter().flatten().zip(fade_out_alone.iter().flatten()) {
+            assert!((actual - expected).abs() < 1e-5, "overlapping an earlier fade changed the fade-out: {actual} vs {expected}");
+        }
+    };
+    check(&s);
+    s.execute("multicam.recordStart", json!({"frame": 0})).unwrap();
+    s.execute("multicam.cut", json!({"frame": 56, "camera": 2, "videoOnly": true})).unwrap();
+    s.execute("multicam.recordStop", json!({"frame": 84})).unwrap();
+    check(&s);
 }
 
 #[test]
@@ -920,4 +1065,43 @@ fn multicam_menu_items_are_enabled_only_for_clips_they_work_on() {
     s.execute("clip.multicamFlatten", json!({"clips": [nest.0]})).unwrap();
     let q = s.active_sequence().unwrap();
     assert!(q.find_item(nest).is_none(), "flattened into the camera clips");
+}
+
+/// Synchronizing by audio against a long stereo reference clip works (#3554): the analysis read is
+/// chunked, so a stereo read of more than 23 minutes stays under the audio buffer limit instead of
+/// failing as "has no audio to synchronize by".
+#[test]
+fn audio_sync_against_a_long_stereo_clip() {
+    let Some(ffmpeg) = filmcraft_testkit::ffmpeg_or_skip("long stereo sync") else { return };
+    let dir = filmcraft_testkit::fixtures_dir("multicam");
+    // 25 minutes of stereo pink noise (AAC, small), and a 20 s excerpt of it starting at 100 s
+    let gen_clip = |name: &str, extra: &[&str]| {
+        filmcraft_testkit::fixtures::generate(&dir.join(name), |tmp| {
+            let t = tmp.to_string_lossy();
+            let mut args = vec![
+                "-f",
+                "lavfi",
+                "-i",
+                "color=s=64x36:r=1:d=1500",
+                "-f",
+                "lavfi",
+                "-i",
+                "anoisesrc=d=1500:c=pink:r=48000:a=0.35:s=11,aformat=channel_layouts=stereo",
+            ];
+            args.extend_from_slice(extra);
+            args.extend_from_slice(&["-c:v", "libx264", "-c:a", "aac", "-b:a", "32k", "-shortest", "-f", "mp4", &t]);
+            ff(&ffmpeg, &args)
+        })
+    };
+    let long = gen_clip("long_stereo.mp4", &["-t", "1500"]);
+    let short = gen_clip("long_stereo_excerpt.mp4", &["-ss", "100", "-t", "20"]);
+    // ffmpeg is there (the skip above): a fixture that cannot be generated is a failure, not a pass
+    let (Some(long), Some(short)) = (long, short) else { panic!("ffmpeg could not generate the long stereo fixtures") };
+    let mut s = Session::default();
+    let items = import(&mut s, &[&long, &short]);
+    let clips: Vec<_> = items.iter().map(|i| crate::sync::project_clip(&s.project, *i).unwrap()).collect();
+    let a = crate::sync::anchors(&s, &clips, 0, &crate::sync::Method::Audio, Tick::ZERO).unwrap();
+    // the excerpt's media 0 lines up with the long clip's media 100 s: the long clip starts 100 s earlier
+    let dt = (a[1].anchor - a[0].anchor).0 as f64 / TICKS_PER_SECOND as f64;
+    assert!((dt + 100.0).abs() < 0.05, "{dt}");
 }

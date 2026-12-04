@@ -2,18 +2,13 @@
 //! clips offers its trim types, Apply Default Transitions and Join Through Edits, as in Premiere;
 //! right-clicking the body of a clip still opens the clip menu.
 
-use std::sync::mpsc::{Sender, channel};
-
-use egui_kittest::Harness;
-use filmcraft_engine::Session;
+use crate::support::{Drive, Launch, builder, demo_session, driver};
 use filmcraft_engine::project::{ClipId, Sequence};
-use filmcraft_ui_egui::FilmcraftApp;
-use filmcraft_ui_egui::control::ControlRequest;
-use serde_json::{Value, json};
+use serde_json::json;
 
-struct Driver {
-    harness: Harness<'static, FilmcraftApp>,
-    tx: Sender<ControlRequest>,
+driver! {
+    Driver;
+    const CLICK_SETTLE: usize = 3;
 }
 
 impl Driver {
@@ -22,60 +17,11 @@ impl Driver {
     }
 
     fn with_height(height: f32) -> Self {
-        let mut s = Session::default();
-        s.execute("file.openDemoProject", json!({})).unwrap();
-        let (tx, rx) = channel();
-        let app = FilmcraftApp::new(s).with_control(rx);
-        let harness = Harness::builder().with_size(egui::vec2(1600.0, height)).with_max_steps(10_000).build_eframe(move |_cc| app);
-        let mut d = Driver { harness, tx };
-        d.frames(4);
-        d
+        Self::open(demo_session(), builder().with_size(egui::vec2(1600.0, height)))
     }
-
-    fn frames(&mut self, n: usize) {
-        for _ in 0..n {
-            // the control channel's clicks and keys enter through the input hook
-            let ctx = self.harness.ctx.clone();
-            let mut raw = std::mem::take(self.harness.input_mut());
-            eframe::App::raw_input_hook(self.harness.state_mut(), &ctx, &mut raw);
-            *self.harness.input_mut() = raw;
-            self.harness.step();
-        }
-    }
-
-    fn ok(&mut self, method: &str, params: Value) -> Value {
-        let (req, reply) = ControlRequest::new(method, params.clone());
-        self.tx.send(req).unwrap();
-        for _ in 0..600 {
-            self.frames(1);
-            if let Ok(v) = reply.try_recv() {
-                assert_eq!(v["ok"], json!(true), "{method} {params} failed: {v}");
-                return v["result"].clone();
-            }
-        }
-        panic!("no reply to {method} {params}");
-    }
-
-    fn exec(&mut self, command: &str, params: Value) -> Value {
-        self.ok("engine.execute", json!({"command": command, "params": params}))
-    }
-
-    fn click(&mut self, id: &str) {
-        self.ok("ui.click", json!({"id": id}));
-        self.frames(3);
-    }
-
-    fn has(&mut self, id: &str) -> bool {
-        let v = self.ok("ui.elements", json!({"prefix": id}));
-        v.as_array().unwrap().iter().any(|e| e["id"] == json!(id))
-    }
-
     /// [x, y, width, height]
     fn rect(&mut self, id: &str) -> [f64; 4] {
-        let v = self.ok("ui.elements", json!({"prefix": id}));
-        let e = v.as_array().unwrap().iter().find(|e| e["id"] == json!(id)).unwrap_or_else(|| panic!("no element {id}"));
-        let r: Vec<f64> = e["rect"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
-        [r[0], r[1], r[2], r[3]]
+        self.expect_rect(id)
     }
 
     fn seq(&mut self) -> Sequence {
@@ -112,14 +58,21 @@ fn right_clicking_a_cut_opens_the_edit_point_menu() {
     }
     assert!(!d.has("timeline.clipMenu.edit.cut"), "not the clip menu");
     let eps = d.harness.state_mut().session.state.edit_points.clone();
-    assert_eq!(eps.len(), 1, "the cut is selected as an edit point");
+    assert_eq!(eps.len(), 2, "the picture cut and its linked sound are selected");
     assert!((eps[0].clip == a && eps[0].out) || (eps[0].clip == b && !eps[0].out), "{eps:?}");
+    let seq = d.seq();
+    let picture = seq.find_item(eps[0].clip).unwrap().1;
+    let (track, sound) = seq.find_item(eps[1].clip).unwrap();
+    assert!(seq.audio_tracks.iter().any(|t| t.id == track));
+    assert!(picture.link.is_some());
+    assert_eq!(sound.link, picture.link);
 
     // Trim In: the incoming clip's In edge, as a regular trim
     d.click("timeline.editPointMenu.trimIn");
     let ep = d.harness.state_mut().session.state.edit_points.clone();
-    assert_eq!(ep.len(), 1);
+    assert_eq!(ep.len(), 2);
     assert_eq!((ep[0].clip, ep[0].out, serde_json::to_value(ep[0].kind).unwrap()), (b, false, json!("trim")));
+    assert_eq!((ep[1].out, ep[1].kind), (ep[0].out, ep[0].kind), "sound has the same trim edge and kind");
 
     // Apply Default Transitions puts a transition on the cut
     d.right_click(b, 0.0);

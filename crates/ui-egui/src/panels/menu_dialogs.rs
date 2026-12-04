@@ -2,9 +2,10 @@
 //! Scratch Disks / Ingest Settings), Get Media File Properties, Edit Offline, Source Settings,
 //! Update Metadata, Automate to Sequence, Scene Edit Detection, Normalize Mix Track, Simplify
 //! Sequence, Transcribe Sequence, Save as Template, Add Flash Cue Marker and the System
-//! Compatibility Report; plus the frontend side of Edit Original / Reveal Log Files (the OS
-//! opener), Reveal in Finder, Generate Audio Waveform (the timeline's peak cache), Import from
-//! Media Browser (the Media Browser selection) and View ▸ Dynamic Audio Waveforms.
+//! Compatibility Report (Source Settings edits camera raw footage, see `source_settings_ui`);
+//! plus the frontend side of Edit Original / Reveal Log Files (the OS opener), Reveal in Finder,
+//! Generate Audio Waveform (the timeline's peak cache), Import from Media Browser (the Media
+//! Browser selection) and View ▸ Dynamic Audio Waveforms.
 //!
 //! The open dialog lives in `UiState::extras.dialog` (serde, like `clip_dialogs`): the engine
 //! command it runs and the parameters being edited, so agents open it from the menu, change
@@ -27,6 +28,16 @@ use crate::dock::PanelKind;
 use crate::native_dialogs::FileDialog;
 use crate::state::ClipDialogDraft;
 
+fn find_columns(app: &FilmcraftApp) -> Vec<(String, String)> {
+    let mut columns = pairs(&COLUMNS);
+    for c in filmcraft_engine::project_panel::all_columns(&app.session.project) {
+        if !filmcraft_engine::project_panel::BUILTIN_COLUMNS.contains(&c.as_str()) {
+            columns.push((c.clone(), c));
+        }
+    }
+    columns
+}
+
 /// Frontend state of the M3.11 menu items (`UiState::extras`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -48,7 +59,9 @@ impl Default for Extras {
 type Elems = Vec<(String, egui::Rect, String)>;
 
 fn push(elems: &mut Elems, id: impl Into<String>, r: &egui::Response, label: impl Into<String>) {
-    elems.push((id.into(), r.rect, label.into()));
+    let label = label.into();
+    crate::widgets::accessible_name(r.clone(), label.clone());
+    elems.push((id.into(), r.rect, label));
 }
 
 /// Dialog title, automation prefix and OK button text of a command's dialog.
@@ -131,14 +144,17 @@ pub fn open_path(app: &mut FilmcraftApp, ctx: &egui::Context, path: &str, reveal
     }
 }
 
-/// Where Reveal Log Files points: `<data dir>/Logs` (the temp folder without a data directory).
-pub fn logs_dir(app: &FilmcraftApp) -> std::path::PathBuf {
-    app.session.prefs_path.as_ref().and_then(|p| p.parent()).map(|d| d.join("Logs")).unwrap_or_else(|| filmcraft_engine::temp_dir().join("FilmCraft Logs"))
+/// Where Reveal Log Files points: `<data dir>/Logs` (a private folder in the temp folder without a data directory).
+pub fn logs_dir(app: &FilmcraftApp) -> Result<std::path::PathBuf, String> {
+    match app.session.prefs_path.as_ref().and_then(|p| p.parent()) {
+        Some(d) => Ok(d.join("Logs")),
+        None => filmcraft_engine::private_temp_dir().map(|d| d.join("Logs")).map_err(|e| format!("no private temporary folder: {e}")),
+    }
 }
 
 /// Write this session's log (system report and the command journal) into [`logs_dir`].
 fn write_session_log(app: &FilmcraftApp) -> Result<std::path::PathBuf, String> {
-    let dir = logs_dir(app);
+    let dir = logs_dir(app)?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let path = dir.join(format!("session-{}.log", std::process::id()));
     let mut text = format!("{}\n", system_report(app));
@@ -167,8 +183,13 @@ pub fn system_report(app: &FilmcraftApp) -> Value {
 }
 
 /// Menu / shortcut entry points. Returns None for ids this module doesn't handle.
-pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
-    let empty = params.as_object().is_none_or(|m| m.is_empty());
+/// `dialogs`: whether a command sent without parameters may open its dialog (a menu, a shortcut,
+/// `ui.menu.invoke`); from `engine.execute` it may not (#1540), and the command goes on to the
+/// engine instead. The UI commands above the dialogs answer either way.
+pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Value, dialogs: bool) -> Option<Result<Value, String>> {
+    // New Item sends the bin it was clicked in (null = root); the Color Matte dialog takes it
+    let carried = if id == "file.newColorMatte" { crate::panels::project::bin_only(params) } else { None };
+    let empty = params.as_object().is_none_or(|m| m.is_empty()) || carried.is_some();
     // UI commands
     match id {
         "view.dynamicAudioWaveforms" => {
@@ -208,7 +229,8 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
             }
             return Some(r);
         }
-        "file.exportSelectionProject" | "file.exportAle" if params.get("path").is_none() => {
+        // the native pickers are dialogs too: not from `engine.execute` (#1540)
+        "file.exportSelectionProject" | "file.exportAle" if params.get("path").is_none() && dialogs => {
             if let Err(e) = enabled(app, id) {
                 return Some(Err(e));
             }
@@ -228,7 +250,41 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
                 app.session.execute(&id, p).map_err(|e| e.to_string())
             }));
         }
-        "file.mediaPropertiesFile" if params.get("path").is_none() => {
+        // Color Grading panel menu ▸ Export .cube…: ask where to save the grade, then export it
+        "lumetri.exportCube" if params.get("path").is_none() && dialogs => {
+            if let Err(e) = enabled(app, id) {
+                return Some(Err(e));
+            }
+            // the clip is fixed now, not when the dialog closes
+            let has_lumetri = |c: &filmcraft_project::ClipId| {
+                let (_, it) = app.session.active_sequence()?.find_item(*c)?;
+                it.effects.iter().any(|e| e.enabled && e.effect == "lumetri").then(|| (c.0, it.name.clone()))
+            };
+            let found = match params.get("clip").and_then(Value::as_u64) {
+                Some(c) => has_lumetri(&filmcraft_project::ClipId(c)),
+                None => app.session.state.selection.iter().find_map(has_lumetri),
+            };
+            let Some((clip, stem)) = found.map(|(c, n)| (c, Some(n))) else { return Some(Err("select a clip with Color Grading".into())) };
+            let stem: String =
+                stem.unwrap_or_else(|| "Color Grading".into()).chars().map(|c| if matches!(c, '/' | '\\') || c.is_control() { '-' } else { c }).collect();
+            let mut p = params.as_object().cloned().unwrap_or_default();
+            p.entry("clip").or_insert(json!(clip));
+            let id = id.to_string();
+            return Some(app.pick(FileDialog::save_as(tl!("Cube LUT"), &["cube"], &format!("{stem}.cube")), move |app, paths| {
+                let Some(path) = paths.into_iter().next() else { return Ok(Value::Null) };
+                p.insert("path".into(), json!(path));
+                let r = app.session.execute(&id, Value::Object(p)).map_err(|e| e.to_string());
+                // effects the LUT cannot hold (vignette, sharpen, other effects on the clip) are named
+                let left_out: Vec<&str> = r.as_ref().ok().and_then(|v| v["leftOut"].as_array()).into_iter().flatten().filter_map(Value::as_str).collect();
+                app.ui.status = match &r {
+                    Ok(_) if left_out.is_empty() => tlf!("Exported {path}", path),
+                    Ok(_) => tlf!("Exported {path}; not in the LUT: {effects}", path, effects = left_out.join(", ")),
+                    Err(e) => e.clone(),
+                };
+                r
+            }));
+        }
+        "file.mediaPropertiesFile" if params.get("path").is_none() && dialogs => {
             let exts: Vec<&str> =
                 filmcraft_media::VIDEO_EXTENSIONS.iter().chain(filmcraft_media::AUDIO_EXTENSIONS).chain(filmcraft_media::STILL_EXTENSIONS).copied().collect();
             let id = id.to_string();
@@ -244,7 +300,7 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
         }
         _ => {}
     }
-    if !empty {
+    if !empty || !dialogs {
         return None;
     }
     let cmd = dialog_command(id)?;
@@ -252,7 +308,7 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
         app.ui.status = e.clone();
         return Some(Err(e));
     }
-    let (params, info) = match defaults(app, cmd, id) {
+    let (params, info) = match defaults(app, cmd, id, carried) {
         Ok(x) => x,
         Err(e) => return Some(Err(e)),
     };
@@ -261,7 +317,8 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
 }
 
 /// Initial parameters (and display info) of a dialog.
-fn defaults(app: &mut FilmcraftApp, cmd: &str, id: &str) -> Result<(Value, Value), String> {
+fn defaults(app: &mut FilmcraftApp, cmd: &str, id: &str, bin: Option<Option<u64>>) -> Result<(Value, Value), String> {
+    let shown_bin = bin.unwrap_or_else(|| crate::panels::project::shown_bin(app));
     let s = &mut app.session;
     Ok(match cmd {
         "edit.find" => {
@@ -321,7 +378,10 @@ fn defaults(app: &mut FilmcraftApp, cmd: &str, id: &str) -> Result<(Value, Value
             }
             (p, Value::Null)
         }
-        "clip.sourceSettings" => (json!({}), s.execute("clip.sourceSettings", json!({})).map_err(|e| e.to_string())?),
+        "clip.sourceSettings" => {
+            let info = s.execute("clip.sourceSettings", json!({})).map_err(|e| e.to_string())?;
+            (source_settings_params(&info), info)
+        }
         "clip.updateMetadata" => {
             let n = s.state.project_selection.len().max(s.state.selection.len());
             (json!({}), json!({"count": n}))
@@ -347,7 +407,7 @@ fn defaults(app: &mut FilmcraftApp, cmd: &str, id: &str) -> Result<(Value, Value
         "markers.addFlashCue" => (json!({"name": "", "comment": ""}), Value::Null),
         "file.newColorMatte" => {
             let st = s.active_sequence().map(|q| q.settings.clone()).unwrap_or_default();
-            (json!({"color": "#000000", "name": "Color Matte", "width": st.width, "height": st.height, "seconds": 5.0}), Value::Null)
+            (json!({"color": "#000000", "name": "Color Matte", "width": st.width, "height": st.height, "seconds": 5.0, "bin": shown_bin}), Value::Null)
         }
         "project.matteColor" => {
             let matte = match s.state.project_selection.as_slice() {
@@ -365,6 +425,76 @@ fn defaults(app: &mut FilmcraftApp, cmd: &str, id: &str) -> Result<(Value, Value
         }
         _ => (json!({}), Value::Null),
     })
+}
+
+/// The Source Settings dialog's parameters for camera raw footage (`clip.sourceSettings`'s
+/// description `info`): the item's settings, a custom white balance starting from the file's
+/// as-shot one. Empty for other footage. The dialog edits the first selected clip only: it shows
+/// that clip's values, and applying them to other selected clips would overwrite their own settings
+/// with it. `clip.sourceSettings` itself takes several `items`.
+fn source_settings_params(info: &Value) -> Value {
+    if info["raw"] != true {
+        return json!({});
+    }
+    let st = &info["settings"];
+    let pick = |k: &str, fallback: f64| st[k].as_f64().or_else(|| info["asShot"][k].as_f64()).unwrap_or(fallback);
+    json!({
+        "items": [info["item"]],
+        "whiteBalance": st["whiteBalance"],
+        "temperature": pick("temperature", 6500.0),
+        "tint": pick("tint", 0.0),
+        "exposure": st["exposure"],
+        "highlights": st["highlights"],
+        "demosaic": st["demosaic"],
+        "output": st["output"],
+    })
+}
+
+/// Source Settings of camera raw footage (Premiere's Source Settings for raw formats): white
+/// balance (As Shot or a custom temperature and tint), exposure, highlights, demosaic quality and
+/// the output colour space. Automation ids: `sourceSettings.whiteBalance.<asShot|custom>`,
+/// `.temperature`, `.tint`, `.exposure`, `.demosaic.<fast|high>`, `.reset`, `.ok`, `.cancel`.
+fn source_settings_ui(ui: &mut egui::Ui, elems: &mut Elems, pre: &str, p: &mut Value, info: &Value) {
+    ui.label(RichText::new(info["pixelFormat"].as_str().unwrap_or_default()).weak());
+    ui.separator();
+    ui.label(RichText::new(tl!("White Balance")).strong());
+    radios(ui, elems, pre, p, "whiteBalance", tl!("White balance:"), &[("asShot", tl!("As Shot")), ("custom", tl!("Custom"))]);
+    if p["whiteBalance"] == "custom" {
+        let range = |k: &str, lo: f64, hi: f64| info["ranges"][k][0].as_f64().unwrap_or(lo)..=info["ranges"][k][1].as_f64().unwrap_or(hi);
+        number(ui, elems, pre, p, "temperature", tl!("Temperature:"), NumberOptions { range: range("temperature", 2000.0, 15000.0), suffix: " K" });
+        number(ui, elems, pre, p, "tint", tl!("Tint:"), NumberOptions { range: range("tint", -150.0, 150.0), suffix: "" });
+    } else if let (Some(t), Some(n)) = (info["asShot"]["temperature"].as_f64(), info["asShot"]["tint"].as_f64()) {
+        ui.label(RichText::new(tlf!("As shot: {temperature} K, tint {tint}", temperature = t.round(), tint = n.round())).weak());
+    }
+    ui.label(RichText::new(tl!("Tone")).strong());
+    let lo = info["ranges"]["exposure"][0].as_f64().unwrap_or(-8.0);
+    let hi = info["ranges"]["exposure"][1].as_f64().unwrap_or(8.0);
+    ui.horizontal(|ui| {
+        ui.label(tl!("Exposure:"));
+        let mut v = p["exposure"].as_f64().unwrap_or(0.0);
+        let r = ui.add(egui::Slider::new(&mut v, lo..=hi).step_by(0.05).suffix(tl!(" stops")));
+        push(elems, format!("{pre}.exposure"), &r, "Exposure");
+        if r.changed() {
+            p["exposure"] = json!(v);
+        }
+    });
+    ui.label(tl!("Highlights: clipped (highlight recovery is not available yet)"));
+    ui.label(RichText::new(tl!("Decode Quality")).strong());
+    radios(ui, elems, pre, p, "demosaic", tl!("Demosaic:"), &[("high", tl!("High (gradient-corrected)")), ("fast", tl!("Fast (bilinear)"))]);
+    ui.label(tl!("Output color space: scene-linear Rec. 709"));
+    let r = ui.button(tl!("Reset to As Shot"));
+    push(elems, format!("{pre}.reset"), &r, "Reset");
+    if r.clicked() {
+        p["whiteBalance"] = json!("asShot");
+        p["exposure"] = json!(0.0);
+        p["demosaic"] = json!("high");
+        p["highlights"] = json!("clip");
+        p["output"] = json!("sceneLinearRec709");
+        if let (Some(t), Some(n)) = (info["asShot"]["temperature"].as_f64(), info["asShot"]["tint"].as_f64()) {
+            p["temperature"] = json!(t);
+            p["tint"] = json!(n);
+        }
+    }
 }
 
 fn check(ui: &mut egui::Ui, elems: &mut Elems, pre: &str, p: &mut Value, key: &str, label: &str) {
@@ -388,11 +518,16 @@ fn text(ui: &mut egui::Ui, elems: &mut Elems, pre: &str, p: &mut Value, key: &st
     });
 }
 
-fn number(ui: &mut egui::Ui, elems: &mut Elems, pre: &str, p: &mut Value, key: &str, label: &str, range: std::ops::RangeInclusive<f64>, suffix: &str) {
+struct NumberOptions {
+    range: std::ops::RangeInclusive<f64>,
+    suffix: &'static str,
+}
+
+fn number(ui: &mut egui::Ui, elems: &mut Elems, pre: &str, p: &mut Value, key: &str, label: &str, options: NumberOptions) {
     ui.horizontal(|ui| {
         ui.label(label);
         let mut v = p.get(key).and_then(Value::as_f64).unwrap_or(0.0);
-        let r = ui.add(crate::widgets::number_drag(&mut v).range(range).suffix(suffix));
+        let r = ui.add(crate::widgets::number_drag(&mut v).range(options.range).suffix(options.suffix));
         push(elems, format!("{pre}.{key}"), &r, label);
         if r.changed() {
             p[key] = json!(v);
@@ -420,7 +555,7 @@ fn combo(ui: &mut egui::Ui, elems: &mut Elems, id: &str, label: &str, value: &mu
         }
         let cur = value.as_str().unwrap_or_default().to_string();
         let shown = options.iter().find(|o| o.0 == cur).map(|o| o.1.clone()).unwrap_or(cur.clone());
-        let r = egui::ComboBox::from_id_salt(id).selected_text(crate::i18n::t(&shown)).show_ui(ui, |ui| {
+        let r = crate::legacy_dropdown::Dropdown::from_id_salt(id).selected_text(crate::i18n::t(&shown)).show_ui(ui, |ui| {
             for (k, l) in options {
                 if ui.selectable_label(cur == *k, crate::i18n::t(l)).clicked() {
                     *value = json!(k);
@@ -453,7 +588,7 @@ fn pairs(v: &[&str]) -> Vec<(String, String)> {
 /// Draw the open dialog, if any.
 pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let Some(mut d) = app.ui.extras.dialog.clone() else { return };
-    crate::widgets::revert_drag_on_escape(ctx, egui::Id::new("menu-dialog-before-drag"), &mut d);
+    crate::widgets::revert_drag_on_escape(ctx, egui::Id::unique("menu-dialog-before-drag"), &mut d);
     let Some((title, pre, ok_text)) = meta(&d.command) else {
         app.ui.extras.dialog = None;
         return;
@@ -461,9 +596,14 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let mut elems: Elems = Vec::new();
     let mut action: Option<&'static str> = None;
     let mut browse: Option<String> = None;
-    let info_only = matches!(d.command.as_str(), "file.mediaProperties" | "clip.sourceSettings" | "help.systemCompatibilityReport");
+    let info_only = match d.command.as_str() {
+        "file.mediaProperties" | "help.systemCompatibilityReport" => true,
+        // camera raw footage has settings to change; other footage only says why it has none
+        "clip.sourceSettings" => d.info["raw"] != true,
+        _ => false,
+    };
     // the title is translated; the window keeps one id whatever the interface language
-    let id = egui::Id::new(("menu-dialog", pre));
+    let id = egui::Id::unique(("menu-dialog", pre));
     egui::Window::new(title).id(id).collapsible(false).resizable(false).default_width(420.0).centered(ctx).show(ctx, |ui| {
         let p = &mut d.params;
         match d.command.as_str() {
@@ -488,7 +628,7 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
                         &[("all", tl!("Clip Names and Markers")), ("clips", tl!("Clip Names")), ("markers", tl!("Markers"))],
                     );
                 } else {
-                    let cols = pairs(&COLUMNS);
+                    let cols = find_columns(app);
                     let ops: Vec<(String, String)> = FindOp::ALL.iter().map(|o| (o.name().to_string(), o.label().to_string())).collect();
                     for n in 0..2 {
                         let mut row = p["rows"][n].clone();
@@ -520,7 +660,7 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
             }
             "file.newSearchBin" => {
                 text(ui, &mut elems, pre, p, "name", tl!("Name:"), 220.0);
-                combo(ui, &mut elems, "searchBin.column", tl!("Search:"), &mut p["column"], &pairs(&COLUMNS));
+                combo(ui, &mut elems, "searchBin.column", tl!("Search:"), &mut p["column"], &find_columns(app));
                 let ops: Vec<(String, String)> = FindOp::ALL.iter().map(|o| (o.name().to_string(), o.label().to_string())).collect();
                 combo(ui, &mut elems, "searchBin.operator", "", &mut p["operator"], &ops);
                 text(ui, &mut elems, pre, p, "text", tl!("Find:"), 220.0);
@@ -685,7 +825,11 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
             }
             "clip.sourceSettings" => {
                 ui.label(tlf!("Codec: {codec}", codec = d.info["codec"].as_str().unwrap_or_default()));
-                ui.label(RichText::new(d.info["message"].as_str().unwrap_or_default()).weak());
+                if d.info["raw"] == true {
+                    source_settings_ui(ui, &mut elems, pre, p, &d.info);
+                } else {
+                    ui.label(RichText::new(d.info["message"].as_str().unwrap_or_default()).weak());
+                }
             }
             "clip.updateMetadata" => {
                 ui.label(tlf!("Write the metadata of the selected clip(s) ({n}) to XMP files next to their media?", n = d.info["count"]));
@@ -704,8 +848,8 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
                     &[("sequentially", tl!("Sequentially")), ("unnumberedMarkers", tl!("At Unnumbered Markers"))],
                 );
                 radios(ui, &mut elems, pre, p, "method", tl!("Method:"), &[("insert", tl!("Insert Edit")), ("overwrite", tl!("Overwrite Edit"))]);
-                number(ui, &mut elems, pre, p, "overlapFrames", tl!("Clip Overlap:"), 0.0..=600.0, " frames");
-                number(ui, &mut elems, pre, p, "stillFrames", tl!("Frames per Still:"), 1.0..=100_000.0, " frames");
+                number(ui, &mut elems, pre, p, "overlapFrames", tl!("Clip Overlap:"), NumberOptions { range: 0.0..=600.0, suffix: " frames" });
+                number(ui, &mut elems, pre, p, "stillFrames", tl!("Frames per Still:"), NumberOptions { range: 1.0..=100_000.0, suffix: " frames" });
                 ui.label(RichText::new(tl!("Transitions")).strong());
                 check(ui, &mut elems, pre, p, "audioTransition", tl!("Apply Default Audio Transition"));
                 check(ui, &mut elems, pre, p, "videoTransition", tl!("Apply Default Video Transition"));
@@ -725,7 +869,9 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
                     p["sensitivity"] = json!(v);
                 });
             }
-            "sequence.normalizeMixTrack" => number(ui, &mut elems, pre, p, "db", tl!("Normalize Mix Track to:"), -96.0..=24.0, " dB"),
+            "sequence.normalizeMixTrack" => {
+                number(ui, &mut elems, pre, p, "db", tl!("Normalize Mix Track to:"), NumberOptions { range: -96.0..=24.0, suffix: " dB" })
+            }
             "sequence.simplify" => {
                 text(ui, &mut elems, pre, p, "name", tl!("Sequence Name:"), 240.0);
                 ui.label(RichText::new(tl!("Remove")).strong());
@@ -767,9 +913,9 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
             "file.newColorMatte" => {
                 color(ui, &mut elems, pre, p, "color", tl!("Color:"));
                 text(ui, &mut elems, pre, p, "name", tl!("Name:"), 220.0);
-                number(ui, &mut elems, pre, p, "width", tl!("Width:"), 1.0..=16384.0, " px");
-                number(ui, &mut elems, pre, p, "height", tl!("Height:"), 1.0..=16384.0, " px");
-                number(ui, &mut elems, pre, p, "seconds", tl!("Duration:"), 0.04..=36000.0, " s");
+                number(ui, &mut elems, pre, p, "width", tl!("Width:"), NumberOptions { range: 1.0..=16384.0, suffix: " px" });
+                number(ui, &mut elems, pre, p, "height", tl!("Height:"), NumberOptions { range: 1.0..=16384.0, suffix: " px" });
+                number(ui, &mut elems, pre, p, "seconds", tl!("Duration:"), NumberOptions { range: 0.04..=36000.0, suffix: " s" });
             }
             "project.matteColor" => color(ui, &mut elems, pre, p, "color", tl!("Color:")),
             "markers.addFlashCue" => {
@@ -893,6 +1039,18 @@ fn run(app: &mut FilmcraftApp, d: &ClipDialogDraft) -> Result<Option<String>, St
             }
             Ok(None)
         }
+        "clip.sourceSettings" => {
+            // the as-shot white balance takes no temperature / tint
+            let mut q = p.clone();
+            if q["whiteBalance"] == "asShot"
+                && let Some(m) = q.as_object_mut()
+            {
+                m.remove("temperature");
+                m.remove("tint");
+            }
+            s.execute("clip.sourceSettings", q).map_err(|e| e.to_string())?;
+            Ok(None)
+        }
         "file.saveAsTemplate" => {
             let r = s.execute("file.saveAsTemplate", p.clone()).map_err(|e| e.to_string())?;
             app.ui.status = tlf!("Saved template {path}", path = r["path"].as_str().unwrap_or_default());
@@ -974,5 +1132,17 @@ pub fn search_bin_rows(
                 filmcraft_project::Bin { id: sb.id, name: sb.name.clone(), children: matches.into_iter().map(filmcraft_project::BinEntry::Item).collect() };
             draw_items(app, ui, &bin, row, actions);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_command_with_a_menu_dialog_can_be_bound() {
+        // project.matteColor recolours the selected matte and needs a colour: the engine refuses it
+        // without one, so its parameter is required and its dialog is reached from the matte itself
+        crate::panels::clip_dialogs::tests::assert_dialog_commands_bindable("menu_dialogs::meta", |id| meta(id).is_some(), &["project.matteColor"]);
     }
 }

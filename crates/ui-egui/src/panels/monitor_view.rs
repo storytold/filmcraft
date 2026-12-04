@@ -444,7 +444,7 @@ pub fn zoom_pan_input(app: &mut FilmcraftApp, ui: &mut egui::Ui, w: Which, area:
     }
     let mut d = Vec2::ZERO;
     // a middle-button drag that began over the picture pans it, whatever the tool
-    let held = egui::Id::new((prefix(w), "middle-pan"));
+    let held = egui::Id::unique((prefix(w), "middle-pan"));
     let (pressed, down, moved) = ui.input(|i| (i.pointer.button_pressed(egui::PointerButton::Middle), i.pointer.middle_down(), i.pointer.delta()));
     let panning = down && (ui.data(|m| m.get_temp::<bool>(held)).unwrap_or(false) || (pressed && ui.rect_contains_pointer(area)));
     ui.data_mut(|m| m.insert_temp(held, panning));
@@ -453,7 +453,7 @@ pub fn zoom_pan_input(app: &mut FilmcraftApp, ui: &mut egui::Ui, w: Which, area:
         d += moved;
     }
     if app.ui.tool == Tool::Hand {
-        let resp = ui.interact(area, egui::Id::new((prefix(w), "pan")), Sense::drag());
+        let resp = ui.interact(area, egui::Id::unique((prefix(w), "pan")), Sense::drag());
         if resp.hovered() || resp.dragged() {
             ui.ctx().set_cursor_icon(if resp.dragged() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab });
         }
@@ -565,27 +565,35 @@ pub fn rulers(app: &mut FilmcraftApp, ui: &mut egui::Ui, w: Which, top: Rect, le
             }
         }
     }
-    let drag_id = egui::Id::new((pfx, "new-guide"));
+    let drag_id = egui::Id::unique((pfx, "new-guide"));
     for (r, name, vertical) in [(top, "top", false), (left, "left", true)] {
-        let resp = ui.interact(r, egui::Id::new((pfx, "ruler", name)), Sense::drag());
+        let resp = ui.interact(r, egui::Id::unique((pfx, "ruler", name)), Sense::drag());
         app.auto.add(&format!("{pfx}.ruler.{name}"), r, if vertical { "left ruler" } else { "top ruler" });
         if resp.hovered() {
             ui.ctx().set_cursor_icon(if vertical { egui::CursorIcon::ResizeHorizontal } else { egui::CursorIcon::ResizeVertical });
         }
         // the left button only, as for the other things dragged on the monitor
-        if resp.drag_started_by(egui::PointerButton::Primary) {
+        let primary = egui::PointerButton::Primary;
+        if resp.drag_started_by(primary) {
             ui.data_mut(|d| d.insert_temp(drag_id, NewGuide { vertical }));
         }
         let Some(ng) = ui.data(|d| d.get_temp::<NewGuide>(drag_id)).filter(|g| g.vertical == vertical) else { continue };
+        // Cancel the preview while the press is still held. Its eventual release must
+        // not create a guide, even when the runtime consumed Escape before egui saw it.
+        let dragging = resp.dragged_by(primary);
+        let released = resp.drag_stopped_by(primary);
+        let escaped = crate::framework::escape_pressed(ui.ctx()) || crate::framework::escape_arrived(ui.ctx());
+        if escaped || !dragging {
+            ui.data_mut(|d| d.remove::<NewGuide>(drag_id));
+        }
+        if escaped || !(dragging || released) {
+            continue;
+        }
         let Some(pos) = resp.interact_pointer_pos().or(ui.ctx().pointer_latest_pos()) else { continue };
         if area.contains(pos) {
             let seg = if ng.vertical { [pos2(pos.x, area.min.y), pos2(pos.x, area.max.y)] } else { [pos2(area.min.x, pos.y), pos2(area.max.x, pos.y)] };
             ui.painter().with_clip_rect(area).line_segment(seg, Stroke::new(1.0, GUIDE_COLOR));
-        }
-        if resp.drag_stopped() {
-            ui.data_mut(|d| d.remove::<NewGuide>(drag_id));
-            // egui ends a drag on Escape: that stop adds no guide (#580)
-            if area.contains(pos) && !ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if released {
                 let position = if ng.vertical { ((pos.x - pic.min.x) / kx).round() } else { ((pos.y - pic.min.y) / ky).round() } as f64;
                 let v = view_mut(app, w);
                 v.guides.push(Guide { vertical: ng.vertical, position });
@@ -619,31 +627,37 @@ pub fn guides(app: &mut FilmcraftApp, ui: &mut egui::Ui, w: Which, area: Rect, p
         if v.lock_guides {
             continue;
         }
-        let resp = ui.interact(hit, egui::Id::new((pfx, "guide", i)), Sense::drag());
+        let resp = ui.interact(hit, egui::Id::unique((pfx, "guide", i)), Sense::drag());
         if resp.hovered() || resp.dragged() {
             ui.ctx().set_cursor_icon(if g.vertical { egui::CursorIcon::ResizeHorizontal } else { egui::CursorIcon::ResizeVertical });
         }
         let left = egui::PointerButton::Primary;
-        // egui ends a drag on Escape: that stop puts the guide back where it was (#580)
-        let before_id = egui::Id::new((pfx, "guide-before-drag", i));
+        // Keep the starting position only while this drag may edit the guide.
+        let before_id = egui::Id::unique((pfx, "guide-before-drag", i));
         if resp.drag_started_by(left) {
             ui.data_mut(|d| d.insert_temp(before_id, g.position));
         }
-        if resp.drag_stopped_by(left) {
-            let before = ui.data_mut(|d| d.remove_temp::<f64>(before_id));
-            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                if let (Some(p0), Some(guide)) = (before, view_mut(app, w).guides.get_mut(i)) {
-                    guide.position = p0;
-                }
-                continue;
-            }
+        let Some(before) = ui.data(|d| d.get_temp::<f64>(before_id)) else { continue };
+        let dragging = resp.dragged_by(left);
+        let released = resp.drag_stopped_by(left);
+        let escaped = crate::framework::escape_pressed(ui.ctx()) || crate::framework::escape_arrived(ui.ctx());
+        if escaped || !dragging {
+            ui.data_mut(|d| d.remove::<f64>(before_id));
         }
-        if let Some(pos) = resp.interact_pointer_pos()
-            && (resp.dragged_by(left) || resp.drag_stopped_by(left))
+        if escaped {
+            if (dragging || resp.drag_stopped())
+                && let Some(guide) = view_mut(app, w).guides.get_mut(i)
+            {
+                guide.position = before;
+            }
+            continue;
+        }
+        if (dragging || released)
+            && let Some(pos) = resp.interact_pointer_pos()
         {
             if !area.contains(pos) {
                 // outside the picture area: dropping here removes the guide
-                if resp.drag_stopped() {
+                if released {
                     remove = Some(i);
                 }
             } else {
@@ -710,7 +724,7 @@ pub fn waveform(
     }
     let x = xof(time);
     p.line_segment([pos2(x, area.min.y), pos2(x, area.max.y)], Stroke::new(1.0, t.playhead));
-    let resp = ui.interact(area, egui::Id::new("source-waveform"), Sense::click_and_drag());
+    let resp = ui.interact(area, egui::Id::unique("source-waveform"), Sense::click_and_drag());
     app.auto.add("source.waveform", area, "audio waveform");
     // Horizontal waveform drags scrub; dragging vertically lifts the marked audio to the timeline.
     let delta = resp.drag_delta();
@@ -740,10 +754,10 @@ fn column_peak(peaks: &[(f32, f32)], shown: (Tick, Tick), f0: f64, f1: f64) -> (
 const TICKS_PER_SAMPLE_48K: f64 = filmcraft_time::TICKS_PER_SECOND as f64 / 48_000.0;
 
 /// Comparison View: the reference side's label, timecode and step / set buttons.
-pub fn compare_bar(app: &mut FilmcraftApp, ui: &mut egui::Ui, bar: Rect, rate: filmcraft_time::FrameRate, drop_frame: bool) {
+pub fn compare_bar(app: &mut FilmcraftApp, ui: &mut egui::Ui, bar: Rect, rate: filmcraft_time::FrameRate, drop_frame: bool, display: TimeDisplay) {
     let t = app.tokens;
     let rf = Tick(app.ui.program.compare_ref.unwrap_or(app.session.playhead().0));
-    let tc = format_time(rf, rate, drop_frame, TimeDisplay::Timecode, 48000);
+    let tc = format_time(rf, rate, drop_frame, display, 48000);
     ui.painter().text(pos2(bar.min.x + 4.0, bar.center().y), Align2::LEFT_CENTER, tlf!("Reference  {tc}", tc), Tokens::ui(11.0), t.text_dim);
     let mut x = bar.max.x;
     for (key, label, tip) in [
@@ -753,7 +767,7 @@ pub fn compare_bar(app: &mut FilmcraftApp, ui: &mut egui::Ui, bar: Rect, rate: f
     ] {
         let r = Rect::from_min_max(pos2(x - 34.0, bar.min.y + 1.0), pos2(x - 2.0, bar.max.y - 1.0));
         x -= 34.0;
-        let resp = ui.interact(r, egui::Id::new(("compare", key)), Sense::click()).on_hover_text(tip);
+        let resp = ui.interact(r, egui::Id::unique(("compare", key)), Sense::click()).on_hover_text(tip);
         ui.painter().rect_filled(r, 3.0, if resp.hovered() { t.hover } else { t.field_bg });
         ui.painter().text(r.center(), Align2::CENTER_CENTER, label, Tokens::ui(10.0), t.text);
         app.auto.add(&format!("program.compare.{key}"), r, tip);
@@ -828,6 +842,11 @@ pub fn wrench_items(app: &mut FilmcraftApp, ui: &mut egui::Ui, w: Which) {
         if clicked && let Some(Err(e)) = route(app, &format!("view.{key}"), &json!({"monitor": pfx})) {
             app.ui.status = e;
         }
+        // the menu stays open for the toggles; a display mode, a resolution and Clear Guides are
+        // choices that close it
+        if clicked && (key.starts_with("display.") || key.contains("Res.") || key == "clearGuides") {
+            ui.close();
+        }
     }
 }
 
@@ -861,7 +880,7 @@ fn push(e: &mut Elems, id: &str, r: &egui::Response, label: &str) {
 /// Add Guide… / Save Guides as Template… / Manage Guides… dialogs.
 pub fn dialogs(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let Some(mut d) = app.ui.guide_dialog.clone() else { return };
-    crate::widgets::revert_drag_on_escape(ctx, egui::Id::new("guide-dialog-before-drag"), &mut d);
+    crate::widgets::revert_drag_on_escape(ctx, egui::Id::unique("guide-dialog-before-drag"), &mut d);
     let mut elems: Elems = Vec::new();
     let mut close = crate::widgets::escape_closes(ctx);
     let mut act: Option<(String, Value)> = None;
@@ -872,7 +891,7 @@ pub fn dialogs(app: &mut FilmcraftApp, ctx: &egui::Context) {
         GuideDialog::Manage { .. } => ("Manage Guides", tl!("Manage Guides")),
     };
     egui::Window::new(shown)
-        .id(egui::Id::new(title))
+        .id(egui::Id::unique(title))
         .collapsible(false)
         .resizable(false)
         .pivot(Align2::CENTER_CENTER)

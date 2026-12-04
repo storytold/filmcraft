@@ -3,14 +3,18 @@
 use serde_json::{Value, json};
 
 use filmcraft_interchange::{ExportOptions, Format, ImportOptions};
-use filmcraft_project::{ItemId, ItemKind, MediaRef};
+use filmcraft_project::{BinId, ItemId, ItemKind, MediaRef};
 
 use crate::{EngineError, Result, Session};
+
+/// File extensions of the interchange documents `file.import` reads (lower case). The Media
+/// Browser lists the same set.
+pub const EXTENSIONS: [&str; 7] = ["edl", "xml", "fcpxml", "otio", "aaf", "omf", "omfi"];
 
 /// The interchange format of a file, if it is one (by content, with the extension as a hint).
 pub fn detect(path: &str, bytes: &[u8]) -> Option<Format> {
     let ext = std::path::Path::new(path).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
-    if !matches!(ext.as_deref(), Some("edl" | "xml" | "fcpxml" | "otio" | "aaf" | "omf" | "omfi")) {
+    if !ext.as_deref().is_some_and(|e| EXTENSIONS.contains(&e)) {
         return None;
     }
     filmcraft_interchange::detect(bytes, ext.as_deref())
@@ -47,19 +51,26 @@ fn write_embedded_audio(s: &Session, path: &str, wav: &[u8]) -> Result<String> {
 }
 
 /// Import a document: merge its bins, media and sequences into the project (one undo step), then
-/// link each media file that exists on disk. Returns the new sequences.
-pub fn import(s: &mut Session, path: &str, bytes: &[u8], format: Format) -> Result<Value> {
+/// link each media file that exists on disk. Returns the new sequences. The document's items go
+/// into `bin` (the Project panel's current bin, as for media files); the root when it is `None`
+/// or no longer exists.
+pub fn import(s: &mut Session, path: &str, bytes: &[u8], format: Format, bin: Option<BinId>) -> Result<Value> {
     let p = std::path::Path::new(path);
+    // A relative document is taken from the working directory, as `doc_path::resolve` takes it.
+    // Its media paths then come out absolute, and following them as paths stored in the document
+    // doesn't join its folder a second time (#4001).
+    let document = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
     let opts = ImportOptions {
-        base_dir: p.parent().map(|d| d.to_string_lossy().to_string()),
+        base_dir: document.parent().map(|d| d.to_string_lossy().to_string()),
         name: p.file_stem().map(|n| n.to_string_lossy().to_string()),
         ..Default::default()
     };
-    let (fragment, report) = match format {
+    let (mut fragment, report) = match format {
         // AAF / OMF may embed audio: write it next to the document (the media items point there)
         Format::Aaf | Format::Omf => {
             let r = if format == Format::Aaf { filmcraft_interchange::aaf::import(bytes, &opts) } else { filmcraft_interchange::omf::import(bytes, &opts) };
             let (mut fragment, extracted, report) = r.map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+            crate::doc_path::absolutize(&mut fragment.project, Some(path));
             for m in extracted {
                 let media = fragment
                     .project
@@ -80,11 +91,12 @@ pub fn import(s: &mut Session, path: &str, bytes: &[u8], format: Format) -> Resu
             sequence.settings.validate().map_err(|e| EngineError::Other(format!("{path}: invalid imported sequence settings: {e}")))?;
         }
     }
+    crate::doc_path::absolutize(&mut fragment.project, Some(path));
     let name = opts.name.clone().unwrap_or_else(|| format.name().to_string());
     let infer_size = !fragment.source_size_sequences.is_empty();
-    let apply = |session: &mut Session| import_fragment(session, path, fragment, report, format, &name);
+    let apply = |session: &mut Session| import_fragment(session, path, fragment, report, format, &name, bin);
     if infer_size {
-        // Sizing and its auto-points must undo with the import, never expose a half-sized cut.
+        // Sizing and its auto-points must undo with the import.
         s.edit_group("Import OTIO", apply)
     } else {
         apply(s)
@@ -98,10 +110,11 @@ fn import_fragment(
     report: filmcraft_interchange::Report,
     format: Format,
     name: &str,
+    bin: Option<BinId>,
 ) -> Result<Value> {
     let before: std::collections::HashSet<ItemId> = s.project.items.keys().copied().collect();
     let (seqs, source_size_sequences) = s.edit(&format!("Import {name}"), |proj, _| {
-        let (seqs, source_size_sequences) = filmcraft_interchange::merge_with_provenance(proj, fragment, None);
+        let (seqs, source_size_sequences) = filmcraft_interchange::merge_with_provenance(proj, fragment, bin);
         // A document that sets only some Motion parameters leaves the others at their "auto"
         // (NaN) defaults. Resolve them as placing a clip does, for every format. A media file's
         // picture size is only what the document says so far (an EDL says nothing: the importer
@@ -264,7 +277,9 @@ pub fn export(s: &mut Session, p: &Value) -> Result<Value> {
         name: s.project.item(seq).map(|i| i.name.clone()),
         ..Default::default()
     };
-    let (bytes, report) = filmcraft_interchange::export(&s.project, seq, format, &opts).map_err(|e| EngineError::Other(e.to_string()))?;
+    // Other apps open the paths the document writes: resolved files, not stored paths.
+    let resolved = crate::doc_path::resolved_project(&s.project, |p| s.media.follow(p));
+    let (bytes, report) = filmcraft_interchange::export(&resolved, seq, format, &opts).map_err(|e| EngineError::Other(e.to_string()))?;
     s.services.write_file(&path, &bytes).map_err(|e| EngineError::Other(e.to_string()))?;
     Ok(json!({"path": path, "bytes": bytes.len(), "report": report_json(&report)}))
 }
