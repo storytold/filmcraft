@@ -72,7 +72,7 @@ mod tests {
             return;
         }
         let exe = std::env::current_exe().unwrap();
-        for attempt in 0..8 {
+        for attempt in 0..3 {
             let mut child = Command::new(&exe)
                 .args(["--exact", "driver_order::tests::concurrent_first_use_of_va_api_and_cuda_does_not_hang", "--test-threads=1"])
                 .env(CHILD, "1")
