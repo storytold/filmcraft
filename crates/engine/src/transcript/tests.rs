@@ -491,6 +491,15 @@ fn hostile_parameters_are_refused_without_changes() {
         ("transcript.selectSection", json!({"marker": "1"})),
         ("transcript.selectSection", json!({"marker": nowhere})),
         ("transcript.selectSection", json!({"marker": -1})),
+        ("transcript.move", json!({})),
+        ("transcript.move", json!({"from": 0})),
+        ("transcript.move", json!({"from": 0, "to": 1, "at": 1})),
+        ("transcript.move", json!({"from": 0, "to": 1, "at": 2})),
+        ("transcript.move", json!({"from": 2, "at": 2})),
+        ("transcript.move", json!({"from": 0, "at": 99})),
+        ("transcript.move", json!({"from": 99, "at": 0})),
+        ("transcript.move", json!({"from": 1, "at": -1})),
+        ("transcript.move", json!({"from": 1, "at": "0"})),
         ("transcript.goToSection", json!({"direction": "sideways"})),
         ("transcript.goToSection", json!({"direction": 1})),
         ("transcript.goToSection", json!({"item": nowhere})),
@@ -688,4 +697,43 @@ fn a_section_is_named_from_its_first_words() {
     assert_eq!(name_from(&long), "one two three four five six…");
     assert_eq!(name_from(&[w("Supercalifragilisticexpialidocious-and-then-some-more-words")]), "Supercalifragilisticexpialidocious-and-then-som…");
     assert_eq!(name_from(&[]), "");
+}
+
+/// Moving words: they and their footage go before another word (or after the last), where they
+/// were closes up, nothing is lost, and the moved words are selected where they landed. One undo
+/// step, and the clipboard keeps what was copied before.
+#[test]
+fn words_are_moved_before_another_word_in_one_undo_step() {
+    let (mut s, _) = session();
+    let length = |s: &Session| s.active_sequence().unwrap().duration();
+    let full = length(&s);
+    s.execute("transcript.copy", json!({"from": 1})).unwrap();
+    let copied = s.state.clipboard.clone();
+    let steps = s.history.undo.len();
+
+    // the second speaker first
+    let r = s.execute("transcript.move", json!({"from": 3, "to": 5, "at": 0})).unwrap();
+    assert_eq!(texts(&inspect(&mut s)), ["Second", "speaker", "here.", "Hello", "um", "world."]);
+    assert_eq!((r["from"].as_u64(), r["to"].as_u64()), (Some(0), Some(2)), "{r}");
+    assert_eq!(length(&s), full, "nothing lost, no gap left");
+    assert_eq!(s.history.undo.len(), steps + 1, "{:?}", s.history.undo.iter().map(|u| &u.0).collect::<Vec<_>>());
+    assert_eq!(s.history.undo.last().unwrap().0, "Move Text");
+    assert_eq!(s.state.clipboard, copied, "the clipboard is as it was");
+    let words = super::sequence_words(&s);
+    let q = s.active_sequence().unwrap();
+    assert_eq!(q.mark_in, Some(filmcraft_edit::transcript::word_range(&words, 0, 2, s.sequence_rate()).unwrap().start), "the moved words are selected");
+
+    // a word to the end: after the last word
+    s.execute("transcript.move", json!({"from": 3, "at": 6})).unwrap();
+    assert_eq!(texts(&inspect(&mut s)), ["Second", "speaker", "here.", "um", "world.", "Hello"]);
+    // later in the text: before a word after them
+    s.execute("transcript.move", json!({"from": 3, "at": 5})).unwrap();
+    assert_eq!(texts(&inspect(&mut s)), ["Second", "speaker", "here.", "world.", "um", "Hello"]);
+    assert_eq!(length(&s), full);
+
+    // each move is undone in one step
+    for _ in 0..3 {
+        s.execute("edit.undo", json!({})).unwrap();
+    }
+    assert_eq!(texts(&inspect(&mut s)), ["Hello", "um", "world.", "Second", "speaker", "here."]);
 }

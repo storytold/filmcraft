@@ -430,25 +430,77 @@ fn paste(s: &mut Session, p: &Value) -> Result<Value> {
     if s.state.clipboard.is_empty() {
         return Err(EngineError::Other("nothing to paste: cut or copy text first".into()));
     }
-    let rate = s.sequence_rate();
     let at = match index_p(p, "at", cmd)? {
         None => s.playhead(),
-        Some(i) => {
-            let words = sequence_words(s);
-            match (words.get(i), words.last()) {
-                (Some(w), _) => rate.snap_nearest(w.start),
-                // after the last word: the first frame that starts at or after its end
-                (None, Some(last)) if i == words.len() => {
-                    let frame = rate.snap(last.end);
-                    if frame < last.end { frame + rate.frame_duration() } else { frame }
-                }
-                _ => return Err(bad(cmd, format!("word index out of range (the transcript has {} words)", words.len()))),
-            }
-        }
+        Some(i) => before_word(&sequence_words(s), i, s.sequence_rate()).ok_or_else(|| bad(cmd, "word index out of range"))?,
     };
     s.set_playhead(at);
     crate::commands::paste(s, insert)?;
     Ok(json!({"start": at.0, "end": s.playhead().0}))
+}
+
+/// The frame words go to when they are put before word `i` (the word count: after the last
+/// word): the frame nearest its start, or after the last word the first frame at or after its end.
+fn before_word(words: &[SeqWord], i: usize, rate: filmcraft_time::FrameRate) -> Option<Tick> {
+    match (words.get(i), words.last()) {
+        (Some(w), _) => Some(rate.snap_nearest(w.start)),
+        (None, Some(last)) if i == words.len() => {
+            let frame = rate.snap(last.end);
+            Some(if frame < last.end { frame + rate.frame_duration() } else { frame })
+        }
+        _ => None,
+    }
+}
+
+/// `transcript.move`: the words `from..=to` and their footage go before word `at` (the word
+/// count: after the last word), as one undo step. Where they were closes up, what follows `at`
+/// moves later, and the moved words are selected where they now are. The clipboard is left as it
+/// was: a move is not a Cut.
+fn move_words(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "transcript.move";
+    let words = sequence_words(s);
+    let from = index_p(p, "from", cmd)?.ok_or_else(|| bad(cmd, "`from` (a word index) is required"))?;
+    let to = index_p(p, "to", cmd)?.unwrap_or(from);
+    let (from, to) = (from.min(to), from.max(to));
+    let at = index_p(p, "at", cmd)?.ok_or_else(|| bad(cmd, "`at` (the word to put them before) is required"))?;
+    if to >= words.len() || at > words.len() {
+        return Err(bad(cmd, format!("word index out of range (the transcript has {} words)", words.len())));
+    }
+    if (from..=to + 1).contains(&at) {
+        return Err(bad(cmd, "the words are already there: `at` is one of them or the word after them"));
+    }
+    let rate = s.sequence_rate();
+    let r = tx::word_range(&words, from, to, rate).ok_or_else(|| bad(cmd, "word index out of range"))?;
+    let dest = before_word(&words, at, rate).ok_or_else(|| bad(cmd, "word index out of range"))?;
+    // where that is once the moved words' gap has closed (a word shorter than a frame can share
+    // the moved words' first or last frame: it goes to their edge)
+    let dest = if dest >= r.end() {
+        dest - r.duration
+    } else if dest > r.start {
+        r.start
+    } else {
+        dest
+    };
+    let n = to - from;
+    let (new_from, new_to) = if at > to { (at - n - 1, at - 1) } else { (at, at + n) };
+    let kept = (s.state.clipboard.clone(), s.state.clipboard_markers.clone(), s.state.clipboard_transitions.clone(), s.state.caption_clipboard.clone());
+    let out = s.edit_group("Move Text", |s| {
+        let cut = extract_or_lift(s, &json!({"from": from, "to": to}), true)?;
+        if cut["copied"].as_u64() == Some(0) {
+            return Err(EngineError::Other("no clips under those words on the targeted tracks".into()));
+        }
+        s.set_playhead(dest);
+        crate::commands::paste(s, true)?;
+        let end = s.playhead();
+        // the moved words, selected where they landed (In and Out on them)
+        let words = sequence_words(s);
+        if new_to < words.len() {
+            select(s, &json!({"from": new_from, "to": new_to}))?;
+        }
+        Ok(json!({"from": new_from, "to": new_to, "start": dest.0, "end": end.0}))
+    });
+    (s.state.clipboard, s.state.clipboard_markers, s.state.clipboard_transitions, s.state.caption_clipboard) = kept;
+    out
 }
 
 fn rename_speaker(s: &mut Session, p: &Value) -> Result<Value> {
@@ -653,6 +705,15 @@ fn base_commands() -> Vec<CommandSpec> {
         spec("transcript.extract", "Extract Selected Text", &[], r#"{"from":word,"to":word?}"#, has_transcript, |s, p| extract_or_lift(s, p, true), true),
         spec("transcript.lift", "Lift Selected Text", &[], r#"{"from":word,"to":word?}"#, has_transcript, |s, p| extract_or_lift(s, p, false), true),
         spec("transcript.copy", "Copy Selected Text", &[], r#"{"from":word,"to":word?}"#, has_transcript, copy, true),
+        spec(
+            "transcript.move",
+            "Move Selected Text",
+            &[],
+            r#"{"from":word,"to":word?,"at":word (the word count: after the last word)}"#,
+            has_transcript,
+            move_words,
+            true,
+        ),
         spec(
             "transcript.paste",
             "Paste Text",
