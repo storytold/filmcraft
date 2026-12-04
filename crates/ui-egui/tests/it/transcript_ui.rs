@@ -945,3 +945,21 @@ fn copied_words_are_text_on_the_system_clipboard_too() {
     assert_eq!(copied(&mut d).as_deref(), Some("Yes really."));
     assert_eq!(sequence_text(&mut d).len(), 1, "the words were cut");
 }
+
+/// Typing over the search with text of the same length is a new search too: the results bar goes
+/// back to the text found, from whatever filter was listing.
+#[test]
+fn a_search_replaced_by_one_as_long_lists_its_results() {
+    let (mut d, _) = talk();
+    d.harness.state_mut().ui.transcript_search = "cat".into();
+    d.frames(2);
+    d.click_settle("text.transcript.filter", 3);
+    d.click_settle("text.transcript.filter.option.fillers", 3);
+    assert_eq!(label(&mut d, "text.transcript.results"), "1/1 results", "the filler");
+    // "cat" selected and typed over with "dog"
+    double_click(&mut d, "text.transcript.search");
+    d.harness.input_mut().events.push(egui::Event::Text("dog".into()));
+    d.frames(3);
+    assert_eq!(d.harness.state().ui.transcript_search, "dog");
+    assert_eq!(label(&mut d, "text.transcript.results"), "No results", "the search's results, not the fillers");
+}

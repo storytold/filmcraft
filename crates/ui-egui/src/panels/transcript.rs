@@ -708,11 +708,11 @@ fn toolbar(app: &mut FilmcraftApp, ui: &mut egui::Ui, bar: Rect, st: &mut Transc
     let t = app.tokens;
     let sw = 170.0f32.min(bar.width() * 0.34);
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(bar.min, vec2(sw, 24.0))));
-    let before = app.ui.transcript_search.len();
+    let before = app.ui.transcript_search.clone();
     let sresp = crate::widgets::search_field(&mut child, &mut app.ui.transcript_search, tl!("Search"), sw, &t);
     app.auto.add("text.transcript.search", sresp.rect, "Search transcript");
-    if app.ui.transcript_search.len() != before {
-        // typing searches: the results bar lists what was found
+    if app.ui.transcript_search != before {
+        // typing searches (text typed over with as much text too): the results bar lists what was found
         st.result = 0;
         st.filter = Filter::Text;
         st.reveal = true;
