@@ -108,6 +108,44 @@ fn apply(next: &mut BTreeMap<ItemId, Arc<Transcript>>, mut changes: Vec<(ItemId,
     Ok(done)
 }
 
+/// A change of media words: `lo..=hi` of `item`'s transcript read `text`.
+type Change = (ItemId, usize, usize, String);
+
+/// The changes of one correction when it reaches the same media words more than once (a clip used
+/// twice in the selection), settled before any is made: a change of word for word is taken word by
+/// word, the same change twice is made once, one that leaves its words as they read is left out,
+/// and two changes that would make the same words read differently are refused. Otherwise one of
+/// them would be dropped while the correction reported success.
+fn settle(transcripts: &BTreeMap<ItemId, Arc<Transcript>>, changes: Vec<Change>, cmd: &str) -> Result<Vec<Change>> {
+    let shared = |item: ItemId| changes.iter().filter(|c| c.0 == item).count() > 1;
+    let reads_so = |c: &Change| {
+        transcripts.get(&c.0).and_then(|t| t.words.get(c.1..=c.2)).is_some_and(|w| w.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ") == c.3)
+    };
+    let mut out: Vec<Change> = Vec::new();
+    for c in &changes {
+        let tokens: Vec<&str> = c.3.split_whitespace().collect();
+        let each: Vec<Change> = if shared(c.0) && tokens.len() == c.2 + 1 - c.1 {
+            tokens.iter().enumerate().map(|(k, t)| (c.0, c.1 + k, c.1 + k, t.to_string())).collect()
+        } else {
+            vec![c.clone()]
+        };
+        for c in each {
+            if !out.contains(&c) {
+                out.push(c);
+            }
+        }
+    }
+    for (i, a) in out.iter().enumerate() {
+        for b in &out[i + 1..] {
+            if a.0 == b.0 && a.1 <= b.2 && b.1 <= a.2 && !(reads_so(a) && reads_so(b)) {
+                return Err(bad(cmd, "the selection reaches the same words of a clip twice and corrects them differently; correct one of them"));
+            }
+        }
+    }
+    out.retain(|c| !reads_so(c));
+    Ok(out)
+}
+
 /// `transcript.editText`: the selected words read `text` from now on. The new words take the time
 /// of the words they replace, so the picture and sound are untouched.
 fn edit_text(s: &mut Session, p: &Value) -> Result<Value> {
@@ -117,7 +155,7 @@ fn edit_text(s: &mut Session, p: &Value) -> Result<Value> {
     let (from, to) = bounds_p(p, &words, cmd)?;
     let runs = runs(&words, from, to);
     let tokens: Vec<&str> = text.split_whitespace().collect();
-    let mut changes: Vec<(ItemId, usize, usize, String)> = Vec::new();
+    let mut changes: Vec<Change> = Vec::new();
     if let [r] = runs.as_slice() {
         changes.push((r.item, r.lo, r.hi, text.to_string()));
     } else {
@@ -148,6 +186,7 @@ fn edit_text(s: &mut Session, p: &Value) -> Result<Value> {
             changes.push((r.item, r.lo, r.hi, part.join(" ")));
         }
     }
+    let changes = settle(&s.project.transcripts, changes, cmd)?;
     let mut next = working(s);
     apply(&mut next, changes, cmd)?;
     commit(s, "Correct Transcript Text", cmd, next)?;

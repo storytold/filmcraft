@@ -844,3 +844,22 @@ fn captions_from_filler_marks_only_are_refused() {
     assert!(s.execute("transcript.createCaptions", json!({})).is_err());
     assert_eq!(s.active_sequence().unwrap().caption_tracks.len(), tracks, "no caption track");
 }
+
+/// A selection that holds a clip twice reaches its words twice. Two different corrections of
+/// those words are refused (one would be dropped while the correction said it was made); the
+/// same correction of both is made once.
+#[test]
+fn correcting_the_same_clip_words_twice_differently_is_refused() {
+    let (mut s, item) = session();
+    s.execute("transcript.copy", json!({"from": 0, "to": 2})).unwrap();
+    s.execute("transcript.paste", json!({"at": 6})).unwrap();
+    assert_eq!(texts(&inspect(&mut s)), ["Hello", "um", "world.", "Second", "speaker", "here.", "Hello", "um", "world."]);
+    let snap = (*s.project).clone();
+    for text in ["Hey um world. Second speaker here. Hi um world.", "Hello um world. Second speaker here. Hi there."] {
+        assert!(s.execute("transcript.editText", json!({"from": 0, "to": 8, "text": text})).is_err(), "{text}");
+        assert_eq!(*s.project, snap, "{text}");
+    }
+    s.execute("transcript.editText", json!({"from": 0, "to": 8, "text": "Hey um world. Second speaker here. Hey um world."})).unwrap();
+    assert_eq!(texts(&inspect(&mut s)), ["Hey", "um", "world.", "Second", "speaker", "here.", "Hey", "um", "world."]);
+    assert_eq!(s.project.transcripts[&item].words[0].text, "Hey");
+}
