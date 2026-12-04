@@ -283,14 +283,21 @@ pub struct Pause {
     pub end: Tick,
 }
 
+/// The silences between words: for each word after the first, the time from the latest end of
+/// the words before it to its start, with the index of the word before it. A word heard on a lower
+/// track can last through words of a higher one: the time it covers is not a silence.
+fn gaps(words: &[SeqWord]) -> impl Iterator<Item = (usize, Tick, Tick)> + '_ {
+    let mut covered = words.first().map_or(Tick::ZERO, |w| w.end);
+    words.iter().enumerate().skip(1).filter_map(move |(i, w)| {
+        let gap = (w.start > covered).then_some((i - 1, covered, w.start));
+        covered = covered.max(w.end);
+        gap
+    })
+}
+
 /// The pauses between consecutive words that last at least `min` (Text panel: shown as `[...]`).
 pub fn pauses(words: &[SeqWord], min: Tick) -> Vec<Pause> {
-    words
-        .windows(2)
-        .enumerate()
-        .filter(|(_, p)| p[1].start > p[0].end && p[1].start - p[0].end >= min)
-        .map(|(i, p)| Pause { after: i, start: p[0].end, end: p[1].start })
-        .collect()
+    gaps(words).filter(|(_, a, b)| *b - *a >= min).map(|(after, start, end)| Pause { after, start, end }).collect()
 }
 
 /// Pauses between consecutive words of at least `min`, as the ranges to remove: each keeps `keep`
@@ -303,9 +310,8 @@ pub fn find_pauses(words: &[SeqWord], min: Tick, keep: Tick, rate: FrameRate) ->
 /// [`find_pauses`] with the index of the word each pause follows.
 pub fn pause_ranges(words: &[SeqWord], min: Tick, keep: Tick, rate: FrameRate) -> Vec<(usize, TimeRange)> {
     let mut out = Vec::new();
-    for (i, p) in words.windows(2).enumerate() {
-        let (a, b) = (p[0].end, p[1].start);
-        if b - a < min || b <= a {
+    for (i, a, b) in gaps(words) {
+        if b - a < min {
             continue;
         }
         let s = a + keep;

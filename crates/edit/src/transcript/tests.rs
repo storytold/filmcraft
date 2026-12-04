@@ -381,6 +381,20 @@ fn pauses_are_listed_with_the_word_they_follow() {
     assert!(pauses(&words[..1], Tick(0)).is_empty());
 }
 
+/// A word on a lower track that lasts through two words of a higher track: the time between those
+/// two is not a silence, so it is neither listed nor removed. The gap after it still is.
+#[test]
+fn a_word_heard_through_others_leaves_no_pause_under_it() {
+    let r = FrameRate { num: 1, den: 1 };
+    let f = r.frame_duration().0;
+    let mut words: Vec<SeqWord> = (0..4).map(|i| sw("w", i)).collect();
+    for (w, (a, b)) in words.iter_mut().zip([(0, 100), (60, 70), (80, 90), (150, 160)]) {
+        (w.start, w.end) = (Tick(a * f), Tick(b * f));
+    }
+    assert_eq!(pauses(&words, Tick(5 * f)), [Pause { after: 2, start: Tick(100 * f), end: Tick(150 * f) }]);
+    assert_eq!(pause_ranges(&words, Tick(5 * f), Tick::ZERO, r), [(2, TimeRange::from_bounds(Tick(100 * f), Tick(150 * f)))]);
+}
+
 /// The straightforward search: restart the query at every position.
 fn naive_search(words: &[SeqWord], query: &str) -> Vec<std::ops::Range<usize>> {
     let q: Vec<String> = query.split_whitespace().map(filmcraft_project::transcript::normalize_word).filter(|s| !s.is_empty()).collect();
