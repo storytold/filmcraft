@@ -198,6 +198,16 @@ mod deferred_audio_tests {
         assert_eq!(imp.media("cached"), Some(cached));
         assert_eq!(imp.reimports_left, 1, "a retry that cannot start must not consume its retry budget");
         assert_eq!(imp.media_items.get("cached"), Some(&cached));
+        assert_eq!(imp.truncation_hits, 1);
+        assert_eq!(imp.media_limit_hits, 0);
+        assert_eq!(imp.xml_limit_hits, 1);
+
+        imp.truncation_hits = 0;
+        imp.xml_limit_hits = 0;
+        imp.media_truncated_at.remove("cached");
+        assert_eq!(imp.media("cached"), Some(cached));
+        assert_eq!(imp.truncation_hits, 0, "complete cached media must not inherit a truncation");
+        assert_eq!(imp.xml_limit_hits, 0);
     }
 
     #[test]
@@ -811,6 +821,18 @@ fn media_components<'a, 'i>(media_nodes: &HashMap<String, Node<'a, 'i>>) -> Hash
 }
 
 impl<'a, 'i> Imp<'a, 'i, '_> {
+    fn record_cached_truncation(&mut self, id: &str) {
+        if let Some(previous) = self.media_truncated_at.get(id).copied() {
+            self.truncation_hits = self.truncation_hits.saturating_add(1);
+            if previous.media_limited {
+                self.media_limit_hits = self.media_limit_hits.saturating_add(1);
+            }
+            if previous.xml_limited {
+                self.xml_limit_hits = self.xml_limit_hits.saturating_add(1);
+            }
+        }
+    }
+
     fn cached_reaches_active_media(&self, start: &str) -> bool {
         let Some(component) = self.media_component.get(start) else { return false };
         if !self.media_active.iter().any(|active| self.media_component.get(active) == Some(component)) {
@@ -909,7 +931,7 @@ impl<'a, 'i> Imp<'a, 'i, '_> {
             return None;
         }
         let mut again = None;
-        if let Some(i) = self.media_items.get(id) {
+        if let Some(i) = self.media_items.get(id).copied() {
             if self.cached_reaches_active_media(id) {
                 self.report.warn(format!("recursive FCPXML media resource {id:?} ignored (cached dependency cycle)"));
                 return None;
@@ -917,7 +939,8 @@ impl<'a, 'i> Imp<'a, 'i, '_> {
             // Keep an already imported (possibly XML-truncated) sequence when its retry would
             // exceed the media limit. A retry that cannot start must not erase cached content.
             if depth >= crate::MAX_NESTING_DEPTH {
-                return Some(*i);
+                self.record_cached_truncation(id);
+                return Some(i);
             }
             // Imported with a nested one cut off: import it again (into the same item) where that
             // one now fits.
@@ -929,19 +952,11 @@ impl<'a, 'i> Imp<'a, 'i, '_> {
                 media_room && xml_room && (previous.media_limited && media_improved || previous.xml_limited && xml_improved)
             });
             if !shallower || self.reimports_left == 0 {
-                if let Some(previous) = self.media_truncated_at.get(id) {
-                    self.truncation_hits = self.truncation_hits.saturating_add(1);
-                    if previous.media_limited {
-                        self.media_limit_hits = self.media_limit_hits.saturating_add(1);
-                    }
-                    if previous.xml_limited {
-                        self.xml_limit_hits = self.xml_limit_hits.saturating_add(1);
-                    }
-                }
-                return Some(*i);
+                self.record_cached_truncation(id);
+                return Some(i);
             }
             self.reimports_left -= 1;
-            again = Some(*i);
+            again = Some(i);
         }
         let n = *self.media_nodes.get(id)?;
         let s = child(n, "sequence")?;
@@ -1125,7 +1140,7 @@ impl<'a, 'i> Imp<'a, 'i, '_> {
         while !pending.is_empty() {
             for deferred in pending {
                 let range = deferred.node.range();
-                if !attempted.insert((deferred.parent, range.start, range.end)) {
+                if !attempted.insert((deferred.parent, deferred.revision, range.start, range.end)) {
                     unresolved = true;
                     continue;
                 }
@@ -1325,7 +1340,7 @@ impl<'a, 'i> Imp<'a, 'i, '_> {
     ) -> (Tick, Option<filmcraft_project::ClipId>) {
         let tag = el.tag_name().name();
         if let Some(reserved_video) = self.defer_depth_limited_ref(el, ctx, t0, lane, primary) {
-            return (t0, reserved_video);
+            return (t0 + attr_time(el, "duration").unwrap_or(Tick::ZERO), reserved_video);
         }
         let existing_reserved_video = self.sequence_stack.last().and_then(|parent| {
             self.deferred_depth_refs

@@ -496,9 +496,27 @@ fn depth_limited_reference_is_retried_after_its_target_becomes_available() {
           <ref-clip ref="m64" name="Deferred target" duration="1s"/>
           <transition name="Cross Dissolve" offset="1s" duration="1/24s"/>
           <asset-clip ref="picture" name="Adjacent" offset="1s" duration="1s"/>
+          <gap offset="3s" duration="2s"><spine lane="1">
+            <ref-clip ref="m65" name="Deferred pair first" duration="1s"/>
+            <transition name="Cross Dissolve" offset="1s" duration="1/24s"/>
+            <ref-clip ref="m66" name="Deferred pair second" offset="1s" duration="1s"/>
+          </spine></gap>
+          <gap offset="6s" duration="1s"><spine lane="1">
+            <ref-clip ref="m67" name="Trailing deferred target" duration="1s"/>
+            <transition name="Cross Dissolve" offset="23/24s" duration="1/24s"/>
+          </spine></gap>
         </spine></sequence></media>
         <media id="m64" name="M64"><sequence><spine>
           <asset-clip ref="picture" name="Recovered target" duration="1s"/>
+        </spine></sequence></media>
+        <media id="m65" name="M65"><sequence><spine>
+          <asset-clip ref="picture" name="Recovered pair first" duration="1s"/>
+        </spine></sequence></media>
+        <media id="m66" name="M66"><sequence><spine>
+          <asset-clip ref="picture" name="Recovered pair second" duration="1s"/>
+        </spine></sequence></media>
+        <media id="m67" name="M67"><sequence><spine>
+          <asset-clip ref="picture" name="Recovered trailing target" duration="1s"/>
         </spine></sequence></media>
         <asset id="picture" name="Picture" hasVideo="1" duration="2s" src="picture.mov"/>"#,
     );
@@ -517,11 +535,22 @@ fn depth_limited_reference_is_retried_after_its_target_becomes_available() {
         m63.video_tracks.iter().flat_map(|track| &track.items).map(|clip| &clip.name).collect::<Vec<_>>()
     );
     let transitions: Vec<_> = m63.video_tracks.iter().flat_map(|track| &track.transitions).collect();
-    assert_eq!(transitions.len(), 1, "tracks={:?}", m63.video_tracks);
-    let transition = transitions[0];
-    let clips: Vec<_> = m63.video_tracks.iter().flat_map(|track| &track.items).map(|clip| clip.id).collect();
-    assert!(transition.from.is_some_and(|id| clips.contains(&id)), "transition={transition:?}, clips={clips:?}");
-    assert!(transition.to.is_some_and(|id| clips.contains(&id)), "transition={transition:?}, clips={clips:?}");
+    assert_eq!(transitions.len(), 3, "tracks={:?}", m63.video_tracks);
+    let clips: Vec<_> = m63.video_tracks.iter().flat_map(|track| &track.items).collect();
+    let pair_ids: Vec<_> =
+        clips.iter().filter(|clip| matches!(clip.name.as_str(), "Deferred pair first" | "Deferred pair second")).map(|clip| clip.id).collect();
+    assert_eq!(pair_ids.len(), 2);
+    assert!(
+        transitions
+            .iter()
+            .any(|transition| { matches!((transition.from, transition.to), (Some(from), Some(to)) if pair_ids.contains(&from) && pair_ids.contains(&to)) })
+    );
+    let trailing_id = clips.iter().find(|clip| clip.name == "Trailing deferred target").unwrap().id;
+    assert!(
+        transitions
+            .iter()
+            .any(|transition| { transition.from == Some(trailing_id) && transition.to.is_none() && transition.align == TransitionAlign::EndAtCut })
+    );
     let m64_sequence = imported.project.sequence(m64.id).unwrap();
     assert!(m64_sequence.video_tracks.iter().flat_map(|track| &track.items).any(|clip| clip.name == "Recovered target"));
 }
