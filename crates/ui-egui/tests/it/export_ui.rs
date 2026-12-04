@@ -436,6 +436,18 @@ fn export_button_and_quick_export_popup() {
 }
 
 #[test]
+fn quick_export_suggests_a_path_beside_the_source() {
+    let mut d = Driver::new("quick-source");
+    let source = d.path("Interview.mp4");
+    d.exec("file.exportMedia", json!({"path": source, "width": 64, "height": 36, "startFrame": 0, "endFrame": 2, "wait": true}));
+    let imported = d.exec("file.import", json!({"paths": [source]}));
+    d.exec("file.newSequence", json!({"fromItem": imported["items"][0]}));
+    d.exec("file.saveAs", json!({"path": d.path("Edit.fcproj")}));
+    d.click("header.quickExport");
+    assert_eq!(d.app().ui.export.quick_path.clone(), d.path("Interview export.mp4"));
+}
+
+#[test]
 fn quick_export_file_name_can_be_typed_and_the_folder_link_opens_the_save_dialog() {
     use std::sync::{Arc, Mutex};
     let mut d = Driver::new("quick-location");

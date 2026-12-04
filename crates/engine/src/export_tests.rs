@@ -82,6 +82,50 @@ fn an_export_does_not_read_the_monitors_source() {
     assert!(s.media.cached(items[0]).is_none(), "the export opened the monitors' source");
 }
 
+fn saved_interview(dir: &Scratch) -> (Session, PathBuf) {
+    let path = dir.0.join("Interview.mp4");
+    crate::media_test_util::make_movie(&path, filmcraft_media::DemoScene::Dunes, 64, 36, 2);
+    let mut s = Session::default();
+    let imported = s.execute("file.import", json!({"paths": [path]})).unwrap();
+    s.execute("file.newSequence", json!({"fromItem": imported["items"][0]})).unwrap();
+    s.execute("file.saveAs", json!({"path": dir.path("Edit.fcproj")})).unwrap();
+    assert_eq!(s.project.item(s.state.active_sequence.unwrap()).unwrap().name, "Interview");
+    (s, path)
+}
+
+#[test]
+fn automatic_quick_export_skips_project_media() {
+    let dir = Scratch::new("automatic-collision");
+    let (mut s, source) = saved_interview(&dir);
+    let original = std::fs::read(&source).unwrap();
+    let second = dir.path("Interview export.mp4");
+    std::fs::copy(&source, &second).unwrap();
+    s.execute("file.import", json!({"paths": [second]})).unwrap();
+
+    let result = s.execute("export.quick", json!({"wait": true})).unwrap();
+    let output = result["path"].as_str().unwrap();
+    assert_eq!(output, dir.path("Interview export 2.mp4"));
+    assert!(std::fs::metadata(output).unwrap().len() > 0);
+    assert_eq!(std::fs::read(source).unwrap(), original);
+    assert_eq!(std::fs::read(second).unwrap(), original);
+}
+
+#[test]
+fn explicit_quick_export_rejects_project_media() {
+    let dir = Scratch::new("explicit-collision");
+    let (mut s, source) = saved_interview(&dir);
+    let original = std::fs::read(&source).unwrap();
+    let alias = dir.0.join("alias.mp4");
+    std::fs::hard_link(&source, &alias).unwrap();
+    for path in [&source, &alias, &dir.0.join("subdir/../Interview.mp4")] {
+        let result = s.execute("export.quick", json!({"path": path, "wait": true}));
+        assert!(result.is_err(), "accepted a project media file as output");
+        assert!(result.unwrap_err().to_string().contains("project media"));
+        assert_eq!(std::fs::read(&source).unwrap(), original);
+        assert!(s.jobs.is_empty());
+    }
+}
+
 /// A scratch directory under the workspace `target/`, removed when dropped.
 struct Scratch(PathBuf);
 

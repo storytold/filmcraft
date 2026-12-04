@@ -27,7 +27,7 @@ use std::sync::atomic::Ordering;
 
 use filmcraft_export::presets::{DEFAULT_PRESET, preset_key};
 use filmcraft_export::{BitrateMode, ExportPreset, ExportSettings, Format, GpuRendering, HardwareEncoding};
-use filmcraft_project::{ItemId, Project};
+use filmcraft_project::{ItemId, MediaRef, Project};
 use filmcraft_time::{FrameRate, Tick, TimeRange};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -463,23 +463,90 @@ fn is_folder(x: &str) -> bool {
     x.ends_with(['/', '\\']) || Path::new(x).is_dir()
 }
 
+#[derive(PartialEq, Eq, Hash)]
+enum ExportFile {
+    Path(PathBuf),
+    #[cfg(unix)]
+    Inode(u64, u64),
+    #[cfg(windows)]
+    FileTimesAndSize(u64, u64, u64),
+}
+
+fn export_file_keys(path: &Path) -> impl Iterator<Item = ExportFile> + use<> {
+    let real = path.canonicalize().unwrap_or_else(|_| {
+        path.parent()
+            .zip(path.file_name())
+            .and_then(|(dir, name)| Some(dir.canonicalize().ok()?.join(name)))
+            .or_else(|| std::path::absolute(path).ok())
+            .unwrap_or_else(|| path.to_owned())
+    });
+    #[cfg(unix)]
+    let identity = real.metadata().ok().map(|m| {
+        use std::os::unix::fs::MetadataExt;
+        ExportFile::Inode(m.dev(), m.ino())
+    });
+    #[cfg(windows)]
+    let identity = real.metadata().ok().map(|m| {
+        use std::os::windows::fs::MetadataExt;
+        // Stable std has no Windows file index. Err on the side of protecting a hard link.
+        ExportFile::FileTimesAndSize(m.creation_time(), m.last_write_time(), m.file_size())
+    });
+    #[cfg(not(any(unix, windows)))]
+    let identity = None;
+    std::iter::once(ExportFile::Path(real)).chain(identity)
+}
+
+fn project_media_files<'a>(s: &'a Session, project: &'a Project) -> impl Iterator<Item = ExportFile> + 'a {
+    project
+        .items
+        .values()
+        .filter_map(|i| i.as_media())
+        .flat_map(|m| std::iter::once(&m.media).chain(&m.proxy))
+        .filter_map(|media| {
+            let MediaRef::File { path } = media else { return None };
+            s.media.follow(path).ok()
+        })
+        .flat_map(|file| export_file_keys(Path::new(&file)))
+}
+
+/// Keep a suggested filename in its folder, skipping names used by source or proxy media.
+pub fn suggested_export_path(s: &Session, path: String) -> Result<String> {
+    let files: std::collections::HashSet<_> = project_media_files(s, &s.project).collect();
+    let available = |path: &Path| !export_file_keys(path).any(|key| files.contains(&key));
+    if available(Path::new(&path)) {
+        return Ok(path);
+    }
+    let base = Path::new(&path);
+    let (stem, ext) = base.file_stem().zip(base.extension()).ok_or_else(|| bad("export", "suggested filename needs an extension"))?;
+    let (stem, ext) = (stem.to_string_lossy(), ext.to_string_lossy());
+    for n in 1..=10_000 {
+        let name = if n == 1 { format!("{stem} export.{ext}") } else { format!("{stem} export {n}.{ext}") };
+        let next = base.with_file_name(name);
+        if available(&next) {
+            return Ok(next.to_string_lossy().into_owned());
+        }
+    }
+    Err(bad("export", "could not find a filename distinct from project media. Choose another destination"))
+}
+
 /// Output path for `seq`: the `path` param (a file, or a directory ending in `/` or existing), else
 /// `<default dir>/<sequence name>.<ext>`; `suffix` distinguishes several items.
-fn output_path(s: &Session, p: &Value, seq: ItemId, settings: &ExportSettings, suffix: Option<usize>) -> String {
+fn output_path(s: &Session, p: &Value, seq: ItemId, settings: &ExportSettings, suffix: Option<usize>) -> Result<String> {
     let name = s.project.item(seq).map(|i| i.name.clone()).unwrap_or_else(|| "Sequence".into());
-    let base = match str_p(p, "path").map(expand_home) {
-        Some(x) if is_folder(&x) => Path::new(&x).join(file_safe(&name)).to_string_lossy().to_string(),
-        Some(x) => x,
-        None => default_export_dir(s).join(file_safe(&name)).to_string_lossy().to_string(),
+    let (base, automatic) = match str_p(p, "path").map(expand_home) {
+        Some(x) if is_folder(&x) => (Path::new(&x).join(file_safe(&name)).to_string_lossy().to_string(), true),
+        Some(x) => (x, false),
+        None => (default_export_dir(s).join(file_safe(&name)).to_string_lossy().to_string(), true),
     };
     let path = with_extension(&base, settings);
-    match suffix {
+    let path = match suffix {
         Some(n) if n > 0 => match path.rsplit_once('.') {
-            Some((a, e)) => format!("{a}_{}.{e}", n + 1),
-            None => format!("{path}_{}", n + 1),
+            Some((a, e)) => format!("{a}_{}.{e}", n.saturating_add(1)),
+            None => format!("{path}_{}", n.saturating_add(1)),
         },
         _ => path,
-    }
+    };
+    if automatic { suggested_export_path(s, path) } else { Ok(path) }
 }
 
 /// Write the caption sidecar (`settings.caption_sidecar`) next to `path` for `range` of `seq`.
@@ -520,6 +587,13 @@ pub fn spawn_export(s: &mut Session, project: Arc<Project>, seq: ItemId, mut set
     }
     if let Some(dir) = Path::new(&settings.path).parent().filter(|d| !d.as_os_str().is_empty() && !s.services.export_in_memory()) {
         let _ = std::fs::create_dir_all(dir);
+    }
+    // Check the final path before sidecars or the muxer can write, including when a queued job starts.
+    let output: Vec<_> = export_file_keys(Path::new(&settings.path)).collect();
+    if project_media_files(s, &project).any(|file| output.contains(&file))
+        || (!Arc::ptr_eq(&project, &s.project) && project_media_files(s, &s.project).any(|file| output.contains(&file)))
+    {
+        return Err(bad("export", format!("{} is project media. Choose another destination", settings.path)));
     }
     write_sidecar(s, &project, seq, &settings)?;
     let id = s.jobs.iter().map(|j| j.id).max().unwrap_or(0) + 1;
@@ -620,7 +694,7 @@ pub fn export_media(s: &mut Session, p: &Value) -> Result<Value> {
     let project = s.project.clone();
     let (range, warnings) = range_with_warnings(s, &project, seq, p.get("range"), p, cmd)?;
     settings.range = range;
-    settings.path = output_path(s, p, seq, &settings, None);
+    settings.path = output_path(s, p, seq, &settings, None)?;
     let wait = bool_p(p, "wait").unwrap_or(false);
     let path = settings.path.clone();
     let files = sequence_files(&project, seq, &settings);
@@ -840,7 +914,7 @@ fn queue_add(s: &mut Session, p: &Value) -> Result<Value> {
             warnings.extend(range_warnings);
             // several ranges of one sequence get numbered names; several sequences their own names
             let suffix = if many && (ranges.len() > 1 || str_p(p, "path").is_some_and(|x| !is_folder(&expand_home(x)))) { Some(n) } else { None };
-            st.path = output_path(s, p, seq, &st, suffix);
+            st.path = output_path(s, p, seq, &st, suffix)?;
             n += 1;
             items.push((seq, st));
         }
@@ -999,7 +1073,7 @@ fn quick(s: &mut Session, p: &Value) -> Result<Value> {
     let project = s.project.clone();
     let (range, warnings) = range_with_warnings(s, &project, seq, q.get("range"), &q, cmd)?;
     settings.range = range;
-    settings.path = output_path(s, &q, seq, &settings, None);
+    settings.path = output_path(s, &q, seq, &settings, None)?;
     let wait = bool_p(p, "wait").unwrap_or(false);
     let path = settings.path.clone();
     let files = sequence_files(&project, seq, &settings);
@@ -1018,7 +1092,7 @@ fn resolve(s: &mut Session, p: &Value) -> Result<Value> {
     let project = s.project.clone();
     let (range, warnings) = range_with_warnings(s, &project, seq, p.get("range"), p, cmd)?;
     settings.range = range;
-    settings.path = output_path(s, p, seq, &settings, None);
+    settings.path = output_path(s, p, seq, &settings, None)?;
     let q = project.sequence(seq).ok_or(EngineError::NoSequence)?;
     let range = filmcraft_export::export_range(&project, seq, &settings).map_err(|e| EngineError::Other(e.to_string()))?;
     let (w, h, rate, sr) = (q.settings.width, q.settings.height, q.settings.frame_rate, q.settings.sample_rate);
