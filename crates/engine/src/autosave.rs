@@ -195,6 +195,11 @@ pub struct Preferences {
     pub project_panel: crate::project_panel::ProjectPanelPrefs,
     /// Media Browser: Favorites, recent directories, file types, view, columns.
     pub media_browser: crate::media_browser::MediaBrowserPrefs,
+    /// Settings ▸ AI Integrations: the control port agents connect on while the ArtCraft Launcher's
+    /// switch lets them in, the folders they open from and save to, and what `filmcraft-cli mcp`
+    /// does while the app is closed. Only the person changes them: `prefs.set` and `prefs.reset`
+    /// refuse this section ([`crate::Session::set_agent_settings`] is the dialog's way in).
+    pub integrations: craft_control::agents::AgentSettings,
 }
 
 impl Default for Preferences {
@@ -222,6 +227,7 @@ impl Default for Preferences {
             voice_over: Default::default(),
             project_panel: Default::default(),
             media_browser: Default::default(),
+            integrations: Default::default(),
         }
     }
 }

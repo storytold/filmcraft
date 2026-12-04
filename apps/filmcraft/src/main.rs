@@ -715,8 +715,32 @@ fn app_creator(
             // From here the app drains the queue on its first pass: stop rejecting requests.
             ready.store(true, Ordering::Relaxed);
         }
+        app.agents = agents(control_port, data_dir.clone().or_else(default_data_dir), &cc.egui_ctx);
         Ok(Box::new(app))
     })
+}
+
+/// Agents in the open window: while the ArtCraft Launcher's switch (Settings › AI agents) names
+/// FilmCraft, the agent link serves the control channel for `filmcraft-cli mcp` and publishes
+/// `agent-connection.json` in the data folder (`filmcraft_ui_egui::agents`). `--control` manages its
+/// own server for the whole run instead. A Nightly build is not the app the launcher's switch names,
+/// so it takes no agents this way.
+fn agents(control_port: Option<u16>, data_dir: Option<std::path::PathBuf>, ctx: &egui::Context) -> filmcraft_ui_egui::agents::Agents {
+    use craft_automation::agents::{AgentLink, AgentSwitch, remove_stale_connection};
+    if launch_profile::current().is_nightly() {
+        return Default::default();
+    }
+    // A file a crashed launch left behind names a port nothing serves.
+    if let Some(dir) = &data_dir {
+        remove_stale_connection(dir);
+    }
+    let wake = ctx.clone();
+    // The launcher's app list names FilmCraft by its catalog id, the same as the Nightly profile's.
+    let switch = AgentSwitch::watch(profile_root::APP_ID, move || wake.request_repaint());
+    match control_port {
+        Some(port) => filmcraft_ui_egui::agents::Agents::managed_by_launch(port, switch),
+        None => filmcraft_ui_egui::agents::Agents::new(AgentLink::new(data_dir, format!("FilmCraft {}", version_text())), switch),
+    }
 }
 
 /// Files copied in the file manager, else an image, on the system clipboard (Paste, #611).
