@@ -79,30 +79,101 @@ fn saved_file(data: &Path) -> Value {
 }
 
 #[test]
-fn retired_script_template_reopens_the_last_layout_and_preserves_saved_workspaces() {
-    let data = data_dir("retired-script");
+fn the_lined_script_workspace_opens_its_layout_and_comes_back_after_a_restart() {
+    let data = data_dir("lined-script");
+    let mut d = Driver::launch(&data);
+    d.menu("window.workspace.linedscript", json!({}));
+    assert_eq!(d.workspace(), "Lined Script");
+    assert!(d.shows(PanelKind::Script) && d.shows(PanelKind::Program) && d.shows(PanelKind::Timeline));
+    assert!(d.workspaces_menu().iter().any(|(name, checked)| name == "Lined Script" && *checked));
+    d.snapshot("lined-script");
+    d.app().remember_layout();
+    drop(d);
+
+    let mut reopened = Driver::launch(&data);
+    assert_eq!(reopened.workspace(), "Lined Script", "a project closed in Lined Script reopens in it, not in Editing");
+    assert!(reopened.shows(PanelKind::Script));
+    drop(reopened);
+
+    // a file from before #5364, when the built-in was named Script, opens the restored built-in
+    let mut prefs = saved_file(&data);
+    prefs["current"] = json!("Script");
+    prefs["last"]["name"] = json!("Script");
+    std::fs::write(data.join("workspaces.json"), serde_json::to_vec(&prefs).unwrap()).unwrap();
+    let mut old = Driver::launch(&data);
+    assert_eq!(old.workspace(), "Lined Script");
+    assert!(old.shows(PanelKind::Script));
+}
+
+#[test]
+fn a_custom_workspace_named_script_stays_the_users_own() {
+    // While the built-in was retired, an editor could save their own workspace named Script
+    let data = data_dir("custom-script");
     let mut d = Driver::launch(&data);
     d.menu("window.panel.Script", json!({}));
+    d.menu("window.panel.Info", json!({}));
     d.app().remember_layout();
     drop(d);
     let mut prefs = saved_file(&data);
     prefs["current"] = json!("Script");
     prefs["last"]["name"] = json!("Script");
-    let path = data.join("workspaces.json");
-    std::fs::write(&path, serde_json::to_vec(&prefs).unwrap()).unwrap();
-
-    let mut migrated = Driver::launch(&data);
-    assert_eq!(migrated.workspace(), "Editing");
-    assert!(migrated.shows(PanelKind::Script));
-    assert!(!migrated.workspaces_menu().iter().any(|(name, _)| name == "Script" || name == "Lined Script"));
-    drop(migrated);
-
     prefs["saved"] = json!([prefs["last"]]);
-    std::fs::write(path, serde_json::to_vec(&prefs).unwrap()).unwrap();
-    let mut custom = Driver::launch(&data);
-    assert_eq!(custom.workspace(), "Script");
-    assert!(custom.shows(PanelKind::Script));
-    assert!(custom.workspaces_menu().iter().any(|(name, checked)| name == "Script" && *checked));
+    std::fs::write(data.join("workspaces.json"), serde_json::to_vec(&prefs).unwrap()).unwrap();
+
+    let mut d = Driver::launch(&data);
+    assert_eq!(d.workspace(), "Script", "the saved custom workspace opens, not the built-in");
+    assert!(d.shows(PanelKind::Script) && d.shows(PanelKind::Info), "with its own layout");
+    let menu = d.workspaces_menu();
+    assert!(menu.iter().any(|(name, checked)| name == "Script" && *checked), "{menu:?}");
+    assert!(menu.iter().any(|(name, checked)| name == "Lined Script" && !*checked), "{menu:?}");
+    // the custom workspace's own controls work: rename it, then delete it
+    assert_eq!(d.menu("window.workspace.rename", json!({"from": "Script", "to": "My Script"}))["to"], "My Script");
+    assert!(d.workspaces_menu().iter().any(|(name, _)| name == "My Script"));
+    d.menu("window.workspace.delete", json!({"name": "My Script"}));
+    let menu = d.workspaces_menu();
+    assert!(!menu.iter().any(|(name, _)| name == "My Script" || name == "Script"), "{menu:?}");
+    assert!(menu.iter().any(|(name, _)| name == "Lined Script"), "the built-in stays");
+}
+
+#[test]
+fn a_custom_workspace_already_named_lined_script_keeps_its_layout_under_a_distinct_name() {
+    // Before this build the built-in was named Script, so an editor could save their own
+    // workspace as Lined Script. A file from then has no `linedScriptBuiltin` marker.
+    let data = data_dir("custom-lined-script");
+    let mut d = Driver::launch(&data);
+    d.menu("window.panel.Script", json!({}));
+    d.menu("window.panel.Info", json!({}));
+    d.app().remember_layout();
+    drop(d);
+    let mut prefs = saved_file(&data);
+    prefs.as_object_mut().unwrap().remove("linedScriptBuiltin");
+    prefs["current"] = json!("Lined Script");
+    prefs["last"]["name"] = json!("Lined Script");
+    prefs["saved"] = json!([prefs["last"]]);
+    std::fs::write(data.join("workspaces.json"), serde_json::to_vec(&prefs).unwrap()).unwrap();
+
+    let mut d = Driver::launch(&data);
+    assert_eq!(d.workspace(), "Lined Script (custom)", "the saved custom workspace keeps being the current one");
+    assert!(d.shows(PanelKind::Script) && d.shows(PanelKind::Info), "with its own layout");
+    let menu = d.workspaces_menu();
+    assert!(menu.iter().any(|(name, checked)| name == "Lined Script (custom)" && *checked), "{menu:?}");
+    assert!(menu.iter().any(|(name, checked)| name == "Lined Script" && !*checked), "the built-in is separate: {menu:?}");
+    assert_eq!(d.menu("window.workspace.rename", json!({"from": "Lined Script (custom)", "to": "My Lined Script"}))["to"], "My Lined Script");
+    d.menu("window.workspace.delete", json!({"name": "My Lined Script"}));
+    let menu = d.workspaces_menu();
+    assert!(!menu.iter().any(|(name, _)| name.starts_with("My Lined Script") || name == "Lined Script (custom)"), "{menu:?}");
+    assert!(menu.iter().any(|(name, _)| name == "Lined Script"), "the built-in stays");
+
+    // From this build on, saved changes to the built-in stay the built-in's after a restart.
+    d.menu("window.workspace.linedscript", json!({}));
+    d.menu("window.panel.Markers", json!({}));
+    d.menu("window.workspace.saveChanges", json!({}));
+    d.app().remember_layout();
+    drop(d);
+    let mut d = Driver::launch(&data);
+    assert_eq!(d.workspace(), "Lined Script");
+    assert!(d.shows(PanelKind::Markers), "the built-in's saved changes come back");
+    assert!(!d.workspaces_menu().iter().any(|(name, _)| name.starts_with("Lined Script (custom)")));
 }
 
 fn built_in_keeps_saved_changes_and_restores(d: &mut Driver) {
@@ -147,6 +218,7 @@ fn save_switch_reset_rename_delete_and_restart() {
             "Editing",
             "Effects",
             "Learning",
+            "Lined Script",
             "Review",
             "Vertical",
             "Reset to Saved Layout",
