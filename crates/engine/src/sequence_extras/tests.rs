@@ -313,3 +313,155 @@ fn cmd_d_on_an_adjustment_layer_fades_its_effects_in_and_out() {
         assert!((0.25..0.75).contains(&k), "halfway through the dissolve the grade is about half on: {k:.3}");
     }
 }
+
+/// Auto Reframe Sequence (#1564): a 9:16 copy of a 16:9 edit whose picture clips follow their
+/// subject; the original is untouched and one undo removes the copy.
+#[test]
+fn auto_reframe_sequence_makes_a_vertical_copy() {
+    let mut s = demo();
+    let orig = s.state.active_sequence.unwrap();
+    let before = s.active_sequence().unwrap().clone();
+    let n_items = s.project.items.len();
+    let r = s.execute("sequence.autoReframe", json!({})).unwrap();
+    assert_eq!((r["width"].as_u64(), r["height"].as_u64()), (Some(1080), Some(1920)), "{r}");
+    let copy = s.state.active_sequence.unwrap();
+    assert_ne!(copy, orig, "the copy opens");
+    let q = s.active_sequence().unwrap();
+    let pictures: Vec<_> = q
+        .video_tracks
+        .iter()
+        .flat_map(|t| &t.items)
+        .filter(|it| s.project.item(it.item).is_some_and(|x| matches!(x.kind, ItemKind::Media(_) | ItemKind::Subclip { .. } | ItemKind::Sequence(_))))
+        .collect();
+    assert!(!pictures.is_empty());
+    assert!(pictures.iter().all(|it| it.effects.iter().filter(|e| e.effect == "auto_reframe").count() == 1));
+    assert_eq!(r["reframed"].as_u64(), Some(pictures.len() as u64));
+    q.check().unwrap();
+    // the original is as it was
+    let ItemKind::Sequence(o) = &s.project.item(orig).unwrap().kind else { panic!() };
+    assert_eq!(**o, before);
+    // one undo step
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project.items.len(), n_items);
+    // other aspects and the short side
+    assert_eq!(crate::sequence_extras::reframe_size(1920, 1080, "1:1"), Some((1080, 1080)));
+    assert_eq!(crate::sequence_extras::reframe_size(1920, 1080, "4:5"), Some((1080, 1350)));
+    assert_eq!(crate::sequence_extras::reframe_size(1080, 1920, "16:9"), Some((1920, 1080)));
+    // a short side above 8192 is kept while the long side fits 16384
+    assert_eq!(crate::sequence_extras::reframe_size(10000, 10000, "1:1"), Some((10000, 10000)));
+    assert_eq!(crate::sequence_extras::reframe_size(12000, 10000, "9:16"), Some((9216, 16384)));
+    // hostile sizes stay even and bounded
+    for (w, h) in [(0, 0), (1, 3), (u32::MAX, u32::MAX), (7, 100_000)] {
+        for a in ["9:16", "1:1", "4:5", "16:9"] {
+            let (nw, nh) = crate::sequence_extras::reframe_size(w, h, a).unwrap();
+            assert!(nw % 2 == 0 && nh % 2 == 0 && (2..=16384).contains(&nw) && (2..=16384).contains(&nh), "{w}×{h} {a}");
+        }
+    }
+    assert!(s.execute("sequence.autoReframe", json!({"aspect": "3:2"})).is_err());
+    assert!(s.execute("sequence.autoReframe", json!({"preset": "warp"})).is_err());
+}
+
+/// A subclip edited into the timeline is a picture too: the reframed copy gives it Auto Reframe.
+#[test]
+fn auto_reframe_sequence_covers_subclips() {
+    let mut s = demo();
+    let ocean = s.project.items.iter().find(|(_, it)| it.name == "Ocean_Sunset.mp4").map(|(id, _)| *id).unwrap();
+    let r24 = filmcraft_time::FrameRate::FPS_23_976;
+    s.execute("source.open", json!({"item": ocean.0})).unwrap();
+    s.execute("project.setMarks", json!({"item": ocean.0, "in": r24.tick_of(24).0, "out": r24.tick_of(71).0})).unwrap();
+    let sub = s.execute("clip.makeSubclip", json!({})).unwrap()["item"].as_u64().unwrap();
+    s.execute("source.open", json!({"item": sub})).unwrap();
+    s.execute("playhead.set", json!({"frame": 0})).unwrap();
+    s.execute("source.overwrite", json!({})).unwrap();
+    s.execute("sequence.autoReframe", json!({})).unwrap();
+    let q = s.active_sequence().unwrap();
+    let placed: Vec<_> = q.video_tracks.iter().flat_map(|t| &t.items).filter(|it| it.item.0 == sub).collect();
+    assert!(!placed.is_empty(), "the subclip is on a video track");
+    assert!(placed.iter().all(|it| it.effects.iter().any(|e| e.effect == "auto_reframe")), "the subclip is reframed");
+}
+
+/// The reframed picture fills the new frame: the copy's clips used to keep the Motion position of
+/// the 16:9 edit (its centre, 960 × 540), so in the 1080 × 1920 copy the picture sat in the top
+/// half and the bottom of the frame stayed black.
+#[test]
+fn auto_reframed_picture_fills_the_vertical_frame() {
+    let mut s = demo();
+    s.execute("sequence.autoReframe", json!({})).unwrap();
+    // a clip whose picture is bright from top to bottom (the dunes), away from the transitions
+    s.execute("playhead.set", json!({"seconds": 15.0})).unwrap();
+    let img = s.render_program(0.125).unwrap();
+    assert!(img.h > img.w, "a vertical frame");
+    // mean brightness of a band of rows
+    let band = |y0: usize, y1: usize| {
+        let (mut sum, mut n) = (0.0f32, 0usize);
+        for y in y0..y1 {
+            for x in 0..img.w {
+                let p = img.get(x, y);
+                sum += (p[0] + p[1] + p[2]) / 3.0;
+                n += 1;
+            }
+        }
+        sum / n.max(1) as f32
+    };
+    let (top, bottom) = (band(0, img.h / 8), band(img.h - img.h / 8, img.h));
+    assert!(top > 0.05 && bottom > 0.05, "the picture reaches both ends of the frame (top {top}, bottom {bottom})");
+}
+
+/// The picture's size on screen and its centre's offset from the frame's centre, in sequence
+/// pixels, for the first clip of the active sequence.
+fn picture_on_screen(s: &Session) -> ((f64, f64), (f64, f64)) {
+    let q = s.active_sequence().unwrap();
+    let it = &q.video_tracks[0].items[0];
+    let src = s.project.source_size(it.item).unwrap();
+    let m = filmcraft_render::motion_matrix(q, it, src, s.project.source_par(it.item), it.effect_time_at(it.start));
+    let a = m.apply(filmcraft_geom::Vec2::new(0.0, 0.0));
+    let b = m.apply(filmcraft_geom::Vec2::new(src.0 as f64, src.1 as f64));
+    let (cw, ch) = (f64::from(q.settings.width) / 2.0, f64::from(q.settings.height) / 2.0);
+    (((b.x - a.x).abs(), (b.y - a.y).abs()), ((a.x + b.x) / 2.0 - cw, (a.y + b.y) / 2.0 - ch))
+}
+
+/// A clip whose source is not shaped like the sequence (a square picture fitted into 16:9 by Scale
+/// to Frame Size) fills the vertical copy exactly, not three times over, and a clip moved off
+/// centre keeps its place relative to its picture.
+#[test]
+fn auto_reframe_sizes_each_clip_from_its_own_source() {
+    let mut s = demo();
+    let media = s.active_sequence().unwrap().video_tracks[0].items[0].item;
+    let sq = s.execute("file.newSequence", json!({"name": "Square", "width": 1080, "height": 1080, "fromItem": media.0, "video": 1, "audio": 1})).unwrap();
+    s.execute("file.newSequence", json!({"name": "Wide", "width": 1920, "height": 1080, "fromItem": sq["sequence"], "video": 1, "audio": 1})).unwrap();
+    let clip = s.active_sequence().unwrap().video_tracks[0].items[0].clone();
+    s.execute("timeline.select", json!({"clips": [clip.id.0]})).unwrap();
+    if !clip.scale_to_frame {
+        s.execute("clip.scaleToFrameSize", json!({})).unwrap();
+    }
+    s.execute("effects.setParam", json!({"clip": clip.id.0, "effect": "motion", "param": "position", "value": [1060.0, 540.0]})).unwrap();
+    let (size0, off0) = picture_on_screen(&s);
+    s.execute("sequence.autoReframe", json!({"aspect": "9:16"})).unwrap();
+    let q = s.active_sequence().unwrap();
+    assert_eq!((q.settings.width, q.settings.height), (1080, 1920));
+    let (size, off) = picture_on_screen(&s);
+    // it covers the 1080 × 1920 frame, and only just: its tighter side matches the frame
+    let cover = (size.0 / 1080.0).min(size.1 / 1920.0);
+    assert!((cover - 1.0).abs() < 0.01, "the square picture is {size:?} for a 1080 × 1920 frame");
+    // the offset grows with the picture
+    assert!((off.0 / size.0 - off0.0 / size0.0).abs() < 1e-6, "offset {off:?} of {size:?} (was {off0:?} of {size0:?})");
+}
+
+/// A sequence with wide pixels (2:1) gives a copy seen at the aspect asked for: the copy has
+/// square pixels and is sized from the old frame as it is seen, and the picture still covers it.
+#[test]
+fn auto_reframe_of_wide_pixels_is_seen_at_the_asked_aspect() {
+    let mut s = demo();
+    let seq = s.state.active_sequence.unwrap();
+    let mut p = (*s.project).clone();
+    p.sequence_mut(seq).unwrap().settings.par = (2, 1);
+    s.project = Arc::new(p);
+    s.execute("sequence.autoReframe", json!({"aspect": "9:16"})).unwrap();
+    let q = s.active_sequence().unwrap();
+    let (par, w, h) = (q.settings.par, f64::from(q.settings.width), f64::from(q.settings.height));
+    let seen = w * filmcraft_project::par_ratio(par) / h;
+    assert!((seen - 9.0 / 16.0).abs() < 0.01, "the copy is seen at {seen} ({w} × {h}, pixels {par:?})");
+    let (size, _) = picture_on_screen(&s);
+    let cover = (size.0 / w).min(size.1 / h);
+    assert!(cover > 0.99, "the picture {size:?} covers the {w} × {h} frame");
+}

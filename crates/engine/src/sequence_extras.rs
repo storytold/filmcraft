@@ -70,6 +70,15 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             simplify,
         ),
         spec(
+            "sequence.autoReframe",
+            "Auto Reframe Sequence…",
+            &["Sequence"],
+            None,
+            r#"{"aspect":"9:16|1:1|4:5|16:9"="9:16","preset":"slower|default|faster"?,"name":str?}"#,
+            has_video_clips,
+            auto_reframe,
+        ),
+        spec(
             "captions.showActiveOnly",
             "Show Active Caption Tracks Only",
             &["Sequence", "Captions"],
@@ -110,6 +119,12 @@ fn has_audio_clips(s: &Session) -> std::result::Result<(), String> {
 fn can_transcribe_sequence(s: &Session) -> std::result::Result<(), String> {
     crate::transcript::can_transcribe(s)?;
     has_audio_clips(s)
+}
+
+fn has_video_clips(s: &Session) -> std::result::Result<(), String> {
+    has_seq(s)?;
+    let q = s.active_sequence().ok_or("no sequence is open")?;
+    if q.video_tracks.iter().any(|t| !t.items.is_empty()) { Ok(()) } else { Err("the sequence has no video clips".into()) }
 }
 
 fn has_caption_track(s: &Session) -> std::result::Result<(), String> {
@@ -291,6 +306,165 @@ fn transcribe(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     s.execute("transcript.generate", params)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Auto Reframe Sequence
+// ---------------------------------------------------------------------------------------------
+
+/// The frame size of `aspect` ("9:16", "1:1", "4:5", "16:9") built on the short side of a
+/// `w`×`h` sequence (1920×1080 → 1080×1920 for 9:16), even and within the encoders' limits.
+pub fn reframe_size(w: u32, h: u32, aspect: &str) -> Option<(u32, u32)> {
+    let (aw, ah) = match aspect {
+        "9:16" => (9u64, 16u64),
+        "1:1" => (1, 1),
+        "4:5" => (4, 5),
+        "16:9" => (16, 9),
+        _ => return None,
+    };
+    // the largest short side that keeps the long side within 16384 for this aspect
+    let short = u64::from(w.min(h)).clamp(2, 16384 * aw.min(ah) / aw.max(ah));
+    // the short side of the new frame is the old one; the long side follows the ratio
+    let (nw, nh) = if aw <= ah { (short, short * ah / aw) } else { (short * aw / ah, short) };
+    let even = |v: u64| u32::try_from((v / 2 * 2).clamp(2, 16384)).ok();
+    Some((even(nw)?, even(nh)?))
+}
+
+/// Sequence ▸ Auto Reframe Sequence…: a copy of the open sequence in another aspect (9:16 for
+/// TikTok / Reels / Shorts by default), every picture clip carrying Auto Reframe so the subject
+/// stays in frame. The original is untouched; the copy opens. One undo step.
+fn auto_reframe(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "sequence.autoReframe";
+    let aspect = str_p(p, "aspect").unwrap_or("9:16");
+    let preset = match str_p(p, "preset").unwrap_or("default") {
+        "slower" => 0,
+        "default" => 1,
+        "faster" => 2,
+        other => return Err(bad(cmd, format!("unknown preset `{other}` (slower, default or faster)"))),
+    };
+    let seq_id = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
+    let src = s.project.item(seq_id).cloned().ok_or(EngineError::NoSequence)?;
+    let ItemKind::Sequence(orig) = &src.kind else { return Err(EngineError::NoSequence) };
+    // the old frame as it is seen (its display size: wider than its pixels with wide pixels); the
+    // copy has square pixels, so it is seen at the aspect asked for
+    let seq_par = filmcraft_project::sane_par(orig.settings.par);
+    let seq_q = filmcraft_project::par_ratio(seq_par);
+    let (old_w, old_h) = (f64::from(orig.settings.width.max(1)) * seq_q, f64::from(orig.settings.height.max(1)));
+    // display width in whole pixels (a float-to-integer `as` saturates; the size is checked below)
+    let (w, h) = reframe_size(old_w.round() as u32, orig.settings.height, aspect)
+        .ok_or_else(|| bad(cmd, format!("unknown aspect `{aspect}` (9:16, 1:1, 4:5 or 16:9)")))?;
+    let def = filmcraft_project::find_effect("auto_reframe").ok_or_else(|| EngineError::Other("the Auto Reframe effect is missing".into()))?;
+    // The effect follows the subject inside a window of the target shape in the layer's own
+    // frame; Motion then scales that window up to cover the new frame and centres it there.
+    // (With "Sequence" as its target the effect zoomed inside the 16:9 layer instead, which the
+    // copy's Motion, still at the old frame's centre and scale, left in the top of a 9:16 frame.)
+    let target = match aspect {
+        "9:16" => 1,
+        "1:1" => 2,
+        "4:5" => 3,
+        _ => 4,
+    };
+    let (new_w, new_h) = (f64::from(w.max(1)), f64::from(h.max(1)));
+    let cover = (new_w / old_w).max(new_h / old_h);
+    let fit = (new_w / old_w).min(new_h / old_h);
+    let name = str_p(p, "name").map(str::to_string).unwrap_or_else(|| format!("{} ({aspect})", src.name));
+    let (id, reframed) = s.edit("Auto Reframe Sequence", |pr, st| {
+        let mut q = (**orig).clone();
+        q.settings.width = w;
+        q.settings.height = h;
+        q.settings.par = (1, 1);
+        let mut reframed = 0usize;
+        for t in &mut q.video_tracks {
+            for it in &mut t.items {
+                // pictures only: titles and shapes are laid out for the new frame already, and a
+                // clip reframed by hand keeps what was chosen
+                let picture = pr.item(it.item).is_some_and(|x| matches!(x.kind, ItemKind::Media(_) | ItemKind::Subclip { .. } | ItemKind::Sequence(_)));
+                if !picture || it.effects.iter().any(|e| e.effect == "auto_reframe") {
+                    continue;
+                }
+                let mut inst = def.instance();
+                if let Some(v) = inst.params.get_mut("preset") {
+                    v.value = filmcraft_project::ParamValue::Choice(preset);
+                }
+                if let Some(v) = inst.params.get_mut("aspect") {
+                    v.value = filmcraft_project::ParamValue::Choice(target);
+                }
+                // the picture grows by `cover`. A clip scaled to the frame is first fitted into each
+                // frame from its own display size, as the renderer does, so its Scale also makes up
+                // for the change of fit (for a source shaped like the old frame, cover / fit).
+                let grow = if it.scale_to_frame {
+                    match (pr.source_size(it.item), pr.source_par(it.item)) {
+                        (Some((sw, sh)), par) => {
+                            let p = filmcraft_project::par_ratio(par.map_or(seq_par, filmcraft_project::sane_par));
+                            let (dw, dh) = (f64::from(sw.max(1)) * p, f64::from(sh.max(1)));
+                            // `fw` is a display width: the old frame's already counts its pixels' shape
+                            let fit_in = |fw: f64, fh: f64| (fw / dw).min(fh / dh);
+                            cover * fit_in(old_w, old_h) / fit_in(new_w, new_h)
+                        }
+                        (None, _) => cover / fit,
+                    }
+                } else {
+                    cover
+                };
+                if let Some(m) = it.effects.iter_mut().find(|e| e.effect == "motion") {
+                    // Position is in sequence pixels: an old offset is `seq_q` times wider on screen
+                    let old_c = (f64::from(orig.settings.width.max(1)) / 2.0, old_h / 2.0);
+                    reframe_motion(m, grow, (cover * seq_q, cover), old_c, (new_w / 2.0, new_h / 2.0));
+                }
+                it.effects.push(inst);
+                reframed += 1;
+            }
+        }
+        q.check().map_err(EngineError::Other)?;
+        let bin = pr.root.parent_of(seq_id).filter(|b| b.0 != 0);
+        let id = pr.add_item(&name, src.label, ItemKind::Sequence(std::sync::Arc::new(q)), bin);
+        st.active_sequence = Some(id);
+        if !st.open_sequences.contains(&id) {
+            st.open_sequences.push(id);
+        }
+        st.selection.clear();
+        st.project_selection = vec![id];
+        Ok((id, reframed))
+    })?;
+    s.events.push(crate::Event::OpenSequence(id));
+    Ok(json!({"sequence": id.0, "name": name, "width": w, "height": h, "reframed": reframed}))
+}
+
+/// Motion of a clip copied into a reframed sequence: its Scale grows by `grow` and its position,
+/// taken from the old frame's centre, moves to the new one, its offset growing by `offset_grow`
+/// across and down (the picture's own growth, in the two frames' pixels: Position is in sequence
+/// pixels, which Scale to Frame Size does not touch). Auto positions (NaN, "the centre") stay auto; every keyframe moves the same way.
+fn reframe_motion(m: &mut filmcraft_project::EffectInstance, grow: f64, offset_grow: (f64, f64), old_c: (f64, f64), new_c: (f64, f64)) {
+    use filmcraft_project::ParamValue;
+    let ok = |v: f64| v.is_finite() && v > 0.0;
+    if !ok(grow) || !ok(offset_grow.0) || !ok(offset_grow.1) {
+        return;
+    }
+    let scale = |v: &mut ParamValue| {
+        if let ParamValue::Float(f) = v {
+            *f *= grow;
+        }
+    };
+    let place = |v: &mut ParamValue| {
+        if let ParamValue::Vec2(p) = v
+            && p.x.is_finite()
+            && p.y.is_finite()
+        {
+            p.x = (p.x - old_c.0) * offset_grow.0 + new_c.0;
+            p.y = (p.y - old_c.1) * offset_grow.1 + new_c.1;
+        }
+    };
+    for (name, param) in &mut m.params {
+        let f: &dyn Fn(&mut ParamValue) = match name.as_str() {
+            "scale" | "scale_width" => &scale,
+            "position" => &place,
+            _ => continue,
+        };
+        f(&mut param.value);
+        for k in &mut param.keyframes {
+            f(&mut k.value);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
