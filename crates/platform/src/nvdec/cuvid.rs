@@ -10,8 +10,9 @@ use filmcraft_frame::VideoFrame;
 use super::ffi::{
     CUVID_PKT_ENDOFPICTURE, CUVID_PKT_ENDOFSTREAM, CUVID_PKT_TIMESTAMP, CUVIDDECODECAPS, CUVIDDECODECREATEINFO, CUVIDEOFORMAT, CUVIDPARSERDISPINFO,
     CUVIDPARSERPARAMS, CUVIDPICPARAMS, CUVIDPROCPARAMS, CUVIDSOURCEDATAPACKET, CreateDecoder, CreateVideoParser, DecodePicture, DestroyDecoder,
-    DestroyVideoParser, GetDecoderCaps, MapVideoFrame, ParseVideoData, ShortRect, UnmapVideoFrame, cudaVideoChromaFormat_420, cudaVideoCodec_H264,
-    cudaVideoCodec_HEVC, cudaVideoCreate_PreferCUVID, cudaVideoDeinterlaceMode_Weave, cudaVideoSurfaceFormat_NV12, cudaVideoSurfaceFormat_P016,
+    DestroyVideoParser, GetDecoderCaps, MapVideoFrame, ParseVideoData, ShortRect, UnmapVideoFrame, cudaVideoChromaFormat_420, cudaVideoCodec_AV1,
+    cudaVideoCodec_H264, cudaVideoCodec_HEVC, cudaVideoCodec_VP9, cudaVideoCreate_PreferCUVID, cudaVideoDeinterlaceMode_Weave, cudaVideoSurfaceFormat_NV12,
+    cudaVideoSurfaceFormat_P016,
 };
 use crate::biplanar::{Biplanar, Geometry, to_frame};
 use crate::nvenc::device::Device;
@@ -369,6 +370,8 @@ impl Session {
         let codec = match codec {
             NalCodec::H264 => cudaVideoCodec_H264,
             NalCodec::Hevc => cudaVideoCodec_HEVC,
+            NalCodec::Vp9 => cudaVideoCodec_VP9,
+            NalCodec::Av1 => cudaVideoCodec_AV1,
         };
         let (api, library) = Api::load()?;
         let device = Box::new(Device::new()?);

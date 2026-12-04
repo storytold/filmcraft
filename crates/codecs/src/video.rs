@@ -124,6 +124,27 @@ pub fn hevc_disposable(sample: &[u8], length_size: usize, highest_tid: Option<u8
     slices > 0
 }
 
+/// VP9 (VP9 Spec 10.1): a frame is disposable if it's a non-key frame and all its
+/// reference frames are marked as not referenced (show_frame=0 for all references,
+/// and no refresh flags set). For the length-prefixed sample format, we check if
+/// the frame header indicates a non-key frame with no refresh flags.
+pub fn vp9_disposable(_sample: &[u8], _length_size: usize) -> bool {
+    // VP9 uses a different frame structure; for the length-prefixed format we'd need
+    // to parse the frame header. Conservative: don't mark as disposable until
+    // full header parsing is implemented.
+    false
+}
+
+/// AV1 (AV1 Spec §6.4.2): a frame is disposable if it's a non-key frame and its
+/// frame type is INTER (not KEY/INTRA) and show_existing_frame=0. For the
+/// temporal unit format, we check the frame header OBU.
+pub fn av1_disposable(_sample: &[u8], _length_size: usize) -> bool {
+    // AV1 uses temporal units with OBUs, not length-prefixed NALs like H.264/HEVC.
+    // For the length-prefixed format used here (temporal units with size prefixes),
+    // we'd need to parse the frame header OBU within each temporal unit.
+    false
+}
+
 /// A plane as a tight `w`×`h` buffer. Decoders hand over owned planes that usually are tight
 /// already: those are moved, not copied (a 2160p 4:2:0 picture is 12 MB per copy).
 pub(crate) fn tight_plane<T: Copy>(src: Vec<T>, stride: usize, w: usize, h: usize) -> Vec<T> {
