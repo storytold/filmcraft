@@ -338,3 +338,103 @@ impl MediaSource for UnsupportedVideoWithAudio {
         self.inner.audio(start, frames, sample_rate)
     }
 }
+
+/// A recogniser that returns one word one second into whatever audio it gets, records the length
+/// of each piece it was given, and fails on the call numbered `fail_on` (1-based) when set.
+struct CountingTranscriber {
+    calls: std::sync::Mutex<Vec<usize>>,
+    fail_on: Option<usize>,
+}
+
+impl filmcraft_speech::Transcriber for CountingTranscriber {
+    fn id(&self) -> String {
+        "counting".into()
+    }
+    fn transcribe(&self, audio: &[f32], _: &filmcraft_speech::Options, _: filmcraft_speech::ProgressFn) -> Result<Transcript, filmcraft_speech::SpeechError> {
+        let mut calls = self.calls.lock().unwrap();
+        calls.push(audio.len());
+        if self.fail_on == Some(calls.len()) {
+            return Err(filmcraft_speech::SpeechError::Model("stopped for the test".into()));
+        }
+        let mut t = Transcript { language: "ko".into(), source: "counting".into(), ..Default::default() };
+        t.words.push(Word::new(format!("part{}", calls.len()), Tick::from_seconds_f64(1.0), Tick::from_seconds_f64(1.5)));
+        Ok(t)
+    }
+}
+
+/// A 25-minute bars-and-tone item transcribed in parts: three parts (10 + 10 + 5 min), each word at
+/// its part's start + 1 s, and no resume folder left behind.
+#[test]
+fn a_long_recording_is_transcribed_in_parts_at_their_offsets() {
+    let dir = tempfile::tempdir().unwrap();
+    crate::transcript_long::TEST_ROOT.with(|r| *r.borrow_mut() = Some(dir.path().to_path_buf()));
+    let (mut s, _, _) = session();
+    let item = s.execute("file.newBarsAndTone", json!({"seconds": 25.0 * 60.0})).unwrap()["item"].as_u64().unwrap();
+    let counting = Arc::new(CountingTranscriber { calls: Default::default(), fail_on: None });
+    s.transcriber = Some(counting.clone());
+    let plan = s.execute("transcript.plan", json!({"items": [item]})).unwrap();
+    assert_eq!(plan["askUser"], true, "{plan}");
+    assert_eq!(plan["reasonCode"], "long", "no memory probe in tests: {plan}");
+    s.execute("transcript.generate", json!({"items": [item], "mode": "segmented"})).unwrap();
+    let calls = counting.calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 3, "{calls:?}");
+    let t = &s.project.transcripts[&ItemId(item)];
+    let starts: Vec<f64> = t.words.iter().map(|w| w.start.0 as f64 / filmcraft_time::TICKS_PER_SECOND as f64).collect();
+    let first_part = calls[0] as f64 / 16_000.0;
+    assert!((starts[0] - 1.0).abs() < 1e-6, "{starts:?}");
+    assert!((starts[1] - (first_part + 1.0)).abs() < 1e-3, "{starts:?} after a {first_part} s part");
+    assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none(), "the resume folder is removed when done");
+    crate::transcript_long::TEST_ROOT.with(|r| *r.borrow_mut() = None);
+}
+
+/// A run in parts that stops after its first part continues from the second part next time.
+#[test]
+fn a_stopped_run_in_parts_continues_where_it_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    crate::transcript_long::TEST_ROOT.with(|r| *r.borrow_mut() = Some(dir.path().to_path_buf()));
+    let (mut s, _, _) = session();
+    let item = s.execute("file.newBarsAndTone", json!({"seconds": 25.0 * 60.0})).unwrap()["item"].as_u64().unwrap();
+    s.transcriber = Some(Arc::new(CountingTranscriber { calls: Default::default(), fail_on: Some(2) }));
+    assert!(s.execute("transcript.generate", json!({"items": [item], "mode": "segmented"})).is_err(), "the second part fails");
+    assert!(!s.project.transcripts.contains_key(&ItemId(item)));
+    let plan = s.execute("transcript.plan", json!({"items": [item]})).unwrap();
+    assert_eq!(plan["reasonCode"], "resume", "{plan}");
+    assert!(plan["resume"]["doneSeconds"].as_f64().unwrap() > 9.0 * 60.0, "{plan}");
+    // the same model id, so the same resume folder
+    let again = Arc::new(CountingTranscriber { calls: Default::default(), fail_on: None });
+    s.transcriber = Some(again.clone());
+    // (the id is part of the key: keep it identical)
+    s.execute("transcript.generate", json!({"items": [item]})).unwrap();
+    assert_eq!(again.calls.lock().unwrap().len(), 2, "only the two parts left are transcribed");
+    let words: Vec<String> = s.project.transcripts[&ItemId(item)].words.iter().map(|w| w.text.clone()).collect();
+    assert_eq!(words.len(), 3, "{words:?}");
+    crate::transcript_long::TEST_ROOT.with(|r| *r.borrow_mut() = None);
+}
+
+/// Short recordings are planned in one pass without asking.
+#[test]
+fn a_short_recording_is_planned_in_one_pass() {
+    let (mut s, item, _) = session();
+    let plan = s.execute("transcript.plan", json!({"items": [item.0]})).unwrap();
+    assert_eq!(plan["askUser"], false, "{plan}");
+    assert_eq!(plan["recommended"], "whole", "{plan}");
+}
+
+/// Parts saved with one speaker limit are not reused with another, and an unknown `mode` is refused.
+#[test]
+fn resumed_parts_follow_the_speaker_settings_and_mode_is_checked() {
+    let dir = tempfile::tempdir().unwrap();
+    crate::transcript_long::TEST_ROOT.with(|r| *r.borrow_mut() = Some(dir.path().to_path_buf()));
+    let (mut s, _, _) = session();
+    let item = s.execute("file.newBarsAndTone", json!({"seconds": 25.0 * 60.0})).unwrap()["item"].as_u64().unwrap();
+    s.transcriber = Some(Arc::new(CountingTranscriber { calls: Default::default(), fail_on: Some(2) }));
+    let first = json!({"items": [item], "mode": "segmented", "diarize": true, "maxSpeakers": 2});
+    assert!(s.execute("transcript.generate", first).is_err());
+    let same = s.execute("transcript.plan", json!({"items": [item], "diarize": true, "maxSpeakers": 2})).unwrap();
+    assert_eq!(same["reasonCode"], "resume", "{same}");
+    let other = s.execute("transcript.plan", json!({"items": [item], "diarize": true, "maxSpeakers": 3})).unwrap();
+    assert_ne!(other["reasonCode"], "resume", "{other}");
+    let err = s.execute("transcript.generate", json!({"items": [item], "mode": "parts"})).unwrap_err().to_string();
+    assert!(err.contains("mode"), "{err}");
+    crate::transcript_long::TEST_ROOT.with(|r| *r.borrow_mut() = None);
+}

@@ -150,9 +150,22 @@ fn audio_chunk_frames_with_usize_limit(rate: i64, source_rate: u32, channels: u3
     None
 }
 
-/// Mono 16 kHz audio of a media item: `Ok(None)` when it has no audio, `Err` when its audio
-/// cannot be read (a decoding error, or longer than [`MAX_TRANSCRIBE_SECONDS`]).
-fn item_audio(s: &Session, item: ItemId) -> std::result::Result<Option<Vec<f32>>, String> {
+/// One media item to transcribe: its readable source and how to read it.
+struct TranscribeWork {
+    name: String,
+    src: filmcraft_media::SharedSource,
+    /// Length in speech-rate samples.
+    len: i64,
+    /// Samples decoded per read (see [`audio_chunk_frames`]).
+    chunk: i64,
+    /// The recording's identity for the resume store (file path, size and modification time, or
+    /// the item id).
+    identity: String,
+}
+
+/// What to transcribe for `item`: `Ok(None)` when it has no audio, `Err` when its audio cannot be
+/// read (offline, still loading, longer than [`MAX_TRANSCRIBE_SECONDS`], an impossible channel count).
+fn item_source(s: &Session, item: ItemId) -> std::result::Result<Option<TranscribeWork>, String> {
     let Some(project_item) = s.project.item(item) else { return Ok(None) };
     let dur = match &project_item.kind {
         ItemKind::Media(m) => m.duration(),
@@ -161,7 +174,7 @@ fn item_audio(s: &Session, item: ItemId) -> std::result::Result<Option<Vec<f32>>
     if project_item.as_media().is_some_and(|media| media.offline) {
         return Err(format!("{}: media is offline", project_item.name));
     }
-    let name = &project_item.name;
+    let name = project_item.name.clone();
     // The pending flag is thread-local and may have been left by another media request.
     let _ = filmcraft_media::pending::take();
     let Some(mut src) = s.source(item) else {
@@ -197,8 +210,7 @@ fn item_audio(s: &Session, item: ItemId) -> std::result::Result<Option<Vec<f32>>
     if !src.info().has_audio() {
         return Ok(None);
     }
-    let sr = filmcraft_speech::SAMPLE_RATE;
-    let rate = i64::from(sr);
+    let rate = i64::from(filmcraft_speech::SAMPLE_RATE);
     let len = dur.to_units_floor(rate).max(0);
     if len > MAX_TRANSCRIBE_SECONDS.saturating_mul(rate) {
         return Err(format!("{name}: longer than {} hours, too long to transcribe in one go", MAX_TRANSCRIBE_SECONDS / 3600));
@@ -208,19 +220,39 @@ fn item_audio(s: &Session, item: ItemId) -> std::result::Result<Option<Vec<f32>>
     let source_rate = audio_info.map_or(filmcraft_media::MAX_AUDIO_SAMPLE_RATE, |audio| audio.sample_rate);
     let chunk =
         audio_chunk_frames(rate, source_rate, channels).ok_or_else(|| format!("{name}: invalid audio format ({source_rate} Hz, {channels} channels)"))?;
+    let identity = match project_item.as_media().map(|media| &media.media) {
+        Some(MediaRef::File { path }) => {
+            let path = s.media.follow(path).unwrap_or_else(|_| path.clone());
+            let meta = std::fs::metadata(&path).ok();
+            let size = meta.as_ref().map_or(0, std::fs::Metadata::len);
+            let modified = meta.and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+            format!("{path}|{size}|{modified}")
+        }
+        _ => format!("item:{}", item.0),
+    };
+    Ok(Some(TranscribeWork { name, src, len, chunk, identity }))
+}
+
+/// The mono speech-rate samples `from..from + len` of `w`, read piece by piece and downmixed as
+/// they arrive.
+fn decode_range(w: &TranscribeWork, from: i64, len: i64) -> std::result::Result<Vec<f32>, String> {
+    let name = &w.name;
+    let sr = filmcraft_speech::SAMPLE_RATE;
+    let from = from.max(0);
+    let end = from.saturating_add(len.max(0)).min(w.len);
     let mut out: Vec<f32> = Vec::new();
-    out.try_reserve_exact(usize::try_from(len).unwrap_or(0)).map_err(|e| format!("{name}: not enough memory for its audio ({e})"))?;
-    let mut start = 0i64;
-    while start < len {
-        let frames = usize::try_from(chunk.min(len - start)).unwrap_or(0);
+    out.try_reserve_exact(usize::try_from(end - from).unwrap_or(0)).map_err(|e| format!("{name}: not enough memory for its audio ({e})"))?;
+    let mut start = from;
+    while start < end {
+        let frames = usize::try_from(w.chunk.min(end - start)).unwrap_or(0);
         if frames == 0 {
             break;
         }
-        let buf = src.audio(start, frames, sr).map_err(|e| format!("{name}: cannot read its audio: {e}"))?;
+        let buf = w.src.audio(start, frames, sr).map_err(|e| format!("{name}: cannot read its audio: {e}"))?;
         out.extend(filmcraft_speech::downmix(&buf.channels));
-        start = start.saturating_add(chunk);
+        start = start.saturating_add(w.chunk);
     }
-    Ok(Some(out))
+    Ok(out)
 }
 
 fn speech_err(e: SpeechError) -> EngineError {
@@ -250,23 +282,20 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("transcript.generate", "nothing to transcribe (pass `items`, select clips, or open a sequence with audio)"));
     }
     let t = transcriber(s, p)?;
-    // Settings ▸ Media Analysis & Transcription: language (or auto-detect) and speaker labelling
-    let ma = &s.prefs.media_analysis;
-    let default_language = if ma.language_auto_detect { None } else { Some(ma.default_language.clone()) };
-    let opts = Options {
-        language: match str_p(p, "language") {
-            Some(l) => Some(l).filter(|l| !l.is_empty() && *l != "auto").map(str::to_string),
-            None => default_language,
-        },
-        diarize: bool_p(p, "diarize").unwrap_or(ma.speaker_labeling != "off"),
-        max_speakers: u64_p(p, "maxSpeakers").map(|n| n.clamp(1, 32) as usize).unwrap_or(Options::default().max_speakers),
+    let opts = options(s, p);
+    let model = t.id();
+    let requested = match str_p(p, "mode") {
+        None | Some("auto") => None,
+        Some(m) => Some(crate::transcript_long::Mode::parse(m).ok_or_else(|| bad("transcript.generate", "`mode` is auto, whole or segmented"))?),
     };
+    let available = available_memory(s);
+    crate::transcript_long::cleanup_old();
     let mut done: Vec<(ItemId, Transcript)> = Vec::new();
     let mut skipped = Vec::new();
     let mut unreadable: Vec<String> = Vec::new();
     for item in items {
-        let audio = match item_audio(s, item) {
-            Ok(Some(audio)) => audio,
+        let w = match item_source(s, item) {
+            Ok(Some(w)) => w,
             Ok(None) => {
                 skipped.push(item.0);
                 continue;
@@ -278,7 +307,32 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
                 continue;
             }
         };
-        let mut tr = t.transcribe(&audio, &opts, &mut |_, _| true).map_err(speech_err)?;
+        let key = store_key(&w, &model, &opts);
+        let mode = requested.unwrap_or_else(|| plan_for(&w, &key, &model, available).recommended);
+        let mut tr = match mode {
+            crate::transcript_long::Mode::Segmented => match transcribe_in_parts(&w, &key, t.as_ref(), &opts) {
+                Ok(tr) => tr,
+                Err(PartsError::Speech(e)) => return Err(speech_err(e)),
+                Err(PartsError::Read(e)) => {
+                    log::warn!("transcript.generate: {e}");
+                    skipped.push(item.0);
+                    unreadable.push(e);
+                    continue;
+                }
+            },
+            crate::transcript_long::Mode::Whole => {
+                let audio = match decode_range(&w, 0, w.len) {
+                    Ok(audio) => audio,
+                    Err(e) => {
+                        log::warn!("transcript.generate: {e}");
+                        skipped.push(item.0);
+                        unreadable.push(e);
+                        continue;
+                    }
+                };
+                t.transcribe(&audio, &opts, &mut |_, _| true).map_err(speech_err)?
+            }
+        };
         tr.normalize();
         done.push((item, tr));
     }
@@ -300,6 +354,136 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(())
     })?;
     Ok(json!({"items": report, "skipped": skipped, "errors": unreadable}))
+}
+
+/// Settings ▸ Media Analysis & Transcription (language or auto-detect, speaker labelling) and the
+/// command's own `language`, `diarize` and `maxSpeakers`.
+fn options(s: &Session, p: &Value) -> Options {
+    let ma = &s.prefs.media_analysis;
+    let default_language = if ma.language_auto_detect { None } else { Some(ma.default_language.clone()) };
+    Options {
+        language: match str_p(p, "language") {
+            Some(l) => Some(l).filter(|l| !l.is_empty() && *l != "auto").map(str::to_string),
+            None => default_language,
+        },
+        diarize: bool_p(p, "diarize").unwrap_or(ma.speaker_labeling != "off"),
+        max_speakers: u64_p(p, "maxSpeakers").map(|n| n.clamp(1, 32) as usize).unwrap_or(Options::default().max_speakers),
+    }
+}
+
+/// Physical memory free for a transcription: what the host reports ([`Session::memory_probe`])
+/// minus Settings ▸ Memory ▸ RAM reserved for other applications. `None` when the host cannot tell.
+fn available_memory(s: &Session) -> Option<u64> {
+    let free = (s.memory_probe?)()?;
+    Some(free.saturating_sub(u64::from(s.prefs.memory.ram_reserved_gb).saturating_mul(1 << 30)))
+}
+
+/// The resume store's key: the recording, model, language, speaker labelling (with its speaker
+/// limit) and length, so parts made with other settings are never reused.
+fn store_key(w: &TranscribeWork, model: &str, opts: &Options) -> String {
+    let language = opts.language.clone().unwrap_or_default();
+    let speakers = if opts.diarize { format!("d{}", opts.max_speakers) } else { "-".into() };
+    crate::transcript_long::key(&[&w.identity, model, &language, &speakers, &w.len.to_string()])
+}
+
+fn plan_for(w: &TranscribeWork, key: &str, model: &str, available: Option<u64>) -> crate::transcript_long::Plan {
+    let total = u64::try_from(w.len).unwrap_or(0);
+    let resumed = crate::transcript_long::Store::open(key).and_then(|st| st.done_samples(total));
+    crate::transcript_long::plan(total, model, available, resumed)
+}
+
+/// `transcript.plan`: for the clips Transcribe would read, how long they are, the memory a one-pass
+/// run needs and has, whether an unfinished run can continue, and which way the table recommends.
+/// The top-level fields describe the longest clip (what a host asks about).
+fn plan_cmd(s: &mut Session, p: &Value) -> Result<Value> {
+    let model = match &s.transcriber {
+        Some(t) => t.id(),
+        None => str_p(p, "model").unwrap_or(&s.prefs.media_analysis.whisper_model).to_string(),
+    };
+    let opts = options(s, p);
+    let available = available_memory(s);
+    let mut items = Vec::new();
+    let mut longest: Option<(f64, Value)> = None;
+    for item in targets(s, p) {
+        let Ok(Some(w)) = item_source(s, item) else { continue };
+        let key = store_key(&w, &model, &opts);
+        let pl = plan_for(&w, &key, &model, available);
+        let v = json!({
+            "item": item.0,
+            "durationSeconds": pl.duration_seconds,
+            "needBytes": pl.need_bytes,
+            "availableBytes": pl.available_bytes,
+            "recommended": pl.recommended.name(),
+            "reasonCode": pl.reason,
+            "resume": pl.resume.map(|(done, total)| json!({"doneSeconds": done, "totalSeconds": total})),
+            "askUser": pl.ask_user,
+            "model": model,
+        });
+        if longest.as_ref().is_none_or(|(d, _)| pl.duration_seconds > *d) {
+            longest = Some((pl.duration_seconds, v.clone()));
+        }
+        items.push(v);
+    }
+    let mut out = longest.map_or_else(|| json!({"askUser": false}), |(_, v)| v);
+    if let Some(o) = out.as_object_mut() {
+        o.insert("items".into(), json!(items));
+    }
+    Ok(out)
+}
+
+enum PartsError {
+    /// The audio could not be read: the item is skipped like an unreadable one.
+    Read(String),
+    /// The recogniser failed: the command fails, keeping the parts saved so far.
+    Speech(SpeechError),
+}
+
+/// Transcribe `w` in parts of about ten minutes ([`crate::transcript_long`]): each part is decoded,
+/// transcribed, shifted to its place and saved before the next, so memory stays at one part and a
+/// run that stops continues from its last saved part. With auto-detect, the language the first
+/// part finds is kept for the others. The saved parts are removed once the whole recording is done.
+fn transcribe_in_parts(w: &TranscribeWork, key: &str, t: &dyn Transcriber, opts: &Options) -> std::result::Result<Transcript, PartsError> {
+    use crate::transcript_long::{CUT_SEARCH_SECONDS, PART_SECONDS, Store, cut_point, merge_part};
+    let rate = u64::from(filmcraft_speech::SAMPLE_RATE);
+    let total = u64::try_from(w.len).unwrap_or(0);
+    let store = Store::open(key);
+    let (mut all, mut start, mut language) = match store.as_ref().and_then(|st| st.load(total)) {
+        Some(r) => (r.transcript, r.next_start, r.language),
+        None => (Transcript::default(), 0, String::new()),
+    };
+    let part = PART_SECONDS * rate;
+    while start < total {
+        let span = (total - start).min(part);
+        let audio = decode_range(w, i64::try_from(start).unwrap_or(i64::MAX), i64::try_from(span).unwrap_or(i64::MAX)).map_err(PartsError::Read)?;
+        // the last part keeps everything; the others end at the quietest point near their end
+        let cut = if start + span < total && span > CUT_SEARCH_SECONDS * rate { cut_point(&audio) } else { audio.len() };
+        let piece = audio.get(..cut).unwrap_or(&audio);
+        let mut o = opts.clone();
+        if o.language.is_none() && !language.is_empty() {
+            o.language = Some(language.clone());
+        }
+        let tr = t.transcribe(piece, &o, &mut |_, _| true).map_err(PartsError::Speech)?;
+        if language.is_empty() {
+            language = tr.language.clone();
+        }
+        let end = (start + cut as u64).max(start + 1);
+        let mut shifted = Transcript::default();
+        merge_part(&mut shifted, tr, start);
+        if let Some(st) = &store
+            && let Err(e) = st.save_part(total, &language, start, end, &shifted)
+        {
+            log::warn!("transcript.generate: cannot save part {} for resuming: {e}", start / part + 1);
+        }
+        merge_part(&mut all, shifted, 0);
+        start = end;
+    }
+    if let Some(st) = &store {
+        st.remove();
+    }
+    if all.language.is_empty() {
+        all.language = language;
+    }
+    Ok(all)
 }
 
 /// Enabled audio placements, including media inside nested sequences, without recursive walks.
@@ -582,7 +766,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "transcript.generate",
             "Transcribe…",
             &["Sequence", "Transcript"],
-            r#"{"items":[id]?,"model":"whisper-base"?,"language":"en|auto"?,"diarize":bool?,"maxSpeakers":n?}"#,
+            r#"{"items":[id]?,"model":"whisper-base"?,"language":"en|auto"?,"diarize":bool?,"maxSpeakers":n?,"mode":"auto|whole|segmented"=auto}"#,
             can_transcribe,
             generate,
             true,
@@ -600,6 +784,15 @@ pub fn commands() -> Vec<CommandSpec> {
         spec("transcript.inspect", "Inspect Transcript", &[], r#"{"paragraphGapSeconds":f?}"#, always, inspect, false),
         spec("transcript.search", "Search Transcript", &[], r#"{"query":str}"#, always, search, false),
         spec("transcript.models", "List Speech Models", &[], "{}", always, models, false),
+        spec(
+            "transcript.plan",
+            "Plan Transcription",
+            &[],
+            r#"{"items":[id]?,"model":str?,"language":str?,"diarize":bool?,"maxSpeakers":n?}"#,
+            always,
+            plan_cmd,
+            false,
+        ),
         spec("transcript.downloadModel", "Download Speech Model", &[], r#"{"model":"whisper-base"?}"#, can_download, download_model, true),
         spec("transcript.select", "Mark Selected Text", &[], r#"{"from":word,"to":word?}"#, has_transcript, select, true),
         spec("transcript.extract", "Extract Selected Text", &[], r#"{"from":word,"to":word?}"#, has_transcript, |s, p| extract_or_lift(s, p, true), true),
