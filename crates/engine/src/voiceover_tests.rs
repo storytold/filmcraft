@@ -1,7 +1,7 @@
 //! Tests of [`crate::voiceover`]: recording with the synthetic input lands sample-accurately.
 
 use super::*;
-use crate::voiceover::{AudioInput, InputFormat, Synthetic, SyntheticInput, cue_times};
+use crate::voiceover::{AudioInput, CapturePlayback, InputFormat, Synthetic, SyntheticInput, cue_times};
 use filmcraft_time::TICKS_PER_SECOND;
 use serde_json::json;
 
@@ -255,6 +255,37 @@ fn record_track_choice_sync_and_discard() {
     s.execute("timeline.setTrack", json!({"track": a2, "locked": true})).unwrap();
     assert!(s.execute("audio.voiceover.start", json!({"track": rt})).is_err());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The audio output reads a take's cue schedule while the next take's is being written: every
+/// read holds one take's two numbers, never the first cue of one take and the count of another.
+#[test]
+fn capture_playback_never_mixes_two_takes_cue_schedules() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let playback = CapturePlayback::default();
+    assert_eq!(playback.read(), None, "no take yet");
+    playback.begin(7, 2);
+    assert_eq!(playback.read(), Some((Tick(7), 2)));
+
+    // A take's count is its first cue modulo 5, so a mixed pair is told apart from a whole one.
+    let done = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for take in 1..=300_000_i64 {
+                playback.begin(take, (take % 5) as usize);
+            }
+            done.store(true, Ordering::Release);
+        });
+        let mut whole = 0_u32;
+        while !done.load(Ordering::Acquire) {
+            let Some((first, count)) = playback.read() else { continue };
+            if (first, count) != (Tick::ZERO, 0) {
+                assert_eq!(count, (first.0 % 5) as usize, "first cue {} with count {count}", first.0);
+                whole += 1;
+            }
+        }
+        assert!(whole > 0, "the reader never saw a take");
+    });
 }
 
 #[test]

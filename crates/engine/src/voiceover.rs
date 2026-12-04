@@ -24,7 +24,7 @@
 //! mono 32-bit float WAV at the input's sample rate.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicUsize, Ordering, fence};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -193,11 +193,41 @@ pub struct VoiceOver {
     pending_stop: Option<Tick>,
 }
 
+/// What the audio output's device thread reads about the take being captured, without locking.
 #[derive(Default)]
-struct CapturePlayback {
+pub(crate) struct CapturePlayback {
     active: AtomicBool,
+    /// Odd while `begin` writes a take's cue schedule (`first_cue`, `cue_count`): a reader that
+    /// finds the same even number before and after its loads holds the two numbers of one take.
+    version: AtomicU32,
     first_cue: AtomicI64,
     cue_count: AtomicUsize,
+}
+
+impl CapturePlayback {
+    /// Publish a take's cue schedule, then mark capture active. Only the session thread writes.
+    pub(crate) fn begin(&self, first_cue: i64, cue_count: usize) {
+        let version = self.version.load(Ordering::Relaxed);
+        self.version.store(version.wrapping_add(1), Ordering::Relaxed);
+        fence(Ordering::Release);
+        self.first_cue.store(first_cue, Ordering::Relaxed);
+        self.cue_count.store(cue_count, Ordering::Relaxed);
+        self.version.store(version.wrapping_add(2), Ordering::Release);
+        self.active.store(true, Ordering::Release);
+    }
+
+    /// None when no take is being captured, else its first cue and number of cues. A read that
+    /// overlaps the next take's `begin` finds no cues, for the block the device is filling.
+    pub(crate) fn read(&self) -> Option<(Tick, usize)> {
+        if !self.active.load(Ordering::Acquire) {
+            return None;
+        }
+        let before = self.version.load(Ordering::Acquire);
+        let (first, count) = (self.first_cue.load(Ordering::Relaxed), self.cue_count.load(Ordering::Relaxed));
+        fence(Ordering::Acquire);
+        let settled = before.is_multiple_of(2) && self.version.load(Ordering::Relaxed) == before;
+        Some(if settled { (Tick(first), count) } else { (Tick::ZERO, 0) })
+    }
 }
 
 impl VoiceOver {
@@ -214,7 +244,7 @@ impl VoiceOver {
     /// An existing output stream can read a new take's schedule without locking.
     pub fn playback_cues(&self) -> impl Fn() -> Option<(Tick, usize)> + Send + 'static + use<> {
         let playback = self.playback.clone();
-        move || playback.active.load(Ordering::Acquire).then(|| (Tick(playback.first_cue.load(Ordering::Relaxed)), playback.cue_count.load(Ordering::Relaxed)))
+        move || playback.read()
     }
 
     fn stop_input(&mut self) {
@@ -406,9 +436,7 @@ fn start(s: &mut Session, p: &Value) -> Result<Value> {
     s.voiceover.pending_stop = None;
     s.voiceover.rec = Some(Recording { seq: seq_id, track, record_start, capture_start, punch_out, format, channel, epoch: s.document_epoch });
     let cues: Vec<i64> = if vo.countdown_sound_cues { cue_times(capture_start, record_start).into_iter().map(|t| t.0).collect() } else { Vec::new() };
-    s.voiceover.playback.first_cue.store(cues.first().copied().unwrap_or_default(), Ordering::Relaxed);
-    s.voiceover.playback.cue_count.store(cues.len(), Ordering::Relaxed);
-    s.voiceover.playback.active.store(true, Ordering::Release);
+    s.voiceover.playback.begin(cues.first().copied().unwrap_or_default(), cues.len());
     let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
     Ok(json!({
         "recording": true,
