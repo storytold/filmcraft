@@ -202,6 +202,11 @@ fn main10_encodes_hdr_signal_and_repeated_keyframes() {
         level: None,
         sar: None,
         bframes: false,
+        cqp: false,
+        qp: 23,
+        multipass: false,
+        spatial_aq: false,
+        lookahead: None,
     };
     let signal = Signal {
         primaries: 9,
