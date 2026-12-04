@@ -167,6 +167,20 @@ pub struct ProjectItem {
     pub split: SplitMarks,
 }
 
+impl ItemKind {
+    /// Give every id this item owns a fresh one from `alloc` (a sequence's tracks, clips and the
+    /// rest, see [`Sequence::reassign_ids`]; a media item's markers). References to other project
+    /// items stay. Call it on a copy before the copy joins the project, so it shares no id with
+    /// its source.
+    pub fn reassign_ids(&mut self, alloc: &mut impl FnMut() -> u64) {
+        match self {
+            ItemKind::Media(m) => m.markers.iter_mut().for_each(|mk| mk.id = super::MarkerId(alloc())),
+            ItemKind::Sequence(seq) => std::sync::Arc::make_mut(seq).reassign_ids(alloc),
+            ItemKind::Script(_) | ItemKind::Subclip { .. } | ItemKind::AdjustmentLayer { .. } | ItemKind::Graphic { .. } => {}
+        }
+    }
+}
+
 impl ProjectItem {
     pub fn as_media(&self) -> Option<&MediaClip> {
         match &self.kind {
