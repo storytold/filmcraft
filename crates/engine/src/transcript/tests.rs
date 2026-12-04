@@ -788,3 +788,17 @@ fn a_malformed_filter_removes_nothing() {
     assert_eq!(r["removed"], 0);
     assert_eq!(*s.project, snap);
 }
+
+/// Replace with something that is not text is refused; it is not read as "" (which removes what
+/// is found).
+#[test]
+fn a_replacement_that_is_not_text_is_refused() {
+    let (mut s, _) = session();
+    let snap = (*s.project).clone();
+    for with in [json!(7), json!(["x"]), json!(false)] {
+        assert!(s.execute("transcript.replace", json!({"query": "um", "with": with})).is_err(), "{with}");
+        assert_eq!(*s.project, snap, "{with}");
+    }
+    s.execute("transcript.replace", json!({"query": "um", "with": ""})).unwrap();
+    assert!(!texts(&inspect(&mut s)).contains(&"um".to_string()), "\"\" still removes it");
+}

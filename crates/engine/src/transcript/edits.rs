@@ -158,7 +158,12 @@ fn edit_text(s: &mut Session, p: &Value) -> Result<Value> {
 fn replace(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "transcript.replace";
     let query = str_p(p, "query").filter(|q| !q.trim().is_empty()).ok_or_else(|| bad(cmd, "`query` is required"))?;
-    let with = str_p(p, "with").unwrap_or("").trim();
+    // absent or "": what is found is removed; anything but text is refused, not read as ""
+    let with = match p.get("with") {
+        None | Some(Value::Null) => "",
+        Some(Value::String(w)) => w.trim(),
+        Some(other) => return Err(bad(cmd, format!("`with` is text (\"\" removes what is found), not {other}"))),
+    };
     let words = view_words(s, p, cmd)?;
     let hits = tx::search_with(&words, query, search_options(p));
     let total = hits.len();
