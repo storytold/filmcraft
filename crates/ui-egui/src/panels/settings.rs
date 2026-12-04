@@ -22,6 +22,7 @@ use craft::ui::choice::Swatch;
 use craft::ui::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::Text;
 use craft::ui::layout_components::Grid;
+use craft::ui::menu::MenuItem;
 use craft::ui::patterns::form_dialogs::PathRow;
 use craft::ui::patterns::preferences::{
     GroupSpec, PageArrangement, PageSpec, PrefValue, PreferencesDraft, PreferencesLayout, PreferencesModel, PreferencesState, PreferencesWindow, RowKind,
@@ -30,10 +31,9 @@ use craft::ui::patterns::preferences::{
 use craft::ui::patterns::presets::{
     NamedPresetEvent, NamedPresetRow, NamedPresetStyle, PickerField, PresetExport, PresetFileRequest, PresetFiles, PresetPicker, PresetRow, PresetSource,
 };
+use craft::ui::runtime::env::Label as UiLabel;
 use craft::ui::runtime::open::{OpenRequest, request_open};
 use craft::ui::runtime::requests::ColorRequest;
-use craft::ui::menu::MenuItem;
-use craft::ui::runtime::env::Label as UiLabel;
 use craft::ui::text::TextField;
 use egui::Ui;
 use filmcraft_engine::settings::{self, Category, Field, Kind, Row};
