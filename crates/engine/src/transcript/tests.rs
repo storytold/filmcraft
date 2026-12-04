@@ -1027,3 +1027,14 @@ fn words_outside_the_clip_mark_nothing_in_the_source_monitor() {
     assert_eq!(crate::clip_ops::source_view(&s, item).map(|v| (v.mark_in, v.mark_out)), marks, "no marks were set");
     assert_eq!(s.state.source_playhead, playhead);
 }
+
+#[test]
+fn a_segment_without_a_list_of_words_is_refused() {
+    let (mut s, item) = session();
+    let before = s.project.transcripts[&item].clone();
+    let path = temp("no-words.json");
+    let file = json!({"language": "en-us", "speakers": [], "segments": [{"start": 0.0, "duration": 1.0, "words": "Hello world"}]});
+    std::fs::write(&path, file.to_string()).unwrap();
+    assert!(s.execute("transcript.import", json!({"item": item.0, "path": path})).is_err());
+    assert_eq!(s.project.transcripts[&item], before);
+}

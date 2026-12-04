@@ -205,7 +205,10 @@ fn from_json(v: &Value, gap: Tick) -> std::result::Result<Transcript, String> {
     for (si, seg) in segments.iter().enumerate() {
         let speaker = seg.get("speaker").and_then(Value::as_str).and_then(|id| ids.iter().position(|x| x == id)).and_then(|i| u32::try_from(i).ok());
         let mut first = true;
-        for w in seg.get("words").and_then(Value::as_array).into_iter().flatten() {
+        // a segment without a list of words is not one this layout writes: read as none, the
+        // import would drop its words and still succeed
+        let list = seg.get("words").and_then(Value::as_array).ok_or_else(|| format!("segment {si}: `words` is not a list"))?;
+        for w in list {
             let text = w.get("text").and_then(Value::as_str).unwrap_or("").trim();
             // a word without text is a filler the recogniser heard and did not write
             let tagged = w.get("tags").and_then(Value::as_array).is_some_and(|tags| tags.iter().any(|x| x.as_str() == Some(DISFLUENCY)));
