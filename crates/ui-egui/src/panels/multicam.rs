@@ -148,8 +148,9 @@ fn sync_params(kind: &str, name: &str, names: &[String], selected: usize) -> Vec
                         Some("camera1".into()),
                     ),
                 )
-                // Production's options stand in one row, named by their caption.
-                .options_after_caption(),
+                // Production's options stand in one row under their caption, as the first group's title stands over its
+                // options, so the three fit one line.
+                .options_under_caption(),
             );
             rows.push(
                 Param::new(
@@ -160,7 +161,7 @@ fn sync_params(kind: &str, name: &str, names: &[String], selected: usize) -> Vec
                         Some("clip".into()),
                     ),
                 )
-                .options_after_caption(),
+                .options_under_caption(),
             );
             rows.push(Param::section_end("namesEnd"));
             rows.push(Param::new("processedBin", tl!("Move source clips to Processed Clips bin"), ParamKind::bool(true)));

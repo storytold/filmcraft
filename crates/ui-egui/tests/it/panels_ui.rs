@@ -108,6 +108,25 @@ fn panel_menu_maximize_restores_and_an_empty_dock_reopens() {
     assert!(d.has("panel.tab.Program") && d.has("panel.tab.Timeline"));
 }
 
+/// The Source panel menu: Close Panel, then the recent clips, then the clip's Close beside Close All.
+#[test]
+fn the_source_panel_menu_keeps_its_two_close_rows_together_after_the_clips() {
+    let mut d = Driver::demo();
+    let first = d.app().session.project.items.iter().find(|(_, item)| item.name == "Ocean_Sunset.mp4").map(|(id, _)| id.0).expect("a clip");
+    d.exec("source.open", json!({"item": first}));
+    d.frames(3);
+    d.click("panel.menu.Source");
+    let top = |d: &mut Driver, id: &str| {
+        let found = d.ok("ui.elements", json!({"prefix": id})).as_array().and_then(|all| all.iter().find(|e| e["id"] == id).cloned());
+        crate::support::rect_of(&found.unwrap_or_else(|| panic!("no {id}")))[1]
+    };
+    let (panel, clip) = (top(&mut d, "panel.menu.Source.close"), top(&mut d, &format!("panel.menu.Source.recent.{first}")));
+    let (close, close_all) = (top(&mut d, "panel.menu.Source.closeClip"), top(&mut d, "panel.menu.Source.closeAll"));
+    assert!(panel < clip && clip < close, "Close Panel, then the clips, then the clip's Close");
+    assert!(close < close_all, "Close All follows the clip's Close");
+    assert_eq!(d.label("panel.menu.Source.closeClip"), "Close");
+}
+
 /// The History panel menu: Delete Redoable Actions asks for OK and then forgets the dimmed steps
 /// (Backspace in the History panel asks the same), and Clear History forgets every step. The
 /// project stays as it is.

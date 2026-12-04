@@ -872,7 +872,7 @@ impl LayoutExt for Layout {
             .find(|candidate| docked.contains(candidate))
             .or_else(|| docked.panels().first().map(|first| **first));
         // The panel takes the last tab of its anchor's group, after the tabs already there, as production's dock opened
-        // it (Text to Speech after Properties, Essential Graphics and Text).
+        // it (Text to Speech after Properties, Essential Graphics and Text): an anchored Open is a tab placed before none.
         let _ = self.apply(Action::open(panel, anchor));
     }
 }

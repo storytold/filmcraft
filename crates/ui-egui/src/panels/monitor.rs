@@ -483,7 +483,8 @@ fn shown_view(saved: &crate::state::MonitorView, cinema: bool) -> crate::state::
 }
 
 /// The Source panel's menu rows: `source.open {item}` per history entry, `source.close` and
-/// `source.closeAll`.
+/// `source.closeAll`, the two Close rows together after the clips as production listed them. The clip's Close is keyed
+/// `closeClip`: a host row keyed `close` stands for Close Panel and the dock lifts it into the closing rows.
 pub fn source_panel_rows(app: &FilmcraftApp) -> Vec<craft_ui::menu::PanelRow> {
     use craft::keymap::CommandRef;
     use craft_ui::menu::PanelRow;
@@ -501,7 +502,7 @@ pub fn source_panel_rows(app: &FilmcraftApp) -> Vec<craft_ui::menu::PanelRow> {
     if !rows.is_empty() {
         rows.push(PanelRow::Separator);
     }
-    rows.push(PanelRow::keyed("close", PanelRow::Command(CommandRef::new("source.close"))));
+    rows.push(PanelRow::keyed("closeClip", PanelRow::Command(CommandRef::new("source.close"))));
     rows.push(PanelRow::keyed("closeAll", PanelRow::Command(CommandRef::new("source.closeAll"))));
     rows
 }

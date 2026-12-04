@@ -22,6 +22,7 @@ use craft::ui::list::{ChosenOption, CommandHighlight};
 use craft::ui::menu::{ContextMenuShortcuts, MenuIcons, ValueMark};
 use craft::ui::patterns::form_dialogs::FormLook;
 use craft::ui::patterns::panels::InspectorEmptyLook;
+use craft::ui::patterns::form_dialogs::{GuideOrientationChoice, OrientationControl, OrientationOrder};
 use craft::ui::runtime::env::{RootEnv, SystemState};
 use craft::ui::sections::{DialogButtonLook, SectionHeaderLook};
 use craft::ui::style::{InlineHover, ModalBackdrop};
@@ -109,6 +110,8 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(DocumentTabLook::Underline);
     // A dialog's categories are filled tabs, apart from the underlined tabs of the panels.
     env.values.set(DialogTabLook::Filled);
+    // Production's Add Guide offered the orientation as radio buttons, Vertical first.
+    env.values.set(GuideOrientationChoice::new(OrientationControl::Radios, OrientationOrder::VerticalFirst));
     // Production's gap between docked panels was plain at rest, its line showing only under the pointer.
     env.values.set(craft::ui::docking::SplitterRest::Clear);
     env.values.set(NumberPrecision::Stepped);
@@ -120,6 +123,8 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(Letterbox::Surface);
     // Each scope's plot fills its cell, its name over the plot.
     env.values.set(craft::imaging::ui::ScopeCells::Plot);
+    // Production's vectorscopes: a ring ticked in degrees, a half ring and the axes, hairline targets.
+    env.values.set(craft::imaging::ui::VectorscopeGraticule::Degrees);
     // Production's monitor rulers wrote their left numbers upright, cut at the strip's edge.
     env.values.set(craft::ui::canvas::RulerNumbers::Upright);
     // The timeline's and the monitors' zoom bars had a round grip at each end of the thumb.
