@@ -234,6 +234,13 @@ fn follow_twins(keymap: &mut Keymap, command: &CommandRef, before: &[Binding]) -
     n
 }
 
+/// The twin and copy rules of `shortcuts.set` and `shortcuts.clear` after an edit of `command` in the Keyboard
+/// Shortcuts dialog, from the keymap `before` the edit: the dialog's rule after each edit of one command.
+pub fn follow_twins_after_edit(keymap: &mut Keymap, command: &CommandRef, before: &Keymap) {
+    let before: Vec<Binding> = family(&command.id).iter().flat_map(|c| before.bindings(c)).collect();
+    follow_twins(keymap, command, &before);
+}
+
 fn platform_from_name(s: &str) -> Option<Platform> {
     match s.to_ascii_lowercase().as_str() {
         "mac" | "macos" | "osx" | "darwin" => Some(Platform::Mac),
@@ -511,15 +518,6 @@ impl Shortcuts {
             }
             _ => Ok(text.to_owned()),
         }
-    }
-
-    /// Apply the twin and copy rules of `shortcuts.set` and `shortcuts.clear` to an edit of `command`
-    /// made through [`Self::edit`]. Call it before [`Self::notify_changed`]: the bindings before the
-    /// edit are the active set's, which that call updates.
-    pub fn follow_twins(&mut self, command: &CommandRef) {
-        let saved = self.keymap.clone().with_overrides(self.profiles.active_overrides(&self.builtins).clone());
-        let before: Vec<Binding> = family(&command.id).iter().flat_map(|c| saved.bindings(c)).collect();
-        follow_twins(&mut self.keymap, command, &before);
     }
 
     /// Register overrides the app fixes (F6 and Shift+F6 left for the pane moves).
