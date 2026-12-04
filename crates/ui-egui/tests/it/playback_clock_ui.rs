@@ -101,11 +101,10 @@ fn a_fallback_note_from_the_audio_device_reaches_the_status_bar() {
 /// A 1080p25 long-GOP H.264 clip with AAC sound (one keyframe in 250 frames), made with ffmpeg.
 /// `None` only when ffmpeg is not installed; any other fixture failure fails the test.
 fn long_gop_clip() -> Option<std::path::PathBuf> {
-    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/fixtures");
-    std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("fixture directory {}: {e}", dir.display()));
+    let dir = filmcraft_testkit::fixtures_dir("ui-egui");
     let path = dir.join("play-start-1080p.mp4");
     if !path.exists() {
-        let tmp = dir.join(format!("play-start-{}.tmp.mp4", std::process::id()));
+        let tmp = filmcraft_testkit::temp_path(&path);
         let status = std::process::Command::new("ffmpeg")
             .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=25:duration=12"])
             .args(["-f", "lavfi", "-i", "sine=frequency=440:duration=12"])
@@ -118,7 +117,7 @@ fn long_gop_clip() -> Option<std::path::PathBuf> {
             Ok(s) if !s.success() => panic!("ffmpeg could not make the fixture: {s}"),
             Ok(_) => {}
         }
-        std::fs::rename(&tmp, &path).unwrap_or_else(|e| panic!("moving the fixture into place: {e}"));
+        filmcraft_testkit::publish(&tmp, &path).unwrap_or_else(|e| panic!("publishing the fixture: {e}"));
     }
     Some(path)
 }
