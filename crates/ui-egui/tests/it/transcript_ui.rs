@@ -7,16 +7,14 @@
 use crate::support::{Drive, Launch, builder, demo_session, driver, save_snapshot, with_snapshots};
 use serde_json::{Value, json};
 
-/// Reproducible redraw cost for a long sequence transcript, with and without many search hits.
-/// Run alone with `--ignored --nocapture`; timings are observations, not CI thresholds.
-#[test]
-#[ignore = "manual transcript performance measurement"]
-fn long_transcript_redraw_benchmark() {
+/// The demo sequence with one long clip saying `n` words, two speakers taking turns every 40
+/// words, and the Transcript tab open on it.
+fn long_talk(n: usize, text: impl Fn(usize) -> String) -> Driver {
     let mut d = Driver::demo();
     let item = d.harness.state().session.active_sequence().unwrap().audio_tracks[0].items[0].item;
-    let words: Vec<Value> = (0..10_000)
+    let words: Vec<Value> = (0..n)
         .map(|i| {
-            json!({"text": "hello", "start": filmcraft_time::Tick::from_seconds_f64(i as f64 * 0.4).0,
+            json!({"text": text(i), "start": filmcraft_time::Tick::from_seconds_f64(i as f64 * 0.4).0,
             "end": filmcraft_time::Tick::from_seconds_f64(i as f64 * 0.4 + 0.3).0, "speaker": (i / 40) % 2})
         })
         .collect();
@@ -27,14 +25,23 @@ fn long_transcript_redraw_benchmark() {
     );
     d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
     d.harness.state_mut().ui.text_tab = "Transcript".into();
-    // Extend only the synthetic fixture clip so all 10,000 words are actually laid out.
+    // Extend only the synthetic fixture clip so every word is in the sequence.
     let session = &mut d.harness.state_mut().session;
     let id = session.state.active_sequence.unwrap();
     let seq = std::sync::Arc::make_mut(&mut session.project).sequence_mut(id).unwrap();
     seq.audio_tracks[0].items.truncate(1);
     seq.audio_tracks[0].items[0].source_in = filmcraft_time::Tick::ZERO;
-    seq.audio_tracks[0].items[0].duration = filmcraft_time::Tick::from_seconds_f64(4000.0);
-    assert_eq!(filmcraft_engine::transcript::sequence_words(session).len(), 10_000);
+    seq.audio_tracks[0].items[0].duration = filmcraft_time::Tick::from_seconds_f64(n as f64 * 0.4);
+    assert_eq!(filmcraft_engine::transcript::sequence_words(session).len(), n);
+    d
+}
+
+/// Reproducible redraw cost for a long sequence transcript, with and without many search hits.
+/// Run alone with `--ignored --nocapture`; timings are observations, not CI thresholds.
+#[test]
+#[ignore = "manual transcript performance measurement"]
+fn long_transcript_redraw_benchmark() {
+    let mut d = long_talk(10_000, |_| "hello".into());
     for query in ["", "hello"] {
         d.harness.state_mut().ui.transcript_search = query.into();
         d.frames(5);
@@ -47,6 +54,42 @@ fn long_transcript_redraw_benchmark() {
         times.sort_by(f64::total_cmp);
         println!("transcript words=10000 query={query:?} p50_ms={:.3} p95_ms={:.3}", times[20], times[38]);
     }
+}
+
+/// A long transcript lays out the paragraphs in view, not all of them, and the list still
+/// reaches any word: following the playhead, stepping through results, and scrolling back.
+#[test]
+fn long_transcript_draws_what_is_in_view() {
+    let mut d = long_talk(2_000, |i| format!("w{i}"));
+    d.frames(4);
+    let all = 2_000;
+    let near_top = d.ids("text.transcript.word.").len();
+    assert!(near_top > 0 && near_top < all / 2, "{near_top} of {all} words laid out at the top");
+    assert!(d.find_element("text.transcript.word.0").is_some());
+    assert!(d.find_element("text.transcript.word.1990").is_none(), "the end is out of view");
+
+    // the playhead near the end: the list follows it there
+    let at = |i: usize| filmcraft_time::Tick::from_seconds_f64(i as f64 * 0.4 + 0.1).0;
+    d.ok("engine.execute", json!({"command": "playhead.set", "params": {"time": at(1_990)}}));
+    d.frames(4);
+    let panel = crate::support::rect_of(&d.find_element("text.transcript.view.sequence").expect("the view buttons"));
+    let word = crate::support::rect_of(&d.find_element("text.transcript.word.1990").expect("the word at the playhead is drawn"));
+    assert!(word[1] > 0.0 && word[1] < panel[1], "the word at the playhead is in the list, above the bottom bar: {word:?}");
+    let near_end = d.ids("text.transcript.word.").len();
+    assert!(near_end < all / 2, "{near_end} of {all} words laid out at the end");
+    assert!(d.find_element("text.transcript.word.0").is_none(), "the start is out of view");
+
+    // a search result in the middle: stepping to it brings it into view
+    d.harness.state_mut().ui.transcript_search = "w1000".into();
+    d.frames(2);
+    d.click_settle("text.transcript.nextResult", 4);
+    assert!(d.find_element("text.transcript.word.1000").is_some(), "the result is drawn");
+
+    // and back to the start
+    d.ok("engine.execute", json!({"command": "playhead.set", "params": {"time": at(0)}}));
+    d.frames(4);
+    let first = crate::support::rect_of(&d.find_element("text.transcript.word.0").expect("the first word is drawn again"));
+    assert!(first[1] > 0.0 && first[1] < panel[1], "{first:?}");
 }
 
 driver!(Driver);

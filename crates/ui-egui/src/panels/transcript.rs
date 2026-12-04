@@ -23,7 +23,7 @@ use std::sync::Arc;
 use egui::{Align2, Color32, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use filmcraft_edit::transcript::{Pause, SearchOptions, word_at};
 use filmcraft_project::ItemId;
-use filmcraft_time::{Tick, TimeDisplay, format_time};
+use filmcraft_time::{FrameRate, Tick, TimeDisplay, format_time};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -119,6 +119,60 @@ pub struct TranscriptUi {
     last_current: Option<usize>,
     #[serde(skip)]
     shown: Option<(bool, Option<u64>)>,
+    #[serde(skip)]
+    sizes: Sizes,
+}
+
+/// What a paragraph's drawn size depends on.
+#[derive(Clone, Default)]
+struct SizesFor {
+    content: Arc<Content>,
+    /// The pauses marked in the text (`None`: no marks).
+    pauses: Option<Arc<Vec<Pause>>>,
+    /// The list's width, the text size, pixels per point, and whether the speaker has a column.
+    metrics: [f32; 3],
+    wide: bool,
+}
+
+impl SizesFor {
+    fn same(&self, o: &SizesFor) -> bool {
+        Arc::ptr_eq(&self.content, &o.content)
+            && self.pauses.as_ref().map(Arc::as_ptr) == o.pauses.as_ref().map(Arc::as_ptr)
+            && self.metrics == o.metrics
+            && self.wide == o.wide
+    }
+}
+
+/// Each paragraph's size as last drawn. A paragraph out of view takes this much room and is not
+/// laid out, so a long transcript costs what is on screen. Holding the content keeps its
+/// allocation from being reused by another transcript while the sizes are kept.
+#[derive(Clone, Default)]
+struct Sizes {
+    of: SizesFor,
+    drawn: Vec<Option<egui::Vec2>>,
+}
+
+impl Sizes {
+    /// Forget the sizes when they were measured for another transcript or layout.
+    fn keep_for(&mut self, of: SizesFor) {
+        if !self.of.same(&of) || self.drawn.len() != of.content.paragraphs.len() {
+            self.drawn = vec![None; of.content.paragraphs.len()];
+            self.of = of;
+        }
+    }
+}
+
+impl std::fmt::Debug for Sizes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Sizes").field("paragraphs", &self.drawn.len()).finish()
+    }
+}
+
+// Measurements, not state: two tabs set the same way are equal whatever they have drawn.
+impl PartialEq for Sizes {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 impl Default for TranscriptUi {
@@ -148,6 +202,7 @@ impl Default for TranscriptUi {
             drag_anchor: None,
             last_current: None,
             shown: None,
+            sizes: Sizes::default(),
         }
     }
 }
@@ -841,8 +896,9 @@ struct Lay {
     column: f32,
     wide: bool,
     size: f32,
-    /// Each paragraph's "start - end" timecodes.
-    times: Vec<String>,
+    /// How the paragraphs' timecodes are written.
+    rate: FrameRate,
+    drop_frame: bool,
     /// The word at the playhead, and whether the list scrolls to it.
     current: Option<usize>,
     follow: bool,
@@ -853,14 +909,27 @@ struct Lay {
     pointer: Option<egui::Pos2>,
 }
 
+impl Lay {
+    /// A paragraph's "start - end" timecodes.
+    fn times(&self, from: Tick, to: Tick) -> String {
+        let tc = |x: Tick| format_time(x, self.rate, self.drop_frame, TimeDisplay::Timecode, 48_000);
+        format!("{} - {}", tc(from), tc(to))
+    }
+    /// The word the list scrolls to this frame.
+    fn target(&self) -> Option<usize> {
+        self.scroll_to.or(self.current.filter(|_| self.follow))
+    }
+}
+
+/// How far past the list's edges a paragraph is still drawn.
+const DRAW_MARGIN: f32 = 240.0;
+
 fn lay(app: &FilmcraftApp, ui: &egui::Ui, list: Rect, st: &mut TranscriptUi, cx: &Shown) -> Lay {
     let words = &cx.content.words;
     let (ph, rate, df) = match cx.item.and_then(|i| filmcraft_engine::clip_ops::source_view(&app.session, i)) {
         Some(v) => (app.session.state.source_playhead, v.rate, false),
         None => (app.session.playhead(), app.session.sequence_rate(), app.session.active_sequence().is_some_and(|q| q.settings.drop_frame)),
     };
-    let tc = |x: Tick| format_time(x, rate, df, TimeDisplay::Timecode, 48_000);
-    let times = cx.content.paragraphs.iter().map(|p| format!("{} - {}", tc(words[p.start].start), tc(words[p.end - 1].end))).collect();
     let current = word_at(words, ph);
     let follow = st.auto_scroll && current != st.last_current && st.editing.is_none() && st.drag_anchor.is_none();
     st.last_current = current;
@@ -876,7 +945,8 @@ fn lay(app: &FilmcraftApp, ui: &egui::Ui, list: Rect, st: &mut TranscriptUi, cx:
         column: if wide { 118.0 } else { 0.0 },
         wide,
         size: st.text_size.clamp(9.0, 28.0),
-        times,
+        rate,
+        drop_frame: df,
         current,
         follow,
         scroll_to: st.scroll_to.take(),
@@ -890,6 +960,14 @@ fn lay(app: &FilmcraftApp, ui: &egui::Ui, list: Rect, st: &mut TranscriptUi, cx:
 fn paragraphs(app: &mut FilmcraftApp, ui: &mut egui::Ui, list: Rect, st: &mut TranscriptUi, cx: &Shown, out: &mut Asked) {
     ui.painter().rect_filled(list, 3.0, app.tokens.app_bg);
     let lay = lay(app, ui, list, st, cx);
+    let marks = st.show_pauses || st.filter == Filter::Pauses;
+    st.sizes.keep_for(SizesFor {
+        content: cx.content.clone(),
+        pauses: marks.then(|| cx.pauses.clone()),
+        metrics: [lay.full, lay.size, ui.ctx().pixels_per_point()],
+        wide: lay.wide,
+    });
+    let target = lay.target();
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list.shrink(6.0)).id_salt("transcript-list"));
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
@@ -897,19 +975,38 @@ fn paragraphs(app: &mut FilmcraftApp, ui: &mut egui::Ui, list: Rect, st: &mut Tr
         .scroll_source(egui::scroll_area::ScrollSource { drag: egui::scroll_area::DragScroll::Never, ..egui::scroll_area::ScrollSource::ALL })
         .show(&mut child, |ui| {
             ui.set_width(lay.full);
+            let view = ui.clip_rect().expand(DRAW_MARGIN);
             for (pi, pr) in cx.content.paragraphs.iter().enumerate() {
                 if st.filter == Filter::Speakers && cx.content.words[pr.start].speaker != st.speaker {
                     continue;
                 }
-                paragraph(app, ui, st, cx, &lay, out, pi);
+                // the paragraph being corrected keeps its text field, and the one the list
+                // scrolls to is drawn so its word can ask for the scroll
+                let editing = st.editing.as_ref().is_some_and(|e| e.from == pr.start);
+                let wanted = editing || target.is_some_and(|i| pr.contains(&i));
+                let top = ui.cursor().min.y;
+                match st.sizes.drawn[pi].filter(|size| !wanted && (top + size.y < view.min.y || top > view.max.y)) {
+                    Some(size) => {
+                        ui.allocate_space(size);
+                    }
+                    None => {
+                        let size = paragraph(app, ui, st, cx, &lay, out, pi);
+                        if !editing {
+                            st.sizes.drawn[pi] = Some(size);
+                        }
+                    }
+                }
                 ui.add_space(10.0);
             }
         });
 }
 
-fn paragraph(app: &mut FilmcraftApp, ui: &mut egui::Ui, st: &mut TranscriptUi, cx: &Shown, lay: &Lay, out: &mut Asked, pi: usize) {
+/// Draw paragraph `pi`; returns the room it took.
+fn paragraph(app: &mut FilmcraftApp, ui: &mut egui::Ui, st: &mut TranscriptUi, cx: &Shown, lay: &Lay, out: &mut Asked, pi: usize) -> egui::Vec2 {
     let t = app.tokens;
     let pr = cx.content.paragraphs[pi].clone();
+    let words = &cx.content.words;
+    let times = lay.times(words[pr.start].start, words[pr.end - 1].end);
     ui.horizontal_top(|ui| {
         if lay.wide {
             ui.allocate_ui_with_layout(vec2(lay.column - 8.0, 18.0), egui::Layout::top_down(egui::Align::Min), |ui| {
@@ -924,7 +1021,7 @@ fn paragraph(app: &mut FilmcraftApp, ui: &mut egui::Ui, st: &mut TranscriptUi, c
                     if !lay.wide {
                         speaker_label(app, ui, st, cx, out, pi);
                     }
-                    ui.label(egui::RichText::new(&lay.times[pi]).size(11.0).color(t.text_faint))
+                    ui.label(egui::RichText::new(&times).size(11.0).color(t.text_faint))
                 })
                 .inner;
             app.auto.add(&format!("text.transcript.paragraph.{pi}"), hr.rect, "Paragraph");
@@ -942,7 +1039,10 @@ fn paragraph(app: &mut FilmcraftApp, ui: &mut egui::Ui, st: &mut TranscriptUi, c
                 }
             });
         });
-    });
+    })
+    .response
+    .rect
+    .size()
 }
 
 /// A paragraph's speaker: a menu that gives the paragraph to another speaker, adds a name,
