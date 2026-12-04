@@ -259,7 +259,6 @@ fn export_preview_command<'a>(app: &FilmcraftApp, id: &'a str, params: &Value) -
     }
 }
 
-/// Execute a UI or engine command by id.
 /// The Transcript tab's own Cut, Copy, Paste, Delete or Ripple Delete for the Edit menu command
 /// `id`, when the tab has the keyboard and words of the sequence transcript are selected: the
 /// commands then act on those words (Delete lifts them, Ripple Delete also closes the gap). With
@@ -277,6 +276,7 @@ fn transcript_edit_op(app: &FilmcraftApp, ctx: &egui::Context, id: &str, params:
     (in_transcript && !ctx.text_edit_focused() && params.as_object().is_none_or(|map| map.is_empty())).then_some(op)
 }
 
+/// Execute a UI or engine command by id.
 pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut params: Value) -> Result<Value, String> {
     app.ui.script.sync_project(&app.session.project_instance, &app.session.state.script_tabs);
     if let Some(command) = export_preview_command(app, id, &params) {

@@ -287,7 +287,7 @@ fn choose_file(app: &mut FilmcraftApp, l: Later) {
             // named after the clip, or the sequence
             let name = match item.or(app.session.state.active_sequence).and_then(|i| app.session.project.item(i)) {
                 Some(i) => i.name.clone(),
-                None => "Transcript".into(),
+                None => tl!("Transcript").to_string(),
             };
             app.pick_ui(FileDialog::save_as(tl!("Transcript"), &[ext], &format!("{name}.{ext}")), move |app, paths| {
                 let Some(path) = paths.into_iter().next() else { return };
