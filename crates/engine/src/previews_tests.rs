@@ -401,6 +401,28 @@ fn preview_files_are_streamed_not_read_whole() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Closing an unsaved project lets go of the preview files it opened and the audio it loaded: the
+/// store outlives the project (the next frame server shares it), and kept them after Don't Save.
+#[test]
+fn closing_an_unsaved_project_lets_go_of_its_previews() {
+    let (mut s, a) = session("close");
+    render_tint(&mut s, a);
+    let v = s.execute("sequence.renderAudio", json!({"wait": true})).unwrap();
+    job_ok(&s, &v);
+    let seq = s.state.active_sequence.unwrap();
+    assert!(s.previews.frame(&s.media, &s.project, seq, 5, 1.0).is_some(), "a rendered frame plays from its file");
+    let provider = s.media.provider(s.project.clone(), s.services.clone());
+    s.previews.mix(&s.project, seq, 0, 1000, &provider);
+    let (sources, audio) = s.previews.cached();
+    assert!(sources > 0 && audio > 0, "previews in use: {sources} files, {audio} audio");
+    assert!(s.path.is_none(), "never saved");
+    let dir = s.previews.dir().unwrap();
+    s.execute("file.closeProject", json!({"force": true})).unwrap();
+    assert_eq!(s.previews.cached(), (0, 0), "the closed project's previews are still held");
+    assert_ne!(s.previews.dir(), Some(dir.clone()), "the next project starts a preview folder of its own");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 fn job_error(s: &Session, v: &Value) -> String {
     let id = v["job"].as_u64().expect("a job was started");
     let j = s.jobs.iter().find(|j| j.id == id).unwrap().to_json();

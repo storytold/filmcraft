@@ -213,6 +213,12 @@ impl PreviewStore {
         *self.temp_root.write().unwrap_or_else(|e| e.into_inner()) = root;
     }
 
+    /// Opened preview files and loaded audio previews held (tests).
+    #[cfg(test)]
+    pub(crate) fn cached(&self) -> (usize, usize) {
+        (self.sources.lock().unwrap_or_else(|e| e.into_inner()).len(), self.audio.lock().unwrap_or_else(|e| e.into_inner()).len())
+    }
+
     pub fn dir(&self) -> Option<PathBuf> {
         self.dir.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
