@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use filmcraft_isobmff::{CodecConfig, SampleEntry};
 
 pub use crate::hw_frame::{FrameCodec, FrameStreamInfo, PictureParams};
-use crate::video::{avcc_length_size, h264_disposable, hevc_disposable, hvcc_length_size_and_tid, sar_par, vui_color, vp9_disposable, av1_disposable};
+use crate::video::{av1_disposable, avcc_length_size, h264_disposable, hevc_disposable, hvcc_length_size_and_tid, sar_par, vp9_disposable, vui_color};
 use crate::{CodecError, Result};
 
 static ENABLED: AtomicBool = AtomicBool::new(true);
@@ -355,8 +355,8 @@ impl NalStreamInfo {
         match self.codec {
             NalCodec::H264 => header & 0x1f,
             NalCodec::Hevc => (header >> 1) & 0x3f,
-            NalCodec::Vp9 => (header >> 1) & 0x7f,  // VP9 OBU type in upper 7 bits
-            NalCodec::Av1 => (header >> 3) & 0x0f,  // AV1 OBU type in bits 3-6
+            NalCodec::Vp9 => (header >> 1) & 0x7f, // VP9 OBU type in upper 7 bits
+            NalCodec::Av1 => (header >> 3) & 0x0f, // AV1 OBU type in bits 3-6
         }
     }
 
@@ -366,8 +366,8 @@ impl NalStreamInfo {
         match self.codec {
             NalCodec::H264 => matches!(t, 7 | 8 | 13 | 15),
             NalCodec::Hevc => (32..=34).contains(&t),
-            NalCodec::Vp9 => t == 3,  // VP9 uncompressed header
-            NalCodec::Av1 => t == 1,  // AV1 sequence header OBU
+            NalCodec::Vp9 => t == 3, // VP9 uncompressed header
+            NalCodec::Av1 => t == 1, // AV1 sequence header OBU
         }
     }
 
@@ -377,8 +377,8 @@ impl NalStreamInfo {
         self.nal_types(sample).iter().any(|&t| match self.codec {
             NalCodec::H264 => t == 5,
             NalCodec::Hevc => (16..=23).contains(&t),
-            NalCodec::Vp9 => t == 1,  // VP9 key frame
-            NalCodec::Av1 => t == 2,  // AV1 frame OBU with show_frame=1 (key frame)
+            NalCodec::Vp9 => t == 1, // VP9 key frame
+            NalCodec::Av1 => t == 2, // AV1 frame OBU with show_frame=1 (key frame)
         })
     }
 
