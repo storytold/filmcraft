@@ -241,6 +241,66 @@ fn transcript_text_is_corrected_in_place() {
     assert_eq!(d.harness.state().session.active_sequence().unwrap().duration(), before, "correcting text never cuts");
 }
 
+/// A correction is over the words as they were when it began. When they change under it (an undo,
+/// a command from outside the panel), the field closes and what was typed is not applied to the
+/// words that took their place.
+#[test]
+fn a_correction_is_dropped_when_its_words_change_under_it() {
+    let (mut d, _) = talk();
+    let edit = |d: &mut Driver, p: Value| d.ok("engine.execute", json!({"command": "transcript.editText", "params": p}));
+    let typing = |d: &mut Driver, text: &str| {
+        double_click(d, "text.transcript.word.4");
+        assert!(d.has("text.transcript.editor"));
+        d.harness.state_mut().ui.transcript.editing.as_mut().unwrap().text = text.into();
+    };
+
+    // a word of the paragraph is changed from outside: the same place, another text
+    typing(&mut d, "Absolutely not.");
+    edit(&mut d, json!({"from": 4, "text": "Yeah"}));
+    d.frames(3);
+    assert!(!d.has("text.transcript.editor"), "the field closes");
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(3);
+    assert_eq!(sequence_text(&mut d)[1].1, "Yeah really.", "what was typed is not applied");
+
+    // words before the paragraph are removed from outside: the paragraph's words move up
+    typing(&mut d, "Absolutely not.");
+    edit(&mut d, json!({"from": 0, "to": 1, "text": ""}));
+    d.frames(3);
+    assert!(!d.has("text.transcript.editor"));
+    assert!(d.harness.state().ui.transcript.editing.is_none());
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(3);
+    assert_eq!(sequence_text(&mut d), [("Host".to_string(), "there friend.".to_string()), ("Guest".to_string(), "Yeah really.".to_string())]);
+
+    // the transcript goes away altogether while a correction is open
+    double_click(&mut d, "text.transcript.word.2");
+    assert!(d.has("text.transcript.editor"));
+    d.ok("engine.execute", json!({"command": "transcript.delete", "params": {}}));
+    d.frames(3);
+    assert!(d.harness.state().ui.transcript.editing.is_none());
+}
+
+/// Clicking a tool while a paragraph is being corrected applies the correction, as clicking away
+/// does, and nothing else: the tool was aimed at words by their place, which the correction moves.
+#[test]
+fn a_tool_clicked_while_correcting_applies_only_the_correction() {
+    let (mut d, _) = talk();
+    let before = d.harness.state().session.active_sequence().unwrap().duration();
+    d.click_settle("text.transcript.word.4", 3);
+    d.click_settle("text.transcript.edit", 3);
+    assert!(d.has("text.transcript.editor"));
+    d.harness.state_mut().ui.transcript.editing.as_mut().unwrap().text = "Yes it really is.".into();
+    d.click_settle("text.transcript.extract", 4);
+    assert!(!d.has("text.transcript.editor"));
+    assert_eq!(
+        sequence_text(&mut d),
+        [("Host".to_string(), "Hello um there friend.".to_string()), ("Guest".to_string(), "Yes it really is.".to_string())],
+        "the correction is applied and no word is cut"
+    );
+    assert_eq!(d.harness.state().session.active_sequence().unwrap().duration(), before);
+}
+
 #[test]
 fn transcript_speakers_are_changed_from_the_paragraph() {
     let (mut d, _) = talk();

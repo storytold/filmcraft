@@ -75,6 +75,9 @@ pub struct Editing {
     pub from: usize,
     pub to: usize,
     pub text: String,
+    /// What the words read when the correction began. Words that no longer read so were changed
+    /// from somewhere else (an undo, a command), and the correction is dropped.
+    pub original: String,
     /// The text field has yet to take the keyboard.
     pub focus: bool,
 }
@@ -447,6 +450,16 @@ impl Shown {
         }
         v
     }
+    /// The words `from..=to` as one text, or `None` when there are no such words.
+    fn text_of(&self, from: usize, to: usize) -> Option<String> {
+        self.content.words.get(from..=to).map(|words| words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" "))
+    }
+    /// Whether the correction `e` is still over the paragraph it was opened on, reading what it
+    /// read then.
+    fn still_reads(&self, e: &Editing) -> bool {
+        self.content.paragraphs.get(self.para_of(e.from)).is_some_and(|p| p.start == e.from && p.end == e.to + 1)
+            && self.text_of(e.from, e.to).is_some_and(|text| text == e.original)
+    }
     fn para_of(&self, i: usize) -> usize {
         let paras = &self.content.paragraphs;
         paras.partition_point(|p| p.end <= i).min(paras.len().saturating_sub(1))
@@ -542,9 +555,15 @@ fn body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, st: &mut Transcri
         st.shown = Some(showing);
     }
     let Some(cx) = shown(app, st, item) else {
+        st.editing = None;
         empty_state(app, ui, rect, item, out);
         return;
     };
+    // the words under the text field were changed from somewhere else: what was typed belonged
+    // to the words as they were
+    if st.editing.as_ref().is_some_and(|e| !cx.still_reads(e)) {
+        st.editing = None;
+    }
     let bar = Rect::from_min_size(rect.min + vec2(10.0, 2.0), vec2(rect.width() - 20.0, 26.0));
     let mut top = toolbar(app, ui, bar, st, &cx, out);
     export_menu(app, ui, bar, &cx, out);
@@ -1390,16 +1409,24 @@ fn finish(app: &mut FilmcraftApp, ui: &egui::Ui, st: &mut TranscriptUi, cx: &Sho
     {
         out.actions.push(select_command(cx.view, a, b));
     }
-    let text_of = |from: usize, to: usize| words[from..=to.min(words.len() - 1)].iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
-    if let Some(i) = out.start_edit {
-        let p = &cx.content.paragraphs[cx.para_of(i)];
-        st.editing = Some(Editing { from: p.start, to: p.end - 1, text: text_of(p.start, p.end - 1), focus: true });
+    if let Some(p) = out.start_edit.and_then(|i| cx.content.paragraphs.get(cx.para_of(i)))
+        && let Some(text) = cx.text_of(p.start, p.end.saturating_sub(1))
+    {
+        st.editing = Some(Editing { from: p.start, to: p.end.saturating_sub(1), original: text.clone(), text, focus: true });
     }
     if out.cancel_edit {
         st.editing = None;
     } else if let Some(e) = out.commit_edit.take() {
+        let typed: Vec<&str> = e.text.split_whitespace().collect();
         // nothing typed: nothing to undo
-        if e.text.split_whitespace().collect::<Vec<_>>().join(" ") != text_of(e.from, e.to) {
+        if typed.join(" ") != e.original {
+            // The correction is applied alone. Whatever else this frame asked for (the click
+            // that took the keyboard from the field) names words by their place, and the
+            // correction may move them.
+            out.actions.clear();
+            if typed.len() != e.to + 1 - e.from {
+                app.ui.transcript_sel = None;
+            }
             out.actions.push(("transcript.editText".into(), cx.with_item(json!({"from": e.from, "to": e.to, "text": e.text}))));
         }
         st.editing = None;
