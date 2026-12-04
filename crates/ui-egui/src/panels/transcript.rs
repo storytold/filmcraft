@@ -275,7 +275,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let bottom = Rect::from_min_max(pos2(rect.min.x, rect.max.y - 28.0), rect.max);
     let body_rect = Rect::from_min_max(rect.min, pos2(rect.max.x, bottom.min.y));
     body(app, ui, body_rect, &mut st, &mut out);
-    bottom_bar(app, ui, bottom, &mut st);
+    bottom_bar(app, ui, bottom, &mut st, &mut out);
     app.ui.transcript = st;
     run(app, ui, out.actions);
     for l in out.later {
@@ -349,7 +349,7 @@ fn text_button(app: &mut FilmcraftApp, ui: &mut egui::Ui, r: Rect, id: &str, lab
     enabled && resp.clicked()
 }
 
-fn bottom_bar(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, st: &mut TranscriptUi) {
+fn bottom_bar(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, st: &mut TranscriptUi, out: &mut Asked) {
     let t = app.tokens;
     let y = rect.center().y;
     let mut x = rect.min.x + 10.0;
@@ -365,6 +365,9 @@ fn bottom_bar(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, st: &mut Tr
         let resp = crate::widgets::icon_toggle(ui, r, icon, on, &t, egui::Id::unique(id), None);
         app.auto.add(id, r, label);
         if resp.on_hover_text(label).clicked() {
+            if source && !st.source && source_media(app).is_none() {
+                out.actions.extend(open_word_in_source(app));
+            }
             st.source = source;
             // a choice made by hand stands until the monitor in use changes again
             st.follow_monitor = false;
@@ -384,6 +387,16 @@ fn bottom_bar(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, st: &mut Tr
             });
         }
     });
+}
+
+/// With no clip in the Source monitor, the source view opens the clip the editor was reading in
+/// the sequence transcript: the selected word's, else the one at the playhead, at that word.
+fn open_word_in_source(app: &FilmcraftApp) -> Vec<(String, Value)> {
+    let words = filmcraft_engine::transcript::sequence_words(&app.session);
+    let at = app.ui.transcript_sel.map(|(a, b)| a.min(b)).filter(|&i| i < words.len()).or_else(|| word_at(&words, app.session.playhead()));
+    let Some(w) = at.and_then(|i| words.get(i)) else { return Vec::new() };
+    let Some(time) = app.session.project.transcripts.get(&w.item).and_then(|t| t.words.get(w.index)).map(|x| x.start) else { return Vec::new() };
+    vec![("source.open".into(), json!({"item": w.item.0})), ("source.setPlayhead".into(), json!({"time": time.0}))]
 }
 
 /// The Transcribe invitation, for a sequence or a clip without a transcript.

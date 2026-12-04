@@ -711,3 +711,22 @@ fn cut_words_are_pasted_after_a_word() {
     assert_eq!(text, ["Host: um there friend.", "Guest: Yes really.", "Host: Hello"]);
     assert_eq!(d.harness.state().session.active_sequence().unwrap().duration(), full, "nothing was lost");
 }
+
+/// With no clip in the Source monitor, switching the tab to the source view opens the clip the
+/// editor was reading (the selected word's, else the one at the playhead) at that word, instead
+/// of an empty tab.
+#[test]
+fn the_source_view_opens_the_clip_being_read() {
+    let (mut d, item) = talk();
+    d.ok("ui.set", json!({"workspace": "Transcript"}));
+    d.frames(2);
+    assert!(d.harness.state().session.state.source_item.is_none());
+    d.click_settle("text.transcript.word.4", 3);
+    d.click_settle("text.transcript.view.source", 4);
+    let session = &d.harness.state().session;
+    assert_eq!(session.state.source_item.map(|i| i.0), Some(item), "the clip under the selected word is open");
+    let word = session.project.transcripts.get(&filmcraft_project::ItemId(item)).unwrap().words[4].start;
+    let frame = filmcraft_time::Tick::from_seconds_f64(0.05);
+    assert!((session.state.source_playhead - word).0.abs() <= frame.0, "at the word: {:?} vs {word:?}", session.state.source_playhead);
+    assert_eq!(d.ids("text.transcript.word.").len(), 6, "its words are on show");
+}
