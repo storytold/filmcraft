@@ -207,9 +207,9 @@ pub(crate) fn panel_rows(app: &FilmcraftApp) -> Vec<craft::ui::menu::PanelRow> {
 /// thumbnail size slider.
 pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     use craft::behavior::Axis;
+    use craft::behavior::dock::SplitSize;
     use craft::ui::contract::{Pad, Show as _, ShowContainer as _, SizeLimits};
     use craft::ui::display::Text;
-    use craft::behavior::dock::SplitSize;
     use craft::ui::docking::{SplitArea, SplitFramesCx as _, tree::FrameRules};
     use craft::ui::layout_components::Stack;
 
@@ -228,8 +228,9 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         let limits = |_: &bool| SizeLimits::default();
         let stripless = |_: &bool| true;
         let rules = FrameRules::new(&limits).stripless(&stripless);
-        let split =
-            SplitArea::pair(tl!("Resize folders"), Axis::X, (false, true), SplitSize::Ratio(share), rules, 0).divider_label(tl!("Resize folders")).show(ui, |ui, body_cx| {
+        let split = SplitArea::pair(tl!("Resize folders"), Axis::X, (false, true), SplitSize::Ratio(share), rules, 0)
+            .divider_label(tl!("Resize folders"))
+            .show(ui, |ui, body_cx| {
                 for (side, frame) in body_cx.group_frames::<bool>() {
                     if side {
                         Stack::new().show_at(ui, frame, |ui, _| match &entries {

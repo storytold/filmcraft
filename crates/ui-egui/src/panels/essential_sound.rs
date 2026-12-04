@@ -16,9 +16,9 @@ use craft::ui::list::{List, ListRow, TreeLeaves};
 use craft::ui::patterns::presets::{NamedPresetEvent, NamedPresetRow, NamedPresetStyle, PickerField, PresetPicker, PresetRow, PresetSource, PresetState};
 use craft::ui::pickers::Select;
 use craft::ui::runtime::env::UnitKind;
-use craft::ui::text::NumberLook;
 use craft::ui::sections::{FooterEdge, HeaderStrength, Panel, Section as UiSection, TitleRow};
 use craft::ui::tabs::{Tab, TabKind, TabStrip};
+use craft::ui::text::NumberLook;
 use craft::ui::text::{FieldLook, NumberField};
 use craft::ui::value_drag::Slider;
 use filmcraft_project::TrackItem;
@@ -128,7 +128,8 @@ fn slider(ui: &mut egui::Ui, actions: &Actions, label: &str, key: &str, value: f
         Some(Unit::Text(text)) => field = field.unit(text),
         None => {}
     }
-    let out = craft::ui::runtime::env::with_env(ui, 
+    let out = craft::ui::runtime::env::with_env(
+        ui,
         |overrides| {
             overrides.values.set(NumberLook::Plain);
         },
@@ -150,7 +151,9 @@ fn pick(ui: &mut egui::Ui, actions: &Actions, key: &str, value: &str, names: &[&
     // The list spans the panel, as production's preset lists.
     let out = Select::new(tl!("Preset"), Bind::given(value.to_string()), &entries)
         .sizing(Sizing::FillWidth)
-        .enabled(enabled).automation_key(format!("essentialSound.{key}")).show(ui);
+        .enabled(enabled)
+        .automation_key(format!("essentialSound.{key}"))
+        .show(ui);
     edits(actions, key, out.events, 1.0);
 }
 
