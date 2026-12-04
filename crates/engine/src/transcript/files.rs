@@ -389,6 +389,10 @@ fn select_source(s: &mut Session, p: &Value) -> Result<Value> {
         .ok_or_else(|| bad(cmd, format!("word index out of range (the transcript has {} words)", t.words.len())))?;
     let fd: FrameRate = view.rate;
     let (start, end) = (r.start.clamp(view.start, view.end), r.end().clamp(view.start, view.end));
+    // words timed outside the clip (an imported transcript can have them) mark nothing
+    if end <= start {
+        return Err(bad(cmd, "the words are outside the clip"));
+    }
     let out = Tick((end.0 - fd.frame_duration().0).max(start.0));
     if s.state.source_item != Some(media) {
         s.execute("source.open", json!({"item": media.0}))?;

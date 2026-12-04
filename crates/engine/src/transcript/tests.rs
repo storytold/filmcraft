@@ -1013,3 +1013,17 @@ fn a_run_of_clip_words_never_takes_in_a_hidden_word() {
     let runs = super::edits::runs(&words, 0, 2);
     assert_eq!(runs.iter().map(|r| (r.lo, r.hi, r.len)).collect::<Vec<_>>(), [(0, 0, 1), (2, 3, 2)]);
 }
+
+#[test]
+fn words_outside_the_clip_mark_nothing_in_the_source_monitor() {
+    let (mut s, item) = session();
+    let view = crate::clip_ops::source_view(&s, item).unwrap();
+    let mut t = (*s.project.transcripts[&item]).clone();
+    let past = view.end + Tick::from_seconds_f64(10.0);
+    t.words.push(Word::new("later", past, past + Tick::from_seconds_f64(0.5)));
+    s.execute("transcript.set", json!({"item": item.0, "transcript": serde_json::to_value(&t).unwrap()})).unwrap();
+    let (marks, playhead) = (crate::clip_ops::source_view(&s, item).map(|v| (v.mark_in, v.mark_out)), s.state.source_playhead);
+    assert!(s.execute("transcript.selectSource", json!({"item": item.0, "from": 6})).is_err());
+    assert_eq!(crate::clip_ops::source_view(&s, item).map(|v| (v.mark_in, v.mark_out)), marks, "no marks were set");
+    assert_eq!(s.state.source_playhead, playhead);
+}
