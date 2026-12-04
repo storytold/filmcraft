@@ -22,6 +22,7 @@ use craft::ui::patterns::panels::Inspector;
 use craft::ui::pickers::Select;
 use craft::ui::primitives::IconSpec;
 use craft::ui::sections::Section;
+use craft::ui::style::GlyphRole;
 use craft::ui::text::{FieldLook, NumberField as CraftNumberField, TextField};
 use filmcraft_project::graphic_design::{CharStyle, char_style_at, range_styles};
 
@@ -300,13 +301,23 @@ impl Ctx<'_> {
     /// index through `Ctx::set` when it changes. An out-of-range current value displays as an
     /// empty selection.
     fn choice(&mut self, ui: &mut egui::Ui, id: &str, label: &str, opts: &[&str]) {
+        self.select(ui, id, label, opts, |select| select);
+    }
+
+    /// A choice among a row's other controls (a stroke's position after its colour and width): fitted to the choice it
+    /// shows, as production's, so the row keeps its controls on one line.
+    fn choice_in(&mut self, ui: &mut egui::Ui, id: &str, label: &str, opts: &[&str]) {
+        self.select(ui, id, label, opts, |select| select.look(craft::ui::pickers::SelectLook::Fitted).sizing(Sizing::Content));
+    }
+
+    fn select(&mut self, ui: &mut egui::Ui, id: &str, label: &str, opts: &[&str], look: impl for<'s> FnOnce(Select<'s, u32>) -> Select<'s, u32>) {
         let current = match self.value(id) {
             ParamValue::Choice(value) => value,
             _ => 0,
         };
         let entries: Vec<_> =
             opts.iter().enumerate().map(|(index, name)| Entry::new(index as u32, crate::i18n::I18N.t(crate::i18n::lang(), name).to_owned())).collect();
-        let out = Select::new(label.to_owned(), Bind::given(current), &entries).automation_key(format!("graphics.prop.{id}")).show(ui);
+        let out = look(Select::new(label.to_owned(), Bind::given(current), &entries)).automation_key(format!("graphics.prop.{id}")).show(ui);
         for event in out.events {
             self.edit(id, event.map(Value::from), json!(current));
         }
@@ -383,6 +394,7 @@ fn layers_section(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &
     Section::new(tl!("Layers")).automation_key("graphics.section.Layers").open(Bind::bound(&mut open)).show(ui, |ui, _| {
         // The layer tools stand in a row under the title, over the list, as production's.
         section_rows(ui, |ui| {
+            // The layer tools, as the align row and the text style row, are a strip of tool icons: the tool glyph.
             Row::new().show(ui, |ui, _| {
                 for (glyph, key, label, command, params) in [
                     ("text", "NewTextLayer", tl!("New Text Layer"), "graphics.newText", json!({"clip": clip.0, "text": "New Text"})),
@@ -391,7 +403,7 @@ fn layers_section(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &
                 ] {
                     if IconButton::new(IconSpec::svg(IconId::new(glyph)))
                         .label(label.to_owned())
-                        .size(ControlSize::Sm)
+                        .glyphs(GlyphRole::Tool)
                         .automation_key(format!("graphics.{key}"))
                         .show(ui)
                         .clicked()
@@ -403,7 +415,7 @@ fn layers_section(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &
                     for (glyph, to, label) in [("arrow_up", "forward", tl!("Bring Forward")), ("arrow_down", "backward", tl!("Send Backward"))] {
                         if IconButton::new(IconSpec::svg(IconId::new(glyph)))
                             .label(label.to_owned())
-                            .size(ControlSize::Sm)
+                            .glyphs(GlyphRole::Tool)
                             .automation_key(format!("graphics.arrange.{to}"))
                             .show(ui)
                             .clicked()
@@ -413,7 +425,7 @@ fn layers_section(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &
                     }
                     if IconButton::new(IconSpec::svg(IconId::new("trash")))
                         .label(tl!("Delete Layer"))
-                        .size(ControlSize::Sm)
+                        .glyphs(GlyphRole::Tool)
                         .automation_key("graphics.deleteLayer")
                         .show(ui)
                         .clicked()
@@ -548,7 +560,7 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                             ] {
                                 if IconButton::new(IconSpec::svg(IconId::new(glyph)))
                                     .label(tip.to_owned())
-                                    .size(ControlSize::Sm)
+                                    .glyphs(GlyphRole::Tool)
                                     .automation_key(format!("graphics.align.{how}"))
                                     .show(ui)
                                     .clicked()
@@ -562,7 +574,7 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                             ] {
                                 if IconButton::new(IconSpec::svg(IconId::new(glyph)))
                                     .label(tip.to_owned())
-                                    .size(ControlSize::Sm)
+                                    .glyphs(GlyphRole::Tool)
                                     .automation_key(format!("graphics.distribute.{axis}"))
                                     .show(ui)
                                     .clicked()
@@ -716,6 +728,7 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                                                 let out = ToggleButton::new(label, Bind::given(on))
                                                     .icon(IconSpec::svg(IconId::new(glyph)))
                                                     .icon_only()
+                                                    .glyphs(GlyphRole::Tool)
                                                     .automation_key(format!("graphics.prop.{node}"))
                                                     .show(ui);
                                                 for event in out.edit.events {
@@ -763,7 +776,7 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                                 fill_on = cx.check(ui, "fill", "");
                                 cx.color(ui, "fill_color");
                                 if fill_on {
-                                    cx.choice(ui, "fill_kind", tl!("Fill Type"), graphic::FILL_KIND_OPTS);
+                                    cx.choice_in(ui, "fill_kind", tl!("Fill Type"), graphic::FILL_KIND_OPTS);
                                 }
                             });
                         });
@@ -796,7 +809,7 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                                     cx.check(ui, on, "");
                                     cx.color(ui, col);
                                     cx.number_in(ui, width_label, NumericSpec { id: w, speed: 0.2, range: (0.0, 1000.0), decimals: 1, unit: "" });
-                                    cx.choice(ui, kind, type_label, graphic::STROKE_OPTS);
+                                    cx.choice_in(ui, kind, type_label, graphic::STROKE_OPTS);
                                 });
                             });
                         }
