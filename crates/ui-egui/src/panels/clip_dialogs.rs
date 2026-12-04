@@ -226,8 +226,14 @@ fn defaults(app: &FilmcraftApp, id: &str) -> (Value, Value) {
         "clip.nest" => (json!({"name": filmcraft_engine::commands::next_nested_name(s)}), Value::Null),
         "clip.rename" => (rename_target(app).unwrap_or(Value::Null), Value::Null),
         "clip.makeSubclip" => {
-            let d = filmcraft_engine::clip_ops::subclip_defaults(s, &json!({})).unwrap_or_else(|| json!({}));
-            (json!({"name": d["name"], "startFrame": d["startFrame"], "endFrame": d["endFrame"], "restrictTrims": true}), json!({"fps": d["fps"]}))
+            let clip = s.state.selection.first().filter(|_| app.ui.focused == crate::dock::PanelKind::Timeline);
+            let mut params = clip.map_or_else(|| json!({}), |id| json!({"clip": id.0}));
+            let defaults = filmcraft_engine::clip_ops::subclip_defaults(s, &params).unwrap_or_else(|| json!({}));
+            params["name"] = defaults["name"].clone();
+            params["startFrame"] = defaults["startFrame"].clone();
+            params["endFrame"] = defaults["endFrame"].clone();
+            params["restrictTrims"] = json!(true);
+            (params, json!({"fps": defaults["fps"], "startFrame": defaults["startFrame"], "endFrame": defaults["endFrame"]}))
         }
         "clip.editSubclip" => {
             let sub = s.state.project_selection.iter().find_map(|i| s.project.item(*i).filter(|it| matches!(it.kind, ItemKind::Subclip { .. })));
@@ -837,6 +843,16 @@ fn edit_after_open(app: &mut FilmcraftApp, prompt: &ClipDialogDraft) {
 fn finish(d: &ClipDialogDraft) -> Value {
     let mut p = d.params.clone();
     match d.command.as_str() {
+        "clip.makeSubclip" if p["clip"].is_number() => {
+            // Unchanged frame fields use the clip's exact timeline-derived source times.
+            if let Some(fields) = p.as_object_mut() {
+                for key in ["startFrame", "endFrame"] {
+                    if fields.get(key) == d.info.get(key) {
+                        fields.remove(key);
+                    }
+                }
+            }
+        }
         "clip.speedDuration" => {
             if let Some(m) = p.as_object_mut() {
                 m.remove("duration");
