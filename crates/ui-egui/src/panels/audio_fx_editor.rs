@@ -108,6 +108,9 @@ impl craft::ui::dialog::StackDialog for FxEditorDialog {
             .id_salt(key(&self.target))
             .automation_key(owner)
             .modeless()
+            // A tool window beside the edit, as production's floating editor: opening it leaves the focus where it
+            // was, so no value field opens with its text selected.
+            .initial_focus(craft::ui::runtime::focus::Initial::Keep)
             .resizable(false)
             .buttons([FooterButton::new(tl!("Close"), DialogRole::Cancel).key("close")])
             .show(ui, |ui, _| match view.inst.effect.as_str() {

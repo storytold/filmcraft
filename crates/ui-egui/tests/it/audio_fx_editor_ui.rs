@@ -153,6 +153,10 @@ fn any_mixer_insert_can_be_edited() {
     d.frames(3);
     let ids = d.ids("fxEditor.highpass.");
     assert!(ids.iter().any(|i| i == "fxEditor.highpass.param.cutoff"), "{ids:?}");
+    // a tool window beside the edit, as production's: opening it puts the keyboard focus on none of its fields
+    let focus = d.ok("ui.inspect", json!({}))["keyboardFocus"]["elementIds"].clone();
+    let focus: Vec<&str> = focus.as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    assert!(!focus.iter().any(|id| id.starts_with("fxEditor.")), "the editor opens with nothing in it focused: {focus:?}");
     let cutoff = |d: &mut Driver| {
         let m = d.exec("mixer.inspect", json!({}));
         let a1 = m["strips"].as_array().unwrap().iter().find(|s| s["ref"] == "A1").unwrap().clone();
