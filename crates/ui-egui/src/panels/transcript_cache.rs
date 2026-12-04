@@ -185,9 +185,14 @@ mod tests {
         assert_eq!(hits.ranges, vec![2..3]);
         assert_eq!(hits.flags, [false, false, true]);
         assert!(cache.hits("ye", SearchOptions { whole_word: true, ..Default::default() }).ranges.is_empty());
-        // back to the sequence: another view, other content
+        // back to the sequence: another view, other content; the same query, options and pause
+        // threshold give what a cache that never saw the source gives
         let sequence = cache.view_content(&s, View::Sequence);
         assert!(!Arc::ptr_eq(&source, &sequence));
-        assert!(cache.hits("ye", SearchOptions::default()).flags.len() == sequence.words.len());
+        let mut fresh = TranscriptCache::default();
+        fresh.view_content(&s, View::Sequence);
+        let (hits, want) = (cache.hits("ye", SearchOptions::default()), fresh.hits("ye", SearchOptions::default()));
+        assert_eq!((&hits.ranges, &hits.flags), (&want.ranges, &want.flags));
+        assert_eq!(cache.pauses(Tick::from_seconds_f64(1.0)), fresh.pauses(Tick::from_seconds_f64(1.0)));
     }
 }
