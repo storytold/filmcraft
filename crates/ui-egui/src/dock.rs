@@ -871,17 +871,8 @@ impl LayoutExt for Layout {
             .into_iter()
             .find(|candidate| docked.contains(candidate))
             .or_else(|| docked.panels().first().map(|first| **first));
-        // The panel takes the tab right after its anchor, as production's dock opened it (Timecode beside Source),
-        // not the group's last; the dock refuses a `before` outside the anchor's group, and then it is appended.
-        let after = anchor.and_then(|anchor| {
-            let panels = docked.panels();
-            panels.iter().position(|listed| **listed == anchor).and_then(|at| panels.get(at + 1)).map(|next| **next)
-        });
-        if let (Some(anchor), Some(next)) = (anchor, after)
-            && self.apply(Action::open_at(panel, anchor, craft::behavior::dock::DockPlacement::tab(Some(next)))).is_ok()
-        {
-            return;
-        }
+        // The panel takes the last tab of its anchor's group, after the tabs already there, as production's dock opened
+        // it (Text to Speech after Properties, Essential Graphics and Text).
         let _ = self.apply(Action::open(panel, anchor));
     }
 }
@@ -895,6 +886,30 @@ mod tests {
         // #1822: Program alone on the right of the root split, spanning the window's height
         let Some(Node::Split { axis: Axis::X, second, .. }) = workspace("Vertical").root else { panic!("a side-by-side root split") };
         assert!(matches!(*second, Node::Tabs { ref panels, .. } if panels == &[PanelKind::Program]), "{second:?}");
+    }
+
+    /// A panel opened beside one already docked takes the last tab of that panel's group, after the tabs already there,
+    /// as production's dock opened it.
+    #[test]
+    fn a_panel_opened_near_another_takes_the_last_tab_of_its_group() {
+        fn group_of(node: &Node<PanelKind>, panel: PanelKind) -> Option<Vec<PanelKind>> {
+            match node {
+                Node::Tabs { panels, .. } if panels.contains(&panel) => Some(panels.clone()),
+                Node::Split { first, second, .. } => group_of(first, panel).or_else(|| group_of(second, panel)),
+                _ => None,
+            }
+        }
+        for w in WORKSPACES {
+            let mut d = workspace(w);
+            if !d.contains(&PanelKind::Properties) || d.contains(&PanelKind::TextToSpeech) {
+                continue;
+            }
+            let before = d.root.as_ref().and_then(|root| group_of(root, PanelKind::Properties)).expect("Properties is docked");
+            d.open_near(PanelKind::TextToSpeech, PanelKind::Properties);
+            let after = d.root.as_ref().and_then(|root| group_of(root, PanelKind::TextToSpeech)).expect("the panel opened in a group");
+            assert_eq!(after[..after.len() - 1], before[..], "{w}: the group's tabs keep their order");
+            assert_eq!(after.last(), Some(&PanelKind::TextToSpeech), "{w}: the opened panel is the group's last tab");
+        }
     }
 
     #[test]
