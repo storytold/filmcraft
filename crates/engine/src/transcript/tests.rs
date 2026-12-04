@@ -802,3 +802,18 @@ fn a_replacement_that_is_not_text_is_refused() {
     s.execute("transcript.replace", json!({"query": "um", "with": ""})).unwrap();
     assert!(!texts(&inspect(&mut s)).contains(&"um".to_string()), "\"\" still removes it");
 }
+
+/// Copy over words with no clip on the targeted tracks copies nothing: it says so, and the
+/// clipboard keeps what it held, so a Paste does not put back something else.
+#[test]
+fn copying_words_with_nothing_under_them_is_refused() {
+    let (mut s, _) = session();
+    s.execute("transcript.copy", json!({"from": 3, "to": 5})).unwrap();
+    let held = s.state.clipboard.clone();
+    let tracks: Vec<u64> = s.active_sequence().unwrap().all_tracks().map(|t| t.id.0).collect();
+    for t in tracks {
+        s.execute("timeline.setTargeting", json!({"track": t, "targeted": false})).unwrap();
+    }
+    assert!(s.execute("transcript.copy", json!({"from": 0, "to": 2})).is_err());
+    assert_eq!(s.state.clipboard, held, "the clipboard keeps what it held");
+}

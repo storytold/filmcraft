@@ -429,7 +429,12 @@ fn copy(s: &mut Session, p: &Value) -> Result<Value> {
     let (no_limit, from_zero) = (|_: ItemId| None, |_: ItemId| Tick::ZERO);
     let mut ctx = edit::EditCtx { next_id: &mut next, media_duration: &no_limit, media_start: &from_zero, min_duration: s.sequence_rate().frame_duration() };
     let cut = crate::commands::cut_range(q, &tg, r, &mut ctx, s.state.copy_paste_sequence_markers);
+    // nothing to copy: an error, and the clipboard keeps what it held (a Paste then would put
+    // back something else than these words)
     let copied = crate::commands::store_cut(s, cut);
+    if copied == 0 {
+        return Err(EngineError::Other("no clips under those words on the targeted tracks: nothing was copied".into()));
+    }
     let mut out = range_json(r);
     out["copied"] = json!(copied);
     Ok(out)
