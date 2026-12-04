@@ -257,6 +257,7 @@ pub struct FilmcraftApp {
     pub(crate) ime_drawn_editor: Option<panels::graphics::DrawnImeEditor>,
     /// Project document generation last seen by the UI (the engine bumps it on replacement).
     ime_document_epoch: u64,
+    drag_history_epoch: u64,
     /// Active sequence last seen by the UI; `sequence.close` need not emit `OpenSequence`.
     ime_active_sequence: Option<filmcraft_project::ItemId>,
     /// Viewports the Program monitor's editor published in, released when the app exits.
@@ -332,7 +333,7 @@ pub struct FilmcraftApp {
     test_now: Option<f64>,
     /// The mouse press in progress (its start time) and the undo history when it began, for Escape
     /// to take back what the press changed (#580).
-    value_press: Option<(f64, filmcraft_engine::UndoMark)>,
+    value_press: Option<(f64, Option<filmcraft_engine::UndoMark>)>,
     /// Escape was pressed during the current press in pass 0; apply the rollback after the final
     /// non-discarded UI pass (pass 1+ has no key event to re-read).
     escape_cancel: bool,

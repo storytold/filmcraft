@@ -681,6 +681,8 @@ impl DockPanels<PanelKind> for FilmPanels<'_> {
         // frame, tabs and header around it stay the dock's.
         ui.painter().rect_filled(rect.union(cx.rect), 0.0, t.panel_bg);
         self.block_native(ui);
+        // Native panel bodies can consume drag payloads without passing through ui_inner.
+        self.app.sync_ime_target_context(ui.ctx());
         self.bodies.push((*panel, rect, ui.layer_id()));
         // A panel in its own OS window draws in that window's coordinates: its automation
         // elements carry the window so they are not matched against main-window points.
