@@ -866,7 +866,7 @@ fn report_unusable_fcpxml_lanes(text: &str, report: &mut crate::Report) {
         };
         let lane_attr = &after[1..1 + end];
         search_from += 1 + end + 1;
-        if lane_attr.parse::<i32>().is_ok() {
+        if lane_attr.trim().parse::<i32>().is_ok() {
             continue;
         }
         report.warn(format!("<{tag}> has lane \"{lane_attr}\", which is not a lane a sequence can have; skipped"));
@@ -937,7 +937,7 @@ fn collect_fcpxml_video_conforms(spine: roxmltree::Node<'_, '_>, lane: i32, out:
             out.push((lane, fit, warn_fill, child.range()));
         }
         for c in xml_elements(child) {
-            let Some(l) = c.attribute("lane").and_then(|l| l.parse::<i32>().ok()) else {
+            let Some(l) = c.attribute("lane").and_then(|l| l.trim().parse::<i32>().ok()) else {
                 continue;
             };
             let clane = if lane > 0 && l > 0 { lane.saturating_add(l) } else { l };
@@ -1087,7 +1087,9 @@ pub(crate) fn import_fcpxml(text: &str, opts: &crate::ImportOptions, report: &mu
         import_shared(text, opts, report, craft_timeline::fcpxml::import_with_report_limit)?
     };
     report_unusable_fcpxml_lanes(text, report);
-    apply_fcpxml_adjust_conform(text, &mut imported, report);
+    if !nested_media_refs {
+        apply_fcpxml_adjust_conform(text, &mut imported, report);
+    }
     Ok(imported)
 }
 pub(crate) fn export_fcpxml(project: &film::Project, seq: film::ItemId, opts: &crate::ExportOptions, report: &mut crate::Report) -> crate::Result<String> {

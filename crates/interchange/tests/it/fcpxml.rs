@@ -143,6 +143,26 @@ fn nested_media_preserves_clip_conform_and_inherited_video_adjustments() {
 }
 
 #[test]
+fn nested_import_keeps_project_reference_conform_separate_from_resource_conform() {
+    let xml = r#"<fcpxml version="1.10"><resources>
+      <format id="f" frameDuration="1/24s" width="1920" height="1080"/>
+      <asset id="a" name="Picture" hasVideo="1" duration="2s" format="f" src="picture.mov"/>
+      <media id="m" name="Compound"><sequence format="f"><spine>
+        <asset-clip ref="a" name="Resource native pixels" duration="1s"><adjust-conform type="none"/></asset-clip>
+      </spine></sequence></media>
+    </resources><project name="P"><sequence format="f"><spine>
+      <ref-clip ref="m" name="Project fit" duration="1s"/>
+    </spine></sequence></project></fcpxml>"#;
+    let (imported, _) = import(xml.as_bytes(), Format::Fcpxml, None).unwrap();
+    let compound = imported.project.sequences().find(|item| item.name == "Compound").unwrap();
+    let compound_sequence = imported.project.sequence(compound.id).unwrap();
+    assert!(!compound_sequence.video_tracks.iter().flat_map(|track| &track.items).find(|clip| clip.name == "Resource native pixels").unwrap().scale_to_frame);
+    let project = imported.project.sequences().find(|item| item.name == "P").unwrap();
+    let project_sequence = imported.project.sequence(project.id).unwrap();
+    assert!(project_sequence.video_tracks.iter().flat_map(|track| &track.items).find(|clip| clip.name == "Project fit").unwrap().scale_to_frame);
+}
+
+#[test]
 fn media_cut_off_by_the_depth_limit_is_complete_when_reached_higher_up() {
     // m0 … m64 nest one inside the next. Project A reaches m63 at the depth limit, so m64 is left
     // out of it; project B refers to m63 directly, where m64 fits, and must not get the cut-off copy.
@@ -281,6 +301,49 @@ fn shallower_reimport_rejects_cached_nested_sequence_cycles() {
 }
 
 #[test]
+fn zero_duration_reference_does_not_create_a_cached_dependency_cycle() {
+    let mut media = String::new();
+    for i in 0..65 {
+        let duration = if i == 62 { "0s" } else { "1s" };
+        media.push_str(&format!(
+            r#"<media id="m{i}" name="M{i}"><sequence><spine><ref-clip ref="m{}" duration="{duration}"/></spine></sequence></media>"#,
+            (i + 1) % 65
+        ));
+    }
+    let xml = format!(
+        r#"<fcpxml version="1.10"><resources>{media}</resources>
+        <project name="A"><sequence><spine><ref-clip ref="m0" duration="1s"/></spine></sequence></project>
+        <project name="B"><sequence><spine><ref-clip ref="m63" duration="1s"/></spine></sequence></project></fcpxml>"#
+    );
+    let (imported, report) = import(xml.as_bytes(), Format::Fcpxml, None).unwrap();
+    assert!(!report.mentions("cached dependency cycle"), "{report:?}");
+
+    fn visit(
+        project: &Project,
+        id: filmcraft_project::ItemId,
+        active: &mut std::collections::HashSet<filmcraft_project::ItemId>,
+        done: &mut std::collections::HashSet<filmcraft_project::ItemId>,
+    ) {
+        if done.contains(&id) {
+            return;
+        }
+        assert!(active.insert(id), "the imported sequence graph contains a cycle at {id:?}");
+        if let Some(sequence) = project.sequence(id) {
+            for item in sequence.all_tracks().flat_map(|track| &track.items) {
+                visit(project, item.item, active, done);
+            }
+        }
+        active.remove(&id);
+        done.insert(id);
+    }
+    let mut active = std::collections::HashSet::new();
+    let mut done = std::collections::HashSet::new();
+    for id in imported.project.items.keys().copied() {
+        visit(&imported.project, id, &mut active, &mut done);
+    }
+}
+
+#[test]
 fn cached_self_reference_is_skipped_while_reimporting_a_truncated_resource() {
     let mut media = String::new();
     for i in 0..63 {
@@ -356,6 +419,94 @@ fn media_cut_off_by_xml_layout_is_complete_when_revisited_at_the_same_media_dept
 }
 
 #[test]
+fn xml_only_retry_can_move_to_a_deeper_media_depth_without_nested_media() {
+    let nested_reference = format!(
+        "{}<ref-clip lane=\"1\" ref=\"m0\" offset=\"0s\" duration=\"1s\"/>{}",
+        "<gap lane=\"1\" offset=\"0s\" duration=\"1s\"><spine lane=\"1\">".repeat(125),
+        "</spine></gap>".repeat(125)
+    );
+    let xml = format!(
+        r#"<fcpxml version="1.10"><resources>
+          <format id="f" frameDuration="1/24s" width="1920" height="1080"/>
+          <asset id="a" name="Picture" hasVideo="1" duration="2s" format="f" src="picture.mov"/>
+          <media id="m0" name="M0"><sequence format="f"><spine>
+            <asset-clip ref="a" name="Connected picture" lane="1" duration="1s"/>
+          </spine></sequence></media>
+          <media id="m1" name="M1"><sequence format="f"><spine><ref-clip ref="m0" duration="1s"/></spine></sequence></media>
+        </resources><library><event>
+          <project name="Deep"><sequence format="f"><spine>{nested_reference}</spine></sequence></project>
+          <project name="Shallow"><sequence format="f"><spine><ref-clip ref="m1" duration="1s"/></spine></sequence></project>
+        </event></library></fcpxml>"#
+    );
+    let (imported, report) = import(xml.as_bytes(), Format::Fcpxml, None).unwrap();
+    assert!(report.mentions("XML") && report.mentions("nested"), "{report}");
+    let m0 = imported.project.sequences().find(|item| item.name == "M0").and_then(|item| imported.project.sequence(item.id)).unwrap();
+    assert!(m0.video_tracks.iter().flat_map(|track| &track.items).any(|clip| clip.name == "Connected picture"));
+}
+
+#[test]
+fn shallower_media_retry_does_not_replace_a_complete_layout_with_a_worse_xml_layout() {
+    let mut media = String::new();
+    for i in 0..63 {
+        media.push_str(&format!(r#"<media id="m{i}" name="M{i}"><sequence><spine><ref-clip ref="m{}" duration="1s"/></spine></sequence></media>"#, i + 1));
+    }
+    media.push_str(
+        r#"<media id="m63" name="M63"><sequence><spine>
+          <asset-clip ref="picture" name="Keep picture" duration="1s"/>
+          <ref-clip ref="m64" duration="1s"/>
+        </spine></sequence></media>
+        <media id="m64" name="M64"><sequence><spine/></sequence></media>
+        <asset id="picture" name="Picture" hasVideo="1" duration="2s" src="picture.mov"/>"#,
+    );
+    let deep_reference =
+        format!("{}<ref-clip ref=\"m63\" duration=\"1s\"/>{}", "<gap lane=\"1\" duration=\"1s\"><spine lane=\"1\">".repeat(55), "</spine></gap>".repeat(55));
+    let xml = format!(
+        r#"<fcpxml version="1.10"><resources>{media}</resources><library><event>
+          <project name="First"><sequence><spine><ref-clip ref="m0" duration="1s"/></spine></sequence></project>
+          <project name="Deep revisit"><sequence><spine>{deep_reference}</spine></sequence></project>
+        </event></library></fcpxml>"#
+    );
+    let (imported, report) = import(xml.as_bytes(), Format::Fcpxml, None).unwrap();
+    assert!(report.mentions("nested too deeply"), "{report}");
+    let m63 = imported.project.sequences().find(|item| item.name == "M63").and_then(|item| imported.project.sequence(item.id)).unwrap();
+    assert!(
+        m63.video_tracks.iter().flat_map(|track| &track.items).any(|clip| clip.name == "Keep picture"),
+        "clips={:?}; report={report}",
+        m63.video_tracks.iter().flat_map(|track| &track.items).map(|clip| &clip.name).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn depth_limited_reference_is_retried_after_its_target_becomes_available() {
+    let mut media = String::new();
+    for i in 0..64 {
+        media.push_str(&format!(r#"<media id="m{i}" name="M{i}"><sequence><spine><ref-clip ref="m{}" duration="1s"/></spine></sequence></media>"#, i + 1));
+    }
+    media.push_str(
+        r#"<media id="m64" name="M64"><sequence><spine>
+          <asset-clip ref="picture" name="Recovered target" duration="1s"/>
+        </spine></sequence></media>
+        <asset id="picture" name="Picture" hasVideo="1" duration="2s" src="picture.mov"/>"#,
+    );
+    let xml = format!(
+        r#"<fcpxml version="1.10"><resources>{media}</resources>
+          <project name="Deep"><sequence><spine><ref-clip ref="m0" duration="1s"/></spine></sequence></project>
+        </fcpxml>"#
+    );
+    let (imported, report) = import(xml.as_bytes(), Format::Fcpxml, None).unwrap();
+    assert!(report.mentions("nested too deeply"), "{report}");
+    let m63 = imported.project.sequences().find(|item| item.name == "M63").and_then(|item| imported.project.sequence(item.id)).unwrap();
+    let m64 = imported.project.sequences().find(|item| item.name == "M64").unwrap();
+    assert!(
+        m63.video_tracks.iter().flat_map(|track| &track.items).any(|clip| clip.item == m64.id),
+        "clips={:?}; report={report}",
+        m63.video_tracks.iter().flat_map(|track| &track.items).map(|clip| &clip.name).collect::<Vec<_>>()
+    );
+    let m64_sequence = imported.project.sequence(m64.id).unwrap();
+    assert!(m64_sequence.video_tracks.iter().flat_map(|track| &track.items).any(|clip| clip.name == "Recovered target"));
+}
+
+#[test]
 fn parent_rebuild_after_incomplete_import_does_not_restore_duplicate_audio() {
     let mut media = String::new();
     for i in 0..39 {
@@ -418,7 +569,7 @@ fn truncated_children_restore_audio_only_and_negative_lane_references() {
     assert!(report.mentions("nested too deeply"), "{report}");
     let sequence = imported.project.sequences().find(|item| item.name == "A").and_then(|item| imported.project.sequence(item.id)).unwrap();
     let audio: Vec<_> = sequence.audio_tracks.iter().flat_map(|track| &track.items).collect();
-    assert_eq!(audio.len(), 2, "both deferred audio-only references must be restored");
+    assert_eq!(audio.len(), 2, "both deferred audio-only references must be restored; report={report}");
     assert!(audio.iter().any(|clip| clip.name == "Audio enabled" && clip.link.is_some()));
     assert!(audio.iter().any(|clip| clip.name == "Negative lane" && clip.link.is_some()));
     assert_eq!(
@@ -523,6 +674,20 @@ fn a_lane_that_is_not_an_i32_is_reported_not_silently_dropped() {
         let (_, rep) = import(d.as_bytes(), Format::Fcpxml, Some("/proj")).unwrap();
         assert!(rep.warnings().any(|w| w.message.contains(&format!("lane \"{bad}\""))), "{bad}: {rep}");
     }
+}
+
+#[test]
+fn connected_lane_whitespace_is_accepted_and_non_integer_values_stay_invalid() {
+    let xml = doc().replace("lane=\"1\"", "lane=\" 1 \"");
+    let (imported, report) = import(xml.as_bytes(), Format::Fcpxml, None).unwrap();
+    assert!(!report.mentions("invalid lane"), "{report}");
+    let project = imported.project.sequences().find(|item| item.name == "Harbour").unwrap();
+    let sequence = imported.project.sequence(project.id).unwrap();
+    assert!(sequence.video_tracks.iter().flat_map(|track| &track.items).any(|clip| clip.name == "Pier Insert"));
+
+    let xml = doc().replace("lane=\"1\"", "lane=\"1.5\"");
+    let (_, report) = import(xml.as_bytes(), Format::Fcpxml, None).unwrap();
+    assert!(report.mentions("lane \"1.5\""), "{report}");
 }
 
 /// Final Cut writes slideshow stills directly as video elements, including zero-duration assets.

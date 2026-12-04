@@ -71,7 +71,7 @@ pub(crate) fn parse_time(s: &str) -> Option<Tick> {
         return Some(Tick(i64::try_from(rounded).ok()?));
     }
     if let Ok(i) = s.parse::<i64>() {
-        return Some(Tick(i * TICKS_PER_SECOND));
+        return i.checked_mul(TICKS_PER_SECOND).map(Tick);
     }
     s.parse::<f64>().ok().map(Tick::from_seconds_f64)
 }
@@ -215,6 +215,7 @@ mod deferred_audio_tests {
             sequence_stack: Vec::new(),
             deferred_audio_refs: std::mem::take(&mut deferred),
             deferred_video_refs: Vec::new(),
+            deferred_depth_refs: Vec::new(),
             truncation_hits: 0,
             media_limit_hits: 0,
             xml_limit_hits: 0,
@@ -272,6 +273,7 @@ mod deferred_audio_tests {
             sequence_stack: Vec::new(),
             deferred_audio_refs: Vec::new(),
             deferred_video_refs: vec![DeferredVideoRef { parent, child, lane: 0, video: deferred }],
+            deferred_depth_refs: Vec::new(),
             truncation_hits: 0,
             media_limit_hits: 0,
             xml_limit_hits: 0,
@@ -286,6 +288,141 @@ mod deferred_audio_tests {
         let parent_video = &imp.b.p.sequence(parent).unwrap().video_tracks[0].items[0];
         assert_eq!(parent_video.name, "Nested");
         assert_eq!(parent_video.item, child);
+    }
+
+    #[test]
+    fn deferred_video_restoration_retries_parent_chains_in_any_record_order() {
+        let opts = ImportOptions::default();
+        let mut report = Report::default();
+        let mut builder = Builder::new("deferred video chain");
+        let parent = builder.reserve_sequence("Parent", SequenceSettings::default(), None);
+        let middle = builder.reserve_sequence("Middle", SequenceSettings::default(), None);
+        let child = builder.reserve_sequence("Child", SequenceSettings::default(), None);
+        builder.put_sequence(parent, empty_sequence(SequenceSettings::default()));
+        builder.put_sequence(middle, empty_sequence(SequenceSettings::default()));
+        let deferred_parent = builder.clip(middle, TrackKind::Video, "Parent link", Tick::ZERO, Tick(TICKS_PER_SECOND), Tick::ZERO);
+        let parent_link_id = deferred_parent.id;
+        let deferred_middle = builder.clip(child, TrackKind::Video, "Middle link", Tick::ZERO, Tick(TICKS_PER_SECOND), Tick::ZERO);
+        let middle_link_id = deferred_middle.id;
+        let mut child_sequence = empty_sequence(SequenceSettings::default());
+        let child_picture = builder.clip(child, TrackKind::Video, "Picture", Tick::ZERO, Tick(TICKS_PER_SECOND), Tick::ZERO);
+        assert!(builder.place(&mut child_sequence, TrackKind::Video, 0, child_picture).is_some());
+        builder.put_sequence(child, child_sequence);
+
+        let mut imp = Imp {
+            b: builder,
+            opts: &opts,
+            report: &mut report,
+            formats: HashMap::new(),
+            asset_nodes: HashMap::new(),
+            assets: HashMap::new(),
+            media_nodes: HashMap::new(),
+            media_items: HashMap::new(),
+            media_component: HashMap::new(),
+            media_active: HashSet::new(),
+            sequence_stack: Vec::new(),
+            deferred_audio_refs: Vec::new(),
+            deferred_video_refs: vec![
+                DeferredVideoRef { parent, child: middle, lane: 0, video: deferred_parent },
+                DeferredVideoRef { parent: middle, child, lane: 0, video: deferred_middle },
+            ],
+            deferred_depth_refs: Vec::new(),
+            truncation_hits: 0,
+            media_limit_hits: 0,
+            xml_limit_hits: 0,
+            media_truncated_at: HashMap::new(),
+            reimports_left: 0,
+            effects: HashMap::new(),
+            depth: 0,
+            media_xml_base: None,
+        };
+        imp.restore_deferred_video_refs();
+
+        assert_eq!(imp.b.p.sequence(parent).unwrap().video_tracks[0].items[0].id, parent_link_id);
+        assert_eq!(imp.b.p.sequence(middle).unwrap().video_tracks[0].items[0].id, middle_link_id);
+        assert!(imp.deferred_video_refs.is_empty());
+    }
+
+    #[test]
+    fn deferred_video_transition_keeps_endpoints_and_clip_markers() {
+        let document = crate::xml::parse(
+            r#"<fcpxml><resources>
+              <asset id="a" name="Picture" hasVideo="1" duration="3s" src="picture.mov"/>
+              <media id="m" name="Compound"><sequence><spine/></sequence></media>
+            </resources><project name="P"><sequence><spine>
+              <gap duration="2s"><spine lane="1">
+                <ref-clip ref="m" name="Recovered" duration="1s"><marker start="0s" duration="1/24s" value="Keep marker"/></ref-clip>
+                <transition name="Cross Dissolve" offset="1s" duration="1/24s"/>
+                <asset-clip ref="a" name="Direct" offset="1s" duration="1s"/>
+              </spine></gap>
+            </spine></sequence></project></fcpxml>"#,
+        )
+        .unwrap();
+        let root = document.root_element();
+        let resources = super::child(root, "resources").unwrap();
+        let mut asset_nodes = HashMap::new();
+        let mut media_nodes = HashMap::new();
+        for node in super::elements(resources) {
+            match node.tag_name().name() {
+                "asset" => {
+                    asset_nodes.insert(node.attribute("id").unwrap().to_string(), node);
+                }
+                "media" => {
+                    media_nodes.insert(node.attribute("id").unwrap().to_string(), node);
+                }
+                _ => {}
+            }
+        }
+        let opts = ImportOptions::default();
+        let mut report = Report::default();
+        let mut builder = Builder::new("deferred transition");
+        let child = builder.reserve_sequence("Compound", SequenceSettings::default(), None);
+        builder.put_sequence(child, empty_sequence(SequenceSettings::default()));
+        let mut imp = Imp {
+            b: builder,
+            opts: &opts,
+            report: &mut report,
+            formats: HashMap::new(),
+            asset_nodes,
+            assets: HashMap::new(),
+            media_nodes,
+            media_items: HashMap::from([("m".to_string(), child)]),
+            media_component: HashMap::new(),
+            media_active: HashSet::new(),
+            sequence_stack: Vec::new(),
+            deferred_audio_refs: Vec::new(),
+            deferred_video_refs: Vec::new(),
+            deferred_depth_refs: Vec::new(),
+            truncation_hits: 0,
+            media_limit_hits: 0,
+            xml_limit_hits: 0,
+            media_truncated_at: HashMap::from([(
+                "m".to_string(),
+                super::TruncationBudget { media_depth: 0, xml_baseline: 0, media_limited: true, xml_limited: false, has_nested_media: true },
+            )]),
+            reimports_left: 0,
+            effects: HashMap::new(),
+            depth: 0,
+            media_xml_base: None,
+        };
+        let project = super::child(root, "project").unwrap();
+        let sequence_node = super::child(project, "sequence").unwrap();
+        let parent = imp.sequence(sequence_node, "P", None, None);
+        let deferred_id = imp.deferred_video_refs[0].video.id;
+        let direct_id = imp.b.p.sequence(parent).unwrap().video_tracks[1].items.iter().find(|clip| clip.name == "Direct").unwrap().id;
+        let asset_item = imp.assets.get("a").unwrap().item;
+        let mut compound = empty_sequence(SequenceSettings::default());
+        let picture = imp.b.clip(asset_item, TrackKind::Video, "Nested picture", Tick::ZERO, Tick(TICKS_PER_SECOND), Tick::ZERO);
+        assert!(imp.b.place(&mut compound, TrackKind::Video, 0, picture).is_some());
+        imp.b.put_sequence(child, compound);
+        imp.restore_deferred_video_refs();
+
+        let parent_sequence = imp.b.p.sequence(parent).unwrap();
+        let track = &parent_sequence.video_tracks[1];
+        let recovered = track.items.iter().find(|clip| clip.id == deferred_id).unwrap();
+        assert_eq!(recovered.markers[0].name, "Keep marker");
+        assert_eq!(track.transitions[0].from, Some(deferred_id));
+        assert_eq!(track.transitions[0].to, Some(direct_id));
     }
 
     #[test]
@@ -317,6 +454,7 @@ mod deferred_audio_tests {
                 DeferredAudioRef { parent: other_parent, child, video: None, link: 2, lane: 0, audio: other_audio },
             ],
             deferred_video_refs: Vec::new(),
+            deferred_depth_refs: Vec::new(),
             truncation_hits: 0,
             media_limit_hits: 0,
             xml_limit_hits: 0,
@@ -368,6 +506,7 @@ struct Imp<'a, 'i, 'r> {
     sequence_stack: Vec<ItemId>,
     deferred_audio_refs: Vec<DeferredAudioRef>,
     deferred_video_refs: Vec<DeferredVideoRef>,
+    deferred_depth_refs: Vec<DeferredDepthRef<'a, 'i>>,
     /// Nested media, storylines or elements cut off by the depth limits.
     truncation_hits: usize,
     media_limit_hits: usize,
@@ -408,12 +547,23 @@ struct DeferredVideoRef {
     video: TrackItem,
 }
 
+struct DeferredDepthRef<'a, 'i> {
+    parent: ItemId,
+    node: Node<'a, 'i>,
+    frame: (u32, u32),
+    seq_rate: FrameRate,
+    t0: Tick,
+    lane: i32,
+    primary: bool,
+}
+
 #[derive(Clone, Copy)]
 struct TruncationBudget {
     media_depth: usize,
     xml_baseline: usize,
     media_limited: bool,
     xml_limited: bool,
+    has_nested_media: bool,
 }
 
 /// Where a written clip element sits: offset in its parent's local time, connected lane, and
@@ -458,6 +608,7 @@ pub(crate) fn import(text: &str, opts: &ImportOptions, report: &mut Report) -> R
         sequence_stack: Vec::new(),
         deferred_audio_refs: Vec::new(),
         deferred_video_refs: Vec::new(),
+        deferred_depth_refs: Vec::new(),
         truncation_hits: 0,
         media_limit_hits: 0,
         xml_limit_hits: 0,
@@ -528,6 +679,7 @@ pub(crate) fn import(text: &str, opts: &ImportOptions, report: &mut Report) -> R
             imp.b.top.push(id);
         }
     }
+    imp.restore_deferred_depth_refs();
     imp.restore_deferred_audio_refs();
     imp.restore_deferred_video_refs();
     if imp.b.p.items.is_empty() {
@@ -606,7 +758,45 @@ fn media_components<'a, 'i>(media_nodes: &HashMap<String, Node<'a, 'i>>) -> Hash
 impl<'a, 'i> Imp<'a, 'i, '_> {
     fn cached_reaches_active_media(&self, start: &str) -> bool {
         let Some(component) = self.media_component.get(start) else { return false };
-        self.media_active.iter().any(|active| self.media_component.get(active) == Some(component))
+        if !self.media_active.iter().any(|active| self.media_component.get(active) == Some(component)) {
+            return false;
+        }
+        let mut pending = vec![start.to_string()];
+        let mut visited = HashSet::new();
+        while let Some(id) = pending.pop() {
+            if !visited.insert(id.clone()) {
+                continue;
+            }
+            if self.media_active.contains(&id) {
+                return true;
+            }
+            let Some(sequence) = self.media_nodes.get(&id).and_then(|media| child(*media, "sequence")) else {
+                continue;
+            };
+            for reference in sequence.descendants().filter(|node| node.has_tag_name("ref-clip")) {
+                let live = attr_time(reference, "duration").is_some_and(|duration| duration > Tick::ZERO)
+                    && reference.attribute("lane").is_none_or(|lane| lane.trim().parse::<i32>().is_ok());
+                if !live {
+                    continue;
+                }
+                let Some(target) = reference.attribute("ref").filter(|target| self.media_component.get(*target) == Some(component)) else {
+                    continue;
+                };
+                pending.push(target.to_string());
+            }
+        }
+        false
+    }
+
+    fn media_has_nested_references(&self, id: &str) -> bool {
+        self.media_nodes.get(id).and_then(|media| child(*media, "sequence")).is_some_and(|sequence| {
+            sequence.descendants().any(|node| {
+                node.has_tag_name("ref-clip")
+                    && attr_time(node, "duration").is_some_and(|duration| duration > Tick::ZERO)
+                    && node.attribute("lane").is_none_or(|lane| lane.trim().parse::<i32>().is_ok())
+                    && node.attribute("ref").is_some_and(|target| self.media_nodes.contains_key(target))
+            })
+        })
     }
 
     fn asset(&mut self, id: &str, bin: Option<BinId>) -> Option<Asset> {
@@ -674,8 +864,8 @@ impl<'a, 'i> Imp<'a, 'i, '_> {
             let shallower = self.media_truncated_at.get(id).is_some_and(|previous| {
                 let media_improved = depth < previous.media_depth;
                 let xml_improved = xml_baseline < previous.xml_baseline;
-                let media_room = depth <= previous.media_depth;
-                let xml_room = xml_baseline <= previous.xml_baseline || (previous.media_limited && media_improved);
+                let media_room = depth <= previous.media_depth || !previous.has_nested_media;
+                let xml_room = xml_baseline <= previous.xml_baseline;
                 media_room && xml_room && (previous.media_limited && media_improved || previous.xml_limited && xml_improved)
             });
             if !shallower || self.reimports_left == 0 {
@@ -731,6 +921,7 @@ impl<'a, 'i> Imp<'a, 'i, '_> {
                     xml_baseline: media_xml_base,
                     media_limited: self.media_limit_hits > media_hits_before,
                     xml_limited: self.xml_limit_hits > xml_hits_before,
+                    has_nested_media: self.media_has_nested_references(id),
                 },
             );
         } else {
@@ -746,6 +937,7 @@ impl<'a, 'i> Imp<'a, 'i, '_> {
             // duplicate audio (especially for audio-only references without a video clip id).
             self.deferred_audio_refs.retain(|deferred| deferred.parent != id);
             self.deferred_video_refs.retain(|deferred| deferred.parent != id);
+            self.deferred_depth_refs.retain(|deferred| deferred.parent != id);
         }
         let (rate, w, h) = s.attribute("format").and_then(|f| self.formats.get(f)).copied().unwrap_or((FrameRate::default(), 1920, 1080));
         let df = s.attribute("tcFormat") == Some("DF");
@@ -790,14 +982,10 @@ impl<'a, 'i> Imp<'a, 'i, '_> {
                 if current_parent.audio_tracks.iter().any(|track| track.items.iter().any(|item| item.link == Some(link))) {
                     continue;
                 }
-                if video_id.is_some_and(|video_id| !current_parent.video_tracks.iter().any(|track| track.items.iter().any(|item| item.id == video_id))) {
-                    continue;
-                }
                 let Some(mut parent) = self.b.p.sequence(parent_id).cloned() else { continue };
-                if let Some(video_id) = video_id {
-                    let Some(video) = parent.video_tracks.iter_mut().find_map(|track| track.items.iter_mut().find(|item| item.id == video_id)) else {
-                        continue;
-                    };
+                if let Some(video_id) = video_id
+                    && let Some(video) = parent.video_tracks.iter_mut().find_map(|track| track.items.iter_mut().find(|item| item.id == video_id))
+                {
                     video.link = Some(link);
                 }
                 audio.link = Some(link);
@@ -817,18 +1005,81 @@ impl<'a, 'i> Imp<'a, 'i, '_> {
     }
 
     fn restore_deferred_video_refs(&mut self) {
-        for deferred in std::mem::take(&mut self.deferred_video_refs) {
-            let child_has_video = self.b.p.sequence(deferred.child).is_some_and(|sequence| sequence.video_tracks.iter().any(|track| !track.items.is_empty()));
-            if !child_has_video {
-                self.deferred_video_refs.push(deferred);
+        let mut pending = std::mem::take(&mut self.deferred_video_refs);
+        loop {
+            let mut retry = Vec::new();
+            let mut placed_any = false;
+            for deferred in pending {
+                let child_has_video =
+                    self.b.p.sequence(deferred.child).is_some_and(|sequence| sequence.video_tracks.iter().any(|track| !track.items.is_empty()));
+                if !child_has_video {
+                    retry.push(deferred);
+                    continue;
+                }
+                let Some(mut parent) = self.b.p.sequence(deferred.parent).cloned() else { continue };
+                let clip_id = deferred.video.id;
+                if let Some(track) = self.b.place(&mut parent, TrackKind::Video, deferred.lane, deferred.video) {
+                    self.move_deferred_transitions(&mut parent, clip_id, track);
+                    self.b.put_sequence(deferred.parent, parent);
+                    placed_any = true;
+                } else {
+                    self.report.warn("FCPXML recovered nested video could not be placed within the track limit");
+                }
+            }
+            if retry.is_empty() || !placed_any {
+                self.deferred_video_refs = retry;
+                break;
+            }
+            pending = retry;
+        }
+    }
+
+    fn move_deferred_transitions(&self, sequence: &mut Sequence, clip: filmcraft_project::ClipId, destination: usize) {
+        let mut moving = Vec::new();
+        for (index, track) in sequence.video_tracks.iter_mut().enumerate() {
+            if index == destination {
                 continue;
             }
-            let Some(mut parent) = self.b.p.sequence(deferred.parent).cloned() else { continue };
-            if self.b.place(&mut parent, TrackKind::Video, deferred.lane, deferred.video).is_some() {
-                self.b.put_sequence(deferred.parent, parent);
-            } else {
-                self.report.warn("FCPXML recovered nested video could not be placed within the track limit");
+            let mut kept = Vec::with_capacity(track.transitions.len());
+            for transition in std::mem::take(&mut track.transitions) {
+                if transition.from == Some(clip) || transition.to == Some(clip) {
+                    moving.push(transition);
+                } else {
+                    kept.push(transition);
+                }
             }
+            track.transitions = kept;
+        }
+        if let Some(track) = sequence.video_tracks.get_mut(destination) {
+            track.transitions.extend(moving);
+            track.sort();
+        }
+    }
+
+    fn restore_deferred_depth_refs(&mut self) {
+        let mut pending = std::mem::take(&mut self.deferred_depth_refs);
+        let mut attempted = HashSet::new();
+        let mut unresolved = false;
+        while !pending.is_empty() {
+            for deferred in pending {
+                let range = deferred.node.range();
+                if !attempted.insert((deferred.parent, range.start, range.end)) {
+                    unresolved = true;
+                    continue;
+                }
+                let Some(mut parent) = self.b.p.sequence(deferred.parent).cloned() else {
+                    continue;
+                };
+                let ctx = Ctx { seq_rate: deferred.seq_rate, frame: deferred.frame };
+                self.sequence_stack.push(deferred.parent);
+                self.element(&mut parent, &ctx, deferred.node, deferred.t0, deferred.lane, deferred.primary);
+                self.sequence_stack.pop();
+                self.b.put_sequence(deferred.parent, parent);
+            }
+            pending = std::mem::take(&mut self.deferred_depth_refs);
+        }
+        if unresolved {
+            self.report.warn("FCPXML nested references still beyond the media depth limit were skipped");
         }
     }
 
@@ -897,7 +1148,10 @@ impl<'a, 'i> Imp<'a, 'i, '_> {
             let id = TransitionId(self.b.alloc());
             // The clips may have been moved to another track by placement; find the track holding them.
             let clip = from.or(to).map(|c| c.0);
-            if let Some(t) = seq.video_tracks.iter_mut().find(|t| clip.is_some_and(|c| t.item(c).is_some())) {
+            let placed_track = seq.video_tracks.iter().position(|track| clip.is_some_and(|clip| track.item(clip).is_some()));
+            let deferred_track = clip.and_then(|clip| self.deferred_video_refs.iter().find(|deferred| deferred.video.id == clip).map(|deferred| deferred.lane));
+            let track_index = placed_track.or_else(|| deferred_track.filter(|track| self.b.ensure_tracks(seq, TrackKind::Video, track.saturating_add(1))));
+            if let Some(t) = track_index.and_then(|index| seq.video_tracks.get_mut(index)) {
                 t.transitions.push(Transition { id, effect, start, duration: dur, from: from.map(|f| f.0), to: to.map(|t| t.0), align, reverse: false });
                 t.sort();
             }
@@ -929,6 +1183,19 @@ impl<'a, 'i> Imp<'a, 'i, '_> {
         primary: bool,
     ) -> (Tick, Option<filmcraft_project::ClipId>) {
         let tag = el.tag_name().name();
+        if tag == "ref-clip"
+            && self.media_active.len() >= crate::MAX_NESTING_DEPTH
+            && let Some(reference) = el.attribute("ref")
+            && !self.media_items.contains_key(reference)
+            && !self.media_active.contains(reference)
+            && let Some(parent) = self.sequence_stack.last().copied()
+        {
+            self.deferred_depth_refs.push(DeferredDepthRef { parent, node: el, frame: ctx.frame, seq_rate: ctx.seq_rate, t0, lane, primary });
+            self.truncation_hits = self.truncation_hits.saturating_add(1);
+            self.media_limit_hits = self.media_limit_hits.saturating_add(1);
+            self.report.warn(format!("FCPXML media resource {reference:?} is nested too deeply; reference deferred for retry"));
+            return (t0, None);
+        }
         let dur = attr_time(el, "duration").unwrap_or(Tick::ZERO);
         let local_start = attr_time(el, "start").unwrap_or(Tick::ZERO);
         let mut vclip = None;
@@ -1037,6 +1304,7 @@ impl<'a, 'i> Imp<'a, 'i, '_> {
             }
             if deferred_video_reference && lane >= 0 {
                 let mut video = self.b.clip(item, TrackKind::Video, &name, t0, dur, src_in.max(Tick::ZERO));
+                let video_id = video.id;
                 let (fit, warn_fill) = crate::timeline_model::fcpxml_clip_conform(el);
                 video.scale_to_frame = fit;
                 if warn_fill {
@@ -1053,12 +1321,16 @@ impl<'a, 'i> Imp<'a, 'i, '_> {
                     video.label = label;
                 }
                 self.adjustments(&mut video, el, LocalTiming { local_start, src_in, speed }, ctx, TrackKind::Video);
+                if !primary {
+                    video.markers = self.markers(el, local_start, src_in, speed, ctx.seq_rate);
+                }
                 self.deferred_video_refs.push(DeferredVideoRef {
                     parent: self.sequence_stack.last().copied().unwrap_or_default(),
                     child: item,
                     lane: lane as usize,
                     video,
                 });
+                vclip = Some(video_id);
             }
             if let (Some(child), Some(parent), Some(link)) = (deferred_audio_reference, self.sequence_stack.last().copied(), link) {
                 let mut audio = self.b.clip(item, TrackKind::Audio, &name, t0, dur, src_in.max(Tick::ZERO));
@@ -1087,7 +1359,7 @@ impl<'a, 'i> Imp<'a, 'i, '_> {
         // Connected clips and secondary storylines.
         for c in elements(el) {
             let Some(lane_attr) = c.attribute("lane") else { continue };
-            let Ok(l) = lane_attr.parse::<i32>() else {
+            let Ok(l) = lane_attr.trim().parse::<i32>() else {
                 self.report.warn(format!("FCPXML connected clip with invalid lane \"{lane_attr}\" was skipped"));
                 continue;
             };
@@ -1837,6 +2109,7 @@ mod tests {
         assert_eq!(parse_time("1/-11s"), parse_time("-1/11s"));
         assert_eq!(parse_time("-1/-11s"), parse_time("1/11s"));
         assert_eq!(parse_time("3600s"), Some(Tick(3600 * TICKS_PER_SECOND)));
+        assert_eq!(parse_time("40000000s"), None);
         assert_eq!(parse_time("0s"), Some(Tick::ZERO));
         assert_eq!(fmt_time(r.tick_of(1), r), "1001/24000s");
         assert_eq!(fmt_time(r.tick_of(24000), r), "1001s");
