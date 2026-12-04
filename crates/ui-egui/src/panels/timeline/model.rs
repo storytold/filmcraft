@@ -331,7 +331,8 @@ impl ct::TimelineModel for SequenceModel<'_> {
                         enabled: video.then_some(tr.enabled),
                         muted: (!video).then_some(tr.muted),
                         solo: (!video).then_some(tr.solo),
-                        source_patch: (dest == Some(pid)).then(|| ct::SourcePatch::new(&row.name, true)),
+                        // Every track has its patch slot: an unpatched one stays a target a click patches.
+                        source_patch: Some(ct::SourcePatch::new(&row.name, dest == Some(pid))),
                         actions,
                         detail,
                     }

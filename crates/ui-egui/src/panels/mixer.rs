@@ -720,7 +720,7 @@ fn transport(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx) {
 /// Volume and Panner). With the keyframe button on, changes add keyframes at the playhead.
 pub(crate) fn clip_mixer(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     use craft::audio::ui::mixer::StripRow;
-    use craft::ui::contract::{Scroll, ShowContainer as _};
+    use craft::ui::contract::{Pad, Scroll, ShowContainer as _};
     use craft::ui::layout_components::Stack;
 
     let project = app.session.project.clone();
@@ -731,7 +731,8 @@ pub(crate) fn clip_mixer(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     };
     let ids: Vec<_> = seq.audio_tracks.iter().map(|track| track.id.0).collect();
     let acts = std::cell::RefCell::new(Actions::default());
-    Stack::new().fill().scroll(Scroll::both()).show(ui, |ui, _| {
+    // The strips stand in from the panel's edges by its padding, as the Track Mixer's do past their gutter.
+    Stack::new().fill().pad(Pad::Regular).scroll(Scroll::both()).show(ui, |ui, _| {
         StripRow::new("Clip Mixer").share(true).show(ui, &ids, |ui, index| {
             clip_strip(app, ui, &acts, &seq.audio_tracks[index], index);
         });
