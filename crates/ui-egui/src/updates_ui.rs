@@ -68,9 +68,8 @@ fn update_words() -> UpdateWords {
     let own = |key: &str| Some(crate::i18n::t(key)).filter(|text| *text != key);
     UpdateWords::english().localized_in(&Words::new(move |word| match word.english {
         "Check for Updates" => own("Check for Updates…").map(|text| text.trim_end_matches('…').to_owned()),
-        "{app} {running} is the newest version." => {
-            own("FilmCraft {version} is currently the newest version available.").map(|text| text.replace("FilmCraft", "{app}").replace("{version}", "{running}"))
-        }
+        "{app} {running} is the newest version." => own("FilmCraft {version} is currently the newest version available.")
+            .map(|text| text.replace("FilmCraft", "{app}").replace("{version}", "{running}")),
         english => Some(crate::i18n::t(english).to_owned()),
     }))
 }
@@ -325,7 +324,10 @@ mod tests {
         }
         crate::i18n::set_current(crate::i18n::Language::En);
         assert!(shown.iter().any(|text| text == "Rechercher les mises à jour"), "title in French: {shown:?}");
-        assert!(shown.iter().any(|text| text.contains("est actuellement la version la plus récente disponible") && text.contains("1.2.3")), "message in French: {shown:?}");
+        assert!(
+            shown.iter().any(|text| text.contains("est actuellement la version la plus récente disponible") && text.contains("1.2.3")),
+            "message in French: {shown:?}"
+        );
         assert!(!shown.iter().any(|text| text.contains("is the newest version")), "no English left: {shown:?}");
     }
 
