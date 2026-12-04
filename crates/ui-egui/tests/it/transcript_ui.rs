@@ -1020,3 +1020,26 @@ fn words_selected_with_the_keys_are_what_insert_puts_in() {
     let added = d.harness.state().session.active_sequence().unwrap().duration() - before;
     assert!(added >= filmcraft_time::Tick::from_seconds_f64(0.8) && added <= filmcraft_time::Tick::from_seconds_f64(0.9), "both words went in: {added:?}");
 }
+
+/// Edit ▸ Clear and Ripple Delete with a clip's own words selected are refused like the keys are:
+/// they do not fall through to the Timeline clips left selected.
+#[test]
+fn delete_from_the_edit_menu_leaves_the_timeline_alone_in_the_source_view() {
+    let (mut d, item) = talk();
+    d.ok("ui.set", json!({"workspace": "Transcript"}));
+    d.frames(2);
+    d.ok("engine.execute", json!({"command": "source.open", "params": {"item": item}}));
+    d.frames(2);
+    d.click_settle("text.transcript.view.source", 3);
+    let clip = d.harness.state().session.active_sequence().unwrap().audio_tracks[0].items[0].id;
+    d.ok("engine.execute", json!({"command": "timeline.select", "params": {"clips": [clip.0]}}));
+    d.click_settle("text.transcript.word.4", 3);
+    assert_eq!(d.harness.state().ui.focused, filmcraft_ui_egui::dock::PanelKind::Text);
+    let before = d.harness.state().session.active_sequence().unwrap().clone();
+    for id in ["edit.clear", "edit.rippleDelete"] {
+        let r = d.call("ui.menu.invoke", json!({"id": id}));
+        assert!(r["error"].as_str().is_some_and(|e| e.contains("not cut")), "{id}: {r}");
+        d.frames(3);
+        assert_eq!(*d.harness.state().session.active_sequence().unwrap(), before, "{id} changed the sequence");
+    }
+}
