@@ -179,11 +179,30 @@ fn close_commands_and_templates() {
     assert!(s.execute("file.closeAllProjects", json!({})).is_err(), "dirty: needs force");
     s.execute("file.closeAllProjects", json!({"force": true})).unwrap();
     assert!(s.project.items.is_empty());
-    s.execute("file.newProjectFromTemplate", json!({"template": path, "name": "Ep 2"})).unwrap();
+    s.view_changed();
+    assert!(s.has_unsaved_changes());
+    assert!(s.execute("file.newProjectFromTemplate", json!({"template": path, "name": "Ep 2"})).is_err());
+    assert!(s.has_unsaved_changes(), "refused template replacement keeps the current view state");
+    s.execute("file.newProjectFromTemplate", json!({"template": path, "name": "Ep 2", "force": true})).unwrap();
     assert!(s.project.items.values().any(|i| i.name == "Main Edit"));
     assert_eq!(s.project.items.len(), n);
     assert_eq!(s.project.name, "Ep 2");
     assert!(s.path.is_none() && !s.is_dirty());
+    assert!(!s.has_unsaved_changes());
+}
+
+#[test]
+fn project_template_restores_saved_view_state() {
+    let mut s = demo();
+    let dir = tmp_dir("template-view");
+    let path = dir.join("View Template.fcproj").to_string_lossy().to_string();
+    let mut view = s.project_view();
+    view.timeline_ui.playhead_side_seconds = 23.0;
+    s.services.write_file(&path, &filmcraft_format::encode_with_view(&s.project, Some(&view), false)).unwrap();
+
+    s.execute("file.newProjectFromTemplate", json!({"template": path, "force": true})).unwrap();
+
+    assert_eq!(s.state.timeline_ui.playhead_side_seconds, 23.0);
 }
 
 #[test]
@@ -406,29 +425,30 @@ fn edit_original_update_metadata_and_clip_items() {
     assert!(std::fs::read_to_string(&side).unwrap().contains("someone else"));
 }
 
-/// A stored path that media access refuses (here a URL) is not opened, revealed or given a sidecar.
 #[test]
-fn edit_original_and_update_metadata_refuse_a_stored_path_media_access_refuses() {
-    let dir = tmp_dir("orig-refused");
+fn external_media_actions_skip_paths_refused_by_the_media_pool() {
+    let dir = tmp_dir("refused-external-media-action");
     let path = dir.join("take.mp4");
     make_movie(&path, DemoScene::Aurora, 64, 36, 8);
     let (mut s, items, _) = session_with(&[&path]);
-    let id = items[0];
-    let url = "jar:take.mp4".to_string();
-    s.edit("relink", |pr, _| {
-        if let Some(ItemKind::Media(m)) = pr.item_mut(id).map(|it| &mut it.kind) {
-            m.media = filmcraft_project::MediaRef::File { path: url.clone() };
+    let stored = r"\\192.0.2.1\share\outside.mov";
+    let document = dir.join("project.fcproj").to_string_lossy().into_owned();
+    s.media.add_stored_paths([stored.to_string()], Some(&document));
+    s.edit("replace media path", |project, _| {
+        if let Some(ItemKind::Media(media)) = project.item_mut(items[0]).map(|item| &mut item.kind) {
+            media.media = filmcraft_project::MediaRef::File { path: stored.into() };
         }
         Ok(())
     })
     .unwrap();
-    s.media.add_stored_paths([url.clone()], Some(&dir.join("p.fcproj").to_string_lossy()));
-    s.execute("project.select", json!({"items": [id.0]})).unwrap();
-    let e = s.execute("edit.editOriginal", json!({})).unwrap_err().to_string();
-    assert!(e.contains("is not opened"), "{e}");
-    let r = s.execute("clip.updateMetadata", json!({})).unwrap();
-    assert!(r["written"].as_array().unwrap().is_empty() && r["skipped"].as_array().unwrap().len() == 1, "{r}");
-    assert!(!std::path::Path::new("jar:take.xmp").exists());
+    s.execute("project.select", json!({"items": [items[0].0]})).unwrap();
+
+    let edit_error = s.execute("edit.editOriginal", json!({})).unwrap_err().to_string();
+    assert!(edit_error.contains("select a clip with a media file"), "{edit_error}");
+    let metadata = s.execute("clip.updateMetadata", json!({})).unwrap();
+    assert!(metadata["written"].as_array().unwrap().is_empty());
+    assert_eq!(metadata["skipped"].as_array().unwrap().len(), 1);
+    assert!(!metadata["skipped"][0]["reason"].as_str().unwrap().is_empty());
 }
 
 #[test]
