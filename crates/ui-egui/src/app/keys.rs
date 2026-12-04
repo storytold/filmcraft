@@ -25,6 +25,10 @@ impl FilmcraftApp {
         if self.ui.clip_dialog.is_some() {
             return;
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.wingman.composer_focused(ctx) {
+            return;
+        }
         if self.ui.focused == PanelKind::Script
             && panels::script::has_text_paste_undo(self)
             && ctx.text_edit_focused()

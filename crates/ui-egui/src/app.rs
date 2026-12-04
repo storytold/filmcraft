@@ -33,6 +33,8 @@ impl FilmcraftApp {
         let ime_document_epoch = session.document_epoch;
         let ime_active_sequence = session.state.active_sequence;
         Self {
+            #[cfg(not(target_arch = "wasm32"))]
+            wingman: wingman::Pane::new(session.prefs_path.as_deref()),
             session,
             script_practice: None,
             ui: UiState { language, ..UiState::default() },
@@ -340,6 +342,8 @@ impl FilmcraftApp {
         self.logic_background(ctx, now);
         self.logic_session_events();
         self.logic_command_inbox(ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::wingman::follow_document(self);
         self.advance_playback(ctx);
         if panels::script::with_example_monitor(self, |preview| preview.advance_source_playback(ctx)).is_none() {
             self.advance_source_playback(ctx);

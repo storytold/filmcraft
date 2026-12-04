@@ -230,6 +230,8 @@ Import merges the document's bins, media and sequences into your project as one 
 
 ## Built for agents
 
+On desktop, enable **Settings → General → Show Wingman pane** and click the Wingman icon in the header. Open the configuration from the pane to choose your provider. Ask about `@sequence` or `@selection`, place markers at frame numbers, or move, split and trim clips. Approved edits appear in the timeline’s ordinary Undo history. A vision-capable agent can request the current Program Monitor picture when a matching CPU preview is available. See [Wingman examples](docs/wingman.md).
+
 Every menu item, button, slider and drag in FilmCraft is a **command** with an id, typed parameters and an enabled state. There are more than 650 engine commands (`filmcraft-cli commands` lists them), with more commands continuously added. The UI, the CLI, a JSON control channel and an **MCP server** all dispatch the same commands, so Claude or any agent can cut, trim, grade, mix and export exactly the way a person does. The UI can also be driven at the level of mouse and keyboard: every widget has an automation id, and agents can click, drag, type and take screenshots.
 
 ```jsonc

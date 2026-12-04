@@ -74,4 +74,5 @@ serde_json = { workspace = true }
 toml = "1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+craft-wingman.workspace = true
 craft-update = { workspace = true }

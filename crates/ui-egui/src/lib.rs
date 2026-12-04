@@ -46,6 +46,8 @@ mod cjk;
 pub mod control;
 pub mod crash;
 pub mod credits;
+#[cfg(not(target_arch = "wasm32"))]
+mod wingman;
 pub mod dock;
 mod dock_ui;
 pub mod exit_hook;
@@ -210,6 +212,8 @@ struct NativeTimelineDrop {
 }
 
 pub struct FilmcraftApp {
+    #[cfg(not(target_arch = "wasm32"))]
+    wingman: wingman::Pane,
     pub session: Session,
     pub(crate) script_practice: Option<panels::script::Practice>,
     pub ui: UiState,
