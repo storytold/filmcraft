@@ -19,8 +19,10 @@ fn quick_presets(app: &FilmcraftApp) -> Vec<String> {
 
 /// The Quick Export path for the preset's extension `ext`, or None when `path` already fits. No
 /// folder means the default one and no file name the sequence's; another format's extension is
-/// swapped and any other kept, so a typed or chosen name survives a preset change. A name the
-/// preset's export of `seq` would write over project media is skipped.
+/// swapped and any other kept, so a typed or chosen name survives a preset change. A name made
+/// here (the sequence's, or a typed one with its extension swapped) is skipped when the preset's
+/// export of `seq` would write project media; a name that already fits is the user's, and the
+/// export refuses it.
 fn quick_file(
     app: &FilmcraftApp,
     seq: filmcraft_project::ItemId,
