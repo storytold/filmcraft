@@ -6,7 +6,8 @@
 //! - `json`: the layout Premiere Pro's Text panel exports and imports: `language`, `speakers`
 //!   (`id`, `name`) and `segments` (`start`, `duration`, `speaker`, `language`, `words`), each word
 //!   with `text`, `start`, `duration`, `confidence`, `eos`, `tags`, `type`; times in seconds. A
-//!   segment is a paragraph, so the paragraphs survive the trip in both directions.
+//!   segment is a paragraph of one speaker, so the paragraphs survive the trip in both directions
+//!   (a paragraph joined by hand across a speaker change goes out as one a speaker).
 //! - `native`: a [`Transcript`] as the project stores it (times in ticks), as `transcript.set`
 //!   takes it.
 //! - `txt`: paragraphs as `timecode - timecode`, the speaker, then the text, a blank line between.
@@ -63,11 +64,21 @@ impl Para<'_> {
     }
 }
 
+/// A file names one speaker a paragraph, so a paragraph joined by hand across a speaker change
+/// goes out as one paragraph per speaker: each word keeps its speaker, and the join does not
+/// survive the trip (the `native` format keeps it).
 fn paras(words: &[SeqWord], gap: Tick) -> Vec<Para<'_>> {
-    tx::paragraphs(words, gap)
-        .into_iter()
-        .map(|r| Para { speaker: words[r.start].speaker.as_deref(), start: words[r.start].start, end: words[r.end - 1].end, words: &words[r] })
-        .collect()
+    let mut out = Vec::new();
+    for r in tx::paragraphs(words, gap) {
+        let mut a = r.start;
+        for i in r.start + 1..=r.end {
+            if i == r.end || words[i].speaker != words[a].speaker {
+                out.push(Para { speaker: words[a].speaker.as_deref(), start: words[a].start, end: words[i - 1].end, words: &words[a..i] });
+                a = i;
+            }
+        }
+    }
+    out
 }
 
 /// `speakers`: the labels to list first, in their order (a clip's own, so that one nobody speaks
@@ -180,7 +191,7 @@ fn export(s: &mut Session, p: &Value) -> Result<Value> {
         other => return Err(bad(cmd, format!("`format` is json, native, txt or csv, not {other:?} (or name the file .json, .txt or .csv)"))),
     };
     s.services.write_file(&path, text.as_bytes()).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
-    Ok(json!({"path": path, "format": format, "words": words.len(), "paragraphs": tx::paragraphs(&words, gap).len(), "bytes": text.len()}))
+    Ok(json!({"path": path, "format": format, "words": words.len(), "paragraphs": paras(&words, gap).len(), "bytes": text.len()}))
 }
 
 fn num(v: &Value, k: &str) -> Option<f64> {

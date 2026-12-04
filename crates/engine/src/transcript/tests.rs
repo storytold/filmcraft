@@ -1038,3 +1038,24 @@ fn a_segment_without_a_list_of_words_is_refused() {
     assert!(s.execute("transcript.import", json!({"item": item.0, "path": path})).is_err());
     assert_eq!(s.project.transcripts[&item], before);
 }
+
+#[test]
+fn a_paragraph_joined_across_speakers_goes_out_one_paragraph_a_speaker() {
+    let (mut s, item) = session();
+    let mut t = (*s.project.transcripts[&item]).clone();
+    // "um world." is the second speaker, joined to "Hello" by hand
+    t.words[1].speaker = Some(1);
+    t.words[1].para = Some(false);
+    t.words[2].speaker = Some(1);
+    s.execute("transcript.set", json!({"item": item.0, "transcript": serde_json::to_value(&t).unwrap()})).unwrap();
+    let path = temp("joined.json");
+    let r = s.execute("transcript.exportFile", json!({"path": path, "item": item.0})).unwrap();
+    let v: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    // one paragraph by hand ("Second" follows within the paragraph gap), two speakers in it
+    assert_eq!(v["segments"].as_array().unwrap().len(), 2);
+    assert_eq!(r["paragraphs"], 2);
+    s.execute("transcript.import", json!({"item": item.0, "path": path})).unwrap();
+    let back = &s.project.transcripts[&item];
+    let names = |t: &Transcript| t.words.iter().map(|w| t.speaker_name(w)).collect::<Vec<_>>();
+    assert_eq!(names(back), names(&t), "each word keeps its speaker");
+}
