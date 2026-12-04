@@ -109,8 +109,7 @@ impl FilmcraftApp {
                             cancel_job |= progress.show(ui).cancelled;
                         })
                         .show(ui, |ui, _| {
-                            // Missing: production keyed this text `status.text`; `StatusMessage` takes no automation key.
-                            StatusMessage::new(hint.clone()).show(ui);
+                            StatusMessage::new(hint.clone()).automation_key("status.text").show(ui);
                         });
                     surface_clicked |= bar.output.surface_clicked;
                 },
@@ -260,10 +259,10 @@ impl FilmcraftApp {
             tl!("Something went wrong while drawing the window. Your project is still open; save it to be safe.").to_string(),
         )
         .paragraph(msg)
+        .automation_key("error")
         .answers([
-            // Missing: production keyed these buttons `error.save` and `error.dismiss`; this prompt does not key them yet.
-            FooterButton::new(tl!("Save Project").to_string(), DialogRole::Accept).stays_open(true),
-            FooterButton::new(tl!("Continue").to_string(), DialogRole::Cancel),
+            FooterButton::new(tl!("Save Project").to_string(), DialogRole::Accept).stays_open(true).key("save"),
+            FooterButton::new(tl!("Continue").to_string(), DialogRole::Cancel).key("dismiss"),
         ]);
         if let Some(path) = craft::platform::logs::crash::log_path() {
             prompt = prompt.note(tlf!("Details: {path}", path = path.display()));

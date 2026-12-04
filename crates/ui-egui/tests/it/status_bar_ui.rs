@@ -36,3 +36,25 @@ fn a_click_beside_the_text_dismisses_the_message() {
     d.click(pos2(text.max.x + 200.0, text.center().y));
     assert!(d.app().ui.status.is_empty(), "{}", d.app().ui.status);
 }
+
+/// Automation reaches the status bar's message as `status.text`, where the message is drawn.
+#[test]
+fn the_message_is_keyed_status_text() {
+    let mut d = Driver::demo();
+    d.app().ui.status = MESSAGE.into();
+    d.frames(2);
+    let text = d.harness.query_by_label(MESSAGE).expect("the message is shown in the status bar").rect();
+    let keyed = d.element("status.text").expect("the message is keyed status.text");
+    assert!(text.intersects(egui::Rect::from_min_size(pos2(keyed[0], keyed[1]), egui::vec2(keyed[2], keyed[3]))), "the key is on the message");
+}
+
+/// The error prompt after a caught UI panic keys its answers `error.save` and `error.dismiss`; Continue closes it.
+#[test]
+fn the_error_prompt_keys_its_answers() {
+    let mut d = Driver::demo();
+    d.app().ui_error = Some("a panel failed".into());
+    d.frames(3);
+    assert!(d.has("error.save"), "Save Project is keyed: {:?}", d.ids("error"));
+    Drive::click(&mut d, "error.dismiss");
+    assert!(d.app().ui_error.is_none(), "Continue clears the error");
+}
