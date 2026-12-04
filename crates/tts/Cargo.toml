@@ -23,7 +23,7 @@ candle-core = { version = "0.11.1", default-features = false, optional = true }
 candle-nn = { version = "0.11.1", default-features = false, optional = true }
 zip = { version = "9.1", default-features = false, optional = true }
 serde_json = { workspace = true, optional = true }
-sha2 = { version = "0.10", optional = true }
+sha2 = { version = "0.11", optional = true }
 
 [[example]]
 name = "kokoro_say"
