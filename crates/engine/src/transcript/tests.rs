@@ -518,3 +518,15 @@ fn an_out_of_order_transcript_elsewhere_does_not_stop_an_edit() {
     assert_eq!(*s.project.transcripts[&other], broken);
     assert_eq!(s.history.undo.len(), undo);
 }
+
+/// Copying text is journaled like any other copy: a recovery that replays the paste after it
+/// needs the clipboard the copy filled.
+#[test]
+fn copying_text_is_journaled_before_the_paste_that_needs_it() {
+    let (mut s, _) = session();
+    let from = s.journal.len();
+    s.execute("transcript.copy", json!({"from": 0})).unwrap();
+    s.execute("transcript.paste", json!({"at": 0})).unwrap();
+    let ids: Vec<&str> = s.journal[from..].iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(ids, ["transcript.copy", "transcript.paste"]);
+}
