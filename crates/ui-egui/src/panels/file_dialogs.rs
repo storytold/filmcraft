@@ -158,25 +158,31 @@ mod revert_focus_tests {
         let old = egui::Id::unique("first-question-cancel");
         let new = egui::Id::unique("replacement-question-cancel");
         let key = egui::Id::unique("revert-question-cancel-focus");
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+        ctx.run_ui(egui::RawInput::default(), |ui| {
             let ctx = ui.ctx();
             let pass = ctx.cumulative_pass_nr();
             ctx.data_mut(|d| d.insert_temp(key, (pass, true, Some(old))));
-        });
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+        })
+        .textures_delta
+        .clear();
+        ctx.run_ui(egui::RawInput::default(), |ui| {
             let ctx = ui.ctx();
             focus_cancel_when_shown(ctx, Some(old));
             let (_, held, asked) = ctx.data(|d| d.get_temp::<(u64, bool, Option<egui::Id>)>(key)).unwrap();
             assert!(held, "the same question retains its focus state");
             assert_eq!(asked, Some(old));
-        });
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+        })
+        .textures_delta
+        .clear();
+        ctx.run_ui(egui::RawInput::default(), |ui| {
             let ctx = ui.ctx();
             focus_cancel_when_shown(ctx, Some(new));
             let (_, held, asked) = ctx.data(|d| d.get_temp::<(u64, bool, Option<egui::Id>)>(key)).unwrap();
             assert!(!held, "a replacement must request Cancel focus again");
             assert_eq!(asked, Some(new));
-        });
+        })
+        .textures_delta
+        .clear();
     }
 }
 
