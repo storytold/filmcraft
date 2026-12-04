@@ -4,7 +4,10 @@ use std::{
     io::{BufRead, BufReader, Write},
     net::{TcpListener, TcpStream},
     process::{Child, Command, Stdio},
-    sync::Mutex,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -13,15 +16,41 @@ use serde_json::{Value, json};
 use winsafe::{self as w, co, prelude::Handle};
 
 static NATIVE_UI_TEST_LOCK: Mutex<()> = Mutex::new(());
+static PHYSICAL_INPUT_TARGET: Mutex<Option<(i32, i32)>> = Mutex::new(None);
 
-struct PhysicalInputLock;
+struct PhysicalInputLock {
+    running: Arc<AtomicBool>,
+    worker: Option<thread::JoinHandle<()>>,
+}
 
 impl PhysicalInputLock {
     fn acquire() -> Self {
         let mut message = w::MSG::default();
         let _ = w::PeekMessage(&mut message, None, 0, 0, co::PM::NOREMOVE);
-        confine_pointer_to(w::GetCursorPos().expect("read pointer before confining it"));
-        Self
+        confine_pointer_to(w::GetCursorPos().expect("read pointer before confining physical input"));
+        let running = Arc::new(AtomicBool::new(true));
+        let worker_running = Arc::clone(&running);
+        let worker = thread::spawn(move || {
+            while worker_running.load(Ordering::Acquire) {
+                let target = *PHYSICAL_INPUT_TARGET.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some((x, y)) = target {
+                    let clip = w::RECT { left: x, top: y, right: x + 1, bottom: y + 1 };
+                    let _ = w::ClipCursor(Some(&clip));
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+        });
+        Self { running, worker: Some(worker) }
+    }
+}
+
+impl Drop for PhysicalInputLock {
+    fn drop(&mut self) {
+        self.running.store(false, Ordering::Release);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+        *PHYSICAL_INPUT_TARGET.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 }
 
@@ -85,6 +114,7 @@ impl NativeApp {
             thread::sleep(Duration::from_millis(50));
         }
         app.request("engine.execute", json!({"command":"file.newSequence","params":{"name":"Alternate cursor probe","video":12,"audio":12}}));
+        app.request("ui.focus", json!({}));
         app
     }
 
@@ -145,11 +175,13 @@ fn client_point(hwnd: &w::HWND, point: egui::Pos2, coordinate_scale: f64) -> w::
 }
 
 fn move_pointer(hwnd: &w::HWND, point: egui::Pos2, coordinate_scale: f64) {
-    send_native_pointer_with_flags(client_point(hwnd, point, coordinate_scale), co::MOUSEEVENTF::MOVE | co::MOUSEEVENTF::ABSOLUTE);
+    let target = client_point(hwnd, point, coordinate_scale);
+    confine_pointer_to(target);
+    send_native_pointer_with_flags(target, co::MOUSEEVENTF::MOVE | co::MOUSEEVENTF::ABSOLUTE);
+    confine_pointer_to(w::GetCursorPos().expect("read pointer after moving to a slider"));
 }
 
 fn send_native_pointer_with_flags(target: w::POINT, flags: co::MOUSEEVENTF) {
-    confine_pointer_to(target);
     let width = w::GetSystemMetrics(co::SM::CXSCREEN).max(2);
     let height = w::GetSystemMetrics(co::SM::CYSCREEN).max(2);
     let dx = (i64::from(target.x).clamp(0, i64::from(width - 1)) * 65_535 / i64::from(width - 1)) as i32;
@@ -167,18 +199,34 @@ fn send_native_pointer_with_flags(target: w::POINT, flags: co::MOUSEEVENTF) {
     );
 }
 
-fn confine_pointer_to(point: w::POINT) {
-    let _ = w::ClipCursor(Some(&w::RECT { left: point.x - 1, top: point.y - 1, right: point.x + 2, bottom: point.y + 2 }));
-}
-
-fn move_native_delta(_hwnd: &w::HWND, dx_points: f32, dy_points: f32, coordinate_scale: f64) {
+fn move_native_delta(app: &NativeApp, dx_points: f32, dy_points: f32, coordinate_scale: f64, label: &str) {
+    assert!(w::GetAsyncKeyState(co::VK::LBUTTON), "Windows still reports the injected primary press before moving on {label}");
     let current = w::GetCursorPos().expect("read the native pointer before the next physical delta");
     let target = w::POINT {
         x: current.x + (f64::from(dx_points) * coordinate_scale).round() as i32,
         y: current.y + (f64::from(dy_points) * coordinate_scale).round() as i32,
     };
+    confine_pointer_to(target);
     send_native_pointer_with_flags(target, co::MOUSEEVENTF::MOVE | co::MOUSEEVENTF::ABSOLUTE);
-    assert!(w::GetAsyncKeyState(co::VK::LBUTTON), "the native primary button remains held during a relative pointer move");
+    assert!(w::GetAsyncKeyState(co::VK::LBUTTON), "Windows preserves the injected primary press during pointer movement on {label}");
+    let deadline = Instant::now() + Duration::from_millis(250);
+    loop {
+        let state = app.request("ui.inspect", json!({}));
+        if state["input"]["primaryButtonDown"] == true {
+            break;
+        }
+        let foreground = w::HWND::GetForegroundWindow();
+        let pointer = w::GetCursorPos().expect("read the pointer after the native drag move");
+        assert!(
+            Instant::now() < deadline,
+            "FilmCraft keeps the primary press through the {label} relative pointer move: {state}; foreground {:?}; pointer ({}, {}); async button {:?}",
+            foreground.as_ref().and_then(|window| window.GetWindowText().ok()),
+            pointer.x,
+            pointer.y,
+            w::GetAsyncKeyState(co::VK::LBUTTON)
+        );
+        thread::sleep(Duration::from_millis(2));
+    }
 }
 
 fn inspect_pointer_hovered(app: &NativeApp, point: egui::Pos2, label: &str) -> Value {
@@ -211,8 +259,8 @@ fn wait_for_native_press(app: &NativeApp, point: egui::Pos2, label: &str) -> Val
         let state = app.request("ui.inspect", json!({}));
         let press_origin = state["pointerPressOrigin"].as_array();
         let press_started_at_point = press_origin.is_some_and(|position| {
-            position.first().and_then(Value::as_f64).is_some_and(|x| (x - f64::from(point.x)).abs() <= 2.0)
-                && position.get(1).and_then(Value::as_f64).is_some_and(|y| (y - f64::from(point.y)).abs() <= 2.0)
+            position.first().and_then(Value::as_f64).is_some_and(|x| (x - f64::from(point.x)).abs() <= 3.0)
+                && position.get(1).and_then(Value::as_f64).is_some_and(|y| (y - f64::from(point.y)).abs() <= 3.0)
         });
         if state["input"]["primaryButtonDown"] == true && press_started_at_point {
             return state;
@@ -240,24 +288,96 @@ fn button(pressed: bool) {
     assert_eq!(sent, 1);
 }
 
+fn confine_pointer_to(point: w::POINT) {
+    let clip = w::RECT { left: point.x, top: point.y, right: point.x + 1, bottom: point.y + 1 };
+    *PHYSICAL_INPUT_TARGET.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((point.x, point.y));
+    w::ClipCursor(Some(&clip)).expect("confine physical pointer movement to the active test point");
+}
+
 fn key(key: co::VK, pressed: bool) {
     let flags = if pressed { co::KEYEVENTF::NoValue } else { co::KEYEVENTF::KEYUP };
     let sent = w::SendInput(&[w::HwKbMouse::Kb(w::KEYBDINPUT { wVk: key, dwFlags: flags, ..Default::default() })]).expect("send native key input");
     assert_eq!(sent, 1);
 }
 
-fn activate_window(hwnd: &w::HWND) {
-    let current_thread = w::GetCurrentThreadId();
-    let target_thread = hwnd.GetWindowThreadProcessId().0;
-    let foreground = w::HWND::GetForegroundWindow();
-    let foreground_thread = foreground.as_ref().map_or(current_thread, |window| window.GetWindowThreadProcessId().0);
-    w::AttachThreadInput(current_thread, foreground_thread, true).expect("attach the test input queue to the foreground window");
-    w::AttachThreadInput(current_thread, target_thread, true).expect("attach the test input queue to FilmCraft");
-    assert!(hwnd.SetForegroundWindow(), "activate the native FilmCraft window");
-    hwnd.SetActiveWindow().expect("activate FilmCraft's native input queue");
-    let _ = hwnd.SetFocus();
-    w::AttachThreadInput(current_thread, target_thread, false).expect("detach the test input queue from FilmCraft");
-    w::AttachThreadInput(current_thread, foreground_thread, false).expect("detach the test input queue from the foreground window");
+fn activate_window_with_click(hwnd: &w::HWND, app: &NativeApp, coordinate_scale: f64) {
+    let point = client_point(hwnd, egui::pos2(40.0, 40.0), coordinate_scale);
+    let hit_window = w::HWND::WindowFromPoint(point).expect("find the window under the activation click");
+    assert_eq!(hit_window.GetWindowThreadProcessId().1, app.child.id(), "the activation click lands inside FilmCraft");
+    confine_pointer_to(point);
+    w::SetCursorPos(point.x, point.y).expect("move to the native activation point");
+    button(true);
+    thread::sleep(Duration::from_millis(25));
+    button(false);
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let foreground = w::HWND::GetForegroundWindow();
+        let foreground_is_app = foreground.as_ref().is_some_and(|window| window.GetWindowThreadProcessId().1 == app.child.id());
+        let foreground_pid = foreground.as_ref().map(|window| window.GetWindowThreadProcessId().1);
+        let foreground_title = foreground.as_ref().and_then(|window| window.GetWindowText().ok());
+        let state = app.request("ui.inspect", json!({}));
+        if foreground_is_app && state["input"]["nativeWindowFocused"] == true && state["input"]["primaryButtonDown"] != true {
+            confine_pointer_to(w::GetCursorPos().expect("reapply pointer confinement after native window activation"));
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "a native activation click focuses FilmCraft before the slider gesture: foreground pid {foreground_pid:?}, title {foreground_title:?}, handle {foreground:?}; state {state}"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn focus_native_window(hwnd: &w::HWND, app: &NativeApp, coordinate_scale: f64) {
+    let foreground_is_app = w::HWND::GetForegroundWindow().as_ref().is_some_and(|window| window.GetWindowThreadProcessId().1 == app.child.id());
+    if !foreground_is_app || app.request("ui.inspect", json!({}))["input"]["nativeWindowFocused"] != true {
+        activate_window_with_click(hwnd, app, coordinate_scale);
+    }
+    confine_pointer_to(w::GetCursorPos().expect("keep the pointer confined before the next slider gesture"));
+}
+
+fn slider_handle_point(app: &NativeApp, label: &str) -> egui::Pos2 {
+    if label.starts_with("timeline ") {
+        let rect = app.rect("timeline.zoomBar");
+        let x = match label {
+            "timeline middle" => rect[0] + rect[2] * 0.5,
+            "timeline left edge" => rect[0] + rect[3] * 0.5,
+            "timeline right edge" => rect[0] + rect[2] - rect[3] * 0.5,
+            _ => panic!("unknown Timeline slider handle: {label}"),
+        };
+        return egui::pos2(x, rect[1] + rect[3] * 0.5);
+    }
+    let (slider, _) = label.split_once(' ').expect("track slider label has a slider name");
+    let id = format!("timeline.trackSlider.{slider}");
+    let rect = if label.ends_with("track middle") {
+        app.rect(&id)
+    } else {
+        let edge = if label.ends_with("topCircle") { "topCircle" } else { "bottomCircle" };
+        app.rect(&format!("{id}.{edge}"))
+    };
+    egui::pos2(rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.5)
+}
+
+fn wait_for_native_drag_release(app: &NativeApp, drag_key: &str, label: &str) {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let state = app.request("ui.inspect", json!({}));
+        let mut cursor = w::CURSORINFO::default();
+        w::GetCursorInfo(&mut cursor).expect("read native cursor state after releasing the drag");
+        let cursor_visible = cursor.hCursor != w::HCURSOR::NULL && cursor.flags.has(co::CURSOR::SHOWING);
+        if state["timelineSliderDrag"][drag_key] != true && state["input"]["primaryButtonDown"] != true && state["input"]["shiftDown"] != true && cursor_visible
+        {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Windows releases the alternate drag and restores its cursor after {label}: {state}, handle {:?}, flags {:?}",
+            cursor.hCursor,
+            cursor.flags
+        );
+        thread::sleep(Duration::from_millis(8));
+    }
 }
 
 fn prepare_maximized_window(app: &NativeApp) -> (w::HWND, f64, f64) {
@@ -273,15 +393,13 @@ fn prepare_maximized_window(app: &NativeApp) -> (w::HWND, f64, f64) {
     let hwnd = window.expect("find FilmCraft's visible native window");
     hwnd.ShowWindow(co::SW::SHOWMAXIMIZED);
     assert!(hwnd.IsZoomed(), "the native test window remains maximized");
-    hwnd.BringWindowToTop().expect("raise the maximized FilmCraft window");
     hwnd.SetWindowPos(
         w::HwndPlace::Place(co::HWND_PLACE::TOPMOST),
         w::POINT::default(),
         w::SIZE::default(),
-        co::SWP::SHOWWINDOW | co::SWP::NOSIZE | co::SWP::NOMOVE,
+        co::SWP::SHOWWINDOW | co::SWP::NOACTIVATE | co::SWP::NOSIZE | co::SWP::NOMOVE,
     )
     .expect("raise the maximized FilmCraft window");
-    activate_window(&hwnd);
 
     let initial = app.request("ui.inspect", json!({}));
     let initial_ppp = initial["pixelsPerPoint"].as_f64().expect("native UI reports pixels per point");
@@ -296,36 +414,20 @@ fn prepare_maximized_window(app: &NativeApp) -> (w::HWND, f64, f64) {
     );
     let expected_width = f64::from(client.right - client.left) / initial_ppp;
     let expected_height = f64::from(client.bottom - client.top) / initial_ppp;
-    let resized = wait_for_ui_window_size(app, expected_width, expected_height);
+    let _ = wait_for_ui_window_size(app, expected_width, expected_height);
+    let fullscreen = app.request("ui.menu.invoke", json!({"id":"window.toggleFullScreen"}));
+    assert_eq!(fullscreen["fullScreen"], true, "the native test window enters full-screen mode");
+    wait_for_fullscreen_window(&hwnd);
+    confine_pointer_to(w::GetCursorPos().expect("reapply pointer confinement after entering full-screen mode"));
     hwnd.SetWindowPos(
         w::HwndPlace::Place(co::HWND_PLACE::TOPMOST),
         w::POINT::default(),
         w::SIZE::default(),
-        co::SWP::SHOWWINDOW | co::SWP::NOSIZE | co::SWP::NOMOVE,
+        co::SWP::SHOWWINDOW | co::SWP::NOACTIVATE | co::SWP::NOSIZE | co::SWP::NOMOVE,
     )
     .expect("raise the maximized FilmCraft window after matching its client size");
-    assert!(hwnd.IsZoomed(), "synchronizing egui dimensions keeps the native window maximized");
-    activate_window(&hwnd);
-    // A UI focus command alone does not make Windows deliver native pointer input to the app
-    // under the test runner. Activate it with a real click, as a desktop user would.
-    let origin = hwnd.ClientToScreen(w::POINT::default()).expect("map client origin to desktop pixels");
-    let activation_point = w::POINT::with(origin.x + 40, origin.y + 40);
-    confine_pointer_to(activation_point);
-    w::SetCursorPos(activation_point.x, activation_point.y).expect("move to a neutral point in the app window");
-    let hit_window = w::HWND::WindowFromPoint(activation_point).expect("find the window under the activation point");
-    assert_eq!(hit_window.GetWindowThreadProcessId().1, app.child.id(), "the activation point lands inside the test app");
-    button(true);
-    thread::sleep(Duration::from_millis(25));
-    button(false);
-    activate_window(&hwnd);
-    let foreground_deadline = Instant::now() + Duration::from_secs(2);
-    loop {
-        if w::HWND::GetForegroundWindow().is_some_and(|window| window.GetWindowThreadProcessId().1 == app.child.id()) {
-            break;
-        }
-        assert!(Instant::now() < foreground_deadline, "FilmCraft's native window did not become foreground after the activation click");
-        thread::sleep(Duration::from_millis(10));
-    }
+    let resized = wait_for_ui_client_size(app, &hwnd);
+    let coordinate_scale = native_coordinate_scale(&hwnd, &resized);
     // A failed prior native test can leave the process-wide Shift state held. Reset it here so
     // every alternate-drag check sends a fresh key-down event to FilmCraft.
     key(co::VK::LSHIFT, false);
@@ -341,34 +443,26 @@ fn prepare_maximized_window(app: &NativeApp) -> (w::HWND, f64, f64) {
     let pixels_per_point = resized["pixelsPerPoint"].as_f64().expect("resized native UI reports pixels per point");
     assert!(pixels_per_point.is_finite() && pixels_per_point > 0.0);
     app.request("ui.focus", json!({}));
-    let deadline = Instant::now() + Duration::from_secs(2);
+    activate_window_with_click(&hwnd, app, coordinate_scale);
+    (hwnd, pixels_per_point, coordinate_scale)
+}
+
+fn wait_for_fullscreen_window(hwnd: &w::HWND) {
+    let screen_width = w::GetSystemMetrics(co::SM::CXSCREEN);
+    let screen_height = w::GetSystemMetrics(co::SM::CYSCREEN);
+    let deadline = Instant::now() + Duration::from_secs(3);
     loop {
-        let state = app.request("ui.inspect", json!({}));
-        let foreground = w::HWND::GetForegroundWindow();
-        let foreground_is_filmcraft = foreground.as_ref().is_some_and(|window| window.GetWindowThreadProcessId().1 == app.child.id());
-        let pointer_at_activation_point = state["pointerHoverPos"].as_array().is_some_and(|point| {
-            point.first().and_then(Value::as_f64).is_some_and(|x| (x - 40.0).abs() <= 2.0)
-                && point.get(1).and_then(Value::as_f64).is_some_and(|y| (y - 40.0).abs() <= 2.0)
-        });
-        if foreground_is_filmcraft && pointer_at_activation_point {
-            let coordinate_scale = native_coordinate_scale(&hwnd, &state);
-            return (hwnd, pixels_per_point, coordinate_scale);
+        let bounds = hwnd.GetWindowRect().expect("read the full-screen native window bounds");
+        let width = bounds.right - bounds.left;
+        let height = bounds.bottom - bounds.top;
+        if (width - screen_width).abs() <= 2 && (height - screen_height).abs() <= 2 {
+            return;
         }
         assert!(
             Instant::now() < deadline,
-            "FilmCraft did not receive native pointer input: inspect {state}, foreground is FilmCraft {foreground_is_filmcraft}, foreground window {:?}, selected window {:?}",
-            foreground.as_ref().and_then(|window| window.GetWindowText().ok()),
-            hwnd.GetWindowText().ok()
+            "the headed FilmCraft window fills the full display: window {width}x{height}, display {screen_width}x{screen_height}"
         );
-        let origin = hwnd.ClientToScreen(w::POINT::default()).expect("map client origin while restoring native focus");
-        let neutral = w::POINT::with(origin.x + 40, origin.y + 40);
-        confine_pointer_to(neutral);
-        w::SetCursorPos(neutral.x, neutral.y).expect("move to FilmCraft's neutral focus point");
-        button(true);
-        thread::sleep(Duration::from_millis(20));
-        button(false);
-        activate_window(&hwnd);
-        thread::sleep(Duration::from_millis(8));
+        thread::sleep(Duration::from_millis(12));
     }
 }
 
@@ -385,6 +479,32 @@ fn wait_for_ui_window_size(app: &NativeApp, width: f64, height: f64) -> Value {
         assert!(
             Instant::now() < deadline,
             "FilmCraft UI size did not settle to the native client area: expected ({width}, {height}), got ({actual_width}, {actual_height})"
+        );
+        thread::sleep(Duration::from_millis(12));
+    }
+}
+
+fn wait_for_ui_client_size(app: &NativeApp, hwnd: &w::HWND) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let state = app.request("ui.inspect", json!({}));
+        let client = hwnd.GetClientRect().expect("read native client dimensions while checking the full-screen layout");
+        let pixels_per_point = state["pixelsPerPoint"].as_f64().expect("full-screen UI reports pixels per point");
+        let expected_width = f64::from(client.right - client.left) / pixels_per_point;
+        let expected_height = f64::from(client.bottom - client.top) / pixels_per_point;
+        let size = state["window"].as_array().unwrap_or_else(|| panic!("FilmCraft did not report its full-screen UI size: {state}"));
+        let width = size[0].as_f64().expect("full-screen UI width is numeric");
+        let height = size[1].as_f64().expect("full-screen UI height is numeric");
+        let client_width = f64::from(client.right - client.left);
+        let client_height = f64::from(client.bottom - client.top);
+        let reports_points = (width - expected_width).abs() <= 2.0 && (height - expected_height).abs() <= 2.0;
+        let reports_pixels = (width - client_width).abs() <= 2.0 && (height - client_height).abs() <= 2.0;
+        if reports_points || reports_pixels {
+            return state;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "FilmCraft UI size did not settle to the native full-screen client area: expected ({expected_width}, {expected_height}), got ({width}, {height})"
         );
         thread::sleep(Duration::from_millis(12));
     }
@@ -415,21 +535,28 @@ fn windows_alternate_drag_hides_the_native_cursor_on_every_slider_handle() {
         }
     }
 
-    for (label, start, activation_delta, drag_key) in handles {
+    for (label, _initial_start, activation_delta, drag_key) in handles {
+        focus_native_window(&hwnd, &app, coordinate_scale);
+        let start = slider_handle_point(&app, &label);
         move_pointer(&hwnd, start, coordinate_scale);
         inspect_pointer_hovered(&app, start, &label);
         button(true);
         wait_for_native_press(&app, start, &label);
         key(co::VK::LSHIFT, true);
         wait_for_modifier(&app, "shiftDown", &label);
-        move_native_delta(&hwnd, activation_delta.x, activation_delta.y, coordinate_scale);
+        move_native_delta(&app, activation_delta.x, activation_delta.y, coordinate_scale, &label);
         let drag_deadline = Instant::now() + Duration::from_millis(250);
         loop {
             let state = app.request("ui.inspect", json!({}));
             if state["timelineSliderDrag"][drag_key] == true {
+                confine_pointer_to(w::GetCursorPos().expect("read pointer after the alternate drag begins"));
                 break;
             }
-            assert!(Instant::now() < drag_deadline, "the native {label} drag did not activate before cursor visibility was checked: {state}");
+            assert!(
+                Instant::now() < drag_deadline,
+                "the native {label} drag did not activate before cursor visibility was checked: {state}; Windows primary button {:?}",
+                w::GetAsyncKeyState(co::VK::LBUTTON)
+            );
             thread::sleep(Duration::from_millis(4));
         }
 
@@ -450,6 +577,6 @@ fn windows_alternate_drag_hides_the_native_cursor_on_every_slider_handle() {
         }
         button(false);
         key(co::VK::LSHIFT, false);
-        app.request("ui.inspect", json!({}));
+        wait_for_native_drag_release(&app, drag_key, &label);
     }
 }

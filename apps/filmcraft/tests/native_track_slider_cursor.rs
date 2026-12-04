@@ -4,6 +4,10 @@ use std::{
     io::{BufRead, BufReader, Write},
     net::{TcpListener, TcpStream},
     process::{Child, Command, Stdio},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -11,14 +15,41 @@ use std::{
 use serde_json::{Value, json};
 use winsafe::{self as w, co, guard::DestroyCursorGuard, prelude::*};
 
-struct PhysicalInputLock;
+static PHYSICAL_INPUT_TARGET: Mutex<Option<(i32, i32)>> = Mutex::new(None);
+
+struct PhysicalInputLock {
+    running: Arc<AtomicBool>,
+    worker: Option<thread::JoinHandle<()>>,
+}
 
 impl PhysicalInputLock {
     fn acquire() -> Self {
         let mut message = w::MSG::default();
         let _ = w::PeekMessage(&mut message, None, 0, 0, co::PM::NOREMOVE);
         confine_pointer_to(w::GetCursorPos().expect("read pointer before confining it"));
-        Self
+        let running = Arc::new(AtomicBool::new(true));
+        let worker_running = Arc::clone(&running);
+        let worker = thread::spawn(move || {
+            while worker_running.load(Ordering::Acquire) {
+                let target = *PHYSICAL_INPUT_TARGET.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some((x, y)) = target {
+                    let clip = w::RECT { left: x, top: y, right: x + 1, bottom: y + 1 };
+                    let _ = w::ClipCursor(Some(&clip));
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+        });
+        Self { running, worker: Some(worker) }
+    }
+}
+
+impl Drop for PhysicalInputLock {
+    fn drop(&mut self) {
+        self.running.store(false, Ordering::Release);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+        *PHYSICAL_INPUT_TARGET.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 }
 
@@ -58,10 +89,10 @@ impl DesktopApp {
     fn wait_for_control(&mut self) {
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
-            if let Ok(reply) = self.try_request("ui.inspect", json!({})) {
-                if reply["ok"] == true {
-                    return;
-                }
+            if let Ok(reply) = self.try_request("ui.inspect", json!({}))
+                && reply["ok"] == true
+            {
+                return;
             }
             if let Some(status) = self.child.try_wait().expect("check app startup") {
                 panic!("FilmCraft exited before exposing its control channel: {status}");
@@ -292,7 +323,9 @@ fn native_move(x: i32, y: i32) {
 }
 
 fn confine_pointer_to(point: w::POINT) {
-    let _ = w::ClipCursor(Some(&w::RECT { left: point.x - 1, top: point.y - 1, right: point.x + 2, bottom: point.y + 2 }));
+    let clip = w::RECT { left: point.x, top: point.y, right: point.x + 1, bottom: point.y + 1 };
+    *PHYSICAL_INPUT_TARGET.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((point.x, point.y));
+    let _ = w::ClipCursor(Some(&clip));
 }
 
 #[test]
@@ -336,7 +369,33 @@ fn windows_displays_the_hand_cursor_on_track_slider_edges_during_hover_click_and
         );
         thread::sleep(Duration::from_millis(12));
     }
-    w::ClipCursor(None).expect("temporarily clear an earlier app's pointer confinement for this isolated test");
+    let fullscreen = app.request("ui.menu.invoke", json!({"id":"window.toggleFullScreen"}));
+    assert_eq!(fullscreen["fullScreen"], true, "the native test window enters full-screen mode");
+    wait_for_fullscreen_window(&hwnd);
+    confine_pointer_to(w::GetCursorPos().expect("reapply pointer confinement after entering full-screen mode"));
+    let resize_deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let resized = app.request("ui.inspect", json!({}));
+        let pixels_per_point = resized["pixelsPerPoint"].as_f64().expect("full-screen UI reports pixels per point");
+        let fullscreen_client = hwnd.GetClientRect().expect("read full-screen native client dimensions");
+        let client_width = f64::from(fullscreen_client.right - fullscreen_client.left);
+        let client_height = f64::from(fullscreen_client.bottom - fullscreen_client.top);
+        let fullscreen_width = f64::from(fullscreen_client.right - fullscreen_client.left) / pixels_per_point;
+        let fullscreen_height = f64::from(fullscreen_client.bottom - fullscreen_client.top) / pixels_per_point;
+        let size = resized["window"].as_array().expect("native UI reports its full-screen client layout");
+        let width = size[0].as_f64().expect("native UI width is numeric");
+        let height = size[1].as_f64().expect("native UI height is numeric");
+        let reports_points = (width - fullscreen_width).abs() <= 2.0 && (height - fullscreen_height).abs() <= 2.0;
+        let reports_pixels = (width - client_width).abs() <= 2.0 && (height - client_height).abs() <= 2.0;
+        if reports_points || reports_pixels {
+            break;
+        }
+        assert!(
+            Instant::now() < resize_deadline,
+            "FilmCraft's UI did not settle to full-screen dimensions: expected ({fullscreen_width}, {fullscreen_height}), got ({width}, {height})"
+        );
+        thread::sleep(Duration::from_millis(12));
+    }
     let cursors = CursorCatalog::load();
     // Control mode opens inactive by design. A real click inside the topmost test window gives
     // Windows the same activation path as a user, which is required before checking WM_SETCURSOR.
@@ -359,6 +418,7 @@ fn windows_displays_the_hand_cursor_on_track_slider_edges_during_hover_click_and
         thread::sleep(Duration::from_millis(10));
     }
     assert!(is_foreground, "FilmCraft's native window must be foreground before sampling its cursor");
+    confine_pointer_to(w::GetCursorPos().expect("reapply pointer confinement after native window activation"));
     let _input_lock = PhysicalInputLock::acquire();
     hwnd.SetWindowPos(
         w::HwndPlace::Place(co::HWND_PLACE::TOPMOST),
@@ -395,5 +455,24 @@ fn windows_displays_the_hand_cursor_on_track_slider_edges_during_hover_click_and
         pointer.button(true);
         assert_windows_hand(&app, &hwnd, &cursors, pixels_per_point, center, &format!("{id} click"));
         pointer.button(false);
+    }
+}
+
+fn wait_for_fullscreen_window(hwnd: &w::HWND) {
+    let screen_width = w::GetSystemMetrics(co::SM::CXSCREEN);
+    let screen_height = w::GetSystemMetrics(co::SM::CYSCREEN);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let bounds = hwnd.GetWindowRect().expect("read the full-screen native window bounds");
+        let width = bounds.right - bounds.left;
+        let height = bounds.bottom - bounds.top;
+        if (width - screen_width).abs() <= 2 && (height - screen_height).abs() <= 2 {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the headed FilmCraft window fills the full display: window {width}x{height}, display {screen_width}x{screen_height}"
+        );
+        thread::sleep(Duration::from_millis(12));
     }
 }
