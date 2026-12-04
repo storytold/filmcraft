@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::sync::Mutex;
 
@@ -95,8 +95,10 @@ impl BridgeClient {
             };
             let id = self.next_id.fetch_add(1, Ordering::Relaxed);
             let line = craft_control_protocol::request_line(id, self.token.as_deref(), method, &params);
-            if let Err(e) = conn.1.write_all(line.as_bytes()).await {
-                if attempt == 0 {
+            if let Err((e, sent)) = write_request(&mut conn.1, line.as_bytes()).await {
+                // Bytes that reached the socket may reach the app, which runs a request left
+                // without its newline when the connection closes, so only an unsent one is resent.
+                if attempt == 0 && !sent {
                     continue;
                 }
                 return Err(if gone(&e) {
@@ -179,6 +181,20 @@ impl BridgeClient {
         let (r, w) = s.into_split();
         Ok((BufReader::new(r), w))
     }
+}
+
+/// Write a whole request. On failure, also says whether any of its bytes were sent.
+async fn write_request<W: AsyncWrite + Unpin>(w: &mut W, bytes: &[u8]) -> Result<(), (std::io::Error, bool)> {
+    let mut sent = 0;
+    while sent < bytes.len() {
+        match w.write(&bytes[sent..]).await {
+            Ok(0) => return Err((std::io::ErrorKind::WriteZero.into(), sent > 0)),
+            Ok(n) => sent += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err((e, sent > 0)),
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -455,6 +471,36 @@ mod tests {
 
     /// An idle connection the app closed since its last reply (an app restart) is not used: the
     /// next call goes out on a fresh connection and succeeds.
+    /// A socket that takes `room` bytes, then fails as a hung-up peer does.
+    struct Cut {
+        room: usize,
+    }
+
+    impl AsyncWrite for Cut {
+        fn poll_write(mut self: std::pin::Pin<&mut Self>, _: &mut std::task::Context<'_>, buf: &[u8]) -> std::task::Poll<std::io::Result<usize>> {
+            let n = buf.len().min(self.room);
+            self.room -= n;
+            std::task::Poll::Ready(if n == 0 { Err(std::io::ErrorKind::BrokenPipe.into()) } else { Ok(n) })
+        }
+        fn poll_flush(self: std::pin::Pin<&mut Self>, _: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+        fn poll_shutdown(self: std::pin::Pin<&mut Self>, _: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    /// The object can reach the app without its newline, and the app runs it at end of stream,
+    /// so a write cut short anywhere after its first byte must not count as unsent.
+    #[tokio::test]
+    async fn a_request_cut_short_counts_as_sent() {
+        let line = craft_control_protocol::request_line(1, None, "engine.execute", &json!({}));
+        let (_, sent) = write_request(&mut Cut { room: line.len() - 1 }, line.as_bytes()).await.unwrap_err();
+        assert!(sent, "a request missing only its newline was reported unsent");
+        let (_, sent) = write_request(&mut Cut { room: 0 }, line.as_bytes()).await.unwrap_err();
+        assert!(!sent, "a request no byte of which was written was reported sent");
+    }
+
     #[tokio::test]
     async fn an_idle_connection_the_app_closed_is_replaced() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
