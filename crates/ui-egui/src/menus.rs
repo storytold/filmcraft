@@ -129,6 +129,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("window.workspace.effects", "Effects", ["Window", "Workspaces"], Some("Alt+Shift+4")),
     uic!("window.workspace.audio", "Audio", ["Window", "Workspaces"], Some("Alt+Shift+5")),
     uic!("window.workspace.captionsandgraphics", "Captions and Graphics", ["Window", "Workspaces"], Some("Alt+Shift+6")),
+    uic!("window.workspace.linedscript", "Lined Script", ["Window", "Workspaces"], None),
     uic!("script.openPanel", "Open in Lined Script", [], None),
     uic!("script.findInScript", "Find in Lined Script", [], None),
     uic!("script.playTake", "Play Lined Script Take", [], None),
@@ -1755,7 +1756,7 @@ mod tests {
             let id = format!("window.workspace.{}", crate::dock::slug(name));
             assert!(ws.iter().any(|it| it.id == id && it.checked.is_none()), "no workspace {name}");
         }
-        assert!(!ws.iter().any(|it| it.id == "window.workspace.script"));
+        assert!(ws.iter().any(|it| it.id == "window.workspace.linedscript" && it.label == "Lined Script"));
         assert!(items.iter().any(|it| it.id == "window.panel.Script" && it.path == ["Window"] && it.label == "Lined Script"));
         let editing = ws.iter().position(|it| it.label == "Editing");
         let reset = ws.iter().position(|it| it.id == "window.workspace.reset");
