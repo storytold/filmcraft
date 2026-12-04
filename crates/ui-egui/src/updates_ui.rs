@@ -65,8 +65,10 @@ fn translate(text: &str, args: &[(&str, &str)]) -> String {
 #[cfg(not(target_arch = "wasm32"))]
 fn update_words() -> UpdateWords {
     use craft_i18n::{WordSet, Words};
-    let own = |key: &str| Some(crate::i18n::t(key)).filter(|text| *text != key);
-    UpdateWords::english().localized_in(&Words::new(move |word| match word.english {
+    fn own(key: &str) -> Option<&str> {
+        Some(crate::i18n::t(key)).filter(|text| *text != key)
+    }
+    UpdateWords::english().localized_in(&Words::new(|word| match word.english {
         "Check for Updates" => own("Check for Updates…").map(|text| text.trim_end_matches('…').to_owned()),
         "{app} {running} is the newest version." => own("FilmCraft {version} is currently the newest version available.")
             .map(|text| text.replace("FilmCraft", "{app}").replace("{version}", "{running}")),
