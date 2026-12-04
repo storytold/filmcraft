@@ -265,6 +265,19 @@ fn contrast(a: Color32, b: Color32) -> f32 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
+/// A fill as it is seen: over the background it is painted on.
+fn over(fill: Color32, back: Color32) -> Color32 {
+    let keep = 1.0 - f32::from(fill.a()) / 255.0;
+    let mix = |f: u8, b: u8| (f32::from(f) + f32::from(b) * keep).round().clamp(0.0, 255.0) as u8;
+    Color32::from_rgb(mix(fill.r(), back.r()), mix(fill.g(), back.g()), mix(fill.b(), back.b()))
+}
+
+/// The colour for the quiet labels (timecodes, pause marks) on `back`: the faintest of the
+/// theme's text colours that still reads at 4.5 to 1 there (WCAG 1.4.3).
+fn quiet_text(t: &Tokens, back: Color32) -> Color32 {
+    [t.text_faint, t.text_dim].into_iter().find(|&c| contrast(c, back) >= 4.5).unwrap_or(t.text)
+}
+
 /// The tint behind a section's words: the marker's colour laid over the list's background, as
 /// strong as it can be while the words on it, all in the text colour, read at 4.5 to 1 (WCAG
 /// 1.4.3). Opaque, so it looks the same wherever it is drawn.
@@ -1389,7 +1402,7 @@ fn paragraph(app: &mut FilmcraftApp, ui: &mut egui::Ui, st: &mut TranscriptUi, c
                     if !lay.wide {
                         speaker_label(app, ui, st, cx, out, pi);
                     }
-                    ui.label(egui::RichText::new(&times).size(11.0).color(t.text_faint))
+                    ui.label(egui::RichText::new(&times).size(11.0).color(quiet_text(&t, t.app_bg)))
                 })
                 .inner;
             app.auto.add(&format!("text.transcript.paragraph.{pi}"), hr.rect, "Paragraph");
@@ -1688,9 +1701,10 @@ fn pause_mark(app: &mut FilmcraftApp, ui: &mut egui::Ui, st: &mut TranscriptUi, 
     let t = app.tokens;
     let k = cx.pauses.partition_point(|p| p.after < i);
     let listed = st.filter == Filter::Pauses;
-    let mut mark = egui::RichText::new("[···]").size(lay.size).color(t.text_faint);
-    if listed {
-        mark = mark.background_color(hit_fill(&t, cx.current.is_some_and(|(a, _)| a == i)));
+    let fill = listed.then(|| hit_fill(&t, cx.current.is_some_and(|(a, _)| a == i)));
+    let mut mark = egui::RichText::new("[···]").size(lay.size).color(quiet_text(&t, fill.map_or(t.app_bg, |f| over(f, t.app_bg))));
+    if let Some(fill) = fill {
+        mark = mark.background_color(fill);
     }
     let resp = ui.add(egui::Label::new(mark).selectable(false).sense(Sense::click()));
     app.auto.add(&format!("text.transcript.pause.{i}"), resp.rect, "Pause");
@@ -1876,11 +1890,17 @@ mod tests {
     use super::*;
     use crate::theme::ThemeKind;
 
-    /// A fill as it is seen: over the background it is painted on.
-    fn over(fill: Color32, back: Color32) -> Color32 {
-        let keep = 1.0 - f32::from(fill.a()) / 255.0;
-        let mix = |f: u8, b: u8| (f32::from(f) + f32::from(b) * keep).round().clamp(0.0, 255.0) as u8;
-        Color32::from_rgb(mix(fill.r(), back.r()), mix(fill.g(), back.g()), mix(fill.b(), back.b()))
+    /// Timecodes and pause marks read on the list, and a pause mark on both result fills, in every
+    /// theme (WCAG 1.4.3: 4.5 to 1).
+    #[test]
+    fn timecodes_and_pause_marks_read_in_every_theme() {
+        for kind in [ThemeKind::Dark, ThemeKind::Medium, ThemeKind::Light] {
+            let t = Tokens::for_kind(kind);
+            for (what, back) in [("on the list", t.app_bg), ("on a result", over(hit_fill(&t, false), t.app_bg)), ("on the current result", over(hit_fill(&t, true), t.app_bg))] {
+                let ratio = contrast(quiet_text(&t, back), back);
+                assert!(ratio >= 4.5, "a quiet label {what} in the {} theme: {ratio:.2} to 1", kind.pref_name());
+            }
+        }
     }
 
     /// Words read against both result fills in every theme (WCAG 1.4.3 asks for 4.5 to 1). A
