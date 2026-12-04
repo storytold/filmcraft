@@ -23,7 +23,7 @@ use craft::ui::layout_components::{Row, Stack};
 use craft::ui::notices::{Notice, NoticeAction, NoticeLayout};
 use craft::ui::pickers::Select;
 use craft::ui::primitives::IconSpec;
-use craft::ui::sections::{Panel, Section};
+use craft::ui::sections::{FooterEdge, Panel, Section};
 use craft::ui::style::TypeRole;
 use craft::ui::text::TextField;
 use filmcraft_project::{ClipId, VocalPitch};
@@ -258,7 +258,10 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         }
     }
     let pitches: Vec<_> = VocalPitch::ALL.into_iter().map(|p| Entry::new(p, crate::i18n::t(p.label()).to_owned())).collect();
+    // Production ended the scrolling form 10 px above Preview and Add to timeline, so the form's cut edge stands clear
+    // of them.
     Panel::new(tl!("Text to Speech"))
+        .footer_edge(FooterEdge::Spaced)
         .footer(|ui, _| {
             Row::new().fill_width().show(ui, |ui, _| {
                 // While a narration is synthesized the button says so, its glyph kept and dimmed, as production's.

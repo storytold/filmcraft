@@ -193,6 +193,10 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(craft::ui::patterns::presets::BuiltInMark::Untagged);
     // Production drew a disabled primary button (Add to timeline with no text) as a disabled plain one (q836).
     env.values.set(craft::ui::style::DisabledSolidLook::Neutral);
+    // Production's voice-over card said its phase words ('● Recording', 'Post-roll') at 20 px, the 14 px title at 143%.
+    env.values.set(craft::ui::display::StatusCardTitleSize::new(143));
+    // Production's job status read 'Exporting… 40%' before its bar, then the cancel cross.
+    env.values.set(craft::ui::bars::StatusProgressLayout::Caption);
     env
 }
 
