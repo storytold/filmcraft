@@ -124,6 +124,11 @@ impl MxfMux {
         let mut cfg = WriterConfig::new(if atom { Pattern::OpAtom } else { Pattern::Op1a }, rate, ids.clone());
         named(&mut cfg);
         cfg.picture = Some(picture(settings, s.width, s.height));
+        // Our DNxHR exports from before HQX moved to the Table D.1 weights carry the bare version,
+        // and the decoder reads them by that.
+        if matches!(cfg.picture.as_ref().map(|p| &p.coding), Some(PictureCoding::Vc3 { .. })) {
+            cfg.version.push_str(filmcraft_codecs::video::DNX_MXF_VERSION_MARK);
+        }
         cfg.modified = Timestamp::from_unix((now / 1_000_000_000) as i64);
         cfg.timecode = Some(StartTimecode { frames: s.timecode.0, rate, drop_frame: s.timecode.1 && s.rate.supports_drop_frame() });
         if !atom && let Some((sr, ch)) = s.audio {
