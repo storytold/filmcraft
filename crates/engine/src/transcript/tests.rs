@@ -963,7 +963,8 @@ fn a_clips_sections_are_stepped_through_from_its_start_when_another_clip_is_open
     let b = s.active_sequence().unwrap().audio_tracks[0].items[1].item;
     assert_ne!(a, b);
     let sec = |x: f64| Tick::from_seconds_f64(x).0;
-    let words: Vec<Value> = [("One", 0.5, 0.8), ("two", 0.8, 1.1), ("three.", 1.1, 1.5)].iter().map(|(w, x, y)| json!({"text": w, "start": sec(*x), "end": sec(*y)})).collect();
+    let words: Vec<Value> =
+        [("One", 0.5, 0.8), ("two", 0.8, 1.1), ("three.", 1.1, 1.5)].iter().map(|(w, x, y)| json!({"text": w, "start": sec(*x), "end": sec(*y)})).collect();
     s.execute("transcript.set", json!({"item": b.0, "transcript": {"words": words}})).unwrap();
     let mark = s.execute("transcript.markSection", json!({"item": b.0, "from": 0, "to": 2})).unwrap();
     // the other clip in the Source monitor, its playhead late in it

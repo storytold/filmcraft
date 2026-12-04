@@ -976,7 +976,12 @@ fn the_word_menus_cut_and_copy_put_the_text_on_the_system_clipboard() {
         d.harness.input_mut().events.push(egui::Event::PointerMoved(pos));
         d.frames(1);
         for pressed in [true, false] {
-            d.harness.input_mut().events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+            d.harness.input_mut().events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
         }
         let mut found = None;
         for _ in 0..4 {

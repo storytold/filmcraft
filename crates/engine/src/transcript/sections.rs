@@ -66,8 +66,7 @@ fn span_of(words: &[SeqWord], m: &Marker, in_order: bool) -> Option<(usize, usiz
 /// The sections of `markers` over `words`, in the order they start.
 pub fn sections(words: &[SeqWord], markers: &[Marker]) -> Vec<Section> {
     let in_order = mids_in_order(words);
-    let mut out: Vec<Section> =
-        markers.iter().filter_map(|m| span_of(words, m, in_order).map(|(from, to)| Section { marker: m.clone(), from, to })).collect();
+    let mut out: Vec<Section> = markers.iter().filter_map(|m| span_of(words, m, in_order).map(|(from, to)| Section { marker: m.clone(), from, to })).collect();
     out.sort_by_key(|s| (s.from, s.marker.start, s.marker.id.0));
     out
 }

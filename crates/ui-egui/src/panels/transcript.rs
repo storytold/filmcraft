@@ -1903,7 +1903,9 @@ mod tests {
     fn timecodes_and_pause_marks_read_in_every_theme() {
         for kind in [ThemeKind::Dark, ThemeKind::Medium, ThemeKind::Light] {
             let t = Tokens::for_kind(kind);
-            for (what, back) in [("on the list", t.app_bg), ("on a result", over(hit_fill(&t, false), t.app_bg)), ("on the current result", over(hit_fill(&t, true), t.app_bg))] {
+            for (what, back) in
+                [("on the list", t.app_bg), ("on a result", over(hit_fill(&t, false), t.app_bg)), ("on the current result", over(hit_fill(&t, true), t.app_bg))]
+            {
                 let ratio = contrast(quiet_text(&t, back), back);
                 assert!(ratio >= 4.5, "a quiet label {what} in the {} theme: {ratio:.2} to 1", kind.pref_name());
             }
