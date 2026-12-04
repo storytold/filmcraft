@@ -49,7 +49,22 @@ pub fn mel_filters(n_mels: usize) -> Vec<f32> {
 }
 
 /// Power spectrum frames (`frames × N_BINS`) of `audio`, Whisper framing (see module docs).
-pub fn power_spectrum(audio: &[f32]) -> (usize, Vec<f32>) {
+/// A zeroed buffer of `n` values, or an error naming what it was for when the memory is not
+/// there: the spectrogram of a long recording is gigabytes, and an infallible allocation would
+/// abort the editor instead of failing the transcription.
+pub(crate) fn zeroed(n: usize, what: &str) -> Result<Vec<f32>, String> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(n).map_err(|e| format!("not enough memory for the {what} ({} MB): {e}", n.saturating_mul(4) / 1_000_000))?;
+    v.resize(n, 0.0);
+    Ok(v)
+}
+
+/// `rows × cols`, or an error when the size does not fit `usize`.
+fn cells(rows: usize, cols: usize, what: &str) -> Result<usize, String> {
+    rows.checked_mul(cols).ok_or_else(|| format!("the {what} is too large ({rows} × {cols})"))
+}
+
+pub fn power_spectrum(audio: &[f32]) -> Result<(usize, Vec<f32>), String> {
     let pad = N_FFT / 2;
     let n = audio.len();
     // reflect padding (numpy "reflect": the edge sample is not repeated)
@@ -70,7 +85,7 @@ pub fn power_spectrum(audio: &[f32]) -> (usize, Vec<f32>) {
     let frames = n / HOP; // the last centred frame (n / HOP + 1) is dropped
     let window: Vec<f32> = (0..N_FFT).map(|i| (0.5 - 0.5 * (2.0 * std::f64::consts::PI * i as f64 / N_FFT as f64).cos()) as f32).collect();
     let (cos, sin) = twiddles();
-    let mut out = vec![0f32; frames * N_BINS];
+    let mut out = zeroed(cells(frames, N_BINS, "power spectrum")?, "power spectrum")?;
     let work = |f: usize, row: &mut [f32]| {
         let mut x = [0f32; N_FFT];
         let base = (f * HOP) as isize - pad as isize;
@@ -91,7 +106,7 @@ pub fn power_spectrum(audio: &[f32]) -> (usize, Vec<f32>) {
         use rayon::prelude::*;
         out.par_chunks_mut(N_BINS).enumerate().for_each(|(f, row)| work(f, row));
     }
-    (frames, out)
+    Ok((frames, out))
 }
 
 fn twiddles() -> (Vec<f32>, Vec<f32>) {
@@ -109,10 +124,10 @@ fn twiddles() -> (Vec<f32>, Vec<f32>) {
 }
 
 /// Mel energies `n_mels × frames` (row-major by mel band, like Whisper's input) before the log.
-pub fn mel_energies(audio: &[f32], n_mels: usize) -> (usize, Vec<f32>) {
-    let (frames, pow) = power_spectrum(audio);
+pub fn mel_energies(audio: &[f32], n_mels: usize) -> Result<(usize, Vec<f32>), String> {
+    let (frames, pow) = power_spectrum(audio)?;
     let filters = mel_filters(n_mels);
-    let mut out = vec![0f32; n_mels * frames];
+    let mut out = zeroed(cells(n_mels, frames, "mel spectrogram")?, "mel spectrogram")?;
     for f in 0..frames {
         let p = &pow[f * N_BINS..(f + 1) * N_BINS];
         for m in 0..n_mels {
@@ -120,12 +135,12 @@ pub fn mel_energies(audio: &[f32], n_mels: usize) -> (usize, Vec<f32>) {
             out[m * frames + f] = w.iter().zip(p).map(|(a, b)| a * b).sum();
         }
     }
-    (frames, out)
+    Ok((frames, out))
 }
 
 /// Whisper's normalised log-mel spectrogram, `n_mels × frames` row-major.
-pub fn log_mel(audio: &[f32], n_mels: usize) -> (usize, Vec<f32>) {
-    let (frames, mut m) = mel_energies(audio, n_mels);
+pub fn log_mel(audio: &[f32], n_mels: usize) -> Result<(usize, Vec<f32>), String> {
+    let (frames, mut m) = mel_energies(audio, n_mels)?;
     for v in &mut m {
         *v = v.max(1e-10).log10();
     }
@@ -133,7 +148,7 @@ pub fn log_mel(audio: &[f32], n_mels: usize) -> (usize, Vec<f32>) {
     for v in &mut m {
         *v = (v.max(max - 8.0) + 4.0) / 4.0;
     }
-    (frames, m)
+    Ok((frames, m))
 }
 
 #[cfg(test)]
@@ -158,7 +173,7 @@ mod tests {
     #[test]
     fn a_tone_lands_in_its_band() {
         let audio: Vec<f32> = (0..16_000).map(|i| (2.0 * std::f32::consts::PI * 1000.0 * i as f32 / 16_000.0).sin()).collect();
-        let (frames, m) = log_mel(&audio, 80);
+        let (frames, m) = log_mel(&audio, 80).unwrap();
         assert_eq!(frames, 100);
         let f = 50;
         let col: Vec<f32> = (0..80).map(|b| m[b * frames + f]).collect();
@@ -167,5 +182,13 @@ mod tests {
         let k = 1000 * N_FFT / 16_000; // bin 25
         let best = (0..80).max_by(|a, b| w[a * N_BINS + k].total_cmp(&w[b * N_BINS + k])).unwrap();
         assert_eq!(peak, best);
+    }
+
+    /// vangel76's #5373 review: a buffer the system cannot give is an error, not an abort.
+    #[test]
+    fn an_impossible_buffer_is_an_error_not_an_abort() {
+        let e = zeroed(usize::MAX / 8, "power spectrum").unwrap_err();
+        assert!(e.contains("not enough memory for the power spectrum"), "{e}");
+        assert!(cells(usize::MAX, N_BINS, "power spectrum").is_err());
     }
 }
