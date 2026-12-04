@@ -326,8 +326,13 @@ fn fold_undo(s: &mut Session, before: usize, label: &str) {
     }
 }
 
+/// The template `graphics.template.apply` applies: `template`, or else `id` or `name`.
+pub(crate) fn template_key(p: &Value) -> Option<&str> {
+    str_p(p, "template").or_else(|| str_p(p, "id")).or_else(|| str_p(p, "name"))
+}
+
 fn apply_template(s: &mut Session, p: &Value) -> Result<Value> {
-    let key = str_p(p, "template").or_else(|| str_p(p, "id")).or_else(|| str_p(p, "name")).ok_or_else(|| bad("graphics.template.apply", "need `template`"))?;
+    let key = template_key(p).ok_or_else(|| bad("graphics.template.apply", "need `template`"))?;
     let entry = find_template(s, key)?;
     let t = entry.template;
     register_fonts(&t);

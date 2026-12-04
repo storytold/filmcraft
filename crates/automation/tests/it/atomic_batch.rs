@@ -79,14 +79,16 @@ async fn a_successful_atomic_batch_is_one_undo_step_that_restores_the_project() 
     let mut c = Client::start(s).await;
     let before = c.saved(&copy(&dir, "before")).await;
     let undo_before = c.run("history.list", json!({})).await["undo"].as_array().unwrap().len();
+    let label = "Rough cut";
 
-    let r = c.tool("command_batch", json!({"atomic": true, "steps": [razor(2.0), razor(3.0)]})).await;
+    let r = c.tool("command_batch", json!({"atomic": true, "steps": [razor(2.0), razor(3.0)], "label": label})).await;
     assert_eq!(r["isError"], false, "{r}");
     let v: Value = serde_json::from_str(r["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(v["completed"].as_u64(), Some(2), "{v}");
     assert_ne!(c.saved(&copy(&dir, "after")).await, before, "the steps edited the project");
-    let undo = c.run("history.list", json!({})).await["undo"].as_array().unwrap().len();
-    assert_eq!(undo, undo_before + 1, "two edits, one undo step");
+    let undo = c.run("history.list", json!({})).await["undo"].as_array().unwrap().clone();
+    assert_eq!(undo.len(), undo_before + 1, "two edits, one undo step");
+    assert_eq!(undo.last().and_then(Value::as_str), Some(label), "the undo step has the caller's name: {undo:?}");
 
     c.run("edit.undo", json!({})).await;
     assert_eq!(c.saved(&copy(&dir, "undone")).await, before, "one undo takes the whole batch back");

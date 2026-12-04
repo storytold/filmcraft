@@ -1,12 +1,14 @@
 //! `command.batch`: several commands as one all-or-nothing edit (#4152).
 //!
 //! The steps run in order inside [`Session::edit_group`], so the edits they make are one undo
-//! step, named `label` (default [`DEFAULT_LABEL`]). When a step fails, every step before it is
-//! rolled back: the project, the editor state (selection, playhead, clipboard…), the undo and redo
-//! history, the modified flag, the preferences and the Events log are as they were, and the error
-//! names the failing step. The batch is one call to [`Session::execute`], so no other command runs
-//! between its steps: the MCP server holds the session lock once for it, and the desktop app runs
-//! it as one control-channel request.
+//! step, named `label` (default [`DEFAULT_LABEL`]); no step folds into an undo step made before the
+//! batch (a continued drag or typing). When a step fails, every step before it is rolled back: the
+//! project, the editor state (selection, playhead, clipboard…), the undo and redo history, the
+//! modified flag, the preferences and the Events log are as they were, and the error names the
+//! failing step. The auto-save worker and playback get the project only as it is after the batch,
+//! never a state from inside it. The batch is one call to [`Session::execute`], so no other
+//! command runs between its steps: the MCP server holds the session lock once for it, and the
+//! desktop app runs it as one control-channel request.
 //!
 //! A rollback can only put back what lives in the session. Every step is therefore checked before
 //! the first one runs, and the batch is refused when a step is not an engine command (the app's
@@ -112,21 +114,18 @@ const OUTSIDE_COMMANDS: &[&str] = &[
     "trim.tick",
 ];
 
-/// Commands that stay inside the project unless a parameter names a file, which they then read:
-/// (command, parameter, whether its value names a file).
-const READS_A_FILE_WHEN: &[(&str, &str, fn(&Value) -> bool)] = &[
-    ("lumetri.setInputLut", "path", given),
-    ("lumetri.setLook", "path", given),
-    // a template's id, its name, or the path of a template file
-    ("graphics.template.apply", "template", template_file),
-];
+/// Commands that stay inside the project unless their parameters name a file, which they then
+/// read: (command, whether its parameters name a file).
+const READS_A_FILE_WHEN: &[(&str, fn(&Value) -> bool)] =
+    &[("lumetri.setInputLut", names_a_lut), ("lumetri.setLook", names_a_lut), ("graphics.template.apply", names_a_template_file)];
 
-fn given(v: &Value) -> bool {
-    !v.is_null()
+fn names_a_lut(p: &Value) -> bool {
+    p.get("path").is_some_and(|v| !v.is_null())
 }
 
-fn template_file(v: &Value) -> bool {
-    v.as_str().is_some_and(crate::graphic_templates::names_a_file)
+/// A template's id, its name, or the path of a template file, under whichever key the command reads.
+fn names_a_template_file(p: &Value) -> bool {
+    crate::graphic_templates::template_key(p).is_some_and(crate::graphic_templates::names_a_file)
 }
 
 /// Commands that change the undo history itself.
@@ -141,7 +140,7 @@ pub fn refusal(id: &str, params: &Value) -> Option<&'static str> {
         return Some("it changes the undo history");
     }
     let family = OUTSIDE_FAMILIES.iter().any(|f| id.starts_with(f)) && !PROJECT_ONLY.contains(&id);
-    let reads_a_file = READS_A_FILE_WHEN.iter().any(|(cmd, key, names_a_file)| *cmd == id && params.get(*key).is_some_and(names_a_file));
+    let reads_a_file = READS_A_FILE_WHEN.iter().any(|(cmd, names_a_file)| *cmd == id && names_a_file(params));
     if family || reads_a_file || OUTSIDE_COMMANDS.contains(&id) {
         return Some("it acts outside the project (files, background jobs, recording, settings or libraries), which a rollback can't take back");
     }
@@ -205,18 +204,28 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let log = s.log.clone();
     // Copy Caption Track Style keeps its style in the session, not in the editor state
     let caption_style = s.caption_style_clipboard.clone();
-    // the batch is a step of its own: its first edit must not fold into a drag made before it
+    // the batch is a step of its own: its first edit must not fold into a drag or typing (Edit
+    // Text's `merge`) made before it
     s.history.merge_key = None;
-    let r = s.edit_group(&label, |s| {
-        let mut results = Vec::with_capacity(total);
-        for (i, step) in steps.into_iter().enumerate() {
-            let result = s.execute(&step.id, step.params).map_err(|e| {
-                EngineError::Other(format!("step {} of {total} ({}) failed: {e}; the batch was rolled back and nothing was applied", i + 1, step.id))
-            })?;
-            results.push(result);
-        }
-        Ok(results)
-    });
+    // the steps' project states, which a failing step rolls back, go neither to the auto-save
+    // worker nor to playback: a timer firing mid-batch must not auto-save one. The batch's own
+    // `execute` sends them the outcome once the batch has succeeded or been rolled back.
+    s.hold_snapshots = true;
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        s.edit_group(&label, |s| {
+            let mut results = Vec::with_capacity(total);
+            for (i, step) in steps.into_iter().enumerate() {
+                let result = s.execute(&step.id, step.params).map_err(|e| {
+                    EngineError::Other(format!("step {} of {total} ({}) failed: {e}; the batch was rolled back and nothing was applied", i + 1, step.id))
+                })?;
+                results.push(result);
+            }
+            Ok(results)
+        })
+    }));
+    // a panic must not leave later commands' snapshots held: release, then let it go on
+    s.hold_snapshots = false;
+    let r = r.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
     // `execute` journals the batch itself when it succeeds; the steps are part of that entry
     s.journal.truncate(journal);
     match r {

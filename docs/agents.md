@@ -159,16 +159,21 @@ engine command `command.batch {steps, label?}`, which `command_run`, the control
   session lock once for the whole batch, so no other request runs between two of its steps; in bridge
   mode the app runs the batch as one control-channel request.
 - **One undo step.** The edits make one undo step named `label` (default "Batch"); one `edit.undo`
-  takes the whole batch back. A batch that edits nothing adds no step. The reply has the shape of a
-  plain batch: `{completed, failed: 0, results: [{ok, result}]}`.
+  takes the whole batch back, and only the batch: no step folds into an undo step made before it,
+  as a continued drag (`merge`) or typing (`graphics.setText` with `merge`) otherwise would. A batch
+  that edits nothing adds no step. The reply has the shape of a plain batch:
+  `{completed, failed: 0, results: [{ok, result}]}`.
 - **All or nothing.** A failing step rolls back every step before it: the project, the selection
   and the rest of the editor state (playhead, open sequences, clipboard), the undo and redo history,
   the modified flag, any preference a step changed (Selection Follows Playhead) and the Events log
   are as they were; the batch's own failure is the one new Events entry.
   The reply is an `isError` result that names the step (`step 4 of 4 (timeline.trim) failed: …; the
   batch was rolled back and nothing was applied`). The project revision still moves on, so frame
-  caches refresh. `atomic` always stops at the first failure: `stop_on_error: false` with it, or a
-  `label` without it, is a `-32602` error.
+  caches refresh. Auto-save, the recovery journal and playback never get a project state from
+  inside a batch: the session hands them the project once, after the batch has succeeded or been
+  rolled back, so an auto-save that falls due during a batch can't save, over the project file
+  either, a step the rollback discards. `atomic` always stops at the first failure:
+  `stop_on_error: false` with it, or a `label` without it, is a `-32602` error.
 - **Refused steps.** Every step is checked before the first one runs. The batch is refused, with
   nothing run, when a step is not an engine command (the app's interface commands such as `tool.*`
   and `window.*`), is itself `command.batch`, changes the undo history (`edit.undo`, `edit.redo`,
@@ -176,7 +181,8 @@ engine command `command.batch {steps, label?}`, which `command_run`, the control
   take back: saving, opening, closing and the other `file.*` commands except the `file.new…` items;
   imports, relinking, proxies and other commands that read or write files (`media.*`,
   `captions.import` / `export`, `markers.exportCsv`, Color Grading LUT files with `path`,
-  `graphics.template.apply` with a template file's path instead of a template's id or name); exports and
+  `graphics.template.apply` with a template file's path instead of a template's id or name, under
+  `template`, `id` or `name`); exports and
   the export queue (`export.*`), renders and render files; background jobs (scene detection, mask
   tracking, transcription, speech); mixer and multi-camera recording and live trim playback; the
   user's settings and libraries (`prefs.*`, `shortcuts.*`, `presets.*` except `presets.apply`,
