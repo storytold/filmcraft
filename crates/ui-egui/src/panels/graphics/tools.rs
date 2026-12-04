@@ -28,8 +28,11 @@ pub(crate) struct GraphicsTools {
 impl Default for GraphicsTools {
     fn default() -> Self {
         let mut pen = PenTool::new();
-        // a graphic's path is a closed outline of corner points
-        pen.mode(PenMode::Corners).shape(PenShape::closed(3));
+        // a graphic's path is a closed outline of corner points, drawn with a rubber band from the last anchor to the
+        // pointer, as production's pen always showed
+        let mut options = craft::draw::ui::pen::PathOptionsSettings::default();
+        options.rubber_band = true;
+        pen.mode(PenMode::Corners).shape(PenShape::closed(3)).path_options(options);
         GraphicsTools { selection: SelectionTool::default(), text: TypeTool::default(), shape: ShapeDragTool::new(), pen }
     }
 }
