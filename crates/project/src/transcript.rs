@@ -236,6 +236,11 @@ pub const MAX_ALIGN_DIFFERENCES: usize = 4000;
 /// Align two word lists by their [`normalize_word`] forms (Myers' shortest edit script): the
 /// steps in order, or `None` when they differ in more than [`MAX_ALIGN_DIFFERENCES`] words.
 pub fn align(old: &[String], new: &[String]) -> Option<Vec<Aligned>> {
+    // lists whose lengths differ by more than the limit differ in more words than that: refuse
+    // them here, before any work that grows with their length
+    if old.len().abs_diff(new.len()) > MAX_ALIGN_DIFFERENCES {
+        return None;
+    }
     let (n, m) = (old.len() as isize, new.len() as isize);
     let max = (n + m) as usize;
     let off = max as isize + 1;
@@ -459,6 +464,23 @@ mod tests {
             }
         }
         assert_eq!((x, y), (a.len(), b.len()));
+    }
+
+    #[test]
+    fn align_refuses_lists_too_far_apart_to_follow() {
+        let list = |n: usize| (0..n).map(|i| format!("w{i}")).collect::<Vec<_>>();
+        let (short, long) = (list(3), list(3 + MAX_ALIGN_DIFFERENCES + 1));
+        assert_eq!(align(&short, &long), None, "far more words than the transcript has");
+        assert_eq!(align(&long, &short), None, "far fewer");
+        // and a correction that far from the words is refused, not followed word by word
+        let old = [w("a", 0, 5_000_000), w("b", 5_000_000, 10_000_000)];
+        let tokens: Vec<&str> = long.iter().map(String::as_str).collect();
+        assert!(try_retime(&old, &tokens, None, None).is_none());
+        // `retime` still answers: the whole run is one change, in the time the old words took
+        let words = retime(&old, &tokens, None, None);
+        assert_eq!(words.len(), tokens.len());
+        assert!(words.windows(2).all(|p| p[0].end <= p[1].start), "in order");
+        assert!(words.first().unwrap().start >= Tick(0) && words.last().unwrap().end <= Tick(10_000_000), "inside the old words' time");
     }
 
     #[test]
