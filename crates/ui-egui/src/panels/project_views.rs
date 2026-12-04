@@ -147,8 +147,10 @@ impl BinModel<ProjectKey> for FilmBins<'_> {
     fn count(&self, key: &ProjectKey) -> usize {
         let ProjectKey::Bin(id) = key else { return 0 };
         let project = &self.app.session.project;
-        if let Some(search) = project.search_bins.iter().find(|bin| bin.id.0 == *id) {
-            return search.query.find(project).len();
+        // A search bin holds no items of its own: its matches live in their bins and count there, so the count line
+        // counts each item once, as production's (its row names its matches, `item`).
+        if project.search_bins.iter().any(|bin| bin.id.0 == *id) {
+            return 0;
         }
         let mut items = Vec::new();
         if let Some(bin) = project.root.find_bin(BinId(*id)) {

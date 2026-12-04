@@ -236,7 +236,15 @@ fn find_dialog_and_search_bins() {
     // Create Search Bin, shown in the Project panel's list view with its live contents
     d.exec("project.view.set", json!({"view": "list"}));
     d.ok("ui.panel.show", json!({"panel": "Project"}));
-    d.menu("file.newSearchBin");
+    d.exec("project.select", json!({"items": []}));
+    d.frames(2);
+    let count_line = |d: &Driver| {
+        crate::support::painted_texts(&d.harness)
+            .iter()
+            .map(|shape| shape.galley.text().to_owned())
+            .find(|text| text.ends_with(" items") || text.ends_with(" item"))
+    };
+    let before = count_line(&d).expect("the Project panel's count line");
     assert!(d.has("searchBin.text") && d.has("searchBin.column"));
     d.ok("ui.dialog.set", json!({"dialog": "top", "fields": [{"field": "text", "value": "ocean"}, {"field": "name", "value": "Ocean shots"}]}));
     d.click("searchBin.ok");
@@ -251,6 +259,8 @@ fn find_dialog_and_search_bins() {
     let ocean = d.item_named("Ocean_Sunset.mp4");
     let items = d.ok("ui.elements", json!({"prefix": format!("project.item.{ocean}")}));
     assert!(!items.as_array().unwrap().is_empty(), "listed under the expanded search bin: {items}");
+    // its matches already count in their own bins: the count line counts each item once, as before the search bin
+    assert_eq!(count_line(&d).as_deref(), Some(before.as_str()), "the search bin adds nothing to the count line");
 }
 
 #[test]
