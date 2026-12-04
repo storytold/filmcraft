@@ -36,7 +36,7 @@ const PROPS_NAV_X: f32 = 26.0;
 const PROPS_VALUE_R: f32 = PROPS_NAV_X + NAV_STEP + 12.0;
 
 /// Timeline time at which the clip shows media time `m` (where a keyframe sits in the sequence).
-fn timeline_time_of(it: &TrackItem, m: Tick) -> Tick {
+pub(crate) fn timeline_time_of(it: &TrackItem, m: Tick) -> Tick {
     let offset = if it.reverse { it.source_out() - m - Tick(1) } else { m - it.source_in };
     it.start + Tick((offset.0 as f64 / it.speed.abs().max(1e-6)).round() as i64)
 }
@@ -804,7 +804,8 @@ pub(crate) fn param_row(
                 actions.push(("playhead.set".into(), json!({"time": tl.0})));
             }
             resp.context_menu(|ui| {
-                keyframe_menu(app, ui, KeyframeRef { clip: clip.0, effect: idx, param: pd.id.to_string(), mask, time: k.time }, k.interp, actions);
+                let spatial = matches!(k.value, ParamValue::Vec2(_)).then_some(k.spatial);
+                keyframe_menu(app, ui, KeyframeRef { clip: clip.0, effect: idx, param: pd.id.to_string(), mask, time: k.time }, k.interp, spatial, actions);
             });
         }
     }
@@ -1040,6 +1041,7 @@ fn keyframe_menu(
     ui: &mut egui::Ui,
     target: KeyframeRef,
     current: filmcraft_project::Interpolation,
+    spatial: Option<filmcraft_project::SpatialInterpolation>,
     actions: &mut Vec<(String, Value)>,
 ) {
     use filmcraft_project::Interpolation;
@@ -1073,6 +1075,22 @@ fn keyframe_menu(
                 let mut params = interpolated.clone();
                 params["interpolation"] = json!(key);
                 actions.push(("effects.setInterpolation".into(), params));
+                ui.close();
+            }
+        }
+    }
+    if let Some(cur_spatial) = spatial {
+        use filmcraft_project::SpatialInterpolation;
+        ui.separator();
+        for (label, key, mode) in
+            [(tl!("Spatial: Linear"), "linear", SpatialInterpolation::Linear), (tl!("Spatial: Bezier"), "bezier", SpatialInterpolation::Bezier)]
+        {
+            let response = crate::menus::checked_entry(ui, label, true, Some(cur_spatial == mode));
+            app.auto.add(&format!("effectControls.keyframeMenu.spatial.{key}"), response.rect, label);
+            if response.clicked() {
+                let mut p = params.clone();
+                p["spatial"] = json!(key);
+                actions.push(("effects.setKeyframe".into(), p));
                 ui.close();
             }
         }
@@ -1663,7 +1681,8 @@ fn draw_graph_keyframes(
             let r = Rect::from_center_size(c, vec2(10.0, 10.0));
             let resp = ui.interact(r.expand(2.0), id, Sense::click_and_drag());
             resp.context_menu(|ui| {
-                keyframe_menu(app, ui, KeyframeRef { clip: clip.0, effect: idx, param: pd.id.to_string(), mask, time: k.time }, k.interp, actions);
+                let spatial = matches!(k.value, ParamValue::Vec2(_)).then_some(k.spatial);
+                keyframe_menu(app, ui, KeyframeRef { clip: clip.0, effect: idx, param: pd.id.to_string(), mask, time: k.time }, k.interp, spatial, actions);
             });
             let auto_id = match (comps.len(), ci) {
                 (1, _) => format!("effectControls.{}.graph.keyframe.{}", pd.id, k.time.0),
