@@ -629,10 +629,6 @@ impl GpuCompositor {
         self.clock += 1;
         if let Some(u) = self.uploads.get_mut(&key) {
             u.last_used = self.clock;
-            // a resident picture drawn again, e.g. by a second layer
-            if u.kind == 3 {
-                self.resident_layers += 1;
-            }
             return key;
         }
         let (w, h) = (f.width, f.height);
@@ -642,7 +638,6 @@ impl GpuCompositor {
             PixelData::Nv12(surface) => {
                 let textures = surface.textures().downcast_ref::<Nv12Textures>().filter(|v| v.device == self.device);
                 if let Some(v) = textures {
-                    self.resident_layers += 1;
                     Uploaded {
                         views: [v.y.clone(), v.uv.clone(), dummy(), dummy()],
                         kind: 3,
@@ -1069,6 +1064,9 @@ impl GpuCompositor {
         let backdrop_tex = self.backdrop.as_ref().map(|b| b.0.clone());
         let mut cleared = !clear;
         let mut i = 0;
+        // Which layers show a resident picture; the stat counts those actually drawn (a destination-reading layer off the output is not)
+        let resident: Vec<bool> = keys.iter().map(|k| self.uploads.get(k).is_some_and(|up| up.kind == 3)).collect();
+        let mut resident_drawn = 0;
         while i < bind_groups.len() || !cleared {
             // a layer's effects run right before it is drawn (pooled working textures are reused
             // by the next layer with effects)
@@ -1076,6 +1074,7 @@ impl GpuCompositor {
                 f.record(&mut enc, job);
             }
             if let Some((bg, Some(region))) = bind_groups.get(i) {
+                let layer = i;
                 i += 1;
                 let (Some(rect), Some(src), Some(dst)) = (region, &accum_tex, &backdrop_tex) else { continue };
                 if !cleared {
@@ -1092,6 +1091,7 @@ impl GpuCompositor {
                 pass.set_pipeline(&self.blend_pipeline);
                 pass.set_bind_group(0, bg, &[]);
                 pass.draw(0..6, 0..1);
+                resident_drawn += u64::from(resident.get(layer).copied().unwrap_or(false));
                 continue;
             }
             // a run of fixed-function layers, up to the next one that reads the destination or
@@ -1106,8 +1106,10 @@ impl GpuCompositor {
                 pass.set_bind_group(0, bg, &[]);
                 pass.draw(0..6, 0..1);
             }
+            resident_drawn += resident.get(i..end).unwrap_or_default().iter().map(|&shown| u64::from(shown)).sum::<u64>();
             i = end;
         }
+        self.resident_layers += resident_drawn;
         if resolve {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("resolve"),

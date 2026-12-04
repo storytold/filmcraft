@@ -1003,4 +1003,22 @@ fn resident_nv12_matches_planar_yuv_colors() {
     }
     // the second draw reuses the first one's cached views and still counts as a resident layer
     assert_eq!(comp.resident_layers, 2);
+
+    // Only drawn layers count: one run layer, one destination-reading layer on the output and one
+    // off it (its quad touches no pixel, so it is skipped), all of the same resident picture
+    let layer = |blend, matrix| {
+        let frame = VideoFrame {
+            width: 4,
+            height: 2,
+            data: PixelData::Nv12(surface.clone()),
+            color: filmcraft_color::ColorInfo::REC709,
+            par: (1, 1),
+            pts: Default::default(),
+        };
+        PlanLayer::new(Arc::new(frame), matrix, 1.0, blend)
+    };
+    let layers =
+        vec![layer(Blend::Normal, Affine::IDENTITY), layer(Blend::Multiply, Affine::translate(100.0, 100.0)), layer(Blend::Multiply, Affine::IDENTITY)];
+    comp.render_export_rgba8_prepared(&FramePlan::Layers { width: 4, height: 2, layers }, None).expect("GPU draw of the resident layers");
+    assert_eq!(comp.resident_layers, 4, "the layer off the output is not counted");
 }
