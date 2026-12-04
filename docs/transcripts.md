@@ -4,8 +4,10 @@ FilmCraft's Text panel ▸ **Transcript** tab shows dialogue as text: the open s
 clip's in the Source monitor. Select words to mark In/Out, then extract or lift them from the
 sequence, or insert or overwrite them from the source clip; correct the text and the speakers
 without touching the timing; step through pauses, filler words and search results and remove them
-one at a time or all at once; turn the transcript into captions. Every action is an engine command
-(`transcript.*`), so the CLI, the control channel and MCP agents can do the same.
+one at a time or all at once; turn the transcript into captions. The transcript's data operations
+are engine commands (`transcript.*`), so the CLI, the control channel and MCP agents can do them
+too; the tab's own workflows (the Transcript workspace, *Follow active monitor*, selecting words
+with the mouse and keys) are the GUI's.
 
 ## Model
 
@@ -64,7 +66,7 @@ one at a time or all at once; turn the transcript into captions. Every action is
 | `transcript.removeFillers` | Remove filler words (`fillers`, default um/uh/erm/…; phrases such as "you know" allowed). `at: [word]` removes only those; `mode: "lift"` leaves the gap. |
 | `transcript.removePauses` | Remove pauses longer than `minSeconds`, keeping `keepSeconds` of air on both sides. `after: [word]` removes only the pauses after those words; `mode: "lift"` leaves the gap. |
 | `transcript.removeMatches` | Remove every search result for `query` (`wholeWord`, `matchCase`). `at: [word]` removes only those; `mode: "lift"` leaves the gap. |
-| `transcript.exportFile` | Write the transcript to `path`: `format` `json` (the layout other editors' text panels read and write: segments with speaker and words, seconds), `native` (FilmCraft's own, ticks), `txt` (timecodes, speaker, paragraph) or `csv` (speaker, start, end, text). `item` for one clip. |
+| `transcript.exportFile` | Write the transcript to `path`: `format` `json` (the layout other editors' text panels read and write: segments with speaker and words, seconds; a paragraph joined across a speaker change goes out as one segment a speaker), `native` (FilmCraft's own, ticks), `txt` (timecodes, speaker, paragraph) or `csv` (speaker, start, end, text). `item` for one clip. |
 | `transcript.import` | Read a `json` or `native` transcript file into `item`. Segment starts become paragraph starts. |
 | `transcript.mergeText` | Apply a corrected text file (`path`, or `text`) to `item`: the `txt` export after editing, or plain text. Words and speakers change; timing is kept. |
 | `transcript.markSection` | Make a section: a marker spanning words `from..=to` (frame-snapped outward), named from its first words unless `name` is given (`""`: no name), with `color` and `comment`. With `item`, a marker of that clip (it opens in the Source monitor). One undo step. |
@@ -90,11 +92,14 @@ one at a time or all at once; turn the transcript into captions. Every action is
   on the clipboard; click the word they should go before and Paste. The words and their footage
   move together, and what follows is pushed later. Edit ▸ Cut, Copy and Paste and their keys act
   on the selected words while the tab has the keyboard (Cut and Copy also put the words' text
-  on the system clipboard, to paste into a script or a message); the right-click menu has Cut, Copy,
-  Paste before and Paste after (after the last word, to reach the end of a paragraph or of the
+  on the system clipboard, to paste into a script or a message); the right-click menu has Cut and
+  Copy (the same, text included), Paste before and Paste after (after the last word, to reach the end of a paragraph or of the
   sequence). The delete key extracts the selected words (the gap closes) and Option+delete lifts
-  them (a gap is left); Edit ▸ Clear and Edit ▸ Ripple Delete do the same from the menu. The
-  arrow keys move by word and line, Shift extends the selection.
+  them (a gap is left); Edit ▸ Clear and Edit ▸ Ripple Delete do the same from the menu, and are
+  enabled for selected words with no Timeline clip selected. In the source view Cut, Clear and
+  Ripple Delete are refused (a clip's own words are not cut) rather than acting on the Timeline.
+  The arrow keys move by word and line, Shift extends the selection; Insert and Overwrite use the
+  words selected that way.
 - **Dragging bites**: with words selected, a blue grip shows in the gutter left of them. Drag it:
   a thin blue line marks the gap between words nearest the pointer (any gap is a cut point), and
   the list scrolls near its top and bottom edge. Drop to move the words and their footage there
@@ -126,7 +131,9 @@ one at a time or all at once; turn the transcript into captions. Every action is
     does the same; Add marker and name it… leaves the name empty and opens Edit Marker to type it.
     With one word selected M adds an ordinary marker at the playhead.
   - Using one: click its name (or Option+click one of its words, or right-click ▸ Select section)
-    to select its words, ready to cut, copy, move, lift or extract as one piece. Hover the name
+    to select its words. In the sequence transcript they are then ready to cut, copy, move, lift
+    or extract as one piece; in the source view selecting a section marks the Source monitor's In
+    and Out, ready for Insert or Overwrite. Hover the name
     for its times, word count and comment; double-click it to edit the marker, right-click to
     edit or delete it.
   - The Sections filter lists them in order and its arrows step to the previous or next one,
