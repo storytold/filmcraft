@@ -1082,3 +1082,23 @@ fn a_word_merged_in_next_to_a_filler_mark_keeps_clear_of_it() {
         assert!(w.start < w.end, "{w:?}");
     }
 }
+
+/// Words replaced one for one across a cut stay in their own clips: "world." (the first clip) and
+/// "Second" (the second) corrected to "red blue" give "red" to the first clip and "blue" to the
+/// second, each in the time of the word it replaces.
+#[test]
+fn a_word_for_word_correction_across_a_cut_keeps_each_word_in_its_clip() {
+    let (mut s, item) = session();
+    let cut = inspect(&mut s)["words"][3]["start"].as_i64().unwrap() - Tick::from_seconds_f64(0.5).0;
+    s.execute("sequence.addEditAllTracks", json!({"time": cut})).unwrap();
+    let before = inspect(&mut s);
+    assert_ne!(before["words"][2]["clip"], before["words"][3]["clip"]);
+    s.execute("transcript.editText", json!({"from": 2, "to": 3, "text": "red blue"})).unwrap();
+    let v = inspect(&mut s);
+    assert_eq!(texts(&v), ["Hello", "um", "red", "blue", "speaker", "here."]);
+    for i in [2, 3] {
+        assert_eq!(v["words"][i]["clip"], before["words"][i]["clip"], "word {i}");
+        assert_eq!((&v["words"][i]["start"], &v["words"][i]["end"]), (&before["words"][i]["start"], &before["words"][i]["end"]), "word {i}");
+    }
+    s.project.transcripts[&item].check().unwrap();
+}

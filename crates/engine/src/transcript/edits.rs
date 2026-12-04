@@ -173,14 +173,33 @@ fn edit_text(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let mut parts: Vec<Vec<&str>> = vec![Vec::new(); runs.len()];
         let mut last = 0;
-        for step in steps {
-            match step {
-                Aligned::Same(o, t) => {
-                    last = owner[o];
-                    parts[last].push(tokens[t]);
+        let mut i = 0;
+        while i < steps.len() {
+            if let Aligned::Same(o, t) = steps[i] {
+                last = owner[o];
+                parts[last].push(tokens[t]);
+                i += 1;
+                continue;
+            }
+            // words taken out and put in between two kept ones: the new words are shared out over
+            // the clips of the old ones in order (one for one when the counts match), so a change
+            // across a cut keeps each word in its clip; with none taken out they go with the word
+            // before
+            let (mut gone, mut come) = (Vec::new(), Vec::new());
+            while let Some(step) = steps.get(i).filter(|s| !matches!(s, Aligned::Same(..))) {
+                match *step {
+                    Aligned::Removed(o) => gone.push(o),
+                    Aligned::Added(t) => come.push(t),
+                    Aligned::Same(..) => {}
                 }
-                Aligned::Removed(o) => last = owner[o],
-                Aligned::Added(t) => parts[last].push(tokens[t]),
+                i += 1;
+            }
+            for (k, &t) in come.iter().enumerate() {
+                let to = if gone.is_empty() { last } else { owner[gone[k * gone.len() / come.len()]] };
+                parts[to].push(tokens[t]);
+            }
+            if let Some(&o) = gone.last() {
+                last = owner[o];
             }
         }
         for (r, part) in runs.iter().zip(parts) {
