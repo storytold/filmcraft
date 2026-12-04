@@ -305,7 +305,9 @@ fn make_form(app: &mut FilmcraftApp, ctx: &egui::Context, cur: SequenceSettings,
                 "timebase",
                 tl!("Timebase"),
                 ParamKind::choice(rates.iter().map(|&(num, den)| (format!("{num}/{den}"), timebase_label(FrameRate { num, den }).into())).collect(), None),
-            ),
+            )
+            // Production lists every rate in the open Timebase list (q841).
+            .lists_every_option(),
             Param::section(tl!("Video")),
             Param::new("width", tl!("Frame Size"), ParamKind::int(Some(1), Some(i64::from(filmcraft_project::MAX_FRAME_SIDE)), i64::from(build_cur.width)))
                 .unit(UnitKind::Pixels),
