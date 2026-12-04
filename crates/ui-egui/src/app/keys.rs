@@ -72,9 +72,13 @@ impl FilmcraftApp {
         let text_focused = ctx.text_edit_focused();
         // read before `input_mut`: the plugin lock must not be taken inside the input lock
         let label_selected = ctx.with_plugin(|s: &mut egui::text_selection::LabelSelectionState| s.has_selection()).unwrap_or(false);
-        // Esc cancels a dynamic trim in progress
+        // Esc cancels a dynamic trim in progress, or exits Timeline keyframe focus
         if self.session.trim_play.dynamic.is_some() && crate::framework::take_window_cancel(ctx) {
             let _ = self.session.execute("trim.cancelDynamic", json!({}));
+        } else if self.ui.focused == PanelKind::Timeline && self.ui.timeline_keyframe_focus && crate::framework::take_window_cancel(ctx) {
+            self.ui.timeline_keyframe_focus = false;
+            self.ui.keyframe_selection.clear();
+            return;
         }
         panels::masks::pen_take_back(self, ctx, text_focused);
         // A focused dock divider or floating-window grip takes the arrow keys to nudge it, but no
@@ -199,6 +203,19 @@ impl FilmcraftApp {
                     self.ui.status = e;
                 }
                 continue;
+            }
+            // When a keyframe is actively selected on the Timeline, Left/Right step through
+            // keyframes and Delete/Backspace removes the selected keyframe rather than the clip.
+            if self.ui.focused == PanelKind::Timeline && self.ui.timeline_keyframe_focus {
+                if id == "edit.clear" && crate::panels::timeline_volume::delete_selected_timeline_keyframes(self) {
+                    continue;
+                }
+                if id == "playhead.stepBack" && crate::panels::timeline_volume::step_selected_clip_keyframe(self, -1) {
+                    continue;
+                }
+                if id == "playhead.stepForward" && crate::panels::timeline_volume::step_selected_clip_keyframe(self, 1) {
+                    continue;
+                }
             }
             // Mark In/Out in the Source monitor when it has focus.
             let params = if let Some(p) = clear {
