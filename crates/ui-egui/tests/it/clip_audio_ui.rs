@@ -194,3 +194,94 @@ fn volume_keyframes_on_the_timeline() {
     d.click(&format!("{id}.kf.0.delete"));
     assert_eq!(d.level(pair.audio).1, keys[1..]);
 }
+
+fn assert_fade_trim_razor_and_roundtrip(d: &mut Driver, video_id: u64, audio_id: u64) {
+    // Edge-trimming below the top corner fade box (above transition_top) still trims normally.
+    let a_rect = d.rect(&format!("timeline.clip.{audio_id}"));
+    let dur0 = d.item(audio_id).duration;
+    let right_edge_mid = (a_rect[0] + a_rect[2] - 2.0, a_rect[1] + 12.0);
+    d.drag(right_edge_mid, (-24.0, 0.0));
+    assert!(d.item(audio_id).duration < dur0, "dragging clip edge below top corner still trims normally");
+    d.exec("edit.undo", json!({}));
+
+    // Razor splits a clip cleanly: fade_in stays on left half, fade_out stays on right half.
+    let v_dur = d.item(video_id).duration;
+    let v_start = d.item(video_id).start;
+    d.exec("clip.setFade", json!({"clip": video_id, "edge": "in", "frames": 10}));
+    d.exec("clip.setFade", json!({"clip": video_id, "edge": "out", "frames": 12, "curve": "smooth"}));
+    // .fcproj save + reopen round-trip preserves fades.
+    let tmp = std::env::temp_dir().join("filmcraft_clip_fades_rt.fcproj");
+    let expected_fades = d.item(video_id).fades;
+    d.exec("file.saveAs", json!({"path": tmp.to_string_lossy()}));
+    d.exec("file.open", json!({"path": tmp.to_string_lossy()}));
+    let _ = std::fs::remove_file(&tmp);
+    assert_eq!(d.item(video_id).fades, expected_fades, "ClipFades survive .fcproj save/open round-trip");
+
+    let mid = v_start + filmcraft_time::Tick(v_dur.0 / 2);
+    d.exec("timeline.razor", json!({"time": mid.0}));
+    let seq = d.harness.state().session.active_sequence().unwrap();
+    let v1 = &seq.video_tracks[0].items;
+    let left = v1.iter().find(|c| c.start == v_start).unwrap();
+    let right = v1.iter().find(|c| c.start == mid).unwrap();
+    assert!(left.fades.fade_in > filmcraft_time::Tick::ZERO && left.fades.fade_out == filmcraft_time::Tick::ZERO);
+    assert!(right.fades.fade_in == filmcraft_time::Tick::ZERO && right.fades.fade_out > filmcraft_time::Tick::ZERO);
+}
+
+/// Quick clip-corner fade handles: dragging a video or audio corner box fades only that tile
+/// (even when linked), undoes in 1 step, resets on double-click, leaves edge trims below the top
+/// corner intact, splits cleanly on razor, and round-trips through `.fcproj`.
+#[test]
+fn quick_clip_corner_fade_handles() {
+    let mut d = Driver::open(demo_session(), with_shots(builder().with_size(egui::vec2(1600.0, 1100.0)).with_step_dt(1.0 / 60.0)));
+    let seq = d.exec("sequence.inspect", json!({}));
+    let v = &seq["video"][0]["items"][0];
+    let a = seq["audio"][0]["items"].as_array().unwrap().iter().find(|a| a["link"] == v["link"]).expect("linked audio").clone();
+    let pair = Pair { video: v["clip"].as_u64().unwrap(), audio: a["clip"].as_u64().unwrap() };
+    d.ok("ui.set", json!({"timeline": {"pps": 80.0, "videoTrackHeight": 56.0, "audioTrackHeight": 56.0}}));
+    d.frames(3);
+
+    // 1. Drag video clip's top-left Fade In box inward -> fades ONLY the video tile (audio untouched).
+    let v_in = d.rect(&format!("timeline.clip.{}.fadeIn", pair.video));
+    d.drag(centre(v_in), (48.0, 0.0));
+    let v_fade_in = d.item(pair.video).fades.fade_in;
+    assert!(v_fade_in > filmcraft_time::Tick::ZERO, "video fade_in set by dragging corner box");
+    assert_eq!(d.item(pair.audio).fades.fade_in, filmcraft_time::Tick::ZERO, "linked audio tile stays untouched");
+
+    // 2. Drag audio clip's top-right Fade Out box inward -> fades ONLY the audio tile (video untouched).
+    let a_out = d.rect(&format!("timeline.clip.{}.fadeOut", pair.audio));
+    d.drag(centre(a_out), (-48.0, 0.0));
+    let a_fade_out = d.item(pair.audio).fades.fade_out;
+    assert!(a_fade_out > filmcraft_time::Tick::ZERO, "audio fade_out set by dragging corner box");
+    assert_eq!(d.item(pair.video).fades.fade_out, filmcraft_time::Tick::ZERO, "linked video tile stays untouched");
+
+    // 3. Single undo clears audio fade_out; redo brings it back.
+    d.exec("edit.undo", json!({}));
+    assert_eq!(d.item(pair.audio).fades.fade_out, filmcraft_time::Tick::ZERO, "one undo clears fade drag");
+    d.exec("edit.redo", json!({}));
+    assert_eq!(d.item(pair.audio).fades.fade_out, a_fade_out, "redo restores fade");
+
+    // 4. Double-clicking the active fade handle resets it cleanly to 0 without opening Source monitor.
+    d.frames(2);
+    let a_out_moved = d.rect(&format!("timeline.clip.{}.fadeOut", pair.audio));
+    assert!(a_out_moved[0] < a_out[0] - 10.0, "fade handle slid inward with the fade: {a_out_moved:?} vs {a_out:?}");
+    let c = centre(a_out_moved);
+    let pos = egui::pos2(c.0 as f32, c.1 as f32);
+    d.harness.input_mut().events.push(egui::Event::PointerMoved(pos));
+    d.frames(1);
+    for _ in 0..2 {
+        for pressed in [true, false] {
+            d.harness.input_mut().events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            d.frames(1);
+        }
+    }
+    d.frames(2);
+    assert_eq!(d.item(pair.audio).fades.fade_out, filmcraft_time::Tick::ZERO, "double-click resets fade to 0");
+
+    // 5. Edge trimming below top corner, razor split, and .fcproj round-trip.
+    assert_fade_trim_razor_and_roundtrip(&mut d, pair.video, pair.audio);
+}

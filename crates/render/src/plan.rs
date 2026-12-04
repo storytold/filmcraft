@@ -327,7 +327,7 @@ fn is_adjustment(project: &Project, it: &TrackItem) -> bool {
 /// [`is_cpu_frame`] knows which frames plan as one CPU image.
 fn adjustment_ops(project: &Project, seq: &Sequence, it: &TrackItem, t: Tick, scale: f32, caps: DeviceCaps) -> Option<Vec<FxOp>> {
     let mt = it.effect_time_at(t);
-    let (op, bl) = crate::opacity_blend(it, mt);
+    let (op, bl) = crate::opacity_blend_at(it, t, mt);
     let (w, h) = output_size(seq, scale);
     if !caps.adjusts(w, h)
         || op < 1.0 - 1e-6
@@ -514,7 +514,7 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
     // frame time (`ft`) vs. effect time (`mt`): they differ inside a frame hold without Hold Filters
     let ft = item.source_time_at(t);
     let mt = item.effect_time_at(t);
-    let (op, own) = crate::opacity_blend(item, mt);
+    let (op, own) = crate::opacity_blend_at(item, t, mt);
     let bl = blend.unwrap_or(own);
     // A multi-camera clip that only shows its angle (no effects, untransformed, same frame size)
     // draws the angle's clip directly: no CPU pass over the nested sequence.

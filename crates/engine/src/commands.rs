@@ -2808,6 +2808,15 @@ fn build() -> Vec<CommandSpec> {
             has_seq,
             set_transition
         ),
+        cmd!(
+            "clip.setFade",
+            "Edit Clip Fade",
+            [],
+            None,
+            r#"{"clip":id,"edge":"in"|"out","duration":ticks?|"frames":n?|"seconds":f64?,"curve":"linear"|"smooth"|"equalPower"?,"merge":bool?,"begin":bool?}"#,
+            has_seq,
+            set_clip_fade
+        ),
         cmd!("sequence.removeTransition", "Clear Transition", [], None, r#"{"transitions":[id]?}"#, has_seq, |s, p| {
             let ids: Vec<TransitionId> = match p.get("transitions").or_else(|| p.get("transition")) {
                 Some(v) => transition_ids_p(v).ok_or_else(|| bad("sequence.removeTransition", "`transitions` is a list of transition ids"))?,
@@ -5199,6 +5208,80 @@ fn set_transition(s: &mut Session, p: &Value) -> Result<Value> {
         })
         .map(|(x, cut)| edit::transitions::alignment(&x, cut, frame).id());
     Ok(json!({"transition": id, "effect": cur.effect.effect, "reverse": cur.reverse, "start": st.0, "duration": d.0, "align": al}))
+}
+
+/// Set a quick corner fade-in or fade-out on a single clip tile (independent of linked partners).
+/// With `merge`, continuous corner-handle drags fold into one undo step.
+fn set_clip_fade(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "clip.setFade";
+    let clip = clip_p(p, "clip").ok_or_else(|| bad(CMD, "need `clip`"))?;
+    let fade_in = match str_p(p, "edge") {
+        Some("in") => true,
+        Some("out") => false,
+        _ => return Err(bad(CMD, "`edge` must be \"in\" or \"out\"")),
+    };
+    let curve = match str_p(p, "curve") {
+        Some(name) => Some(filmcraft_project::FadeCurve::from_name(name).ok_or_else(|| bad(CMD, format!("unknown fade curve {name:?}")))?),
+        None => None,
+    };
+    let rate = s.sequence_rate();
+    let dur_opt = if let Some(t) = p.get("duration").and_then(Value::as_i64) {
+        Some(Tick(t.max(0)))
+    } else if let Some(f) = p.get("frames").and_then(Value::as_f64) {
+        if !f.is_finite() || f < 0.0 {
+            return Err(bad(CMD, "`frames` must be non-negative"));
+        }
+        Some(Tick((f * rate.frame_duration().0 as f64).round() as i64))
+    } else if let Some(sec) = p.get("seconds").and_then(Value::as_f64) {
+        if !sec.is_finite() || sec < 0.0 {
+            return Err(bad(CMD, "`seconds` must be non-negative"));
+        }
+        Some(Tick::from_seconds_f64(sec))
+    } else {
+        None
+    };
+    if dur_opt.is_none() && curve.is_none() {
+        return Err(bad(CMD, "provide `duration`, `frames`, `seconds`, or `curve`"));
+    }
+    let (track_locked, cur_dur, cur_fades) = {
+        let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
+        let (tid, it) = q.find_item(clip).ok_or_else(|| bad(CMD, format!("no clip {}", clip.0)))?;
+        let locked = q.track(tid).is_some_and(|t| t.locked);
+        (locked, it.duration, it.fades)
+    };
+    if track_locked {
+        return Err(EngineError::Edit(edit::EditError::Locked));
+    }
+    let mut next = cur_fades;
+    let target_dur = dur_opt.unwrap_or(if fade_in { cur_fades.fade_in } else { cur_fades.fade_out });
+    next.set_edge(fade_in, target_dur, cur_dur, curve);
+    if next == cur_fades {
+        return Ok(json!({
+            "clip": clip.0,
+            "fadeIn": next.fade_in.0,
+            "fadeOut": next.fade_out.0,
+            "inCurve": next.in_curve.name(),
+            "outCurve": next.out_curve.name(),
+        }));
+    }
+    if bool_p(p, "begin").unwrap_or(false) {
+        s.history.merge_key = None;
+    }
+    let edge_str = if fade_in { "in" } else { "out" };
+    let label = if fade_in { "Fade In" } else { "Fade Out" };
+    let merge = bool_p(p, "merge").unwrap_or(false).then(|| format!("setFade:{}:{edge_str}", clip.0));
+    let after = s.edit_sequence_as(label, merge.as_deref(), |q, _, _| {
+        let (_, it) = q.find_item_mut(clip).ok_or(edit::EditError::NoItem(clip))?;
+        it.fades.set_edge(fade_in, target_dur, it.duration, curve);
+        Ok(it.fades)
+    })?;
+    Ok(json!({
+        "clip": clip.0,
+        "fadeIn": after.fade_in.0,
+        "fadeOut": after.fade_out.0,
+        "inCurve": after.in_curve.name(),
+        "outCurve": after.out_curve.name(),
+    }))
 }
 
 fn apply_transition(s: &mut Session, p: &Value, kind: TrackKind) -> Result<Value> {

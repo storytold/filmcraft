@@ -179,6 +179,7 @@ fn drag_is_locked(session: &filmcraft_engine::Session, seq: &Sequence, drag: &Dr
         Drag::Trim { clip, .. } | Drag::Stretch { clip, .. } | Drag::Remix { clip, .. } | Drag::Slip { clip, .. } | Drag::Slide { clip, .. } => vec![*clip],
         Drag::Roll { left, right, .. } => vec![*left, *right],
         Drag::Transition { id, .. } => return seq.all_tracks().any(|t| t.locked && t.transitions.iter().any(|tr| tr.id == *id)),
+        Drag::Fade { clip, .. } => return move_is_locked(seq, &[*clip], 0),
         _ => return false,
     };
     move_is_locked(seq, &filmcraft_engine::commands::with_links(session, &clips), 0)
@@ -331,24 +332,28 @@ fn hover_cursor(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, layou
     {
         let g = grab_at(seq, layout, p, tool, mods, roll_ripple);
         let blocked = tool == Tool::Selection
-            && match g.hit() {
-                Hit::Clip { clip, .. } => {
-                    let clips = if app.session.state.selection.contains(&clip) {
-                        app.session.state.selection.clone()
-                    } else if mods.alt {
-                        vec![clip]
-                    } else {
-                        filmcraft_engine::commands::with_links(&app.session, &[clip])
-                    };
-                    move_is_locked(seq, &clips, 0)
-                }
-                _ => false,
+            && match g {
+                Grab::Fade { clip, .. } => move_is_locked(seq, &[clip], 0),
+                _ => match g.hit() {
+                    Hit::Clip { clip, .. } => {
+                        let clips = if app.session.state.selection.contains(&clip) {
+                            app.session.state.selection.clone()
+                        } else if mods.alt {
+                            vec![clip]
+                        } else {
+                            filmcraft_engine::commands::with_links(&app.session, &[clip])
+                        };
+                        move_is_locked(seq, &clips, 0)
+                    }
+                    _ => false,
+                },
             };
         let cur = if blocked {
             CursorIcon::NotAllowed
         } else {
             match (tool, g) {
                 (_, Grab::Edge { .. }) => CursorIcon::ResizeColumn,
+                (_, Grab::Fade { .. }) => CursorIcon::Default,
                 (Tool::Selection, Grab::Other(Hit::Transition { edge: Some(_), .. })) => CursorIcon::ResizeColumn,
                 (Tool::Selection, Grab::Other(Hit::Transition { edge: None, .. })) => CursorIcon::Grab,
                 (_, Grab::Other(Hit::WorkArea { edge: Some(_) })) => CursorIcon::ResizeColumn,
@@ -528,6 +533,7 @@ fn start_drag(
             EdgeKind::Stretch => Drag::Stretch { clip, edge, delta: Tick::ZERO, from: t, linked: !mods.alt },
             EdgeKind::Remix => Drag::Remix { clip, delta: Tick::ZERO, from: t },
         }),
+        (_, Grab::Fade { clip, edge, .. }) => start_fade_drag(seq, clip, edge, resp.drag_started()),
         (_, Grab::Volume { clip, .. }) if resp.drag_started() => crate::panels::timeline_volume::start(seq, layout, clip, p).map(Drag::Volume),
         (_, Grab::Volume { clip, .. }) => {
             crate::panels::timeline_volume::add_keyframe(app, seq, layout, clip, p.x);
@@ -783,6 +789,21 @@ fn drag_update(app: &mut FilmcraftApp, ui: &mut egui::Ui, resp: &egui::Response,
                 let origin = ctx.input(|i| i.pointer.press_origin()).map(|o| layout.tick_at(o.x)).unwrap_or(t_here);
                 Some(Drag::Slide { clip, delta: rate.snap_nearest(t_here - origin) })
             }
+            Drag::Fade { clip, edge, initial, .. } => seq.find_item(clip).map(|(_, it)| {
+                let snapped = rate.snap_nearest(t_here);
+                let duration = match edge {
+                    filmcraft_edit::Edge::In => {
+                        let max_in = (it.duration - it.fades.fade_out.max(Tick::ZERO)).max(Tick::ZERO);
+                        (snapped - it.start).clamp(Tick::ZERO, max_in)
+                    }
+                    filmcraft_edit::Edge::Out => {
+                        let max_out = (it.duration - it.fades.fade_in.max(Tick::ZERO)).max(Tick::ZERO);
+                        (it.end() - snapped).clamp(Tick::ZERO, max_out)
+                    }
+                };
+                paint_fade_tooltip(ui.painter(), p, edge, duration, rate);
+                Drag::Fade { clip, edge, initial, duration }
+            }),
             Drag::Transition { id, edge, from, start, duration } => {
                 let delta = rate.snap_nearest(t_here - from);
                 let span = seq
@@ -902,6 +923,10 @@ fn commit_drag(app: &mut FilmcraftApp, ctx: &egui::Context, resp: &egui::Respons
                 Drag::Roll { left, right, delta, .. } if delta != Tick::ZERO => Some(app.session.execute("timeline.roll", json!({"left": left.0, "right": right.0, "delta": delta.0}))),
                 Drag::Slip { clip, delta, .. } if delta != Tick::ZERO => Some(app.session.execute("timeline.slip", json!({"clip": clip.0, "delta": delta.0}))),
                 Drag::Slide { clip, delta } if delta != Tick::ZERO => Some(app.session.execute("timeline.slide", json!({"clip": clip.0, "delta": delta.0}))),
+                Drag::Fade { clip, edge, initial, duration } if duration != initial => {
+                    let e = if edge == filmcraft_edit::Edge::In { "in" } else { "out" };
+                    Some(app.session.execute("clip.setFade", json!({"clip": clip.0, "edge": e, "duration": duration.0})))
+                }
                 Drag::Transition { id, start, duration, .. } => {
                     let moved = seq.all_tracks().find_map(|tr| tr.transitions.iter().find(|x| x.id == id)).is_some_and(|x| (x.start, x.duration) != (start, duration));
                     moved.then(|| app.session.execute("sequence.setTransition", json!({"transition": id.0, "start": start.0, "duration": duration.0})))
@@ -1300,8 +1325,23 @@ pub(super) fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence
         super::super::marker_properties::open(app, marker);
     }
 
-    // ---- double-click a transition: Set Transition Duration (Premiere)
+    // ---- double-click a clip fade handle: reset that fade back to 0 (before source-open)
+    let mut double_clicked_fade = false;
     if resp.double_clicked()
+        && tool == Tool::Selection
+        && let Some(p) = resp.interact_pointer_pos()
+        && let Some((_, clip, edge)) = crate::panels::timeline_hit::fade_handle_at(seq, layout, p)
+    {
+        double_clicked_fade = true;
+        let e = if edge == filmcraft_edit::Edge::In { "in" } else { "out" };
+        if let Err(err) = app.session.execute("clip.setFade", json!({"clip": clip.0, "edge": e, "duration": 0})) {
+            app.ui.status = err.to_string();
+        }
+    }
+
+    // ---- double-click a transition: Set Transition Duration (Premiere)
+    if !double_clicked_fade
+        && resp.double_clicked()
         && tool == Tool::Selection
         && let Some(p) = resp.interact_pointer_pos()
         && let Hit::Transition { id, .. } = hit(seq, layout, p)
@@ -1310,7 +1350,8 @@ pub(super) fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence
     }
 
     // ---- double-click a nested sequence clip: open it in its own Timeline tab
-    if resp.double_clicked()
+    if !double_clicked_fade
+        && resp.double_clicked()
         && tool == Tool::Selection
         && let Some(p) = resp.interact_pointer_pos()
         && let Hit::Clip { clip, .. } = hit(seq, layout, p)
@@ -1324,7 +1365,8 @@ pub(super) fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence
 
     // ---- double-click any other clip (not on its edge): open its media in the Source monitor at
     // the matching frame (Premiere); graphic clips have no source to show
-    if resp.double_clicked()
+    if !double_clicked_fade
+        && resp.double_clicked()
         && tool == Tool::Selection
         && let Some(p) = resp.interact_pointer_pos()
         && let Hit::Clip { clip, edge: None, .. } = hit(seq, layout, p)
@@ -1379,8 +1421,17 @@ pub(super) fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence
             ctx.data_mut(|d| d.insert_temp(gap_menu_id, false));
         }
     }
+    // right-clicking a corner fade handle opens its curve / remove menu
+    let fade_menu_id = ui.make_persistent_id("timeline.fadeMenu.target");
     if resp.secondary_clicked()
         && let Some(p) = resp.interact_pointer_pos()
+    {
+        let fade_target = crate::panels::timeline_hit::fade_handle_at(seq, layout, p).map(|(_, clip, edge)| (clip, edge));
+        ctx.data_mut(|d| d.insert_temp(fade_menu_id, fade_target));
+    }
+    if resp.secondary_clicked()
+        && let Some(p) = resp.interact_pointer_pos()
+        && ctx.data(|d| d.get_temp::<Option<(ClipId, filmcraft_edit::Edge)>>(fade_menu_id)).flatten().is_none()
         && let Hit::Clip { clip, edge, track } = hit_secondary(seq, layout, p)
     {
         ctx.data_mut(|d| d.insert_temp(menu_clip_id, clip));
@@ -1409,6 +1460,10 @@ pub(super) fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence
         let max_height = (ui.ctx().content_rect().height() - 16.0).max(0.0);
         egui::ScrollArea::vertical().id_salt("clip-menu-scroll").max_height(max_height).min_scrolled_height(max_height).show(ui, |ui| {
             ui.set_min_width(220.0);
+            if let Some((clip, edge)) = ctx.data(|d| d.get_temp::<Option<(ClipId, filmcraft_edit::Edge)>>(fade_menu_id)).flatten() {
+                fade_menu(app, ui, seq, clip, edge);
+                return;
+            }
             if let Some(marker) = ctx.data(|d| d.get_temp::<Option<MarkerId>>(marker_menu_id)).flatten() {
                 marker_menu(app, &ctx, ui, marker);
                 return;
@@ -1493,6 +1548,58 @@ pub(super) fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence
     app.auto.add("timeline.tracks", layout.content, "tracks");
 }
 
+fn start_fade_drag(seq: &Sequence, clip: ClipId, edge: filmcraft_edit::Edge, dragging: bool) -> Option<Drag> {
+    if !dragging {
+        return None;
+    }
+    let (_, it) = seq.find_item(clip)?;
+    let initial = if edge == filmcraft_edit::Edge::In { it.fades.fade_in } else { it.fades.fade_out };
+    Some(Drag::Fade { clip, edge, initial, duration: initial })
+}
+
+fn paint_fade_tooltip(p: &egui::Painter, at: Pos2, edge: filmcraft_edit::Edge, duration: Tick, rate: filmcraft_time::FrameRate) {
+    let prefix = if edge == filmcraft_edit::Edge::In { "Fade In" } else { "Fade Out" };
+    let frames = rate.frame_at(duration);
+    let text = format!("{prefix}: {:.2}s ({frames}f)", duration.seconds());
+    let font = Tokens::ui(11.0);
+    let galley = p.layout_no_wrap(text, font, Color32::WHITE);
+    let box_r = Rect::from_min_size(pos2(at.x + 8.0, at.y - galley.size().y - 12.0), galley.size() + vec2(10.0, 6.0));
+    p.rect_filled(box_r, 3.0, Color32::from_rgba_unmultiplied(18, 18, 18, 230));
+    p.rect_stroke(box_r, 3.0, Stroke::new(1.0, Color32::from_white_alpha(80)), StrokeKind::Inside);
+    p.galley(box_r.min + vec2(5.0, 3.0), galley, Color32::WHITE);
+}
+
+fn fade_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, clip: ClipId, edge: filmcraft_edit::Edge) {
+    let Some((_, it)) = seq.find_item(clip) else {
+        ui.close();
+        return;
+    };
+    let fade_in = edge == filmcraft_edit::Edge::In;
+    let edge_str = if fade_in { "in" } else { "out" };
+    let cur_curve = if fade_in { it.fades.in_curve } else { it.fades.out_curve };
+    let cur_dur = if fade_in { it.fades.fade_in } else { it.fades.fade_out };
+    for curve in filmcraft_project::FadeCurve::ALL {
+        let mark = if curve == cur_curve { "✓ " } else { "   " };
+        let label = format!("{mark}{}", curve.label());
+        let r = ui.button(&label);
+        app.auto.add(&format!("timeline.fadeMenu.{}", curve.name()), r.rect, curve.label());
+        if r.clicked() {
+            if let Err(e) = app.session.execute("clip.setFade", json!({"clip": clip.0, "edge": edge_str, "curve": curve.name()})) {
+                app.ui.status = e.to_string();
+            }
+            ui.close();
+        }
+    }
+    ui.separator();
+    let r = ui.add_enabled(cur_dur > Tick::ZERO, egui::Button::new("Remove Fade"));
+    app.auto.add("timeline.fadeMenu.remove", r.rect, "Remove Fade");
+    if r.clicked() {
+        if let Err(e) = app.session.execute("clip.setFade", json!({"clip": clip.0, "edge": edge_str, "duration": 0})) {
+            app.ui.status = e.to_string();
+        }
+        ui.close();
+    }
+}
 #[cfg(test)]
 mod marquee_tests {
     use super::super::layout::Row;
