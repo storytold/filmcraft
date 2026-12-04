@@ -113,9 +113,7 @@ fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId) {
     Text::new(format!("{seq_name} · {name}")).shade(Shade::Muted).show(ui);
     Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| {
         FieldGroup::new(tl!("Transition settings")).labels(LabelScheme::Inspector).show(ui, |ui, _| {
-            // Each control starts at the group's value column; the alignment menu and the check box are as wide as their
-            // content. The fields fill the group's width, so their controls start where the group's widest label leaves
-            // them and none is cut.
+            // Each control starts at the value column; the alignment menu and the check box are as wide as their content.
             Field::new(tl!("Duration")).show(ui, |ui, _| {
                 let mut duration = x.duration;
                 let format = TimeFormat::timecode(rate).drop_frame(drop_frame);
@@ -140,7 +138,7 @@ fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId) {
                 }
             });
             Divider::horizontal().show(ui);
-            Field::new(tl!("Alignment")).show(ui, |ui, _| {
+            Field::new(tl!("Alignment")).sizing(Sizing::Content).show(ui, |ui, _| {
                 let entries: Vec<_> = Alignment::MENU
                     .into_iter()
                     .enumerate()
@@ -167,7 +165,7 @@ fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId) {
                 }
             });
             Divider::horizontal().show(ui);
-            Field::new(tl!("Reverse")).show(ui, |ui, _| {
+            Field::new(tl!("Reverse")).sizing(Sizing::Content).show(ui, |ui, _| {
                 let mut reverse = x.reverse;
                 let shown = Checkbox::new(Bind::bound(&mut reverse)).sizing(Sizing::Content).automation_key("effectControls.transition.reverse").show(ui);
                 for event in &shown.events {
