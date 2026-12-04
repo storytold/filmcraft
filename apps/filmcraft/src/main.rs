@@ -615,13 +615,10 @@ fn app_creator(
         let document_rate = app.session.active_sequence().map(|q| q.settings.sample_rate);
         app.scrub_out = Some(Box::new(audio::CpalScrubOut::new(&app.session.prefs.audio_hardware, document_rate)));
         app.hooks.pick_files = Some(Box::new(|exts: &[&str]| {
-            rfd::FileDialog::new()
-                .add_filter(filmcraft_ui_egui::i18n::t("Media"), &file_filters::extensions(exts))
-                .pick_files()
-                .unwrap_or_default()
-                .into_iter()
-                .map(|p| p.to_string_lossy().to_string())
-                .collect()
+            let dialog = rfd::FileDialog::new().add_filter(filmcraft_ui_egui::i18n::t("Media"), &file_filters::extensions(exts));
+            // A system without the FilmCraft MIME type can still show projects for import.
+            let dialog = if exts.contains(&"fcproj") { dialog.add_filter(filmcraft_ui_egui::i18n::t("All files"), &file_filters::all_files()) } else { dialog };
+            dialog.pick_files().unwrap_or_default().into_iter().map(|p| p.to_string_lossy().to_string()).collect()
         }));
         // Link Media ▸ Locate…, Attach Proxies, Reconnect Full Resolution: one path, not imported.
         app.hooks.pick_file_for_relink = Some(Box::new(|exts: &[&str], _hint| {
@@ -858,7 +855,9 @@ fn run_dialog_off_thread(dialog: filmcraft_ui_egui::native_dialogs::FileDialog) 
             let path = |p: std::path::PathBuf| p.to_string_lossy().into_owned();
             match dialog {
                 FileDialog::OpenFiles { exts } => {
-                    rfd::FileDialog::new().add_filter(&media, &exts).pick_files().unwrap_or_default().into_iter().map(path).collect()
+                    let dialog = rfd::FileDialog::new().add_filter(&media, &exts);
+                    let dialog = if exts.iter().any(|ext| project_exts.contains(ext)) { dialog.add_filter(&all_files, &all_files_exts) } else { dialog };
+                    dialog.pick_files().unwrap_or_default().into_iter().map(path).collect()
                 }
                 FileDialog::OpenFile { filter, exts } => rfd::FileDialog::new().add_filter(&filter, &exts).pick_file().map(path).into_iter().collect(),
                 FileDialog::Relink { exts, .. } => rfd::FileDialog::new().add_filter(&media, &exts).pick_file().map(path).into_iter().collect(),
