@@ -186,7 +186,7 @@ fn simplify_sequence_makes_a_clean_copy() {
     assert_eq!(s.project.item(new_id).unwrap().name, "Main Edit (Simplified)");
     let q = s.project.sequence(new_id).unwrap();
     q.check().unwrap();
-    assert!(q.find_item(c2).is_none());
+    assert_eq!(q.video_tracks[0].items.len(), orig.video_tracks[0].items.len() - 1, "the disabled shot is gone");
     assert!(q.all_tracks().all(|t| t.items.iter().all(|i| i.enabled)));
     assert_eq!(r["removedClips"], 2, "{r}");
     // V2 / V3 / A2 / A3 were empty
