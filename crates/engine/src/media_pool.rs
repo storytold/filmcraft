@@ -457,6 +457,19 @@ impl MediaPool {
         Some(self.unsupported_as_slate(item, path, with_item_raw_settings(src, m, path)))
     }
 
+    /// Open original media for destructive audio analysis, never substituting a playback slate.
+    pub(crate) fn analysis_source(&self, p: &Project, item: ItemId, services: &dyn Services) -> Result<SharedSource, MediaError> {
+        let (_, m, _) = p.resolve_media(item).ok_or_else(|| MediaError::Offline("audio source cannot be resolved".into()))?;
+        if m.offline {
+            return Err(MediaError::Offline("audio source was made offline".into()));
+        }
+        let MediaRef::File { path } = &m.media else {
+            return Err(MediaError::Unsupported("silence analysis requires file-backed audio".into()));
+        };
+        let file = self.follow_media(path)?;
+        self.open_file(&file, services)
+    }
+
     fn set_offline(&self, item: ItemId, reason: OfflineReason, path: &str, error: &str) {
         self.offline.write().unwrap_or_else(PoisonError::into_inner).insert(item, OfflineStatus { reason, path: path.to_string(), error: error.to_string() });
     }
