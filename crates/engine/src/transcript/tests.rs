@@ -990,3 +990,26 @@ fn a_first_word_that_just_fits_is_the_whole_section_name() {
     assert_eq!(super::sections::name_from(&[w(&word)]), word);
     assert_eq!(super::sections::name_from(&[w(&word), w("more")]), format!("{word}…"));
 }
+
+/// A word of a clip that a higher track hides is not in the run of its neighbours: a correction
+/// or a speaker change of the words around it leaves it alone.
+#[test]
+fn a_run_of_clip_words_never_takes_in_a_hidden_word() {
+    use filmcraft_edit::transcript::SeqWord;
+    let w = |index: usize| SeqWord {
+        text: format!("w{index}"),
+        start: Tick(index as i64 * 10),
+        end: Tick(index as i64 * 10 + 9),
+        clip: filmcraft_project::ClipId(7),
+        item: ItemId(3),
+        index,
+        track: 1,
+        speaker: None,
+        confidence: 1.0,
+        para: None,
+    };
+    // media words 0 and 2 shown, 1 hidden
+    let words = [w(0), w(2), w(3)];
+    let runs = super::edits::runs(&words, 0, 2);
+    assert_eq!(runs.iter().map(|r| (r.lo, r.hi, r.len)).collect::<Vec<_>>(), [(0, 0, 1), (2, 3, 2)]);
+}

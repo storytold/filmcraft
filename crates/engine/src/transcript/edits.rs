@@ -32,13 +32,14 @@ pub(super) struct Run {
 }
 
 /// View words `from..=to` as runs of media words: a new run starts where the clip changes or the
-/// media words stop following one another (a clip used twice).
+/// media words stop following one another (a clip used twice, or a word of the clip that a higher
+/// track hides: a run never takes in a word that is not shown).
 pub(super) fn runs(words: &[SeqWord], from: usize, to: usize) -> Vec<Run> {
     let mut out: Vec<Run> = Vec::new();
     let mut clip = None;
     for w in &words[from..=to] {
         match out.last_mut() {
-            Some(r) if clip == Some(w.clip) && r.item == w.item && w.index > r.hi => {
+            Some(r) if clip == Some(w.clip) && r.item == w.item && w.index == r.hi + 1 => {
                 r.hi = w.index;
                 r.len += 1;
             }
