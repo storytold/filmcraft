@@ -497,3 +497,24 @@ fn hostile_parameters_are_refused_without_changes() {
         assert_eq!(s.history.undo.len(), undo0, "{p}");
     }
 }
+
+/// A transcript that is out of order (an old or hand-made project can hold one) does not stop a
+/// correction to another clip; a change to that transcript itself is still refused.
+#[test]
+fn an_out_of_order_transcript_elsewhere_does_not_stop_an_edit() {
+    let (mut s, item) = session();
+    let other = s.project.items.keys().copied().find(|i| s.project.resolve_media(*i).is_some_and(|(root, _, _)| root == *i && root != item)).unwrap();
+    let broken = Transcript { words: vec![Word::new("late", Tick(500), Tick(900)), Word::new("early", Tick(0), Tick(700))], ..Default::default() };
+    assert!(broken.check().is_err());
+    Arc::make_mut(&mut s.project).transcripts.insert(other, Arc::new(broken.clone()));
+
+    let at = texts(&inspect(&mut s)).iter().position(|t| t == "world.").unwrap();
+    s.execute("transcript.editText", json!({"from": at, "text": "World!"})).unwrap();
+    assert_eq!(texts(&inspect(&mut s))[at], "World!");
+    assert_eq!(*s.project.transcripts[&other], broken, "the other clip's transcript is as it was");
+
+    let undo = s.history.undo.len();
+    assert!(s.execute("transcript.setSpeaker", json!({"item": other.0, "from": 0, "speaker": "A"})).is_err());
+    assert_eq!(*s.project.transcripts[&other], broken);
+    assert_eq!(s.history.undo.len(), undo);
+}

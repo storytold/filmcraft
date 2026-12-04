@@ -69,10 +69,15 @@ fn transcript_mut<'a>(next: &'a mut BTreeMap<ItemId, Arc<Transcript>>, item: Ite
     next.get_mut(&item).map(Arc::make_mut).ok_or_else(|| bad(cmd, "the clip has no transcript"))
 }
 
-/// Store the changed transcripts as one undo step. Every one is checked first: a change that left
-/// a transcript out of order is refused, not saved.
+/// Store the changed transcripts as one undo step. Each one the change touched is checked first:
+/// a change that left a transcript out of order is refused, not saved. A transcript the change
+/// left alone is not checked, so one that was already out of order (an old or hand-made project)
+/// does not stop an edit to another clip.
 fn commit(s: &mut Session, label: &str, cmd: &str, next: BTreeMap<ItemId, Arc<Transcript>>) -> Result<()> {
-    for t in next.values() {
+    for (item, t) in &next {
+        if s.project.transcripts.get(item).is_some_and(|old| Arc::ptr_eq(old, t)) {
+            continue;
+        }
         t.check().map_err(|e| bad(cmd, e))?;
     }
     s.edit(label, move |pr, _| {
