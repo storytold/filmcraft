@@ -16,7 +16,7 @@
 //! stream's own depth (`max_num_reorder_frames` / `sps_max_num_reorder_pics`) puts them in
 //! presentation order, as the software decoders do.
 
-use std::ffi::{CStr, c_void};
+use std::ffi::c_void;
 use std::panic::AssertUnwindSafe;
 use std::ptr::NonNull;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -28,7 +28,7 @@ use objc2_core_foundation::{CFBoolean, CFData, CFDictionary, CFNumber, CFRetaine
 use objc2_core_media::{
     CMBlockBuffer, CMFormatDescription, CMSampleBuffer, CMSampleTimingInfo, CMTime, CMTimeFlags, CMVideoFormatDescriptionCreate,
     CMVideoFormatDescriptionCreateFromH264ParameterSets, CMVideoFormatDescriptionCreateFromHEVCParameterSets, kCMBlockBufferAssureMemoryNowFlag,
-    kCMVideoCodecType_VP9,
+    kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms, kCMVideoCodecType_VP9,
 };
 use objc2_core_video::{
     CVImageBuffer, CVPixelBufferGetBaseAddressOfPlane, CVPixelBufferGetBytesPerRowOfPlane, CVPixelBufferGetHeight, CVPixelBufferGetHeightOfPlane,
@@ -50,33 +50,6 @@ const NV16_VIDEO: u32 = u32::from_be_bytes(*b"422v");
 const NV16_FULL: u32 = u32::from_be_bytes(*b"422f");
 const P210_VIDEO: u32 = u32::from_be_bytes(*b"x422");
 const P210_FULL: u32 = u32::from_be_bytes(*b"xf22");
-/// `RTLD_DEFAULT` on macOS: search every image loaded into the process, VideoToolbox included.
-const RTLD_DEFAULT: *mut std::ffi::c_void = -2isize as *mut std::ffi::c_void;
-
-unsafe extern "C" {
-    fn dlsym(handle: *mut std::ffi::c_void, symbol: *const std::ffi::c_char) -> *mut std::ffi::c_void;
-}
-
-/// `CMVideoFormatDescriptionCreateFromAV1CodecConfigurationBox`, resolved at run time because it
-/// only exists from macOS 12.3; linking it directly would make dyld refuse to start on macOS 11
-/// and 12. `None` when the symbol is unavailable. `CMData` is toll-free bridged to `CFData`, so
-/// the box payload is passed as a raw pointer to a `CFData` created from the `av1C` bytes.
-fn av1_format_description_creator() -> Option<
-    unsafe extern "C-unwind" fn(
-        allocator: Option<&objc2_core_foundation::CFAllocator>,
-        codec_configuration_box: *const std::ffi::c_void,
-        format_description_out: NonNull<*const objc2_core_media::CMVideoFormatDescription>,
-    ) -> i32,
-> {
-    const NAME: &CStr = c"CMVideoFormatDescriptionCreateFromAV1CodecConfigurationBox";
-    // SAFETY: `NAME` is a valid NUL-terminated string; `dlsym` only reads it.
-    let symbol = unsafe { dlsym(RTLD_DEFAULT, NAME.as_ptr()) };
-    // SAFETY: `symbol` points at the `CMVideoFormatDescriptionCreateFromAV1CodecConfigurationBox`
-    // function exported by VideoToolbox when present; the transmuted pointer is only called after
-    // a nil check, and only on macOS 12.3+ where the symbol exists.
-    NonNull::new(symbol).map(|ptr| unsafe { std::mem::transmute::<*mut std::ffi::c_void, _>(ptr.as_ptr()) })
-}
-
 /// H.264 and HEVC parameter parsing both enforce a maximum decoded-picture
 /// buffer and reorder depth of 16 pictures.
 const MAX_REORDER_DEPTH: usize = 16;
@@ -452,16 +425,18 @@ fn format_description_frame(info: &FrameStreamInfo) -> std::result::Result<CFRet
             Ok(unsafe { CFRetained::from_raw(fd) })
         }
         FrameCodec::Av1 => {
-            // `CMVideoFormatDescriptionCreateFromAV1CodecConfigurationBox` from the `av1C` bytes,
-            // resolved at run time (macOS 12.3+). Declined when the symbol is unavailable.
-            let Some(create) = av1_format_description_creator() else {
-                return Err("AV1 not supported on this macOS".into());
-            };
-            let box_data = CFData::from_bytes(info.config_obus.as_slice());
+            let config = info.av1_config_record.as_deref().ok_or("missing AV1 configuration record")?;
+            let atom = CFString::from_str("av1C");
+            let data = CFData::from_bytes(config);
+            let atoms = CFDictionary::<CFString, CFType>::from_slices(&[&atom], &[data.as_ref()]);
+            // SAFETY: immutable framework constant.
+            let key = unsafe { kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms };
+            let extensions = CFDictionary::<CFString, CFType>::from_slices(&[key], &[atoms.as_ref()]);
             let mut out: *const CMFormatDescription = std::ptr::null();
-            // SAFETY: `box_data` points at the `av1C` bytes, which outlive the call; CoreMedia copies
-            // the configuration box. `create` is a framework function looked up at run time.
-            let status = unsafe { create(None, box_data.byte_ptr() as *const std::ffi::c_void, NonNull::from(&mut out)) };
+            // SAFETY: the extensions and output pointer remain valid for the duration of the call.
+            let status = unsafe {
+                CMVideoFormatDescriptionCreate(None, u32::from_be_bytes(*b"av01"), w as i32, h as i32, Some(extensions.as_opaque()), NonNull::from(&mut out))
+            };
             let fd = NonNull::new(out as *mut CMFormatDescription).filter(|_| status == 0).ok_or_else(|| format!("bad AV1 format description ({status})"))?;
             // SAFETY: a "Create" function returns the description retained (+1); `CFRetained` takes it over.
             Ok(unsafe { CFRetained::from_raw(fd) })
