@@ -267,8 +267,8 @@ pub fn media_foundation_factory(entry: &filmcraft_isobmff::SampleEntry) -> Optio
     }
 }
 
-/// The VA-API factory: a [`HybridDecoder`] around [`vaapi::VaDecoder`] for H.264, HEVC, VP9 and
-/// AV1 streams this system's VA-API driver decodes, `None` otherwise (other codecs keep the
+/// The VA-API factory: a [`HybridDecoder`] around [`vaapi::VaDecoder`] for H.264, HEVC and AV1
+/// streams this system's VA-API driver decodes, `None` otherwise (other codecs keep the
 /// software decoders).
 #[cfg(target_os = "linux")]
 pub fn vaapi_factory(entry: &filmcraft_isobmff::SampleEntry) -> Option<filmcraft_codecs::Result<Box<dyn filmcraft_codecs::VideoDecoder>>> {
@@ -286,7 +286,7 @@ pub fn vaapi_factory(entry: &filmcraft_isobmff::SampleEntry) -> Option<filmcraft
             }
         }
     }
-    // VP9 / AV1: frame-coded streams via FrameStreamInfo.
+    // AV1: frame-coded streams via FrameStreamInfo.
     if let Some(Ok(info)) = filmcraft_codecs::hw::FrameStreamInfo::from_entry(entry) {
         match vaapi::VaDecoder::new(filmcraft_codecs::hw::StreamInfo::Frame(info.clone())) {
             Ok(va) => return Some(Ok(Box::new(HybridDecoder::new(Box::new(va), entry.clone(), filmcraft_codecs::hw::StreamInfo::Frame(info))))),

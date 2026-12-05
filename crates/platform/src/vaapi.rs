@@ -17,7 +17,6 @@ pub mod hevc;
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
 pub mod va;
-pub mod vp9;
 
 #[cfg(test)]
 mod abi_tests;
@@ -53,14 +52,6 @@ pub trait Accel: Send {
         iq: Option<&ffi::VAIQMatrixBufferHEVC>,
         slices: &[(ffi::VASliceParameterBufferHEVC, Vec<u8>)],
     ) -> std::result::Result<(), String>;
-    /// Decode one VP9 picture (its tile groups: parameters and the frame header as stored) into
-    /// surface `target`.
-    fn decode_vp9(
-        &mut self,
-        target: usize,
-        pic: &ffi::VAPictureParameterBufferVP9,
-        slices: &[(ffi::VASliceParameterBufferVP9, Vec<u8>)],
-    ) -> std::result::Result<(), String>;
     /// Decode one AV1 picture (its tile groups: parameters and the OBU as stored) into
     /// surface `target`.
     fn decode_av1(
@@ -84,7 +75,7 @@ mod linux {
     use filmcraft_codecs::{CodecError, DecodedFrame, Result, VideoDecoder};
 
     use super::va::Session;
-    use super::{av1, ffi, h264, hevc, vp9};
+    use super::{av1, ffi, h264, hevc};
     use crate::biplanar::Geometry;
 
     /// The VA-API profiles that decode an H.264 stream of `profile_idc`, best fit first (a Main or
@@ -109,15 +100,6 @@ mod linux {
         })
     }
 
-    /// The VA-API profiles that decode a VP9 stream of `profile` at `bits`, best fit first.
-    pub(crate) fn vp9_profiles(profile: u8, bits: u32) -> Option<&'static [ffi::VAProfile]> {
-        Some(match (profile, bits) {
-            (0, 8) => &[ffi::VAProfileVP9Profile0],
-            (2, 10) => &[ffi::VAProfileVP9Profile2],
-            _ => return None,
-        })
-    }
-
     /// The VA-API profiles that decode an AV1 stream of `profile` at `bits`, best fit first.
     pub(crate) fn av1_profiles(profile: u8, bits: u32) -> Option<&'static [ffi::VAProfile]> {
         Some(match (profile, bits) {
@@ -129,7 +111,6 @@ mod linux {
     enum Front {
         H264(Box<h264::Front<Session>>),
         Hevc(Box<hevc::Front<Session>>),
-        Vp9(Box<vp9::Front<Session>>),
         Av1(Box<av1::Front<Session>>),
     }
 
@@ -209,10 +190,10 @@ mod linux {
             Ok(Self { front, info: StreamInfo::Nal(info), name, fed: 0, fail_after: None })
         }
 
-        /// A decoder for a frame-coded VP9 / AV1 stream.
+        /// A decoder for a frame-coded AV1 stream.
         fn new_frame(info: FrameStreamInfo) -> std::result::Result<Self, String> {
             let bits = info.bit_depth;
-            // VP9/AV1 are 4:2:0 only through VA-API (4:2:2/4:4:4 not taken).
+            // AV1 is 4:2:0 only through VA-API (4:2:2/4:4:4 not taken).
             if info.subsampling != (1, 1) {
                 return Err(format!("VP9/AV1 chroma subsampling {:?} is not taken", info.subsampling));
             }
@@ -220,14 +201,6 @@ mod linux {
             // 8 reference slots + the picture being decoded + one spare.
             let count = 10usize.min(18);
             match info.codec {
-                FrameCodec::Vp9 => {
-                    let profiles = vp9_profiles(info.profile, bits).ok_or_else(|| format!("VP9 profile {} at {bits}-bit is not taken", info.profile))?;
-                    let session = Session::new(profiles, info.size, count, geometry)?;
-                    let vendor = session.vendor().to_string();
-                    let front = Front::Vp9(Box::new(vp9::Front::new(session, info.profile, info.size, bits, &info.config_obus)?));
-                    let name = format!("VA-API VP9 ({vendor})");
-                    Ok(Self { front, info: StreamInfo::Frame(info), name, fed: 0, fail_after: None })
-                }
                 FrameCodec::Av1 => {
                     let profiles = av1_profiles(info.profile, bits).ok_or_else(|| format!("AV1 profile {} at {bits}-bit is not taken", info.profile))?;
                     let session = Session::new(profiles, info.size, count, geometry)?;
@@ -254,7 +227,6 @@ mod linux {
             match &mut self.front {
                 Front::H264(f) => f.decode(sample, pts),
                 Front::Hevc(f) => f.decode(sample, pts),
-                Front::Vp9(f) => f.decode(sample, pts),
                 Front::Av1(f) => f.decode(sample, pts),
             }
         }
@@ -263,7 +235,6 @@ mod linux {
             let flushed = match &mut self.front {
                 Front::H264(f) => f.flush(),
                 Front::Hevc(f) => f.flush(),
-                Front::Vp9(f) => f.flush(),
                 Front::Av1(f) => f.flush(),
             };
             match flushed {
@@ -279,7 +250,6 @@ mod linux {
             match &mut self.front {
                 Front::H264(f) => f.reset(),
                 Front::Hevc(f) => f.reset(),
-                Front::Vp9(f) => f.reset(),
                 Front::Av1(f) => f.reset(),
             }
         }
