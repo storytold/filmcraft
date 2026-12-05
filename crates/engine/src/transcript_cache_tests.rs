@@ -196,9 +196,12 @@ fn a_changed_file_is_cached_only_once_the_project_reopens_it() {
     let (mut s, rec) = project(&cache, "whisper-base");
     let item = import(&mut s, &file);
     s.execute("media.refreshChanged", json!({})).unwrap();
-    // Same name and size, other sound; a newer modification time.
-    std::thread::sleep(std::time::Duration::from_millis(20));
-    write_wav(&dir.join("Take.wav"), 660.0);
+    // Same name and size, other sound. A later modification time set outright, so the change is
+    // seen whatever the file system's timestamp resolution.
+    let take = dir.join("Take.wav");
+    write_wav(&take, 660.0);
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(2);
+    std::fs::File::options().write(true).open(&take).unwrap().set_modified(later).unwrap();
     let r = generate(&mut s, item, json!({}));
     assert_eq!((rec.runs.load(Ordering::SeqCst), r["cached"].clone()), (1, json!([])));
     assert!(entries(&cache).is_empty(), "cached under an identity the audio did not come from");
