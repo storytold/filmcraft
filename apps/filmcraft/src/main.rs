@@ -579,6 +579,7 @@ fn app_creator(
                 Err(e) => log::error!("recovery failed: {e}"),
             }
         }
+        session.memory_probe = Some(filmcraft_platform::memory::available_physical_memory);
         let mut app = FilmcraftApp::new(session);
         app.set_startup_update_check(session_notice.is_none());
         if let Some(health) = session_notice {

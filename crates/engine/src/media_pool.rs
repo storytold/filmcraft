@@ -622,6 +622,9 @@ impl MediaSource for SlateSource {
     fn info(&self) -> &MediaInfo {
         &self.info
     }
+    fn is_offline_slate(&self) -> bool {
+        true
+    }
     fn video_frame(&self, req: FrameRequest) -> filmcraft_media::Result<Arc<VideoFrame>> {
         let v = self.info.video.as_ref().ok_or(MediaError::NoStream("video"))?;
         let s = req.scale.clamp(1.0 / 64.0, 1.0);
@@ -811,6 +814,9 @@ impl MediaSource for ProxySource {
     }
     fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
         self.audio_from.as_ref().unwrap_or(&self.proxy).audio(start, frames, sample_rate)
+    }
+    fn audio_info(&self) -> Option<&filmcraft_media::AudioStreamInfo> {
+        self.audio_from.as_ref().unwrap_or(&self.proxy).audio_info()
     }
     fn audio_stream(&self, stream: usize, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
         self.audio_from.as_ref().unwrap_or(&self.proxy).audio_stream(stream, start, frames, sample_rate)
