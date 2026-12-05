@@ -4377,6 +4377,8 @@ fn build() -> Vec<CommandSpec> {
     crate::clip_ops::apply_layout(&mut v);
     // Search Bin, Find, Project Settings, Scene Edit Detection, Normalize Mix Track… (M3.11)
     crate::project_tools::apply_layout(&mut v);
+    // Markers ▸ Add Colored Marker ▸ <color>, after the Add Marker commands
+    crate::marker_color_commands::insert(&mut v);
     v.shrink_to_fit();
     v
 }

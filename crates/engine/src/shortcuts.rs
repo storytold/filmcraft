@@ -1273,7 +1273,8 @@ fn list(s: &Session, p: &Value) -> Value {
                     return None;
                 }
             }
-            Some(json!({"id": c.id, "label": c.label, "category": c.category, "menu": c.menu, "shortcuts": bs.iter().map(|b| binding_json(b, plat)).collect::<Vec<_>>()}))
+            let label = crate::marker_color_commands::shortcut_label(s, &c.id).unwrap_or(c.label);
+            Some(json!({"id": c.id, "label": label, "category": c.category, "menu": c.menu, "shortcuts": bs.iter().map(|b| binding_json(b, plat)).collect::<Vec<_>>()}))
         })
         .collect();
     json!(rows)
@@ -1304,7 +1305,8 @@ pub fn commands() -> Vec<CommandSpec> {
             let c = s.shortcuts.command(id).ok_or_else(|| bad("shortcuts.get", format!("unknown command `{id}`")))?;
             let plat = platform_p(p);
             let bs: Vec<Value> = s.shortcuts.bindings_of(id).iter().map(|b| binding_json(b, plat)).collect();
-            Ok(json!({"id": c.id, "label": c.label, "category": c.category, "shortcuts": bs}))
+            let label = crate::marker_color_commands::shortcut_label(s, &c.id).unwrap_or(c.label);
+            Ok(json!({"id": c.id, "label": label, "category": c.category, "shortcuts": bs}))
         }),
         sc!("shortcuts.set", "Assign Shortcut", r#"{"command":id,"keys":"Cmd+Shift+K","panel":str?,"add":bool?,"keepConflicts":bool?}"#, true, |s, p| {
             let id = str_p(p, "command").ok_or_else(|| bad("shortcuts.set", "need `command`"))?;
