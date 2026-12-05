@@ -81,7 +81,7 @@ impl FilmcraftApp {
         // other key: Space and the other shortcuts keep working (#1482).
         let divider_focused = crate::dock_ui::divider_focused(ctx);
         let fire = ctx.input_mut(|i| self.match_shortcuts(i, text_focused, divider_focused, label_selected));
-        self.fire_shortcuts(ctx, fire);
+        self.fire_shortcuts(ctx, fire, text_focused);
     }
 
     fn playhead_ripple_delete_enabled(&self) -> bool {
@@ -89,6 +89,7 @@ impl FilmcraftApp {
             && self.ui.mode == crate::state::Mode::Edit
             && self.ui.focused == PanelKind::Timeline
             && self.dialog.is_none()
+            && self.ui.extras.dialog.is_none()
     }
 
     /// The binding ids the key presses in `i` fire, consuming those presses.
@@ -161,7 +162,7 @@ impl FilmcraftApp {
     }
 
     /// Run the commands of the bindings `match_shortcuts` fired, as the focused panel scopes them.
-    fn fire_shortcuts(&mut self, ctx: &egui::Context, fire: Vec<String>) {
+    fn fire_shortcuts(&mut self, ctx: &egui::Context, fire: Vec<String>, text_focused: bool) {
         for id in fire {
             // Clear in the Project panel removes the selected bin when no item is selected (#587).
             let clear = if self.ui.focused == PanelKind::Project && id == "project.delete" {
@@ -214,6 +215,8 @@ impl FilmcraftApp {
                 p
             } else if id == "edit.rippleDelete"
                 && self.playhead_ripple_delete_enabled()
+                && !text_focused
+                && !panels::frame_export::is_open(ctx)
                 && state.selection.is_empty()
                 && state.caption_selection.is_empty()
                 && state.gap_selection.is_none()

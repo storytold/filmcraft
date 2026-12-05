@@ -452,6 +452,30 @@ fn shift_delete_with_the_playhead_option_keeps_caption_selection_and_track_locks
 }
 
 #[test]
+fn shift_delete_with_the_playhead_option_leaves_the_timeline_alone_in_dialogs() {
+    let mut d = Driver::new();
+    for t in ["V2", "V3", "A2", "A3"] {
+        d.exec("timeline.setTrack", json!({"track": t, "syncLock": false}));
+    }
+    let wanted = d.app().session.active_sequence().unwrap().video_tracks[0].items[0].id;
+    d.exec("prefs.set", json!({"key":"timeline.rippleDeleteClipUnderPlayhead", "value":true}));
+    d.exec("playhead.set", json!({"seconds":0.5}));
+    d.exec("timeline.select", json!({"clips": []}));
+    let before = d.app().session.project.clone();
+    for (command, dialog, cancel) in [("file.newColorMatte", "colorMatte", "colorMatte.cancel"), ("file.exportFrame", "exportFrame", "exportFrame.cancel")] {
+        assert_eq!(d.menu(command)["dialog"], dialog);
+        assert!(d.app().auto.find(cancel).is_some(), "{dialog} opened");
+        d.focus("Timeline");
+        d.key("Shift+Delete");
+        assert_eq!(*d.app().session.project, *before, "{dialog} owns interaction despite the previous Timeline focus");
+        d.click(cancel);
+    }
+    d.focus("Timeline");
+    d.key("Shift+Delete");
+    assert!(d.app().session.active_sequence().unwrap().find_item(wanted).is_none(), "the shortcut applies once the dialogs close");
+}
+
+#[test]
 fn alt_click_isolates_already_selected_linked_clip_before_delete() {
     for audio in [false, true] {
         let mut d = Driver::new();
