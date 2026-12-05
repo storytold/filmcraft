@@ -1,0 +1,32 @@
+id = "everything.color.grading"
+session = "everything"
+order = 115
+title = "Color: the Color Grading panel"
+checkpoint = "everything/full"
+
+[[step]]
+text = "The Color workspace puts the grading controls on the right and the video scopes beside the Program monitor. Press Alt+Shift+3, or choose Window > Workspaces > Color."
+shortcut = "Alt+Shift+3"
+done = { command = "window.workspace.color" }
+
+[[step]]
+target = "panel.Timeline"
+text = "Grading works on the selected clip. Select the Presenter clip on V1."
+done = "selection_non_empty"
+
+[[step]]
+target = "panel.LumetriColor"
+reveal = { panel = "LumetriColor" }
+text = "Color Grading edits the clip's grade, section by section. Basic Correction sets white balance, exposure, contrast and saturation. Creative adds a look and its strength. Curves bends the brightness of each channel or one hue at a time."
+done = "next"
+
+[[step]]
+target = "panel.LumetriColor"
+text = "Color Wheels tint the shadows, midtones and highlights separately. HSL Secondary picks one colour range, such as skin, and changes only that. Vignette darkens or lightens the edges. Color Match copies the look of a reference frame onto this clip."
+done = "next"
+
+[[step]]
+target = "panel.Effects"
+reveal = { panel = "Effects" }
+text = "The Effects panel beside it has a folder of grading presets with thumbnails. Double-click one to apply it to the selected clips, then fine-tune it in Color Grading."
+done = "next"

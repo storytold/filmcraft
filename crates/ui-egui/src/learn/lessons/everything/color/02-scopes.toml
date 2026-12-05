@@ -1,0 +1,23 @@
+id = "everything.color.scopes"
+session = "everything"
+order = 116
+title = "Color: Video Scopes and the Reference Monitor"
+workspace = "Color"
+checkpoint = "everything/full"
+
+[[step]]
+target = "panel.LumetriScopes"
+reveal = { panel = "LumetriScopes" }
+text = "Video Scopes measure the Program frame so you grade by numbers, not only by eye. The Waveform shows brightness from left to right across the picture, the Parade shows each channel side by side, the Histogram counts pixels at each level, and the Vectorscope shows hue and saturation."
+done = "next"
+
+[[step]]
+target = "panel.LumetriScopes"
+text = "The wrench (or a right-click) picks which scopes show, their type, colour space and brightness. The footer can clamp the signal and switch between 8-bit, float and HDR levels."
+done = "next"
+
+[[step]]
+target = "panel.ReferenceMonitor"
+reveal = { panel = "ReferenceMonitor" }
+text = "The Reference Monitor is a second view of the sequence for comparing shots while you grade. Gang it to follow the Program playhead, or park it on another shot, and show either the picture or its scopes."
+done = "next"

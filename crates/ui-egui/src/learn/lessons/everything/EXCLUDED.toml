@@ -270,18 +270,6 @@ id = "panel:Learn"
 reason = "pending Le Everything lesson (Task 11)"
 
 [[excluded]]
-id = "panel:LumetriColor"
-reason = "pending Le Everything lesson (Task 11)"
-
-[[excluded]]
-id = "panel:LumetriScopes"
-reason = "pending Le Everything lesson (Task 11)"
-
-[[excluded]]
-id = "panel:ReferenceMonitor"
-reason = "pending Le Everything lesson (Task 11)"
-
-[[excluded]]
 id = "panel:Script"
 reason = "pending Le Everything lesson (Task 11)"
 
@@ -524,10 +512,6 @@ reason = "pending Le Everything lesson (Task 11)"
 
 [[excluded]]
 id = "ui:window.workspace.captionsandgraphics"
-reason = "pending Le Everything lesson (Task 11)"
-
-[[excluded]]
-id = "ui:window.workspace.color"
 reason = "pending Le Everything lesson (Task 11)"
 
 [[excluded]]
