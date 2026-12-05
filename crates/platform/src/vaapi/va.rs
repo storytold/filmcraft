@@ -652,6 +652,28 @@ impl Accel for Session {
         self.decode_picture(target, pic, iq, slices)
     }
 
+    /// Decode one VP9 picture: the frame header goes in `pic`, the frame data (uncompressed
+    /// header + partitions) goes in the slice buffers.
+    fn decode_vp9(
+        &mut self,
+        target: usize,
+        pic: &ffi::VAPictureParameterBufferVP9,
+        slices: &[(ffi::VASliceParameterBufferVP9, Vec<u8>)],
+    ) -> Result<(), String> {
+        self.decode_picture(target, pic, None::<&ffi::VAIQMatrixBufferHEVC>, slices)
+    }
+
+    /// Decode one AV1 picture: the frame header goes in `pic`, the OBU data goes in the slice
+    /// buffers.
+    fn decode_av1(
+        &mut self,
+        target: usize,
+        pic: &ffi::VAPictureParameterBufferAV1,
+        slices: &[(ffi::VASliceParameterBufferAV1, Vec<u8>)],
+    ) -> Result<(), String> {
+        self.decode_picture(target, pic, None::<&ffi::VAIQMatrixBufferHEVC>, slices)
+    }
+
     fn read(&mut self, index: usize) -> Result<VideoFrame, String> {
         if self.derive {
             match self.read_derived(index) {
