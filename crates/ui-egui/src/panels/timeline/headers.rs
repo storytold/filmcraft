@@ -317,8 +317,9 @@ mod tests {
                 lane: false,
             };
             app.auto.begin_frame();
-            let shape = ctx
-                .run_ui(egui::RawInput::default(), |ui| draw_headers(&mut app, ui, &seq, std::slice::from_ref(&row), rect, video, audio, &t))
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| draw_headers(&mut app, ui, &seq, std::slice::from_ref(&row), rect, video, audio, &t));
+            output.textures_delta.clear();
+            let shape = output
                 .shapes
                 .into_iter()
                 .find(|s| matches!(&s.shape, egui::Shape::Path(path) if path.closed && path.fill == t.text_faint && path.points.len() == 4));
@@ -331,8 +332,8 @@ mod tests {
         let (partial, partial_target) = draw_icon(16.0);
         let partial = partial.expect("part of the diamond is still visible");
         let bounds = partial.shape.visual_bounding_rect();
-        assert!(bounds.min.y < divider && divider < bounds.max.y, "the fixture puts the diamond across the divider");
         assert!(partial.clip_rect.min.y >= divider, "the diamond draws only inside the audio pane");
+        assert!(bounds.min.y < divider && divider < bounds.max.y, "the fixture puts the diamond across the divider");
         assert_eq!(bounds.width(), full.shape.visual_bounding_rect().width(), "scrolling keeps the icon's size");
         let [_, target_y, _, target_h] = partial_target.expect("the visible part is clickable");
         assert!(target_y >= divider && target_h < full_target.expect("the full button is clickable")[3], "the target only covers the visible part");
