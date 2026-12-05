@@ -9,7 +9,7 @@ use craft::ui::layout_components::Row;
 use craft::ui::list::ThumbSize;
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::open::{OpenRequest, request_open};
-use craft::ui::shell::{RecentFile, RecentSort, RecentView, StartAction, StartLayout, StartPlace, StartScreen};
+use craft::ui::shell::{RecentFile, RecentRows, RecentSort, RecentView, StartAction, StartLayout, StartPlace, StartScreen};
 use craft::ui::style::TypeRole;
 use craft::ui::tile_grid::{CardText, GridZoom, Tile, TileGrid};
 use serde_json::json;
@@ -45,6 +45,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     // Each section applies only the events in its own pass; a measuring pass does not replay input.
     let out = StartScreen::new(Bind::given(RecentView::List), Bind::given(RecentSort::Opened), &recent)
         .layout(StartLayout::Greeting)
+        // Production's recent projects: one line each, the folder dim after the name, under a heading with no rule.
+        .recent_rows(RecentRows::Inline)
         .offers_new(false)
         .offers_open(false)
         .max_recent(if recent.is_empty() { 0 } else { 6 })
