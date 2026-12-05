@@ -7,6 +7,7 @@
 //! sequence transcript as speaker paragraphs of clickable words (click, Shift+click to extend);
 //! the selection marks In/Out and can be extracted or lifted (`transcript.*` commands).
 
+use craft_ui::contract::{Politeness, announce};
 use egui::{Align2, Color32, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use filmcraft_project::{CaptionAlign, CaptionAnchor, CaptionFormat};
 use filmcraft_time::{TimeDisplay, format_time};
@@ -480,6 +481,7 @@ fn graphics(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             {
                 // Follow once when the chosen clip has a listed row. A filter or text edit can defer the scroll.
                 ui.scroll_to_rect(fr.response.rect, None);
+                announce(ui.ctx(), tlf!("Selected graphic on {track} at {timecode}", track = g.track, timecode = tc(g.start)), Politeness::Polite);
                 ui.data_mut(|d| d.insert_temp(follow_id, target));
                 follow = None;
             }

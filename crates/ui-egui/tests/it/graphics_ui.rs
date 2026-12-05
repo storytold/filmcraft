@@ -6,7 +6,7 @@
 //! window or an unlocked screen) and writes PNGs there for review.
 
 use crate::support::{Drive, Launch, builder, demo_session, driver, reveal_in_panel, save_shot, shots_dir, with_shots};
-use egui::accesskit::Role;
+use egui::accesskit::{Live, Role};
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::{Value, json};
 
@@ -638,17 +638,27 @@ fn graphics_list_reveals_timeline_selection_once_without_moving_focus() {
     };
     assert!(center(&mut d) > bottom, "the last title starts below the list");
 
+    let (label, track) = {
+        let q = d.app().session.active_sequence().unwrap();
+        let (track, clip) = q.find_item(filmcraft_project::ClipId(last)).unwrap();
+        let index = q.video_tracks.iter().position(|t| t.id == track).unwrap() + 1;
+        let timecode = filmcraft_time::format_time(clip.start, q.settings.frame_rate, q.settings.drop_frame, filmcraft_time::TimeDisplay::Timecode, 48_000);
+        (timecode, index)
+    };
+    let announcement = format!("Selected graphic on V{track} at {label}");
     let playhead = d.app().session.playhead();
+    let focus = d.harness.ctx.memory(|m| m.focused());
     d.exec("timeline.select", json!({"clips": [last]}));
+    let status = d.harness.get_by_role_and_label(Role::Status, announcement.as_str());
+    assert_eq!(status.accesskit_node().live(), Some(Live::Polite));
+    let announced = |d: &Driver| d.harness.query_all_by_label_contains(announcement.as_str()).any(|n| n.accesskit_node().role() == Role::Status);
+    d.frames(1);
+    assert!(!announced(&d), "announce the selection only once");
     d.frames(30);
     assert!((top..bottom).contains(&center(&mut d)), "selection brings the last title into view");
     assert_eq!(d.app().session.playhead(), playhead);
+    assert_eq!(d.harness.ctx.memory(|m| m.focused()), focus, "following leaves keyboard focus alone");
     assert!(d.app().session.state.graphic_layers.is_empty(), "following a clip does not select a layer");
-    let label = {
-        let q = d.app().session.active_sequence().unwrap();
-        let start = q.find_item(filmcraft_project::ClipId(last)).unwrap().1.start;
-        filmcraft_time::format_time(start, q.settings.frame_rate, q.settings.drop_frame, filmcraft_time::TimeDisplay::Timecode, 48_000)
-    };
     let goto = d.harness.get_by_role_and_label(Role::Button, label.as_str());
     assert_eq!(goto.accesskit_node().is_selected(), Some(true));
     assert!(!goto.is_focused(), "following timeline selection leaves keyboard focus alone");
@@ -656,6 +666,7 @@ fn graphics_list_reveals_timeline_selection_once_without_moving_focus() {
     d.ok("ui.scroll", json!({"x": search[0] + 30.0, "y": (top + bottom) / 2.0, "dy": 2000.0}));
     d.frames(30);
     assert!(center(&mut d) > bottom, "manual scrolling stays put while selection is unchanged");
+    assert!(!announced(&d), "manual scrolling does not announce again");
 }
 
 #[test]
