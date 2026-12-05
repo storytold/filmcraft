@@ -333,6 +333,19 @@ fn closing_project_discards_palette_and_clip_color_drafts_and_native_sessions() 
 }
 
 #[test]
+fn custom_marker_color_adds_the_shown_color_without_an_edit() {
+    let mut d = Driver::demo();
+    d.exec("markers.clearAll", json!({}));
+    let id = d.exec("markers.add", json!({"frame":30,"name":"Review","color":"Blue"}))["marker"].as_u64().unwrap();
+    d.right_marker(id, false);
+    d.click("timeline.markerMenu.label");
+    d.click("timeline.markerMenu.customColor");
+    assert!(!d.ids("markerColor.hex").is_empty(), "the picker opened");
+    d.click("markerColor.add");
+    assert_eq!(d.app().session.project.custom_colors.len(), 1, "Add color adds the colour the picker opened with");
+}
+
+#[test]
 fn custom_marker_properties_preserve_presets_and_commit_once() {
     let mut d = Driver::demo();
     d.exec("markers.clearAll", json!({}));

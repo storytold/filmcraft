@@ -81,7 +81,6 @@ pub struct AddCustomColorDialog {
     layout: craft::color_ui::ui::ColorPickerLayout,
     /// What the last pass of the editor reported, for the hosted-panel driver.
     event: Option<ColorEditorEvent>,
-    edited: bool,
     held: HeldAnswer<HexColor>,
 }
 
@@ -113,7 +112,6 @@ impl HostedColorEditor for AddCustomColorDialog {
             && color != self.color
         {
             self.color = color;
-            self.edited = true;
             self.held.clear_refusal();
         }
         None
@@ -139,7 +137,7 @@ impl StackDialog for AddCustomColorDialog {
         if let Some(answer) = self.held.finish() {
             return Some(answer);
         }
-        if self.edited && !self.held.is_waiting() {
+        if !self.held.is_waiting() {
             self.held.file(self.hex());
         }
         None
@@ -156,21 +154,21 @@ impl StackDialog for AddCustomColorDialog {
             ColorFor::Label(_) => (tl!("Add and apply"), "apply"),
             ColorFor::Marker(_) => (tl!("Add color"), "add"),
         };
+        // The colour the editor opens with is ready to add, as production's.
         let buttons = [
-            FooterButton::new(accept, DialogRole::Accept).key(accept_key).enabled(self.edited && !self.held.is_waiting()).stays_open(true),
+            FooterButton::new(accept, DialogRole::Accept).key(accept_key).enabled(!self.held.is_waiting()).stays_open(true),
             FooterButton::new(tl!("Cancel"), DialogRole::Cancel).key("cancel"),
         ];
         let shown = Dialog::new(tl!("Add Custom Color")).automation_key(key).buttons(buttons).refusal(move || reason.clone()).show(ui, |ui, _| {
             let picker = color_picker::show(ui, key, &mut self.color, None, self.layout);
             if !picker.events.is_empty() {
-                self.edited = true;
                 self.held.clear_refusal();
             }
             if let Some(event) = ColorEditorEvent::of(&picker, self.color) {
                 self.event = Some(event);
             }
         });
-        if shown.output.picked == Some(0) && self.edited && !self.held.is_waiting() {
+        if shown.output.picked == Some(0) && !self.held.is_waiting() {
             self.held.file(self.hex());
         }
         shown.output.result(|| self.hex())
@@ -195,7 +193,6 @@ pub(crate) fn open_add(app: &mut FilmcraftApp, ctx: &egui::Context, for_: ColorF
         color: color_picker::ColorDraft::new(seed).color,
         layout: app.color_panel.layout(),
         event: None,
-        edited: false,
         held: HeldAnswer::new(),
     };
     let key = dialog.key();
