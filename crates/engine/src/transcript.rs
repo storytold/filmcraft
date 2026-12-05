@@ -218,7 +218,8 @@ fn pick_channel(channels: &[Vec<f32>], channel: Channel) -> Option<Vec<f32>> {
 /// One channel is read from the original media, never a proxy: a proxy may carry fewer channels
 /// (a stereo proxy of a six-channel recording), so its channel `n` is not the original's. When
 /// the original can't be read (offline, missing, unreadable or still loading) that is an error:
-/// the pool would hand back its slate, whose silence would replace the transcript. The mix reads
+/// the pool would hand back its slate, whose silence would replace the transcript. A file whose
+/// picture alone fails to decode is still read. The mix reads
 /// the source the monitors play, as before.
 fn item_audio(s: &Session, item: ItemId, range: TimeRange, channel: Channel) -> Result<Option<(Vec<f32>, Tick)>> {
     let Some(ItemKind::Media(m)) = s.project.item(item).map(|i| &i.kind) else { return Ok(None) };
@@ -226,13 +227,24 @@ fn item_audio(s: &Session, item: ItemId, range: TimeRange, channel: Channel) -> 
         Channel::Mix => s.source(item),
         Channel::One(_) => {
             let src = s.media.full_res_source(&s.project, item, &*s.services);
-            if m.offline || s.media.offline_status(item).is_some() || filmcraft_media::pending::is_set() {
-                return Err(bad(
-                    "transcript.generate",
-                    format!("item {}: the original media can't be read, and one channel is read from the original, not a proxy", item.0),
-                ));
+            let unreadable = || {
+                bad("transcript.generate", format!("item {}: the original media can't be read, and one channel is read from the original, not a proxy", item.0))
+            };
+            if m.offline || filmcraft_media::pending::is_set() {
+                return Err(unreadable());
             }
-            src
+            match s.media.offline_status(item) {
+                None => src,
+                // "Unreadable" is also recorded when only the picture fails to decode, and the
+                // pool's source still reads the file's audio then. So open the original again:
+                // if it opens, read its audio; if not, the pool's source is the silent slate.
+                Some(st) if st.reason == filmcraft_render::offline::OfflineReason::Unreadable => {
+                    let filmcraft_project::MediaRef::File { path } = &m.media else { return Err(unreadable()) };
+                    let fresh = s.media.follow(path).ok().and_then(|file| s.media.open_file(&file, &*s.services).ok());
+                    Some(fresh.ok_or_else(unreadable)?)
+                }
+                Some(_) => return Err(unreadable()),
+            }
         }
     };
     let Some(src) = src else { return Ok(None) };
