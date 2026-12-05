@@ -528,4 +528,5 @@ the clip) reports why, and the next Find Next moves past it. A colour or kind al
 search. The scope searches for one text that the name or comment contains: it refuses a second
 non-empty row and any operator but `contains`. In the dialog, `find.scope.markers` chooses the
 scope, `find.in.<all|name|comment>` the field, `find.color` the colour (the presets, the project
-palette and every custom colour a marker uses) and `find.kind` the kind.
+palette, then up to 64 more custom colours that markers use outside the palette) and `find.kind`
+the kind.
