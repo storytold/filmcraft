@@ -106,6 +106,59 @@ fn a_failed_batch_during_an_automation_pass_writes_no_automation() {
     assert!(*s.project == *project, "the pass wrote the rolled-back step's automation");
 }
 
+/// Every forward play starts an automation pass. While every track is in Read the pass records
+/// nothing, so a batch runs during plain playback: one undo step, and the pass writes nothing when
+/// it stops.
+#[test]
+fn a_batch_runs_during_an_automation_pass_that_records_nothing() {
+    let mut s = demo();
+    s.execute("mixer.recordStart", json!({"time": 0})).unwrap();
+    let (before, undo) = (s.project.clone(), s.history.undo.len());
+    let second = filmcraft_time::TICKS_PER_SECOND;
+    let set = json!({"id": "mixer.setValue", "params": {"strip": "A1", "lane": "volume", "value": -10.0, "time": second}});
+    let razor = json!({"id": "timeline.razor", "params": {"seconds": 2.0}});
+    s.execute("command.batch", json!({"steps": [set, razor]})).unwrap();
+    let batched = s.project.clone();
+    assert!(*batched != *before, "the batch edited the project");
+    assert_eq!(s.history.undo.len(), undo + 1, "one undo step for the batch");
+    s.execute("mixer.recordStop", json!({"time": 5 * second})).unwrap();
+    assert!(*s.project == *batched, "the pass wrote automation when it stopped");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(*s.project == *before, "one undo takes the batch back");
+}
+
+/// A pass with a track in Touch records what a step sets: the batch is refused before any step.
+#[test]
+fn a_batch_is_refused_while_the_automation_pass_can_record() {
+    let mut s = demo();
+    s.execute("mixer.setStrip", json!({"strip": "A1", "mode": "Touch"})).unwrap();
+    s.execute("mixer.recordStart", json!({"time": 0})).unwrap();
+    let (project, undo) = (s.project.clone(), s.history.undo.len());
+    let razor = json!({"id": "timeline.razor", "params": {"seconds": 2.0}});
+    let err = s.execute("command.batch", json!({"steps": [razor]})).unwrap_err().to_string();
+    assert!(err.contains("nothing ran"), "{err}");
+    assert!(*s.project == *project && s.history.undo.len() == undo, "a step ran");
+}
+
+/// A step can make a pass that recorded nothing start recording (a track switched to Touch, then
+/// its fader moved). The recorder keeps that outside the undo history, so the batch fails at that
+/// step, and the pass, stopped later, writes nothing of it.
+#[test]
+fn a_step_that_makes_the_automation_pass_record_fails_the_batch() {
+    let mut s = demo();
+    s.execute("mixer.recordStart", json!({"time": 0})).unwrap();
+    let (project, undo) = (s.project.clone(), s.history.undo.len());
+    let second = filmcraft_time::TICKS_PER_SECOND;
+    let touch = json!({"id": "mixer.setStrip", "params": {"strip": "A1", "mode": "Touch"}});
+    let set = json!({"id": "mixer.setValue", "params": {"strip": "A1", "lane": "volume", "value": -10.0, "time": second}});
+    let err = s.execute("command.batch", json!({"steps": [touch, set]})).unwrap_err().to_string();
+    assert!(err.contains("step 2 of 2 (mixer.setValue)"), "{err}");
+    assert!(*s.project == *project && s.history.undo.len() == undo, "the batch left a step applied");
+    assert!(s.mixrec.gestures.is_empty(), "the recorder kept the rolled-back step's move");
+    s.execute("mixer.recordStop", json!({"time": 5 * second})).unwrap();
+    assert!(*s.project == *project, "the pass wrote the rolled-back step's automation");
+}
+
 /// Malformed batches are errors that change nothing, whatever the junk.
 #[test]
 fn malformed_batches_are_refused_and_change_nothing() {

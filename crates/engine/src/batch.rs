@@ -15,8 +15,11 @@
 //! interface commands, `tool.*` and `window.*`, are not), when it changes the undo history, or when
 //! [`refusal`] says it acts outside the project: files written, read or deleted, background jobs,
 //! recording and live playback, the user's settings and libraries. A batch is also refused while a
-//! mixer automation or multi-camera recording pass runs, since the pass keeps what steps set in its
-//! recorder and writes it into the project when it stops.
+//! multi-camera recording pass runs, or a mixer automation pass that can record (a strip or Clip
+//! Mixer track in Latch, Touch or Write), since the pass keeps what steps set in its recorder and
+//! writes it into the project when it stops. The pass every forward play starts records nothing
+//! while every track is in Read, so a batch runs during plain playback; a step that makes it
+//! record (switching a track to Touch, then moving its fader) fails the batch.
 
 use serde_json::{Value, json};
 
@@ -190,14 +193,17 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         Some(Value::String(l)) if !l.trim().is_empty() => l.clone(),
         Some(_) => return Err(bad(CMD, "`label` must be a non-empty string")),
     };
-    // a running pass keeps what steps set (mixer moves, camera cuts) in its recorder, outside the
-    // undo history, and writes it into the project when it stops: a rollback can't take that back
-    if s.mixrec.active() || s.mcrec.active() {
+    // a recording pass keeps what steps set (mixer moves, camera cuts) in its recorder, outside the
+    // undo history, and writes it into the project when it stops: a rollback can't take that back.
+    // The mixer pass that plain playback starts records nothing while every track is in Read.
+    if s.mcrec.active() || crate::mixer::pass_can_record(s) {
         return Err(bad(
             CMD,
-            "a mixer automation or multi-camera recording pass is running, and a rollback can't take back what it records: stop the pass first; nothing ran",
+            "a multi-camera recording pass, or a mixer automation pass with a track in Latch, Touch or Write, is running, and a rollback can't take back what it records: stop playback or set the tracks to Read first; nothing ran",
         ));
     }
+    // the mixer pass as it was (no gesture yet: checked above), to put back if the batch fails
+    let mixrec = s.mixrec.clone();
     let total = steps.len();
     let (clean, prefs, events, journal) = (!s.is_dirty(), s.prefs.clone(), s.events.len(), s.journal.len());
     // the Events panel's log: a rolled-back step's messages describe a change that is gone
@@ -218,6 +224,15 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
                 let result = s.execute(&step.id, step.params).map_err(|e| {
                     EngineError::Other(format!("step {} of {total} ({}) failed: {e}; the batch was rolled back and nothing was applied", i + 1, step.id))
                 })?;
+                // a step made the running pass record (it set a track to Latch, Touch or Write
+                // and moved one of its controls): that lives in the pass, not the undo step
+                if !s.mixrec.gestures.is_empty() {
+                    return Err(EngineError::Other(format!(
+                        "step {} of {total} ({}) failed: it recorded automation into the running mixer pass, which a rollback can't take back; the batch was rolled back and nothing was applied",
+                        i + 1,
+                        step.id
+                    )));
+                }
                 results.push(result);
             }
             Ok(results)
@@ -235,6 +250,12 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
             s.events.truncate(events);
             s.log = log;
             s.caption_style_clipboard = caption_style;
+            // what a step recorded into the mixer pass: playback stops hearing it, and the pass
+            // writes nothing of it when it stops
+            for g in &s.mixrec.gestures {
+                s.previews.live.clear(g.strip, &g.lane);
+            }
+            s.mixrec = mixrec;
             // a step may have changed a preference as a side effect (Selection Follows Playhead)
             if s.prefs != prefs
                 && let Err(why) = s.set_prefs(prefs)

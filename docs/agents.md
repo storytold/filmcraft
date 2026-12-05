@@ -188,9 +188,13 @@ engine command `command.batch {steps, label?}`, which `command_run`, the control
   user's settings and libraries (`prefs.*`, `shortcuts.*`, `presets.*` except `presets.apply`,
   `lut.*`, `labels.*`, caption style and Essential Sound presets, graphics templates); and the Events
   log. Run those on their own, before or after the batch. The list is in
-  `crates/engine/src/batch.rs`. A batch is also refused while a mixer automation or multi-camera
-  recording pass runs: the pass keeps mixer moves and camera cuts in its recorder and writes them
-  into the project when it stops, which a rollback can't take back. Stop the pass first. A step
+  `crates/engine/src/batch.rs`. A batch is also refused while a multi-camera recording pass runs,
+  or a mixer automation pass with a track (or Audio Clip Mixer track) in Latch, Touch or Write: the
+  pass keeps mixer moves and camera cuts in its recorder and writes them into the project when it
+  stops, which a rollback can't take back. Stop playback or set the tracks to Read first. The pass
+  that every forward play starts records nothing while every track is in Read, so a batch runs
+  during plain playback; a step that makes that pass record (a track switched to Touch, then its
+  fader moved) fails the batch. A step
   with a key other than `id` and `params` (a misspelled `param`) is refused too, through
   `command_batch` as through `command_run`, so it can't run with default parameters; a plain
   (non-atomic) `command_batch` ignores such keys.
