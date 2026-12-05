@@ -5,7 +5,8 @@
 //! unknown option is an error (exit code 2), not a file to open.
 //!
 //! Without a project, `--demo` or `--empty`, Settings ▸ General ▸ At Startup decides: Show Home
-//! (the demo project), Open Most Recent, or an empty project.
+//! (the Home screen with an empty project), Open Most Recent (Home when there is nothing to
+//! reopen), or an empty project. The demo project opens only with `--demo`.
 //!
 //! `--control <port>` (or `FILMCRAFT_CONTROL_PORT`) starts a localhost JSON-lines control server;
 //! `FILMCRAFT_CONTROL_TOKEN` is required (see `docs/control-protocol.md`).
@@ -548,26 +549,18 @@ fn app_creator(
         // voice-over recording reads the microphone through cpal
         session.voiceover.input = Some(Box::new(audio_in::CpalIn::new(&session.prefs.audio_hardware.device_class)));
         let (project, media) = args::project_and_media(&files);
-        if let Some(p) = project {
-            if let Err(e) = session.execute("file.open", json!({"path": p})) {
-                log::error!("{e}");
-            }
-        } else if !startup_flag && session.prefs.general.at_startup == "openMostRecent" {
-            // Settings ▸ General ▸ At Startup ▸ Open Most Recent
-            let recent = session.prefs.general.recent_projects.iter().find(|p| std::path::Path::new(p).exists()).cloned();
-            match recent {
-                Some(p) => {
-                    if let Err(e) = session.execute("file.open", json!({"path": p})) {
-                        log::error!("{e}");
-                    }
-                }
-                None => {
-                    let _ = session.execute("file.openDemoProject", json!({}));
+        let recent = session.prefs.general.recent_projects.iter().find(|p| std::path::Path::new(p).exists()).cloned();
+        let start = startup(project.as_deref(), demo, startup_flag, &session.prefs.general.at_startup, recent.as_deref());
+        match &start {
+            Startup::Open(p) => {
+                if let Err(e) = session.execute("file.open", json!({"path": p})) {
+                    log::error!("{e}");
                 }
             }
-        } else if !startup_flag && session.prefs.general.at_startup == "emptyProject" {
-        } else if demo {
-            let _ = session.execute("file.openDemoProject", json!({}));
+            Startup::Demo => {
+                let _ = session.execute("file.openDemoProject", json!({}));
+            }
+            Startup::Empty | Startup::Home => {}
         }
         if !media.is_empty() {
             let _ = session.execute("file.import", json!({"paths": media}));
@@ -580,6 +573,9 @@ fn app_creator(
             }
         }
         let mut app = FilmcraftApp::new(session);
+        if start == Startup::Home {
+            app.ui.mode = filmcraft_ui_egui::state::Mode::Import;
+        }
         app.set_startup_update_check(session_notice.is_none());
         if let Some(health) = session_notice {
             // Updated by ArtCraft Launcher, never by the stable updater.
@@ -944,6 +940,52 @@ fn prepare_dialog(dialog: filmcraft_ui_egui::native_dialogs::FileDialog) -> film
 #[cfg(target_os = "linux")]
 fn project_patterns() -> Vec<String> {
     file_filters::extensions(&["fcproj"])
+}
+
+/// What the app opens at launch.
+#[derive(Debug, PartialEq, Eq)]
+enum Startup {
+    /// A project named on the command line, or the most recent one.
+    Open(String),
+    /// The demo project (`--demo`).
+    Demo,
+    /// A new, empty project (`--empty`, Start with an Empty Project).
+    Empty,
+    /// The Home screen with a new, empty project.
+    Home,
+}
+
+/// The launch choice: a project on the command line first, then `--demo` / `--empty`, then
+/// Settings ▸ General ▸ At Startup. Show Home, and Open Most Recent with nothing to reopen, show
+/// the Home screen with an empty project; the demo opens only when asked for.
+fn startup(project: Option<&str>, demo: bool, startup_flag: bool, at_startup: &str, recent: Option<&str>) -> Startup {
+    if let Some(p) = project {
+        return Startup::Open(p.to_string());
+    }
+    if startup_flag {
+        return if demo { Startup::Demo } else { Startup::Empty };
+    }
+    match (at_startup, recent) {
+        ("openMostRecent", Some(p)) => Startup::Open(p.to_string()),
+        ("emptyProject", _) => Startup::Empty,
+        _ => Startup::Home,
+    }
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::{Startup, startup};
+
+    #[test]
+    fn the_demo_opens_only_when_asked_for() {
+        assert_eq!(startup(None, true, false, "showHome", None), Startup::Home, "Show Home is the Home screen, not the demo");
+        assert_eq!(startup(None, true, false, "openMostRecent", None), Startup::Home, "nothing to reopen");
+        assert_eq!(startup(None, true, false, "openMostRecent", Some("a.fcproj")), Startup::Open("a.fcproj".into()));
+        assert_eq!(startup(None, true, false, "emptyProject", Some("a.fcproj")), Startup::Empty);
+        assert_eq!(startup(None, true, true, "showHome", None), Startup::Demo, "--demo");
+        assert_eq!(startup(None, false, true, "openMostRecent", Some("a.fcproj")), Startup::Empty, "--empty");
+        assert_eq!(startup(Some("b.fcproj"), true, false, "showHome", None), Startup::Open("b.fcproj".into()));
+    }
 }
 
 #[cfg(test)]
