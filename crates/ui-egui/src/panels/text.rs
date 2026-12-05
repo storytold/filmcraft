@@ -695,6 +695,15 @@ fn style_strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, r: Rect, track_idx: us
     child.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
         caption_style_actions_menu(app, ui, tr.id.0, actions);
+        let picker = crate::panels::text_styles::Picker {
+            prefix: "text.style",
+            target: json!({"captionTrack": tr.id.0}),
+            linked: st.style,
+            modified: filmcraft_engine::text_styles::caption_track_is_modified(&app.session.project, &st),
+        };
+        let mut style_autos = Vec::new();
+        crate::panels::text_styles::picker(app, ui, &picker, actions, &mut style_autos);
+        crate::panels::text_styles::register(app, style_autos);
         let r =
             crate::legacy_dropdown::Dropdown::from_id_salt(("caption-font", tr.id.0)).selected_text(&st.font).width(130.0).height(400.0).show_ui(ui, |ui| {
                 if !filmcraft_text::fonts::system_scanned() {
@@ -780,6 +789,7 @@ fn style_strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, r: Rect, track_idx: us
         }
     });
     caption_style_preset_save_dialog(app, child.ctx(), actions);
+    crate::panels::text_styles::windows(app, child.ctx(), "text.style", actions);
     child.min_rect().height()
 }
 
