@@ -252,12 +252,31 @@ fn keep_one_clip_per_broken_link(app: &mut FilmcraftApp, before: &[(ClipId, Opti
             }
             links.push(*l);
         }
-        keep.push(clip.0);
+        keep.push(*clip);
     }
-    if keep.len() < before.len()
-        && let Err(e) = app.session.execute("timeline.select", json!({"clips": keep}))
-    {
-        app.ui.status = e.to_string();
+    select_clips_exactly(app, &keep);
+}
+
+/// After an Unlink, make `keep` the clip selection without linked selection (a partner that shares
+/// a group would come back) and without touching the selected captions (replacing the selection
+/// would clear them): deselect the other clips and add any of `keep` not yet selected.
+pub(crate) fn select_clips_exactly(app: &mut FilmcraftApp, keep: &[ClipId]) {
+    let ids = |v: Vec<ClipId>| v.into_iter().map(|c| c.0).collect::<Vec<_>>();
+    let selected = app.session.state.selection.clone();
+    let off = ids(selected.iter().copied().filter(|c| !keep.contains(c)).collect());
+    let on = ids(keep.iter().copied().filter(|c| !selected.contains(c)).collect());
+    let mut steps = Vec::new();
+    if !off.is_empty() {
+        steps.push(json!({"clips": off, "toggle": true, "linked": false}));
+    }
+    if !on.is_empty() {
+        steps.push(json!({"clips": on, "add": true, "linked": false}));
+    }
+    for p in steps {
+        if let Err(e) = app.session.execute("timeline.select", p) {
+            app.ui.status = e.to_string();
+            return;
+        }
     }
 }
 

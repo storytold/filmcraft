@@ -1477,7 +1477,7 @@ pub(super) fn interact(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence
                                 if let Some(clip) = ctx.data(|d| d.get_temp::<ClipId>(menu_clip_id))
                                     && sel.contains(&clip)
                                 {
-                                    let _ = app.session.execute("timeline.select", json!({"clips": [clip.0]}));
+                                    crate::menus::select_clips_exactly(app, &[clip]);
                                 }
                             }
                             Ok(_) => {}

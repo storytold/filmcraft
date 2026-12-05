@@ -104,6 +104,49 @@ fn unlinking_a_selected_pair_from_its_sound_keeps_the_sound_selected() {
 }
 
 #[test]
+fn cmd_l_on_a_grouped_pair_keeps_only_the_clicked_clip_selected() {
+    // the pair also shares a group, which selection would otherwise bring back
+    let mut d = Driver::demo();
+    let (v, a) = d.linked_pair();
+    d.click(a);
+    d.exec("clip.group", json!({}));
+    assert!(d.item(v).group.is_some() && d.item(v).group == d.item(a).group, "grouped");
+    d.ok("ui.key", json!({"key": "Cmd+L"}));
+    d.frames(3);
+    assert_eq!((d.item(v).link, d.item(a).link), (None, None), "unlinked");
+    assert_eq!(d.selection(), [a], "the grouped picture is not selected again");
+}
+
+#[test]
+fn cmd_l_keeps_the_selected_captions() {
+    let mut d = Driver::demo();
+    let (v, a) = d.linked_pair();
+    let cap = d.exec("captions.add", json!({"text": "Hello", "seconds": 1, "durationSeconds": 2}))["caption"].as_u64().unwrap();
+    d.click(a);
+    d.exec("captions.select", json!({"captions": [cap], "add": true}));
+    assert_eq!(d.selection(), Driver::sorted(vec![v, a]));
+    d.ok("ui.key", json!({"key": "Cmd+L"}));
+    d.frames(3);
+    assert_eq!((d.item(v).link, d.item(a).link), (None, None), "unlinked");
+    assert_eq!(d.selection(), [a]);
+    assert_eq!(d.app().session.state.caption_selection, [ClipId(cap)], "the caption stays selected");
+}
+
+#[test]
+fn the_clip_menu_unlink_of_a_grouped_pair_keeps_the_right_clicked_clip_and_the_captions() {
+    let mut d = Driver::demo();
+    let (v, a) = d.linked_pair();
+    let cap = d.exec("captions.add", json!({"text": "Hello", "seconds": 1, "durationSeconds": 2}))["caption"].as_u64().unwrap();
+    d.click(v);
+    d.exec("clip.group", json!({}));
+    d.exec("captions.select", json!({"captions": [cap], "add": true}));
+    d.menu_link(a);
+    assert_eq!((d.item(v).link, d.item(a).link), (None, None), "unlinked");
+    assert_eq!(d.selection(), [a], "only the right-clicked sound, not its grouped picture");
+    assert_eq!(d.app().session.state.caption_selection, [ClipId(cap)], "the caption stays selected");
+}
+
+#[test]
 fn engine_unlink_leaves_the_selection_alone() {
     let mut d = Driver::demo();
     let (v, a) = d.linked_pair();
