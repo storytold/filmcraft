@@ -50,6 +50,20 @@ only). "Tested" names the evidence.
 
 ## Stills and image sequences
 
+### Import an image sequence
+
+1. Put the frames in a single folder with a consistent name and number, such as `shot_0001.png`,
+   `shot_0002.png` and `shot_0003.png`.
+2. Set **Preferences ▸ Media ▸ Indeterminate Media Timebase** to the frame rate you want.
+3. Choose **File ▸ Import Image Sequence…** and select the first numbered frame you want. In the
+   **Media Browser**, you can instead right-click that frame and choose **Import as Image Sequence**.
+4. FilmCraft adds one clip to the Project panel. Drag it to the Timeline as you would a video clip.
+
+The selected image sets the starting frame. If the numbering has a gap later in the sequence,
+FilmCraft holds the previous frame through that gap.
+
+For EffectCraft, see its [image sequence import guide](https://github.com/storytold/effectcraft/blob/main/docs/user/guides/import-footage.md#import-an-image-sequence).
+
 | Format | Premiere | Read | Write (frame / sequence) | % |
 |---|---|---|---|---|
 | PNG, JPEG, TIFF, BMP, GIF | read + write | yes; EXIF Orientation 1–8 applied to JPEG, PNG (`eXIf`) and TIFF (#1583), including uncompressed / PackBits YCbCr TIFF; not yet to DNG | PNG / TIFF / BMP / JPEG sequences; GIF with optional binary transparency (alpha 0–127 transparent, 128–255 opaque, #3396) | 90% |
