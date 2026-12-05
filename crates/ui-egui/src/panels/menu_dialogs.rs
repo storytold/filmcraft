@@ -590,12 +590,27 @@ fn pairs(v: &[&str]) -> Vec<(String, String)> {
     v.iter().map(|x| (x.to_string(), x.to_string())).collect()
 }
 
-fn matte_picture_available(app: &FilmcraftApp) -> bool {
-    app.ui.mode == Mode::Edit && app.session.active_sequence().is_some() && (!app.ui.program.multicam || app.session.state.multicam_view.show_preview)
+fn matte_picture_unavailable(app: &FilmcraftApp) -> Option<&'static str> {
+    if super::slip_monitor::active(app) {
+        return Some(tl!("Finish the slip edit to sample a color."));
+    }
+    if !app.session.state.edit_points.is_empty() {
+        return Some(tl!("Clear the edit point selection to sample a color."));
+    }
+    (app.ui.mode != Mode::Edit || app.session.active_sequence().is_none() || (app.ui.program.multicam && !app.session.state.multicam_view.show_preview))
+        .then(|| tl!("Show the Program picture to sample a color."))
+}
+
+fn matte_program_hidden_by_maximize(app: &FilmcraftApp) -> bool {
+    app.ui.keys.maximized.is_some_and(|p| p != PanelKind::Program && app.ui.dock.is_docked(p) && app.ui.dock.is_docked(PanelKind::Program))
 }
 
 pub(super) fn matte_pick_is_current(app: &FilmcraftApp, command: &str, document_epoch: u64) -> bool {
-    app.session.document_epoch == document_epoch && matte_picture_available(app) && app.ui.extras.dialog.as_ref().is_some_and(|draft| draft.command == command)
+    app.session.document_epoch == document_epoch
+        && app.ui.extras.dialog.as_ref().is_some_and(|draft| draft.command == command)
+        && matte_picture_unavailable(app).is_none()
+        && app.ui.dock.is_visible(PanelKind::Program)
+        && !matte_program_hidden_by_maximize(app)
 }
 
 fn clear_matte_pick(app: &mut FilmcraftApp, ctx: &egui::Context) -> bool {
@@ -608,9 +623,10 @@ fn clear_matte_pick(app: &mut FilmcraftApp, ctx: &egui::Context) -> bool {
 
 fn matte_picker(app: &mut FilmcraftApp, ui: &mut egui::Ui, pre: &str, command: &str) {
     let active = matches!(app.ui.eyedropper, Some(Eyedropper::Matte { .. }));
+    let unavailable = matte_picture_unavailable(app);
     ui.horizontal(|ui| {
         let label = tl!("Eyedropper");
-        let button = ui.add_enabled(matte_picture_available(app), egui::Button::selectable(active, label));
+        let button = ui.add_enabled(unavailable.is_none(), egui::Button::selectable(active, label));
         app.auto.add_response(&format!("{pre}.eyedropper"), &button, label);
         if std::mem::take(&mut app.ui.extras.matte_pick_finished) {
             button.request_focus();
@@ -621,6 +637,9 @@ fn matte_picker(app: &mut FilmcraftApp, ui: &mut egui::Ui, pre: &str, command: &
             } else {
                 if !app.ui.dock.is_visible(PanelKind::Program) {
                     app.show_panel(PanelKind::Program);
+                }
+                if matte_program_hidden_by_maximize(app) {
+                    app.ui.keys.maximized = None;
                 }
                 let target = Eyedropper::Matte { command: command.to_owned(), document_epoch: app.session.document_epoch, center: false };
                 super::monitor::set_eyedropper(app, ui.ctx(), Some(target));
@@ -633,7 +652,9 @@ fn matte_picker(app: &mut FilmcraftApp, ui: &mut egui::Ui, pre: &str, command: &
             *center |= sample.clicked();
         }
     });
-    if matches!(app.ui.eyedropper, Some(Eyedropper::Matte { .. })) {
+    if let Some(reason) = unavailable {
+        ui.label(reason);
+    } else if matches!(app.ui.eyedropper, Some(Eyedropper::Matte { .. })) {
         ui.label(tl!("Click a color in the Program monitor, or press Esc to cancel picking."));
     }
 }

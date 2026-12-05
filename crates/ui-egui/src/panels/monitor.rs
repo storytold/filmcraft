@@ -7,6 +7,7 @@
 //! failing that the frame asked for a refresh earlier, so the picture follows a scrub or a value
 //! that is dragged instead of waiting for the mouse to rest.
 
+use craft_ui::contract::{Politeness, announce};
 use egui::{Align2, Color32, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use filmcraft_project::ItemKind;
 use filmcraft_time::{Tick, TimeDisplay, format_time};
@@ -778,7 +779,9 @@ fn eyedropper(app: &mut FilmcraftApp, ui: &mut egui::Ui, resp: &egui::Response, 
         }
         Eyedropper::Matte { .. } => {
             if let Some(draft) = app.ui.extras.dialog.as_mut() {
-                draft.params["color"] = json!(filmcraft_color::to_hex(eyedropper_value(rgb)));
+                let hex = filmcraft_color::to_hex(eyedropper_value(rgb));
+                draft.params["color"] = json!(hex);
+                announce(&ctx, tlf!("Sampled color {color}", color = hex), Politeness::Polite);
             }
         }
     }

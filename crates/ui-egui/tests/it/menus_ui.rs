@@ -7,6 +7,8 @@
 use std::sync::mpsc::channel;
 
 use crate::support::{Drive, build, builder, demo_session, driver, start};
+use egui::accesskit::{Live, Role};
+use egui_kittest::kittest::{NodeT, Queryable};
 use filmcraft_engine::project::ItemId;
 use filmcraft_ui_egui::FilmcraftApp;
 use serde_json::{Value, json};
@@ -294,9 +296,14 @@ fn new_color_matte_uses_the_program_sample_when_confirmed() {
     let mut d = Driver::new();
     let program = program_matte(&mut d);
     let count = d.app().session.project.items.len();
+    d.ok("ui.set", json!({"focused": "Project"}));
+    d.menu("window.maximizeFrame");
+    assert!(d.has("panel.Project"));
+    assert!(!d.has("program.picture"), "the maximized Project panel hides Program");
     d.menu("file.newColorMatte");
     d.ok("ui.set", json!({"menuDialog": {"name": "Sampled matte"}}));
     d.click("colorMatte.eyedropper");
+    assert!(d.has("program.picture"), "arming reveals the Program picture from the maximized layout");
     d.click("program.picture");
     let picked = picked_matte_color(&mut d, "#000000");
     let [red, green, blue, _] = filmcraft_color::parse_hex(&picked).unwrap();
@@ -323,9 +330,31 @@ fn editing_a_color_matte_can_cancel_the_pick_and_discard_a_sample() {
     d.click("matteColor.eyedropper");
     d.ok("ui.focus", json!({"id": "matteColor.pickCenter"}));
     d.ok("ui.key", json!({"key": "Enter"}));
-    picked_matte_color(&mut d, &original);
+    let picked = picked_matte_color(&mut d, &original);
+    let announcement = format!("Sampled color {picked}");
+    assert_eq!(d.harness.get_by_role_and_label(Role::Status, announcement.as_str()).accesskit_node().live(), Live::Polite);
+    assert!(d.harness.get_by_role_and_label(Role::Button, "Eyedropper").is_focused());
     d.click("matteColor.cancel");
     assert_eq!(matte_color(&mut d, item), original, "Cancel discards the sampled draft");
+}
+
+#[test]
+fn color_matte_eyedropper_stops_when_the_trim_monitor_replaces_program() {
+    let mut d = Driver::new();
+    program_matte(&mut d);
+    let clip = d.app().session.active_sequence().unwrap().video_tracks[0].items[0].id.0;
+    d.menu("file.newColorMatte");
+    d.click("colorMatte.eyedropper");
+    assert!(d.has("colorMatte.pickCenter"));
+
+    d.exec("trim.selectEditPoint", json!({"clip": clip, "edge": "out", "kind": "trim"}));
+    assert!(d.harness.get_by_role_and_label(Role::Button, "Eyedropper").accesskit_node().is_disabled());
+    assert!(d.harness.query_by_label("Clear the edit point selection to sample a color.").is_some());
+    assert!(!d.has("colorMatte.pickCenter"));
+
+    d.exec("trim.clear", json!({}));
+    assert!(!d.harness.get_by_role_and_label(Role::Button, "Eyedropper").accesskit_node().is_disabled());
+    assert!(!d.has("colorMatte.pickCenter"), "returning to Program leaves the picker disarmed");
 }
 
 /// A 24 × 16 RGGB DNG of a flat grey (12-bit, lossless JPEG): camera raw footage.
