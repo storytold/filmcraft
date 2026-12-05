@@ -68,6 +68,14 @@ fn a_bound_color_key_on_a_marker_opens_its_dialog_like_add_marker() {
     d.key("Shift+F9");
     assert_eq!(d.app().ui.marker_properties.as_ref().map(|m| m.marker), Some(existing), "the marker's dialog opens");
     assert_eq!(d.app().session.active_sequence().unwrap().markers, before, "no second marker");
+    // a color command refuses a `color` of its own there too, instead of opening the dialog
+    d.harness.state_mut().ui.marker_properties = None;
+    d.frames(2);
+    let reply = d.call("ui.menu.invoke", json!({"id": "markers.add.mango", "params": {"color": "Blue"}}));
+    d.frames(2);
+    assert_ne!(reply["ok"], json!(true), "{reply}");
+    assert!(d.app().ui.marker_properties.is_none(), "no dialog");
+    assert_eq!(d.app().session.active_sequence().unwrap().markers, before, "no marker");
 }
 
 #[test]
@@ -97,4 +105,22 @@ fn the_add_colored_marker_menu_shows_label_names_from_settings() {
     let renamed = item(&d);
     assert_ne!(renamed.label, built_in.label);
     assert!(renamed.label.contains("Hero shot"), "{}", renamed.label);
+}
+
+/// A label name the user set is shown as typed, even when it happens to be a word the menu's
+/// language would translate.
+#[test]
+fn a_renamed_label_shows_as_typed_in_a_translated_menu() {
+    use filmcraft_ui_egui::i18n::{I18N, code_lang};
+    let mut d = Driver::new();
+    let german = code_lang("de").unwrap_or_else(|| panic!("de is offered"));
+    assert_ne!(I18N.t(german, "Music"), "Music", "the test needs a name the German catalog translates");
+    d.exec("prefs.set", json!({"key": "general.interfaceLanguage", "value": "de"}));
+    d.frames(2);
+    d.harness.state_mut().session.prefs.labels.colors.get_mut("rose").unwrap().name = "Music".into();
+    let items = menu_model::list(&menu_model::build(d.app()));
+    for id in ["markers.add.rose", "edit.label.rose"] {
+        let item = items.iter().find(|i| i.id == id).unwrap();
+        assert_eq!(item.label, "Music", "{id}");
+    }
 }
