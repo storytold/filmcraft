@@ -1058,23 +1058,15 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     app.ui.extras.dialog = Some(d);
 }
 
-/// The Find dialog's marker colour choices: any colour, the presets, then the custom colours of
-/// the project's palette and of every marker in the project (a custom colour need not be saved
-/// to the palette), at most 64 custom colours.
+/// The Find dialog's marker colour choices: any colour, the presets, the project palette, then up
+/// to 64 more custom colours that markers use without being in the palette (a full palette
+/// doesn't hide them).
 fn marker_colors(app: &FilmcraftApp) -> Vec<(String, String)> {
-    let mut customs = super::custom_colors::available(app);
-    let project = &app.session.project;
-    for c in filmcraft_project::find::markers::MarkerQuery::default().find(project).iter().filter_map(|h| h.marker.custom_color) {
-        if customs.len() >= 64 {
-            break;
-        }
-        if !customs.contains(&c) {
-            customs.push(c);
-        }
-    }
+    let palette = super::custom_colors::available(app);
+    let used = filmcraft_project::find::markers::custom_colors(&app.session.project, &palette, 64);
     let mut out: Vec<(String, String)> = vec![(String::new(), "Any Color".into())];
     out.extend(Label::ALL.iter().map(|c| (c.name().to_string(), c.name().to_string())));
-    out.extend(customs.into_iter().map(|c| (c.hex(), super::custom_colors::name(app, c))));
+    out.extend(palette.into_iter().chain(used).map(|c| (c.hex(), super::custom_colors::name(app, c))));
     out
 }
 

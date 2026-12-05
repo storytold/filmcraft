@@ -103,26 +103,72 @@ impl MarkerQuery {
     /// track (video tracks, then audio tracks). Subclips show the markers of their media, which
     /// are listed once, under the media item.
     pub fn find<'a>(&self, p: &'a Project) -> Vec<MarkerHit<'a>> {
-        let mut out = Vec::new();
-        for id in super::panel_order(p) {
-            let Some(item) = p.item(id) else { continue };
-            match &item.kind {
-                ItemKind::Sequence(q) => {
-                    self.push(&mut out, MarkerOwner::Sequence(id), &q.markers);
-                    for track in q.all_tracks() {
-                        for clip in &track.items {
-                            self.push(&mut out, MarkerOwner::Clip { sequence: id, clip: clip.id }, &clip.markers);
-                        }
-                    }
-                }
-                ItemKind::Media(m) => self.push(&mut out, MarkerOwner::Media(id), &m.markers),
-                _ => {}
-            }
+        marker_lists(p).flat_map(|(owner, markers)| markers.iter().filter(|m| self.matches(m)).map(move |marker| MarkerHit { owner, marker })).collect()
+    }
+}
+
+/// Every list of markers in the project with its owner, in the order of [`MarkerQuery::find`].
+fn marker_lists(p: &Project) -> impl Iterator<Item = (MarkerOwner, &[Marker])> {
+    super::panel_order(p).into_iter().filter_map(|id| p.item(id).map(|item| (id, item))).flat_map(|(id, item)| {
+        let lists: Vec<(MarkerOwner, &[Marker])> = match &item.kind {
+            ItemKind::Sequence(q) => std::iter::once((MarkerOwner::Sequence(id), q.markers.as_slice()))
+                .chain(q.all_tracks().flat_map(|t| &t.items).map(|c| (MarkerOwner::Clip { sequence: id, clip: c.id }, c.markers.as_slice())))
+                .collect(),
+            ItemKind::Media(m) => vec![(MarkerOwner::Media(id), m.markers.as_slice())],
+            _ => Vec::new(),
+        };
+        lists
+    })
+}
+
+/// The distinct custom colours markers use, in the order of [`MarkerQuery::find`], leaving out
+/// those in `skip` (a palette already offered) and stopping at `limit`.
+pub fn custom_colors(p: &Project, skip: &[HexColor], limit: usize) -> Vec<HexColor> {
+    let mut out = Vec::new();
+    for c in marker_lists(p).flat_map(|(_, markers)| markers.iter().filter_map(|m| m.custom_color)) {
+        if out.len() >= limit {
+            break;
         }
-        out
+        if !skip.contains(&c) && !out.contains(&c) {
+            out.push(c);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{MarkerId, SequenceSettings};
+    use filmcraft_time::Tick;
+
+    fn marker(id: u64, color: [u8; 3]) -> Marker {
+        Marker {
+            url: String::new(),
+            author: String::new(),
+            custom_color: Some(HexColor(color)),
+            id: MarkerId(id),
+            start: Tick::ZERO,
+            duration: Tick::ZERO,
+            name: String::new(),
+            comment: String::new(),
+            kind: MarkerKind::Comment,
+            color: Label::Green,
+        }
     }
 
-    fn push<'a>(&self, out: &mut Vec<MarkerHit<'a>>, owner: MarkerOwner, markers: &'a [Marker]) {
-        out.extend(markers.iter().filter(|m| self.matches(m)).map(|marker| MarkerHit { owner, marker }));
+    #[test]
+    fn custom_colors_come_from_every_sequence_skip_the_palette_and_stop_at_the_limit() {
+        let mut p = Project::new("Colours");
+        let a = p.new_sequence("A", SequenceSettings::default(), 1, 1, None);
+        let b = p.new_sequence("B", SequenceSettings::default(), 1, 1, None);
+        p.sequence_mut(a).unwrap().markers = (0..3).map(|i| marker(i, [i as u8, 0, 0])).collect();
+        p.sequence_mut(b).unwrap().markers = vec![marker(10, [0, 0, 0]), marker(11, [9, 9, 9])];
+        let all = custom_colors(&p, &[], usize::MAX);
+        assert!(all.contains(&HexColor([9, 9, 9])), "a colour used only in another sequence is offered");
+        assert_eq!(all.len(), 4, "each colour once");
+        let palette = [HexColor([1, 0, 0])];
+        assert!(!custom_colors(&p, &palette, usize::MAX).contains(&palette[0]), "the palette is not repeated");
+        assert_eq!(custom_colors(&p, &palette, 2).len(), 2, "the list has its own limit");
     }
 }
