@@ -91,7 +91,7 @@ fn params_for(app: &FilmcraftApp, lesson: &str, id: &str, memo: &BTreeMap<&str, 
         ("basic.overlay", "effects.setParam") => json!({ "clip": overlay, "effect": "motion", "param": "scale", "value": 50.0 }),
         (_, "captions.add") => json!({ "text": "Welcome to FilmCraft.", "seconds": 0.0 }),
         (_, "captions.setStyle") => json!({ "track": "C1", "color": "#ffd400" }),
-        (_, "textStyle.create") => json!({ "name": "YouTube Yellow", "from": { "captionTrack": "C1" } }),
+        (_, "textStyle.create") => json!({ "name": "Bold Yellow", "from": { "captionTrack": "C1" } }),
         (_, "graphics.newText") => json!({ "text": "My Title", "time": ticks(5.0), "seconds": 3.0, "track": 2 }),
         ("everything.captions.styles", "textStyle.rename") => json!({ "id": first_style, "name": "Lower Third" }),
         ("everything.captions.styles", "textStyle.duplicate") => json!({ "id": first_style }),
@@ -223,6 +223,12 @@ fn run_lesson(lesson: &Lesson, pick: Option<(usize, usize)>) {
                 // the Export button runs file.exportMedia on the session (the menu item only opens the page)
                 let r = if cmd == "file.exportMedia" {
                     h.state_mut().session.execute(&cmd, p.clone()).unwrap_or_else(|e| panic!("{cmd} {p}: {e}"))
+                } else if cmd == "sequence.normalizeMixTrack" {
+                    // the menu item opens its dialog; OK runs the command
+                    invoke(&mut h, &cmd, p);
+                    frames(&mut h, 3);
+                    click(&mut h, "normalizeMix.ok");
+                    Value::Null
                 } else {
                     invoke(&mut h, &cmd, p)
                 };

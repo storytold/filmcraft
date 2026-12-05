@@ -27,6 +27,13 @@ use crate::state::ClipDialogDraft;
 pub struct Home {
     /// The project file open before the tour (`None`: an untitled project or none).
     pub project: Option<String>,
+    /// The `document_epoch` of the tour's demo project once it is open: while the open project
+    /// still has it, the demo is the one open; after File > Open (or New) mid-tour it is the
+    /// user's own project, which leaving the tour never closes.
+    pub demo: Option<u64>,
+    /// An untitled project open before the tour, unchanged (unsaved changes were offered for
+    /// saving first): put back on leaving the tour instead of an empty project.
+    pub untitled: Option<(std::sync::Arc<filmcraft_project::Project>, filmcraft_engine::EditorState)>,
     pub workspace: String,
     pub dock: dock::Layout,
 }
@@ -164,8 +171,9 @@ fn request_start(app: &mut FilmcraftApp, lesson: &str) -> Result<Value, String> 
     if app.learn_state.lesson(lesson).is_none() {
         return Err(tlf!("Unknown lesson: {lesson}", lesson));
     }
-    // the demo project of a running tour is disposable: no prompt for it
-    if app.session.is_dirty() && app.learn_state.home.is_none() {
+    // the demo project of a running tour is disposable: no prompt for it (but a project the
+    // user opened mid-tour is theirs)
+    if app.session.is_dirty() && !on_demo(app) {
         app.ui.clip_dialog = Some(ClipDialogDraft {
             command: "learn.start".into(),
             params: json!({"lesson": lesson}),
@@ -193,18 +201,26 @@ fn start_now(app: &mut FilmcraftApp, id: &str) -> Result<Value, String> {
     let in_tour = app.learn_state.home.is_some();
     let home = app.learn_state.home.take().unwrap_or_else(|| Home {
         project: app.session.path.clone(),
+        demo: None,
+        untitled: (app.session.path.is_none() && !app.session.is_dirty() && !app.session.project.items.is_empty())
+            .then(|| (app.session.project.clone(), app.session.state.clone())),
         workspace: app.ui.workspace.clone(),
         dock: app.ui.dock.clone(),
     });
     let checkpoint = lesson.checkpoint.clone().unwrap_or_else(|| default_checkpoint(lesson.session).to_string());
     app.learn_state.home = Some(home);
-    if let Err(e) = app.session.execute("learn.openCheckpoint", json!({"checkpoint": checkpoint})) {
-        // the project was not replaced: outside a tour nothing changed
-        if !in_tour {
-            app.learn_state.home = None;
+    // unsaved changes were offered for saving first (request_start), or are the demo's own
+    let opened = match app.session.execute("learn.openCheckpoint", json!({"checkpoint": checkpoint, "force": true})) {
+        Ok(r) => r,
+        Err(e) => {
+            // the project was not replaced: outside a tour nothing changed
+            if !in_tour {
+                app.learn_state.home = None;
+            }
+            return Err(e.to_string());
         }
-        return Err(e.to_string());
-    }
+    };
+    demo_opened(app, &opened);
     // Learning with the Learn panel, in memory only (never saved)
     app.show_workspace(lesson.workspace.as_deref().unwrap_or("Learning"));
     app.ui.dock = dock::with_learn(&app.ui.dock);
@@ -224,7 +240,11 @@ fn reset_demo(app: &mut FilmcraftApp) -> Result<Value, String> {
         return Err(tl!("No lesson is running.").into());
     };
     let checkpoint = lesson.checkpoint.clone().unwrap_or_else(|| default_checkpoint(lesson.session).to_string());
-    let r = app.session.execute("learn.openCheckpoint", json!({"checkpoint": checkpoint})).map_err(|e| e.to_string())?;
+    // only the demo's own changes are dropped without asking: a project the user opened is refused
+    // while it has unsaved changes
+    let force = on_demo(app);
+    let r = app.session.execute("learn.openCheckpoint", json!({"checkpoint": checkpoint, "force": force})).map_err(|e| e.to_string())?;
+    demo_opened(app, &r);
     if let Some(t) = app.learn.take() {
         tour_over(app, t, false);
     }
@@ -232,6 +252,22 @@ fn reset_demo(app: &mut FilmcraftApp) -> Result<Value, String> {
     note_step(app, &tour);
     app.learn = Some(tour);
     Ok(r)
+}
+
+/// Whether the open project is still the running tour's demo (not one the user opened mid-tour).
+fn on_demo(app: &FilmcraftApp) -> bool {
+    app.learn_state.home.as_ref().is_some_and(|h| h.demo == Some(app.session.document_epoch))
+}
+
+/// `learn.openCheckpoint` answered `opened`: remember the demo, and say so when its narration is
+/// quiet because the built-in voice cannot speak here (never a silent stand-in passed off as speech).
+fn demo_opened(app: &mut FilmcraftApp, opened: &Value) {
+    if let Some(home) = app.learn_state.home.as_mut() {
+        home.demo = Some(app.session.document_epoch);
+    }
+    if opened["speech"] == json!(false) {
+        app.ui.status = tl!("The built-in voice cannot speak on this system, so the demo narration is silent.").into();
+    }
 }
 
 /// Note the step a running tour shows, so a later Continue resumes there.
@@ -255,19 +291,30 @@ pub(crate) fn tour_over(app: &mut FilmcraftApp, mut tour: Tour, completed: bool)
     tour.end(app);
 }
 
-/// Leave the tour: close the demo, reopen the remembered project, and put back the workspace and
+/// Leave the tour: close the demo, reopen the remembered project (only while the demo is still the
+/// open project), and put back the workspace and
 /// layout in use before the tour, without saving anything.
 pub(crate) fn finish(app: &mut FilmcraftApp) {
     if let Some(t) = app.learn.take() {
         tour_over(app, t, false);
     }
+    let demo_open = on_demo(app);
     let Some(home) = app.learn_state.home.take() else { return };
-    let r = match &home.project {
-        Some(path) => app.session.execute("file.open", json!({"path": path})),
-        None => app.session.execute("file.closeProject", json!({"force": true})),
-    };
-    if let Err(e) = r {
-        app.ui.status = e.to_string();
+    // a project the user opened mid-tour stays open, untouched
+    if demo_open {
+        let r = match &home.project {
+            Some(path) => app.session.execute("file.open", json!({"path": path})),
+            None => match home.untitled.clone() {
+                Some((project, state)) => {
+                    app.session.restore_untitled(project, state);
+                    Ok(json!({}))
+                }
+                None => app.session.execute("file.closeProject", json!({"force": true})),
+            },
+        };
+        if let Err(e) = r {
+            app.ui.status = e.to_string();
+        }
     }
     restore_layout(app, home);
 }
@@ -278,8 +325,11 @@ pub(crate) fn close_for_exit(app: &mut FilmcraftApp) {
     if let Some(t) = app.learn.take() {
         tour_over(app, t, false);
     }
+    let demo_open = on_demo(app);
     let Some(home) = app.learn_state.home.take() else { return };
-    if let Err(e) = app.session.execute("file.closeProject", json!({"force": true})) {
+    // only the demo is dropped: a project the user opened mid-tour is left for the session's
+    // shutdown, which keeps its unsaved changes in the recovery journal
+    if demo_open && let Err(e) = app.session.execute("file.closeProject", json!({"force": true})) {
         log::warn!("closing the lesson's demo project: {e}");
     }
     restore_layout(app, home);

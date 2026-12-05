@@ -12,8 +12,8 @@ done = { command = "captions.setStyle" }
 
 [[step]]
 target = "panel.Properties"
-text = "Save the look as a text style named YouTube Yellow, from the Text Style menu in Properties. A style is a look you can reuse."
-done = { command = "textStyle.create", params = { name = "YouTube Yellow" } }
+text = "Save the look as a text style named Bold Yellow, from the Text Style menu in Properties. A style is a look you can reuse."
+done = { command = "textStyle.create", params = { name = "Bold Yellow" } }
 
 [[step]]
 target = "panel.Program"
@@ -23,7 +23,7 @@ done = { command = "graphics.newText" }
 
 [[step]]
 target = "panel.Properties"
-text = "With the title selected, pick YouTube Yellow from the Text Style menu: it takes the same look."
+text = "With the title selected, pick Bold Yellow from the Text Style menu: it takes the same look."
 done = { command = "textStyle.apply" }
 
 [[step]]

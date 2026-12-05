@@ -275,6 +275,7 @@ pub fn track_mixer(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let show_hide_id = egui::Id::unique(SHOW_HIDE_TRACKS_OPEN);
     let mut show_hide: bool = ui.data(|d| d.get_temp(show_hide_id)).unwrap_or(false);
     let (show_hide_key, meter_input_key) = (panel_key(app, "mixer.showHideTracks"), panel_key(app, "mixer.meterInputOnly"));
+    let mut meter_input_only = None;
     egui::Popup::menu(&mresp).show(|ui| {
         let r = ui.add(egui::Button::new(tl!("Show/Hide Tracks…")).shortcut_text(show_hide_key));
         app.auto.add("mixer.menu.showHide", r.rect, "Show/Hide Tracks…");
@@ -285,9 +286,15 @@ pub fn track_mixer(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         let r = ui.add(egui::Button::selectable(on, tl!("Meter Input(s) Only")).shortcut_text(meter_input_key));
         app.auto.add("mixer.menu.meterInputOnly", r.rect, "Meter Input(s) Only");
         if r.clicked() {
-            app.ui.mixer_meter_input_only = !on;
+            meter_input_only = Some(!on);
         }
     });
+    // through the command, with the state it sets, so observers (the Learn tour) see it
+    if let Some(on) = meter_input_only
+        && let Err(e) = crate::menus::invoke(app, &ui.ctx().clone(), "mixer.meterInputOnly", json!({"on": on}))
+    {
+        app.ui.status = e;
+    }
     if show_hide {
         let mut open = true;
         let mut close = false;

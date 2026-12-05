@@ -139,3 +139,25 @@ fn slow_motion_shot_follows_the_talk_on_v1() {
     let slow = v1.items.iter().find(|c| c.speed < 1.0).expect("a slowed clip on V1");
     assert!(v1.items.iter().filter(|c| c.speed >= 1.0).all(|c| c.start + c.duration <= slow.start), "it comes after the talk");
 }
+
+/// `learn.openCheckpoint` replaces the open project: like `file.closeProject` it refuses to drop
+/// unsaved changes unless `force` is given, and its result says whether the narration speaks.
+#[test]
+fn open_checkpoint_refuses_unsaved_changes_without_force() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = crate::Session { prefs_path: Some(dir.path().join("preferences.json")), ..crate::Session::default() };
+    s.execute("file.openDemoProject", serde_json::json!({})).unwrap();
+    let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id;
+    s.execute("timeline.select", serde_json::json!({"clips": [clip.0]})).unwrap();
+    s.execute("edit.label.rose", serde_json::json!({})).unwrap();
+    assert!(s.is_dirty());
+    let epoch = s.document_epoch;
+    let err = s.execute("learn.openCheckpoint", serde_json::json!({"checkpoint": "basic/start"}));
+    assert!(err.is_err(), "unsaved changes are not discarded silently");
+    assert_eq!(s.document_epoch, epoch, "the user's project is still open");
+    assert!(s.is_dirty());
+    let r = s.execute("learn.openCheckpoint", serde_json::json!({"checkpoint": "basic/start", "force": true})).unwrap();
+    assert_ne!(s.document_epoch, epoch);
+    assert_eq!(r["speech"], serde_json::json!(crate::learn_demo::speech_available()), "a quiet narration is reported");
+    assert!(crate::command_specs().iter().find(|c| c.id == "learn.openCheckpoint").unwrap().menu.is_empty(), "not in the menus or palette");
+}

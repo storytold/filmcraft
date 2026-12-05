@@ -1661,9 +1661,14 @@ fn build() -> Vec<CommandSpec> {
             Ok(json!({"sequence": seq.0}))
         }),
         // A Learn lesson's demo project (spec §7.8): generated under `<data dir>/learn/demo/`,
-        // opened unsaved and untitled, so a lesson never touches the user's own projects.
-        cmd!("learn.openCheckpoint", "Open Lesson Demo Project", [], None, r#"{"checkpoint":str}"#, always, |s, p| {
+        // opened unsaved and untitled, so a lesson never touches the user's own projects. Like
+        // `file.closeProject` it refuses to discard unsaved changes unless `force` is set (the Learn
+        // panel asks the user first). No menu path: it is not in the menus or the palette.
+        cmd!("learn.openCheckpoint", "Open Lesson Demo Project", [], None, r#"{"checkpoint":str,"force":bool=false}"#, always, |s, p| {
             let checkpoint = str_p(p, "checkpoint").ok_or_else(|| bad("learn.openCheckpoint", "need `checkpoint`"))?.to_string();
+            if s.is_dirty() && !p.get("force").and_then(Value::as_bool).unwrap_or(false) {
+                return Err(bad("learn.openCheckpoint", "the project has unsaved changes; save it first or pass `force: true` to discard them"));
+            }
             let dir = s.prefs_path.as_ref().and_then(|p| p.parent()).map(std::path::Path::to_path_buf).or_else(crate::autosave::default_data_dir);
             let dir = dir.ok_or_else(|| bad("learn.openCheckpoint", "no data directory for the demo project"))?;
             let p = crate::learn_demo::learn_demo_in(&s.media, &dir, &checkpoint).map_err(|e| bad("learn.openCheckpoint", e))?;
@@ -1685,7 +1690,8 @@ fn build() -> Vec<CommandSpec> {
             if let Some(seq) = seq {
                 s.events.push(crate::Event::OpenSequence(seq));
             }
-            Ok(json!({"checkpoint": checkpoint, "sequence": seq.map(|q| q.0)}))
+            // `speech: false`: the voice could not speak here, so the narration is quiet (rule 15)
+            Ok(json!({"checkpoint": checkpoint, "sequence": seq.map(|q| q.0), "speech": crate::learn_demo::speech_available()}))
         }),
         cmd!(
             "file.newSequence",

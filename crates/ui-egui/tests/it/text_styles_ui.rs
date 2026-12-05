@@ -13,7 +13,7 @@ fn style_picker_applies_style() {
     d.exec("playhead.set", json!({"seconds": 2}));
     let clip = d.exec("graphics.newText", json!({"text": "Title"}))["clip"].as_u64().expect("clip");
     d.exec("graphics.selectLayer", json!({"clip": clip, "layers": [0]}));
-    let style = d.exec("textStyle.create", json!({"name": "YouTube Yellow", "from": {"clip": clip}}))["id"].as_u64().expect("style id");
+    let style = d.exec("textStyle.create", json!({"name": "Bold Yellow", "from": {"clip": clip}}))["id"].as_u64().expect("style id");
     d.exec("textStyle.unlink", json!({"clip": clip}));
     d.frames(4);
     d.wait_for("graphics.style.picker");

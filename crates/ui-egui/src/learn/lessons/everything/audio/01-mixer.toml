@@ -27,17 +27,15 @@ done = "next"
 
 [[step]]
 target = "panel.AudioTrackMixer"
-text = "The mixer's panel menu has Show/Hide Tracks, to choose which strips appear, and Meter Input(s) Only, so the meters show what comes in rather than the result. Choose Meter Input(s) Only from the panel menu: each time you choose it, it switches between on and off."
-shortcut = "Ctrl+Shift+I"
-done = { command = "mixer.meterInputOnly" }
+text = "The mixer's panel menu (the button at the top left) has Show/Hide Tracks, to choose which strips appear, and Meter Input(s) Only, so the meters show what comes in rather than the result. Each time you choose Meter Input(s) Only it switches on or off; a check mark shows it is on. Turn it on now (if it is already checked, choose it twice)."
+done = { command = "mixer.meterInputOnly", params = { on = true } }
 
 [[step]]
 target = "panel.AudioTrackMixer"
-text = "Choose Meter Input(s) Only again to switch it back to how it was."
-shortcut = "Ctrl+Shift+I"
-done = { command = "mixer.meterInputOnly" }
+text = "Choose Meter Input(s) Only again to turn it off, so the meters show the result again."
+done = { command = "mixer.meterInputOnly", params = { on = false } }
 
 [[step]]
 target = "panel.AudioTrackMixer"
-text = "Two more mixing commands are in the Sequence menu. Add Audio Submix Track adds a bus that several tracks can feed, for example to share one reverb. Normalize Mix Track sets the level of the whole mix so its peak reaches the value you choose."
-done = "next"
+text = "Two more mixing commands are in the Sequence menu. Add Audio Submix Track adds a bus that several tracks can feed, for example to share one reverb. Normalize Mix Track sets the level of the whole mix so its peak reaches the value you choose. Choose one of them from the Sequence menu now."
+done = { any = [{ command = "mixer.addSubmix" }, { command = "sequence.normalizeMixTrack" }] }

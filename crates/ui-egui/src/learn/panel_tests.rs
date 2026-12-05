@@ -258,3 +258,56 @@ fn first_launch_notice_dismisses_for_good() {
     let h = harness(&dir);
     assert!(rect(&h, "learn.notice").is_none(), "not shown again on the next launch");
 }
+
+/// A project the user opens mid-tour is theirs: leaving the tour (or quitting the app) mid-tour
+/// leaves it open with its unsaved changes, instead of closing it or reopening the old one.
+#[test]
+fn leaving_the_tour_keeps_a_project_opened_mid_tour() {
+    let (_t, dir) = tmp();
+    let mut h = harness(&dir);
+    let other = dir.join("other.fcproj").to_string_lossy().into_owned();
+    let mine = h.state().session.path.clone().unwrap();
+    let s = &mut h.state_mut().session;
+    s.execute("file.saveAs", json!({"path": other})).unwrap();
+    s.execute("file.saveAs", json!({"path": mine})).unwrap();
+
+    for quit in [false, true] {
+        invoke(&mut h, "learn.start", json!({"lesson": LESSON})).unwrap();
+        assert!(h.state().learn.is_some(), "the tour runs");
+        h.state_mut().session.execute("file.open", json!({"path": other})).unwrap();
+        let s = &mut h.state_mut().session;
+        let c = s.active_sequence().unwrap().video_tracks[0].items[0].id;
+        s.execute("timeline.select", json!({"clips": [c.0]})).unwrap();
+        s.execute("edit.label.yellow", json!({})).unwrap();
+        let epoch = s.document_epoch;
+        if quit {
+            super::panel::close_for_exit(h.state_mut());
+        } else {
+            click(&mut h, "learn.card.exit");
+        }
+        let app = h.state();
+        assert!(app.learn.is_none() && app.learn_state.home.is_none(), "the tour is over");
+        assert_eq!(app.session.path.as_deref(), Some(other.as_str()), "the user's project is still open (quit: {quit})");
+        assert_eq!(app.session.document_epoch, epoch, "and was not reopened");
+        assert!(app.session.is_dirty(), "with its unsaved changes, for saving or recovery");
+        h.state_mut().session.execute("file.save", json!({})).unwrap();
+        h.state_mut().session.execute("file.open", json!({"path": mine})).unwrap();
+    }
+}
+
+/// An unchanged untitled project open when the tour starts is put back when it ends.
+#[test]
+fn leaving_the_tour_puts_back_an_untitled_project() {
+    let (_t, dir) = tmp();
+    let mut h = harness(&dir);
+    h.state_mut().session.execute("file.openDemoProject", json!({})).unwrap();
+    frames(&mut h, 2);
+    let items = h.state().session.project.items.len();
+    assert!(h.state().session.path.is_none() && items > 0 && !h.state().session.is_dirty());
+    invoke(&mut h, "learn.start", json!({"lesson": LESSON})).unwrap();
+    click(&mut h, "learn.card.exit");
+    let app = h.state();
+    assert!(app.session.path.is_none());
+    assert_eq!(app.session.project.items.len(), items, "the untitled project is back, not an empty one");
+    assert!(!app.session.is_dirty());
+}

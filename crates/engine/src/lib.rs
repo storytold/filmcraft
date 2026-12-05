@@ -884,6 +884,27 @@ impl Session {
         self.revision != self.saved_revision
     }
 
+    /// Install `project` (with its editor `state`) as a new, untitled, unchanged document: how a
+    /// frontend puts back an untitled project it set aside (the Learn tour's home project).
+    pub fn restore_untitled(&mut self, project: Arc<Project>, state: EditorState) {
+        self.project = project;
+        self.project_instance = Arc::new(());
+        self.document_epoch = self.document_epoch.wrapping_add(1);
+        self.history = Default::default();
+        self.history.limit = 200;
+        let open = state.open_sequences.clone();
+        self.state = state;
+        if self.path.take().is_some() {
+            self.previews.reset_temp();
+        }
+        self.revision += 1;
+        self.saved_revision = self.revision;
+        self.events.push(Event::ProjectChanged { revision: self.revision });
+        for seq in open {
+            self.events.push(Event::OpenSequence(seq));
+        }
+    }
+
     /// Run a command by id.
     pub fn execute(&mut self, id: &str, params: Value) -> Result<Value> {
         let spec = commands::find(id).ok_or_else(|| EngineError::UnknownCommand(id.to_string()))?;

@@ -275,8 +275,8 @@ fn write_media(dir: &Path) -> Result<Media, String> {
     let Narration { samples: speech, sentences, .. } = narration();
     let wav = crate::voiceover::write_wav_f32;
     Ok(Media {
-        narration: write("Narration.wav", &wav(&speech, filmcraft_tts::SAMPLE_RATE))?,
-        sentences,
+        narration: write("Narration.wav", &wav(speech, filmcraft_tts::SAMPLE_RATE))?,
+        sentences: sentences.clone(),
         music: write("Music_Bed.wav", &wav(&music_bed(), AUDIO_RATE))?,
         whoosh: write("Whoosh.wav", &wav(&whoosh(), AUDIO_RATE))?,
         pop: write("Pop.wav", &wav(&pop(), AUDIO_RATE))?,
@@ -294,7 +294,13 @@ struct Narration {
     spoke: bool,
 }
 
-fn narration() -> Narration {
+/// The narration, synthesized once per process (it is the same every time).
+fn narration() -> &'static Narration {
+    static N: std::sync::OnceLock<Narration> = std::sync::OnceLock::new();
+    N.get_or_init(synthesize_narration)
+}
+
+fn synthesize_narration() -> Narration {
     let rate = f64::from(filmcraft_tts::SAMPLE_RATE);
     let voice = filmcraft_tts::voice(filmcraft_tts::default_voice_id()).ok();
     let mut out = vec![0.0f32; (LEAD_IN * rate) as usize];
