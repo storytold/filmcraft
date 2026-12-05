@@ -199,7 +199,9 @@ point before its in point is an inverted range and skips the clip.
 DTD/entity expansion, duplicate IDs, negative/non-integer timeline ticks, non-integer source ticks, non-numeric speeds, cyclic nesting and nesting deeper than 64 levels
 still produce errors. The referenced graph is validated before unsupported clips are removed,
 so skipping a clip does not bypass the corruption or resource-limit checks. A failed import removes only
-its newly created destination and leaves the editor project unchanged.
+its newly created destination and leaves the editor project unchanged. Before it commits, the import reads the project
+file again, no further than the bytes it parsed, and cancels if they changed. An existing copy with the
+same digest name is checked the same way, no further than the copied size.
 
 Open workflow issues: probing, copying and explicitly requested hashing are synchronous and can
 block the caller on large inputs. Default linked import avoids the full-file SHA-256 pass;

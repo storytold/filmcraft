@@ -264,8 +264,14 @@ fn index_by_lower_case(names: impl IntoIterator<Item = std::io::Result<std::ffi:
 }
 
 /// SHA-256 (lower-case hex) and size of a whole regular file.
+#[cfg(test)]
 pub(crate) fn hash_file(path: &Path) -> Result<(String, u64)> {
     hash_file_within(path, u64::MAX).map_err(|failure| failure.error)
+}
+
+/// [`hash_file_within`] with the failure's error alone.
+pub(super) fn hash_file_bounded(path: &Path, max: u64) -> Result<(String, u64)> {
+    hash_file_within(path, max).map_err(|failure| failure.error)
 }
 
 /// Why a file could not be hashed, with how many of its bytes were read first: they count against
@@ -363,15 +369,17 @@ fn remove_partial(partial: &Path) -> Result<()> {
 
 /// Give a finished copy its content name `target`. When this import already holds that file (the
 /// same bytes from another source path), the existing copy is verified and kept instead.
-fn publish_copy(partial: &Path, target: &Path, digest: &str, hash: &dyn Fn(&Path) -> Result<(String, u64)>) -> Result<()> {
+fn publish_copy(partial: &Path, target: &Path, digest: &str, size: u64, hash: &dyn Fn(&Path, u64) -> Result<(String, u64)>) -> Result<()> {
     if std::fs::symlink_metadata(target).is_err() {
         return std::fs::rename(partial, target).map_err(io);
     }
     std::fs::remove_file(partial).map_err(io)?;
-    if hash(target)?.0 != digest {
-        return Err(bad(COMMAND, "media changed while copying; import cancelled"));
+    // Read no more than the copy's size: a longer file has changed, and is not hashed to its end.
+    match hash(target, size) {
+        Ok((existing, read)) if existing == digest && read == size => Ok(()),
+        Ok(_) => Err(bad(COMMAND, "media changed while copying; import cancelled")),
+        Err(e) => Err(bad(COMMAND, format!("media changed while copying; import cancelled ({e})"))),
     }
-    Ok(())
 }
 
 /// A source copy mode copied: the finished copy's stored path, SHA-256 and size, and the source
@@ -400,7 +408,7 @@ fn copy_media(s: &Session, src: &Path, partial: &Path, media_dir: &Path, file_io
     };
     let ext = src.extension().and_then(|e| e.to_str()).filter(|s| s.len() <= 16 && s.chars().all(|c| c.is_ascii_alphanumeric())).unwrap_or("media");
     let target = media_dir.join(format!("{digest}.{ext}"));
-    publish_copy(partial, &target, &digest, file_io.hash)?;
+    publish_copy(partial, &target, &digest, size, file_io.hash)?;
     let path = stored_path(&target);
     let source = s
         .media
@@ -435,8 +443,10 @@ fn report_entries(report: &filmcraft_interchange::Report) -> Vec<Value> {
 
 /// The whole-file reads `premiere.import` makes, replaceable in tests.
 pub(super) struct FileIo<'a> {
-    /// SHA-256 and size of a whole file: the project file, and a copy this import already made.
-    pub hash: &'a dyn Fn(&Path) -> Result<(String, u64)>,
+    /// SHA-256 and size of a whole file: the project file, read again to check that it did not
+    /// change during the import, and a copy this import already made. A file longer than the given
+    /// byte count is refused once that many are read.
+    pub hash: &'a dyn Fn(&Path, u64) -> Result<(String, u64)>,
     /// Copy media into a new file, hashing it on the way (copy mode).
     pub copy: &'a dyn Fn(&Path, &Path) -> std::result::Result<(String, u64), CopyError>,
 }
@@ -444,7 +454,7 @@ pub(super) struct FileIo<'a> {
 /// `premiere.import`: snapshot a Premiere project into a new destination directory, link or copy
 /// its media, and merge its bins, media and sequences into the project as one undoable edit.
 pub fn import(s: &mut Session, p: &Value) -> Result<Value> {
-    import_with_io(s, p, &FileIo { hash: &hash_file, copy: &copy_hashing })
+    import_with_io(s, p, &FileIo { hash: &hash_file_bounded, copy: &copy_hashing })
 }
 
 /// [`import`] with its whole-file reads replaceable in tests.
@@ -615,8 +625,12 @@ pub(super) fn import_with_io(s: &mut Session, p: &Value, file_io: &FileIo) -> Re
     // Placeholder dimensions are provisional; leave their source anchors automatic.
     fragment.project.resolve_placed_auto_points(|_| true, |it| it.as_media().is_none_or(|m| !placeholder(m)));
     // Refuse a changed project input rather than attaching the wrong source hash to its snapshot.
-    if hash(&source)?.0 != source_hash {
-        return Err(bad(COMMAND, "project changed during import; try again"));
+    // Read no more than the bytes parsed: a larger file has changed, and is not hashed to its end.
+    let parsed = bytes.len() as u64;
+    match hash(&source, parsed) {
+        Ok((digest, read)) if digest == source_hash && read == parsed => {}
+        Ok(_) => return Err(bad(COMMAND, "project changed during import; try again")),
+        Err(e) => return Err(bad(COMMAND, format!("project changed during import; try again ({e})"))),
     }
     let warnings: Vec<String> = report.entries.iter().map(|e| e.message.clone()).collect();
     let entries = report_entries(&report);
@@ -901,14 +915,27 @@ mod tests {
         // A finished copy takes its digest name; the same bytes again keep the existing copy once
         // it is verified, and a copy changed meanwhile cancels the import.
         let target = dir.join(format!("{}.bin", copied.0));
-        publish_copy(&partial, &target, &copied.0, &hash_file).unwrap();
+        publish_copy(&partial, &target, &copied.0, copied.1, &hash_file_bounded).unwrap();
         assert!(!partial.exists() && hash_file(&target).unwrap() == copied);
         copy_hashing(&source, &partial).unwrap();
-        publish_copy(&partial, &target, &copied.0, &hash_file).unwrap();
+        publish_copy(&partial, &target, &copied.0, copied.1, &hash_file_bounded).unwrap();
         assert!(!partial.exists() && hash_file(&target).unwrap() == copied);
         std::fs::write(&target, b"changed").unwrap();
         copy_hashing(&source, &partial).unwrap();
-        assert!(publish_copy(&partial, &target, &copied.0, &hash_file).unwrap_err().to_string().contains("changed while copying"));
+        assert!(publish_copy(&partial, &target, &copied.0, copied.1, &hash_file_bounded).unwrap_err().to_string().contains("changed while copying"));
+        // An existing copy grown past the copied size is refused without reading it to the end.
+        let mut grown = std::fs::read(&source).unwrap();
+        grown.resize(grown.len() + (1 << 20), 0);
+        std::fs::write(&target, grown).unwrap();
+        copy_hashing(&source, &partial).unwrap();
+        let read = std::cell::Cell::new(0);
+        let bounded = |path: &Path, max: u64| {
+            let outcome = hash_file_within(path, max);
+            read.set(outcome.as_ref().map_or_else(|f| f.read, |(_, n)| *n));
+            outcome.map_err(|f| f.error)
+        };
+        assert!(publish_copy(&partial, &target, &copied.0, copied.1, &bounded).unwrap_err().to_string().contains("changed while copying"));
+        assert!(read.get() <= copied.1 + 65536, "read {} of a {}-byte copy", read.get(), copied.1);
         std::fs::remove_dir_all(&dir).unwrap();
     }
     #[test]

@@ -384,12 +384,12 @@ fn premiere_link_never_calls_media_hasher_but_copy_still_does() {
     let doc = fixture.0.join("source.prproj").canonicalize().unwrap();
     let hashes = std::cell::Cell::new(0);
     let copies = std::cell::Cell::new(0);
-    let hash = |path: &std::path::Path| {
+    let hash = |path: &std::path::Path, max: u64| {
         if path != doc {
             hashes.set(hashes.get() + 1);
             return Err(crate::EngineError::Other("media hasher unavailable".into()));
         }
-        hash_file(path)
+        crate::premiere::hash_file_bounded(path, max)
     };
     // Copy mode hashes media while copying it; a source it cannot read stays offline.
     let copy = |_: &std::path::Path, _: &std::path::Path| {
@@ -421,11 +421,11 @@ fn premiere_copy_reads_media_in_one_pass() {
     let doc = fixture.0.join("source.prproj").canonicalize().unwrap();
     let hashes = std::cell::Cell::new(0);
     let copies = std::cell::Cell::new(0);
-    let hash = |path: &std::path::Path| {
+    let hash = |path: &std::path::Path, max: u64| {
         if path != doc {
             hashes.set(hashes.get() + 1);
         }
-        hash_file(path)
+        crate::premiere::hash_file_bounded(path, max)
     };
     let copy = |from: &std::path::Path, to: &std::path::Path| {
         copies.set(copies.get() + 1);
@@ -456,7 +456,7 @@ fn premiere_copy_describes_the_bytes_it_copied() {
         crate::premiere::copy_hashing(from, to)
     };
     let mut s = Session::default();
-    let io = crate::premiere::FileIo { hash: &hash_file, copy: &replaced };
+    let io = crate::premiere::FileIo { hash: &crate::premiere::hash_file_bounded, copy: &replaced };
     let result = crate::premiere::import_with_io(&mut s, &json!({"path":doc,"destination":fixture.0.join("copy"),"mediaMode":"copy"}), &io).unwrap();
     assert_eq!(result["offlineMedia"], json!([]), "{result}");
     let item = s.project.items.values().find(|i| i.as_media().is_some()).unwrap();
@@ -479,7 +479,7 @@ fn premiere_copy_describes_the_bytes_it_copied() {
     let mut s = Session::default();
     let before = s.project.clone();
     let destination = fixture.0.join("changed");
-    let io = crate::premiere::FileIo { hash: &hash_file, copy: &not_media };
+    let io = crate::premiere::FileIo { hash: &crate::premiere::hash_file_bounded, copy: &not_media };
     let error = crate::premiere::import_with_io(&mut s, &json!({"path":doc,"destination":destination,"mediaMode":"copy"}), &io).unwrap_err();
     assert!(error.to_string().contains("changed while copying"), "{error}");
     assert!(std::sync::Arc::ptr_eq(&s.project, &before) && !destination.exists(), "nothing imported, nothing left behind");
@@ -494,7 +494,7 @@ fn premiere_copy_that_cannot_read_its_source_keeps_the_source_fingerprint() {
     let doc = fixture.0.join("source.prproj").canonicalize().unwrap();
     let unreadable = |_: &std::path::Path, _: &std::path::Path| Err(crate::premiere::CopyError::Unreadable("read failed".into()));
     let mut s = Session::default();
-    let io = crate::premiere::FileIo { hash: &hash_file, copy: &unreadable };
+    let io = crate::premiere::FileIo { hash: &crate::premiere::hash_file_bounded, copy: &unreadable };
     let result = crate::premiere::import_with_io(&mut s, &json!({"path":doc,"destination":fixture.0.join("copy"),"mediaMode":"copy"}), &io).unwrap();
     assert_eq!(result["offlineMedia"], json!(["source.png"]), "{result}");
     let record = &s.project.workflow.as_ref().unwrap().imports[0].media[0];
@@ -532,6 +532,33 @@ fn premiere_import_reports_levels_and_names_an_existing_destination() {
     assert!(matches!(error, crate::EngineError::BadParams { .. }) && error.to_string().contains("already exists"), "{error}");
     assert!(std::sync::Arc::ptr_eq(&s.project, &before));
     assert!(destination.join("provenance.json").is_file(), "the existing destination is left as it was");
+}
+
+/// The check that the project did not change during the import reads no more than the bytes the
+/// import parsed: a project replaced by a much larger file is refused without hashing it to the end.
+#[test]
+fn premiere_source_check_reads_at_most_the_parsed_length() {
+    let fixture = Fixture::new();
+    let doc = fixture.0.join("source.prproj").canonicalize().unwrap();
+    let parsed = std::fs::metadata(&doc).unwrap().len();
+    let read = std::cell::Cell::new(None);
+    let hash = |path: &std::path::Path, max: u64| {
+        // The project is replaced by a much larger file while its media is processed.
+        let mut grown = std::fs::read(path).unwrap();
+        grown.resize(grown.len() + (4 << 20), b' ');
+        std::fs::write(path, grown).unwrap();
+        let outcome = crate::premiere::hash_file_within(path, max);
+        read.set(Some(outcome.as_ref().map_or_else(|f| f.read, |(_, n)| *n)));
+        outcome.map_err(|f| f.error)
+    };
+    let copy = |_: &std::path::Path, _: &std::path::Path| Err(crate::premiere::CopyError::Unreadable("unused".into()));
+    let mut s = Session::default();
+    let io = crate::premiere::FileIo { hash: &hash, copy: &copy };
+    let err = crate::premiere::import_with_io(&mut s, &json!({"path":doc,"destination":fixture.0.join("link")}), &io).unwrap_err();
+    assert!(err.to_string().contains("project changed during import"), "{err}");
+    let read = read.get().expect("the source is checked");
+    assert!(read <= parsed + 65536, "read {read} bytes of a project parsed at {parsed}");
+    assert!(s.project.workflow.is_none());
 }
 
 #[test]
