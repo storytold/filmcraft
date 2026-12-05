@@ -838,7 +838,11 @@ fn normalize_otio_clip(clip: &mut serde_json::Value, kind: film::TrackKind, bana
     }
     let Some(clip) = clip.as_object_mut() else { return };
     let Some(metadata) = clip.entry("metadata").or_insert_with(|| json!({})).as_object_mut() else { return };
-    let Some(filmcraft) = metadata.entry("filmcraft").or_insert_with(|| json!({})).as_object_mut() else { return };
+    let filmcraft = metadata.entry("filmcraft").or_default();
+    if filmcraft.is_null() {
+        *filmcraft = json!({});
+    }
+    let Some(filmcraft) = filmcraft.as_object_mut() else { return };
     if let Some(effects) = effects {
         filmcraft.insert("effects".into(), effects);
     }
@@ -1374,19 +1378,21 @@ mod tests {
     #[test]
     fn otio_import_keeps_bypassed_effects_disabled() {
         use serde_json::json;
-        let (clip, _) = import_external_otio(
-            0,
-            "Video",
-            json!(null),
-            json!([
-                {"OTIO_SCHEMA": "Effect.1", "effect_name": "Gaussian Blur", "enabled": false},
-                {"OTIO_SCHEMA": "Effect.1", "effect_name": "Opacity", "enabled": false}
-            ]),
-            json!({}),
-        );
-        assert!(!clip.effect("gaussian_blur").unwrap().enabled);
-        assert!(!clip.effect("opacity").unwrap().enabled);
-        assert_eq!(clip.effects.iter().filter(|e| e.effect == "opacity").count(), 1);
+        for namespace in [json!({}), json!(null)] {
+            let (clip, _) = import_external_otio(
+                0,
+                "Video",
+                json!(null),
+                json!([
+                    {"OTIO_SCHEMA": "Effect.1", "effect_name": "Gaussian Blur", "enabled": false},
+                    {"OTIO_SCHEMA": "Effect.1", "effect_name": "Opacity", "enabled": false}
+                ]),
+                namespace,
+            );
+            assert!(!clip.effect("gaussian_blur").unwrap().enabled);
+            assert!(!clip.effect("opacity").unwrap().enabled);
+            assert_eq!(clip.effects.iter().filter(|e| e.effect == "opacity").count(), 1);
+        }
     }
 
     #[test]
