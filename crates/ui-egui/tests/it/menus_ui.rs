@@ -204,6 +204,31 @@ fn import_image_sequence_from_the_file_menu_and_media_browser() {
 }
 
 #[test]
+fn find_dialog_goes_to_a_marker_in_another_sequence() {
+    let mut d = Driver::new();
+    let first = d.app().session.state.active_sequence.unwrap();
+    d.exec("file.newSequence", json!({"name": "Second"}));
+    let second = d.app().session.state.active_sequence.unwrap();
+    assert_ne!(first, second);
+    let marker =
+        d.exec("markers.add", json!({"frame": 50, "name": "Needle drop", "comment": "licensed track", "color": "Cerulean"}))["marker"].as_u64().unwrap();
+    d.exec("sequence.open", json!({"item": first.0}));
+    d.menu("edit.find");
+    d.click("find.scope.markers");
+    for id in ["find.row.0.text", "find.markerIn.all", "find.markerIn.name", "find.markerIn.comment", "find.markerColor", "find.caseSensitive"] {
+        assert!(d.has(id), "{id}");
+    }
+    d.click("find.markerIn.comment");
+    d.ok("ui.dialog.set", json!({"dialog": "top", "fields": [{"field": "row.0.text", "value": "LICENSED"}]}));
+    d.click("find.ok");
+    let s = &d.app().session;
+    let start = s.project.sequence(second).unwrap().markers.iter().find(|m| m.id.0 == marker).unwrap().start;
+    assert_eq!(s.state.active_sequence, Some(second), "the marker's sequence opens");
+    assert_eq!(s.playhead(), start, "with the playhead on the marker");
+    assert!(d.dialog_open(), "Find stays open for Find Next");
+}
+
+#[test]
 fn find_dialog_and_search_bins() {
     let mut d = Driver::new();
     d.ok("ui.set", json!({"focused": "Project"}));

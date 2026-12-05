@@ -488,3 +488,38 @@ includes a SystemPanel row where available. The `<prefix>.native` button opens t
 `<prefix>.hex` edits the opaque color. Live changes affect the draft until its owning dialog
 applies them. Inline value wells use `ColorPopover`, with alpha only for values that carry it,
 such as gradient stops.
+
+### Finding markers across the project
+
+`markers.find {text?, in?, caseSensitive?, color?, kind?}` lists the markers of every sequence,
+every media item and every clip on a timeline, not only the open sequence or source. `text`
+matches the name or the comment (`in:"all"`, the default), or only one of them
+(`in:"name"`, `in:"comment"`); it ignores case unless `caseSensitive` is true. `color` takes a
+preset name or `#RRGGBB`: a preset matches markers of that preset without a custom colour, and a
+hex value matches that exact custom colour. `kind` is `comment`, `chapter`, `segmentation`,
+`webLink` or `flashCue`. Every filter given must match, and no filter lists every marker of the
+project. Results come in Project panel order; a sequence lists its own markers, then those of
+its clips. A subclip shows its media's markers, so they are listed once, under the media item.
+
+Each result has `marker`, `start` and `duration` (ticks), `name`, `comment`, `kind`, `color`,
+`author`, `url`, `ownerName`, `clipName` for a clip's marker, and `owner` in the form
+`markers.goTo` takes. `markers.edit` and `markers.delete` take the sequence and source forms;
+they don't edit a clip's markers yet.
+
+| Marker | `owner` | `start` is |
+|---|---|---|
+| sequence marker | `{"target":"program","sequence":id}` | sequence time |
+| clip marker of a media item | `{"target":"source","item":id}` | media time |
+| marker of one clip on a timeline | `{"target":"clip","sequence":id,"clip":id}` | the clip's media time |
+
+`markers.goTo {...owner, marker}` opens the owner and puts the playhead on the marker's start:
+a sequence marker opens its sequence in the Timeline, and a media item's marker opens the item
+in the Source monitor. A clip's marker opens the sequence at the frame where the clip shows the
+marker's media frame; when the clip's In or Out point has trimmed that frame away, the command
+fails and says so.
+
+Edit ▸ Find… has a Markers scope (`edit.find {scope:"markers", text, in, caseSensitive, color, kind}`)
+over the same search. Find goes to the first match and Find Next to the next one, opening each
+marker's sequence or source in turn. A colour or kind alone is enough to search. In the dialog,
+`find.scope.markers` chooses the scope, `find.in.<all|name|comment>` the field and `find.color`
+the colour.
