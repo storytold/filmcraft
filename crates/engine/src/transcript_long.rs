@@ -102,7 +102,7 @@ pub fn need_bytes(samples: u64, model: &str) -> u64 {
 pub fn plan(samples: u64, model: &str, available: Option<u64>, resumed_samples: Option<u64>) -> Plan {
     let duration_seconds = samples as f64 / RATE as f64;
     let need = need_bytes(samples, model);
-    let resume = resumed_samples.filter(|&d| d > 0 && d < samples).map(|d| (d as f64 / RATE as f64, duration_seconds));
+    let resume = resumed_samples.filter(|&d| d > 0 && d <= samples).map(|d| (d as f64 / RATE as f64, duration_seconds));
     let seconds = samples / RATE;
     let (recommended, reason) = if seconds < ASK_FROM_SECONDS {
         (Mode::Whole, "short")
@@ -142,7 +142,8 @@ pub(crate) fn cut_point(audio: &[f32]) -> usize {
 
 /// Shift a part's words (times relative to the part) by its start, and merge it into `all`.
 /// Speaker indexes are local to each independently transcribed part, so each part receives a
-/// disjoint range and a label that exposes the part-local identity.
+/// disjoint range. Default names (`Speaker N`, as diarization writes them) are renumbered to the
+/// merged index, so no new display text is added and merging again leaves them as they are.
 pub(crate) fn merge_part(all: &mut Transcript, mut part: Transcript, start_samples: u64) {
     part.normalize();
     let ticks_per_sample = filmcraft_time::TICKS_PER_SECOND / RATE as i64;
@@ -152,10 +153,10 @@ pub(crate) fn merge_part(all: &mut Transcript, mut part: Transcript, start_sampl
         w.end += offset;
     }
     let speaker_offset = u32::try_from(all.speakers.len()).unwrap_or(u32::MAX);
-    let part_label = format!("part at {}s", start_samples / RATE);
     let local_count = u32::try_from(part.speakers.len()).unwrap_or(u32::MAX);
     for speaker in part.speakers {
-        let name = if speaker.name.contains(" (part at ") { speaker.name } else { format!("{} ({part_label})", speaker.name) };
+        let numbered = speaker.name.strip_prefix("Speaker ").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+        let name = if numbered { format!("Speaker {}", all.speakers.len() + 1) } else { speaker.name };
         all.speakers.push(filmcraft_project::Speaker { name });
     }
     // one pass, so an index already moved is never moved again
@@ -322,6 +323,9 @@ mod tests {
         assert_eq!(plan(10 * MIN, "whisper-small", Some(16 * gb), None).reason, "short");
         assert!(!plan(10 * MIN, "whisper-small", Some(16 * gb), None).ask_user);
         assert_eq!(plan(30 * MIN, "whisper-small", Some(16 * gb), Some(5 * MIN)).reason, "resume");
+        // a finished run kept for a retry is reused, not transcribed again in one pass
+        let done = plan(30 * MIN, "whisper-small", Some(64 * gb), Some(30 * MIN));
+        assert_eq!((done.recommended, done.reason), (Mode::Segmented, "resume"));
         let tight = plan(100 * MIN, "whisper-small", Some(gb), None);
         assert_eq!((tight.recommended, tight.reason), (Mode::Segmented, "memory"));
         let fits = plan(40 * MIN, "whisper-small", Some(16 * gb), None);
@@ -386,7 +390,7 @@ mod tests {
         merge_part(&mut all, first, 0);
         merge_part(&mut all, second, 10 * RATE);
         assert_eq!(all.words.iter().map(|word| word.speaker).collect::<Vec<_>>(), [Some(0), Some(1)]);
-        assert_eq!(all.speakers.iter().map(|speaker| speaker.name.as_str()).collect::<Vec<_>>(), ["Speaker 1 (part at 0s)", "Speaker 1 (part at 10s)"]);
+        assert_eq!(all.speakers.iter().map(|speaker| speaker.name.as_str()).collect::<Vec<_>>(), ["Speaker 1", "Speaker 2"]);
     }
 
     #[test]
