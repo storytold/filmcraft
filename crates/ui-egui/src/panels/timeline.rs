@@ -87,13 +87,30 @@ const SNAP_PX: f32 = 9.0;
 /// Waveform peaks are kept per audio stream: (item, index into the media's `audio_streams`).
 pub type PeakKey = (ItemId, usize);
 
+/// Which track kinds an effect or preset drop applies to, matching the engine apply path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct EffectDropFilter {
+    pub video: bool,
+    pub audio: bool,
+    pub retarget_audio_links: bool,
+}
+
+impl EffectDropFilter {
+    pub fn accepts(self, kind: TrackKind) -> bool {
+        match kind {
+            TrackKind::Video => self.video,
+            TrackKind::Audio => self.audio,
+        }
+    }
+}
+
 /// Cached outline targets for an active non-transition effect drag, avoiding per-frame
 /// sequence scans, `audio_effect_targets` recomputation, and selection cloning while hovering.
 pub(super) struct EffectDropPreviewCache {
     pub revision: u64,
     pub project: usize,
     pub sequence: Option<ItemId>,
-    pub is_audio: bool,
+    pub filter: EffectDropFilter,
     /// `Some(clip)` when hovering an unselected clip; `None` when targeting `selection`.
     pub single: Option<ClipId>,
     /// Snapshot of `session.state.selection` when `single` is `None`.

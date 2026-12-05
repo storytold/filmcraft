@@ -58,7 +58,9 @@ fn effect_drop_targets_selected_group_or_unselected_clip_and_undoes_once() {
     ] {
         for selected_target in [true, false] {
             let mut h = harness(search);
-            let ids: Vec<_> = h.state().session.active_sequence().unwrap().video_tracks[0].items.iter().map(|i| i.id).collect();
+            let q = h.state().session.active_sequence().unwrap();
+            let ids: Vec<_> = q.video_tracks[0].items.iter().map(|i| i.id).collect();
+            let audio_ids: Vec<_> = q.audio_tracks[0].items.iter().map(|i| i.id).collect();
             let selection = [ids[0], ids[1]];
             h.state_mut().session.execute("timeline.select", json!({"clips": selection.iter().map(|c| c.0).collect::<Vec<_>>()})).unwrap();
             step(&mut h);
@@ -74,6 +76,13 @@ fn effect_drop_targets_selected_group_or_unselected_clip_and_undoes_once() {
             assert_eq!(h.state().session.project.to_json(), before, "hover must not edit");
             for id in &ids {
                 assert_eq!(h.state().auto.elements.iter().any(|e| e.id == format!("timeline.effectDropPreview.{}", id.0)), expected.contains(id));
+            }
+            // Linked audio clips in the selection do not receive video effects or video/Lumetri presets.
+            for id in &audio_ids {
+                assert!(
+                    !h.state().auto.elements.iter().any(|e| e.id == format!("timeline.effectDropPreview.{}", id.0)),
+                    "video effect/preset {search} must not outline audio clip {id:?}"
+                );
             }
             if let Some(dir) = std::env::var_os("FILMCRAFT_UI_SNAPSHOT_DIR") {
                 let dir = std::path::PathBuf::from(dir);
@@ -162,9 +171,15 @@ fn audio_effect_preview_includes_linked_recipients_and_deduplicates_them() {
         pointer(&mut h, from, Some(true));
         pointer(&mut h, from + vec2(0.0, 10.0), None);
         pointer(&mut h, to, None);
-        for (i, id) in video.iter().enumerate().chain(audio.iter().enumerate()) {
+        for (i, id) in audio.iter().enumerate() {
             let count = h.state().auto.elements.iter().filter(|e| e.id == format!("timeline.effectDropPreview.{}", id.0)).count();
-            assert_eq!(count, usize::from(i < 2), "preview recipient {id:?}");
+            assert_eq!(count, usize::from(i < 2), "audio preview recipient {id:?}");
+        }
+        for id in &video {
+            assert!(
+                !h.state().auto.elements.iter().any(|e| e.id == format!("timeline.effectDropPreview.{}", id.0)),
+                "audio effect must not outline video clip {id:?}"
+            );
         }
         assert_eq!(h.state().session.project.to_json(), before, "hover must not edit");
         pointer(&mut h, to, Some(false));
@@ -187,10 +202,13 @@ fn audio_effect_preview_includes_linked_recipients_and_deduplicates_them() {
 /// Confine scrolled previews to their own track panes and omit fully hidden outlines.
 #[test]
 fn effect_preview_stays_in_its_video_or_audio_pane_after_vertical_scroll() {
-    for (case, video_scroll, audio_scroll, audio_height) in
-        [("video bottom", 50.0, 0.0, 100.0), ("audio top", 0.0, 50.0, 100.0), ("audio bottom", 0.0, 0.0, 200.0), ("hidden video", 10_000.0, 0.0, 100.0)]
-    {
-        let mut h = harness("Parametric Equalizer");
+    for (case, search, source, video_scroll, audio_scroll, audio_height, target_audio) in [
+        ("video bottom", "Gaussian Blur", "effects.item.gaussian_blur", 50.0, 0.0, 100.0, false),
+        ("audio top", "Parametric Equalizer", "effects.item.parametric_eq", 0.0, 50.0, 100.0, true),
+        ("audio bottom", "Parametric Equalizer", "effects.item.parametric_eq", 0.0, 0.0, 200.0, true),
+        ("hidden video", "Gaussian Blur", "effects.item.gaussian_blur", 10_000.0, 0.0, 100.0, false),
+    ] {
+        let mut h = harness(search);
         let q = h.state().session.active_sequence().unwrap();
         let video = q.video_tracks[0].items[0].id;
         let audio = q.audio_tracks[0].items[0].id;
@@ -207,35 +225,37 @@ fn effect_preview_stays_in_its_video_or_audio_pane_after_vertical_scroll() {
         let shown = layout.shown(row).intersect(layout.content);
         let to = pos2((layout.x_of(it.start) + layout.x_of(it.end())) / 2.0, shown.center().y);
         assert!(shown.is_positive(), "{case}: hover stays in a visible track");
-        let from = rect(&h, "effects.item.parametric_eq").center();
+        let from = rect(&h, source).center();
         let before = h.state().session.project.to_json();
         pointer(&mut h, from, Some(true));
         pointer(&mut h, from + vec2(0.0, 10.0), None);
         pointer(&mut h, to, None);
-        for id in [video, audio] {
-            let (tid, it) = h.state().session.active_sequence().unwrap().find_item(id).unwrap();
-            let row = layout.rows.iter().find(|r| r.track == tid).unwrap();
-            let expected = Rect::from_min_max(pos2(layout.x_of(it.start), row.rect.top()), pos2(layout.x_of(it.end()), row.rect.bottom()));
-            let pane = layout.shown(row).intersect(layout.content);
-            let visible = expected.intersect(pane).is_positive();
-            let previews: Vec<_> = h.state().auto.elements.iter().filter(|e| e.id == format!("timeline.effectDropPreview.{}", id.0)).collect();
-            assert_eq!(previews.len(), usize::from(visible), "{case}: preview visibility for {id:?}");
-            let outlines: Vec<_> = h
-                .output()
-                .shapes
-                .iter()
-                .filter(
-                    |s| matches!(&s.shape, egui::Shape::Rect(r) if r.rect == expected && r.stroke.width == 2.0 && r.stroke.color == h.state().tokens.accent),
-                )
-                .collect();
-            assert_eq!(!outlines.is_empty(), visible, "{case}: painted outline visibility");
-            for outline in outlines {
-                assert!(pane.contains_rect(outline.clip_rect), "{case}: {:?} escapes {pane:?}", outline.clip_rect);
-            }
-            for preview in previews {
-                let [x, y, w, height] = preview.rect;
-                assert!(pane.contains_rect(Rect::from_min_size(pos2(x, y), vec2(w, height))), "{case}: automation must match the visible preview");
-            }
+        let recipient = if target_audio { audio } else { video };
+        let non_recipient = if target_audio { video } else { audio };
+        assert!(
+            !h.state().auto.elements.iter().any(|e| e.id == format!("timeline.effectDropPreview.{}", non_recipient.0)),
+            "{case}: non-recipient clip must not be outlined"
+        );
+        let (tid, it) = h.state().session.active_sequence().unwrap().find_item(recipient).unwrap();
+        let row = layout.rows.iter().find(|r| r.track == tid).unwrap();
+        let expected = Rect::from_min_max(pos2(layout.x_of(it.start), row.rect.top()), pos2(layout.x_of(it.end()), row.rect.bottom()));
+        let pane = layout.shown(row).intersect(layout.content);
+        let visible = expected.intersect(pane).is_positive();
+        let previews: Vec<_> = h.state().auto.elements.iter().filter(|e| e.id == format!("timeline.effectDropPreview.{}", recipient.0)).collect();
+        assert_eq!(previews.len(), usize::from(visible), "{case}: preview visibility for {recipient:?}");
+        let outlines: Vec<_> = h
+            .output()
+            .shapes
+            .iter()
+            .filter(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.rect == expected && r.stroke.width == 2.0 && r.stroke.color == h.state().tokens.accent))
+            .collect();
+        assert_eq!(!outlines.is_empty(), visible, "{case}: painted outline visibility");
+        for outline in outlines {
+            assert!(pane.contains_rect(outline.clip_rect), "{case}: {:?} escapes {pane:?}", outline.clip_rect);
+        }
+        for preview in previews {
+            let [x, y, w, height] = preview.rect;
+            assert!(pane.contains_rect(Rect::from_min_size(pos2(x, y), vec2(w, height))), "{case}: automation must match the visible preview");
         }
         assert_eq!(h.state().session.project.to_json(), before, "hover must not edit");
         if let Some(dir) = std::env::var_os("FILMCRAFT_UI_SNAPSHOT_DIR") {
@@ -293,15 +313,13 @@ fn large_selection_audio_effect_drag_previews_and_applies_cleanly() {
 
     pointer(&mut h, from, Some(true));
     pointer(&mut h, from + vec2(0.0, 10.0), None);
-    // Hover over an unselected clip first: only that clip and its linked audio should preview.
+    // Hover over an unselected video clip first: only its linked audio recipient should preview.
     pointer(&mut h, unsel, None);
     let preview_ids = |h: &AppHarness| -> Vec<String> {
         h.state().auto.elements.iter().filter(|e| e.id.starts_with("timeline.effectDropPreview.")).map(|e| e.id.clone()).collect()
     };
     let unsel_previews = preview_ids(&h);
-    assert_eq!(unsel_previews.len(), 2);
-    assert!(unsel_previews.contains(&format!("timeline.effectDropPreview.{}", unselected_v.0)));
-    assert!(unsel_previews.contains(&format!("timeline.effectDropPreview.{}", unselected_a.0)));
+    assert_eq!(unsel_previews, vec![format!("timeline.effectDropPreview.{}", unselected_a.0)]);
 
     // Move onto selected clips across multiple hover frames to exercise the cached selection path.
     for _ in 0..5 {
@@ -309,9 +327,11 @@ fn large_selection_audio_effect_drag_previews_and_applies_cleanly() {
         pointer(&mut h, sel_b, None);
     }
     let sel_previews = preview_ids(&h);
-    assert!(sel_previews.len() > 4, "visible selected clips and linked audio should be previewed");
-    assert!(!sel_previews.contains(&format!("timeline.effectDropPreview.{}", unselected_v.0)));
+    assert!(sel_previews.len() > 2, "visible selected audio recipients should be previewed");
     assert!(!sel_previews.contains(&format!("timeline.effectDropPreview.{}", unselected_a.0)));
+    for id in &video {
+        assert!(!sel_previews.contains(&format!("timeline.effectDropPreview.{}", id.0)), "video clip {id:?} must not be outlined for an audio effect");
+    }
     let unique: std::collections::HashSet<_> = sel_previews.iter().collect();
     assert_eq!(unique.len(), sel_previews.len(), "preview outlines must be deduplicated");
     assert_eq!(h.state().session.project.to_json(), before, "hover must not edit");

@@ -6,9 +6,9 @@ use super::layout::{Layout, max_scroll, min_pps, new_track_at};
 use super::menus::{CLIP_MENU, EditPointTarget, edit_point_menu, gap_menu, marker_menu, multicam_menu, ruler_menu};
 use super::snap::{snap, snap_playhead, snap_transition};
 use super::{
-    Align2, ClipId, Color32, CursorIcon, Drag, EdgeKind, EffectDropPreviewCache, FilmcraftApp, Grab, HashMap, Hit, MarkerId, MarqueeAnchor, Pos2, Pressed,
-    Rect, Sense, Sequence, Stroke, StrokeKind, Tick, Tokens, Tool, TrackId, TrackItem, TrackKind, Value, edge_geometry, grab_at, hit, hit_secondary, json,
-    marker_at, marker_under_pointer, pos2, selection_trim_kind, vec2,
+    Align2, ClipId, Color32, CursorIcon, Drag, EdgeKind, EffectDropFilter, EffectDropPreviewCache, FilmcraftApp, Grab, HashMap, Hit, MarkerId, MarqueeAnchor,
+    Pos2, Pressed, Rect, Sense, Sequence, Stroke, StrokeKind, Tick, Tokens, Tool, TrackId, TrackItem, TrackKind, Value, edge_geometry, grab_at, hit,
+    hit_secondary, json, marker_at, marker_under_pointer, pos2, selection_trim_kind, vec2,
 };
 
 pub(super) fn preview_drag(
@@ -1146,21 +1146,38 @@ fn drop_targets(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, layou
     }
 }
 
-/// Build deduplicated outline targets `(clip, track, start, end)` in a single pass over `seq`.
+/// Determine which track kinds a non-transition effect or preset drop applies to, matching
+/// `effects.apply`, `presets.apply`, and `lumetri.applyPreset`.
+fn effect_drop_filter(session: &filmcraft_engine::Session, effect: &str, effect_kind: Option<filmcraft_project::EffectKind>) -> EffectDropFilter {
+    if let Some(name) = effect.strip_prefix("preset:") {
+        return session.presets.find(name).map_or(EffectDropFilter { video: false, audio: false, retarget_audio_links: false }, |preset| EffectDropFilter {
+            video: preset.effects.iter().any(|e| e.def().is_some_and(|d| d.kind != filmcraft_project::EffectKind::Audio)),
+            audio: preset.effects.iter().any(|e| e.def().is_some_and(|d| d.kind == filmcraft_project::EffectKind::Audio)),
+            retarget_audio_links: false,
+        });
+    }
+    if effect.starts_with(crate::panels::LUMETRI_PRESET_PREFIX) {
+        return EffectDropFilter { video: true, audio: false, retarget_audio_links: false };
+    }
+    let is_audio = matches!(effect_kind, Some(filmcraft_project::EffectKind::Audio));
+    EffectDropFilter { video: !is_audio, audio: is_audio, retarget_audio_links: is_audio }
+}
+
+/// Build deduplicated outline targets `(clip, track, start, end)` matching the apply path in a single pass over `seq`.
 fn build_effect_drop_outline_targets(
     session: &filmcraft_engine::Session,
     seq: &Sequence,
     single: Option<ClipId>,
-    hovered: (TrackId, Tick, Tick),
-    is_audio: bool,
+    hovered: (TrackId, TrackKind, Tick, Tick),
+    filter: EffectDropFilter,
 ) -> Vec<(ClipId, TrackId, Tick, Tick)> {
     if let Some(clip) = single
-        && !is_audio
+        && !filter.retarget_audio_links
     {
-        return vec![(clip, hovered.0, hovered.1, hovered.2)];
+        return if filter.accepts(hovered.1) { vec![(clip, hovered.0, hovered.2, hovered.3)] } else { Vec::new() };
     }
-    let clip_info: HashMap<ClipId, (TrackId, Tick, Tick)> =
-        seq.all_tracks().flat_map(|t| t.items.iter().map(move |i| (i.id, (t.id, i.start, i.end())))).collect();
+    let clip_info: HashMap<ClipId, (TrackId, TrackKind, Tick, Tick)> =
+        seq.all_tracks().flat_map(|t| t.items.iter().map(move |i| (i.id, (t.id, t.kind, i.start, i.end())))).collect();
     let source_clips: &[ClipId] = match &single {
         Some(c) => std::slice::from_ref(c),
         None => &session.state.selection,
@@ -1169,16 +1186,18 @@ fn build_effect_drop_outline_targets(
     let mut targets = Vec::with_capacity(source_clips.len());
     let mut push_target = |id: ClipId| {
         if seen.insert(id)
-            && let Some(&(track, start, end)) = clip_info.get(&id)
+            && let Some(&(track, kind, start, end)) = clip_info.get(&id)
+            && filter.accepts(kind)
         {
             targets.push((id, track, start, end));
         }
     };
-    for &id in source_clips {
-        push_target(id);
-    }
-    if is_audio {
+    if filter.retarget_audio_links {
         for id in filmcraft_engine::commands::audio_effect_targets(session, source_clips) {
+            push_target(id);
+        }
+    } else {
+        for &id in source_clips {
             push_target(id);
         }
     }
@@ -1186,15 +1205,15 @@ fn build_effect_drop_outline_targets(
 }
 
 /// Return cached outline targets `(clip, track, start, end)` for a non-transition effect drag,
-/// rebuilding only when the sequence revision, active sequence, effect kind, or target set changes.
+/// rebuilding only when the sequence revision, active sequence, effect filter, or target set changes.
 fn effect_drop_outline_targets<'a>(
     cache: &'a mut Option<EffectDropPreviewCache>,
     session: &filmcraft_engine::Session,
     seq: &Sequence,
     clip: ClipId,
-    hovered: (TrackId, Tick, Tick),
+    hovered: (TrackId, TrackKind, Tick, Tick),
     hovered_in_selection: bool,
-    is_audio: bool,
+    filter: EffectDropFilter,
 ) -> &'a [(ClipId, TrackId, Tick, Tick)] {
     let project = Arc::as_ptr(&session.project) as usize;
     let sequence = session.state.active_sequence;
@@ -1203,14 +1222,14 @@ fn effect_drop_outline_targets<'a>(
         c.revision == session.revision
             && c.project == project
             && c.sequence == sequence
-            && c.is_audio == is_audio
+            && c.filter == filter
             && c.single == single
             && (single.is_some() || c.selection.as_slice() == session.state.selection.as_slice())
     });
     if !cache_valid {
-        let targets = build_effect_drop_outline_targets(session, seq, single, hovered, is_audio);
+        let targets = build_effect_drop_outline_targets(session, seq, single, hovered, filter);
         let selection = if single.is_some() { Vec::new() } else { session.state.selection.clone() };
-        *cache = Some(EffectDropPreviewCache { revision: session.revision, project, sequence, is_audio, single, selection, targets });
+        *cache = Some(EffectDropPreviewCache { revision: session.revision, project, sequence, filter, single, selection, targets });
     }
     cache.as_ref().map_or(&[], |c| c.targets.as_slice())
 }
@@ -1320,7 +1339,7 @@ fn effect_drop_preview(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence
     }
 
     let hovered_in_selection = app.session.state.selection.contains(&clip);
-    let is_audio = matches!(effect_kind, Some(filmcraft_project::EffectKind::Audio));
+    let filter = effect_drop_filter(&app.session, &effect, effect_kind);
     let rows_by_track: HashMap<TrackId, (Rect, Rect)> = layout
         .rows
         .iter()
@@ -1329,8 +1348,15 @@ fn effect_drop_preview(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence
             pane.is_positive().then_some((r.track, (r.rect, pane)))
         })
         .collect();
-    let targets =
-        effect_drop_outline_targets(&mut app.tl.effect_drop_preview, &app.session, seq, clip, (tid, it.start, it.end()), hovered_in_selection, is_audio);
+    let targets = effect_drop_outline_targets(
+        &mut app.tl.effect_drop_preview,
+        &app.session,
+        seq,
+        clip,
+        (tid, row.kind, it.start, it.end()),
+        hovered_in_selection,
+        filter,
+    );
     for &(target, track, start, end) in targets {
         if let Some(&(row_rect, pane)) = rows_by_track.get(&track) {
             let r = Rect::from_min_max(pos2(layout.x_of(start), row_rect.min.y), pos2(layout.x_of(end), row_rect.max.y));
