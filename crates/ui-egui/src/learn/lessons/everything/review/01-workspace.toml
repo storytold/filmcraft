@@ -1,0 +1,21 @@
+id = "everything.review.workspace"
+session = "everything"
+order = 129
+title = "Review: watching a cut and taking notes"
+checkpoint = "everything/full"
+
+[[step]]
+text = "The Review workspace is for watching a cut and noting what to change. Press Alt+Shift+8, or choose Window > Workspaces > Review."
+shortcut = "Alt+Shift+8"
+done = { command = "window.workspace.review" }
+
+[[step]]
+target = "panel.Program"
+text = "It uses the same layout as Editing, so the Program monitor and the timeline are where you expect. Play the cut here."
+done = "next"
+
+[[step]]
+target = "panel.Markers"
+reveal = { panel = "Markers" }
+text = "Press M while playing to drop a marker, then write the note in the Markers panel. The list is your to-do list for the next pass."
+done = "next"

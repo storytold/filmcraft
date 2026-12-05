@@ -132,7 +132,3 @@ reason = "pending Le Everything lesson (Task 11)"
 [[excluded]]
 id = "ui:window.workspace.learning"
 reason = "pending Le Everything lesson (Task 11)"
-
-[[excluded]]
-id = "ui:window.workspace.review"
-reason = "pending Le Everything lesson (Task 11)"
