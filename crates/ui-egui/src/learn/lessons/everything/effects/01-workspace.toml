@@ -1,0 +1,30 @@
+id = "everything.effects.workspace"
+session = "everything"
+order = 117
+title = "Effects: finding, applying and adjusting effects"
+checkpoint = "everything/full"
+
+[[step]]
+text = "The Effects workspace keeps the effects library and Effect Controls open side by side. Press Alt+Shift+4, or choose Window > Workspaces > Effects."
+shortcut = "Alt+Shift+4"
+done = { command = "window.workspace.effects" }
+
+[[step]]
+target = "panel.Effects"
+text = "The Effects panel is a searchable tree of presets, video effects, audio effects and transitions. Drag an effect onto a clip, or a transition onto a cut; double-clicking applies it to the selected clips."
+done = "next"
+
+[[step]]
+target = "panel.Timeline"
+text = "Select the Presenter clip on V1 to see its effects."
+done = "selection_non_empty"
+
+[[step]]
+target = "panel.EffectControls"
+text = "Effect Controls lists the clip's effects: Motion, Opacity and Time Remapping first, then the ones you added. Each setting has a stopwatch for keyframes, and the lane on the right shows them over time."
+done = "next"
+
+[[step]]
+target = "panel.EssentialGraphics"
+text = "Below the library, the graphics panel adds titles and shapes, which take effects like any other clip."
+done = "next"

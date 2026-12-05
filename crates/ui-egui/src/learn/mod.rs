@@ -45,6 +45,7 @@ pub const LESSONS: &[(&str, &str)] = &[
     ("everything/assembly/02-utility-panels.toml", include_str!("lessons/everything/assembly/02-utility-panels.toml")),
     ("everything/color/01-grading.toml", include_str!("lessons/everything/color/01-grading.toml")),
     ("everything/color/02-scopes.toml", include_str!("lessons/everything/color/02-scopes.toml")),
+    ("everything/effects/01-workspace.toml", include_str!("lessons/everything/effects/01-workspace.toml")),
 ];
 
 /// Inventory ids the Everything session leaves out, each with a reason.

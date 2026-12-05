@@ -515,10 +515,6 @@ id = "ui:window.workspace.captionsandgraphics"
 reason = "pending Le Everything lesson (Task 11)"
 
 [[excluded]]
-id = "ui:window.workspace.effects"
-reason = "pending Le Everything lesson (Task 11)"
-
-[[excluded]]
 id = "ui:window.workspace.learning"
 reason = "pending Le Everything lesson (Task 11)"
 
