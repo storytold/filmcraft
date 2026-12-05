@@ -131,8 +131,12 @@ fn registered_ids() -> BTreeSet<String> {
 fn every_target_is_a_known_automation_id() {
     let ids = registered_ids();
     for lesson in load_all().unwrap() {
-        for target in lesson.steps.iter().filter_map(|s| s.target.as_deref()) {
-            assert!(ids.iter().any(|id| super::lesson::target_matches(target, id)), "{}: unknown target `{target}`", lesson.id);
+        for step in &lesson.steps {
+            let Some(target) = step.target.as_deref() else { continue };
+            // a panel behind another tab registers only once the step's reveal shows it; the
+            // lesson drivers check that it is found then
+            let revealed = matches!(&step.reveal, Some(super::Reveal::Panel(p)) if crate::dock::PanelKind::from_name(p).is_some_and(|k| target == format!("panel.{}", k.id())));
+            assert!(revealed || ids.iter().any(|id| super::lesson::target_matches(target, id)), "{}: unknown target `{target}`", lesson.id);
         }
     }
 }

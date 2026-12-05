@@ -14,6 +14,22 @@ fn everything_covers_inventory() {
         assert!(inv.contains(id), "EXCLUDED.toml lists `{id}`, which is not in the inventory");
         assert!(!reason.trim().is_empty(), "EXCLUDED.toml: `{id}` has no reason");
     }
+    // an id a lesson teaches comes out of EXCLUDED.toml, so the list stays the honest remainder
+    let both: Vec<&str> = excluded.iter().map(|(id, _)| id.as_str()).filter(|id| accounted.contains(*id)).collect();
+    assert!(
+        both.is_empty(),
+        "{} ids are covered by a lesson and still listed in EXCLUDED.toml:
+{}",
+        both.len(),
+        both.join(
+            "
+"
+        )
+    );
+    for l in &everything {
+        let unknown: Vec<&String> = l.covers.iter().filter(|id| !inv.contains(*id)).collect();
+        assert!(unknown.is_empty(), "{}: `covers` names ids that are not in the inventory: {unknown:?}", l.id);
+    }
     accounted.extend(excluded.into_iter().map(|(id, _)| id));
     let missing: BTreeSet<_> = inv.difference(&accounted).collect();
     assert!(
@@ -27,4 +43,25 @@ fn everything_covers_inventory() {
 #[test]
 fn loader_accepts_no_lessons() {
     assert!(super::lesson::load(&[]).unwrap().is_empty());
+}
+
+#[test]
+fn tool_targets_count_as_their_tool() {
+    let src = r#"
+        id = "t"
+        session = "everything"
+        title = "t"
+        order = 1
+        [[step]]
+        target = "tools.Razor"
+        text = "x"
+        done = "next"
+        [[step]]
+        target = "tools.select.VerticalType"
+        text = "x"
+        done = "next"
+    "#;
+    let l = super::lesson::parse("t.toml", src).unwrap();
+    let got = covered_by(&[&l], &inventory());
+    assert!(got.contains("tool:razor") && got.contains("tool:verticaltype"), "{got:?}");
 }

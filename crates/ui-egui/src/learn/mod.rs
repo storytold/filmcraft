@@ -29,15 +29,27 @@ pub const LESSONS: &[(&str, &str)] = &[
     ("basic/11-shortcuts.toml", include_str!("lessons/basic/11-shortcuts.toml")),
     ("basic/12-export.toml", include_str!("lessons/basic/12-export.toml")),
     ("basic/13-keyframes.toml", include_str!("lessons/basic/13-keyframes.toml")),
+    ("everything/editing/01-workspace.toml", include_str!("lessons/everything/editing/01-workspace.toml")),
+    ("everything/editing/02-tools.toml", include_str!("lessons/everything/editing/02-tools.toml")),
+    ("everything/editing/03-program.toml", include_str!("lessons/everything/editing/03-program.toml")),
+    ("everything/editing/04-source.toml", include_str!("lessons/everything/editing/04-source.toml")),
+    ("everything/editing/05-timeline.toml", include_str!("lessons/everything/editing/05-timeline.toml")),
+    ("everything/editing/06-clip.toml", include_str!("lessons/everything/editing/06-clip.toml")),
+    ("everything/editing/07-edit.toml", include_str!("lessons/everything/editing/07-edit.toml")),
+    ("everything/editing/08-markers.toml", include_str!("lessons/everything/editing/08-markers.toml")),
+    ("everything/editing/09-project.toml", include_str!("lessons/everything/editing/09-project.toml")),
+    ("everything/editing/10-file.toml", include_str!("lessons/everything/editing/10-file.toml")),
+    ("everything/editing/11-panels.toml", include_str!("lessons/everything/editing/11-panels.toml")),
+    ("everything/editing/12-preferences-help.toml", include_str!("lessons/everything/editing/12-preferences-help.toml")),
 ];
 
 /// Inventory ids the Everything session leaves out, each with a reason.
 pub const EVERYTHING_EXCLUDED: &str = include_str!("lessons/everything/EXCLUDED.toml");
 
 #[cfg(test)]
-mod basic_run_tests;
-#[cfg(test)]
 mod coverage_tests;
+#[cfg(test)]
+mod lesson_run_tests;
 #[cfg(test)]
 mod lesson_tests;
 #[cfg(test)]

@@ -1,0 +1,86 @@
+id = "everything.editing.clip"
+session = "everything"
+order = 106
+title = "Editing: the Clip menu"
+workspace = "Editing"
+checkpoint = "everything/full"
+covers = [
+    "cmd:clip.rename",
+    "cmd:clip.link",
+    "cmd:clip.group",
+    "cmd:clip.ungroup",
+    "cmd:clip.nest",
+    "cmd:clip.speedDuration",
+    "cmd:clip.timeInterpolation.frameSampling",
+    "cmd:clip.timeInterpolation.frameBlending",
+    "cmd:clip.timeInterpolation.opticalFlow",
+    "cmd:clip.frameHold",
+    "cmd:clip.frameHoldOptions",
+    "cmd:clip.insertFrameHoldSegment",
+    "cmd:clip.scaleToFrameSize",
+    "cmd:clip.fillFrame",
+    "cmd:clip.fitToFrame",
+    "cmd:clip.fieldOptions",
+    "cmd:clip.audioGain",
+    "cmd:clip.audioChannels",
+    "cmd:clip.extractAudio",
+    "cmd:clip.breakoutToMono",
+    "cmd:clip.generateAudioWaveform",
+    "cmd:clip.remix.enable",
+    "cmd:clip.remix.properties",
+    "cmd:clip.remix.revert",
+    "cmd:clip.replaceFromBin",
+    "cmd:clip.replaceFromSource",
+    "cmd:clip.replaceFromSourceMatchFrame",
+    "cmd:clip.synchronize",
+    "cmd:clip.mergeClips",
+    "cmd:clip.automateToSequence",
+    "cmd:clip.sceneEditDetection",
+    "cmd:clip.interpretFootage",
+    "cmd:clip.modifyTimecode",
+    "cmd:clip.sourceSettings",
+    "cmd:clip.editOffline",
+    "cmd:clip.updateMetadata",
+]
+
+[[step]]
+target = "panel.Timeline"
+text = "The Clip menu works on the selected clips. Click a clip in the Timeline to select it."
+done = "selection_non_empty"
+
+[[step]]
+target = "panel.Timeline"
+text = "Shift+E disables the clip: it stays in place but does not play or export. Press it."
+shortcut = "Shift+E"
+done = { command = "clip.enable" }
+
+[[step]]
+target = "panel.Timeline"
+text = "Press Shift+E again to enable it."
+shortcut = "Shift+E"
+done = { command = "clip.enable" }
+
+[[step]]
+target = "panel.Timeline"
+text = "Rename gives a clip its own name. Ctrl+L links or unlinks picture and sound, Ctrl+G groups clips so they move together and Ctrl+Shift+G ungroups them. Nest packs the selection into one clip that holds its own sequence."
+done = "next"
+
+[[step]]
+target = "panel.Timeline"
+text = "Speed/Duration changes how fast a clip plays; Time Interpolation chooses how in-between frames are made: frame sampling, frame blending or optical flow. Video Options add a frame hold (or a hold segment at the playhead), and scale, fill or fit the picture to the frame; Field Options deal with interlaced video."
+done = "next"
+
+[[step]]
+target = "panel.Timeline"
+text = "Audio Gain raises or lowers a clip's level, Audio Channels maps its channels, Extract Audio and Breakout to Mono split the sound into new clips, and Generate Audio Waveform redraws a missing waveform. Remix turns music recomposition on or off for a clip, sets its target length, or reverts it."
+done = "next"
+
+[[step]]
+target = "panel.Timeline"
+text = "Replace With Clip swaps a clip for the one in the Source monitor (optionally at the matching frame) or the one selected in the Project panel. Synchronize lines clips up by their sound or timecode, Merge Clips joins a picture and separate sound into one clip, Automate to Sequence builds a sequence from Project panel clips, and Scene Edit Detection cuts a clip where its shots change."
+done = "next"
+
+[[step]]
+target = "panel.Project"
+text = "For a clip in the Project panel, Modify > Interpret Footage, Timecode and Source Settings change how its file is read, Edit Offline notes a missing file, and Update Metadata refreshes what FilmCraft knows about it."
+done = "next"

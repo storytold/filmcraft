@@ -1,0 +1,108 @@
+id = "everything.editing.project"
+session = "everything"
+order = 109
+title = "Editing: the Project panel"
+workspace = "Editing"
+checkpoint = "everything/full"
+covers = [
+    "panel:Project",
+    "panel:MediaBrowser",
+    "ui:projectPanel.viewList",
+    "ui:projectPanel.viewIcon",
+    "ui:projectPanel.hoverScrub",
+    "ui:projectPanel.thumbnailLarger",
+    "ui:projectPanel.thumbnailSmaller",
+    "ui:projectPanel.moveUp",
+    "ui:projectPanel.moveDown",
+    "ui:projectPanel.moveLeft",
+    "ui:projectPanel.moveRight",
+    "ui:projectPanel.moveHome",
+    "ui:projectPanel.moveEnd",
+    "ui:projectPanel.movePageUp",
+    "ui:projectPanel.movePageDown",
+    "ui:projectPanel.extendUp",
+    "ui:projectPanel.extendDown",
+    "ui:projectPanel.extendLeft",
+    "ui:projectPanel.extendRight",
+    "ui:projectPanel.markIn",
+    "ui:projectPanel.markOut",
+    "ui:projectPanel.rename",
+    "ui:projectPanel.openBin",
+    "ui:projectPanel.up",
+    "ui:projectPanel.closeBinTab",
+    "ui:projectPanel.metadataDisplay",
+    "ui:projectPanel.saveViewPresetAs",
+    "ui:projectPanel.manageViewPresets",
+    "ui:projectPanel.freeformOptions",
+    "ui:projectPanel.saveArrangement",
+    "ui:projectPanel.revealProject",
+    "ui:panel.selectFindBox",
+    "cmd:file.import",
+    "cmd:file.importImageSequence",
+    "cmd:file.importDemoFootage",
+    "cmd:file.importFromMediaBrowser",
+    "cmd:file.newBinFromSelection",
+    "cmd:file.newSearchBin",
+    "cmd:file.newSequence",
+    "cmd:file.newSequenceFromClip",
+    "cmd:file.newAdjustmentLayer",
+    "cmd:file.newBarsAndTone",
+    "cmd:file.newBlackVideo",
+    "cmd:file.newColorMatte",
+    "cmd:file.newCountingLeader",
+    "cmd:file.newTransparentVideo",
+    "cmd:file.newOfflineFile",
+    "cmd:file.mediaProperties",
+    "cmd:file.mediaPropertiesFile",
+    "cmd:media.createProxies",
+    "cmd:media.attachProxies",
+    "cmd:media.detachProxies",
+    "cmd:media.reconnectFullRes",
+    "cmd:media.toggleProxies",
+    "cmd:media.linkMedia",
+    "cmd:media.makeOffline",
+    "cmd:project.ingestSettings",
+]
+
+[[step]]
+target = "panel.Project"
+text = "The Project panel holds everything in your project: clips, sequences, titles and bins. Ctrl+I imports files; File > Import also takes image sequences, and Import From adds demo footage or files picked in the Media Browser."
+shortcut = "Ctrl+I"
+done = "next"
+
+[[step]]
+target = "panel.Project"
+text = "A bin is a folder for project items. Press Ctrl+B to make one."
+shortcut = "Ctrl+B"
+done = { command = "file.newBin" }
+
+[[step]]
+target = "panel.Project"
+text = "New Bin from Selection moves the selected items into a new bin, and a search bin always shows the items that match a search. Double-click a bin to open it, go up a level, or close its tab. Shift+F jumps to its search box."
+done = "next"
+
+[[step]]
+target = "panel.Project"
+text = "Switch between List and Icon view."
+done = { any = [{ command = "projectPanel.toggleView" }, { command = "projectPanel.viewList" }, { command = "projectPanel.viewIcon" }] }
+
+[[step]]
+target = "panel.Project"
+text = "In Icon view, hover over a clip to scrub through it, and press I or O while hovering to mark it. Thumbnails can be made larger or smaller, and the arrow, Home, End and Page keys move the selection (with Shift to extend it). The panel menu saves view presets, sets the metadata columns, the freeform view and its arrangement, renames items and reveals the project file."
+done = "next"
+
+[[step]]
+target = "panel.Project"
+text = "File > New makes sequences (also from a clip), adjustment layers, bars and tone, black or transparent video, colour mattes, a counting leader and offline placeholders. File > Get Media File Properties shows a file's details."
+done = "next"
+
+[[step]]
+target = "panel.Project"
+text = "Proxies are small copies of large media that edit smoothly. Create, attach or detach them from Clip > Proxy, toggle them from the View menu and reconnect the full-resolution files when you finish. Ingest Settings can make proxies as you import. Link Media finds moved files, and Make Offline lets go of a file."
+done = "next"
+
+[[step]]
+target = "panel.MediaBrowser"
+reveal = { panel = "MediaBrowser" }
+text = "The Media Browser shows the files on your computer, with previews, so you can import without leaving FilmCraft."
+done = "next"

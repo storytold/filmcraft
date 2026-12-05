@@ -1,0 +1,54 @@
+id = "everything.editing.source"
+session = "everything"
+order = 104
+title = "Editing: the Source monitor"
+workspace = "Editing"
+checkpoint = "everything/full"
+covers = [
+    "panel:Source",
+    "ui:source.playback.toggle",
+    "ui:source.playback.play",
+    "ui:source.playback.stop",
+    "ui:view.sourceZoom100",
+    "ui:view.sourceZoomFit",
+    "cmd:source.insert",
+    "cmd:sequence.matchFrame",
+    "cmd:sequence.reverseMatchFrame",
+    "cmd:clip.makeSubclip",
+    "cmd:clip.editSubclip",
+    "cmd:markers.markSplitVideoIn",
+    "cmd:markers.markSplitVideoOut",
+    "cmd:markers.markSplitAudioIn",
+    "cmd:markers.markSplitAudioOut",
+    "cmd:markers.goToSplitVideoIn",
+    "cmd:markers.goToSplitVideoOut",
+    "cmd:markers.goToSplitAudioIn",
+    "cmd:markers.goToSplitAudioOut",
+]
+
+[[step]]
+target = "panel.Source"
+text = "The Source monitor previews one clip before it goes into the sequence. Double-click a clip in the Project panel to load it here; Space plays and stops it while this monitor has focus."
+done = "next"
+
+[[step]]
+target = "panel.Source"
+text = "Mark the part you want with I and O. Markers > Mark Split sets separate In and Out points for picture and sound, and Go to Split jumps to them."
+done = "next"
+
+[[step]]
+target = "panel.Source"
+text = "Press . to overwrite: the marked part goes into the sequence at the playhead, replacing what is there. , inserts instead and pushes everything after it along."
+shortcut = "."
+done = { command = "source.overwrite" }
+
+[[step]]
+target = "panel.Source"
+text = "Clip > Make Subclip saves the marked part as its own clip in the Project panel, and Edit Subclip changes its limits later. Ctrl+Alt+Shift+1 and Ctrl+Alt+Shift+0 zoom this monitor to 100% or to fit."
+done = "next"
+
+[[step]]
+target = "panel.Timeline"
+text = "F (Match Frame) opens the clip under the playhead in the Source monitor at the same frame. Reverse Match Frame does the opposite: it finds the Source frame in the sequence."
+shortcut = "F"
+done = "next"

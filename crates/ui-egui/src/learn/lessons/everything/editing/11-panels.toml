@@ -1,0 +1,66 @@
+id = "everything.editing.panels"
+session = "everything"
+order = 111
+title = "Editing: the other panels in this workspace"
+workspace = "Editing"
+checkpoint = "everything/full"
+
+[[step]]
+target = "panel.EffectControls"
+reveal = { panel = "EffectControls" }
+text = "Effect Controls lists every effect on the selected clip, with its settings and a small keyframe timeline beside them. Motion, Opacity and Volume are on every clip."
+done = "next"
+
+[[step]]
+target = "panel.AudioClipMixer"
+reveal = { panel = "AudioClipMixer" }
+text = "The Audio Clip Mixer sets the level and pan of the clips under the playhead, one fader per track."
+done = "next"
+
+[[step]]
+target = "panel.Metadata"
+reveal = { panel = "Metadata" }
+text = "Metadata shows and edits the information stored with a clip or its file: names, descriptions, scene and take."
+done = "next"
+
+[[step]]
+target = "panel.Effects"
+reveal = { panel = "Effects" }
+text = "The Effects panel holds every video and audio effect and transition. Drag one onto a clip, or onto a cut for a transition; the search box finds one by name."
+done = "next"
+
+[[step]]
+target = "panel.Info"
+reveal = { panel = "Info" }
+text = "Info describes whatever is selected: a clip's type, size, duration and where it sits in the sequence."
+done = "next"
+
+[[step]]
+target = "panel.Libraries"
+reveal = { panel = "Libraries" }
+text = "Libraries keeps colours, styles and graphics you want to reuse across projects."
+done = "next"
+
+[[step]]
+target = "panel.History"
+reveal = { panel = "History" }
+text = "History lists your recent changes. Click an earlier one to go back to it, like pressing Undo several times."
+done = "next"
+
+[[step]]
+target = "panel.Properties"
+reveal = { panel = "Properties" }
+text = "Properties shows the most useful settings of the selected clip in one place: size, position, opacity, speed and volume."
+done = "next"
+
+[[step]]
+target = "panel.EssentialGraphics"
+reveal = { panel = "EssentialGraphics" }
+text = "This graphics panel browses title templates and edits the layers of the selected title. The Captions and Graphics lessons go deeper."
+done = "next"
+
+[[step]]
+target = "panel.Text"
+reveal = { panel = "Text" }
+text = "The Text panel shows the transcript and the captions of the sequence, so you can edit by reading. The Captions and Graphics lessons go deeper."
+done = "next"

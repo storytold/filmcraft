@@ -38,7 +38,8 @@ pub fn excluded() -> Result<Vec<(String, String)>, String> {
 
 /// The inventory ids these lessons reference: through `covers`, a step `target`, a `reveal`, or a
 /// `done` (commands, tools, panels). A `target` or command id also counts for the `cmd:` and `ui:`
-/// id it names; a target may end in `*`-patterns, which match every inventory id they fit.
+/// id it names, a `panel.<Name>` target for its panel and a `tools.<Name>` (or flyout row
+/// `tools.select.<Name>`) target for its tool; a target may end in `*`-patterns, which match every inventory id they fit.
 pub fn covered_by(lessons: &[&Lesson], inventory: &BTreeSet<String>) -> BTreeSet<String> {
     let mut out: BTreeSet<String> = BTreeSet::new();
     let mut raw: Vec<String> = Vec::new();
@@ -59,6 +60,11 @@ pub fn covered_by(lessons: &[&Lesson], inventory: &BTreeSet<String>) -> BTreeSet
             && let Some(k) = crate::dock::PanelKind::from_name(name)
         {
             out.insert(format!("panel:{k:?}"));
+        }
+        if let Some(name) = pat.strip_prefix("tools.").map(|n| n.strip_prefix("select.").unwrap_or(n))
+            && let Some(t) = crate::state::Tool::from_name(name)
+        {
+            out.insert(format!("tool:{}", format!("{t:?}").to_ascii_lowercase()));
         }
         for id in inventory {
             if let Some(bare) = id.strip_prefix("cmd:").or_else(|| id.strip_prefix("ui:"))

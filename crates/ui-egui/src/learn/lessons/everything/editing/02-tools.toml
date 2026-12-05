@@ -1,0 +1,116 @@
+id = "everything.editing.tools"
+session = "everything"
+order = 102
+title = "Editing: every tool in the Tools panel"
+workspace = "Editing"
+checkpoint = "everything/full"
+covers = [
+    "panel:Tools",
+    "ui:tool.selection",
+    "ui:tool.trackSelectForward",
+    "ui:tool.trackSelectBackward",
+    "ui:tool.ripple",
+    "ui:tool.rolling",
+    "ui:tool.rateStretch",
+    "ui:tool.remix",
+    "ui:tool.razor",
+    "ui:tool.slip",
+    "ui:tool.slide",
+    "ui:tool.pen",
+    "ui:tool.hand",
+    "ui:tool.zoom",
+    "ui:tool.type",
+    "ui:tool.verticalType",
+]
+
+[[step]]
+target = "panel.Tools"
+text = "The Tools panel holds every timeline tool. A button with a small triangle hides more tools: right-click it, long-press it or press and drag to open the group."
+done = "next"
+
+[[step]]
+target = "tools.TrackSelectForward"
+text = "Track Select Forward picks every clip from the one you click to the end of the sequence. Pick it."
+done = { tool = "track select forward" }
+
+[[step]]
+target = "tools.TrackSelectBackward"
+text = "Track Select Backward picks everything from the click back to the start. Pick it."
+done = { tool = "track select backward" }
+
+[[step]]
+target = "tools.Ripple"
+text = "The Ripple Edit tool trims a clip's edge and slides everything after it, so no gap opens. Pick it."
+done = { tool = "ripple" }
+
+[[step]]
+target = "tools.Rolling"
+text = "The Rolling Edit tool moves a cut between two clips: one gets longer, the other shorter, the sequence keeps its length. Pick it."
+done = { tool = "rolling" }
+
+[[step]]
+target = "tools.RateStretch"
+text = "The Rate Stretch tool changes a clip's speed by dragging its edge, so it fills exactly the time you want. Pick it."
+done = { tool = "rate stretch" }
+
+[[step]]
+target = "tools.Remix"
+text = "The Remix tool shortens or lengthens music by recomposing it, so a song ends on time. Pick it."
+done = { tool = "remix" }
+
+[[step]]
+target = "tools.Razor"
+text = "The Razor cuts a clip in two where you click. Pick it."
+shortcut = "C"
+done = { tool = "razor" }
+
+[[step]]
+target = "tools.Slip"
+text = "The Slip tool changes which part of the source a clip shows, without moving the clip. Pick it."
+done = { tool = "slip" }
+
+[[step]]
+target = "tools.Slide"
+text = "The Slide tool moves a clip between its neighbours, trimming them so nothing else moves. Pick it."
+done = { tool = "slide" }
+
+[[step]]
+target = "tools.Pen"
+text = "The Pen tool adds keyframes on a clip's lines in the timeline and draws shapes in the Program monitor. Pick it."
+done = { tool = "pen" }
+
+[[step]]
+target = "tools.Rectangle"
+text = "The Rectangle tool draws a rectangle shape in the Program monitor. Pick it."
+done = { tool = "rectangle" }
+
+[[step]]
+target = "tools.Ellipse"
+text = "The Ellipse tool draws an ellipse. Pick it."
+done = { tool = "ellipse" }
+
+[[step]]
+target = "tools.Hand"
+text = "The Hand tool drags the view of the timeline or a monitor around. Pick it."
+done = { tool = "hand" }
+
+[[step]]
+target = "tools.Zoom"
+text = "The Zoom tool zooms in where you click; hold Alt to zoom out. Pick it."
+done = { tool = "zoom" }
+
+[[step]]
+target = "tools.Type"
+text = "The Type tool writes a title straight onto the Program monitor. Pick it."
+done = { tool = "type" }
+
+[[step]]
+target = "tools.VerticalType"
+text = "The Vertical Type tool writes text in columns, top to bottom. Pick it."
+done = { tool = "vertical type" }
+
+[[step]]
+target = "tools.Selection"
+text = "Back to the Selection tool, the one you use most: it selects, moves and trims clips."
+shortcut = "V"
+done = { tool = "selection" }

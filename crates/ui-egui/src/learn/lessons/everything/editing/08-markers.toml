@@ -1,0 +1,45 @@
+id = "everything.editing.markers"
+session = "everything"
+order = 108
+title = "Editing: markers and the Markers panel"
+workspace = "Editing"
+checkpoint = "everything/full"
+covers = [
+    "panel:Markers",
+    "cmd:markers.addRange",
+    "cmd:markers.addRangeInOut",
+    "cmd:markers.addChapter",
+    "cmd:markers.addFlashCue",
+    "cmd:markers.goNext",
+    "cmd:markers.goPrev",
+    "cmd:markers.clearCurrent",
+    "cmd:markers.clearAll",
+    "cmd:markers.rippleSequenceMarkers",
+    "cmd:markers.copyPasteIncludesSequenceMarkers",
+    "cmd:markers.showAllMarkerColors",
+    "cmd:markers.exportCsv",
+]
+
+[[step]]
+target = "panel.Timeline"
+text = "A marker pins a note to a moment. Press M to add one at the playhead."
+shortcut = "M"
+done = { command = "markers.add" }
+
+[[step]]
+target = "panel.Markers"
+reveal = { panel = "Markers" }
+text = "The Markers panel lists every marker with its time, colour and comment; click one to jump to it. Shift+M and Ctrl+Shift+M jump to the next and previous marker."
+done = "next"
+
+[[step]]
+target = "panel.Markers"
+reveal = { panel = "Markers" }
+text = "The Markers menu also adds range markers (over In to Out, too), chapter markers and flash cue markers. Ctrl+Alt+M clears the selected marker and Ctrl+Alt+Shift+M clears them all. Ripple Sequence Markers keeps markers with the clips when edits move them, and another option copies sequence markers when you copy and paste."
+done = "next"
+
+[[step]]
+target = "panel.Markers"
+reveal = { panel = "Markers" }
+text = "Show All Marker Colors turns colour filters off again, and Markers > Export Markers as CSV saves every marker as a spreadsheet."
+done = "next"

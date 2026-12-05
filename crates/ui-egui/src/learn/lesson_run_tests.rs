@@ -1,6 +1,7 @@
-//! The test-only lesson driver (spec §7.8): every "Le Basic" lesson, started from its checkpoint,
-//! finishes when each step's completion is performed the way the user would (a command run
-//! through the app's command path, a tool picked, the playhead moved, a card's Next pressed).
+//! The test-only lesson driver (spec §7.8): every "Le Basic" and "Le Everything" lesson, started
+//! from its checkpoint, finishes when each step's completion is performed the way the user would
+//! (a command run through the app's command path, a tool picked, the playhead moved, a card's
+//! Next pressed).
 //! Skip is never used, so a lesson that finishes had every step completed.
 
 use std::collections::BTreeMap;
@@ -270,14 +271,10 @@ fn tool_command(tool: crate::state::Tool) -> String {
     c.next().map(|f| f.to_ascii_lowercase().to_string() + c.as_str()).unwrap_or_default()
 }
 
-#[test]
-fn every_basic_lesson_completes_when_driven() {
-    let lessons: Vec<Lesson> = super::load_all().unwrap().into_iter().filter(|l| l.session == Session::Basic).collect();
-    // spec §7.5: lessons 1–13 plus 8b
-    assert!(lessons.len() >= 14, "only {} Le Basic lessons", lessons.len());
-    for lesson in &lessons {
+/// Run each lesson to the end, then every other branch of each `any` step, each in a fresh run.
+fn drive_all(lessons: &[Lesson]) {
+    for lesson in lessons {
         run_lesson(lesson, None);
-        // every other branch of an `any` completes its step too, each in a fresh run
         for (i, step) in lesson.steps.iter().enumerate() {
             if let Done::Any(v) = &step.done {
                 let first = v.iter().position(|d| *d != Done::Next).unwrap_or(0);
@@ -287,4 +284,23 @@ fn every_basic_lesson_completes_when_driven() {
             }
         }
     }
+}
+
+fn session_lessons(session: Session) -> Vec<Lesson> {
+    super::load_all().unwrap().into_iter().filter(|l| l.session == session).collect()
+}
+
+#[test]
+fn every_basic_lesson_completes_when_driven() {
+    let lessons = session_lessons(Session::Basic);
+    // spec §7.5: lessons 1–13 plus 8b
+    assert!(lessons.len() >= 14, "only {} Le Basic lessons", lessons.len());
+    drive_all(&lessons);
+}
+
+#[test]
+fn every_everything_lesson_completes_when_driven() {
+    let lessons = session_lessons(Session::Everything);
+    assert!(!lessons.is_empty(), "no Le Everything lessons");
+    drive_all(&lessons);
 }

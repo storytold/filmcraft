@@ -1,0 +1,67 @@
+id = "everything.editing.file"
+session = "everything"
+order = 110
+title = "Editing: projects, saving and export"
+workspace = "Editing"
+checkpoint = "everything/full"
+covers = [
+    "cmd:file.newProject",
+    "cmd:file.openDemoProject",
+    "cmd:file.open",
+    "cmd:file.close",
+    "cmd:file.closeProject",
+    "cmd:file.closeAllProjects",
+    "cmd:file.closeAllOtherProjects",
+    "cmd:file.save",
+    "cmd:file.saveAs",
+    "cmd:file.saveCopy",
+    "cmd:file.saveAll",
+    "cmd:file.saveAsTemplate",
+    "cmd:file.revert",
+    "cmd:file.recover",
+    "cmd:file.projectManager",
+    "cmd:file.projectSettings.general",
+    "cmd:file.projectSettings.scratchDisks",
+    "cmd:file.exportMedia",
+    "cmd:file.exportEdl",
+    "cmd:file.exportOtio",
+    "cmd:file.exportAaf",
+    "cmd:file.exportAle",
+    "cmd:file.exportOmf",
+    "cmd:file.exportFcp7Xml",
+    "cmd:file.exportFcpxml",
+    "cmd:file.exportSelectionProject",
+    "ui:mode.import",
+    "ui:export.preview.toggle",
+    "ui:export.preview.seek",
+    "ui:export.preview.first",
+    "ui:export.preview.last",
+    "ui:export.preview.stepBack",
+    "ui:export.preview.stepForward",
+]
+
+[[step]]
+text = "The File menu looks after whole projects. Ctrl+Alt+N starts a new project, Ctrl+O opens one, and New > Demo Project opens a ready-made one to practise on. Close, Close Project, Close All Projects and Close All Other Projects tidy up when several are open."
+done = "next"
+
+[[step]]
+text = "Ctrl+S saves, Ctrl+Shift+S saves under a new name, Ctrl+Alt+S saves a copy and keeps working on this one, and Save All saves every open project. Save as Template keeps the project as a starting point. Revert goes back to the last save, and Recover Unsaved Changes brings back work after a crash."
+shortcut = "Ctrl+S"
+done = "next"
+
+[[step]]
+text = "Project Manager copies or trims a project and its media into one folder. Project Settings set the defaults for video, audio and where render and preview files go."
+done = "next"
+
+[[step]]
+text = "Ctrl+M opens the Export page. Try it."
+shortcut = "Ctrl+M"
+done = { command = "mode.export" }
+
+[[step]]
+text = "The Export page chooses a format and a file and exports the sequence. Its preview plays the result, steps a frame at a time and jumps to the In or Out. The Import, Edit and Export buttons at the top switch pages; go back to Edit."
+done = { command = "mode.edit" }
+
+[[step]]
+text = "File > Export also writes the edit itself for other editors and finishing tools: EDL, OpenTimelineIO, AAF, ALE, OMF and two kinds of XML. Export Selection as New Project saves just the selected items."
+done = "next"

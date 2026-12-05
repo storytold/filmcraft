@@ -1,0 +1,93 @@
+id = "everything.editing.timeline"
+session = "everything"
+order = 105
+title = "Editing: the Timeline and the Sequence menu"
+workspace = "Editing"
+checkpoint = "everything/full"
+covers = [
+    "panel:Timeline",
+    "ui:view.zoomOut",
+    "ui:view.zoomToSequence",
+    "ui:view.dynamicAudioWaveforms",
+    "ui:timeline.minimizeAllTracks",
+    "ui:timeline.increaseVideoHeight",
+    "ui:timeline.decreaseVideoHeight",
+    "ui:timeline.increaseAudioHeight",
+    "ui:timeline.decreaseAudioHeight",
+    "ui:timeline.nextScreen",
+    "ui:timeline.prevScreen",
+    "cmd:sequence.settings",
+    "cmd:sequence.colorSettings",
+    "cmd:sequence.addTracks",
+    "cmd:sequence.deleteTracks",
+    "cmd:sequence.addEdit",
+    "cmd:sequence.addEditAllTracks",
+    "cmd:sequence.applyVideoTransition",
+    "cmd:sequence.applyAudioTransition",
+    "cmd:trim.applyDefaultTransition",
+    "cmd:trim.edit",
+    "cmd:edit.rippleDelete",
+    "cmd:edit.rippleDeleteHead",
+    "cmd:sequence.closeGap",
+    "cmd:sequence.goToNextGap",
+    "cmd:sequence.goToPrevGap",
+    "cmd:sequence.goToNextGapInTrack",
+    "cmd:sequence.goToPrevGapInTrack",
+    "cmd:sequence.linkedSelection",
+    "cmd:sequence.selectionFollowsPlayhead",
+    "cmd:sequence.showThroughEdits",
+    "cmd:sequence.makeSubsequence",
+    "cmd:sequence.simplify",
+    "cmd:sequence.renderEffectsInToOut",
+    "cmd:sequence.renderInToOut",
+    "cmd:sequence.renderSelection",
+    "cmd:sequence.renderAudio",
+    "cmd:sequence.deleteRenderFiles",
+    "cmd:sequence.deleteRenderFilesInToOut",
+]
+
+[[step]]
+target = "panel.Timeline"
+text = "The Timeline holds the sequence: video tracks above, audio tracks below, time running left to right. Press = to zoom in."
+shortcut = "="
+done = { command = "view.zoomIn" }
+
+[[step]]
+target = "panel.Timeline"
+text = "- zooms out and \\ fits the whole sequence. Shift+= expands every track and Shift+- minimizes them; the track height commands in Keyboard Shortcuts grow or shrink only video or only audio. Expand the tracks now."
+shortcut = "Shift+="
+done = { command = "timeline.expandAllTracks" }
+
+[[step]]
+target = "panel.Timeline"
+text = "S turns snapping on and off: clips and the playhead snap to edits and markers. Press S."
+shortcut = "S"
+done = { command = "sequence.snap" }
+
+[[step]]
+target = "panel.Timeline"
+text = "Press S again to turn snapping back on."
+shortcut = "S"
+done = { command = "sequence.snap" }
+
+[[step]]
+target = "panel.Timeline"
+text = "Ctrl+K adds an edit on the targeted tracks at the playhead, Ctrl+Shift+K on every track. Ctrl+D and Ctrl+Shift+D put the default video or audio transition at the edit; Apply Default Transitions to Selection does it for every selected clip. Shift+T opens Trim Edit on the selected edit point."
+shortcut = "Ctrl+K"
+done = "next"
+
+[[step]]
+target = "panel.Timeline"
+text = "Shift+Delete ripple deletes a clip and closes the gap; Ripple Delete Head Frame removes just its first frame. Sequence > Close Gap closes empty gaps, and Go to Gap jumps to the next or previous gap in the sequence or in one track."
+done = "next"
+
+[[step]]
+target = "panel.Timeline"
+text = "Linked Selection selects a clip's picture and sound together; Selection Follows Playhead selects whatever is under the playhead; Show Through Edits marks cuts that change nothing. Make Subsequence turns the selected clips into a new sequence, and Simplify Sequence makes a tidy copy."
+done = "next"
+
+[[step]]
+target = "panel.Timeline"
+text = "Sequence > Render (Enter) prepares heavy effects for smooth playback, for In to Out, the selection or the audio; Delete Render Files throws those files away. Sequence Settings and Color Settings change the frame size, rate and colour handling, and Add Tracks and Delete Tracks change the track list. The View menu's Dynamic Audio Waveforms draws waveforms that follow volume changes."
+shortcut = "Enter"
+done = "next"

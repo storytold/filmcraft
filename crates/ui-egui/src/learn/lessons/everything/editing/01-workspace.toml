@@ -1,0 +1,54 @@
+id = "everything.editing.workspace"
+session = "everything"
+order = 101
+title = "Editing: the workspace and its frames"
+workspace = "Editing"
+checkpoint = "everything/full"
+covers = [
+    "ui:window.workspace.editing",
+    "ui:window.workspace.reset",
+    "ui:window.workspace.saveChanges",
+    "ui:window.workspace.saveAs",
+    "ui:window.workspace.edit",
+    "ui:window.closePanel",
+    "ui:window.dockPanel",
+    "ui:window.floatPanel",
+    "ui:window.dockAction",
+    "ui:window.maximizeFrameUnderCursor",
+    "ui:window.toggleFullScreen",
+    "ui:window.nextPanel",
+    "ui:window.prevPanel",
+    "ui:window.openSearch",
+    "ui:projectPanel.newPanel",
+]
+
+[[step]]
+text = "This is the Editing workspace, FilmCraft's home: monitors on top, your media, the tools and the timeline below. Window > Workspaces > Editing (Alt+Shift+1) always brings you back here."
+shortcut = "Alt+Shift+1"
+done = "next"
+
+[[step]]
+target = "panel.Timeline"
+text = "Every panel sits in a frame. Shift+` maximizes the active frame so it fills the window; press it now."
+shortcut = "Shift+`"
+done = { command = "window.maximizeFrame" }
+
+[[step]]
+target = "panel.Timeline"
+text = "Press Shift+` again to put it back. The ` key alone maximizes whichever frame is under the pointer, and Ctrl+` makes the whole window full screen."
+shortcut = "Shift+`"
+done = { command = "window.maximizeFrame" }
+
+[[step]]
+target = "panel.AudioMeters"
+text = "These are the audio meters: they show how loud the sequence plays. Keep the loudest parts out of the red."
+done = "next"
+
+[[step]]
+text = "Drag a panel's tab to dock it somewhere else, or drag it out to float it in its own window; a tab's menu also closes, undocks or docks it. Ctrl+Shift+. and Ctrl+Shift+, step the focus to the next or previous panel, and Ctrl+Shift+F opens search. Window > New Project Panel opens a second Project panel."
+done = "next"
+
+[[step]]
+text = "Changed the layout? Window > Workspaces can save your changes to this workspace, save it as a new one, edit the list, or reset to the saved layout (Alt+Shift+0)."
+shortcut = "Alt+Shift+0"
+done = "next"

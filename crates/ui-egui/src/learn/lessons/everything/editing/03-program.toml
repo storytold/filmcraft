@@ -1,0 +1,118 @@
+id = "everything.editing.program"
+session = "everything"
+order = 103
+title = "Editing: the Program monitor"
+workspace = "Editing"
+checkpoint = "everything/full"
+covers = [
+    "panel:Program",
+    "ui:playback.forward",
+    "ui:playback.stop",
+    "cmd:markers.markOut",
+    "ui:playback.reverse",
+    "ui:playback.slowForward",
+    "ui:playback.slowReverse",
+    "ui:playback.playAround",
+    "ui:playback.inToOut",
+    "ui:playback.inToOutPreroll",
+    "ui:playback.toOut",
+    "ui:playback.loop",
+    "ui:view.magnification.fit",
+    "ui:view.magnification.10",
+    "ui:view.magnification.25",
+    "ui:view.magnification.50",
+    "ui:view.magnification.75",
+    "ui:view.magnification.100",
+    "ui:view.magnification.150",
+    "ui:view.magnification.200",
+    "ui:view.magnification.400",
+    "ui:view.magnification.800",
+    "ui:view.magnification.1600",
+    "ui:view.programZoom100",
+    "ui:view.programZoomFit",
+    "ui:view.playbackRes.full",
+    "ui:view.playbackRes.half",
+    "ui:view.playbackRes.quarter",
+    "ui:view.playbackRes.eighth",
+    "ui:view.playbackRes.sixteenth",
+    "ui:view.pausedRes.full",
+    "ui:view.pausedRes.half",
+    "ui:view.pausedRes.quarter",
+    "ui:view.pausedRes.eighth",
+    "ui:view.pausedRes.sixteenth",
+    "ui:view.highQualityPlayback",
+    "ui:view.display.composite",
+    "ui:view.display.alpha",
+    "ui:view.display.red",
+    "ui:view.display.green",
+    "ui:view.display.blue",
+    "ui:view.display.audioWaveform",
+    "ui:view.display.comparison",
+    "ui:view.display.videoAndWaveform",
+    "ui:view.compare.setReference",
+    "ui:view.transparencyGrid",
+    "ui:view.showRulers",
+    "ui:view.showGuides",
+    "ui:view.lockGuides",
+    "ui:view.addGuide",
+    "ui:view.clearGuides",
+    "ui:view.snapInProgramMonitor",
+    "ui:view.guideTemplates.save",
+    "ui:view.guideTemplates.manage",
+    "ui:view.guideTemplates.apply",
+    "ui:view.guideTemplates.delete",
+    "ui:view.fullScreenProgram",
+    "ui:window.toggleMonitorFocus",
+    "cmd:markers.goToIn",
+    "cmd:markers.goToOut",
+    "cmd:markers.clearIn",
+    "cmd:markers.clearOut",
+    "cmd:markers.clearInOut",
+    "cmd:markers.markClip",
+    "cmd:markers.markSelection",
+    "cmd:sequence.lift",
+    "cmd:sequence.extract",
+]
+
+[[step]]
+target = "panel.Program"
+text = "The Program monitor plays your sequence: what you see here is what you export. Press Space to play."
+shortcut = "Space"
+done = { command = "playback.toggle" }
+
+[[step]]
+target = "panel.Program"
+text = "Press Space again to stop. J, K and L shuttle backwards, stop and forwards (press L or J again to go faster; slow shuttle is in Keyboard Shortcuts). Alt+K plays In to Out, Shift+Space adds a few seconds before and after, Ctrl+Space plays from the playhead to the Out point; Play Around and Loop are there too."
+shortcut = "Space"
+done = { command = "playback.toggle" }
+
+[[step]]
+target = "panel.Program"
+text = "Mark a range with I and O. Shift+I and Shift+O jump to the In and Out, Ctrl+Shift+I, Ctrl+Shift+O and Ctrl+Shift+X clear them. X marks the clip under the playhead, / marks the selected clips. Mark an In point now."
+shortcut = "I"
+done = { command = "markers.markIn" }
+
+[[step]]
+target = "panel.Program"
+text = "With In and Out set, ; lifts that range out of the sequence and leaves a gap, ' extracts it and closes the gap."
+done = "next"
+
+[[step]]
+target = "panel.Program"
+text = "View > Magnification zooms the picture from 10% to 1600% or to Fit (Ctrl+Shift+1 is 100%, Ctrl+Shift+0 fits). View > Playback Resolution and Paused Resolution trade sharpness for smooth playback, from Full down to 1/16; High Quality Playback keeps it sharp."
+done = "next"
+
+[[step]]
+target = "panel.Program"
+text = "View > Display Mode shows the composite picture, its alpha, the red, green or blue channel alone, the audio waveform, the picture and waveform split, or a side-by-side comparison with a reference frame you set. The transparency grid shows see-through parts as a checkerboard."
+done = "next"
+
+[[step]]
+target = "panel.Program"
+text = "Safe Margins draws the areas TVs and phones may crop. Turn them on."
+done = { command = "view.safeMargins" }
+
+[[step]]
+target = "panel.Program"
+text = "The View menu also shows rulers and guides: add a guide, lock or clear them, snap to them, and save or manage guide templates to apply later. Full Screen Program Monitor fills the screen with the picture, and Toggle Source/Program Monitor Focus swaps which monitor your keys drive."
+done = "next"

@@ -1,0 +1,55 @@
+id = "everything.editing.preferences"
+session = "everything"
+order = 112
+title = "Editing: preferences, appearance and help"
+workspace = "Editing"
+checkpoint = "everything/full"
+covers = [
+    "ui:app.settings.appearance",
+    "ui:app.settings.audio",
+    "ui:app.settings.audioHardware",
+    "ui:app.settings.autoSave",
+    "ui:app.settings.color",
+    "ui:app.settings.graphics",
+    "ui:app.settings.labels",
+    "ui:app.settings.media",
+    "ui:app.settings.mediaAnalysis",
+    "ui:app.settings.mediaCache",
+    "ui:app.settings.memory",
+    "ui:app.settings.playback",
+    "ui:app.settings.plugins",
+    "ui:app.settings.timeline",
+    "ui:app.settings.trim",
+    "ui:app.keyboardShortcuts",
+    "ui:view.theme.dark",
+    "ui:view.theme.medium",
+    "ui:view.theme.light",
+    "ui:view.appearanceMode.next",
+    "ui:view.resetInterfaceZoom",
+    "ui:help.filmcraftHelp",
+    "ui:help.learn",
+    "ui:help.website",
+    "ui:help.appPage",
+    "ui:help.github",
+    "ui:help.discord",
+    "ui:help.reportIssue",
+    "ui:help.revealLogFiles",
+    "ui:help.systemCompatibilityReport",
+    "ui:app.checkForUpdates",
+    "ui:app.about",
+    "ui:app.quit",
+]
+
+[[step]]
+text = "View > Appearance switches between the Darkest, Dark and Light themes, or steps to the next one. Reset Interface Zoom puts text and controls back to their normal size."
+done = "next"
+
+[[step]]
+text = "The Help menu opens FilmCraft Help (F1), these lessons, the FilmCraft website and source page, and the community. Report an Issue, Reveal Log Files and the System Compatibility Report help when something goes wrong; Check for Updates and About are here too. Ctrl+Q quits."
+shortcut = "F1"
+done = "next"
+
+[[step]]
+text = "Edit > Preferences has a page for each part of FilmCraft: general, appearance, audio and audio hardware, auto save, colour, graphics, labels, media, media analysis and transcription, the media cache, memory, playback, plug-ins, the timeline and trimming. Edit > Keyboard Shortcuts changes any shortcut. Press Ctrl+, to open the General page."
+shortcut = "Ctrl+,"
+done = { any = [{ command = "app.settings.general" }, "next"] }

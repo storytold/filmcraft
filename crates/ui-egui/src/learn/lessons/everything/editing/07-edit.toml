@@ -1,0 +1,77 @@
+id = "everything.editing.edit"
+session = "everything"
+order = 107
+title = "Editing: the Edit menu and labels"
+workspace = "Editing"
+checkpoint = "everything/full"
+covers = [
+    "cmd:edit.undo",
+    "cmd:edit.redo",
+    "cmd:edit.cut",
+    "cmd:edit.copy",
+    "cmd:edit.paste",
+    "cmd:edit.pasteInsert",
+    "cmd:edit.pasteAttributes",
+    "cmd:edit.removeAttributes",
+    "cmd:edit.clear",
+    "cmd:edit.duplicate",
+    "cmd:edit.selectAllMatching",
+    "cmd:edit.selectLabelGroup",
+    "cmd:edit.find",
+    "cmd:edit.findNext",
+    "cmd:edit.editOriginal",
+    "cmd:edit.consolidateDuplicates",
+    "cmd:edit.removeUnused",
+    "cmd:edit.label.violet",
+    "cmd:edit.label.iris",
+    "cmd:edit.label.caribbean",
+    "cmd:edit.label.lavender",
+    "cmd:edit.label.cerulean",
+    "cmd:edit.label.forest",
+    "cmd:edit.label.rose",
+    "cmd:edit.label.mango",
+    "cmd:edit.label.purple",
+    "cmd:edit.label.blue",
+    "cmd:edit.label.teal",
+    "cmd:edit.label.magenta",
+    "cmd:edit.label.tan",
+    "cmd:edit.label.green",
+    "cmd:edit.label.brown",
+    "cmd:edit.label.yellow",
+]
+
+[[step]]
+target = "panel.Timeline"
+text = "Ctrl+A selects every clip in the sequence. Press it."
+shortcut = "Ctrl+A"
+done = { command = "edit.selectAll" }
+
+[[step]]
+target = "panel.Timeline"
+text = "Ctrl+Shift+A deselects everything."
+shortcut = "Ctrl+Shift+A"
+done = { command = "edit.deselectAll" }
+
+[[step]]
+target = "panel.Timeline"
+text = "Labels are colours that help you sort clips. Select a clip, then pick a colour from Edit > Label."
+done = "selection_non_empty"
+
+[[step]]
+target = "panel.Timeline"
+text = "Edit > Label offers sixteen colours, from Violet, Iris and Caribbean to Brown and Yellow. Choose Mango."
+done = { command = "edit.label.mango" }
+
+[[step]]
+target = "panel.Timeline"
+text = "Select Label Group selects every clip with the same label, and Select All Matching every use of the same source. Ctrl+Z undoes the label; Ctrl+Shift+Z redoes it."
+shortcut = "Ctrl+Z"
+done = "next"
+
+[[step]]
+text = "The usual Cut, Copy and Paste are here too (Ctrl+X, Ctrl+C, Ctrl+V). Ctrl+Shift+V pastes and pushes later clips along, Paste Attributes copies effects and settings from one clip to others and Remove Attributes takes them off. Clear deletes without closing the gap, and Duplicate copies a Project panel item."
+done = "next"
+
+[[step]]
+text = "Find and Find Next search the Project panel. Edit Original opens a clip's file in the app that made it. Consolidate Duplicates merges Project panel items that point at the same file, and Remove Unused deletes items no sequence uses."
+done = "next"
