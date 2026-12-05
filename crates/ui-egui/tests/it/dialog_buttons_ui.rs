@@ -99,6 +99,23 @@ fn recovering_at_startup_shows_the_timeline() {
     let _ = std::fs::remove_dir_all(&data);
 }
 
+/// Opening a project from Home (Import) shows it in Edit; starting on Home stays on Home.
+#[test]
+fn opening_a_project_from_home_shows_the_timeline() {
+    let data = temp_dir("open-from-home");
+    let path = data.join("film.fcproj");
+    demo().execute("file.saveAs", json!({"path": path.to_string_lossy()})).unwrap();
+    let mut d = Driver::new(Session::default());
+    d.app().ui.mode = filmcraft_ui_egui::state::Mode::Import;
+    d.frames(3);
+    assert_eq!(d.app().ui.mode, filmcraft_ui_egui::state::Mode::Import, "Home stays until something opens");
+    d.exec("file.open", json!({"path": path.to_string_lossy()}));
+    d.frames(3);
+    assert_eq!(d.app().ui.mode, filmcraft_ui_egui::state::Mode::Edit);
+    drop(d);
+    let _ = std::fs::remove_dir_all(&data);
+}
+
 #[test]
 fn revert_confirmation_buttons_show_the_pointing_hand() {
     let data = temp_dir("revert");

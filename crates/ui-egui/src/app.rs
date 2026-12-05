@@ -306,6 +306,9 @@ impl FilmcraftApp {
                     self.timeline_view_of = None;
                     self.ui.dock.restore_timeline();
                     let _ = self.apply_dock(craft_behavior::dock::Action::activate(PanelKind::Timeline));
+                    // a project or sequence just opened: show it in Edit, also when the launch
+                    // started on Home (Import)
+                    self.ui.mode = crate::state::Mode::Edit;
                 }
                 filmcraft_engine::Event::OpenSource(_) | filmcraft_engine::Event::CueSource(_) => {
                     panels::script::close_example(self);
