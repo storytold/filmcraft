@@ -5,6 +5,7 @@
 //! `essential-sound-*.png` there; without it no GPU is needed.
 
 use crate::support::{Drive, Launch, builder, demo_session, driver, with_snapshots};
+use egui_kittest::kittest::Queryable as _;
 use serde_json::{Value, json};
 
 driver!(Driver);
