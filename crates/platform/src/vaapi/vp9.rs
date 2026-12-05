@@ -524,6 +524,10 @@ mod tests {
         assert_eq!(ffi::pack_bits(&[(1, 1), (2, 2), (3, 3)]), 0b11101);
         assert_eq!(ffi::pack_bits(&[(0, 1), (0, 1), (0, 1)]), 0);
         assert_eq!(ffi::pack_bits(&[(1, 32)]), 1);
+        // Zero-width fields are skipped without shifting by 32 bits
+        assert_eq!(ffi::pack_bits(&[(1, 1), (0, 0), (1, 1)]), 0b11);
+        // A field that no longer fits is dropped (no overflow panic)
+        assert_eq!(ffi::pack_bits(&[(1, 32), (1, 1)]), 1);
     }
 
     #[test]

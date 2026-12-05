@@ -81,6 +81,9 @@ pub fn pack_bits(fields: &[(u32, u32)]) -> u32 {
     let mut v = 0u32;
     let mut at = 0u32;
     for &(x, w) in fields {
+        if w == 0 || at >= 32 {
+            continue;
+        }
         if at + w > 32 {
             break;
         }
