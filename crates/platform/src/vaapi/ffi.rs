@@ -74,7 +74,6 @@ pub const VAProfileVP9Profile0: VAProfile = 19;
 pub const VAProfileVP9Profile1: VAProfile = 20;
 pub const VAProfileVP9Profile2: VAProfile = 21;
 pub const VAProfileVP9Profile3: VAProfile = 22;
-pub const VAProfileAV1Profile0: VAProfile = 32;
 pub const VAEntrypointVLD: VAEntrypoint = 1;
 
 /// Pack boolean / small fields low bit first: `(value, width)` pairs.
@@ -424,58 +423,6 @@ pub struct VAIQMatrixBufferHEVC {
     pub ScalingList32x32: [[u8; 64]; 2],
     pub ScalingListDC16x16: [u8; 6],
     pub ScalingListDC32x32: [u8; 2],
-    pub va_reserved: [u32; VA_PADDING_LOW],
-}
-
-/// AV1 Picture Parameter Buffer (VA-API 1.19+, VAProfileAV1Profile0).
-/// Based on va/va_dec_av1.h.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct VAPictureAV1 {
-    pub picture_id: VASurfaceID,
-    pub frame_order_cnt: u32,
-    pub flags: u32,
-    pub va_reserved: [u32; VA_PADDING_LOW],
-}
-
-impl VAPictureAV1 {
-    /// An unused entry.
-    pub const INVALID: Self = Self { picture_id: VA_INVALID_SURFACE, frame_order_cnt: 0, flags: 0, va_reserved: [0; VA_PADDING_LOW] };
-}
-
-/// `VAPictureParameterBufferAV1` - AV1 picture parameters (VA-API 1.19+).
-/// Based on va/va_dec_av1.h: VAPictureParameterBufferAV1.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
-pub struct VAPictureParameterBufferAV1 {
-    pub CurrPic: VAPictureAV1,
-    pub ReferenceFrames: [VAPictureAV1; 8],
-    pub pic_width_in_luma_samples: u16,
-    pub pic_height_in_luma_samples: u16,
-    pub profile: u8,
-    pub still_picture: u8,
-    pub seq_fields: u32,
-    pub pic_fields: u32,
-    pub bit_depth_luma_minus8: u8,
-    pub bit_depth_chroma_minus8: u8,
-    pub init_qp: u8,
-    pub va_reserved: [u8; 3],
-}
-
-/// `VASliceParameterBufferAV1` - AV1 slice/tile group parameters.
-/// Based on va/va_dec_av1.h: VASliceParameterBufferAV1.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
-pub struct VASliceParameterBufferAV1 {
-    pub slice_data_size: u32,
-    pub slice_data_offset: u32,
-    pub slice_data_flag: u32,
-    pub tile_row: u16,
-    pub tile_column: u16,
-    pub tg_start: u16,
-    pub tg_end: u16,
-    pub anchor_frame_idx: u8,
-    pub tile_idx_in_tile_list: u16,
     pub va_reserved: [u32; VA_PADDING_LOW],
 }
 

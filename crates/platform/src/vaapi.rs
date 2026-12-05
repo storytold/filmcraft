@@ -10,7 +10,6 @@
 //!
 //! The FFI is in [`ffi`] (declarations) and `va` (calls); the rest of this module is safe code.
 
-pub mod av1;
 pub mod ffi;
 pub mod h264;
 pub mod hevc;
@@ -61,14 +60,6 @@ pub trait Accel: Send {
         pic: &ffi::VAPictureParameterBufferVP9,
         slices: &[(ffi::VASliceParameterBufferVP9, Vec<u8>)],
     ) -> std::result::Result<(), String>;
-    /// Decode one AV1 picture (its tile groups: parameters and the OBU as stored) into
-    /// surface `target`.
-    fn decode_av1(
-        &mut self,
-        target: usize,
-        pic: &ffi::VAPictureParameterBufferAV1,
-        slices: &[(ffi::VASliceParameterBufferAV1, Vec<u8>)],
-    ) -> std::result::Result<(), String>;
     /// The picture in surface `index`, once decoded.
     fn read(&mut self, index: usize) -> std::result::Result<VideoFrame, String>;
     /// Make surface `index` a copy of surface `from`, or mid-gray (every sample half the range)
@@ -80,11 +71,11 @@ pub trait Accel: Send {
 #[cfg(target_os = "linux")]
 mod linux {
     use filmcraft_bitstream::unescape_rbsp;
-    use filmcraft_codecs::hw::{FrameCodec, FrameStreamInfo, NalCodec, NalStreamInfo, StreamInfo};
+    use filmcraft_codecs::hw::{FrameStreamInfo, NalCodec, NalStreamInfo, StreamInfo};
     use filmcraft_codecs::{CodecError, DecodedFrame, Result, VideoDecoder};
 
     use super::va::Session;
-    use super::{av1, ffi, h264, hevc, vp9};
+    use super::{ffi, h264, hevc, vp9};
     use crate::biplanar::Geometry;
 
     /// The VA-API profiles that decode an H.264 stream of `profile_idc`, best fit first (a Main or
@@ -118,19 +109,10 @@ mod linux {
         })
     }
 
-    /// The VA-API profiles that decode an AV1 stream of `profile` at `bits`, best fit first.
-    pub(crate) fn av1_profiles(profile: u8, bits: u32) -> Option<&'static [ffi::VAProfile]> {
-        Some(match (profile, bits) {
-            (0, 8) | (1, 10) => &[ffi::VAProfileAV1Profile0],
-            _ => return None,
-        })
-    }
-
     enum Front {
         H264(Box<h264::Front<Session>>),
         Hevc(Box<hevc::Front<Session>>),
         Vp9(Box<vp9::Front<Session>>),
-        Av1(Box<av1::Front<Session>>),
     }
 
     /// A VA-API decoder for one H.264, HEVC, VP9 or AV1 stream.
@@ -228,14 +210,7 @@ mod linux {
                     let name = format!("VA-API VP9 ({vendor})");
                     Ok(Self { front, info: StreamInfo::Frame(info), name, fed: 0, fail_after: None })
                 }
-                FrameCodec::Av1 => {
-                    let profiles = av1_profiles(info.profile, bits).ok_or_else(|| format!("AV1 profile {} at {bits}-bit is not taken", info.profile))?;
-                    let session = Session::new(profiles, info.size, count, geometry)?;
-                    let vendor = session.vendor().to_string();
-                    let front = Front::Av1(Box::new(av1::Front::new(session, info.profile, info.size, bits, &info.config_obus)?));
-                    let name = format!("VA-API AV1 ({vendor})");
-                    Ok(Self { front, info: StreamInfo::Frame(info), name, fed: 0, fail_after: None })
-                }
+                FrameCodec::Av1 => Err(format!("AV1 profile {} at {bits}-bit is not taken", info.profile)),
             }
         }
 
@@ -255,7 +230,6 @@ mod linux {
                 Front::H264(f) => f.decode(sample, pts),
                 Front::Hevc(f) => f.decode(sample, pts),
                 Front::Vp9(f) => f.decode(sample, pts),
-                Front::Av1(f) => f.decode(sample, pts),
             }
         }
 
@@ -264,7 +238,6 @@ mod linux {
                 Front::H264(f) => f.flush(),
                 Front::Hevc(f) => f.flush(),
                 Front::Vp9(f) => f.flush(),
-                Front::Av1(f) => f.flush(),
             };
             match flushed {
                 Ok(out) => out,
@@ -280,7 +253,6 @@ mod linux {
                 Front::H264(f) => f.reset(),
                 Front::Hevc(f) => f.reset(),
                 Front::Vp9(f) => f.reset(),
-                Front::Av1(f) => f.reset(),
             }
         }
 

@@ -143,21 +143,6 @@ impl Accel for Recorder {
         Ok(())
     }
 
-    fn decode_av1(
-        &mut self,
-        target: usize,
-        _pic: &ffi::VAPictureParameterBufferAV1,
-        slices: &[(ffi::VASliceParameterBufferAV1, Vec<u8>)],
-    ) -> Result<(), String> {
-        assert!(!slices.is_empty());
-        for (_s, data) in slices {
-            assert!(!data.is_empty());
-        }
-        self.decoded[target] = true;
-        self.pictures += 1;
-        Ok(())
-    }
-
     fn read(&mut self, index: usize) -> Result<VideoFrame, String> {
         assert!(self.decoded[index], "read back a decoded surface");
         Ok(self.frame.clone())
