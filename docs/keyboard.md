@@ -53,6 +53,15 @@ Show/Hide Tracks… and Meter Input(s) Only are the commands `mixer.showHideTrac
 FilmCraft Default keeps its own keys where they differ (Shift+E is Clip ▸ Enable there, so Export
 Frame has no default key; the Premiere preset moves Shift+E to Export Frame and Enable to ⇧⌘E).
 
+## One key per marker color
+
+Edit ▸ Keyboard Shortcuts lists an Add Marker command for each of the 16 marker colors
+(`markers.add.<color>`, under Markers), unbound in every built-in preset. Bind one to add a
+marker of that color in one keystroke; it marks the Source clip when the Source monitor has
+focus, as Add Marker does. A color renamed in Settings ▸ Labels shows under its new name.
+Tests: `crates/engine/src/marker_color_commands.rs` and
+`crates/ui-egui/tests/it/marker_color_keys_ui.rs`.
+
 ## Skipped Premiere default shortcuts
 
 | Premiere command (key, scope) | Reason |

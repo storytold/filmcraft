@@ -1158,15 +1158,17 @@ fn list(s: &Session, p: &Value) -> Value {
             if assigned_only && bs.is_empty() {
                 return None;
             }
+            let label = crate::marker_color_commands::shortcut_label(s, &c.id).unwrap_or_else(|| c.label.clone());
             if let Some(q) = &q {
-                let hit = c.label.to_ascii_lowercase().contains(q.as_str())
+                let hit = label.to_ascii_lowercase().contains(q.as_str())
+                    || c.label.to_ascii_lowercase().contains(q.as_str())
                     || c.id.to_ascii_lowercase().contains(q.as_str())
                     || bs.iter().any(|b| b.keys.to_ascii_lowercase().contains(q.as_str()) || b.chord().is_some_and(|ch| ch.display(plat).to_ascii_lowercase().contains(q.as_str())));
                 if !hit {
                     return None;
                 }
             }
-            Some(json!({"id": c.id, "label": c.label, "category": c.category, "menu": c.menu, "shortcuts": bs.iter().map(|b| sc.binding_json(b, plat)).collect::<Vec<_>>()}))
+            Some(json!({"id": c.id, "label": label, "category": c.category, "menu": c.menu, "shortcuts": bs.iter().map(|b| sc.binding_json(b, plat)).collect::<Vec<_>>()}))
         })
         .collect();
     json!(rows)
@@ -1197,7 +1199,8 @@ pub fn commands() -> Vec<CommandSpec> {
             let c = s.shortcuts.command(id).ok_or_else(|| bad("shortcuts.get", format!("unknown command `{id}`")))?;
             let plat = platform_p(p);
             let bs: Vec<Value> = s.shortcuts.for_command(id).into_iter().map(|b| s.shortcuts.binding_json(b, plat)).collect();
-            Ok(json!({"id": c.id, "label": c.label, "category": c.category, "shortcuts": bs}))
+            let label = crate::marker_color_commands::shortcut_label(s, &c.id).unwrap_or(c.label);
+            Ok(json!({"id": c.id, "label": label, "category": c.category, "shortcuts": bs}))
         }),
         sc!("shortcuts.set", "Assign Shortcut", r#"{"command":id,"keys":"Cmd+Shift+K","panel":str?,"add":bool?,"keepConflicts":bool?}"#, true, |s, p| {
             let id = str_p(p, "command").ok_or_else(|| bad("shortcuts.set", "need `command`"))?;

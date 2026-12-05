@@ -215,11 +215,17 @@ pub fn invoke(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: Val
     invoke_command(app, ctx, id, params)
 }
 
-/// Add Marker from a key, a button or a menu, on a marker's frame, opens that marker's Edit Marker
-/// dialog instead of stacking a second marker there. `markers.add` sent through `engine.execute`
-/// always adds, so scripts and agents get the marker they ask for.
+/// Add Marker (or an Add Colored Marker command) from a key, a button or a menu, on a marker's
+/// frame, opens that marker's Edit Marker dialog instead of stacking a second marker there.
+/// `markers.add` sent through `engine.execute` always adds, so scripts and agents get the marker
+/// they ask for.
 fn open_marker_at_playhead(app: &mut FilmcraftApp, id: &str, params: &Value) -> Option<Value> {
-    if id != "markers.add" {
+    let color_command = filmcraft_engine::marker_color_commands::color_of(id).is_some();
+    if id != "markers.add" && !color_command {
+        return None;
+    }
+    // a color command refuses a `color` of its own: let the engine say so
+    if color_command && params.get("color").is_some_and(|c| !c.is_null()) {
         return None;
     }
     let mut params = params.clone();
@@ -1126,7 +1132,11 @@ pub const NATIVE_APP_MENU: [&str; 4] = ["Settings", "Hide FilmCraft", "Hide Othe
 pub fn menu_items(app: &FilmcraftApp) -> Vec<MenuItem> {
     let mut v = menu_items_for(&app.session);
     for it in &mut v {
-        it.label = app.ui.language.tr(&it.label).to_string();
+        // a label name the user set in Settings ▸ Labels is shown as typed, not translated
+        let user_named = label_choice_of(&it.id).is_some_and(|l| app.session.prefs.labels.name(l) != l.name());
+        if !user_named {
+            it.label = app.ui.language.tr(&it.label).to_string();
+        }
         match it.id.as_str() {
             "source.insert" | "source.overwrite" if crate::panels::script::example_visible(app) => it.enabled = false,
             "app.language.english" => it.checked = Some(app.ui.language == crate::i18n::Language::En),
@@ -1220,8 +1230,8 @@ pub fn menu_items_for(session: &filmcraft_engine::Session) -> Vec<MenuItem> {
         if c.menu.is_empty() {
             continue;
         }
-        // Edit ▸ Label items carry the names from Settings ▸ Labels
-        let label = match c.id.strip_prefix("edit.label.").and_then(filmcraft_project::Label::from_name) {
+        // Edit ▸ Label and Markers ▸ Add Colored Marker items carry the names from Settings ▸ Labels
+        let label = match label_choice_of(c.id) {
             Some(l) => session.prefs.labels.name(l),
             None => c.label.into(),
         };
@@ -1501,10 +1511,15 @@ fn menu_level(
     }
 }
 
-/// Only Edit ▸ Label choices get a swatch. Other commands keep their usual menu layout.
+/// Only Edit ▸ Label and Markers ▸ Add Colored Marker choices get a swatch. Other commands keep
+/// their usual menu layout.
 fn label_menu_swatch(id: &str, labels: &filmcraft_engine::settings::LabelPrefs) -> Option<egui::Color32> {
-    let label = id.strip_prefix("edit.label.").and_then(filmcraft_project::Label::from_name)?;
-    Some(label_color(labels, label))
+    Some(label_color(labels, label_choice_of(id)?))
+}
+
+/// The label an Edit ▸ Label or Markers ▸ Add Colored Marker command stands for.
+fn label_choice_of(id: &str) -> Option<filmcraft_project::Label> {
+    id.strip_prefix("edit.label.").and_then(filmcraft_project::Label::from_name).or_else(|| filmcraft_engine::marker_color_commands::color_of(id))
 }
 
 /// The user's colour for label `l` (Preferences ▸ Labels), else the built-in one.

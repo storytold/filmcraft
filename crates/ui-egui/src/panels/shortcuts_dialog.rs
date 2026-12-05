@@ -73,6 +73,9 @@ pub fn chord_of(key: egui::Key, m: egui::Modifiers) -> Option<String> {
 }
 
 fn label_of(app: &FilmcraftApp, id: &str) -> String {
+    if let Some(renamed) = filmcraft_engine::marker_color_commands::shortcut_label(&app.session, id) {
+        return renamed;
+    }
     app.session
         .shortcuts
         .command(id)
