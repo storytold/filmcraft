@@ -103,6 +103,15 @@ fn halftone_wipe_reveals_separate_dots_before_they_merge() {
     assert_eq!(middle.get(x + spacing / 2, y), outgoing.get(x + spacing / 2, y));
     let late = apply(&effect, &outgoing, &incoming, 0.9);
     assert_eq!(late.get(x + spacing / 2, y), incoming.get(x + spacing / 2, y));
+
+    effect.params.get_mut("dot_spacing").unwrap().value = ParamValue::Float(128.0);
+    for (width, height, scale) in [(256, 128, 1.0), (16, 8, 1.0 / 16.0)] {
+        let a = Image::filled(width, height, outgoing.get(0, 0));
+        let b = Image::filled(width, height, incoming.get(0, 0));
+        let early = apply_scaled(&effect, &a, &b, 0.18, scale);
+        let [red, _, blue, _] = early.get(width / 2, height / 2);
+        assert!(blue > red, "the central dot should have appeared at {width}×{height}");
+    }
 }
 
 #[test]

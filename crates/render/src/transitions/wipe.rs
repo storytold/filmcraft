@@ -145,11 +145,12 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
             })
         }
         "halftone_wipe" => {
-            let spacing = t.px("dot_spacing").max(1.0);
+            let dot_spacing = t.num("dot_spacing").max(1.0);
+            // Sweep past each cell's corners in sequence pixels. Preview antialiasing only affects coverage.
+            let sweep_padding = t.num("feather").max(0.0) + 2.0;
+            let radius = (t.p * (dot_spacing * std::f32::consts::FRAC_1_SQRT_2 + 2.0 * sweep_padding) - sweep_padding) * t.scale;
+            let spacing = dot_spacing * t.scale;
             let half = spacing * 0.5;
-            let margin = st.margin();
-            // End past each cell's corners so the dots fill the spaces between them.
-            let radius = t.p * (spacing * std::f32::consts::FRAC_1_SQRT_2 + 2.0 * margin) - margin;
             paint(t.w, t.h, |x, y| {
                 let dx = (x - cx + half).rem_euclid(spacing) - half;
                 let dy = (y - cy + half).rem_euclid(spacing) - half;
