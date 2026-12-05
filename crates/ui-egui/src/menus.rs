@@ -258,6 +258,67 @@ fn export_preview_command<'a>(app: &FilmcraftApp, id: &'a str, params: &Value) -
     }
 }
 
+fn invoke_language_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str) -> Result<Value, String> {
+    app.pending_web_language = None;
+    app.pending_web_restore = false;
+    let web_font = match id {
+        "app.language.japanese" if !crate::i18n::install_japanese_font(ctx) => Some("ja"),
+        "app.language.chinese" if !crate::i18n::chinese_font_available() => Some("zh-cn"),
+        "app.language.korean" if !crate::i18n::korean_font_available() => Some("ko"),
+        _ => None,
+    };
+    if let Some(language) = web_font
+        && let Some(request) = app.hooks.request_language_font.as_mut()
+    {
+        app.pending_web_language = Some(language.into());
+        app.web_font_request_id = app.web_font_request_id.wrapping_add(1);
+        request(language, app.web_font_request_id);
+        app.ui.status = tl!("Loading language font…").into();
+        return Ok(json!({"loadingLanguage": language}));
+    }
+    // Japanese needs the craft-fonts (built with CRAFT_FONTS_DIR) or a font installed on the system
+    if id == "app.language.japanese" && !crate::i18n::install_japanese_font(ctx) {
+        return Err("no Japanese font is installed on this system (for example Noto Sans CJK JP); the interface stays in English".into());
+    }
+    // Chinese needs the Chinese fallback theme::install adds (craft-fonts or a system face)
+    if id == "app.language.chinese" && !crate::i18n::chinese_font_available() {
+        return Err("no Chinese font is installed on this system (for example Noto Sans CJK SC or Microsoft YaHei); the interface stays in English".into());
+    }
+    // Korean needs an installed Hangul font (none is bundled; see cjk.rs)
+    if id == "app.language.korean" && !crate::i18n::korean_font_available() {
+        return Err("no Korean font is installed on this system (for example Malgun Gothic or Noto Sans CJK KR); the interface stays in English".into());
+    }
+    let language = match id {
+        "app.language.japanese" => crate::i18n::Language::Ja,
+        "app.language.spanish" => crate::i18n::Language::Es,
+        "app.language.portuguese" => crate::i18n::Language::PtBr,
+        "app.language.ukrainian" => crate::i18n::Language::Uk,
+        "app.language.chinese" => crate::i18n::Language::ZhCn,
+        "app.language.german" => crate::i18n::Language::De,
+        "app.language.russian" => crate::i18n::Language::Ru,
+        "app.language.french" => crate::i18n::Language::Fr,
+        "app.language.indonesian" => crate::i18n::Language::Id,
+        "app.language.italian" => crate::i18n::Language::It,
+        "app.language.bosnian" => crate::i18n::Language::Bs,
+        "app.language.korean" => crate::i18n::Language::Ko,
+        "app.language.czech" => crate::i18n::Language::Cs,
+        "app.language.polish" => crate::i18n::Language::Pl,
+        "app.language.swedish" => crate::i18n::Language::Sv,
+        "app.language.turkish" => crate::i18n::Language::Tr,
+        _ => crate::i18n::Language::En,
+    };
+    // The preference is updated in memory before it is written, so a failed write (read-only
+    // or full disk) still switches the interface; it only can't be remembered for next time.
+    let saved = app.session.execute("prefs.set", json!({"key": "general.interfaceLanguage", "value": language.code()}));
+    app.ui.language = language;
+    crate::i18n::set_current(language);
+    if let Err(e) = saved {
+        app.ui.status = tlf!("The language changed but could not be saved: {e}", e);
+    }
+    ctx.request_repaint();
+    Ok(json!(app.ui.language))
+}
+
 /// Execute a UI or engine command by id.
 pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut params: Value) -> Result<Value, String> {
     app.ui.script.sync_project(&app.session.project_instance, &app.session.state.script_tabs);
@@ -353,64 +414,7 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
             | "app.language.swedish"
             | "app.language.turkish"
     ) {
-        app.pending_web_language = None;
-        app.pending_web_restore = false;
-        let web_font = match id {
-            "app.language.japanese" if !crate::i18n::install_japanese_font(ctx) => Some("ja"),
-            "app.language.chinese" if !crate::i18n::chinese_font_available() => Some("zh-cn"),
-            "app.language.korean" if !crate::i18n::korean_font_available() => Some("ko"),
-            _ => None,
-        };
-        if let Some(language) = web_font
-            && let Some(request) = app.hooks.request_language_font.as_mut()
-        {
-            app.pending_web_language = Some(language.into());
-            app.web_font_request_id = app.web_font_request_id.wrapping_add(1);
-            request(language, app.web_font_request_id);
-            app.ui.status = tl!("Loading language font…").into();
-            return Ok(json!({"loadingLanguage": language}));
-        }
-        // Japanese needs the craft-fonts (built with CRAFT_FONTS_DIR) or a font installed on the system
-        if id == "app.language.japanese" && !crate::i18n::install_japanese_font(ctx) {
-            return Err("no Japanese font is installed on this system (for example Noto Sans CJK JP); the interface stays in English".into());
-        }
-        // Chinese needs the Chinese fallback theme::install adds (craft-fonts or a system face)
-        if id == "app.language.chinese" && !crate::i18n::chinese_font_available() {
-            return Err("no Chinese font is installed on this system (for example Noto Sans CJK SC or Microsoft YaHei); the interface stays in English".into());
-        }
-        // Korean needs an installed Hangul font (none is bundled; see cjk.rs)
-        if id == "app.language.korean" && !crate::i18n::korean_font_available() {
-            return Err("no Korean font is installed on this system (for example Malgun Gothic or Noto Sans CJK KR); the interface stays in English".into());
-        }
-        let language = match id {
-            "app.language.japanese" => crate::i18n::Language::Ja,
-            "app.language.spanish" => crate::i18n::Language::Es,
-            "app.language.portuguese" => crate::i18n::Language::PtBr,
-            "app.language.ukrainian" => crate::i18n::Language::Uk,
-            "app.language.chinese" => crate::i18n::Language::ZhCn,
-            "app.language.german" => crate::i18n::Language::De,
-            "app.language.russian" => crate::i18n::Language::Ru,
-            "app.language.french" => crate::i18n::Language::Fr,
-            "app.language.indonesian" => crate::i18n::Language::Id,
-            "app.language.italian" => crate::i18n::Language::It,
-            "app.language.bosnian" => crate::i18n::Language::Bs,
-            "app.language.korean" => crate::i18n::Language::Ko,
-            "app.language.czech" => crate::i18n::Language::Cs,
-            "app.language.polish" => crate::i18n::Language::Pl,
-            "app.language.swedish" => crate::i18n::Language::Sv,
-            "app.language.turkish" => crate::i18n::Language::Tr,
-            _ => crate::i18n::Language::En,
-        };
-        // The preference is updated in memory before it is written, so a failed write (read-only
-        // or full disk) still switches the interface; it only can't be remembered for next time.
-        let saved = app.session.execute("prefs.set", json!({"key": "general.interfaceLanguage", "value": language.code()}));
-        app.ui.language = language;
-        crate::i18n::set_current(language);
-        if let Err(e) = saved {
-            app.ui.status = tlf!("The language changed but could not be saved: {e}", e);
-        }
-        ctx.request_repaint();
-        return Ok(json!(app.ui.language));
+        return invoke_language_command(app, ctx, id);
     }
     if id == "file.exportFrame" {
         if params.get("target").is_none() {
