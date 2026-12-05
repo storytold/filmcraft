@@ -354,7 +354,14 @@ fn hosted_graphic(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) {
                             .label((*label).to_owned())
                             .automation_key(format!("{prefix}.param.{pid}"))
                             .show(ui);
-                        edits.extend(out.events.into_iter().map(|event| FxEdit { pid: pid.clone(), event, lane: true, boolean: false, choice: false, node: None }));
+                        edits.extend(out.events.into_iter().map(|event| FxEdit {
+                            pid: pid.clone(),
+                            event,
+                            lane: true,
+                            boolean: false,
+                            choice: false,
+                            node: None,
+                        }));
                     });
                     centred().show(ui, |ui, _| {
                         Text::new(format!("{value:+.0}")).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
