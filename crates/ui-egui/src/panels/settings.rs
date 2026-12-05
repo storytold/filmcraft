@@ -750,7 +750,7 @@ fn note(ui: &mut Ui, t: &Tokens, text: &str) {
     ui.add(egui::Label::new(RichText::new(crate::i18n::t(text)).size(11.5).color(t.text_dim)).wrap());
 }
 
-fn mb(bytes: u64) -> String {
+pub(crate) fn mb(bytes: u64) -> String {
     if bytes >= 1 << 30 { format!("{:.1} GB", bytes as f64 / (1u64 << 30) as f64) } else { format!("{:.1} MB", bytes as f64 / (1u64 << 20) as f64) }
 }
 
@@ -997,14 +997,14 @@ fn speech_model_info(app: &mut FilmcraftApp, ui: &mut Ui, d: &mut SettingsDraft)
     let confirming = d.speech_model_info["confirm"].as_bool() == Some(true);
     ui.horizontal(|ui| {
         field_label(ui, tl!("Downloaded speech model"));
-        let label = if confirming { tlf!("Remove {model} ({size})", model = name, size = mb(bytes)) } else { tl!("Remove…").to_string() };
+        let label = if confirming { tlf!("Remove {model}, {size}", model = name, size = mb(bytes)) } else { tl!("Remove…").to_string() };
         let b = ui.add_enabled(!busy, egui::Button::new(label.as_str()));
         app.auto.add("settings.mediaAnalysis.removeSpeechModel", b.rect, &label);
         if b.clicked() && !confirming {
             d.speech_model_info["confirm"] = json!(true);
         } else if b.clicked() {
             d.message = match app.session.execute("transcript.removeModel", json!({"model": id})) {
-                Ok(v) => tlf!("Removed {model} ({size}).", model = name, size = mb(v["bytes"].as_u64().unwrap_or(0))),
+                Ok(v) => tlf!("Removed {model}, {size}.", model = name, size = mb(v["bytes"].as_u64().unwrap_or(0))),
                 Err(e) => e.to_string(),
             };
             d.speech_model_info = Value::Null;

@@ -73,7 +73,7 @@ const LICENSE_URL: &str = "https://github.com/openai/whisper/blob/main/LICENSE";
 const AUTHOR: &str = "OpenAI";
 static WHISPER_LICENCES: &[LicenceLabel] = &[
     LicenceLabel { covers: "weights", name: "MIT", stated_by: "OpenAI", url: LICENSE_URL },
-    LicenceLabel { covers: "files", name: "Apache-2.0", stated_by: "Hugging Face (OpenAI's model pages)", url: "https://www.apache.org/licenses/LICENSE-2.0" },
+    LicenceLabel { covers: "files", name: "Apache-2.0", stated_by: "Hugging Face", url: "https://www.apache.org/licenses/LICENSE-2.0" },
 ];
 
 macro_rules! hf {

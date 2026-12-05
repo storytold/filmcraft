@@ -31,10 +31,6 @@ pub(crate) fn request(app: &mut FilmcraftApp, command: &str, params: Value) -> b
     true
 }
 
-fn megabytes(bytes: u64) -> String {
-    format!("{:.0} MB", bytes as f64 / 1_000_000.0)
-}
-
 /// The download dialog, while one is asked for or running.
 pub fn dialog(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let Some(mut d) = app.ui.speech_download.clone() else { return };
@@ -96,7 +92,7 @@ pub fn dialog(app: &mut FilmcraftApp, ctx: &egui::Context) {
             ui.label(tlf!(
                 "Transcription runs on this computer with {model}. It needs a one-time download of {size}.",
                 model = m.name,
-                size = megabytes(m.size())
+                size = crate::panels::settings::mb(m.size())
             ));
             ui.add_space(4.0);
             ui.label(tl!("The audio is not sent anywhere."));
@@ -123,7 +119,7 @@ pub fn dialog(app: &mut FilmcraftApp, ctx: &egui::Context) {
             ui.add_space(8.0);
             if let Some((done, total, ..)) = &progress {
                 let f = if *total > 0 { (*done as f32 / *total as f32).clamp(0.0, 1.0) } else { 0.0 };
-                let bar = ui.add(egui::ProgressBar::new(f).text(format!("{} / {}", megabytes(*done), megabytes(*total))));
+                let bar = ui.add(egui::ProgressBar::new(f).text(format!("{} / {}", crate::panels::settings::mb(*done), crate::panels::settings::mb(*total))));
                 elems.push(("speechModel.progress".into(), bar.rect, format!("{f:.2}")));
             }
             if d.failed {
