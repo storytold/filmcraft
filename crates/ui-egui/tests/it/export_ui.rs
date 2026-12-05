@@ -77,6 +77,40 @@ fn single_frame_in_out_warning_updates_with_range_and_marks() {
 }
 
 #[test]
+fn export_offers_to_burn_captions_that_would_be_omitted() {
+    let mut d = Driver::new("caption-omission");
+    let track = d.exec("captions.newTrack", json!({"format": "Subtitle"}))["track"].as_u64().unwrap();
+    d.exec("captions.add", json!({"track": track, "seconds": 3, "durationSeconds": 1, "text": "Title in range"}));
+    let folder = d.path("");
+    d.ok("ui.set", json!({"mode": "export", "export": {"location": folder, "fileName": "captioned"}}));
+    d.frames(3);
+    let warning = "export.captions.warning";
+    assert!(d.has(warning));
+
+    d.ok("ui.set", json!({"export": {"range":"custom","customStart":0.0,"customEnd":2.0}}));
+    d.frames(3);
+    assert!(!d.has(warning), "the cue is outside the export range");
+    d.ok("ui.set", json!({"export": {"customStart":2.5,"customEnd":3.5,"settings":{"captionSidecar":"srt"}}}));
+    d.frames(3);
+    assert!(!d.has(warning), "the preset is exporting a caption sidecar");
+
+    d.exec("captions.setTrack", json!({"track":track,"enabled":false}));
+    d.ok("ui.set", json!({"export": {"settings":{"captionSidecar":null}}}));
+    d.frames(3);
+    assert!(!d.has(warning), "the cue is on a hidden track");
+    d.exec("captions.setTrack", json!({"track":track,"enabled":true}));
+    d.frames(3);
+    assert!(d.has(warning));
+    assert!(!d.app().ui.export.settings.burn_captions, "the warning leaves the omission choice alone");
+    d.click("export.captions.burn");
+    assert!(!d.has(warning));
+    d.click("export.sendToQueue");
+    let queued = &d.app().session.export_queue.items[0].settings;
+    assert!(queued.burn_captions, "the action reaches the queued video export");
+    assert!(queued.caption_sidecar.is_none());
+}
+
+#[test]
 fn export_mode_settings_and_summary() {
     let mut d = Driver::new("settings");
     d.ok("ui.set", json!({"mode": "export"}));

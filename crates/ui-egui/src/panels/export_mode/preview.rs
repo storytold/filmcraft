@@ -164,10 +164,18 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Re
     let busy = is_export_busy(app);
     let active_job = active_export_job(app);
     let queue_active = app.session.export_queue.is_active();
+    let caption_warning = omits_captions(&app.ui.export, &q, r.rate).then(|| tl!("Captions in this range will be omitted."));
+    let details_width = rect.width() - 28.0;
+    let caption_warning_height = caption_warning.map_or(0.0, |label| {
+        let text = egui::WidgetText::from(label).into_galley(ui, Some(egui::TextWrapMode::Wrap), details_width, egui::TextStyle::Body);
+        text.size().y + ui.spacing().interact_size.y + ui.spacing().item_spacing.y + 8.0
+    });
     // range + scaling
+    let details_top = pv_area.max.y + 8.0;
+    let details_bottom = rect.max.y - 50.0 - caption_warning_height;
     let mut child = ui.new_child(
         egui::UiBuilder::new()
-            .max_rect(Rect::from_min_max(pos2(rect.min.x + 14.0, pv_area.max.y + 8.0), pos2(rect.max.x - 14.0, rect.max.y - 50.0)))
+            .max_rect(Rect::from_min_max(pos2(rect.min.x + 14.0, details_top), pos2(rect.max.x - 14.0, details_bottom.max(details_top))))
             .id_salt("export-right"),
     );
     egui::ScrollArea::vertical().id_salt("export-preview-details").show(&mut child, |child| {
@@ -275,6 +283,25 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Re
         let est = child.label(egui::RichText::new(tlf!("Estimated file size: {size}", size = format_bytes(sum.estimated_bytes))).color(t.text_dim));
         reg.add("export.estimate", est.rect, sum.estimated_size.clone());
     });
+    if let Some(label) = caption_warning {
+        let mut notice = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("export-caption-warning")
+                .max_rect(Rect::from_min_max(pos2(rect.min.x + 14.0, details_bottom + 4.0), pos2(rect.max.x - 14.0, rect.max.y - 48.0))),
+        );
+        let warning = notice.add(egui::Label::new(egui::RichText::new(label).color(t.danger)).wrap());
+        if warning.ctx.has_accesskit_node(warning.id) {
+            warning.ctx.accesskit_node_builder(warning.id, |node| node.set_live(egui::accesskit::Live::Polite));
+        }
+        app.auto.add_response("export.captions.warning", &warning, label);
+        let label = tl!("Burn Captions Into Video");
+        let burn = notice.add_enabled(!busy, egui::Button::new(label));
+        app.auto.add_response("export.captions.burn", &burn, label);
+        if burn.clicked() {
+            app.ui.export.settings.burn_captions = true;
+            ui.ctx().request_repaint();
+        }
+    }
     // buttons
     let go = Rect::from_min_size(pos2(rect.max.x - 120.0, rect.max.y - 44.0), vec2(104.0, 30.0));
     let queue = Rect::from_min_size(pos2(go.min.x - 132.0, go.min.y), vec2(122.0, 30.0));
@@ -336,6 +363,35 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Re
             Err(e) => app.ui.status = e.to_string(),
         }
     }
+}
+
+/// Do any enabled caption tracks have text on an actual frame in this video export?
+fn omits_captions(ex: &ExportUi, seq: &filmcraft_engine::project::Sequence, rate: filmcraft_time::FrameRate) -> bool {
+    if !ex.settings.has_video() || ex.settings.burn_captions || ex.settings.caption_sidecar.is_some() || seq.caption_tracks.is_empty() {
+        return false;
+    }
+    let (start, end) = match ex.range.as_str() {
+        // Unlike the preview, the export uses the exact custom endpoints and rejects an empty range.
+        "custom" => (Tick::from_seconds_f64(ex.custom_start), Tick::from_seconds_f64(ex.custom_end)),
+        "workArea" if seq.work_area.is_none() => return false,
+        _ => range_ticks(ex, seq),
+    };
+    let Some(duration) = end.checked_sub(start) else { return false };
+    let range = filmcraft_time::TimeRange::new(start, duration);
+    if filmcraft_engine::export::validate_range(range).is_err() {
+        return false;
+    }
+    let (first, end) = filmcraft_engine::export::frame_span(rate, range);
+    let first_time = rate.tick_of(first);
+    let last_time = rate.tick_of(end - 1);
+    seq.caption_tracks.iter().filter(|track| track.enabled).any(|track| {
+        let first_cue = track.captions.partition_point(|cue| cue.end() <= first_time);
+        track.captions[first_cue..].iter().take_while(|cue| cue.start <= last_time).any(|cue| {
+            let frame = rate.frame_at(cue.start);
+            let frame = frame + i64::from(rate.tick_of(frame) < cue.start);
+            rate.tick_of(frame.max(first)) < cue.end() && !filmcraft_engine::project::plain_text(&cue.text).trim().is_empty()
+        })
+    })
 }
 
 /// The export range in sequence ticks (for the summary).
