@@ -220,7 +220,12 @@ pub fn invoke(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: Val
 /// `markers.add` sent through `engine.execute` always adds, so scripts and agents get the marker
 /// they ask for.
 fn open_marker_at_playhead(app: &mut FilmcraftApp, id: &str, params: &Value) -> Option<Value> {
-    if id != "markers.add" && filmcraft_engine::marker_color_commands::color_of(id).is_none() {
+    let color_command = filmcraft_engine::marker_color_commands::color_of(id).is_some();
+    if id != "markers.add" && !color_command {
+        return None;
+    }
+    // a color command refuses a `color` of its own: let the engine say so
+    if color_command && params.get("color").is_some_and(|c| !c.is_null()) {
         return None;
     }
     let mut params = params.clone();
@@ -1127,7 +1132,11 @@ pub const NATIVE_APP_MENU: [&str; 4] = ["Settings", "Hide FilmCraft", "Hide Othe
 pub fn menu_items(app: &FilmcraftApp) -> Vec<MenuItem> {
     let mut v = menu_items_for(&app.session);
     for it in &mut v {
-        it.label = app.ui.language.tr(&it.label).to_string();
+        // a label name the user set in Settings ▸ Labels is shown as typed, not translated
+        let user_named = label_choice_of(&it.id).is_some_and(|l| app.session.prefs.labels.name(l) != l.name());
+        if !user_named {
+            it.label = app.ui.language.tr(&it.label).to_string();
+        }
         match it.id.as_str() {
             "source.insert" | "source.overwrite" if crate::panels::script::example_visible(app) => it.enabled = false,
             "app.language.english" => it.checked = Some(app.ui.language == crate::i18n::Language::En),

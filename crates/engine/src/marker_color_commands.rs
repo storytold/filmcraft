@@ -171,5 +171,7 @@ mod tests {
         let renamed = label(&mut s);
         assert_ne!(renamed, built_in);
         assert!(renamed.contains("Hero shot"), "{renamed}");
+        let found = s.execute("shortcuts.list", json!({"query": "hero shot"})).unwrap();
+        assert!(found.as_array().unwrap().iter().any(|row| row["id"] == "markers.add.rose"), "a search finds it by its new name");
     }
 }

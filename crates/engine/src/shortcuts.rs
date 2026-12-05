@@ -1158,15 +1158,16 @@ fn list(s: &Session, p: &Value) -> Value {
             if assigned_only && bs.is_empty() {
                 return None;
             }
+            let label = crate::marker_color_commands::shortcut_label(s, &c.id).unwrap_or_else(|| c.label.clone());
             if let Some(q) = &q {
-                let hit = c.label.to_ascii_lowercase().contains(q.as_str())
+                let hit = label.to_ascii_lowercase().contains(q.as_str())
+                    || c.label.to_ascii_lowercase().contains(q.as_str())
                     || c.id.to_ascii_lowercase().contains(q.as_str())
                     || bs.iter().any(|b| b.keys.to_ascii_lowercase().contains(q.as_str()) || b.chord().is_some_and(|ch| ch.display(plat).to_ascii_lowercase().contains(q.as_str())));
                 if !hit {
                     return None;
                 }
             }
-            let label = crate::marker_color_commands::shortcut_label(s, &c.id).unwrap_or(c.label);
             Some(json!({"id": c.id, "label": label, "category": c.category, "menu": c.menu, "shortcuts": bs.iter().map(|b| sc.binding_json(b, plat)).collect::<Vec<_>>()}))
         })
         .collect();
