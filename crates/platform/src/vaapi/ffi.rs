@@ -410,7 +410,7 @@ pub struct VAIQMatrixBufferHEVC {
     pub ScalingListDC32x32: [u8; 2],
     pub va_reserved: [u32; VA_PADDING_LOW],
 }
- 
+
 /// AV1 Picture Parameter Buffer (VA-API 1.19+, VAProfileAV1Profile0).
 /// Based on va/va_dec_av1.h.
 #[repr(C)]
@@ -421,17 +421,12 @@ pub struct VAPictureAV1 {
     pub flags: u32,
     pub va_reserved: [u32; VA_PADDING_LOW],
 }
- 
+
 impl VAPictureAV1 {
     /// An unused entry.
-    pub const INVALID: Self = Self {
-        picture_id: VA_INVALID_SURFACE,
-        frame_order_cnt: 0,
-        flags: 0,
-        va_reserved: [0; VA_PADDING_LOW],
-    };
+    pub const INVALID: Self = Self { picture_id: VA_INVALID_SURFACE, frame_order_cnt: 0, flags: 0, va_reserved: [0; VA_PADDING_LOW] };
 }
- 
+
 /// `VAPictureParameterBufferAV1` - AV1 picture parameters (VA-API 1.19+).
 /// Based on va/va_dec_av1.h: VAPictureParameterBufferAV1.
 #[repr(C)]
@@ -450,7 +445,7 @@ pub struct VAPictureParameterBufferAV1 {
     pub init_qp: u8,
     pub va_reserved: [u8; 3],
 }
- 
+
 /// `VASliceParameterBufferAV1` - AV1 slice/tile group parameters.
 /// Based on va/va_dec_av1.h: VASliceParameterBufferAV1.
 #[repr(C)]
@@ -472,7 +467,7 @@ pub struct VASliceParameterBufferAV1 {
     pub tile_row_size_minus1: u16,
     pub va_reserved: [u8; 4],
 }
- 
+
 /// VP9 Picture Parameter Buffer (VA-API 1.10+, VAProfileVP9Profile0/Profile2).
 /// Based on va/va_dec_vp9.h.
 #[repr(C)]
@@ -483,17 +478,12 @@ pub struct VAPictureVP9 {
     pub flags: u32,
     pub va_reserved: [u32; VA_PADDING_LOW],
 }
- 
+
 impl VAPictureVP9 {
     /// An unused entry.
-    pub const INVALID: Self = Self {
-        picture_id: VA_INVALID_SURFACE,
-        frame_order_cnt: 0,
-        flags: 0,
-        va_reserved: [0; VA_PADDING_LOW],
-    };
+    pub const INVALID: Self = Self { picture_id: VA_INVALID_SURFACE, frame_order_cnt: 0, flags: 0, va_reserved: [0; VA_PADDING_LOW] };
 }
- 
+
 /// `VAPictureParameterBufferVP9` - VP9 picture parameters.
 /// Based on va/va_dec_vp9.h: VAPictureParameterBufferVP9.
 #[repr(C)]
@@ -510,7 +500,7 @@ pub struct VAPictureParameterBufferVP9 {
     pub frame_fields: u32,
     pub va_reserved: [u8; 3],
 }
- 
+
 /// `VASliceParameterBufferVP9` - VP9 slice parameters.
 /// Based on va/va_dec_vp9.h.
 #[repr(C)]
@@ -538,7 +528,7 @@ pub struct VASegmentParameterVP9 {
     pub seg_pred_probs: [u8; 3],
     pub va_reserved: [u8; 1],
 }
- 
+
 /// `VAImageFormat`:
 /// Based on va/va.h.
 #[repr(C)]

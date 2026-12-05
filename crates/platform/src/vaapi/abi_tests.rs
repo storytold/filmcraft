@@ -354,11 +354,7 @@ fn av1_vp9_profile_constants_match_the_header() {
 /// AV1 picture parameter buffer layout matches libva's va_dec_av1.h.
 #[test]
 fn vapictureparameterbufferav1_layout_matches_the_header() {
-    assert_eq!(
-        (size_of::<VAPictureParameterBufferAV1>(), align_of::<VAPictureParameterBufferAV1>()),
-        (108, 4),
-        "VAPictureParameterBufferAV1"
-    );
+    assert_eq!((size_of::<VAPictureParameterBufferAV1>(), align_of::<VAPictureParameterBufferAV1>()), (108, 4), "VAPictureParameterBufferAV1");
     assert_eq!(offset_of!(VAPictureParameterBufferAV1, CurrPic), 0, "VAPictureParameterBufferAV1.CurrPic");
     assert_eq!(offset_of!(VAPictureParameterBufferAV1, ReferenceFrames), 36, "VAPictureParameterBufferAV1.ReferenceFrames");
     assert_eq!(offset_of!(VAPictureParameterBufferAV1, pic_width_in_luma_samples), 448, "VAPictureParameterBufferAV1.pic_width_in_luma_samples");
@@ -376,11 +372,7 @@ fn vapictureparameterbufferav1_layout_matches_the_header() {
 /// AV1 slice parameter buffer layout matches libva's va_dec_av1.h.
 #[test]
 fn vasliceparameterbufferav1_layout_matches_the_header() {
-    assert_eq!(
-        (size_of::<VASliceParameterBufferAV1>(), align_of::<VASliceParameterBufferAV1>()),
-        (52, 4),
-        "VASliceParameterBufferAV1"
-    );
+    assert_eq!((size_of::<VASliceParameterBufferAV1>(), align_of::<VASliceParameterBufferAV1>()), (52, 4), "VASliceParameterBufferAV1");
     assert_eq!(offset_of!(VASliceParameterBufferAV1, slice_data_size), 0, "VASliceParameterBufferAV1.slice_data_size");
     assert_eq!(offset_of!(VASliceParameterBufferAV1, slice_data_offset), 4, "VASliceParameterBufferAV1.slice_data_offset");
     assert_eq!(offset_of!(VASliceParameterBufferAV1, slice_data_flag), 8, "VASliceParameterBufferAV1.slice_data_flag");
@@ -401,11 +393,7 @@ fn vasliceparameterbufferav1_layout_matches_the_header() {
 /// VP9 picture parameter buffer layout matches libva's va_dec_vp9.h.
 #[test]
 fn vapictureparameterbuffervp9_layout_matches_the_header() {
-    assert_eq!(
-        (size_of::<VAPictureParameterBufferVP9>(), align_of::<VAPictureParameterBufferVP9>()),
-        (108, 4),
-        "VAPictureParameterBufferVP9"
-    );
+    assert_eq!((size_of::<VAPictureParameterBufferVP9>(), align_of::<VAPictureParameterBufferVP9>()), (108, 4), "VAPictureParameterBufferVP9");
     assert_eq!(offset_of!(VAPictureParameterBufferVP9, CurrPic), 0, "VAPictureParameterBufferVP9.CurrPic");
     assert_eq!(offset_of!(VAPictureParameterBufferVP9, ReferenceFrames), 36, "VAPictureParameterBufferVP9.ReferenceFrames");
     assert_eq!(offset_of!(VAPictureParameterBufferVP9, pic_width_in_luma_samples), 448, "VAPictureParameterBufferVP9.pic_width_in_luma_samples");
@@ -421,11 +409,7 @@ fn vapictureparameterbuffervp9_layout_matches_the_header() {
 /// VP9 slice parameter buffer layout matches libva's va_dec_vp9.h.
 #[test]
 fn vasliceparameterbuffervp9_layout_matches_the_header() {
-    assert_eq!(
-        (size_of::<VASliceParameterBufferVP9>(), align_of::<VASliceParameterBufferVP9>()),
-        (92, 4),
-        "VASliceParameterBufferVP9"
-    );
+    assert_eq!((size_of::<VASliceParameterBufferVP9>(), align_of::<VASliceParameterBufferVP9>()), (92, 4), "VASliceParameterBufferVP9");
     assert_eq!(offset_of!(VASliceParameterBufferVP9, slice_data_size), 0, "VASliceParameterBufferVP9.slice_data_size");
     assert_eq!(offset_of!(VASliceParameterBufferVP9, slice_data_offset), 4, "VASliceParameterBufferVP9.slice_data_offset");
     assert_eq!(offset_of!(VASliceParameterBufferVP9, slice_data_flag), 8, "VASliceParameterBufferVP9.slice_data_flag");
@@ -441,11 +425,7 @@ fn vasliceparameterbuffervp9_layout_matches_the_header() {
 /// VP9 segment parameter layout matches libva's va_dec_vp9.h.
 #[test]
 fn vasegmentparametervp9_layout_matches_the_header() {
-    assert_eq!(
-        (size_of::<VASegmentParameterVP9>(), align_of::<VASegmentParameterVP9>()),
-        (8, 2),
-        "VASegmentParameterVP9"
-    );
+    assert_eq!((size_of::<VASegmentParameterVP9>(), align_of::<VASegmentParameterVP9>()), (8, 2), "VASegmentParameterVP9");
     assert_eq!(offset_of!(VASegmentParameterVP9, seg_qp_delta), 0, "VASegmentParameterVP9.seg_qp_delta");
     assert_eq!(offset_of!(VASegmentParameterVP9, seg_lref_frame), 2, "VASegmentParameterVP9.seg_lref_frame");
     assert_eq!(offset_of!(VASegmentParameterVP9, seg_gref_frame), 3, "VASegmentParameterVP9.seg_gref_frame");
