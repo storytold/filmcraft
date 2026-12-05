@@ -792,11 +792,11 @@ fn style_strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, r: Rect, track_idx: us
 /// `key` and the next frame starts from it until the release. Escape puts `current` back (#580).
 fn committed_drag_value(
     ui: &mut egui::Ui,
-    key: impl std::hash::Hash,
+    key: impl std::hash::Hash + std::fmt::Debug,
     current: f32,
     add: impl FnOnce(&mut egui::Ui, &mut f32) -> egui::Response,
 ) -> (egui::Response, Option<f32>) {
-    let draft_id = ui.id().with(key);
+    let draft_id = ui.scope_id().with(key);
     let mut value = ui.data(|d| d.get_temp::<f32>(draft_id)).unwrap_or(current);
     let resp = add(ui, &mut value);
     let escaped = crate::framework::escape_cancels_drag(ui.ctx(), &resp, draft_id.with("original"), current, &mut value);

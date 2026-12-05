@@ -2,7 +2,7 @@
 
 use std::sync::mpsc::channel;
 
-use crate::support::{Drive, build, builder, demo_session, driver, painted_texts, start};
+use crate::support::{Drive, build, builder, demo_session, driver, painted_texts, pointer_drag_path, start};
 use egui::accesskit::Role;
 use egui_kittest::kittest::Queryable;
 use filmcraft_ui_egui::FilmcraftApp;
@@ -24,23 +24,6 @@ impl Driver {
     fn track(&mut self, track: u64) -> Value {
         let r = self.exec("captions.list", json!({}));
         r["tracks"].as_array().unwrap().iter().find(|t| t["id"] == json!(track)).expect("track").clone()
-    }
-
-    /// Presses the middle of the element `id`, drags it `dx` points to the right, keeps the pointer still for `rest`
-    /// frames, then releases it.
-    fn drag_and_rest(&mut self, id: &str, dx: f32, rest: usize) {
-        let [x, y, w, h] = self.expect_rect(id);
-        let from = egui::pos2((x + w / 2.0) as f32, (y + h / 2.0) as f32);
-        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
-        self.harness.input_mut().events.extend([egui::Event::PointerMoved(from), button(from, true)]);
-        self.frames(1);
-        for step in 1..=5 {
-            self.harness.input_mut().events.push(egui::Event::PointerMoved(from + egui::vec2(dx * step as f32 / 5.0, 0.0)));
-            self.frames(1);
-        }
-        self.frames(rest);
-        self.harness.input_mut().events.push(button(from + egui::vec2(dx, 0.0), false));
-        self.frames(3);
     }
 
     fn font(&mut self, track: u64) -> String {
@@ -148,7 +131,7 @@ fn caption_outline_controls_edit_only_the_active_tracks_style() {
 }
 
 #[test]
-fn caption_style_drags_keep_their_value_when_the_pointer_rests_before_release() {
+fn caption_style_drags_commit_once_on_release() {
     let mut d = Driver::demo();
     d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
     let track = d.exec("captions.newTrack", json!({"format": "Subtitle"}))["track"].as_u64().unwrap();
@@ -157,12 +140,21 @@ fn caption_style_drags_keep_their_value_when_the_pointer_rests_before_release() 
     d.harness.get_by_role_and_label(Role::CheckBox, "Outline").click_accesskit();
     d.frames(3);
     for (id, key) in [("text.captions.style.outlineWidth", "outline"), ("text.captions.style.size", "size")] {
-        let before = d.track(track)["style"][key].as_f64().unwrap();
-        let undo = d.app().session.history.undo.len();
-        d.drag_and_rest(id, 45.0, 3);
-        let after = d.track(track)["style"][key].as_f64().unwrap();
-        assert!(after > before, "{key}: releasing after the pointer rested keeps the dragged value ({before} -> {after})");
-        assert_eq!(d.app().session.history.undo.len(), undo + 1, "{key}: the drag is one undo step");
+        let value = |d: &mut Driver| d.track(track)["style"][key].as_f64().unwrap();
+        let undo = |d: &mut Driver| d.app().session.history.undo.len();
+        let [x, y, w, h] = d.expect_rect(id);
+        let at = egui::pos2((x + w / 2.0) as f32, (y + h / 2.0) as f32);
+        let (before, steps) = (value(&mut d), undo(&mut d));
+        // a drag that comes back to where it started changes nothing
+        pointer_drag_path(&mut d, at, &[20.0, 45.0, 20.0, 0.0], 2, false);
+        assert_eq!((value(&mut d), undo(&mut d)), (before, steps), "{key}: a drag back to its start is not an edit");
+        // Escape during a drag puts the value back
+        pointer_drag_path(&mut d, at, &[20.0, 45.0], 2, true);
+        assert_eq!((value(&mut d), undo(&mut d)), (before, steps), "{key}: Escape cancels the drag");
+        // the pointer rests for some frames before the release: the dragged value still counts
+        pointer_drag_path(&mut d, at, &[20.0, 45.0], 3, false);
+        assert!(value(&mut d) > before, "{key}: releasing after the pointer rested keeps the dragged value");
+        assert_eq!(undo(&mut d), steps + 1, "{key}: the drag is one undo step");
     }
 }
 
