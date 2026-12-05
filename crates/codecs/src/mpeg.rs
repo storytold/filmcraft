@@ -1201,6 +1201,28 @@ mod tests {
         }
     }
 
+    /// The only program config element comes in a first frame whose channel data is damaged: the
+    /// decode of that frame fails, but the element is intact and lays out the frames after it.
+    #[test]
+    fn a_program_config_element_in_a_damaged_first_frame_still_lays_out_the_stream() {
+        let mut frames = pce_adts_frames(false);
+        let header = craft_audio::aac::AdtsHeader::parse(&frames[0]).unwrap().header_length;
+        let (_, aus) = pce_stream();
+        let pce_len = frames[0].len() - header - aus[0].len();
+        // the element, then the first 3 bytes of the access unit: a channel element cut short
+        let mut damaged = frames[0][header..header + pce_len + 3].to_vec();
+        let mut first = craft_audio::aac::AdtsHeader::write(2, 3, 0, damaged.len(), 0x7FF).unwrap().to_vec();
+        first.append(&mut damaged);
+        let mut dec = craft_audio::aac::Decoder::from_adts(&craft_audio::aac::AdtsHeader::parse(&first).unwrap()).unwrap();
+        assert!(dec.decode(&first[header..]).is_err(), "the first frame must not decode");
+        frames[0] = first;
+        let units = frames.iter().map(|f| crate::audio::adts_split(f).unwrap().1.to_vec());
+        let asc = crate::audio::adts_pce_config(&frames[0], units).expect("the element of the damaged frame");
+        assert_eq!(crate::audio::aac_channels(&asc), Some(6));
+        let src = crate::open_bytes("damaged.aac", frames.concat().into()).unwrap();
+        assert_eq!(src.info().audio().unwrap().channels, 6);
+    }
+
     /// Channel configuration 0 and no program config element anywhere: there is no layout to
     /// find, so the file stays refused and nothing panics.
     #[test]

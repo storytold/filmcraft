@@ -505,11 +505,24 @@ pub fn adts_pce_config(header: &[u8], units: impl IntoIterator<Item = impl AsRef
     let h = craft_audio::aac::AdtsHeader::parse(header).ok().filter(|h| h.channel_config == 0)?;
     let mut dec = craft_audio::aac::Decoder::from_adts(&h).ok()?;
     let asc = units.into_iter().take(ADTS_PCE_SEARCH).find_map(|au| {
-        // a damaged block can still have delivered the element, so only the layout counts
-        let _ = dec.decode(au.as_ref());
-        (dec.channels() > 0).then(|| dec.config().to_bytes().ok()).flatten()
+        let au = au.as_ref();
+        if dec.decode(au).is_ok() && dec.channels() > 0 {
+            return dec.config().to_bytes().ok();
+        }
+        // a block whose channel data is damaged can still carry an intact element, which the
+        // decoder drops along with the failed decode: read it on its own
+        let mut asc = h.to_asc();
+        asc.pce = Some(leading_pce(au)?);
+        asc.to_bytes().ok().filter(|asc| aac_channels(asc).is_some())
     })?;
     aac_channels(&asc).map(|_| asc)
+}
+
+/// The program config element a raw data block opens with, if it does.
+fn leading_pce(block: &[u8]) -> Option<craft_audio::aac::ProgramConfig> {
+    const ID_PCE: u32 = 5;
+    let mut br = craft_media::bitstream::BitReader::new(block);
+    (br.read_bits(3).ok()? == ID_PCE).then(|| craft_audio::aac::ProgramConfig::parse(&mut br).ok()).flatten()
 }
 
 /// LOAS / LATM (AAC in MPEG transport streams): craft-audio reads the StreamMuxConfig and the
