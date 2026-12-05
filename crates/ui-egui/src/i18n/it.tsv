@@ -447,12 +447,9 @@
 	Discard	Scarta
 	Recover	Recupera
 	Not Now	Non ora
-	Are you sure you want to discard your changes to '{file}'?	Vuoi davvero scartare le modifiche a '{file}'?
 	Replace File	Sostituisci file
 	“{file}” already exists in “{folder}”. Do you want to replace it?	“{file}” esiste già in “{folder}”. Vuoi sostituirlo?
 	Replace	Sostituisci
-	Yes	Sì
-	No	No
 	Add media to your project. Drop files or folders anywhere in the window, or choose a source below.	Aggiungi media al progetto. Trascina i file o le cartelle in un punto qualsiasi della finestra o scegli una sorgente qui sotto.
 	Browse files…	Sfoglia file…
 	Movies, audio and stills from disk	Filmati, audio e immagini fisse dal disco
@@ -800,8 +797,6 @@
 	None	Nessuno
 	Always Deinterlace	Deinterlaccia sempre
 	Flicker Removal	Rimozione sfarfallio
-	Save changes to “{project_name}” before closing?	Salvare le modifiche a “{project_name}” prima di chiudere?
-	Don't Save	Non salvare
 	All media is online.	Tutti i media sono online.
 	{name} (copy)	{name} (copia)
 	Offline	Offline

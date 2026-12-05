@@ -414,6 +414,35 @@ fn quitting_with_unsaved_changes_asks_to_save() {
     d.confirm_quit("Don't Save");
 }
 
+/// The unsaved-changes question is the suite's shared dialog: Don't Save, Cancel and Save from
+/// left to right (Save, Don't Save, Cancel on Windows), never Yes or No, and each automation id
+/// clicks the button that says it.
+#[test]
+fn close_question_asks_dont_save_cancel_save_in_that_order() {
+    let mut d = Driver::demo();
+    d.edit();
+    d.menu("file.closeProject");
+    d.frames(2);
+    // The footer orders by the OS the craft shell runs on, which need not be the machine running the test.
+    let order: [(&str, &str); 3] = if craft_ui::runtime::windows::os_of(&d.harness.ctx) == craft_host::target::Os::Windows {
+        [("closeProject.save", "Save"), ("closeProject.dontSave", "Don't Save"), ("closeProject.cancel", "Cancel")]
+    } else {
+        [("closeProject.dontSave", "Don't Save"), ("closeProject.cancel", "Cancel"), ("closeProject.save", "Save")]
+    };
+    let mut lefts = Vec::new();
+    for (id, label) in order {
+        let button = d.harness.get_by_role_and_label(Role::Button, label).rect();
+        let element = d.element(id).unwrap_or_else(|| panic!("{id} is registered"));
+        let center = egui::pos2(element[0] + element[2] / 2.0, element[1] + element[3] / 2.0);
+        assert!(button.contains(center), "{id} is on the {label} button");
+        lefts.push(button.left());
+    }
+    assert!(lefts.is_sorted(), "{order:?} from left to right: {lefts:?}");
+    for word in ["Yes", "No"] {
+        assert!(d.harness.query_by_role_and_label(Role::Button, word).is_none(), "no {word} button");
+    }
+}
+
 /// #1943: the macOS menu bar's Quit (Cmd+Q) sends `app.quit` to the command inbox; with unsaved
 /// changes that closes the window through the prompt instead of quitting outright.
 #[test]
@@ -649,6 +678,76 @@ fn close_all_projects_asks_to_save() {
     assert!(d.app().ui.clip_dialog.is_none());
     assert!(d.app().session.project.items.is_empty(), "closed at once");
 }
+
+/// File ▸ New ▸ Project… replaced a project with unsaved changes without asking; like Open, it asks
+/// Save / Don't Save / Cancel first, and makes the new project at once when nothing is unsaved.
+#[test]
+fn new_project_asks_to_save() {
+    let mut d = Driver::demo();
+    d.edit();
+    assert_eq!(d.menu("file.newProject")["dialog"], "newProject");
+    assert!(d.has("newProject.save") && d.has("newProject.dontSave") && d.has("newProject.cancel"));
+    d.click("newProject.cancel");
+    assert!(!d.app().session.project.items.is_empty() && d.app().session.is_dirty(), "Cancel keeps the project and its changes");
+    assert!(d.app().ui.clip_dialog.is_none());
+    d.menu("file.newProject");
+    d.click("newProject.dontSave");
+    assert!(d.app().session.project.items.is_empty() && !d.app().session.is_dirty(), "a new project, the changes discarded");
+    assert!(d.app().ui.clip_dialog.is_none());
+    // nothing unsaved: no question
+    let epoch = d.app().session.document_epoch;
+    d.menu("file.newProject");
+    assert!(d.app().ui.clip_dialog.is_none(), "no question without unsaved changes");
+    assert_ne!(d.app().session.document_epoch, epoch, "a new project at once");
+}
+
+/// File ▸ Revert discards the changes, so Enter must not answer Revert: Cancel has the focus, and
+/// Enter keeps the changes. Revert still reverts when clicked.
+#[test]
+fn enter_does_not_revert() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut d = Driver::demo();
+    d.exec("file.saveAs", json!({"path": tmp.path().join("revert.fcproj").to_string_lossy()}));
+    let saved = d.v1(0).label;
+    d.edit();
+    let edited = d.v1(0).label;
+    assert_eq!(d.menu("file.revert")["dialog"], "revert");
+    assert!(d.has("revert.revert") && d.has("revert.cancel"));
+    assert!(d.has("revert.yes") && d.has("revert.no"), "previous automation IDs remain available");
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(3);
+    assert!(d.app().session.is_dirty() && d.v1(0).label == edited, "Enter kept the changes");
+    if !d.has("revert.revert") {
+        d.menu("file.revert");
+    }
+    d.click("revert.revert");
+    assert!(!d.app().session.is_dirty() && d.v1(0).label == saved, "Revert reverted");
+    assert!(d.app().dialog.is_none());
+}
+
+/// Both earlier Revert automation IDs still act on the shared question.
+#[test]
+fn revert_legacy_automation_buttons_cancel_and_confirm() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut d = Driver::demo();
+    d.exec("file.saveAs", json!({"path": tmp.path().join("revert.fcproj").to_string_lossy()}));
+    let saved = d.v1(0).label;
+    d.edit();
+    let edited = d.v1(0).label;
+    d.menu("file.revert");
+    d.click("revert.no");
+    assert!(d.app().session.is_dirty() && d.v1(0).label == edited, "the old No ID cancels");
+    d.menu("file.revert");
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(3);
+    assert!(d.app().session.is_dirty() && d.v1(0).label == edited, "Enter on the reopened question keeps the edit");
+    if !d.has("revert.yes") {
+        d.menu("file.revert");
+    }
+    d.click("revert.yes");
+    assert!(!d.app().session.is_dirty() && d.v1(0).label == saved, "the old Yes ID reverts");
+}
+
 /// Clip ▸ Rename… asked for nothing and failed with "need `name`": it opens a Rename dialog with
 /// the selected clip's name (its linked partner is renamed with it), or the selected Project item's
 /// when the Project panel has focus, and says what to select when nothing is.
