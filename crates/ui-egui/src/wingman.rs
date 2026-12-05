@@ -96,6 +96,10 @@ fn ensure_can_edit(app: &FilmcraftApp) -> Result<(), String> {
         || app.session.trim_play.active()
         || app.dialog.is_some()
         || app.ui.clip_dialog.is_some()
+        // These project editors own modal input but keep drafts outside app.dialog.
+        || app.ui.marker_properties.is_some()
+        || app.ui.custom_label_color.is_some()
+        || app.ui.palette_manager.is_some()
         || app.native_dialog_open()
         || app.overwrite_prompt.is_some()
     {
@@ -422,5 +426,18 @@ mod tests {
         assert!(app.session.undo().is_some());
         assert!(app.session.active_sequence().unwrap().markers.is_empty());
         assert!(app.call("project.open", &json!({})).is_err());
+    }
+
+    #[test]
+    fn project_color_modal_blocks_pending_writes_but_keeps_reads_available() {
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default());
+        let edit = json!({"id":"file.newSequence","parameters":{"name":"Cut"}});
+        crate::panels::palette_manager::open(&mut app);
+        let count = app.session.project.items.len();
+        assert!(app.call("edit_film_command", &edit).is_err());
+        assert_eq!(app.call("list_media", &json!({})).unwrap()["total"], count);
+        app.ui.palette_manager = None;
+        assert!(app.call("edit_film_command", &edit).is_ok());
+        assert!(app.session.project.items.len() > count);
     }
 }

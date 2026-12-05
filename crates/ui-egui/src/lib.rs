@@ -48,12 +48,12 @@ mod cjk;
 pub mod control;
 pub mod crash;
 pub mod credits;
-#[cfg(not(target_arch = "wasm32"))]
-mod wingman;
 pub mod dock;
 mod dock_ui;
 pub mod exit_hook;
 mod legacy_dropdown;
+#[cfg(not(target_arch = "wasm32"))]
+mod wingman;
 /// Thumbnail textures kept before the least recently used are freed (each is up to 320 px wide).
 const MAX_THUMB_TEXTURES: usize = 512;
 
