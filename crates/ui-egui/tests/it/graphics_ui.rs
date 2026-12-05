@@ -7,7 +7,7 @@
 
 use crate::support::{Drive, Launch, builder, demo_session, driver, reveal_in_panel, save_shot, shots_dir, with_shots};
 use egui::accesskit::Role;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::{Value, json};
 
 driver!(Driver);
@@ -649,13 +649,45 @@ fn graphics_list_reveals_timeline_selection_once_without_moving_focus() {
         let start = q.find_item(filmcraft_project::ClipId(last)).unwrap().1.start;
         filmcraft_time::format_time(start, q.settings.frame_rate, q.settings.drop_frame, filmcraft_time::TimeDisplay::Timecode, 48_000)
     };
-    let goto = d.harness.get_by_role_and_label(Role::Button, &label);
+    let goto = d.harness.get_by_role_and_label(Role::Button, label.as_str());
     assert_eq!(goto.accesskit_node().is_selected(), Some(true));
     assert!(!goto.is_focused(), "following timeline selection leaves keyboard focus alone");
 
     d.ok("ui.scroll", json!({"x": search[0] + 30.0, "y": (top + bottom) / 2.0, "dy": 2000.0}));
     d.frames(30);
     assert!(center(&mut d) > bottom, "manual scrolling stays put while selection is unchanged");
+}
+
+#[test]
+fn graphics_list_distinguishes_the_explicitly_selected_text_layer() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    let clip = d.exec("graphics.newText", json!({"text": "First layer"}))["clip"].as_u64().unwrap();
+    let second = d.exec("graphics.newText", json!({"clip": clip, "text": "Second layer"}))["layer"].as_u64().unwrap();
+    d.ok("ui.click", json!({"id": "text.tab.Graphics"}));
+
+    let label = {
+        let q = d.app().session.active_sequence().unwrap();
+        let start = q.find_item(filmcraft_project::ClipId(clip)).unwrap().1.start;
+        filmcraft_time::format_time(start, q.settings.frame_rate, q.settings.drop_frame, filmcraft_time::TimeDisplay::Timecode, 48_000)
+    };
+    let selected = |d: &mut Driver, layer| {
+        let r = d.rect(&format!("text.graphics.{clip}.{layer}.goto"));
+        d.harness
+            .query_all_by_label(label.as_str())
+            .find(|node| node.accesskit_node().role() == Role::Button && (r[1]..r[1] + r[3]).contains(&f64::from(node.rect().center().y)))
+            .expect("the layer's timecode button")
+            .accesskit_node()
+            .is_selected()
+    };
+    d.exec("graphics.selectLayer", json!({"clip": clip, "layers": [second]}));
+    d.frames(3);
+    assert_eq!(selected(&mut d, 0), Some(false));
+    assert_eq!(selected(&mut d, second), Some(true));
+    d.exec("graphics.selectLayer", json!({"clip": clip, "layers": []}));
+    d.frames(3);
+    assert_eq!(selected(&mut d, 0), Some(true));
+    assert_eq!(selected(&mut d, second), Some(true));
 }
 
 /// Keyframed text: the Graphics tab shows a clip's text at the clip's start when the playhead is

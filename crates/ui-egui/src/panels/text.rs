@@ -395,7 +395,9 @@ fn graphics(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let sel_layers = app.session.state.graphic_layers.clone();
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list.shrink(4.0)).id_salt("graphics-text-list"));
     let follow_id = child.make_persistent_id("follow-selection");
-    let mut follow = sel_clips.iter().find(|clip| entries.iter().any(|g| g.clip == **clip)).map(|&clip| (sequence, clip));
+    let primary_clip = sel_clips.iter().copied().find(|&clip| entries.iter().any(|g| g.clip == clip));
+    let layer_clip = primary_clip.filter(|&clip| entries.iter().any(|g| g.clip == clip && sel_layers.contains(&g.layer)));
+    let mut follow = primary_clip.map(|clip| (sequence, clip));
     let last_followed = child.data(|d| d.get_temp(follow_id));
     if follow == last_followed {
         follow = None;
@@ -411,8 +413,8 @@ fn graphics(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             }
             shown += 1;
             let key = format!("{}.{}", g.clip.0, g.layer);
-            let selected = sel_clips.contains(&g.clip);
-            let layer_selected = selected && sel_layers.contains(&g.layer);
+            let layer_selected = Some(g.clip) == layer_clip && sel_layers.contains(&g.layer);
+            let selected = if Some(g.clip) == layer_clip { layer_selected } else { sel_clips.contains(&g.clip) };
             let fill = if selected {
                 t.row_selected
             } else if n % 2 == 1 {
@@ -473,6 +475,7 @@ fn graphics(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             });
             if let Some(target) = follow
                 && target.1 == g.clip
+                && selected
                 && !crate::framework::field_focused(ui.ctx(), None)
             {
                 // Follow once when the chosen clip has a listed row. A filter or text edit can defer the scroll.
