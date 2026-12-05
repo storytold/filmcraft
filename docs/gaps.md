@@ -101,7 +101,8 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
   request (`ci.yml`), clippy and the tests of the crates with Windows-only code on Windows for pull
   requests that touch them (`ci-windows.yml`, #4649), and with the `full-ci` label the unsigned
   Nightly built and checked on all three platforms (`nightly-build.yml`).
-- **Missing:** a launch that never fails, and tests on macOS for pull requests.
+- **Missing:** a launch that never fails; tests on macOS for pull requests, and on Windows beyond
+  the crates with Windows-only code.
 - **Evidence:** open reports: Windows 11 does not run or fails after setup (#380, #582, #413,
   #477), Intel HD graphics (#2205), crash on new project + import (#439), "it just keeps crashing"
   (#687); the Windows start-up reports date from before the fallbacks above, and several are
@@ -384,4 +385,4 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 | 2026-10-26 | minor | G13: optional GIF binary transparency, threshold and frame-disposal regression coverage (#3396); estimates unchanged |
 | 2026-11-09 | minor | G10: uncompressed and PackBits YCbCr TIFF stills turn upright by their Orientation tag |
 | 2026-10-24 | minor | G16: Program playback on a source slower than real time drops frames instead of freezing (#2696) |
-| 2026-12-05 | minor | G4: start-up fallbacks since 10-12 (#2139, #4616, #4617, #673) and pull-request CI on Linux (`ci.yml`) and Windows (#4649); what is left is macOS tests on pull requests; estimate unchanged |
+| 2026-12-05 | minor | G4: start-up fallbacks since 10-12 (#2139, #4616, #4617, #673) and pull-request CI on Linux (`ci.yml`) and Windows (#4649); what is left: tests on macOS for pull requests, Windows tests beyond the crates with Windows-only code, and the crash-report triage pass; estimate unchanged |

@@ -153,11 +153,13 @@ Evidence for the cross-cutting rows:
   Pro); GPU export is 2.4–3.2× faster on effects-heavy timelines; AV1 software decode is still
   slow and 8K is not real time. Users on 0.5.0 report constant lag and ~100% CPU (#523, #525) and
   a CPU fallback adapter rendering everything in software (#632).
-- **Stability ~45%.** Never-crash rules enforced by lints; hostile-input fuzzing. But open
-  launch crashes on macOS 12 (missing VideoToolbox symbol, #468 / #661, #655), Intel UHD graphics
-  (#512), Windows 11 (#380, #582), a generic "keeps crashing" (#687), and **no workflow runs the
-  test suite on pull requests** (`.github/workflows` has release, packaging lint, FreeBSD and
-  Windows ARM64 builds only); `cargo xtask ci` runs locally only.
+- **Stability ~45%.** Never-crash rules enforced by lints; hostile-input fuzzing; a graphics
+  start-up fallback on Windows and Linux, and on Windows a test start in a child process that moves
+  past a hanging driver (#820, #4616, #4617). `cargo xtask ci` runs on Linux for every pull
+  request, and Windows runs the tests of the crates with Windows-only code (#4649). But Windows 11
+  start-up reports are still open (#380, #582), with a generic "keeps crashing" (#687), and **no
+  pull-request workflow runs the tests on macOS**. The macOS 12 launch crash (missing VideoToolbox
+  symbol, #468) is fixed since 0.6.0 (#673).
 - **Platforms ~60%.** Releases for macOS, Windows (x64, ARM64), Linux (AppImage, Flatpak, deb,
   tar) and FreeBSD; Linux is something Premiere doesn't run on at all. Runtime testing is still
   mostly macOS; Windows and Linux reports dominate the issue list. The web build runs but its shell
@@ -229,9 +231,9 @@ Discounts for what still stops real work:
 
 - **Interaction fidelity ×0.90:** about 40 open UI issues; no transform handles in the Program
   monitor (#639); Effect Controls keyframe zoom / divider (#640–#645); docking (#493).
-- **Stability on real machines ×0.92:** current macOS on Apple silicon is solid, but launch
-  crashes on macOS 12, Intel UHD and Windows 11 (#468, #512, #380, #582, #687), and no CI runs the
-  tests on pull requests.
+- **Stability on real machines ×0.92:** current macOS on Apple silicon is solid, but Windows 11
+  start-up reports (#380, #582) and crash reports such as #687 are still open, and pull requests run no tests on macOS and
+  only part of the suite on Windows.
 - **File exchange with Premiere users ×0.88:** `.prproj` does not open (colleagues send
   projects, not XML); AAF / OMF never validated in Avid / Pro Tools; FCP7 XML / OTIO do work.
 
@@ -366,3 +368,4 @@ control surfaces), and validation in Avid Media Composer / Pro Tools.
 | 2026-10-10 | major | Created from ROADMAP.md's scorecard and estimate; full re-measure against Premiere Pro 26.5.2 (menu label diff, installed-bundle listings, 188 open issues); breadth ~87 → ~86% (file formats counted), ready ~50–60% → ~55%, hours re-estimated to include plugins, AI, localization and `.prproj`; stage alpha |
 | 2026-10-05 | major | Honest assessment added in ROADMAP.md (checklist ~87% vs ready ~50–60%) |
 | 2026-10-02 | minor | Scorecard ~62% → ~72% → ~87% as the menu long tail, effects and codecs landed |
+| 2026-12-05 | minor | Stability: pull-request CI on Linux (`ci.yml`) and Windows (#4649), the start-up fallbacks since 10-12 (#4616, #4617), and the macOS 12 launch crash fixed (#673); percentages, discounts and hours not re-measured |
