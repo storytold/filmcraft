@@ -848,9 +848,9 @@ fn agent_event_loop(agent: bool) -> Option<eframe::EventLoopBuilderHook> {
     }
     // winit has no file drag-and-drop on Wayland (only on X11), so dropping files from the file
     // manager showed a "no" cursor. Run through XWayland when it's there; FILMCRAFT_WAYLAND=1
-    // keeps the native Wayland backend.
+    // keeps the native Wayland backend. `framework::install` reads the same rule for the runtime.
     #[cfg(all(unix, not(target_os = "macos")))]
-    if std::env::var_os("DISPLAY").is_some() && std::env::var_os("FILMCRAFT_WAYLAND").is_none() {
+    if filmcraft_ui_egui::framework::forces_x11(|key| std::env::var_os(key)) {
         return Some(Box::new(|b| {
             use winit::platform::x11::EventLoopBuilderExtX11;
             b.with_x11();
