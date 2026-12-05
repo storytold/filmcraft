@@ -41,11 +41,14 @@ pub struct LayerExtra {
     /// Responsive Design – Position.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pin: Option<Pin>,
+    /// Saved text style the text layer is linked to (`textStyle.apply`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub style: Option<crate::TextStyleId>,
 }
 
 impl LayerExtra {
     pub fn is_empty(&self) -> bool {
-        self.uid == 0 && self.runs.is_empty() && self.pin.is_none()
+        self.uid == 0 && self.runs.is_empty() && self.pin.is_none() && self.style.is_none()
     }
 }
 

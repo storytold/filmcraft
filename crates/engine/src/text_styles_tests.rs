@@ -1,0 +1,189 @@
+use serde_json::{Value, json};
+
+use crate::Session;
+use filmcraft_project::graphic::{LayerContent, TEXT_LAYER, eval_layer};
+use filmcraft_project::{CharStyle, ClipId, ParamValue, TextStyleId, TrackId, is_modified, resolved_look};
+use filmcraft_time::Tick;
+
+fn demo() -> Session {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    s
+}
+
+/// A title clip whose text layer is the first effect that is a text layer.
+fn title(s: &mut Session) -> u64 {
+    let r = s.execute("graphics.newText", json!({"seconds": 2})).unwrap();
+    r["clip"].as_u64().unwrap()
+}
+
+fn text_index(s: &Session, clip: u64) -> usize {
+    let (_, it) = s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap();
+    it.effects.iter().position(|e| e.effect == TEXT_LAYER).unwrap()
+}
+
+fn set(s: &mut Session, clip: u64, param: &str, value: Value) {
+    let effect = text_index(s, clip);
+    s.execute("effects.setParam", json!({"clip": clip, "effect": effect, "param": param, "value": value})).unwrap();
+}
+
+fn caption_track(s: &mut Session) -> u64 {
+    s.execute("captions.newTrack", json!({})).unwrap()["track"].as_u64().unwrap()
+}
+
+/// The title's own look and link, as the inspector would read them.
+fn title_look(s: &Session, clip: u64) -> (CharStyle, Option<TextStyleId>) {
+    let (_, it) = s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap();
+    let e = &it.effects[text_index(s, clip)];
+    let size = match &e.param("size").unwrap().value {
+        ParamValue::Float(v) => *v as f32,
+        _ => unreachable!(),
+    };
+    let font = match &e.param("font").map(|p| p.value.clone()) {
+        Some(ParamValue::Text(f)) => Some(f.clone()),
+        _ => None,
+    };
+    let fill = match e.param("fill_color").map(|p| p.value.clone()) {
+        Some(ParamValue::Color(c)) => Some(c),
+        _ => None,
+    };
+    (CharStyle { size: Some(size), font, fill, ..Default::default() }, e.layer.as_ref().and_then(|x| x.style))
+}
+
+fn caption_look(s: &Session, track: u64) -> (CharStyle, Option<TextStyleId>) {
+    let t = s.active_sequence().unwrap().caption_track(TrackId(track)).unwrap();
+    (CharStyle { size: Some(t.style.size), ..Default::default() }, t.style.style)
+}
+
+fn create_from_title(s: &mut Session, clip: u64) -> u64 {
+    s.execute("textStyle.create", json!({"name": "Lower third", "from": {"clip": clip}})).unwrap()["id"].as_u64().unwrap()
+}
+
+#[test]
+fn create_from_title_copies_look() {
+    let mut s = demo();
+    let clip = title(&mut s);
+    set(&mut s, clip, "font", json!("Inter"));
+    set(&mut s, clip, "size", json!(64.0));
+    set(&mut s, clip, "fill_color", json!("#ffff00"));
+    let id = create_from_title(&mut s, clip);
+    let st = s.project.text_style(TextStyleId(id)).unwrap();
+    assert_eq!(st.look.font.as_deref(), Some("Inter"));
+    assert_eq!(st.look.size, Some(64.0));
+    let fill = st.look.fill.unwrap();
+    assert!(fill[0] > 0.9 && fill[1] > 0.9 && fill[2] < 0.1, "yellow: {fill:?}");
+    assert!(st.axes.is_empty());
+}
+
+#[test]
+fn update_propagates_to_title_and_caption_track() {
+    let mut s = demo();
+    let clip = title(&mut s);
+    let track = caption_track(&mut s);
+    let id = create_from_title(&mut s, clip);
+    s.execute("textStyle.apply", json!({"id": id, "captionTrack": track})).unwrap();
+    s.execute("textStyle.update", json!({"id": id, "size": 80.0})).unwrap();
+    for (own, link) in [title_look(&s, clip), caption_look(&s, track)] {
+        assert_eq!(link, Some(TextStyleId(id)));
+        assert_eq!(resolved_look(&s.project, &own, link).size, Some(80.0));
+        assert!(!is_modified(&s.project, &own, link));
+    }
+}
+
+#[test]
+fn local_override_marks_modified_and_reset_clears() {
+    let mut s = demo();
+    let clip = title(&mut s);
+    let id = create_from_title(&mut s, clip);
+    let (own, link) = title_look(&s, clip);
+    assert!(!is_modified(&s.project, &own, link));
+    set(&mut s, clip, "size", json!(33.0));
+    let (own, link) = title_look(&s, clip);
+    assert!(is_modified(&s.project, &own, link));
+    // an override survives a style edit of another field
+    s.execute("textStyle.update", json!({"id": id, "font": "Noto Serif"})).unwrap();
+    let (own, link) = title_look(&s, clip);
+    assert_eq!(own.size, Some(33.0));
+    assert_eq!(own.font.as_deref(), Some("Noto Serif"));
+    s.execute("textStyle.reset", json!({"clip": clip})).unwrap();
+    let (own, link2) = title_look(&s, clip);
+    assert_eq!(link2, link);
+    assert!(!is_modified(&s.project, &own, link2));
+    assert_ne!(own.size, Some(33.0));
+}
+
+#[test]
+fn delete_in_use_unlinks_and_keeps_look_then_undo_relinks() {
+    let mut s = demo();
+    let clip = title(&mut s);
+    let id = create_from_title(&mut s, clip);
+    s.execute("textStyle.update", json!({"id": id, "size": 80.0})).unwrap();
+    s.execute("textStyle.delete", json!({"id": id})).unwrap();
+    let (own, link) = title_look(&s, clip);
+    assert_eq!(link, None);
+    assert!(s.project.text_styles.is_empty());
+    assert_eq!(resolved_look(&s.project, &own, link).size, Some(80.0));
+    s.execute("edit.undo", json!({})).unwrap();
+    let (_, link) = title_look(&s, clip);
+    assert_eq!(link, Some(TextStyleId(id)));
+    assert!(s.project.text_style(TextStyleId(id)).is_some());
+}
+
+#[test]
+fn project_without_text_styles_loads() {
+    let mut s = demo();
+    let clip = title(&mut s);
+    // a project saved before text styles existed: no `text_styles`, no `style` links
+    let mut v = serde_json::to_value(&*s.project).unwrap();
+    assert!(v.get("text_styles").is_none());
+    v.as_object_mut().unwrap().remove("text_styles");
+    let p: filmcraft_project::Project = serde_json::from_value(v).unwrap();
+    assert!(p.text_styles.is_empty());
+    let id = create_from_title(&mut s, clip);
+    let v = serde_json::to_value(&*s.project).unwrap();
+    let back: filmcraft_project::Project = serde_json::from_value(v).unwrap();
+    assert_eq!(back.text_styles.len(), 1);
+    assert_eq!(back.text_styles[0].id, TextStyleId(id));
+}
+
+#[test]
+fn export_import_roundtrip() {
+    let dir = std::env::temp_dir().join(format!("fc-textstyles-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("styles.json");
+    let mut s = demo();
+    let clip = title(&mut s);
+    set(&mut s, clip, "size", json!(64.0));
+    let id = create_from_title(&mut s, clip);
+    s.execute("textStyle.export", json!({"ids": [id], "path": path.to_string_lossy()})).unwrap();
+    let file: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(file["version"], 1);
+    let mut other = demo();
+    let r = other.execute("textStyle.import", json!({"path": path.to_string_lossy()})).unwrap();
+    let new = TextStyleId(r["ids"][0].as_u64().unwrap());
+    let a = s.project.text_style(TextStyleId(id)).unwrap();
+    let b = other.project.text_style(new).unwrap();
+    assert_eq!((&a.name, &a.look), (&b.name, &b.look));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// The renderer reads a title's evaluated layer: after a style edit it lays the text out at the
+/// style's size.
+#[test]
+fn render_uses_style_size() {
+    let mut s = demo();
+    let clip = title(&mut s);
+    let id = create_from_title(&mut s, clip);
+    let size = |s: &Session| {
+        let q = s.active_sequence().unwrap();
+        let (_, it) = q.find_item(ClipId(clip)).unwrap();
+        let l = eval_layer(&it.effects[text_index(s, clip)], Tick::ZERO, (q.settings.width, q.settings.height)).unwrap();
+        match l.content {
+            LayerContent::Text(t) => t.size,
+            _ => unreachable!(),
+        }
+    };
+    let before = size(&s);
+    s.execute("textStyle.update", json!({"id": id, "size": before * 2.0})).unwrap();
+    assert!(size(&s) > before);
+}

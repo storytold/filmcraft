@@ -63,6 +63,7 @@ pub mod slip;
 pub mod source_monitor;
 pub mod still_migration;
 pub mod sync;
+pub mod text_styles;
 pub mod transcript;
 pub mod trim;
 pub mod voiceover;
@@ -1578,6 +1579,8 @@ mod still_migration_tests;
 mod stored_paths_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod text_styles_tests;
 #[cfg(test)]
 mod timeline_move_tests;
 #[cfg(test)]

@@ -96,6 +96,9 @@ pub struct CaptionStyle {
     /// Font style within the family (`Regular`, `Medium`, `SemiBold`, `Bold Italic`…), resolved
     /// like graphic text: the nearest weight when the family has no face of that name.
     pub font_style: String,
+    /// Saved text style the track is linked to (`textStyle.apply`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub style: Option<crate::TextStyleId>,
 }
 
 impl Default for CaptionStyle {
@@ -113,6 +116,7 @@ impl Default for CaptionStyle {
             outline: 0.0,
             outline_color: [0, 0, 0, 255],
             font_style: "SemiBold".into(),
+            style: None,
         }
     }
 }

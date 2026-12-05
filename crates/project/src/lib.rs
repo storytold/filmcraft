@@ -26,6 +26,7 @@ pub mod mixer;
 pub mod multicam;
 pub mod narration;
 pub mod script;
+pub mod text_style;
 pub mod transcript;
 pub mod vtransition;
 
@@ -50,6 +51,7 @@ pub use script::{
     ScriptColor, ScriptDocument, ScriptElement, ScriptLine, ScriptLineColor, ScriptLineId, ScriptMark, ScriptMarkId, ScriptSlate, ScriptSlateId, ScriptTake,
     ScriptTakeId,
 };
+pub use text_style::{TextStyle, TextStyleFile, TextStyleId, is_modified, resolved_look};
 pub use transcript::{Speaker, Transcript, Word};
 
 macro_rules! id_type {
@@ -125,6 +127,9 @@ pub struct Project {
     /// instructions for whoever opens it next, frame numbers and the like. Schema v15.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub notes: String,
+    /// Saved text styles (`textStyle.*`) that title text layers and caption tracks link to.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub text_styles: Vec<TextStyle>,
 }
 
 impl Default for Project {
@@ -154,6 +159,7 @@ impl Project {
             source_graphics: BTreeMap::new(),
             narrations: BTreeMap::new(),
             notes: String::new(),
+            text_styles: Vec::new(),
         }
     }
 
