@@ -388,44 +388,46 @@ fn vasliceparameterbufferav1_layout_matches_the_header() {
 /// VP9 picture parameter buffer layout matches libva's va_dec_vp9.h.
 #[test]
 fn vapictureparameterbuffervp9_layout_matches_the_header() {
-    assert_eq!((size_of::<VAPictureParameterBufferVP9>(), align_of::<VAPictureParameterBufferVP9>()), (108, 4), "VAPictureParameterBufferVP9");
-    assert_eq!(offset_of!(VAPictureParameterBufferVP9, CurrPic), 0, "VAPictureParameterBufferVP9.CurrPic");
-    assert_eq!(offset_of!(VAPictureParameterBufferVP9, ReferenceFrames), 36, "VAPictureParameterBufferVP9.ReferenceFrames");
-    assert_eq!(offset_of!(VAPictureParameterBufferVP9, pic_width_in_luma_samples), 448, "VAPictureParameterBufferVP9.pic_width_in_luma_samples");
-    assert_eq!(offset_of!(VAPictureParameterBufferVP9, pic_height_in_luma_samples), 450, "VAPictureParameterBufferVP9.pic_height_in_luma_samples");
-    assert_eq!(offset_of!(VAPictureParameterBufferVP9, profile), 452, "VAPictureParameterBufferVP9.profile");
-    assert_eq!(offset_of!(VAPictureParameterBufferVP9, bit_depth_luma_minus8), 453, "VAPictureParameterBufferVP9.bit_depth_luma_minus8");
-    assert_eq!(offset_of!(VAPictureParameterBufferVP9, bit_depth_chroma_minus8), 454, "VAPictureParameterBufferVP9.bit_depth_chroma_minus8");
-    assert_eq!(offset_of!(VAPictureParameterBufferVP9, init_qp), 455, "VAPictureParameterBufferVP9.init_qp");
-    assert_eq!(offset_of!(VAPictureParameterBufferVP9, frame_fields), 456, "VAPictureParameterBufferVP9.frame_fields");
-    assert_eq!(offset_of!(VAPictureParameterBufferVP9, va_reserved), 460, "VAPictureParameterBufferVP9.va_reserved");
+    assert_eq!((size_of::<VAPictureParameterBufferVP9>(), align_of::<VAPictureParameterBufferVP9>()), (92, 4));
+    assert_eq!(offset_of!(VAPictureParameterBufferVP9, frame_width), 0);
+    assert_eq!(offset_of!(VAPictureParameterBufferVP9, frame_height), 2);
+    assert_eq!(offset_of!(VAPictureParameterBufferVP9, reference_frames), 4);
+    assert_eq!(offset_of!(VAPictureParameterBufferVP9, pic_fields), 36);
+    assert_eq!(offset_of!(VAPictureParameterBufferVP9, filter_level), 40);
+    assert_eq!(offset_of!(VAPictureParameterBufferVP9, sharpness_level), 41);
+    assert_eq!(offset_of!(VAPictureParameterBufferVP9, log2_tile_rows), 42);
+    assert_eq!(offset_of!(VAPictureParameterBufferVP9, log2_tile_columns), 43);
+    assert_eq!(offset_of!(VAPictureParameterBufferVP9, frame_header_length_in_bytes), 44);
+    assert_eq!(offset_of!(VAPictureParameterBufferVP9, first_partition_size), 46);
+    assert_eq!(offset_of!(VAPictureParameterBufferVP9, mb_segment_tree_probs), 48);
+    assert_eq!(offset_of!(VAPictureParameterBufferVP9, segment_pred_probs), 55);
+    assert_eq!(offset_of!(VAPictureParameterBufferVP9, profile), 58);
+    assert_eq!(offset_of!(VAPictureParameterBufferVP9, bit_depth), 59);
+    assert_eq!(offset_of!(VAPictureParameterBufferVP9, va_reserved), 60);
 }
 
 /// VP9 slice parameter buffer layout matches libva's va_dec_vp9.h.
 #[test]
 fn vasliceparameterbuffervp9_layout_matches_the_header() {
-    assert_eq!((size_of::<VASliceParameterBufferVP9>(), align_of::<VASliceParameterBufferVP9>()), (92, 4), "VASliceParameterBufferVP9");
-    assert_eq!(offset_of!(VASliceParameterBufferVP9, slice_data_size), 0, "VASliceParameterBufferVP9.slice_data_size");
-    assert_eq!(offset_of!(VASliceParameterBufferVP9, slice_data_offset), 4, "VASliceParameterBufferVP9.slice_data_offset");
-    assert_eq!(offset_of!(VASliceParameterBufferVP9, slice_data_flag), 8, "VASliceParameterBufferVP9.slice_data_flag");
-    assert_eq!(offset_of!(VASliceParameterBufferVP9, slice_data_byte_offset), 12, "VASliceParameterBufferVP9.slice_data_byte_offset");
-    assert_eq!(offset_of!(VASliceParameterBufferVP9, slice_segment_address), 16, "VASliceParameterBufferVP9.slice_segment_address");
-    assert_eq!(offset_of!(VASliceParameterBufferVP9, RefPicList), 20, "VASliceParameterBufferVP9.RefPicList");
-    assert_eq!(offset_of!(VASliceParameterBufferVP9, slice_fields), 36, "VASliceParameterBufferVP9.slice_fields");
-    assert_eq!(offset_of!(VASliceParameterBufferVP9, slice_qp_delta), 40, "VASliceParameterBufferVP9.slice_qp_delta");
-    assert_eq!(offset_of!(VASliceParameterBufferVP9, seg_param), 44, "VASliceParameterBufferVP9.seg_param");
-    assert_eq!(offset_of!(VASliceParameterBufferVP9, va_reserved), 84, "VASliceParameterBufferVP9.va_reserved");
+    assert_eq!((size_of::<VASliceParameterBufferVP9>(), align_of::<VASliceParameterBufferVP9>()), (316, 4));
+    assert_eq!(offset_of!(VASliceParameterBufferVP9, slice_data_size), 0);
+    assert_eq!(offset_of!(VASliceParameterBufferVP9, slice_data_offset), 4);
+    assert_eq!(offset_of!(VASliceParameterBufferVP9, slice_data_flag), 8);
+    assert_eq!(offset_of!(VASliceParameterBufferVP9, seg_param), 12);
+    assert_eq!(offset_of!(VASliceParameterBufferVP9, va_reserved), 300);
 }
 
 /// VP9 segment parameter layout matches libva's va_dec_vp9.h.
 #[test]
 fn vasegmentparametervp9_layout_matches_the_header() {
-    assert_eq!((size_of::<VASegmentParameterVP9>(), align_of::<VASegmentParameterVP9>()), (8, 2), "VASegmentParameterVP9");
-    assert_eq!(offset_of!(VASegmentParameterVP9, seg_qp_delta), 0, "VASegmentParameterVP9.seg_qp_delta");
-    assert_eq!(offset_of!(VASegmentParameterVP9, seg_lref_frame), 2, "VASegmentParameterVP9.seg_lref_frame");
-    assert_eq!(offset_of!(VASegmentParameterVP9, seg_gref_frame), 3, "VASegmentParameterVP9.seg_gref_frame");
-    assert_eq!(offset_of!(VASegmentParameterVP9, seg_pred_probs), 4, "VASegmentParameterVP9.seg_pred_probs");
-    assert_eq!(offset_of!(VASegmentParameterVP9, va_reserved), 7, "VASegmentParameterVP9.va_reserved");
+    assert_eq!((size_of::<VASegmentParameterVP9>(), align_of::<VASegmentParameterVP9>()), (36, 4));
+    assert_eq!(offset_of!(VASegmentParameterVP9, segment_flags), 0);
+    assert_eq!(offset_of!(VASegmentParameterVP9, filter_level), 2);
+    assert_eq!(offset_of!(VASegmentParameterVP9, luma_ac_quant_scale), 10);
+    assert_eq!(offset_of!(VASegmentParameterVP9, luma_dc_quant_scale), 12);
+    assert_eq!(offset_of!(VASegmentParameterVP9, chroma_ac_quant_scale), 14);
+    assert_eq!(offset_of!(VASegmentParameterVP9, chroma_dc_quant_scale), 16);
+    assert_eq!(offset_of!(VASegmentParameterVP9, va_reserved), 20);
 }
 
 /// Each bit-field set alone to its largest value: the word the C compiler makes of it.

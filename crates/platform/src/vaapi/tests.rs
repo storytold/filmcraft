@@ -160,15 +160,10 @@ impl Accel for Recorder {
         pic: &ffi::VAPictureParameterBufferVP9,
         _slices: &[(ffi::VASliceParameterBufferVP9, Vec<u8>)],
     ) -> Result<(), String> {
-        assert_eq!(pic.CurrPic.picture_id, self.ids[target], "current picture surface");
-        let valid = |p: &ffi::VAPictureVP9| p.flags == 0 && p.picture_id != ffi::VA_INVALID_SURFACE;
-        let n = pic.ReferenceFrames.iter().take_while(|p| valid(p)).count();
-        assert!(pic.ReferenceFrames[n..].iter().all(|p| !valid(p)), "reference frames packed at the front");
-        let ids: BTreeSet<_> = pic.ReferenceFrames[..n].iter().map(|r| r.picture_id).collect();
-        assert_eq!(ids.len(), n, "each reference frame once");
-        assert!(!ids.contains(&pic.CurrPic.picture_id), "the target is not a reference");
-        for r in &pic.ReferenceFrames[..n] {
-            let i = self.ids.iter().position(|&id| id == r.picture_id).expect("reference is a decoder surface");
+        let target_id = self.ids[target];
+        for &id in pic.reference_frames.iter().filter(|&&id| id != ffi::VA_INVALID_SURFACE) {
+            assert_ne!(id, target_id, "the target is not a reference");
+            let i = self.ids.iter().position(|&surface| surface == id).expect("reference is a decoder surface");
             assert!(self.decoded[i], "reference surface {i} holds a picture");
         }
         assert!(!_slices.is_empty());
