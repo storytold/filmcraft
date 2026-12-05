@@ -28,6 +28,10 @@ is an alternative when live updates are no longer needed. Unused and baked links
 File > Import also accepts `.ecproj` once its renderer is enabled. A multi-composition project needs
 the explicit selection in Linked Projects (or the `object` command parameter).
 
+Importing another FilmCraft `.fcproj` keeps its linked compositions attached to the copied media
+under fresh item IDs. Relative composition paths resolve against the source project's folder,
+including after undo/redo and saving/reopening the destination. Import does not enable a renderer.
+
 ### Commands
 
 All engine commands are available through CLI/MCP/control, with JSON parameters:
