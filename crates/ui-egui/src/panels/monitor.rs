@@ -687,46 +687,70 @@ struct EyedropperPick {
     uv: (f32, f32),
     key: FrameKey,
     time: Tick,
-    /// The project with the armed effect switched off, so a colour that effect keys out can be picked.
+    /// The project at the time of the pick, with the destination effect switched off when present.
     project: std::sync::Arc<filmcraft_project::Project>,
 }
 
 /// Output scale of the frame an eyedropper samples (half size is plenty and quick to render).
 const EYEDROPPER_SCALE: f32 = 0.5;
 
-/// Eyedropper: while a colour parameter's eyedropper is armed (Effect Controls), the Program picture
-/// takes a crosshair and a click fills that parameter with the colour under the pointer. The colour is
-/// read from a render of the sequence at the playhead with the armed effect switched off (an Ultra Key
-/// has already removed the green it is asked to key); Esc disarms.
+pub(crate) fn set_eyedropper(app: &mut FilmcraftApp, ctx: &egui::Context, target: Option<crate::state::Eyedropper>) {
+    ctx.data_mut(|d| d.remove::<EyedropperPick>(egui::Id::unique("eyedropper-pending")));
+    app.ui.eyedropper = target;
+}
+
+/// Sample the color under the pointer, from a render of the sequence at the playhead. For
+/// Effect Controls the destination effect is switched off, so its keyed-out color can be picked.
 fn eyedropper(app: &mut FilmcraftApp, ui: &mut egui::Ui, resp: &egui::Response, pic: Rect, target: Target, rate: filmcraft_time::FrameRate, time: Tick) {
+    use super::menu_dialogs;
+    use crate::state::Eyedropper;
+
     let Some(armed) = app.ui.eyedropper.clone() else { return };
     let ctx = ui.ctx().clone();
     let pending_id = egui::Id::unique("eyedropper-pending");
+    if let Eyedropper::Matte { command, document_epoch, .. } = &armed
+        && !menu_dialogs::matte_pick_is_current(app, command, *document_epoch)
+    {
+        set_eyedropper(app, &ctx, None);
+        return;
+    }
     if crate::framework::escape_pressed(&ctx) {
-        app.ui.eyedropper = None;
-        ctx.data_mut(|d| d.remove::<EyedropperPick>(pending_id));
+        if matches!(armed, Eyedropper::Effect { .. }) {
+            set_eyedropper(app, &ctx, None);
+        }
         return;
     }
     if resp.hovered() {
         ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
     }
-    if resp.clicked()
-        && let (Some(pos), Target::Sequence(seq)) = (resp.interact_pointer_pos(), target)
+    let pointer = if resp.clicked() { resp.interact_pointer_pos() } else { None };
+    let center = match app.ui.eyedropper.as_mut() {
+        Some(Eyedropper::Matte { center, .. }) => std::mem::take(center),
+        _ => false,
+    };
+    if (pointer.is_some() || center)
+        && let Target::Sequence(seq) = target
         && pic.width() > 0.0
         && pic.height() > 0.0
     {
-        let uv = (((pos.x - pic.min.x) / pic.width()).clamp(0.0, 1.0), ((pos.y - pic.min.y) / pic.height()).clamp(0.0, 1.0));
-        let mut project = (*app.session.project).clone();
-        if let Some(e) =
-            project.sequence_mut(seq).and_then(|q| q.find_item_mut(filmcraft_project::ClipId(armed.clip))).and_then(|(_, it)| it.effects.get_mut(armed.effect))
-        {
-            e.enabled = false;
-        }
+        let uv = pointer.map_or((0.5, 0.5), |pos| (((pos.x - pic.min.x) / pic.width()).clamp(0.0, 1.0), ((pos.y - pic.min.y) / pic.height()).clamp(0.0, 1.0)));
+        let (project, revision) = match &armed {
+            Eyedropper::Effect { clip, effect, .. } => {
+                let mut project = (*app.session.project).clone();
+                if let Some(e) =
+                    project.sequence_mut(seq).and_then(|q| q.find_item_mut(filmcraft_project::ClipId(*clip))).and_then(|(_, it)| it.effects.get_mut(*effect))
+                {
+                    e.enabled = false;
+                }
+                // This render never replaces the normal monitor frame in the cache.
+                let revision = app.session.revision ^ 0x5eed_d70b_0000_0000 ^ clip.rotate_left(17) ^ *effect as u64;
+                (std::sync::Arc::new(project), revision)
+            }
+            Eyedropper::Matte { .. } => (app.session.project.clone(), app.session.revision),
+        };
         let frame = rate.frame_at(time);
-        // a revision of its own, so this render never replaces what the monitor caches
-        let revision = app.session.revision ^ 0x5eed_d70b_0000_0000 ^ armed.clip.rotate_left(17) ^ armed.effect as u64;
         let key = FrameKey { target, frame, size: (EYEDROPPER_SCALE * 1000.0) as u32, revision, draft: false };
-        ctx.data_mut(|d| d.insert_temp(pending_id, EyedropperPick { uv, key, time: rate.tick_of(frame), project: std::sync::Arc::new(project) }));
+        ctx.data_mut(|d| d.insert_temp(pending_id, EyedropperPick { uv, key, time: rate.tick_of(frame), project }));
     }
     let Some(pick) = ctx.data(|d| d.get_temp::<EyedropperPick>(pending_id)) else { return };
     app.frames.request(pick.key, pick.time, EYEDROPPER_SCALE, &pick.project, 0);
@@ -734,18 +758,29 @@ fn eyedropper(app: &mut FilmcraftApp, ui: &mut egui::Ui, resp: &egui::Response, 
         ctx.request_repaint();
         return;
     };
-    ctx.data_mut(|d| d.remove::<EyedropperPick>(pending_id));
-    app.ui.eyedropper = None;
+    set_eyedropper(app, &ctx, None);
+    if matches!(armed, Eyedropper::Matte { .. }) {
+        app.ui.extras.matte_pick_finished = true;
+    }
     let Some(rgb) = sample_rgb(&img, pick.uv) else {
         app.ui.status = tl!("Eyedropper: no picture to sample").to_string();
         return;
     };
-    let mut params = json!({"clip": armed.clip, "effect": armed.effect, "param": armed.param, "value": eyedropper_value(rgb)});
-    if let Some(k) = armed.mask {
-        params["mask"] = json!(k);
-    }
-    if let Err(e) = app.session.execute("effects.setParam", params) {
-        app.ui.status = e.to_string();
+    match armed {
+        Eyedropper::Effect { clip, effect, param, mask } => {
+            let mut params = json!({"clip": clip, "effect": effect, "param": param, "value": eyedropper_value(rgb)});
+            if let Some(k) = mask {
+                params["mask"] = json!(k);
+            }
+            if let Err(e) = app.session.execute("effects.setParam", params) {
+                app.ui.status = e.to_string();
+            }
+        }
+        Eyedropper::Matte { .. } => {
+            if let Some(draft) = app.ui.extras.dialog.as_mut() {
+                draft.params["color"] = json!(filmcraft_color::to_hex(eyedropper_value(rgb)));
+            }
+        }
     }
 }
 

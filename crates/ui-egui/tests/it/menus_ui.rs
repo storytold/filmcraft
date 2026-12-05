@@ -246,13 +246,6 @@ fn clip_and_sequence_dialogs() {
 #[test]
 fn color_matte_dialog_picks_and_changes_the_color() {
     let mut d = Driver::new();
-    let matte_color = |d: &mut Driver, id: u64| match &d.app().session.project.item(ItemId(id)).unwrap().kind {
-        filmcraft_engine::project::ItemKind::Media(m) => match &m.media {
-            filmcraft_engine::project::MediaRef::Generator(filmcraft_media::Generator::ColorMatte { color }) => filmcraft_color::to_hex(*color),
-            g => panic!("not a matte: {g:?}"),
-        },
-        _ => panic!("not media"),
-    };
     assert_eq!(d.menu("file.newColorMatte")["dialog"], "colorMatte");
     for id in ["colorMatte.color", "colorMatte.name", "colorMatte.width", "colorMatte.height", "colorMatte.seconds", "colorMatte.ok"] {
         assert!(d.has(id), "{id}");
@@ -275,6 +268,64 @@ fn color_matte_dialog_picks_and_changes_the_color() {
     d.exec("project.select", json!({"items": [seq]}));
     assert_eq!(d.call("ui.menu.invoke", json!({"id": "project.matteColor"}))["ok"], json!(false));
     assert!(!d.dialog_open());
+}
+
+fn matte_color(d: &mut Driver, id: u64) -> String {
+    let item = d.app().session.project.item(ItemId(id)).unwrap();
+    let filmcraft_engine::project::ItemKind::Media(media) = &item.kind else { panic!("not media") };
+    let filmcraft_engine::project::MediaRef::Generator(filmcraft_media::Generator::ColorMatte { color }) = &media.media else { panic!("not a matte") };
+    filmcraft_color::to_hex(*color)
+}
+
+fn program_matte(d: &mut Driver) -> u64 {
+    d.exec("file.newSequence", json!({"name": "Matte sampler", "width": 256, "height": 144, "fps": 30}));
+    let item = d.exec("file.newColorMatte", json!({"color": "#28b46d", "seconds": 2}))["item"].as_u64().unwrap();
+    d.exec("timeline.place", json!({"item": item, "track": "V1", "seconds": 0}));
+    item
+}
+
+fn picked_matte_color(d: &mut Driver, original: &str) -> String {
+    d.wait_until("the color to reach the matte dialog", |d| d.app().ui.extras.dialog.as_ref().unwrap().params["color"] != original);
+    d.app().ui.extras.dialog.as_ref().unwrap().params["color"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn new_color_matte_uses_the_program_sample_when_confirmed() {
+    let mut d = Driver::new();
+    let program = program_matte(&mut d);
+    let count = d.app().session.project.items.len();
+    d.menu("file.newColorMatte");
+    d.ok("ui.set", json!({"menuDialog": {"name": "Sampled matte"}}));
+    d.click("colorMatte.eyedropper");
+    d.click("program.picture");
+    let picked = picked_matte_color(&mut d, "#000000");
+    let [red, green, blue, _] = filmcraft_color::parse_hex(&picked).unwrap();
+    assert!(green > red && green > blue, "picked the green Program picture: {picked}");
+    assert_eq!(d.app().session.project.items.len(), count, "the pick only changes the draft");
+    d.click("colorMatte.ok");
+    let added = d.item_named("Sampled matte");
+    assert_eq!(matte_color(&mut d, added), picked);
+    assert_ne!(added, program);
+}
+
+#[test]
+fn editing_a_color_matte_can_cancel_the_pick_and_discard_a_sample() {
+    let mut d = Driver::new();
+    program_matte(&mut d);
+    let item = d.exec("file.newColorMatte", json!({"color": "#ff6000"}))["item"].as_u64().unwrap();
+    d.exec("project.select", json!({"items": [item]}));
+    d.menu("project.matteColor");
+    d.click("matteColor.eyedropper");
+    d.ok("ui.key", json!({"key": "Escape"}));
+    assert!(d.dialog_open(), "Escape first ends sampling and keeps the editor open");
+    assert!(!d.has("matteColor.pickCenter"));
+    let original = matte_color(&mut d, item);
+    d.click("matteColor.eyedropper");
+    d.ok("ui.focus", json!({"id": "matteColor.pickCenter"}));
+    d.ok("ui.key", json!({"key": "Enter"}));
+    picked_matte_color(&mut d, &original);
+    d.click("matteColor.cancel");
+    assert_eq!(matte_color(&mut d, item), original, "Cancel discards the sampled draft");
 }
 
 /// A 24 × 16 RGGB DNG of a flat grey (12-bit, lossless JPEG): camera raw footage.
