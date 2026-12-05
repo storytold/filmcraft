@@ -866,6 +866,9 @@ pub struct SpeechDownload {
     pub then_command: String,
     pub then_params: serde_json::Value,
     pub error: String,
+    /// `error` is a failed download (worth retrying), not a refusal such as a build without
+    /// downloads.
+    pub failed: bool,
 }
 
 /// The Audio Gain dialog (Clip ▸ Audio Gain…, G).

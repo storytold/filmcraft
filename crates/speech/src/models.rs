@@ -31,6 +31,7 @@ pub struct ModelFile {
 
 /// A licence a publisher states for part of a model, shown as disclosure with a link.
 #[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct LicenceLabel {
     /// What it covers: `"weights"` or `"files"`.
     pub covers: &'static str,

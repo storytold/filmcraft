@@ -25,8 +25,7 @@ pub(crate) fn request(app: &mut FilmcraftApp, command: &str, params: Value) -> b
     if installed {
         return false;
     }
-    app.ui.speech_download =
-        Some(SpeechDownload { model: m.id.to_string(), job: None, then_command: command.to_string(), then_params: params, error: String::new() });
+    app.ui.speech_download = Some(SpeechDownload { model: m.id.to_string(), then_command: command.to_string(), then_params: params, ..Default::default() });
     true
 }
 
@@ -60,7 +59,10 @@ pub fn dialog(app: &mut FilmcraftApp, ctx: &egui::Context) {
                 app.ui.speech_download = None;
                 return;
             }
-            Some(e) => d.error = e.clone(),
+            Some(e) => {
+                d.error = e.clone();
+                d.failed = true;
+            }
             None => {
                 // downloaded: transcribe as asked
                 app.ui.speech_download = None;
@@ -122,9 +124,12 @@ pub fn dialog(app: &mut FilmcraftApp, ctx: &egui::Context) {
                 let bar = ui.add(egui::ProgressBar::new(f).text(format!("{} / {}", megabytes(*done), megabytes(*total))));
                 elems.push(("speechModel.progress".into(), bar.rect, format!("{f:.2}")));
             }
-            if !d.error.is_empty() {
+            if d.failed {
                 // the engine's text names the file and address: keep it for the tooltip
                 ui.colored_label(app.tokens.danger, tl!("The download failed. Check your connection and try again.")).on_hover_text(&d.error);
+            } else if !d.error.is_empty() {
+                // a refusal (no downloads in this build, one still stopping): say exactly why
+                ui.colored_label(app.tokens.danger, &d.error);
             }
             if stopping {
                 let r = ui.label(egui::RichText::new(tl!("Stopping the previous download…")).color(app.tokens.text_dim));
@@ -158,6 +163,7 @@ pub fn dialog(app: &mut FilmcraftApp, ctx: &egui::Context) {
     }
     if start {
         d.error.clear();
+        d.failed = false;
         match app.session.execute("transcript.downloadModel", json!({"model": m.id, "wait": false})) {
             Ok(r) => d.job = r["job"].as_u64(),
             Err(e) => d.error = e.to_string(),
