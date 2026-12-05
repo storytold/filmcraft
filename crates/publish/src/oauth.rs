@@ -156,6 +156,14 @@ impl SignIn {
 
     /// The code in the browser's request to the redirect address (`/?state=…&code=…`), if it
     /// belongs to this sign-in.
+    /// Whether the browser request for `target` carries this sign-in's state. Anything else on the
+    /// loopback port (another program, a stale tab) is not the answer, so it can't end the sign-in.
+    pub fn is_own_callback(&self, target: &str) -> bool {
+        let query = target.split_once('?').map(|(_, q)| q).unwrap_or_default();
+        let query = query.split_once('#').map(|(q, _)| q).unwrap_or(query);
+        parse_query(query).is_some_and(|params| params.iter().any(|(k, v)| k == "state" && *v == self.state))
+    }
+
     pub fn code_from_callback(&self, target: &str) -> Result<String, PublishError> {
         let query = target.split_once('?').map(|(_, q)| q).unwrap_or_default();
         let query = query.split_once('#').map(|(q, _)| q).unwrap_or(query);
@@ -344,6 +352,10 @@ mod loopback {
     use std::time::{Duration, Instant};
 
     const HEAD_MAX: usize = 8192;
+    /// How long one connection may take to send its request head, in all.
+    const HEAD_TIME: Duration = Duration::from_secs(5);
+    /// How often a slow connection is checked for the deadline and the Cancel button.
+    const POLL: Duration = Duration::from_millis(100);
 
     /// The local address Google sends the browser back to.
     pub struct Loopback {
@@ -363,7 +375,8 @@ mod loopback {
         }
 
         /// Wait until the browser comes back for `sign_in` and return the code. Other paths
-        /// (`/favicon.ico`) get a 404 and the wait goes on.
+        /// (`/favicon.ico`) get a 404, and a request without this sign-in's state gets an error
+        /// page; the wait goes on after both.
         pub fn wait(&self, sign_in: &SignIn, cancel: &AtomicBool, timeout: Duration) -> Result<String, PublishError> {
             let deadline = Instant::now().checked_add(timeout);
             loop {
@@ -375,7 +388,10 @@ mod loopback {
                 }
                 match self.listener.accept() {
                     Ok((stream, _)) => {
-                        if let Some(result) = serve(stream, sign_in) {
+                        // one request may take 5 seconds at most, and no longer than the wait has
+                        let until = Instant::now() + HEAD_TIME;
+                        let until = deadline.map_or(until, |d| d.min(until));
+                        if let Some(result) = serve(stream, sign_in, until, cancel) {
                             return result;
                         }
                     }
@@ -386,17 +402,23 @@ mod loopback {
         }
     }
 
-    /// Answer one browser request: `None` when it isn't the sign-in answer.
-    fn serve(mut stream: TcpStream, sign_in: &SignIn) -> Option<Result<String, PublishError>> {
+    /// Answer one browser request: `None` when it isn't the sign-in answer. The head must arrive
+    /// by `until`; a cancel stops reading it.
+    fn serve(mut stream: TcpStream, sign_in: &SignIn, until: Instant, cancel: &AtomicBool) -> Option<Result<String, PublishError>> {
         stream.set_nonblocking(false).ok()?;
-        stream.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+        stream.set_read_timeout(Some(POLL)).ok()?;
         stream.set_write_timeout(Some(Duration::from_secs(5))).ok()?;
-        let head = read_head(&mut stream)?;
+        let head = read_head(&mut stream, until, cancel)?;
         let mut words = head.lines().next().unwrap_or_default().split(' ');
         let (method, target) = (words.next().unwrap_or_default(), words.next().unwrap_or_default());
         let path = target.split(['?', '#']).next().unwrap_or_default();
         if method != "GET" || path != "/" {
             let _ = respond(&mut stream, "404 Not Found", "Not found.");
+            return None;
+        }
+        if !sign_in.is_own_callback(target) {
+            let page = "This answer doesn't belong to the sign-in FilmCraft is waiting for. FilmCraft is still waiting.";
+            let _ = respond(&mut stream, "400 Bad Request", page);
             return None;
         }
         let result = sign_in.code_from_callback(target);
@@ -408,11 +430,18 @@ mod loopback {
         Some(result)
     }
 
-    fn read_head(stream: &mut TcpStream) -> Option<String> {
+    fn read_head(stream: &mut TcpStream, until: Instant, cancel: &AtomicBool) -> Option<String> {
         let mut head = Vec::new();
         let mut buf = [0u8; 1024];
         while !head.windows(4).any(|w| w == b"\r\n\r\n") {
-            let n = stream.read(&mut buf).ok()?;
+            if cancel.load(Ordering::Relaxed) || Instant::now() >= until {
+                return None;
+            }
+            let n = match stream.read(&mut buf) {
+                Ok(n) => n,
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => continue,
+                Err(_) => return None,
+            };
             if n == 0 || head.len() + n > HEAD_MAX {
                 return None;
             }

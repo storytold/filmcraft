@@ -8,7 +8,7 @@
 //! | `publish.youtube.signIn` | a job: open Google's sign-in in the browser ([`crate::Event::OpenUrl`]) and wait for it to come back |
 //! | `publish.youtube.signOut` | forget the account |
 //! | `publish.youtube.check` | whether `publish.youtube.upload` would take these details now (account, title, description, tags), without uploading: the Export page asks before it writes a file |
-//! | `publish.youtube.upload` | a job: upload a file with its title, description, tags and privacy (private by default); with `afterJob`, once that export has written the file |
+//! | `publish.youtube.upload` | a job: upload a file with its title, description, tags and privacy (private by default; public only with `confirmPublic`); with `afterJob`, once that export has written the file |
 //!
 //! Both files live in `<data dir>/publish/`: `youtube-client.json` (the client file as Google
 //! downloads it) and `youtube-account.json` (the refresh token, owner-only on Unix). The access
@@ -23,7 +23,7 @@ use std::time::Duration;
 use filmcraft_export::Progress;
 use filmcraft_publish::http::{AVAILABLE, Transport, default_transport};
 use filmcraft_publish::oauth::{self, ClientConfig};
-use filmcraft_publish::youtube::{UPLOAD_SCOPE, UploadSession, Uploader, VideoMetadata};
+use filmcraft_publish::youtube::{Privacy, UPLOAD_SCOPE, UploadSession, Uploader, VideoMetadata};
 use filmcraft_publish::{Control, PublishError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -144,7 +144,8 @@ fn load_account(dir: &Path, client: &ClientConfig) -> Option<Account> {
 }
 
 /// Write `bytes` to `path` through a temporary file, readable only by the user on Unix (the
-/// per-user data directory already is on Windows).
+/// per-user data directory already is on Windows). A write that fails part-way removes the
+/// temporary file, which may hold some of the token.
 fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     if let Some(parent) = path.parent() {
@@ -156,10 +157,13 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     let mut file = options.open(&tmp)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
     drop(file);
-    std::fs::rename(&tmp, path)
+    let done = written.and_then(|()| std::fs::rename(&tmp, path));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    done
 }
 
 fn forget_account(dir: &Path, access: &Mutex<Option<Access>>) {
@@ -309,10 +313,15 @@ fn upload(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"job": id}))
 }
 
-/// The video's details as YouTube will take them.
+/// The video's details as YouTube will take them. A public video also needs `confirmPublic`:
+/// the Export page sends it when the user picks Public, and an agent driving the commands has to
+/// ask the user first, since anyone can then watch the video.
 fn metadata(p: &Value, cmd: &str) -> Result<VideoMetadata> {
     let meta: VideoMetadata = serde_json::from_value(p.clone()).map_err(|e| bad(cmd, e.to_string()))?;
     meta.validate().map_err(|e| bad(cmd, e.to_string()))?;
+    if meta.privacy == Privacy::Public && p.get("confirmPublic").and_then(Value::as_bool) != Some(true) {
+        return Err(bad(cmd, "a public video needs `confirmPublic: true`; ask the user before making it public"));
+    }
     Ok(meta)
 }
 
@@ -571,13 +580,13 @@ pub fn commands() -> Vec<CommandSpec> {
         spec(
             "publish.youtube.check",
             "Check YouTube Upload Details",
-            r#"{"title":str,"description":str?,"tags":[str]?,"categoryId":str?,"privacy":"private|unlisted|public"=private,"madeForKids":bool=false}"#,
+            r#"{"title":str,"description":str?,"tags":[str]?,"categoryId":str?,"privacy":"private|unlisted|public"=private,"confirmPublic":bool=false,"madeForKids":bool=false}"#,
             check,
         ),
         spec(
             "publish.youtube.upload",
             "Upload to YouTube",
-            r#"{"path":str,"title":str,"description":str?,"tags":[str]?,"categoryId":str?,"privacy":"private|unlisted|public"=private,"madeForKids":bool=false,"afterJob":int?,"wait":bool=false}"#,
+            r#"{"path":str,"title":str,"description":str?,"tags":[str]?,"categoryId":str?,"privacy":"private|unlisted|public"=private,"confirmPublic":bool=false,"madeForKids":bool=false,"afterJob":int?,"wait":bool=false}"#,
             upload,
         ),
     ]

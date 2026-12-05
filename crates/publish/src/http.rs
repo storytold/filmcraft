@@ -74,9 +74,56 @@ pub fn default_transport() -> Option<Box<dyn Transport>> {
 #[cfg(feature = "net")]
 pub use net::UreqTransport;
 
+/// `text` with `url` taken out, for an error that may quote it: for an upload session the address
+/// is a credential. Besides the whole address, its query and each longer query value (the
+/// session's `upload_id`) are replaced, raw and percent-decoded, so a library that prints the
+/// address in another shape (decoded, reordered, cut short) doesn't let it through.
+pub fn scrub_url(text: &str, url: &str) -> String {
+    const HIDDEN: &str = "<upload address>";
+    let mut out = text.replace(url, HIDDEN);
+    if let Some((_, query)) = url.split_once('?') {
+        let query = query.split('#').next().unwrap_or_default();
+        let mut secrets: Vec<String> = vec![query.to_string()];
+        for value in query.split('&').filter_map(|p| p.split_once('=').map(|(_, v)| v)) {
+            secrets.push(value.to_string());
+            secrets.push(percent_decode(value));
+        }
+        secrets.retain(|s| s.len() >= 8);
+        secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
+        for s in secrets {
+            out = out.replace(&s, HIDDEN);
+        }
+    }
+    out
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = b.get(i + 1..i + 3).and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok());
+        match (b[i], hex) {
+            (b'%', Some(v)) => {
+                out.push(v);
+                i += 3;
+            }
+            (b'+', _) => {
+                out.push(b' ');
+                i += 1;
+            }
+            (c, _) => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 #[cfg(feature = "net")]
 mod net {
-    use super::{MAX_RESPONSE_BYTES, Method, Request, Response, Transport, TransportError};
+    use super::{MAX_RESPONSE_BYTES, Method, Request, Response, Transport, TransportError, scrub_url};
     use std::io::Read;
     use std::time::Duration;
 
@@ -135,7 +182,7 @@ mod net {
             // length-delimited rather than chunked.
             builder = builder.header("Content-Length", request.body.len().to_string());
             // Error texts may quote the URL, which for an upload session is a credential.
-            let fail = |e: ureq::Error| TransportError(e.to_string().replace(request.url, "<upload address>"));
+            let fail = |e: ureq::Error| TransportError(scrub_url(&e.to_string(), request.url));
             let response = builder.send(body).map_err(fail)?;
             let status = response.status().as_u16();
             let headers = response.headers().iter().filter_map(|(k, v)| v.to_str().ok().map(|v| (k.as_str().to_string(), v.to_string()))).collect();
@@ -163,5 +210,31 @@ mod net {
             self.sent = self.sent.saturating_add(n as u64);
             Ok(n)
         }
+    }
+}
+
+#[cfg(test)]
+mod scrub_tests {
+    use super::scrub_url;
+
+    const URL: &str = "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&upload_id=AUxyz%2D123_secretSESSION&part=snippet";
+
+    /// The session address is hidden however an error prints it: whole, decoded, with only its
+    /// query, or only its upload id.
+    #[test]
+    fn the_upload_session_is_hidden_in_any_shape() {
+        for text in [
+            format!("io error on {URL}: reset"),
+            "error for https://WWW.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&upload_id=AUxyz%2D123_secretSESSION&part=snippet".to_string(),
+            "status 503 for upload_id=AUxyz-123_secretSESSION".to_string(),
+            "bad request: AUxyz%2D123_secretSESSION".to_string(),
+        ] {
+            let out = scrub_url(&text, URL);
+            assert!(!out.contains("secretSESSION"), "{out}");
+            assert!(out.contains("<upload address>"), "{out}");
+        }
+        // short parameter values and other text stay readable
+        assert_eq!(scrub_url("timed out after 30s (part=snippet)", URL), "timed out after 30s (part=snippet)");
+        assert_eq!(scrub_url("no url here", "https://example.com/plain"), "no url here");
     }
 }

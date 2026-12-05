@@ -150,6 +150,8 @@ fn details(app: &FilmcraftApp) -> Value {
         "description": yt.description,
         "tags": tags,
         "privacy": yt.privacy,
+        // the user picked Public on this page, where the choice is shown
+        "confirmPublic": yt.privacy == "public",
         "madeForKids": yt.made_for_kids,
     })
 }

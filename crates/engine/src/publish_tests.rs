@@ -220,6 +220,21 @@ fn finished(s: &Session, id: u64) -> Value {
     }
 }
 
+/// A write of the account file that fails part-way leaves no temporary file behind, since it may
+/// hold some of the token: here the rename fails because a folder sits where the file goes.
+#[test]
+fn a_failed_account_write_leaves_no_temporary_file() {
+    let dir = tmp("account-write-fails");
+    let path = dir.join(ACCOUNT_FILE);
+    std::fs::create_dir_all(path.join("in-the-way")).unwrap();
+    assert!(write_private(&path, br#"{"refresh_token":"1//secret"}"#).is_err());
+    assert!(!path.with_extension("json.part").exists(), "the temporary file is removed");
+    std::fs::remove_dir_all(&path).unwrap();
+    write_private(&path, b"{}").unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"{}");
+    assert!(!path.with_extension("json.part").exists());
+}
+
 /// A FIFO with no writer is refused without being opened (opening it would wait for a writer).
 #[cfg(unix)]
 #[test]
@@ -298,6 +313,8 @@ fn uploads_need_an_account_and_valid_details() {
         (json!({"path": path, "title": ""}), "title is empty"),
         (json!({"path": path, "title": "a <b>"}), "can't contain"),
         (json!({"path": path, "title": "Trip", "privacy": "secret"}), "unknown variant"),
+        (json!({"path": path, "title": "Trip", "privacy": "public"}), "confirmPublic"),
+        (json!({"path": path, "title": "Trip", "privacy": "public", "confirmPublic": false}), "confirmPublic"),
         (json!({"path": dir.join("none.mp4"), "title": "Trip"}), "can't read"),
         (json!({"title": "Trip"}), "need `path`"),
     ] {
@@ -399,9 +416,12 @@ fn check_applies_the_upload_rules_without_uploading() {
         json!({"title": "Trip", "description": "x".repeat(5001)}),
         json!({"title": "Trip", "tags": ["x".repeat(501)]}),
         json!({"title": "  "}),
+        json!({"title": "Trip", "privacy": "public"}),
     ] {
         assert!(s.execute("publish.youtube.check", bad.clone()).is_err(), "{bad}");
     }
+    // public only when the caller confirms it (the Export page does when Public is picked)
+    assert_eq!(s.execute("publish.youtube.check", json!({"title": "Trip", "privacy": "public", "confirmPublic": true})).unwrap()["ok"], true);
     assert!(s.jobs.is_empty());
     s.execute("publish.youtube.signOut", json!({})).unwrap();
     let e = s.execute("publish.youtube.check", json!({"title": "Trip"})).unwrap_err();

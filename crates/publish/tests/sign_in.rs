@@ -177,3 +177,66 @@ fn waiting_stops_on_cancel_and_on_timeout() {
     let r = loopback.wait(&sign_in, &AtomicBool::new(false), Duration::from_millis(200));
     assert!(matches!(&r, Err(PublishError::SignIn(m)) if m.contains("in time")), "{r:?}");
 }
+
+/// A request on the loopback port without this sign-in's state (another program, a stale tab)
+/// gets an error page and doesn't end the sign-in: the real answer after it still signs in.
+#[test]
+fn a_request_of_another_sign_in_does_not_end_this_one() {
+    let client = client("http://127.0.0.1:9/token");
+    let (sign_in, loopback) = SignIn::start(&client, UPLOAD_SCOPE).unwrap();
+    let redirect = query_param(&sign_in.url, "redirect_uri");
+    let state = query_param(&sign_in.url, "state");
+    let browser = std::thread::spawn(move || {
+        let stray = [browse(&redirect, "/?state=not-this-one&code=4%2Fstolen"), browse(&redirect, "/?code=4%2Fstolen"), browse(&redirect, "/")];
+        let page = browse(&redirect, &format!("/?state={state}&code=4%2F0Ae-fake-code"));
+        (stray, page)
+    });
+    let code = loopback.wait(&sign_in, &AtomicBool::new(false), Duration::from_secs(20)).unwrap();
+    assert_eq!(code, CODE);
+    let (stray, page) = browser.join().unwrap();
+    for s in stray {
+        assert!(s.starts_with("HTTP/1.1 400") && s.contains("still waiting"), "{s}");
+    }
+    assert!(page.contains("FilmCraft is signed in"), "{page}");
+}
+
+/// A local connection that sends its request a byte at a time can't hold the wait: Cancel and
+/// the overall timeout still end it promptly.
+#[test]
+fn a_slow_connection_does_not_hold_cancel_or_the_timeout() {
+    let client = client("http://127.0.0.1:9/token");
+    for cancel_it in [true, false] {
+        let (sign_in, loopback) = SignIn::start(&client, UPLOAD_SCOPE).unwrap();
+        let addr = query_param(&sign_in.url, "redirect_uri").strip_prefix("http://").unwrap().to_string();
+        let done = Arc::new(AtomicBool::new(false));
+        let dripping = done.clone();
+        let drip = std::thread::spawn(move || {
+            let mut stream = TcpStream::connect(addr).unwrap();
+            for b in b"GET /?state=x HTTP/1.1\r\nHost: slow\r\n".iter().cycle() {
+                if dripping.load(Ordering::Relaxed) || stream.write_all(&[*b]).is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(400));
+            }
+        });
+        let cancel = Arc::new(AtomicBool::new(false));
+        if cancel_it {
+            let setter = cancel.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(500));
+                setter.store(true, Ordering::Relaxed);
+            });
+        }
+        let started = Instant::now();
+        let r = loopback.wait(&sign_in, &cancel, Duration::from_millis(if cancel_it { 60_000 } else { 1_000 }));
+        let took = started.elapsed();
+        done.store(true, Ordering::Relaxed);
+        drip.join().unwrap();
+        if cancel_it {
+            assert!(matches!(r, Err(PublishError::Cancelled)), "{r:?}");
+        } else {
+            assert!(matches!(r, Err(PublishError::SignIn(_))), "{r:?}");
+        }
+        assert!(took < Duration::from_secs(3), "cancel {cancel_it}: took {took:?}");
+    }
+}
