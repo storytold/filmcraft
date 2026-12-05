@@ -384,6 +384,41 @@ fn adjust_audio_skips_video_and_locked_clips() {
     assert!(e.to_string().contains("locked tracks"), "{e}");
 }
 
+/// An adjustment that changes nothing (a zero difference, or a raise the range clamps away on every
+/// clip) adds no undo step and keeps redo (#3738 review).
+#[test]
+fn adjust_audio_that_changes_nothing_adds_no_undo_step() {
+    let mut s = demo();
+    s.state.linked_selection = false;
+    let (first, start, end) = items(&s, TrackKind::Audio, 0)[0];
+    s.execute("timeline.razor", json!({"clip": first, "time": (start + Tick((end.0 - start.0) / 2)).0})).unwrap();
+    let (a, b) = (items(&s, TrackKind::Audio, 0)[0].0, items(&s, TrackKind::Audio, 0)[1].0);
+    s.execute("clip.adjustAudio", json!({"clips": [a, b], "volumeDb": -3.0})).unwrap();
+    s.undo();
+    assert!(!s.history.redo.is_empty());
+    let steps = s.history.undo.len();
+
+    let r = s.execute("clip.adjustAudio", json!({"clips": [a, b], "volumeDb": 0.0, "pan": 0.0})).unwrap();
+    assert_eq!(r["clips"], json!([a, b]), "{r}");
+    assert_eq!(r["levels"].as_array().map(Vec::len), Some(2), "the response still reports the levels: {r}");
+    assert_eq!(s.history.undo.len(), steps, "a zero change adds no undo step");
+    assert!(!s.history.redo.is_empty(), "and keeps redo");
+
+    // both clips at the top of the range: raising them further is clamped to nothing
+    s.execute("clip.adjustAudio", json!({"clips": [a, b], "volumeDb": 1000.0})).unwrap();
+    let top = (level(&s, a), level(&s, b));
+    let steps = s.history.undo.len();
+    s.execute("clip.adjustAudio", json!({"clips": [a, b], "volumeDb": 6.0})).unwrap();
+    assert_eq!((level(&s, a), level(&s, b)), top);
+    assert_eq!(s.history.undo.len(), steps, "a change clamped away on every clip adds no undo step");
+    // one clip below the top still moves, so that is a step
+    s.execute("effects.setParam", json!({"clip": a, "effect": "volume", "param": "level", "value": -4.0})).unwrap();
+    let steps = s.history.undo.len();
+    s.execute("clip.adjustAudio", json!({"clips": [a, b], "volumeDb": 6.0})).unwrap();
+    assert_eq!((level(&s, a), level(&s, b)), (2.0, top.1));
+    assert_eq!(s.history.undo.len(), steps + 1);
+}
+
 #[test]
 fn text_layer_keys_change_size_leading_alignment_and_position() {
     let mut s = demo();

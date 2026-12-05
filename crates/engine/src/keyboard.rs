@@ -470,6 +470,22 @@ fn shift_audio_params(s: &mut Session, clips: &[ClipId], changes: &[(AudioParam,
     })
 }
 
+/// Whether [`shift_audio_params`] would change anything on `clips`: a value or keyframe that moves
+/// once shifted and clamped. A zero difference, or one that the range clamps away (a clip already at
+/// its maximum level raised further), changes nothing.
+fn audio_shift_changes(s: &Session, clips: &[ClipId], changes: &[(AudioParam, f64)]) -> bool {
+    let Some(q) = s.active_sequence() else { return false };
+    changes.iter().any(|&(param, delta)| {
+        let (effect, pid, lo, hi) = param.target();
+        let moves = |v: &ParamValue| matches!(v, ParamValue::Float(x) if (x + delta).clamp(lo, hi) != *x);
+        clips
+            .iter()
+            .filter_map(|c| q.find_item(*c))
+            .filter_map(|(_, it)| it.effect(effect).and_then(|e| e.params.get(pid)))
+            .any(|p| moves(&p.value) || p.keyframes.iter().any(|k| moves(&k.value)))
+    })
+}
+
 /// `param`'s static value on each of `clips` that has it, in order.
 fn audio_values(s: &Session, clips: &[ClipId], param: AudioParam) -> Vec<Value> {
     let (effect, pid, _, _) = param.target();
@@ -538,7 +554,10 @@ fn adjust_audio_command(s: &mut Session, p: &Value) -> Result<Value> {
         _ => ("Change Clip Volume and Pan", "volume+pan"),
     };
     let merge = bool_p(p, "merge").unwrap_or(false).then(|| format!("adjustAudio:{key}:{ids:?}"));
-    shift_audio_params(s, &audio, &changes, label, merge.as_deref())?;
+    // typing the value a clip already shows changes nothing: no undo step, and redo stays
+    if audio_shift_changes(s, &audio, &changes) {
+        shift_audio_params(s, &audio, &changes, label, merge.as_deref())?;
+    }
     let mut out = json!({"clips": audio.iter().map(|c| c.0).collect::<Vec<_>>()});
     for (param, _) in &changes {
         out[if *param == AudioParam::Volume { "levels" } else { "balances" }] = json!(audio_values(s, &audio, *param));
