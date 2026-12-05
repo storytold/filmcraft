@@ -565,8 +565,10 @@ impl PoolProvider {
                 let st = self.pool.offline_status(id).or_else(|| {
                     let error = report.frame_errors.get(&id)?.clone();
                     let media = self.project.item(id)?.as_media()?;
+                    // A proxy-aware render may have read the proxy or fallen back to the original.
+                    let proxy_possible = !self.full_res && self.pool.use_proxies() && media.proxy.is_some();
                     let path = match &media.media {
-                        MediaRef::File { path } => path.clone(),
+                        MediaRef::File { path } if !proxy_possible => path.clone(),
                         _ => String::new(),
                     };
                     Some(OfflineStatus { reason: OfflineReason::Unreadable, path, error })

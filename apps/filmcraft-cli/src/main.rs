@@ -88,9 +88,9 @@ SUBCOMMANDS
                                 preset; --scale renders at a fraction of the frame size (0.5 =
                                 half); --quality 0-100 for the formats that take one; --no-audio
                                 leaves the sound out; --queue adds to the export queue and runs it
-                                instead. Offline media (missing, made offline, unreadable) renders
-                                as placeholder frames: the export then lists it in `offlineMedia`,
-                                warns on stderr and exits 1, unless --allow-offline accepts it
+                                instead. The export lists missing, offline and unreadable media in
+                                `offlineMedia`, warns on stderr and exits 1 unless --allow-offline
+                                accepts the output
   export --list-presets [query] list export presets (name, category, format) as JSON
   render --seconds S --out f.png [--scale 0.5] [--allow-offline]
                                 render one Program frame to PNG (offline media: as for export)
@@ -688,26 +688,34 @@ fn export_warnings(result: &Value) -> Vec<&str> {
     reports.filter_map(|r| r.get("warnings").and_then(Value::as_array)).flatten().filter_map(Value::as_str).collect()
 }
 
-/// One stderr line per offline item that rendered as placeholder frames (#1054).
+/// One stderr line per item whose media was unavailable during rendering.
 fn offline_warning(offline: &[Value]) -> String {
     let s = |o: &Value, k: &str| o.get(k).and_then(Value::as_str).unwrap_or("").to_string();
-    let mut msg = format!("filmcraft-cli: warning: {} offline media item(s) rendered as placeholder frames:", offline.len());
+    let mut msg = format!("filmcraft-cli: warning: {} media item(s) were unavailable during rendering:", offline.len());
     for o in offline {
         let id = o.get("item").and_then(Value::as_u64).map(|i| i.to_string()).unwrap_or_default();
-        msg.push_str(&format!("\n  item {id} {} ({}): {}", s(o, "name"), s(o, "status"), s(o, "path")));
+        msg.push_str(&format!("\n  item {id} {} ({})", s(o, "name"), s(o, "status")));
+        let path = s(o, "path");
+        if !path.is_empty() {
+            msg.push_str(&format!(": {path}"));
+        }
+        let error = s(o, "error");
+        if !error.is_empty() {
+            msg.push_str(&format!(" — {error}"));
+        }
     }
     msg
 }
 
-/// Warn about offline media on stderr; without `--allow-offline` that fails the run (exit 1), after
-/// the output (`what`) was written, so scripts don't take placeholder frames for the real picture.
+/// Warn about unavailable media on stderr and fail the run after writing the output unless the
+/// caller accepts it with `--allow-offline`.
 fn check_offline(a: &Args, offline: &[Value], what: &str) {
     if offline.is_empty() {
         return;
     }
     diag(format_args!("{}", offline_warning(offline)));
     if !a.flag("--allow-offline") {
-        fail(format!("{what} has placeholder frames for offline media; relink it (exec media.relink …) or pass --allow-offline"));
+        fail(format!("{what} used missing, offline or unreadable media. Fix the source or pass --allow-offline to accept the output."));
     }
 }
 
@@ -799,13 +807,18 @@ mod format_tests {
     fn offline_media_from_direct_and_queued_results() {
         use serde_json::json;
         let a = json!({"item": 8, "name": "a.mp4", "path": "/m/a.mp4", "status": "missing", "error": ""});
-        let b = json!({"item": 9, "name": "b.mov", "path": "/m/b.mov", "status": "offline", "error": ""});
+        let b = json!({"item": 9, "name": "b.mov", "path": "/m/b.mov", "status": "unreadable", "error": "could not decode frame"});
         assert_eq!(super::offline_media(&json!({"path": "x.mp4", "offlineMedia": [a]})), std::slice::from_ref(&a));
         let queued = json!({"items": [{"offlineMedia": [a, b]}, {"offlineMedia": [a]}, {"offlineMedia": []}]});
         assert_eq!(super::offline_media(&queued), [a.clone(), b.clone()]);
         assert!(super::offline_media(&json!({"path": "x.mp4"})).is_empty());
         let w = super::offline_warning(&[a, b]);
-        assert!(w.contains("2 offline media item(s)") && w.contains("item 8 a.mp4 (missing): /m/a.mp4") && w.contains("item 9 b.mov (offline)"), "{w}");
+        assert!(
+            w.contains("2 media item(s)")
+                && w.contains("item 8 a.mp4 (missing): /m/a.mp4")
+                && w.contains("item 9 b.mov (unreadable): /m/b.mov — could not decode frame"),
+            "{w}"
+        );
     }
 
     #[test]
