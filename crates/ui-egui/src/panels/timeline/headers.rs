@@ -122,7 +122,7 @@ pub(super) fn draw_headers(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequ
         // 2. track lock
         let small = |x: f32, y: f32| Rect::from_center_size(pos2(hrect.min.x + x, y), vec2(18.0, 18.0));
         let lock_r = small(49.0, hrect.center().y);
-        let lresp = crate::widgets::icon_toggle_clipped(
+        let lock_clicked = crate::widgets::icon_toggle_clipped(
             ui,
             (lock_r, visible),
             if tr.locked { Icon::Lock } else { Icon::Unlock },
@@ -130,12 +130,11 @@ pub(super) fn draw_headers(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequ
             t,
             egui::Id::unique(("locked", r.track.0)),
             Some(if tr.locked { t.icon_active } else { t.text_dim }),
-        );
-        if let Some(resp) = lresp {
-            app.auto.add(&format!("timeline.track.{label}.locked"), resp.rect, "Toggle Track Lock");
-            if resp.clicked() {
-                actions.push(("timeline.setTrack".into(), json!({"track": r.track.0, "locked": !tr.locked})));
-            }
+        )
+        .inspect(|resp| app.auto.add(&format!("timeline.track.{label}.locked"), resp.rect, "Toggle Track Lock"))
+        .is_some_and(|resp| resp.clicked());
+        if lock_clicked {
+            actions.push(("timeline.setTrack".into(), json!({"track": r.track.0, "locked": !tr.locked})));
         }
         if tr.locked {
             // diagonal hatch over locked lanes is drawn by the lane painter; here a subtle tint
@@ -232,18 +231,17 @@ fn header_line_buttons(
     let small = |x: f32, y: f32| Rect::from_center_size(pos2(hrect.min.x + x, y), vec2(18.0, 18.0));
     let mut x = 102.0;
     let sr = small(x, upper_y);
-    let sresp =
-        crate::widgets::icon_toggle_clipped(ui, (sr, visible), Icon::SyncLock, tr.sync_lock, t, egui::Id::unique(("syncLock", r.track.0)), Some(t.text_dim));
-    if let Some(resp) = sresp {
-        app.auto.add(&format!("timeline.track.{label}.syncLock"), resp.rect, "Toggle Sync Lock");
-        if resp.clicked() {
-            actions.push(("timeline.setTrack".into(), json!({"track": r.track.0, "syncLock": !tr.sync_lock})));
-        }
+    let sync_lock_clicked =
+        crate::widgets::icon_toggle_clipped(ui, (sr, visible), Icon::SyncLock, tr.sync_lock, t, egui::Id::unique(("syncLock", r.track.0)), Some(t.text_dim))
+            .inspect(|resp| app.auto.add(&format!("timeline.track.{label}.syncLock"), resp.rect, "Toggle Sync Lock"))
+            .is_some_and(|resp| resp.clicked());
+    if sync_lock_clicked {
+        actions.push(("timeline.setTrack".into(), json!({"track": r.track.0, "syncLock": !tr.sync_lock})));
     }
     x += 24.0;
     if r.kind == TrackKind::Video {
         let er = small(x, upper_y);
-        let eresp = crate::widgets::icon_toggle_clipped(
+        let output_clicked = crate::widgets::icon_toggle_clipped(
             ui,
             (er, visible),
             if tr.enabled { Icon::Eye } else { Icon::EyeOff },
@@ -251,12 +249,11 @@ fn header_line_buttons(
             t,
             egui::Id::unique(("enabled", r.track.0)),
             Some(t.text_dim),
-        );
-        if let Some(resp) = eresp {
-            app.auto.add(&format!("timeline.track.{label}.enabled"), resp.rect, "Toggle Track Output");
-            if resp.clicked() {
-                actions.push(("timeline.setTrack".into(), json!({"track": r.track.0, "enabled": !tr.enabled})));
-            }
+        )
+        .inspect(|resp| app.auto.add(&format!("timeline.track.{label}.enabled"), resp.rect, "Toggle Track Output"))
+        .is_some_and(|resp| resp.clicked());
+        if output_clicked {
+            actions.push(("timeline.setTrack".into(), json!({"track": r.track.0, "enabled": !tr.enabled})));
         }
     } else {
         let mr = Rect::from_center_size(pos2(hrect.min.x + x, upper_y), vec2(14.0, 14.0));
