@@ -431,8 +431,8 @@ fn graphics(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
                         ui.set_width(92.0);
-                        let goto = ui
-                            .add(egui::Button::selectable(selected, egui::RichText::new(tc(g.start)).font(Tokens::mono(11.0)).color(t.hot_text)).frame(false));
+                        let goto = ui.add(egui::Button::new(egui::RichText::new(tc(g.start)).font(Tokens::mono(11.0)).color(t.hot_text)).frame(false));
+                        ui.ctx().accesskit_node_builder(goto.id, |node| node.set_selected(selected));
                         app.auto.add(&format!("text.graphics.{key}.goto"), goto.rect, "Go to graphic");
                         if goto.clicked() {
                             actions.push(("playhead.set".into(), json!({"time": g.start.0})));
