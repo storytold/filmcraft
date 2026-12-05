@@ -794,14 +794,15 @@ impl GopCache {
         let n = s.count();
         let i = s.sample_at(target.max(0)).or_else(|| (n > 0).then(|| n - 1)).ok_or_else(|| CodecError::Decode(cause.to_owned()))?;
         log::warn!("Downloading the NVDEC picture failed, decoding again: {cause}");
-        let frame = filmcraft_frame::with_resident_nv12(false, || self.private_frame(s, i, s.pts(i), n))?;
+        let want_pts = s.pts(i);
+        let recovered = filmcraft_frame::with_resident_nv12(false, || self.private_frame(s, i, want_pts, n))?;
         let mut st = self.shared.state.lock().unwrap_or_else(PoisonError::into_inner);
-        // an earlier cached picture stood in for sample `i`: its entry must keep its own picture
-        if s.pts(i) == t.pts && st.frames.get(&t.pts).is_some_and(|f| Arc::ptr_eq(f, &t.frame)) {
+        // Keep both a cached stand-in and a later request's replacement under their own timestamps.
+        if recovered.pts == want_pts && want_pts == t.pts && st.frames.get(&t.pts).is_some_and(|f| Arc::ptr_eq(f, &t.frame)) {
             let draft = st.drafts.contains(&t.pts);
-            self.store_finished(&mut st, t.pts, frame.clone(), draft);
+            self.store_finished(&mut st, t.pts, recovered.frame.clone(), draft);
         }
-        Ok(frame)
+        Ok(recovered.frame)
     }
 
     /// The small-frame reserve may use the configured cache budget, but may never enlarge it.
@@ -958,7 +959,7 @@ impl GopCache {
         let want_pts = s.pts(i);
         let me = self as *const Self as usize;
         if DecodingGuard::active(me) {
-            return Ok(Taken { pts: want_pts, frame: self.private_frame(s, i, want_pts, n)?, raw: false });
+            return self.private_frame(s, i, want_pts, n);
         }
         let draft = filmcraft_media::cancel::draft();
         // Idle caches' decoders released below. Declared before the lock guard, so it is dropped
@@ -1086,17 +1087,13 @@ impl GopCache {
 
     /// A nested request (see [`Self::frame`]): decode from the sync sample with a fresh decoder,
     /// without touching the shared state.
-    fn private_frame(&self, s: &dyn VideoSamples, i: usize, want_pts: i64, n: usize) -> crate::Result<Arc<VideoFrame>> {
+    fn private_frame(&self, s: &dyn VideoSamples, i: usize, want_pts: i64, n: usize) -> crate::Result<Taken> {
         let mut d = s.make_decoder()?;
         let mut next = usize::MAX;
         let out = Self::decode_to(s, d.as_mut(), &mut next, i, want_pts, n)?;
-        let f = out
-            .into_iter()
-            .filter(|p| p.pts <= want_pts)
-            .max_by_key(|p| p.pts)
-            .map(|p| p.frame)
-            .ok_or_else(|| CodecError::Decode("frame not produced".into()))?;
-        Ok(Arc::new(self.finish(f.cpu_pixels().map_err(CodecError::Decode)?)))
+        let picture = out.into_iter().filter(|p| p.pts <= want_pts).max_by_key(|p| p.pts).ok_or_else(|| CodecError::Decode("frame not produced".into()))?;
+        let frame = Arc::new(self.finish(picture.frame.cpu_pixels().map_err(CodecError::Decode)?));
+        Ok(Taken { pts: picture.pts, frame, raw: false })
     }
 
     /// Decode with `d` (positioned at `next`) until the picture with `want_pts` (sample `i`) comes out.

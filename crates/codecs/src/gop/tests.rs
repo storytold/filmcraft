@@ -1220,8 +1220,8 @@ fn random_access_search_is_bounded_when_every_claimed_keyframe_is_not_one() {
     assert!(matches!(r, Err(CodecError::Cancelled)));
 }
 
-#[test]
-fn recovered_picture_is_not_cached_under_an_earlier_stand_in() {
+/// A decoder whose GPU frame cannot be downloaded and whose GPU or CPU decode omits sample 2.
+fn recovery_samples(omit_on_gpu: bool) -> impl VideoSamples {
     // A device picture whose download fails, as after the GPU went away.
     #[derive(Debug)]
     struct Lost;
@@ -1233,28 +1233,35 @@ fn recovered_picture_is_not_cached_under_an_earlier_stand_in() {
             Err("device lost".into())
         }
     }
-    /// Resident output that never shows sample 2, so the cache hands out sample 1 for it.
-    struct Resident(Box<dyn VideoDecoder>);
+    struct Resident {
+        decoder: Box<dyn VideoDecoder>,
+        omit_on_gpu: bool,
+    }
     impl VideoDecoder for Resident {
         fn decode(&mut self, sample: &[u8], pts: i64) -> crate::Result<Vec<DecodedFrame>> {
-            let out = self.0.decode(sample, pts)?;
-            if !filmcraft_frame::wants_resident_nv12() {
-                return Ok(out);
+            let resident = filmcraft_frame::wants_resident_nv12();
+            let mut out = self.decoder.decode(sample, pts)?;
+            if resident == self.omit_on_gpu {
+                out.retain(|d| d.pts != 2000);
             }
-            let lost = |d: DecodedFrame| DecodedFrame { frame: VideoFrame { data: filmcraft_frame::PixelData::Nv12(Arc::new(Lost)), ..d.frame }, ..d };
-            Ok(out.into_iter().filter(|d| d.pts != 2000).map(lost).collect())
+            if resident {
+                for picture in &mut out {
+                    picture.frame.data = filmcraft_frame::PixelData::Nv12(Arc::new(Lost));
+                }
+            }
+            Ok(out)
         }
         fn flush(&mut self) -> Vec<DecodedFrame> {
-            self.0.flush()
+            self.decoder.flush()
         }
         fn reset(&mut self) {
-            self.0.reset()
+            self.decoder.reset()
         }
         fn name(&self) -> &str {
             "resident"
         }
     }
-    struct Gpu(Samples);
+    struct Gpu(Samples, bool);
     impl VideoSamples for Gpu {
         fn count(&self) -> usize {
             self.0.count()
@@ -1272,14 +1279,32 @@ fn recovered_picture_is_not_cached_under_an_earlier_stand_in() {
             self.0.read(i)
         }
         fn make_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>> {
-            Ok(Box::new(Resident(self.0.make_decoder()?)))
+            Ok(Box::new(Resident { decoder: self.0.make_decoder()?, omit_on_gpu: self.1 }))
         }
     }
-    let s = Gpu(samples(4, 4, 0, false));
+    Gpu(samples(4, 4, 0, false), omit_on_gpu)
+}
+
+#[test]
+fn recovered_picture_is_not_cached_under_an_earlier_stand_in() {
+    let s = recovery_samples(true);
     let c = GopCache::new(None);
     let asked = filmcraft_frame::with_resident_nv12(true, || c.frame(&s, 2000)).expect("recovered frame");
     assert_eq!(index_of(&asked), 2, "the CPU decode recovers the requested picture");
     assert_eq!(index_of(&c.frame(&s, 1000).expect("frame 1")), 1, "frame 1 keeps its own picture");
+}
+
+#[test]
+fn an_earlier_cpu_recovery_is_not_cached_as_the_exact_picture() {
+    let samples = recovery_samples(false);
+    let cache = GopCache::new(None);
+    let resident = || filmcraft_frame::with_resident_nv12(true, || cache.frame_late_unturned(&samples, 2000, None)).unwrap().0;
+    let original = resident();
+    assert!(matches!(original.data, filmcraft_frame::PixelData::Nv12(_)));
+
+    let recovered = cache.frame(&samples, 2000).unwrap();
+    assert_eq!(index_of(&recovered), 1, "CPU recovery may return the earlier picture");
+    assert!(Arc::ptr_eq(&resident(), &original), "the earlier picture must never replace the exact entry");
 }
 
 #[test]
