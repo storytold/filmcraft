@@ -68,7 +68,7 @@ pub(crate) fn canvas_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     use craft::draw::ui::corner::{CornerKind, CornerPoint, CornerTarget, CornerWidgets};
     use craft::draw::ui::offset::{OffsetHandle, OffsetHandles, OffsetMark, OffsetPlace};
     use craft::draw::ui::pen::{BezierOverlay, BezierTool, EditPath, EditSubpath, HandlesShown, Knot, PathSelection};
-    use craft::ui::contract::{Bind, Props as _, Show as _};
+    use craft::ui::contract::{Bind, CanvasControl as _, CanvasLayer, Props as _, Show as _};
     use std::hash::{Hash, Hasher};
 
     // the pen wins: no mask is edited while one is drawn
@@ -102,6 +102,8 @@ pub(crate) fn canvas_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let knots = path.vertices.iter().map(|v| Knot::new(point(v.p), point(v.p + v.t_in), point(v.p + v.t_out), !v.is_corner())).collect();
     let mut paths = vec![EditPath::new(key, vec![EditSubpath::new(knots, path.closed)]).copies(false)];
     let canvas_rect = ui.max_rect();
+    let merge = format!("mask:{}:{}:{}", sel.clip.0, sel.effect, sel.mask);
+    let target = json!({"clip": sel.clip.0, "effect": sel.effect, "mask": sel.mask});
     let out = BezierOverlay::new(tl!("Mask path"), Bind::bound(&mut paths), &app.ui.mask_vertices)
         .automation_key("program.mask")
         .object_transform(to_doc)
@@ -121,8 +123,6 @@ pub(crate) fn canvas_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     if let Some(selection) = out.select {
         app.ui.mask_vertices = selection;
     }
-    let merge = format!("mask:{}:{}:{}", sel.clip.0, sel.effect, sel.mask);
-    let target = json!({"clip": sel.clip.0, "effect": sel.effect, "mask": sel.mask});
     for event in out.edit.events {
         let event = event
             .map(|paths| paths.first().and_then(|p| p.subpaths.first()).map_or(Value::Null, |sub| filmcraft_engine::masks::path_to_json(&mask_path_of(sub))));
@@ -160,6 +160,9 @@ pub(crate) fn canvas_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             app.ui.status = err.to_string();
         }
     }
+    // The feather and expansion handles after the path: a canvas member shown later stands above the earlier ones for
+    // presses, whatever their hit levels, and at no feather the feather handle lies on the top vertex, where
+    // production's drag moves the feather. They paint under the path's anchors and handles, as production draws them.
     if path.closed {
         let outline: Vec<_> = path.flatten(0.5).into_iter().map(point).collect();
         // the feather handle sits half the feather outside the expansion contour and moves at twice the pointer
@@ -170,6 +173,7 @@ pub(crate) fn canvas_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         let output = OffsetHandles::new(tl!("Mask offsets"), &outline, Bind::bound(&mut handles))
             .automation_key("program.mask")
             .object_transform(to_doc)
+            .canvas_layer(CanvasLayer::UnderControls)
             .show_at(ui, canvas_rect);
         for event in output.edit.events {
             // Begin carries no value: the gesture starts from the mask's own numbers
@@ -381,7 +385,7 @@ pub(crate) fn mask_rows(
             rows::param_row(app, b, ParamAt { clip, it, idx, e, mask: Some(k), pd }, mt);
         }
         let content = RowContent::MaskInverted { effect: idx, mask: k };
-        b.infos.push(PropertyRowInfo::new(rows::row_key(clip, &content), RowKind::Plain, tl!("Inverted")).depth(2));
+        b.infos.push(PropertyRowInfo::new(rows::row_key(clip, &content), RowKind::Plain, tl!("Inverted")).depth(1));
         b.content.push(content);
         b.lanes.push(LaneKeys::default());
     }
