@@ -344,7 +344,7 @@ fn hosted_graphic(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) {
                 Stack::new().show(ui, |ui, _| {
                     let out = Slider::new(Bind::given(value).reset(0.0), -24.0..=24.0)
                         .axis(Axis::Y)
-                        .thumb(SliderThumb::Cap)
+                        .thumb(SliderThumb::Tab)
                         .step(0.5)
                         .label((*label).to_owned())
                         .automation_key(format!("{prefix}.param.{pid}"))
@@ -378,7 +378,7 @@ fn hosted_graphic(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) {
 }
 
 fn hosted_parametric(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) {
-    use craft::audio::ui::response::{PlotAxis, PlotCurve, PlotNode, ResponsePlot};
+    use craft::audio::ui::response::{PlotAxis, PlotCurve, PlotKind, PlotNode, ResponsePlot};
     use craft::behavior::{EditEvent, Mixed};
     use craft::ui::buttons::ToggleButton;
     use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
@@ -403,7 +403,12 @@ fn hosted_parametric(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) 
                 if *gain { node } else { node.fixed_y() }
             })
             .collect();
-        let mut plot = ResponsePlot::new(tl!("Response"), PlotAxis::LogFrequency, -30.0..=30.0).series(5).automation_key(format!("{prefix}.plot")).nodes(nodes);
+        // The parametric response is the editor's surface: it stands taller than a preview plot, as production's.
+        let mut plot = ResponsePlot::new(tl!("Response"), PlotAxis::LogFrequency, -30.0..=30.0)
+            .kind(PlotKind::Editor)
+            .series(5)
+            .automation_key(format!("{prefix}.plot"))
+            .nodes(nodes);
         if let Some(dsp) = &dsp {
             plot = plot.curve(PlotCurve::new(|frequency| dsp.response_db(frequency), view.revision));
         }
