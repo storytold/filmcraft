@@ -317,9 +317,10 @@ fn hosted_graphic(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) {
     use craft::audio::ui::response::{PlotAxis, PlotCurve, ResponsePlot};
     use craft::behavior::{Axis, EditEvent, Mixed};
     use craft::ui::buttons::Button;
-    use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
+    use craft::ui::contract::{Bind, Gap, Props as _, RowAlign, Show as _, ShowContainer as _};
     use craft::ui::display::{Shade, Text};
     use craft::ui::layout_components::{Row, Stack};
+    use craft::ui::style::TypeRole;
     use craft::ui::value_drag::{Slider, SliderThumb};
 
     let labels: &[&str] = match view.inst.effect.as_str() {
@@ -337,21 +338,30 @@ fn hosted_graphic(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) {
             plot = plot.curve(PlotCurve::new(|frequency| dsp.response_db(frequency), view.revision));
         }
         plot.show(ui);
-        Row::new().show(ui, |ui, _| {
+        // The bands stand on an even pitch across the plot's width, each centred in its share, its value and frequency
+        // in small dim captions under the fader, as production's.
+        Row::new().fill_width().gap(Gap::None).show(ui, |ui, _| {
             for (i, label) in labels.iter().enumerate() {
                 let pid = format!("b{}", i + 1);
                 let value = view.inst.f64_at(&pid, view.mt);
-                Stack::new().show(ui, |ui, _| {
-                    let out = Slider::new(Bind::given(value).reset(0.0), -24.0..=24.0)
-                        .axis(Axis::Y)
-                        .thumb(SliderThumb::Tab)
-                        .step(0.5)
-                        .label((*label).to_owned())
-                        .automation_key(format!("{prefix}.param.{pid}"))
-                        .show(ui);
-                    edits.extend(out.events.into_iter().map(|event| FxEdit { pid: pid.clone(), event, lane: true, boolean: false, choice: false, node: None }));
-                    Text::new(format!("{value:+.0}")).shade(Shade::Muted).show(ui);
-                    Text::new(label.replace(" Hz", "").replace(" kHz", "k")).shade(Shade::Faint).show(ui);
+                Stack::new().fill_width().show(ui, |ui, _| {
+                    let centred = || Row::new().fill_width().align(RowAlign::Center);
+                    centred().show(ui, |ui, _| {
+                        let out = Slider::new(Bind::given(value).reset(0.0), -24.0..=24.0)
+                            .axis(Axis::Y)
+                            .thumb(SliderThumb::Tab)
+                            .step(0.5)
+                            .label((*label).to_owned())
+                            .automation_key(format!("{prefix}.param.{pid}"))
+                            .show(ui);
+                        edits.extend(out.events.into_iter().map(|event| FxEdit { pid: pid.clone(), event, lane: true, boolean: false, choice: false, node: None }));
+                    });
+                    centred().show(ui, |ui, _| {
+                        Text::new(format!("{value:+.0}")).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+                    });
+                    centred().show(ui, |ui, _| {
+                        Text::new(label.replace(" Hz", "").replace(" kHz", "k")).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
+                    });
                 });
             }
         });
