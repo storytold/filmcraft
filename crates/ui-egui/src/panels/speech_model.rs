@@ -73,7 +73,7 @@ pub fn dialog(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let mut cancel = false;
     let mut elems: Vec<(String, egui::Rect, String)> = Vec::new();
     egui::Window::new(tl!("Download Speech Model"))
-        .id(egui::Id::new("speech-model-download"))
+        .id(egui::Id::unique("speech-model-download"))
         .collapsible(false)
         .resizable(false)
         .pivot(egui::Align2::CENTER_CENTER)
