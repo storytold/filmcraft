@@ -103,11 +103,11 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
   Nightly built and checked on all three platforms (`nightly-build.yml`).
 - **Missing:** a launch that never fails; tests on macOS for pull requests, and on Windows beyond
   the crates with Windows-only code.
-- **Evidence:** open reports: Windows 11 does not run or fails after setup (#380, #582, #413,
-  #477), Intel HD graphics (#2205), crash on new project + import (#439), "it just keeps crashing"
-  (#687); the Windows start-up reports date from before the fallbacks above, and several are
-  waiting on their reporters to retry. The macOS 12 VideoToolbox crash (#468) is fixed since
-  0.6.0. macOS code (VideoToolbox in `crates/platform`, AppKit and Metal through winit and wgpu)
+- **Evidence:** open reports: Windows 11 does not run or fails after setup (#380, #582), Intel HD
+  graphics (#2205), crash on new project + import (#439), "it just keeps crashing" (#687); the
+  Windows start-up reports date from before the fallbacks above, and several are waiting on their
+  reporters to retry. The macOS 12 VideoToolbox crash (#468) is fixed in 0.6.0, awaiting the
+  reporter. macOS code (VideoToolbox in `crates/platform`, AppKit and Metal through winit and wgpu)
   is tested only on contributors' machines, and only the Linux gate runs every test.
 - **Impact:** a user who cannot start the app gets zero value; macOS-only regressions land
   unnoticed.

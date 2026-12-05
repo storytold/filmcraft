@@ -159,7 +159,7 @@ Evidence for the cross-cutting rows:
   request, and Windows runs the tests of the crates with Windows-only code (#4649). But Windows 11
   start-up reports are still open (#380, #582), with a generic "keeps crashing" (#687), and **no
   pull-request workflow runs the tests on macOS**. The macOS 12 launch crash (missing VideoToolbox
-  symbol, #468) is fixed since 0.6.0 (#673).
+  symbol, #468) is fixed in 0.6.0 (#673), awaiting the reporter.
 - **Platforms ~60%.** Releases for macOS, Windows (x64, ARM64), Linux (AppImage, Flatpak, deb,
   tar) and FreeBSD; Linux is something Premiere doesn't run on at all. Runtime testing is still
   mostly macOS; Windows and Linux reports dominate the issue list. The web build runs but its shell
@@ -269,8 +269,8 @@ interchange and pro formats.
 Discounts a beginner actually hits:
 
 - **Launch and stability ×0.88:** the beginner's machine is often a Windows laptop with Intel
-  graphics; Windows start-up reports are still open there (#380, #413, #477, #582). The older-Mac
-  launch crash is fixed since 0.6.0 (#468; #655 and #661 are closed), as is Intel UHD (#512).
+  graphics; Windows start-up reports are still open there (#380, #582). The older-Mac launch crash
+  is fixed in 0.6.0 (#468, awaiting the reporter; #655 and #661 are closed), as is Intel UHD (#512).
 - **Discoverability and UI clarity ×0.90:** a dense Premiere-style interface with no guided start;
   reports about deselecting, deleting gaps and transitions controls (#683, #648, #577).
 - **Opening files people send them ×0.95:** phone and web video mostly opens; FLAC-in-MP4 (#603) and
