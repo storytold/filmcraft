@@ -362,7 +362,9 @@ fn gradient_position_slides_the_ramp_without_moving_the_shape() {
     let shifted = render(&shape);
     assert!(shifted.get(100, 100)[0] < default.get(100, 100)[0]);
     assert!((shifted.get(120, 100)[0] - default.get(100, 100)[0]).abs() < 0.01, "the gradient midpoint moves by a quarter of its span");
-    assert!(shifted.px.chunks_exact(4).zip(default.px.chunks_exact(4)).all(|(moved, original)| moved[3] == original[3]), "the shape stays in place");
+    let (shifted_pixels, _) = shifted.px.as_chunks::<4>();
+    let (default_pixels, _) = default.px.as_chunks::<4>();
+    assert!(shifted_pixels.iter().zip(default_pixels).all(|(moved, original)| moved[3] == original[3]), "the shape stays in place");
 }
 
 #[test]
