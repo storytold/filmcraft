@@ -56,7 +56,12 @@ impl FilmcraftMcp {
         if let Some(p) = params.as_object_mut() {
             p.insert("wait".into(), json!(false));
         }
-        let start = match self.run(id, params).await {
+        // The job lives in one session: every poll and the cancel go where it started.
+        let on = match self.on().await {
+            Ok(on) => on,
+            Err(e) => return CallToolResult::error(vec![Content::text(e.to_string())]),
+        };
+        let start = match self.run_on(&on, id, params).await {
             Ok(v) => v,
             Err(e) => return CallToolResult::error(vec![Content::text(e.to_string())]),
         };
@@ -66,7 +71,7 @@ impl FilmcraftMcp {
         let out = partial_output(&start);
         let mut rep = Reporter { peer: context.peer.clone(), token: context.meta.get_progress_token(), last: 0.0 };
         loop {
-            let state = self.job_state(job).await;
+            let state = self.job_state(&on, job).await;
             let finished = state.as_ref().is_none_or(|j| j["finished"].as_bool() == Some(true));
             if let Some(j) = &state {
                 let (done, total) = (j["done"].as_f64().unwrap_or(0.0), j["total"].as_f64().unwrap_or(0.0));
@@ -93,9 +98,9 @@ impl FilmcraftMcp {
             }
         }
         // Cancelled: stop the encode at the next batch, wait for the worker, delete the partial file.
-        let _ = self.run("jobs.cancel", json!({"job": job})).await;
+        let _ = self.run_on(&on, "jobs.cancel", json!({"job": job})).await;
         for _ in 0..600 {
-            if self.job_state(job).await.is_none_or(|j| j["finished"].as_bool() == Some(true)) {
+            if self.job_state(&on, job).await.is_none_or(|j| j["finished"].as_bool() == Some(true)) {
                 break;
             }
             tokio::time::sleep(POLL).await;
@@ -105,8 +110,8 @@ impl FilmcraftMcp {
     }
 
     /// The job's `jobs.list` entry.
-    async fn job_state(&self, job: u64) -> Option<Value> {
-        let jobs = self.run("jobs.list", json!({})).await.ok()?;
+    async fn job_state(&self, on: &crate::server::On, job: u64) -> Option<Value> {
+        let jobs = self.run_on(on, "jobs.list", json!({})).await.ok()?;
         jobs.as_array()?.iter().find(|j| j["id"].as_u64() == Some(job)).cloned()
     }
 }

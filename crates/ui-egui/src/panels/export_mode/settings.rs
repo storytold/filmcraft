@@ -508,13 +508,17 @@ fn video_section(ui: &mut egui::Ui, reg: &mut Reg, s: &mut ExportSettings, t: &T
             let hevc = f != Format::H264;
             if hevc {
                 if f == Format::Av1 {
-                    row(ui, t, tl!("Profile"), |ui| ui.label(tl!("Main (8-bit)")));
-                    let encoder_label = if filmcraft_engine::export::hardware_available(Format::Av1) {
-                        tl!("Hardware (software AV1 baseline fallback)")
+                    let profile = if filmcraft_engine::export::hdr_available(Format::Av1) && seq_hdr && !s.sdr {
+                        tl!("Main 10 (10-bit, HDR)")
                     } else {
-                        tl!("Software (AV1)")
+                        tl!("Main (8-bit)")
                     };
-                    row(ui, t, tl!("Encoder"), |ui| ui.label(encoder_label));
+                    row(ui, t, tl!("Profile"), |ui| ui.label(profile));
+                    let encoder_label =
+                        if filmcraft_engine::export::hardware_available(Format::Av1) { tl!("Hardware (software AV1 fallback)") } else { tl!("Software AV1") };
+                    row(ui, t, tl!("Encoder"), |ui| {
+                        ui.label(encoder_label).on_hover_text(tl!("Software AV1 supports up to 4096 pixels per dimension and 2304 superblocks."));
+                    });
                 } else {
                     // the hardware encoder writes Main (8-bit 4:2:0), or Main 10 for HDR sequences where it can; level chosen by the encoder
                     let label = match (filmcraft_engine::export::hdr_available(Format::Hevc), seq_hdr && !s.sdr) {
@@ -548,18 +552,22 @@ fn video_section(ui: &mut egui::Ui, reg: &mut Reg, s: &mut ExportSettings, t: &T
                 });
             }
             row(ui, t, tl!("Bitrate Encoding"), |ui| {
-                // Hardware H.265 is one pass with no constant-quality mode; AV1 supports CBR,
-                // 1-pass VBR and CRF (not two-pass).
-                let o = [BitrateMode::Cbr, BitrateMode::Vbr1Pass, BitrateMode::Vbr2Pass, BitrateMode::Crf];
+                // a hardware encoder has one pass and no constant-quality mode: H.265 / AV1 offer neither
+                let cqp_supported = (hevc || s.hardware_encoding == HardwareEncoding::Auto)
+                    && filmcraft_engine::export::cqp_available(s.format)
+                    && !(s.format == Format::H264
+                        && (s.h264_profile == filmcraft_engine::export::H264Profile::High10 || s.h264_intra_only || (seq_hdr && !s.sdr)));
+                let o = [BitrateMode::Cbr, BitrateMode::Vbr1Pass, BitrateMode::Vbr2Pass, BitrateMode::Crf, BitrateMode::Cqp];
                 let labels: Vec<(String, bool)> = o
                     .iter()
                     .map(|m| {
-                        let disabled = match f {
-                            Format::Hevc => matches!(m, BitrateMode::Vbr2Pass | BitrateMode::Crf),
-                            Format::Av1 => matches!(m, BitrateMode::Vbr2Pass),
-                            _ => false,
+                        let allowed = match m {
+                            BitrateMode::Vbr2Pass => !hevc && f != Format::Av1,
+                            BitrateMode::Crf => f != Format::Hevc && (f != Format::Av1 || !filmcraft_engine::export::hardware_available(f)),
+                            BitrateMode::Cqp => cqp_supported,
+                            _ => true,
                         };
-                        (m.label().to_string(), !disabled)
+                        (m.label().to_string(), allowed)
                     })
                     .collect();
                 if let Some(i) = combo(ui, reg, "export.video.bitrateMode", s.bitrate_mode.label(), &labels, 140.0) {
@@ -571,6 +579,13 @@ fn video_section(ui: &mut egui::Ui, reg: &mut Reg, s: &mut ExportSettings, t: &T
                     let mut crf = if s.crf.is_finite() { f64::from(s.crf) } else { f64::from(filmcraft_engine::export::DEFAULT_CRF) };
                     if drag(ui, reg, "export.video.crf", &mut crf, DragOptions { range: 0.0..=51.0, speed: 0.1, suffix: "", decimals: 0 }) {
                         s.crf = crf.round() as f32;
+                    }
+                });
+            } else if s.bitrate_mode == BitrateMode::Cqp {
+                row(ui, t, tl!("Quantizer (QP)"), |ui| {
+                    let mut qp = s.qp.unwrap_or(23) as f64;
+                    if drag(ui, reg, "export.video.qp", &mut qp, DragOptions { range: 0.0..=51.0, speed: 1.0, suffix: "", decimals: 0 }) {
+                        s.qp = Some(qp.round() as u32);
                     }
                 });
             } else if let Some(bpp) = s.adaptive_bitrate {
@@ -611,6 +626,40 @@ fn video_section(ui: &mut egui::Ui, reg: &mut Reg, s: &mut ExportSettings, t: &T
                     }
                 });
             });
+            let h264_declined_by_hw = !hevc && (s.h264_profile == filmcraft_engine::export::H264Profile::High10 || s.h264_intra_only || (seq_hdr && !s.sdr));
+            let hw_rate_controls_supported = (hevc || s.hardware_encoding == HardwareEncoding::Auto)
+                && !h264_declined_by_hw
+                && filmcraft_engine::export::cqp_available(s.format)
+                && s.bitrate_mode != BitrateMode::Cqp
+                && s.bitrate_mode != BitrateMode::Crf
+                && s.bitrate_mode != BitrateMode::Vbr2Pass;
+            if hw_rate_controls_supported {
+                row(ui, t, tl!("Multipass"), |ui| {
+                    check(ui, reg, "export.video.multipass", &mut s.multipass, tl!("Enable hardware two-pass / multipass rate control"));
+                });
+                row(ui, t, tl!("Spatial AQ"), |ui| {
+                    check(ui, reg, "export.video.spatialAq", &mut s.spatial_aq, tl!("Enable spatial adaptive quantization"));
+                });
+                row(ui, t, tl!("Lookahead"), |ui| {
+                    let mut on = s.lookahead.is_some();
+                    if check(ui, reg, "export.video.lookaheadOn", &mut on, tl!("Enable lookahead frame analysis")) {
+                        s.lookahead = on.then_some(16);
+                    }
+                    if let Some(la) = s.lookahead.as_mut() {
+                        let has_bframes = if hevc { s.keyframe_distance.is_none_or(|k| k > 2) } else { s.h264_profile != H264Profile::Baseline };
+                        let max_la = if has_bframes { 30 } else { 31 };
+                        let mut v = (*la).min(max_la) as f64;
+                        drag(
+                            ui,
+                            reg,
+                            "export.video.lookaheadFrames",
+                            &mut v,
+                            DragOptions { range: 1.0..=f64::from(max_la), speed: 1.0, suffix: " frames", decimals: 0 },
+                        );
+                        *la = (v as u32).clamp(1, max_la);
+                    }
+                });
+            }
             // The system's hardware encoder where there is one (VideoToolbox on macOS, NVENC on NVIDIA
             // GPUs on Windows, VA-API on Linux); everything it does not take (two-pass, HDR, MXF) and
             // every machine without one keeps the built-in encoder.

@@ -1403,8 +1403,6 @@
 	Hard Mono	강한 흑백
 	Hard Sun	강한 햇빛
 	Hardware (AV1 has no software encoder)	하드웨어 (AV1은 소프트웨어 인코더 없음)
-	Hardware (software AV1 baseline fallback)	하드웨어 (소프트웨어 AV1 기본 폴백)
-	Software (AV1)	소프트웨어 (AV1 기본, DC 전용)
 	Hardware (H.265 has no software encoder)	하드웨어 (H.265는 소프트웨어 인코더 없음)
 	Hardware decoding	하드웨어 디코딩
 	Hardware decoding: Auto uses the system's video decoder (VideoToolbox on macOS, Media Foundation on Windows, VA-API or NVDEC for H.264 and HEVC on Linux) for the streams it supports, and FilmCraft's own decoder for everything else or if the hardware fails. Media that is already open keeps its decoder until it is reopened.	하드웨어 디코딩: 자동은 지원 스트림에 시스템 비디오 디코더(macOS는 VideoToolbox, Windows는 Media Foundation, Linux는 H.264·HEVC용 VA-API 또는 NVDEC)를 쓰고, 그 외나 하드웨어 실패 시 FilmCraft 자체 디코더를 씁니다. 이미 열린 미디어는 다시 열 때까지 기존 디코더를 유지합니다.
@@ -3724,9 +3722,25 @@
 	H.264 High 10 Intra	H.264 High 10 Intra
 	H.264 High 10 (10-bit 4:2:0) at the sequence's size, constant quality CRF 16, AAC 320 kbps; a 10-bit master	H.264 High 10 (10비트 4:2:0), 시퀀스 크기, 고정 품질 CRF 16, AAC 320 kbps, 10비트 마스터
 	H.264 High 10 Intra (10-bit 4:2:0, every frame a keyframe), CRF 12, AAC 320 kbps; an edit-friendly intermediate	H.264 High 10 Intra (10비트 4:2:0, 모든 프레임이 키프레임), CRF 12, AAC 320 kbps, 편집하기 쉬운 중간 파일
+
+# Advanced Rate Control (CQP, multipass, AQ, lookahead)
+	CQP (constant quantizer)	CQP (고정 양자화기)
+	Quantizer (QP)	양자화기 (QP)
+	Multipass	다중 패스
+	Spatial AQ	공간 AQ
+	Lookahead	룩어헤드
+	Enable hardware two-pass / multipass rate control	하드웨어 2패스 / 다중 패스 비트레이트 제어 활성화
+	Enable spatial adaptive quantization	공간 적응형 양자화 활성화
+	Enable lookahead frame analysis	룩어헤드 프레임 분석 활성화
 	List Color Grading Presets	색 보정 사전 설정 목록
 	Apply Color Grading Preset	색 보정 사전 설정 적용
 	Color Grading Preset Thumbnails	색 보정 사전 설정 썸네일
 	Toggle Color Grading Section	색 보정 섹션 전환
 	Color Grading Section	색 보정 섹션
 	Read Video Scopes	비디오 스코프 읽기
+
+# Export: AV1 presets
+	AV1 1080p Full HD	AV1 1080p 풀 HD
+	AV1 2160p 4K Ultra HD	AV1 2160p 4K Ultra HD
+	AV1 1920×1080, VBR 1 pass, 14 Mbps target, AAC 320 kbps	AV1 1920×1080, VBR 1패스, 목표 14 Mbps, AAC 320 kbps
+	AV1 3840×2160, VBR 1 pass, 35 Mbps target, AAC 320 kbps	AV1 3840×2160, VBR 1패스, 목표 35 Mbps, AAC 320 kbps
