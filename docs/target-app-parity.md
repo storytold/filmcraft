@@ -178,7 +178,7 @@ Evidence for the cross-cutting rows:
 |---|---|---|---|
 | Full target (ready for real work) | ~56% | ~1,450–2,600 (~70% parallelizes) | Plugin hosting, AI models, localization incl. RTL / Devanagari, camera RAW and delivery codecs, `.prproj`, hardware acceleration, UI fidelity |
 | Mainstream practitioner | ~55% | ~500–850 (~65% parallelizes) | `.prproj` import (60–120), UI fidelity (120–200), stability and PR CI (40–80), 10-bit / 4:2:2 camera decode (30–50), playback / hardware (60–100), import and export gaps (60–100) |
-| Essentials user | ~60% | ~180–350 (~60% parallelizes) | Launch crashes on Windows / Intel / older macOS (40–80), discoverability and timeline friction (60–110), playback lag (30–60), common import gaps (20–40), audio devices (15–30) |
+| Essentials user | ~60% | ~180–350 (~60% parallelizes) | Launch crashes on Windows / Intel graphics and pull-request CI (40–80), discoverability and timeline friction (60–110), playback lag (30–60), common import gaps (20–40), audio devices (15–30) |
 
 Hours per audience are calibrated like the rest (one hardware backend ~3–5 h, one encoder ~4–8 h, a
 whole-interface language ~4–8 h, ~4–5 h per breadth point, depth work ~1.5–2× that). The
@@ -269,8 +269,8 @@ interchange and pro formats.
 Discounts a beginner actually hits:
 
 - **Launch and stability ×0.88:** the beginner's machine is often a Windows laptop with Intel
-  graphics or an older Mac; open launch crashes there (#380, #413, #477, #512, #582, #655, #661,
-  #687).
+  graphics; Windows start-up reports are still open there (#380, #413, #477, #582). The older-Mac
+  launch crash is fixed since 0.6.0 (#468; #655 and #661 are closed), as is Intel UHD (#512).
 - **Discoverability and UI clarity ×0.90:** a dense Premiere-style interface with no guided start;
   reports about deselecting, deleting gaps and transitions controls (#683, #648, #577).
 - **Opening files people send them ×0.95:** phone and web video mostly opens; FLAC-in-MP4 (#603) and
@@ -368,4 +368,4 @@ control surfaces), and validation in Avid Media Composer / Pro Tools.
 | 2026-10-10 | major | Created from ROADMAP.md's scorecard and estimate; full re-measure against Premiere Pro 26.5.2 (menu label diff, installed-bundle listings, 188 open issues); breadth ~87 → ~86% (file formats counted), ready ~50–60% → ~55%, hours re-estimated to include plugins, AI, localization and `.prproj`; stage alpha |
 | 2026-10-05 | major | Honest assessment added in ROADMAP.md (checklist ~87% vs ready ~50–60%) |
 | 2026-10-02 | minor | Scorecard ~62% → ~72% → ~87% as the menu long tail, effects and codecs landed |
-| 2026-12-05 | minor | Stability: pull-request CI on Linux (`ci.yml`) and Windows (#4649), the start-up fallbacks since 10-12 (#4616, #4617), and the macOS 12 launch crash fixed (#673); percentages, discounts and hours not re-measured |
+| 2026-12-05 | minor | Stability: pull-request CI on Linux (`ci.yml`) and Windows (#4649), the start-up fallbacks since 10-12 (#4616, #4617), and the macOS 12 launch crash fixed (#673); the beginner's launch discount cites only the open Windows reports; percentages, discounts and hours not re-measured |
