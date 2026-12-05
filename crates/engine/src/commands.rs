@@ -1070,8 +1070,12 @@ pub fn import_streamed(s: &mut Session, path: &str, bin: Option<filmcraft_projec
 /// Sequence): one movie item at Settings ▸ Media ▸ Indeterminate Media Timebase. Returns the item,
 /// the frame count and the missing frame numbers (relative to the first).
 pub fn import_image_sequence(s: &mut Session, path: &str, bin: Option<filmcraft_project::BinId>) -> Result<(ItemId, usize, Vec<usize>)> {
-    let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.to_string());
     let rate = crate::settings::timebase_rate(&s.prefs.media.indeterminate_timebase);
+    import_image_sequence_at_rate(s, path, bin, rate)
+}
+
+fn import_image_sequence_at_rate(s: &mut Session, path: &str, bin: Option<filmcraft_project::BinId>, rate: FrameRate) -> Result<(ItemId, usize, Vec<usize>)> {
+    let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.to_string());
     let frames = crate::media_pool::image_sequence_frames(path, &*s.services)?;
     let missing: Vec<usize> = frames.iter().enumerate().filter(|(_, f)| f.is_none()).map(|(i, _)| i).collect();
     let src = crate::media_pool::open_image_sequence(path, &*s.services, rate, &name)?;
@@ -1620,6 +1624,7 @@ fn marker_list_mut(s: &mut Session) -> Result<(ItemId, Tick)> {
 
 /// Builds the command registry shared by the UI, CLI and control interfaces.
 fn build() -> Vec<CommandSpec> {
+    const FILE_IMPORT_ARGS: &str = r#"{"paths":[str],"bin":binId?,"imageSequence":bool?,"fps":f64? (image sequence only),"replace":bool?}"#;
     let mut v = vec![
         // ================= File =================
         cmd!("file.newProject", "Project…", ["File", "New"], Some("Cmd+Alt+N"), r#"{"name":str}"#, always, |s, p| {
@@ -1833,7 +1838,7 @@ fn build() -> Vec<CommandSpec> {
                 Ok(json!({"items": ids.iter().map(|i| i.0).collect::<Vec<_>>()}))
             }
         ),
-        cmd!("file.import", "Import…", ["File"], Some("Cmd+I"), r#"{"paths":[str],"bin":binId?,"imageSequence":bool?,"replace":bool?}"#, always, |s, p| {
+        cmd!("file.import", "Import…", ["File"], Some("Cmd+I"), FILE_IMPORT_ARGS, always, |s, p| {
             let bin = u64_p(p, "bin").map(filmcraft_project::BinId);
             let paths: Vec<String> = match p.get("paths").and_then(Value::as_array) {
                 Some(a) => a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect(),
@@ -1842,6 +1847,10 @@ fn build() -> Vec<CommandSpec> {
             if paths.is_empty() {
                 return Err(bad("file.import", "need `paths`"));
             }
+            if p.get("fps").is_some_and(|fps| !fps.is_null() && !fps.is_number()) {
+                return Err(bad("file.import", "fps must be a positive frame rate"));
+            }
+            let image_sequence_rate = fps_p(p, "file.import")?;
             if bool_p(p, "replace").unwrap_or(false) {
                 let name = s.project.name.clone();
                 s.execute("file.newProject", json!({ "name": name }))?;
@@ -1869,7 +1878,11 @@ fn build() -> Vec<CommandSpec> {
                     continue;
                 }
                 if as_sequence || (detect && detect_image_sequence(s, &path)) {
-                    match import_image_sequence(s, &path, bin) {
+                    let imported = match image_sequence_rate {
+                        Some(rate) => import_image_sequence_at_rate(s, &path, bin, rate),
+                        None => import_image_sequence(s, &path, bin),
+                    };
+                    match imported {
                         Ok((id, frames, missing)) => {
                             ids.push(id.0);
                             image_sequences.push(json!({"item": id.0, "frames": frames, "missing": missing}));
