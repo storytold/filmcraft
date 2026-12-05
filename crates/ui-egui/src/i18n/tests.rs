@@ -16,6 +16,7 @@ fn catalog_text(l: Language) -> Option<&'static str> {
         Language::It => Some(include_str!("it.tsv")),
         Language::Bs => Some(include_str!("bs.tsv")),
         Language::Ko => Some(include_str!("ko.tsv")),
+        Language::Hi => None,
         Language::Cs => Some(include_str!("cs.tsv")),
         Language::Pl => Some(include_str!("pl.tsv")),
         Language::Sv => Some(include_str!("sv.tsv")),
@@ -77,7 +78,7 @@ fn unknown_strings_pass_through_and_languages_round_trip() {
     }
     assert_eq!(Language::En.tr("File"), "File");
     assert_eq!(Language::parse("xx"), None);
-    for code in ["de-DE", "fr-FR", "id-ID", "it-IT", "cs-CZ", "sv-SE"] {
+    for code in ["de-DE", "fr-FR", "id-ID", "it-IT", "cs-CZ", "sv-SE", "hi-IN"] {
         assert_eq!(Language::parse(code), None, "the preference stores the bare code");
     }
     // language names are always shown in their own language
@@ -92,6 +93,7 @@ fn unknown_strings_pass_through_and_languages_round_trip() {
         (Language::It, "Italiano"),
         (Language::Bs, "Bosanski"),
         (Language::Ko, "한국어"),
+        (Language::Hi, "हिन्दी"),
         (Language::Cs, "Čeština"),
         (Language::Pl, "Polski"),
         (Language::Sv, "Svenska"),
@@ -563,6 +565,45 @@ fn language_commands_switch_and_persist_without_a_document() {
 
 fn locales(tags: &[&str]) -> Language {
     Language::from_locales(&tags.iter().map(|t| t.to_string()).collect::<Vec<_>>())
+}
+
+/// Hindi locales (`hi`, `hi-IN`, POSIX `hi_IN.UTF-8`) select Hindi. A longer primary tag does not.
+#[test]
+fn system_language_picks_hindi() {
+    let l = locales;
+    for tag in ["hi", "HI", "hi-IN", "hi_IN.UTF-8", "hi-Latn"] {
+        assert_eq!(l(&[tag]), Language::Hi, "{tag}");
+    }
+    assert_eq!(l(&["en-IN", "hi-IN"]), Language::En);
+    for none in [&["hin"][..], &["h"], &["-hi"]] {
+        assert_eq!(l(none), Language::En, "{none:?}");
+    }
+}
+
+/// Hindi switches and persists when a Devanagari face is installed, and is refused without one.
+#[test]
+fn hindi_switches_and_persists_or_is_refused_without_a_font() {
+    let mut app = crate::FilmcraftApp::new(filmcraft_engine::Session::default());
+    let ctx = egui::Context::default();
+    let r = crate::menus::invoke(&mut app, &ctx, "app.language.hindi", serde_json::json!({}));
+    if !hindi_font_available() {
+        assert!(r.is_err(), "{r:?}");
+        assert_eq!(app.ui.language, Language::En);
+        assert_eq!(app.session.prefs.general.interface_language, "system");
+        app.session.execute("prefs.set", serde_json::json!({"key": "general.interfaceLanguage", "value": "hi"})).unwrap();
+        app.apply_prefs(&ctx);
+        assert_eq!(app.ui.language, Language::En);
+        set_current(Language::En);
+        return;
+    }
+    assert_eq!(r.unwrap(), serde_json::json!("hi"));
+    assert_eq!((app.ui.language, current()), (Language::Hi, Language::Hi));
+    assert_eq!(app.session.prefs.general.interface_language, "hi");
+    assert_menu_checked(&app, "app.language.hindi");
+    assert_eq!(Language::Hi.tr("Save As…"), "Save As…");
+    assert_restart_keeps(&app, Language::Hi);
+    crate::menus::invoke(&mut app, &ctx, "app.language.english", serde_json::json!({})).unwrap();
+    set_current(Language::En);
 }
 
 /// #218: System Language picks the first of the user's preferred languages the interface has.
