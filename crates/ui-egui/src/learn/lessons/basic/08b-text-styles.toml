@@ -34,7 +34,7 @@ done = { any = [{ command = "textStyle.redefine" }, { command = "textStyle.updat
 [[step]]
 target = "panel.Properties"
 text = "Variable fonts can be any weight, not just Regular or Bold. Set the title's font to Inter Variable."
-done = { any = [{ command = "graphics.set" }, { command = "graphics.setCharStyle" }] }
+done = { command = "graphics.set" }
 
 [[step]]
 target = "panel.Properties"

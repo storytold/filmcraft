@@ -103,10 +103,11 @@ fn params_for(app: &FilmcraftApp, lesson: &str, id: &str, memo: &BTreeMap<&str, 
         }
         ("basic.pitch", "clip.speedDuration") => json!({ "clips": [narration], "speed": 120.0, "maintainPitch": true }),
         (_, "export.queue.add") => json!({ "path": out.join("My First Edit.mp4").to_string_lossy(), "start": false }),
-        ("basic.keyframes", "effects.toggleAnimation") => json!({ "clip": title, "effect": "motion", "param": "position" }),
-        ("basic.keyframes", "effects.addKeyframe") => json!({ "clip": title, "effect": "motion", "param": "scale" }),
-        ("basic.keyframes", "effects.setParam") => json!({ "clip": title, "effect": "opacity", "param": "opacity", "value": 50.0, "keyframe": true }),
-        ("basic.keyframes", "effects.setInterpolation") => json!({ "clip": overlay, "effect": "opacity", "param": "opacity", "mediaTime": 0 }),
+        ("basic.keyframes", "effects.toggleAnimation" | "effects.addKeyframe") => json!({ "clip": title, "effect": "motion", "param": "position" }),
+        ("basic.keyframes", "effects.setParam") => json!({ "clip": title, "effect": "opacity", "param": "opacity", "value": 50.0 }),
+        ("basic.keyframes", "effects.setInterpolation") => json!({ "clip": title, "effect": "motion", "param": "position", "mediaTime": 0 }),
+        (_, "clip.audioGain") => json!({ "clips": [music], "db": -14.0 }),
+        (_, "file.exportMedia") => json!({ "path": out.join("My First Edit now.mp4").to_string_lossy() }),
         _ => json!({}),
     }
 }
@@ -121,11 +122,35 @@ fn select_for(app: &FilmcraftApp, lesson: &str) -> Value {
     json!({ "clips": [clip(app, name)] })
 }
 
-/// Pick the alternative of `done` the driver performs: the first one that is not Next.
-fn action(done: &Done) -> Done {
+/// Pick the alternative of `done` the driver performs: alternative `pick` of an `any`, else the
+/// first one that is not Next.
+fn action(done: &Done, pick: Option<usize>) -> Done {
     match done {
-        Done::Any(v) => v.iter().find(|d| **d != Done::Next).or(v.first()).map(action).unwrap_or(Done::Next),
+        Done::Any(v) => match pick {
+            Some(k) => v.get(k).cloned().unwrap_or_else(|| panic!("no alternative {k} in {done:?}")),
+            None => v.iter().find(|d| **d != Done::Next).or(v.first()).cloned().unwrap_or(Done::Next),
+        },
         d => d.clone(),
+    }
+}
+
+/// What a user does just before running command `cmd` in `lesson`, as the step text tells them
+/// (move the playhead, load the source monitor, select the clip).
+fn prepare(h: &mut Harness<'_, FilmcraftApp>, lesson: &str, cmd: &str, params: &Value) {
+    let app = h.state();
+    let param = params["param"].as_str().unwrap_or("");
+    let pre: Vec<(&str, Value)> = match (lesson, cmd, param) {
+        ("basic.keyframes", "effects.toggleAnimation", "position") => vec![("playhead.start", json!({}))],
+        ("basic.keyframes", "effects.toggleAnimation" | "effects.addKeyframe", "scale") => vec![("playhead.set", json!({ "seconds": 1.0 }))],
+        ("basic.keyframes", "effects.setParam", _) => vec![("playhead.set", json!({ "seconds": 2.0 }))],
+        (_, "source.overwrite" | "source.insert", _) => vec![("source.open", json!({ "item": item(app, "Presenter") })), ("playhead.start", json!({}))],
+        (_, "sequence.addEdit", _) => vec![("playhead.set", json!({ "seconds": 3.0 }))],
+        (_, "clip.audioGain", _) => vec![("timeline.select", json!({ "clips": [clip(app, "Music_Bed")] }))],
+        _ => vec![],
+    };
+    for (c, p) in pre {
+        invoke(h, c, p);
+        frames(h, 1);
     }
 }
 
@@ -145,7 +170,8 @@ fn invoke(h: &mut Harness<'_, FilmcraftApp>, id: &str, params: Value) -> Value {
     crate::menus::invoke(h.state_mut(), &ctx, id, params.clone()).unwrap_or_else(|e| panic!("{id} {params}: {e}"))
 }
 
-fn run_lesson(lesson: &Lesson) {
+/// Run `lesson` to the end; `pick` = (step, alternative) chooses which `any` branch that step takes.
+fn run_lesson(lesson: &Lesson, pick: Option<(usize, usize)>) {
     let dir = tempfile::tempdir().unwrap();
     let mut session = filmcraft_engine::Session::default();
     session.prefs_path = Some(dir.path().join("preferences.json"));
@@ -168,7 +194,8 @@ fn run_lesson(lesson: &Lesson) {
             let tour = h.state().learn.as_ref().unwrap_or_else(|| panic!("{id}: the tour ended at step {i}"));
             assert!(tour.target_rect().is_some(), "{id} step {i}: target {:?} was not found", step.target);
         }
-        match action(&step.done) {
+        let choice = pick.filter(|(s, _)| *s == i).map(|(_, k)| k);
+        match action(&step.done, choice) {
             Done::Next => click(&mut h, "learn.card.next"),
             Done::Command { id: cmd, params } => {
                 let mut p = params_for(h.state(), id, &cmd, &memo, dir.path());
@@ -177,7 +204,17 @@ fn run_lesson(lesson: &Lesson) {
                         got.insert(k, v);
                     }
                 }
-                let r = invoke(&mut h, &cmd, p);
+                // Opacity is its own effect; Position and Scale are Motion's
+                if p["param"] == "opacity" {
+                    p["effect"] = json!("opacity");
+                }
+                prepare(&mut h, id, &cmd, &p);
+                // the Export button runs file.exportMedia on the session (the menu item only opens the page)
+                let r = if cmd == "file.exportMedia" {
+                    h.state_mut().session.execute(&cmd, p.clone()).unwrap_or_else(|e| panic!("{cmd} {p}: {e}"))
+                } else {
+                    invoke(&mut h, &cmd, p)
+                };
                 if cmd == "effects.setParam" {
                     memo.insert("scaled", 1);
                 }
@@ -205,9 +242,18 @@ fn run_lesson(lesson: &Lesson) {
             Done::PlayheadInRange { from, to } => {
                 invoke(&mut h, "playhead.set", json!({ "seconds": (from + to) / 2.0 }));
             }
-            Done::Any(_) => unreachable!("action picks one alternative"),
+            Done::Any(_) => panic!("{id} step {i}: nested `any` is not supported by the driver"),
         }
         frames(&mut h, 3);
+        if *id == "basic.keyframes" && matches!(&step.done, Done::Command { id: c, .. } if c == "effects.setParam") {
+            // the plain Opacity edit made a real keyframe because the stopwatch was on (no `keyframe: true`)
+            let app = h.state();
+            let t = memo.get("title").copied().or_else(|| title(app)).expect("the title clip");
+            let seq = app.session.active_sequence().expect("a sequence");
+            let c = seq.all_tracks().flat_map(|tr| &tr.items).find(|c| c.id.0 == t).expect("the title on the timeline");
+            let n = c.effect("opacity").and_then(|e| e.param("opacity")).map_or(0, |p| p.keyframes.len());
+            assert!(n >= 2, "basic.keyframes: the title's Opacity has {n} keyframes, expected 2");
+        }
         if i + 1 < lesson.steps.len() {
             let at = h.state().learn.as_ref().map(|t| t.step());
             assert_eq!(at, Some(i + 1), "{id}: step {i} ({:?}) did not complete", step.done);
@@ -230,6 +276,15 @@ fn every_basic_lesson_completes_when_driven() {
     // spec §7.5: lessons 1–13 plus 8b
     assert!(lessons.len() >= 14, "only {} Le Basic lessons", lessons.len());
     for lesson in &lessons {
-        run_lesson(lesson);
+        run_lesson(lesson, None);
+        // every other branch of an `any` completes its step too, each in a fresh run
+        for (i, step) in lesson.steps.iter().enumerate() {
+            if let Done::Any(v) = &step.done {
+                let first = v.iter().position(|d| *d != Done::Next).unwrap_or(0);
+                for k in (0..v.len()).filter(|k| *k != first) {
+                    run_lesson(lesson, Some((i, k)));
+                }
+            }
+        }
     }
 }

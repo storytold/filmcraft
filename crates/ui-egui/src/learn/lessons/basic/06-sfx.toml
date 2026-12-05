@@ -19,7 +19,7 @@ done = { command = "markers.add" }
 target = "panel.Timeline"
 text = "Drag Pop from the Project panel onto audio track A3 and let it snap to the marker."
 hint = "Turn on snapping (S) so the clip jumps to the marker and the playhead."
-done = { any = [{ command = "timeline.place" }, { command = "timeline.move" }] }
+done = { command = "timeline.place" }
 
 [[step]]
 target = "panel.Program"

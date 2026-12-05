@@ -20,7 +20,7 @@ done = { any = [{ command = "playback.toggle" }, "next"] }
 target = "panel.Program"
 text = "Press K to stop. J plays backwards and L plays forwards; press them twice to go faster."
 shortcut = "K"
-done = { any = [{ command = "playback.stop" }, { command = "playback.toggle" }, "next"] }
+done = { any = [{ command = "playback.stop" }, "next"] }
 
 [[step]]
 target = "panel.Timeline"

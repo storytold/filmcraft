@@ -7,27 +7,32 @@ checkpoint = "basic/keyframes"
 [[step]]
 target = "panel.EffectControls"
 reveal = { panel = "Effect Controls" }
-text = "Select the My First Edit title. In Effect Controls, click the stopwatch next to Motion > Position to turn on animation; that adds the first keyframe."
-done = { command = "effects.toggleAnimation" }
+text = "Select the My First Edit title and press Home to go to its start. In Effect Controls, click the stopwatch next to Motion > Position to turn on animation; that adds the first keyframe."
+done = { command = "effects.toggleAnimation", params = { param = "position" } }
 
 [[step]]
 target = "panel.EffectControls"
-text = "Move the playhead, then click the diamond beside Scale to add a keyframe there. Values between keyframes are worked out for you."
-done = { command = "effects.addKeyframe" }
+text = "Move the playhead to about 1 second, then click the stopwatch beside Scale to add a keyframe there. Values between keyframes are worked out for you."
+done = { any = [{ command = "effects.toggleAnimation", params = { param = "scale" } }, { command = "effects.addKeyframe", params = { param = "scale" } }] }
 
 [[step]]
 target = "panel.EffectControls"
-text = "Change Opacity at another time: once a value is animated, changing it adds a keyframe."
+text = "Now click the stopwatch beside Opacity. Opacity is animated from here on."
+done = { command = "effects.toggleAnimation", params = { param = "opacity" } }
+
+[[step]]
+target = "panel.EffectControls"
+text = "Move the playhead to about 2 seconds and lower Opacity. Because Opacity is animated, the change makes a new keyframe."
 done = { command = "effects.setParam", params = { param = "opacity" } }
 
 [[step]]
 target = "panel.EffectControls"
-text = "Use the arrows beside a parameter to jump between keyframes. Go to the overlay's second keyframe, at 2 seconds."
-done = { playhead_in_range = [1.9, 2.1] }
+text = "Use the arrows beside a parameter to jump between keyframes. Click the left arrow beside Position to go back to its first keyframe, at the start of the title."
+done = { playhead_in_range = [0.0, 0.04] }
 
 [[step]]
 target = "panel.EffectControls"
-text = "Right-click a keyframe and choose Linear: the change runs at one steady rate."
+text = "Right-click the title's first Position keyframe and choose Linear: the change runs at one steady rate."
 done = { command = "effects.setInterpolation", params = { interpolation = "linear" } }
 
 [[step]]
@@ -42,6 +47,6 @@ done = { any = [{ command = "effects.setInterpolation", params = { interpolation
 
 [[step]]
 target = "panel.Program"
-text = "Press Space and watch: Linear moves mechanically, eased keyframes feel natural. That is the end of Le Basic. Well done!"
+text = "Press Space and watch the title: Linear moves mechanically, eased keyframes feel natural. That is the end of Le Basic. Well done!"
 shortcut = "Space"
 done = { any = [{ command = "playback.toggle" }, "next"] }
