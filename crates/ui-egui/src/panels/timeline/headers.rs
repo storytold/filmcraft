@@ -122,9 +122,10 @@ pub(super) fn draw_headers(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequ
         // 2. track lock
         let small = |x: f32, y: f32| Rect::from_center_size(pos2(hrect.min.x + x, y), vec2(18.0, 18.0));
         let lock_r = small(49.0, hrect.center().y);
-        let lresp = crate::widgets::icon_toggle(
+        let lresp = crate::widgets::icon_toggle_clipped(
             ui,
-            lock_r.intersect(visible),
+            lock_r,
+            visible,
             if tr.locked { Icon::Lock } else { Icon::Unlock },
             true,
             t,
@@ -132,7 +133,7 @@ pub(super) fn draw_headers(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequ
             Some(if tr.locked { t.icon_active } else { t.text_dim }),
         );
         app.auto.add(&format!("timeline.track.{label}.locked"), lock_r, "Toggle Track Lock");
-        if lresp.clicked() {
+        if lresp.is_some_and(|resp| resp.clicked()) {
             actions.push(("timeline.setTrack".into(), json!({"track": r.track.0, "locked": !tr.locked})));
         }
         if tr.locked {
@@ -231,17 +232,18 @@ fn header_line_buttons(
     let mut x = 102.0;
     let sr = small(x, upper_y);
     let sresp =
-        crate::widgets::icon_toggle(ui, sr.intersect(visible), Icon::SyncLock, tr.sync_lock, t, egui::Id::unique(("syncLock", r.track.0)), Some(t.text_dim));
+        crate::widgets::icon_toggle_clipped(ui, sr, visible, Icon::SyncLock, tr.sync_lock, t, egui::Id::unique(("syncLock", r.track.0)), Some(t.text_dim));
     app.auto.add(&format!("timeline.track.{label}.syncLock"), sr, "Toggle Sync Lock");
-    if sresp.clicked() {
+    if sresp.is_some_and(|resp| resp.clicked()) {
         actions.push(("timeline.setTrack".into(), json!({"track": r.track.0, "syncLock": !tr.sync_lock})));
     }
     x += 24.0;
     if r.kind == TrackKind::Video {
         let er = small(x, upper_y);
-        let eresp = crate::widgets::icon_toggle(
+        let eresp = crate::widgets::icon_toggle_clipped(
             ui,
-            er.intersect(visible),
+            er,
+            visible,
             if tr.enabled { Icon::Eye } else { Icon::EyeOff },
             true,
             t,
@@ -249,7 +251,7 @@ fn header_line_buttons(
             Some(t.text_dim),
         );
         app.auto.add(&format!("timeline.track.{label}.enabled"), er, "Toggle Track Output");
-        if eresp.clicked() {
+        if eresp.is_some_and(|resp| resp.clicked()) {
             actions.push(("timeline.setTrack".into(), json!({"track": r.track.0, "enabled": !tr.enabled})));
         }
     } else {
@@ -281,5 +283,48 @@ fn header_line_buttons(
         }
         let kr = small(x + 64.0, upper_y);
         crate::panels::timeline_automation::header_button(app, ui, seq, r, kr, visible, label, t);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_scrolled_audio_header_clips_its_keyframe_icon_without_resizing_it() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).expect("demo project");
+        let seq = session.active_sequence().expect("demo sequence").clone();
+        let mut app = FilmcraftApp::new(session);
+        let t = app.tokens;
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx, &t);
+
+        let rect = Rect::from_min_max(pos2(20.0, 100.0), pos2(400.0, 340.0));
+        let divider = 220.0;
+        let audio = Rect::from_min_max(pos2(rect.min.x, divider), rect.max);
+        let video = Rect::from_min_max(rect.min, pos2(rect.max.x, divider));
+        let mut draw_icon = |scroll| {
+            let row = Row {
+                track: seq.audio_tracks[0].id,
+                kind: TrackKind::Audio,
+                index: 0,
+                rect: Rect::from_min_size(audio.min - vec2(0.0, scroll), vec2(audio.width(), audio.height())),
+                lane: false,
+            };
+            app.auto.begin_frame();
+            ctx.run_ui(egui::RawInput::default(), |ui| draw_headers(&mut app, ui, &seq, std::slice::from_ref(&row), rect, video, audio, &t))
+                .shapes
+                .into_iter()
+                .find(|s| matches!(&s.shape, egui::Shape::Path(path) if path.closed && path.fill == t.text_faint && path.points.len() == 4))
+        };
+
+        let full = draw_icon(0.0).expect("the audio track shows its keyframe diamond");
+        let partial = draw_icon(16.0).expect("part of the diamond is still visible");
+        let bounds = partial.shape.visual_bounding_rect();
+        assert!(bounds.min.y < divider && divider < bounds.max.y, "the fixture puts the diamond across the divider");
+        assert!(partial.clip_rect.min.y >= divider, "the diamond draws only inside the audio pane");
+        assert_eq!(bounds.width(), full.shape.visual_bounding_rect().width(), "scrolling keeps the icon's size");
+        assert!(draw_icon(64.0).is_none(), "a button fully above the pane disappears while its track is still visible");
     }
 }
