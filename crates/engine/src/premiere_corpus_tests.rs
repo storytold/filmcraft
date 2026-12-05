@@ -49,13 +49,10 @@ fn premiere_private_corpus_preserves_sources_and_offline_counts() {
         let folder = root.join(index.to_string());
         std::fs::create_dir(&folder).unwrap();
         let before = hash_file(&original).unwrap();
-        let input = folder.join("source.prproj");
-        std::fs::copy(&original, &input).unwrap();
-        assert_eq!(hash_file(&input).unwrap(), before);
         let mut session = Session::default();
         session.execute("prefs.set", json!({"key":"playback.hardwareDecoding","value":"off"})).unwrap();
         let destination = folder.join("import");
-        let result = session.execute("premiere.import", json!({"path":input,"destination":destination,"mediaMode":"link"})).unwrap();
+        let result = session.execute("premiere.import", json!({"path":original,"destination":destination,"mediaMode":"link"})).unwrap();
         let offline = result["offlineMedia"].as_array().unwrap().len();
         assert!(offline as u64 <= case["maxOffline"].as_u64().unwrap(), "case {index}: {result}");
         let workflow = session.project.workflow.clone().unwrap();
@@ -85,7 +82,6 @@ fn premiere_private_corpus_preserves_sources_and_offline_counts() {
         assert_eq!(perf["export"]["hardware"]["sessions"], 0);
         let after = hash_file(&original).unwrap();
         assert_eq!(after, before);
-        assert_eq!(hash_file(&input).unwrap(), before);
         rows.push(json!({"case":index,"sourceBefore":before.0,"sourceAfter":after.0,"offline":offline,
             "warnings":result["report"].as_array().unwrap().len(),"rates":rates,"observedMediaUnchanged":media_count,"hardwareSessions":0,
             "sequenceAudioAndLinks":audio_and_links}));
