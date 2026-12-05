@@ -291,29 +291,10 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Re
         let est = child.label(egui::RichText::new(tlf!("Estimated file size: {size}", size = format_bytes(sum.estimated_bytes))).color(t.text_dim));
         reg.add("export.estimate", est.rect, sum.estimated_size.clone());
     });
-    let mut focus_queue = false;
-    if let Some(label) = caption_notice {
-        let mut notice = ui.new_child(
-            egui::UiBuilder::new()
-                .id_salt("export-caption-notice")
-                .max_rect(Rect::from_min_max(pos2(rect.min.x + 14.0, details_bottom + 4.0), pos2(rect.max.x - 14.0, rect.max.y - 48.0))),
-        );
-        let message = notice.add(egui::Label::new(egui::RichText::new(label).color(t.text)).wrap());
-        if message.ctx.has_accesskit_node(message.id) {
-            message.ctx.accesskit_node_builder(message.id, |node| node.set_live(egui::accesskit::Live::Polite));
-        }
-        if captions_omitted {
-            app.auto.add_response("export.captions.warning", &message, label);
-            let label = tl!("Burn Captions Into Video");
-            let burn = notice.add_enabled(!busy, egui::Button::new(label));
-            app.auto.add_response("export.captions.burn", &burn, label);
-            if burn.clicked() {
-                app.ui.export.settings.burn_captions = true;
-                focus_queue = true;
-                ui.ctx().request_repaint();
-            }
-        }
-    }
+    let focus_queue = caption_notice.is_some_and(|label| {
+        let notice_rect = Rect::from_min_max(pos2(rect.min.x + 14.0, details_bottom + 4.0), pos2(rect.max.x - 14.0, rect.max.y - 48.0));
+        show_caption_notice(app, ui, notice_rect, label, captions_omitted, busy)
+    });
     // buttons
     let go = Rect::from_min_size(pos2(rect.max.x - 120.0, rect.max.y - 44.0), vec2(104.0, 30.0));
     let queue = Rect::from_min_size(pos2(go.min.x - 132.0, go.min.y), vec2(122.0, 30.0));
@@ -382,6 +363,28 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Re
             Err(e) => app.ui.status = e.to_string(),
         }
     }
+}
+
+/// Draw the warning or confirmation in the same live region. Returns whether the user enabled burning.
+fn show_caption_notice(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, label: &str, captions_omitted: bool, busy: bool) -> bool {
+    let mut notice = ui.new_child(egui::UiBuilder::new().id_salt("export-caption-notice").max_rect(rect));
+    let message = notice.add(egui::Label::new(egui::RichText::new(label).color(app.tokens.text)).wrap());
+    if message.ctx.has_accesskit_node(message.id) {
+        message.ctx.accesskit_node_builder(message.id, |node| node.set_live(egui::accesskit::Live::Polite));
+    }
+    if !captions_omitted {
+        return false;
+    }
+    app.auto.add_response("export.captions.warning", &message, label);
+    let label = tl!("Burn Captions Into Video");
+    let burn = notice.add_enabled(!busy, egui::Button::new(label));
+    app.auto.add_response("export.captions.burn", &burn, label);
+    let enabled = burn.clicked();
+    if enabled {
+        app.ui.export.settings.burn_captions = true;
+        ui.ctx().request_repaint();
+    }
+    enabled
 }
 
 /// Do any enabled caption tracks have text on an actual frame in this video export?
