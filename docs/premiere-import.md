@@ -187,7 +187,8 @@ Input is bounded to 64 MiB compressed gzip and 512 MiB plain/expanded XML, 16,00
 of 5,000,000 units and 64 times the parsed node count. Each visited subtree charges its node count
 plus one unit per 64 bytes, including repeated references and caption payloads; the first empty
 `BinaryHash` element charges one unit per node once, for the index of payloads; increasing document
-capacity does not exempt repeated work. Diagnostics are capped at 1,024 entries plus a truncation
+capacity does not exempt repeated work. Caption and Source Text are limited to 64 MiB per import,
+counting the copy each reference keeps, since many references can share one payload. Diagnostics are capped at 1,024 entries plus a truncation
 notice. Shared link-group identifiers are limited to 4,096 bytes before per-clip copying.
 Large XML still requires substantial memory and parses synchronously. Clips with nonpositive
 timeline duration, non-finite speed or speed outside 0.001–1000, or inverted/unsupported source

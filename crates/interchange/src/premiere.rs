@@ -29,6 +29,9 @@ use xml::{child, child_text};
 
 /// The largest plain or gzip-expanded project XML accepted (512 MiB).
 pub const MAX_DOCUMENT_BYTES: usize = 512 * 1024 * 1024;
+/// Most caption and Source Text one import keeps, in bytes, counting each reference's copy. Many
+/// small references can share one large payload, so this is not bounded by the document's size.
+const MAX_RETAINED_TEXT: usize = 64 * 1024 * 1024;
 const MAX_COMPRESSED_BYTES: usize = 64 * 1024 * 1024;
 const MAX_NODES: u32 = 16_000_000;
 const MAX_TRACKS: usize = 256;
@@ -833,13 +836,23 @@ struct DecodedText<'a, 'i> {
     decoded: std::collections::HashMap<roxmltree::NodeId, Option<String>>,
     /// The first element that holds each `BinaryHash`'s payload; indexed on first need.
     payloads: Option<std::collections::HashMap<&'a str, Node<'a, 'i>>>,
+    /// Bytes of text handed out so far ([`MAX_RETAINED_TEXT`]).
+    retained: usize,
 }
 
 impl<'a, 'i> DecodedText<'a, 'i> {
-    /// [`caption_text`] of `element`'s payload, decoded on the payload's first use.
+    /// [`caption_text`] of `element`'s payload, decoded on the payload's first use. Each copy
+    /// handed out counts against [`MAX_RETAINED_TEXT`].
     fn get(&mut self, element: Node<'a, 'i>, work: &mut usize) -> Result<Option<String>> {
         let holder = self.holder(element, work)?;
-        Ok(self.decoded.entry(holder.id()).or_insert_with(|| caption_text(xml::text(holder))).clone())
+        let text = self.decoded.entry(holder.id()).or_insert_with(|| caption_text(xml::text(holder)));
+        let len = text.as_ref().map_or(0, String::len);
+        self.retained = self
+            .retained
+            .checked_add(len)
+            .filter(|retained| *retained <= MAX_RETAINED_TEXT)
+            .ok_or_else(|| error(format!("caption and Source Text exceed the {} MiB text limit", MAX_RETAINED_TEXT >> 20)))?;
+        Ok(text.clone())
     }
 
     /// The element holding `element`'s payload. Premiere writes a payload once and leaves every
@@ -2346,6 +2359,22 @@ mod tests {
         let (_, tree, report) = import(text_layers_fixture(&orphan).as_bytes(), &ImportOptions::default(), None).unwrap();
         assert!(tree.sequences[0].tracks[0].items[0].text.is_none());
         assert!(report.mentions("Source Text"));
+    }
+    #[test]
+    fn text_shared_by_many_references_counts_each_copy_against_the_text_limit() {
+        // One payload referenced again and again is decoded once, but every reference keeps its
+        // own copy of the text: those copies are what the limit bounds.
+        let xml = "<FormattedTextData>x</FormattedTextData>";
+        let doc = roxmltree::Document::parse(xml).unwrap();
+        let element = doc.root_element();
+        let mut decoded = DecodedText::default();
+        let mut work = usize::MAX;
+        decoded.decoded.insert(element.id(), Some("x".repeat(MAX_RETAINED_TEXT / 4)));
+        for _ in 0..4 {
+            assert!(decoded.get(element, &mut work).unwrap().is_some());
+        }
+        let refused = decoded.get(element, &mut work).unwrap_err();
+        assert!(refused.to_string().contains("text limit"), "{refused}");
     }
     #[test]
     fn source_text_stored_as_utf16_json_is_read() {
