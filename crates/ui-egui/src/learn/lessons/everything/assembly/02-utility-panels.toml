@@ -1,0 +1,30 @@
+id = "everything.assembly.utilityPanels"
+session = "everything"
+order = 114
+title = "Assembly: notes, timecode, events and progress"
+workspace = "Assembly"
+checkpoint = "everything/full"
+
+[[step]]
+target = "panel.ProjectNotes"
+reveal = { panel = "ProjectNotes" }
+text = "Project Notes is a plain text page saved inside the project: to-dos, frame numbers, or instructions for whoever opens the project next. Typing in it can be undone like any edit."
+done = "next"
+
+[[step]]
+target = "panel.Timecode"
+reveal = { panel = "Timecode" }
+text = "The Timecode panel shows the time of the active monitor in large type. Click + to add smaller rows for media time, duration, the In/Out duration or the time remaining, and right-click a row to change what it shows or how it counts."
+done = "next"
+
+[[step]]
+target = "panel.Progress"
+reveal = { panel = "Progress" }
+text = "Progress lists the jobs running in the background, such as rendering speech or downloading voices, each with a progress bar and a Cancel button."
+done = "next"
+
+[[step]]
+target = "panel.Events"
+reveal = { panel = "Events" }
+text = "Events collects warnings and errors from commands, background jobs and auto save. Filter it by level, open a row for its details, or clear the list."
+done = "next"

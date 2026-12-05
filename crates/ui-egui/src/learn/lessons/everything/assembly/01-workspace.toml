@@ -1,0 +1,20 @@
+id = "everything.assembly.workspace"
+session = "everything"
+order = 113
+title = "Assembly: gathering and sorting your media"
+checkpoint = "everything/full"
+
+[[step]]
+text = "The Assembly workspace gives your media the most room, for the start of a project when you gather, watch and sort clips. Press Alt+Shift+2, or choose Window > Workspaces > Assembly."
+shortcut = "Alt+Shift+2"
+done = { command = "window.workspace.assembly" }
+
+[[step]]
+target = "panel.Project"
+text = "The Project panel and its neighbours (Media Browser, Libraries, Info, Effects, Markers and History) share the big frame on the left, so long lists of clips fit."
+done = "next"
+
+[[step]]
+target = "panel.Source"
+text = "Double-click a clip to watch it in the Source monitor, mark the part you want, then insert or overwrite it into the timeline below, as in the Editing lessons."
+done = "next"

@@ -266,10 +266,6 @@ id = "panel:EssentialSound"
 reason = "pending Le Everything lesson (Task 11)"
 
 [[excluded]]
-id = "panel:Events"
-reason = "pending Le Everything lesson (Task 11)"
-
-[[excluded]]
 id = "panel:Learn"
 reason = "pending Le Everything lesson (Task 11)"
 
@@ -282,14 +278,6 @@ id = "panel:LumetriScopes"
 reason = "pending Le Everything lesson (Task 11)"
 
 [[excluded]]
-id = "panel:Progress"
-reason = "pending Le Everything lesson (Task 11)"
-
-[[excluded]]
-id = "panel:ProjectNotes"
-reason = "pending Le Everything lesson (Task 11)"
-
-[[excluded]]
 id = "panel:ReferenceMonitor"
 reason = "pending Le Everything lesson (Task 11)"
 
@@ -299,10 +287,6 @@ reason = "pending Le Everything lesson (Task 11)"
 
 [[excluded]]
 id = "panel:TextToSpeech"
-reason = "pending Le Everything lesson (Task 11)"
-
-[[excluded]]
-id = "panel:Timecode"
 reason = "pending Le Everything lesson (Task 11)"
 
 [[excluded]]
@@ -532,10 +516,6 @@ reason = "pending Le Everything lesson (Task 11)"
 
 [[excluded]]
 id = "ui:window.workspace.allpanels"
-reason = "pending Le Everything lesson (Task 11)"
-
-[[excluded]]
-id = "ui:window.workspace.assembly"
 reason = "pending Le Everything lesson (Task 11)"
 
 [[excluded]]
