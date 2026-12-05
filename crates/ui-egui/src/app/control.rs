@@ -15,10 +15,19 @@ impl FilmcraftApp {
     /// Drain queued control requests without blocking: UI requests wait for a layout pass with a 3 s deadline (except screenshots), non-UI requests run now,
     /// and hidden windows are raised and repainted.
     pub(super) fn drain_control(&mut self, ctx: &egui::Context) {
-        let Some(rx) = self.control_rx.take() else { return };
+        // The `--control` channel and the agent link's server (the ArtCraft Launcher's switch) feed the
+        // same method table.
+        let rx = self.control_rx.take();
+        let mut incoming: Vec<ControlRequest> = rx.as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default();
+        #[cfg(not(target_arch = "wasm32"))]
+        incoming.extend(self.agents.sync(&self.session.prefs.integrations, ctx));
+        if incoming.is_empty() && self.deferred.is_empty() && self.ui_requests.is_empty() {
+            self.control_rx = rx;
+            return;
+        }
         let now = self.now();
         let mut reqs: Vec<(ControlRequest, f64)> = std::mem::take(&mut self.deferred);
-        while let Ok(req) = rx.try_recv() {
+        for req in incoming {
             // UI requests need rendered frames: raise the window if `ui` hasn't run recently
             // (occluded macOS windows stop running `ui`).
             if req.method.starts_with("ui.") && now - self.last_ui_time > 0.25 {
@@ -54,7 +63,7 @@ impl FilmcraftApp {
                 }
             }
         }
-        self.control_rx = Some(rx);
+        self.control_rx = rx;
         self.ui_requests.retain(|(req, deadline)| {
             if now > *deadline {
                 let _ = req.reply.send(json!({"ok": false, "error": "no UI pass ran before the control request deadline"}));
