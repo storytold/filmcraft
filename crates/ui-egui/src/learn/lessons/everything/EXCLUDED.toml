@@ -1,0 +1,2193 @@
+# Inventory ids the Le Everything session does not cover yet. Task 11 removes each id as a lesson covers it.
+
+[[excluded]]
+id = "cmd:captions.add"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:captions.export"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:captions.hideAll"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:captions.newTrack"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:captions.next"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:captions.previous"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:captions.showActiveOnly"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:captions.showAll"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:clip.audioChannels"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:clip.audioGain"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:clip.automateToSequence"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:clip.breakoutToMono"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:clip.createMulticam"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:clip.editOffline"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:clip.editSubclip"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:clip.enable"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:clip.extractAudio"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:clip.fieldOptions"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:clip.fillFrame"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:clip.fitToFrame"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:clip.frameHold"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:clip.frameHoldOptions"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:clip.generateAudioWaveform"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:clip.group"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:clip.insertFrameHoldSegment"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:clip.interpretFootage"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:clip.link"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:clip.makeSubclip"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:clip.mergeClips"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:clip.modifyTimecode"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:clip.multicamEnable"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:clip.multicamFlatten"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:clip.nest"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:clip.remix.enable"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:clip.remix.properties"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:clip.remix.revert"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:clip.rename"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:clip.replaceFromBin"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:clip.replaceFromSource"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:clip.replaceFromSourceMatchFrame"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:clip.restoreCaptionsFromSource"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:clip.scaleToFrameSize"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:clip.sceneEditDetection"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:clip.sourceSettings"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:clip.speedDuration"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:clip.synchronize"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:clip.timeInterpolation.frameBlending"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:clip.timeInterpolation.frameSampling"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:clip.timeInterpolation.opticalFlow"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:clip.ungroup"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:clip.updateMetadata"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:edit.clear"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:edit.consolidateDuplicates"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:edit.copy"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:edit.cut"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:edit.deselectAll"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:edit.duplicate"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:edit.editOriginal"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:edit.find"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:edit.findNext"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:edit.label.blue"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:edit.label.brown"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:edit.label.caribbean"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:edit.label.cerulean"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:edit.label.forest"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:edit.label.green"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:edit.label.iris"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:edit.label.lavender"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:edit.label.magenta"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:edit.label.mango"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:edit.label.purple"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:edit.label.rose"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:edit.label.tan"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:edit.label.teal"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:edit.label.violet"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:edit.label.yellow"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:edit.paste"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:edit.pasteAttributes"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:edit.pasteInsert"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:edit.redo"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:edit.removeAttributes"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:edit.removeUnused"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:edit.rippleDelete"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:edit.rippleDeleteHead"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:edit.selectAll"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:edit.selectAllMatching"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:edit.selectLabelGroup"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:edit.undo"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:file.close"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:file.closeAllOtherProjects"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:file.closeAllProjects"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:file.closeProject"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:file.exportAaf"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:file.exportAle"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:file.exportEdl"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:file.exportFcp7Xml"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:file.exportFcpxml"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:file.exportGraphicsTemplate"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:file.exportMedia"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:file.exportOmf"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:file.exportOtio"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:file.exportSelectionProject"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:file.import"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:file.importDemoFootage"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:file.importFromMediaBrowser"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:file.importImageSequence"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:file.mediaProperties"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:file.mediaPropertiesFile"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:file.newAdjustmentLayer"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:file.newBarsAndTone"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:file.newBin"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:file.newBinFromSelection"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:file.newBlackVideo"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:file.newColorMatte"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:file.newCountingLeader"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:file.newOfflineFile"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:file.newProject"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:file.newSearchBin"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:file.newSequence"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:file.newSequenceFromClip"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:file.newTransparentVideo"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:file.open"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:file.openDemoProject"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:file.projectManager"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:file.projectSettings.general"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:file.projectSettings.scratchDisks"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:file.recover"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:file.replaceFonts"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:file.revert"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:file.save"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:file.saveAll"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:file.saveAs"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:file.saveAsTemplate"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:file.saveCopy"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:graphics.alignFrame.bottom"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:graphics.alignFrame.hcenter"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:graphics.alignFrame.left"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:graphics.alignFrame.right"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:graphics.alignFrame.top"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:graphics.alignFrame.vcenter"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:graphics.alignGroup.bottom"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:graphics.alignGroup.hcenter"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:graphics.alignGroup.left"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:graphics.alignGroup.right"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:graphics.alignGroup.top"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:graphics.alignGroup.vcenter"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:graphics.alignSelection.bottom"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:graphics.alignSelection.hcenter"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:graphics.alignSelection.left"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:graphics.alignSelection.right"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:graphics.alignSelection.top"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:graphics.alignSelection.vcenter"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:graphics.bringForward"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:graphics.bringToFront"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:graphics.distributeHorizontally"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:graphics.distributeSpaceHorizontally"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:graphics.distributeSpaceVertically"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:graphics.distributeVertically"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:graphics.newEllipse"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:graphics.newFromFile"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:graphics.newPolygon"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:graphics.newRectangle"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:graphics.newText"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:graphics.newVerticalText"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:graphics.resetAllParameters"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:graphics.resetDuration"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:graphics.selectNextGraphic"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:graphics.selectNextLayer"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:graphics.selectPreviousGraphic"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:graphics.selectPreviousLayer"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:graphics.sendBackward"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:graphics.sendToBack"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:graphics.template.export"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:graphics.template.install"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:graphics.upgradeCaption"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:graphics.upgradeToSourceGraphic"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:markers.add"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:markers.addChapter"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:markers.addFlashCue"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:markers.addRange"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:markers.addRangeInOut"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:markers.clearAll"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:markers.clearCurrent"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:markers.clearIn"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:markers.clearInOut"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:markers.clearOut"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:markers.copyPasteIncludesSequenceMarkers"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:markers.exportCsv"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:markers.goNext"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:markers.goPrev"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:markers.goToIn"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:markers.goToOut"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:markers.goToSplitAudioIn"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:markers.goToSplitAudioOut"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:markers.goToSplitVideoIn"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:markers.goToSplitVideoOut"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:markers.markClip"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:markers.markIn"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:markers.markOut"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:markers.markSelection"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:markers.markSplitAudioIn"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:markers.markSplitAudioOut"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:markers.markSplitVideoIn"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:markers.markSplitVideoOut"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:markers.rippleSequenceMarkers"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:markers.showAllMarkerColors"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:media.attachProxies"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:media.createProxies"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:media.detachProxies"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:media.linkMedia"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:media.makeOffline"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:media.reconnectFullRes"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:media.toggleProxies"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:mixer.addSubmix"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:project.ingestSettings"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:sequence.addEdit"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:sequence.addEditAllTracks"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:sequence.addTracks"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:sequence.applyAudioTransition"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:sequence.applyVideoTransition"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:sequence.closeGap"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:sequence.colorSettings"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:sequence.deleteRenderFiles"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:sequence.deleteRenderFilesInToOut"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:sequence.deleteTracks"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:sequence.extract"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:sequence.goToNextGap"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:sequence.goToNextGapInTrack"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:sequence.goToPrevGap"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:sequence.goToPrevGapInTrack"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:sequence.lift"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:sequence.linkedSelection"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:sequence.makeSubsequence"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:sequence.matchFrame"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:sequence.normalizeMixTrack"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:sequence.renderAudio"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:sequence.renderEffectsInToOut"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:sequence.renderInToOut"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:sequence.renderSelection"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:sequence.reverseMatchFrame"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:sequence.selectionFollowsPlayhead"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:sequence.settings"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:sequence.showThroughEdits"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:sequence.simplify"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:sequence.snap"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:sequence.transcribe"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:source.insert"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:source.overwrite"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:transcript.createCaptions"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:transcript.delete"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:transcript.generate"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:transcript.removeFillers"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:transcript.removePauses"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:trim.applyDefaultTransition"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "cmd:trim.edit"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "panel:AudioClipMixer"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "panel:AudioMeters"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "panel:AudioTrackMixer"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "panel:EffectControls"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "panel:Effects"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "panel:EssentialGraphics"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "panel:EssentialSound"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "panel:Events"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "panel:History"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "panel:Info"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "panel:Learn"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "panel:Libraries"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "panel:LumetriColor"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "panel:LumetriScopes"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "panel:Markers"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "panel:MediaBrowser"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "panel:Metadata"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "panel:Program"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "panel:Progress"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "panel:Project"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "panel:ProjectNotes"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "panel:Properties"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "panel:ReferenceMonitor"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "panel:Script"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "panel:Source"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "panel:Text"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "panel:TextToSpeech"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "panel:Timecode"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "panel:Timeline"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "panel:Tools"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "tool:ellipse"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "tool:hand"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "tool:pen"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "tool:ratestretch"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "tool:razor"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "tool:rectangle"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "tool:remix"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "tool:ripple"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "tool:rolling"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "tool:selection"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "tool:slide"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "tool:slip"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "tool:trackselectbackward"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "tool:trackselectforward"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "tool:type"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "tool:verticaltype"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "tool:zoom"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:app.about"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:app.checkForUpdates"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:app.keyboardShortcuts"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:app.language.bosnian"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:app.language.chinese"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:app.language.czech"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:app.language.english"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:app.language.french"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:app.language.german"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:app.language.indonesian"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:app.language.italian"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:app.language.japanese"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:app.language.korean"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:app.language.polish"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:app.language.portuguese"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:app.language.russian"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:app.language.spanish"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:app.language.swedish"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:app.language.turkish"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:app.language.ukrainian"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:app.quit"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:app.settings.appearance"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:app.settings.audio"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:app.settings.audioHardware"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:app.settings.autoSave"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:app.settings.color"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:app.settings.general"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:app.settings.graphics"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:app.settings.labels"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:app.settings.media"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:app.settings.mediaAnalysis"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:app.settings.mediaCache"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:app.settings.memory"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:app.settings.playback"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:app.settings.plugins"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:app.settings.timeline"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:app.settings.trim"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:export.preview.first"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:export.preview.last"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:export.preview.seek"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:export.preview.stepBack"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:export.preview.stepForward"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:export.preview.toggle"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:graphics.beginTextEditing"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:help.appPage"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:help.discord"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:help.filmcraftHelp"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:help.github"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:help.learn"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:help.reportIssue"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:help.revealLogFiles"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:help.systemCompatibilityReport"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:help.website"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:learn.continue"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:learn.dismissNotice"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:learn.exit"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:learn.resetDemo"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:learn.restart"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:learn.start"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:mixer.meterInputOnly"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:mixer.showHideTracks"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:mode.edit"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:mode.export"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:mode.import"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:multicam.editCamerasDialog"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:multicam.recordToggle"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:multicam.toggleView"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:panel.selectFindBox"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:playback.forward"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:playback.inToOut"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:playback.inToOutPreroll"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:playback.loop"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:playback.playAround"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:playback.reverse"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:playback.slowForward"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:playback.slowReverse"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:playback.stop"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:playback.toOut"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:playback.toggle"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:projectPanel.closeBinTab"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:projectPanel.extendDown"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:projectPanel.extendLeft"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:projectPanel.extendRight"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:projectPanel.extendUp"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:projectPanel.freeformOptions"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:projectPanel.hoverScrub"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:projectPanel.manageViewPresets"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:projectPanel.markIn"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:projectPanel.markOut"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:projectPanel.metadataDisplay"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:projectPanel.moveDown"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:projectPanel.moveEnd"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:projectPanel.moveHome"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:projectPanel.moveLeft"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:projectPanel.movePageDown"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:projectPanel.movePageUp"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:projectPanel.moveRight"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:projectPanel.moveUp"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:projectPanel.newPanel"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:projectPanel.openBin"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:projectPanel.rename"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:projectPanel.revealProject"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:projectPanel.saveArrangement"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:projectPanel.saveViewPresetAs"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:projectPanel.thumbnailLarger"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:projectPanel.thumbnailSmaller"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:projectPanel.toggleView"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:projectPanel.up"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:projectPanel.viewIcon"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:projectPanel.viewList"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:script.addMarkAtSelection"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:script.applyCandleColor"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:script.findInScript"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:script.openPanel"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:script.playTake"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:script.recordMarks"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:script.thumbnailBack"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:script.thumbnailForward"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:script.toggleOffscreen"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:source.playback.play"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:source.playback.stop"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:source.playback.toggle"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:textPanel.delete"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:textPanel.nextLine"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:textPanel.nextWord"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:textPanel.prevLine"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:textPanel.prevWord"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:textPanel.rippleDelete"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:textPanel.segmentEnd"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:textPanel.segmentStart"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:textPanel.selectNextLine"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:textPanel.selectNextWord"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:textPanel.selectPrevLine"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:textPanel.selectPrevWord"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:textPanel.selectToSegmentEnd"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:textPanel.selectToSegmentStart"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:textPanel.showProgramTranscript"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:timeline.decreaseAudioHeight"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:timeline.decreaseVideoHeight"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:timeline.expandAllTracks"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:timeline.increaseAudioHeight"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:timeline.increaseVideoHeight"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:timeline.minimizeAllTracks"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:timeline.nextScreen"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:timeline.prevScreen"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:tool.hand"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:tool.pen"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:tool.rateStretch"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:tool.razor"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:tool.remix"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:tool.ripple"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:tool.rolling"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:tool.selection"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:tool.slide"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:tool.slip"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:tool.trackSelectBackward"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:tool.trackSelectForward"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:tool.type"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:tool.verticalType"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:tool.zoom"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.addGuide"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.appearanceMode.next"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.clearGuides"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.compare.setReference"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.display.alpha"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.display.audioWaveform"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.display.blue"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.display.comparison"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.display.composite"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.display.green"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.display.multicam"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.display.red"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.display.videoAndWaveform"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.dynamicAudioWaveforms"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.fullScreenProgram"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.guideTemplates.apply"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.guideTemplates.delete"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.guideTemplates.manage"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.guideTemplates.save"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.highQualityPlayback"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.lockGuides"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.magnification.10"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.magnification.100"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.magnification.150"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.magnification.1600"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.magnification.200"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.magnification.25"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.magnification.400"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.magnification.50"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.magnification.75"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.magnification.800"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.magnification.fit"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.pausedRes.eighth"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.pausedRes.full"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.pausedRes.half"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.pausedRes.quarter"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.pausedRes.sixteenth"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.playbackRes.eighth"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.playbackRes.full"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.playbackRes.half"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.playbackRes.quarter"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.playbackRes.sixteenth"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.programZoom100"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.programZoomFit"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.resetInterfaceZoom"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.safeMargins"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.showGuides"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.showRulers"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.snapInProgramMonitor"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.sourceZoom100"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.sourceZoomFit"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.theme.dark"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.theme.light"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.theme.medium"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.transparencyGrid"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.zoomIn"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.zoomOut"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:view.zoomToSequence"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:voiceover.recordToggle"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:voiceover.settingsDialog"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:window.closePanel"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:window.dockAction"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:window.dockPanel"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:window.floatPanel"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:window.maximizeFrame"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:window.maximizeFrameUnderCursor"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:window.nextPanel"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:window.openSearch"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:window.prevPanel"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:window.toggleFullScreen"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:window.toggleMonitorFocus"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:window.workspace.allpanels"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:window.workspace.assembly"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:window.workspace.audio"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:window.workspace.captionsandgraphics"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:window.workspace.color"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:window.workspace.edit"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:window.workspace.editing"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:window.workspace.effects"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:window.workspace.learning"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:window.workspace.linedscript"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:window.workspace.reset"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:window.workspace.review"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:window.workspace.saveAs"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:window.workspace.saveChanges"
+reason = "pending Le Everything lesson (Task 11)"
+
+[[excluded]]
+id = "ui:window.workspace.vertical"
+reason = "pending Le Everything lesson (Task 11)"

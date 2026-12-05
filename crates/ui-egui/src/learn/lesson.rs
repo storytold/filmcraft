@@ -24,6 +24,10 @@ pub struct Lesson {
     /// Demo-project checkpoint to load when the lesson starts.
     #[serde(default)]
     pub checkpoint: Option<String>,
+    /// Inventory ids (`panel:`, `tool:`, `cmd:`, `ui:`) the lesson teaches beyond its targets and
+    /// completions (`learn::coverage`).
+    #[serde(default)]
+    pub covers: Vec<String>,
     #[serde(rename = "step", default)]
     pub steps: Vec<Step>,
 }

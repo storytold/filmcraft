@@ -1,6 +1,7 @@
 //! In-app lessons (the tour engine's content). Lessons are TOML files bundled into the binary with
 //! `include_str!`, so they load the same way on the desktop and on the web.
 
+pub mod coverage;
 pub mod lesson;
 mod overlay;
 pub mod panel;
@@ -30,8 +31,13 @@ pub const LESSONS: &[(&str, &str)] = &[
     ("basic/13-keyframes.toml", include_str!("lessons/basic/13-keyframes.toml")),
 ];
 
+/// Inventory ids the Everything session leaves out, each with a reason.
+pub const EVERYTHING_EXCLUDED: &str = include_str!("lessons/everything/EXCLUDED.toml");
+
 #[cfg(test)]
 mod basic_run_tests;
+#[cfg(test)]
+mod coverage_tests;
 #[cfg(test)]
 mod lesson_tests;
 #[cfg(test)]
