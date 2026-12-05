@@ -61,7 +61,7 @@ fn open(app: &mut FilmcraftApp, ctx: &egui::Context, after: After, guard: CloseG
     };
     let mut dialog = UnsavedChangesDialog::new(scope, &name).automation_key(key);
     if scope != CloseScope::Revert {
-        dialog = dialog.title(tl!("Save Project")).message(tlf!("Save changes to “{name}” before closing?", name)).document_wording(true);
+        dialog = dialog.title(tl!("Save Project")).message(tlf!("Save changes to “{name}” before closing?", name));
     }
     if let Some(reason) = reason {
         dialog = dialog.reason(reason);

@@ -17,6 +17,7 @@ use craft::ui::choice::ChoiceLook;
 use craft::ui::contract::{FormControls, HeadCaptionColon, UncaptionedRows};
 use craft::ui::controls::disclosure::DropdownArrow;
 use craft::ui::dialog::{DialogTitleAlign, PromptLook, SaveQuestionLook};
+use craft::ui::rails::FlyoutReleaseAway;
 use craft::ui::fonts::{EmbeddedFace, Family, FontRef, I18nScripts, SEMIBOLD, UiFonts};
 use craft::ui::list::{ChosenOption, CommandHighlight};
 use craft::ui::menu::{ContextMenuShortcuts, MenuIcons, ValueMark};
@@ -215,6 +216,8 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(PromptLook::Message);
     // Its save question (Save Project) was one of its form dialogs, the title on the centre (row 1582).
     env.values.set(SaveQuestionLook::Dialog);
+    // A drag-opened tool flyout stays open when the press is released away from it, as production's.
+    env.values.set(FlyoutReleaseAway::StaysOpen);
     // Production's links (the About tab's, the contributors' names, Import's community links) were accent text alone.
     env.values.set(LinkLook::Plain);
     // Production's preset menus named a built-in preset by its name alone (Essential Sound's "Podcast Voice").
