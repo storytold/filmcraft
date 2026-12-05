@@ -808,8 +808,23 @@ fn caption_outline_controls(
         crate::widgets::number_drag(&mut width).range(0.1..=40.0).clamp_existing_to_range(false).speed(0.2).prefix(format!("{label} ")).suffix(" px"),
     );
     app.auto.add_response("text.captions.style.outlineWidth", &resp, label);
-    let escaped = resp.drag_stopped() && crate::framework::escape_pressed(ui.ctx());
-    if !escaped && (resp.drag_stopped() || (resp.changed() && !resp.dragged())) {
+    let drag_id = resp.id.with(("outline-width", track));
+    let escaped = crate::framework::escape_cancels_drag(ui.ctx(), &resp, drag_id.with("original"), style.outline, &mut width);
+    let committed = if resp.dragged() {
+        ui.data_mut(|d| d.insert_temp(drag_id, width));
+        None
+    } else {
+        // DragValue retains the pointer's value during the drag, then drops it on release.
+        let pending = ui.data_mut(|d| d.remove_temp::<f32>(drag_id));
+        if resp.drag_stopped() && !escaped {
+            pending
+        } else if resp.changed() && !escaped {
+            Some(width)
+        } else {
+            None
+        }
+    };
+    if let Some(width) = committed.filter(|width| *width != style.outline) {
         actions.push(("captions.setStyle".into(), json!({"track": track, "outline": width})));
     }
 

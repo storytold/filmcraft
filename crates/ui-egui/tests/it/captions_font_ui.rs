@@ -88,8 +88,16 @@ fn caption_outline_controls_edit_only_the_active_tracks_style() {
     assert!(initial_width > 0.0);
     d.harness.get_by_role_and_label(Role::SpinButton, "Outline Width px").set_value_accesskit(initial_width + 3.0);
     d.frames(3);
+    let typed_width = d.track(track)["style"]["outline"].as_f64().unwrap();
+    assert!(typed_width > initial_width);
+    let undo = d.app().session.history.undo.len();
+    let [x, y, w, h] = d.rect(&format!("{style_id}.outlineWidth"));
+    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+    d.ok("ui.drag", json!({"from": {"x": cx, "y": cy}, "to": {"x": cx + 45.0, "y": cy}, "steps": 5}));
+    d.frames(3);
     let style = d.track(track)["style"].clone();
-    assert!(style["outline"].as_f64().unwrap() > initial_width);
+    assert!(style["outline"].as_f64().unwrap() > typed_width, "releasing the drag keeps the chosen outline width");
+    assert_eq!(d.app().session.history.undo.len(), undo + 1, "the drag is one undo step");
 
     d.click(&format!("{style_id}.outlineColor"));
     assert!(d.harness.query_by_role_and_label(Role::ColorWell, "Outline Color").is_some());
