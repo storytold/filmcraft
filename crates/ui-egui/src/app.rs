@@ -27,6 +27,7 @@ impl FilmcraftApp {
     pub(crate) fn with_frames(mut session: Session, frames: Arc<FrameServer>) -> Self {
         session.shortcuts.register_external(menus::external_commands());
         let recovery = !session.recovery_candidates().is_empty();
+        let session_prefs_dir = session.prefs_path.as_ref().and_then(|p| p.parent()).map(std::path::Path::to_path_buf);
         let workspaces =
             session.prefs_path.as_ref().and_then(|p| p.parent()).map(|d| dock::WorkspacePrefs::load(&d.join(dock::WORKSPACES_FILE))).unwrap_or_default();
         let language = i18n::Language::parse(&session.prefs.general.interface_language).unwrap_or_default();
@@ -141,6 +142,7 @@ impl FilmcraftApp {
             applied_ui_scale: None,
             workspace_restored: false,
             engine_call: false,
+            learn_state: learn::LearnState::new(&session_prefs_dir),
             workspaces,
             menu_workspaces: Default::default(),
         }
@@ -439,15 +441,26 @@ impl FilmcraftApp {
             // a broken notice must not take the session down: drop it
             self.graphics_notice = None;
         }
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| learn::panel::notice(self, ui.ctx()))).is_err() {
+            log::warn!("the Learn notice panicked");
+            self.learn_state.notice_closed = true;
+        }
         // The tour draws last, after the panels registered this pass's automation elements.
         if let Some(mut tour) = self.learn.take() {
             match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tour.frame(ui.ctx(), self))) {
-                Ok(learn::TourEvent::None | learn::TourEvent::StepDone) => self.learn = Some(tour),
-                Ok(learn::TourEvent::LessonDone | learn::TourEvent::Exited) => tour.end(self),
+                Ok(learn::TourEvent::None | learn::TourEvent::StepDone) => {
+                    learn::panel::note_step(self, &tour);
+                    self.learn = Some(tour);
+                }
+                Ok(event @ (learn::TourEvent::LessonDone | learn::TourEvent::Exited)) => {
+                    learn::panel::tour_over(self, tour, event == learn::TourEvent::LessonDone);
+                    learn::panel::finish(self);
+                }
                 // a broken tour must not take the session down: it ends
                 Err(_) => {
                     log::warn!("the Learn tour panicked and was closed");
-                    tour.end(self);
+                    learn::panel::tour_over(self, tour, false);
+                    learn::panel::finish(self);
                 }
             }
         }
@@ -555,10 +568,9 @@ impl eframe::App for FilmcraftApp {
     /// state, shut the session down so its recovery journal is flushed or removed, and start an
     /// update that waits for the exit.
     fn on_exit(&mut self) {
-        // a tour's workspace is not the one to reopen with
-        if let Some(mut tour) = self.learn.take() {
-            tour.end(self);
-        }
+        // a tour's workspace and layout are not the ones to reopen with (spec §7.8): put the
+        // user's back first, so closing mid-tour saves nothing the tour changed
+        learn::panel::close_for_exit(self);
         self.remember_layout();
         // Late screenshot callbacks now find a dropped slot and write nothing; clients get one error.
         capture::cancel_all(self);

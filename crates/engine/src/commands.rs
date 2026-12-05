@@ -1660,6 +1660,33 @@ fn build() -> Vec<CommandSpec> {
             s.events.push(crate::Event::OpenSequence(seq));
             Ok(json!({"sequence": seq.0}))
         }),
+        // A Learn lesson's demo project (spec §7.8): generated under `<data dir>/learn/demo/`,
+        // opened unsaved and untitled, so a lesson never touches the user's own projects.
+        cmd!("learn.openCheckpoint", "Open Lesson Demo Project", [], None, r#"{"checkpoint":str}"#, always, |s, p| {
+            let checkpoint = str_p(p, "checkpoint").ok_or_else(|| bad("learn.openCheckpoint", "need `checkpoint`"))?.to_string();
+            let dir = s.prefs_path.as_ref().and_then(|p| p.parent()).map(std::path::Path::to_path_buf).or_else(crate::autosave::default_data_dir);
+            let dir = dir.ok_or_else(|| bad("learn.openCheckpoint", "no data directory for the demo project"))?;
+            let p = crate::learn_demo::learn_demo_in(&s.media, &dir, &checkpoint).map_err(|e| bad("learn.openCheckpoint", e))?;
+            let seq = p.sequences().next().map(|it| it.id);
+            s.project = std::sync::Arc::new(p);
+            s.project_instance = std::sync::Arc::new(());
+            s.document_epoch = s.document_epoch.wrapping_add(1);
+            s.history = Default::default();
+            s.history.limit = 200;
+            s.state = crate::Session::default().state;
+            s.state.active_sequence = seq;
+            s.state.open_sequences = seq.into_iter().collect();
+            if s.path.take().is_some() {
+                s.previews.reset_temp();
+            }
+            s.revision += 1;
+            s.saved_revision = s.revision;
+            s.events.push(crate::Event::ProjectChanged { revision: s.revision });
+            if let Some(seq) = seq {
+                s.events.push(crate::Event::OpenSequence(seq));
+            }
+            Ok(json!({"checkpoint": checkpoint, "sequence": seq.map(|q| q.0)}))
+        }),
         cmd!(
             "file.newSequence",
             "Sequence…",

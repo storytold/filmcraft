@@ -163,6 +163,13 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("mode.import", "Import", [], None),
     uic!("mode.edit", "Edit", [], None),
     uic!("mode.export", "Export", ["File", "Export"], Some("Cmd+M")),
+    uic!("help.learn", "Learn FilmCraft…", ["Help"], None),
+    uic!("learn.start", "Start Lesson", [], None),
+    uic!("learn.continue", "Continue Lesson", [], None),
+    uic!("learn.restart", "Restart Lesson", [], None),
+    uic!("learn.resetDemo", "Reset Demo Project", [], None),
+    uic!("learn.exit", "Exit Tour", [], None),
+    uic!("learn.dismissNotice", "Don't Show the Learn Notice Again", [], None),
     uic!("help.discord", "Join the ArtCraft Discord…", ["Help"], None),
     uic!("help.website", "ArtCraft Website", ["Help"], None),
     uic!("help.appPage", "FilmCraft on getartcraft.com", ["Help"], None),
@@ -505,6 +512,9 @@ fn run_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut params
         if let Err(e) = &r {
             app.ui.status = e.clone();
         }
+        return r;
+    }
+    if let Some(r) = crate::learn::panel::route(app, id, &params) {
         return r;
     }
     if let Some(r) = crate::panels::voiceover::route(app, ctx, id, &params, menu) {

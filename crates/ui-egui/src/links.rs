@@ -49,6 +49,7 @@ pub fn menu_hint(command: &str) -> Option<String> {
     }
     Some(
         match command {
+            "help.learn" => tl!("Opens the Learn panel with guided lessons."),
             "help.revealLogFiles" => tl!("Saves this session's log and shows it in your file manager."),
             "help.systemCompatibilityReport" => tl!("Shows a report on this computer."),
             "app.about" => tl!("Shows the version, community links and credits in a FilmCraft window."),

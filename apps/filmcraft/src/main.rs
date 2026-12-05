@@ -580,6 +580,7 @@ fn app_creator(
             }
         }
         let mut app = FilmcraftApp::new(session);
+        app.learn_state.offer_notice = true;
         app.set_startup_update_check(session_notice.is_none());
         if let Some(health) = session_notice {
             // Updated by ArtCraft Launcher, never by the stable updater.

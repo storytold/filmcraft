@@ -61,7 +61,7 @@ pub struct Tour {
     /// The step's state check held when the step began, and has not been false since: it must
     /// turn false and true again before it completes the step. `None` until taken.
     stale: Option<bool>,
-    /// The workspace and layout the user had before a reveal switched workspace, put back when
+    /// The workspace and layout the user had before the first reveal, put back when
     /// the tour ends (spec §7.8: nothing a tour changes is kept).
     home: Option<(String, crate::dock::Layout)>,
     /// Card buttons pressed while drawing.
@@ -83,6 +83,15 @@ impl Tour {
             home: None,
             pressed: None,
         }
+    }
+
+    /// Start at `step` (resuming a lesson); a step past the end starts at the first.
+    pub fn start_at(lesson: &Lesson, step: usize) -> Tour {
+        let mut t = Tour::start(lesson);
+        if step < lesson.steps.len() {
+            t.step = step;
+        }
+        t
     }
 
     /// The step shown, from 0.
@@ -179,10 +188,9 @@ impl Tour {
             if !self.revealed {
                 self.revealed = true;
                 if let Some(reveal) = &step.reveal {
-                    if let Reveal::Workspace(name) = reveal
-                        && self.home.is_none()
-                        && app.ui.workspace != *name
-                    {
+                    // any reveal (a panel opened, a workspace shown) changes the layout: keep the
+                    // one before the first, to put back when the tour ends
+                    if self.home.is_none() {
                         self.home = Some((app.ui.workspace.clone(), app.ui.dock.clone()));
                     }
                     apply_reveal(app, reveal);

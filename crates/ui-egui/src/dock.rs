@@ -43,10 +43,12 @@ pub enum PanelKind {
     ReferenceMonitor,
     Timecode,
     ProjectNotes,
+    /// The Learn panel: lessons, progress and the tour's controls.
+    Learn,
 }
 
 impl PanelKind {
-    pub const ALL: [PanelKind; 29] = [
+    pub const ALL: [PanelKind; 30] = [
         PanelKind::Project,
         PanelKind::MediaBrowser,
         PanelKind::Libraries,
@@ -76,6 +78,7 @@ impl PanelKind {
         PanelKind::ReferenceMonitor,
         PanelKind::Timecode,
         PanelKind::ProjectNotes,
+        PanelKind::Learn,
     ];
     pub fn title(self) -> &'static str {
         display_name(self.context_name())
@@ -112,6 +115,7 @@ impl PanelKind {
             PanelKind::ReferenceMonitor => "Reference Monitor",
             PanelKind::Timecode => "Timecode",
             PanelKind::ProjectNotes => "Project Notes",
+            PanelKind::Learn => "Learn",
         }
     }
     pub fn id(self) -> String {
@@ -768,6 +772,17 @@ fn workspace_root(name: &str) -> Node<PanelKind> {
             hsplit(Ratio(0.29), tabs(&[Project, MediaBrowser, Libraries, Info, Effects, Markers, History], 0), bottom_editing()),
         ),
     }
+}
+
+/// `layout` with the Learn panel as the front tab of the Properties group (else beside the
+/// Project panel). Used for a tour's Learning layout in memory only: it is never saved (spec §7.8).
+pub fn with_learn(layout: &Layout) -> Layout {
+    let mut l = layout.clone();
+    if !l.contains(&PanelKind::Learn) {
+        l.open_near(PanelKind::Learn, PanelKind::Properties);
+    }
+    let _ = l.apply(Action::activate(PanelKind::Learn));
+    l
 }
 
 /// FilmCraft's queries and changes on a [`Layout`] beyond craft-ui's actions.

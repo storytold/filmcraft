@@ -377,6 +377,8 @@ pub struct FilmcraftApp {
     pub notice: Option<notices::Notice>,
     /// The Learn tour running, if any (drawn over the panels each pass).
     pub learn: Option<learn::Tour>,
+    /// The Learn panel's state: progress, the project and layout to return to after a tour.
+    pub learn_state: learn::LearnState,
     /// Fault injection for robustness tests: the next UI pass panics.
     #[doc(hidden)]
     pub panic_next_frame: bool,
