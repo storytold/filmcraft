@@ -1,0 +1,19 @@
+id = "everything.vertical.workspace"
+session = "everything"
+order = 128
+title = "Vertical: editing for tall screens"
+checkpoint = "everything/full"
+
+[[step]]
+text = "The Vertical workspace is for 9:16 video for phones. Choose Window > Workspaces > Vertical."
+done = { command = "window.workspace.vertical" }
+
+[[step]]
+target = "panel.Program"
+text = "The Program monitor runs the full height on the right, so a tall picture is shown as large as possible. Source, Project and the timeline share the left side."
+done = "next"
+
+[[step]]
+target = "panel.Program"
+text = "The workspace changes only the layout. The frame size comes from the sequence: set a tall size such as 1080 by 1920 in Sequence Settings."
+done = "next"
