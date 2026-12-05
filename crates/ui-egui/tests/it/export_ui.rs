@@ -338,7 +338,7 @@ fn export_panels_follow_the_preference_until_each_folder_is_chosen() {
     let picked = first.clone();
     d.app().hooks.pick_folder = Some(Box::new(move || Some(picked.clone())));
     d.menu("app.settings.general");
-    assert!(d.harness.query_all(By::new().role(Role::TextInput)).any(|node| node.accesskit_node().label() == Some("Default Output Folder")));
+    assert!(d.harness.query_all(By::new().role(Role::TextInput)).any(|node| node.accesskit_node().label().as_deref() == Some("Default Output Folder")));
     d.click("settings.general.defaultOutputFolder.browse");
     assert_eq!(d.app().ui.export.location, fallback, "Preferences still holds a draft");
     d.click("settings.ok");
