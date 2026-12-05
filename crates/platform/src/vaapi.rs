@@ -27,8 +27,8 @@ pub use linux::VaDecoder;
 
 use filmcraft_frame::VideoFrame;
 
-/// The hardware a front end ([`h264::Front`], [`hevc::Front`]) drives: a fixed set of surfaces,
-/// picture decoding into one of them, and reading one back or filling it.
+/// The hardware a front end ([`h264::Front`], [`hevc::Front`], [`av1::Front`], [`vp9::Front`]) drives:
+/// a fixed set of surfaces, picture decoding into one of them, and reading one back or filling it.
 pub trait Accel: Send {
     /// The VA surface ids of the decoder's surfaces; front ends refer to them by index.
     fn surfaces(&self) -> &[ffi::VASurfaceID];
@@ -49,6 +49,22 @@ pub trait Accel: Send {
         pic: &ffi::VAPictureParameterBufferHEVC,
         iq: Option<&ffi::VAIQMatrixBufferHEVC>,
         slices: &[(ffi::VASliceParameterBufferHEVC, Vec<u8>)],
+    ) -> std::result::Result<(), String>;
+    /// Decode one AV1 picture (its tile groups: parameters and the OBU as stored) into
+    /// surface `target`.
+    fn decode_av1(
+        &mut self,
+        target: usize,
+        pic: &ffi::VAPictureParameterBufferAV1,
+        slices: &[(ffi::VASliceParameterBufferAV1, Vec<u8>)],
+    ) -> std::result::Result<(), String>;
+    /// Decode one VP9 picture (its tile groups: parameters and the OBU as stored) into
+    /// surface `target`.
+    fn decode_vp9(
+        &mut self,
+        target: usize,
+        pic: &ffi::VAPictureParameterBufferVP9,
+        slices: &[(ffi::VASliceParameterBufferVP9, Vec<u8>)],
     ) -> std::result::Result<(), String>;
     /// The picture in surface `index`, once decoded.
     fn read(&mut self, index: usize) -> std::result::Result<VideoFrame, String>;

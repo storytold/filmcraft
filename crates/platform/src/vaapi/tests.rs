@@ -15,12 +15,12 @@ use filmcraft_codecs::hw::NalStreamInfo;
 use filmcraft_frame::VideoFrame;
 
 use super::Accel;
-use super::ffi::{self, VAIQMatrixBufferH264, VAPictureH264, VAPictureParameterBufferH264, VASliceParameterBufferH264};
+use super::ffi::{self, VAPictureH264};
 use super::h264::Front;
 use crate::biplanar::{self, Biplanar, Geometry};
 
 /// Records what it is asked to do and checks it; "decodes" nothing.
-struct Recorder {
+pub struct Recorder {
     ids: Vec<ffi::VASurfaceID>,
     decoded: Vec<bool>,
     pictures: usize,
@@ -42,6 +42,45 @@ fn valid(p: &VAPictureH264) -> bool {
 impl Accel for Recorder {
     fn surfaces(&self) -> &[ffi::VASurfaceID] {
         &self.ids
+    }
+
+    fn decode_h264(
+        &mut self,
+        target: usize,
+        pic: &ffi::VAPictureParameterBufferH264,
+        _iq: &ffi::VAIQMatrixBufferH264,
+        slices: &[(ffi::VASliceParameterBufferH264, Vec<u8>)],
+    ) -> Result<(), String> {
+        assert_eq!(pic.CurrPic.picture_id, self.ids[target], "current picture surface");
+        let refs: Vec<_> = pic.ReferenceFrames.iter().filter(|r| valid(r)).collect();
+        let ref_ids: BTreeSet<_> = refs.iter().map(|r| r.picture_id).collect();
+        assert_eq!(ref_ids.len(), refs.len(), "each reference frame once");
+        assert!(!ref_ids.contains(&pic.CurrPic.picture_id), "the target is not a reference");
+        for r in &refs {
+            let i = self.ids.iter().position(|&id| id == r.picture_id).expect("reference is a decoder surface");
+            assert!(self.decoded[i], "reference surface {i} holds a picture");
+            assert!(r.flags & (ffi::VA_PICTURE_H264_SHORT_TERM_REFERENCE | ffi::VA_PICTURE_H264_LONG_TERM_REFERENCE) != 0, "reference flags");
+        }
+        assert!(!slices.is_empty());
+        for (s, data) in slices {
+            assert_eq!(s.slice_data_size as usize, data.len());
+            assert!((s.slice_data_bit_offset as usize) < data.len() * 8, "slice data starts inside the slice");
+            let ty = s.slice_type;
+            let lists: &[(&[ffi::VAPictureH264; 32], u8)] = match ty {
+                2 => &[],
+                0 => &[(&s.RefPicList0, s.num_ref_idx_l0_active_minus1)],
+                _ => &[(&s.RefPicList0, s.num_ref_idx_l0_active_minus1), (&s.RefPicList1, s.num_ref_idx_l1_active_minus1)],
+            };
+            for (list, minus1) in lists {
+                let n = *minus1 as usize + 1;
+                assert!(list[..n].iter().all(valid), "{n} active entries");
+                assert!(list[n..].iter().all(|p| !valid(p)), "nothing past the active entries");
+                assert!(list[..n].iter().all(|p| ref_ids.contains(&p.picture_id)), "list entries are reference frames");
+            }
+        }
+        self.decoded[target] = true;
+        self.pictures += 1;
+        Ok(())
     }
 
     fn decode_hevc(
@@ -89,39 +128,47 @@ impl Accel for Recorder {
         Ok(())
     }
 
-    fn decode_h264(
+    fn decode_av1(
         &mut self,
         target: usize,
-        pic: &VAPictureParameterBufferH264,
-        _iq: &VAIQMatrixBufferH264,
-        slices: &[(VASliceParameterBufferH264, Vec<u8>)],
+        pic: &ffi::VAPictureParameterBufferAV1,
+        _slices: &[(ffi::VASliceParameterBufferAV1, Vec<u8>)],
     ) -> Result<(), String> {
         assert_eq!(pic.CurrPic.picture_id, self.ids[target], "current picture surface");
-        let refs: Vec<_> = pic.ReferenceFrames.iter().filter(|r| valid(r)).collect();
-        let ref_ids: BTreeSet<_> = refs.iter().map(|r| r.picture_id).collect();
-        assert_eq!(ref_ids.len(), refs.len(), "each reference frame once");
-        assert!(!ref_ids.contains(&pic.CurrPic.picture_id), "the target is not a reference");
-        for r in &refs {
+        let valid = |p: &ffi::VAPictureAV1| p.flags == 0 && p.picture_id != ffi::VA_INVALID_SURFACE;
+        let n = pic.ReferenceFrames.iter().take_while(|p| valid(p)).count();
+        assert!(pic.ReferenceFrames[n..].iter().all(|p| !valid(p)), "reference frames packed at the front");
+        let ids: BTreeSet<_> = pic.ReferenceFrames[..n].iter().map(|r| r.picture_id).collect();
+        assert_eq!(ids.len(), n, "each reference frame once");
+        assert!(!ids.contains(&pic.CurrPic.picture_id), "the target is not a reference");
+        for r in &pic.ReferenceFrames[..n] {
             let i = self.ids.iter().position(|&id| id == r.picture_id).expect("reference is a decoder surface");
             assert!(self.decoded[i], "reference surface {i} holds a picture");
-            assert!(r.flags & (ffi::VA_PICTURE_H264_SHORT_TERM_REFERENCE | ffi::VA_PICTURE_H264_LONG_TERM_REFERENCE) != 0, "reference flags");
         }
-        assert!(!slices.is_empty());
-        for (s, data) in slices {
-            assert_eq!(s.slice_data_size as usize, data.len());
-            assert!((s.slice_data_bit_offset as usize) < data.len() * 8, "slice data starts inside the slice");
-            let ty = s.slice_type;
-            let lists: &[(&[VAPictureH264; 32], u8)] = match ty {
-                2 => &[],
-                0 => &[(&s.RefPicList0, s.num_ref_idx_l0_active_minus1)],
-                _ => &[(&s.RefPicList0, s.num_ref_idx_l0_active_minus1), (&s.RefPicList1, s.num_ref_idx_l1_active_minus1)],
-            };
-            for (list, minus1) in lists {
-                let n = *minus1 as usize + 1;
-                assert!(list[..n].iter().all(valid), "{n} active entries");
-                assert!(list[n..].iter().all(|p| !valid(p)), "nothing past the active entries");
-                assert!(list[..n].iter().all(|p| ref_ids.contains(&p.picture_id)), "list entries are reference frames");
-            }
+        assert!(!_slices.is_empty());
+        for (_s, data) in _slices {
+            assert!(!data.is_empty());
+        }
+        self.decoded[target] = true;
+        self.pictures += 1;
+        Ok(())
+    }
+
+    fn decode_vp9(
+        &mut self,
+        target: usize,
+        pic: &ffi::VAPictureParameterBufferVP9,
+        _slices: &[(ffi::VASliceParameterBufferVP9, Vec<u8>)],
+    ) -> Result<(), String> {
+        let target_id = self.ids[target];
+        for &id in pic.reference_frames.iter().filter(|&&id| id != ffi::VA_INVALID_SURFACE) {
+            assert_ne!(id, target_id, "the target is not a reference");
+            let i = self.ids.iter().position(|&surface| surface == id).expect("reference is a decoder surface");
+            assert!(self.decoded[i], "reference surface {i} holds a picture");
+        }
+        assert!(!_slices.is_empty());
+        for (_s, data) in _slices {
+            assert!(!data.is_empty());
         }
         self.decoded[target] = true;
         self.pictures += 1;
