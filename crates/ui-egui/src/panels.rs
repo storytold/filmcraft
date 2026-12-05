@@ -89,6 +89,22 @@ pub(crate) fn empty_state<'a>(message: impl Into<craft::ui::runtime::env::Label>
         .sizing(craft::ui::contract::Sizing::Fill)
 }
 
+/// Shows `notice` as a feature's invitation (`EmptyStateLook::Feature`): production drew the Text panel's empty states
+/// (Add captions, Transcribe sequence) with a 40 px picture, a 16 px semibold title and 200 px buttons, larger than
+/// its other panels' empty states (row 1778).
+pub(crate) fn show_feature_empty_state(notice: craft::ui::notices::Notice<'_>, ui: &mut egui::Ui) {
+    use craft::ui::contract::Show as _;
+    craft::ui::runtime::env::with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(craft::ui::notices::EmptyStateLook::Feature);
+        },
+        |ui| {
+            notice.show(ui);
+        },
+    );
+}
+
 /// A child `Ui` for a list panel's body in `rect` (History, Events, Progress), inset on every side by the theme's
 /// padding inside panels (`space.pad.regular`), as production inset those panels' content from the panel's edge.
 pub(crate) fn padded_body(ui: &mut egui::Ui, rect: egui::Rect) -> egui::Ui {

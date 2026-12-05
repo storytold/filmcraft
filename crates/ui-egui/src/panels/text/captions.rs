@@ -64,13 +64,13 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         use craft::ui::primitives::IconSpec;
 
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-        crate::panels::empty_state(tl!("Create a caption track or import a caption file."))
+        let notice = crate::panels::empty_state(tl!("Create a caption track or import a caption file."))
             .icon(NoticeIcon::Custom(IconSpec::svg(IconId::new("captions"))))
             .title(tl!("Add captions"))
             .action(NoticeAction::command("captions.newTrack").part("newTrack"))
             .action(NoticeAction::command("captions.import").part("import"))
-            .automation_key("text.captions")
-            .show(&mut child);
+            .automation_key("text.captions");
+        crate::panels::show_feature_empty_state(notice, &mut child);
         return;
     }
     let rate = seq.settings.frame_rate;

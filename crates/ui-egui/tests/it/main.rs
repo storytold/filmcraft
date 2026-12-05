@@ -70,6 +70,7 @@ mod source_drag_ui;
 mod source_playback_ui;
 mod status_bar_ui;
 mod support;
+mod text_empty_state_ui;
 mod theme_surface_ui;
 mod timecode_ui;
 mod timeline_drop_ui;

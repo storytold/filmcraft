@@ -38,12 +38,12 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
         } else {
             tl!("This build has no speech-to-text; import a transcript with transcript.set.")
         };
-        crate::panels::empty_state(note)
+        let notice = crate::panels::empty_state(note)
             .icon(NoticeIcon::Custom(IconSpec::svg(IconId::new("captions"))))
             .title(tl!("Transcribe sequence"))
             .action(NoticeAction::command("transcript.generate").part("generate"))
-            .automation_key("text.transcript")
-            .show(&mut child);
+            .automation_key("text.transcript");
+        crate::panels::show_feature_empty_state(notice, &mut child);
         return;
     }
     let mut range = app.ui.transcript_sel.filter(|(a, b)| *a < words.len() && *b < words.len()).map(|(anchor, end)| WordRange::new(anchor, end));
