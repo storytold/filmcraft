@@ -1269,7 +1269,13 @@ impl<'a, 'i> Reader<'a, 'i, '_> {
             && !parts.graphic
             && parts.text.is_none()
         {
-            (media_path, nested_sequence) = self.title_fallback(label);
+            if target.is_some_and(|n| n.has_tag_name("Media")) {
+                // The reference names this media: another media item with its title is a
+                // different file, so the title fallback is only for unresolved references.
+                warning(self.report, format!("{label}: source media has no file path; left offline"));
+            } else {
+                (media_path, nested_sequence) = self.title_fallback(label);
+            }
         }
         if let Some(path) = &media_path {
             *self.work = self.work.checked_sub(path.len() / 64).ok_or_else(|| error("media reference work limit exceeded"))?;

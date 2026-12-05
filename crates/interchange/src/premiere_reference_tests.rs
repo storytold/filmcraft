@@ -139,6 +139,26 @@ fn unresolved_references_use_only_warned_unambiguous_title_fallbacks() {
     assert!(report.mentions("ambiguous title fallback refused"));
 }
 
+/// A reference that resolves to media without a stored path stays offline: another media item
+/// with the same title is a different file, and the title fallback is only for unresolved
+/// references.
+#[test]
+fn resolved_media_without_a_path_does_not_take_another_media_by_title() {
+    let xml = media_fixture()
+        .replace("FIRST.MOV", "first.mov")
+        .replace(
+            "<Media ObjectUID=\"media-one\"><Title>first.mov</Title><FilePath>first.mov</FilePath></Media>",
+            "<Media ObjectUID=\"media-one\"><Title>first.mov</Title></Media>",
+        )
+        .replace("</PremiereData>", "<Media ObjectUID=\"media-other\"><Title>first.mov</Title><FilePath>other.mov</FilePath></Media></PremiereData>");
+    let (_, tree, report) = import(xml.as_bytes(), &ImportOptions::default(), None).unwrap();
+    let items = &tree.sequences[0].tracks[0].items;
+    assert!(items[0].media_path.is_none(), "{:?}", items[0].media_path);
+    assert_eq!(items[1].media_path.as_deref(), Some("second.mov"));
+    assert!(!report.mentions("title fallback"), "{report:?}");
+    assert!(report.mentions("first.mov: source media has no file path; left offline"), "{report:?}");
+}
+
 #[test]
 fn duplicate_sequence_names_cannot_be_used_as_a_fallback() {
     let xml = nested_fixture()

@@ -138,6 +138,8 @@ values are rejected. Integer timeline ticks are preserved in every case. Media a
 `ObjectURef` through the document's ID maps. Sequences are keyed by ObjectUID. Clip labels and
 duplicate sequence/media display names do not affect a resolved reference. If the chain cannot
 be resolved, an unambiguous title match is used with a warning; ambiguous fallbacks stay offline.
+A chain that resolves to a `Media` without a stored path stays offline with a warning: another media
+item with the same title is a different file, so it is not used.
 Subclips in the project panel (`Project/RootProjectItem` → `ClipProjectItem/MasterClip`, whose media
 source `Content` holds `StartBoundary`/`EndBoundary` and `BoundariesAreHard`) are imported as FilmCraft
 subclips named after their master clip, on media shared with the timeline when it is the same file;
