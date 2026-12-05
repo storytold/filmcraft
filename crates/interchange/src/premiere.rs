@@ -485,7 +485,7 @@ fn utf16_json_text(bytes: &[u8]) -> Option<String> {
     if len % 2 != 0 || body.first() != Some(&b'{') {
         return None;
     }
-    let units: Vec<u16> = body.chunks_exact(2).map(|unit| u16::from_le_bytes([unit[0], unit[1]])).collect();
+    let units: Vec<u16> = body.as_chunks::<2>().0.iter().map(|&unit| u16::from_le_bytes(unit)).collect();
     let json = String::from_utf16(&units).ok()?;
     let value: serde_json::Value = serde_json::from_str(json.trim_end_matches('\0')).ok()?;
     Some(value.pointer("/mTextParam/mStyleSheet/mText")?.as_str()?.replace('\r', "\n"))
