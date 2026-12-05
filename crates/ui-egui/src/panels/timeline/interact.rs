@@ -1,11 +1,14 @@
+use std::collections::HashSet;
+use std::sync::Arc;
+
 use super::clips::paint_hatch;
 use super::layout::{Layout, max_scroll, min_pps, new_track_at};
 use super::menus::{CLIP_MENU, EditPointTarget, edit_point_menu, gap_menu, marker_menu, multicam_menu, ruler_menu};
 use super::snap::{snap, snap_playhead, snap_transition};
 use super::{
-    Align2, ClipId, Color32, CursorIcon, Drag, EdgeKind, FilmcraftApp, Grab, HashMap, Hit, MarkerId, MarqueeAnchor, Pos2, Pressed, Rect, Sense, Sequence,
-    Stroke, StrokeKind, Tick, Tokens, Tool, TrackId, TrackItem, TrackKind, Value, edge_geometry, grab_at, hit, hit_secondary, json, marker_at,
-    marker_under_pointer, pos2, selection_trim_kind, vec2,
+    Align2, ClipId, Color32, CursorIcon, Drag, EdgeKind, EffectDropPreviewCache, FilmcraftApp, Grab, HashMap, Hit, MarkerId, MarqueeAnchor, Pos2, Pressed,
+    Rect, Sense, Sequence, Stroke, StrokeKind, Tick, Tokens, Tool, TrackId, TrackItem, TrackKind, Value, edge_geometry, grab_at, hit, hit_secondary, json,
+    marker_at, marker_under_pointer, pos2, selection_trim_kind, vec2,
 };
 
 pub(super) fn preview_drag(
@@ -1143,103 +1146,203 @@ fn drop_targets(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, layou
     }
 }
 
+/// Build deduplicated outline targets `(clip, track, start, end)` in a single pass over `seq`.
+fn build_effect_drop_outline_targets(
+    session: &filmcraft_engine::Session,
+    seq: &Sequence,
+    single: Option<ClipId>,
+    hovered: (TrackId, Tick, Tick),
+    is_audio: bool,
+) -> Vec<(ClipId, TrackId, Tick, Tick)> {
+    if let Some(clip) = single
+        && !is_audio
+    {
+        return vec![(clip, hovered.0, hovered.1, hovered.2)];
+    }
+    let clip_info: HashMap<ClipId, (TrackId, Tick, Tick)> =
+        seq.all_tracks().flat_map(|t| t.items.iter().map(move |i| (i.id, (t.id, i.start, i.end())))).collect();
+    let source_clips: &[ClipId] = match &single {
+        Some(c) => std::slice::from_ref(c),
+        None => &session.state.selection,
+    };
+    let mut seen = HashSet::with_capacity(source_clips.len());
+    let mut targets = Vec::with_capacity(source_clips.len());
+    let mut push_target = |id: ClipId| {
+        if seen.insert(id)
+            && let Some(&(track, start, end)) = clip_info.get(&id)
+        {
+            targets.push((id, track, start, end));
+        }
+    };
+    for &id in source_clips {
+        push_target(id);
+    }
+    if is_audio {
+        for id in filmcraft_engine::commands::audio_effect_targets(session, source_clips) {
+            push_target(id);
+        }
+    }
+    targets
+}
+
+/// Return cached outline targets `(clip, track, start, end)` for a non-transition effect drag,
+/// rebuilding only when the sequence revision, active sequence, effect kind, or target set changes.
+fn effect_drop_outline_targets<'a>(
+    cache: &'a mut Option<EffectDropPreviewCache>,
+    session: &filmcraft_engine::Session,
+    seq: &Sequence,
+    clip: ClipId,
+    hovered: (TrackId, Tick, Tick),
+    hovered_in_selection: bool,
+    is_audio: bool,
+) -> &'a [(ClipId, TrackId, Tick, Tick)] {
+    let project = Arc::as_ptr(&session.project) as usize;
+    let sequence = session.state.active_sequence;
+    let single = (!hovered_in_selection).then_some(clip);
+    let cache_valid = cache.as_ref().is_some_and(|c| {
+        c.revision == session.revision
+            && c.project == project
+            && c.sequence == sequence
+            && c.is_audio == is_audio
+            && c.single == single
+            && (single.is_some() || c.selection.as_slice() == session.state.selection.as_slice())
+    });
+    if !cache_valid {
+        let targets = build_effect_drop_outline_targets(session, seq, single, hovered, is_audio);
+        let selection = if single.is_some() { Vec::new() } else { session.state.selection.clone() };
+        *cache = Some(EffectDropPreviewCache { revision: session.revision, project, sequence, is_audio, single, selection, targets });
+    }
+    cache.as_ref().map_or(&[], |c| c.targets.as_slice())
+}
+
+/// Preview and optionally commit a dragged video/audio transition over `clip`'s nearest cut.
+#[allow(clippy::too_many_arguments)]
+fn transition_drop_preview(
+    app: &mut FilmcraftApp,
+    ui: &mut egui::Ui,
+    seq: &Sequence,
+    layout: &Layout,
+    effect: &str,
+    kind: TrackKind,
+    p: Pos2,
+    clip: ClipId,
+    it: &TrackItem,
+    row: &super::layout::Row,
+) {
+    let edge = if p.x - layout.x_of(it.start) < layout.x_of(it.end()) - p.x { "in" } else { "out" };
+    let mut params = json!({"effect": effect, "clip": clip.0, "edge": edge});
+    if let Ok((_, tr)) = filmcraft_engine::commands::preview_transition(&app.session, &params, kind) {
+        // Snap the drop to the cut: Start at Cut, Center at Cut or End at Cut, by
+        // where the pointer is relative to it (beyond half the transition's span).
+        let cut = if edge == "in" { it.start } else { it.end() };
+        let half = tr.duration.mul_ratio(1, 2);
+        let align = if layout.tick_at(p.x) < cut - half {
+            filmcraft_edit::transitions::Alignment::End
+        } else if layout.tick_at(p.x) > cut + half {
+            filmcraft_edit::transitions::Alignment::Start
+        } else {
+            filmcraft_edit::transitions::Alignment::Center
+        };
+        params["align"] = json!(align.id());
+        if let Ok((_, tr)) = filmcraft_engine::commands::preview_transition(&app.session, &params, kind) {
+            let r = Rect::from_min_max(pos2(layout.x_of(tr.start), row.rect.min.y + 1.0), pos2(layout.x_of(tr.end()), row.rect.max.y - 1.0));
+            let painter = ui.painter().with_clip_rect(layout.content);
+            painter.rect_filled(r, 2.0, app.tokens.accent.gamma_multiply(0.35));
+            paint_hatch(&painter, r.intersect(layout.content));
+            painter.rect_stroke(r, 2.0, Stroke::new(2.0, app.tokens.accent), StrokeKind::Inside);
+            let x = layout.x_of(cut);
+            painter.line_segment([pos2(x, r.top()), pos2(x, r.bottom())], Stroke::new(3.0, app.tokens.accent));
+            // Keep the alignment label readable even when the transition is only a few pixels wide.
+            let label = filmcraft_edit::transitions::alignment(&tr, cut, seq.settings.frame_rate.frame_duration()).label();
+            let shown = crate::i18n::t(label);
+            let label_width = painter.layout_no_wrap(shown.to_string(), Tokens::ui(11.0), app.tokens.accent).size().x + 8.0;
+            let label_rect = Rect::from_center_size(pos2(p.x, row.rect.top() + 10.0), vec2(label_width, 15.0));
+            painter.rect_filled(label_rect, 2.0, app.tokens.panel_bg);
+            painter.text(label_rect.center(), Align2::CENTER_CENTER, shown, Tokens::ui(11.0), app.tokens.accent);
+            // Automation stays in English so tests and the control channel match a fixed label.
+            app.auto.add("timeline.transitionDropPreview", r.intersect(layout.content), label);
+        }
+    }
+    if drop_released(ui.ctx()) {
+        if let Err(e) = app.session.execute("effects.apply", params) {
+            app.ui.status = e.to_string();
+        } else {
+            let _ = app.session.execute("timeline.select", json!({"clips": [clip.0]}));
+        }
+        crate::panels::clear_drag(ui);
+    }
+}
+
+/// Apply a dropped non-transition effect or preset to the selected group (or to `clip` alone).
+fn apply_effect_drop(app: &mut FilmcraftApp, ui: &mut egui::Ui, effect: &str, clip: ClipId, hovered_in_selection: bool) {
+    let clip_ids: Vec<u64> = if hovered_in_selection { app.session.state.selection.iter().map(|c| c.0).collect() } else { vec![clip.0] };
+    let r = if let Some(name) = effect.strip_prefix("preset:") {
+        app.session.execute("presets.apply", json!({"preset": name, "clips": clip_ids}))
+    } else if let Some(name) = effect.strip_prefix(crate::panels::LUMETRI_PRESET_PREFIX) {
+        app.session.execute("lumetri.applyPreset", json!({"name": name, "clips": clip_ids}))
+    } else {
+        app.session.execute("effects.apply", json!({"effect": effect, "clips": clip_ids}))
+    };
+    if let Err(e) = r {
+        app.ui.status = e.to_string();
+    } else if !hovered_in_selection {
+        let _ = app.session.execute("timeline.select", json!({"clips": clip_ids}));
+    }
+    app.tl.effect_drop_preview = None;
+    crate::panels::clear_drag(ui);
+}
+
 /// An effect or transition dragged over a clip: previews where it would land (the transition
 /// spanning the nearest edge, the effect covering its target clips) and applies it on release.
 fn effect_drop_preview(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, layout: &Layout) {
     let ctx = ui.ctx().clone();
-    if let Some(effect) = crate::panels::dragged_effect(ui)
-        && let Some(p) = drop_pointer(&ctx)
-        && layout.content.contains(p)
-        && app.timeline_drop_target(ui.ctx(), p)
-        && let Hit::Clip { clip, .. } = hit(seq, layout, p)
-        && let Some((tid, it)) = seq.find_item(clip)
-        && let Some(row) = layout.rows.iter().find(|r| r.track == tid)
-    {
-        {
-            let transition_kind = filmcraft_project::find_effect(&effect).and_then(|d| match d.kind {
-                filmcraft_project::EffectKind::VideoTransition => Some(TrackKind::Video),
-                filmcraft_project::EffectKind::AudioTransition => Some(TrackKind::Audio),
-                _ => None,
-            });
-            let clips = if transition_kind.is_none() && app.session.state.selection.contains(&clip) { app.session.state.selection.clone() } else { vec![clip] };
-            let clip_ids: Vec<u64> = clips.iter().map(|c| c.0).collect();
-            let edge = if p.x - layout.x_of(it.start) < layout.x_of(it.end()) - p.x { "in" } else { "out" };
-            let mut params = json!({"effect": effect, "clip": clip.0, "edge": edge});
-            if let Some(kind) = transition_kind {
-                if let Ok((_, tr)) = filmcraft_engine::commands::preview_transition(&app.session, &params, kind) {
-                    // Snap the drop to the cut: Start at Cut, Center at Cut or End at Cut, by
-                    // where the pointer is relative to it (beyond half the transition's span).
-                    let cut = if edge == "in" { it.start } else { it.end() };
-                    let half = tr.duration.mul_ratio(1, 2);
-                    let align = if layout.tick_at(p.x) < cut - half {
-                        filmcraft_edit::transitions::Alignment::End
-                    } else if layout.tick_at(p.x) > cut + half {
-                        filmcraft_edit::transitions::Alignment::Start
-                    } else {
-                        filmcraft_edit::transitions::Alignment::Center
-                    };
-                    params["align"] = json!(align.id());
-                    if let Ok((_, tr)) = filmcraft_engine::commands::preview_transition(&app.session, &params, kind) {
-                        let r = Rect::from_min_max(pos2(layout.x_of(tr.start), row.rect.min.y + 1.0), pos2(layout.x_of(tr.end()), row.rect.max.y - 1.0));
-                        let painter = ui.painter().with_clip_rect(layout.content);
-                        painter.rect_filled(r, 2.0, app.tokens.accent.gamma_multiply(0.35));
-                        paint_hatch(&painter, r.intersect(layout.content));
-                        painter.rect_stroke(r, 2.0, Stroke::new(2.0, app.tokens.accent), StrokeKind::Inside);
-                        let x = layout.x_of(cut);
-                        painter.line_segment([pos2(x, r.top()), pos2(x, r.bottom())], Stroke::new(3.0, app.tokens.accent));
-                        // Keep the alignment label readable even when the transition is only a few pixels wide.
-                        let label = filmcraft_edit::transitions::alignment(&tr, cut, seq.settings.frame_rate.frame_duration()).label();
-                        let shown = crate::i18n::t(label);
-                        let label_width = painter.layout_no_wrap(shown.to_string(), Tokens::ui(11.0), app.tokens.accent).size().x + 8.0;
-                        let label_rect = Rect::from_center_size(pos2(p.x, row.rect.top() + 10.0), vec2(label_width, 15.0));
-                        painter.rect_filled(label_rect, 2.0, app.tokens.panel_bg);
-                        painter.text(label_rect.center(), Align2::CENTER_CENTER, shown, Tokens::ui(11.0), app.tokens.accent);
-                        // Automation stays in English so tests and the control channel match a fixed label.
-                        app.auto.add("timeline.transitionDropPreview", r.intersect(layout.content), label);
-                    }
-                }
-            } else {
-                let mut outline_targets = clips.clone();
-                if matches!(filmcraft_project::find_effect(&effect).map(|d| d.kind), Some(filmcraft_project::EffectKind::Audio)) {
-                    for target in filmcraft_engine::commands::audio_effect_targets(&app.session, &clips) {
-                        if !outline_targets.contains(&target) {
-                            outline_targets.push(target);
-                        }
-                    }
-                }
-                for target in &outline_targets {
-                    if let Some((tid, it)) = seq.find_item(*target)
-                        && let Some(row) = layout.rows.iter().find(|r| r.track == tid)
-                    {
-                        let r = Rect::from_min_max(pos2(layout.x_of(it.start), row.rect.min.y), pos2(layout.x_of(it.end()), row.rect.max.y));
-                        let pane = layout.shown(row).intersect(layout.content);
-                        let visible = r.intersect(pane);
-                        if !visible.is_positive() {
-                            continue;
-                        }
-                        ui.painter().with_clip_rect(pane).rect_stroke(r, 3.0, Stroke::new(2.0, app.tokens.accent), StrokeKind::Inside);
-                        app.auto.add(&format!("timeline.effectDropPreview.{}", target.0), visible, "Apply effect");
-                    }
-                }
-            }
-            if drop_released(&ctx) {
-                let r = if let Some(name) = effect.strip_prefix("preset:") {
-                    app.session.execute("presets.apply", json!({"preset": name, "clips": clip_ids}))
-                } else if let Some(name) = effect.strip_prefix(crate::panels::LUMETRI_PRESET_PREFIX) {
-                    app.session.execute("lumetri.applyPreset", json!({"name": name, "clips": clip_ids}))
-                } else if transition_kind.is_some() {
-                    app.session.execute("effects.apply", params)
-                } else {
-                    app.session.execute("effects.apply", json!({"effect": effect, "clips": clip_ids}))
-                };
-                if let Err(e) = r {
-                    app.ui.status = e.to_string();
-                } else if transition_kind.is_some() || !app.session.state.selection.contains(&clip) {
-                    let _ = app.session.execute("timeline.select", json!({"clips": clip_ids}));
-                }
-                crate::panels::clear_drag(ui);
+    let Some(effect) = crate::panels::dragged_effect(ui) else {
+        app.tl.effect_drop_preview = None;
+        return;
+    };
+    let Some(p) = drop_pointer(&ctx) else { return };
+    if !layout.content.contains(p) || !app.timeline_drop_target(ui.ctx(), p) {
+        return;
+    }
+    let Hit::Clip { clip, .. } = hit(seq, layout, p) else { return };
+    let Some((tid, it)) = seq.find_item(clip) else { return };
+    let Some(row) = layout.rows.iter().find(|r| r.track == tid) else { return };
+
+    let effect_kind = filmcraft_project::find_effect(&effect).map(|d| d.kind);
+    let transition_kind = effect_kind.and_then(|k| match k {
+        filmcraft_project::EffectKind::VideoTransition => Some(TrackKind::Video),
+        filmcraft_project::EffectKind::AudioTransition => Some(TrackKind::Audio),
+        _ => None,
+    });
+    if let Some(kind) = transition_kind {
+        transition_drop_preview(app, ui, seq, layout, &effect, kind, p, clip, it, row);
+        return;
+    }
+
+    let hovered_in_selection = app.session.state.selection.contains(&clip);
+    let is_audio = matches!(effect_kind, Some(filmcraft_project::EffectKind::Audio));
+    let rows_by_track: HashMap<TrackId, (Rect, Rect)> = layout
+        .rows
+        .iter()
+        .filter_map(|r| {
+            let pane = layout.shown(r).intersect(layout.content);
+            pane.is_positive().then_some((r.track, (r.rect, pane)))
+        })
+        .collect();
+    let targets =
+        effect_drop_outline_targets(&mut app.tl.effect_drop_preview, &app.session, seq, clip, (tid, it.start, it.end()), hovered_in_selection, is_audio);
+    for &(target, track, start, end) in targets {
+        if let Some(&(row_rect, pane)) = rows_by_track.get(&track) {
+            let r = Rect::from_min_max(pos2(layout.x_of(start), row_rect.min.y), pos2(layout.x_of(end), row_rect.max.y));
+            let visible = r.intersect(pane);
+            if visible.is_positive() {
+                ui.painter().with_clip_rect(pane).rect_stroke(r, 3.0, Stroke::new(2.0, app.tokens.accent), StrokeKind::Inside);
+                app.auto.add(&format!("timeline.effectDropPreview.{}", target.0), visible, "Apply effect");
             }
         }
+    }
+    if drop_released(&ctx) {
+        apply_effect_drop(app, ui, &effect, clip, hovered_in_selection);
     }
 }
 

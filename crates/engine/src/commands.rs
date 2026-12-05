@@ -784,24 +784,40 @@ fn slip_delta_p(s: &Session, p: &Value) -> Tick {
 /// clip in the list (so applying Parametric EQ to an A/V pair hits the sound).
 pub fn audio_effect_targets(s: &Session, clips: &[ClipId]) -> Vec<ClipId> {
     let Some(seq) = s.active_sequence() else { return clips.to_vec() };
-    let mut out = Vec::new();
+    if clips.is_empty() {
+        return Vec::new();
+    }
+    let mut audio_ids = std::collections::HashSet::new();
+    let mut audio_by_link: std::collections::HashMap<_, Vec<ClipId>> = std::collections::HashMap::new();
+    for t in &seq.audio_tracks {
+        for i in &t.items {
+            audio_ids.insert(i.id);
+            if let Some(link) = i.link {
+                audio_by_link.entry(link).or_default().push(i.id);
+            }
+        }
+    }
+    let mut video_links = std::collections::HashMap::new();
+    for t in &seq.video_tracks {
+        for i in &t.items {
+            if let Some(link) = i.link {
+                video_links.insert(i.id, link);
+            }
+        }
+    }
+    let mut out = Vec::with_capacity(clips.len());
+    let mut seen = std::collections::HashSet::with_capacity(clips.len());
     for c in clips {
-        let Some((tid, it)) = seq.find_item(*c) else { continue };
-        let kind = seq.track(tid).map(|t| t.kind);
-        if kind == Some(TrackKind::Audio) {
-            if !out.contains(c) {
+        if audio_ids.contains(c) {
+            if seen.insert(*c) {
                 out.push(*c);
             }
-            continue;
-        }
-        if kind != Some(TrackKind::Video) {
-            continue;
-        }
-        let Some(link) = it.link else { continue };
-        for t in &seq.audio_tracks {
-            for i in &t.items {
-                if i.link == Some(link) && !out.contains(&i.id) {
-                    out.push(i.id);
+        } else if let Some(link) = video_links.get(c)
+            && let Some(linked) = audio_by_link.get(link)
+        {
+            for &id in linked {
+                if seen.insert(id) {
+                    out.push(id);
                 }
             }
         }

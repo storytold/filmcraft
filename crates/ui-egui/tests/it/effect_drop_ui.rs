@@ -1,22 +1,12 @@
 //! Effect drops target the selected group, preserve selection and undo as one edit.
+use crate::support::{AppHarness, build, builder, step_repaint as step, with_snapshots};
 use egui::{Event, Modifiers, PointerButton, Pos2, Rect, pos2, vec2};
-use egui_kittest::Harness;
 use filmcraft_engine::Session;
 use filmcraft_ui_egui::FilmcraftApp;
 use serde_json::json;
 
-/// Advance one egui frame, forwarding synthetic input through the desktop input hook.
-fn step(h: &mut Harness<'static, FilmcraftApp>) {
-    let ctx = h.ctx.clone();
-    let mut raw = std::mem::take(h.input_mut());
-    eframe::App::raw_input_hook(h.state_mut(), &ctx, &mut raw);
-    *h.input_mut() = raw;
-    ctx.request_repaint();
-    h.step();
-}
-
 /// Move the pointer and optionally press or release its primary button across frames.
-fn pointer(h: &mut Harness<'static, FilmcraftApp>, pos: Pos2, pressed: Option<bool>) {
+fn pointer(h: &mut AppHarness, pos: Pos2, pressed: Option<bool>) {
     h.input_mut().events.push(Event::PointerMoved(pos));
     if pressed == Some(true) {
         step(h);
@@ -28,13 +18,13 @@ fn pointer(h: &mut Harness<'static, FilmcraftApp>, pos: Pos2, pressed: Option<bo
 }
 
 /// Find the current screen bounds of an automation element, failing if it is missing.
-fn rect(h: &Harness<'static, FilmcraftApp>, id: &str) -> Rect {
+fn rect(h: &AppHarness, id: &str) -> Rect {
     let [x, y, w, height] = h.state().auto.elements.iter().find(|e| e.id == id).unwrap_or_else(|| panic!("missing {id}")).rect;
     Rect::from_min_size(pos2(x, y), vec2(w, height))
 }
 
 /// Build an Effects workspace with three linked clips and a deterministic Timeline zoom.
-fn harness(effect: &str) -> Harness<'static, FilmcraftApp> {
+fn harness(effect: &str) -> AppHarness {
     let mut s = Session::default();
     s.execute("file.openDemoProject", json!({})).unwrap();
     s.execute("file.newSequence", json!({"name":"Effect drops","fps":24})).unwrap();
@@ -46,11 +36,7 @@ fn harness(effect: &str) -> Harness<'static, FilmcraftApp> {
     let mut app = FilmcraftApp::new(s);
     app.set_workspace("Effects");
     app.ui.effects_search = effect.to_string();
-    let mut builder = Harness::builder().with_size(vec2(1600.0, 980.0)).with_max_steps(10_000);
-    if std::env::var_os("FILMCRAFT_UI_SNAPSHOT_DIR").is_some() {
-        builder = builder.wgpu();
-    }
-    let mut h = builder.build_eframe(move |_cc| app);
+    let mut h = build(with_snapshots(builder()), app);
     for _ in 0..4 {
         step(&mut h);
     }
@@ -258,4 +244,92 @@ fn effect_preview_stays_in_its_video_or_audio_pane_after_vertical_scroll() {
             h.render().unwrap().save(dir.join(format!("effect-drop-{case}.png"))).unwrap();
         }
     }
+}
+
+/// Drag an audio effect over a large multi-clip selection across several hover frames, verifying
+/// deduplicated previews, cache updates when moving between selected and unselected clips, and one-step undo.
+#[test]
+fn large_selection_audio_effect_drag_previews_and_applies_cleanly() {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    s.execute("file.newSequence", json!({"name":"Large effect drop","fps":24})).unwrap();
+    let rate = s.sequence_rate();
+    // 120 linked A/V pairs (240 clips) exercises large-selection preview caching and deduplication.
+    for i in 0..120_i64 {
+        s.execute("timeline.place", json!({"item":5,"time":rate.tick_of(i * 24).0,"duration":rate.tick_of(24).0})).unwrap();
+    }
+    let mut app = FilmcraftApp::new(s);
+    app.set_workspace("Effects");
+    app.ui.effects_search = "Parametric Equalizer".to_string();
+    let mut h = build(builder(), app);
+    for _ in 0..4 {
+        step(&mut h);
+    }
+    h.state_mut().ui.timeline.pps = 120.0;
+    h.state_mut().ui.timeline.target_pps = 120.0;
+    h.state_mut().ui.timeline.fit_pending = false;
+    step(&mut h);
+
+    let q = h.state().session.active_sequence().unwrap();
+    let video: Vec<_> = q.video_tracks[0].items.iter().map(|i| i.id).collect();
+    let audio: Vec<_> = q.audio_tracks[0].items.iter().map(|i| i.id).collect();
+    assert_eq!(video.len(), 120);
+    assert_eq!(audio.len(), 120);
+
+    // Leave clip 1 unselected (and visible near the start), select all other video clips plus half the audio clips.
+    let unselected_v = video[1];
+    let unselected_a = audio[1];
+    let mut selection: Vec<_> = video.iter().enumerate().filter_map(|(i, &id)| (i != 1).then_some(id)).collect();
+    selection.extend(audio.iter().enumerate().filter_map(|(i, &id)| (i != 1 && i % 2 == 0).then_some(id)));
+    h.state_mut().session.state.linked_selection = false;
+    h.state_mut().session.execute("timeline.select", json!({"clips": selection.iter().map(|c| c.0).collect::<Vec<_>>()})).unwrap();
+    step(&mut h);
+
+    let before = h.state().session.project.to_json();
+    let from = rect(&h, "effects.item.parametric_eq").center();
+    let sel_a = rect(&h, &format!("timeline.clip.{}", video[0].0)).center();
+    let sel_b = rect(&h, &format!("timeline.clip.{}", video[2].0)).center();
+    let unsel = rect(&h, &format!("timeline.clip.{}", unselected_v.0)).center();
+
+    pointer(&mut h, from, Some(true));
+    pointer(&mut h, from + vec2(0.0, 10.0), None);
+    // Hover over an unselected clip first: only that clip and its linked audio should preview.
+    pointer(&mut h, unsel, None);
+    let preview_ids = |h: &AppHarness| -> Vec<String> {
+        h.state().auto.elements.iter().filter(|e| e.id.starts_with("timeline.effectDropPreview.")).map(|e| e.id.clone()).collect()
+    };
+    let unsel_previews = preview_ids(&h);
+    assert_eq!(unsel_previews.len(), 2);
+    assert!(unsel_previews.contains(&format!("timeline.effectDropPreview.{}", unselected_v.0)));
+    assert!(unsel_previews.contains(&format!("timeline.effectDropPreview.{}", unselected_a.0)));
+
+    // Move onto selected clips across multiple hover frames to exercise the cached selection path.
+    for _ in 0..5 {
+        pointer(&mut h, sel_a, None);
+        pointer(&mut h, sel_b, None);
+    }
+    let sel_previews = preview_ids(&h);
+    assert!(sel_previews.len() > 4, "visible selected clips and linked audio should be previewed");
+    assert!(!sel_previews.contains(&format!("timeline.effectDropPreview.{}", unselected_v.0)));
+    assert!(!sel_previews.contains(&format!("timeline.effectDropPreview.{}", unselected_a.0)));
+    let unique: std::collections::HashSet<_> = sel_previews.iter().collect();
+    assert_eq!(unique.len(), sel_previews.len(), "preview outlines must be deduplicated");
+    assert_eq!(h.state().session.project.to_json(), before, "hover must not edit");
+
+    // Drop on the selected group and verify all 119 selected audio recipients got the effect in one undo step.
+    pointer(&mut h, sel_b, Some(false));
+    assert_eq!(h.state().session.state.selection, selection);
+    let q = h.state().session.active_sequence().unwrap();
+    for (i, id) in audio.iter().enumerate() {
+        let count = q.find_item(*id).unwrap().1.effects.iter().filter(|e| e.effect == "parametric_eq").count();
+        assert_eq!(count, usize::from(i != 1), "audio clip {i}");
+    }
+    for id in &video {
+        assert!(!q.find_item(*id).unwrap().1.effects.iter().any(|e| e.effect == "parametric_eq"));
+    }
+    let after = h.state().session.project.to_json();
+    h.state_mut().session.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(h.state().session.project.to_json(), before);
+    h.state_mut().session.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(h.state().session.project.to_json(), after);
 }
