@@ -3,6 +3,8 @@
 //!
 //! Safe code; compiled on every target so its logic is tested everywhere.
 
+use std::collections::BTreeSet;
+
 use filmcraft_bitstream::BitReader;
 use filmcraft_codecs::{CodecError, DecodedFrame, Result};
 
@@ -13,11 +15,22 @@ use super::ffi::{self, VAPictureParameterBufferAV1, VASliceParameterBufferAV1, V
 const NUM_REFS: usize = 8;
 
 /// Parsed fields of an AV1 sequence header that VA-API needs.
+#[derive(Clone, Copy)]
 struct SeqInfo {
     profile: u8,
     bit_depth: u32,
     width: u32,
     height: u32,
+    still_picture: bool,
+    use_128x128_superblock: bool,
+    enable_order_hint: bool,
+    enable_cdef: bool,
+    enable_restoration: bool,
+    color_range: bool,
+    subsampling_x: u8,
+    subsampling_y: u8,
+    mono_chrome: bool,
+    matrix_coefficients: u8,
 }
 
 /// Parsed fields of an AV1 frame header that VA-API needs.
@@ -65,15 +78,28 @@ fn unsupported(what: &str) -> CodecError {
 /// Parse an AV1 sequence header OBU. Returns profile, bit depth and max frame size.
 fn parse_sequence_header(data: &[u8]) -> Result<SeqInfo> {
     let h = craft_video::av1::decode::SequenceHeader::parse(data).map_err(decode_err)?;
-    Ok(SeqInfo { profile: h.profile, bit_depth: u32::from(h.color.bit_depth), width: h.max_frame_width, height: h.max_frame_height })
+    Ok(SeqInfo {
+        profile: h.profile,
+        bit_depth: u32::from(h.color.bit_depth),
+        width: h.max_frame_width,
+        height: h.max_frame_height,
+        still_picture: h.still_picture,
+        use_128x128_superblock: h.use_128x128_superblock,
+        enable_order_hint: h.enable_order_hint,
+        enable_cdef: h.enable_cdef,
+        enable_restoration: h.enable_restoration,
+        color_range: h.color.color_range,
+        subsampling_x: h.color.subsampling_x,
+        subsampling_y: h.color.subsampling_y,
+        mono_chrome: h.color.mono_chrome,
+        matrix_coefficients: h.color.matrix_coefficients,
+    })
 }
 
 /// Parse an AV1 frame header OBU (spec 5.9). Returns the fields VA-API needs.
 fn parse_frame_header(data: &[u8]) -> Result<FrameInfo> {
     let mut r = BitReader::new(data);
-    // Frame header OBU header: frame_type(2) | show_frame(1) | show_existing_frame(1)
-    // Re-read properly: the first byte of the frame header (after OBU header)
-    // frame_type (2 bits), show_frame (1 bit), show_existing_frame (1 bit)
+    // frame_type(2) | show_frame(1) | show_existing_frame(1)
     let frame_type = r.read_bits(2).map_err(decode_err)? as u8;
     let show_frame = r.read_flag().map_err(decode_err)?;
     let show_existing_frame = r.read_flag().map_err(decode_err)?;
@@ -88,19 +114,16 @@ fn parse_frame_header(data: &[u8]) -> Result<FrameInfo> {
             show_frame,
             refresh_frame_flags: 0,
             ref_frame_idx: [0; 8],
-            tile_cols: 0,
-            tile_rows: 0,
+            tile_cols: 1,
+            tile_rows: 1,
             tg_start: 0,
             tg_end: 0,
         });
     }
 
-    // For non-show-existing frames, we need more of the header.
-    // This is a simplified parse - full frame header parsing is complex.
-    // We read what we can for VA-API: refresh_frame_flags, ref_frame_idx, tile info.
     let refresh_frame_flags = r.read_bits(8).map_err(decode_err)? as u8;
 
-    // ref_frame_idx: 7 references × (ref_frame_idx(7 bits) + ref_frame_sign_bias(1 bit))
+    // ref_frame_idx: up to 7 references × (ref_frame_idx(3 bits) + sign_bias(1 bit))
     let mut ref_frame_idx = [0u8; 8];
     for i in 0..7 {
         if refresh_frame_flags & (1 << i) != 0 {
@@ -109,8 +132,6 @@ fn parse_frame_header(data: &[u8]) -> Result<FrameInfo> {
         }
     }
 
-    // For simplicity, we don't fully parse tile info here.
-    // The tile_cols/tile_rows would be in the tile info section.
     Ok(FrameInfo {
         show_existing_frame: false,
         frame_to_show_map_idx: 0,
@@ -208,15 +229,16 @@ impl<A: Accel> Front<A> {
         }
 
         // If the frame size differs from the session's, we cannot decode.
-        if let Some(s) = seq_info {
-            if (s.width, s.height) != self.size {
-                return Err(unsupported("a picture size change"));
-            }
+        if seq_info.is_some_and(|s| (s.width, s.height) != self.size) {
+            return Err(unsupported("a picture size change"));
         }
 
         let target = self.free_surface().ok_or_else(|| decode_err("no free surface"))?;
 
         // Fill the picture parameters.
+        let seq_fields = pack_av1_seq_fields(seq_info.as_ref());
+        let pic_fields = pack_av1_pic_fields(&frame_info);
+
         let mut pic = VAPictureParameterBufferAV1 {
             CurrPic: ffi::VAPictureAV1 {
                 picture_id: self.accel.surfaces()[target],
@@ -228,9 +250,9 @@ impl<A: Accel> Front<A> {
             pic_width_in_luma_samples: u16::try_from(self.size.0).map_err(|_| decode_err("width too large"))?,
             pic_height_in_luma_samples: u16::try_from(self.size.1).map_err(|_| decode_err("height too large"))?,
             profile: self.profile,
-            still_picture: 0,
-            seq_fields: 0,
-            pic_fields: 0,
+            still_picture: u8::from(seq_info.is_some_and(|s| s.still_picture)),
+            seq_fields,
+            pic_fields,
             bit_depth_luma_minus8: u8::try_from(self.bits.saturating_sub(8)).unwrap_or(0),
             bit_depth_chroma_minus8: u8::try_from(self.bits.saturating_sub(8)).unwrap_or(0),
             init_qp: 0,
@@ -296,9 +318,49 @@ impl<A: Accel> Front<A> {
 
     /// Find a surface index not currently used by any reference slot.
     fn free_surface(&self) -> Option<usize> {
-        let used: std::collections::BTreeSet<usize> = self.slot_surfaces.iter().filter_map(|&s| s).collect();
+        let used: BTreeSet<usize> = self.slot_surfaces.iter().filter_map(|&s| s).collect();
         (0..self.accel.surfaces().len()).find(|&i| !used.contains(&i))
     }
+}
+
+/// Pack AV1 sequence header fields into `seq_fields` (low bit first).
+fn pack_av1_seq_fields(seq: Option<&SeqInfo>) -> u32 {
+    let Some(s) = seq else { return 0 };
+    ffi::pack_bits(&[
+        (u32::from(s.still_picture), 1),
+        (u32::from(s.use_128x128_superblock), 1),
+        (u32::from(s.enable_order_hint), 1),
+        (u32::from(s.enable_cdef), 1),
+        (u32::from(s.enable_restoration), 1),
+        (u32::from(s.mono_chrome), 1),
+        (u32::from(s.color_range), 1),
+        (u32::from(s.subsampling_x), 1),
+        (u32::from(s.subsampling_y), 1),
+        (0, 1), // reserved
+        (0, 1), // film_grain_params_present
+    ])
+}
+
+/// Pack AV1 frame header fields into `pic_fields` (low bit first).
+fn pack_av1_pic_fields(info: &FrameInfo) -> u32 {
+    ffi::pack_bits(&[
+        (u32::from(info.frame_type), 2),
+        (u32::from(info.show_frame), 1),
+        (0, 1), // showable_frame
+        (0, 1), // error_resilient_mode
+        (0, 1), // disable_cdf_update
+        (0, 1), // allow_screen_content_tools
+        (0, 1), // force_integer_mv
+        (0, 1), // allow_intrabc
+        (0, 1), // use_superres
+        (0, 1), // allow_high_precision_mv
+        (0, 1), // is_motion_mode_switchable
+        (0, 1), // use_ref_frame_mvs
+        (0, 1), // disable_frame_end_update_cdf
+        (0, 1), // reserved
+        (0, 1), // allow_warped_motion
+        (0, 1), // reserved
+    ])
 }
 
 #[cfg(test)]
@@ -332,5 +394,54 @@ mod tests {
         let info = parse_frame_header(frame_data).unwrap();
         assert!(info.show_existing_frame);
         assert_eq!(info.frame_to_show_map_idx, 3);
+    }
+
+    #[test]
+    fn av1_pack_bits_packs_low_bit_first() {
+        assert_eq!(ffi::pack_bits(&[(1, 1), (2, 2), (3, 3)]), 0b11101);
+        assert_eq!(ffi::pack_bits(&[(0, 1), (0, 1), (0, 1)]), 0);
+        assert_eq!(ffi::pack_bits(&[(1, 32)]), 1);
+    }
+
+    #[test]
+    fn av1_pack_av1_seq_fields_sets_still_picture() {
+        let seq = SeqInfo {
+            profile: 0,
+            bit_depth: 8,
+            width: 320,
+            height: 184,
+            still_picture: true,
+            use_128x128_superblock: false,
+            enable_order_hint: false,
+            enable_cdef: false,
+            enable_restoration: false,
+            color_range: false,
+            subsampling_x: 1,
+            subsampling_y: 1,
+            mono_chrome: false,
+            matrix_coefficients: 2,
+        };
+        let fields = pack_av1_seq_fields(Some(&seq));
+        // bit 0 = still_picture = 1
+        assert_eq!(fields & 1, 1, "still_picture flag should be set");
+    }
+
+    #[test]
+    fn av1_pack_av1_pic_fields_sets_frame_type() {
+        let info = FrameInfo {
+            show_existing_frame: false,
+            frame_to_show_map_idx: 0,
+            frame_type: 0, // key frame
+            show_frame: true,
+            refresh_frame_flags: 0xff,
+            ref_frame_idx: [0; 8],
+            tile_cols: 1,
+            tile_rows: 1,
+            tg_start: 0,
+            tg_end: 0,
+        };
+        let fields = pack_av1_pic_fields(&info);
+        // bits 0-1 = frame_type = 0
+        assert_eq!(fields & 3, 0, "frame_type should be 0 for key frame");
     }
 }

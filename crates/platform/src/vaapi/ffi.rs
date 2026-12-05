@@ -77,6 +77,20 @@ pub const VAProfileVP9Profile3: VAProfile = 22;
 pub const VAProfileAV1Profile0: VAProfile = 32;
 pub const VAEntrypointVLD: VAEntrypoint = 1;
 
+/// Pack boolean / small fields low bit first: `(value, width)` pairs.
+pub fn pack_bits(fields: &[(u32, u32)]) -> u32 {
+    let mut v = 0u32;
+    let mut at = 0u32;
+    for &(x, w) in fields {
+        if at + w > 32 {
+            break;
+        }
+        v |= (x & ((1u64 << w) - 1) as u32) << at;
+        at += w;
+    }
+    v
+}
+
 pub const VAConfigAttribRTFormat: VAConfigAttribType = 0;
 pub const VA_RT_FORMAT_YUV420: c_uint = 0x0000_0001;
 pub const VA_RT_FORMAT_YUV420_10: c_uint = 0x0000_0100;

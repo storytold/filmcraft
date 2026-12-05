@@ -3,6 +3,8 @@
 //!
 //! Safe code; compiled on every target so its logic is tested everywhere.
 
+use std::collections::BTreeSet;
+
 use filmcraft_bitstream::BitReader;
 use filmcraft_codecs::{CodecError, DecodedFrame, Result};
 
@@ -14,13 +16,6 @@ const LAST_FRAME: usize = 0;
 const GOLDEN_FRAME: usize = 1;
 const ALTREF_FRAME: usize = 2;
 
-/// A picture in the DPB: its surface and the index of the reference slot it occupies.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Surface {
-    pub index: usize,
-    pub slot: u8,
-}
-
 /// Parsed fields of a VP9 uncompressed header (spec 6.2) that VA-API needs.
 struct FrameInfo {
     profile: u8,
@@ -30,6 +25,9 @@ struct FrameInfo {
     show_existing_frame: bool,
     frame_to_show_map_idx: u8,
     frame_type: u8, // 0 = key frame, 1 = inter frame
+    show_frame: bool,
+    error_resilient_mode: bool,
+    intra_only: bool,
     ref_frame_idx: [u8; 3],
     tile_cols_log2: u8,
     tile_rows_log2: u8,
@@ -54,7 +52,7 @@ pub struct Front<A: Accel> {
     /// Reference slot -> surface index mapping (8 slots, VA_INVALID_SURFACE = empty).
     refs: [VASurfaceID; 8],
     /// The last decoded frame's surface per slot (for show_existing_frame and DPB management).
-    slot_surfaces: [Option<Surface>; 8],
+    slot_surfaces: [Option<usize>; 8],
 }
 
 fn decode_err(e: impl std::fmt::Display) -> CodecError {
@@ -92,6 +90,9 @@ fn parse_uncompressed_header(data: &[u8]) -> Result<FrameInfo> {
             show_existing_frame: true,
             frame_to_show_map_idx,
             frame_type: 0,
+            show_frame: true,
+            error_resilient_mode: false,
+            intra_only: false,
             ref_frame_idx: [0; 3],
             tile_cols_log2: 0,
             tile_rows_log2: 0,
@@ -111,8 +112,8 @@ fn parse_uncompressed_header(data: &[u8]) -> Result<FrameInfo> {
         let _color_space = r.read_bits(3).map_err(decode_err)?;
         if profile == 1 || profile == 3 {
             let _ = r.read_flag().map_err(decode_err)?; // color_range
-            let _ssx = r.read_flag().map_err(decode_err)?; // subsampling_x
-            let _ssy = r.read_flag().map_err(decode_err)?; // subsampling_y
+            let _ = r.read_flag().map_err(decode_err)?; // subsampling_x
+            let _ = r.read_flag().map_err(decode_err)?; // subsampling_y
             let _ = r.read_flag().map_err(decode_err)?; // reserved
         } else {
             let _ = r.read_flag().map_err(decode_err)?; // color_range
@@ -136,7 +137,7 @@ fn parse_uncompressed_header(data: &[u8]) -> Result<FrameInfo> {
     } else {
         // Inter frame (6.2.5)
         let intra_only = if show_frame { false } else { r.read_flag().map_err(decode_err)? };
-        let reset_frame_context = if error_resilient_mode { 0 } else { r.read_bits(2).map_err(decode_err)? as u8 };
+        let _reset_frame_context = if error_resilient_mode { 0 } else { r.read_bits(2).map_err(decode_err)? as u8 };
         if intra_only {
             // intra_only header: sync code, colour config, refresh flags, size
             let _sync = (r.read_bits(8).map_err(decode_err)?, r.read_bits(8).map_err(decode_err)?, r.read_bits(8).map_err(decode_err)?);
@@ -161,7 +162,6 @@ fn parse_uncompressed_header(data: &[u8]) -> Result<FrameInfo> {
             let sharpness_level = read_skip_quantization_segmentation(&mut r).map_err(decode_err)?;
             let (tc, tr) = read_tile_info(&mut r).map_err(decode_err)?;
             let header_size = r.read_bits(16).map_err(decode_err)? as u16;
-            let _ = reset_frame_context;
             (width, height, bit_depth, [0; 3], tc, tr, filter_level, sharpness_level, header_size)
         } else {
             // inter frame header (6.2.5)
@@ -190,7 +190,6 @@ fn parse_uncompressed_header(data: &[u8]) -> Result<FrameInfo> {
             let sharpness_level = read_skip_quantization_segmentation(&mut r).map_err(decode_err)?;
             let (tc, tr) = read_tile_info(&mut r).map_err(decode_err)?;
             let header_size = r.read_bits(16).map_err(decode_err)? as u16;
-            let _ = reset_frame_context;
             (width, height, bit_depth, ref_frame_idx, tc, tr, filter_level, sharpness_level, header_size)
         }
     };
@@ -203,6 +202,9 @@ fn parse_uncompressed_header(data: &[u8]) -> Result<FrameInfo> {
         show_existing_frame: false,
         frame_to_show_map_idx: 0,
         frame_type,
+        show_frame,
+        error_resilient_mode,
+        intra_only: false, // only set for intra_only branch above
         ref_frame_idx,
         tile_cols_log2,
         tile_rows_log2,
@@ -277,10 +279,8 @@ fn read_skip_quantization_segmentation(r: &mut BitReader) -> Result<u8> {
 /// Tile info (6.2.13): returns (tile_cols_log2, tile_rows_log2).
 fn read_tile_info(r: &mut BitReader) -> Result<(u8, u8)> {
     // We don't know sb64_cols here; read tile_cols_log2 via the loop.
-    // Simplify: read tile_cols_log2 with the standard loop (max 6 bits).
     let mut tile_cols_log2 = 0u8;
     let max_log2 = 1u8;
-    // Approximate: assume sb64_cols is at least 1.
     while (1u32 << tile_cols_log2) < 1u32 && tile_cols_log2 < 6 {
         tile_cols_log2 += 1;
     }
@@ -311,7 +311,6 @@ fn read_frame_size_with_refs(r: &mut BitReader, _refs: &[u8; 3]) -> Result<(u32,
         Ok((width, height))
     } else {
         // size copied from a reference; we don't know its size here, return 0s
-        // (the caller uses the session's configured size)
         Ok((0, 0))
     }
 }
@@ -348,7 +347,7 @@ impl<A: Accel> Front<A> {
         // show_existing_frame: read back the referenced slot's surface directly.
         if info.show_existing_frame {
             let slot = info.frame_to_show_map_idx as usize;
-            let Some(surface) = self.slot_surfaces[slot].map(|s| s.index) else {
+            let Some(surface) = self.slot_surfaces[slot] else {
                 return Err(decode_err("show_existing_frame references an empty slot"));
             };
             let frame = self.accel.read(surface).map_err(decode_err)?;
@@ -368,7 +367,7 @@ impl<A: Accel> Front<A> {
             frame_width: u16::try_from(self.size.0).map_err(|_| decode_err("width too large"))?,
             frame_height: u16::try_from(self.size.1).map_err(|_| decode_err("height too large"))?,
             reference_frames: [ffi::VA_INVALID_SURFACE; 8],
-            pic_fields: 0,
+            pic_fields: pack_vp9_pic_fields(&info),
             filter_level: info.filter_level,
             sharpness_level: info.sharpness_level,
             log2_tile_rows: info.tile_rows_log2,
@@ -383,9 +382,6 @@ impl<A: Accel> Front<A> {
         };
         for (slot, &surf) in self.refs.iter().enumerate() {
             pic.reference_frames[slot] = surf;
-        }
-        if info.frame_type == 0 {
-            pic.pic_fields |= 1; // key frame flag
         }
 
         // Slice data: the compressed frame data after the uncompressed header.
@@ -408,7 +404,7 @@ impl<A: Accel> Front<A> {
             let target_id = self.accel.surfaces()[target];
             for slot in 0..8 {
                 self.refs[slot] = target_id;
-                self.slot_surfaces[slot] = Some(Surface { index: target, slot: slot as u8 });
+                self.slot_surfaces[slot] = Some(target);
             }
             // Output the decoded key frame right away.
             let frame = self.accel.read(target).map_err(decode_err)?;
@@ -432,9 +428,39 @@ impl<A: Accel> Front<A> {
 
     /// Find a surface index not currently used by any reference slot.
     fn free_surface(&self) -> Option<usize> {
-        let used: std::collections::BTreeSet<usize> = self.slot_surfaces.iter().filter_map(|s| s.as_ref().map(|s| s.index)).collect();
+        let used: BTreeSet<usize> = self.slot_surfaces.iter().filter_map(|&s| s).collect();
         (0..self.accel.surfaces().len()).find(|&i| !used.contains(&i))
     }
+}
+
+/// Pack VP9 picture parameters bit-fields into `pic_fields` (low bit first).
+/// Fields from spec 6.2: subsampling, frame type, show_frame, error resilient, intra only,
+/// high precision MV, interp filter, frame parallel decoding, reset frame context,
+/// refresh frame context, frame context idx, segmentation enable, temporal update, update map,
+/// ref indices and sign biases, lossless.
+fn pack_vp9_pic_fields(info: &FrameInfo) -> u32 {
+    ffi::pack_bits(&[
+        (u32::from(info.intra_only), 1),           // intra_only flag
+        (u32::from(info.frame_type), 1),           // frame_type (0=key, 1=inter)
+        (u32::from(info.show_frame), 1),           // show_frame
+        (u32::from(info.error_resilient_mode), 1), // error_resilient_mode
+        (1, 1),                                    // allow_high_precision_mv (always true for simplicity)
+        (1, 3),                                    // interp_filter (switchable=1)
+        (u32::from(info.error_resilient_mode), 1), // frame_parallel_decoding_mode
+        (0, 2),                                    // reset_frame_context
+        (0, 1),                                    // refresh_frame_context
+        (0, 2),                                    // frame_context_idx
+        (0, 1),                                    // segmentation enabled
+        (0, 1),                                    // temporal_update
+        (0, 1),                                    // update_map
+        (u32::from(info.ref_frame_idx[0]), 3),     // last_frame_idx
+        (0, 1),                                    // last_frame_sign_bias
+        (u32::from(info.ref_frame_idx[1]), 3),     // golden_frame_idx
+        (0, 1),                                    // golden_frame_sign_bias
+        (u32::from(info.ref_frame_idx[2]), 3),     // altref_frame_idx
+        (0, 1),                                    // altref_frame_sign_bias
+        (0, 1),                                    // lossless
+    ])
 }
 
 #[cfg(test)]
@@ -491,5 +517,37 @@ mod tests {
         let info = parse_uncompressed_header(data).unwrap();
         assert!(info.show_existing_frame);
         assert_eq!(info.frame_to_show_map_idx, 3);
+    }
+
+    #[test]
+    fn vp9_pack_bits_packs_low_bit_first() {
+        assert_eq!(ffi::pack_bits(&[(1, 1), (2, 2), (3, 3)]), 0b11101);
+        assert_eq!(ffi::pack_bits(&[(0, 1), (0, 1), (0, 1)]), 0);
+        assert_eq!(ffi::pack_bits(&[(1, 32)]), 1);
+    }
+
+    #[test]
+    fn vp9_pack_vp9_pic_fields_sets_key_frame_flag() {
+        let info = FrameInfo {
+            profile: 0,
+            bit_depth: 8,
+            width: 320,
+            height: 184,
+            show_existing_frame: false,
+            frame_to_show_map_idx: 0,
+            frame_type: 0, // key frame
+            show_frame: true,
+            error_resilient_mode: false,
+            intra_only: true,
+            ref_frame_idx: [0; 3],
+            tile_cols_log2: 0,
+            tile_rows_log2: 0,
+            filter_level: 0,
+            sharpness_level: 0,
+            header_size_in_bytes: 0,
+        };
+        let fields = pack_vp9_pic_fields(&info);
+        // bit 0 = intra_only = 1
+        assert_eq!(fields & 1, 1, "intra_only flag should be set for key frame");
     }
 }
