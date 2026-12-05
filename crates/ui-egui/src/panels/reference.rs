@@ -7,9 +7,9 @@
 //! `reference.display.<composite|scopes>`, `reference.scope.<kind>` (right-click menu in Scopes
 //! mode), `reference.scopes.view.<kind>`. State: `ui.panels.reference`.
 
-use craft::behavior::IconId;
 use craft::theme::Variant;
 use craft::theme::variant::Tone;
+use craft::timeline::ui::transport::TransportButton;
 use craft::timeline::ui::{FramePreview, OutlineAround};
 use craft::ui::bars::{Bar, BarKind};
 use craft::ui::buttons::{ActiveLook, Button, IconButton, ToggleButton};
@@ -73,13 +73,14 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                 .show(ui, |ui, _| {
                     // The current time as the other monitors write theirs: large, in the accent.
                     Text::new(tc.clone()).role(TypeRole::BodyLarge).tone(Tone::Accent).automation_key("reference.timecode").show(ui);
-                    let back = IconButton::new(IconId::new("step_back"))
+                    // The step buttons draw the Program transport's step glyphs, as production's bar did.
+                    let back = IconButton::new(TransportButton::StepBack.icon(false))
                         .label(tl!("Step Back 1 Frame"))
                         .tooltip(tl!("Step Back 1 Frame"))
                         .automation_key("reference.stepBack")
                         .show(ui)
                         .clicked();
-                    let forward = IconButton::new(IconId::new("step_forward"))
+                    let forward = IconButton::new(TransportButton::StepForward.icon(false))
                         .label(tl!("Step Forward 1 Frame"))
                         .tooltip(tl!("Step Forward 1 Frame"))
                         .automation_key("reference.stepForward")
