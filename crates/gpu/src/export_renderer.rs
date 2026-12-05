@@ -651,6 +651,8 @@ mod tests {
     #[test]
     fn halftone_wipe_exports_on_the_gpu_with_clip_alpha_effects_and_blends() {
         use filmcraft_geom::Vec2;
+        use filmcraft_project::mask::{Mask, MaskPath};
+        use filmcraft_project::multicam::MulticamSel;
         use filmcraft_project::{ParamValue, Transition, TransitionId};
         use filmcraft_render::blend::Blend;
 
@@ -666,10 +668,10 @@ mod tests {
         let matte = |color| GeneratorSource::new(Generator::ColorMatte { color }, 320, 180, rate, rate.tick_of(48));
         let background = media_item(&mut project, &mut media, matte([0.24, 0.72, 0.31, 0.62]));
         let a = media_item(&mut project, &mut media, matte([0.9, 0.3, 0.14, 0.75]));
-        let b = media_item(&mut project, &mut media, matte([0.12, 0.33, 0.94, 0.85]));
+        let b_source = media_item(&mut project, &mut media, matte([0.12, 0.33, 0.94, 0.85]));
         put(&mut project, seq, 0, background, 0, 48);
         let a = put(&mut project, seq, 1, a, 0, 24);
-        let b = put(&mut project, seq, 1, b, 24, 24);
+        let b = put(&mut project, seq, 1, b_source, 24, 24);
         set_param(&mut project, seq, b, "opacity", "opacity", 75.0);
         let incoming = project.sequence_mut(seq).unwrap().find_item_mut(b).unwrap().1;
         let mut proc_amp = filmcraft_project::find_effect("proc_amp").unwrap().instance();
@@ -680,17 +682,31 @@ mod tests {
         outgoing.effect_mut("motion").unwrap().param_mut("position").unwrap().value = ParamValue::Vec2(Vec2::new(176.0, 100.0));
 
         let graphic = project.add_item("Off-canvas graphic", Label::Iris, ItemKind::Graphic { width: 320, height: 180, rate }, None);
+        let multicam = project.new_sequence("Angle", SequenceSettings { width: 320, height: 180, frame_rate: rate, ..Default::default() }, 1, 0, None);
+        put(&mut project, multicam, 0, b_source, 0, 48);
         let mut effect = filmcraft_project::find_effect("halftone_wipe").unwrap().instance();
         effect.param_mut("dot_spacing").unwrap().value = ParamValue::Float(46.0);
         effect.param_mut("feather").unwrap().value = ParamValue::Float(5.0);
-        let cases =
-            [(false, 1.0, Some(b), 18, 12, false), (true, 0.5, Some(b), 18, 12, false), (false, 1.0, None, 18, 6, false), (false, 1.0, Some(b), 18, 12, true)];
-        for (reverse, scale, to, start, length, off_canvas) in cases {
-            if off_canvas {
+        let cases = [
+            (false, 1.0, Some(b), 18, 12, None),
+            (true, 0.5, Some(b), 18, 12, None),
+            (false, 1.0, None, 18, 6, None),
+            (false, 1.0, Some(b), 18, 12, Some(graphic)),
+            (false, 1.0, Some(b), 18, 12, Some(multicam)),
+        ];
+        for (reverse, scale, to, start, length, replacement) in cases {
+            if let Some(item) = replacement {
                 let incoming = project.sequence_mut(seq).unwrap().find_item_mut(b).unwrap().1;
-                incoming.item = graphic;
-                incoming.effects.retain(|e| e.effect != "proc_amp");
-                incoming.effects.push(filmcraft_project::graphic::new_shape_layer(0, Vec2::new(700.0, 500.0), Vec2::new(60.0, 40.0), vec![]));
+                incoming.item = item;
+                incoming.effects.retain(|e| e.def().is_some_and(|def| def.intrinsic));
+                if item == graphic {
+                    incoming.effects.push(filmcraft_project::graphic::new_shape_layer(0, Vec2::new(700.0, 500.0), Vec2::new(60.0, 40.0), vec![]));
+                } else {
+                    incoming.multicam = Some(MulticamSel { enabled: true, angle: 0 });
+                    let mut mask = Mask::new("Left half", MaskPath::rect(0.0, 0.0, 160.0, 180.0));
+                    mask.feather.value = ParamValue::Float(0.0);
+                    incoming.effect_mut("opacity").unwrap().masks.push(mask);
+                }
             }
             project.sequence_mut(seq).unwrap().video_tracks[1].transitions = vec![Transition {
                 id: TransitionId(1),
@@ -705,7 +721,7 @@ mod tests {
             let opts = RenderOptions { scale, ..Default::default() };
             for f in [start + 1, start + length / 2, start + length - 1] {
                 let t = rate.tick_of(f);
-                let case = format!("Halftone Wipe reverse={reverse} scale={scale} to={to:?} off_canvas={off_canvas} frame={f}");
+                let case = format!("Halftone Wipe reverse={reverse} scale={scale} to={to:?} replacement={replacement:?} frame={f}");
                 assert!(!filmcraft_render::plan::is_cpu_frame(&project, seq, t, opts, r.caps()), "{case}: selected the GPU renderer");
                 let before = (r.compositor.gpu_transitions, r.compositor.cpu_transitions);
                 let cpu = filmcraft_render::render_sequence(&project, seq, t, opts, &media);
