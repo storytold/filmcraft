@@ -176,15 +176,16 @@ pub fn open_at_playhead(app: &mut FilmcraftApp, ctx: &egui::Context, params: &se
     Some(marker.id.0)
 }
 
-/// Why the held dialog's marker can no longer be edited, if it cannot. Unrelated edits to other markers do not count.
-fn stale(app: &FilmcraftApp, held: &Held) -> Option<&'static str> {
+/// Whether the held dialog's marker can no longer be edited, and why: `Some(None)` when its project was closed or
+/// replaced, which closes the dialog without a word, as production's. Unrelated edits to other markers do not count.
+fn stale(app: &FilmcraftApp, held: &Held) -> Option<Option<&'static str>> {
     if !Arc::ptr_eq(&held.project, &app.session.project_instance) {
-        return Some(tl!("Marker owner is unavailable"));
+        return Some(None);
     }
     let Some((_, _, _, markers)) = held.owner.details(app) else {
-        return Some(tl!("Marker owner is unavailable"));
+        return Some(Some(tl!("Marker owner is unavailable")));
     };
-    (markers.iter().find(|m| m.id.0 == held.marker) != Some(&held.original)).then(|| tl!("Marker changed or was removed. Reopen it to continue."))
+    (markers.iter().find(|m| m.id.0 == held.marker) != Some(&held.original)).then(|| Some(tl!("Marker changed or was removed. Reopen it to continue.")))
 }
 
 /// Runs each pass: closes a dialog whose marker went stale, takes its answer, and serves its Add Color and Open Link requests.
@@ -196,7 +197,9 @@ pub(crate) fn poll(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let result = host.with(|h| h.take_by_id::<MarkerDialog>(id));
     let open = host.with(|h| h.get_by_id::<MarkerDialog>(id).is_some());
     if let Some(reason) = stale(app, &held) {
-        app.ui.status = reason.into();
+        if let Some(reason) = reason {
+            app.ui.status = reason.into();
+        }
         if open {
             host.with(|h| h.close_by_id(id));
         } else {

@@ -60,6 +60,20 @@ fn sequence_markers(d: &Driver) -> usize {
     d.harness.state().session.active_sequence().unwrap().markers.len()
 }
 
+/// Opening another project closes an open Edit Marker with its project and says nothing: the status keeps its hint.
+#[test]
+fn opening_another_project_closes_edit_marker_without_an_error() {
+    let mut d = Driver::demo();
+    let id = d.setup();
+    d.double_click_marker(id);
+    assert!(d.harness.state().ui.marker_properties.is_some(), "the double click opened Edit Marker");
+    d.exec("file.openDemoProject", json!({}));
+    d.frames(4);
+    assert!(d.harness.state().ui.marker_properties.is_none(), "the dialog went with its project");
+    let status = d.harness.state().ui.status.to_string();
+    assert!(!status.contains("Marker owner is unavailable"), "and no error took the status: {status}");
+}
+
 /// Add Marker on the frame of a marker opens that marker's Edit Marker dialog instead of putting a
 /// second marker on top of it: from the key, the Timeline's button and the Program monitor's.
 #[test]
