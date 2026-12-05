@@ -82,3 +82,26 @@ fn essential_sound_panel_by_id_and_by_drag() {
     d.frames(2);
     assert!(!d.ids("essentialSound.section.Ducking").is_empty());
 }
+
+/// A selection of clips of different audio types says so and asks for one type, where an untyped selection is only
+/// asked for a type.
+#[test]
+fn a_mixed_selection_asks_for_one_type_to_edit_the_clips_together() {
+    const UNTYPED: &str = "Assign an audio type to the selection:";
+    const MIXED: &str = "The selected clips have different audio types. Assign one type to edit them together.";
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Audio"}));
+    d.frames(3);
+    let seq = d.exec("sequence.inspect", json!({}));
+    let dialogue = seq["audio"][0]["items"][0]["clip"].as_u64().unwrap();
+    let music = seq["audio"][1]["items"][0]["clip"].as_u64().unwrap();
+    d.exec("timeline.select", json!({"clips": [dialogue]}));
+    d.frames(3);
+    assert!(d.harness.query_by_label(UNTYPED).is_some(), "an untyped clip is asked for a type");
+    d.click("essentialSound.type.Dialogue");
+    d.frames(2);
+    d.exec("timeline.select", json!({"clips": [dialogue, music]}));
+    d.frames(3);
+    assert!(d.harness.query_by_label(MIXED).is_some(), "a dialogue clip and an untyped clip are of different types");
+    assert!(d.harness.query_by_label(UNTYPED).is_none(), "and the untyped prompt gives way");
+}
