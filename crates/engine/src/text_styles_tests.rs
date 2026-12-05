@@ -2,8 +2,12 @@ use serde_json::{Value, json};
 
 use crate::Session;
 use filmcraft_project::graphic::{LayerContent, TEXT_LAYER, eval_layer};
-use filmcraft_project::{CharStyle, ClipId, ParamValue, TextStyleId, TrackId, is_modified, resolved_look};
+use filmcraft_project::{CharStyle, ClipId, ParamValue, TextStyle, TextStyleId, TrackId, resolved_look};
 use filmcraft_time::Tick;
+
+fn is_modified(p: &filmcraft_project::Project, own: &CharStyle, link: Option<TextStyleId>) -> bool {
+    filmcraft_project::is_modified(p, &TextStyle { look: own.clone(), ..Default::default() }, link)
+}
 
 fn demo() -> Session {
     let mut s = Session::default();
@@ -186,4 +190,64 @@ fn render_uses_style_size() {
     let before = size(&s);
     s.execute("textStyle.update", json!({"id": id, "size": before * 2.0})).unwrap();
     assert!(size(&s) > before);
+}
+
+#[test]
+fn caption_track_with_inexact_colour_is_not_modified_and_follows_updates() {
+    let mut s = demo();
+    let clip = title(&mut s);
+    let track = caption_track(&mut s);
+    let id = create_from_title(&mut s, clip);
+    // colours that 0-255 cannot hold exactly, sizes and outlines outside the caption ranges
+    s.execute("textStyle.update", json!({"id": id, "fill": [0.123, 0.9, 0.1, 1.0], "size": 2.0})).unwrap();
+    let modified = |s: &Session| {
+        let t = s.active_sequence().unwrap().caption_track(TrackId(track)).unwrap();
+        crate::text_styles::caption_track_is_modified(&s.project, &t.style)
+    };
+    s.execute("textStyle.apply", json!({"id": id, "captionTrack": track})).unwrap();
+    assert!(!modified(&s));
+    s.execute("textStyle.update", json!({"id": id, "size": 70.0, "fill": [0.5, 0.25, 0.75, 1.0]})).unwrap();
+    let t = s.active_sequence().unwrap().caption_track(TrackId(track)).unwrap();
+    assert_eq!(t.style.size, 70.0);
+    assert_eq!(t.style.color, [128, 64, 191, 255]);
+    assert!(!modified(&s));
+    // a real local edit still counts, including paragraph fields
+    let seq = s.state.active_sequence.unwrap();
+    std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().caption_track_mut(TrackId(track)).unwrap().style.align =
+        filmcraft_project::CaptionAlign::Right;
+    assert!(modified(&s));
+}
+
+#[test]
+fn update_keeps_keyframes_on_untouched_params() {
+    let mut s = demo();
+    let clip = title(&mut s);
+    let id = create_from_title(&mut s, clip);
+    let effect = text_index(&s, clip);
+    for (t, c) in [(0, "#ff0000"), (48000, "#0000ff")] {
+        s.execute("effects.setParam", json!({"clip": clip, "effect": effect, "param": "fill_color", "value": c, "keyframe": true, "time": t})).unwrap();
+    }
+    let keys = |s: &Session| {
+        let (_, it) = s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap();
+        it.effects[effect].param("fill_color").unwrap().keyframes.len()
+    };
+    assert_eq!(keys(&s), 2);
+    s.execute("textStyle.update", json!({"id": id, "size": 90.0})).unwrap();
+    assert_eq!(keys(&s), 2);
+    let (own, _) = title_look(&s, clip);
+    assert_eq!(own.size, Some(90.0));
+}
+
+#[test]
+fn paragraph_override_marks_title_modified() {
+    let mut s = demo();
+    let clip = title(&mut s);
+    create_from_title(&mut s, clip);
+    let layer_modified = |s: &Session| {
+        let (_, it) = s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap();
+        crate::text_styles::text_layer_is_modified(&s.project, &it.effects[text_index(s, clip)])
+    };
+    assert!(!layer_modified(&s));
+    set(&mut s, clip, "tracking", json!(120.0));
+    assert!(layer_modified(&s));
 }

@@ -97,8 +97,35 @@ pub fn overrides(look: &CharStyle, own: &CharStyle) -> CharStyle {
     }
 }
 
-/// True when a text linked to `style` sets a value the style sets differently (a local edit).
-/// False for unlinked texts and links to missing styles.
-pub fn is_modified(project: &Project, own: &CharStyle, style: Option<TextStyleId>) -> bool {
-    style.and_then(|id| project.text_style(id)).is_some_and(|s| !overrides(&s.look, own).is_empty())
+/// The values of `own` that differ from what `style` sets: look and paragraph fields (align,
+/// tracking, leading).
+pub fn text_overrides(style: &TextStyle, own: &TextStyle) -> TextStyle {
+    fn d<T: PartialEq + Copy>(l: Option<T>, o: Option<T>) -> Option<T> {
+        match (l, o) {
+            (Some(l), Some(o)) if l != o => Some(o),
+            _ => None,
+        }
+    }
+    TextStyle {
+        look: overrides(&style.look, &own.look),
+        align: d(style.align, own.align),
+        tracking: d(style.tracking, own.tracking),
+        leading: d(style.leading, own.leading),
+        ..Default::default()
+    }
+}
+
+impl TextStyle {
+    /// True when no look or paragraph field is set.
+    pub fn sets_nothing(&self) -> bool {
+        self.look.is_empty() && self.align.is_none() && self.tracking.is_none() && self.leading.is_none()
+    }
+}
+
+/// True when a text linked to `style` sets a value (look or paragraph field) the style sets
+/// differently (a local edit). False for unlinked texts and links to missing styles. `own` must be
+/// in the text's stored domain (for caption tracks use the engine's caption check, which quantizes
+/// the style the way caption tracks store it).
+pub fn is_modified(project: &Project, own: &TextStyle, style: Option<TextStyleId>) -> bool {
+    style.and_then(|id| project.text_style(id)).is_some_and(|s| !text_overrides(s, own).sets_nothing())
 }

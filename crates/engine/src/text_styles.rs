@@ -14,7 +14,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use filmcraft_project::graphic::{TEXT_LAYER, is_layer};
-use filmcraft_project::text_style::overrides;
+use filmcraft_project::text_style::text_overrides as local_overrides;
 use filmcraft_project::{CaptionAlign, CaptionStyle, CharStyle, ClipId, EffectInstance, ParamValue, Project, TextStyle, TextStyleFile, TextStyleId, TrackId};
 
 use crate::commands::{CommandSpec, always, bad, str_p, u64_p};
@@ -148,10 +148,13 @@ fn read_layer(e: &EffectInstance) -> TextStyle {
     TextStyle { look, align: choice_of(e, "align"), tracking: f32_of(e, "tracking"), leading: f32_of(e, "leading"), ..Default::default() }
 }
 
-/// Write the fields `t` sets into a text layer's parameters (static values; keyframes on those
-/// parameters are dropped, as the look is a fixed value).
+/// Write the fields `t` sets into a text layer's parameters. A parameter whose value already
+/// equals the new one is left alone (keeping its keyframes); a changed one becomes a static value.
 fn write_layer(e: &mut EffectInstance, t: &TextStyle) {
     let mut set = |k: &str, v: ParamValue| {
+        if e.param(k).is_some_and(|p| p.value == v) {
+            return;
+        }
         e.params.insert(k.to_string(), filmcraft_project::Param::new(v));
     };
     let l = &t.look;
@@ -264,21 +267,37 @@ fn write_caption(c: &mut CaptionStyle, t: &TextStyle) {
     }
 }
 
-/// The values of `own` that differ from what `style` sets (look and paragraph fields).
-fn local_overrides(style: &TextStyle, own: &TextStyle) -> TextStyle {
-    fn d<T: PartialEq + Copy>(l: Option<T>, o: Option<T>) -> Option<T> {
-        match (l, o) {
-            (Some(l), Some(o)) if l != o => Some(o),
-            _ => None,
-        }
+/// `t` as a caption track would store it: colours quantized to 0–255, size and outline clamped,
+/// outline on/off following its width, and no alignment captions cannot show. Comparing a caption
+/// track's look against this (not against `t`) keeps a freshly styled track unmodified.
+fn caption_domain(t: &TextStyle) -> TextStyle {
+    let mut t = t.clone();
+    let l = &mut t.look;
+    l.size = l.size.map(|v| v.clamp(4.0, 400.0));
+    l.fill = l.fill.map(|c| u8_to_f(f_to_u8(c)));
+    l.stroke_color = l.stroke_color.map(|c| u8_to_f(f_to_u8(c)));
+    l.stroke_width = l.stroke_width.map(|v| v.clamp(0.0, 40.0));
+    if l.stroke == Some(false) {
+        l.stroke_width = Some(0.0);
+    } else if let Some(w) = l.stroke_width {
+        l.stroke = Some(w > 0.0);
     }
-    TextStyle {
-        look: overrides(&style.look, &own.look),
-        align: d(style.align, own.align),
-        tracking: d(style.tracking, own.tracking),
-        leading: d(style.leading, own.leading),
-        ..Default::default()
+    if t.align.is_some_and(|a| a > 2) {
+        t.align = None;
     }
+    t
+}
+
+/// True when a caption track linked to a style has a local edit (a value the style sets
+/// differently, compared the way the track stores it). False when unlinked.
+pub fn caption_track_is_modified(project: &Project, c: &CaptionStyle) -> bool {
+    c.style.and_then(|id| project.text_style(id)).is_some_and(|s| !local_overrides(&caption_domain(s), &read_caption(c)).sets_nothing())
+}
+
+/// True when a title text layer linked to a style has a local edit (look or paragraph field).
+/// False when unlinked or not a text layer.
+pub fn text_layer_is_modified(project: &Project, e: &EffectInstance) -> bool {
+    is_text_layer(e) && filmcraft_project::is_modified(project, &read_layer(e), e.layer.as_ref().and_then(|x| x.style))
 }
 
 /// `style` with `over` on top.
@@ -350,14 +369,15 @@ fn for_target(
 
 /// Every text in the project linked to `id`: rewrite its look with `f(own) -> new`, and its link
 /// with `relink`.
-fn for_linked(pr: &mut Project, id: TextStyleId, mut f: impl FnMut(&TextStyle) -> TextStyle, relink: Option<TextStyleId>) {
+/// `f(own, caption)` gets `caption` true for caption tracks.
+fn for_linked(pr: &mut Project, id: TextStyleId, mut f: impl FnMut(&TextStyle, bool) -> TextStyle, relink: Option<TextStyleId>) {
     for item in pr.items.values_mut() {
         let Some(q) = item.as_sequence_mut() else { continue };
         for tr in q.all_tracks_mut() {
             for it in &mut tr.items {
                 for e in it.effects.iter_mut().filter(|e| is_text_layer(e)) {
                     if e.layer.as_ref().and_then(|x| x.style) == Some(id) {
-                        let new = f(&read_layer(e));
+                        let new = f(&read_layer(e), false);
                         write_layer(e, &new);
                         if let Some(x) = e.layer.as_mut() {
                             x.style = relink;
@@ -368,7 +388,7 @@ fn for_linked(pr: &mut Project, id: TextStyleId, mut f: impl FnMut(&TextStyle) -
         }
         for tr in &mut q.caption_tracks {
             if tr.style.style == Some(id) {
-                let new = f(&read_caption(&tr.style));
+                let new = f(&read_caption(&tr.style), true);
                 write_caption(&mut tr.style, &new);
                 tr.style.style = relink;
             }
@@ -383,7 +403,16 @@ fn existing(s: &Session, id: TextStyleId, cmd: &str) -> Result<TextStyle> {
 /// Change a style to `new` and carry the change to every linked text (keeping its overrides).
 fn restyle(pr: &mut Project, old: &TextStyle, new: TextStyle) {
     let id = old.id;
-    for_linked(pr, id, |own| with_overrides(&new, &local_overrides(old, own)), Some(id));
+    let old_caption = caption_domain(old);
+    for_linked(
+        pr,
+        id,
+        |own, caption| {
+            let old = if caption { &old_caption } else { old };
+            with_overrides(&new, &local_overrides(old, own))
+        },
+        Some(id),
+    );
     if let Some(s) = pr.text_style_mut(id) {
         *s = new;
     }
@@ -544,7 +573,7 @@ fn delete(s: &mut Session, p: &Value) -> Result<Value> {
     existing(s, id, cmd)?;
     s.edit("Delete Text Style", |pr, _| {
         // linked texts already carry the resolved look in their own values: keep it, drop the link
-        for_linked(pr, id, Clone::clone, None);
+        for_linked(pr, id, |own, _| own.clone(), None);
         pr.text_styles.retain(|x| x.id != id);
         Ok(())
     })?;

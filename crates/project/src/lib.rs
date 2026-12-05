@@ -51,7 +51,7 @@ pub use script::{
     ScriptColor, ScriptDocument, ScriptElement, ScriptLine, ScriptLineColor, ScriptLineId, ScriptMark, ScriptMarkId, ScriptSlate, ScriptSlateId, ScriptTake,
     ScriptTakeId,
 };
-pub use text_style::{TextStyle, TextStyleFile, TextStyleId, is_modified, resolved_look};
+pub use text_style::{TextStyle, TextStyleFile, TextStyleId, is_modified, resolved_look, text_overrides};
 pub use transcript::{Speaker, Transcript, Word};
 
 macro_rules! id_type {
