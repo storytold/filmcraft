@@ -90,6 +90,22 @@ fn deterministic() {
 }
 
 #[test]
+fn halftone_wipe_reveals_separate_dots_before_they_merge() {
+    let outgoing = Image::filled(W, H, [1.0, 0.0, 0.0, 1.0]);
+    let incoming = Image::filled(W, H, [0.0, 0.0, 1.0, 1.0]);
+    let mut effect = filmcraft_project::find_effect("halftone_wipe").unwrap().instance();
+    let spacing = 24;
+    effect.params.get_mut("dot_spacing").unwrap().value = ParamValue::Float(spacing as f64);
+    let middle = apply(&effect, &outgoing, &incoming, 0.5);
+    let (x, y) = (W / 2, H / 2);
+    assert_eq!(middle.get(x, y), incoming.get(x, y));
+    assert_eq!(middle.get(x + spacing, y), incoming.get(x + spacing, y));
+    assert_eq!(middle.get(x + spacing / 2, y), outgoing.get(x + spacing / 2, y));
+    let late = apply(&effect, &outgoing, &incoming, 0.9);
+    assert_eq!(late.get(x + spacing / 2, y), incoming.get(x + spacing / 2, y));
+}
+
+#[test]
 fn no_nan_on_degenerate_inputs() {
     let clear = Image::new(W, H);
     let (a, b) = (frame_a(), frame_b());

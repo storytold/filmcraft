@@ -144,6 +144,19 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
                 a.rem_euclid(TAU) / TAU * scale
             })
         }
+        "halftone_wipe" => {
+            let spacing = t.px("dot_spacing").max(1.0);
+            let half = spacing * 0.5;
+            let margin = st.margin();
+            // End past each cell's corners so the dots fill the spaces between them.
+            let radius = t.p * (spacing * std::f32::consts::FRAC_1_SQRT_2 + 2.0 * margin) - margin;
+            paint(t.w, t.h, |x, y| {
+                let dx = (x - cx + half).rem_euclid(spacing) - half;
+                let dy = (y - cy + half).rem_euclid(spacing) - half;
+                let distance = (dx * dx + dy * dy).sqrt() - radius;
+                wipe_px(&st, t.pa(x, y), t.pb(x, y), distance)
+            })
+        }
         "radial_wipe" => {
             let corner = t.choice("corner");
             let (ox, oy, a0) = match corner {

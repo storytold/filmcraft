@@ -93,6 +93,11 @@ both available edges, including shared cuts, wherever the playhead is. With only
 selected, it applies to those points. It uses your default transition, which may have been
 changed from Cross Dissolve. Use the drag steps above when you want one specific edge and effect.
 
+For a dotted reveal, drag **Halftone Wipe** from **Effects ▸ Video Transitions ▸ Wipe** to the
+cut. The incoming clip appears through dots that grow until they fill the picture.
+In **Effect Controls**, increase **Dot Spacing** for fewer, larger dots, or increase **Feather**
+to soften their edges. Both controls use sequence pixels.
+
 ## Fade audio in and out with Volume keyframes
 
 Each audio clip already has a **Volume** effect; you do not need to add another effect.
