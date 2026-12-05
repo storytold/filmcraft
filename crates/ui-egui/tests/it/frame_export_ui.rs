@@ -87,10 +87,10 @@ fn frame_dialog_follows_the_preference_until_a_folder_is_chosen() {
     let mut h = harness();
     let key = "general.defaultOutputFolder";
     let folder = |h: &Harness<'static, FilmcraftApp>| h.state().auto.find("exportFrame.path").unwrap().label.clone();
-    let root = std::env::temp_dir().join(format!("fc-frame-default-output-ui-{}", std::process::id()));
-    let first = root.join("first renders");
-    let second = root.join("second renders");
-    let explicit = root.join("chosen");
+    let root = tempfile::tempdir().unwrap();
+    let first = root.path().join("first renders");
+    let second = root.path().join("second renders");
+    let explicit = root.path().join("chosen");
     for dir in [&first, &second, &explicit] {
         std::fs::create_dir_all(dir).unwrap();
     }
@@ -114,7 +114,6 @@ fn frame_dialog_follows_the_preference_until_a_folder_is_chosen() {
     assert_eq!(folder(&h), explicit.to_string_lossy());
     click(&mut h, "exportFrame.export");
     assert!(explicit.join("Program clip.png").is_file());
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
