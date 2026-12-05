@@ -12,6 +12,7 @@
 
 pub mod aaf_omf;
 pub mod autosave;
+pub mod batch;
 pub mod captions;
 pub mod clip_ops;
 pub mod color;
@@ -600,6 +601,10 @@ pub struct Session {
     pub browser: media_browser::BrowserState,
     /// Nesting depth of [`Session::execute`] (commands that run other commands).
     exec_depth: u32,
+    /// Set while `command.batch` runs its steps ([`batch`]): [`Session::execute`] then sends the
+    /// project neither to the auto-save worker nor to playback, since a failing step rolls the
+    /// steps back; the batch's own call sends the outcome.
+    pub(crate) hold_snapshots: bool,
     /// Id of the outermost command [`Session::execute`] is running, stored with each undo step
     /// it makes.
     pub(crate) command_origin: Option<String>,
@@ -702,6 +707,7 @@ impl Session {
             log: Default::default(),
             browser: Default::default(),
             exec_depth: 0,
+            hold_snapshots: false,
             command_origin: None,
             media_stamps: Default::default(),
             media_scan: None,
@@ -771,7 +777,8 @@ impl Session {
     }
 
     /// Tell the worker about the current project state if it changed (cheap: an `Arc` clone and a
-    /// channel send; serialization happens on the worker). Called after every command.
+    /// channel send; serialization happens on the worker). Called after every command, except the
+    /// steps of a `command.batch`, which the batch's own call stands for (`hold_snapshots`).
     pub fn sync_persistence(&mut self) {
         let dirty = self.is_dirty();
         let Some(p) = self.persistence.as_mut() else { return };
@@ -937,9 +944,11 @@ impl Session {
         {
             self.log.push(panels::Level::Error, id, e.to_string());
         }
-        self.sync_persistence();
-        // playback reads the newest snapshot (mixer moves, mutes… are heard while playing)
-        self.previews.live.publish_project(self.project.clone());
+        if !self.hold_snapshots {
+            self.sync_persistence();
+            // playback reads the newest snapshot (mixer moves, mutes… are heard while playing)
+            self.previews.live.publish_project(self.project.clone());
+        }
         if r.is_ok() && journal {
             self.journal.push((id.to_string(), params));
             if self.journal.len() > 10_000 {
@@ -1470,6 +1479,8 @@ mod audio_placement_tests;
 mod autosave_tests;
 #[cfg(test)]
 mod avi_import_tests;
+#[cfg(test)]
+mod batch_tests;
 #[cfg(test)]
 mod clip_mismatch_tests;
 #[cfg(test)]

@@ -119,6 +119,11 @@ OPTIONS
   --data-dir <dir>              FilmCraft data directory for user export presets (headless;
                                 default: the app's data directory)
   --keep-going                  `run`: report failing lines and continue
+  --atomic                      `run`: all lines or none. Every line is checked first, then they
+                                run as one undo step (engine command.batch; one request with
+                                --bridge). A failing line rolls back the lines before it and
+                                nothing is saved; lines that act outside the project (saving,
+                                exports, imports, settings, undo) are refused before any runs
   --compact                     one-line JSON output
 
 VALUES
@@ -439,6 +444,9 @@ async fn cli_run(a: &Args) {
     } else {
         read_text(script).await.unwrap_or_else(|e| fail(format!("{script}: {e}")))
     };
+    if a.flag("--atomic") {
+        return cli_run_atomic(a, &text).await;
+    }
     let _lock = project_lock::for_save(a);
     let mut b = Backend::open(a);
     let mut failed = 0;
@@ -460,6 +468,40 @@ async fn cli_run(a: &Args) {
     if failed > 0 {
         std::process::exit(1);
     }
+}
+
+/// `run --atomic`: every line is read and checked first, then they all go to the engine as one
+/// `command.batch` (one request to the app with `--bridge`): one undo step, and a failing or refused
+/// line leaves the project as it was, reports no line as done and saves nothing (#4152).
+async fn cli_run_atomic(a: &Args, text: &str) {
+    if a.flag("--keep-going") {
+        usage("run --atomic stops at the first failing line and applies none of them; drop --keep-going");
+    }
+    let mut lines = Vec::new();
+    let mut steps = Vec::new();
+    for (n, line) in text.lines().enumerate().filter(|(_, l)| !l.trim().is_empty() && !l.trim_start().starts_with('#')) {
+        let v: Value = serde_json::from_str(line).unwrap_or_else(|e| usage(format!("line {}: {e}; nothing ran", n + 1)));
+        let id = v["id"].as_str().unwrap_or_else(|| usage(format!("line {}: missing \"id\"; nothing ran", n + 1)));
+        lines.push((n + 1, id.to_string()));
+        steps.push(json!({"id": id, "params": v.get("params").cloned().unwrap_or(json!({}))}));
+    }
+    let _lock = project_lock::for_save(a);
+    let mut b = Backend::open(a);
+    match b.exec("command.batch", json!({"steps": steps})).await {
+        Ok(r) => {
+            let results = r["results"].as_array().cloned().unwrap_or_default();
+            for ((line, id), result) in lines.iter().zip(results) {
+                outln!("{}", json!({"line": line, "id": id, "ok": true, "result": result}));
+            }
+        }
+        Err(e) => {
+            // step N of the error is the script's Nth command; `lines` gives each one's line number
+            let numbers: Vec<usize> = lines.iter().map(|(n, _)| *n).collect();
+            outln!("{}", json!({"atomic": true, "ok": false, "error": e, "lines": numbers}));
+            std::process::exit(1);
+        }
+    }
+    b.finish(a).await;
 }
 
 async fn cli_inspect(a: &Args) {
