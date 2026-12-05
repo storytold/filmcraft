@@ -372,22 +372,17 @@ fn vapictureparameterbufferav1_layout_matches_the_header() {
 /// AV1 slice parameter buffer layout matches libva's va_dec_av1.h.
 #[test]
 fn vasliceparameterbufferav1_layout_matches_the_header() {
-    assert_eq!((size_of::<VASliceParameterBufferAV1>(), align_of::<VASliceParameterBufferAV1>()), (52, 4), "VASliceParameterBufferAV1");
-    assert_eq!(offset_of!(VASliceParameterBufferAV1, slice_data_size), 0, "VASliceParameterBufferAV1.slice_data_size");
-    assert_eq!(offset_of!(VASliceParameterBufferAV1, slice_data_offset), 4, "VASliceParameterBufferAV1.slice_data_offset");
-    assert_eq!(offset_of!(VASliceParameterBufferAV1, slice_data_flag), 8, "VASliceParameterBufferAV1.slice_data_flag");
-    assert_eq!(offset_of!(VASliceParameterBufferAV1, slice_data_byte_offset), 12, "VASliceParameterBufferAV1.slice_data_byte_offset");
-    assert_eq!(offset_of!(VASliceParameterBufferAV1, slice_segment_address), 16, "VASliceParameterBufferAV1.slice_segment_address");
-    assert_eq!(offset_of!(VASliceParameterBufferAV1, RefPicList), 20, "VASliceParameterBufferAV1.RefPicList");
-    assert_eq!(offset_of!(VASliceParameterBufferAV1, slice_fields), 36, "VASliceParameterBufferAV1.slice_fields");
-    assert_eq!(offset_of!(VASliceParameterBufferAV1, slice_qp_delta), 40, "VASliceParameterBufferAV1.slice_qp_delta");
-    assert_eq!(offset_of!(VASliceParameterBufferAV1, tile_cols), 41, "VASliceParameterBufferAV1.tile_cols");
-    assert_eq!(offset_of!(VASliceParameterBufferAV1, tile_rows), 42, "VASliceParameterBufferAV1.tile_rows");
-    assert_eq!(offset_of!(VASliceParameterBufferAV1, tile_col_start_sb), 44, "VASliceParameterBufferAV1.tile_col_start_sb");
-    assert_eq!(offset_of!(VASliceParameterBufferAV1, tile_row_start_sb), 46, "VASliceParameterBufferAV1.tile_row_start_sb");
-    assert_eq!(offset_of!(VASliceParameterBufferAV1, tile_col_size_minus1), 48, "VASliceParameterBufferAV1.tile_col_size_minus1");
-    assert_eq!(offset_of!(VASliceParameterBufferAV1, tile_row_size_minus1), 50, "VASliceParameterBufferAV1.tile_row_size_minus1");
-    assert_eq!(offset_of!(VASliceParameterBufferAV1, va_reserved), 52, "VASliceParameterBufferAV1.va_reserved");
+    assert_eq!((size_of::<VASliceParameterBufferAV1>(), align_of::<VASliceParameterBufferAV1>()), (40, 4));
+    assert_eq!(offset_of!(VASliceParameterBufferAV1, slice_data_size), 0);
+    assert_eq!(offset_of!(VASliceParameterBufferAV1, slice_data_offset), 4);
+    assert_eq!(offset_of!(VASliceParameterBufferAV1, slice_data_flag), 8);
+    assert_eq!(offset_of!(VASliceParameterBufferAV1, tile_row), 12);
+    assert_eq!(offset_of!(VASliceParameterBufferAV1, tile_column), 14);
+    assert_eq!(offset_of!(VASliceParameterBufferAV1, tg_start), 16);
+    assert_eq!(offset_of!(VASliceParameterBufferAV1, tg_end), 18);
+    assert_eq!(offset_of!(VASliceParameterBufferAV1, anchor_frame_idx), 20);
+    assert_eq!(offset_of!(VASliceParameterBufferAV1, tile_idx_in_tile_list), 22);
+    assert_eq!(offset_of!(VASliceParameterBufferAV1, va_reserved), 24);
 }
 
 /// VP9 picture parameter buffer layout matches libva's va_dec_vp9.h.
