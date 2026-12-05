@@ -184,3 +184,47 @@ fn edit_find_in_markers_goes_to_each_match_in_turn() {
     assert!(s.execute("edit.find", json!({"scope": "markers"})).is_err(), "no text, colour or kind");
     assert!(s.execute("edit.find", json!({"scope": "markers", "text": "fix", "in": "clips"})).is_err());
 }
+
+#[test]
+fn edit_find_in_markers_refuses_rows_and_operators_it_would_ignore() {
+    let mut s = Session::default();
+    let f = fixture(&mut s);
+    let rows = json!([{"column": "Name", "operator": "contains", "text": "fix"}, {"column": "Name", "operator": "contains", "text": "pop"}]);
+    assert!(s.execute("edit.find", json!({"scope": "markers", "rows": rows, "matchAll": true})).is_err(), "two texts, one would be ignored");
+    assert!(s.execute("edit.find", json!({"scope": "markers", "operator": "doesNotContain", "text": "fix"})).is_err(), "not a contains search");
+    // a second row left empty, as the dialog sends, is still one search
+    let rows = json!([{"column": "Name", "operator": "contains", "text": "pickup"}, {"column": "Name", "operator": "contains", "text": ""}]);
+    assert_eq!(s.execute("edit.find", json!({"scope": "markers", "rows": rows})).unwrap()["marker"], f.pickup);
+}
+
+#[test]
+fn find_next_moves_past_a_marker_it_cannot_go_to() {
+    let mut s = Session::default();
+    let f = fixture(&mut s);
+    // a clip marker whose media frame the clip doesn't use (trimmed away), so going to it fails
+    let hidden = s
+        .edit("Add Clip Marker", |p, _| {
+            let id = MarkerId(p.alloc_id());
+            let (_, it) = p.sequence_mut(f.b).and_then(|q| q.find_item_mut(f.clip)).ok_or_else(|| filmcraft_engine::EngineError::Other("no clip".into()))?;
+            let mut m = it.markers[0].clone();
+            m.id = id;
+            m.start = it.source_out() + Tick(1);
+            m.name = "Fix later".into();
+            it.markers.push(m);
+            Ok(id.0)
+        })
+        .unwrap();
+    assert!(s.execute("markers.goTo", json!({"target": "clip", "sequence": f.b.0, "clip": f.clip.0, "marker": hidden})).is_err());
+
+    let mut reached = vec![s.execute("edit.find", json!({"scope": "markers", "text": "fix", "in": "name"})).unwrap()["marker"].as_u64().unwrap()];
+    let mut failures = 0;
+    // two matches: "Fix colour", then the hidden one
+    for _ in 0..2 {
+        match s.execute("edit.findNext", json!({})) {
+            Ok(r) => reached.push(r["marker"].as_u64().unwrap()),
+            Err(_) => failures += 1,
+        }
+    }
+    assert_eq!(failures, 1, "the marker that can't be shown fails once, then Find Next moves on");
+    assert_eq!(reached, vec![f.fix_colour, f.fix_colour], "and wraps back to the first match");
+}
