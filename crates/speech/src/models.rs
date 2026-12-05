@@ -529,6 +529,9 @@ mod tests {
         let directory = model_dir(root.path(), &model);
         std::fs::create_dir_all(&directory).unwrap();
         std::fs::write(directory.join("tiny.bin"), b"abc").unwrap();
+        // a file of the person's own keeps the folder, so its permissions can be restored even
+        // when root removes the model file anyway
+        std::fs::write(directory.join("keep.txt"), b"mine").unwrap();
         std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o000)).unwrap();
         // root reads it anyway: then there is no failure to see
         let readable = std::fs::symlink_metadata(directory.join("tiny.bin")).is_ok();
