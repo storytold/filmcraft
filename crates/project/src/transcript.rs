@@ -162,6 +162,43 @@ impl Transcript {
         }
         Ok(())
     }
+
+    /// Replace the words in the media range `range` with the words of `part` that fall in it, and
+    /// keep the words outside it: what transcribing part of an item again changes.
+    ///
+    /// A word is in the range when its midpoint is (as the sequence transcript decides which clip
+    /// a word is heard through); the words taken from `part` are clamped to the range. Speakers of
+    /// `part` are matched to this transcript's speakers by name, and names it does not have yet
+    /// are added. The language and source stay unless this transcript has none. The result is
+    /// [normalized](Self::normalize).
+    pub fn splice(&mut self, range: TimeRange, part: &Transcript) {
+        let inside = |w: &Word| range.contains(Tick(w.start.0 + (w.end.max(w.start).0 - w.start.0) / 2));
+        self.words.retain(|w| !inside(w));
+        for word in part.words.iter().filter(|w| inside(w)) {
+            let mut w = word.clone();
+            w.start = w.start.max(range.start);
+            w.end = w.end.min(range.end()).max(w.start);
+            w.speaker = word.speaker.map(|i| {
+                let name = part.speakers.get(i as usize).map_or_else(|| format!("Speaker {}", i as usize + 1), |s| s.name.clone());
+                let at = match self.speakers.iter().position(|s| s.name == name) {
+                    Some(at) => at,
+                    None => {
+                        self.speakers.push(Speaker { name });
+                        self.speakers.len() - 1
+                    }
+                };
+                u32::try_from(at).unwrap_or(u32::MAX)
+            });
+            self.words.push(w);
+        }
+        if self.language.is_empty() {
+            self.language.clone_from(&part.language);
+        }
+        if self.source.is_empty() {
+            self.source.clone_from(&part.source);
+        }
+        self.normalize();
+    }
 }
 
 #[cfg(test)]
