@@ -51,6 +51,14 @@ pub struct SettingsDraft {
     /// Result of the last Label Color Presets button, or its error.
     #[serde(default)]
     pub preset_message: String,
+    /// Control (synthetic) input changed Settings › AI Integrations in this dialog: an agent or a
+    /// script, not the person. OK then saves everything else and puts those values back.
+    #[serde(default)]
+    pub agents_by_control: bool,
+    /// The last OK's save failed: the session already holds those values, so the next OK writes the
+    /// preferences again even when the draft no longer differs from them.
+    #[serde(default)]
+    pub save_pending: bool,
 }
 
 /// Open the dialog on a category page.
@@ -322,6 +330,14 @@ fn appearance_modes(app: &mut FilmcraftApp, ui: &mut Ui, d: &mut SettingsDraft) 
 /// Patch the open dialog's draft (`ui.set {"settings": {"page": "trim", "values": {key: value}}}`).
 pub fn patch(app: &mut FilmcraftApp, p: &Value) -> Result<(), String> {
     let d = app.ui.settings.as_mut().ok_or("the Settings dialog is not open")?;
+    // Settings › AI Integrations names the folders agents may use: control input doesn't fill it in
+    // for the person's next OK (`person_only_agent_settings` covers clicks and typing). The check reads
+    // the pointer each key writes, so `integrations/readRoot` is refused like `integrations.readRoot`.
+    if let Some(m) = p.get("values").and_then(Value::as_object)
+        && m.keys().any(|k| ptr(k).split('/').nth(1) == Some(AGENTS))
+    {
+        return Err(tl!("Only you can change AI Integrations: control input can't set its values.").to_string());
+    }
     if let Some(page) = p.get("page").and_then(Value::as_str) {
         d.page = settings::category(page).ok_or_else(|| format!("unknown settings category `{page}`"))?.id.into();
     }
@@ -433,7 +449,7 @@ fn combo(app: &mut FilmcraftApp, ui: &mut Ui, key: &str, label: &str, current: &
     let mut chosen = None;
     let mut items: Vec<(String, Rect, String)> = Vec::new();
     // the current choice is cut to the box's width (the open list shows it whole)
-    let r = craft_ui::ComboBox::from_id_salt(("settings", key))
+    let r = crate::legacy_dropdown::Dropdown::from_id_salt(("settings", key))
         .selected_text(RichText::new(crate::i18n::t(&shown)).size(12.5))
         .width(width.min(ui.available_width()))
         .truncate()
@@ -796,6 +812,7 @@ fn custom(app: &mut FilmcraftApp, ui: &mut Ui, d: &mut SettingsDraft, name: &str
                 ),
             );
         }
+        "agents" => agents_page(app, ui, d),
         "appearanceModes" => appearance_modes(app, ui, d),
         "labelPresets" => label_presets(app, ui, d),
         "autoSaveStatus" => {
@@ -818,6 +835,94 @@ fn custom(app: &mut FilmcraftApp, ui: &mut Ui, d: &mut SettingsDraft, name: &str
         }
         _ => {}
     }
+}
+
+/// Settings ▸ AI Integrations: the shared Agents page (`craft_automation::ui::agents`) over the
+/// `integrations` section of the dialog's values. OK saves them with [`apply_agent_settings`].
+#[cfg(not(target_arch = "wasm32"))]
+fn agents_page(app: &mut FilmcraftApp, ui: &mut Ui, d: &mut SettingsDraft) {
+    let t = app.tokens;
+    if !app.agents.mcp_flag() {
+        // FilmCraft had no agent consent of its own before the launcher's switch, so without the flag
+        // there is nothing to set here.
+        note(
+            ui,
+            &t,
+            tl!(
+                "AI apps reach the open FilmCraft window once ArtCraft Launcher › Settings › AI agents is available on this computer. Until then they work with FilmCraft without a window."
+            ),
+        );
+        return;
+    }
+    let mut draft = craft_ui::patterns::preferences::SettingsDraft::default();
+    if let Err(e) = draft.replace(&json!({ AGENTS: d.values[AGENTS].clone() })) {
+        note(ui, &t, &e);
+        return;
+    }
+    let status = app.agents.status();
+    let out = craft_automation::ui::agents::AgentsPage::new(AGENTS, &mut draft, &status).mcp_flag(true).show(ui);
+    if out.changed
+        && let Some(values) = draft.to::<Value>()
+    {
+        d.values[AGENTS] = values[AGENTS].clone();
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn agents_page(app: &mut FilmcraftApp, ui: &mut Ui, _: &mut SettingsDraft) {
+    let t = app.tokens;
+    note(ui, &t, tl!("AI apps work with the desktop app; the web version has no connection for them."));
+}
+
+/// The settings section of the agent settings (Settings ▸ AI Integrations).
+const AGENTS: &str = "integrations";
+
+/// OK: the draft's changes saved, the agent settings first ([`apply_agent_settings`]). A save that
+/// fails after the session took the values (`Session::set_prefs` sets them, then writes the file) is
+/// tried again by the next OK, which would otherwise find no difference and close.
+fn save(app: &mut FilmcraftApp, d: &mut SettingsDraft) -> Result<(), String> {
+    let mut changes = Map::new();
+    diff("", &app.session.prefs.to_value(), &d.values, &mut changes);
+    person_only_agent_settings(app, d, &mut changes)?;
+    let saved = apply_agent_settings(app, &d.values, &mut changes).and_then(|()| {
+        if !changes.is_empty() {
+            app.session.execute("prefs.set", json!({ "values": changes })).map(drop).map_err(|e| e.to_string())
+        } else if d.save_pending {
+            app.session.set_prefs(app.session.prefs.clone()).map_err(|e| format!("saving preferences: {e}"))
+        } else {
+            Ok(())
+        }
+    });
+    d.save_pending = saved.is_err();
+    saved
+}
+
+/// OK, before the agent settings are saved: Settings › AI Integrations names the folders agents may
+/// use, so only the person changes it. Values control input changed, or an OK control input clicked,
+/// are not saved: they go back to the saved ones, and the dialog stays open and says why.
+fn person_only_agent_settings(app: &FilmcraftApp, d: &mut SettingsDraft, changes: &mut Map<String, Value>) -> Result<(), String> {
+    let touched = changes.keys().any(|key| key == AGENTS || key.starts_with("integrations."));
+    if !touched || !(d.agents_by_control || app.synthetic_pass) {
+        return Ok(());
+    }
+    d.values[AGENTS] = app.session.prefs.to_value()[AGENTS].clone();
+    d.agents_by_control = false;
+    changes.retain(|key, _| key != AGENTS && !key.starts_with("integrations."));
+    Err(tl!("Only you can change AI Integrations: these values were changed by an agent or a script, so they were put back. Set them yourself and click OK.")
+        .to_string())
+}
+
+/// OK: the agent settings go through [`filmcraft_engine::Session::set_agent_settings`], since no
+/// command may change them (an agent could widen its own folders); the rest of `changes` stays for
+/// `prefs.set`.
+fn apply_agent_settings(app: &mut FilmcraftApp, values: &Value, changes: &mut Map<String, Value>) -> Result<(), String> {
+    let before = changes.len();
+    changes.retain(|key, _| key != AGENTS && !key.starts_with("integrations."));
+    if changes.len() == before {
+        return Ok(());
+    }
+    let agents = serde_json::from_value(values[AGENTS].clone()).map_err(|e| e.to_string())?;
+    app.session.set_agent_settings(agents).map_err(|e| format!("saving preferences: {e}"))
 }
 
 fn rows(app: &mut FilmcraftApp, ui: &mut Ui, d: &mut SettingsDraft, list: &[Row]) {
@@ -864,6 +969,7 @@ fn rows(app: &mut FilmcraftApp, ui: &mut Ui, d: &mut SettingsDraft, list: &[Row]
 /// Draw the dialog; returns whether it stays open.
 pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) -> bool {
     let Some(mut d) = app.ui.settings.take() else { return false };
+    let agents_before = d.values[AGENTS].clone();
     crate::widgets::revert_drag_on_escape(ctx, egui::Id::unique("settings-dialog-before-drag"), &mut d);
     let t = app.tokens;
     let mut close = false;
@@ -947,15 +1053,17 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) -> bool {
         });
         ui.add_space(14.0);
     });
+    // Typed, picked or reset by control input (`ui.click`, `ui.type`, `ui.key`): an agent's change.
+    if app.synthetic_pass && d.values[AGENTS] != agents_before {
+        d.agents_by_control = true;
+    }
     if apply {
-        let mut changes = Map::new();
-        diff("", &app.session.prefs.to_value(), &d.values, &mut changes);
-        match if changes.is_empty() { Ok(Value::Null) } else { app.session.execute("prefs.set", json!({ "values": changes })) } {
-            Ok(_) => {
+        match save(app, &mut d) {
+            Ok(()) => {
                 close = true;
                 app.apply_prefs(ctx);
             }
-            Err(e) => d.message = e.to_string(),
+            Err(e) => d.message = e,
         }
     }
     // (the modal's own close also fires on Escape: not while a drag is being cancelled)
@@ -973,12 +1081,132 @@ mod tests {
     use super::*;
     use crate::theme::ThemeKind;
 
+    /// OK saves Settings ▸ AI Integrations although `prefs.set` refuses the agent settings (an agent
+    /// must not change its own folders); the other changes are left for `prefs.set`.
+    /// Control input (an agent's `ui.click` / `ui.type`) can't change Settings › AI Integrations: the
+    /// dialog puts the values back and says so; the person's own change saves.
+    #[test]
+    fn control_input_does_not_save_the_agent_settings() {
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default());
+        open(&mut app, "integrations").unwrap();
+        let mut d = app.ui.settings.take().unwrap();
+        put(&mut d.values, "integrations.readRoot", json!("/wider"));
+        let mut changes = Map::new();
+        diff("", &app.session.prefs.to_value(), &d.values, &mut changes);
+        app.synthetic_pass = true;
+        assert!(person_only_agent_settings(&app, &mut d, &mut changes).is_err());
+        assert!(changes.is_empty());
+        assert_eq!(get(&d.values, "integrations.readRoot"), &json!(""), "put back");
+        assert_eq!(app.session.prefs.integrations.read_root, "");
+
+        // `ui.set` doesn't fill the values in for the person's next OK either.
+        app.ui.settings = Some(d);
+        assert!(patch(&mut app, &json!({"values": {"integrations.readRoot": "/wider"}})).is_err());
+        assert!(patch(&mut app, &json!({"values": {"integrations": {"readRoot": "/wider"}}})).is_err());
+        assert!(patch(&mut app, &json!({"values": {"integrations/readRoot": "/wider"}})).is_err());
+        let mut d = app.ui.settings.take().unwrap();
+        assert_eq!(get(&d.values, "integrations.readRoot"), &json!(""));
+
+        // Typed by control input earlier, OK clicked by the person: still not saved.
+        put(&mut d.values, "integrations.readRoot", json!("/wider"));
+        d.agents_by_control = true;
+        app.synthetic_pass = false;
+        let mut changes = Map::new();
+        diff("", &app.session.prefs.to_value(), &d.values, &mut changes);
+        assert!(person_only_agent_settings(&app, &mut d, &mut changes).is_err());
+
+        // The person's own change goes through.
+        put(&mut d.values, "integrations.readRoot", json!("/mine"));
+        let mut changes = Map::new();
+        diff("", &app.session.prefs.to_value(), &d.values, &mut changes);
+        person_only_agent_settings(&app, &mut d, &mut changes).unwrap();
+        apply_agent_settings(&mut app, &d.values, &mut changes).unwrap();
+        assert_eq!(app.session.prefs.integrations.read_root, "/mine");
+    }
+
+    /// The dialog itself notices control input: Reset… clicked by an agent on AI Integrations, then
+    /// OK clicked by the person, keeps the saved values and the dialog open.
+    #[test]
+    fn reset_by_control_input_is_not_saved_by_the_persons_ok() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default());
+        let mut agents = app.session.prefs.integrations.clone();
+        agents.read_root = "/mine".into();
+        app.session.set_agent_settings(agents).unwrap();
+        open(&mut app, "integrations").unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let app = app.with_control(rx);
+        let mut h = Harness::builder().with_size(vec2(1400.0, 1000.0)).build_eframe(move |cc| {
+            crate::framework::install_headless(&cc.egui_ctx);
+            app
+        });
+        h.run_steps(4);
+        // the agent's `ui.click`, through the app's input hook as in the running app
+        let (req, reply) = crate::control::ControlRequest::new("ui.click", json!({"id": "settings.reset"}));
+        tx.send(req).unwrap();
+        for _ in 0..20 {
+            let ctx = h.ctx.clone();
+            let mut raw = std::mem::take(h.input_mut());
+            eframe::App::raw_input_hook(h.state_mut(), &ctx, &mut raw);
+            *h.input_mut() = raw;
+            h.step();
+        }
+        assert_eq!(reply.try_recv().unwrap()["ok"], json!(true));
+        assert_ne!(*get(&h.state().ui.settings.as_ref().unwrap().values, "integrations.readRoot"), json!("/mine"), "reset in the draft");
+        h.get_by_label("OK").click();
+        h.run_steps(3);
+        assert_eq!(h.state().session.prefs.integrations.read_root, "/mine");
+        let d = h.state().ui.settings.as_ref().expect("the dialog stays open");
+        assert_eq!(*get(&d.values, "integrations.readRoot"), json!("/mine"), "put back");
+        assert!(!d.message.is_empty());
+    }
+
+    /// A save that failed after the session took the values is tried again by the next OK, instead
+    /// of the dialog closing with the change missing from the preferences file.
+    #[test]
+    fn ok_after_a_failed_save_writes_the_preferences() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("preferences.json");
+        // The file's place is taken by a folder: the first save fails.
+        std::fs::create_dir(&file).unwrap();
+        let mut session = filmcraft_engine::Session::default();
+        session.prefs_path = Some(file.clone());
+        let mut app = FilmcraftApp::new(session);
+        open(&mut app, "autoSave").unwrap();
+        let mut d = app.ui.settings.take().unwrap();
+        put(&mut d.values, "autoSave.maxVersions", json!(7));
+        assert!(save(&mut app, &mut d).is_err());
+        std::fs::remove_dir(&file).unwrap();
+        save(&mut app, &mut d).unwrap();
+        assert_eq!(filmcraft_engine::autosave::Preferences::load(&file).auto_save.max_versions, 7);
+    }
+
+    #[test]
+    fn ok_saves_the_agent_settings_past_prefs_set() {
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default());
+        open(&mut app, "integrations").unwrap();
+        let mut d = app.ui.settings.take().unwrap();
+        put(&mut d.values, "integrations.readRoot", json!("/agents/in"));
+        put(&mut d.values, "integrations.whenAppClosed", json!("headless"));
+        put(&mut d.values, "autoSave.maxVersions", json!(7));
+        let mut changes = Map::new();
+        diff("", &app.session.prefs.to_value(), &d.values, &mut changes);
+        assert!(app.session.execute("prefs.set", json!({ "values": changes.clone() })).is_err(), "the command refuses them");
+        apply_agent_settings(&mut app, &d.values, &mut changes).unwrap();
+        assert_eq!(app.session.prefs.integrations.read_root, "/agents/in");
+        assert_eq!(app.session.prefs.integrations.when_app_closed.name(), "headless");
+        assert_eq!(changes.keys().collect::<Vec<_>>(), ["autoSave.maxVersions"]);
+    }
+
     #[test]
     fn favorite_theme_star_and_shortcut_select_explicit_family() {
         use egui_kittest::{Harness, kittest::Queryable};
         let mut app = FilmcraftApp::new(filmcraft_engine::Session::default());
         open(&mut app, "appearance").unwrap();
-        let mut h = Harness::builder().with_size(vec2(1400.0, 1000.0)).build_eframe(move |_| app);
+        let mut h = Harness::builder().with_size(vec2(1400.0, 1000.0)).build_eframe(move |cc| {
+            crate::framework::install_headless(&cc.egui_ctx);
+            app
+        });
         h.run_steps(4);
         h.get_by_label("Add to favorites: Dark").click();
         h.run_steps(3);
