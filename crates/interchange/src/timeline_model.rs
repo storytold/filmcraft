@@ -789,7 +789,6 @@ fn normalize_otio_clip(clip: &mut serde_json::Value, kind: film::TrackKind, bana
         let eligible_kind = if audio { EffectKind::Audio } else { EffectKind::Video };
         let mut named = Vec::new();
         let mut unmatched = Vec::new();
-        let mut recognized = false;
         for effect in clip.get("effects").and_then(Value::as_array).into_iter().flatten() {
             let schema = effect.get("OTIO_SCHEMA").and_then(Value::as_str).unwrap_or("");
             if schema.starts_with("LinearTimeWarp.") || schema.starts_with("FreezeFrame.") {
@@ -799,16 +798,13 @@ fn normalize_otio_clip(clip: &mut serde_json::Value, kind: film::TrackKind, bana
             if schema == "Effect.1"
                 && let Some(def) = film::effect::find_effect_by_name(name).filter(|def| def.kind == eligible_kind)
             {
-                recognized = true;
-                if !def.intrinsic {
-                    named.push(def.instance());
-                }
+                named.push((def, effect.get("enabled").and_then(Value::as_bool).unwrap_or(true)));
             } else {
                 unmatched.push(name);
             }
         }
 
-        if recognized || (!audio && level.is_some()) {
+        if !named.is_empty() || (!audio && level.is_some()) {
             let mut list = if audio { film::effect::intrinsic_audio() } else { film::effect::intrinsic_video() };
             if !audio
                 && let Some(level) = level
@@ -816,7 +812,17 @@ fn normalize_otio_clip(clip: &mut serde_json::Value, kind: film::TrackKind, bana
             {
                 opacity.value = film::ParamValue::Float(level * 100.0);
             }
-            list.extend(named);
+            for (def, enabled) in named {
+                if def.intrinsic
+                    && let Some(intrinsic) = list.iter_mut().find(|e| e.effect == def.id)
+                {
+                    intrinsic.enabled = enabled;
+                } else {
+                    let mut instance = def.instance();
+                    instance.enabled = enabled;
+                    list.push(instance);
+                }
+            }
             if let Ok(value) = serde_json::to_value(list) {
                 for name in unmatched {
                     report.warn(format!("OTIO effect \"{name}\" is not supported"));
@@ -1363,6 +1369,24 @@ mod tests {
         assert_eq!(clip.speed, 1.5);
         assert!(report.entries.iter().any(|e| e.message.contains("Unknown plugin")));
         assert!(!report.entries.iter().any(|e| e.message.contains("Gaussian Blur")));
+    }
+
+    #[test]
+    fn otio_import_keeps_bypassed_effects_disabled() {
+        use serde_json::json;
+        let (clip, _) = import_external_otio(
+            0,
+            "Video",
+            json!(null),
+            json!([
+                {"OTIO_SCHEMA": "Effect.1", "effect_name": "Gaussian Blur", "enabled": false},
+                {"OTIO_SCHEMA": "Effect.1", "effect_name": "Opacity", "enabled": false}
+            ]),
+            json!({}),
+        );
+        assert!(!clip.effect("gaussian_blur").unwrap().enabled);
+        assert!(!clip.effect("opacity").unwrap().enabled);
+        assert_eq!(clip.effects.iter().filter(|e| e.effect == "opacity").count(), 1);
     }
 
     #[test]
