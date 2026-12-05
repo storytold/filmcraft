@@ -75,7 +75,7 @@ impl BinModel<ProjectKey> for FilmBins<'_> {
                 item.label_name = Some(super::labels::name(labels, source.label, source.custom_label_color));
                 let badge = media_badge(self.app, source);
                 if badge.offline {
-                    item.status = if badge.unreadable { TileStatus::Unreadable } else { TileStatus::Offline(Some(badge.offline_text.into())) };
+                    item.status = if badge.unreadable { TileStatus::Unreadable } else { TileStatus::Offline(badge.offline_text.map(Into::into)) };
                     item.status_tip = badge.offline_reason.map(Into::into);
                 }
                 if badge.proxy {
@@ -190,7 +190,9 @@ pub fn item_icon(k: &ItemKind) -> IconId {
 pub struct Badge {
     pub offline: bool,
     pub unreadable: bool,
-    pub offline_text: &'static str,
+    /// What the offline mark says after the framework's own "Offline": `None` for media that is
+    /// simply offline, so the mark does not say the word twice.
+    pub offline_text: Option<&'static str>,
     /// Why an Unreadable item cannot be read: the error the media pool recorded, shown on hover.
     pub offline_reason: Option<String>,
     pub proxy: bool,
@@ -202,7 +204,7 @@ pub struct Badge {
 /// offline, with the word the badge shows and, for an Unreadable file, the error the media pool
 /// recorded; then whether a proxy is attached and whether proxies are on.
 pub fn media_badge(app: &FilmcraftApp, it: &filmcraft_project::ProjectItem) -> Badge {
-    let mut b = Badge { offline: false, unreadable: false, offline_text: "", offline_reason: None, proxy: false, proxy_on: false };
+    let mut b = Badge { offline: false, unreadable: false, offline_text: None, offline_reason: None, proxy: false, proxy_on: false };
     let target = match &it.kind {
         ItemKind::Subclip { parent, .. } => app.session.project.item(*parent),
         _ => Some(it),
@@ -210,17 +212,17 @@ pub fn media_badge(app: &FilmcraftApp, it: &filmcraft_project::ProjectItem) -> B
     let Some(m) = target.and_then(|t| t.as_media()) else { return b };
     let id = target.map(|t| t.id).unwrap_or(it.id);
     if m.offline {
-        (b.offline, b.offline_text) = (true, tl!("Offline"));
+        b.offline = true;
     } else if app.session.offline.missing.contains(&id) {
-        (b.offline, b.offline_text) = (true, tl!("Media missing"));
+        (b.offline, b.offline_text) = (true, Some(tl!("Media missing")));
     } else if let Some(st) = app.session.media.offline_status(id) {
         b.offline = true;
         if st.reason == filmcraft_render::offline::OfflineReason::Unreadable {
             b.unreadable = true;
-            b.offline_text = tl!("Unreadable");
+            b.offline_text = Some(tl!("Unreadable"));
             b.offline_reason = Some(st.error).filter(|e| !e.is_empty());
         } else {
-            b.offline_text = tl!("Media missing");
+            b.offline_text = Some(tl!("Media missing"));
         }
     }
     b.proxy = m.proxy.is_some();
