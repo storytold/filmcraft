@@ -298,12 +298,12 @@ fn new_color_matte_uses_the_program_sample_when_confirmed() {
     let count = d.app().session.project.items.len();
     d.ok("ui.set", json!({"focused": "Project"}));
     d.menu("window.maximizeFrame");
-    assert!(d.has("panel.Project"));
-    assert!(!d.has("program.picture"), "the maximized Project panel hides Program");
+    assert!(d.app().auto.find_current("panel.Project").is_some());
+    assert!(d.app().auto.find_current("program.picture").is_none(), "the maximized Project panel hides Program");
     d.menu("file.newColorMatte");
     d.ok("ui.set", json!({"menuDialog": {"name": "Sampled matte"}}));
     d.click("colorMatte.eyedropper");
-    assert!(d.has("program.picture"), "arming reveals the Program picture from the maximized layout");
+    assert!(d.app().auto.find_current("program.picture").is_some(), "arming reveals the Program picture from the maximized layout");
     d.click("program.picture");
     let picked = picked_matte_color(&mut d, "#000000");
     let [red, green, blue, _] = filmcraft_color::parse_hex(&picked).unwrap();
