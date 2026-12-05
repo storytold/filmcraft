@@ -17,7 +17,7 @@
 //! - Paths that came from a document (the project file, a template, an interchange file) are
 //!   opened through [`crate::doc_path`] ([`MediaPool::follow`]); a refused one renders as missing.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
@@ -39,7 +39,7 @@ pub struct OfflineStatus {
     pub error: String,
 }
 
-/// An offline item an export or a rendered frame drew the slate for (#1054). `status` is the
+/// An item whose picture was unavailable during an export or frame render. `status` is the
 /// word `media.status` uses: `missing`, `offline` (made offline) or `unreadable`.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct OfflineMedia {
@@ -500,12 +500,12 @@ impl MediaPool {
 
     /// A render-side provider bound to a project snapshot (proxies when enabled).
     pub fn provider(self: &Arc<Self>, project: Arc<Project>, services: Arc<dyn Services>) -> PoolProvider {
-        PoolProvider { pool: self.clone(), project, services, full_res: false, used: None, own: None }
+        PoolProvider { pool: self.clone(), project, services, full_res: false, report: None, own: None }
     }
 
     /// A provider that always reads full-resolution media (export).
     pub fn full_res_provider(self: &Arc<Self>, project: Arc<Project>, services: Arc<dyn Services>) -> PoolProvider {
-        PoolProvider { pool: self.clone(), project, services, full_res: true, used: None, own: None }
+        PoolProvider { pool: self.clone(), project, services, full_res: true, report: None, own: None }
     }
 }
 
@@ -527,10 +527,16 @@ pub struct PoolProvider {
     pub services: Arc<dyn Services>,
     /// Ignore proxies (export always renders full resolution).
     pub full_res: bool,
-    /// Items asked for so far, when recording ([`PoolProvider::recording`]).
-    used: Option<Mutex<BTreeSet<ItemId>>>,
+    /// Items and video failures observed by this render ([`PoolProvider::recording`]).
+    report: Option<Mutex<MediaReport>>,
     /// Per media item, its own copy or None to share the pool's source ([`PoolProvider::own_sources`]).
     own: Option<Mutex<HashMap<ItemId, Option<SharedSource>>>>,
+}
+
+#[derive(Default)]
+struct MediaReport {
+    used: BTreeSet<ItemId>,
+    frame_errors: BTreeMap<ItemId, String>,
 }
 
 impl PoolProvider {
@@ -542,23 +548,31 @@ impl PoolProvider {
         self
     }
 
-    /// This provider, remembering the items it is asked for so [`PoolProvider::offline_used`] can
-    /// tell which of them rendered offline.
+    /// This provider, recording the items it renders and any required frames it could not decode.
     pub fn recording(mut self) -> Self {
-        self.used = Some(Mutex::new(BTreeSet::new()));
+        self.report = Some(Mutex::default());
         self
     }
 
-    /// The offline items among those asked for since [`PoolProvider::recording`], once each, in
-    /// item order (subclips count as their media). Empty when not recording.
+    /// Reports each unavailable media item once, including failures limited to this render.
     pub fn offline_used(&self) -> Vec<OfflineMedia> {
-        let Some(used) = &self.used else { return Vec::new() };
-        let used = used.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        let media: BTreeSet<ItemId> = used.into_iter().filter_map(|i| self.project.resolve_media(i).map(|(id, _, _)| id)).collect();
+        let Some(report) = &self.report else { return Vec::new() };
+        let report = report.lock().unwrap_or_else(PoisonError::into_inner);
+        let media: BTreeSet<ItemId> = report.used.iter().filter_map(|&i| self.project.resolve_media(i).map(|(id, _, _)| id)).collect();
         media
             .into_iter()
             .filter_map(|id| {
-                let st = self.pool.offline_status(id)?;
+                let st = self.pool.offline_status(id).or_else(|| {
+                    let error = report.frame_errors.get(&id)?.clone();
+                    let media = self.project.item(id)?.as_media()?;
+                    // A proxy-aware render may have read the proxy or fallen back to the original.
+                    let proxy_possible = !self.full_res && self.pool.use_proxies() && media.proxy.is_some();
+                    let path = match &media.media {
+                        MediaRef::File { path } if !proxy_possible => path.clone(),
+                        _ => String::new(),
+                    };
+                    Some(OfflineStatus { reason: OfflineReason::Unreadable, path, error })
+                })?;
                 let status = match st.reason {
                     OfflineReason::Missing => "missing",
                     OfflineReason::MadeOffline => "offline",
@@ -573,8 +587,8 @@ impl PoolProvider {
 
 impl filmcraft_render::SourceProvider for PoolProvider {
     fn source(&self, item: ItemId) -> Option<SharedSource> {
-        if let Some(used) = &self.used {
-            used.lock().unwrap_or_else(PoisonError::into_inner).insert(item);
+        if let Some(report) = &self.report {
+            report.lock().unwrap_or_else(PoisonError::into_inner).used.insert(item);
         }
         if let Some(own) = &self.own
             && let Some((media, _, _)) = self.project.resolve_media(item)
@@ -597,6 +611,16 @@ impl filmcraft_render::SourceProvider for PoolProvider {
             }
         }
         if self.full_res { self.pool.full_res_source(&self.project, item, &*self.services) } else { self.pool.source_for(&self.project, item, &*self.services) }
+    }
+
+    fn report_video_frame_error(&self, item: ItemId, error: &MediaError) {
+        if let Some(report) = &self.report
+            && matches!(error, MediaError::Decode(_) | MediaError::Io(_))
+            && !filmcraft_media::pending::is_set()
+            && let Some((id, _, _)) = self.project.resolve_media(item)
+        {
+            report.lock().unwrap_or_else(PoisonError::into_inner).frame_errors.entry(id).or_insert_with(|| error.to_string());
+        }
     }
 }
 
