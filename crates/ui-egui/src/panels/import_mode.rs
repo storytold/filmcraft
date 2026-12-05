@@ -16,9 +16,13 @@ use serde_json::json;
 
 use crate::FilmcraftApp;
 
-/// A source card's picture is this many glyphs wide and one glyph (the large thumbnail step) high: production's cards
-/// were about 260 points wide round a 48-point glyph.
+/// A source card's picture is this many glyphs (the large thumbnail step) wide: production's cards were about 260
+/// points wide.
 const SOURCE_CARD_GLYPHS: f32 = 5.25;
+
+/// A source card's picture is this many glyphs high, its glyph at the top and the rest left open: production's cards
+/// stood the glyph at their top and the name well under it, about 150 points tall in all.
+const SOURCE_CARD_ROWS: f32 = 2.0;
 
 /// Shows import sources and recent projects.
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
@@ -56,14 +60,14 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             Text::new(tl!("Add media to your project. Drop files or folders anywhere in the window, or choose a source below.")).shade(Shade::Muted).show(ui);
             let source = keyed(&cards, |card| card.0);
             // The start page scrolls; the grid takes its full height inside it.
-            // Production's source cards: flat, the glyph large in the accent at the start, a glyph high and a little over
-            // five glyphs wide (q842's start page, row 1652).
+            // Production's source cards: flat, the glyph large in the accent at the top start, two glyphs of picture and
+            // a little over five glyphs wide (q842's start page, rows 1652 and 1777).
             let grid = TileGrid::new(tl!("Import"))
                 .card()
                 .card_text(CardText::Source)
                 .thumb_size(ThumbSize::Large)
                 .zoom(GridZoom::Fixed(f64::from(SOURCE_CARD_GLYPHS)))
-                .aspect(SOURCE_CARD_GLYPHS)
+                .aspect(SOURCE_CARD_GLYPHS / SOURCE_CARD_ROWS)
                 .detail_line()
                 .activate(ActivateOn::Click)
                 .natural_height(true);
