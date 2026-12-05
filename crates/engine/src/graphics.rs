@@ -342,6 +342,74 @@ fn set_props_on(
     Ok(counts)
 }
 
+/// The axis values a `*.setFontAxis` call asks for: `tag` + `value`, or `axes` {tag: value}.
+fn axis_request(p: &Value, cmd: &str) -> Result<std::collections::BTreeMap<String, f32>> {
+    let mut want = std::collections::BTreeMap::new();
+    if let Some(m) = p.get("axes").and_then(Value::as_object) {
+        for (k, v) in m {
+            want.insert(k.clone(), v.as_f64().ok_or_else(|| bad(cmd, format!("axis `{k}`: need a number")))? as f32);
+        }
+    }
+    if let Some(tag) = str_p(p, "tag") {
+        let v = f64_p(p, "value").ok_or_else(|| bad(cmd, "need `value`"))?;
+        want.insert(tag.to_string(), v as f32);
+    }
+    if want.is_empty() {
+        return Err(bad(cmd, "need `tag` and `value`, or `axes`"));
+    }
+    Ok(want)
+}
+
+/// The requested axis values clamped to the axes of `font` + `style` ([`fonts::clamp_axes`]).
+/// A static font refuses them (Disabled, with the reason); a tag the font lacks is a bad parameter.
+pub(crate) fn clamp_font_axes(font: &str, style: &str, p: &Value, cmd: &str) -> Result<std::collections::BTreeMap<String, f32>> {
+    use filmcraft_text::fonts;
+    let want = axis_request(p, cmd)?;
+    let family = if font.is_empty() { fonts::DEFAULT_FAMILY } else { font };
+    let style = if style.is_empty() { "Regular" } else { style };
+    let axes = fonts::axes(family, style);
+    if axes.is_empty() {
+        return Err(EngineError::Disabled(cmd.to_string(), format!("{family} is not a variable font; it has no axes to set")));
+    }
+    if let Some(k) = want.keys().find(|k| !axes.iter().any(|a| &a.tag == *k)) {
+        let have: Vec<&str> = axes.iter().map(|a| a.tag.as_str()).collect();
+        return Err(bad(cmd, format!("{family} has no axis `{k}` (it has {have:?})")));
+    }
+    Ok(fonts::clamp_axes(family, style, &want))
+}
+
+/// `graphics.setFontAxis`: variable-font axis values of a text layer, keyframe-aware at the
+/// playhead like `graphics.set`.
+fn set_font_axis(s: &mut Session, p: &Value) -> Result<Value> {
+    const ID: &str = "graphics.setFontAxis";
+    let clip = target_clip(s, p).ok_or_else(|| bad(ID, "no graphic clip"))?;
+    let (_, ei) = layer_effect_index(s, clip, p)?;
+    let tl = time_p(s, p, "").unwrap_or_else(|| s.playhead());
+    let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
+    let (_, it) = seq.find_item(clip).ok_or_else(|| bad(ID, "no such clip"))?;
+    let mt = it.source_time_at(tl.clamp(it.start, it.end() - Tick(1)));
+    let e = it.effects.get(ei).ok_or_else(|| bad(ID, "no such layer"))?;
+    let Some(LayerContent::Text(tp)) = eval_layer(e, mt, (seq.settings.width, seq.settings.height)).map(|l| l.content) else {
+        return Err(bad(ID, "the layer is not a text layer"));
+    };
+    let values = clamp_font_axes(&tp.font, &tp.style, p, ID)?;
+    let merge = bool_p(p, "merge").unwrap_or(false).then(|| format!("{ID}:{}:{ei}", clip.0));
+    if bool_p(p, "begin").unwrap_or(false) {
+        s.history.merge_key = None;
+    }
+    let out = values.clone();
+    s.edit_sequence_as("Change Font Axis", merge.as_deref(), move |q, _, _| {
+        let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
+        let e = it.effects.get_mut(ei).ok_or_else(|| bad(ID, "no such layer"))?;
+        for (tag, v) in &values {
+            let v = ParamValue::Float(f64::from(*v));
+            e.params.entry(graphic::axis_param(tag)).or_insert_with(|| Param::new(v.clone())).set_at(mt, v);
+        }
+        Ok(())
+    })?;
+    Ok(json!({ "axes": out }))
+}
+
 /// Turn a text layer into point text (no box; the lines the box wrapped become real lines) or
 /// paragraph text (a box fitted to the text). The text stays where it is: the layer's origin
 /// moves between the first baseline and the box's top-left corner, and the anchor point is
@@ -1169,6 +1237,15 @@ pub fn commands() -> Vec<CommandSpec> {
                     Ok(Value::Null)
                 }
             },
+        ),
+        spec(
+            "graphics.setFontAxis",
+            "Set Font Axis",
+            &[],
+            None,
+            r#"{"clip":id?,"layer":n|name?,"tag":"wght","value":f32 (clamped to the axis range)|"axes":{"wght":700,…} (several at once, e.g. a named instance),"time":ticks?,"merge":bool?,"begin":bool?} — variable fonts only; a static font answers Disabled"#,
+            has_graphic,
+            set_font_axis,
         ),
         spec(
             "graphics.setTextType",

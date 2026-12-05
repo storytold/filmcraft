@@ -404,6 +404,16 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                         rows(bui);
                     }
                 }
+                // a text layer's variable-font axis values (`font.axis.<tag>`), keyframed like any row
+                for pd in axis_param_defs(e, mt_now) {
+                    param_row(app, bui, body, clip, idx, e, None, &pd, mt_now, &mut actions, &lane, &lx, it, &mut keys);
+                    if app.ui.expanded_fx.contains(&graph_key(clip, idx, pd.id))
+                        && let Some(param) = e.params.get(pd.id)
+                        && param.is_animated()
+                    {
+                        graph_rows(app, bui, body, clip, idx, None, &pd, param, &lane, it, &mut actions, &mut keys);
+                    }
+                }
                 if crate::panels::masks::maskable(e) {
                     crate::panels::masks::effect_rows(app, bui, body, clip, idx, e, mt_now, &mut actions, &lane, &lx, it, &mut keys);
                 }
@@ -663,6 +673,59 @@ fn ignored_by_uniform_scale(it: &TrackItem, e: &EffectInstance, param: &str, mt:
         return value.and_then(|v| v.as_bool()).unwrap_or(false);
     }
     uniform.and_then(|p| p.value.as_bool()).unwrap_or(e.effect == "motion")
+}
+
+/// Most distinct axis row names kept for the panel's lifetime (a hostile project cannot grow it).
+const MAX_AXIS_NAMES: usize = 256;
+
+/// A `'static` copy of `s`: parameter definitions hold `'static` ids and labels, and axis rows are
+/// made from the font at run time. Each distinct string is stored once; past
+/// [`MAX_AXIS_NAMES`] there is none.
+fn interned(s: &str) -> Option<&'static str> {
+    use std::sync::{Mutex, OnceLock};
+    static NAMES: OnceLock<Mutex<std::collections::BTreeSet<&'static str>>> = OnceLock::new();
+    let mut set = NAMES.get_or_init(Default::default).lock().ok()?;
+    if let Some(x) = set.get(s) {
+        return Some(x);
+    }
+    if set.len() >= MAX_AXIS_NAMES {
+        return None;
+    }
+    let x: &'static str = Box::leak(s.to_string().into_boxed_str());
+    set.insert(x);
+    Some(x)
+}
+
+/// Row definitions for the axis values a text layer has (`font.axis.<tag>`), with the range and
+/// name of the layer's font axis (the tag when the font lacks it).
+fn axis_param_defs(e: &EffectInstance, mt: Tick) -> Vec<filmcraft_project::ParamDef> {
+    use filmcraft_project::graphic::{AXIS_PARAM_PREFIX, TEXT_LAYER};
+    if e.effect != TEXT_LAYER {
+        return Vec::new();
+    }
+    let text = |k: &str| match e.params.get(k).map(|p| p.value_at(mt)) {
+        Some(ParamValue::Text(s)) if !s.is_empty() => Some(s),
+        _ => None,
+    };
+    let family = text("font").unwrap_or_else(|| filmcraft_text::fonts::DEFAULT_FAMILY.to_string());
+    let style = text("font_style").unwrap_or_else(|| "Regular".to_string());
+    let axes = filmcraft_text::fonts::axes(&family, &style);
+    e.params
+        .keys()
+        .filter_map(|k| {
+            let tag = k.strip_prefix(AXIS_PARAM_PREFIX)?;
+            let a = axes.iter().find(|a| a.tag == tag);
+            let (min, max, default) = a.map_or((-1000.0, 1000.0, 0.0), |a| (f64::from(a.min), f64::from(a.max), f64::from(a.default)));
+            Some(filmcraft_project::ParamDef {
+                id: interned(k)?,
+                label: interned(a.map_or(tag, |a| a.name.as_str()))?,
+                kind: ParamKind::Float { min, max, soft_min: min, soft_max: max, unit: "", decimals: 0 },
+                default: ParamValue::Float(default),
+                animatable: true,
+                group: None,
+            })
+        })
+        .collect()
 }
 
 #[allow(clippy::too_many_arguments)]

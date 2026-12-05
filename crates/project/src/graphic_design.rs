@@ -101,6 +101,9 @@ pub struct CharStyle {
     /// 0 normal, 1 all caps, 2 small caps.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub caps: Option<u32>,
+    /// Variable-font axis values by axis tag (user units), e.g. `wght`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub axes: Option<BTreeMap<String, f32>>,
 }
 
 impl CharStyle {
@@ -129,6 +132,7 @@ impl CharStyle {
             tracking: over.tracking.or(self.tracking),
             baseline_shift: over.baseline_shift.or(self.baseline_shift),
             caps: over.caps.or(self.caps),
+            axes: over.axes.clone().or_else(|| self.axes.clone()),
         }
     }
 }

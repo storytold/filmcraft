@@ -738,10 +738,26 @@ fn style_strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, r: Rect, track_idx: us
                     }
                     if resp.clicked() {
                         actions.push(("captions.setStyle".into(), json!({"track": tr.id.0, "fontStyle": name})));
+                        // a variable font's named instance also moves the axis sliders to it
+                        if let Some(i) = filmcraft_text::fonts::named_instances(&st.font).into_iter().find(|i| i.name.eq_ignore_ascii_case(name)) {
+                            actions.push(("captions.setFontAxis".into(), json!({"track": tr.id.0, "axes": i.coords})));
+                        }
                     }
                 }
             });
         app.auto.add("text.captions.style.fontStyle", r.response.rect, "Caption font style");
+        // one slider per visible axis of a variable font, over the axis's own range
+        let fstyle = if st.font_style.is_empty() { "Regular" } else { st.font_style.as_str() };
+        for ax in filmcraft_text::fonts::axes(&st.font, fstyle).into_iter().filter(|a| !a.hidden) {
+            let mut v = st.axes.get(&ax.tag).copied().unwrap_or(ax.default);
+            ui.label(egui::RichText::new(&ax.name).size(11.0).color(app.tokens.text_dim));
+            let resp = ui.add(egui::Slider::new(&mut v, ax.min..=ax.max).show_value(true));
+            let resp = crate::widgets::accessible_name(resp, &ax.name);
+            app.auto.add(&format!("text.captions.font.axis.{}", ax.tag), resp.rect, &ax.name);
+            if resp.drag_stopped() || (resp.changed() && !resp.dragged()) {
+                actions.push(("captions.setFontAxis".into(), json!({"track": tr.id.0, "tag": ax.tag, "value": v})));
+            }
+        }
         let mut size = st.size;
         let resp = ui.add(crate::widgets::number_drag(&mut size).range(8.0..=200.0).speed(0.5).suffix(" px"));
         app.auto.add("text.captions.style.size", resp.rect, "Caption size");

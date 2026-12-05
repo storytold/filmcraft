@@ -645,6 +645,10 @@ pub struct Coords {
 }
 
 impl Coords {
+    /// Whether the face has variation axes (and axis values were given).
+    pub fn is_variable(&self) -> bool {
+        self.len > 0
+    }
     /// Whether this is the font's default location.
     pub fn is_default(&self) -> bool {
         self.v.iter().all(|x| *x == 0)

@@ -99,6 +99,9 @@ pub struct CaptionStyle {
     /// Saved text style the track is linked to (`textStyle.apply`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub style: Option<crate::TextStyleId>,
+    /// Variable-font axis values by axis tag (user units); ignored by static fonts.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub axes: std::collections::BTreeMap<String, f32>,
 }
 
 impl Default for CaptionStyle {
@@ -117,6 +120,7 @@ impl Default for CaptionStyle {
             outline_color: [0, 0, 0, 255],
             font_style: "SemiBold".into(),
             style: None,
+            axes: Default::default(),
         }
     }
 }

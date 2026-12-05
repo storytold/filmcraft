@@ -50,7 +50,7 @@ pub fn text_styles(t: &TextProps) -> (TextStyle, ParagraphStyle) {
             caps: caps_of(t.caps),
             underline: t.underline,
             strikethrough: t.strikethrough,
-            axes: Default::default(),
+            axes: t.axes.clone(),
         },
         ParagraphStyle {
             align: match t.align {
@@ -94,6 +94,10 @@ pub fn text_runs(t: &TextProps, base: &TextStyle) -> Vec<StyleRun> {
                 caps: c.caps.map_or(base.caps, caps_of),
                 underline: c.underline.unwrap_or(base.underline),
                 strikethrough: c.strikethrough.unwrap_or(base.strikethrough),
+                axes: match &c.axes {
+                    Some(over) => base.axes.iter().chain(over).map(|(k, v)| (k.clone(), *v)).collect(),
+                    None => base.axes.clone(),
+                },
                 ..base.clone()
             },
         })

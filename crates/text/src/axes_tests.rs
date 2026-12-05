@@ -58,3 +58,15 @@ fn named_instance_matches_coords() {
     let a = wght();
     assert!((a.min..=a.max).contains(&w("Bold")));
 }
+
+/// "Bold" on the variable font is emboldened synthetically only while no weight is given: with a
+/// `wght` value the font draws that weight itself, without doubling it.
+#[test]
+fn weight_axis_replaces_synthetic_bold() {
+    let bold = |axes: BTreeMap<String, f32>| {
+        let st = TextStyle { family: VARIABLE_FAMILY.into(), style: "Bold".into(), size: 64.0, axes, ..Default::default() };
+        layout_uncached("Hi", &st, &ParagraphStyle::default()).glyphs.iter().any(|g| g.synth_bold)
+    };
+    assert!(bold(BTreeMap::new()));
+    assert!(!bold(BTreeMap::from([("wght".to_string(), wght().max)])));
+}

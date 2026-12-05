@@ -36,7 +36,7 @@ pub struct TextStyle {
     /// Extra line spacing in px.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub leading: Option<f32>,
-    /// Variable-font axis values by axis tag (empty until variable fonts are supported).
+    /// Variable-font axis values by axis tag (user units); a linked text takes them as its own.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub axes: BTreeMap<String, f32>,
 }
@@ -94,6 +94,7 @@ pub fn overrides(look: &CharStyle, own: &CharStyle) -> CharStyle {
         tracking: d(&look.tracking, &own.tracking),
         baseline_shift: d(&look.baseline_shift, &own.baseline_shift),
         caps: d(&look.caps, &own.caps),
+        axes: d(&look.axes, &own.axes),
     }
 }
 
@@ -111,14 +112,20 @@ pub fn text_overrides(style: &TextStyle, own: &TextStyle) -> TextStyle {
         align: d(style.align, own.align),
         tracking: d(style.tracking, own.tracking),
         leading: d(style.leading, own.leading),
+        axes: axis_overrides(&style.axes, &own.axes),
         ..Default::default()
     }
+}
+
+/// The axis values of `own` that `style` also sets, but differently.
+pub fn axis_overrides(style: &BTreeMap<String, f32>, own: &BTreeMap<String, f32>) -> BTreeMap<String, f32> {
+    own.iter().filter(|(k, v)| style.get(*k).is_some_and(|s| s != *v)).map(|(k, v)| (k.clone(), *v)).collect()
 }
 
 impl TextStyle {
     /// True when no look or paragraph field is set.
     pub fn sets_nothing(&self) -> bool {
-        self.look.is_empty() && self.align.is_none() && self.tracking.is_none() && self.leading.is_none()
+        self.look.is_empty() && self.align.is_none() && self.tracking.is_none() && self.leading.is_none() && self.axes.is_empty()
     }
 }
 

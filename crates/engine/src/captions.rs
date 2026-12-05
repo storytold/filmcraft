@@ -617,6 +617,27 @@ pub fn commands() -> Vec<CommandSpec> {
                 Ok(Value::Null)
             },
         ),
+        spec(
+            "captions.setFontAxis",
+            "Caption Font Axis",
+            &[],
+            None,
+            r#"{"track":id|"C1","tag":"wght","value":f32 (clamped to the axis range)|"axes":{"wght":700,…}} — variable fonts only; a static font answers Disabled"#,
+            has_caption_track,
+            |s, p| {
+                const ID: &str = "captions.setFontAxis";
+                let tid = track_param(s, p).ok_or_else(|| bad(ID, "no such caption track"))?;
+                let st = s.active_sequence().and_then(|q| q.caption_track(tid)).map(|t| t.style.clone()).ok_or_else(|| bad(ID, "no such caption track"))?;
+                let values = crate::graphics::clamp_font_axes(&st.font, &st.font_style, p, ID)?;
+                let out = values.clone();
+                s.edit_sequence("Caption Font Axis", move |q, _, _| {
+                    let t = q.caption_track_mut(tid).ok_or_else(|| bad(ID, "no such caption track"))?;
+                    t.style.axes.extend(values);
+                    Ok(())
+                })?;
+                Ok(json!({ "track": tid.0, "axes": out }))
+            },
+        ),
         spec("captions.copyStyle", "Copy Caption Track Style", &[], None, r#"{"track":id|"C1"?}"#, has_caption_track, |s, p| {
             let tid = track_param(s, p).ok_or_else(|| bad("captions.copyStyle", "no such caption track"))?;
             let style = s.active_sequence().and_then(|q| q.caption_track(tid)).map(|t| t.style.clone()).ok_or(EngineError::NoSequence)?;

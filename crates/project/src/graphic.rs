@@ -295,6 +295,27 @@ pub struct TextProps {
     pub vertical: bool,
     /// Per-character style overrides as *byte* ranges of `text` (sorted, non-overlapping).
     pub runs: Vec<(std::ops::Range<usize>, crate::graphic_design::CharStyle)>,
+    /// Variable-font axis values by tag (the layer's `font.axis.<tag>` parameters).
+    pub axes: std::collections::BTreeMap<String, f32>,
+}
+
+/// Parameter id prefix of a text layer's variable-font axis values (`font.axis.wght`…). They are
+/// not in the layer definition: a layer gets one when an axis is first set, and it keyframes like
+/// any other parameter.
+pub const AXIS_PARAM_PREFIX: &str = "font.axis.";
+
+/// The parameter id of axis `tag`.
+pub fn axis_param(tag: &str) -> String {
+    format!("{AXIS_PARAM_PREFIX}{tag}")
+}
+
+/// A layer's axis values at media time `t` (finite values only).
+pub fn layer_axes(e: &EffectInstance, t: Tick) -> std::collections::BTreeMap<String, f32> {
+    e.params
+        .iter()
+        .filter_map(|(k, p)| Some((k.strip_prefix(AXIS_PARAM_PREFIX)?.to_string(), p.value_at(t).as_f64()? as f32)))
+        .filter(|(k, v)| !k.is_empty() && v.is_finite())
+        .collect()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -389,6 +410,7 @@ pub fn eval_layer(e: &EffectInstance, t: Tick, frame: (u32, u32)) -> Option<Laye
                 box_width: ff(e, "box_width", t).max(0.0),
                 box_height: ff(e, "box_height", t).max(0.0),
                 vertical: bb(e, "vertical", t),
+                axes: layer_axes(e, t),
             }
         }),
         SHAPE_LAYER => {

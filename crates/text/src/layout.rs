@@ -629,7 +629,8 @@ impl Para<'_> {
                         y: -g.dy - st.baseline_shift,
                         size: g.size,
                         cluster: self.base + g.cluster,
-                        synth_bold: pr.synth_bold || st.faux_bold,
+                        // a variable font given a weight draws at it, not also emboldened
+                        synth_bold: (pr.synth_bold && !(g.coords.is_variable() && st.axes.contains_key("wght"))) || st.faux_bold,
                         synth_italic: pr.synth_italic || st.faux_italic,
                         coords: g.coords,
                         run: si as u16,

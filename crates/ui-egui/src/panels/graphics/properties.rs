@@ -211,6 +211,58 @@ impl Ctx<'_> {
             self.set(id, json!(nv));
         }
     }
+    /// One slider per visible axis of a variable font (none for a static font), over the axis's
+    /// own range, with a stopwatch for its `font.axis.<tag>` parameter. Values go through
+    /// `graphics.setFontAxis`, which clamps them.
+    fn axis_sliders(&mut self, ui: &mut egui::Ui, family: &str, style: &str) {
+        let fam = if family.is_empty() { filmcraft_text::fonts::DEFAULT_FAMILY } else { family };
+        let st = if style.is_empty() { "Regular" } else { style };
+        for a in filmcraft_text::fonts::axes(fam, st).into_iter().filter(|a| !a.hidden) {
+            let pid = graphic::axis_param(&a.tag);
+            let v = self.e.params.get(&pid).map_or(f64::from(a.default), |p| p.value_at(self.mt).as_f64().unwrap_or(f64::from(a.default)));
+            let (r, mut vui) = self.row(ui, &a.name);
+            let (lo, hi) = (f64::from(a.min), f64::from(a.max));
+            let mut val = v;
+            let slider = vui.add(egui::Slider::new(&mut val, lo..=hi).show_value(false));
+            let slider = crate::widgets::accessible_name(slider, &a.name);
+            let (_, nv) = crate::widgets::hot_number(
+                &mut vui,
+                &a.name,
+                egui::Id::unique(("gfxaxis", self.clip.0, self.layer, a.tag.as_str())),
+                val,
+                HotNumberOptions::new((hi - lo) / 300.0, (lo, hi), 0, "", &self.t),
+            );
+            self.autos.push((format!("graphics.font.axis.{}", a.tag), slider.rect, a.name.clone()));
+            let new = if slider.changed() { Some(val) } else { nv };
+            if let Some(x) = new {
+                let begin = slider.drag_started() || !slider.dragged();
+                self.actions.push((
+                    "graphics.setFontAxis".into(),
+                    json!({"clip": self.clip.0, "layer": self.layer, "tag": a.tag, "value": x, "merge": true, "begin": begin}),
+                ));
+            }
+            // the stopwatch, once the layer has the parameter (a first change creates it)
+            if self.e.params.contains_key(&pid) {
+                let animated = self.e.params.get(&pid).is_some_and(|p| p.is_animated());
+                let sw = Rect::from_center_size(pos2(r.min.x + 8.0, r.center().y), vec2(12.0, 12.0));
+                let resp = ui
+                    .interact(sw.expand(2.0), egui::Id::unique(("gfxsw", self.clip.0, self.layer, pid.as_str())), Sense::click())
+                    .on_hover_text(tl!("Toggle animation"));
+                let tint = if animated {
+                    self.t.accent
+                } else if resp.hovered() {
+                    self.t.text
+                } else {
+                    self.t.text_faint
+                };
+                icons::paint(ui.painter(), sw, Icon::Stopwatch, tint);
+                self.autos.push((format!("graphics.font.axis.{}.stopwatch", a.tag), sw, "Toggle animation".to_string()));
+                if resp.clicked() {
+                    self.actions.push(("effects.toggleAnimation".into(), json!({"clip": self.clip.0, "effect": self.eidx, "param": pid})));
+                }
+            }
+        }
+    }
     /// Draw an inline numeric field without a label row or stopwatch, register it for automation
     /// and emit the edited value through `Ctx::set` when it changes.
     fn number_in(&mut self, vui: &mut egui::Ui, label: &str, field: NumberField<'_>) {
@@ -704,6 +756,7 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             let response = crate::widgets::accessible_name(r.response, "Font");
             cx.auto("font", response.rect, "Font");
             let styles: Vec<String> = fams.iter().find(|(f, _)| f.eq_ignore_ascii_case(&family)).map(|(_, s)| s.clone()).unwrap_or_default();
+            let instances = filmcraft_text::fonts::named_instances(&family);
             let (_, mut vui) = cx.row(ui, tl!("Font Style"));
             let r = crate::legacy_dropdown::Dropdown::from_id_salt(("gfx-style", clip.0, l)).selected_text(&style).width(170.0).show_ui(&mut vui, |ui| {
                 for st in styles.iter().map(String::as_str).chain(["Bold", "Italic", "Bold Italic"]).filter({
@@ -719,11 +772,16 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                 }) {
                     if ui.selectable_label(st == style, st).clicked() {
                         cx.set("font_style", json!(st));
+                        // a variable font's named instance also moves the axis sliders to it
+                        if let Some(i) = instances.iter().find(|i| i.name == st) {
+                            cx.actions.push(("graphics.setFontAxis".into(), json!({"clip": clip.0, "layer": l, "axes": i.coords})));
+                        }
                     }
                 }
             });
             let response = crate::widgets::accessible_name(r.response, "Font Style");
             cx.auto("font_style", response.rect, "Font Style");
+            cx.axis_sliders(ui, &family, &style);
             cx.number(ui, tl!("Font Size"), NumberField { id: "size", speed: 0.5, range: (1.0, 2000.0), decimals: 0, unit: "" });
             let align = match pv(e, "align", mt) {
                 ParamValue::Choice(c) => c,

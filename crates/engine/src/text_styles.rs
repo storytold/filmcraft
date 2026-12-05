@@ -13,7 +13,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use filmcraft_project::graphic::{TEXT_LAYER, is_layer};
+use filmcraft_project::graphic::{AXIS_PARAM_PREFIX, TEXT_LAYER, axis_param, is_layer};
 use filmcraft_project::text_style::text_overrides as local_overrides;
 use filmcraft_project::{CaptionAlign, CaptionStyle, CharStyle, ClipId, EffectInstance, ParamValue, Project, TextStyle, TextStyleFile, TextStyleId, TrackId};
 
@@ -95,6 +95,12 @@ fn text_of(e: &EffectInstance, k: &str) -> Option<String> {
 fn read_layer(e: &EffectInstance) -> TextStyle {
     let def = filmcraft_project::find_effect(&e.effect).map(|d| d.instance());
     let get = |k: &str| e.param(k).or_else(|| def.as_ref().and_then(|d| d.param(k))).map(|p| p.value.clone());
+    let axes: std::collections::BTreeMap<String, f32> = e
+        .params
+        .iter()
+        .filter_map(|(k, p)| Some((k.strip_prefix(AXIS_PARAM_PREFIX)?.to_string(), p.value.as_f64()? as f32)))
+        .filter(|(k, v)| !k.is_empty() && v.is_finite())
+        .collect();
     let mut full = EffectInstance { params: Default::default(), ..e.clone() };
     for k in [
         "font",
@@ -145,8 +151,9 @@ fn read_layer(e: &EffectInstance) -> TextStyle {
         tracking: None,
         baseline_shift: f32_of(e, "baseline_shift"),
         caps: choice_of(e, "caps"),
+        axes: None,
     };
-    TextStyle { look, align: choice_of(e, "align"), tracking: f32_of(e, "tracking"), leading: f32_of(e, "leading"), ..Default::default() }
+    TextStyle { look, align: choice_of(e, "align"), tracking: f32_of(e, "tracking"), leading: f32_of(e, "leading"), axes, ..Default::default() }
 }
 
 /// Write the fields `t` sets into a text layer's parameters. A parameter whose value already
@@ -209,6 +216,9 @@ fn write_layer(e: &mut EffectInstance, t: &TextStyle) {
             set(k, ParamValue::Color(v));
         }
     }
+    for (tag, v) in &t.axes {
+        set(&axis_param(tag), ParamValue::Float(f64::from(*v)));
+    }
 }
 
 fn u8_to_f(c: [u8; 4]) -> [f32; 4] {
@@ -234,7 +244,7 @@ fn read_caption(c: &CaptionStyle) -> TextStyle {
         CaptionAlign::Center => 1,
         CaptionAlign::Right => 2,
     };
-    TextStyle { look, align: Some(align), ..Default::default() }
+    TextStyle { look, align: Some(align), axes: c.axes.clone(), ..Default::default() }
 }
 
 fn write_caption(c: &mut CaptionStyle, t: &TextStyle) {
@@ -260,6 +270,7 @@ fn write_caption(c: &mut CaptionStyle, t: &TextStyle) {
     if l.stroke == Some(false) {
         c.outline = 0.0;
     }
+    c.axes.extend(t.axes.iter().map(|(k, v)| (k.clone(), *v)));
     match t.align {
         Some(0) => c.align = CaptionAlign::Left,
         Some(1) => c.align = CaptionAlign::Center,
@@ -308,6 +319,7 @@ fn with_overrides(style: &TextStyle, over: &TextStyle) -> TextStyle {
         align: over.align.or(style.align),
         tracking: over.tracking.or(style.tracking),
         leading: over.leading.or(style.leading),
+        axes: style.axes.iter().chain(&over.axes).map(|(k, v)| (k.clone(), *v)).collect(),
         ..Default::default()
     }
 }
@@ -519,7 +531,7 @@ fn redefine(s: &mut Session, p: &Value) -> Result<Value> {
     let old = existing(s, id, cmd)?;
     let from = target(s, p.get("from").ok_or_else(|| bad(cmd, "need `from`"))?, cmd)?;
     let own = read_target(s, from, cmd)?;
-    let new = TextStyle { id, name: old.name.clone(), axes: old.axes.clone(), ..own };
+    let new = TextStyle { id, name: old.name.clone(), ..own };
     s.edit("Redefine Text Style", |pr, _| {
         // the source text matches the new definition, so it is no longer modified
         restyle(pr, &old, new);
