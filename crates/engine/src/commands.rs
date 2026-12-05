@@ -267,6 +267,15 @@ pub(crate) fn named_items(s: &Session, spec: &CommandSpec, p: &Value) -> Option<
 pub(crate) fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: cmd.into(), msg: msg.into() }
 }
+/// The agent settings (`integrations`, Settings ▸ AI Integrations) decide where agents may open and
+/// save files, so no command changes them: an agent could otherwise widen its own folders. Only the
+/// Settings dialog does ([`Session::set_agent_settings`]).
+fn refuse_agent_settings(cmd: &str, key: &str) -> Result<()> {
+    if key == "integrations" || key.starts_with("integrations.") {
+        return Err(bad(cmd, "the agent settings (`integrations`) are changed only in Settings ▸ AI Integrations, by the person using FilmCraft"));
+    }
+    Ok(())
+}
 /// A call that only reports, so it is not journaled although its command edits: `sequence.settings`
 /// with nothing to change (`null` or `{}`) answers the settings, as `sequence.inspect` does (#1540).
 pub(crate) fn reports_only(id: &str, p: &Value) -> bool {
@@ -1848,6 +1857,17 @@ fn build() -> Vec<CommandSpec> {
             let as_sequence = p.get("imageSequence").and_then(Value::as_bool).unwrap_or(false);
             let detect = !as_sequence && s.prefs.media.import_image_sequences && paths.len() == 1;
             for path in paths {
+                // A project file merges natively, even when the Media Browser asks for image sequences.
+                if crate::project_import::is_project_file(&path) {
+                    match crate::project_import::import(s, &path, bin) {
+                        Ok(r) => {
+                            sequences.extend(r["sequences"].as_array().cloned().unwrap_or_default());
+                            reports.push(r);
+                        }
+                        Err(e) => errors.push(e.to_string()),
+                    }
+                    continue;
+                }
                 if as_sequence || (detect && detect_image_sequence(s, &path)) {
                     match import_image_sequence(s, &path, bin) {
                         Ok((id, frames, missing)) => {
@@ -2093,10 +2113,12 @@ fn build() -> Vec<CommandSpec> {
         cmd!("prefs.set", "Set Preferences", [], None, r#"{"key":str,"value":any}|{"values":{key:value}}"#, always, |s, p| {
             let mut next = s.prefs.clone();
             if let Some(k) = str_p(p, "key") {
+                refuse_agent_settings("prefs.set", k)?;
                 next.set(k, p.get("value").cloned().ok_or_else(|| bad("prefs.set", "need `value`"))?).map_err(|e| bad("prefs.set", e))?;
             }
             if let Some(m) = p.get("values").and_then(Value::as_object) {
                 for (k, v) in m {
+                    refuse_agent_settings("prefs.set", k)?;
                     next.set(k, v.clone()).map_err(|e| bad("prefs.set", e))?;
                 }
             }
@@ -2106,11 +2128,13 @@ fn build() -> Vec<CommandSpec> {
         cmd!("prefs.reset", "Reset Preferences", [], None, r#"{"category":str?}"#, always, |s, p| {
             let next = match str_p(p, "category") {
                 Some(c) => {
+                    refuse_agent_settings("prefs.reset", c)?;
                     let mut n = s.prefs.clone();
                     n.reset_category(c).map_err(|e| bad("prefs.reset", e))?;
                     n
                 }
-                None => Default::default(),
+                // Everything else back to its defaults; the agent settings stay the person's.
+                None => crate::autosave::Preferences { integrations: s.prefs.integrations.clone(), ..Default::default() },
             };
             s.set_prefs(next).map_err(|e| EngineError::Other(format!("saving preferences: {e}")))?;
             Ok(s.prefs.to_value())
@@ -2120,7 +2144,7 @@ fn build() -> Vec<CommandSpec> {
             "Media…",
             ["File", "Export"],
             None,
-            r#"{"path":str,"preset":str?,"settings":ExportSettings?,"format":"h264|hevc|prores|dnxhr|apv|mjpeg|mxf-op1a|mxf-opatom|png|tiff|bmp|jpg|tga|dpx|exr|gif|wav|aiff|aac|mp3|flac"?,"audioCodec":"auto|aac|pcm|flac"?,"flacLevel":0..8=5,"width":u32?,"height":u32?,"fps":f64?,"bitrateKbps":u32?,"bitrateMode":"cbr|vbr1Pass|vbr2Pass|crf"?,"crf":0..51=23,"hardwareEncoding":"off|auto"?,"scale":f32=1,"audio":bool=true,"quality":0..100,"burnCaptions":bool=false,"alpha":bool=false,"exrCompression":"none|rle|zips|zip"?,"captionSidecar":"srt|vtt"?,"loudnessLufs":f64?,"proresProfile":"proxy|lt|standard|hq|4444|4444xq"?,"dnxProfile":"lb|sq|hq|hqx"?,"apvProfile":"422-10|422-12|444-10|444-12|4444-10|4444-12|400-10"?,"h264Profile":"baseline|main|high|high10"?,"h264IntraOnly":bool=false,"mxfVideoCodec":"dnxhr|proRes|h264"?,"sequence":id?,"range":"entire|inOut|workArea|custom"?,"startSeconds":f64?,"endSeconds":f64?,"wait":bool=false}"#,
+            r#"{"path":str,"preset":str?,"settings":ExportSettings?,"format":"h264|hevc|prores|dnxhr|apv|mjpeg|mxf-op1a|mxf-opatom|png|tiff|bmp|jpg|tga|dpx|exr|gif|wav|aiff|aac|mp3|flac"?,"audioCodec":"auto|aac|pcm|flac"?,"flacLevel":0..8=5,"width":u32?,"height":u32?,"fps":f64?,"bitrateKbps":u32?,"bitrateMode":"cbr|vbr1Pass|vbr2Pass|crf|cqp"?,"crf":0..51=23,"qp":0..51?,"multipass":bool?,"spatialAq":bool?,"lookahead":u32?,"hardwareEncoding":"off|auto"?,"scale":f32=1,"audio":bool=true,"quality":0..100,"burnCaptions":bool=false,"alpha":bool=false,"exrCompression":"none|rle|zips|zip"?,"captionSidecar":"srt|vtt"?,"loudnessLufs":f64?,"proresProfile":"proxy|lt|standard|hq|4444|4444xq"?,"dnxProfile":"lb|sq|hq|hqx"?,"apvProfile":"422-10|422-12|444-10|444-12|4444-10|4444-12|400-10"?,"h264Profile":"baseline|main|high|high10"?,"h264IntraOnly":bool=false,"mxfVideoCodec":"dnxhr|proRes|h264"?,"sequence":id?,"range":"entire|inOut|workArea|custom"?,"startSeconds":f64?,"endSeconds":f64?,"wait":bool=false}"#,
             has_seq,
             crate::export_tools::export_media
         ),
@@ -2322,7 +2346,11 @@ fn build() -> Vec<CommandSpec> {
                 for id in sel {
                     if let Some(it) = p.item(id).cloned() {
                         let bin = p.root.parent_of(id);
-                        let nid = p.add_item(&format!("{} Copy", it.name), it.label, it.kind.clone(), bin);
+                        // the copy's tracks, clips and markers get ids of their own: shared ones
+                        // let a selection or edit meant for one reach the other
+                        let mut kind = it.kind;
+                        kind.reassign_ids(&mut || p.alloc_id());
+                        let nid = p.add_item(&format!("{} Copy", it.name), it.label, kind, bin);
                         if let Some(copy) = p.item_mut(nid) {
                             copy.custom_label_color = it.custom_label_color;
                         }
@@ -5482,8 +5510,7 @@ pub(crate) fn install_project(s: &mut Session, mut proj: filmcraft_project::Proj
 }
 
 fn open_project(s: &mut Session, path: &str) -> Result<Value> {
-    let bytes = s.services.read_file_bounded(path, filmcraft_format::MAX_PROJECT_BYTES).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
-    let loaded = filmcraft_format::decode(&bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    let loaded = crate::project_import::read(&*s.services, path)?;
     let (from, migrated) = (loaded.schema_version, loaded.migrated());
     crate::masks::discard_jobs(s);
     install_project(s, loaded.project, Some(path.to_string()), true);
