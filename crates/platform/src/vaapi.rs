@@ -80,11 +80,11 @@ pub trait Accel: Send {
 #[cfg(target_os = "linux")]
 mod linux {
     use filmcraft_bitstream::unescape_rbsp;
-    use filmcraft_codecs::hw::{NalCodec, NalStreamInfo};
+    use filmcraft_codecs::hw::{FrameCodec, FrameStreamInfo, NalCodec, NalStreamInfo, StreamInfo};
     use filmcraft_codecs::{CodecError, DecodedFrame, Result, VideoDecoder};
 
     use super::va::Session;
-    use super::{ffi, h264, hevc};
+    use super::{av1, ffi, h264, hevc, vp9};
     use crate::biplanar::Geometry;
 
     /// The VA-API profiles that decode an H.264 stream of `profile_idc`, best fit first (a Main or
@@ -109,15 +109,34 @@ mod linux {
         })
     }
 
+    /// The VA-API profiles that decode a VP9 stream of `profile` at `bits`, best fit first.
+    pub(crate) fn vp9_profiles(profile: u8, bits: u32) -> Option<&'static [ffi::VAProfile]> {
+        Some(match (profile, bits) {
+            (0, 8) => &[ffi::VAProfileVP9Profile0],
+            (2, 10) => &[ffi::VAProfileVP9Profile2],
+            _ => return None,
+        })
+    }
+
+    /// The VA-API profiles that decode an AV1 stream of `profile` at `bits`, best fit first.
+    pub(crate) fn av1_profiles(profile: u8, bits: u32) -> Option<&'static [ffi::VAProfile]> {
+        Some(match (profile, bits) {
+            (0, 8) | (1, 10) => &[ffi::VAProfileAV1Profile0],
+            _ => return None,
+        })
+    }
+
     enum Front {
         H264(Box<h264::Front<Session>>),
         Hevc(Box<hevc::Front<Session>>),
+        Vp9(Box<vp9::Front<Session>>),
+        Av1(Box<av1::Front<Session>>),
     }
 
-    /// A VA-API decoder for one H.264 or HEVC stream.
+    /// A VA-API decoder for one H.264, HEVC, VP9 or AV1 stream.
     pub struct VaDecoder {
         front: Front,
-        info: NalStreamInfo,
+        info: StreamInfo,
         name: String,
         fed: u64,
         fail_after: Option<u64>,
@@ -131,7 +150,15 @@ mod linux {
 
     impl VaDecoder {
         /// A decoder for the stream `info` describes, or why VA-API does not take it on this system.
-        pub fn new(info: NalStreamInfo) -> std::result::Result<Self, String> {
+        pub fn new(info: StreamInfo) -> std::result::Result<Self, String> {
+            match info {
+                StreamInfo::Nal(info) => Self::new_nal(info),
+                StreamInfo::Frame(info) => Self::new_frame(info),
+            }
+        }
+
+        /// A decoder for a length-prefixed H.264 / HEVC stream.
+        fn new_nal(info: NalStreamInfo) -> std::result::Result<Self, String> {
             let bits = info.bit_depth_luma;
             if info.chroma_format_idc != 1 || info.bit_depth_chroma != bits || info.interlaced {
                 return Err(format!(
@@ -179,7 +206,37 @@ mod linux {
                 }
             };
             let name = format!("VA-API {codec} ({vendor})");
-            Ok(Self { front, info, name, fed: 0, fail_after: None })
+            Ok(Self { front, info: StreamInfo::Nal(info), name, fed: 0, fail_after: None })
+        }
+
+        /// A decoder for a frame-coded VP9 / AV1 stream.
+        fn new_frame(info: FrameStreamInfo) -> std::result::Result<Self, String> {
+            let bits = info.bit_depth;
+            // VP9/AV1 are 4:2:0 only through VA-API (4:2:2/4:4:4 not taken).
+            if info.subsampling != (1, 1) {
+                return Err(format!("VP9/AV1 chroma subsampling {:?} is not taken", info.subsampling));
+            }
+            let geometry = Geometry { crop: (0, 0, info.size.0, info.size.1), bits, color: info.color.unwrap_or_default(), par: (1, 1) };
+            // 8 reference slots + the picture being decoded + one spare.
+            let count = 10usize.min(18);
+            match info.codec {
+                FrameCodec::Vp9 => {
+                    let profiles = vp9_profiles(info.profile, bits).ok_or_else(|| format!("VP9 profile {} at {bits}-bit is not taken", info.profile))?;
+                    let session = Session::new(profiles, info.size, count, geometry)?;
+                    let vendor = session.vendor().to_string();
+                    let front = Front::Vp9(Box::new(vp9::Front::new(session, info.profile, info.size, bits, &info.config_obus)?));
+                    let name = format!("VA-API VP9 ({vendor})");
+                    Ok(Self { front, info: StreamInfo::Frame(info), name, fed: 0, fail_after: None })
+                }
+                FrameCodec::Av1 => {
+                    let profiles = av1_profiles(info.profile, bits).ok_or_else(|| format!("AV1 profile {} at {bits}-bit is not taken", info.profile))?;
+                    let session = Session::new(profiles, info.size, count, geometry)?;
+                    let vendor = session.vendor().to_string();
+                    let front = Front::Av1(Box::new(av1::Front::new(session, info.profile, info.size, bits, &info.config_obus)?));
+                    let name = format!("VA-API AV1 ({vendor})");
+                    Ok(Self { front, info: StreamInfo::Frame(info), name, fed: 0, fail_after: None })
+                }
+            }
         }
 
         /// Test hook: fail every decode call after the first `n` (a GPU lost mid-stream).
@@ -197,6 +254,8 @@ mod linux {
             match &mut self.front {
                 Front::H264(f) => f.decode(sample, pts),
                 Front::Hevc(f) => f.decode(sample, pts),
+                Front::Vp9(f) => f.decode(sample, pts),
+                Front::Av1(f) => f.decode(sample, pts),
             }
         }
 
@@ -204,6 +263,8 @@ mod linux {
             let flushed = match &mut self.front {
                 Front::H264(f) => f.flush(),
                 Front::Hevc(f) => f.flush(),
+                Front::Vp9(f) => f.flush(),
+                Front::Av1(f) => f.flush(),
             };
             match flushed {
                 Ok(out) => out,
@@ -218,6 +279,8 @@ mod linux {
             match &mut self.front {
                 Front::H264(f) => f.reset(),
                 Front::Hevc(f) => f.reset(),
+                Front::Vp9(f) => f.reset(),
+                Front::Av1(f) => f.reset(),
             }
         }
 
@@ -226,11 +289,17 @@ mod linux {
         }
 
         fn is_random_access(&self, sample: &[u8]) -> Option<bool> {
-            self.info.is_random_access(sample)
+            match &self.info {
+                StreamInfo::Nal(i) => i.is_random_access(sample),
+                StreamInfo::Frame(i) => Some(i.is_random_access(sample)),
+            }
         }
 
         fn is_disposable(&self, sample: &[u8]) -> bool {
-            self.info.is_disposable(sample)
+            match &self.info {
+                StreamInfo::Nal(i) => i.is_disposable(sample),
+                StreamInfo::Frame(_) => false,
+            }
         }
     }
 }
