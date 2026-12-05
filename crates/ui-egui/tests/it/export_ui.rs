@@ -8,6 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::support::{Drive, builder, demo_session, driver, launch, save_snapshot, start, with_snapshots};
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::{Value, json};
 
 driver! {
@@ -102,9 +103,20 @@ fn export_offers_to_burn_captions_that_would_be_omitted() {
     d.frames(3);
     assert!(d.has(warning));
     assert!(!d.app().ui.export.settings.burn_captions, "the warning leaves the omission choice alone");
-    d.click("export.captions.burn");
+    let notice_id = d.harness.get_by_label("Captions in this range will be omitted.").accesskit_node().id();
+    let burn = "Burn Captions Into Video";
+    d.harness.get_by_role_and_label(egui::Role::Button, burn).focus();
+    d.frames(3);
+    assert!(d.harness.get_by_role_and_label(egui::Role::Button, burn).is_focused());
+    d.harness.key_press(egui::Key::Enter);
+    d.frames(3);
     assert!(!d.has(warning));
-    d.click("export.sendToQueue");
+    assert!(d.harness.get_by_role_and_label(egui::Role::Button, "Send to Queue").is_focused(), "focus stays with the export controls");
+    let notice = d.harness.get_by_label("Caption burning is enabled.").accesskit_node();
+    assert_eq!(notice.id(), notice_id, "the existing live region announces the setting change");
+    assert_eq!(notice.live(), egui::accesskit::Live::Polite);
+    d.harness.key_press(egui::Key::Enter);
+    d.frames(3);
     let queued = &d.app().session.export_queue.items[0].settings;
     assert!(queued.burn_captions, "the action reaches the queued video export");
     assert!(queued.caption_sidecar.is_none());

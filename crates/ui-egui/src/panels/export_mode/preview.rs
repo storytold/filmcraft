@@ -164,15 +164,23 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Re
     let busy = is_export_busy(app);
     let active_job = active_export_job(app);
     let queue_active = app.session.export_queue.is_active();
-    let caption_warning = omits_captions(&app.ui.export, &q, r.rate).then(|| tl!("Captions in this range will be omitted."));
+    let captions_omitted = omits_captions(&app.ui.export, &q, r.rate);
+    let caption_notice = if captions_omitted {
+        Some(tl!("Captions in this range will be omitted."))
+    } else if app.ui.export.settings.has_video() && app.ui.export.settings.burn_captions {
+        Some(tl!("Caption burning is enabled."))
+    } else {
+        None
+    };
     let details_width = rect.width() - 28.0;
-    let caption_warning_height = caption_warning.map_or(0.0, |label| {
+    let caption_notice_height = caption_notice.map_or(0.0, |label| {
         let text = egui::WidgetText::from(label).into_galley(ui, Some(egui::TextWrapMode::Wrap), details_width, egui::TextStyle::Body);
-        text.size().y + ui.spacing().interact_size.y + ui.spacing().item_spacing.y + 8.0
+        let button_height = if captions_omitted { ui.spacing().interact_size.y + ui.spacing().item_spacing.y } else { 0.0 };
+        text.size().y + button_height + 8.0
     });
     // range + scaling
     let details_top = pv_area.max.y + 8.0;
-    let details_bottom = rect.max.y - 50.0 - caption_warning_height;
+    let details_bottom = rect.max.y - 50.0 - caption_notice_height;
     let mut child = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(Rect::from_min_max(pos2(rect.min.x + 14.0, details_top), pos2(rect.max.x - 14.0, details_bottom.max(details_top))))
@@ -283,40 +291,51 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Re
         let est = child.label(egui::RichText::new(tlf!("Estimated file size: {size}", size = format_bytes(sum.estimated_bytes))).color(t.text_dim));
         reg.add("export.estimate", est.rect, sum.estimated_size.clone());
     });
-    if let Some(label) = caption_warning {
+    let mut focus_queue = false;
+    if let Some(label) = caption_notice {
         let mut notice = ui.new_child(
             egui::UiBuilder::new()
-                .id_salt("export-caption-warning")
+                .id_salt("export-caption-notice")
                 .max_rect(Rect::from_min_max(pos2(rect.min.x + 14.0, details_bottom + 4.0), pos2(rect.max.x - 14.0, rect.max.y - 48.0))),
         );
-        let warning = notice.add(egui::Label::new(egui::RichText::new(label).color(t.danger)).wrap());
-        if warning.ctx.has_accesskit_node(warning.id) {
-            warning.ctx.accesskit_node_builder(warning.id, |node| node.set_live(egui::accesskit::Live::Polite));
+        let message = notice.add(egui::Label::new(egui::RichText::new(label).color(t.text)).wrap());
+        if message.ctx.has_accesskit_node(message.id) {
+            message.ctx.accesskit_node_builder(message.id, |node| node.set_live(egui::accesskit::Live::Polite));
         }
-        app.auto.add_response("export.captions.warning", &warning, label);
-        let label = tl!("Burn Captions Into Video");
-        let burn = notice.add_enabled(!busy, egui::Button::new(label));
-        app.auto.add_response("export.captions.burn", &burn, label);
-        if burn.clicked() {
-            app.ui.export.settings.burn_captions = true;
-            ui.ctx().request_repaint();
+        if captions_omitted {
+            app.auto.add_response("export.captions.warning", &message, label);
+            let label = tl!("Burn Captions Into Video");
+            let burn = notice.add_enabled(!busy, egui::Button::new(label));
+            app.auto.add_response("export.captions.burn", &burn, label);
+            if burn.clicked() {
+                app.ui.export.settings.burn_captions = true;
+                focus_queue = true;
+                ui.ctx().request_repaint();
+            }
         }
     }
     // buttons
     let go = Rect::from_min_size(pos2(rect.max.x - 120.0, rect.max.y - 44.0), vec2(104.0, 30.0));
     let queue = Rect::from_min_size(pos2(go.min.x - 132.0, go.min.y), vec2(122.0, 30.0));
     let qresp = ui.interact(queue, egui::Id::unique("export-queue-send"), if busy { Sense::hover() } else { Sense::click() });
+    if focus_queue {
+        qresp.request_focus();
+    }
+    let queue_label = tl!("Send to Queue");
+    qresp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, !busy, queue_label));
+    let focused = qresp.has_focus();
     let stroke_color = if busy {
         t.text_faint
-    } else if qresp.hovered() {
+    } else if qresp.hovered() || focused {
         t.text
     } else {
         t.text_dim
     };
     let text_color = if busy { t.text_faint } else { t.text };
-    ui.painter().rect_stroke(queue, 15.0, egui::Stroke::new(1.0, stroke_color), egui::StrokeKind::Inside);
-    ui.painter().text(queue.center(), Align2::CENTER_CENTER, tl!("Send to Queue"), Tokens::semibold(12.5), text_color);
-    reg.add("export.sendToQueue", queue, "Send to Queue");
+    let stroke_width = if focused { 2.0 } else { 1.0 };
+    ui.painter().rect_stroke(queue, 15.0, egui::Stroke::new(stroke_width, stroke_color), egui::StrokeKind::Inside);
+    ui.painter().text(queue.center(), Align2::CENTER_CENTER, queue_label, Tokens::semibold(12.5), text_color);
+    app.auto.add_response("export.sendToQueue", &qresp, queue_label);
 
     let button_label = if queue_active {
         tl!("Exporting")
