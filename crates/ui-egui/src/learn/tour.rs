@@ -58,6 +58,12 @@ pub struct Tour {
     focused_step: Option<(usize, bool)>,
     /// Commands seen since the tour started (from `Session::take_executed`).
     commands_seen: usize,
+    /// The step's state check held when the step began, and has not been false since: it must
+    /// turn false and true again before it completes the step. `None` until taken.
+    stale: Option<bool>,
+    /// The workspace and layout the user had before a reveal switched workspace, put back when
+    /// the tour ends (spec §7.8: nothing a tour changes is kept).
+    home: Option<(String, crate::dock::Layout)>,
     /// Card buttons pressed while drawing.
     pub(crate) pressed: Option<CardAction>,
 }
@@ -73,6 +79,8 @@ impl Tour {
             active_at: None,
             focused_step: None,
             commands_seen: 0,
+            stale: None,
+            home: None,
             pressed: None,
         }
     }
@@ -124,6 +132,20 @@ impl Tour {
         self.missing_frames = 0;
         self.target = None;
         self.active_at = None;
+        self.stale = None;
+    }
+
+    /// The tour is over (finished, exited or failed): put back the workspace a reveal replaced.
+    pub fn end(&mut self, app: &mut FilmcraftApp) {
+        if let Some((name, layout)) = self.home.take() {
+            app.show_workspace(&name);
+            app.ui.dock = layout;
+        }
+    }
+
+    /// Where the current step's target was found: `Some(window)` for a floating OS window.
+    pub fn target_window(&self) -> Option<Option<usize>> {
+        self.target.map(|t| t.window)
     }
 
     fn advance(&mut self) -> TourEvent {
@@ -140,7 +162,11 @@ impl Tour {
         let executed = app.session.take_executed();
         self.commands_seen += executed.len();
         let Some(step) = self.lesson.steps.get(self.step).cloned() else { return TourEvent::LessonDone };
-        if satisfied(&step.done, app, &executed) {
+        // a state check completes the step only on a change to true while the step is shown
+        let holds = state_holds(&step.done, app);
+        let stale = holds && self.stale.unwrap_or(true);
+        self.stale = Some(stale);
+        if command_seen(&step.done, &executed) || (holds && !stale) {
             return self.advance();
         }
         let first_pass = ctx.current_pass_index() == 0;
@@ -153,6 +179,12 @@ impl Tour {
             if !self.revealed {
                 self.revealed = true;
                 if let Some(reveal) = &step.reveal {
+                    if let Reveal::Workspace(name) = reveal
+                        && self.home.is_none()
+                        && app.ui.workspace != *name
+                    {
+                        self.home = Some((app.ui.workspace.clone(), app.ui.dock.clone()));
+                    }
                     apply_reveal(app, reveal);
                     ctx.request_repaint();
                 }
@@ -224,17 +256,25 @@ fn apply_reveal(app: &mut FilmcraftApp, reveal: &Reveal) {
         },
         Reveal::Workspace(name) => {
             if app.ui.workspace != *name {
-                app.set_workspace(name);
+                app.show_workspace(name);
             }
         }
     }
 }
 
-/// Whether `done` holds now, given the commands that ran since the last frame.
-pub(crate) fn satisfied(done: &Done, app: &FilmcraftApp, executed: &[(String, Value)]) -> bool {
+/// A command `done` waits for ran since the last frame.
+pub(crate) fn command_seen(done: &Done, executed: &[(String, Value)]) -> bool {
     match done {
-        Done::Next => false,
         Done::Command { id, params } => executed.iter().any(|(ran, got)| ran == id && params.as_ref().is_none_or(|want| subset(want, got))),
+        Done::Any(v) => v.iter().any(|d| command_seen(d, executed)),
+        _ => false,
+    }
+}
+
+/// A state check in `done` (tool, workspace, panel, selection, playhead) holds now.
+pub(crate) fn state_holds(done: &Done, app: &FilmcraftApp) -> bool {
+    match done {
+        Done::Next | Done::Command { .. } => false,
         Done::Tool(name) => crate::state::Tool::from_name(name) == Some(app.ui.tool),
         Done::Workspace(name) => app.ui.workspace == *name,
         Done::PanelVisible(name) => PanelKind::from_name(name).is_some_and(|p| app.ui.dock.is_visible(p)),
@@ -243,7 +283,7 @@ pub(crate) fn satisfied(done: &Done, app: &FilmcraftApp, executed: &[(String, Va
             let s = app.session.playhead().0 as f64 / filmcraft_time::TICKS_PER_SECOND as f64;
             (*from..=*to).contains(&s)
         }
-        Done::Any(v) => v.iter().any(|d| satisfied(d, app, executed)),
+        Done::Any(v) => v.iter().any(|d| state_holds(d, app)),
     }
 }
 

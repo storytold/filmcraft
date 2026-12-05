@@ -57,13 +57,7 @@ impl FilmcraftApp {
     }
 
     pub fn set_workspace(&mut self, name: &str) {
-        if self.ui.workspace != name {
-            self.ui.script.leave_practice();
-        }
-        self.ui.workspace = name.to_string();
-        self.ui.dock = dock::saved_docking(&self.workspaces, name);
-        self.dock_focus = None;
-        self.ui.keys.maximized = None;
+        self.show_workspace(name);
         if self.workspaces.current != name {
             let mut next = self.workspaces.clone();
             next.current = name.to_string();
@@ -71,6 +65,18 @@ impl FilmcraftApp {
                 self.ui.status = e;
             }
         }
+    }
+
+    /// Switch to `name` without recording it as the workspace in use (a Learn tour's reveal,
+    /// spec §7.8: nothing a tour changes is saved).
+    pub(crate) fn show_workspace(&mut self, name: &str) {
+        if self.ui.workspace != name {
+            self.ui.script.leave_practice();
+        }
+        self.ui.workspace = name.to_string();
+        self.ui.dock = dock::saved_docking(&self.workspaces, name);
+        self.dock_focus = None;
+        self.ui.keys.maximized = None;
         if name == "Color" {
             self.ui.show_scopes = false;
         }

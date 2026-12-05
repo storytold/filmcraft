@@ -159,7 +159,52 @@ fn target_in_floating_window_is_found() {
     });
     frames(&mut h, 3);
     assert!(!h.state().ui.dock.is_docked(PanelKind::Info), "Info floats");
-    let target = h.state().learn.as_ref().and_then(Tour::target_rect).expect("found the floating panel");
+    let found = h.state().learn.as_ref().and_then(Tour::target_window).expect("found the floating panel");
     let card = rect(&h, "learn.card").expect("card drawn");
-    assert!(!card.intersects(target), "the card sits beside the floating target, not over it");
+    match found {
+        // in another OS window its rect is in that window's coordinates: the card is centred
+        Some(_) => assert!(card.contains(h.ctx.content_rect().center()), "the card is centred in the main window"),
+        // drawn in the main window (headless): the card sits beside it
+        None => {
+            let target = h.state().learn.as_ref().and_then(Tour::target_rect).expect("target rect");
+            assert!(!card.intersects(target), "the card sits beside the floating target, not over it");
+        }
+    }
+}
+
+#[test]
+fn workspace_reveal_is_not_saved_and_is_undone_on_exit() {
+    let steps = "[[step]]\ntarget='nope.nope'\nreveal={workspace='Color'}\ntext='t'\ndone='next'\n";
+    let stored = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+    let before = "Editing";
+    let mut h = harness(steps, |app, _| {
+        app.show_workspace(before);
+        *stored.borrow_mut() = app.workspaces.current.clone();
+    });
+    let stored = stored.borrow().clone();
+    assert_ne!(stored, "Color");
+    frames(&mut h, 2);
+    assert_eq!(h.state().ui.workspace, "Color", "the reveal switched workspace");
+    assert_eq!(h.state().workspaces.current, stored, "but did not record it as the one in use");
+    click(&mut h, "learn.card.exit");
+    assert!(h.state().learn.is_none());
+    assert_eq!(h.state().ui.workspace, before, "exit put the user's workspace back");
+    assert_eq!(h.state().workspaces.current, stored);
+}
+
+#[test]
+fn a_check_already_true_waits_for_a_fresh_change() {
+    let mut h = harness(RAZOR, |app, ctx| {
+        crate::menus::invoke(app, ctx, "tool.razor", json!({})).unwrap();
+    });
+    frames(&mut h, 3);
+    assert_eq!(h.state().ui.tool, Tool::Razor);
+    assert_eq!(step_of(&h), Some(0), "already holding the Razor does not complete the step");
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "tool.selection", json!({})).unwrap();
+    frames(&mut h, 2);
+    assert_eq!(step_of(&h), Some(0));
+    crate::menus::invoke(h.state_mut(), &ctx, "tool.razor", json!({})).unwrap();
+    frames(&mut h, 2);
+    assert_eq!(step_of(&h), Some(1), "picking it again does");
 }

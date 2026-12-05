@@ -261,8 +261,16 @@ fn export_preview_command<'a>(app: &FilmcraftApp, id: &'a str, params: &Value) -
 /// Execute a UI or engine command by id. A UI command that succeeds is noted in
 /// `Session::executed` beside the engine's own commands, so observers (the Learn tour) see both.
 pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: Value) -> Result<Value, String> {
-    let noted = filmcraft_engine::commands::find(id).is_none().then(|| params.clone());
-    let r = run_command(app, ctx, id, params);
+    thread_local! {
+        /// UI commands running: only the outermost is noted, as the engine notes only its own.
+        static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+    let outer = DEPTH.with(|d| d.get()) == 0;
+    let noted = (outer && filmcraft_engine::commands::find(id).is_none()).then(|| params.clone());
+    DEPTH.with(|d| d.set(d.get() + 1));
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_command(app, ctx, id, params)));
+    DEPTH.with(|d| d.set(d.get() - 1));
+    let r = r.unwrap_or_else(|p| std::panic::resume_unwind(p));
     if r.is_ok()
         && let Some(params) = noted
     {

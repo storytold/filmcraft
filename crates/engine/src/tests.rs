@@ -1559,6 +1559,6 @@ fn executed_records_successes_bounded_and_drains() {
         s.execute("file.autoSaveStatus", serde_json::json!({"n": i})).unwrap();
     }
     let kept = s.take_executed();
-    assert!(kept.len() <= EXECUTED_MAX);
+    assert_eq!(kept.len(), EXECUTED_MAX);
     assert_eq!(kept.last().map(|(_, p)| p["n"].clone()), Some(serde_json::json!(EXECUTED_MAX + 9)), "the newest is kept");
 }

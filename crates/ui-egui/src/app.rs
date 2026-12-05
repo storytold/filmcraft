@@ -443,9 +443,12 @@ impl FilmcraftApp {
         if let Some(mut tour) = self.learn.take() {
             match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tour.frame(ui.ctx(), self))) {
                 Ok(learn::TourEvent::None | learn::TourEvent::StepDone) => self.learn = Some(tour),
-                Ok(learn::TourEvent::LessonDone | learn::TourEvent::Exited) => {}
+                Ok(learn::TourEvent::LessonDone | learn::TourEvent::Exited) => tour.end(self),
                 // a broken tour must not take the session down: it ends
-                Err(_) => log::warn!("the Learn tour panicked and was closed"),
+                Err(_) => {
+                    log::warn!("the Learn tour panicked and was closed");
+                    tour.end(self);
+                }
             }
         }
         self.last_ui_time = self.now();
@@ -552,6 +555,10 @@ impl eframe::App for FilmcraftApp {
     /// state, shut the session down so its recovery journal is flushed or removed, and start an
     /// update that waits for the exit.
     fn on_exit(&mut self) {
+        // a tour's workspace is not the one to reopen with
+        if let Some(mut tour) = self.learn.take() {
+            tour.end(self);
+        }
         self.remember_layout();
         // Late screenshot callbacks now find a dropped slot and write nothing; clients get one error.
         capture::cancel_all(self);
