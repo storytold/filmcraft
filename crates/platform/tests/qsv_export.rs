@@ -50,6 +50,30 @@ fn qsv_probes_do_not_panic() {
     filmcraft_platform::qsv::warm_av1_probe();
 }
 
+#[cfg(target_os = "windows")]
+#[test]
+fn qsv_h264_emits_all_submitted_frames() {
+    use filmcraft_export::EncoderFrame;
+
+    let (width, height) = (640, 360);
+    let s = ExportSettings { format: Format::H264, hardware_encoding: HardwareEncoding::Auto, ..Default::default() };
+    let Some(encoder) = factory(Format::H264, width, height, FrameRate::new(30, 1), &s) else {
+        eprintln!("QSV H.264 session unavailable on this host");
+        return;
+    };
+    let mut encoder = encoder.expect("open QSV H.264 encoder");
+    let rgba = vec![255; (width * height * 4) as usize];
+    let frame_count = 8;
+    let mut packets = Vec::new();
+    for index in 0..frame_count {
+        packets.extend(encoder.encode(&EncoderFrame { width, height, rgba: &rgba, hdr: None, index: index as u64 }).expect("encode QSV H.264 frame"));
+    }
+    packets.extend(encoder.flush().expect("drain QSV H.264 encoder"));
+    assert_eq!(packets.len(), frame_count);
+    assert!(packets.iter().all(|packet| !packet.data.is_empty()));
+    assert!(packets.iter().any(|packet| packet.key));
+}
+
 #[cfg(not(target_os = "windows"))]
 #[test]
 fn non_windows_qsv_probes_report_unavailable() {

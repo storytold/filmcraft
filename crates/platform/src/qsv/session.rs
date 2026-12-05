@@ -533,6 +533,11 @@ impl QsvSession {
                 Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => return Ok(false),
                 Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => {
                     self.renegotiate_output()?;
+                    // This call consumed the async HaveOutput event even though it
+                    // produced no sample. The event loop will handle the next one.
+                    if self.events.is_some() {
+                        return Ok(false);
+                    }
                     continue;
                 }
                 Err(e) => return Err(format!("Intel ProcessOutput failed: {e}")),
