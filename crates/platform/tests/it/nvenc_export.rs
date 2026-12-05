@@ -306,3 +306,75 @@ fn vulkan_rgba_and_host_rgba_match_after_nvenc_reorders_pictures() {
         assert_eq!(resident.data, host.data, "same inputs produce the same H.264 access units");
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn nvenc_keeps_the_oldest_packet_when_a_gpu_picture_is_declined() {
+    use filmcraft_export::EncoderFrame;
+    use filmcraft_platform::nvenc::{export::factory, gpu};
+
+    let _one = crate::common::NVENC_SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+    desc.backends = wgpu::Backends::VULKAN;
+    let instance = wgpu::Instance::new(desc);
+    let adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN));
+    let Some((device, queue)) = adapters.iter().find_map(|adapter| gpu::open_device(adapter, &Default::default())) else {
+        eprintln!("no matching Vulkan/CUDA export device");
+        return;
+    };
+    if !filmcraft_platform::nvenc::available() {
+        eprintln!("no NVENC export session");
+        return;
+    }
+
+    let (width, height) = (322, 192);
+    let rate = FrameRate::FPS_24;
+    let mut settings = settings(String::new(), HardwareEncoding::Auto);
+    settings.h264_profile = filmcraft_export::H264Profile::High;
+    settings.lookahead = None;
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("too-narrow NVENC export frame"),
+        size: wgpu::Extent3d { width: width - 2, height, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let bad_frame = gpu::Frame { device, queue, texture };
+    let rgba = [102, 153, 85, 255].repeat((width * height) as usize);
+    let host_frame = |index| EncoderFrame { width, height, rgba: &rgba, hdr: None, index };
+    let ring_capacity = 8u64;
+
+    for retry_on_host in [false, true] {
+        let mut encoder = factory(Format::H264, width, height, rate, &settings).expect("NVENC accepts the generated fixture").unwrap();
+        if !encoder.accepts_gpu_rgba8() {
+            eprintln!("this NVENC driver does not accept packed RGBA8");
+            return;
+        }
+        let media_start = encoder.media_start().unwrap_or(0);
+        for index in 0..ring_capacity {
+            assert!(encoder.encode(&host_frame(index)).unwrap().is_empty(), "the NVENC ring buffers all eight accepted pictures");
+        }
+        assert!(encoder.encode_gpu_rgba8(&bad_frame, ring_capacity).is_none(), "the differently sized GPU picture is declined");
+
+        let mut packets = Vec::new();
+        if retry_on_host {
+            packets = encoder.encode(&host_frame(ring_capacity)).unwrap();
+            assert!(packets.first().is_some_and(|packet| packet.key), "host retry first returns the oldest accepted picture");
+        }
+        packets.extend(encoder.flush().unwrap());
+        assert!(encoder.flush().unwrap().is_empty(), "a second flush never returns a packet twice");
+
+        assert!(packets.first().is_some_and(|packet| packet.key), "the oldest accepted picture comes first");
+        let mut shown: Vec<_> = packets
+            .iter()
+            .enumerate()
+            .map(|(index, packet)| (index as i64 * i64::from(packet.duration) - media_start + i64::from(packet.composition_offset)) / rate.den)
+            .collect();
+        shown.sort_unstable();
+        let accepted = ring_capacity + u64::from(retry_on_host);
+        assert_eq!(shown, (0..accepted as i64).collect::<Vec<_>>(), "every accepted presentation timestamp is returned exactly once");
+    }
+}

@@ -677,6 +677,11 @@ impl Nvenc {
         while self.ready > 0 {
             out.push(self.read_oldest()?);
         }
+        // A declined GPU picture may have freed a slot by reading the oldest accepted packet.
+        #[cfg(target_os = "linux")]
+        if let Some(oldest) = self.gpu_fallback_packet.take() {
+            out.insert(0, oldest);
+        }
         Ok(out)
     }
 
