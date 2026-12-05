@@ -40,6 +40,15 @@ fn everything_covers_inventory() {
     );
 }
 
+/// Task 11 finished the Everything lessons: EXCLUDED.toml keeps only ids left out on purpose, each
+/// with its own reason, never a placeholder that says a lesson is still to come.
+#[test]
+fn no_exclusion_is_a_pending_placeholder() {
+    let pending: Vec<String> =
+        excluded().unwrap().into_iter().filter(|(_, reason)| reason.to_ascii_lowercase().contains("pending")).map(|(id, _)| id).collect();
+    assert!(pending.is_empty(), "EXCLUDED.toml still marks {} ids as pending a lesson: {pending:?}", pending.len());
+}
+
 #[test]
 fn loader_accepts_no_lessons() {
     assert!(super::lesson::load(&[]).unwrap().is_empty());
