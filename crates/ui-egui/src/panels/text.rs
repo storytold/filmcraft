@@ -754,6 +754,7 @@ fn style_strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, r: Rect, track_idx: us
         if resp.changed() {
             actions.push(("captions.setStyle".into(), json!({"track": tr.id.0, "background": bg})));
         }
+        caption_outline_controls(app, ui, tr.id.0, &st, actions);
         ui.label(egui::RichText::new(tl!("Align")).size(11.0).color(app.tokens.text_dim));
         for (a, icon_txt, name, tip) in [
             (CaptionAlign::Left, "L", "left", tl!("Align left")),
@@ -781,6 +782,49 @@ fn style_strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, r: Rect, track_idx: us
     });
     caption_style_preset_save_dialog(app, child.ctx(), actions);
     child.min_rect().height()
+}
+
+fn caption_outline_controls(
+    app: &mut FilmcraftApp,
+    ui: &mut egui::Ui,
+    track: u64,
+    style: &filmcraft_project::CaptionStyle,
+    actions: &mut Vec<(String, Value)>,
+) {
+    const DEFAULT_WIDTH: f32 = 2.0;
+    let mut enabled = style.outline > 0.0;
+    let mut width = if enabled { style.outline } else { DEFAULT_WIDTH };
+    let label = tl!("Outline");
+    let toggle = ui.checkbox(&mut enabled, label);
+    app.auto.add_response("text.captions.style.outline", &toggle, label);
+    if toggle.changed() {
+        let outline = if enabled { width } else { 0.0 };
+        actions.push(("captions.setStyle".into(), json!({"track": track, "outline": outline})));
+    }
+
+    let label = tl!("Outline Width");
+    let resp = ui.add_enabled(
+        enabled,
+        crate::widgets::number_drag(&mut width).range(0.1..=40.0).clamp_existing_to_range(false).speed(0.2).prefix(format!("{label} ")).suffix(" px"),
+    );
+    app.auto.add_response("text.captions.style.outlineWidth", &resp, label);
+    let escaped = resp.drag_stopped() && crate::framework::escape_pressed(ui.ctx());
+    if !escaped && (resp.drag_stopped() || (resp.changed() && !resp.dragged())) {
+        actions.push(("captions.setStyle".into(), json!({"track": track, "outline": width})));
+    }
+
+    let [r, g, b, a] = style.outline_color;
+    let mut color = Color32::from_rgba_unmultiplied(r, g, b, a);
+    let label = tl!("Outline Color");
+    let picker = ui.add_enabled_ui(enabled, |ui| egui::color_picker::color_edit_button_srgba(ui, &mut color, egui::color_picker::Alpha::OnlyBlend)).inner;
+    if picker.ctx.has_accesskit_node(picker.id) {
+        picker.ctx.accesskit_node_builder(picker.id, |node| node.set_label(label));
+    }
+    let picker = picker.on_hover_text(label);
+    app.auto.add_response("text.captions.style.outlineColor", &picker, label);
+    if picker.changed() {
+        actions.push(("captions.setStyle".into(), json!({"track": track, "outlineColor": color.to_srgba_unmultiplied()})));
+    }
 }
 
 fn caption_style_actions_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, track: u64, actions: &mut Vec<(String, Value)>) {
