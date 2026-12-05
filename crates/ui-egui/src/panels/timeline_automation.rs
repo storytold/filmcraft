@@ -97,12 +97,18 @@ fn band(r: &Row) -> Rect {
 pub fn header_button(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, r: &Row, rect: Rect, visible: Rect, label: &str, t: &Tokens) {
     let Some(tr) = seq.track(r.track) else { return };
     let showing = app.ui.timeline.track_lanes.get(&r.track.0).cloned();
-    app.auto.add(&format!("timeline.track.{label}.keyframes"), rect, "Show Keyframes");
-    let Some(resp) =
-        crate::widgets::icon_toggle_clipped(ui, rect, visible, Icon::Keyframe, showing.is_some(), t, egui::Id::unique(("lanebtn", r.track.0)), Some(LANE_COL))
-    else {
+    let Some(resp) = crate::widgets::icon_toggle_clipped(
+        ui,
+        (rect, visible),
+        Icon::Keyframe,
+        showing.is_some(),
+        t,
+        egui::Id::unique(("lanebtn", r.track.0)),
+        Some(LANE_COL),
+    ) else {
         return;
     };
+    app.auto.add(&format!("timeline.track.{label}.keyframes"), resp.rect, "Show Keyframes");
     let resp = resp.on_hover_text(tl!("Show Keyframes"));
     let opts = lane_options(tr);
     egui::Popup::menu(&resp).show(|ui| {

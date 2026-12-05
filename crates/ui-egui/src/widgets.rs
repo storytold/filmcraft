@@ -465,11 +465,9 @@ pub fn icon_toggle(ui: &mut Ui, rect: Rect, icon: Icon, on: bool, t: &Tokens, id
 }
 
 /// Paint and hit-test a toggle only where it is visible, keeping the icon at its original size.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn icon_toggle_clipped(
     ui: &mut Ui,
-    rect: Rect,
-    clip: Rect,
+    (rect, clip): (Rect, Rect),
     icon: Icon,
     on: bool,
     t: &Tokens,
