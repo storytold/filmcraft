@@ -245,6 +245,8 @@ pub(super) static CATEGORIES: &[Category] = &[
             ),
             f("general.atStartup", "At Startup", Kind::Choice(STARTUP), true),
             f("general.whenOpeningProject", "When Opening a Project", Kind::Choice(OPENING), false),
+            #[cfg(not(target_arch = "wasm32"))]
+            f("general.defaultOutputFolder", "Default Output Folder", Kind::Path, true),
             Row::Group(
                 "Bins",
                 &[

@@ -22,6 +22,26 @@ fn session() -> (Session, ItemId) {
 }
 
 #[test]
+fn frame_export_uses_the_preference_when_no_path_is_given() {
+    let (mut s, _) = session();
+    let dir = std::env::temp_dir().join(format!("fc-frame-default-output-{}", std::process::id()));
+    let preferred = dir.join("stills");
+    let project = dir.join("project");
+    std::fs::create_dir_all(&preferred).unwrap();
+    std::fs::create_dir_all(&project).unwrap();
+    s.path = Some(project.join("edit.fcproj").to_string_lossy().into_owned());
+    s.execute("prefs.set", json!({"key": "general.defaultOutputFolder", "value": preferred})).unwrap();
+    let still = s.execute("file.exportFrame", json!({})).unwrap();
+    let path = std::path::Path::new(still["path"].as_str().unwrap());
+    assert_eq!(path.parent(), Some(preferred.as_path()));
+    assert!(path.is_file());
+    let explicit = project.join("chosen.png");
+    s.execute("file.exportFrame", json!({"path": explicit})).unwrap();
+    assert!(explicit.is_file());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn frame_export_selects_the_correct_monitor_time_and_original_media() {
     let (mut s, item) = session();
     let dir = std::env::temp_dir().join(format!("fc-frame-original-{}", std::process::id()));

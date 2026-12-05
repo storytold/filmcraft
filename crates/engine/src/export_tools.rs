@@ -428,9 +428,18 @@ fn range_with_warnings(s: &Session, project: &Project, seq: ItemId, v: Option<&V
     Ok((Some(range), warnings))
 }
 
-/// Where exports go when no path is given: next to the saved project, else ~/Movies, else the
-/// home directory, else the temporary directory.
+/// User preference for native exports. The web build continues to use virtual destinations.
+pub fn configured_export_dir(s: &Session) -> Option<PathBuf> {
+    let folder = s.prefs.general.default_output_folder.trim();
+    (!cfg!(target_arch = "wasm32") && !folder.is_empty()).then(|| PathBuf::from(expand_home(folder)))
+}
+
+/// Where exports go when no path is given: the preferred folder, beside the saved project, or
+/// the platform's default destination.
 pub fn default_export_dir(s: &Session) -> PathBuf {
+    if let Some(dir) = configured_export_dir(s) {
+        return dir;
+    }
     if let Some(d) = s.path.as_deref().and_then(|p| Path::new(p).parent()).filter(|d| !d.as_os_str().is_empty()) {
         return d.to_path_buf();
     }
