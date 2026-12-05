@@ -733,12 +733,11 @@ fn style_strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, r: Rect, track_idx: us
                 }
             });
         app.auto.add("text.captions.style.fontStyle", r.response.rect, "Caption font style");
-        let mut size = st.size;
-        let resp = ui.add(crate::widgets::number_drag(&mut size).range(8.0..=200.0).speed(0.5).suffix(" px"));
+        let (resp, size) = committed_drag_value(ui, ("caption-size", tr.id.0), st.size, |ui, size| {
+            ui.add(crate::widgets::number_drag(size).range(8.0..=200.0).speed(0.5).suffix(" px"))
+        });
         app.auto.add("text.captions.style.size", resp.rect, "Caption size");
-        // a drag ended by Escape keeps the size it had (#580)
-        let escaped = resp.drag_stopped() && crate::framework::escape_pressed(ui.ctx());
-        if !escaped && (resp.drag_stopped() || (resp.changed() && !resp.dragged())) {
+        if let Some(size) = size {
             actions.push(("captions.setStyle".into(), json!({"track": tr.id.0, "size": size})));
         }
         let mut col = Color32::from_rgba_unmultiplied(st.color[0], st.color[1], st.color[2], st.color[3]);
@@ -784,6 +783,32 @@ fn style_strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, r: Rect, track_idx: us
     child.min_rect().height()
 }
 
+/// A number field whose pointer drag is one edit. Returns the field's response and the value to commit: `Some` once,
+/// on release, or when the value was typed. `current` is the value the field shows when nothing is in progress.
+///
+/// The drag's running value lives only in the local that `add` receives, and `DragValue` changes it only on a frame
+/// where the pointer moved. The caller sets that local from the stored value again every frame, so a frame where the
+/// pointer rests would put `current` back and the release would commit nothing. The draft is therefore kept under
+/// `key` and the next frame starts from it until the release. Escape puts `current` back (#580).
+fn committed_drag_value(
+    ui: &mut egui::Ui,
+    key: impl std::hash::Hash,
+    current: f32,
+    add: impl FnOnce(&mut egui::Ui, &mut f32) -> egui::Response,
+) -> (egui::Response, Option<f32>) {
+    let draft_id = ui.id().with(key);
+    let mut value = ui.data(|d| d.get_temp::<f32>(draft_id)).unwrap_or(current);
+    let resp = add(ui, &mut value);
+    let escaped = crate::framework::escape_cancels_drag(ui.ctx(), &resp, draft_id.with("original"), current, &mut value);
+    if resp.dragged() {
+        ui.data_mut(|d| d.insert_temp(draft_id, value));
+        return (resp, None);
+    }
+    ui.data_mut(|d| d.remove_temp::<f32>(draft_id));
+    let committed = (resp.drag_stopped() || resp.changed()) && !escaped && value != current;
+    (resp, committed.then_some(value))
+}
+
 fn caption_outline_controls(
     app: &mut FilmcraftApp,
     ui: &mut egui::Ui,
@@ -793,7 +818,7 @@ fn caption_outline_controls(
 ) {
     const DEFAULT_WIDTH: f32 = 2.0;
     let mut enabled = style.outline > 0.0;
-    let mut width = if enabled { style.outline } else { DEFAULT_WIDTH };
+    let width = if enabled { style.outline } else { DEFAULT_WIDTH };
     let label = tl!("Outline");
     let toggle = ui.checkbox(&mut enabled, label);
     app.auto.add_response("text.captions.style.outline", &toggle, label);
@@ -803,28 +828,12 @@ fn caption_outline_controls(
     }
 
     let label = tl!("Outline Width");
-    let resp = ui.add_enabled(
-        enabled,
-        crate::widgets::number_drag(&mut width).range(0.1..=40.0).clamp_existing_to_range(false).speed(0.2).prefix(format!("{label} ")).suffix(" px"),
-    );
+    let (resp, committed) = committed_drag_value(ui, ("caption-outline-width", track), width, |ui, width| {
+        let field = crate::widgets::number_drag(width).range(0.1..=40.0).clamp_existing_to_range(false).speed(0.2);
+        ui.add_enabled(enabled, field.prefix(format!("{label} ")).suffix(" px"))
+    });
     app.auto.add_response("text.captions.style.outlineWidth", &resp, label);
-    let drag_id = resp.id.with(("outline-width", track));
-    let escaped = crate::framework::escape_cancels_drag(ui.ctx(), &resp, drag_id.with("original"), style.outline, &mut width);
-    let committed = if resp.dragged() {
-        ui.data_mut(|d| d.insert_temp(drag_id, width));
-        None
-    } else {
-        // DragValue retains the pointer's value during the drag, then drops it on release.
-        let pending = ui.data_mut(|d| d.remove_temp::<f32>(drag_id));
-        if resp.drag_stopped() && !escaped {
-            pending
-        } else if resp.changed() && !escaped {
-            Some(width)
-        } else {
-            None
-        }
-    };
-    if let Some(width) = committed.filter(|width| *width != style.outline) {
+    if let Some(width) = committed {
         actions.push(("captions.setStyle".into(), json!({"track": track, "outline": width})));
     }
 

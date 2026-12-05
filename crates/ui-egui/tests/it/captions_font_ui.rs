@@ -26,6 +26,23 @@ impl Driver {
         r["tracks"].as_array().unwrap().iter().find(|t| t["id"] == json!(track)).expect("track").clone()
     }
 
+    /// Presses the middle of the element `id`, drags it `dx` points to the right, keeps the pointer still for `rest`
+    /// frames, then releases it.
+    fn drag_and_rest(&mut self, id: &str, dx: f32, rest: usize) {
+        let [x, y, w, h] = self.expect_rect(id);
+        let from = egui::pos2((x + w / 2.0) as f32, (y + h / 2.0) as f32);
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        self.harness.input_mut().events.extend([egui::Event::PointerMoved(from), button(from, true)]);
+        self.frames(1);
+        for step in 1..=5 {
+            self.harness.input_mut().events.push(egui::Event::PointerMoved(from + egui::vec2(dx * step as f32 / 5.0, 0.0)));
+            self.frames(1);
+        }
+        self.frames(rest);
+        self.harness.input_mut().events.push(button(from + egui::vec2(dx, 0.0), false));
+        self.frames(3);
+    }
+
     fn font(&mut self, track: u64) -> String {
         self.track(track)["style"]["font"].as_str().unwrap().to_string()
     }
@@ -128,6 +145,25 @@ fn caption_outline_controls_edit_only_the_active_tracks_style() {
     assert_eq!(off["outlineColor"], changed["outlineColor"]);
     assert_eq!(off["background"], false);
     assert_eq!(d.track(other)["style"], other_style);
+}
+
+#[test]
+fn caption_style_drags_keep_their_value_when_the_pointer_rests_before_release() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    let track = d.exec("captions.newTrack", json!({"format": "Subtitle"}))["track"].as_u64().unwrap();
+    d.exec("captions.add", json!({"track": track, "seconds": 0, "durationSeconds": 1, "text": "First"}));
+    d.click("text.tab.Captions");
+    d.harness.get_by_role_and_label(Role::CheckBox, "Outline").click_accesskit();
+    d.frames(3);
+    for (id, key) in [("text.captions.style.outlineWidth", "outline"), ("text.captions.style.size", "size")] {
+        let before = d.track(track)["style"][key].as_f64().unwrap();
+        let undo = d.app().session.history.undo.len();
+        d.drag_and_rest(id, 45.0, 3);
+        let after = d.track(track)["style"][key].as_f64().unwrap();
+        assert!(after > before, "{key}: releasing after the pointer rested keeps the dragged value ({before} -> {after})");
+        assert_eq!(d.app().session.history.undo.len(), undo + 1, "{key}: the drag is one undo step");
+    }
 }
 
 /// Every text shape on screen, with the colour of its first run.
