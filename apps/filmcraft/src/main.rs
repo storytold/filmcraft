@@ -549,8 +549,12 @@ fn app_creator(
         // voice-over recording reads the microphone through cpal
         session.voiceover.input = Some(Box::new(audio_in::CpalIn::new(&session.prefs.audio_hardware.device_class)));
         let (project, media) = args::project_and_media(&files);
-        let recent = session.prefs.general.recent_projects.iter().find(|p| std::path::Path::new(p).exists()).cloned();
-        let start = startup(project.as_deref(), demo, startup_flag, &session.prefs.general.at_startup, recent.as_deref());
+        // only Open Most Recent looks for a recent project: checking a project on an unreachable
+        // network share can take a while, and other launches never use the answer
+        let at_startup = session.prefs.general.at_startup.clone();
+        let wants_recent = project.is_none() && !startup_flag && at_startup == "openMostRecent";
+        let recent = if wants_recent { session.prefs.general.recent_projects.iter().find(|p| std::path::Path::new(p).exists()).cloned() } else { None };
+        let start = startup(project.as_deref(), demo, startup_flag, &at_startup, recent.as_deref());
         match &start {
             Startup::Open(p) => {
                 if let Err(e) = session.execute("file.open", json!({"path": p})) {
@@ -565,15 +569,20 @@ fn app_creator(
         if !media.is_empty() {
             let _ = session.execute("file.import", json!({"paths": media}));
         }
+        let mut recovered = false;
         if recover == Some(true) && !session.recovery_candidates().is_empty() {
             let id = session.recovery_candidates()[0].id.clone();
             match session.execute("file.recover", json!({"id": id})) {
-                Ok(r) => log::info!("recovered {r}"),
+                Ok(r) => {
+                    log::info!("recovered {r}");
+                    recovered = true;
+                }
                 Err(e) => log::error!("recovery failed: {e}"),
             }
         }
         let mut app = FilmcraftApp::new(session);
-        if start == Startup::Home {
+        // a recovered project opens where its timeline shows (Edit), not on Home
+        if start == Startup::Home && !recovered {
             app.ui.mode = filmcraft_ui_egui::state::Mode::Import;
         }
         app.set_startup_update_check(session_notice.is_none());

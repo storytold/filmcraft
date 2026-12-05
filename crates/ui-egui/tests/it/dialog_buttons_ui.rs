@@ -87,6 +87,18 @@ fn recovery_prompt_buttons_show_the_pointing_hand() {
     let _ = std::fs::remove_dir_all(&data);
 }
 
+/// Recovering at start-up shows the recovered timeline (Edit), even when the launch opened Home.
+#[test]
+fn recovering_at_startup_shows_the_timeline() {
+    let data = temp_dir("recovery-mode");
+    let mut d = Driver::new(session_after_crash(&data));
+    d.app().ui.mode = filmcraft_ui_egui::state::Mode::Import;
+    d.click("recovery.recover");
+    assert_eq!(d.app().ui.mode, filmcraft_ui_egui::state::Mode::Edit);
+    drop(d);
+    let _ = std::fs::remove_dir_all(&data);
+}
+
 #[test]
 fn revert_confirmation_buttons_show_the_pointing_hand() {
     let data = temp_dir("revert");
