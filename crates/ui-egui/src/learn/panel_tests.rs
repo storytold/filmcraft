@@ -175,24 +175,52 @@ fn app_close_during_a_learn_tour_writes_nothing() {
     assert_eq!(workspaces_bytes(&dir), before);
 }
 
+/// Move the running tour past its first step with the card's Next.
+fn advance(h: &mut Harness<'_, FilmcraftApp>) -> usize {
+    click(h, "learn.card.next");
+    let step = h.state().learn.as_ref().map(Tour::step).unwrap();
+    assert!(step > 0, "the tour moved on");
+    step
+}
+
 #[test]
-fn progress_persists_and_resumes_at_step() {
+fn progress_persists_and_continue_restarts_the_lesson() {
     let (_t, dir) = tmp();
     let mut h = harness(&dir);
     invoke(&mut h, "learn.start", json!({"lesson": LESSON})).unwrap();
-    click(&mut h, "learn.card.next");
-    let step = h.state().learn.as_ref().map(Tour::step).unwrap();
-    assert!(step > 0, "the tour moved on");
+    let step = advance(&mut h);
     click(&mut h, "learn.card.exit");
 
     let saved = Progress::load_in(&dir);
-    assert_eq!(saved.current, Some((LESSON.to_string(), step)), "the step reached is kept on disk");
+    assert_eq!(saved.current, Some((LESSON.to_string(), step)), "the lesson left part way is kept on disk");
 
-    // a new launch with the same data directory resumes there
+    // a new launch with the same data directory offers it; Continue starts it from its first
+    // step, which is the step the freshly opened checkpoint matches
     let mut h = harness(&dir);
     assert_eq!(h.state().learn_state.progress, saved);
     invoke(&mut h, "learn.continue", json!({})).unwrap();
-    assert_eq!(h.state().learn.as_ref().map(Tour::step), Some(step));
+    let app = h.state();
+    assert_eq!(app.learn.as_ref().map(|t| (t.lesson().id.clone(), t.step())), Some((LESSON.to_string(), 0)));
+    assert!(!app.session.is_dirty(), "the demo project is the checkpoint as opened");
+    assert!(!app.ui.status.is_empty(), "the user is told why the lesson starts over");
+}
+
+#[test]
+fn reset_demo_returns_the_tour_to_the_first_step() {
+    let (_t, dir) = tmp();
+    let mut h = harness(&dir);
+    invoke(&mut h, "learn.start", json!({"lesson": LESSON})).unwrap();
+    advance(&mut h);
+    // an edit to the demo project (the checkpoint has no clips: a new item is an edit any project takes)
+    h.state_mut().session.execute("file.newCountingLeader", json!({})).unwrap();
+    assert!(h.state().session.is_dirty());
+
+    click(&mut h, "learn.reset_demo");
+    let app = h.state();
+    assert_eq!(app.learn.as_ref().map(|t| (t.lesson().id.clone(), t.step())), Some((LESSON.to_string(), 0)), "back to the first step");
+    assert!(!app.session.is_dirty(), "the demo project is the checkpoint again");
+    assert_eq!(app.learn_state.progress.current, Some((LESSON.to_string(), 0)));
+    assert!(app.learn_state.home.is_some(), "still in the tour");
 }
 
 #[test]

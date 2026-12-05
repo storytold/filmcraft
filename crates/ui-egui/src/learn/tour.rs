@@ -85,15 +85,6 @@ impl Tour {
         }
     }
 
-    /// Start at `step` (resuming a lesson); a step past the end starts at the first.
-    pub fn start_at(lesson: &Lesson, step: usize) -> Tour {
-        let mut t = Tour::start(lesson);
-        if step < lesson.steps.len() {
-            t.step = step;
-        }
-        t
-    }
-
     /// The step shown, from 0.
     pub fn step(&self) -> usize {
         self.step

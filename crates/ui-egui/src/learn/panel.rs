@@ -7,7 +7,7 @@
 //! added in memory. Leaving (exit, the last step, or the app closing) puts the remembered project,
 //! workspace and layout back. Nothing in this path writes `workspaces.json`.
 //!
-//! UI commands: `help.learn`, `learn.start {lesson, step?}`, `learn.continue`, `learn.restart
+//! UI commands: `help.learn`, `learn.start {lesson}`, `learn.continue`, `learn.restart
 //! {lesson?}`, `learn.resetDemo`, `learn.exit`, `learn.dismissNotice`. Automation ids:
 //! `learn.session.basic`, `learn.session.everything`, `learn.lesson.<id>`, `learn.continue`,
 //! `learn.restart`, `learn.reset_demo`, `learn.exit`, `learn.notice`, `learn.notice.start`,
@@ -110,11 +110,15 @@ pub fn route(app: &mut FilmcraftApp, id: &str, params: &Value) -> Option<Result<
             Ok(json!({"panel": "Learn"}))
         }
         "learn.start" => match params["lesson"].as_str() {
-            Some(lesson) => request_start(app, lesson, params["step"].as_u64().unwrap_or(0) as usize),
-            None => Err("need `lesson`".into()),
+            Some(lesson) => request_start(app, lesson),
+            None => Err(tl!("Name the lesson to start.").into()),
         },
         "learn.continue" => match app.learn_state.progress.current.clone() {
-            Some((lesson, step)) => request_start(app, &lesson, step),
+            // a checkpoint holds the demo project as a lesson begins, not after its steps: resuming
+            // part way would show steps whose earlier edits are missing, so the lesson restarts
+            Some((lesson, _)) => request_start(app, &lesson).inspect(|_| {
+                app.ui.status = tl!("Lessons continue from their first step, so the demo project matches each step.").into();
+            }),
             None => Err(tl!("There is no lesson to continue.").into()),
         },
         "learn.restart" => {
@@ -124,7 +128,7 @@ pub fn route(app: &mut FilmcraftApp, id: &str, params: &Value) -> Option<Result<
                 .or_else(|| app.learn.as_ref().map(|t| t.lesson().id.clone()))
                 .or_else(|| app.learn_state.progress.current.as_ref().map(|c| c.0.clone()));
             match lesson {
-                Some(l) => request_start(app, &l, 0),
+                Some(l) => request_start(app, &l),
                 None => Err(tl!("There is no lesson to restart.").into()),
             }
         }
@@ -154,35 +158,35 @@ pub fn route(app: &mut FilmcraftApp, id: &str, params: &Value) -> Option<Result<
     Some(r)
 }
 
-/// Start `lesson` at `step`: with unsaved changes (outside a tour) the save prompt is asked first.
-fn request_start(app: &mut FilmcraftApp, lesson: &str, step: usize) -> Result<Value, String> {
+/// Start `lesson` at its first step: with unsaved changes (outside a tour) the save prompt is
+/// asked first.
+fn request_start(app: &mut FilmcraftApp, lesson: &str) -> Result<Value, String> {
     if app.learn_state.lesson(lesson).is_none() {
-        return Err(format!("unknown lesson `{lesson}`"));
+        return Err(tlf!("Unknown lesson: {lesson}", lesson));
     }
     // the demo project of a running tour is disposable: no prompt for it
     if app.session.is_dirty() && app.learn_state.home.is_none() {
         app.ui.clip_dialog = Some(ClipDialogDraft {
             command: "learn.start".into(),
-            params: json!({"lesson": lesson, "step": step}),
+            params: json!({"lesson": lesson}),
             info: json!({"project": app.session.document_epoch}),
             error: String::new(),
         });
         return Ok(json!({"dialog": "startLesson"}));
     }
-    start_now(app, lesson, step)
+    start_now(app, lesson)
 }
 
 /// The save prompt was answered Save (and it saved) or Don't Save: start the lesson.
 pub(crate) fn start_after_prompt(app: &mut FilmcraftApp, prompt: &ClipDialogDraft) {
     let Some(lesson) = prompt.params["lesson"].as_str() else { return };
-    let step = prompt.params["step"].as_u64().unwrap_or(0) as usize;
-    if let Err(e) = start_now(app, lesson, step) {
+    if let Err(e) = start_now(app, lesson) {
         app.ui.status = e;
     }
 }
 
-fn start_now(app: &mut FilmcraftApp, id: &str, step: usize) -> Result<Value, String> {
-    let lesson = app.learn_state.lesson(id).ok_or_else(|| format!("unknown lesson `{id}`"))?;
+fn start_now(app: &mut FilmcraftApp, id: &str) -> Result<Value, String> {
+    let lesson = app.learn_state.lesson(id).ok_or_else(|| tlf!("Unknown lesson: {id}", id))?;
     if let Some(t) = app.learn.take() {
         tour_over(app, t, false);
     }
@@ -204,7 +208,7 @@ fn start_now(app: &mut FilmcraftApp, id: &str, step: usize) -> Result<Value, Str
     // Learning with the Learn panel, in memory only (never saved)
     app.show_workspace(lesson.workspace.as_deref().unwrap_or("Learning"));
     app.ui.dock = dock::with_learn(&app.ui.dock);
-    let tour = Tour::start_at(&lesson, step);
+    let tour = Tour::start(&lesson);
     app.learn_state.progress.current = Some((lesson.id.clone(), tour.step()));
     app.learn_state.notice_closed = true;
     app.learn_state.save_progress();
@@ -213,13 +217,21 @@ fn start_now(app: &mut FilmcraftApp, id: &str, step: usize) -> Result<Value, Str
     Ok(json!({"lesson": lesson.id, "step": step, "checkpoint": checkpoint}))
 }
 
-/// Open the running lesson's checkpoint again (its demo project as the lesson began).
+/// Open the running lesson's checkpoint again (its demo project as the lesson began) and go back
+/// to the lesson's first step, which that project matches.
 fn reset_demo(app: &mut FilmcraftApp) -> Result<Value, String> {
     let Some(lesson) = app.learn.as_ref().map(|t| t.lesson().clone()) else {
         return Err(tl!("No lesson is running.").into());
     };
     let checkpoint = lesson.checkpoint.clone().unwrap_or_else(|| default_checkpoint(lesson.session).to_string());
-    app.session.execute("learn.openCheckpoint", json!({"checkpoint": checkpoint})).map_err(|e| e.to_string())
+    let r = app.session.execute("learn.openCheckpoint", json!({"checkpoint": checkpoint})).map_err(|e| e.to_string())?;
+    if let Some(t) = app.learn.take() {
+        tour_over(app, t, false);
+    }
+    let tour = Tour::start(&lesson);
+    note_step(app, &tour);
+    app.learn = Some(tour);
+    Ok(r)
 }
 
 /// Note the step a running tour shows, so a later Continue resumes there.
@@ -309,10 +321,10 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         ui.add_space(4.0);
         let current = app.learn_state.progress.current.clone();
         let titles: Vec<(String, String)> = app.learn_state.lessons().iter().map(|l| (l.id.clone(), l.title.clone())).collect();
-        if let Some((id, step)) = &current
+        if let Some((id, _)) = &current
             && let Some((_, title)) = titles.iter().find(|(l, _)| l == id)
         {
-            let label = tlf!("Continue: {title} (step {n})", title, n = step + 1);
+            let label = tlf!("Continue: {title}", title);
             let r = ui.button(&label);
             app.auto.add_response("learn.continue", &r, &label);
             if r.clicked() {
