@@ -14,7 +14,7 @@ use craft::timeline::ui::{HeaderLayout, Letterbox, MarkerNames, MarkerPlacement,
 use craft::ui::bars::BreadcrumbLook;
 use craft::ui::buttons::{ActiveLook, LinkLook, PushButtonLook, SwitchTones, TextToggleLook};
 use craft::ui::choice::ChoiceLook;
-use craft::ui::contract::{FormControls, UncaptionedRows};
+use craft::ui::contract::{FormControls, HeadCaptionColon, UncaptionedRows};
 use craft::ui::controls::disclosure::DropdownArrow;
 use craft::ui::dialog::{DialogTitleAlign, PromptLook, SaveQuestionLook};
 use craft::ui::fonts::{EmbeddedFace, Family, FontRef, I18nScripts, SEMIBOLD, UiFonts};
@@ -24,6 +24,7 @@ use craft::ui::patterns::form_dialogs::FormLook;
 use craft::ui::patterns::form_dialogs::{GuideOrientationChoice, OrientationControl, OrientationOrder};
 use craft::ui::patterns::panels::InspectorEmptyLook;
 use craft::ui::runtime::env::{RootEnv, SignSpacing, SystemState};
+use craft::ui::runtime::focus::DialogFocus;
 use craft::ui::sections::{DialogButtonLook, SectionHeaderLook};
 use craft::ui::style::{InlineHover, ModalBackdrop};
 use craft::ui::tabs::{DialogTabLook, DocumentTabLook};
@@ -105,9 +106,13 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.text_size = chosen.text_size;
     env.sizes = Arc::clone(&SIZES);
     env.shortcuts_repeat = true;
+    // Production's dialogs open with nothing focused, except the few that ask for their field (a rename).
+    env.dialog_focus = DialogFocus::Unfocused;
     // Production's pages and canvases stand on a plain surface, with no pattern over the surround.
     env.canvas_pattern = false;
     env.values.set(DocumentTabLook::Underline);
+    // Production wrote a caption over a group of options as a field caption, with its colon.
+    env.values.set(HeadCaptionColon::Colon);
     // A dialog's categories are filled tabs, apart from the underlined tabs of the panels.
     env.values.set(DialogTabLook::Filled);
     // Production's Add Guide offered the orientation as radio buttons, Vertical first.

@@ -41,7 +41,7 @@ pub(crate) fn open_properties(app: &mut FilmcraftApp, ctx: &egui::Context, info:
         rows.push(Param::section(string(&file["name"])));
         let mut line = |key: &str, value: String, make: fn(&str) -> String| {
             if !value.is_empty() && value != "null" {
-                rows.push(Param::read_only_text(format!("file.{index}.{key}"), "", make(&value)).full_width());
+                rows.push(Param::content_line(format!("file.{index}.{key}"), make(&value)).full_width());
             }
         };
         line("path", string(&file["path"]), |value| tlf!("File Path: {value}", value));
@@ -74,6 +74,8 @@ pub(crate) fn open_properties(app: &mut FilmcraftApp, ctx: &egui::Context, info:
                 |value| tlf!("Audio: {value}", value),
             );
         }
+        // Production ruled off each file's lines, so the last rule stands over the Close button.
+        rows.push(Param::separator(format!("file.{index}.end")));
     }
     open_read_only(app, ctx, "file.mediaProperties", rows);
 }
@@ -85,7 +87,7 @@ pub(crate) fn open_source_settings(app: &mut FilmcraftApp, ctx: &egui::Context) 
             app,
             ctx,
             "clip.sourceSettings",
-            vec![Param::read_only_text("codec", "", tlf!("Codec: {codec}", codec = string(&info["codec"]))).full_width(), {
+            vec![Param::content_line("codec", tlf!("Codec: {codec}", codec = string(&info["codec"]))).full_width(), {
                 let message = string(&info["message"]);
                 Param::custom("message", "", move |ui, _, _| Text::new(message.clone()).shade(Shade::Muted).show(ui)).full_width()
             }],
@@ -130,7 +132,7 @@ pub(crate) fn open_report(app: &mut FilmcraftApp, ctx: &egui::Context) {
                 })
             })
             .collect();
-        rows.push(Param::read_only_text(key, "", format!("{label}: {}", items.join(", "))).full_width());
+        rows.push(Param::content_line(key, format!("{label}: {}", items.join(", "))).full_width());
     }
     open_read_only(app, ctx, "help.systemCompatibilityReport", rows);
 }

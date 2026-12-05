@@ -2,7 +2,6 @@
 
 use craft::ui::contract::Bind;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult, ParamTab};
-use craft::ui::runtime::env::UnitKind;
 use filmcraft_color::{HlgSdr, WorkingSpace};
 use filmcraft_project::{AudioChannels, SequenceSettings};
 use filmcraft_time::{FrameRate, TimeDisplay};
@@ -309,12 +308,13 @@ fn make_form(app: &mut FilmcraftApp, ctx: &egui::Context, cur: SequenceSettings,
             // Production lists every rate in the open Timebase list (q841).
             .lists_every_option(),
             Param::section(tl!("Video")),
-            Param::new("width", tl!("Frame Size"), ParamKind::int(Some(1), Some(i64::from(filmcraft_project::MAX_FRAME_SIDE)), i64::from(build_cur.width)))
-                .unit(UnitKind::Pixels),
+            // Production's frame size: "[1920] horizontal [1080] vertical 16:9", the words after the bare numbers.
+            Param::new("width", tl!("Frame Size"), ParamKind::int(Some(1), Some(i64::from(filmcraft_project::MAX_FRAME_SIDE)), i64::from(build_cur.width))),
+            Param::content_line("width.label", tl!("horizontal")).beside_previous(),
             Param::new("height", "", ParamKind::int(Some(1), Some(i64::from(filmcraft_project::MAX_FRAME_SIDE)), i64::from(build_cur.height)))
-                .unit(UnitKind::Pixels)
                 .beside_previous(),
-            Param::read_only_text("aspect", "", aspect(display_width(width, height, build_cur.par), height)).beside_previous(),
+            Param::content_line("height.label", tl!("vertical")).beside_previous(),
+            Param::content_line("aspect", aspect(display_width(width, height, build_cur.par), height)).beside_previous(),
             Param::new("scaleMotion", tl!("Scale motion effects proportionally when changing frame size"), ParamKind::bool(true)),
             fixed("par", tl!("Pixel Aspect Ratio"), par_label(build_cur.par)),
             fixed("fields", tl!("Fields"), tl!("No Fields (Progressive Scan)").into()),
@@ -388,8 +388,11 @@ fn make_form(app: &mut FilmcraftApp, ctx: &egui::Context, cur: SequenceSettings,
                     vec![
                         fixed("vr.projection", tl!("Projection"), tl!("None").into()),
                         fixed("vr.layout", tl!("Layout"), tl!("Monoscopic").into()),
+                        // Production's one row: "Captured View: [0°] Horizontal [0°] Vertical".
                         fixed("vr.horizontal", tl!("Captured View"), "0°".into()),
-                        fixed("vr.vertical", tl!("Vertical"), "0°".into()),
+                        Param::content_line("vr.horizontal.label", tl!("Horizontal")).disabled().beside_previous(),
+                        fixed("vr.vertical", "", "0°".into()).beside_previous(),
+                        Param::content_line("vr.vertical.label", tl!("Vertical")).disabled().beside_previous(),
                     ],
                 )
                 .key("vr")
