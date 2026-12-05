@@ -323,7 +323,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                     .icon(IconId::new("play_filled")).enabled((!natural || installed) && !busy).automation_key("tts.hearVoice").show(ui).clicked() {
                     actions.push(Action::Run("tts.preview", json!({"sample": true, "voice": d.voice, "pitch": d.pitch.id(), "pace": d.pace}), true));
                 }
-                Section::new(tl!("Advanced")).open(Bind::bound(&mut d.advanced_open)).automation_key("tts.advanced").show(ui, |ui, _| {
+                // A disclosure within the form, unruled, as Export's sections (production drew both with one header).
+                Section::new(tl!("Advanced")).quiet_header().open(Bind::bound(&mut d.advanced_open)).automation_key("tts.advanced").show(ui, |ui, _| {
                     Stack::new().fill_width().gap(Gap::Section).show(ui, |ui, _| {
                         Field::new(tl!("Vocal pitch")).layout(FieldLayout::Above).show(ui, |ui, _| {
                             Select::new(tl!("Vocal pitch"), Bind::bound(&mut d.pitch), &pitches).sizing(Sizing::FillWidth).automation_key("tts.pitch").show(ui);
@@ -337,7 +338,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                     });
                 });
                 Row::new().fill_width().show(ui, |ui, _| {
-                    Text::new(tl!("Text")).role(TypeRole::BodyStrong).sizing(Sizing::FillWidth).show(ui);
+                    Text::new(tl!("Text")).sizing(Sizing::FillWidth).show(ui);
                     if Button::new(tl!("Add pause")).size(ControlSize::Sm).automation_key("tts.addPause").show(ui).clicked() {
                         if !d.text.is_empty() && !d.text.ends_with(' ') { d.text.push(' '); }
                         d.text.push_str(filmcraft_tts::script::PAUSE_MARKER);

@@ -99,6 +99,28 @@ fn parametric_eq_editor_from_effect_controls() {
     assert!(d.ids("fxEditor.parametric_eq.").is_empty(), "window closed");
 }
 
+/// The graphic equaliser's bands stand on an even pitch that spans its plot, as production's did, rather than each
+/// column taking its label's width and bunching at the start.
+#[test]
+fn graphic_eq_bands_span_the_plot_on_an_even_pitch() {
+    let mut d = Driver::demo();
+    d.audio_clip_with("graphic_eq");
+    d.click("effectControls.effect.graphic_eq.edit");
+    d.frames(3);
+    let plot = d.element("fxEditor.graphic_eq.plot").expect("the plot");
+    let centres: Vec<f32> = (1..=10)
+        .map(|band| {
+            let r = d.element(&format!("fxEditor.graphic_eq.param.b{band}")).unwrap_or_else(|| panic!("band {band}"));
+            r[0] + r[2] / 2.0
+        })
+        .collect();
+    let pitches: Vec<f32> = centres.windows(2).map(|pair| pair[1] - pair[0]).collect();
+    let (least, most) = pitches.iter().fold((f32::INFINITY, 0.0f32), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
+    assert!(most - least <= 1.5, "the bands stand on an even pitch: {pitches:?}");
+    let span = centres[9] - centres[0];
+    assert!(span > 0.8 * plot[2], "the bands span the plot's width {}: {span} from {centres:?}", plot[2]);
+}
+
 #[test]
 fn track_fx_editor_from_the_mixer_slot() {
     let mut d = Driver::demo();
