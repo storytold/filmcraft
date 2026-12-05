@@ -161,6 +161,7 @@ fn damaged_samples_and_parameter_sets_never_crash_or_hang() {
         let rec = match &s.entry.codec {
             filmcraft_isobmff::CodecConfig::Avc(a) => a.to_bytes(),
             filmcraft_isobmff::CodecConfig::Hevc(c) => c.to_bytes(),
+            filmcraft_isobmff::CodecConfig::Av1(c) => c.config_obus.clone(),
             _ => continue,
         };
         let hevc = matches!(s.entry.codec, filmcraft_isobmff::CodecConfig::Hevc(_));
