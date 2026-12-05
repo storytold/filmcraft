@@ -50,7 +50,7 @@ the control channel and MCP agents can do the same.
 
 | Command | What it does |
 |---|---|
-| `transcript.generate` | Transcribe media items (`items`, else the Project selection, else the media of the sequence's audio clips). Params: `model` (default `whisper-base`), `language` (`auto` = detect), `diarize`, `maxSpeakers`; `channel` (a channel index of the primary audio stream, 0 = the first, or `mix`, the default, which mixes every channel down); `range` (`{start, end}` in media ticks, clamped to each item) or `inOut: true` (the active sequence's In to Out, mapped to the media of the enabled audio clips there; without `items` it transcribes those clips' media); `merge: true` (keep the existing words outside the transcribed ranges and replace those inside; without it the result replaces the transcript). One undo step. The result lists each item's word count, speakers, language and model (`items`), the items without audio (`skipped`) and the items whose transcript came from the media cache (`cached`); only a whole-item `mix` without `merge` reads or writes the media cache. |
+| `transcript.generate` | Transcribe media items (`items`, else the Project selection, else the media of the sequence's audio clips). Params: `model` (default `whisper-base`), `language` (`auto` = detect), `diarize`, `maxSpeakers`; `channel` (a channel index of the primary audio stream, 0 = the first, or `mix`, the default, which mixes every channel down; a channel index always reads the original media, not a proxy); `range` (`{start, end}` in media ticks, clamped to each item) or `inOut: true` (the active sequence's In to Out, mapped to the media of the enabled audio clips there; without `items` it transcribes those clips' media); `merge: true` (keep the existing words outside the transcribed ranges and replace those inside; without it the result replaces the transcript). One undo step. The result lists each item's word count, speakers, language and model (`items`), the items without audio (`skipped`) and the items whose transcript came from the media cache (`cached`); only a whole-item `mix` without `merge` reads or writes the media cache. |
 | `transcript.set` | Store a transcript you bring (JSON: `language`, `speakers`, `words` with `text`/`start`/`end`/`speaker`); it is sorted and made well formed. |
 | `transcript.delete` | Remove transcripts. |
 | `transcript.inspect` | The sequence transcript: words (index, text, sequence times, speaker, clip), paragraphs, speakers, the word at the playhead. |
@@ -130,6 +130,7 @@ Apple-silicon laptop CPU).
 - `channel` picks a channel of the primary audio stream only; the other audio streams of a file
   are not transcribed yet.
 - With `range`, `inOut` or `merge`, a word belongs to a range when its midpoint is inside it.
+  Words kept outside a range keep their bounds; a new word that overlaps one is cut back to it.
   Words cut by a range edge are recognised from part of their audio, so the words next to the
   edges can differ from a whole-item run. When merging, speakers of the new words are matched to
   the existing ones by name (Speaker 1 to Speaker 1), which is only right when speaker labels

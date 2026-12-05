@@ -108,6 +108,23 @@ fn one_channel_of_a_stereo_file_is_transcribed_on_its_own() {
 }
 
 #[test]
+fn one_channel_comes_from_the_original_when_a_proxy_has_fewer_channels() {
+    let dir = tmp_dir("transcribe-channel-proxy");
+    let (mut s, item) = session(&dir);
+    // A silent mono proxy as long as the original stands in for it while proxies are on.
+    let proxy = dir.join("proxy.wav");
+    std::fs::write(&proxy, filmcraft_engine::voiceover::write_wav_f32(&vec![0.0; 2 * 48_000], 48_000)).unwrap();
+    s.execute("media.attachProxies", json!({"item": item.0, "path": proxy.to_string_lossy()})).unwrap();
+    s.execute("media.toggleProxies", json!({"enabled": true})).unwrap();
+
+    generate(&mut s, json!({"items": [item.0], "channel": 1}));
+    let right = transcript(&s, item);
+    assert!(!right.words.is_empty(), "channel 1 is read from the stereo original, not the mono proxy");
+    assert!(right.words.iter().all(|w| w.start >= seconds_tick(1.0)), "and holds the original's second channel: {:?}", right.words);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn merging_a_range_keeps_the_words_outside_it_in_one_undo_step_and_survives_reopening() {
     let dir = tmp_dir("transcribe-merge");
     let (mut s, item) = session(&dir);

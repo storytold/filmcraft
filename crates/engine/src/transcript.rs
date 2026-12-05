@@ -220,11 +220,19 @@ fn pick_channel(channels: &[Vec<f32>], channel: Channel) -> Option<Vec<f32>> {
 
 /// Mono 16 kHz audio of the media range `range` of an item, and the media time of its first
 /// sample. `Ok(None)`: the item has no audio; an error: it has no channel `channel`.
+///
+/// One channel is read from the original media, never a proxy: a proxy may carry fewer channels
+/// (a stereo proxy of a six-channel recording), so its channel `n` is not the original's. The mix
+/// reads the source the monitors play, as before.
 fn item_audio(s: &Session, item: ItemId, range: TimeRange, channel: Channel) -> Result<Option<(Vec<f32>, Tick)>> {
     if !matches!(s.project.item(item).map(|i| &i.kind), Some(ItemKind::Media(_))) {
         return Ok(None);
     }
-    let Some(src) = s.source(item) else { return Ok(None) };
+    let src = match channel {
+        Channel::Mix => s.source(item),
+        Channel::One(_) => s.media.full_res_source(&s.project, item, &*s.services),
+    };
+    let Some(src) = src else { return Ok(None) };
     if !src.info().has_audio() {
         return Ok(None);
     }
@@ -405,7 +413,7 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
                     w.start += offset;
                     w.end += offset;
                 }
-                out.splice(range, &tr);
+                out.splice(range, &tr).map_err(|e| bad("transcript.generate", format!("item {}: {e}", item.0)))?;
             }
             heard = true;
         }
