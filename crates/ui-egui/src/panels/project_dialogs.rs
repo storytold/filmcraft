@@ -25,6 +25,7 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
         ProjectDialog::ManagePresets { .. } => tl!("Manage Saved View Presets"),
         ProjectDialog::FreeformOptions { .. } => tl!("Freeform View Options"),
         ProjectDialog::SaveArrangement { .. } => tl!("Save Arrangement"),
+        ProjectDialog::DeleteInUse { .. } => tl!("Delete clips from sequences?"),
     };
     let mut win = egui::Window::new(title).id(egui::Id::unique("project-dialog")).collapsible(false).resizable(false).centered(ctx);
     // a fixed size keeps the two-list dialog from shifting while its lists settle
@@ -88,6 +89,18 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
                         None => run = Some(("project.freeform.saveArrangement".into(), json!({"name": name, "bin": bin, "width": width}))),
                     }
                 }
+            }
+            ProjectDialog::DeleteInUse { params, clips, sequences } => {
+                ui.label(tlf!("Deleting these items will also delete {clips} clip(s) in {sequences} sequence(s).", clips = *clips, sequences = *sequences));
+                ui.separator();
+                ui.horizontal(|ui| {
+                    let r = ui.button(tl!("Cancel"));
+                    push(app, "projectDelete.cancel", &r, "Cancel");
+                    if r.clicked() { close = true; }
+                    let r = ui.button(tl!("Delete"));
+                    push(app, "projectDelete.confirm", &r, "Delete");
+                    if r.clicked() { run = Some(("project.delete".into(), params.clone())); }
+                });
             }
         }
     });

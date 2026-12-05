@@ -605,6 +605,30 @@ fn clear_deletes_a_bin_with_everything_in_it() {
     assert_eq!(s.project.items.len(), before);
 }
 
+/// With `"clips": "delete"` (what the Project panel sends after asking), the clips that use the
+/// media go with it in one undo step; `project.deletePlan` says beforehand how many.
+#[test]
+fn deleting_media_with_its_clips_removes_them_and_undo_restores_both() {
+    let mut s = Session::default();
+    s.execute("file.newProject", json!({"name": "Clips"})).unwrap();
+    s.execute("file.newSequence", json!({"name": "Seq", "fps": 25, "video": 1, "audio": 0, "width": 16, "height": 16})).unwrap();
+    let item = s
+        .execute("file.newOfflineFile", json!({"name": "Clip", "seconds": 2, "fps": 25, "video": true, "audio": false, "width": 16, "height": 16}))
+        .unwrap()["item"]
+        .as_u64()
+        .unwrap();
+    s.execute("timeline.place", json!({"item": item, "track": "V1", "time": 0})).unwrap();
+    let plan = s.execute("project.deletePlan", json!({"items": [item]})).unwrap();
+    assert_eq!((plan["clips"].as_u64(), plan["sequences"].as_u64()), (Some(1), Some(1)), "{plan}");
+    let r = s.execute("project.delete", json!({"items": [item], "clips": "delete"})).unwrap();
+    assert_eq!((r["items"].as_u64(), r["offline"].as_u64()), (Some(1), Some(0)), "{r}");
+    assert!(s.project.item(ItemId(item)).is_none());
+    assert!(s.project.sequences().next().unwrap().as_sequence().unwrap().video_tracks[0].items.is_empty());
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(s.project.item(ItemId(item)).is_some());
+    assert_eq!(s.project.sequences().next().unwrap().as_sequence().unwrap().video_tracks[0].items.len(), 1);
+}
+
 #[test]
 fn deleting_media_used_on_the_timeline_makes_it_offline() {
     let mut s = Session::default();

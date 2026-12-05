@@ -1627,6 +1627,52 @@ fn marker_list_mut(s: &mut Session) -> Result<(ItemId, Tick)> {
 }
 
 /// Builds the command registry shared by the UI, CLI and control interfaces.
+/// The items `project.delete` / `project.deletePlan` were asked about: `items`, or the Project panel selection.
+fn project_delete_asked(s: &Session, p: &Value) -> Vec<ItemId> {
+    p.get("items")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(|v| v.as_u64().map(ItemId)).collect())
+        .unwrap_or_else(|| s.state.project_selection.clone())
+}
+
+/// The items and bins a Clear of `asked` removes. A bin named here goes with everything in it, as in
+/// the Project panel of any editor, and a bin inside another named bin goes with that one. With
+/// `subclips`, the subclips made from those items go too (their clips are deleted with them).
+fn project_delete_targets(project: &Project, asked: &[ItemId], subclips: bool) -> (Vec<ItemId>, Vec<filmcraft_project::BinId>) {
+    let root = project.root.id;
+    let named: Vec<filmcraft_project::BinId> =
+        asked.iter().map(|i| filmcraft_project::BinId(i.0)).filter(|b| *b != root && project.root.find_bin(*b).is_some()).collect();
+    let bins: Vec<filmcraft_project::BinId> =
+        named.iter().copied().filter(|b| !named.iter().any(|o| o != b && project.root.find_bin(*o).is_some_and(|o| o.find_bin(*b).is_some()))).collect();
+    let mut items: Vec<ItemId> = asked.iter().copied().filter(|i| !named.contains(&filmcraft_project::BinId(i.0))).collect();
+    for b in &bins {
+        if let Some(bin) = project.root.find_bin(*b) {
+            bin.all_items(&mut items);
+        }
+    }
+    if subclips {
+        let mut targets: std::collections::HashSet<ItemId> = items.iter().copied().collect();
+        loop {
+            let children: Vec<ItemId> = project
+                .items
+                .values()
+                .filter_map(|item| match &item.kind {
+                    ItemKind::Subclip { parent, .. } if targets.contains(parent) && !targets.contains(&item.id) => Some(item.id),
+                    _ => None,
+                })
+                .collect();
+            if children.is_empty() {
+                break;
+            }
+            targets.extend(children.iter().copied());
+            items.extend(children);
+        }
+    }
+    items.sort_by_key(|i| i.0);
+    items.dedup();
+    (items, bins)
+}
+
 fn build() -> Vec<CommandSpec> {
     let mut v = vec![
         // ================= File =================
@@ -4096,32 +4142,27 @@ fn build() -> Vec<CommandSpec> {
                 p.get("items").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_u64().map(ItemId)).collect()).unwrap_or_default();
             Ok(Value::Null)
         }),
-        cmd!("project.delete", "Clear", [], Some("Delete"), r#"{"items":[id]?}"#, has_project_selection, |s, p| {
-            let asked: Vec<ItemId> = p
-                .get("items")
-                .and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(|v| v.as_u64().map(ItemId)).collect())
-                .unwrap_or_else(|| s.state.project_selection.clone());
-            // A bin named here goes with everything in it, as in the Project panel of any editor.
-            let root = s.project.root.id;
-            let named: Vec<filmcraft_project::BinId> =
-                asked.iter().map(|i| filmcraft_project::BinId(i.0)).filter(|b| *b != root && s.project.root.find_bin(*b).is_some()).collect();
-            // a bin inside another named bin goes with that one
-            let bins: Vec<filmcraft_project::BinId> = named
-                .iter()
-                .copied()
-                .filter(|b| !named.iter().any(|o| o != b && s.project.root.find_bin(*o).is_some_and(|o| o.find_bin(*b).is_some())))
-                .collect();
-            let mut items: Vec<ItemId> = asked.iter().copied().filter(|i| !named.contains(&filmcraft_project::BinId(i.0))).collect();
-            for b in &bins {
-                if let Some(bin) = s.project.root.find_bin(*b) {
-                    bin.all_items(&mut items);
-                }
+        cmd!("project.deletePlan", "Plan Clear", [], None, r#"{"items":[id]?}"#, always, |s, p| {
+            // What Clear with `"clips": "delete"` would take from the sequences, so a person can be asked first.
+            let asked = project_delete_asked(s, p);
+            let (items, bins) = project_delete_targets(&s.project, &asked, true);
+            let targets: std::collections::HashSet<ItemId> = items.iter().copied().collect();
+            let (mut clips, mut sequences) = (0usize, 0usize);
+            for seq in s.project.sequences().filter(|seq| !targets.contains(&seq.id)) {
+                let used = seq.as_sequence().map_or(0, |q| q.all_tracks().flat_map(|t| &t.items).filter(|clip| targets.contains(&clip.item)).count());
+                clips += used;
+                sequences += usize::from(used > 0);
             }
-            items.sort_by_key(|i| i.0);
-            items.dedup();
+            Ok(json!({"items": items, "bins": bins, "clips": clips, "sequences": sequences}))
+        }),
+        cmd!("project.delete", "Clear", [], Some("Delete"), r#"{"items":[id]?,"clips":"keep|delete"=keep}"#, has_project_selection, |s, p| {
+            // "keep" (the default): media a sequence still uses stays, offline, and its clips stay.
+            // "delete": the clips that use the items (or their subclips) go too, in the same undo step.
+            let delete_clips = str_p(p, "clips") == Some("delete");
+            let asked = project_delete_asked(s, p);
+            let (items, bins) = project_delete_targets(&s.project, &asked, delete_clips);
             let mut used = std::collections::HashSet::new();
-            for it in s.project.sequences().filter(|it| !items.contains(&it.id)) {
+            for it in s.project.sequences().filter(|it| !delete_clips && !items.contains(&it.id)) {
                 if let Some(q) = it.as_sequence() {
                     for t in q.all_tracks() {
                         for clip in t
