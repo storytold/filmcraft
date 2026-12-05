@@ -187,8 +187,9 @@ pub struct Exporter {
     /// MXF exports write through this instead of `mux`.
     mxf: Option<MxfMux>,
     /// WebM exports write through this muxer (Vp9 video + Opus audio).
-    webm: Option<MkvWriter<std::io::Cursor<Vec<u8>>>>,
+    webm: Option<MkvWriter<Out>>,
     /// Audio track config for WebM (pre-computed Opus head + pre-skip)
+    webm_video_ticks: u64,
     webm_audio: Option<(Vec<u8>, u64)>,
     seq: ItemId,
     project: Arc<Project>,
@@ -355,6 +356,7 @@ impl Exporter {
             mux: None,
             mxf: None,
             webm: None,
+            webm_video_ticks: 0,
             webm_audio: None,
             seq,
             project: project.clone(),
@@ -476,8 +478,14 @@ impl Exporter {
         }
         // WebM muxer writes video directly
         if let Some(m) = self.webm.as_mut() {
-            for p in &packets {
-                m.write_frame(0, 0, p.key, &p.data, Some(33_333_333 / 24)).map_err(|e| ExportError::Io(e.to_string()))?;
+            let scale = u128::from(self.venc.timescale().max(1));
+            let ns = |ticks| u128::from(ticks) * 1_000_000_000 / scale;
+            for p in packets {
+                let end = self.webm_video_ticks.saturating_add(u64::from(p.duration));
+                let pts = i64::try_from(ns(self.webm_video_ticks)).map_err(|_| ExportError::Encode("WebM timestamp out of range".into()))?;
+                let duration = u64::try_from(ns(end) - ns(self.webm_video_ticks)).map_err(|_| ExportError::Encode("WebM duration out of range".into()))?;
+                m.write_frame(0, pts, p.key, &p.data, Some(duration)).map_err(|e| ExportError::Io(e.to_string()))?;
+                self.webm_video_ticks = end;
             }
             return Ok(());
         }
@@ -533,9 +541,11 @@ impl Exporter {
             audio_track.codec_private = audio_codec_private;
             audio_track.seek_pre_roll_ns = audio_seek_pre_roll_ns as u64;
             let opts = MuxOptions { doc_type: "webm".into(), ..opts };
-            // WebM muxer uses Cursor<Vec<u8>> for in-memory muxing
-            self.webm =
-                Some(MkvWriter::new(std::io::Cursor::new(Vec::new()), vec![video_track, audio_track], opts).map_err(|e| ExportError::Io(e.to_string()))?);
+            let mut tracks = vec![video_track];
+            if self.audio.is_some() {
+                tracks.push(audio_track);
+            }
+            self.webm = Some(MkvWriter::new(file, tracks, opts).map_err(|e| ExportError::Io(e.to_string()))?);
             self.webm_audio = webm_audio;
             return Ok(());
         }
@@ -614,7 +624,7 @@ impl Exporter {
         if filmcraft_media::pending::take() {
             return Ok(Step::Pending);
         }
-        if self.mux.is_none() && self.mxf.is_none() {
+        if self.mux.is_none() && self.mxf.is_none() && self.webm.is_none() {
             self.open_mux()?;
         }
         let mut tail = std::mem::take(&mut self.queued);
@@ -633,11 +643,9 @@ impl Exporter {
         let (bytes, extra_files) = match self.mxf.take() {
             Some(m) => m.finish(&self.settings)?,
             None => {
-                // WebM muxer: just finish and finalize the file
                 if let Some(m) = self.webm.take() {
-                    // WebM: finish returns Cursor<Vec<u8>>, get file size from its length
-                    let bytes = m.finish().map_err(|e| ExportError::Io(e.to_string()))?.get_ref().len() as u64;
-                    (bytes, Vec::new())
+                    let out = m.finish().map_err(|e| ExportError::Io(e.to_string()))?;
+                    (out.finish(&self.settings)?, Vec::new())
                 } else {
                     let mux = self.mux.take().ok_or_else(|| ExportError::Encode("internal: the container writer was not created".into()))?;
                     // Upload services and progressive players need the MP4 metadata before media.
@@ -765,7 +773,7 @@ impl Exporter {
             self.queued.extend(packets);
             if cuts.contains(&(fi + 1)) {
                 timed(Stage::Mux, || -> Result<()> {
-                    if self.mux.is_none() && self.mxf.is_none() {
+                    if self.mux.is_none() && self.mxf.is_none() && self.webm.is_none() {
                         self.open_mux()?;
                     }
                     let packets = std::mem::take(&mut self.queued);

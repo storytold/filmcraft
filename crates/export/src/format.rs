@@ -112,7 +112,7 @@ impl Format {
             "aac" | "aacaudio" | "m4a" | "adts" => Format::Aac,
             "mp3" | "mp3audio" | "mpeg3" | "mpeglayer3" => Format::Mp3,
             "flac" | "fla" => Format::Flac,
-            "webm" | "vp9" | "vp8" => Format::Vp9,
+            "webm" | "vp9" => Format::Vp9,
             _ => return None,
         })
     }
