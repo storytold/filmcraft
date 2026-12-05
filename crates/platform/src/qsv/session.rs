@@ -17,14 +17,14 @@ use std::sync::Arc;
 use windows::Win32::Media::MediaFoundation::{
     CODECAPI_AVEncMPVGOPSize, ICodecAPI, IMFActivate, IMFMediaBuffer, IMFMediaEventGenerator, IMFMediaType, IMFSample, IMFTransform,
     MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS, METransformDrainComplete, METransformHaveOutput, METransformNeedInput, MF_E_NO_EVENTS_AVAILABLE, MF_E_NOTACCEPTING,
-    MF_E_TRANSFORM_NEED_MORE_INPUT, MF_EVENT_FLAG_NO_WAIT, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
-    MF_MT_MPEG_SEQUENCE_HEADER, MF_MT_MPEG2_PROFILE, MF_MT_SUBTYPE, MF_SA_D3D11_AWARE, MF_TRANSFORM_ASYNC, MF_TRANSFORM_ASYNC_UNLOCK, MFMediaType_Video,
-    MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG, MFT_ENUM_FLAG_ASYNCMFT, MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT,
-    MFT_ENUM_HARDWARE_VENDOR_ID_Attribute, MFT_FRIENDLY_NAME_Attribute, MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
-    MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES,
-    MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO, MFVideoFormat_AV1, MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_NV12,
-    MFVideoFormat_P010, MFVideoInterlace_Progressive, eAVEncAV1VProfile_Main_420_8, eAVEncAV1VProfile_Main_420_10, eAVEncH264VProfile_Base,
-    eAVEncH264VProfile_High, eAVEncH264VProfile_Main, eAVEncH265VProfile_Main_420_8, eAVEncH265VProfile_Main_420_10,
+    MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE, MF_EVENT_FLAG_NO_WAIT, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
+    MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG_SEQUENCE_HEADER, MF_MT_MPEG2_PROFILE, MF_MT_SUBTYPE, MF_SA_D3D11_AWARE, MF_TRANSFORM_ASYNC,
+    MF_TRANSFORM_ASYNC_UNLOCK, MFMediaType_Video, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG, MFT_ENUM_FLAG_ASYNCMFT, MFT_ENUM_FLAG_HARDWARE,
+    MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT, MFT_ENUM_HARDWARE_VENDOR_ID_Attribute, MFT_FRIENDLY_NAME_Attribute, MFT_MESSAGE_COMMAND_DRAIN,
+    MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER,
+    MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO, MFVideoFormat_AV1, MFVideoFormat_H264,
+    MFVideoFormat_HEVC, MFVideoFormat_NV12, MFVideoFormat_P010, MFVideoInterlace_Progressive, eAVEncAV1VProfile_Main_420_8, eAVEncAV1VProfile_Main_420_10,
+    eAVEncH264VProfile_Base, eAVEncH264VProfile_High, eAVEncH264VProfile_Main, eAVEncH265VProfile_Main_420_8, eAVEncH265VProfile_Main_420_10,
 };
 #[cfg(target_os = "windows")]
 use windows::Win32::System::Com::CoTaskMemFree;
@@ -264,6 +264,10 @@ impl QsvSession {
     pub fn new(config: Config) -> Result<Self, String> {
         ensure_com()?;
         let gpu = IntelGpu::shared()?;
+        // This adapter opens Main 10 sessions but faults on its first P010 encode.
+        if gpu.info.device_id == 0x5917 && config.codec == Codec::Hevc && config.ten_bit {
+            return Err("Intel UHD 620 HEVC Main 10 is disabled because the driver can crash during encoding".into());
+        }
         let mf_api = api()?;
 
         let activate = find_encoder_activate(mf_api, config.codec.subtype())?
@@ -508,39 +512,65 @@ impl QsvSession {
     }
 
     fn pull_one_output(&mut self, mf_api: &MfApi, packets: &mut Vec<Packet>) -> Result<bool, String> {
-        let p_sample = if self.provides_samples {
-            ManuallyDrop::new(None)
-        } else {
-            let empty_buffer = make_empty_buffer(mf_api, self.out_buf_size)?;
-            let sample = make_sample_with_buffer(mf_api, &empty_buffer)?;
-            ManuallyDrop::new(Some(sample))
-        };
-        let mut out_buffer = MFT_OUTPUT_DATA_BUFFER { dwStreamID: 0, pSample: p_sample, dwStatus: 0, pEvents: ManuallyDrop::new(None) };
+        for _ in 0..8 {
+            let p_sample = if self.provides_samples {
+                ManuallyDrop::new(None)
+            } else {
+                let empty_buffer = make_empty_buffer(mf_api, self.out_buf_size)?;
+                let sample = make_sample_with_buffer(mf_api, &empty_buffer)?;
+                ManuallyDrop::new(Some(sample))
+            };
+            let mut out_buffer = MFT_OUTPUT_DATA_BUFFER { dwStreamID: 0, pSample: p_sample, dwStatus: 0, pEvents: ManuallyDrop::new(None) };
 
-        let mut status = 0u32;
-        // SAFETY: single output descriptor with owned sample (if caller allocates) and live status pointer.
-        let hr = unsafe { self.transform.ProcessOutput(0, std::slice::from_mut(&mut out_buffer), &mut status) };
-        // SAFETY: fields were initialized above and are extracted once so COM references always drop.
-        let (out_sample, _out_events) = unsafe { (ManuallyDrop::take(&mut out_buffer.pSample), ManuallyDrop::take(&mut out_buffer.pEvents)) };
+            let mut status = 0u32;
+            // SAFETY: single output descriptor with owned sample (if caller allocates) and live status pointer.
+            let hr = unsafe { self.transform.ProcessOutput(0, std::slice::from_mut(&mut out_buffer), &mut status) };
+            // SAFETY: fields were initialized above and are extracted once so COM references always drop.
+            let (out_sample, _out_events) = unsafe { (ManuallyDrop::take(&mut out_buffer.pSample), ManuallyDrop::take(&mut out_buffer.pEvents)) };
 
-        match hr {
-            Ok(()) => {}
-            Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => return Ok(false),
-            Err(e) => return Err(format!("Intel ProcessOutput failed: {e}")),
+            match hr {
+                Ok(()) => {}
+                Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => return Ok(false),
+                Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => {
+                    self.renegotiate_output()?;
+                    continue;
+                }
+                Err(e) => return Err(format!("Intel ProcessOutput failed: {e}")),
+            }
+
+            if let Some(sample) = out_sample.as_ref() {
+                // SAFETY: read back sample bytes.
+                let data = unsafe { read_sample_bytes(sample)? };
+                if !data.is_empty() {
+                    let (pending_pts, dts) = self.pending.pop_front().unwrap_or((0, 0));
+                    // SAFETY: read back presentation timestamp from sample if available.
+                    let pts = unsafe { sample.GetSampleTime() }.unwrap_or(pending_pts);
+                    let key = is_key_frame(self.config.codec, &data);
+                    packets.push(Packet { data, key, pts, dts });
+                }
+            }
+            return Ok(true);
         }
+        Err("Intel encoder repeatedly changed its output format".into())
+    }
 
-        if let Some(sample) = out_sample.as_ref() {
-            // SAFETY: read back sample bytes.
-            let data = unsafe { read_sample_bytes(sample)? };
-            if !data.is_empty() {
-                let (pending_pts, dts) = self.pending.pop_front().unwrap_or((0, 0));
-                // SAFETY: read back presentation timestamp from sample if available.
-                let pts = unsafe { sample.GetSampleTime() }.unwrap_or(pending_pts);
-                let key = is_key_frame(self.config.codec, &data);
-                packets.push(Packet { data, key, pts, dts });
+    fn renegotiate_output(&mut self) -> Result<(), String> {
+        // SAFETY: queries and sets media types on the live encoder's output stream.
+        unsafe {
+            for index in 0..64 {
+                let Ok(media_type) = self.transform.GetOutputAvailableType(0, index) else { break };
+                if media_type.GetGUID(&MF_MT_SUBTYPE).ok() != Some(self.config.codec.subtype()) || self.transform.SetOutputType(0, &media_type, 0).is_err() {
+                    continue;
+                }
+                let info = self.transform.GetOutputStreamInfo(0).map_err(|e| format!("cannot query Intel encoder's new output stream: {e}"))?;
+                self.provides_samples = (info.dwFlags & ((MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES.0) as u32)) != 0;
+                self.out_buf_size = self.out_buf_size.max(info.cbSize);
+                let current = self.transform.GetOutputCurrentType(0).unwrap_or(media_type);
+                self.sequence_header = read_sequence_header(&current);
+                return Ok(());
             }
         }
-        Ok(true)
+        Err("Intel encoder did not offer a compatible output media type".into())
     }
 
     pub fn sequence_header(&self) -> &[u8] {

@@ -31,8 +31,6 @@ struct QsvEncoder {
 
 impl QsvEncoder {
     fn new(session: QsvSession, codec: Codec, w: u32, h: u32, rate: FrameRate, signal: ColorSignal, ten_bit: bool) -> Self {
-        let initial_entry =
-            (!session.sequence_header().is_empty()).then(|| build_sample_entry(codec, session.sequence_header(), (w, h), ten_bit, signal).ok()).flatten();
         Self {
             session,
             codec,
@@ -47,7 +45,7 @@ impl QsvEncoder {
             y16: Vec::new(),
             u16: Vec::new(),
             v16: Vec::new(),
-            sample_entry: initial_entry,
+            sample_entry: None,
         }
     }
 
@@ -58,7 +56,8 @@ impl QsvEncoder {
         let mut out = Vec::with_capacity(ps.len());
         for p in ps {
             if self.sample_entry.is_none() {
-                let entry = build_sample_entry(self.codec, &p.data, (self.w, self.h), self.ten_bit, self.signal)
+                let entry = build_sample_entry(self.codec, self.session.sequence_header(), (self.w, self.h), self.ten_bit, self.signal)
+                    .or_else(|_| build_sample_entry(self.codec, &p.data, (self.w, self.h), self.ten_bit, self.signal))
                     .map_err(|e| ExportError::Encode(format!("Intel Quick Sync: cannot build container sample entry: {e}")))?;
                 self.sample_entry = Some(entry);
             }
