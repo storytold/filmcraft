@@ -109,6 +109,60 @@ fn demo() -> Session {
     s
 }
 
+struct PartialVideo(filmcraft_media::SharedSource);
+
+impl filmcraft_media::MediaSource for PartialVideo {
+    fn info(&self) -> &filmcraft_media::MediaInfo {
+        self.0.info()
+    }
+
+    fn video_frame(&self, req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<std::sync::Arc<filmcraft_frame::VideoFrame>> {
+        if req.time < self.info().frame_rate().tick_of(2) {
+            return Err(filmcraft_media::MediaError::Decode("test decoder could not read this frame".into()));
+        }
+        self.0.video_frame(req)
+    }
+
+    fn audio(&self, start: i64, frames: usize, rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        self.0.audio(start, frames, rate)
+    }
+}
+
+fn partial_video_session() -> (Session, filmcraft_project::ItemId) {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"width": 64, "height": 48, "fps": 24})).unwrap();
+    let item = s.execute("file.newColorMatte", json!({"color": "#ff6600", "seconds": 0.25})).unwrap()["item"].as_u64().unwrap();
+    s.execute("timeline.place", json!({"item": item, "track": "V1"})).unwrap();
+    let item = filmcraft_project::ItemId(item);
+    let source = s.media.cached(item).unwrap();
+    s.media.insert(item, std::sync::Arc::new(PartialVideo(source)));
+    (s, item)
+}
+
+#[test]
+fn export_reports_failed_video_frames_without_marking_the_source_offline() {
+    let (mut s, item) = partial_video_session();
+    let dir = Scratch::new("decode-failures");
+    let r = s.execute("file.exportMedia", json!({"path": dir.path("all.png"), "format": "png", "wait": true})).unwrap();
+    let offline = r["offlineMedia"].as_array().unwrap();
+    assert_eq!(offline.len(), 1, "{r}");
+    assert_eq!(offline[0]["item"], item.0);
+    assert_eq!(offline[0]["status"], "unreadable");
+    assert!(offline[0]["error"].as_str().unwrap().contains("test decoder"));
+    assert!(s.media.offline_status(item).is_none());
+    let r = s.execute("file.exportMedia", json!({"path": dir.path("healthy.png"), "format": "png", "startFrame": 3, "endFrame": 5, "wait": true})).unwrap();
+    assert_eq!(r["offlineMedia"], json!([]), "{r}");
+}
+
+#[test]
+fn single_frame_render_reports_only_the_failed_request() {
+    let (s, item) = partial_video_session();
+    let (_, offline) = s.try_render_program_with_offline_at(1.0, filmcraft_time::Tick::ZERO).unwrap();
+    assert_eq!(offline.iter().map(|o| (o.item, o.status)).collect::<Vec<_>>(), [(item.0, "unreadable")]);
+    let (_, offline) = s.try_render_program_with_offline_at(1.0, s.sequence_rate().tick_of(3)).unwrap();
+    assert!(offline.is_empty());
+}
+
 #[test]
 fn single_frame_in_out_warning_follows_the_selected_range() {
     let mut s = demo();
