@@ -27,19 +27,20 @@ const MAX_STYLES: usize = 500;
 
 #[derive(Clone, Copy, Debug)]
 enum Target {
-    Clip(ClipId),
+    /// A graphic clip; with a layer index (as `graphics.*` count layers) only that layer.
+    Clip(ClipId, Option<usize>),
     Track(TrackId),
 }
 
 fn target(s: &Session, p: &Value, id: &str) -> Result<Target> {
     if let Some(c) = u64_p(p, "clip") {
-        return Ok(Target::Clip(ClipId(c)));
+        return Ok(Target::Clip(ClipId(c), u64_p(p, "layer").map(|l| l as usize)));
     }
     if let Some(t) = p.get("captionTrack") {
         let tid = crate::captions::track_param(s, &json!({ "track": t })).ok_or_else(|| bad(id, "no such caption track"))?;
         return Ok(Target::Track(tid));
     }
-    s.state.selection.first().map(|c| Target::Clip(*c)).ok_or_else(|| bad(id, "need `clip` or `captionTrack`"))
+    s.state.selection.first().map(|c| Target::Clip(*c, None)).ok_or_else(|| bad(id, "need `clip` or `captionTrack`"))
 }
 
 fn style_id(p: &Value, id: &str) -> Result<TextStyleId> {
@@ -319,9 +320,17 @@ fn is_text_layer(e: &EffectInstance) -> bool {
 fn read_target(s: &Session, t: Target, id: &str) -> Result<TextStyle> {
     let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
     match t {
-        Target::Clip(c) => {
+        Target::Clip(c, layer) => {
             let (_, it) = q.find_item(c).ok_or_else(|| bad(id, "no such clip"))?;
-            it.effects.iter().find(|e| is_text_layer(e)).map(read_layer).ok_or_else(|| bad(id, "the clip has no text layer"))
+            let only = layer.map(|l| filmcraft_project::graphic::layer_indices(&it.effects).get(l).copied());
+            it.effects
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| only.is_none_or(|o| o == Some(*i)))
+                .map(|(_, e)| e)
+                .find(|e| is_text_layer(e))
+                .map(read_layer)
+                .ok_or_else(|| bad(id, "the clip has no text layer"))
         }
         Target::Track(tid) => q.caption_track(tid).map(|t| read_caption(&t.style)).ok_or_else(|| bad(id, "no such caption track")),
     }
@@ -338,10 +347,11 @@ fn for_target(
 ) -> Result<()> {
     let q = pr.sequence_mut(seq).ok_or(EngineError::NoSequence)?;
     match t {
-        Target::Clip(c) => {
+        Target::Clip(c, layer) => {
             let (_, it) = q.find_item_mut(c).ok_or_else(|| bad(id, "no such clip"))?;
+            let only = layer.map(|l| filmcraft_project::graphic::layer_indices(&it.effects).get(l).copied());
             let mut any = false;
-            for e in it.effects.iter_mut().filter(|e| is_text_layer(e)) {
+            for (_, e) in it.effects.iter_mut().enumerate().filter(|(i, e)| only.is_none_or(|o| o == Some(*i)) && is_text_layer(e)) {
                 any = true;
                 let mut link = e.layer.as_ref().and_then(|x| x.style);
                 if let Some(new) = f(&mut link, &read_layer(e)) {
@@ -646,17 +656,17 @@ macro_rules! spec {
 
 pub fn commands() -> Vec<CommandSpec> {
     vec![
-        spec!("textStyle.create", "New Text Style", r#"{"name":str,"from":{"clip":id}|{"captionTrack":id|"C1"}}"#, create),
-        spec!("textStyle.apply", "Apply Text Style", r#"{"id":id,"clip":id?,"captionTrack":id|"C1"?}"#, apply),
+        spec!("textStyle.create", "New Text Style", r#"{"name":str,"from":{"clip":id,"layer":int?}|{"captionTrack":id|"C1"}}"#, create),
+        spec!("textStyle.apply", "Apply Text Style", r#"{"id":id,"clip":id?,"layer":int?,"captionTrack":id|"C1"?}"#, apply),
         spec!(
             "textStyle.update",
             "Edit Text Style",
             r#"{"id":id,"font":str?,"fontStyle":str?,"size":f32?,"fill":[r,g,b,a]?,"align":0..3?,"tracking":f32?,"leading":f32?,"look":CharStyle?}"#,
             update
         ),
-        spec!("textStyle.redefine", "Redefine Text Style", r#"{"id":id,"from":{"clip":id}|{"captionTrack":id|"C1"}}"#, redefine),
-        spec!("textStyle.reset", "Reset to Text Style", r#"{"clip":id?,"captionTrack":id|"C1"?}"#, reset),
-        spec!("textStyle.unlink", "Unlink Text Style", r#"{"clip":id?,"captionTrack":id|"C1"?}"#, unlink),
+        spec!("textStyle.redefine", "Redefine Text Style", r#"{"id":id,"from":{"clip":id,"layer":int?}|{"captionTrack":id|"C1"}}"#, redefine),
+        spec!("textStyle.reset", "Reset to Text Style", r#"{"clip":id?,"layer":int?,"captionTrack":id|"C1"?}"#, reset),
+        spec!("textStyle.unlink", "Unlink Text Style", r#"{"clip":id?,"layer":int?,"captionTrack":id|"C1"?}"#, unlink),
         spec!("textStyle.rename", "Rename Text Style", r#"{"id":id,"name":str}"#, rename),
         spec!("textStyle.duplicate", "Duplicate Text Style", r#"{"id":id}"#, duplicate),
         spec!("textStyle.delete", "Delete Text Style", r#"{"id":id}"#, delete),

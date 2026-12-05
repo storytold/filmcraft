@@ -42,8 +42,11 @@ pub fn picker(app: &FilmcraftApp, ui: &mut egui::Ui, p: &Picker<'_>, actions: &m
     let shown_text = RichText::new(shown.clone()).italics().color(t.text);
     let shown_text = if p.modified { shown_text } else { RichText::new(shown.clone()).color(t.text) };
     let prefix = p.prefix;
-    let r =
-        crate::legacy_dropdown::Dropdown::from_id_salt(("text-style-picker", prefix)).selected_text(shown_text).width(170.0).height(400.0).show_ui(ui, |ui| {
+    let r = crate::legacy_dropdown::Dropdown::from_id_salt(("text-style-picker", prefix, p.target.to_string()))
+        .selected_text(shown_text)
+        .width(170.0)
+        .height(400.0)
+        .show_ui(ui, |ui| {
             let none = ui.selectable_label(p.linked.is_none(), tl!("No Style"));
             if none.clicked() && p.linked.is_some() {
                 actions.push(("textStyle.unlink".into(), p.target.clone()));
@@ -106,16 +109,18 @@ fn rename_id(prefix: &str, id: TextStyleId) -> egui::Id {
 }
 
 /// The picker's windows (style name, Manage Styles) for `prefix`; call once a frame after
-/// [`picker`]. Commands go to `actions`, automation registrations straight to `app.auto`.
-pub fn windows(app: &mut FilmcraftApp, ctx: &egui::Context, prefix: &str, actions: &mut Vec<(String, Value)>) {
-    create_window(app, ctx, prefix, actions);
+/// [`picker`] with the target it shows now (`None` when it shows none). The style name window
+/// closes when the target changes, so a style is never made from a text no longer shown.
+/// Commands go to `actions`, automation registrations straight to `app.auto`.
+pub fn windows(app: &mut FilmcraftApp, ctx: &egui::Context, prefix: &str, current: Option<&Value>, actions: &mut Vec<(String, Value)>) {
+    create_window(app, ctx, prefix, current, actions);
     manage_window(app, ctx, prefix, actions);
 }
 
-fn create_window(app: &mut FilmcraftApp, ctx: &egui::Context, prefix: &str, actions: &mut Vec<(String, Value)>) {
+fn create_window(app: &mut FilmcraftApp, ctx: &egui::Context, prefix: &str, current: Option<&Value>, actions: &mut Vec<(String, Value)>) {
     let Some((target, epoch)) = ctx.data(|d| d.get_temp::<Option<(String, u64)>>(create_id(prefix))).flatten() else { return };
     let Ok(target) = serde_json::from_str::<Value>(&target) else { return };
-    if epoch != app.session.document_epoch {
+    if epoch != app.session.document_epoch || current != Some(&target) {
         ctx.data_mut(|d| d.insert_temp(create_id(prefix), None::<(String, u64)>));
         return;
     }

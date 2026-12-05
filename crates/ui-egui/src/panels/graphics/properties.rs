@@ -581,6 +581,7 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let mut actions: Vec<(String, Value)> = Vec::new();
     let mut autos: Vec<(String, Rect, String)> = Vec::new();
     let mut style_autos: Vec<crate::panels::text_styles::Auto> = Vec::new();
+    let mut style_target: Option<Value> = None;
     let mut bui = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(12.0, 6.0))).id_salt("gfx-props"));
     bui.set_clip_rect(rect);
     egui::ScrollArea::vertical().id_salt("gfx-props-scroll").auto_shrink([false, false]).show(&mut bui, |ui| {
@@ -682,11 +683,12 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             let (_, mut vui) = cx.row(ui, tl!("Text Style"));
             let picker = crate::panels::text_styles::Picker {
                 prefix: "graphics.style",
-                target: json!({"clip": clip.0}),
+                target: json!({"clip": clip.0, "layer": l}),
                 linked: e.layer.as_ref().and_then(|x| x.style),
                 modified: filmcraft_engine::text_styles::text_layer_is_modified(&app.session.project, e),
             };
             crate::panels::text_styles::picker(app, &mut vui, &picker, &mut cx.actions, &mut style_autos);
+            style_target = Some(picker.target);
             let fams = filmcraft_text::picker_families();
             let (_, mut vui) = cx.row(ui, tl!("Font"));
             let r = crate::legacy_dropdown::Dropdown::from_id_salt(("gfx-font", clip.0, l)).selected_text(&family).width(170.0).height(400.0).show_ui(
@@ -851,7 +853,7 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         app.auto.add(&id, r, &label);
     }
     crate::panels::text_styles::register(app, style_autos);
-    crate::panels::text_styles::windows(app, &ui.ctx().clone(), "graphics.style", &mut actions);
+    crate::panels::text_styles::windows(app, &ui.ctx().clone(), "graphics.style", style_target.as_ref(), &mut actions);
     let (down, press) = ui.ctx().input(|i| (i.pointer.any_down(), i.pointer.press_start_time()));
     let key = egui::Id::unique("gfx-props-drag-step");
     let begun = ui.ctx().data(|d| d.get_temp::<Option<f64>>(key)).flatten();

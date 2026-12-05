@@ -251,3 +251,27 @@ fn paragraph_override_marks_title_modified() {
     set(&mut s, clip, "tracking", json!(120.0));
     assert!(layer_modified(&s));
 }
+
+/// With a `layer`, apply changes only that text layer of the clip: another, hand-styled layer
+/// keeps its look and stays unlinked.
+#[test]
+fn apply_with_layer_leaves_other_layers_alone() {
+    let mut s = demo();
+    let clip = title(&mut s);
+    s.execute("graphics.newText", json!({"clip": clip, "text": "Second"})).unwrap();
+    let style = s.execute("textStyle.create", json!({"name": "Big", "from": {"clip": clip, "layer": 0}})).unwrap()["id"].as_u64().unwrap();
+    s.execute("textStyle.update", json!({"id": style, "size": 200})).unwrap();
+    s.execute("textStyle.unlink", json!({"clip": clip})).unwrap();
+    let layers = |s: &Session| {
+        let (_, it) = s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap();
+        it.effects.iter().filter(|e| e.effect == TEXT_LAYER).cloned().collect::<Vec<_>>()
+    };
+    let before = layers(&s);
+    assert_eq!(before.len(), 2);
+    s.execute("textStyle.apply", json!({"id": style, "clip": clip, "layer": 1})).unwrap();
+    let after = layers(&s);
+    assert_eq!(after[0].params, before[0].params, "first layer untouched");
+    assert!(after[0].layer.as_ref().and_then(|x| x.style).is_none(), "first layer stays unlinked");
+    assert_eq!(after[1].layer.as_ref().and_then(|x| x.style), Some(TextStyleId(style)));
+    assert_ne!(after[1].params, before[1].params, "second layer restyled");
+}

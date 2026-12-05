@@ -789,7 +789,7 @@ fn style_strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, r: Rect, track_idx: us
         }
     });
     caption_style_preset_save_dialog(app, child.ctx(), actions);
-    crate::panels::text_styles::windows(app, child.ctx(), "text.style", actions);
+    crate::panels::text_styles::windows(app, child.ctx(), "text.style", Some(&json!({"captionTrack": tr.id.0})), actions);
     child.min_rect().height()
 }
 
