@@ -1,0 +1,27 @@
+id = "basic.welcome"
+session = "basic"
+order = 1
+title = "Welcome to FilmCraft"
+workspace = "Learning"
+
+[[step]]
+text = "Welcome! This short tour shows you around. Press Next when you are ready."
+done = "next"
+
+[[step]]
+target = "tools.Razor"
+text = "This is the Razor tool. It cuts clips in two. Press C or click it."
+shortcut = "C"
+done = { tool = "razor" }
+
+[[step]]
+target = "tools.Selection"
+text = "Switch back to the Selection tool with V before you move on."
+shortcut = "V"
+done = { tool = "selection" }
+
+[[step]]
+text = "Press Space to play the sequence, and Space again to stop."
+hint = "Click inside the Timeline first if nothing plays."
+shortcut = "Space"
+done = { any = [{ command = "playback.toggle" }, "next"] }

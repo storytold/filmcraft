@@ -63,6 +63,7 @@ pub mod i18n;
 pub mod icons;
 pub mod ime_composer;
 mod ime_reset;
+pub mod learn;
 pub mod links;
 pub mod menus;
 pub mod native_dialogs;
