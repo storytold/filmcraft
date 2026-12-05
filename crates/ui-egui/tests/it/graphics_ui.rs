@@ -30,6 +30,30 @@ impl Driver {
     }
 }
 
+/// The Layers section heads the Properties panel as every other property section does: its title is set at the
+/// same heading size as the Text section's (row 1816: it was set smaller, as a plain section title).
+#[test]
+fn the_layers_heading_is_the_size_of_the_other_property_headings() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    d.exec("playhead.set", json!({"seconds": 2}));
+    d.ok("ui.set", json!({"tool": "Type"}));
+    d.frames(3);
+    let pic = d.rect("program.picture");
+    d.ok("ui.click", json!({"x": pic[0] + pic[2] * 0.2, "y": pic[1] + pic[3] * 0.35}));
+    d.ok("ui.type", json!({"text": "Night Drive"}));
+    d.frames(3);
+    let height = |d: &Driver, title: &str| {
+        crate::support::painted_texts(&d.harness)
+            .iter()
+            .find(|shape| shape.galley.text() == title)
+            .map(|shape| shape.galley.size().y)
+            .unwrap_or_else(|| panic!("the {title} heading is painted"))
+    };
+    let (layers, text) = (height(&d, "Layers"), height(&d, "Text"));
+    assert!((layers - text).abs() < 0.5, "the Layers heading is {layers} tall, the Text heading {text}");
+}
+
 #[test]
 fn type_tool_edit_style_and_move() {
     let mut d = Driver::demo();

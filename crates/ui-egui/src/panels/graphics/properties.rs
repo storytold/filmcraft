@@ -330,12 +330,16 @@ pub(crate) fn section_rows(ui: &mut egui::Ui, mut body: impl FnMut(&mut egui::Ui
     Stack::new().indent(2).fill_width().show(ui, |ui, _| body(ui));
 }
 
+/// A section of the Properties panel titled `title`. Production's property sections, Layers among them, are panel
+/// sections under a rule, their titles one heading size, taller than its section buttons.
+pub(crate) fn property_section<'a>(title: String) -> Section<'a> {
+    Section::new(title).strength(craft::ui::sections::HeaderStrength::Strong)
+}
+
 fn show_section(ui: &mut egui::Ui, app: &mut FilmcraftApp, name: &str, mut body: impl FnMut(&mut egui::Ui)) {
     let key = format!("gfx:{name}");
     let mut open = !app.ui.collapsed_fx.contains(&key);
-    // Production's property sections are panel sections under a rule, taller than its section buttons.
-    Section::new(crate::i18n::I18N.t(crate::i18n::lang(), name).to_owned())
-        .strength(craft::ui::sections::HeaderStrength::Strong)
+    property_section(crate::i18n::I18N.t(crate::i18n::lang(), name).to_owned())
         .automation_key(format!("graphics.section.{}", name.replace(' ', "")))
         .open(Bind::bound(&mut open))
         .show(ui, |ui, _| section_rows(ui, &mut body));
@@ -391,7 +395,7 @@ fn layers_section(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &
     let mut selection = sel.map_or_else(Selection::default, Selection::single);
     let previous = selection.clone();
     let mut toggles = Vec::new();
-    Section::new(tl!("Layers")).automation_key("graphics.section.Layers").open(Bind::bound(&mut open)).show(ui, |ui, _| {
+    property_section(tl!("Layers").to_string()).automation_key("graphics.section.Layers").open(Bind::bound(&mut open)).show(ui, |ui, _| {
         // The layer tools stand in a row under the title, over the list, as production's.
         section_rows(ui, |ui| {
             // The layer tools, as the align row and the text style row, are a strip of tool icons: the tool glyph.
@@ -597,8 +601,7 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                         let key = "gfx:Text".to_owned();
                         let mut open = !app.ui.collapsed_fx.contains(&key);
                         let mut wrench = false;
-                        Section::new(tl!("Text"))
-                            .strength(craft::ui::sections::HeaderStrength::Strong)
+                        property_section(tl!("Text").to_string())
                             .automation_key("graphics.section.Text")
                             .open(Bind::bound(&mut open))
                             .controls(|ui, _| {
