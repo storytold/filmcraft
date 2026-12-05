@@ -264,7 +264,7 @@ impl QsvSession {
     pub fn new(config: Config) -> Result<Self, String> {
         ensure_com()?;
         let gpu = IntelGpu::shared()?;
-        // This adapter opens Main 10 sessions but faults on its first P010 encode.
+        // The first P010 encode fault was observed on device 0x5917. Session creation succeeded.
         if gpu.info.device_id == 0x5917 && config.codec == Codec::Hevc && config.ten_bit {
             return Err("Intel UHD 620 HEVC Main 10 is disabled because the driver can crash during encoding".into());
         }

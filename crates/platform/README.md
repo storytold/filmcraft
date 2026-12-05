@@ -303,7 +303,7 @@ Media Foundation transforms (`MFTEnumEx` filtered to `MFT_ENUM_HARDWARE_VENDOR_I
   10 (10-bit Rec. 2100 PQ / HLG), and AV1 Main (8-bit SDR) and Main 10 (10-bit Rec. 2100 PQ / HLG).
 - **Priority and opt-in:** `register()` registers `qsv::export::factory` before `nvenc::export::factory`
   so NVENC is tried first on hybrid Intel + NVIDIA systems (`register_encoder` prepends). H.264 is
-  used only when `ExportSettings::hardware_encoding` is `Auto`; unsupported modes (MXF, CRF,
+  used only when `ExportSettings::hardware_encoding` is `Auto`; unsupported modes (MXF, CRF, CQP,
   two-pass, all-intra H.264, `High10`, non-square pixels, interlaced output, odd or `> 8192` sizes,
   unwritable colour signals) decline cleanly.
 - **FFI containment:** `unsafe` is confined to private modules `qsv::device` and `qsv::session`
