@@ -124,3 +124,48 @@ fn a_download_still_ending_holds_back_another() {
     assert!(!d.label("speechModel.download").is_empty(), "Download is offered again");
     d.click("speechModel.cancel");
 }
+
+/// A finished download transcribes what was asked for, but not in a project opened meanwhile;
+/// a failed one shows its error instead of transcribing.
+#[test]
+fn a_finished_download_transcribes_only_in_the_same_project() {
+    let mut d = Driver::demo();
+    let model = filmcraft_engine::transcript::find_model("whisper-base").unwrap();
+    let job = |d: &mut Driver, error: Option<&str>| {
+        let progress = std::sync::Arc::new(filmcraft_export::Progress::default());
+        *progress.error.lock().unwrap() = error.map(str::to_string);
+        progress.finished.store(true, std::sync::atomic::Ordering::Release);
+        let id = 9_000 + d.app().session.jobs.len() as u64;
+        d.app().session.jobs.push(filmcraft_engine::Job { id, label: "Downloading test".into(), progress, result: Default::default() });
+        id
+    };
+    let item = d.app().session.project.items.keys().next().copied().unwrap().0;
+    // a failure: the error shows, nothing runs
+    let id = job(&mut d, Some("connection reset"));
+    let epoch = d.app().session.document_epoch;
+    d.app().ui.speech_download = Some(filmcraft_ui_egui::state::SpeechDownload {
+        model: model.id.into(),
+        job: Some(id),
+        then_command: "transcript.generate".into(),
+        then_params: json!({"items": [item]}),
+        epoch,
+        ..Default::default()
+    });
+    d.frames(3);
+    let dl = d.app().ui.speech_download.clone().expect("the dialog stays to show the failure");
+    assert!(dl.failed && dl.error.contains("connection reset"), "{dl:?}");
+    // success, but another project was opened during the download: nothing is transcribed
+    let id = job(&mut d, None);
+    d.app().ui.speech_download = Some(filmcraft_ui_egui::state::SpeechDownload {
+        model: model.id.into(),
+        job: Some(id),
+        then_command: "transcript.generate".into(),
+        then_params: json!({"items": [item]}),
+        epoch: epoch.wrapping_sub(1),
+        ..Default::default()
+    });
+    d.frames(3);
+    assert!(d.app().ui.speech_download.is_none(), "the dialog closes");
+    assert!(d.app().session.project.transcripts.is_empty(), "nothing was transcribed in the other project");
+    assert!(d.app().ui.status.contains("Another project"), "{}", d.app().ui.status);
+}

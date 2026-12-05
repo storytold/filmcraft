@@ -271,6 +271,26 @@ pub fn present(models_dir: &Path, m: &ModelInfo) -> (u64, bool) {
     (sizes.iter().flatten().sum(), sizes.iter().all(Option::is_some))
 }
 
+/// What [`remove`] would delete: the bytes of `m`'s files and `.part` files on disk (any size,
+/// unchecked), and whether there is anything at all, symbolic links included.
+pub fn leftovers(models_dir: &Path, m: &ModelInfo) -> (u64, bool) {
+    let d = model_dir(models_dir, m);
+    let (mut bytes, mut any) = (0, false);
+    for f in m.files.iter().filter(|f| valid_name(f.name)) {
+        for path in [d.join(f.name), d.join(format!("{}.part", f.name))] {
+            match std::fs::symlink_metadata(&path) {
+                Ok(md) if md.is_file() => {
+                    bytes += md.len();
+                    any = true;
+                }
+                Ok(md) if md.file_type().is_symlink() => any = true,
+                _ => {}
+            }
+        }
+    }
+    (bytes, any)
+}
+
 /// Delete the downloaded files of `m` (and any `.part` left by a stopped download), then its
 /// folder when nothing else is in it. Only the catalogue's own file names are touched, never the
 /// folder as a whole; a symbolic link in their place is removed, never the file it points to.
@@ -287,7 +307,11 @@ pub fn remove(models_dir: &Path, m: &ModelInfo) -> std::io::Result<u64> {
                 }
                 // the link goes; what it points to stays, so nothing is freed here
                 Ok(md) if md.file_type().is_symlink() => std::fs::remove_file(&path)?,
-                _ => {}
+                // a folder by that name is not ours to delete
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                // unreadable (no permission): say so rather than report the files removed
+                Err(e) => return Err(e),
             }
         }
     }
@@ -453,6 +477,67 @@ mod tests {
         std::fs::remove_file(directory.join("notes.txt")).unwrap();
         assert_eq!(remove(root.path(), &model).unwrap(), 0);
         assert!(!directory.exists(), "an empty folder goes");
+    }
+
+    /// A download stopped part way leaves only `.part` files: nothing counts as downloaded, but
+    /// there is something to remove, and Remove takes it.
+    #[test]
+    fn a_partial_download_is_left_over_until_removed() {
+        static FILES: &[ModelFile] = &[ModelFile { name: "tiny.bin", url: "https://example.invalid/tiny.bin", sha256: "", size: 3 }];
+        let model = ModelInfo {
+            id: "partial-test",
+            name: "partial test",
+            multilingual: false,
+            description: "",
+            license: "",
+            license_url: "",
+            licences: &[],
+            author: "",
+            source: "",
+            files: FILES,
+        };
+        let root = tempfile::tempdir().unwrap();
+        let directory = model_dir(root.path(), &model);
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("tiny.bin.part"), b"ab").unwrap();
+        assert_eq!(present(root.path(), &model), (0, false));
+        let (bytes, any) = leftovers(root.path(), &model);
+        assert!(any && bytes > 0, "the partial file is there to remove");
+        assert_eq!(remove(root.path(), &model).unwrap(), bytes, "Remove frees what was left over");
+        assert_eq!(leftovers(root.path(), &model), (0, false));
+    }
+
+    /// A model folder that can't be read: Remove reports it instead of claiming the files went.
+    #[cfg(unix)]
+    #[test]
+    fn remove_reports_a_folder_it_cannot_read() {
+        use std::os::unix::fs::PermissionsExt;
+        static FILES: &[ModelFile] = &[ModelFile { name: "tiny.bin", url: "https://example.invalid/tiny.bin", sha256: "", size: 3 }];
+        let model = ModelInfo {
+            id: "locked-test",
+            name: "locked test",
+            multilingual: false,
+            description: "",
+            license: "",
+            license_url: "",
+            licences: &[],
+            author: "",
+            source: "",
+            files: FILES,
+        };
+        let root = tempfile::tempdir().unwrap();
+        let directory = model_dir(root.path(), &model);
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("tiny.bin"), b"abc").unwrap();
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // root reads it anyway: then there is no failure to see
+        let readable = std::fs::symlink_metadata(directory.join("tiny.bin")).is_ok();
+        let r = remove(root.path(), &model);
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if !readable {
+            assert!(r.is_err(), "an unreadable folder is an error, not a success: {r:?}");
+            assert!(directory.join("tiny.bin").exists(), "and the file is still there");
+        }
     }
 
     /// A model file kept elsewhere through a symbolic link: Remove takes the link, never the file

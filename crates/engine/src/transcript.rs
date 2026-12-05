@@ -479,7 +479,53 @@ impl InFlight {
 impl Drop for InFlight {
     fn drop(&mut self) {
         DOWNLOADING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|id| *id != self.0);
+        models_changed();
     }
+}
+
+/// Bumped when a download ends (done, failed or cancelled) or a model is removed.
+static MODELS_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn models_changed() {
+    MODELS_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Changes whenever the speech models on disk may have changed (a download ended, a model was
+/// removed, by any frontend or automation), so a UI can tell when to look at the disk again.
+pub fn models_generation() -> u64 {
+    MODELS_GENERATION.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// What `transcript.removeModel` would delete for model `id`: the bytes of its files and partial
+/// downloads, and whether anything is there at all.
+pub fn model_leftovers(id: &str) -> Option<(u64, bool)> {
+    let m = filmcraft_speech::models::find(id)?;
+    Some(filmcraft_speech::models::leftovers(&models_dir()?, m))
+}
+
+/// A transcription command with its targets resolved now: `transcript.generate` with the items it
+/// would transcribe at this moment named, for `transcript.generate` and `sequence.transcribe`.
+/// Run later (after a download), it transcribes the clips asked for, whatever is selected by then.
+/// None: the command is not a transcription, or there is nothing to transcribe.
+pub fn pinned_transcription(s: &Session, command: &str, p: &Value) -> Option<(String, Value)> {
+    let params = match command {
+        "transcript.generate" => {
+            let items: Vec<u64> = targets(s, p).into_iter().map(|i| i.0).collect();
+            if items.is_empty() {
+                return None;
+            }
+            let mut q = p.clone();
+            if !q.is_object() {
+                q = json!({});
+            }
+            q.as_object_mut()?.remove("item");
+            q["items"] = json!(items);
+            q
+        }
+        "sequence.transcribe" => crate::sequence_extras::transcribe_params(s, p).ok()?,
+        _ => return None,
+    };
+    Some(("transcript.generate".into(), params))
 }
 
 /// Model `id`'s bytes on disk (files of the right size, not checksummed) and whether every file
@@ -568,7 +614,10 @@ fn remove_model(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(cmd, format!("{} is still downloading; cancel it and wait for it to stop first", m.name)));
     }
     let dir = models_dir().ok_or_else(|| EngineError::Other("no data directory for speech models".into()))?;
-    let bytes = filmcraft_speech::models::remove(&dir, m).map_err(|e| EngineError::Other(format!("could not remove {}: {e}", m.name)))?;
+    let r = filmcraft_speech::models::remove(&dir, m);
+    // even a partial removal changed what is on disk
+    models_changed();
+    let bytes = r.map_err(|e| EngineError::Other(format!("could not remove {}: {e}", m.name)))?;
     Ok(json!({"model": m.id, "bytes": bytes}))
 }
 

@@ -869,6 +869,9 @@ pub struct SpeechDownload {
     /// `error` is a failed download (worth retrying), not a refusal such as a build without
     /// downloads.
     pub failed: bool,
+    /// The session's `document_epoch` when Transcribe was asked for: the transcription is not run
+    /// in a project opened since.
+    pub epoch: u64,
 }
 
 /// The Audio Gain dialog (Clip ▸ Audio Gain…, G).

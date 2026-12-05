@@ -422,7 +422,8 @@ pub(crate) fn finish(prog: &filmcraft_export::Progress, res: &JobResult, r: std:
             Err(e)
         }
     };
-    prog.finished.store(true, Ordering::Relaxed);
+    // Release: whoever sees `finished` also sees the error written above
+    prog.finished.store(true, Ordering::Release);
     *res.lock().unwrap_or_else(PoisonError::into_inner) = Some(r);
 }
 

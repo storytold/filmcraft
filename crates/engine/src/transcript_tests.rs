@@ -220,3 +220,42 @@ fn a_model_still_downloading_is_neither_fetched_again_nor_removed() {
     drop(guard);
     assert!(!crate::transcript::downloading(id), "the mark goes with the job");
 }
+
+/// Transcribe after a download runs on the clips that were asked for: the targets are named when
+/// the request is made, so a selection or sequence change during the download changes nothing.
+#[test]
+fn a_transcription_waiting_for_a_download_keeps_its_clips() {
+    let (mut s, item, _) = session();
+    let other = s
+        .project
+        .items
+        .keys()
+        .copied()
+        .find(|i| *i != item && crate::transcript::pinned_transcription(&s, "transcript.generate", &json!({"item": i.0})).is_some());
+    s.state.project_selection = vec![item];
+    let (cmd, p) = crate::transcript::pinned_transcription(&s, "transcript.generate", &json!({"language": "en"})).unwrap();
+    assert_eq!(cmd, "transcript.generate");
+    assert_eq!(p["items"], json!([item.0]), "the selection at the time is named");
+    assert_eq!(p["language"], json!("en"), "the other parameters are kept");
+    if let Some(o) = other {
+        s.state.project_selection = vec![o];
+        assert_eq!(p["items"], json!([item.0]), "a later selection does not move it");
+    }
+    // Transcribe Sequence… names the active sequence's audio clips, as running it now would
+    let (cmd, q) = crate::transcript::pinned_transcription(&s, "sequence.transcribe", &json!({})).unwrap();
+    assert_eq!(cmd, "transcript.generate");
+    let seq = s.active_sequence().unwrap();
+    for id in q["items"].as_array().unwrap() {
+        assert!(seq.audio_tracks.iter().flat_map(|t| &t.items).any(|c| json!(c.item.0) == *id), "{id} is a clip of the sequence");
+    }
+    assert!(crate::transcript::pinned_transcription(&s, "edit.undo", &json!({})).is_none(), "only transcriptions are pinned");
+}
+
+/// A download ending (however it ends) tells the UI to look at the disk again.
+#[test]
+fn a_download_ending_changes_the_models_generation() {
+    let before = crate::transcript::models_generation();
+    let guard = crate::transcript::InFlight::start("whisper-base").expect("nothing else downloads whisper-base in these tests");
+    drop(guard);
+    assert!(crate::transcript::models_generation() > before);
+}

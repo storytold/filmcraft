@@ -27,8 +27,28 @@ pub(crate) fn request(app: &mut FilmcraftApp, command: &str, params: Value) -> b
     if complete {
         return false;
     }
-    app.ui.speech_download = Some(SpeechDownload { model: m.id.to_string(), then_command: command.to_string(), then_params: params, ..Default::default() });
+    // a download already running keeps its dialog, progress and Cancel
+    if app.ui.speech_download.as_ref().is_some_and(|d| d.job.is_some()) {
+        app.ui.status = tl!("The speech model is still downloading. Transcribe again when it has finished.").into();
+        return true;
+    }
+    // the clips to transcribe are the ones asked for now, not whatever is selected after the
+    // download; nothing to transcribe: let the command say so
+    let Some((then_command, then_params)) = filmcraft_engine::transcript::pinned_transcription(&app.session, command, &params) else { return false };
+    app.ui.speech_download =
+        Some(SpeechDownload { model: m.id.to_string(), then_command, then_params, epoch: app.session.document_epoch, ..Default::default() });
     true
+}
+
+/// Run the transcription the download was for, unless another project was opened meanwhile.
+fn transcribe_after(app: &mut FilmcraftApp, ctx: &egui::Context, d: &SpeechDownload) {
+    if d.epoch != app.session.document_epoch {
+        app.ui.status = tl!("The speech model is downloaded. Another project was opened meanwhile, so nothing was transcribed.").into();
+        return;
+    }
+    if let Err(e) = crate::menus::invoke(app, ctx, &d.then_command, d.then_params.clone()) {
+        app.ui.status = e;
+    }
 }
 
 /// The download dialog, while one is asked for or running.
@@ -47,8 +67,10 @@ pub fn dialog(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let progress = job.map(|j| {
         use std::sync::atomic::Ordering;
         let p = &j.progress;
+        // `finished` first (it is stored after the error): a failure is never read as success
+        let finished = p.finished.load(Ordering::Acquire);
         let error = p.error.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
-        (p.done.load(Ordering::Relaxed), p.total.load(Ordering::Relaxed), p.finished.load(Ordering::Relaxed), error, p.cancel.load(Ordering::Relaxed))
+        (p.done.load(Ordering::Relaxed), p.total.load(Ordering::Relaxed), finished, error, p.cancel.load(Ordering::Relaxed))
     });
     if let Some((_, _, true, error, cancelled)) = &progress {
         d.job = None;
@@ -64,10 +86,7 @@ pub fn dialog(app: &mut FilmcraftApp, ctx: &egui::Context) {
             None => {
                 // downloaded: transcribe as asked
                 app.ui.speech_download = None;
-                let (cmd, params) = (d.then_command.clone(), d.then_params.clone());
-                if let Err(e) = crate::menus::invoke(app, ctx, &cmd, params) {
-                    app.ui.status = e;
-                }
+                transcribe_after(app, ctx, &d);
                 return;
             }
         }
@@ -163,6 +182,13 @@ pub fn dialog(app: &mut FilmcraftApp, ctx: &egui::Context) {
         d.error.clear();
         d.failed = false;
         match app.session.execute("transcript.downloadModel", json!({"model": m.id, "wait": false})) {
+            // already there (its checksums pass, though the size check before opening this did
+            // not count it, e.g. linked files): nothing to wait for
+            Ok(r) if r["job"].is_null() && r["installed"] == true => {
+                app.ui.speech_download = None;
+                transcribe_after(app, ctx, &d);
+                return;
+            }
             Ok(r) => d.job = r["job"].as_u64(),
             Err(e) => d.error = e.to_string(),
         }

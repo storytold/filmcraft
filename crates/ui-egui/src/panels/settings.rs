@@ -975,22 +975,31 @@ fn speech_model_info(app: &mut FilmcraftApp, ui: &mut Ui, d: &mut SettingsDraft)
     let t = app.tokens;
     let id = choice_text(get(&d.values, "mediaAnalysis.whisperModel"));
     let busy = filmcraft_engine::transcript::downloading(&id);
-    // look again when the choice changes or a download of it starts or ends (also by automation)
-    if d.speech_model_info["model"].as_str() != Some(id.as_str()) || d.speech_model_info["busy"].as_bool() != Some(busy) {
-        d.speech_model_info = match filmcraft_engine::transcript::model_status(&id) {
-            Some((m, bytes, complete)) => json!({"model": id, "name": m.name, "bytes": bytes, "complete": complete, "busy": busy}),
-            None => json!({"model": id, "busy": busy}),
+    let generation = filmcraft_engine::transcript::models_generation();
+    // look again when the choice changes, a download of it starts, or the models on disk changed
+    // (a download ended or a model was removed, here or by automation)
+    if d.speech_model_info["model"].as_str() != Some(id.as_str())
+        || d.speech_model_info["busy"].as_bool() != Some(busy)
+        || d.speech_model_info["generation"].as_u64() != Some(generation)
+    {
+        d.speech_model_info = match (filmcraft_engine::transcript::model_status(&id), filmcraft_engine::transcript::model_leftovers(&id)) {
+            (Some((m, _, complete)), Some((bytes, any))) => {
+                json!({"model": id, "name": m.name, "bytes": bytes, "any": any, "complete": complete, "busy": busy, "generation": generation})
+            }
+            _ => json!({"model": id, "busy": busy, "generation": generation}),
         };
     }
     let Some(name) = d.speech_model_info["name"].as_str().map(str::to_string) else { return };
+    // everything Remove would delete, partial downloads included
     let bytes = d.speech_model_info["bytes"].as_u64().unwrap_or(0);
-    let text = match (bytes, d.speech_model_info["complete"].as_bool() == Some(true)) {
-        (0, _) => tlf!("{model} is not downloaded. Transcribe asks before downloading it.", model = name),
-        (_, true) => tlf!("{model} is downloaded ({size}).", model = name, size = mb(bytes)),
-        (_, false) => tlf!("Part of {model} is downloaded ({size}).", model = name, size = mb(bytes)),
+    let any = d.speech_model_info["any"].as_bool() == Some(true);
+    let text = match (any, d.speech_model_info["complete"].as_bool() == Some(true)) {
+        (false, _) => tlf!("{model} is not downloaded. Transcribe asks before downloading it.", model = name),
+        (true, true) => tlf!("{model} is downloaded ({size}).", model = name, size = mb(bytes)),
+        (true, false) => tlf!("Part of {model} is downloaded ({size}).", model = name, size = mb(bytes)),
     };
     note(ui, &t, &text);
-    if bytes == 0 {
+    if !any {
         return;
     }
     // two steps: the files take a new download to get back

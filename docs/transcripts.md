@@ -79,10 +79,12 @@ Transcribe Sequence…) without the chosen model asks first: a dialog names the 
 size, its source and every licence its publishers state (each linked to its terms), says the audio
 stays on the computer, and warns that a long recording keeps the editor busy while it transcribes.
 Download and Transcribe runs `transcript.downloadModel {"wait": false}` as a background job (a
-progress bar; Cancel stops it, and a file only counts once it is complete and its SHA-256 checks out), then transcribes. A second download
-of the same model is refused until a cancelled one has stopped. Settings ▸ Media Analysis &
+progress bar; Cancel stops it, and a file only counts once it is complete and its SHA-256 checks out), then transcribes the clips that were chosen when Transcribe was
+clicked (not whatever is selected by then; nothing, if another project was opened meanwhile).
+A second download of the same model is refused until a cancelled one has stopped, and Transcribe
+during a download keeps that download's dialog. Settings ▸ Media Analysis &
 Transcription shows whether the chosen model is downloaded, and **Remove…** (then confirm) deletes
-its files (`transcript.removeModel`). A download whose connection stalls for 60 s stops with an
+its files, partial downloads included (`transcript.removeModel`; a file it can't read is an error). A download whose connection stalls for 60 s stops with an
 error instead of hanging. Agents call `transcript.models`, `transcript.downloadModel` and
 `transcript.removeModel` themselves (`wait` defaults to true).
 
