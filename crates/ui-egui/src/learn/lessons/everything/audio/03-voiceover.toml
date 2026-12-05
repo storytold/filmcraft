@@ -1,0 +1,20 @@
+id = "everything.audio.voiceover"
+session = "everything"
+order = 120
+title = "Audio: recording a voice-over"
+workspace = "Audio"
+checkpoint = "everything/full"
+covers = [
+    "ui:voiceover.recordToggle",
+    "ui:voiceover.settingsDialog",
+]
+
+[[step]]
+target = "panel.Timeline"
+text = "Each audio track header has a microphone button. Click it to record your voice onto that track from the playhead; click it again, or stop playback, to finish. A countdown plays first."
+done = "next"
+
+[[step]]
+target = "panel.Timeline"
+text = "Right-click the microphone for Voice-Over Record Settings: the input device, the clip name, the countdown, and how much pre-roll and post-roll to play around the recording."
+done = "next"

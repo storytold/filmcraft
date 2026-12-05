@@ -1,0 +1,38 @@
+id = "everything.audio.mixer"
+session = "everything"
+order = 118
+title = "Audio: the Audio Track Mixer"
+checkpoint = "everything/full"
+covers = [
+    "ui:mixer.showHideTracks",
+    "cmd:mixer.addSubmix",
+    "cmd:sequence.normalizeMixTrack",
+]
+
+[[step]]
+text = "The Audio workspace is laid out for mixing: the track mixer, the sound panels and the meters. Press Alt+Shift+5, or choose Window > Workspaces > Audio."
+shortcut = "Alt+Shift+5"
+done = { command = "window.workspace.audio" }
+
+[[step]]
+target = "panel.AudioTrackMixer"
+reveal = { panel = "AudioTrackMixer" }
+text = "The Audio Track Mixer has one strip per audio track, plus submixes and the Mix. Each strip has a fader, a pan knob, Mute, Solo and Record, meters, and slots for effects and sends. Unlike the Audio Clip Mixer, it changes the whole track."
+done = "next"
+
+[[step]]
+target = "panel.AudioTrackMixer"
+text = "Each strip's automation mode decides what fader moves do during playback: Read plays back what is recorded, while Latch, Touch and Write record your moves as keyframes."
+done = "next"
+
+[[step]]
+target = "panel.AudioTrackMixer"
+text = "The mixer's panel menu has Show/Hide Tracks, to choose which strips appear, and Meter Input(s) Only, so the meters show what comes in rather than the result. Turn on Meter Input(s) Only from the panel menu."
+shortcut = "Ctrl+Shift+I"
+done = { command = "mixer.meterInputOnly" }
+
+[[step]]
+target = "panel.AudioTrackMixer"
+text = "Run it again to turn it off. Sequence > Add Audio Submix Track adds a bus that several tracks can feed, for example to share one reverb. Sequence > Normalize Mix Track sets the level of the whole mix so its peak reaches the value you choose."
+shortcut = "Ctrl+Shift+I"
+done = { command = "mixer.meterInputOnly" }

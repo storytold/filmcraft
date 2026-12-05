@@ -226,14 +226,6 @@ reason = "pending Le Everything lesson (Task 11)"
 
 
 [[excluded]]
-id = "cmd:mixer.addSubmix"
-reason = "pending Le Everything lesson (Task 11)"
-
-[[excluded]]
-id = "cmd:sequence.normalizeMixTrack"
-reason = "pending Le Everything lesson (Task 11)"
-
-[[excluded]]
 id = "cmd:sequence.transcribe"
 reason = "pending Le Everything lesson (Task 11)"
 
@@ -258,23 +250,11 @@ id = "cmd:transcript.removePauses"
 reason = "pending Le Everything lesson (Task 11)"
 
 [[excluded]]
-id = "panel:AudioTrackMixer"
-reason = "pending Le Everything lesson (Task 11)"
-
-[[excluded]]
-id = "panel:EssentialSound"
-reason = "pending Le Everything lesson (Task 11)"
-
-[[excluded]]
 id = "panel:Learn"
 reason = "pending Le Everything lesson (Task 11)"
 
 [[excluded]]
 id = "panel:Script"
-reason = "pending Le Everything lesson (Task 11)"
-
-[[excluded]]
-id = "panel:TextToSpeech"
 reason = "pending Le Everything lesson (Task 11)"
 
 [[excluded]]
@@ -371,14 +351,6 @@ reason = "pending Le Everything lesson (Task 11)"
 
 [[excluded]]
 id = "ui:learn.start"
-reason = "pending Le Everything lesson (Task 11)"
-
-[[excluded]]
-id = "ui:mixer.meterInputOnly"
-reason = "pending Le Everything lesson (Task 11)"
-
-[[excluded]]
-id = "ui:mixer.showHideTracks"
 reason = "pending Le Everything lesson (Task 11)"
 
 [[excluded]]
@@ -495,19 +467,7 @@ id = "ui:view.display.multicam"
 reason = "pending Le Everything lesson (Task 11)"
 
 [[excluded]]
-id = "ui:voiceover.recordToggle"
-reason = "pending Le Everything lesson (Task 11)"
-
-[[excluded]]
-id = "ui:voiceover.settingsDialog"
-reason = "pending Le Everything lesson (Task 11)"
-
-[[excluded]]
 id = "ui:window.workspace.allpanels"
-reason = "pending Le Everything lesson (Task 11)"
-
-[[excluded]]
-id = "ui:window.workspace.audio"
 reason = "pending Le Everything lesson (Task 11)"
 
 [[excluded]]

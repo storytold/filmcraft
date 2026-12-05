@@ -102,6 +102,10 @@ fn params_for(app: &FilmcraftApp, lesson: &str, id: &str, memo: &BTreeMap<&str, 
         ("basic.pitch", "effects.setParam") => {
             json!({ "clip": narration, "effect": narration.and_then(|n| effect_index(app, n, "pitch_shifter")), "param": "semitones", "value": 3.0 })
         }
+        ("everything.audio.pitch", "effects.apply") => json!({ "clips": [narration], "effect": "pitch_shifter" }),
+        ("everything.audio.pitch", "effects.setParam") => {
+            json!({ "clip": narration, "effect": narration.and_then(|n| effect_index(app, n, "pitch_shifter")), "value": 3.0 })
+        }
         ("basic.pitch", "clip.speedDuration") => json!({ "clips": [narration], "speed": 120.0, "maintainPitch": true }),
         (_, "export.queue.add") => json!({ "path": out.join("My First Edit.mp4").to_string_lossy(), "start": false }),
         ("basic.keyframes", "effects.toggleAnimation" | "effects.addKeyframe") => json!({ "clip": title, "effect": "motion", "param": "position" }),
@@ -116,7 +120,7 @@ fn params_for(app: &FilmcraftApp, lesson: &str, id: &str, memo: &BTreeMap<&str, 
 /// The selection a `selection_non_empty` step asks for, in lesson `lesson`.
 fn select_for(app: &FilmcraftApp, lesson: &str) -> Value {
     let name = match lesson {
-        "basic.pitch" => "Narration",
+        "basic.pitch" | "everything.audio.pitch" => "Narration",
         "basic.overlay" => "Overlay",
         _ => "Presenter",
     };

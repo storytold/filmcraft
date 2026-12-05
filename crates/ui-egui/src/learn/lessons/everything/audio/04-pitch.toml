@@ -1,0 +1,28 @@
+id = "everything.audio.pitch"
+session = "everything"
+order = 121
+title = "Audio: Pitch Shifter, semitones and cents"
+workspace = "Audio"
+checkpoint = "everything/full"
+
+[[step]]
+target = "panel.Timeline"
+text = "Select the Narration clip on audio track A1."
+done = "selection_non_empty"
+
+[[step]]
+target = "panel.Effects"
+reveal = { panel = "Effects" }
+text = "In Effects, open Audio Effects > Time and Pitch and drag Pitch Shifter onto the narration."
+done = { command = "effects.apply", params = { effect = "pitch_shifter" } }
+
+[[step]]
+target = "panel.EffectControls"
+reveal = { panel = "EffectControls" }
+text = "Pitch Shifter has two settings. Semi-tones moves the pitch in musical steps, up to 12 up or down (12 is one octave). Change it now."
+done = { command = "effects.setParam", params = { param = "semitones" } }
+
+[[step]]
+target = "panel.EffectControls"
+text = "Cents fine-tunes between those steps: 100 cents make one semitone, from -100 to +100. Use it to nudge a voice or an instrument into tune. Change it now."
+done = { command = "effects.setParam", params = { param = "cents" } }

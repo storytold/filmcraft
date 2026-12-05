@@ -1,0 +1,23 @@
+id = "everything.audio.essentialSound"
+session = "everything"
+order = 119
+title = "Audio: Essential Sound and Text to Speech"
+workspace = "Audio"
+checkpoint = "everything/full"
+
+[[step]]
+target = "panel.EssentialSound"
+reveal = { panel = "EssentialSound" }
+text = "Essential Sound gives each selected clip a type, Dialogue, Music, Sound Effects or Ambience, and then shows the fixes that suit it: Loudness, Repair (noise, hum, rumble), Clarity, Creative, Ducking, Duration and Pan. Presets save a set of these settings for reuse."
+done = "next"
+
+[[step]]
+target = "panel.EssentialSound"
+text = "Ducking lowers music automatically under other clip types, such as dialogue: tick what to duck against and generate the keyframes. Auto-match brings a dialogue clip to a standard loudness."
+done = "next"
+
+[[step]]
+target = "panel.TextToSpeech"
+reveal = { panel = "TextToSpeech" }
+text = "Text to Speech writes narration for you. Type the script, pick a language, voice, pitch and pace, preview it, and save it as a clip. Select that clip later to edit the script and regenerate it. The natural voices need a one-time download, which asks you first."
+done = "next"
