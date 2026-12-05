@@ -71,7 +71,7 @@ fn caption_outline_controls_edit_only_the_active_tracks_style() {
     let other = d.exec("captions.newTrack", json!({"format": "Subtitle"}))["track"].as_u64().unwrap();
     let track = d.exec("captions.newTrack", json!({"format": "Subtitle"}))["track"].as_u64().unwrap();
     let first = d.exec("captions.add", json!({"track": track, "seconds": 0, "durationSeconds": 1, "text": "First"}))["caption"].as_u64().unwrap();
-    let second = d.exec("captions.add", json!({"track": track, "seconds": 1, "durationSeconds": 1, "text": "Second"}))["caption"].as_u64().unwrap();
+    let second = d.exec("captions.add", json!({"track": track, "seconds": 2, "durationSeconds": 1, "text": "Second"}))["caption"].as_u64().unwrap();
     d.click("text.tab.Captions");
 
     let other_style = d.track(other)["style"].clone();
@@ -79,7 +79,7 @@ fn caption_outline_controls_edit_only_the_active_tracks_style() {
     let controls = d.ok("ui.elements", json!({"prefix":format!("{style_id}.outline")}));
     for key in ["outlineWidth", "outlineColor"] {
         let id = format!("{style_id}.{key}");
-        let field = controls.as_array().unwrap().iter().find(|f| f["id"] == id).unwrap();
+        let field = controls.as_array().unwrap().iter().find(|f| f["id"] == id).unwrap_or_else(|| panic!("the track style has no {id} control"));
         assert_eq!(field["enabled"], false);
     }
     d.harness.get_by_role_and_label(Role::CheckBox, "Outline").click_accesskit();
