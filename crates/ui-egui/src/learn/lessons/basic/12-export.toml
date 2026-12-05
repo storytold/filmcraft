@@ -1,0 +1,19 @@
+id = "basic.export"
+session = "basic"
+order = 13
+title = "Export a video for YouTube"
+checkpoint = "basic/speed"
+
+[[step]]
+target = "header.mode.export"
+text = "Click Export at the top, or press Ctrl+M, to open the export page."
+shortcut = "Ctrl+M"
+done = { command = "mode.export" }
+
+[[step]]
+text = "For YouTube, choose the H.264 format with a matching preset: it plays everywhere and uploads quickly. Give the file a name and a folder."
+done = "next"
+
+[[step]]
+text = "Click Send to Export Queue to make the file in the background while you keep editing, or Export to make it now."
+done = { any = [{ command = "export.queue.add" }, { command = "file.exportMedia" }] }

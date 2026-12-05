@@ -70,8 +70,17 @@ pub struct Tour {
 
 impl Tour {
     pub fn start(lesson: &Lesson) -> Tour {
+        let mut lesson = lesson.clone();
+        // a card written for quiet narration replaces its text when the voice cannot speak
+        if lesson.steps.iter().any(|s| s.no_speech_text.is_some()) && !speech() {
+            for s in &mut lesson.steps {
+                if let Some(t) = s.no_speech_text.take() {
+                    s.text = t;
+                }
+            }
+        }
         Tour {
-            lesson: lesson.clone(),
+            lesson,
             step: 0,
             revealed: false,
             missing_frames: 0,
@@ -226,6 +235,12 @@ impl Tour {
             None => TourEvent::None,
         }
     }
+}
+
+/// Whether the demo narration is real speech. Asked once: the answer synthesizes the script.
+fn speech() -> bool {
+    static SPEECH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SPEECH.get_or_init(filmcraft_engine::learn_demo::speech_available)
 }
 
 /// Whether the step offers Next (it completes manually).

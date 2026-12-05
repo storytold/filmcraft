@@ -1,0 +1,28 @@
+id = "basic.speed"
+session = "basic"
+order = 10
+title = "Speed up and slow down"
+checkpoint = "basic/captions"
+
+[[step]]
+target = "panel.Timeline"
+text = "Select the Presenter clip."
+done = "selection_non_empty"
+
+[[step]]
+target = "panel.Timeline"
+text = "Press Ctrl+R for Speed/Duration. Above 100% plays faster, below 100% plays in slow motion."
+shortcut = "Ctrl+R"
+done = { command = "clip.speedDuration" }
+
+[[step]]
+target = "tools.RateStretch"
+text = "The Rate Stretch tool changes speed by dragging a clip's edge instead: the clip keeps its content and fills the new length."
+shortcut = "R"
+done = { tool = "rate_stretch" }
+
+[[step]]
+target = "panel.Program"
+text = "Press Space to watch the result, then press V to go back to the Selection tool."
+shortcut = "Space"
+done = { any = [{ command = "playback.toggle" }, "next"] }

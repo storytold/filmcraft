@@ -1,0 +1,21 @@
+id = "basic.overlay"
+session = "basic"
+order = 7
+title = "Picture overlay"
+checkpoint = "basic/audio"
+
+[[step]]
+target = "panel.Timeline"
+text = "Drag Overlay.png onto video track V2, above the Presenter clip. Higher tracks cover lower ones."
+done = { command = "timeline.place" }
+
+[[step]]
+target = "panel.EffectControls"
+reveal = { panel = "Effect Controls" }
+text = "With the overlay selected, open Motion and drag Scale down to make the picture smaller."
+done = { command = "effects.setParam", params = { param = "scale" } }
+
+[[step]]
+target = "panel.Program"
+text = "Drag Position, or the picture itself in the Program monitor, to place it. Press Next when it looks right."
+done = { any = [{ command = "effects.setParam", params = { param = "position" } }, "next"] }

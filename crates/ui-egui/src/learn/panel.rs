@@ -336,23 +336,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         } else if take_focus && let Some(r) = &first {
             r.request_focus();
         }
-        ui.separator();
-        let session = app.learn_state.session;
-        let lessons: Vec<(String, String)> =
-            app.learn_state.lessons().iter().filter(|l| l.session == session).map(|l| (l.id.clone(), l.title.clone())).collect();
-        if lessons.is_empty() {
-            ui.label(RichText::new(tl!("No lessons in this course yet.")).color(t.text_dim));
-        }
-        for (id, title) in lessons {
-            // done is said in words, not by colour alone
-            let label = if app.learn_state.progress.done.contains(&id) { tlf!("{title} (done)", title) } else { title.clone() };
-            let r = ui.button(&label);
-            app.auto.add_response(&format!("learn.lesson.{id}"), &r, &label);
-            if r.clicked() {
-                run = Some(("learn.start", json!({"lesson": id})));
-            }
-        }
-        ui.separator();
+        // the tour's controls come before the lesson list, so a long list never hides them
         let running = app.learn.is_some();
         ui.horizontal(|ui| {
             let can_restart = running || current.is_some();
@@ -372,6 +356,22 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                 run = Some(("learn.exit", json!({})));
             }
         });
+        ui.separator();
+        let session = app.learn_state.session;
+        let lessons: Vec<(String, String)> =
+            app.learn_state.lessons().iter().filter(|l| l.session == session).map(|l| (l.id.clone(), l.title.clone())).collect();
+        if lessons.is_empty() {
+            ui.label(RichText::new(tl!("No lessons in this course yet.")).color(t.text_dim));
+        }
+        for (id, title) in lessons {
+            // done is said in words, not by colour alone
+            let label = if app.learn_state.progress.done.contains(&id) { tlf!("{title} (done)", title) } else { title.clone() };
+            let r = ui.button(&label);
+            app.auto.add_response(&format!("learn.lesson.{id}"), &r, &label);
+            if r.clicked() {
+                run = Some(("learn.start", json!({"lesson": id})));
+            }
+        }
     });
     if let Some((id, params)) = run {
         let ctx = ui.ctx().clone();

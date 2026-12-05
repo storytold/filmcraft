@@ -1,0 +1,42 @@
+id = "basic.textStyles"
+session = "basic"
+order = 9
+title = "Text styles and variable fonts"
+checkpoint = "basic/captions"
+
+[[step]]
+target = "panel.Properties"
+reveal = { panel = "Properties" }
+text = "Give the captions a bold look: in Properties make the caption text yellow."
+done = { command = "captions.setStyle" }
+
+[[step]]
+target = "panel.Properties"
+text = "Save the look as a text style named YouTube Yellow, from the Text Style menu in Properties. A style is a look you can reuse."
+done = { command = "textStyle.create", params = { name = "YouTube Yellow" } }
+
+[[step]]
+target = "panel.Program"
+text = "Make a title: press Ctrl+T, or pick the Type tool and click in the Program monitor."
+shortcut = "Ctrl+T"
+done = { command = "graphics.newText" }
+
+[[step]]
+target = "panel.Properties"
+text = "With the title selected, pick YouTube Yellow from the Text Style menu: it takes the same look."
+done = { command = "textStyle.apply" }
+
+[[step]]
+target = "panel.Properties"
+text = "Change the style once, for example its size, and choose Redefine: the title and the captions both update."
+done = { any = [{ command = "textStyle.redefine" }, { command = "textStyle.update" }] }
+
+[[step]]
+target = "panel.Properties"
+text = "Variable fonts can be any weight, not just Regular or Bold. Set the title's font to Inter Variable."
+done = { any = [{ command = "graphics.set" }, { command = "graphics.setCharStyle" }] }
+
+[[step]]
+target = "panel.Properties"
+text = "Now drag the Weight slider to make the title thinner or bolder by any amount."
+done = { command = "graphics.setFontAxis", params = { tag = "wght" } }

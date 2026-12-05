@@ -1,0 +1,46 @@
+id = "basic.shortcuts"
+session = "basic"
+order = 12
+title = "Essential keyboard shortcuts"
+checkpoint = "basic/speed"
+
+[[step]]
+target = "panel.Program"
+text = "L plays forwards; press it again to go faster."
+shortcut = "L"
+done = { command = "playback.forward" }
+
+[[step]]
+target = "panel.Program"
+text = "K stops. J plays backwards."
+shortcut = "K"
+done = { command = "playback.stop" }
+
+[[step]]
+target = "panel.Program"
+text = "I marks an In point at the playhead."
+shortcut = "I"
+done = { command = "markers.markIn" }
+
+[[step]]
+target = "panel.Program"
+text = "O marks an Out point. In and Out choose the part you work on or export."
+shortcut = "O"
+done = { command = "markers.markOut" }
+
+[[step]]
+target = "panel.Timeline"
+text = "Ctrl+K cuts every targeted track at the playhead, without picking the Razor."
+shortcut = "Ctrl+K"
+done = { command = "sequence.addEdit" }
+
+[[step]]
+target = "panel.Timeline"
+text = "Ctrl+Z undoes your last change. Undo as often as you like."
+shortcut = "Ctrl+Z"
+done = { command = "edit.undo" }
+
+[[step]]
+text = "Edit > Keyboard Shortcuts lists every shortcut and lets you change them. Press Ctrl+Alt+K to open it."
+shortcut = "Ctrl+Alt+K"
+done = { any = [{ command = "app.keyboardShortcuts" }, "next"] }

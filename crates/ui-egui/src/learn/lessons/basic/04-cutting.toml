@@ -1,0 +1,40 @@
+id = "basic.cutting"
+session = "basic"
+order = 4
+title = "Cutting: razor, select, ripple delete, trim"
+checkpoint = "basic/cut"
+
+[[step]]
+target = "tools.Razor"
+text = "Pick the Razor tool. Every click with it cuts a clip in two."
+shortcut = "C"
+done = { tool = "razor" }
+
+[[step]]
+target = "panel.Timeline"
+text = "Click the Presenter clip with the Razor to cut it. Ctrl+K cuts every track at the playhead instead."
+shortcut = "Ctrl+K"
+done = { any = [{ command = "timeline.razor" }, { command = "sequence.addEdit" }] }
+
+[[step]]
+target = "tools.Selection"
+text = "Go back to the Selection tool."
+shortcut = "V"
+done = { tool = "selection" }
+
+[[step]]
+target = "panel.Timeline"
+text = "Click the first piece of the clip to select it."
+done = "selection_non_empty"
+
+[[step]]
+target = "panel.Timeline"
+text = "Press Shift+Delete to ripple delete it: the clip goes and everything after it slides left to close the gap."
+shortcut = "Shift+Delete"
+done = { command = "edit.rippleDelete" }
+
+[[step]]
+target = "panel.Timeline"
+text = "Drag a clip's edge to trim it: the end of the clip moves and the picture under it changes."
+hint = "Point at the very start or end of a clip until the pointer changes, then drag."
+done = { command = "timeline.trim" }

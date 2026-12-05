@@ -38,6 +38,10 @@ pub struct Step {
     #[serde(default)]
     pub reveal: Option<Reveal>,
     pub text: String,
+    /// Replaces `text` when the built-in voice cannot speak on this platform, so the demo
+    /// narration is quiet (`learn_demo::speech_available`).
+    #[serde(default)]
+    pub no_speech_text: Option<String>,
     /// Shown after the user has been idle on the step for a while.
     #[serde(default)]
     pub hint: Option<String>,

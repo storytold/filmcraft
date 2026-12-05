@@ -1,0 +1,23 @@
+id = "basic.music"
+session = "basic"
+order = 5
+title = "Background music: volume and fades"
+checkpoint = "basic/cut"
+
+[[step]]
+target = "panel.Timeline"
+text = "Drag Music_Bed from the Project panel onto audio track A2, under the narration."
+done = { command = "timeline.place" }
+
+[[step]]
+target = "panel.EffectControls"
+reveal = { panel = "Effect Controls" }
+text = "Music should sit under the voice. With the music clip selected, turn Volume > Level down to about -14 dB here."
+hint = "Press G for Audio Gain if you prefer typing a number."
+done = { any = [{ command = "effects.setParam", params = { param = "level" } }, { command = "clip.audioGain" }] }
+
+[[step]]
+target = "panel.Timeline"
+text = "Fade the music in and out: select its edge and press Ctrl+Shift+D to add an audio crossfade there."
+shortcut = "Ctrl+Shift+D"
+done = { command = "sequence.applyAudioTransition" }

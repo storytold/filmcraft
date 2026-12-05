@@ -1,27 +1,53 @@
 id = "basic.welcome"
 session = "basic"
 order = 1
-title = "Welcome to FilmCraft"
-workspace = "Learning"
+title = "Tour of the screen"
+checkpoint = "basic/start"
 
 [[step]]
-text = "Welcome! This short tour shows you around. Press Next when you are ready."
+text = "Welcome! This first lesson shows you the panels you will use in every edit. Press Next when you are ready."
 done = "next"
 
 [[step]]
-target = "tools.Razor"
-text = "This is the Razor tool. It cuts clips in two. Press C or click it."
+target = "panel.Project"
+text = "The Project panel holds everything you import: video, sound and pictures. The demo media is already here."
+done = "next"
+
+[[step]]
+target = "panel.Source"
+text = "The Source monitor plays a clip from the Project panel before it goes into your edit."
+done = "next"
+
+[[step]]
+target = "panel.Program"
+text = "The Program monitor plays your edit: what the viewer will see."
+done = "next"
+
+[[step]]
+target = "panel.Timeline"
+text = "The Timeline is where you build the edit. Video tracks sit above, audio tracks below."
+done = "next"
+
+[[step]]
+target = "panel.Tools"
+text = "The Tools panel holds the editing tools. Press C or click the Razor to pick it."
 shortcut = "C"
 done = { tool = "razor" }
 
 [[step]]
-target = "tools.Selection"
-text = "Switch back to the Selection tool with V before you move on."
+target = "panel.Tools"
+text = "Press V to go back to the Selection tool, the one you will use most."
 shortcut = "V"
 done = { tool = "selection" }
 
 [[step]]
-text = "Press Space to play the sequence, and Space again to stop."
-hint = "Click inside the Timeline first if nothing plays."
-shortcut = "Space"
-done = { any = [{ command = "playback.toggle" }, "next"] }
+target = "panel.Properties"
+reveal = { panel = "Properties" }
+text = "The Properties panel shows the settings of whatever you select, in one place."
+done = "next"
+
+[[step]]
+target = "panel.EffectControls"
+reveal = { panel = "Effect Controls" }
+text = "Effect Controls lists every effect on the selected clip, with a small timeline for keyframes."
+done = "next"

@@ -1,0 +1,23 @@
+id = "basic.import"
+session = "basic"
+order = 2
+title = "Import files and bins"
+checkpoint = "basic/start"
+
+[[step]]
+target = "panel.Project"
+text = "To bring files in, use File > Import or drag them from your file browser onto the Project panel. Try importing the overlay picture again."
+hint = "Choose File > Import, then pick any picture, video or sound file."
+shortcut = "Ctrl+I"
+done = { any = [{ command = "file.import" }, "next"] }
+
+[[step]]
+target = "project.button.file.newBin"
+text = "Bins are folders inside your project. Click New Bin to make one."
+shortcut = "Ctrl+B"
+done = { command = "file.newBin" }
+
+[[step]]
+target = "panel.Project"
+text = "Drag the Whoosh, Pop and Ding sounds into the new bin to keep them together. Press Next when they are tidy."
+done = { any = [{ command = "project.moveToBin" }, "next"] }

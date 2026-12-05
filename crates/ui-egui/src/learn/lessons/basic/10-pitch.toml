@@ -1,0 +1,28 @@
+id = "basic.pitch"
+session = "basic"
+order = 11
+title = "Pitch up and down"
+checkpoint = "basic/speed"
+
+[[step]]
+target = "panel.Timeline"
+text = "Select the Narration clip on audio track A1."
+done = "selection_non_empty"
+
+[[step]]
+target = "panel.Effects"
+reveal = { panel = "Effects" }
+text = "In Effects, open Audio Effects > Time and Pitch and drag Pitch Shifter onto the narration."
+done = { command = "effects.apply", params = { effect = "pitch_shifter" } }
+
+[[step]]
+target = "panel.EffectControls"
+reveal = { panel = "Effect Controls" }
+text = "In Effect Controls, move Pitch Shifter's Pitch slider: each step is one semitone. The voice gets higher or lower but keeps its timing."
+done = { command = "effects.setParam", params = { param = "semitones" } }
+
+[[step]]
+target = "panel.Timeline"
+text = "Changing speed changes pitch too, like a tape. In Speed/Duration, tick Maintain Audio Pitch to change the speed but keep the voice's pitch."
+shortcut = "Ctrl+R"
+done = { command = "clip.speedDuration", params = { maintainPitch = true } }

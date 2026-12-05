@@ -1,0 +1,34 @@
+id = "basic.captions"
+session = "basic"
+order = 8
+title = "Captions"
+checkpoint = "basic/overlay"
+
+[[step]]
+text = "Captions make your video readable with the sound off. You will type them here; FilmCraft can also write them from speech when a speech model is installed (Text > Transcript)."
+no_speech_text = "Captions make your video readable with the sound off. The built-in voice cannot speak on this computer, so the narration is quiet: type the captions from the script, \"Welcome to FilmCraft.\" and so on."
+done = "next"
+
+[[step]]
+target = "text.captions.newTrack"
+reveal = { panel = "Text" }
+text = "In the Text panel, click Create New Caption Track."
+shortcut = "Ctrl+Alt+A"
+done = { command = "captions.newTrack" }
+
+[[step]]
+target = "panel.Text"
+text = "Put the playhead at the start and press Ctrl+Alt+C to add a caption there, then type the first sentence."
+shortcut = "Ctrl+Alt+C"
+done = { command = "captions.add" }
+
+[[step]]
+target = "panel.Properties"
+reveal = { panel = "Properties" }
+text = "Style the caption track in Properties: pick a font, a size and a colour. Every caption on the track follows."
+done = { command = "captions.setStyle" }
+
+[[step]]
+target = "panel.Program"
+text = "To animate a caption, turn it into a graphic with Graphics > Upgrade Caption to Graphic; its text can then move like a title. Press Next to finish."
+done = { any = [{ command = "graphics.upgradeCaption" }, "next"] }

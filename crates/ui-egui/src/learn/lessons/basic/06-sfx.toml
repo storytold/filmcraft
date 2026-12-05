@@ -1,0 +1,28 @@
+id = "basic.sfx"
+session = "basic"
+order = 6
+title = "Sound effects"
+checkpoint = "basic/cut"
+
+[[step]]
+target = "panel.Timeline"
+text = "Sound effects go on their own track so they never cover the voice. Move the playhead to the moment at about 4 seconds."
+done = { playhead_in_range = [3.5, 4.5] }
+
+[[step]]
+target = "panel.Program"
+text = "Press M to put a marker there, so the sound has something to line up with."
+shortcut = "M"
+done = { command = "markers.add" }
+
+[[step]]
+target = "panel.Timeline"
+text = "Drag Pop from the Project panel onto audio track A3 and let it snap to the marker."
+hint = "Turn on snapping (S) so the clip jumps to the marker and the playhead."
+done = { any = [{ command = "timeline.place" }, { command = "timeline.move" }] }
+
+[[step]]
+target = "panel.Program"
+text = "Play it back with Space and listen to the pop land on the beat."
+shortcut = "Space"
+done = { any = [{ command = "playback.toggle" }, "next"] }

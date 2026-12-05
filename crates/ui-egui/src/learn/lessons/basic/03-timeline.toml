@@ -1,0 +1,34 @@
+id = "basic.timeline"
+session = "basic"
+order = 3
+title = "Clips on the timeline: play, scrub, zoom"
+checkpoint = "basic/start"
+
+[[step]]
+target = "panel.Timeline"
+text = "Drag Presenter.mp4 from the Project panel onto the first video track of the Timeline."
+hint = "You can also select it and press . to overwrite it at the playhead."
+done = { any = [{ command = "timeline.place" }, { command = "source.overwrite" }, { command = "source.insert" }] }
+
+[[step]]
+target = "panel.Program"
+text = "Press Space to play your edit."
+shortcut = "Space"
+done = { any = [{ command = "playback.toggle" }, "next"] }
+
+[[step]]
+target = "panel.Program"
+text = "Press K to stop. J plays backwards and L plays forwards; press them twice to go faster."
+shortcut = "K"
+done = { any = [{ command = "playback.stop" }, { command = "playback.toggle" }, "next"] }
+
+[[step]]
+target = "panel.Timeline"
+text = "Drag the playhead in the Timeline's time ruler to scrub. Stop it somewhere between 3 and 5 seconds."
+done = { playhead_in_range = [3.0, 5.0] }
+
+[[step]]
+target = "timeline.zoomBar"
+text = "Press = to zoom in on the Timeline and - to zoom out. Backslash fits the whole sequence."
+shortcut = "="
+done = { any = [{ command = "view.zoomIn" }, { command = "view.zoomOut" }, { command = "view.zoomToSequence" }] }
