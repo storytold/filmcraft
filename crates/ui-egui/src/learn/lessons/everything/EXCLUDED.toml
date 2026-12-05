@@ -17,10 +17,6 @@ id = "panel:Learn"
 reason = "pending Le Everything lesson (Task 11)"
 
 [[excluded]]
-id = "panel:Script"
-reason = "pending Le Everything lesson (Task 11)"
-
-[[excluded]]
 id = "ui:app.language.bosnian"
 reason = "language picker entry: Edit > Language lists each interface language in its own name; picking one is a setting, not a skill to teach"
 
@@ -126,42 +122,6 @@ reason = "pending Le Everything lesson (Task 11)"
 
 
 [[excluded]]
-id = "ui:script.addMarkAtSelection"
-reason = "pending Le Everything lesson (Task 11)"
-
-[[excluded]]
-id = "ui:script.applyCandleColor"
-reason = "pending Le Everything lesson (Task 11)"
-
-[[excluded]]
-id = "ui:script.findInScript"
-reason = "pending Le Everything lesson (Task 11)"
-
-[[excluded]]
-id = "ui:script.openPanel"
-reason = "pending Le Everything lesson (Task 11)"
-
-[[excluded]]
-id = "ui:script.playTake"
-reason = "pending Le Everything lesson (Task 11)"
-
-[[excluded]]
-id = "ui:script.recordMarks"
-reason = "pending Le Everything lesson (Task 11)"
-
-[[excluded]]
-id = "ui:script.thumbnailBack"
-reason = "pending Le Everything lesson (Task 11)"
-
-[[excluded]]
-id = "ui:script.thumbnailForward"
-reason = "pending Le Everything lesson (Task 11)"
-
-[[excluded]]
-id = "ui:script.toggleOffscreen"
-reason = "pending Le Everything lesson (Task 11)"
-
-[[excluded]]
 id = "ui:view.display.multicam"
 reason = "pending Le Everything lesson (Task 11)"
 
@@ -171,10 +131,6 @@ reason = "pending Le Everything lesson (Task 11)"
 
 [[excluded]]
 id = "ui:window.workspace.learning"
-reason = "pending Le Everything lesson (Task 11)"
-
-[[excluded]]
-id = "ui:window.workspace.linedscript"
 reason = "pending Le Everything lesson (Task 11)"
 
 [[excluded]]

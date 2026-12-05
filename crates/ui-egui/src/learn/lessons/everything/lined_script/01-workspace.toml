@@ -1,0 +1,41 @@
+id = "everything.linedScript.workspace"
+session = "everything"
+order = 127
+title = "Lined Script: takes, candles and marks"
+checkpoint = "everything/full"
+covers = [
+    "ui:script.openPanel",
+    "ui:script.findInScript",
+    "ui:script.addMarkAtSelection",
+    "ui:script.playTake",
+    "ui:script.recordMarks",
+    "ui:script.toggleOffscreen",
+    "ui:script.applyCandleColor",
+    "ui:script.thumbnailBack",
+    "ui:script.thumbnailForward",
+]
+
+[[step]]
+text = "A lined script shows which takes cover each line of the screenplay. Choose Window > Workspaces > Lined Script: the script fills the upper left, with the monitors beside it."
+done = { command = "window.workspace.linedscript" }
+
+[[step]]
+target = "panel.Script"
+reveal = { panel = "Script" }
+text = "The built-in Help tab is a practice script with sample footage. Import opens a plain-text screenplay, and double-clicking a script in Project opens it here."
+done = "next"
+
+[[step]]
+target = "panel.Script"
+text = "Select the rows a take covers and drop a clip from Project on them. A setup thumbnail appears, and a vertical line, the candle, shows the take's coverage. Left and Right change the thumbnail's frame."
+done = "next"
+
+[[step]]
+target = "panel.Script"
+text = "Add script mark puts a mark beside a line at the Source frame where it starts. Play auditions the selected take; Record plays it while you click the candle at each line, to mark as you listen."
+done = "next"
+
+[[step]]
+target = "panel.Script"
+text = "Mark offscreen draws a zigzag where a character is out of shot, and the candle color swatch colors the selected rows. Search script finds text in the active script."
+done = "next"
