@@ -495,12 +495,27 @@ pub fn show_scopes(app: &FilmcraftApp, ui: &mut egui::Ui, view: ScopesView<'_>, 
         frame = frame.hls(v);
     }
     let kinds: Vec<VideoScope> = shown.iter().copied().map(video_scope).collect();
-    let scopes = VideoScopes::new(tl!("Video Scopes"), &kinds, &frame).automation_key(key.to_owned());
-    match outline {
+    let mut scopes = VideoScopes::new(tl!("Video Scopes"), &kinds, &frame).automation_key(key.to_owned());
+    // With no sequence there is nothing to scope: one line in place of the cells, as production's panel said it.
+    if app.session.state.active_sequence.is_none() {
+        scopes = scopes.status(tl!("(no sequence)"));
+    }
+    let scopes = match outline {
         Some(tone) => scopes.outline(tone),
         None => scopes,
-    }
-    .show(ui)
+    };
+    with_env(ui, |overrides| overrides.words = Some(hue_words()), |ui| scopes.show(ui))
+}
+
+/// The HLS vectorscope's hue letters as production wrote them: two letters for yellow, cyan and magenta ("Yl", "Cy",
+/// "Mg"), the names its colour-bar targets carry.
+fn hue_words() -> craft::ui::runtime::env::WordsOverride {
+    use craft::i18n::{Word, WordRows};
+    let rows = WordRows::new()
+        .row(Word::keyed("scopes.hueYellow", "Y"), tl!("Yl"))
+        .row(Word::keyed("scopes.hueCyan", "C"), tl!("Cy"))
+        .row(Word::keyed("scopes.hueMagenta", "M"), tl!("Mg"));
+    craft::ui::runtime::env::WordsOverride::Overlay(rows)
 }
 
 #[cfg(test)]
