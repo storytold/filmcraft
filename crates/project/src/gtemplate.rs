@@ -542,7 +542,7 @@ pub fn builtin_templates() -> Vec<GraphicsTemplate> {
     }
     // A single text layer for a plain title.
     {
-        let mut title = text(1, "Title", "Title", (960.0, 540.0), 96.0, "Regular");
+        let mut title = text(1, "Title", "Title", (960.0, 540.0), 156.0, "Regular");
         set(&mut title, "align", ParamValue::Choice(1));
         v.push(builtin(
             "title-basic",
