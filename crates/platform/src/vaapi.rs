@@ -200,13 +200,13 @@ mod linux {
             }
             let geometry = Geometry { crop: (0, 0, info.size.0, info.size.1), bits, color: info.color.unwrap_or_default(), par: (1, 1) };
             // 8 reference slots + the picture being decoded + one spare.
-            let count = 10usize.min(18);
+            let count = 10;
             match info.codec {
                 FrameCodec::Vp9 => {
                     let profiles = vp9_profiles(info.profile, bits).ok_or_else(|| format!("VP9 profile {} at {bits}-bit is not taken", info.profile))?;
                     let session = Session::new(profiles, info.size, count, geometry)?;
                     let vendor = session.vendor().to_string();
-                    let front = Front::Vp9(Box::new(vp9::Front::new(session, info.profile, info.size, bits, &info.config_obus)?));
+                    let front = Front::Vp9(Box::new(vp9::Front::new(session, info.profile, info.size, bits, &[]).map_err(|err| err.to_string())?));
                     let name = format!("VA-API VP9 ({vendor})");
                     Ok(Self { front, info: StreamInfo::Frame(info), name, fed: 0, fail_after: None })
                 }

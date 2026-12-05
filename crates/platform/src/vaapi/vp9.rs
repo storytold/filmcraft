@@ -11,11 +11,6 @@ use filmcraft_codecs::{CodecError, DecodedFrame, Result};
 use super::Accel;
 use super::ffi::{self, VAPictureParameterBufferVP9, VASliceParameterBufferVP9, VASurfaceID};
 
-/// VP9 reference frame slots (spec 6.2.4): LAST, GOLDEN, ALTREF.
-const LAST_FRAME: usize = 0;
-const GOLDEN_FRAME: usize = 1;
-const ALTREF_FRAME: usize = 2;
-
 /// Parsed fields of a VP9 uncompressed header (spec 6.2) that VA-API needs.
 struct FrameInfo {
     profile: u8,
@@ -344,6 +339,13 @@ impl<A: Accel> Front<A> {
         let mut frames = Vec::new();
         let info = parse_uncompressed_header(sample).map_err(decode_err)?;
 
+        if info.profile != self.profile {
+            return Err(unsupported("a profile change"));
+        }
+        if !info.show_existing_frame && (info.frame_type == 0 || info.intra_only) && info.bit_depth != self.bits {
+            return Err(unsupported("a bit depth change"));
+        }
+
         // show_existing_frame: read back the referenced slot's surface directly.
         if info.show_existing_frame {
             let slot = info.frame_to_show_map_idx as usize;
@@ -377,7 +379,7 @@ impl<A: Accel> Front<A> {
             mb_segment_tree_probs: [0; 7],
             segment_pred_probs: [0; 3],
             profile: info.profile,
-            bit_depth: u8::try_from(info.bit_depth).map_err(|_| decode_err("bit depth out of range"))?,
+            bit_depth: u8::try_from(self.bits).map_err(|_| decode_err("bit depth out of range"))?,
             va_reserved: [0; ffi::VA_PADDING_MEDIUM],
         };
         for (slot, &surf) in self.refs.iter().enumerate() {
