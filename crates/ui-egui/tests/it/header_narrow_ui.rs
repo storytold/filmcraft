@@ -112,8 +112,8 @@ fn high_zoom_360pt_header_keeps_overflow_button_reachable() {
     let overflow = d.harness.state().auto.query("menu.overflow");
     assert!(overflow[0].rect[2] >= 8.0, "Spanish 360pt: overflow button has unusable width: {:?}", overflow[0].rect);
     assert!(overflow[0].rect[0] + overflow[0].rect[2] <= 360.0, "Spanish 360pt: overflow button outside window");
-    // Accessible name must be the translated semantic label, not the bare "»" symbol.
-    let _ = d.harness.get_by_role_and_label(egui::accesskit::Role::Button, "Más menús");
+    // Accessible name must start with the visible "»" label and include the translated semantic name.
+    let _ = d.harness.get_by_role_and_label(egui::accesskit::Role::Button, "» Más menús");
     d.click("menu.overflow");
     for top in MENUS {
         let id = format!("menu.{top}");
@@ -140,8 +140,8 @@ fn german_300_percent_zoom_keeps_overflow_inside_viewport_and_keyboard_accessibl
     assert!(ox >= mode_max_x - 1.0, "German 300% zoom: overflow button at {ox:.1} overlaps mode tabs ending at {mode_max_x:.1}");
     assert!(ox + ow <= logical_w, "German 300% zoom: overflow button ({ox:.1}..{:.1}) extends past viewport {logical_w:.1}", ox + ow);
 
-    // Accessibility tree exposes the translated German name (not bare "»").
-    let node = d.harness.get_by_role_and_label(egui::accesskit::Role::Button, "Weitere Menüs");
+    // Accessibility tree exposes the translated German name starting with "»" (not bare "»").
+    let node = d.harness.get_by_role_and_label(egui::accesskit::Role::Button, "» Weitere Menüs");
     assert!(d.harness.query_by_role_and_label(egui::accesskit::Role::Button, "»").is_none(), "bare » symbol should not be the accessible name");
     // Keyboard activation (focus + Enter) opens the overflow menu and exposes all nine menus.
     node.focus();
