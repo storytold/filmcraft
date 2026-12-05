@@ -111,8 +111,9 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     // Production's pages and canvases stand on a plain surface, with no pattern over the surround.
     env.canvas_pattern = false;
     env.values.set(DocumentTabLook::Underline);
-    // Production wrote a caption over a group of options as a field caption, with its colon.
-    env.values.set(HeadCaptionColon::Colon);
+    // Production titled a group of options with a bare bold caption (Working Color Space, Synchronize Point, Audio,
+    // Camera Names); Interpret's one plain caption with a colon follows that one way.
+    env.values.set(HeadCaptionColon::Bare);
     // A dialog's categories are filled tabs, apart from the underlined tabs of the panels.
     env.values.set(DialogTabLook::Filled);
     // Production's Add Guide offered the orientation as radio buttons, Vertical first.
