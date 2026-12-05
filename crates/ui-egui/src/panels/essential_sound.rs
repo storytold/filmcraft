@@ -211,7 +211,13 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                 if same_type && let Some(st) = &typed {
                     typed_body(ui, &actions, st, &items, &presets, &mut preset_state, &disclosure);
                 } else {
-                    Text::new(tl!("Assign an audio type to the selection:")).shade(Shade::Muted).show(ui);
+                    // A selection of clips of different types asks for one type; an untyped one asks for a type.
+                    let prompt = if same_type {
+                        tl!("Assign an audio type to the selection:")
+                    } else {
+                        tl!("The selected clips have different audio types. Assign one type to edit them together.")
+                    };
+                    Text::new(prompt).shade(Shade::Muted).show(ui);
                     // The four types are the panel's call to action: tall tiles across the panel with their names in
                     // the strong face, as production's type choices.
                     craft::ui::runtime::env::with_env(
