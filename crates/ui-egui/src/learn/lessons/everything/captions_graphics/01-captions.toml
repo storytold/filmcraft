@@ -1,0 +1,43 @@
+id = "everything.captions.captions"
+session = "everything"
+order = 122
+title = "Captions and Graphics: caption tracks"
+checkpoint = "everything/full"
+covers = [
+    "cmd:captions.newTrack",
+    "cmd:captions.add",
+    "cmd:captions.previous",
+    "cmd:captions.showAll",
+    "cmd:captions.hideAll",
+    "cmd:captions.showActiveOnly",
+    "cmd:captions.export",
+    "cmd:clip.restoreCaptionsFromSource",
+    "cmd:graphics.upgradeCaption",
+]
+
+[[step]]
+text = "The Captions and Graphics workspace puts the Text panel beside the monitors and the graphics panels on the right. Press Alt+Shift+6, or choose Window > Workspaces > Captions and Graphics."
+shortcut = "Alt+Shift+6"
+done = { command = "window.workspace.captionsandgraphics" }
+
+[[step]]
+target = "panel.Text"
+reveal = { panel = "Text" }
+text = "The Text panel's Captions tab lists every caption of the active caption track. Sequence > Captions > Add New Caption Track makes a track, and Add Caption at Playhead (Ctrl+Alt+C) adds a caption where the playhead is."
+done = "next"
+
+[[step]]
+target = "panel.Text"
+text = "Jump between captions without hunting on the timeline: press Ctrl+Alt+Down for the next caption segment, or choose Sequence > Captions > Go to Next Caption Segment."
+shortcut = "Ctrl+Alt+Down"
+done = { command = "captions.next" }
+
+[[step]]
+target = "panel.Text"
+text = "Ctrl+Alt+Up goes back to the previous one. With several caption tracks, the Captions menu can show all of them, hide all of them, or show only the active track."
+done = "next"
+
+[[step]]
+target = "panel.Text"
+text = "File > Export > Captions writes the track as a caption file. Graphics > Upgrade Caption to Graphic turns a caption into a title you can design freely. Clip > Restore Captions from Source Clip is listed but cannot work yet: embedded caption streams are not supported, and the app says so."
+done = "next"

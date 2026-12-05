@@ -70,6 +70,7 @@ fn params_for(app: &FilmcraftApp, lesson: &str, id: &str, memo: &BTreeMap<&str, 
     let music = clip(app, "Music_Bed");
     let overlay = clip(app, "Overlay");
     let title = memo.get("title").copied().or_else(|| title(app));
+    let first_style = app.session.project.text_styles.first().map(|s| s.id.0);
     match (lesson, id) {
         (_, "file.import") => json!({ "paths": [media_path(app, "Overlay")] }),
         (_, "file.newBin") => json!({ "name": "Sounds" }),
@@ -92,6 +93,11 @@ fn params_for(app: &FilmcraftApp, lesson: &str, id: &str, memo: &BTreeMap<&str, 
         (_, "captions.setStyle") => json!({ "track": "C1", "color": "#ffd400" }),
         (_, "textStyle.create") => json!({ "name": "YouTube Yellow", "from": { "captionTrack": "C1" } }),
         (_, "graphics.newText") => json!({ "text": "My Title", "time": ticks(5.0), "seconds": 3.0, "track": 2 }),
+        ("everything.captions.styles", "textStyle.rename") => json!({ "id": first_style, "name": "Lower Third" }),
+        ("everything.captions.styles", "textStyle.duplicate") => json!({ "id": first_style }),
+        (_, "textStyle.delete") => json!({ "id": memo.get("style") }),
+        (_, "textStyle.unlink") => json!({ "captionTrack": "C1" }),
+        (_, "textStyle.export" | "textStyle.import") => json!({ "path": out.join("styles.json").to_string_lossy() }),
         (_, "textStyle.apply") => json!({ "id": memo.get("style"), "clip": title }),
         (_, "textStyle.redefine") => json!({ "id": memo.get("style"), "from": { "clip": title } }),
         (_, "textStyle.update") => json!({ "id": memo.get("style"), "size": 80.0 }),

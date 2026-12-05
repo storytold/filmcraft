@@ -1,0 +1,65 @@
+id = "everything.captions.styles"
+session = "everything"
+order = 126
+title = "Captions and Graphics: the text style library and variable fonts"
+workspace = "Captions and Graphics"
+checkpoint = "everything/full"
+
+[[step]]
+target = "panel.Properties"
+reveal = { panel = "Properties" }
+text = "This project has a text style called Demo Title, used by the title and the captions. Open the Text Style menu in Properties and choose Manage Styles. Rename Demo Title to Lower Third."
+done = { command = "textStyle.rename" }
+
+[[step]]
+target = "panel.Properties"
+text = "Renaming keeps every link: the title and the captions still use the style. Now click Duplicate next to Lower Third, to start a variation without touching the original."
+done = { command = "textStyle.duplicate" }
+
+[[step]]
+target = "panel.Properties"
+text = "The copy is a separate style; nothing uses it yet. Delete it with its Delete button. Deleting a style that is in use keeps the look on each text and only removes the link."
+done = { command = "textStyle.delete" }
+
+[[step]]
+target = "panel.Text"
+reveal = { panel = "Text" }
+text = "To free one use from its style, unlink it. In the Text panel's Captions tab, open the Text Style menu and choose No Style. The captions keep their look, but later style changes no longer reach them."
+done = { command = "textStyle.unlink" }
+
+[[step]]
+target = "panel.Properties"
+reveal = { panel = "Properties" }
+text = "Styles live in the project. To use them in another project, click Export in Manage Styles and save a style file."
+done = { command = "textStyle.export" }
+
+[[step]]
+target = "panel.Properties"
+text = "In the other project, Import in Manage Styles reads that file and adds its styles to the library. Try it now on the file you just saved: imported styles arrive as new styles, so nothing you already have is replaced."
+done = { command = "textStyle.import" }
+
+[[step]]
+target = "panel.Properties"
+text = "Now variable fonts. Select the title and set its font to Inter Variable."
+done = { command = "graphics.set" }
+
+[[step]]
+target = "panel.Properties"
+text = "A variable font shows one slider for each axis it has, with that axis's real range. Inter Variable has two: Weight and Optical size. Drag Optical size: it tunes letter shapes for small or large type."
+done = { command = "graphics.setFontAxis", params = { tag = "opsz" } }
+
+[[step]]
+target = "panel.Properties"
+text = "Other fonts have other axes: Width appears only for fonts that have a width axis, and Slant or Italic likewise. Custom axes a designer invented get a slider too, named by the font. Axes the font marks as hidden get none."
+done = "next"
+
+[[step]]
+target = "panel.Properties"
+text = "The style dropdown next to the font snaps every slider to a named instance, such as Bold. On titles, each axis has a stopwatch, so weight can animate. A text style saves the axis values with the rest of the look."
+done = "next"
+
+[[step]]
+target = "panel.EssentialGraphics"
+reveal = { panel = "EssentialGraphics" }
+text = "Styles and .fcgt templates do different jobs. A template saves a whole graphic, with its look baked into its layers, and can pack its fonts. It does not carry your style library, so share styles with Export and Import."
+done = "next"

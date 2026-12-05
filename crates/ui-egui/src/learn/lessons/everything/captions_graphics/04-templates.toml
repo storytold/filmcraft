@@ -1,0 +1,28 @@
+id = "everything.captions.templates"
+session = "everything"
+order = 125
+title = "Captions and Graphics: graphics templates (.fcgt)"
+workspace = "Captions and Graphics"
+checkpoint = "everything/full"
+covers = [
+    "cmd:graphics.template.export",
+    "cmd:file.exportGraphicsTemplate",
+    "cmd:graphics.template.install",
+    "cmd:file.replaceFonts",
+]
+
+[[step]]
+target = "panel.EssentialGraphics"
+reveal = { panel = "EssentialGraphics" }
+text = "The Browse tab is the template library: the built-in designs and your own .fcgt files, with a search box and categories. Double-click a template, or drag it to the timeline, to place it."
+done = "next"
+
+[[step]]
+target = "panel.EssentialGraphics"
+text = "To make your own, select a graphic and use the template export item in the Graphics menu (also under File > Export). Pick which properties stay editable, and choose whether to pack the fonts it uses into the .fcgt file (fonts bundled with FilmCraft never need packing)."
+done = "next"
+
+[[step]]
+target = "panel.EssentialGraphics"
+text = "The template install item in the Graphics menu adds someone else's .fcgt file to your library. Replace Fonts in Projects swaps one font for another in every graphic, for example when a template's font is missing."
+done = "next"

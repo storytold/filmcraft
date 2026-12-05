@@ -50,6 +50,11 @@ pub const LESSONS: &[(&str, &str)] = &[
     ("everything/audio/02-essential-sound.toml", include_str!("lessons/everything/audio/02-essential-sound.toml")),
     ("everything/audio/03-voiceover.toml", include_str!("lessons/everything/audio/03-voiceover.toml")),
     ("everything/audio/04-pitch.toml", include_str!("lessons/everything/audio/04-pitch.toml")),
+    ("everything/captions_graphics/01-captions.toml", include_str!("lessons/everything/captions_graphics/01-captions.toml")),
+    ("everything/captions_graphics/02-transcript.toml", include_str!("lessons/everything/captions_graphics/02-transcript.toml")),
+    ("everything/captions_graphics/03-graphics.toml", include_str!("lessons/everything/captions_graphics/03-graphics.toml")),
+    ("everything/captions_graphics/04-templates.toml", include_str!("lessons/everything/captions_graphics/04-templates.toml")),
+    ("everything/captions_graphics/05-text-styles.toml", include_str!("lessons/everything/captions_graphics/05-text-styles.toml")),
 ];
 
 /// Inventory ids the Everything session leaves out, each with a reason.

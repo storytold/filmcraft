@@ -1,0 +1,55 @@
+id = "everything.captions.transcript"
+session = "everything"
+order = 123
+title = "Captions and Graphics: transcripts"
+workspace = "Captions and Graphics"
+checkpoint = "everything/full"
+covers = [
+    "cmd:transcript.generate",
+    "cmd:sequence.transcribe",
+    "cmd:transcript.createCaptions",
+    "cmd:transcript.removeFillers",
+    "cmd:transcript.removePauses",
+    "cmd:transcript.delete",
+    "ui:textPanel.showProgramTranscript",
+    "ui:textPanel.nextWord",
+    "ui:textPanel.prevWord",
+    "ui:textPanel.selectNextWord",
+    "ui:textPanel.selectPrevWord",
+    "ui:textPanel.nextLine",
+    "ui:textPanel.prevLine",
+    "ui:textPanel.selectNextLine",
+    "ui:textPanel.selectPrevLine",
+    "ui:textPanel.segmentStart",
+    "ui:textPanel.segmentEnd",
+    "ui:textPanel.selectToSegmentStart",
+    "ui:textPanel.selectToSegmentEnd",
+    "ui:textPanel.delete",
+    "ui:textPanel.rippleDelete",
+]
+
+[[step]]
+target = "panel.Text"
+reveal = { panel = "Text" }
+text = "The Text panel's Transcript tab shows the spoken words of a clip or of the whole sequence. Sequence > Transcript > Transcribe makes a transcript from the selected clips; the Sequence menu's transcribe item does it for the sequence's audio."
+done = "next"
+
+[[step]]
+target = "panel.Text"
+text = "Show Program Transcript opens this tab on the words of the sequence. Click a word to select it, and Shift+click to extend the selection."
+done = "next"
+
+[[step]]
+target = "panel.Text"
+text = "Move through the words with the keyboard: next and previous word, next and previous line, and the start or end of a segment. Hold Shift with the same keys to select instead of move. You can set these keys in Keyboard Shortcuts."
+done = "next"
+
+[[step]]
+target = "panel.Text"
+text = "Selected words mark In and Out on the sequence. Delete lifts that range and leaves a gap; Ripple Delete extracts it and closes the gap."
+done = "next"
+
+[[step]]
+target = "panel.Text"
+text = "Sequence > Transcript has the clean-up tools: Remove Filler Words, Remove Pauses, Create Captions from Transcript, and Delete Transcript."
+done = "next"

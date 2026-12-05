@@ -1,0 +1,80 @@
+id = "everything.captions.graphics"
+session = "everything"
+order = 124
+title = "Captions and Graphics: layers, arranging and aligning"
+workspace = "Captions and Graphics"
+checkpoint = "everything/full"
+covers = [
+    "cmd:graphics.newText",
+    "cmd:graphics.newVerticalText",
+    "cmd:graphics.newRectangle",
+    "cmd:graphics.newEllipse",
+    "cmd:graphics.newPolygon",
+    "cmd:graphics.newFromFile",
+    "ui:graphics.beginTextEditing",
+    "cmd:graphics.bringForward",
+    "cmd:graphics.bringToFront",
+    "cmd:graphics.sendBackward",
+    "cmd:graphics.sendToBack",
+    "cmd:graphics.alignFrame.left",
+    "cmd:graphics.alignFrame.hcenter",
+    "cmd:graphics.alignFrame.right",
+    "cmd:graphics.alignFrame.top",
+    "cmd:graphics.alignFrame.vcenter",
+    "cmd:graphics.alignFrame.bottom",
+    "cmd:graphics.alignGroup.left",
+    "cmd:graphics.alignGroup.hcenter",
+    "cmd:graphics.alignGroup.right",
+    "cmd:graphics.alignGroup.top",
+    "cmd:graphics.alignGroup.vcenter",
+    "cmd:graphics.alignGroup.bottom",
+    "cmd:graphics.alignSelection.left",
+    "cmd:graphics.alignSelection.hcenter",
+    "cmd:graphics.alignSelection.right",
+    "cmd:graphics.alignSelection.top",
+    "cmd:graphics.alignSelection.vcenter",
+    "cmd:graphics.alignSelection.bottom",
+    "cmd:graphics.distributeHorizontally",
+    "cmd:graphics.distributeVertically",
+    "cmd:graphics.distributeSpaceHorizontally",
+    "cmd:graphics.distributeSpaceVertically",
+    "cmd:graphics.selectNextGraphic",
+    "cmd:graphics.selectPreviousGraphic",
+    "cmd:graphics.selectNextLayer",
+    "cmd:graphics.selectPreviousLayer",
+    "cmd:graphics.resetAllParameters",
+    "cmd:graphics.resetDuration",
+    "cmd:graphics.upgradeToSourceGraphic",
+]
+
+[[step]]
+target = "panel.EssentialGraphics"
+reveal = { panel = "EssentialGraphics" }
+text = "A graphic is a clip made of layers: text, shapes and pictures. Graphics > New Layer adds Text, Vertical Text, Rectangle, Ellipse, Polygon, or a picture From File to the selected graphic."
+done = "next"
+
+[[step]]
+target = "panel.EssentialGraphics"
+text = "The Edit tab lists the layers, top to bottom. Graphics > Arrange brings a layer forward or to the front, or sends it backward or to the back. Ctrl+Alt+' starts typing in the selected text layer."
+done = "next"
+
+[[step]]
+target = "panel.Properties"
+reveal = { panel = "Properties" }
+text = "Align lines layers up. To the video frame moves each layer to an edge or the centre of the picture; to the selection aligns two or more layers with each other; as a group moves them together and keeps their spacing."
+done = "next"
+
+[[step]]
+target = "panel.Properties"
+text = "Distribute needs three or more layers: it spaces their centres evenly, or the gaps between them, across or down."
+done = "next"
+
+[[step]]
+target = "panel.Properties"
+text = "Graphics > Select steps to the next or previous layer in the graphic (Ctrl+Alt+] and Ctrl+Alt+[), or to the next or previous graphic in the sequence."
+done = "next"
+
+[[step]]
+target = "panel.Properties"
+text = "Graphics > Reset All Parameters puts every layer back to its defaults, and Reset Duration gives the clip its default length. Upgrade to Source Graphic shares the layers among every clip of the same project item: edit one and the others follow."
+done = "next"
