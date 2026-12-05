@@ -1080,6 +1080,24 @@ pub fn import_image_sequence(s: &mut Session, path: &str, bin: Option<filmcraft_
     Ok((id, frames.len(), missing))
 }
 
+/// `file.import` of a FilmCraft (`.fcproj`) or Premiere (`.prproj`) project: `None` when `path`
+/// is neither, else the import's report or an error message that names the file.
+fn import_project_file(s: &mut Session, p: &Value, path: &str, bin: Option<filmcraft_project::BinId>) -> Option<std::result::Result<Value, String>> {
+    if crate::project_import::is_project_file(path) {
+        // Its errors already name the file.
+        return Some(crate::project_import::import(s, path, bin).map_err(|e| e.to_string()));
+    }
+    if crate::premiere::is_project(path) {
+        // The Premiere importer reads `bin` (and its own options) from these parameters; a
+        // project is never a numbered still, so `imageSequence` and image-sequence detection do
+        // not apply to it.
+        let mut options = p.clone();
+        options["path"] = json!(path);
+        return Some(crate::premiere::import(s, &options).map_err(|e| format!("{path}: {e}")));
+    }
+    None
+}
+
 /// Settings ▸ Media ▸ Import image sequences: a single numbered still with later frames beside it.
 fn detect_image_sequence(s: &Session, path: &str) -> bool {
     filmcraft_media::sequence::Numbered::parse(path).is_some() && crate::media_pool::image_sequence_frames(path, &*s.services).is_ok_and(|f| f.len() > 1)
@@ -1858,28 +1876,13 @@ fn build() -> Vec<CommandSpec> {
             let detect = !as_sequence && s.prefs.media.import_image_sequences && paths.len() == 1;
             for path in paths {
                 // A project file merges natively, even when the Media Browser asks for image sequences.
-                if crate::project_import::is_project_file(&path) {
-                    match crate::project_import::import(s, &path, bin) {
+                if let Some(result) = import_project_file(s, p, &path, bin) {
+                    match result {
                         Ok(r) => {
                             sequences.extend(r["sequences"].as_array().cloned().unwrap_or_default());
                             reports.push(r);
                         }
-                        Err(e) => errors.push(e.to_string()),
-                    }
-                    continue;
-                }
-                if crate::premiere::is_project(&path) {
-                    // The Premiere importer reads `bin` (and its own options) from these
-                    // parameters; a project is never a numbered still, so `imageSequence` and
-                    // image-sequence detection do not apply to it.
-                    let mut options = p.clone();
-                    options["path"] = json!(path);
-                    match crate::premiere::import(s, &options) {
-                        Ok(r) => {
-                            sequences.extend(r["sequences"].as_array().cloned().unwrap_or_default());
-                            reports.push(r);
-                        }
-                        Err(e) => errors.push(format!("{path}: {e}")),
+                        Err(e) => errors.push(e),
                     }
                     continue;
                 }
