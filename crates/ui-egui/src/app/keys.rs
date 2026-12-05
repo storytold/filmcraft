@@ -84,6 +84,13 @@ impl FilmcraftApp {
         self.fire_shortcuts(ctx, fire);
     }
 
+    fn playhead_ripple_delete_enabled(&self) -> bool {
+        self.session.prefs.timeline.ripple_delete_clip_under_playhead
+            && self.ui.mode == crate::state::Mode::Edit
+            && self.ui.focused == PanelKind::Timeline
+            && self.dialog.is_none()
+    }
+
     /// The binding ids the key presses in `i` fire, consuming those presses.
     fn match_shortcuts(&mut self, i: &mut egui::InputState, text_focused: bool, divider_focused: bool, label_selected: bool) -> Vec<String> {
         // Panel shortcuts of the focused panel override application shortcuts on the same chord.
@@ -144,7 +151,9 @@ impl FilmcraftApp {
             if divider_focused && matches!(k, egui::Key::ArrowLeft | egui::Key::ArrowRight | egui::Key::ArrowUp | egui::Key::ArrowDown) {
                 continue;
             }
-            if consume_chord(i, *m, *k, repeats_when_held(id)) {
+            // One press can move the next clip under the playhead. Repeats must not delete it too.
+            let repeats = repeats_when_held(id) && !(id == "edit.rippleDelete" && self.playhead_ripple_delete_enabled());
+            if consume_chord(i, *m, *k, repeats) {
                 fire.push(id.clone());
             }
         }
@@ -200,14 +209,30 @@ impl FilmcraftApp {
                 }
                 continue;
             }
-            // Mark In/Out in the Source monitor when it has focus.
+            let state = &self.session.state;
             let params = if let Some(p) = clear {
                 p
+            } else if id == "edit.rippleDelete"
+                && self.playhead_ripple_delete_enabled()
+                && state.selection.is_empty()
+                && state.caption_selection.is_empty()
+                && state.gap_selection.is_none()
+                && state.transition_selection.is_empty()
+                && state.edit_points.is_empty()
+                && let Some((track, clip)) = self.session.targeted_clip_at_playhead()
+            {
+                // The edit can operate on unlocked linked partners, so stop if the chosen track is locked.
+                if track.locked {
+                    self.ui.status = tl!("track is locked").into();
+                    continue;
+                }
+                json!({"clip": clip.id.0})
             } else if self.ui.focused == PanelKind::Source
                 && (matches!(id.as_str(), "markers.markIn" | "markers.markOut" | "markers.clearInOut")
                     || id.starts_with("markers.markSplit")
                     || id.starts_with("markers.goToSplit"))
             {
+                // Mark In/Out in the Source monitor when it has focus.
                 json!({"target": "source"})
             } else {
                 json!({})
@@ -419,6 +444,22 @@ mod key_repeat_tests {
     #[test]
     fn held_shift_space_does_not_fall_through_to_play_stop() {
         assert!(fired(vec![space(true, Modifiers::SHIFT)]).is_empty());
+    }
+
+    #[test]
+    fn held_ripple_delete_consumes_repeats_when_clip_under_playhead_is_enabled() {
+        let mut app = super::FilmcraftApp::new(filmcraft_engine::Session::default());
+        app.bindings = super::menus::bindings(&app);
+        app.ui.focused = crate::dock::PanelKind::Timeline;
+        let event = Event::Key { key: Key::Delete, physical_key: Some(Key::Delete), pressed: true, repeat: true, modifiers: Modifiers::SHIFT };
+        let mut input = egui::InputState::default();
+        input.events = vec![event.clone()];
+        assert_eq!(app.match_shortcuts(&mut input, false, false, false), ["edit.rippleDelete"]);
+
+        app.session.prefs.timeline.ripple_delete_clip_under_playhead = true;
+        input.events = vec![event];
+        assert!(app.match_shortcuts(&mut input, false, false, false).is_empty());
+        assert!(input.events.is_empty(), "the repeat cannot reach a less specific binding");
     }
 
     /// Frame stepping is meant to be held: its repeats keep firing.

@@ -2696,15 +2696,11 @@ fn build() -> Vec<CommandSpec> {
         // select the item in the Project panel and show it there
         cmd!("clip.revealInProject", "Reveal in Project", [], None, r#"{"clip":id?}"#, has_seq, |s, p| {
             let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
-            let t = s.playhead();
-            let tg = s.targeting().targeted;
             // the named or first selected clip, else the topmost clip under the playhead on a targeted track
             let item = clips_p(s, p)
                 .iter()
                 .find_map(|c| seq.find_item(*c).map(|(_, i)| i.item))
-                .or_else(|| {
-                    seq.video_tracks.iter().rev().chain(seq.audio_tracks.iter()).filter(|tr| tg.contains(&tr.id)).find_map(|tr| tr.item_at(t).map(|i| i.item))
-                })
+                .or_else(|| s.targeted_clip_at_playhead().map(|(_, clip)| clip.item))
                 .ok_or_else(|| EngineError::Other("select a clip to reveal".into()))?;
             reveal_in_project(s, item)
         }),

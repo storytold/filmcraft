@@ -375,6 +375,83 @@ fn shift_delete_ripple_deletes_with_the_timeline_focused() {
 }
 
 #[test]
+fn shift_delete_ripples_the_targeted_clip_at_the_playhead_only_when_enabled() {
+    let mut d = Driver::new();
+    for t in ["V2", "V3", "A2", "A3"] {
+        d.exec("timeline.setTrack", json!({"track": t, "syncLock": false}));
+    }
+    let sequence = d.app().session.active_sequence().unwrap();
+    let first = sequence.video_tracks[0].items[0].id;
+    let wanted = sequence.video_tracks[0].items[1].clone();
+    let next = sequence.video_tracks[0].items[2].id;
+    let above = sequence.video_tracks[1].items[0].clone();
+    let linked = sequence.audio_tracks[0].items.iter().find(|i| i.link == wanted.link).unwrap().id;
+    // The top video clip also covers the playhead, but the editor is targeting the one below it.
+    let playhead = above.start + sequence.settings.frame_rate.tick_of(2);
+    d.exec("timeline.setTargeting", json!({"track":"V2", "targeted":false}));
+    d.exec("playhead.set", json!({"time": playhead.0}));
+    d.exec("timeline.select", json!({"clips": []}));
+    let before = d.app().session.project.clone();
+
+    d.focus("Timeline");
+    assert!(!d.app().session.prefs.timeline.ripple_delete_clip_under_playhead);
+    d.key("Shift+Delete");
+    assert_eq!(*d.app().session.project, *before, "without the setting a selection is required");
+
+    d.exec("prefs.set", json!({"key":"timeline.rippleDeleteClipUnderPlayhead", "value":true}));
+    d.focus("Program");
+    d.key("Shift+Delete");
+    assert_eq!(*d.app().session.project, *before, "the shortcut needs Timeline focus");
+    d.focus("Timeline");
+    d.ok("ui.set", json!({"mode":"export"}));
+    d.key("Shift+Delete");
+    assert_eq!(*d.app().session.project, *before, "Export mode may retain the prior Timeline focus");
+    d.ok("ui.set", json!({"mode":"edit"}));
+    d.focus("Timeline");
+    d.key("Shift+Delete");
+
+    let sequence = d.app().session.active_sequence().unwrap();
+    assert!(sequence.find_item(wanted.id).is_none());
+    assert!(sequence.find_item(linked).is_none(), "linked selection still applies");
+    assert_eq!(sequence.find_item(next).unwrap().1.start, wanted.start, "the following clip fills the gap");
+    assert_eq!(sequence.find_item(above.id).unwrap().1.start, above.start);
+    assert_eq!(d.app().session.playhead(), playhead);
+    d.key("Cmd+Z");
+    assert_eq!(*d.app().session.project, *before, "one undo restores the ripple");
+
+    d.exec("timeline.select", json!({"clips":[first.0]}));
+    d.key("Shift+Delete");
+    let sequence = d.app().session.active_sequence().unwrap();
+    assert!(sequence.find_item(first).is_none(), "a selected clip has priority");
+    assert!(sequence.find_item(wanted.id).is_some());
+}
+
+#[test]
+fn shift_delete_with_the_playhead_option_keeps_caption_selection_and_track_locks() {
+    let mut d = Driver::new();
+    for t in ["V2", "V3", "A2", "A3"] {
+        d.exec("timeline.setTrack", json!({"track": t, "syncLock": false}));
+    }
+    let wanted = d.app().session.active_sequence().unwrap().video_tracks[0].items[0].id;
+    d.exec("prefs.set", json!({"key":"timeline.rippleDeleteClipUnderPlayhead", "value":true}));
+    d.exec("playhead.set", json!({"seconds":0.5}));
+    d.focus("Timeline");
+
+    let caption = d.exec("captions.add", json!({"seconds":0.5, "durationSeconds":1.0, "text":"Caption"}))["caption"].as_u64().unwrap();
+    d.exec("captions.select", json!({"captions":[caption]}));
+    d.key("Shift+Delete");
+    let sequence = d.app().session.active_sequence().unwrap();
+    assert!(sequence.find_caption(filmcraft_project::ClipId(caption)).is_none());
+    assert!(sequence.find_item(wanted).is_some(), "a selected caption has priority");
+
+    d.exec("timeline.select", json!({"clips": []}));
+    d.exec("timeline.setTrack", json!({"track":"V1", "locked":true}));
+    let before = d.app().session.project.clone();
+    d.key("Shift+Delete");
+    assert_eq!(*d.app().session.project, *before, "the locked video target and its unlocked audio partner stay put");
+}
+
+#[test]
 fn alt_click_isolates_already_selected_linked_clip_before_delete() {
     for audio in [false, true] {
         let mut d = Driver::new();
