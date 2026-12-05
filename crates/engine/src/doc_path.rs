@@ -138,13 +138,17 @@ pub(crate) fn project_for_document<'p>(
 /// one is kept. A path that cannot be followed stays as stored — the media pool records it with
 /// the document and refuses it, so the item reads as missing rather than opening something else.
 pub(crate) fn absolutize(p: &mut Project, document: Option<&str>, find: FindMedia) {
+    // The saved paths are used up here on every host: a project that kept them in memory would
+    // write them back beside paths relinked since, and a later open could pick the old file.
+    let saved = std::mem::take(&mut p.saved_media_paths);
     // Web stored paths are the keys of the files the user gave the host: they stay as stored.
     if cfg!(target_arch = "wasm32") {
         return;
     }
     let document = document.filter(|d| !d.is_empty()).map(PathBuf::from);
-    let saved = std::mem::take(&mut p.saved_media_paths);
-    let exists = |file: &str| Path::new(file).exists();
+    // Only a regular file counts, as in the missing-media check (`Services::file_size`): a folder
+    // at one path must not stop the other from being tried.
+    let exists = |file: &str| Path::new(file).is_file();
     for (id, it) in &mut p.items {
         let Some(m) = it.as_media_mut() else { continue };
         let entry = saved.get(id);
@@ -363,6 +367,51 @@ mod tests {
         // not opened, however the order puts it.
         let share = r"\\192.0.2.1\share\a.mp4";
         assert_eq!(open_path("media/a.mp4", Some(share), Some(&doc), SavedLocationFirst, both), Some(beside));
+    }
+
+    /// Opening takes only a regular file: a folder at the relative path doesn't stop the saved
+    /// path from being used.
+    #[test]
+    fn absolutize_skips_a_folder_where_the_media_file_was() {
+        let dir = std::env::temp_dir().join(format!("fc-doc-path-folder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let copy = dir.join("copy");
+        std::fs::create_dir_all(copy.join("media").join("a.mp4")).unwrap();
+        let original = dir.join("templates").join("a.mp4");
+        std::fs::create_dir_all(original.parent().unwrap()).unwrap();
+        std::fs::write(&original, b"not really a movie").unwrap();
+        let mut p = Project::new("t");
+        let id = p.add_item(
+            "a",
+            filmcraft_project::Label::Blue,
+            filmcraft_project::ItemKind::Media(Box::new(filmcraft_project::MediaClip {
+                media: MediaRef::File { path: "media/a.mp4".into() },
+                info: filmcraft_media::MediaInfo {
+                    name: "a.mp4".into(),
+                    kind: filmcraft_media::MediaKind::Movie,
+                    duration: filmcraft_time::Tick(1),
+                    video: None,
+                    audio_streams: vec![],
+                    container: String::new(),
+                    start_timecode: None,
+                    file_size: None,
+                },
+                interpret: Default::default(),
+                mark_in: None,
+                mark_out: None,
+                markers: vec![],
+                offline: false,
+                proxy: None,
+                identity: None,
+            })),
+            None,
+        );
+        let original = original.to_string_lossy().into_owned();
+        p.saved_media_paths.insert(id, SavedMediaPaths { media: Some(original.clone()), proxy: None });
+        absolutize(&mut p, copy.join("cut.fcproj").to_str(), FindMedia::RelativeFirst);
+        assert_eq!(p.item(id).and_then(|i| i.as_media()).map(|m| &m.media), Some(&MediaRef::File { path: original }));
+        assert!(p.saved_media_paths.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Save writes the absolute path beside each relative one, and only beside relative ones.
