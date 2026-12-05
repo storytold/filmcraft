@@ -278,6 +278,42 @@ fn import_cinemadng_folder_as_one_clip() {
 }
 
 #[test]
+fn cinemadng_import_rate_overrides_the_tag_and_survives_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("shot_0000.dng");
+    std::fs::write(&first, cinemadng_frame(0.1, 0)).unwrap();
+    std::fs::write(dir.path().join("shot_0001.dng"), cinemadng_frame(0.4, 1)).unwrap();
+
+    let mut s = demo();
+    s.execute("prefs.set", json!({"key": "media.indeterminateTimebase", "value": "25"})).unwrap();
+    let overridden = item_of(&s.execute("file.importImageSequence", json!({"path": first, "fps": 30})).unwrap());
+    let embedded = item_of(&s.execute("file.import", json!({"paths": [first], "imageSequence": true})).unwrap());
+    let check = |session: &Session, override_level| {
+        for (id, rate, level) in [(overridden, FrameRate::FPS_30, override_level), (embedded, FrameRate::FPS_23_976, 0.4)] {
+            let clip = session.project.item(id).unwrap().as_media().unwrap();
+            let source = session.media.source_for(&session.project, id, &*session.services).unwrap();
+            for info in [&clip.info, source.info()] {
+                assert_eq!(info.frame_rate(), rate);
+                assert_eq!(info.duration, rate.tick_of(2));
+                assert_eq!(info.start_timecode, Some(3600 * rate.timecode_base()));
+            }
+            let frame = source.video_frame(FrameRequest::full(rate.tick_of(1))).unwrap();
+            let filmcraft_frame::PixelData::RgbaF32(pixels) = &frame.data else { panic!("expected a linear CinemaDNG frame") };
+            assert!((pixels[(8 * 24 + 8) * 4 + 1] - level).abs() < 2e-3);
+        }
+    };
+    check(&s, 0.4);
+    s.execute("clip.sourceSettings", json!({"items": [overridden.0], "exposure": -1.0})).unwrap();
+    check(&s, 0.2);
+
+    let project = dir.path().join("timing.fcproj");
+    s.execute("file.saveAs", json!({"path": project})).unwrap();
+    let mut reopened = Session::default();
+    reopened.execute("file.open", json!({"path": project})).unwrap();
+    check(&reopened, 0.2);
+}
+
+#[test]
 fn image_sequence_survives_save_and_reopen() {
     let dir = tmp_dir("imgseq-reopen");
     let mut s = demo();
