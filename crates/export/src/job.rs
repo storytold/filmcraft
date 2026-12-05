@@ -191,6 +191,13 @@ pub struct Exporter {
     /// Audio track config for WebM (pre-computed Opus head + pre-skip)
     webm_video_ticks: u64,
     webm_audio: Option<(Vec<u8>, u64)>,
+
+    /// Session-scoped Opus encoder (created once when WebM+Audio starts).
+    opus_encoder: Option<Box<craft_audio::opus::Encoder>>,
+    /// Cumulative sample count for sample-accurate PTS tracking.
+    opus_sample_pos: u64,
+    /// Leftover PCM samples from prior batch (for Opus flush at frame boundaries).
+    opus_pcm_leftover: Vec<f32>,
     seq: ItemId,
     project: Arc<Project>,
     vt: usize,
@@ -358,6 +365,9 @@ impl Exporter {
             webm: None,
             webm_video_ticks: 0,
             webm_audio: None,
+            opus_encoder: None,
+            opus_sample_pos: 0,
+            opus_pcm_leftover: Vec::new(),
             seq,
             project: project.clone(),
             vt: 0,
@@ -426,25 +436,85 @@ impl Exporter {
                 None => Ok(()),
             };
         }
-        // WebM muxer writes audio directly using pre-computed codec config
+        // WebM muxer writes audio directly using session-scoped Opus encoder
         if let Some(m) = self.webm.as_mut() {
             if let Some(buf) = planar {
-                let n = buf.first().map_or(0, Vec::len);
-                if n > 0 {
-                    // Use pre-computed Opus config from muxer setup
-                    if let Some((_codec_private, seek_pre_roll)) = &self.webm_audio {
-                        let mut interleaved: Vec<f32> = Vec::new();
-                        for channel in buf {
-                            interleaved.extend(channel);
+                if buf.is_empty() {
+                    return Ok(());
+                }
+                // Interleave planar channels: [L0, R0, L1, R1, ...] for stereo,
+                // or just [L0, L1, ...] for mono. This matches Opus' interleaved format.
+                let mut interleaved: Vec<f32> = Vec::with_capacity(buf.iter().map(|c| c.len()).sum::<usize>());
+                if self.audio.as_ref().map_or(true, |a| a.channels == 1) {
+                    // Mono: just concatenate
+                    for channel in &buf {
+                        interleaved.extend_from_slice(channel);
+                    }
+                } else {
+                    // Stereo: interleave LRLR...
+                    let max_len = buf.iter().map(|c| c.len()).max().unwrap_or(0);
+                    for frame_idx in 0..max_len {
+                        for channel in &buf {
+                            if frame_idx < channel.len() {
+                                interleaved.push(channel[frame_idx]);
+                            }
                         }
-                        // Encode with the stored config - use a local encoder with the same settings
-                        let enc = craft_audio::opus::Encoder::new(self.audio.as_ref().map_or(2, |a| a.channels as u8).max(1), 128_000)
-                            .map(|mut e| e.encode_float(&interleaved))
-                            .unwrap_or_else(|_| Ok(Vec::new()))
-                            .unwrap();
-                        m.write_frame(1, 0, true, &enc, Some(*seek_pre_roll as u64)).map_err(|e| ExportError::Io(e.to_string()))?;
                     }
                 }
+                // Add any leftover samples from prior batch
+                let mut full_interleaved: Vec<f32> = Vec::new();
+                full_interleaved.extend_from_slice(&self.opus_pcm_leftover);
+                full_interleaved.extend_from_slice(&interleaved);
+                // Encode with the session-scoped encoder
+                #[allow(clippy::unwrap_used)]
+                let enc = self.opus_encoder.as_mut().unwrap();
+                let encoded = enc.encode_float(&full_interleaved).map_err(|e| ExportError::Io(e.to_string()))?;
+                // Track cumulative sample position for PTS
+                let samples_encoded = full_interleaved.len() as u64;
+                let new_pos = self.opus_sample_pos + samples_encoded;
+                // Compute duration for this packet in nanoseconds
+                let duration_ns = if self.audio.as_ref().map_or(true, |a| a.channels == 1) {
+                    samples_encoded as u64 * 1_000_000_000 / 48_000
+                } else {
+                    // For stereo, each "frame" has 2 channels, so samples_per_channel is total/2
+                    let samples_per_channel = samples_encoded / 2u64;
+                    samples_per_channel * 1_000_000_000 / 48_000
+                };
+                // Compute PTS for this packet (monotonically increasing)
+                let pts = self.opus_sample_pos;
+                // Update state for next frame
+                self.opus_sample_pos = new_pos;
+                // Store any leftover PCM samples that didn't form a complete Opus frame
+                // Opus uses 480 samples/channel per frame at 48 kHz
+                let ch = self.audio.as_ref().map_or(1, |a| a.channels as usize);
+                let _frame_samples = 480i64 * ch as i64;
+                let encoded_sample_count = if ch == 1 {
+                    encoded.len() as i64
+                } else {
+                    // For stereo encode_float, the output has samples_per_channel frames
+                    // The encoded Vec length equals total samples written (interleaved)
+                    // We need to figure out how many whole frames were encoded
+                    // Roughly: total_samples / (2 * 480) for stereo, or total_samples for mono
+                    let total_samples = full_interleaved.len() as i64;
+                    if ch == 2 { total_samples / (2 * 480) } else { total_samples }
+                };
+                let leftover_samples = full_interleaved.len() as i64 - encoded_sample_count;
+                if leftover_samples > 0 {
+                    // Keep the last `frame_samples * ch` samples as leftover
+                    let keep = (leftover_samples).max(0);
+                    self.opus_pcm_leftover.clear();
+                    let start = full_interleaved.len().saturating_sub((keep * ch as i64) as usize);
+                    self.opus_pcm_leftover.extend_from_slice(&full_interleaved[start..]);
+                } else {
+                    self.opus_pcm_leftover.clear();
+                }
+                // Write the frame to the WebM muxer
+                // seek_pre_roll_ns is only relevant for the first frame; subsequent frames use computed duration
+                let seek_roll_ns = self.webm_audio.as_ref().map_or(0, |(_cp, sr)| *sr as i64);
+                // For first frame, also pass seek_pre_roll if available; otherwise 0
+                let first_frame = self.opus_sample_pos == new_pos && self.opus_sample_pos == samples_encoded;
+                let _pre_roll = if first_frame && seek_roll_ns > 0 { seek_roll_ns } else { 0 };
+                m.write_frame(1, pts as i64, true, &encoded, Some(duration_ns)).map_err(|e| ExportError::Io(e.to_string()))?;
             }
             return Ok(());
         }
@@ -527,13 +597,16 @@ impl Exporter {
             let mut audio_codec_private = Vec::new();
             let mut audio_seek_pre_roll_ns: i64 = 0;
             if let Some(a) = &self.audio {
-                // Build Opus codec private header and seek pre-roll using owned encoder
-                let enc_result = craft_audio::opus::Encoder::new(a.channels as u8, 128_000);
-                if let Ok(enc) = enc_result {
-                    audio_codec_private = enc.opus_head();
-                    // pre_skip() is on the Encoder, not AudioOut - use the just-created encoder
-                    audio_seek_pre_roll_ns = enc.pre_skip() as i64 * 1_000_000 / 48_000;
+                // Build Opus codec private header and seek pre-roll using session-scoped encoder
+                if self.opus_encoder.is_none() {
+                    // Create session-scoped Opus encoder once (48 kHz, configured from audio settings)
+                    self.opus_encoder = Some(Box::new(craft_audio::opus::Encoder::new(a.channels as u8, 128_000).map_err(|e| ExportError::Io(e.to_string()))?));
                 }
+                #[allow(clippy::unwrap_used)]
+                let enc = self.opus_encoder.as_ref().unwrap();
+                audio_codec_private = enc.opus_head();
+                // pre_skip() is on the Encoder, computed as seek_pre_roll_ns at 48 kHz
+                audio_seek_pre_roll_ns = enc.pre_skip() as i64 * 1_000_000 / 48_000;
                 audio_track.audio = Some((a.sr as f64, a.channels as u64, None));
             }
             // Use audio_codec_private before it gets moved below
@@ -547,6 +620,9 @@ impl Exporter {
             }
             self.webm = Some(MkvWriter::new(file, tracks, opts).map_err(|e| ExportError::Io(e.to_string()))?);
             self.webm_audio = webm_audio;
+            // Reset sample position tracking when starting a new export
+            self.opus_sample_pos = 0;
+            self.opus_pcm_leftover.clear();
             return Ok(());
         }
         let file = Out::create(&self.settings)?;
