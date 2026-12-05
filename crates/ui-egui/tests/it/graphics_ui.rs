@@ -650,7 +650,7 @@ fn graphics_list_reveals_timeline_selection_once_without_moving_focus() {
     let focus = d.harness.ctx.memory(|m| m.focused());
     d.exec("timeline.select", json!({"clips": [last]}));
     let status = d.harness.get_by_role_and_label(Role::Status, announcement.as_str());
-    assert_eq!(status.accesskit_node().live(), Some(Live::Polite));
+    assert_eq!(status.accesskit_node().live(), Live::Polite);
     let announced = |d: &Driver| d.harness.query_all_by_label_contains(announcement.as_str()).any(|n| n.accesskit_node().role() == Role::Status);
     d.frames(1);
     assert!(!announced(&d), "announce the selection only once");
