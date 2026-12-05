@@ -91,7 +91,7 @@ fn caption_outline_controls_edit_only_the_active_tracks_style() {
     let typed_width = d.track(track)["style"]["outline"].as_f64().unwrap();
     assert!(typed_width > initial_width);
     let undo = d.app().session.history.undo.len();
-    let [x, y, w, h] = d.rect(&format!("{style_id}.outlineWidth"));
+    let [x, y, w, h] = d.expect_rect(&format!("{style_id}.outlineWidth"));
     let (cx, cy) = (x + w / 2.0, y + h / 2.0);
     d.ok("ui.drag", json!({"from": {"x": cx, "y": cy}, "to": {"x": cx + 45.0, "y": cy}, "steps": 5}));
     d.frames(3);
