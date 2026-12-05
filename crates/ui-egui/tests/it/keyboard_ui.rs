@@ -462,7 +462,11 @@ fn shift_delete_with_the_playhead_option_leaves_the_timeline_alone_in_dialogs() 
     d.exec("playhead.set", json!({"seconds":0.5}));
     d.exec("timeline.select", json!({"clips": []}));
     let before = d.app().session.project.clone();
-    for (command, dialog, cancel) in [("file.newColorMatte", "colorMatte", "colorMatte.cancel"), ("file.exportFrame", "exportFrame", "exportFrame.cancel")] {
+    for (command, dialog, cancel) in [
+        ("file.newColorMatte", "colorMatte", "colorMatte.cancel"),
+        ("file.exportFrame", "exportFrame", "exportFrame.cancel"),
+        ("window.workspace.edit", "editWorkspaces", "workspaces.edit.close"),
+    ] {
         assert_eq!(d.menu(command)["dialog"], dialog);
         assert!(d.app().auto.find(cancel).is_some(), "{dialog} opened");
         d.focus("Timeline");

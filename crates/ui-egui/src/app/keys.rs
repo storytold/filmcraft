@@ -90,6 +90,7 @@ impl FilmcraftApp {
             && self.ui.focused == PanelKind::Timeline
             && self.dialog.is_none()
             && self.ui.extras.dialog.is_none()
+            && self.ui.workspace_dialog.is_none()
     }
 
     /// The binding ids the key presses in `i` fire, consuming those presses.
