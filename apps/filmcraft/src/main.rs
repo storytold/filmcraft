@@ -615,13 +615,10 @@ fn app_creator(
         let document_rate = app.session.active_sequence().map(|q| q.settings.sample_rate);
         app.scrub_out = Some(Box::new(audio::CpalScrubOut::new(&app.session.prefs.audio_hardware, document_rate)));
         app.hooks.pick_files = Some(Box::new(|exts: &[&str]| {
-            rfd::FileDialog::new()
-                .add_filter(filmcraft_ui_egui::i18n::t("Media"), &file_filters::extensions(exts))
-                .pick_files()
-                .unwrap_or_default()
-                .into_iter()
-                .map(|p| p.to_string_lossy().to_string())
-                .collect()
+            let dialog = rfd::FileDialog::new().add_filter(filmcraft_ui_egui::i18n::t("Media"), &file_filters::extensions(exts));
+            // A system without the FilmCraft MIME type can still show projects for import.
+            let dialog = if exts.contains(&"fcproj") { dialog.add_filter(filmcraft_ui_egui::i18n::t("All files"), &file_filters::all_files()) } else { dialog };
+            dialog.pick_files().unwrap_or_default().into_iter().map(|p| p.to_string_lossy().to_string()).collect()
         }));
         // Link Media ▸ Locate…, Attach Proxies, Reconnect Full Resolution: one path, not imported.
         app.hooks.pick_file_for_relink = Some(Box::new(|exts: &[&str], _hint| {
@@ -718,8 +715,32 @@ fn app_creator(
             // From here the app drains the queue on its first pass: stop rejecting requests.
             ready.store(true, Ordering::Relaxed);
         }
+        app.agents = agents(control_port, data_dir.clone().or_else(default_data_dir), &cc.egui_ctx);
         Ok(Box::new(app))
     })
+}
+
+/// Agents in the open window: while the ArtCraft Launcher's switch (Settings › AI agents) names
+/// FilmCraft, the agent link serves the control channel for `filmcraft-cli mcp` and publishes
+/// `agent-connection.json` in the data folder (`filmcraft_ui_egui::agents`). `--control` manages its
+/// own server for the whole run instead. A Nightly build is not the app the launcher's switch names,
+/// so it takes no agents this way.
+fn agents(control_port: Option<u16>, data_dir: Option<std::path::PathBuf>, ctx: &egui::Context) -> filmcraft_ui_egui::agents::Agents {
+    use craft_automation::agents::{AgentLink, AgentSwitch, remove_stale_connection};
+    if launch_profile::current().is_nightly() {
+        return Default::default();
+    }
+    // A file a crashed launch left behind names a port nothing serves.
+    if let Some(dir) = &data_dir {
+        remove_stale_connection(dir);
+    }
+    let wake = ctx.clone();
+    // The launcher's app list names FilmCraft by its catalog id, the same as the Nightly profile's.
+    let switch = AgentSwitch::watch(profile_root::APP_ID, move || wake.request_repaint());
+    match control_port {
+        Some(port) => filmcraft_ui_egui::agents::Agents::managed_by_launch(port, switch),
+        None => filmcraft_ui_egui::agents::Agents::new(AgentLink::new(data_dir, format!("FilmCraft {}", version_text())), switch),
+    }
 }
 
 /// Files copied in the file manager, else an image, on the system clipboard (Paste, #611).
@@ -858,7 +879,9 @@ fn run_dialog_off_thread(dialog: filmcraft_ui_egui::native_dialogs::FileDialog) 
             let path = |p: std::path::PathBuf| p.to_string_lossy().into_owned();
             match dialog {
                 FileDialog::OpenFiles { exts } => {
-                    rfd::FileDialog::new().add_filter(&media, &exts).pick_files().unwrap_or_default().into_iter().map(path).collect()
+                    let dialog = rfd::FileDialog::new().add_filter(&media, &exts);
+                    let dialog = if exts.iter().any(|ext| project_exts.contains(ext)) { dialog.add_filter(&all_files, &all_files_exts) } else { dialog };
+                    dialog.pick_files().unwrap_or_default().into_iter().map(path).collect()
                 }
                 FileDialog::OpenFile { filter, exts } => rfd::FileDialog::new().add_filter(&filter, &exts).pick_file().map(path).into_iter().collect(),
                 FileDialog::Relink { exts, .. } => rfd::FileDialog::new().add_filter(&media, &exts).pick_file().map(path).into_iter().collect(),

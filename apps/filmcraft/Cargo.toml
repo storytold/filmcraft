@@ -19,6 +19,8 @@ neural-voices = ["filmcraft-engine/neural-voices"]
 
 [dependencies]
 craft-control-protocol = { workspace = true }
+# Agents in the open window: the agent link and the ArtCraft Launcher's switch (`agents`).
+craft-automation = { workspace = true, features = ["ui", "agents"] }
 craft-nightly = { workspace = true }
 filmcraft-engine = { workspace = true }
 filmcraft-export = { workspace = true }
