@@ -227,11 +227,11 @@ fn apply_match_from_the_color_wheels_section() {
     for id in ["lumetri.match.reference", "lumetri.match.faceDetection", "lumetri.match.apply"] {
         assert!(d.ids("lumetri.match").iter().any(|i| i == id), "{id} missing");
     }
-    // The Reference field is a box as wide as its timecode, as production's, not a field across the panel: it ends well
-    // before the Apply Match button's row does.
+    // The Reference field is a box as wide as its timecode, as production's, not a field across the panel. (The
+    // section's own key names its header disclosure, so the panel is the measure.)
     let field = d.expect_rect("lumetri.match.reference");
-    let panel = d.expect_rect("lumetri.section.Color Wheels & Match");
-    assert!(field[2] < panel[2] / 2.0, "the Reference field ({}) is narrower than half the section's header ({})", field[2], panel[2]);
+    let panel = d.expect_rect("panel.LumetriColor");
+    assert!(field[2] < panel[2] / 2.0, "the Reference field ({}) is narrower than half the panel ({})", field[2], panel[2]);
     // reference: a frame of the last V1 clip (another shot), typed into the field
     let seq = d.exec("sequence.inspect", json!({}));
     let last = seq["video"][0]["items"].as_array().unwrap().last().unwrap().clone();

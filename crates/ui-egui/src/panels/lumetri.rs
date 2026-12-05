@@ -145,10 +145,9 @@ fn panel_body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             subheading(ui, tl!("RGB Curves"));
             {
                 use craft::theme::Srgba;
-                use craft::ui::choice::{RadioGroup, Swatch, SwatchShape};
+                use craft::ui::choice::{RadioGroup, Swatch};
                 use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
-                // The channels are small round colour dots, icon-sized cells as production's, not control-high wells; the
-                // picked one wears the selection ring.
+                // The channels are radio dots, as production's: small round wells, the picked one ringed clear of its dot.
                 let channels = [
                     (tl!("Luma"), Srgba::rgb(1.0, 1.0, 1.0)),
                     (tl!("Red"), Srgba::rgb(230.0 / 255.0, 70.0 / 255.0, 70.0 / 255.0)),
@@ -158,7 +157,7 @@ fn panel_body(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                 RadioGroup::new(tl!("Channel"), Bind::bound(&mut app.ui.lumetri.curve_channel)).show(ui, |ui, _| {
                     Row::new().show(ui, |ui, _| {
                         for (n, (name, color)) in channels.into_iter().enumerate() {
-                            Swatch::new(name, color).shape(SwatchShape::Round).cell().member(n).automation_key(format!("lumetri.curveChannel.{n}")).show(ui);
+                            Swatch::new(name, color).dot().member(n).automation_key(format!("lumetri.curveChannel.{n}")).show(ui);
                         }
                     });
                 });
