@@ -70,7 +70,22 @@ pub const VAProfileH264High: VAProfile = 7;
 pub const VAProfileH264ConstrainedBaseline: VAProfile = 13;
 pub const VAProfileHEVCMain: VAProfile = 17;
 pub const VAProfileHEVCMain10: VAProfile = 18;
+pub const VAProfileAV1Profile0: VAProfile = 32;
 pub const VAEntrypointVLD: VAEntrypoint = 1;
+
+/// Pack boolean / small fields low bit first: `(value, width)` pairs.
+pub fn pack_bits(fields: &[(u32, u32)]) -> u32 {
+    let mut v = 0u32;
+    let mut at = 0u32;
+    for &(x, w) in fields {
+        if at + w > 32 {
+            break;
+        }
+        v |= (x & ((1u64 << w) - 1) as u32) << at;
+        at += w;
+    }
+    v
+}
 
 pub const VAConfigAttribRTFormat: VAConfigAttribType = 0;
 pub const VA_RT_FORMAT_YUV420: c_uint = 0x0000_0001;
@@ -408,6 +423,60 @@ pub struct VAIQMatrixBufferHEVC {
     pub va_reserved: [u32; VA_PADDING_LOW],
 }
 
+/// AV1 Picture Parameter Buffer (VA-API 1.19+, VAProfileAV1Profile0).
+/// Based on va/va_dec_av1.h.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VAPictureAV1 {
+    pub picture_id: VASurfaceID,
+    pub frame_order_cnt: u32,
+    pub flags: u32,
+    pub va_reserved: [u32; VA_PADDING_LOW],
+}
+
+impl VAPictureAV1 {
+    /// An unused entry.
+    pub const INVALID: Self = Self { picture_id: VA_INVALID_SURFACE, frame_order_cnt: 0, flags: 0, va_reserved: [0; VA_PADDING_LOW] };
+}
+
+/// `VAPictureParameterBufferAV1` - AV1 picture parameters (VA-API 1.19+).
+/// Based on va/va_dec_av1.h: VAPictureParameterBufferAV1.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VAPictureParameterBufferAV1 {
+    pub CurrPic: VAPictureAV1,
+    pub ReferenceFrames: [VAPictureAV1; 8],
+    pub pic_width_in_luma_samples: u16,
+    pub pic_height_in_luma_samples: u16,
+    pub profile: u8,
+    pub still_picture: u8,
+    pub seq_fields: u32,
+    pub pic_fields: u32,
+    pub bit_depth_luma_minus8: u8,
+    pub bit_depth_chroma_minus8: u8,
+    pub init_qp: u8,
+    pub va_reserved: [u8; 3],
+}
+
+/// `VASliceParameterBufferAV1` - AV1 slice/tile group parameters.
+/// Based on va/va_dec_av1.h: VASliceParameterBufferAV1.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VASliceParameterBufferAV1 {
+    pub slice_data_size: u32,
+    pub slice_data_offset: u32,
+    pub slice_data_flag: u32,
+    pub tile_row: u16,
+    pub tile_column: u16,
+    pub tg_start: u16,
+    pub tg_end: u16,
+    pub anchor_frame_idx: u8,
+    pub tile_idx_in_tile_list: u16,
+    pub va_reserved: [u32; VA_PADDING_LOW],
+}
+
+/// `VAImageFormat`:
+/// Based on va/va.h.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct VAImageFormat {
