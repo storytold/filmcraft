@@ -1213,3 +1213,38 @@ fn opening_another_project_drops_the_selected_words() {
     d.frames(3);
     assert_eq!(d.harness.state().ui.transcript_sel, None);
 }
+
+/// A Delete pressed in the frame another project is opened in (by a control request, before the tab
+/// is drawn again) does not act on words selected in the last project.
+#[test]
+fn a_key_in_the_frame_another_project_opens_leaves_its_words_alone() {
+    let (mut d, item) = talk();
+    d.ok("engine.execute", json!({"command": "timeline.select", "params": {"clips": []}}));
+    d.click_settle("text.transcript.word.1", 3);
+    d.click_settle("text.transcript.word.2", 3);
+    assert!(d.harness.state().ui.transcript_sel.is_some());
+    let words = d.harness.state().session.project.transcripts.iter().find(|(i, _)| i.0 == item).map(|(_, t)| serde_json::to_value(&**t).unwrap()).unwrap();
+    // the demo project opened again with the same words, and Backspace, all in one frame
+    let tx = d.parts().1.clone();
+    let mut replies = Vec::new();
+    for (command, params) in [("file.openDemoProject", json!({})), ("transcript.set", json!({"item": item, "transcript": words}))] {
+        let (req, reply) = filmcraft_ui_egui::control::ControlRequest::new("engine.execute", json!({"command": command, "params": params}));
+        tx.send(req).unwrap();
+        replies.push(reply);
+    }
+    for pressed in [true, false] {
+        d.harness.input_mut().events.push(egui::Event::Key {
+            key: egui::Key::Backspace,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    d.frames(3);
+    for r in replies {
+        assert_eq!(r.try_recv().unwrap()["ok"], json!(true));
+    }
+    let fresh = demo_session();
+    assert_eq!(d.harness.state().session.active_sequence().unwrap(), fresh.active_sequence().unwrap(), "the words selected in the last project were deleted");
+}

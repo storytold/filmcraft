@@ -366,6 +366,14 @@ fn name_new_section(app: &mut FilmcraftApp, ctx: &egui::Context, p: Value) {
     }
 }
 
+/// The selected words, unless the tab last showed them in a project since replaced: another project
+/// may have the same ids, and the word numbers mean other words there. The tab forgets them when
+/// it is next drawn; a shortcut or a menu command that comes first sees nothing selected.
+pub(crate) fn selection(app: &FilmcraftApp) -> Option<(usize, usize)> {
+    let replaced = app.ui.transcript.shown.is_some_and(|(document, ..)| document != app.session.document_epoch);
+    app.ui.transcript_sel.filter(|_| !replaced)
+}
+
 /// Add Marker (M, a monitor's button, the Markers menu) while the Transcript tab has the keyboard
 /// and two or more of its words are selected: the words become a section, named from what they
 /// say. With one word selected, a text field in use, or from `engine.execute`, it is an ordinary
@@ -380,7 +388,7 @@ pub(crate) fn section_from_selection(app: &FilmcraftApp, ctx: &egui::Context, id
     {
         return None;
     }
-    let (a, b) = app.ui.transcript_sel.filter(|(a, b)| a != b)?;
+    let (a, b) = selection(app).filter(|(a, b)| a != b)?;
     let mut p = json!({"from": a.min(b), "to": a.max(b)});
     if app.ui.transcript.source {
         p["item"] = json!(source_media(app)?.0);

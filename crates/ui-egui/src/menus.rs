@@ -265,7 +265,7 @@ fn export_preview_command<'a>(app: &FilmcraftApp, id: &'a str, params: &Value) -
 
 /// Whether the Text panel has the keyboard with words of the sequence transcript selected.
 fn sequence_words_selected(app: &FilmcraftApp) -> bool {
-    app.ui.focused == PanelKind::Text && app.ui.text_tab == "Transcript" && !app.ui.transcript.source && app.ui.transcript_sel.is_some()
+    app.ui.focused == PanelKind::Text && app.ui.text_tab == "Transcript" && !app.ui.transcript.source && crate::panels::transcript::selection(app).is_some()
 }
 
 /// The Transcript tab's own Cut, Copy, Paste, Delete or Ripple Delete for the Edit menu command
@@ -282,7 +282,7 @@ fn transcript_edit_op(app: &FilmcraftApp, ctx: &egui::Context, id: &str, params:
         "edit.rippleDelete" => "rippleDelete",
         _ => return None,
     };
-    let in_transcript = app.ui.focused == PanelKind::Text && app.ui.text_tab == "Transcript" && app.ui.transcript_sel.is_some();
+    let in_transcript = app.ui.focused == PanelKind::Text && app.ui.text_tab == "Transcript" && crate::panels::transcript::selection(app).is_some();
     // a clip's own words are not cut: the Text panel refuses Cut, Clear and Ripple Delete there
     // rather than letting them fall through to the Timeline clips left selected
     let acts = !app.ui.transcript.source || matches!(op, "cut" | "delete" | "rippleDelete");
