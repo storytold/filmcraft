@@ -93,12 +93,13 @@ pub enum FramePlan {
 #[derive(Clone)]
 pub enum PlanStep {
     Layers(Vec<PlanLayer>),
-    /// Inputs are isolated clip canvases; transition result composites Normal over lower tracks.
+    /// Inputs are isolated clip canvases; the transition result composites over lower tracks.
     Transition {
         inputs: [Vec<PlanLayer>; 2],
         effect: filmcraft_project::EffectInstance,
         progress: f32,
         scale: f32,
+        blend: Blend,
     },
     /// An adjustment layer: `ops` run on the whole canvas of the tracks below, and the result
     /// replaces it (full frame, opacity 100 %, Normal, no masks: anything else plans the frame on
@@ -164,14 +165,14 @@ impl PlanStack {
         self.layers = self.layers.saturating_add(1);
     }
 
-    fn push_transition(&mut self, inputs: [Vec<PlanLayer>; 2], effect: filmcraft_project::EffectInstance, progress: f32, scale: f32) {
+    fn push_transition(&mut self, inputs: [Vec<PlanLayer>; 2], effect: filmcraft_project::EffectInstance, progress: f32, scale: f32, blend: Blend) {
         let added: usize = inputs.iter().map(Vec::len).sum();
         if self.exhausted || self.layer_count().saturating_add(added) > MAX_PLAN_LAYERS {
             self.exhausted = true;
             return;
         }
         self.layers = self.layers.saturating_add(added);
-        self.steps.push(PlanStep::Transition { inputs, effect, progress, scale });
+        self.steps.push(PlanStep::Transition { inputs, effect, progress, scale, blend });
     }
 
     fn push_adjust(&mut self, ops: Vec<FxOp>) {
@@ -246,6 +247,11 @@ fn cpu_frame(img: crate::Image) -> Arc<VideoFrame> {
 
 fn simple_transition(id: &str) -> bool {
     matches!(id, "cross_dissolve" | "dip_to_black" | "dip_to_white")
+}
+
+/// Transitions the GPU compositor draws from two isolated clip textures.
+pub fn gpu_transition(id: &str) -> bool {
+    matches!(id, "push" | "halftone_wipe")
 }
 
 /// The standard effects of a media clip if the GPU can draw it (any blend mode, no opacity masks,
@@ -370,7 +376,7 @@ pub(crate) fn layered_at(project: &Project, seq: &Sequence, t: Tick, scale: f32,
             continue;
         }
         if let Some(trn) = tr.transitions.iter().find(|x| x.range().contains(t)) {
-            if !simple_transition(&trn.effect.effect) && trn.effect.effect != "push" {
+            if !simple_transition(&trn.effect.effect) && !gpu_transition(&trn.effect.effect) {
                 return false;
             }
             if [trn.from, trn.to].into_iter().flatten().filter_map(|c| tr.item(c)).any(adjustment) {
@@ -416,7 +422,7 @@ fn push_tracks(sc: Scene, layers: &mut PlanStack) {
             let a = trn.from.and_then(|id| tr.item(id)).filter(|i| i.enabled);
             let b = trn.to.and_then(|id| tr.item(id)).filter(|i| i.enabled);
             match trn.effect.effect.as_str() {
-                "push" => {
+                id if gpu_transition(id) => {
                     let mut inputs = [Vec::new(), Vec::new()];
                     for (slot, item) in inputs.iter_mut().zip([a, b]) {
                         if let Some(item) = item {
@@ -429,13 +435,24 @@ fn push_tracks(sc: Scene, layers: &mut PlanStack) {
                             *slot = input_layers;
                         }
                     }
+                    // A one-sided Halftone Wipe retains the visible clip's blend over lower tracks.
+                    let blend = if id == "halftone_wipe" {
+                        match (inputs[0].is_empty(), inputs[1].is_empty()) {
+                            (false, true) => a,
+                            (true, false) => b,
+                            _ => None,
+                        }
+                        .map_or(Blend::Normal, |it| crate::opacity_blend(it, it.effect_time_at(t)).1)
+                    } else {
+                        Blend::Normal
+                    };
                     let progress = if trn.reverse {
                         inputs.swap(0, 1);
                         1.0 - p
                     } else {
                         p
                     };
-                    layers.push_transition(inputs, trn.effect.clone(), progress, opts.scale);
+                    layers.push_transition(inputs, trn.effect.clone(), progress, opts.scale, blend);
                 }
                 "dip_to_black" | "dip_to_white" => {
                     let col = if trn.effect.effect == "dip_to_black" { [0.0, 0.0, 0.0, 1.0] } else { [1.0, 1.0, 1.0, 1.0] };
@@ -690,14 +707,14 @@ pub fn execute_cpu(plan: &FramePlan) -> crate::Image {
             for step in steps {
                 match step {
                     PlanStep::Layers(layers) => execute_layers(&mut canvas, layers),
-                    PlanStep::Transition { inputs, effect, progress, scale } => {
+                    PlanStep::Transition { inputs, effect, progress, scale, blend } => {
                         let [a, b] = inputs.each_ref().map(|layers| {
                             let mut input = crate::Image::new(*width, *height);
                             execute_layers(&mut input, layers);
                             input
                         });
                         let mixed = crate::transitions::apply_scaled(effect, &a, &b, *progress, *scale);
-                        crate::blend::composite(&mut canvas, &mixed, 1.0, Blend::Normal);
+                        crate::blend::composite(&mut canvas, &mixed, 1.0, *blend);
                     }
                     PlanStep::Adjust { ops } => {
                         for op in ops {
@@ -795,6 +812,7 @@ mod tests {
             effect: filmcraft_project::find_effect("push").unwrap().instance(),
             progress: 0.0,
             scale: 1.0,
+            blend: Blend::Normal,
         }];
         let expected = execute_cpu(&FramePlan::Composite { width: 1, height: 1, steps: steps.clone() });
         let layers = PlanStack { steps, exhausted: false, cpu_only: false, layers: 1 }.into_layers(1, 1).unwrap();

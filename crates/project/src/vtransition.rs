@@ -318,10 +318,7 @@ pub(crate) fn video_transition_defs() -> Vec<EffectDef> {
         ),
         // ---- Wipe ----
         tr("clock_wipe", "Clock Wipe", WIPE, m, with(vec![centre(), angle("start", "Start Angle", 0.0), feather(0.0)], border())),
-        EffectDef {
-            accelerated: false,
-            ..tr("halftone_wipe", "Halftone Wipe", WIPE, m, vec![range("dot_spacing", "Dot Spacing", 32.0, 4.0, 256.0, "px"), feather(2.0)])
-        },
+        tr("halftone_wipe", "Halftone Wipe", WIPE, m, vec![range("dot_spacing", "Dot Spacing", 32.0, 4.0, 256.0, "px"), feather(2.0)]),
         tr("linear_wipe", "Linear Wipe", WIPE, m, with(vec![angle("angle", "Wipe Angle", 90.0), feather(0.0)], border())),
         tr(
             "neon_wipe",

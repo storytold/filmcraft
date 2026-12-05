@@ -96,7 +96,8 @@ changed from Cross Dissolve. Use the drag steps above when you want one specific
 For a dotted reveal, drag **Halftone Wipe** from **Effects ▸ Video Transitions ▸ Wipe** to the
 cut. The incoming clip appears through dots that grow until they fill the picture.
 In **Effect Controls**, increase **Dot Spacing** for fewer, larger dots, or increase **Feather**
-to soften their edges. Both controls use sequence pixels.
+to soften their edges. Both controls use sequence pixels. The wipe runs on the GPU during
+GPU-composited preview and export.
 
 ## Fade audio in and out with Volume keyframes
 
