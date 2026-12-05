@@ -74,14 +74,12 @@ fn factory_with(
 
 /// The session for this export: `Ok(None)` when it is not one AMF handles at all (another format,
 /// or H.264 with Hardware encoding off), `Err` with the reason when AMF would encode something other
-/// than what was asked. The same declines as NVENC's (`nvenc::export::config`), for AV1 too.
+/// than what was asked. AV1 needs another registered encoder until AMF support is verified.
 fn config(format: Format, w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -> std::result::Result<Option<Config>, String> {
     // AMF only accepts H.264 and HEVC. AV1 through AMF is deferred pending RDNA 3/4 verification.
     let codec = match format {
         Format::H264 if s.hardware_encoding == HardwareEncoding::Auto && !s.signal.is_hdr() => Codec::H264,
         Format::Hevc => Codec::Hevc,
-        // AV1 through AMF is deferred pending RDNA 3/4 verification; let the software encoder handle it
-        Format::Av1 => return Ok(None),
         _ => return Ok(None),
     };
     if s.format.is_mxf() {
@@ -124,8 +122,6 @@ fn config(format: Format, w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -
     let keyint = s.keyframe_distance.filter(|&k| k > 0).unwrap_or_else(|| (fps_val * 2.0).round().max(1.0) as u32);
     let kbps = s.bitrate_kbps.max(100);
     let max_kbps = s.max_bitrate_kbps.filter(|&m| m >= kbps).unwrap_or(kbps.saturating_mul(3) / 2);
-    // AV1 is not accepted in format match above, but we keep this branch for exhaustiveness
-    // with a descriptive error in case the code is refactored in the future
     let profile = match codec {
         Codec::H264 => match s.h264_profile {
             H264Profile::Baseline => Profile::H264Baseline,
@@ -135,7 +131,8 @@ fn config(format: Format, w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -
         },
         Codec::Hevc if hdr => Profile::HevcMain10,
         Codec::Hevc => Profile::HevcMain,
-        Codec::Av1 => return Err("AV1 export through AMF is deferred pending RDNA 3/4 verification".into()),
+        Codec::Av1 if hdr => Profile::Av1Main10,
+        Codec::Av1 => Profile::Av1Main,
     };
     Ok(Some(Config {
         width: w,
