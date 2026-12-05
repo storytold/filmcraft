@@ -736,9 +736,116 @@ fn merge_otio_palette(project: &mut film::Project, meta: Option<&serde_json::Val
         }
     }
 }
+/// Convert third-party clip controls to the same metadata the shared reader uses for FilmCraft
+/// clips. Keep its time-warp handling and leave richer FilmCraft effects intact.
+fn normalize_otio_clips(value: &mut serde_json::Value, kind: film::TrackKind, bananav_v1: bool, report: &mut crate::Report) {
+    use serde_json::Value;
+
+    let schema = value.get("OTIO_SCHEMA").and_then(Value::as_str).and_then(|s| s.split('.').next()).unwrap_or("");
+    let mut kind = kind;
+    let mut bananav_v1 = bananav_v1;
+    match schema {
+        "Timeline" => {
+            bananav_v1 = value.pointer("/metadata/bananav/version").and_then(Value::as_u64) == Some(1);
+            if let Some(tracks) = value.get_mut("tracks") {
+                normalize_otio_clips(tracks, kind, bananav_v1, report);
+            }
+        }
+        "Track" => {
+            kind = if value.get("kind").and_then(Value::as_str) == Some("Audio") { film::TrackKind::Audio } else { film::TrackKind::Video };
+        }
+        "Clip" => {
+            normalize_otio_clip(value, kind, bananav_v1, report);
+        }
+        _ => {}
+    }
+    for child in value.get_mut("children").and_then(Value::as_array_mut).into_iter().flatten() {
+        normalize_otio_clips(child, kind, bananav_v1, report);
+    }
+}
+
+fn normalize_otio_clip(clip: &mut serde_json::Value, kind: film::TrackKind, bananav_v1: bool, report: &mut crate::Report) {
+    use film::effect::EffectKind;
+    use serde_json::{Value, json};
+
+    let audio = kind == film::TrackKind::Audio;
+    let level = if bananav_v1 {
+        clip.pointer("/metadata/bananav/event/level").and_then(|v| {
+            let max = if audio { 10_f64.powf(12.0 / 20.0) } else { 1.0 };
+            let level = v.as_f64().filter(|v| (0.0..=max).contains(v));
+            if level.is_none() {
+                report.warn("Invalid BananaV clip level; the imported level was left unchanged");
+            }
+            level
+        })
+    } else {
+        None
+    };
+
+    let filmcraft = clip.pointer("/metadata/filmcraft");
+    let own_effects = filmcraft.is_some_and(|m| m.get("effects").is_some());
+    let mut effects = None;
+    if !own_effects {
+        let eligible_kind = if audio { EffectKind::Audio } else { EffectKind::Video };
+        let mut named = Vec::new();
+        let mut unmatched = Vec::new();
+        let mut recognized = false;
+        for effect in clip.get("effects").and_then(Value::as_array).into_iter().flatten() {
+            let schema = effect.get("OTIO_SCHEMA").and_then(Value::as_str).unwrap_or("");
+            if schema.starts_with("LinearTimeWarp.") || schema.starts_with("FreezeFrame.") {
+                continue;
+            }
+            let name = effect.get("effect_name").and_then(Value::as_str).unwrap_or("effect");
+            if schema == "Effect.1"
+                && let Some(def) = film::effect::find_effect_by_name(name).filter(|def| def.kind == eligible_kind)
+            {
+                recognized = true;
+                if !def.intrinsic {
+                    named.push(def.instance());
+                }
+            } else {
+                unmatched.push(name);
+            }
+        }
+
+        if recognized || (!audio && level.is_some()) {
+            let mut list = if audio { film::effect::intrinsic_audio() } else { film::effect::intrinsic_video() };
+            if !audio
+                && let Some(level) = level
+                && let Some(opacity) = list.iter_mut().find(|e| e.effect == "opacity").and_then(|e| e.param_mut("opacity"))
+            {
+                opacity.value = film::ParamValue::Float(level * 100.0);
+            }
+            list.extend(named);
+            if let Ok(value) = serde_json::to_value(list) {
+                for name in unmatched {
+                    report.warn(format!("OTIO effect \"{name}\" is not supported"));
+                }
+                effects = Some(value);
+            }
+        }
+    }
+
+    let gain = level.filter(|_| audio && filmcraft.is_none_or(|m| m.get("gain_db").is_none()));
+    if effects.is_none() && gain.is_none() {
+        return;
+    }
+    let Some(clip) = clip.as_object_mut() else { return };
+    let Some(metadata) = clip.entry("metadata").or_insert_with(|| json!({})).as_object_mut() else { return };
+    let Some(filmcraft) = metadata.entry("filmcraft").or_insert_with(|| json!({})).as_object_mut() else { return };
+    if let Some(effects) = effects {
+        filmcraft.insert("effects".into(), effects);
+    }
+    if let Some(level) = gain {
+        let db = (20.0 * level.log10()).max(film::mixer::FADER_MIN_DB);
+        filmcraft.insert("gain_db".into(), json!(db));
+    }
+}
+
 pub(crate) fn import_otio(text: &str, opts: &crate::ImportOptions, report: &mut crate::Report) -> crate::Result<crate::Imported> {
     let mut value: serde_json::Value = serde_json::from_str(text).map_err(|e| crate::Error::parse(crate::Format::Otio, e.to_string()))?;
     preserve_legacy_metadata(&mut value);
+    normalize_otio_clips(&mut value, film::TrackKind::Video, false, report);
     let normalized = serde_json::to_string(&value).map_err(|e| crate::Error::Other(e.to_string()))?;
     drop(value);
     let catalog = FilmCatalog;
@@ -1205,6 +1312,80 @@ mod tests {
             assert_eq!(converted.name, "marker");
         }
     }
+    fn import_external_otio(
+        version: u64,
+        kind: &str,
+        level: serde_json::Value,
+        effects: serde_json::Value,
+        filmcraft: serde_json::Value,
+    ) -> (film::TrackItem, crate::Report) {
+        use serde_json::json;
+        let doc = json!({
+            "OTIO_SCHEMA": "Timeline.1",
+            "metadata": {"bananav": {"version": version}},
+            "tracks": {"OTIO_SCHEMA": "Stack.1", "children": [{
+                "OTIO_SCHEMA": "Track.1", "kind": kind, "children": [{
+                    "OTIO_SCHEMA": "Clip.2", "name": "External clip",
+                    "metadata": {"bananav": {"event": {"level": level}}, "filmcraft": filmcraft},
+                    "effects": effects,
+                    "source_range": {
+                        "OTIO_SCHEMA": "TimeRange.1",
+                        "start_time": {"OTIO_SCHEMA": "RationalTime.1", "rate": 25, "value": 0},
+                        "duration": {"OTIO_SCHEMA": "RationalTime.1", "rate": 25, "value": 25}
+                    },
+                    "media_references": {"DEFAULT_MEDIA": {"OTIO_SCHEMA": "ExternalReference.1", "target_url": "file:///tmp/source.mov"}},
+                    "active_media_reference_key": "DEFAULT_MEDIA"
+                }]
+            }]}
+        });
+        let (imported, report) = crate::import(doc.to_string().as_bytes(), crate::Format::Otio, None).unwrap();
+        let seq = imported.project.sequence(imported.sequences[0]).unwrap();
+        let track = if kind == "Audio" { &seq.audio_tracks[0] } else { &seq.video_tracks[0] };
+        (track.items[0].clone(), report)
+    }
+
+    #[test]
+    fn otio_import_keeps_named_effects_and_bananav_video_opacity() {
+        use serde_json::json;
+        let (clip, report) = import_external_otio(
+            1,
+            "Video",
+            json!(0.5),
+            json!([
+                {"OTIO_SCHEMA": "Effect.1", "effect_name": "Gaussian Blur"},
+                {"OTIO_SCHEMA": "Effect.1", "effect_name": "Unknown plugin"},
+                {"OTIO_SCHEMA": "LinearTimeWarp.1", "time_scalar": 1.5}
+            ]),
+            json!({}),
+        );
+        assert!(clip.effect("gaussian_blur").is_some());
+        assert_eq!(clip.effect("opacity").unwrap().f64_at("opacity", Tick::ZERO), 50.0);
+        assert_eq!(clip.speed, 1.5);
+        assert!(report.entries.iter().any(|e| e.message.contains("Unknown plugin")));
+        assert!(!report.entries.iter().any(|e| e.message.contains("Gaussian Blur")));
+    }
+
+    #[test]
+    fn otio_import_reads_bananav_v1_audio_gain_and_keeps_native_values() {
+        use serde_json::json;
+        let (half, _) = import_external_otio(1, "Audio", json!(0.5), json!([]), json!({}));
+        assert_eq!(half.gain_db, 20.0 * 0.5_f64.log10());
+        let (silent, _) = import_external_otio(1, "Audio", json!(0.0), json!([]), json!({}));
+        assert_eq!(silent.gain_db, film::mixer::FADER_MIN_DB);
+        let (future, _) = import_external_otio(2, "Audio", json!(0.5), json!([]), json!({}));
+        assert_eq!(future.gain_db, 0.0);
+        let (invalid, report) = import_external_otio(1, "Audio", json!("0.5"), json!([]), json!({}));
+        assert_eq!(invalid.gain_db, 0.0);
+        assert!(report.entries.iter().any(|e| e.message.contains("Invalid BananaV clip level")));
+
+        let (native, _) = import_external_otio(1, "Audio", json!(0.5), json!([]), json!({"gain_db": 4.0}));
+        assert_eq!(native.gain_db, 4.0);
+        let mut own_effects = film::effect::intrinsic_video();
+        own_effects.iter_mut().find(|e| e.effect == "opacity").unwrap().param_mut("opacity").unwrap().value = film::ParamValue::Float(75.0);
+        let (native, _) = import_external_otio(1, "Video", json!(0.5), json!([]), json!({"effects": own_effects}));
+        assert_eq!(native.effect("opacity").unwrap().f64_at("opacity", Tick::ZERO), 75.0);
+    }
+
     #[test]
     fn shared_reader_matches_legacy_plain_clip_timing() {
         let doc = r#"{"OTIO_SCHEMA":"Timeline.1","name":"T","tracks":{"OTIO_SCHEMA":"Stack.1","children":[{"OTIO_SCHEMA":"Track.1","kind":"Video","children":[{"OTIO_SCHEMA":"Clip.2","name":"A","source_range":{"OTIO_SCHEMA":"TimeRange.1","start_time":{"OTIO_SCHEMA":"RationalTime.1","rate":24,"value":12},"duration":{"OTIO_SCHEMA":"RationalTime.1","rate":24,"value":48}},"media_references":{"DEFAULT_MEDIA":{"OTIO_SCHEMA":"ExternalReference.1","target_url":"file:///tmp/a.mov"}},"active_media_reference_key":"DEFAULT_MEDIA"}]}]}}"#;
