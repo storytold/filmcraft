@@ -309,6 +309,9 @@ fn config(format: Format, w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -
     if s.bitrate_mode == BitrateMode::Crf {
         return Err("CRF (constant quality)".into());
     }
+    if s.bitrate_mode == BitrateMode::Cqp {
+        return Err("CQP (constant quantizer)".into());
+    }
     if format == Format::H264 && s.h264_intra_only {
         return Err("all-intra H.264".into());
     }
@@ -378,64 +381,29 @@ fn factory_with(
     open: impl FnOnce(Config) -> std::result::Result<QsvSession, String>,
 ) -> Option<Result<Box<dyn VideoEncoder>>> {
     let codec = codec_for_format(format)?;
-    if format == Format::H264 && s.hardware_encoding != HardwareEncoding::Auto {
+    if (codec == Codec::H264 && s.hardware_encoding != HardwareEncoding::Auto) || !has_device() {
         return None;
     }
 
-    if format == Format::H264 {
-        if !has_device() {
-            return None;
-        }
-        let cfg = match config(format, w, h, rate, s) {
-            Ok(c) => c,
-            Err(why) => {
-                log::info!("Intel Quick Sync H.264 declined: {why}");
-                filmcraft_export::note_hw_encode_declined_by("Intel Quick Sync", &why);
-                return None;
-            }
-        };
-        return match open(cfg) {
-            Ok(session) => {
-                filmcraft_export::note_hw_encode_session();
-                Some(Ok(Box::new(QsvEncoder::new(session, codec, w, h, rate, s.signal, false))))
-            }
-            Err(why) => {
-                log::info!("Intel Quick Sync H.264 encoder declined: {why}");
-                filmcraft_export::note_hw_encode_declined_by("Intel Quick Sync", &why);
-                None
-            }
-        };
-    }
-
-    if !has_device() {
-        return None;
-    }
-
-    let cfg = match config(format, w, h, rate, s) {
-        Ok(c) => c,
-        Err(why) => {
-            if !codec_available(codec) {
-                log::info!("no Intel Quick Sync {} encoder: {why}", codec.name());
-                return None;
-            }
-            log::info!("Intel Quick Sync {} encoding declined: {why}", codec.name());
-            filmcraft_export::note_hw_encode_declined_by("Intel Quick Sync", &why);
-            return Some(Err(ExportError::Unsupported(format!("{} export with Intel Quick Sync: {why}", codec.name()))));
-        }
-    };
-
-    let ten_bit = cfg.ten_bit;
-    match open(cfg) {
-        Ok(session) => {
+    let opened = config(format, w, h, rate, s).and_then(|cfg| {
+        let ten_bit = cfg.ten_bit;
+        open(cfg).map(|session| QsvEncoder::new(session, codec, w, h, rate, s.signal, ten_bit))
+    });
+    match opened {
+        Ok(encoder) => {
             filmcraft_export::note_hw_encode_session();
-            Some(Ok(Box::new(QsvEncoder::new(session, codec, w, h, rate, s.signal, ten_bit))))
-        }
-        Err(why) if !codec_available(codec) => {
-            log::info!("no Intel Quick Sync {} encoder: {why}", codec.name());
-            None
+            Some(Ok(Box::new(encoder)))
         }
         Err(why) => {
             log::info!("Intel Quick Sync {} encoding declined: {why}", codec.name());
+            if codec == Codec::H264 {
+                // The built-in H.264 encoder can handle settings QSV declines.
+                filmcraft_export::note_hw_encode_declined_by("Intel Quick Sync", &why);
+                return None;
+            }
+            if !codec_available(codec) {
+                return None;
+            }
             filmcraft_export::note_hw_encode_declined_by("Intel Quick Sync", &why);
             Some(Err(ExportError::Unsupported(format!("{} export with Intel Quick Sync: {why}", codec.name()))))
         }
@@ -572,6 +540,19 @@ mod tests {
                 ExportSettings { field_order: FieldOrder::LowerFirst, ..sdr.clone() },
             ] {
                 assert!(config(fmt, 1280, 720, FrameRate::FPS_24, &bad).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn cqp_requests_do_not_open_a_bitrate_driven_session() {
+        for fmt in [Format::H264, Format::Hevc, Format::Av1] {
+            let settings = ExportSettings { format: fmt, hardware_encoding: HardwareEncoding::Auto, bitrate_mode: BitrateMode::Cqp, ..Default::default() };
+            let result = factory_with(fmt, 1280, 720, FrameRate::FPS_24, &settings, || true, |_| true, |_| panic!("CQP must not open a QSV session"));
+            match result {
+                None if fmt == Format::H264 => {}
+                Some(Err(ExportError::Unsupported(why))) if fmt != Format::H264 => assert!(why.contains("CQP"), "{why}"),
+                _ => panic!("expected QSV to decline CQP for {fmt:?}"),
             }
         }
     }
