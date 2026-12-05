@@ -394,7 +394,9 @@ fn subheading(ui: &mut egui::Ui, name: &str) {
     use craft::ui::display::Text;
     use craft::ui::style::TypeRole;
 
-    Text::new(name.to_string()).role(TypeRole::BodyStrong).show(ui);
+    // Production's sub-headings within a section ('RGB Curves', 'Color Match') are body text in the text ink, regular
+    // weight under the bold section header (row 1814).
+    Text::new(name.to_string()).role(TypeRole::Body).show(ui);
 }
 
 #[derive(Clone, Copy)]
