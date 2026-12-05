@@ -74,6 +74,25 @@ fn generate_inspect_search_and_rename() {
 }
 
 #[test]
+fn degraded_speaker_labelling_is_reported_and_visible_in_the_transcript() {
+    let (mut s, item, _) = session();
+    let source_in = s.active_sequence().unwrap().audio_tracks[0].items[0].source_in;
+    let mut transcript = Transcript {
+        speakers: vec![filmcraft_project::Speaker { name: "Speaker 1 (speaker labeling degraded: not enough memory for voice features)".into() }],
+        ..Default::default()
+    };
+    let mut word = Word::new("hello", source_in + Tick::from_seconds_f64(0.2), source_in + Tick::from_seconds_f64(0.5));
+    word.speaker = Some(0);
+    transcript.words.push(word);
+    s.transcriber = Some(Arc::new(FixedTranscriber { transcript, id: "test".into() }));
+
+    let report = s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();
+    assert_eq!(report["items"][0]["warnings"].as_array().unwrap().len(), 1, "{report}");
+    let inspection = s.execute("transcript.inspect", json!({})).unwrap();
+    assert!(inspection["speakers"][0].as_str().unwrap().contains("speaker labeling degraded"), "{inspection}");
+}
+
+#[test]
 fn select_extract_and_lift_by_words() {
     let (mut s, item, _) = session();
     s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();
@@ -206,6 +225,17 @@ fn generate_refuses_offline_audio_without_replacing_its_transcript() {
 
     assert!(error.contains("Offline Take") && error.contains("offline"), "{error}");
     assert_eq!(s.project.transcripts[&ItemId(item)].words[0].text, "keep");
+}
+
+#[test]
+fn plan_reports_items_that_cannot_be_read() {
+    let (mut s, _, _) = session();
+    let item =
+        s.execute("file.newOfflineFile", json!({"name": "Offline Plan", "seconds": 4, "video": false, "audio": true})).unwrap()["item"].as_u64().unwrap();
+    let report = s.execute("transcript.plan", json!({"items": [item]})).unwrap();
+    assert_eq!(report["items"], json!([]));
+    assert_eq!(report["errors"].as_array().unwrap().len(), 1, "{report}");
+    assert!(report["errors"][0]["reason"].as_str().unwrap().contains("offline"), "{report}");
 }
 
 #[test]

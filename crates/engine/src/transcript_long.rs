@@ -141,17 +141,28 @@ pub(crate) fn cut_point(audio: &[f32]) -> usize {
 }
 
 /// Shift a part's words (times relative to the part) by its start, and merge it into `all`.
-/// Speakers are matched by index across parts (each part labels its own speakers, so with several
-/// speakers the numbering can differ between parts).
+/// Speaker indexes are local to each independently transcribed part, so each part receives a
+/// disjoint range and a label that exposes the part-local identity.
 pub(crate) fn merge_part(all: &mut Transcript, mut part: Transcript, start_samples: u64) {
+    part.normalize();
     let ticks_per_sample = filmcraft_time::TICKS_PER_SECOND / RATE as i64;
     let offset = filmcraft_time::Tick(i64::try_from(start_samples).unwrap_or(i64::MAX).saturating_mul(ticks_per_sample));
     for w in &mut part.words {
         w.start += offset;
         w.end += offset;
     }
-    if part.speakers.len() > all.speakers.len() {
-        all.speakers = part.speakers;
+    let speaker_offset = u32::try_from(all.speakers.len()).unwrap_or(u32::MAX);
+    let part_label = format!("part at {}s", start_samples / RATE);
+    for (index, speaker) in part.speakers.into_iter().enumerate() {
+        let name = if speaker.name.contains(" (part at ") { speaker.name } else { format!("{} ({part_label})", speaker.name) };
+        all.speakers.push(filmcraft_project::Speaker { name });
+        let local = u32::try_from(index).unwrap_or(u32::MAX);
+        let global = speaker_offset.saturating_add(local);
+        for word in &mut part.words {
+            if word.speaker == Some(local) {
+                word.speaker = Some(global);
+            }
+        }
     }
     if all.language.is_empty() {
         all.language = part.language;
@@ -362,6 +373,20 @@ mod tests {
         assert_eq!(texts, [("하나".to_string(), Tick::from_seconds_f64(1.0)), ("둘".to_string(), Tick::from_seconds_f64(601.0))]);
         store.remove();
         assert!(store.load(total).is_none());
+    }
+
+    #[test]
+    fn independently_numbered_speakers_remain_distinct_between_parts() {
+        let mut all = Transcript::default();
+        let mut first = part(&[("Alice", 0.0, 0.5)]);
+        first.speakers.push(filmcraft_project::Speaker { name: "Speaker 1".into() });
+        first.words[0].speaker = Some(0);
+        let mut second = part(&[("Bob", 0.0, 0.5)]);
+        second.words[0].speaker = Some(0);
+        merge_part(&mut all, first, 0);
+        merge_part(&mut all, second, 10 * RATE);
+        assert_eq!(all.words.iter().map(|word| word.speaker).collect::<Vec<_>>(), [Some(0), Some(1)]);
+        assert_eq!(all.speakers.iter().map(|speaker| speaker.name.as_str()).collect::<Vec<_>>(), ["Speaker 1 (part at 0s)", "Speaker 1 (part at 10s)"]);
     }
 
     #[test]

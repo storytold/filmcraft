@@ -118,22 +118,24 @@ pub fn diarize(audio: &[f32], t: &mut Transcript, p: &Params) -> usize {
     if t.words.is_empty() {
         return 0;
     }
-    let one = |t: &mut Transcript| {
-        t.speakers = vec![Speaker { name: "Speaker 1".into() }];
+    let one = |t: &mut Transcript, warning: Option<&str>| {
+        let name = warning.map_or_else(|| "Speaker 1".to_string(), |why| format!("Speaker 1 (speaker labeling degraded: {why})"));
+        t.speakers = vec![Speaker { name }];
         for w in &mut t.words {
             w.speaker = Some(0);
         }
         1
     };
     if ch.len() < 2 {
-        return one(t);
+        return one(t, None);
     }
     if ch.len() > MAX_CLUSTER_CHUNKS {
-        return one(t);
+        return one(t, Some("too many turns to cluster"));
     }
     // without the memory for the features, every word stays with one speaker
-    let Ok((frames, energy, mfcc)) = mfcc_frames(audio) else {
-        return one(t);
+    let (frames, energy, mfcc) = match mfcc_frames(audio) {
+        Ok(features) => features,
+        Err(_) => return one(t, Some("not enough memory for voice features")),
     };
     // chunk vectors: mean and std of MFCC 1..N over voiced frames
     let dim = 2 * (N_MFCC - 1);
@@ -225,7 +227,7 @@ pub fn diarize(audio: &[f32], t: &mut Transcript, p: &Params) -> usize {
         clusters[near].extend(s);
     }
     if clusters.len() == 1 {
-        return one(t);
+        return one(t, None);
     }
     // number speakers by first appearance
     let mut label = vec![0usize; n];
@@ -345,5 +347,6 @@ mod tests {
         let mut t = Transcript { words, ..Default::default() };
         assert_eq!(diarize(&[], &mut t, &Params::default()), 1);
         assert!(t.words.iter().all(|word| word.speaker == Some(0)));
+        assert!(t.speakers[0].name.contains("speaker labeling degraded"), "{}", t.speakers[0].name);
     }
 }

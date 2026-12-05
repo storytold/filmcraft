@@ -228,9 +228,14 @@ fn item_source(s: &Session, item: ItemId) -> std::result::Result<Option<Transcri
             let modified = meta.and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
             format!("{path}|{size}|{modified}")
         }
+        Some(MediaRef::Generator(generator)) => generator_identity(generator),
         _ => format!("item:{}", item.0),
     };
     Ok(Some(TranscribeWork { name, src, len, chunk, identity }))
+}
+
+fn generator_identity(generator: &filmcraft_media::Generator) -> String {
+    format!("generator:{generator:?}")
 }
 
 /// The mono speech-rate samples `from..from + len` of `w`, read piece by piece and downmixed as
@@ -290,7 +295,7 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let available = available_memory(s);
     crate::transcript_long::cleanup_old();
-    let mut done: Vec<(ItemId, Transcript)> = Vec::new();
+    let mut done: Vec<(ItemId, Transcript, Option<crate::transcript_long::Store>)> = Vec::new();
     let mut skipped = Vec::new();
     let mut unreadable: Vec<String> = Vec::new();
     for item in items {
@@ -309,9 +314,9 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
         };
         let key = store_key(&w, &model, &opts);
         let mode = requested.unwrap_or_else(|| plan_for(&w, &key, &model, available).recommended);
-        let mut tr = match mode {
+        let (mut tr, store) = match mode {
             crate::transcript_long::Mode::Segmented => match transcribe_in_parts(&w, &key, t.as_ref(), &opts) {
-                Ok(tr) => tr,
+                Ok(parts) => (parts.transcript, parts.store),
                 Err(PartsError::Speech(e)) => return Err(speech_err(e)),
                 Err(PartsError::Read(e)) => {
                     log::warn!("transcript.generate: {e}");
@@ -330,11 +335,11 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
                         continue;
                     }
                 };
-                t.transcribe(&audio, &opts, &mut |_, _| true).map_err(speech_err)?
+                (t.transcribe(&audio, &opts, &mut |_, _| true).map_err(speech_err)?, None)
             }
         };
         tr.normalize();
-        done.push((item, tr));
+        done.push((item, tr, store));
     }
     if done.is_empty() {
         // say why a clip with audio could not be read, not that there was no audio
@@ -345,14 +350,26 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let report: Vec<Value> = done
         .iter()
-        .map(|(i, t)| json!({"item": i.0, "words": t.words.len(), "speakers": t.speakers.len(), "language": t.language, "source": t.source}))
+        .map(|(i, t, _)| json!({
+            "item": i.0,
+            "words": t.words.len(),
+            "speakers": t.speakers.len(),
+            "speakerLabels": t.speakers.iter().map(|speaker| &speaker.name).collect::<Vec<_>>(),
+            "warnings": t.speakers.iter().filter(|speaker| speaker.name.contains("speaker labeling degraded")).map(|speaker| &speaker.name).collect::<Vec<_>>(),
+            "language": t.language,
+            "source": t.source
+        }))
         .collect();
+    let stores: Vec<_> = done.iter_mut().filter_map(|(_, _, store)| store.take()).collect();
     s.edit("Transcribe", move |pr, _| {
-        for (i, t) in done {
+        for (i, t, _) in done {
             pr.transcripts.insert(i, Arc::new(t));
         }
         Ok(())
     })?;
+    for store in stores {
+        store.remove();
+    }
     Ok(json!({"items": report, "skipped": skipped, "errors": unreadable}))
 }
 
@@ -402,10 +419,20 @@ fn plan_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let opts = options(s, p);
     let available = available_memory(s);
+    let targets = targets(s, p);
+    let selected_count = targets.len();
     let mut items = Vec::new();
+    let mut errors = Vec::new();
     let mut longest: Option<(f64, Value)> = None;
-    for item in targets(s, p) {
-        let Ok(Some(w)) = item_source(s, item) else { continue };
+    for item in targets {
+        let w = match item_source(s, item) {
+            Ok(Some(work)) => work,
+            Ok(None) => continue,
+            Err(reason) => {
+                errors.push(json!({"item": item.0, "reason": reason}));
+                continue;
+            }
+        };
         let key = store_key(&w, &model, &opts);
         let pl = plan_for(&w, &key, &model, available);
         let v = json!({
@@ -427,6 +454,8 @@ fn plan_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let mut out = longest.map_or_else(|| json!({"askUser": false}), |(_, v)| v);
     if let Some(o) = out.as_object_mut() {
         o.insert("items".into(), json!(items));
+        o.insert("errors".into(), json!(errors));
+        o.insert("selectedItemCount".into(), json!(selected_count));
     }
     Ok(out)
 }
@@ -438,11 +467,17 @@ enum PartsError {
     Speech(SpeechError),
 }
 
+struct CompletedParts {
+    transcript: Transcript,
+    store: Option<crate::transcript_long::Store>,
+}
+
 /// Transcribe `w` in parts of about ten minutes ([`crate::transcript_long`]): each part is decoded,
 /// transcribed, shifted to its place and saved before the next, so memory stays at one part and a
 /// run that stops continues from its last saved part. With auto-detect, the language the first
-/// part finds is kept for the others. The saved parts are removed once the whole recording is done.
-fn transcribe_in_parts(w: &TranscribeWork, key: &str, t: &dyn Transcriber, opts: &Options) -> std::result::Result<Transcript, PartsError> {
+/// part finds is kept for the others. Completed part stores are returned and removed only after
+/// the project edit commits.
+fn transcribe_in_parts(w: &TranscribeWork, key: &str, t: &dyn Transcriber, opts: &Options) -> std::result::Result<CompletedParts, PartsError> {
     use crate::transcript_long::{CUT_SEARCH_SECONDS, PART_SECONDS, Store, cut_point, merge_part};
     let rate = u64::from(filmcraft_speech::SAMPLE_RATE);
     let total = u64::try_from(w.len).unwrap_or(0);
@@ -477,13 +512,10 @@ fn transcribe_in_parts(w: &TranscribeWork, key: &str, t: &dyn Transcriber, opts:
         merge_part(&mut all, shifted, 0);
         start = end;
     }
-    if let Some(st) = &store {
-        st.remove();
-    }
     if all.language.is_empty() {
         all.language = language;
     }
-    Ok(all)
+    Ok(CompletedParts { transcript: all, store })
 }
 
 /// Enabled audio placements, including media inside nested sequences, without recursive walks.
@@ -830,8 +862,40 @@ pub fn commands() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_AUDIO_CHUNK_BYTES, audio_chunk_frames, audio_chunk_frames_with_usize_limit};
+    use super::{
+        ItemId, MAX_AUDIO_CHUNK_BYTES, Options, Session, Transcript, audio_chunk_frames, audio_chunk_frames_with_usize_limit, generator_identity, item_source,
+        store_key, transcribe_in_parts,
+    };
     use filmcraft_media::MediaSource as _;
+    use filmcraft_time::Tick;
+
+    #[test]
+    fn generator_resume_identity_includes_generator_parameters() {
+        let a = filmcraft_media::Generator::Tone { hz: 440.0, db: -6.0 };
+        let b = filmcraft_media::Generator::Tone { hz: 880.0, db: -6.0 };
+        assert_ne!(generator_identity(&a), generator_identity(&b));
+    }
+
+    #[test]
+    fn segmented_parts_remain_saved_until_the_project_edit_commits() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::transcript_long::TEST_ROOT.with(|root| *root.borrow_mut() = Some(dir.path().to_path_buf()));
+        let mut session = Session::default();
+        session.execute("file.openDemoProject", serde_json::json!({})).unwrap();
+        let item = session.execute("file.newBarsAndTone", serde_json::json!({"seconds": 25.0 * 60.0})).unwrap()["item"].as_u64().unwrap();
+        let work = item_source(&session, ItemId(item)).unwrap().unwrap();
+        let options = Options::default();
+        let key = store_key(&work, "fixed", &options);
+        let transcriber = filmcraft_speech::FixedTranscriber {
+            transcript: Transcript { words: vec![filmcraft_project::Word::new("saved", Tick::ZERO, Tick::from_seconds_f64(0.5))], ..Default::default() },
+            id: "fixed".into(),
+        };
+        let completed = transcribe_in_parts(&work, &key, &transcriber, &options).unwrap_or_else(|_| panic!("segmented recognition succeeds"));
+        let store = crate::transcript_long::Store::open(&key).unwrap();
+        assert_eq!(store.done_samples(work.len as u64), Some(work.len as u64));
+        assert!(!completed.transcript.words.is_empty());
+        crate::transcript_long::TEST_ROOT.with(|root| *root.borrow_mut() = None);
+    }
 
     #[test]
     fn audio_chunks_fit_the_buffer_budget_for_wide_sources() {
