@@ -142,7 +142,12 @@ fn transcriber(s: &Session, p: &Value) -> Result<Arc<dyn Transcriber>> {
         return Err(EngineError::Other(NO_SPEECH.into()));
     }
     let dir = models_dir().ok_or_else(|| EngineError::Other("no data directory for speech models".into()))?;
-    filmcraft_speech::load(&dir, model).map_err(speech_err)
+    filmcraft_speech::load(&dir, model).map_err(|e| match e {
+        SpeechError::NotInstalled(id) => EngineError::Other(format!(
+            "the speech model `{id}` is not downloaded: Transcribe in the Text panel offers to download it, or run transcript.downloadModel"
+        )),
+        e => speech_err(e),
+    })
 }
 
 fn generate(s: &mut Session, p: &Value) -> Result<Value> {
@@ -456,10 +461,12 @@ pub fn downloading(id: &str) -> bool {
 }
 
 /// Marks a model as downloading until dropped, so a panicking or cancelled worker frees it too.
-pub(crate) struct InFlight(&'static str);
+/// Public so UI tests can hold one; nothing else should need it.
+pub struct InFlight(&'static str);
 
 impl InFlight {
-    pub(crate) fn start(id: &'static str) -> Option<Self> {
+    /// Mark `id` as downloading; None when it already is.
+    pub fn start(id: &'static str) -> Option<Self> {
         let mut list = DOWNLOADING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if list.contains(&id) {
             return None;
@@ -482,6 +489,15 @@ pub fn model_status(id: &str) -> Option<(&'static filmcraft_speech::models::Mode
     let m = filmcraft_speech::models::find(id)?;
     let (bytes, complete) = filmcraft_speech::models::present(&models_dir()?, m);
     Some((m, bytes, complete))
+}
+
+/// [`selected_model`] without the checksums: the chosen model, its bytes on disk and whether every
+/// file is there by size. Cheap enough for a click handler.
+pub fn selected_model_present(s: &Session) -> Option<(&'static filmcraft_speech::models::ModelInfo, u64, bool)> {
+    if s.transcriber.is_some() {
+        return None;
+    }
+    model_status(&s.prefs.media_analysis.whisper_model)
 }
 
 /// A catalogue speech model by id.

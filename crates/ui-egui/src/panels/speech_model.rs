@@ -21,8 +21,10 @@ pub(crate) fn request(app: &mut FilmcraftApp, command: &str, params: Value) -> b
     if !filmcraft_engine::transcript::speech_available() {
         return false;
     }
-    let Some((m, installed)) = filmcraft_engine::transcript::selected_model(&app.session) else { return false };
-    if installed {
+    // sizes only: loading the model checks every file's SHA-256 anyway, so hashing a model of up
+    // to 1 GB here too would only freeze the editor twice
+    let Some((m, _, complete)) = filmcraft_engine::transcript::selected_model_present(&app.session) else { return false };
+    if complete {
         return false;
     }
     app.ui.speech_download = Some(SpeechDownload { model: m.id.to_string(), then_command: command.to_string(), then_params: params, ..Default::default() });
@@ -132,7 +134,7 @@ pub fn dialog(app: &mut FilmcraftApp, ctx: &egui::Context) {
                 ui.colored_label(app.tokens.danger, &d.error);
             }
             if stopping {
-                let r = ui.label(egui::RichText::new(tl!("Stopping the previous download…")).color(app.tokens.text_dim));
+                let r = ui.label(egui::RichText::new(tl!("Another download of this model is still running or stopping…")).color(app.tokens.text_dim));
                 elems.push(("speechModel.stopping".into(), r.rect, "Stopping".into()));
             }
             ui.add_space(8.0);

@@ -81,8 +81,9 @@ stays on the computer, and warns that a long recording keeps the editor busy whi
 Download and Transcribe runs `transcript.downloadModel {"wait": false}` as a background job (a
 progress bar; Cancel stops it, and a file only counts once it is complete and its SHA-256 checks out), then transcribes. A second download
 of the same model is refused until a cancelled one has stopped. Settings ▸ Media Analysis &
-Transcription shows whether the chosen model is downloaded, and **Remove** deletes its files
-(`transcript.removeModel`). Agents call `transcript.models`, `transcript.downloadModel` and
+Transcription shows whether the chosen model is downloaded, and **Remove…** (then confirm) deletes
+its files (`transcript.removeModel`). A download whose connection stalls for 60 s stops with an
+error instead of hanging. Agents call `transcript.models`, `transcript.downloadModel` and
 `transcript.removeModel` themselves (`wait` defaults to true).
 
 **Licences (G19).** FilmCraft discloses the terms each publisher states and links them; the

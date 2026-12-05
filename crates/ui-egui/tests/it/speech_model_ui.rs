@@ -100,3 +100,27 @@ fn the_download_dialog_names_the_model_licence_and_can_be_cancelled() {
     d.click("speechModel.cancel");
     assert!(d.app().ui.speech_download.is_none(), "Cancel closes it");
 }
+
+/// While another download of the model is running or still stopping after Cancel, the dialog
+/// says so and offers no Download, so two downloads never write the same files; once it ends,
+/// Download comes back.
+#[test]
+fn a_download_still_ending_holds_back_another() {
+    let mut d = Driver::demo();
+    let model = filmcraft_engine::transcript::find_model("whisper-tiny").unwrap();
+    let mark = filmcraft_engine::transcript::InFlight::start(model.id).expect("nothing else downloads in this test");
+    d.app().ui.speech_download = Some(filmcraft_ui_egui::state::SpeechDownload {
+        model: model.id.into(),
+        then_command: "transcript.generate".into(),
+        then_params: json!({}),
+        ..Default::default()
+    });
+    d.frames(3);
+    assert!(!d.label("speechModel.stopping").is_empty(), "the wait is explained");
+    assert!(d.label("speechModel.download").is_empty(), "no second download is offered");
+    drop(mark);
+    d.frames(3);
+    assert!(d.label("speechModel.stopping").is_empty());
+    assert!(!d.label("speechModel.download").is_empty(), "Download is offered again");
+    d.click("speechModel.cancel");
+}

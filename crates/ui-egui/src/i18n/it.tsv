@@ -3750,21 +3750,3 @@
 	AV1 2160p 4K Ultra HD	AV1 2160p 4K Ultra HD
 	AV1 1920×1080, VBR 1 pass, 14 Mbps target, AAC 320 kbps	AV1 1920×1080, VBR 1 passaggio, target 14 Mbps, AAC 320 kbps
 	AV1 3840×2160, VBR 1 pass, 35 Mbps target, AAC 320 kbps	AV1 3840×2160, VBR 1 passaggio, target 35 Mbps, AAC 320 kbps
-# The speech model download dialog (G19).
-	Transcription runs on this computer with {model}. It needs a one-time download of {size}.	La trascrizione avviene su questo computer con {model}. Serve un download una tantum di {size}.
-	The audio is not sent anywhere.	L'audio non viene inviato da nessuna parte.
-	Licence:	Licenza:
-	Download and Transcribe	Scarica e trascrivi
-	Try Again	Riprova
-	Transcribing a long recording keeps the editor busy until it finishes.	La trascrizione di una registrazione lunga tiene occupato l'editor fino al termine.
-	Weights licence:	Licenza dei pesi:
-	Files licence:	Licenza dei file:
-	These are the terms each publisher states. Read them before you download.	Questi sono i termini indicati da ciascun editore. Leggili prima di scaricare.
-	The download failed. Check your connection and try again.	Il download non è riuscito. Controlla la connessione e riprova.
-	Stopping the previous download…	Interruzione del download precedente…
-	{model} is not downloaded. Transcribe asks before downloading it.	{model} non è scaricato. Trascrivi chiede prima di scaricarlo.
-	{model} is downloaded ({size}).	{model} è scaricato ({size}).
-	Part of {model} is downloaded ({size}).	Una parte di {model} è scaricata ({size}).
-	Downloaded speech model	Modello vocale scaricato
-	Removed {model} ({size}).	{model} rimosso ({size}).
-	Downloading	Download in corso

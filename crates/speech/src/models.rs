@@ -265,24 +265,29 @@ pub fn present(models_dir: &Path, m: &ModelInfo) -> (u64, bool) {
     let sizes: Vec<Option<u64>> = m
         .files
         .iter()
-        .map(|f| std::fs::metadata(d.join(f.name)).ok().filter(|md| md.is_file() && md.len() == f.size && valid_name(f.name)).map(|md| md.len()))
+        // `symlink_metadata`, as `remove` sees them: a link is not counted as downloaded here
+        .map(|f| std::fs::symlink_metadata(d.join(f.name)).ok().filter(|md| md.is_file() && md.len() == f.size && valid_name(f.name)).map(|md| md.len()))
         .collect();
     (sizes.iter().flatten().sum(), sizes.iter().all(Option::is_some))
 }
 
 /// Delete the downloaded files of `m` (and any `.part` left by a stopped download), then its
 /// folder when nothing else is in it. Only the catalogue's own file names are touched, never the
-/// folder as a whole. Returns the bytes freed.
+/// folder as a whole; a symbolic link in their place is removed, never the file it points to.
+/// Returns the bytes freed.
 pub fn remove(models_dir: &Path, m: &ModelInfo) -> std::io::Result<u64> {
     let d = model_dir(models_dir, m);
     let mut freed = 0;
     for f in m.files.iter().filter(|f| valid_name(f.name)) {
         for path in [d.join(f.name), d.join(format!("{}.part", f.name))] {
-            if let Ok(md) = std::fs::symlink_metadata(&path)
-                && md.is_file()
-            {
-                std::fs::remove_file(&path)?;
-                freed += md.len();
+            match std::fs::symlink_metadata(&path) {
+                Ok(md) if md.is_file() => {
+                    std::fs::remove_file(&path)?;
+                    freed += md.len();
+                }
+                // the link goes; what it points to stays, so nothing is freed here
+                Ok(md) if md.file_type().is_symlink() => std::fs::remove_file(&path)?,
+                _ => {}
             }
         }
     }
@@ -375,6 +380,9 @@ fn agent() -> ureq::Agent {
                 .build(),
         )
         .timeout_connect(Some(std::time::Duration::from_secs(30)))
+        // a stalled connection ends the download instead of hanging it: the worker only sees
+        // Cancel between reads, and a model being downloaded can't be downloaded again or removed
+        .timeout_per_read(Some(std::time::Duration::from_secs(60)))
         .build()
         .into()
 }
@@ -445,6 +453,36 @@ mod tests {
         std::fs::remove_file(directory.join("notes.txt")).unwrap();
         assert_eq!(remove(root.path(), &model).unwrap(), 0);
         assert!(!directory.exists(), "an empty folder goes");
+    }
+
+    /// A model file kept elsewhere through a symbolic link: Remove takes the link, never the file
+    /// it points to, and a link does not count as downloaded.
+    #[cfg(unix)]
+    #[test]
+    fn remove_takes_a_link_but_not_its_target() {
+        static FILES: &[ModelFile] = &[ModelFile { name: "tiny.bin", url: "https://example.invalid/tiny.bin", sha256: "", size: 3 }];
+        let model = ModelInfo {
+            id: "link-test",
+            name: "link test",
+            multilingual: false,
+            description: "",
+            license: "",
+            license_url: "",
+            licences: &[],
+            author: "",
+            source: "",
+            files: FILES,
+        };
+        let root = tempfile::tempdir().unwrap();
+        let elsewhere = root.path().join("elsewhere.bin");
+        std::fs::write(&elsewhere, b"abc").unwrap();
+        let directory = model_dir(root.path(), &model);
+        std::fs::create_dir_all(&directory).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, directory.join("tiny.bin")).unwrap();
+        assert!(!present(root.path(), &model).1);
+        assert_eq!(remove(root.path(), &model).unwrap(), 0);
+        assert!(std::fs::symlink_metadata(directory.join("tiny.bin")).is_err(), "the link went");
+        assert!(elsewhere.exists(), "its target stayed");
     }
 
     #[test]

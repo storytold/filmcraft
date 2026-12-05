@@ -3723,21 +3723,3 @@
 	AV1 2160p 4K Ultra HD	AV1 2160p 4K Ultra HD
 	AV1 1920×1080, VBR 1 pass, 14 Mbps target, AAC 320 kbps	AV1 1920×1080, VBR 1 pass, target 14 Mbps, AAC 320 kbps
 	AV1 3840×2160, VBR 1 pass, 35 Mbps target, AAC 320 kbps	AV1 3840×2160, VBR 1 pass, target 35 Mbps, AAC 320 kbps
-# The speech model download dialog (G19).
-	Transcription runs on this computer with {model}. It needs a one-time download of {size}.	Transkripsi berjalan di komputer ini dengan {model}. Perlu unduhan satu kali sebesar {size}.
-	The audio is not sent anywhere.	Audio tidak dikirim ke mana pun.
-	Licence:	Lisensi:
-	Download and Transcribe	Unduh dan Transkripsikan
-	Try Again	Coba Lagi
-	Transcribing a long recording keeps the editor busy until it finishes.	Mentranskripsi rekaman yang panjang membuat editor sibuk sampai selesai.
-	Weights licence:	Lisensi bobot:
-	Files licence:	Lisensi berkas:
-	These are the terms each publisher states. Read them before you download.	Ini adalah ketentuan yang dinyatakan setiap penerbit. Bacalah sebelum mengunduh.
-	The download failed. Check your connection and try again.	Unduhan gagal. Periksa koneksi Anda dan coba lagi.
-	Stopping the previous download…	Menghentikan unduhan sebelumnya…
-	{model} is not downloaded. Transcribe asks before downloading it.	{model} belum diunduh. Transkripsi akan bertanya sebelum mengunduhnya.
-	{model} is downloaded ({size}).	{model} sudah diunduh ({size}).
-	Part of {model} is downloaded ({size}).	Sebagian {model} sudah diunduh ({size}).
-	Downloaded speech model	Model ucapan yang diunduh
-	Removed {model} ({size}).	{model} dihapus ({size}).
-	Downloading	Mengunduh
