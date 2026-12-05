@@ -131,8 +131,6 @@ pub fn dialog(app: &mut FilmcraftApp, ctx: &egui::Context) {
             ));
             ui.add_space(4.0);
             ui.label(tl!("The audio is not sent anywhere."));
-            ui.add_space(4.0);
-            ui.label(tl!("Transcribing a long recording keeps the editor busy until it finishes."));
             ui.add_space(8.0);
             egui::Grid::new("speech-model-facts").num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
                 ui.label(tl!("Source:"));

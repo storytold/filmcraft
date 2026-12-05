@@ -359,7 +359,6 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
   Windows-ARM now compile candle too). Measured on an Apple M1 Ultra (clean
   `cargo build --release -p filmcraft -p filmcraft-cli`, #2507): Whisper adds about 7 s (4%) to
   the build, 2.8 MB (5.5%) to `filmcraft` and 2.8 MB (7.5%) to `filmcraft-cli`. The
-  transcription itself runs on the UI thread until the background-job change (#2517) lands. The
   catalogue is app-private until the shared AI layer can run speech, and downloads do not yet
   go through its guarded resolver (a follow-up).
 - **Estimate:** 0 h.

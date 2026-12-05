@@ -22,7 +22,7 @@ the control channel and MCP agents can do the same.
 
 | Command | What it does |
 |---|---|
-| `transcript.generate` | Transcribe media items (`items`, else the Project selection, else the media of the sequence's audio clips). Params: `model` (default `whisper-base`), `language` (`auto` = detect), `diarize`, `maxSpeakers`. One undo step. |
+| `transcript.generate` | Transcribe media items (`items`, else the Project selection, else the media of the sequence's audio clips). Params: `model` (default `whisper-base`), `language` (`auto` = detect), `diarize`, `maxSpeakers`, `wait` (default `true`; `false` runs it as a background job with progress and `jobs.cancel`, and returns `{job}`). One undo step, stored when the job finishes; a cancelled job, or one whose project was replaced meanwhile, stores nothing. The app's Transcribe and Transcribe Sequence… run in the background, and the Text panel shows the progress and Cancel. |
 | `transcript.set` | Store a transcript you bring (JSON: `language`, `speakers`, `words` with `text`/`start`/`end`/`speaker`); it is sorted and made well formed. |
 | `transcript.delete` | Remove transcripts. |
 | `transcript.inspect` | The sequence transcript: words (index, text, sequence times, speaker, clip), paragraphs, speakers, the word at the playhead. |
@@ -77,7 +77,7 @@ install any recogniser in `Session::transcriber`, which enables transcription in
 Weights are **never** bundled or committed. In the app, Transcribe (Text panel, or Sequence ▸
 Transcribe Sequence…) without the chosen model asks first: a dialog names the model, its download
 size, its source and every licence its publishers state (each linked to its terms), says the audio
-stays on the computer, and warns that a long recording keeps the editor busy while it transcribes.
+stays on the computer.
 Download and Transcribe runs `transcript.downloadModel {"wait": false}` as a background job (a
 progress bar; Cancel stops it, and a file only counts once it is complete and its SHA-256 checks out), then transcribes the clips that were chosen when Transcribe was
 clicked (not whatever is selected by then; nothing, if another project was opened meanwhile).

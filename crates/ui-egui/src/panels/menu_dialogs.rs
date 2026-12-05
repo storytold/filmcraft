@@ -1069,11 +1069,18 @@ fn run(app: &mut FilmcraftApp, d: &ClipDialogDraft) -> Result<Option<String>, St
             if cmd == "sequence.transcribe" && q["language"] == "auto" {
                 q.as_object_mut().map(|m| m.remove("language"));
             }
+            // the app transcribes in the background: the Text panel and Progress show how far
+            if cmd == "sequence.transcribe" {
+                q["wait"] = json!(false);
+            }
             // without the speech model, ask to download it first, then transcribe (G19)
             if cmd == "sequence.transcribe" && crate::panels::speech_model::request(app, cmd, q.clone()) {
                 return Ok(None);
             }
             app.session.execute(cmd, q).map_err(|e| e.to_string())?;
+            if cmd == "sequence.transcribe" {
+                app.ui.status = tl!("Transcribing in the background (see the Text panel or Progress)").into();
+            }
             Ok(None)
         }
     }

@@ -326,3 +326,64 @@ fn a_download_ending_changes_the_models_generation() {
     drop(guard);
     assert!(crate::transcript::models_generation() > before);
 }
+
+/// Wait (bounded) until the background job `id` has finished, then apply it as a UI frame would.
+fn finish_job(s: &mut Session, id: u64) {
+    for _ in 0..1000 {
+        let done = s.jobs.iter().find(|j| j.id == id).is_none_or(|j| j.progress.finished.load(std::sync::atomic::Ordering::Acquire));
+        if done {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    s.poll_persistence();
+}
+
+/// `"wait": false` transcribes in a background job (the app): it returns at once with the job,
+/// and the transcript is stored, as one undo step, once the job has finished.
+#[test]
+fn a_background_transcription_stores_its_transcript_when_it_finishes() {
+    let (mut s, item, _) = session();
+    let undo = s.history.undo.len();
+    let r = s.execute("transcript.generate", json!({"items": [item.0], "wait": false})).unwrap();
+    let id = r["job"].as_u64().expect("a job");
+    assert_eq!(crate::transcript::running_job(&s), Some(id));
+    finish_job(&mut s, id);
+    assert!(s.project.transcripts.contains_key(&item));
+    assert_eq!(s.history.undo.len(), undo + 1, "one undo step");
+    assert!(crate::transcript::running_job(&s).is_none());
+    let job = s.jobs.iter().find(|j| j.id == id).unwrap();
+    assert_eq!(job.progress.done.load(std::sync::atomic::Ordering::Relaxed), job.progress.total.load(std::sync::atomic::Ordering::Relaxed));
+}
+
+/// A cancelled background transcription, or one whose project was replaced meanwhile, stores
+/// nothing.
+#[test]
+fn a_cancelled_or_outdated_background_transcription_stores_nothing() {
+    let (mut s, item, _) = session();
+    let id = s.execute("transcript.generate", json!({"items": [item.0], "wait": false})).unwrap()["job"].as_u64().unwrap();
+    s.execute("jobs.cancel", json!({"job": id})).unwrap();
+    finish_job(&mut s, id);
+    assert!(s.project.transcripts.is_empty(), "cancelled: nothing stored");
+    assert!(crate::transcript::running_job(&s).is_none());
+
+    let (mut s, item, _) = session();
+    let id = s.execute("transcript.generate", json!({"items": [item.0], "wait": false})).unwrap()["job"].as_u64().unwrap();
+    let transcriber = s.transcriber.clone();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    s.transcriber = transcriber;
+    finish_job(&mut s, id);
+    assert!(s.project.transcripts.is_empty(), "another project: nothing stored in it");
+}
+
+/// A second background transcription is refused while one runs (it would load a second model).
+#[test]
+fn one_background_transcription_at_a_time() {
+    let (mut s, item, _) = session();
+    let id = s.execute("transcript.generate", json!({"items": [item.0], "wait": false})).unwrap()["job"].as_u64().unwrap();
+    // until a frame stores its result, the first counts as running, however fast it was
+    let again = s.execute("transcript.generate", json!({"items": [item.0], "wait": false}));
+    assert!(again.unwrap_err().to_string().contains("already running"));
+    finish_job(&mut s, id);
+    assert!(s.execute("transcript.generate", json!({"items": [item.0], "wait": false})).is_ok(), "allowed again once it is done");
+}
