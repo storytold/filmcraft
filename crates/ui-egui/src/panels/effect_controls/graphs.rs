@@ -119,8 +119,12 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: Pa
                 })
                 .collect()
         };
-        // The curves take the inks of the app's graph scheme (`GraphInks`).
-        curves.push(GraphCurve::new(dimension as u64, pd.label, samples, graph_keys));
+        // The curves take the inks of the app's graph scheme (`GraphInks`), and read with the parameter's decimals.
+        let mut graph_curve = GraphCurve::new(dimension as u64, pd.label, samples, graph_keys);
+        if let ParamKind::Float { decimals, .. } = pd.kind {
+            graph_curve = graph_curve.decimals(decimals);
+        }
+        curves.push(graph_curve);
     }
     // A graph shown for the first time starts at its curves' own range, which it then widens and holds.
     if !app.ui.graph_ranges.contains_key(&range_key) {

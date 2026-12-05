@@ -3,13 +3,13 @@
 use crate::FilmcraftApp;
 use craft::behavior::{DisplayOrder, IconId, ItemSource, SelectionChange, keyed};
 use craft::theme::variant::Tone;
-use craft::ui::contract::{Bind, CollectionEvent, LeadSource, ListDrag, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing};
+use craft::ui::contract::{Bind, CollectionEvent, LeadSource, LeastWidth, ListDrag, Props as _, Show as _, ShowCollection as _, ShowContainer as _, Sizing};
 use craft::ui::layout_components::{Row as LayoutRow, Stack};
 use craft::ui::list::{List, ListRow, RowInk, ThumbAspect, ThumbSize};
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::primitives::IconSpec;
 use craft::ui::text::TextField;
-use craft::ui::tile_grid::{GridZoom, Tile, TileGrid};
+use craft::ui::tile_grid::{CardText, GridZoom, Tile, TileGrid};
 use egui::{Rect, pos2};
 use serde_json::json;
 
@@ -297,11 +297,12 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, _rect: Rect) {
             .automation_key("effects.search")
             .show(ui);
         let filter = app.ui.effects_search.trim().to_string();
-        // the tree fills the panel; a wide panel shows the open Color Grading folder's grid beside it
+        // the tree fills the panel; a wide panel shows the open Color Grading folder's grid beside it, the tree a
+        // fixed side pane and the grid the rest, as production's
         if ui.available_width() > WIDE_PANEL {
             LayoutRow::new().fill().show(ui, |ui, _| {
-                list(app, ui, &filter);
-                preset_grid(app, ui);
+                Stack::new().width(LeastWidth::DockColumn).show(ui, |ui, _| list(app, ui, &filter));
+                Stack::new().fill().show(ui, |ui, _| preset_grid(app, ui));
             });
         } else {
             list(app, ui, &filter);
@@ -390,6 +391,9 @@ fn preset_grid(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         .automation_key("effects.presetGrid")
         .aspect(16.0 / 9.0)
         .zoom(GridZoom::Fixed(1.0))
+        // production's preset cards: the picture on a raised card, its name under it at the reading start
+        .card()
+        .card_text(CardText::Library)
         .drag_payload(|drag: &ListDrag<String>| Some(crate::drag::DragPayload::Effect(format!("{}{}", crate::drag::LUMETRI_PRESET_PREFIX, drag.grabbed))))
         .show_items(ui, &source, &mut |_, cx| {
             let preset = &presets[cx.at];
