@@ -81,6 +81,36 @@ fn browse_search_apply_and_edit_template_properties() {
 }
 
 #[test]
+fn basic_title_from_browse_creates_one_editable_text_layer() {
+    let mut d = Driver::demo("basic-title");
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    d.ok("ui.menu.invoke", json!({"id": "window.panel.EssentialGraphics"}));
+    d.ok("ui.set", json!({"gfxTemplates": {"tab": "browse", "category": "Titles", "query": "basic"}}));
+    d.frames(4);
+    assert_eq!(d.ids("gfxTemplates.item."), vec!["gfxTemplates.item.builtin:title-basic"]);
+    d.exec("playhead.set", json!({"seconds": 300}));
+    d.ok("ui.click", json!({"id": "gfxTemplates.item.builtin:title-basic"}));
+    d.ok("ui.click", json!({"id": "gfxTemplates.apply"}));
+    d.frames(3);
+
+    let clips = d.clips_named("Title – Basic");
+    assert_eq!(clips.len(), 1, "applied once");
+    let clip = clips[0];
+    let graphic = d.exec("graphics.list", json!({"clip": clip}));
+    let layers = graphic["layers"].as_array().unwrap();
+    assert_eq!(layers.len(), 1, "{graphic}");
+    assert_eq!(layers[0]["kind"], "text", "{graphic}");
+    assert_eq!(layers[0]["text"], "Title", "{graphic}");
+
+    d.ok("ui.click", json!({"id": "gfxTemplates.control.title"}));
+    d.ok("ui.key", json!({"key": "Cmd+A"}));
+    d.ok("ui.type", json!({"text": "Opening title"}));
+    d.frames(2);
+    let edited = d.exec("graphics.list", json!({"clip": clip}));
+    assert_eq!(edited["layers"][0]["text"], "Opening title", "{edited}");
+}
+
+#[test]
 fn drag_template_onto_the_timeline() {
     let mut d = Driver::demo("drag");
     d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
