@@ -369,7 +369,7 @@ pub fn graphic_texts(seq: &filmcraft_project::Sequence, at: filmcraft_time::Tick
 fn graphics(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let t = app.tokens;
     let project = app.session.project.clone();
-    let Some(seq) = app.session.state.active_sequence.and_then(|id| project.sequence(id)) else {
+    let Some((sequence, seq)) = app.session.state.active_sequence.and_then(|id| project.sequence(id).map(|seq| (id, seq))) else {
         crate::dock::placeholder(ui, rect, &t, tl!("Open a sequence to search its graphics"));
         return;
     };
@@ -394,6 +394,14 @@ fn graphics(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let sel_clips = app.session.state.selection.clone();
     let sel_layers = app.session.state.graphic_layers.clone();
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list.shrink(4.0)).id_salt("graphics-text-list"));
+    let follow_id = child.make_persistent_id("follow-selection");
+    let mut follow = sel_clips.iter().find(|clip| entries.iter().any(|g| g.clip == **clip)).map(|&clip| (sequence, clip));
+    let last_followed = child.data(|d| d.get_temp(follow_id));
+    if follow == last_followed {
+        follow = None;
+    } else {
+        child.data_mut(|d| d.remove::<(filmcraft_project::ItemId, filmcraft_project::ClipId)>(follow_id));
+    }
     egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt("graphics-text-scroll").show(&mut child, |ui| {
         ui.set_width(list.width() - 12.0);
         let mut shown = 0;
@@ -403,7 +411,8 @@ fn graphics(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             }
             shown += 1;
             let key = format!("{}.{}", g.clip.0, g.layer);
-            let selected = sel_clips.contains(&g.clip) && sel_layers.contains(&g.layer);
+            let selected = sel_clips.contains(&g.clip);
+            let layer_selected = selected && sel_layers.contains(&g.layer);
             let fill = if selected {
                 t.row_selected
             } else if n % 2 == 1 {
@@ -420,7 +429,8 @@ fn graphics(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
                         ui.set_width(92.0);
-                        let goto = ui.add(egui::Button::new(egui::RichText::new(tc(g.start)).font(Tokens::mono(11.0)).color(t.hot_text)).frame(false));
+                        let goto = ui
+                            .add(egui::Button::selectable(selected, egui::RichText::new(tc(g.start)).font(Tokens::mono(11.0)).color(t.hot_text)).frame(false));
                         app.auto.add(&format!("text.graphics.{key}.goto"), goto.rect, "Go to graphic");
                         if goto.clicked() {
                             actions.push(("playhead.set".into(), json!({"time": g.start.0})));
@@ -449,7 +459,7 @@ fn graphics(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                         app.auto.add(&format!("text.graphics.{key}.text"), resp.rect, "Graphic text");
                         if resp.has_focus() {
                             ui.data_mut(|d| d.insert_temp(tkey, buf.clone()));
-                            if !selected {
+                            if !layer_selected {
                                 select(&mut actions);
                             }
                         } else {
@@ -461,6 +471,15 @@ fn graphics(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     });
                 });
             });
+            if let Some(target) = follow
+                && target.1 == g.clip
+                && !crate::framework::field_focused(ui.ctx(), None)
+            {
+                // Follow once when the chosen clip has a listed row. A filter or text edit can defer the scroll.
+                ui.scroll_to_rect(fr.response.rect, None);
+                ui.data_mut(|d| d.insert_temp(follow_id, target));
+                follow = None;
+            }
             app.auto.add(&format!("text.graphics.{key}.row"), fr.response.rect, &g.text);
             ui.add_space(2.0);
         }

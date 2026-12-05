@@ -612,6 +612,52 @@ fn the_text_panels_graphics_tab_lists_and_edits_graphic_text() {
     d.shot("text-panel-graphics");
 }
 
+#[test]
+fn graphics_list_reveals_timeline_selection_once_without_moving_focus() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    let mut clips = Vec::new();
+    for i in 0..24 {
+        d.exec("playhead.set", json!({"seconds": i}));
+        let title = d.exec("graphics.newText", json!({"text": format!("Title {i}"), "seconds": 0.5}));
+        clips.push(title["clip"].as_u64().unwrap());
+    }
+    let (first, last) = (clips[0], clips[23]);
+    d.exec("playhead.set", json!({"seconds": 0.0}));
+    d.exec("graphics.selectLayer", json!({"clip": first, "layers": []}));
+    d.ok("ui.click", json!({"id": "text.tab.Graphics"}));
+    d.frames(30);
+
+    let panel = d.rect("panel.Text");
+    let search = d.rect("text.graphics.search");
+    let (top, bottom) = (search[1] + search[3], panel[1] + panel[3]);
+    let last_row = format!("text.graphics.{last}.0.row");
+    let center = |d: &mut Driver| {
+        let row = d.rect(&last_row);
+        row[1] + row[3] / 2.0
+    };
+    assert!(center(&mut d) > bottom, "the last title starts below the list");
+
+    let playhead = d.app().session.playhead();
+    d.exec("timeline.select", json!({"clips": [last]}));
+    d.frames(30);
+    assert!((top..bottom).contains(&center(&mut d)), "selection brings the last title into view");
+    assert_eq!(d.app().session.playhead(), playhead);
+    assert!(d.app().session.state.graphic_layers.is_empty(), "following a clip does not select a layer");
+    let label = {
+        let q = d.app().session.active_sequence().unwrap();
+        let start = q.find_item(filmcraft_project::ClipId(last)).unwrap().1.start;
+        filmcraft_time::format_time(start, q.settings.frame_rate, q.settings.drop_frame, filmcraft_time::TimeDisplay::Timecode, 48_000)
+    };
+    let goto = d.harness.get_by_role_and_label(Role::Button, &label);
+    assert_eq!(goto.accesskit_node().is_selected(), Some(true));
+    assert!(!goto.is_focused(), "following timeline selection leaves keyboard focus alone");
+
+    d.ok("ui.scroll", json!({"x": search[0] + 30.0, "y": (top + bottom) / 2.0, "dy": 2000.0}));
+    d.frames(30);
+    assert!(center(&mut d) > bottom, "manual scrolling stays put while selection is unchanged");
+}
+
 /// Keyframed text: the Graphics tab shows a clip's text at the clip's start when the playhead is
 /// past the clip, and an edit is written there (not at the clip's last frame), so the value shown
 /// is the one that changes.
