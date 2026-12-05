@@ -482,6 +482,8 @@ fn simplify(s: &mut Session, p: &Value) -> Result<Value> {
         let ItemKind::Sequence(q) = &src.kind else { return Err(EngineError::NoSequence) };
         let mut q = (**q).clone();
         let report = simplify_sequence(pr, &mut q, &o);
+        // the copy's tracks, clips and markers get ids of their own (see `edit.duplicate`)
+        q.reassign_ids(&mut || pr.alloc_id());
         q.check().map_err(EngineError::Other)?;
         let bin = pr.root.parent_of(seq_id).filter(|b| b.0 != 0);
         let id = pr.add_item(&name, src.label, ItemKind::Sequence(std::sync::Arc::new(q)), bin);

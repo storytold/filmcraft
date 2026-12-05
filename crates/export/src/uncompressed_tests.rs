@@ -84,6 +84,10 @@ fn uncompressed_quicktime_export_roundtrip() {
         assert_eq!(std::str::from_utf8(&track.entries[0].format.0).unwrap(), tag);
         let video = track.entries[0].video.as_ref().unwrap();
         assert_eq!(video.depth, 24);
+        let filmcraft_isobmff::CodecConfig::Unknown { raw, .. } = &track.entries[0].codec else {
+            panic!("{layout:?}: expected the raw QuickTime sample description");
+        };
+        let description_version = u16::from_be_bytes(raw[8..10].try_into().unwrap());
         assert_eq!(track.samples.len(), 24, "{layout:?}");
         assert_eq!(track.samples[0].size as usize, layout.frame_bytes(w, h), "{layout:?}");
         assert!(r.bytes >= (layout.frame_bytes(w, h) * 24) as u64, "{layout:?}: {} bytes", r.bytes);
@@ -93,10 +97,18 @@ fn uncompressed_quicktime_export_roundtrip() {
         let f = src.video_frame(FrameRequest::full(Tick(TICKS_PER_SECOND / 3))).unwrap();
         if layout == UncompressedPixelFormat::Rgb24 {
             // The byte-for-byte RGB layout has no YCbCr matrix or studio-swing scaling.
+            assert_eq!(description_version, 0);
             assert_eq!(video.color, Some(filmcraft_isobmff::ColorInfo::Nclx { primaries: 1, transfer: 13, matrix: 0, full_range: true }));
             assert_eq!(info.color.range, filmcraft_color::Range::Full);
         } else {
-            // The `colr` box signals BT.709 for 4:2:2. At 180 lines the decoder would default to BT.601.
+            assert_eq!(description_version, 2);
+            assert_eq!(video.color, Some(filmcraft_isobmff::ColorInfo::Nclc { primaries: 1, transfer: 1, matrix: 1 }));
+            assert_eq!(video.field_info, Some(filmcraft_isobmff::FieldInfo { fields: 1, detail: 0 }));
+            assert_eq!(
+                video.clean_aperture,
+                Some(filmcraft_isobmff::CleanAperture { width: (w, 1), height: (h, 1), horiz_offset: (0, 1), vert_offset: (0, 1) }),
+            );
+            // At 180 lines a reader without colour metadata would default to BT.601.
             assert_eq!(f.color.matrix, filmcraft_color::Matrix::Bt709, "{layout:?}");
             assert_eq!(f.color.range, filmcraft_color::Range::Limited, "{layout:?}");
         }
