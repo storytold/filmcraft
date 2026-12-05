@@ -4,6 +4,10 @@
 //! A query is evaluated against the text of a column of a project item ([`column_text`]): the
 //! name, label, media type, frame rate, duration, video / audio info, file path, or any metadata
 //! field (Description, Scene, Shot, Log Note, Tape Name…). `All` searches every column.
+//!
+//! [`markers`] searches the markers of every sequence, media item and timeline clip.
+
+pub mod markers;
 
 use serde::{Deserialize, Serialize};
 
@@ -202,15 +206,17 @@ impl FindQuery {
 
     /// Matching items in Project panel order (bins depth-first, then items not in any bin).
     pub fn find(&self, p: &Project) -> Vec<ItemId> {
-        let mut order = Vec::new();
-        p.root.all_items(&mut order);
-        for id in p.items.keys() {
-            if !order.contains(id) {
-                order.push(*id);
-            }
-        }
-        order.into_iter().filter(|id| p.item(*id).is_some_and(|it| self.matches(p, it))).collect()
+        panel_order(p).into_iter().filter(|id| p.item(*id).is_some_and(|it| self.matches(p, it))).collect()
     }
+}
+
+/// Every item in Project panel order: bins depth-first, then items not in any bin.
+fn panel_order(p: &Project) -> Vec<ItemId> {
+    let mut order = Vec::new();
+    p.root.all_items(&mut order);
+    let listed: std::collections::BTreeSet<ItemId> = order.iter().copied().collect();
+    order.extend(p.items.keys().filter(|id| !listed.contains(id)));
+    order
 }
 
 #[cfg(test)]
