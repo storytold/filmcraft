@@ -340,7 +340,8 @@ fn make_form(app: &mut FilmcraftApp, ctx: &egui::Context, cur: SequenceSettings,
             fixed("previewWidth", tl!("Width"), width.to_string()),
             fixed("previewHeight", tl!("Height"), height.to_string()).action("resetPreviewSize", tl!("Reset")),
             Param::new("maxBitDepth", tl!("Maximum Bit Depth"), ParamKind::bool(build_cur.max_bit_depth)).disabled().tooltip(t(NOT_YET).to_string()),
-            Param::new("maxRenderQuality", tl!("Maximum Render Quality"), ParamKind::bool(build_cur.max_render_quality)),
+            // Production set the two preview checks on one row.
+            Param::new("maxRenderQuality", tl!("Maximum Render Quality"), ParamKind::bool(build_cur.max_render_quality)).beside_previous(),
             Param::new("linearColor", tl!("Composite in Linear Color"), ParamKind::bool(true)).disabled().tooltip(t(LINEAR).to_string()),
         ];
         let mut tabs = vec![ParamTab::new(tl!("General"), general).key("general")];

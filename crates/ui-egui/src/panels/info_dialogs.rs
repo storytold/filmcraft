@@ -6,7 +6,6 @@ use craft::ui::display::{Icon, Shade, Text};
 use craft::ui::layout_components::Row;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamResult};
 use craft::ui::primitives::IconSpec;
-use craft::ui::style::TypeRole;
 use serde_json::{Value, json};
 
 use super::command_forms::{self, Accepted, FormOwner};
@@ -101,7 +100,8 @@ pub(crate) fn open_source_settings(app: &mut FilmcraftApp, ctx: &egui::Context) 
 pub(crate) fn open_report(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let report = super::menu_commands::system_report(app);
     let name = string(&report["app"]);
-    let mut rows = vec![Param::custom("app", "", move |ui, _, _| Text::new(name.clone()).role(TypeRole::BodyStrong).show(ui)).full_width()];
+    // The app's name is the report's first plain line, in the body weight as the lines under it (production's).
+    let mut rows = vec![Param::content_line("app", name).full_width()];
     for (index, check) in report["checks"].as_array().into_iter().flatten().enumerate() {
         let ok = check["ok"].as_bool().unwrap_or(false);
         let line = format!("{}: {}", string(&check["name"]), string(&check["detail"]));
