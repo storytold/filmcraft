@@ -838,7 +838,7 @@ fn normalize_otio_clip(clip: &mut serde_json::Value, kind: film::TrackKind, bana
     }
     let Some(clip) = clip.as_object_mut() else { return };
     let Some(metadata) = clip.entry("metadata").or_insert_with(|| json!({})).as_object_mut() else { return };
-    let filmcraft = metadata.entry("filmcraft").or_default();
+    let filmcraft = metadata.entry("filmcraft").or_insert(serde_json::Value::Null);
     if filmcraft.is_null() {
         *filmcraft = json!({});
     }
