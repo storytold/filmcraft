@@ -160,7 +160,8 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             let mut shown = None;
             Stack::new().fill().surface(SurfaceKind::Sunken).pad(Pad::Control).show(ui, |ui, _| {
                 let mut list = List::new(tl!("Captions"))
-                    // Production set the captions on one well, without alternating bands.
+                    // Production set the captions on one well and lifted every second caption on a band (row 1780).
+                    .striped(true)
                     .selection(Bind::given(picked.clone()))
                     .current(current)
                     .empty(if search.is_empty() { tl!("No captions on this track. Press + to add one at the playhead.") } else { tl!("No matching captions.") })
