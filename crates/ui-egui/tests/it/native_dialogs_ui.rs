@@ -191,7 +191,8 @@ fn s(p: &std::path::Path) -> String {
     p.to_string_lossy().into_owned()
 }
 
-/// A Premiere project in `dir` whose one media file is missing: it imports, with warnings.
+/// A Premiere project in `dir` whose one media file is missing: it imports as missing media, with
+/// warnings.
 pub(crate) fn premiere_project(dir: &std::path::Path) -> PathBuf {
     let xml = format!(
         r#"<PremiereData><Sequence ObjectUID="s"><Name>Sequence 01</Name><TrackGroups><TrackGroup><Second ObjectRef="1"/></TrackGroup></TrackGroups></Sequence><VideoTrackGroup ObjectID="1"><TrackGroup><FrameRate>8467191533</FrameRate><Tracks><Track ObjectURef="t"/></Tracks></TrackGroup></VideoTrackGroup><VideoClipTrack ObjectUID="t"><ClipTrack><Track><Index>0</Index></Track><ClipItems><TrackItems><TrackItem ObjectRef="2"/></TrackItems></ClipItems></ClipTrack></VideoClipTrack><VideoClipTrackItem ObjectID="2"><ClipTrackItem><TrackItem><Start>0</Start><End>254016000000</End></TrackItem><SubClip ObjectRef="3"/></ClipTrackItem></VideoClipTrackItem><SubClip ObjectID="3"><Name>missing.png</Name></SubClip><Media><Title>missing.png</Title><FilePath>{}</FilePath></Media></PremiereData>"#,
@@ -217,7 +218,7 @@ fn a_premiere_import_shows_its_warnings_in_the_status_line() {
     let result = d.ok("ui.menu.invoke", json!({"id": "file.import"}));
     let entries = result["documents"][0]["reportEntries"].as_array().cloned().unwrap_or_default();
     let warnings: Vec<&str> = entries.iter().filter(|e| e["level"] == "warning").filter_map(|e| e["message"].as_str()).collect();
-    assert!(warnings.iter().any(|w| w.contains("offline placeholder")), "{result}");
+    assert!(warnings.iter().any(|w| w.contains("missing, link it to reconnect")), "{result}");
     let expected = format!("Imported with {} warning(s): {}", warnings.len(), warnings[0]);
     assert_eq!(d.app().ui.status, expected);
     // later: the same project again, through the host's runner
