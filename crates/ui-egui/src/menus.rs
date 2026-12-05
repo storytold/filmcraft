@@ -48,6 +48,12 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("source.playback.toggle", "Source Play/Stop", [], None),
     uic!("source.playback.play", "Play Source", [], None),
     uic!("source.playback.stop", "Stop Source", [], None),
+    uic!("export.preview.toggle", "Play/Stop", [], None),
+    uic!("export.preview.seek", "Set Playhead", [], None),
+    uic!("export.preview.first", "Go to In", [], None),
+    uic!("export.preview.last", "Go to Out", [], None),
+    uic!("export.preview.stepBack", "Step Back 1 Frame", [], None),
+    uic!("export.preview.stepForward", "Step Forward 1 Frame", [], None),
     uic!("playback.toggle", "Play/Stop", [], Some("Space")),
     uic!("playback.forward", "Shuttle Right", [], Some("L")),
     uic!("playback.stop", "Shuttle Stop", [], Some("K")),
@@ -123,6 +129,16 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("window.workspace.effects", "Effects", ["Window", "Workspaces"], Some("Alt+Shift+4")),
     uic!("window.workspace.audio", "Audio", ["Window", "Workspaces"], Some("Alt+Shift+5")),
     uic!("window.workspace.captionsandgraphics", "Captions and Graphics", ["Window", "Workspaces"], Some("Alt+Shift+6")),
+    uic!("window.workspace.linedscript", "Lined Script", ["Window", "Workspaces"], None),
+    uic!("script.openPanel", "Open in Lined Script", [], None),
+    uic!("script.findInScript", "Find in Lined Script", [], None),
+    uic!("script.playTake", "Play Lined Script Take", [], None),
+    uic!("script.recordMarks", "Record Lined Script Marks", [], None),
+    uic!("script.addMarkAtSelection", "Add Script Mark", [], None),
+    uic!("script.toggleOffscreen", "Toggle Lined Script Offscreen", [], None),
+    uic!("script.applyCandleColor", "Apply Candle Color", [], None),
+    uic!("script.thumbnailBack", "Lined Script Thumbnail Back", [], None),
+    uic!("script.thumbnailForward", "Lined Script Thumbnail Forward", [], None),
     uic!("window.workspace.allpanels", "All Panels", ["Window", "Workspaces"], None),
     uic!("window.workspace.vertical", "Vertical", ["Window", "Workspaces"], None),
     uic!("window.workspace.reset", "Reset to Saved Layout", ["Window", "Workspaces"], Some("Alt+Shift+0")),
@@ -184,7 +200,7 @@ pub fn targets_source(app: &FilmcraftApp, params: &Value) -> bool {
     match params.get("monitor").and_then(Value::as_str) {
         Some("source") => true,
         Some(_) => false,
-        None => app.ui.focused == PanelKind::Source,
+        None => app.ui.mode != Mode::Export && app.ui.focused == PanelKind::Source,
     }
 }
 
@@ -193,7 +209,25 @@ pub fn invoke(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: Val
     if text_field_window(ctx).is_some() && edits_text(id) {
         return activate_native(app, ctx, id);
     }
+    if let Some(reply) = open_marker_at_playhead(app, id, &params) {
+        return Ok(reply);
+    }
     invoke_command(app, ctx, id, params)
+}
+
+/// Add Marker from a key, a button or a menu, on a marker's frame, opens that marker's Edit Marker
+/// dialog instead of stacking a second marker there. `markers.add` sent through `engine.execute`
+/// always adds, so scripts and agents get the marker they ask for.
+fn open_marker_at_playhead(app: &mut FilmcraftApp, id: &str, params: &Value) -> Option<Value> {
+    if id != "markers.add" {
+        return None;
+    }
+    let mut params = params.clone();
+    if params.get("target").is_none() && targets_source(app, &params) {
+        params.as_object_mut()?.insert("target".into(), json!("source"));
+    }
+    let marker = crate::panels::marker_properties::open_at_playhead(app, &params)?;
+    Some(json!({"dialog": "editMarker", "marker": marker}))
 }
 
 pub(crate) fn menu_items_with_focus(app: &FilmcraftApp, ctx: &egui::Context) -> Vec<MenuItem> {
@@ -206,8 +240,50 @@ pub(crate) fn menu_items_with_focus(app: &FilmcraftApp, ctx: &egui::Context) -> 
     items
 }
 
+/// Export owns the transport even if Source had focus before changing workspaces.
+fn export_preview_command<'a>(app: &FilmcraftApp, id: &'a str, params: &Value) -> Option<&'a str> {
+    if id.starts_with("export.preview.") {
+        return Some(id);
+    }
+    if app.ui.mode != Mode::Export || params.get("monitor").is_some_and(|monitor| !monitor.is_null()) {
+        return None;
+    }
+    match id {
+        "playback.toggle" => Some("export.preview.toggle"),
+        "playhead.stepBack" => Some("export.preview.stepBack"),
+        "playhead.stepForward" => Some("export.preview.stepForward"),
+        "markers.goToIn" => Some("export.preview.first"),
+        "markers.goToOut" => Some("export.preview.last"),
+        _ => None,
+    }
+}
+
 /// Execute a UI or engine command by id.
 pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut params: Value) -> Result<Value, String> {
+    app.ui.script.sync_project(&app.session.project_instance, &app.session.state.script_tabs);
+    if let Some(command) = export_preview_command(app, id, &params) {
+        return crate::panels::export_mode::preview_command(app, command, &params);
+    }
+    if matches!(id, "source.insert" | "source.overwrite") && crate::panels::script::example_visible(app) {
+        return Err(tl!("Open a project clip in Source to insert or overwrite.").into());
+    }
+    if id == "playback.toggle"
+        && params.get("monitor").is_none()
+        && app.ui.focused == PanelKind::Script
+        && crate::panels::script::active_screening(app).is_some()
+    {
+        params["monitor"] = json!("source");
+    }
+    let source_target = targets_source(app, &params);
+    let source_marker =
+        filmcraft_engine::source_monitor::source_command(id) && params.get("target").and_then(Value::as_str).map_or(source_target, |target| target == "source");
+    let example_transport = id.starts_with("source.playback.")
+        || id == "source.setPlayhead"
+        || source_marker
+        || (source_target && (id.starts_with("playback.") || id.starts_with("playhead.")));
+    if example_transport && let Some(result) = crate::panels::script::with_example_monitor(app, |preview| invoke_command(preview, ctx, id, params.clone())) {
+        return result;
+    }
     // Select All / Deselect All act on the Project panel's items when it has focus (#168), only
     // what the shown bin lists (#456). Here and not in the key handling: on macOS the native menu
     // takes Cmd+A once Select All is enabled (a sequence is open) and sends the id here (#1752).
@@ -236,11 +312,18 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
         let seq = app.session.execute("sequence.inspect", json!({})).map_err(|e| e.to_string())?;
         return Ok(json!({"settings": seq["settings"]}));
     }
-    // New Item and File ▸ New make their item in the bin the Project panel shows (the dialogs of
-    // Sequence and Color Matte take it when they open); a `bin` of the caller wins, null included
-    // (the engine's root)
-    if matches!(id, "file.newAdjustmentLayer" | "file.newBarsAndTone" | "file.newBlackVideo" | "file.newCountingLeader" | "file.newTransparentVideo")
-        && params.get("bin").is_none()
+    // Create items and import from the Media Browser into the shown Project bin. An explicit
+    // `bin`, including null for the project root, takes precedence.
+    if matches!(
+        id,
+        "file.newAdjustmentLayer"
+            | "file.newBarsAndTone"
+            | "file.newBlackVideo"
+            | "file.newCountingLeader"
+            | "file.newTransparentVideo"
+            | "file.importFromMediaBrowser"
+            | "mediaBrowser.import"
+    ) && params.get("bin").is_none()
         && let Some(bin) = crate::panels::project::shown_bin(app)
         && let Some(object) = params.as_object_mut()
     {
@@ -332,6 +415,55 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
         let p = PanelKind::from_name(rest).ok_or_else(|| format!("unknown panel `{rest}`"))?;
         app.show_panel(p);
         return Ok(Value::Null);
+    }
+    if id == "script.openPanel" {
+        let item = params.get("item").and_then(Value::as_u64).ok_or("script.openPanel needs an item")?;
+        if app.session.project.item(filmcraft_project::ItemId(item)).and_then(|item| item.as_script()).is_none() {
+            return Err("that project item is not a script".into());
+        }
+        crate::panels::script::activate_tab(app, Some(item));
+        app.show_panel(PanelKind::Script);
+        return Ok(json!({"item": item}));
+    }
+    if id == "script.findInScript" {
+        let source =
+            params.get("item").and_then(Value::as_u64).or_else(|| app.session.state.project_selection.first().map(|id| id.0)).ok_or("select a project clip")?;
+        return crate::panels::script::find_source(app, filmcraft_project::ItemId(source));
+    }
+    match id {
+        "script.playTake" | "script.recordMarks" => return crate::panels::script::toggle_screening(app, ctx, id == "script.recordMarks"),
+        "script.addMarkAtSelection" => return crate::panels::script::add_mark_at_selection(app),
+        "script.toggleOffscreen" => return crate::panels::script::toggle_offscreen_selection(app),
+        "script.applyCandleColor" => return crate::panels::script::apply_candle_color(app),
+        _ => {}
+    }
+    if app.ui.focused == PanelKind::Script && id == "edit.clear" && params.as_object().is_none_or(|map| map.is_empty()) {
+        if ctx.text_edit_focused() {
+            return Ok(Value::Null);
+        }
+        return crate::panels::script::delete_selection(app);
+    }
+    if matches!(id, "script.thumbnailBack" | "script.thumbnailForward") {
+        return crate::panels::script::shuttle_thumbnail(app, ctx, if id == "script.thumbnailBack" { -1 } else { 1 });
+    }
+    if app.ui.focused == PanelKind::Script && id == "edit.undo" && crate::panels::script::has_text_paste_undo(app) {
+        return crate::panels::script::undo_text_paste(app, ctx);
+    }
+    if menu && app.ui.focused == PanelKind::Script && crate::panels::script::history_enabled(app, id).is_some() {
+        return crate::panels::script::execute(app, id, params);
+    }
+    if app.ui.focused == PanelKind::Script && params.as_object().is_none_or(|map| map.is_empty()) && matches!(id, "edit.copy" | "edit.paste") {
+        if ctx.text_edit_focused() {
+            if id == "edit.copy" {
+                app.synthetic.push(egui::Event::Copy);
+            } else if let Some(text) = app.hooks.clipboard_text.as_mut().and_then(|read| read()) {
+                app.synthetic.push(egui::Event::Paste(text));
+            } else {
+                ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+            }
+            return Ok(Value::Null);
+        }
+        return crate::panels::script::section_clipboard_action(app, ctx, id == "edit.copy");
     }
     if let Some(r) = crate::panels::workspaces::route(app, id, &params) {
         return r;
@@ -520,7 +652,7 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
             return Ok(Value::Null);
         }
         "mode.export" => {
-            app.ui.mode = Mode::Export;
+            app.set_mode(Mode::Export);
             return Ok(Value::Null);
         }
         "app.checkForUpdates" => {
@@ -555,7 +687,7 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
         // File ▸ Export ▸ Media… opens the Export mode, like ⌘M (#382); with a path it exports directly.
         "file.exportMedia" if menu && params.get("path").is_none() => {
             filmcraft_engine::find_command(id).map_or(Ok(()), |c| (c.enabled)(&app.session))?;
-            app.ui.mode = Mode::Export;
+            app.set_mode(Mode::Export);
             return Ok(json!({"mode": "export"}));
         }
         // Audio Gain from the menu or G opens the dialog; with params it applies directly.
@@ -689,6 +821,13 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
     {
         return app.file_dialog(id, &params);
     }
+    // Stepping a frame or jumping to an edit point parks the playhead: playback stops, then the
+    // step lands on its frame, as in Premiere Pro (#4655). Left running, the playback clock would
+    // carry the playhead on from its anchor on the next pass and overwrite the step. Stopping
+    // first ends an automation pass where playback actually was, not where the step lands.
+    if parks_playhead(id) && app.playback.playing {
+        app.stop();
+    }
     let save_path = params.get("path").and_then(Value::as_str).map(str::to_string);
     let r = app.session.execute(id, params).map_err(|e| e.to_string());
     if let Err(e) = &r {
@@ -716,6 +855,22 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
     r
 }
 
+/// Commands that move the playhead a frame or to an edit point: playback stops where they land,
+/// as Premiere Pro's Step and Go to Edit Point keys do (#4655).
+fn parks_playhead(id: &str) -> bool {
+    matches!(
+        id,
+        "playhead.stepBack"
+            | "playhead.stepForward"
+            | "playhead.stepBack5"
+            | "playhead.stepForward5"
+            | "playhead.prevEdit"
+            | "playhead.nextEdit"
+            | "playhead.prevEditAnyTrack"
+            | "playhead.nextEditAnyTrack"
+    )
+}
+
 /// Tell the status bar where a project save went (File ▸ Save, Save As, Save a Copy).
 pub(crate) fn saved_status(app: &mut FilmcraftApp, id: &str, path: &str) {
     match id {
@@ -735,6 +890,9 @@ pub fn activate_native(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str) ->
         return Ok(graphic_text_command(app, ctx, id));
     }
     let (Some(window), Some(text)) = (text_field_window(ctx), text_command(id, ctx.os().is_mac())) else {
+        if let Some(reply) = open_marker_at_playhead(app, id, &json!({})) {
+            return Ok(reply);
+        }
         return invoke_command(app, ctx, id, json!({}));
     };
     // Retain main's immediate Select All for the root window, including Project search. Floating
@@ -743,12 +901,21 @@ pub fn activate_native(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str) ->
         return Ok(Value::Null);
     }
     match text {
-        TextCommand::Paste => ctx.send_viewport_cmd_to(window, egui::ViewportCommand::RequestPaste),
-        TextCommand::Events(events) if window == egui::ViewportId::ROOT => {
+        TextCommand::Paste => {
+            if window == egui::ViewportId::ROOT
+                && app.ui.focused == PanelKind::Script
+                && let Some(text) = app.hooks.clipboard_text.as_mut().and_then(|read| read())
+            {
+                app.synthetic.push(egui::Event::Paste(text));
+                ctx.request_repaint();
+            } else {
+                ctx.send_viewport_cmd_to(window, egui::ViewportCommand::RequestPaste);
+            }
+        }
+        TextCommand::Events(events) => {
             app.synthetic.extend(events);
             ctx.request_repaint();
         }
-        TextCommand::Events(events) => craft_ui::docking::send_keys(ctx, window, events),
     }
     Ok(Value::Null)
 }
@@ -762,10 +929,10 @@ fn select_all_in_text_field(ctx: &egui::Context) -> bool {
     true
 }
 
-/// The window whose text field has the keyboard: a floating panel's own OS window, or the main
-/// window.
+/// The window whose text field has the keyboard. next's dock tells no floating OS window's text
+/// focus, so only the main window's text fields take the Edit menu's text commands.
 pub fn text_field_window(ctx: &egui::Context) -> Option<egui::ViewportId> {
-    craft_ui::docking::typing_window(ctx).or_else(|| ctx.text_edit_focused().then_some(egui::ViewportId::ROOT))
+    ctx.text_edit_focused().then_some(egui::ViewportId::ROOT)
 }
 
 /// Whether a focused text field takes the menu command `id` ([`activate_native`]): the native
@@ -890,7 +1057,13 @@ fn paste_clipboard_media(app: &mut FilmcraftApp, insert: bool) -> Option<Result<
         },
     };
     let params = json!({"paths": paths, "insert": insert, "place": app.ui.focused == PanelKind::Timeline, "bin": app.import_bin().0});
-    Some(app.session.execute("edit.pasteMedia", params).map_err(|e| e.to_string()))
+    let result = app.session.execute("edit.pasteMedia", params).map_err(|e| e.to_string());
+    if let Ok(value) = &result
+        && let Some(errors) = value.get("errors").and_then(Value::as_array)
+    {
+        app.status(errors.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; "));
+    }
+    Some(result)
 }
 
 /// Upper bound on the RGBA copy made from a clipboard image, matching the screenshot per-image
@@ -943,7 +1116,7 @@ pub struct MenuItem {
     pub checked: Option<bool>,
 }
 
-pub const MENUS: [&str; 9] = ["File", "Edit", "Clip", "Sequence", "Markers", "Graphics and Titles", "View", "Window", "Help"];
+pub const MENUS: [&str; 9] = ["File", "Edit", "Clip", "Sequence", "Markers", "Graphics", "View", "Window", "Help"];
 
 /// Labels only the native macOS app menu shows, with no command in the menu tree behind them: the
 /// Settings submenu and the predefined Hide, Hide Others and Quit items. They are translated through
@@ -955,6 +1128,7 @@ pub fn menu_items(app: &FilmcraftApp) -> Vec<MenuItem> {
     for it in &mut v {
         it.label = app.ui.language.tr(&it.label).to_string();
         match it.id.as_str() {
+            "source.insert" | "source.overwrite" if crate::panels::script::example_visible(app) => it.enabled = false,
             "app.language.english" => it.checked = Some(app.ui.language == crate::i18n::Language::En),
             "app.language.japanese" => it.checked = Some(app.ui.language == crate::i18n::Language::Ja),
             "app.language.spanish" => it.checked = Some(app.ui.language == crate::i18n::Language::Es),
@@ -973,6 +1147,11 @@ pub fn menu_items(app: &FilmcraftApp) -> Vec<MenuItem> {
             "app.language.swedish" => it.checked = Some(app.ui.language == crate::i18n::Language::Sv),
             "app.language.turkish" => it.checked = Some(app.ui.language == crate::i18n::Language::Tr),
             _ => {}
+        }
+        if app.ui.focused == PanelKind::Script
+            && let Some(enabled) = crate::panels::script::history_enabled(app, &it.id)
+        {
+            it.enabled = enabled;
         }
         if let Some(on) = engine_toggle(&app.session, &it.id) {
             it.checked = Some(on);
@@ -1587,8 +1766,11 @@ mod tests {
         assert!(items.iter().all(|it| it.path.first().is_some_and(|top| MENUS.contains(&top.as_str()))));
         let ws: Vec<&MenuItem> = items.iter().filter(|it| it.path == ["Window", "Workspaces"]).collect();
         for name in crate::dock::WORKSPACES {
-            assert!(ws.iter().any(|it| it.label == name && it.checked.is_none()), "no workspace {name}");
+            let id = format!("window.workspace.{}", crate::dock::slug(name));
+            assert!(ws.iter().any(|it| it.id == id && it.checked.is_none()), "no workspace {name}");
         }
+        assert!(ws.iter().any(|it| it.id == "window.workspace.linedscript" && it.label == "Lined Script"));
+        assert!(items.iter().any(|it| it.id == "window.panel.Script" && it.path == ["Window"] && it.label == "Lined Script"));
         let editing = ws.iter().position(|it| it.label == "Editing");
         let reset = ws.iter().position(|it| it.id == "window.workspace.reset");
         assert!(matches!((editing, reset), (Some(e), Some(r)) if e < r), "workspaces come before the layout commands");
