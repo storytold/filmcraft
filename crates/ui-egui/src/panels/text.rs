@@ -571,10 +571,16 @@ fn transcribing(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, id: u64) 
     let cancelling = job.progress.cancel.load(Ordering::Relaxed);
     let f = if total > 0 { (done as f32 / total as f32).clamp(0.0, 1.0) } else { 0.0 };
     let c = rect.center();
-    ui.painter().text(c - vec2(0.0, 40.0), Align2::CENTER_CENTER, tl!("Transcribing…"), Tokens::semibold(16.0), t.text);
-    ui.painter().text(c - vec2(0.0, 18.0), Align2::CENTER_CENTER, &status, Tokens::ui(12.0), t.text_dim);
+    let width = (rect.width() - 20.0).max(80.0);
+    let title = Rect::from_center_size(c - vec2(0.0, 40.0), vec2(width, 22.0));
+    ui.put(title, egui::Label::new(egui::RichText::new(tl!("Transcribing…")).font(Tokens::semibold(16.0)).color(t.text)));
+    let line = Rect::from_center_size(c - vec2(0.0, 18.0), vec2(width, 16.0));
+    let st = ui.put(line, egui::Label::new(egui::RichText::new(&status).font(Tokens::ui(12.0)).color(t.text_dim)).truncate());
+    // the status changes away from focus: screen readers announce it
+    ui.ctx().accesskit_node_builder(st.id, |node| node.set_live(egui::accesskit::Live::Polite));
     let bar = Rect::from_center_size(c + vec2(0.0, 6.0), vec2((rect.width() - 60.0).clamp(80.0, 320.0), 8.0));
-    ui.put(bar, egui::ProgressBar::new(f).desired_height(bar.height()).fill(t.accent));
+    let pb = ui.put(bar, egui::ProgressBar::new(f).desired_height(bar.height()).fill(t.accent));
+    crate::widgets::accessible_name(pb, tl!("Transcribing…"));
     app.auto.add("text.transcribing.progress", bar, &format!("{f:.2}"));
     let r = Rect::from_center_size(c + vec2(0.0, 36.0), vec2(120.0, 24.0));
     let label = if cancelling { tl!("Stopping…") } else { tl!("Cancel") };

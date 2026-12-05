@@ -177,8 +177,9 @@ fn transcriber(s: &Session, p: &Value) -> Result<TranscriberSource> {
         return Err(EngineError::Other(NO_SPEECH.into()));
     }
     let dir = models_dir().ok_or_else(|| EngineError::Other("no data directory for speech models".into()))?;
-    // by size only: loading checks every file's SHA-256 in the job
-    if !filmcraft_speech::models::present(&dir, info).1 {
+    // by size only, following links as loading does: loading checks every file's SHA-256 in the job
+    let d = filmcraft_speech::models::model_dir(&dir, info);
+    if !info.files.iter().all(|f| std::fs::metadata(d.join(f.name)).is_ok_and(|md| md.is_file() && md.len() == f.size)) {
         return Err(EngineError::Other(load_err(SpeechError::NotInstalled(model.into()))));
     }
     Ok(TranscriberSource::Model { dir, id: model.to_string() })
@@ -256,7 +257,8 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
         match item_source(s, item) {
             Some((src, len)) => {
                 let name = s.project.item(item).map(|i| i.name.clone()).unwrap_or_default();
-                work.push(TranscribeWork { item, name, src, len });
+                let basis = basis(&s.project, item);
+                work.push(TranscribeWork { item, name, src, len, basis });
             }
             None => skipped.push(item.0),
         }
@@ -274,7 +276,8 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
             .iter()
             .map(|(i, t)| json!({"item": i.0, "words": t.words.len(), "speakers": t.speakers.len(), "language": t.language, "source": t.source}))
             .collect();
-        apply_transcripts(s, done)?;
+        let bases = bases(&work);
+        apply_transcripts(s, done, &bases)?;
         return Ok(json!({"items": report, "skipped": skipped}));
     }
     // in the background (the app): progress and Cancel; `poll` stores the result. One at a time:
@@ -282,22 +285,24 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
     if running_job(s).is_some() {
         return Err(EngineError::Other("a transcription is already running: wait for it, or cancel it in the Text panel".into()));
     }
-    // in the background (the app): progress and Cancel; `poll` stores the result
     let label = format!("Transcribe ({} clip{})", work.len(), if work.len() == 1 { "" } else { "s" });
     let job = crate::narration::new_job(s, label);
     job.progress.total.store(work.len() as u64 * PROGRESS_STEPS, std::sync::atomic::Ordering::Relaxed);
     let results: PendingResults = Arc::default();
     let (prog, res, out) = (job.progress.clone(), job.result.clone(), results.clone());
     let id = job.id;
-    s.transcribe_jobs.push(PendingTranscribe { job: id, epoch: s.document_epoch, results });
+    s.transcribe_jobs.push(PendingTranscribe { job: id, epoch: s.document_epoch, results, bases: bases(&work) });
     crate::narration::spawn(s, job, false, "filmcraft-transcribe", move || {
         let t0 = web_time::Instant::now();
         // the model loads here, in the job: a failure ends the job with its reason
         *lock(&prog.status) = "Loading the speech model".into();
-        let r = t.load().and_then(|t| run_transcription(&work, t.as_ref(), &opts, &prog)).map(|(done, _)| {
+        let r = t.load().and_then(|t| run_transcription(&work, t.as_ref(), &opts, &prog)).map(|(done, undecodable)| {
             let words: usize = done.iter().map(|(_, t)| t.words.len()).sum();
             *lock(&out) = Some(done);
-            format!("Transcribed {words} word(s)")
+            match undecodable.len() {
+                0 => format!("Transcribed {words} word(s)"),
+                n => format!("Transcribed {words} word(s); the audio of {n} clip(s) could not be read"),
+            }
         });
         crate::narration::finish(&prog, &res, r, t0);
     })?;
@@ -319,6 +324,40 @@ struct TranscribeWork {
     name: String,
     src: filmcraft_media::SharedSource,
     len: usize,
+    basis: Basis,
+}
+
+/// What an item was when its transcription started. A result is stored only while the item still
+/// is: Replace Footage, or a transcript set meanwhile (imported, edited), keeps it out.
+#[derive(Clone)]
+struct Basis {
+    media: Option<filmcraft_project::MediaRef>,
+    transcript: Option<Arc<Transcript>>,
+}
+
+fn basis(pr: &Project, item: ItemId) -> Basis {
+    let media = pr.item(item).and_then(|i| match &i.kind {
+        ItemKind::Media(m) => Some(m.media.clone()),
+        _ => None,
+    });
+    Basis { media, transcript: pr.transcripts.get(&item).cloned() }
+}
+
+fn bases(work: &[TranscribeWork]) -> Vec<(ItemId, Basis)> {
+    work.iter().map(|w| (w.item, w.basis.clone())).collect()
+}
+
+/// Whether `item` is still what it was when its transcription started (and still exists).
+fn unchanged(pr: &Project, item: ItemId, bases: &[(ItemId, Basis)]) -> bool {
+    let Some((_, then)) = bases.iter().find(|(i, _)| *i == item) else { return false };
+    let now = basis(pr, item);
+    now.media.is_some()
+        && now.media == then.media
+        && match (&now.transcript, &then.transcript) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
 }
 
 /// A background transcription whose transcripts are stored when it finishes ([`poll`]).
@@ -327,6 +366,7 @@ pub struct PendingTranscribe {
     /// `Session::document_epoch` when it started: another project opened meanwhile gets nothing.
     epoch: u64,
     results: PendingResults,
+    bases: Vec<(ItemId, Basis)>,
 }
 
 /// Transcribe every clip of `work` in turn, reporting progress and stopping on cancel. Returns the
@@ -367,21 +407,26 @@ fn run_transcription(
     Ok((done, undecodable))
 }
 
-/// Store transcripts as one undo step (items no longer in the project are left out).
-fn apply_transcripts(s: &mut Session, done: Vec<(ItemId, Transcript)>) -> Result<()> {
-    s.edit("Transcribe", move |pr, _| {
-        for (i, t) in done {
-            if pr.item(i).is_some() {
+/// Store transcripts as one undo step. Items deleted or changed since the transcription started
+/// are left out (their count is returned); with none left there is no undo step.
+fn apply_transcripts(s: &mut Session, done: Vec<(ItemId, Transcript)>, bases: &[(ItemId, Basis)]) -> Result<usize> {
+    let total = done.len();
+    let keep: Vec<_> = done.into_iter().filter(|(i, _)| unchanged(&s.project, *i, bases)).collect();
+    let left_out = total - keep.len();
+    if !keep.is_empty() {
+        s.edit("Transcribe", move |pr, _| {
+            for (i, t) in keep {
                 pr.transcripts.insert(i, Arc::new(t));
             }
-        }
-        Ok(())
-    })?;
-    Ok(())
+            Ok(())
+        })?;
+    }
+    Ok(left_out)
 }
 
 /// Store the transcripts of finished background transcriptions (one undo step each) and drop
-/// finished or cancelled ones. Called once per UI frame from [`Session::poll_persistence`].
+/// finished or cancelled ones. Called once per UI frame from [`Session::poll_persistence`], and
+/// before each command in headless sessions ([`Session::execute`]).
 pub fn poll(s: &mut Session) {
     use std::sync::atomic::Ordering;
     let mut i = 0;
@@ -399,8 +444,12 @@ pub fn poll(s: &mut Session) {
             s.error_toast("transcript.generate", "Transcribe: another project was opened meanwhile; nothing was changed");
             continue;
         }
-        if let Err(e) = apply_transcripts(s, done) {
-            s.error_toast("transcript.generate", format!("Transcribe: {e}"));
+        match apply_transcripts(s, done, &pj.bases) {
+            Ok(0) => {}
+            Ok(n) => {
+                s.toast(format!("Transcribe: {n} clip(s) were deleted or changed meanwhile (new footage or another transcript) and were left as they are"))
+            }
+            Err(e) => s.error_toast("transcript.generate", format!("Transcribe: {e}")),
         }
     }
 }

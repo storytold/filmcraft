@@ -888,6 +888,10 @@ impl Session {
         if self.exec_depth == 0 && !self.mask_jobs.is_empty() {
             masks::poll(self);
         }
+        // and finished background transcriptions
+        if self.exec_depth == 0 && !self.transcribe_jobs.is_empty() {
+            transcript::poll(self);
+        }
         let journal = spec.journal && !commands::reports_only(id, &params);
         if self.exec_depth == 0 && journal && self.trim_play.active() {
             self.settle_trim_playback(id);

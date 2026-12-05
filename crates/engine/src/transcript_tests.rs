@@ -327,15 +327,59 @@ fn a_download_ending_changes_the_models_generation() {
     assert!(crate::transcript::models_generation() > before);
 }
 
-/// Wait (bounded) until the background job `id` has finished, then apply it as a UI frame would.
-fn finish_job(s: &mut Session, id: u64) {
+/// A recogniser that holds each run until the test opens it (or the job is cancelled), so a
+/// background job is still running while the test changes things.
+struct Gate {
+    open: Arc<std::sync::atomic::AtomicBool>,
+    inner: Arc<dyn filmcraft_speech::Transcriber>,
+}
+
+impl filmcraft_speech::Transcriber for Gate {
+    fn id(&self) -> String {
+        self.inner.id()
+    }
+    fn transcribe(
+        &self,
+        audio: &[f32],
+        opts: &filmcraft_speech::Options,
+        progress: filmcraft_speech::ProgressFn,
+    ) -> Result<Transcript, filmcraft_speech::SpeechError> {
+        while !self.open.load(std::sync::atomic::Ordering::Acquire) {
+            if !progress(0.0, "Waiting") {
+                return Err(filmcraft_speech::SpeechError::Cancelled);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        self.inner.transcribe(audio, opts, progress)
+    }
+}
+
+/// [`session`] with its recogniser held shut; the flag opens it.
+fn gated_session() -> (Session, ItemId, Arc<std::sync::atomic::AtomicBool>) {
+    let (mut s, item, _) = session();
+    let open = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    s.transcriber = Some(Arc::new(Gate { open: open.clone(), inner: s.transcriber.clone().unwrap() }));
+    (s, item, open)
+}
+
+/// Wait (bounded) until the job behind `prog` has finished; fails the test if it doesn't.
+fn wait_finished(prog: &filmcraft_export::Progress) {
     for _ in 0..1000 {
-        let done = s.jobs.iter().find(|j| j.id == id).is_none_or(|j| j.progress.finished.load(std::sync::atomic::Ordering::Acquire));
-        if done {
-            break;
+        if prog.finished.load(std::sync::atomic::Ordering::Acquire) {
+            return;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
+    panic!("the background job did not finish");
+}
+
+fn progress_of(s: &Session, id: u64) -> Arc<filmcraft_export::Progress> {
+    s.jobs.iter().find(|j| j.id == id).expect("the job").progress.clone()
+}
+
+/// Wait until the background job `id` has finished, then apply it as a UI frame would.
+fn finish_job(s: &mut Session, id: u64) {
+    wait_finished(&progress_of(s, id));
     s.poll_persistence();
 }
 
@@ -343,11 +387,13 @@ fn finish_job(s: &mut Session, id: u64) {
 /// and the transcript is stored, as one undo step, once the job has finished.
 #[test]
 fn a_background_transcription_stores_its_transcript_when_it_finishes() {
-    let (mut s, item, _) = session();
+    let (mut s, item, open) = gated_session();
     let undo = s.history.undo.len();
     let r = s.execute("transcript.generate", json!({"items": [item.0], "wait": false})).unwrap();
     let id = r["job"].as_u64().expect("a job");
     assert_eq!(crate::transcript::running_job(&s), Some(id));
+    assert!(!s.project.transcripts.contains_key(&item), "nothing stored while it runs");
+    open.store(true, std::sync::atomic::Ordering::Release);
     finish_job(&mut s, id);
     assert!(s.project.transcripts.contains_key(&item));
     assert_eq!(s.history.undo.len(), undo + 1, "one undo step");
@@ -356,34 +402,68 @@ fn a_background_transcription_stores_its_transcript_when_it_finishes() {
     assert_eq!(job.progress.done.load(std::sync::atomic::Ordering::Relaxed), job.progress.total.load(std::sync::atomic::Ordering::Relaxed));
 }
 
+/// Headless sessions (CLI, MCP, control channel) have no UI frame: the next command stores a
+/// finished background transcription.
+#[test]
+fn a_headless_session_stores_a_background_transcription_on_its_next_command() {
+    let (mut s, item, _) = session();
+    let id = s.execute("transcript.generate", json!({"items": [item.0], "wait": false})).unwrap()["job"].as_u64().unwrap();
+    wait_finished(&progress_of(&s, id));
+    s.execute("transcript.inspect", json!({})).unwrap();
+    assert!(s.project.transcripts.contains_key(&item));
+    assert!(crate::transcript::running_job(&s).is_none());
+}
+
 /// A cancelled background transcription, or one whose project was replaced meanwhile, stores
 /// nothing.
 #[test]
 fn a_cancelled_or_outdated_background_transcription_stores_nothing() {
-    let (mut s, item, _) = session();
+    let (mut s, item, _open) = gated_session();
     let id = s.execute("transcript.generate", json!({"items": [item.0], "wait": false})).unwrap()["job"].as_u64().unwrap();
     s.execute("jobs.cancel", json!({"job": id})).unwrap();
     finish_job(&mut s, id);
     assert!(s.project.transcripts.is_empty(), "cancelled: nothing stored");
     assert!(crate::transcript::running_job(&s).is_none());
 
-    let (mut s, item, _) = session();
+    let (mut s, item, open) = gated_session();
     let id = s.execute("transcript.generate", json!({"items": [item.0], "wait": false})).unwrap()["job"].as_u64().unwrap();
+    let prog = progress_of(&s, id);
     let transcriber = s.transcriber.clone();
     s.execute("file.openDemoProject", json!({})).unwrap();
     s.transcriber = transcriber;
-    finish_job(&mut s, id);
+    open.store(true, std::sync::atomic::Ordering::Release);
+    // the old job really produced its transcript: only the project check keeps it out
+    wait_finished(&prog);
+    assert!(prog.error.lock().unwrap().is_none(), "the job succeeded");
+    s.poll_persistence();
     assert!(s.project.transcripts.is_empty(), "another project: nothing stored in it");
+}
+
+/// A clip whose transcript was set while its transcription ran keeps that transcript, and when
+/// nothing is left to store there is no undo step.
+#[test]
+fn a_transcript_set_meanwhile_is_kept() {
+    let (mut s, item, open) = gated_session();
+    let id = s.execute("transcript.generate", json!({"items": [item.0], "wait": false})).unwrap()["job"].as_u64().unwrap();
+    let mine = Transcript { language: "en".into(), words: vec![Word::new("Mine", Tick::ZERO, Tick::from_seconds_f64(0.5))], ..Default::default() };
+    let mine = serde_json::to_value(mine).unwrap();
+    s.execute("transcript.set", json!({"item": item.0, "transcript": mine})).unwrap();
+    let undo = s.history.undo.len();
+    open.store(true, std::sync::atomic::Ordering::Release);
+    finish_job(&mut s, id);
+    let t = &s.project.transcripts[&item];
+    assert_eq!(t.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(), ["Mine"], "the set transcript is kept");
+    assert_eq!(s.history.undo.len(), undo, "no empty undo step");
 }
 
 /// A second background transcription is refused while one runs (it would load a second model).
 #[test]
 fn one_background_transcription_at_a_time() {
-    let (mut s, item, _) = session();
+    let (mut s, item, open) = gated_session();
     let id = s.execute("transcript.generate", json!({"items": [item.0], "wait": false})).unwrap()["job"].as_u64().unwrap();
-    // until a frame stores its result, the first counts as running, however fast it was
     let again = s.execute("transcript.generate", json!({"items": [item.0], "wait": false}));
     assert!(again.unwrap_err().to_string().contains("already running"));
+    open.store(true, std::sync::atomic::Ordering::Release);
     finish_job(&mut s, id);
     assert!(s.execute("transcript.generate", json!({"items": [item.0], "wait": false})).is_ok(), "allowed again once it is done");
 }
