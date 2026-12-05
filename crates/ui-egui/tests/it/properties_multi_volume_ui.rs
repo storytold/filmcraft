@@ -69,7 +69,7 @@ fn properties_level_changes_every_selected_audio_clip() {
     session.execute("file.openDemoProject", json!({})).expect("demo project");
     let (tx, rx) = channel();
     let app = FilmcraftApp::new(session).with_control(rx);
-    let harness = Harness::builder().with_size(egui::vec2(1600.0, 900.0)).with_max_steps(10_000).build_eframe(move |_cc| app);
+    let harness = crate::support::build(Harness::builder().with_size(egui::vec2(1600.0, 900.0)).with_max_steps(10_000), app);
     let mut d = Driver { harness, tx };
     d.frames(4);
     // three audio clips with different levels
@@ -145,7 +145,7 @@ fn properties_level_shows_a_clip_it_changes() {
     session.execute("file.openDemoProject", json!({})).expect("demo project");
     let (tx, rx) = channel();
     let app = FilmcraftApp::new(session).with_control(rx);
-    let harness = Harness::builder().with_size(egui::vec2(1600.0, 900.0)).with_max_steps(10_000).build_eframe(move |_cc| app);
+    let harness = crate::support::build(Harness::builder().with_size(egui::vec2(1600.0, 900.0)).with_max_steps(10_000), app);
     let mut d = Driver { harness, tx };
     d.frames(4);
     let (first, start, end, _) = d.audio()[0];
