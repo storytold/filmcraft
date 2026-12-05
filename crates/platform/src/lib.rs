@@ -218,7 +218,9 @@ pub fn hardware_decoder_for(entry: &filmcraft_isobmff::SampleEntry) -> bool {
             if nvdec::NvDecoder::new(info.clone()).is_ok() {
                 return true;
             }
-            vaapi::VaDecoder::new(info).is_ok()
+            vaapi::VaDecoder::new(filmcraft_codecs::hw::StreamInfo::Nal(info)).is_ok()
+        }) || filmcraft_codecs::hw::FrameStreamInfo::from_entry(entry).and_then(|r| r.ok()).is_some_and(|info| {
+            vaapi::VaDecoder::new(filmcraft_codecs::hw::StreamInfo::Frame(info)).is_ok()
         })
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
@@ -265,23 +267,37 @@ pub fn media_foundation_factory(entry: &filmcraft_isobmff::SampleEntry) -> Optio
     }
 }
 
-/// The VA-API factory: a [`HybridDecoder`] around [`vaapi::VaDecoder`] for H.264 and HEVC
-/// streams this system's VA-API driver decodes, `None` otherwise (other codecs keep the software
-/// decoders).
+/// The VA-API factory: a [`HybridDecoder`] around [`vaapi::VaDecoder`] for H.264, HEVC, VP9 and
+/// AV1 streams this system's VA-API driver decodes, `None` otherwise (other codecs keep the
+/// software decoders).
 #[cfg(target_os = "linux")]
 pub fn vaapi_factory(entry: &filmcraft_isobmff::SampleEntry) -> Option<filmcraft_codecs::Result<Box<dyn filmcraft_codecs::VideoDecoder>>> {
     if !filmcraft_codecs::hw::hardware_decoding() {
         return None;
     }
-    let info = filmcraft_codecs::hw::NalStreamInfo::from_entry(entry)?.ok()?;
-    match vaapi::VaDecoder::new(info.clone()) {
-        Ok(va) => Some(Ok(Box::new(HybridDecoder::new(Box::new(va), entry.clone(), info)))),
-        Err(why) => {
-            log::info!("hardware decoding declined for {} video: {why}", entry.codec.name());
-            filmcraft_codecs::hw::note_hw_declined();
-            None
+    // H.264 / HEVC: length-prefixed NAL streams via NalStreamInfo.
+    if let Some(Ok(info)) = filmcraft_codecs::hw::NalStreamInfo::from_entry(entry) {
+        match vaapi::VaDecoder::new(filmcraft_codecs::hw::StreamInfo::Nal(info.clone())) {
+            Ok(va) => return Some(Ok(Box::new(HybridDecoder::new(Box::new(va), entry.clone(), filmcraft_codecs::hw::StreamInfo::Nal(info))))),
+            Err(why) => {
+                log::info!("hardware decoding declined for {} video: {why}", entry.codec.name());
+                filmcraft_codecs::hw::note_hw_declined();
+                return None;
+            }
         }
     }
+    // VP9 / AV1: frame-coded streams via FrameStreamInfo.
+    if let Some(Ok(info)) = filmcraft_codecs::hw::FrameStreamInfo::from_entry(entry) {
+        match vaapi::VaDecoder::new(filmcraft_codecs::hw::StreamInfo::Frame(info.clone())) {
+            Ok(va) => return Some(Ok(Box::new(HybridDecoder::new(Box::new(va), entry.clone(), filmcraft_codecs::hw::StreamInfo::Frame(info))))),
+            Err(why) => {
+                log::info!("hardware decoding declined for {} video: {why}", entry.codec.name());
+                filmcraft_codecs::hw::note_hw_declined();
+                return None;
+            }
+        }
+    }
+    None
 }
 
 /// The NVDEC factory: a [`HybridDecoder`] around [`nvdec::NvDecoder`] for H.264 and HEVC streams
