@@ -39,6 +39,8 @@ pub struct SeqWord {
     pub track: usize,
     pub speaker: Option<String>,
     pub confidence: f32,
+    /// A paragraph boundary set by hand (`Word::para`).
+    pub para: Option<bool>,
 }
 
 impl SeqWord {
@@ -91,6 +93,7 @@ pub fn sequence_words(seq: &Sequence, transcripts: &Transcripts) -> Vec<SeqWord>
                     track: ti,
                     speaker: tr.speaker_name(w),
                     confidence: w.confidence,
+                    para: w.para,
                 });
             }
         }
@@ -98,6 +101,27 @@ pub fn sequence_words(seq: &Sequence, transcripts: &Transcripts) -> Vec<SeqWord>
     }
     out.sort_by_key(|w| (w.start, w.track));
     out
+}
+
+/// A clip transcript as the Text panel's source view lists it: every word of the media item, in
+/// **media time** (`clip` is unset and `track` is 0, since no track item plays it).
+pub fn source_words(t: &Transcript, item: ItemId) -> Vec<SeqWord> {
+    t.words
+        .iter()
+        .enumerate()
+        .map(|(i, w)| SeqWord {
+            text: w.text.clone(),
+            start: w.start,
+            end: w.end.max(w.start),
+            clip: ClipId(0),
+            item,
+            index: i,
+            track: 0,
+            speaker: t.speaker_name(w),
+            confidence: w.confidence,
+            para: w.para,
+        })
+        .collect()
 }
 
 /// Sorted, disjoint, non-empty `[start, end)` ranges: a point lookup is a binary search, so a
@@ -133,12 +157,17 @@ pub fn word_at(words: &[SeqWord], t: Tick) -> Option<usize> {
 }
 
 /// Paragraphs (Text panel segments): runs of words split where the speaker changes or at a pause
-/// of at least `gap`.
+/// of at least `gap`, unless the word says otherwise (`para`: a split or a join made by hand).
 pub fn paragraphs(words: &[SeqWord], gap: Tick) -> Vec<std::ops::Range<usize>> {
     let mut out = Vec::new();
     let mut a = 0;
     for i in 1..=words.len() {
-        if i == words.len() || words[i].speaker != words[i - 1].speaker || words[i].start - words[i - 1].end >= gap {
+        let split = i == words.len()
+            || match words[i].para {
+                Some(by_hand) => by_hand,
+                None => words[i].speaker != words[i - 1].speaker || words[i].start - words[i - 1].end >= gap,
+            };
+        if split {
             if a < i {
                 out.push(a..i);
             }
@@ -148,14 +177,34 @@ pub fn paragraphs(words: &[SeqWord], gap: Tick) -> Vec<std::ops::Range<usize>> {
     out
 }
 
+/// How [`search_with`] compares words (Text panel ▸ Search settings).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SearchOptions {
+    /// The last query word must be the whole word, not the start of one.
+    pub whole_word: bool,
+    /// Capitals must match.
+    pub match_case: bool,
+}
+
+/// `s` without the punctuation and symbols around it, capitals kept.
+fn trim_word(s: &str) -> String {
+    s.trim_matches(|c: char| !c.is_alphanumeric()).to_string()
+}
+
 /// Matches of `query` (one or more words, case and punctuation ignored; the last query word may be
 /// a prefix) as word index ranges.
 pub fn search(words: &[SeqWord], query: &str) -> Vec<std::ops::Range<usize>> {
-    let q: Vec<String> = query.split_whitespace().map(filmcraft_project::transcript::normalize_word).filter(|s| !s.is_empty()).collect();
+    search_with(words, query, SearchOptions::default())
+}
+
+/// [`search`] with the Text panel's search settings.
+pub fn search_with(words: &[SeqWord], query: &str, options: SearchOptions) -> Vec<std::ops::Range<usize>> {
+    let form: fn(&str) -> String = if options.match_case { trim_word } else { filmcraft_project::transcript::normalize_word };
+    let q: Vec<String> = query.split_whitespace().map(form).filter(|s| !s.is_empty()).collect();
     if q.is_empty() {
         return Vec::new();
     }
-    let norm: Vec<String> = words.iter().map(SeqWord::normalized).collect();
+    let norm: Vec<String> = words.iter().map(|w| form(&w.text)).collect();
     let m = q.len();
     // The leading query words must match whole words; the last may be a prefix. Find every
     // occurrence of the leading words in one pass (KMP: a mismatch never restarts the query).
@@ -184,7 +233,31 @@ pub fn search(words: &[SeqWord], query: &str) -> Vec<std::ops::Range<usize>> {
             }
         }
     }
-    starts.into_iter().filter(|&i| norm.get(i + m - 1).is_some_and(|w| w.starts_with(last.as_str()))).map(|i| i..i + m).collect()
+    let ends = |w: &String| if options.whole_word { w == last } else { w.starts_with(last.as_str()) };
+    starts.into_iter().filter(|&i| norm.get(i + m - 1).is_some_and(ends)).map(|i| i..i + m).collect()
+}
+
+/// A word's text with a search match in it replaced: `first` and `last` are the texts of the first
+/// and last matched words, `query_last` the last query word as typed. What the match did not
+/// cover stays: the punctuation before the first word, the rest of a word matched by its start
+/// (`rentals.` for `rental`) and the punctuation after it.
+pub fn replaced_text(first: &str, last: &str, query_last: &str, with: &str) -> String {
+    let lead: String = first.chars().take_while(|c| !c.is_alphanumeric()).collect();
+    let tail_at = last.char_indices().rev().take_while(|(_, c)| !c.is_alphanumeric()).last().map_or(last.len(), |(i, _)| i);
+    let core_at = last.char_indices().find(|(_, c)| c.is_alphanumeric()).map_or(tail_at, |(i, _)| i).min(tail_at);
+    // the match is counted lowercased (as the search compares), then in the word's own characters:
+    // lowercasing can make one character two (`İ`)
+    let matched = trim_word(query_last).chars().flat_map(char::to_lowercase).count();
+    let mut covered = 0;
+    let rest: String = last[core_at..tail_at]
+        .chars()
+        .skip_while(|c| {
+            let skip = covered < matched;
+            covered += c.to_lowercase().count();
+            skip
+        })
+        .collect();
+    format!("{lead}{with}{rest}{}", &last[tail_at..])
 }
 
 /// Timeline range of words `a..=b`, snapped outward to frames.
@@ -212,14 +285,43 @@ pub fn media_word_range(t: &Transcript, a: usize, b: usize, rate: FrameRate) -> 
     Some(TimeRange::from_bounds(s, e2))
 }
 
+/// A pause in the transcript: the silence after word `after`, up to the next word.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pause {
+    pub after: usize,
+    pub start: Tick,
+    pub end: Tick,
+}
+
+/// The silences between words: for each word after the first, the time from the latest end of
+/// the words before it to its start, with the index of the word before it. A word heard on a lower
+/// track can last through words of a higher one: the time it covers is not a silence.
+fn gaps(words: &[SeqWord]) -> impl Iterator<Item = (usize, Tick, Tick)> + '_ {
+    let mut covered = words.first().map_or(Tick::ZERO, |w| w.end);
+    words.iter().enumerate().skip(1).filter_map(move |(i, w)| {
+        let gap = (w.start > covered).then_some((i - 1, covered, w.start));
+        covered = covered.max(w.end);
+        gap
+    })
+}
+
+/// The pauses between consecutive words that last at least `min` (Text panel: shown as `[...]`).
+pub fn pauses(words: &[SeqWord], min: Tick) -> Vec<Pause> {
+    gaps(words).filter(|(_, a, b)| *b - *a >= min).map(|(after, start, end)| Pause { after, start, end }).collect()
+}
+
 /// Pauses between consecutive words of at least `min`, as the ranges to remove: each keeps `keep`
 /// of silence next to both words and is snapped inward to frames (pauses shorter than one frame
 /// after that are skipped).
 pub fn find_pauses(words: &[SeqWord], min: Tick, keep: Tick, rate: FrameRate) -> Vec<TimeRange> {
+    pause_ranges(words, min, keep, rate).into_iter().map(|(_, r)| r).collect()
+}
+
+/// [`find_pauses`] with the index of the word each pause follows.
+pub fn pause_ranges(words: &[SeqWord], min: Tick, keep: Tick, rate: FrameRate) -> Vec<(usize, TimeRange)> {
     let mut out = Vec::new();
-    for p in words.windows(2) {
-        let (a, b) = (p[0].end, p[1].start);
-        if b - a < min || b <= a {
+    for (i, a, b) in gaps(words) {
+        if b - a < min {
             continue;
         }
         let s = a + keep;
@@ -230,7 +332,7 @@ pub fn find_pauses(words: &[SeqWord], min: Tick, keep: Tick, rate: FrameRate) ->
         }
         let e2 = rate.snap(e);
         if e2 > s2 {
-            out.push(TimeRange::from_bounds(s2, e2));
+            out.push((i, TimeRange::from_bounds(s2, e2)));
         }
     }
     out
@@ -240,7 +342,8 @@ pub fn find_pauses(words: &[SeqWord], min: Tick, keep: Tick, rate: FrameRate) ->
 pub const DEFAULT_FILLERS: &[&str] = &["um", "uh", "umm", "uhm", "erm", "er", "ah", "hmm", "mm", "mhm"];
 
 /// Filler words: word index ranges matching one of `fillers` (each a word or a phrase such as
-/// "you know"; case and punctuation ignored).
+/// "you know"; case and punctuation ignored), and every filler mark
+/// ([`filmcraft_project::transcript::FILLER_MARK`]).
 pub fn find_fillers(words: &[SeqWord], fillers: &[String]) -> Vec<std::ops::Range<usize>> {
     let norm: Vec<String> = words.iter().map(SeqWord::normalized).collect();
     let mut phrases: Vec<Vec<String>> = fillers
@@ -253,7 +356,15 @@ pub fn find_fillers(words: &[SeqWord], fillers: &[String]) -> Vec<std::ops::Rang
     let mut out = Vec::new();
     let mut i = 0;
     while i < norm.len() {
-        let hit = phrases.iter().find(|p| i + p.len() <= norm.len() && p.iter().enumerate().all(|(k, w)| norm[i + k] == *w));
+        if words[i].text == filmcraft_project::transcript::FILLER_MARK {
+            out.push(i..i + 1);
+            i += 1;
+            continue;
+        }
+        // a phrase does not run into a filler mark: the mark is a filler of its own
+        let hit = phrases.iter().find(|p| {
+            i + p.len() <= norm.len() && p.iter().enumerate().all(|(k, w)| norm[i + k] == *w && words[i + k].text != filmcraft_project::transcript::FILLER_MARK)
+        });
         match hit {
             Some(p) => {
                 out.push(i..i + p.len());
@@ -311,6 +422,21 @@ pub fn ripple_delete_ranges(seq: &mut Sequence, ranges: Vec<TimeRange>, ctx: &mu
             continue;
         }
         crate::extract(seq, &tracks, r, ctx);
+        total += r.duration;
+    }
+    total
+}
+
+/// Lift every range from every unlocked track: the clips are cut out and the gaps stay, so nothing
+/// after them moves. Returns the total time lifted.
+pub fn lift_ranges(seq: &mut Sequence, ranges: Vec<TimeRange>, ctx: &mut EditCtx) -> Tick {
+    let tracks: Vec<TrackId> = seq.all_tracks().filter(|t| !t.locked).map(|t| t.id).collect();
+    let mut total = Tick::ZERO;
+    for r in merge_ranges(ranges) {
+        if r.duration <= Tick::ZERO {
+            continue;
+        }
+        crate::lift(seq, &tracks, r, ctx);
         total += r.duration;
     }
     total

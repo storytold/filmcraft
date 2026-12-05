@@ -488,6 +488,7 @@ pub(crate) fn panel_items(app: &mut FilmcraftApp, ui: &mut egui::Ui, p: PanelKin
     close
 }
 
+pub(crate) mod transcript;
 pub(crate) mod transcript_cache;
 
 pub mod custom_colors;

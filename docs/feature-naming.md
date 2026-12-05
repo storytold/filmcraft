@@ -29,6 +29,27 @@ docs are unchanged here:
 They are not retired marks: the display guard in `crates/ui-egui/src/i18n/tests.rs` does not ban
 them, and their old/new-name aliases are gone because the label is the name again.
 
+## Name checks
+
+### Transcript workspace (2026-12-03)
+
+The built-in workspace that puts the Text panel beside both monitors is labelled **Transcript**
+(`window.workspace.transcript`). The label it was first drafted with, "Text-Based Editing", was
+not shipped.
+
+- **Not used: "Text-Based Editing".** Adobe's help pages use it, capitalised, as the name of a
+  Premiere Pro feature and of one of its workspaces. That makes it another company's feature
+  name under rule 1 of the naming standard, whatever a register search would say. The lower-case
+  phrase "text-based editing" stays in prose where it describes what the feature does.
+- **Used: "Transcript".** It is the label the Text panel's first tab already ships with, so every
+  locale catalog already translates it, and it names what the workspace is for in an ordinary
+  word. One unrelated product was confirmed using the word descriptively for its own panel
+  (Zoom's meeting transcript panel). The standard asks for three to call a name common; two more
+  were looked for and not confirmed.
+- **Not run:** the owner's trademark list, USPTO, EUIPO or TMview, and the WIPO Global Brand
+  Database. Finding nothing would not mean the name is free. This is a naming record, not
+  trademark clearance.
+
 ## Integration and attribution
 
 [PR #1880](https://github.com/storytold/filmcraft/pull/1880), for [issue #1868](https://github.com/storytold/filmcraft/issues/1868), is the single integration PR. Its original author's commits are preserved unchanged in history. The complementary work from [draft #4545](https://github.com/storytold/filmcraft/pull/4545) is integrated here rather than maintained as a competing PR. The interim Color Grade wording is replaced by the selected suite-wide Color Grading name.
