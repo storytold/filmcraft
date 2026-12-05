@@ -26,7 +26,7 @@ use craft::ui::patterns::panels::InspectorEmptyLook;
 use craft::ui::runtime::env::{RootEnv, SignSpacing, SystemState};
 use craft::ui::runtime::focus::DialogFocus;
 use craft::ui::sections::{DialogButtonLook, SectionHeaderLook};
-use craft::ui::style::{InlineHover, ModalBackdrop};
+use craft::ui::style::{HandleHover, InlineHover, ModalBackdrop};
 use craft::ui::tabs::{DialogTabLook, DocumentTabLook};
 use craft::ui::text::{NumberLook, NumberPrecision};
 use craft::ui::value_drag::DialLook;
@@ -155,6 +155,8 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(craft::draw::ui::transform::BoxHandles::Fine);
     // Production's mask paths drew 8 px vertices, and their feather and expansion marks 8 px across on short stems.
     env.values.set(craft::draw::ui::PathHandles::Fine);
+    // Production's canvas handles (mask vertices, transform handles) kept their white fill under the pointer (row 1812).
+    env.values.set(HandleHover::Plain);
     // Production's property graphs drew X in blue, Y in green and the velocity in amber.
     env.values.set(craft::timeline::ui::GraphInks::Video);
     // Mute lights green, Solo yellow and Record red, as production's track headers, mixer strips and transport did, and
