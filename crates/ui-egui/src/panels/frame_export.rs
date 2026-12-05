@@ -4,6 +4,7 @@ use crate::{
     FilmcraftApp,
     icons::{self, Icon},
 };
+use filmcraft_engine::export_tools::{configured_export_dir, expand_home};
 use filmcraft_engine::keyboard::StillFormat;
 use filmcraft_engine::keyboard::{FrameExportTarget, frame_export_target};
 use serde_json::{Value, json};
@@ -16,6 +17,7 @@ struct Draft {
     format: StillFormat,
     depth: u8,
     folder: String,
+    folder_is_explicit: bool,
     import: bool,
     replace: Option<String>,
     /// Why the last OK failed, shown in the dialog (it only reached the status bar, so a failed
@@ -44,31 +46,57 @@ pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context, params: &Value) -> Resu
     } else if app.playback.playing {
         app.stop();
     }
-    let folder = ctx.data(|m| m.get_temp::<String>(egui::Id::unique("frame-export-folder"))).unwrap_or_else(|| {
-        if cfg!(target_arch = "wasm32") {
-            return "/exports".into();
-        }
-        // beside the project; for a project never saved, the home folder (not the working
-        // directory, which for an app started from a menu or an AppImage may be `/`, #2211)
-        app.session
-            .path
-            .as_deref()
-            .and_then(|p| std::path::Path::new(p).parent())
-            .map(|p| p.to_string_lossy().into_owned())
-            .or_else(|| app.session.services.home_dir())
-            .unwrap_or_else(|| ".".into())
-    });
+    let folder = ctx.data(|m| m.get_temp::<String>(egui::Id::unique("frame-export-folder")));
+    let folder_is_explicit = folder.is_some();
     let name = if target.source { std::path::Path::new(&target.name).file_stem().and_then(|s| s.to_str()).unwrap_or(&target.name) } else { &target.name };
     let name = clean(name);
     ctx.data_mut(|m| {
-        m.insert_temp(draft_id(), Some(Draft { target, timecode, name, format: StillFormat::Png, depth: 8, folder, import: false, replace: None, error: None }))
+        m.insert_temp(
+            draft_id(),
+            Some(Draft {
+                target,
+                timecode,
+                name,
+                format: StillFormat::Png,
+                depth: 8,
+                folder: folder.unwrap_or_default(),
+                folder_is_explicit,
+                import: false,
+                replace: None,
+                error: None,
+            }),
+        )
     });
     ctx.request_repaint();
     Ok(json!({"dialog":"exportFrame"}))
 }
 
+fn default_folder(app: &FilmcraftApp) -> String {
+    if cfg!(target_arch = "wasm32") {
+        return "/exports".into();
+    }
+    if let Some(dir) = configured_export_dir(&app.session) {
+        return dir.to_string_lossy().into_owned();
+    }
+    // Beside the project, or in the home folder for a project that has never been saved (#2211).
+    app.session
+        .path
+        .as_deref()
+        .and_then(|p| std::path::Path::new(p).parent())
+        .map(|p| p.to_string_lossy().into_owned())
+        .or_else(|| app.session.services.home_dir())
+        .unwrap_or_else(|| ".".into())
+}
+
 pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let Some(Some(mut d)) = ctx.data(|m| m.get_temp::<Option<Draft>>(draft_id())) else { return };
+    if !d.folder_is_explicit {
+        let folder = default_folder(app);
+        if d.folder != folder {
+            d.folder = folder;
+            d.replace = None;
+        }
+    }
     let mut close = false;
     let mut apply = false;
     let mut browse = false;
@@ -160,6 +188,10 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
                 ui.end_row();
                 ui.label("Path:");
                 let r = crate::widgets::accessible_name(ui.add(egui::TextEdit::singleline(&mut d.folder).desired_width(300.0)), "Path");
+                if r.changed() {
+                    d.folder_is_explicit = true;
+                    d.replace = None;
+                }
                 elems.push(("exportFrame.path".into(), r.rect, d.folder.clone()));
                 ui.end_row();
             });
@@ -230,13 +262,14 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     }
     close |= crate::widgets::escape_closes(ctx);
     if browse && !close {
-        let folder = filmcraft_engine::export_tools::expand_home(d.folder.trim());
+        let folder = expand_home(d.folder.trim());
         let ctx = ctx.clone();
         // into the dialog's stored draft, if it is still open when the folder comes back
         app.pick_ui(FileDialog::Folder { at: Some(folder) }, move |_, paths| {
             let Some(path) = paths.into_iter().next() else { return };
             if let Some(Some(mut d)) = ctx.data(|m| m.get_temp::<Option<Draft>>(draft_id())) {
                 d.folder = path;
+                d.folder_is_explicit = true;
                 d.replace = None;
                 ctx.data_mut(|m| m.insert_temp(draft_id(), Some(d)));
             }
@@ -255,7 +288,7 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
         let ext = d.format.extension();
         let suffix = format!(".{ext}");
         let name = if stem.to_ascii_lowercase().ends_with(&suffix) { stem } else { format!("{stem}{suffix}") };
-        let folder = filmcraft_engine::export_tools::expand_home(d.folder.trim());
+        let folder = expand_home(d.folder.trim());
         let path = std::path::Path::new(&folder).join(name).to_string_lossy().into_owned();
         let allowed = match app.session.services.file_size(&path) {
             Ok(_) => replace && d.replace.as_deref() == Some(path.as_str()),
@@ -276,7 +309,9 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
             match app.session.execute("file.exportFrame", params) {
                 Ok(result) => {
                     app.ui.status = format!("Exported frame to {}", result["path"].as_str().unwrap_or_default());
-                    ctx.data_mut(|m| m.insert_temp(egui::Id::unique("frame-export-folder"), d.folder.clone()));
+                    if d.folder_is_explicit {
+                        ctx.data_mut(|m| m.insert_temp(egui::Id::unique("frame-export-folder"), d.folder.clone()));
+                    }
                     close = true;
                 }
                 Err(e) => {

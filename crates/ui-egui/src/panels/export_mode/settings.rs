@@ -274,6 +274,7 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: R
                 pick_folder = r.clicked();
                 if let Some(v) = draft_text(ui, &mut reg, "export.location", &ex.location, tl!("Folder")) {
                     ex.location = v;
+                    ex.location_uses_default = false;
                 }
             });
             // Preset: favourites, then every preset by category, then More presets…
@@ -423,6 +424,7 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: R
         app.pick_ui(FileDialog::Folder { at: None }, |app, paths| {
             if let Some(d) = paths.into_iter().next() {
                 app.ui.export.location = d;
+                app.ui.export.location_uses_default = false;
             }
         });
     }
