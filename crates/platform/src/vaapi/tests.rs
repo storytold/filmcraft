@@ -15,11 +15,7 @@ use filmcraft_codecs::hw::NalStreamInfo;
 use filmcraft_frame::VideoFrame;
 
 use super::Accel;
-use super::ffi::{
-    self, VAIQMatrixBufferH264, VAPictureAV1, VAPictureH264, VAPictureParameterBufferAV1,
-    VAPictureParameterBufferH264, VASliceParameterBufferAV1, VASliceParameterBufferH264,
-    VASliceParameterBufferVP9, VAPictureParameterBufferVP9,
-};
+use super::ffi::{self, VAIQMatrixBufferH264, VAPictureH264, VAPictureParameterBufferH264, VASliceParameterBufferH264};
 use super::h264::Front;
 use crate::biplanar::{self, Biplanar, Geometry};
 

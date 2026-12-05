@@ -10,14 +10,14 @@
 //!
 //! The FFI is in [`ffi`] (declarations) and `va` (calls); the rest of this module is safe code.
 
+pub mod av1;
 pub mod ffi;
 pub mod h264;
 pub mod hevc;
-pub mod vp9;
-pub mod av1;
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
 pub mod va;
+pub mod vp9;
 
 #[cfg(test)]
 mod abi_tests;

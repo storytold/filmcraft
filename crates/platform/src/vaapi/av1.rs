@@ -53,22 +53,8 @@ fn unsupported(what: &str) -> CodecError {
 impl<A: Accel> Front<A> {
     /// A front end for samples whose sequence header declares `profile`, `size` and `bits`,
     /// decoding into `accel`'s surfaces.
-    pub fn new(
-        accel: A,
-        _profile: u8,
-        _size: (u32, u32),
-        _bits: u32,
-        _parameter_sets: &[Vec<u8>],
-    ) -> Result<Self> {
-        Ok(Self {
-            accel,
-            profile: 0,
-            size: (0, 0),
-            bits: 8,
-            refs: [ffi::VA_INVALID_SURFACE; 8],
-            slot_surfaces: [None; 8],
-            pending: None,
-        })
+    pub fn new(accel: A, _profile: u8, _size: (u32, u32), _bits: u32, _parameter_sets: &[Vec<u8>]) -> Result<Self> {
+        Ok(Self { accel, profile: 0, size: (0, 0), bits: 8, refs: [ffi::VA_INVALID_SURFACE; 8], slot_surfaces: [None; 8], pending: None })
     }
 
     pub fn accel(&self) -> &A {
@@ -95,7 +81,6 @@ impl<A: Accel> Front<A> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::tests::Recorder;
 
     #[test]

@@ -7,9 +7,7 @@ use filmcraft_bitstream::BitReader;
 use filmcraft_codecs::{CodecError, DecodedFrame, Result};
 
 use super::Accel;
-use super::ffi::{
-    self, VAPictureParameterBufferVP9, VASliceParameterBufferVP9, VASurfaceID,
-};
+use super::ffi::{self, VAPictureParameterBufferVP9, VASliceParameterBufferVP9, VASurfaceID};
 
 /// VP9 reference frame slots (spec 6.2.4): LAST, GOLDEN, ALTREF.
 const LAST_FRAME: usize = 0;
@@ -22,8 +20,6 @@ pub struct Surface {
     pub index: usize,
     pub slot: u8,
 }
-
-
 
 /// Parsed fields of a VP9 uncompressed header (spec 6.2) that VA-API needs.
 struct FrameInfo {
@@ -107,29 +103,53 @@ fn parse_uncompressed_header(data: &[u8]) -> Result<FrameInfo> {
     let frame_type = r.read_bits(1).map_err(decode_err)? as u8;
     let show_frame = r.read_flag().map_err(decode_err)?;
     let error_resilient_mode = r.read_flag().map_err(decode_err)?;
-    let (width, height, bit_depth, ref_frame_idx, tile_cols_log2, tile_rows_log2,
-         filter_level, sharpness_level, header_size) =
-        if frame_type == 0 {
-            // Key frame: frame sync code, colour config, size.
-            let _sync = (r.read_bits(8).map_err(decode_err)?,
-                         r.read_bits(8).map_err(decode_err)?,
-                         r.read_bits(8).map_err(decode_err)?);
-            // colour config (6.2.2)
-            let bit_depth = if profile >= 2 {
-                if r.read_flag().map_err(decode_err)? { 12 } else { 10 }
-            } else {
-                8
-            };
+    let (width, height, bit_depth, ref_frame_idx, tile_cols_log2, tile_rows_log2, filter_level, sharpness_level, header_size) = if frame_type == 0 {
+        // Key frame: frame sync code, colour config, size.
+        let _sync = (r.read_bits(8).map_err(decode_err)?, r.read_bits(8).map_err(decode_err)?, r.read_bits(8).map_err(decode_err)?);
+        // colour config (6.2.2)
+        let bit_depth = if profile >= 2 { if r.read_flag().map_err(decode_err)? { 12 } else { 10 } } else { 8 };
+        let _color_space = r.read_bits(3).map_err(decode_err)?;
+        if profile == 1 || profile == 3 {
+            let _ = r.read_flag().map_err(decode_err)?; // color_range
+            let _ssx = r.read_flag().map_err(decode_err)?; // subsampling_x
+            let _ssy = r.read_flag().map_err(decode_err)?; // subsampling_y
+            let _ = r.read_flag().map_err(decode_err)?; // reserved
+        } else {
+            let _ = r.read_flag().map_err(decode_err)?; // color_range
+        }
+        // frame size (6.2.4)
+        let width = r.read_bits(16).map_err(decode_err)? + 1;
+        let height = r.read_bits(16).map_err(decode_err)? + 1;
+        let _render_size = r.read_flag().map_err(decode_err)?;
+        if _render_size {
+            let _ = r.read_bits(16).map_err(decode_err)?;
+            let _ = r.read_bits(16).map_err(decode_err)?;
+        }
+        // key frames refresh all 8 slots
+        let ref_frame_idx = [0; 3];
+        // skip loop filter, quantization, segmentation, tile info to get header size
+        let filter_level = read_loop_filter(&mut r).map_err(decode_err)?;
+        let sharpness_level = read_skip_quantization_segmentation(&mut r).map_err(decode_err)?;
+        let (tc, tr) = read_tile_info(&mut r).map_err(decode_err)?;
+        let header_size = r.read_bits(16).map_err(decode_err)? as u16;
+        (width, height, bit_depth, ref_frame_idx, tc, tr, filter_level, sharpness_level, header_size)
+    } else {
+        // Inter frame (6.2.5)
+        let intra_only = if show_frame { false } else { r.read_flag().map_err(decode_err)? };
+        let reset_frame_context = if error_resilient_mode { 0 } else { r.read_bits(2).map_err(decode_err)? as u8 };
+        if intra_only {
+            // intra_only header: sync code, colour config, refresh flags, size
+            let _sync = (r.read_bits(8).map_err(decode_err)?, r.read_bits(8).map_err(decode_err)?, r.read_bits(8).map_err(decode_err)?);
+            let bit_depth = if profile >= 2 { if r.read_flag().map_err(decode_err)? { 12 } else { 10 } } else { 8 };
             let _color_space = r.read_bits(3).map_err(decode_err)?;
             if profile == 1 || profile == 3 {
-                let _ = r.read_flag().map_err(decode_err)?; // color_range
-                let _ssx = r.read_flag().map_err(decode_err)?; // subsampling_x
-                let _ssy = r.read_flag().map_err(decode_err)?; // subsampling_y
-                let _ = r.read_flag().map_err(decode_err)?; // reserved
+                let _ = r.read_flag().map_err(decode_err)?;
+                let _ = r.read_flag().map_err(decode_err)?;
+                let _ = r.read_flag().map_err(decode_err)?;
             } else {
-                let _ = r.read_flag().map_err(decode_err)?; // color_range
+                let _ = r.read_flag().map_err(decode_err)?;
             }
-            // frame size (6.2.4)
+            let _refresh_flags = r.read_bits(8).map_err(decode_err)?;
             let width = r.read_bits(16).map_err(decode_err)? + 1;
             let height = r.read_bits(16).map_err(decode_err)? + 1;
             let _render_size = r.read_flag().map_err(decode_err)?;
@@ -137,85 +157,43 @@ fn parse_uncompressed_header(data: &[u8]) -> Result<FrameInfo> {
                 let _ = r.read_bits(16).map_err(decode_err)?;
                 let _ = r.read_bits(16).map_err(decode_err)?;
             }
-            // key frames refresh all 8 slots
-            let ref_frame_idx = [0; 3];
-            // skip loop filter, quantization, segmentation, tile info to get header size
             let filter_level = read_loop_filter(&mut r).map_err(decode_err)?;
             let sharpness_level = read_skip_quantization_segmentation(&mut r).map_err(decode_err)?;
             let (tc, tr) = read_tile_info(&mut r).map_err(decode_err)?;
             let header_size = r.read_bits(16).map_err(decode_err)? as u16;
-            (width, height, bit_depth, ref_frame_idx, tc, tr, filter_level, sharpness_level, header_size)
+            let _ = reset_frame_context;
+            (width, height, bit_depth, [0; 3], tc, tr, filter_level, sharpness_level, header_size)
         } else {
-            // Inter frame (6.2.5)
-            let intra_only = if show_frame { false } else { r.read_flag().map_err(decode_err)? };
-            let reset_frame_context = if error_resilient_mode {
-                0
-            } else {
-                r.read_bits(2).map_err(decode_err)? as u8
-            };
-            if intra_only {
-                // intra_only header: sync code, colour config, refresh flags, size
-                let _sync = (r.read_bits(8).map_err(decode_err)?,
-                             r.read_bits(8).map_err(decode_err)?,
-                             r.read_bits(8).map_err(decode_err)?);
-                let bit_depth = if profile >= 2 {
-                    if r.read_flag().map_err(decode_err)? { 12 } else { 10 }
-                } else {
-                    8
-                };
-                let _color_space = r.read_bits(3).map_err(decode_err)?;
-                if profile == 1 || profile == 3 {
-                    let _ = r.read_flag().map_err(decode_err)?;
-                    let _ = r.read_flag().map_err(decode_err)?;
-                    let _ = r.read_flag().map_err(decode_err)?;
-                } else {
-                    let _ = r.read_flag().map_err(decode_err)?;
-                }
-                let _refresh_flags = r.read_bits(8).map_err(decode_err)?;
-                let width = r.read_bits(16).map_err(decode_err)? + 1;
-                let height = r.read_bits(16).map_err(decode_err)? + 1;
-                let _render_size = r.read_flag().map_err(decode_err)?;
-                if _render_size {
-                    let _ = r.read_bits(16).map_err(decode_err)?;
-                    let _ = r.read_bits(16).map_err(decode_err)?;
-                }
-                let filter_level = read_loop_filter(&mut r).map_err(decode_err)?;
-                let sharpness_level = read_skip_quantization_segmentation(&mut r).map_err(decode_err)?;
-                let (tc, tr) = read_tile_info(&mut r).map_err(decode_err)?;
-                let header_size = r.read_bits(16).map_err(decode_err)? as u16;
-                let _ = reset_frame_context;
-                (width, height, bit_depth, [0; 3], tc, tr, filter_level, sharpness_level, header_size)
-            } else {
-                // inter frame header (6.2.5)
-                let refresh_flags = r.read_bits(8).map_err(decode_err)?;
-                let mut ref_frame_idx = [0u8; 3];
-                for i in 0..3 {
-                    ref_frame_idx[i] = r.read_bits(3).map_err(decode_err)? as u8;
-                    let _ = r.read_flag().map_err(decode_err)?; // ref_frame_sign_bias
-                }
-                // frame_size_with_refs (6.2.5)
-                let (width, height) = read_frame_size_with_refs(&mut r, &ref_frame_idx)?;
-                let _render_size = r.read_flag().map_err(decode_err)?;
-                if _render_size {
-                    let _ = r.read_bits(16).map_err(decode_err)?;
-                    let _ = r.read_bits(16).map_err(decode_err)?;
-                }
-                let _allow_hp = r.read_flag().map_err(decode_err)?;
-                if r.read_flag().map_err(decode_err)? {
-                    let _ = r.read_bits(2).map_err(decode_err)?; // switchable interp filter
-                } else {
-                    let _ = r.read_bits(2).map_err(decode_err)?; // literal filter type
-                }
-                let bit_depth = 8; // inter frames use the session's bit depth
-                let _ = refresh_flags;
-                let filter_level = read_loop_filter(&mut r).map_err(decode_err)?;
-                let sharpness_level = read_skip_quantization_segmentation(&mut r).map_err(decode_err)?;
-                let (tc, tr) = read_tile_info(&mut r).map_err(decode_err)?;
-                let header_size = r.read_bits(16).map_err(decode_err)? as u16;
-                let _ = reset_frame_context;
-                (width, height, bit_depth, ref_frame_idx, tc, tr, filter_level, sharpness_level, header_size)
+            // inter frame header (6.2.5)
+            let refresh_flags = r.read_bits(8).map_err(decode_err)?;
+            let mut ref_frame_idx = [0u8; 3];
+            for i in 0..3 {
+                ref_frame_idx[i] = r.read_bits(3).map_err(decode_err)? as u8;
+                let _ = r.read_flag().map_err(decode_err)?; // ref_frame_sign_bias
             }
-        };
+            // frame_size_with_refs (6.2.5)
+            let (width, height) = read_frame_size_with_refs(&mut r, &ref_frame_idx)?;
+            let _render_size = r.read_flag().map_err(decode_err)?;
+            if _render_size {
+                let _ = r.read_bits(16).map_err(decode_err)?;
+                let _ = r.read_bits(16).map_err(decode_err)?;
+            }
+            let _allow_hp = r.read_flag().map_err(decode_err)?;
+            if r.read_flag().map_err(decode_err)? {
+                let _ = r.read_bits(2).map_err(decode_err)?; // switchable interp filter
+            } else {
+                let _ = r.read_bits(2).map_err(decode_err)?; // literal filter type
+            }
+            let bit_depth = 8; // inter frames use the session's bit depth
+            let _ = refresh_flags;
+            let filter_level = read_loop_filter(&mut r).map_err(decode_err)?;
+            let sharpness_level = read_skip_quantization_segmentation(&mut r).map_err(decode_err)?;
+            let (tc, tr) = read_tile_info(&mut r).map_err(decode_err)?;
+            let header_size = r.read_bits(16).map_err(decode_err)? as u16;
+            let _ = reset_frame_context;
+            (width, height, bit_depth, ref_frame_idx, tc, tr, filter_level, sharpness_level, header_size)
+        }
+    };
 
     Ok(FrameInfo {
         profile,
@@ -314,11 +292,7 @@ fn read_tile_info(r: &mut BitReader) -> Result<(u8, u8)> {
         }
     }
     let tile_rows_log2 = r.read_bits(1).map_err(decode_err)? as u8;
-    let tile_rows_log2 = if tile_rows_log2 == 1 {
-        tile_rows_log2 + r.read_bits(1).map_err(decode_err)? as u8
-    } else {
-        tile_rows_log2
-    };
+    let tile_rows_log2 = if tile_rows_log2 == 1 { tile_rows_log2 + r.read_bits(1).map_err(decode_err)? as u8 } else { tile_rows_log2 };
     Ok((tile_cols_log2, tile_rows_log2))
 }
 
@@ -343,11 +317,7 @@ fn read_frame_size_with_refs(r: &mut BitReader, _refs: &[u8; 3]) -> Result<(u32,
 }
 
 fn read_prob(r: &mut BitReader) -> Result<u8> {
-    Ok(if r.read_flag().map_err(decode_err)? {
-        r.read_bits(8).map_err(decode_err)? as u8
-    } else {
-        255
-    })
+    Ok(if r.read_flag().map_err(decode_err)? { r.read_bits(8).map_err(decode_err)? as u8 } else { 255 })
 }
 
 fn read_signed(r: &mut BitReader, bits: u32) -> Result<i32> {
@@ -362,21 +332,8 @@ const SEGMENTATION_FEATURE_SIGNED: [bool; 4] = [false, true, true, true];
 impl<A: Accel> Front<A> {
     /// A front end for samples whose first key frame's uncompressed header declares `profile`,
     /// `size` and `bits`, decoding into `accel`'s surfaces.
-    pub fn new(
-        accel: A,
-        profile: u8,
-        size: (u32, u32),
-        bits: u32,
-        _parameter_sets: &[Vec<u8>],
-    ) -> Result<Self> {
-        Ok(Self {
-            accel,
-            profile,
-            size,
-            bits,
-            refs: [ffi::VA_INVALID_SURFACE; 8],
-            slot_surfaces: [None; 8],
-        })
+    pub fn new(accel: A, profile: u8, size: (u32, u32), bits: u32, _parameter_sets: &[Vec<u8>]) -> Result<Self> {
+        Ok(Self { accel, profile, size, bits, refs: [ffi::VA_INVALID_SURFACE; 8], slot_surfaces: [None; 8] })
     }
 
     pub fn accel(&self) -> &A {
@@ -400,9 +357,7 @@ impl<A: Accel> Front<A> {
         }
 
         // If the frame size differs from the session's, we cannot decode (surfaces are fixed).
-        if info.width != 0 && info.height != 0
-            && (info.width, info.height) != self.size
-        {
+        if info.width != 0 && info.height != 0 && (info.width, info.height) != self.size {
             return Err(unsupported("a picture size change"));
         }
 
@@ -418,8 +373,7 @@ impl<A: Accel> Front<A> {
             sharpness_level: info.sharpness_level,
             log2_tile_rows: info.tile_rows_log2,
             log2_tile_columns: info.tile_cols_log2,
-            frame_header_length_in_bytes: u8::try_from(info.header_size_in_bytes)
-                .map_err(|_| decode_err("header too long"))?,
+            frame_header_length_in_bytes: u8::try_from(info.header_size_in_bytes).map_err(|_| decode_err("header too long"))?,
             first_partition_size: 0,
             mb_segment_tree_probs: [0; 7],
             segment_pred_probs: [0; 3],
@@ -436,10 +390,8 @@ impl<A: Accel> Front<A> {
 
         // Slice data: the compressed frame data after the uncompressed header.
         let header_len = info.header_size_in_bytes as usize;
-        let compressed =
-            sample.get(header_len..).ok_or_else(|| decode_err("frame data truncated"))?;
-        pic.first_partition_size = u16::try_from(compressed.len())
-            .map_err(|_| decode_err("frame too large"))?;
+        let compressed = sample.get(header_len..).ok_or_else(|| decode_err("frame data truncated"))?;
+        pic.first_partition_size = u16::try_from(compressed.len()).map_err(|_| decode_err("frame too large"))?;
 
         let slice = VASliceParameterBufferVP9 {
             slice_data_size: u32::try_from(compressed.len()).map_err(|_| decode_err("slice too large"))?,
@@ -449,9 +401,7 @@ impl<A: Accel> Front<A> {
             va_reserved: [0; ffi::VA_PADDING_LOW],
         };
 
-        self.accel
-            .decode_vp9(target, &pic, &[(slice, compressed.to_vec())])
-            .map_err(decode_err)?;
+        self.accel.decode_vp9(target, &pic, &[(slice, compressed.to_vec())]).map_err(decode_err)?;
 
         // Key frames refresh all 8 reference slots with this surface.
         if info.frame_type == 0 {
@@ -482,19 +432,15 @@ impl<A: Accel> Front<A> {
 
     /// Find a surface index not currently used by any reference slot.
     fn free_surface(&self) -> Option<usize> {
-        let used: std::collections::BTreeSet<usize> = self
-            .slot_surfaces
-            .iter()
-            .filter_map(|s| s.as_ref().map(|s| s.index))
-            .collect();
+        let used: std::collections::BTreeSet<usize> = self.slot_surfaces.iter().filter_map(|s| s.as_ref().map(|s| s.index)).collect();
         (0..self.accel.surfaces().len()).find(|&i| !used.contains(&i))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::tests::Recorder;
+    use super::*;
 
     #[test]
     fn vp9_decoder_state_is_send() {
@@ -524,10 +470,8 @@ mod tests {
             // byte 6: width-1 bits 12-15 = 1111 | height-1 bits 0-3 = 0000 → 0xF0
             // byte 7: height-1 bits 4-11 = 00001011 → 0x0B
             // byte 8: height-1 bits 12-15 = 0111 | render_size(1)=0 | pad → 0x70
-            0x13, 0xF0, 0x0B, 0x70,
-            // loop filter, quantisation, segmentation, tile info (all zeros, ~4 bytes)
-            0x00, 0x00, 0x00, 0x00,
-            // header_size_in_bytes = 15 (bytes 0..14 above)
+            0x13, 0xF0, 0x0B, 0x70, // loop filter, quantisation, segmentation, tile info (all zeros, ~4 bytes)
+            0x00, 0x00, 0x00, 0x00, // header_size_in_bytes = 15 (bytes 0..14 above)
             0x00, 0x0F,
         ];
         let info = parse_uncompressed_header(data).unwrap();
