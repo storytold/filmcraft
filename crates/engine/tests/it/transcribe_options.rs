@@ -155,6 +155,52 @@ fn one_channel_of_a_missing_original_is_refused_even_with_a_proxy() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Bytes that mark a test file whose picture never decodes; the WAV after them is its audio.
+const PICTURE_FAILS: &[u8] = b"PICTFAIL";
+
+/// A source whose picture is in a format FilmCraft can't decode yet, while its audio reads.
+struct PictureFails(filmcraft_media::SharedSource);
+
+impl filmcraft_media::MediaSource for PictureFails {
+    fn info(&self) -> &filmcraft_media::MediaInfo {
+        self.0.info()
+    }
+    fn video_frame(&self, _: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+        Err(filmcraft_media::MediaError::Unsupported("a picture format this test makes up".into()))
+    }
+    fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        self.0.audio(start, frames, sample_rate)
+    }
+}
+
+fn open_picture_fails(_: &str, bytes: Arc<[u8]>) -> Option<filmcraft_media::Result<filmcraft_media::SharedSource>> {
+    let wav = bytes.strip_prefix(PICTURE_FAILS)?;
+    Some(filmcraft_media::open_bytes("audio.wav", wav.into(), &[]).map(|s| Arc::new(PictureFails(s)) as filmcraft_media::SharedSource))
+}
+
+#[test]
+fn one_channel_is_read_when_only_the_picture_fails_to_decode() {
+    let dir = tmp_dir("transcribe-channel-picture");
+    let wav = std::fs::read(write_two_channel_wav(&dir.join("audio.wav"))).unwrap();
+    let file = dir.join("picture-fails.bin");
+    std::fs::write(&file, [PICTURE_FAILS, &wav].concat()).unwrap();
+    let mut s = Session::default();
+    s.media.register_opener(open_picture_fails);
+    let r = s.execute("file.import", json!({"paths": [file.to_string_lossy()]})).unwrap();
+    let item = ItemId(r["items"][0].as_u64().unwrap_or_else(|| panic!("{r}")));
+    s.transcriber = Some(Arc::new(Ears));
+    // Showing the picture records the item as unreadable, as for a file with an unsupported codec.
+    let src = s.media.full_res_source(&s.project, item, &*s.services).unwrap();
+    let _ = src.video_frame(filmcraft_media::FrameRequest::full(Tick::ZERO));
+    assert!(s.media.offline_status(item).is_some(), "the failed picture is recorded");
+
+    generate(&mut s, json!({"items": [item.0], "channel": 1}));
+    let right = transcript(&s, item);
+    assert!(!right.words.is_empty(), "the file's audio is still read");
+    assert!(right.words.iter().all(|w| w.start >= seconds_tick(1.0)), "from its second channel: {:?}", right.words);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn merging_a_range_keeps_the_words_outside_it_in_one_undo_step_and_survives_reopening() {
     let dir = tmp_dir("transcribe-merge");
