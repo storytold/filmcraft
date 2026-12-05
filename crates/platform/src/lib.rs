@@ -219,9 +219,9 @@ pub fn hardware_decoder_for(entry: &filmcraft_isobmff::SampleEntry) -> bool {
                 return true;
             }
             vaapi::VaDecoder::new(filmcraft_codecs::hw::StreamInfo::Nal(info)).is_ok()
-        }) || filmcraft_codecs::hw::FrameStreamInfo::from_entry(entry).and_then(|r| r.ok()).is_some_and(|info| {
-            vaapi::VaDecoder::new(filmcraft_codecs::hw::StreamInfo::Frame(info)).is_ok()
-        })
+        }) || filmcraft_codecs::hw::FrameStreamInfo::from_entry(entry)
+            .and_then(|r| r.ok())
+            .is_some_and(|info| vaapi::VaDecoder::new(filmcraft_codecs::hw::StreamInfo::Frame(info)).is_ok())
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
