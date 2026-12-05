@@ -125,6 +125,37 @@ fn one_channel_comes_from_the_original_when_a_proxy_has_fewer_channels() {
 }
 
 #[test]
+fn one_channel_of_a_missing_original_is_refused_even_with_a_proxy() {
+    let dir = tmp_dir("transcribe-channel-missing");
+    let (mut s, item) = session(&dir);
+    let proxy = dir.join("proxy.wav");
+    std::fs::write(&proxy, filmcraft_engine::voiceover::write_wav_f32(&vec![0.0; 2 * 48_000], 48_000)).unwrap();
+    s.execute("media.attachProxies", json!({"item": item.0, "path": proxy.to_string_lossy()})).unwrap();
+    s.execute("media.toggleProxies", json!({"enabled": true})).unwrap();
+    generate(&mut s, json!({"items": [item.0], "channel": 1}));
+    let path = dir.join("project.fcproj");
+    s.execute("file.saveAs", json!({"path": path.to_string_lossy()})).unwrap();
+
+    // Reopened with the original gone, only the proxy can be read.
+    std::fs::remove_file(dir.join("two-mics.wav")).unwrap();
+    let mut t = Session::default();
+    t.execute("file.open", json!({"path": path.to_string_lossy()})).unwrap();
+    t.execute("media.toggleProxies", json!({"enabled": true})).unwrap();
+    t.transcriber = Some(Arc::new(Ears));
+    let before = transcript(&t, item);
+    let undo = t.history.undo.len();
+    assert!(!before.words.is_empty());
+    for p in
+        [json!({"items": [item.0], "channel": 1}), json!({"items": [item.0], "channel": 1, "range": {"start": 0, "end": seconds_tick(2.0).0}, "merge": true})]
+    {
+        assert!(t.execute("transcript.generate", p.clone()).is_err(), "{p}: the original's channel can't be read");
+        assert_eq!(transcript(&t, item), before, "{p}: the transcript is not replaced by the slate's silence");
+        assert_eq!(t.history.undo.len(), undo);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn merging_a_range_keeps_the_words_outside_it_in_one_undo_step_and_survives_reopening() {
     let dir = tmp_dir("transcribe-merge");
     let (mut s, item) = session(&dir);

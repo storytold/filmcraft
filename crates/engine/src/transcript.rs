@@ -222,15 +222,24 @@ fn pick_channel(channels: &[Vec<f32>], channel: Channel) -> Option<Vec<f32>> {
 /// sample. `Ok(None)`: the item has no audio; an error: it has no channel `channel`.
 ///
 /// One channel is read from the original media, never a proxy: a proxy may carry fewer channels
-/// (a stereo proxy of a six-channel recording), so its channel `n` is not the original's. The mix
-/// reads the source the monitors play, as before.
+/// (a stereo proxy of a six-channel recording), so its channel `n` is not the original's. When
+/// the original can't be read (offline, missing, unreadable or still loading) that is an error:
+/// the pool would hand back its slate, whose silence would replace the transcript. The mix reads
+/// the source the monitors play, as before.
 fn item_audio(s: &Session, item: ItemId, range: TimeRange, channel: Channel) -> Result<Option<(Vec<f32>, Tick)>> {
-    if !matches!(s.project.item(item).map(|i| &i.kind), Some(ItemKind::Media(_))) {
-        return Ok(None);
-    }
+    let Some(ItemKind::Media(m)) = s.project.item(item).map(|i| &i.kind) else { return Ok(None) };
     let src = match channel {
         Channel::Mix => s.source(item),
-        Channel::One(_) => s.media.full_res_source(&s.project, item, &*s.services),
+        Channel::One(_) => {
+            let src = s.media.full_res_source(&s.project, item, &*s.services);
+            if m.offline || s.media.offline_status(item).is_some() || filmcraft_media::pending::is_set() {
+                return Err(bad(
+                    "transcript.generate",
+                    format!("item {}: the original media can't be read, and one channel is read from the original, not a proxy", item.0),
+                ));
+            }
+            src
+        }
     };
     let Some(src) = src else { return Ok(None) };
     if !src.info().has_audio() {
