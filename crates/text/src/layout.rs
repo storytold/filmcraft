@@ -14,7 +14,7 @@
 //! the centre (centre) or the right edge (right). For **area text** (`width == Some(w)`) the
 //! origin is the top-left of the text box and lines wrap at `w`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -23,7 +23,7 @@ use harfrust::{Direction, Feature, Tag, UnicodeBuffer};
 use unicode_bidi::{BidiInfo, Level};
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::fonts::{self, FaceId, Resolved};
+use crate::fonts::{self, Coords, FaceId, Resolved};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Caps {
@@ -62,6 +62,9 @@ pub struct TextStyle {
     pub caps: Caps,
     pub underline: bool,
     pub strikethrough: bool,
+    /// Variable font axis values in user units, keyed by tag (`wght` → 650). Axes the face lacks
+    /// are ignored; values are clamped to the axis range ([`fonts::clamp_axes`]).
+    pub axes: BTreeMap<String, f32>,
 }
 
 impl Default for TextStyle {
@@ -79,6 +82,7 @@ impl Default for TextStyle {
             caps: Caps::Normal,
             underline: false,
             strikethrough: false,
+            axes: BTreeMap::new(),
         }
     }
 }
@@ -113,6 +117,10 @@ impl Hash for TextStyle {
         hf(h, self.tracking);
         hf(h, self.baseline_shift);
         (self.kerning, self.ligatures, self.faux_bold, self.faux_italic, self.caps, self.underline, self.strikethrough).hash(h);
+        for (k, v) in &self.axes {
+            k.hash(h);
+            hf(h, *v);
+        }
     }
 }
 
@@ -139,6 +147,8 @@ pub struct Glyph {
     pub cluster: usize,
     pub synth_bold: bool,
     pub synth_italic: bool,
+    /// Variable font location the glyph is drawn at (default for static fonts).
+    pub coords: Coords,
     /// Style the glyph was set in: 0 = the base style, `i + 1` = `runs[i]` of [`layout_rich`].
     pub run: u16,
 }
@@ -320,6 +330,7 @@ struct ShapedGlyph {
     dx: f32,
     dy: f32,
     size: f32,
+    coords: Coords,
 }
 
 struct Item {
@@ -349,7 +360,9 @@ fn uses_vertical_form(c: char) -> bool {
 fn shape_item(text: &str, chars: &[(usize, char, char)], rtl: bool, face: FaceId, size: f32, style: &TextStyle, vertical: bool) -> Vec<ShapedGlyph> {
     let f = fonts::face(face);
     let (Some(font), Some(data)) = (f.font(), f.shaper_data()) else { return Vec::new() };
-    let shaper = data.shaper(&font).build();
+    let coords = fonts::coords(face, &style.axes);
+    let instance = (!coords.is_default()).then(|| harfrust::ShaperInstance::from_coords(&font, coords.normalized()));
+    let shaper = data.shaper(&font).instance(instance.as_ref()).build();
     let mut buf = UnicodeBuffer::new();
     for &(b, _, sc) in chars {
         buf.add(if sc == '\t' { ' ' } else { sc }, b as u32);
@@ -382,6 +395,7 @@ fn shape_item(text: &str, chars: &[(usize, char, char)], rtl: bool, face: FaceId
             dx: p.x_offset as f32 * k,
             dy: p.y_offset as f32 * k,
             size,
+            coords,
         })
         .collect()
 }
@@ -617,6 +631,7 @@ impl Para<'_> {
                         cluster: self.base + g.cluster,
                         synth_bold: pr.synth_bold || st.faux_bold,
                         synth_italic: pr.synth_italic || st.faux_italic,
+                        coords: g.coords,
                         run: si as u16,
                     });
                     pen += g.adv;

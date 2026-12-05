@@ -6,11 +6,14 @@
 //! [`resolve`] maps a family + style name (as stored in projects) to a face and the synthetic
 //! bold/italic needed when the family lacks that style. Unknown families fall back to Inter.
 
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
+use skrifa::instance::NormalizedCoord;
 use skrifa::instance::{LocationRef, Size};
+use skrifa::string::StringId;
 use skrifa::{FontRef, MetadataProvider};
 
 use crate::sfnt::{FaceNames, read_faces, read_faces_bytes};
@@ -23,6 +26,8 @@ pub static INTER_BOLD: &[u8] = include_bytes!("../../../assets/fonts/Inter-Bold.
 pub static INTER_ITALIC: &[u8] = include_bytes!("../../../assets/fonts/Inter-Italic.ttf");
 pub static JETBRAINS_MONO_REGULAR: &[u8] = include_bytes!("../../../assets/fonts/JetBrainsMono-Regular.ttf");
 pub static NOTO_SERIF_REGULAR: &[u8] = include_bytes!("../../../assets/fonts/NotoSerif-Regular.ttf");
+/// Inter Variable (axes `wght` and `opsz`), the bundled variable font.
+pub static INTER_VARIABLE: &[u8] = include_bytes!("../../../assets/fonts/InterVariable.ttf");
 
 /// A font from the optional craft-fonts build input (empty unless built with `CRAFT_FONTS_DIR`; see
 /// `build.rs` and storytold/craft-fonts `docs/integration.md`).
@@ -69,6 +74,9 @@ pub const CRAFT_ORIGIN: &str = "craft-fonts";
 
 /// The default family for new text.
 pub const DEFAULT_FAMILY: &str = "Inter";
+
+/// Family name of the bundled variable font ([`INTER_VARIABLE`]).
+pub const VARIABLE_FAMILY: &str = "Inter Variable";
 
 /// Index of a face in the database.
 pub type FaceId = usize;
@@ -382,7 +390,7 @@ fn db() -> &'static RwLock<Db> {
         };
         let fallback = Arc::new(Face { id: 0, info, bytes: OnceLock::new(), shaper: OnceLock::new() });
         let mut db = Db { faces: Vec::new(), fallback, scanned: false };
-        for b in [INTER_REGULAR, INTER_MEDIUM, INTER_SEMIBOLD, INTER_BOLD, INTER_ITALIC, JETBRAINS_MONO_REGULAR, NOTO_SERIF_REGULAR] {
+        for b in [INTER_REGULAR, INTER_MEDIUM, INTER_SEMIBOLD, INTER_BOLD, INTER_ITALIC, JETBRAINS_MONO_REGULAR, NOTO_SERIF_REGULAR, INTER_VARIABLE] {
             for n in read_faces_bytes(b) {
                 push(&mut db, info_from(n, FaceData::Static(b), "bundled"));
             }
@@ -552,6 +560,123 @@ fn resolve_in(family: &str, style: &str) -> Option<Resolved> {
         italic_pen + (f.info.weight as i32 - w as i32).unsigned_abs()
     })?;
     Some(Resolved { face: best.id, synth_bold: w >= 600 && best.info.weight <= 500, synth_italic: it && !best.info.italic, missing: false })
+}
+
+/// A variation axis of a variable font (`fvar`), in user units.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FontAxis {
+    /// Four-letter tag, e.g. `wght`.
+    pub tag: String,
+    /// The axis name from the font's `name` table (the tag when it has none).
+    pub name: String,
+    pub min: f32,
+    pub default: f32,
+    pub max: f32,
+    /// The font asks for the axis not to be offered in a user interface.
+    pub hidden: bool,
+}
+
+/// A named instance of a variable font (`fvar`): a style name and its axis values in user units.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NamedInstance {
+    pub name: String,
+    pub coords: BTreeMap<String, f32>,
+}
+
+fn font_string(font: &FontRef, id: StringId) -> Option<String> {
+    font.localized_strings(id).english_or_first().map(|s| s.to_string()).filter(|s| !s.is_empty())
+}
+
+/// The variation axes of the face that `family` + `style` resolves to; empty for static fonts.
+pub fn axes(family: &str, style: &str) -> Vec<FontAxis> {
+    let f = face(resolve(family, style).face);
+    let Some(font) = f.font() else { return Vec::new() };
+    font.axes()
+        .iter()
+        .map(|a| {
+            let tag = a.tag().to_string();
+            FontAxis {
+                name: font_string(&font, a.name_id()).unwrap_or_else(|| tag.clone()),
+                tag,
+                min: a.min_value(),
+                default: a.default_value(),
+                max: a.max_value(),
+                hidden: a.is_hidden(),
+            }
+        })
+        .collect()
+}
+
+/// The named instances of `family`'s regular face; empty for static fonts.
+pub fn named_instances(family: &str) -> Vec<NamedInstance> {
+    let f = face(resolve(family, "Regular").face);
+    let Some(font) = f.font() else { return Vec::new() };
+    let tags: Vec<String> = font.axes().iter().map(|a| a.tag().to_string()).collect();
+    font.named_instances()
+        .iter()
+        .filter_map(|i| {
+            let name = font_string(&font, i.subfamily_name_id())?;
+            Some(NamedInstance { name, coords: tags.iter().cloned().zip(i.user_coords()).collect() })
+        })
+        .collect()
+}
+
+/// `values` limited to the axes of `family` + `style`: tags the face lacks are dropped, values are
+/// clamped to the axis range and non-finite values become the axis default.
+pub fn clamp_axes(family: &str, style: &str, values: &BTreeMap<String, f32>) -> BTreeMap<String, f32> {
+    axes(family, style)
+        .into_iter()
+        .filter_map(|a| {
+            let v = *values.get(&a.tag)?;
+            Some((a.tag, if v.is_finite() { v.clamp(a.min, a.max) } else { a.default }))
+        })
+        .collect()
+}
+
+/// Most axes a [`Coords`] holds; axes past this stay at their default.
+pub const MAX_AXES: usize = 16;
+
+/// Normalised variation coordinates of a face (`avar` applied), in the face's axis order, as
+/// F2Dot14 bits. All zero (the default) for static fonts and default positions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Coords {
+    len: u8,
+    v: [i16; MAX_AXES],
+}
+
+impl Coords {
+    /// Whether this is the font's default location.
+    pub fn is_default(&self) -> bool {
+        self.v.iter().all(|x| *x == 0)
+    }
+    /// The coordinates for skrifa / harfrust (empty at the default location).
+    pub fn normalized(&self) -> Vec<NormalizedCoord> {
+        if self.is_default() {
+            return Vec::new();
+        }
+        self.v[..usize::from(self.len)].iter().map(|x| NormalizedCoord::from_bits(*x)).collect()
+    }
+}
+
+/// Normalised coordinates of face `id` for axis values in user units (keyed by tag). Unknown tags
+/// and non-finite values are ignored; values are clamped to the axis range.
+pub fn coords(id: FaceId, values: &BTreeMap<String, f32>) -> Coords {
+    if values.is_empty() {
+        return Coords::default();
+    }
+    let f = face(id);
+    let Some(font) = f.font() else { return Coords::default() };
+    let axes = font.axes();
+    if axes.is_empty() {
+        return Coords::default();
+    }
+    let loc = axes.location(values.iter().filter(|(_, v)| v.is_finite()).map(|(k, v)| (k.as_str(), *v)));
+    let mut c = Coords::default();
+    for (slot, n) in c.v.iter_mut().zip(loc.coords()) {
+        *slot = n.to_bits();
+    }
+    c.len = loc.coords().len().min(MAX_AXES) as u8;
+    c
 }
 
 /// Whether a family name reads as a serif face (Noto Serif, Shippori Mincho, …), to pick a Mincho

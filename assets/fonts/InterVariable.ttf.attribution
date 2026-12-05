@@ -1,0 +1,8 @@
+asset:        InterVariable.ttf
+title:        Inter Variable (variable font, axes wght and opsz)
+author:       The Inter Project Authors (Rasmus Andersson et al.)
+source:       https://github.com/rsms/inter/blob/v4.1/docs/font-files/InterVariable.ttf
+license:      OFL-1.1
+license-file: assets/fonts/OFL-Inter.txt
+added:        2026-12-05 by Claude (agent) for Brandon Thomas
+notes:        Unmodified font file from Inter v4.1, sha256 4989b125924991b90d05b2d16e0e388c48f7d5bb8b30539bbf9c755278d0ccaf, embedded via include_bytes! in the text engine (crates/text/src/fonts.rs) for variable font axes. Bundled here rather than in storytold/craft-fonts at the operator's choice.

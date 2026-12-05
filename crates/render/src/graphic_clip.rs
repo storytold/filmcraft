@@ -50,6 +50,7 @@ pub fn text_styles(t: &TextProps) -> (TextStyle, ParagraphStyle) {
             caps: caps_of(t.caps),
             underline: t.underline,
             strikethrough: t.strikethrough,
+            axes: Default::default(),
         },
         ParagraphStyle {
             align: match t.align {
