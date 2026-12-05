@@ -80,6 +80,10 @@ pub enum Format {
     /// audio channel ([`opatom_audio_paths`]).
     #[serde(rename = "mxf-opatom", alias = "MxfOpAtom")]
     MxfOpAtom,
+    /// WebM (Matroska), VP9 video + Opus audio. No hardware encoder: offered where a registered
+    /// encoder says so.
+    #[serde(rename = "webm", alias = "Vp9")]
+    Vp9,
 }
 
 impl Format {
@@ -108,6 +112,7 @@ impl Format {
             "aac" | "aacaudio" | "m4a" | "adts" => Format::Aac,
             "mp3" | "mp3audio" | "mpeg3" | "mpeglayer3" => Format::Mp3,
             "flac" | "fla" => Format::Flac,
+            "webm" | "vp9" | "vp8" => Format::Vp9,
             _ => return None,
         })
     }
@@ -136,6 +141,7 @@ impl Format {
             Format::Flac => "flac",
             Format::MxfOp1a => "mxf-op1a",
             Format::MxfOpAtom => "mxf-opatom",
+            Format::Vp9 => "vp9",
         }
     }
     pub fn extension(self) -> &'static str {
@@ -156,6 +162,7 @@ impl Format {
             Format::Mp3 => "mp3",
             Format::Flac => "flac",
             Format::MxfOp1a | Format::MxfOpAtom => "mxf",
+            Format::Vp9 => "webm",
         }
     }
     pub fn label(self) -> &'static str {
@@ -182,6 +189,7 @@ impl Format {
             Format::Flac => "FLAC",
             Format::MxfOp1a => "MXF OP1a",
             Format::MxfOpAtom => "MXF OP-Atom",
+            Format::Vp9 => "WebM (VP9)",
         }
     }
     /// Numbered stills, one per frame ([`image_sequence_path`]).
@@ -222,7 +230,7 @@ impl Format {
     pub fn is_mp4_with(self, mux: Multiplexer) -> bool {
         self == Format::Av1 || (self.is_h26x() && mux == Multiplexer::Mp4)
     }
-    pub const ALL: [Format; 22] = [
+    pub const ALL: [Format; 23] = [
         Format::H264,
         Format::Hevc,
         Format::Av1,
@@ -245,6 +253,7 @@ impl Format {
         Format::Flac,
         Format::MxfOp1a,
         Format::MxfOpAtom,
+        Format::Vp9,
     ];
 }
 

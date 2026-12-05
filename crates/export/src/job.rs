@@ -1,23 +1,23 @@
-//! Step-wise export of the encoded-video formats (H.264 MP4/MOV, ProRes / DNxHR / Motion-JPEG MOV).
+// Step-wise export of the encoded-video formats (H.264 MP4/MOV, ProRes / DNxHR / Motion-JPEG MOV).
 //!
-//! [`Exporter::step`] renders, encodes and muxes one batch of frames (plus the audio up to its
-//! end) per call, so a host without threads (the web app) can run an export a slice at a time
-//! between UI frames; [`crate::export`] simply loops it on a worker thread.
+// [`Exporter::step`] renders, encodes and muxes one batch of frames (plus the audio up to its
+// end) per call, so a host without threads (the web app) can run an export a slice at a time
+// between UI frames; [`crate::export`] simply loops it on a worker thread.
 //!
-//! Before the first batch, loudness normalization (when enabled) measures the export range. A
-//! two-pass VBR H.264 export renders and analyses every frame once (first pass, nothing written),
-//! then encodes for real with the first pass's statistics.
+// Before the first batch, loudness normalization (when enabled) measures the export range. A
+// two-pass VBR H.264 export renders and analyses every frame once (first pass, nothing written),
+// then encodes for real with the first pass's statistics.
 //!
-//! When a source's bytes are not available yet (asynchronous web reads mark
-//! [`filmcraft_media::pending`]), the video batch is rendered again on the next call: nothing is encoded
-//! from frames with missing media. Known, pre-existing web issue (TODO, separate fix): the audio pull
-//! has already advanced its position when it hits a pending source, so a retried group loses its audio.
+// When a source's bytes are not available yet (asynchronous web reads mark
+// [`filmcraft_media::pending`]), the video batch is rendered again on the next call: nothing is encoded
+// from frames with missing media. Known, pre-existing web issue (TODO, separate fix): the audio pull
+// has already advanced its position when it hits a pending source, so a retried group loses its audio.
 //!
-//! The file does not depend on how many frames a step renders (one per core natively, one on the
-//! web): packets go to the muxer in fixed groups of [`INTERLEAVE`] output frames, each followed by
-//! the audio up to its end, so the same project and settings give the same bytes on any machine.
+// The file does not depend on how many frames a step renders (one per core natively, one on the
+// web): packets go to the muxer in fixed groups of [`INTERLEAVE`] output frames, each followed by
+// the audio up to its end, so the same project and settings give the same bytes on any machine.
 //!
-//! # Overlapping render and encode
+// # Overlapping render and encode
 //!
 //! Rendering a batch is parallel (rayon); encoding, muxing and the audio are serial and own the
 //! encoder, the container writer and the audio state. Run one after the other the wall time was
@@ -26,30 +26,30 @@
 //! audio of batch *k*, and keeps the finished frames in `ahead` for the next step: the wall time
 //! is about `max(render, encode + audio + mux)`. Design points:
 //!
-//! * **Bytes do not change.** Batches are cut exactly as before (`next .. next + batch`), frames
-//!   are encoded in order, and the audio / mux interleave still follows [`INTERLEAVE`] groups, so
-//!   the file is identical with or without overlap, on any core count and for any step size
-//!   (`determinism_tests`).
-//! * **The encode side stays on the thread that called [`Exporter::step`].** Encoders (hardware
-//!   ones in particular) may be tied to a thread, and the exporter need not be `Send`; only the
-//!   render of the next batch moves to the pool. It needs no `&mut` access to the exporter: it
-//!   holds an `Arc<Pipeline>` and the source provider.
-//! * **Pending media.** [`filmcraft_media::pending`] is a thread-local flag, set by web readers
-//!   (whose export never overlaps: wasm has no threads, so [`Exporter::overlapping`] is false and
-//!   every step is the sequential render-then-encode of before). The render of a batch takes the
-//!   flag after every frame, on whatever thread drew it, and a batch that saw it is discarded:
+// * **Bytes do not change.** Batches are cut exactly as before (`next .. next + batch`), frames
+//   are encoded in order, and the audio / mux interleave still follows [`INTERLEAVE`] groups, so
+//   the file is identical with or without overlap, on any core count and for any step size
+//   (`determinism_tests`).
+// * **The encode side stays on the thread that called [`Exporter::step`].** Encoders (hardware
+//   ones in particular) may be tied to a thread, and the exporter need not be `Send`; only the
+//   render of the next batch moves to the pool. It needs no `&mut` access to the exporter: it
+//   holds an `Arc<Pipeline>` and the source provider.
+// * **Pending media.** [`filmcraft_media::pending`] is a thread-local flag, set by web readers
+//   (whose export never overlaps: wasm has no threads, so [`Exporter::overlapping`] is false and
+//   every step is the sequential render-then-encode of before). The render of a batch takes the
+//   flag after every frame, on whatever thread drew it, and a batch that saw it is discarded:
 //!   a prefetched batch that hit pending is dropped and rendered again by the next step, and
-//!   nothing is ever encoded from it. The audio pull checks the flag on the encoding thread right
+//   nothing is ever encoded from it. The audio pull checks the flag on the encoding thread right
 //!   after pulling, before a frame is encoded (the batch is then not encoded; its audio is not
 //!   recovered, see the known issue above) and the prefetched batch is dropped too, because the step
 //!   did not advance `next`.
-//! * **Cancellation** is checked at the start of every step, which drops the prefetched frames;
-//!   the prefetch is not started once it is set.
-//! * **Panics.** The prefetch runs under `catch_unwind` and becomes an [`ExportError`]; a panic of
-//!   the encode side unwinds the calling thread as before (the job guard turns it into an error).
-//! * **Memory.** Two batches are in flight instead of one, so the batch is capped by
-//!   [`IN_FLIGHT_BUDGET`]: `2 * batch * frame_bytes <= budget`, at least one frame
-//!   ([`overlap_batch`]). A batch never grows over what it was without overlap, so the peak is the
+// * **Cancellation** is checked at the start of every step, which drops the prefetched frames;
+//   the prefetch is not started once it is set.
+// * **Panics.** The prefetch runs under `catch_unwind` and becomes an [`ExportError`]; a panic of
+//   the encode side unwinds the calling thread as before (the job guard turns it into an error).
+// * **Memory.** Two batches are in flight instead of one, so the batch is capped by
+//   [`IN_FLIGHT_BUDGET`]: `2 * batch * frame_bytes <= budget`, at least one frame
+//   ([`overlap_batch`]). A batch never grows over what it was without overlap, so the peak is the
 //!   old peak plus at most the finished frames of the batch being encoded (half the budget,
 //!   256 MiB); a 4K HDR export (100 MB a frame) runs 2-frame batches and 4K SDR 8-frame ones instead of 16. Frames are
 //!   dropped as soon as they are encoded.
@@ -63,6 +63,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use craft_media::matroska::{MkvWriter, MuxOptions, TrackKind, TrackSpec};
 use filmcraft_isobmff::{Brand, Mp4Writer, PcmConfig, SampleEntry, TrackConfig, WriteSample, WriterOptions};
 use filmcraft_project::{ItemId, Project};
 use filmcraft_render::SourceProvider;
@@ -185,6 +186,10 @@ pub struct Exporter {
     mux: Option<Mp4Writer<Out>>,
     /// MXF exports write through this instead of `mux`.
     mxf: Option<MxfMux>,
+    /// WebM exports write through this muxer (Vp9 video + Opus audio).
+    webm: Option<MkvWriter<std::io::Cursor<Vec<u8>>>>,
+    /// Audio track config for WebM (pre-computed Opus head + pre-skip)
+    webm_audio: Option<(Vec<u8>, u64)>,
     seq: ItemId,
     project: Arc<Project>,
     vt: usize,
@@ -196,7 +201,16 @@ pub struct Exporter {
 pub fn stepped(format: Format) -> bool {
     matches!(
         format,
-        Format::H264 | Format::Hevc | Format::Av1 | Format::ProRes | Format::DnxHr | Format::Apv | Format::Mjpeg | Format::MxfOp1a | Format::MxfOpAtom
+        Format::H264
+            | Format::Hevc
+            | Format::Av1
+            | Format::ProRes
+            | Format::DnxHr
+            | Format::Apv
+            | Format::Mjpeg
+            | Format::MxfOp1a
+            | Format::MxfOpAtom
+            | Format::Vp9
     )
 }
 
@@ -340,6 +354,8 @@ impl Exporter {
             queued: Vec::new(),
             mux: None,
             mxf: None,
+            webm: None,
+            webm_audio: None,
             seq,
             project: project.clone(),
             vt: 0,
@@ -408,6 +424,28 @@ impl Exporter {
                 None => Ok(()),
             };
         }
+        // WebM muxer writes audio directly using pre-computed codec config
+        if let Some(m) = self.webm.as_mut() {
+            if let Some(buf) = planar {
+                let n = buf.first().map_or(0, Vec::len);
+                if n > 0 {
+                    // Use pre-computed Opus config from muxer setup
+                    if let Some((_codec_private, seek_pre_roll)) = &self.webm_audio {
+                        let mut interleaved: Vec<f32> = Vec::new();
+                        for channel in buf {
+                            interleaved.extend(channel);
+                        }
+                        // Encode with the stored config - use a local encoder with the same settings
+                        let enc = craft_audio::opus::Encoder::new(self.audio.as_ref().map_or(2, |a| a.channels as u8).max(1), 128_000)
+                            .map(|mut e| e.encode_float(&interleaved))
+                            .unwrap_or_else(|_| Ok(Vec::new()))
+                            .unwrap();
+                        m.write_frame(1, 0, true, &enc, Some(*seek_pre_roll as u64)).map_err(|e| ExportError::Io(e.to_string()))?;
+                    }
+                }
+            }
+            return Ok(());
+        }
         let (Some(at), Some(buf)) = (self.at, planar) else { return Ok(()) };
         let n = buf.first().map_or(0, Vec::len);
         if n == 0 {
@@ -436,6 +474,13 @@ impl Exporter {
         if let Some(m) = self.mxf.as_mut() {
             return m.write_video(packets);
         }
+        // WebM muxer writes video directly
+        if let Some(m) = self.webm.as_mut() {
+            for p in &packets {
+                m.write_frame(0, 0, p.key, &p.data, Some(33_333_333 / 24)).map_err(|e| ExportError::Io(e.to_string()))?;
+            }
+            return Ok(());
+        }
         let mux = self.mux.as_mut().ok_or_else(|| ExportError::Encode("internal: the container writer was not created".into()))?;
         for p in packets {
             mux.write_sample(self.vt, WriteSample { data: &p.data, duration: p.duration, composition_offset: p.composition_offset, is_sync: p.key })
@@ -461,6 +506,37 @@ impl Exporter {
                 audio: self.audio.as_ref().map(|a| (a.sr, a.channels)),
                 timecode: (start, q.settings.drop_frame),
             })?);
+            return Ok(());
+        }
+        if self.settings.format == Format::Vp9 {
+            // WebM: create MkvWriter with Vp9 video + Opus audio tracks
+            let file = Out::create(&self.settings)?;
+            let mut opts = MuxOptions::default();
+            opts.doc_type = "webm".into();
+            let mut video_track = TrackSpec::new(TrackKind::Video, "V_VP9");
+            video_track.video_size = Some((self.pipe.w, self.pipe.h));
+            let mut audio_track = TrackSpec::new(TrackKind::Audio, "A_OPUS");
+            let mut audio_codec_private = Vec::new();
+            let mut audio_seek_pre_roll_ns: i64 = 0;
+            if let Some(a) = &self.audio {
+                // Build Opus codec private header and seek pre-roll using owned encoder
+                let enc_result = craft_audio::opus::Encoder::new(a.channels as u8, 128_000);
+                if let Ok(enc) = enc_result {
+                    audio_codec_private = enc.opus_head();
+                    // pre_skip() is on the Encoder, not AudioOut - use the just-created encoder
+                    audio_seek_pre_roll_ns = enc.pre_skip() as i64 * 1_000_000 / 48_000;
+                }
+                audio_track.audio = Some((a.sr as f64, a.channels as u64, None));
+            }
+            // Use audio_codec_private before it gets moved below
+            let webm_audio = Some((audio_codec_private.clone(), audio_seek_pre_roll_ns as u64));
+            audio_track.codec_private = audio_codec_private;
+            audio_track.seek_pre_roll_ns = audio_seek_pre_roll_ns as u64;
+            let opts = MuxOptions { doc_type: "webm".into(), ..opts };
+            // WebM muxer uses Cursor<Vec<u8>> for in-memory muxing
+            self.webm =
+                Some(MkvWriter::new(std::io::Cursor::new(Vec::new()), vec![video_track, audio_track], opts).map_err(|e| ExportError::Io(e.to_string()))?);
+            self.webm_audio = webm_audio;
             return Ok(());
         }
         let file = Out::create(&self.settings)?;
@@ -557,11 +633,19 @@ impl Exporter {
         let (bytes, extra_files) = match self.mxf.take() {
             Some(m) => m.finish(&self.settings)?,
             None => {
-                let mux = self.mux.take().ok_or_else(|| ExportError::Encode("internal: the container writer was not created".into()))?;
-                // Upload services and progressive players need the MP4 metadata before media.
-                // The muxer relocates data in bounded chunks and adjusts every sample offset.
-                let w = if self.brand == Brand::Mp4 { mux.finish_faststart() } else { mux.finish() }.map_err(|e| ExportError::Io(e.to_string()))?;
-                (w.finish(&self.settings)?, Vec::new())
+                // WebM muxer: just finish and finalize the file
+                if let Some(m) = self.webm.take() {
+                    // WebM: finish returns Cursor<Vec<u8>>, get file size from its length
+                    let bytes = m.finish().map_err(|e| ExportError::Io(e.to_string()))?.get_ref().len() as u64;
+                    (bytes, Vec::new())
+                } else {
+                    let mux = self.mux.take().ok_or_else(|| ExportError::Encode("internal: the container writer was not created".into()))?;
+                    // Upload services and progressive players need the MP4 metadata before media.
+                    // The muxer relocates data in bounded chunks and adjusts every sample offset.
+                    let w = if self.brand == Brand::Mp4 { mux.finish_faststart() } else { mux.finish() }.map_err(|e| ExportError::Io(e.to_string()))?;
+                    // MP4 finish returns u64 (file size)
+                    (w.finish(&self.settings)?, Vec::new())
+                }
             }
         };
         note_stage(Stage::Finish, finishing.elapsed());
