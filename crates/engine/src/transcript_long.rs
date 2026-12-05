@@ -153,15 +153,15 @@ pub(crate) fn merge_part(all: &mut Transcript, mut part: Transcript, start_sampl
     }
     let speaker_offset = u32::try_from(all.speakers.len()).unwrap_or(u32::MAX);
     let part_label = format!("part at {}s", start_samples / RATE);
-    for (index, speaker) in part.speakers.into_iter().enumerate() {
+    let local_count = u32::try_from(part.speakers.len()).unwrap_or(u32::MAX);
+    for speaker in part.speakers {
         let name = if speaker.name.contains(" (part at ") { speaker.name } else { format!("{} ({part_label})", speaker.name) };
         all.speakers.push(filmcraft_project::Speaker { name });
-        let local = u32::try_from(index).unwrap_or(u32::MAX);
-        let global = speaker_offset.saturating_add(local);
-        for word in &mut part.words {
-            if word.speaker == Some(local) {
-                word.speaker = Some(global);
-            }
+    }
+    // one pass, so an index already moved is never moved again
+    for word in &mut part.words {
+        if let Some(local) = word.speaker.filter(|&local| local < local_count) {
+            word.speaker = Some(speaker_offset.saturating_add(local));
         }
     }
     if all.language.is_empty() {
@@ -387,6 +387,25 @@ mod tests {
         merge_part(&mut all, second, 10 * RATE);
         assert_eq!(all.words.iter().map(|word| word.speaker).collect::<Vec<_>>(), [Some(0), Some(1)]);
         assert_eq!(all.speakers.iter().map(|speaker| speaker.name.as_str()).collect::<Vec<_>>(), ["Speaker 1 (part at 0s)", "Speaker 1 (part at 10s)"]);
+    }
+
+    #[test]
+    fn speakers_are_moved_once_when_their_ranges_overlap() {
+        let mut all = Transcript::default();
+        let mut first = part(&[("a", 0.0, 0.5), ("b", 1.0, 1.5)]);
+        first.speakers = vec![filmcraft_project::Speaker { name: "Speaker 1".into() }, filmcraft_project::Speaker { name: "Speaker 2".into() }];
+        first.words[0].speaker = Some(0);
+        first.words[1].speaker = Some(1);
+        merge_part(&mut all, first, 0);
+        let mut second = part(&[("c", 0.0, 0.5), ("d", 1.0, 1.5), ("e", 2.0, 2.5)]);
+        second.speakers = (1..=3).map(|n| filmcraft_project::Speaker { name: format!("Speaker {n}") }).collect();
+        for (i, w) in second.words.iter_mut().enumerate() {
+            w.speaker = Some(i as u32);
+        }
+        merge_part(&mut all, second, 10 * RATE);
+        // the second part's speakers 0, 1, 2 become 2, 3, 4: speaker 0 must not be moved twice
+        assert_eq!(all.words.iter().map(|w| w.speaker).collect::<Vec<_>>(), [Some(0), Some(1), Some(2), Some(3), Some(4)]);
+        assert_eq!(all.speakers.len(), 5);
     }
 
     #[test]
