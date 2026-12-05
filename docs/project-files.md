@@ -38,6 +38,23 @@ writing them is `crates/format` (`filmcraft-format`); the engine's `file.*` comm
   and with it the real picture size; a file that merely comes back at its old path does not
   change it. `null` anywhere else is a damaged file.
 
+### Reuse work from another project
+
+Choose **File ▸ Import…** and select a `.fcproj`, or import it from the Media Browser.
+Its bins and items appear in the current Project panel bin. Open an imported sequence from
+that panel to edit its existing tracks, effects, transitions, keyframes, and graphics.
+The current project's name, settings, notes, and open tabs stay in place. Each imported
+project is one undo step.
+
+FilmCraft reads media and proxy paths relative to the source project. It references the
+original files in place. Missing originals and proxies are listed under File ▸ Link Media….
+The source project file and its media are left untouched.
+
+Use `file.import {paths: ["source.fcproj"], bin?}` through automation or
+`filmcraft-cli --project destination.fcproj --save import source.fcproj` from the shell.
+The result lists new timeline IDs in `sequences`. Each native-project entry under
+`documents` includes `path`, `items`, `sequences`, and `missingMedia`.
+
 ### Schema history
 
 | Version | Since | Shape |
@@ -59,7 +76,7 @@ writing them is `crates/format` (`filmcraft-format`); the engine's `file.*` comm
 | 15 | Project notes | Project notes default empty; no-op step |
 | 16 | Marker and custom colors | Marker authors, custom marker/clip colors and named project palettes; existing presets remain unchanged and new fields default empty; no-op step |
 | 17 | Marker URLs | Marker URLs default empty; older builds refuse v17 instead of silently discarding saved URLs; no-op step |
-| 18 | Camera raw Source Settings | Defined in craft-libs for camera raw Source Settings on media items (#1078); this build does not have them yet. Builds from before the craft-libs pin move also wrote Script items as v18; those files upgrade normally; no-op step |
+| 18 | Camera raw Source Settings | Media items store white balance, exposure, highlights, demosaic quality and output colour space in `Interpretation::raw`. Absent settings use the values from the footage. Builds from before the craft-libs pin move also wrote Script items as v18; those files upgrade normally; no-op step |
 | 19 | Script items | Preserves screenplay rows, linked takes, marks, and independent thumbnail positions. Existing projects need no data rewrite; no-op step |
 
 ### Migrations
@@ -125,9 +142,27 @@ the original project into a fresh destination. Unpacking checks every referenced
 and record ID before publishing a new standard file. Both commands refuse occupied
 destinations and keep their inputs intact.
 
-Folder layout version 1 accepts at most 100,000 bin and item records, a 16 MiB manifest,
+Both supported folder layouts accept at most 100,000 bin and item records, a 16 MiB manifest,
 and 256 MiB of combined record data. A standard input or export must also fit FilmCraft's
 ordinary project size limit.
+
+### Incremental saves
+
+`project_folder checkout FOLDER NEW_FILE.fcproj` exports the current snapshot and prints
+its revision digest. Edit the exported file, then run
+`project_folder save FOLDER BASE_REVISION EDITED.fcproj` with that digest. A successful
+save prints the next digest. An unchanged save returns the same digest. A stale or busy
+writer gets an error and retains its edited file. A stale writer can check out a fresh
+snapshot before reapplying its edits.
+
+On a local filesystem the writer holds an OS lock across the revision check and commit.
+The lock file stays in the folder so later writers lock the same file.
+Changed records and the previous manifest are written first. Replacing the current manifest
+commits the entire edit, including moves between bins. Changed bin and item records acquire
+an internal UTC edit time and revision number. Imported edit times start unknown.
+The first changed save upgrades the folder to layout version 2, which retains its previous
+manifests by digest. Each save still reads and validates the complete project. Shared
+filesystem locking requires separate qualification.
 
 ## Saving is atomic
 
@@ -468,7 +503,7 @@ Create Proxies dialog ids: `proxies.preset.<id>`, `proxies.destination`, `proxie
 ### Ingest settings
 
 `project.ingestSettings {enabled, action: copy|transcode|createProxies|copyAndCreateProxies,
-destination?, preset?}` (Project Settings ▸ Ingest) acts on every `file.import`:
+destination?, preset?}` (Project Settings ▸ Ingest) acts on media files directly imported with `file.import`:
 
 - **copy** copies the file to the destination (default `<media folder>/Ingested Media`), checks the
   copy's fingerprint against the original, and then uses the copy;
