@@ -215,7 +215,9 @@ fn find_dialog_goes_to_a_marker_in_another_sequence() {
     d.exec("sequence.open", json!({"item": first.0}));
     d.menu("edit.find");
     d.click("find.scope.markers");
-    for id in ["find.row.0.text", "find.markerIn.all", "find.markerIn.name", "find.markerIn.comment", "find.markerColor", "find.caseSensitive"] {
+    for id in
+        ["find.row.0.text", "find.markerIn.all", "find.markerIn.name", "find.markerIn.comment", "find.markerColor", "find.markerKind", "find.caseSensitive"]
+    {
         assert!(d.has(id), "{id}");
     }
     d.click("find.markerIn.comment");

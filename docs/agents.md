@@ -520,6 +520,9 @@ fails and says so.
 
 Edit ▸ Find… has a Markers scope (`edit.find {scope:"markers", text, in, caseSensitive, color, kind}`)
 over the same search. Find goes to the first match and Find Next to the next one, opening each
-marker's sequence or source in turn. A colour or kind alone is enough to search. In the dialog,
-`find.scope.markers` chooses the scope, `find.in.<all|name|comment>` the field and `find.color`
-the colour.
+marker's sequence or source in turn. A match that can't be shown (a clip's marker trimmed out of
+the clip) reports why, and the next Find Next moves past it. A colour or kind alone is enough to
+search. The scope searches for one text that the name or comment contains: it refuses a second
+non-empty row and any operator but `contains`. In the dialog, `find.scope.markers` chooses the
+scope, `find.in.<all|name|comment>` the field, `find.color` the colour (the presets, the project
+palette and every custom colour a marker uses) and `find.kind` the kind.

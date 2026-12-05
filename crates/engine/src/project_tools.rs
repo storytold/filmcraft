@@ -633,6 +633,14 @@ fn find(s: &mut Session, p: &Value) -> Result<Value> {
     let (color, kind) = (filter("color")?, filter("kind")?);
     let f = FindState { scope, query, within, index: 0, color, kind };
     if f.scope == "markers" {
+        // one text that the name or comment contains: refuse what the marker search would ignore
+        let active: Vec<_> = f.query.rows.iter().filter(|r| !r.text.is_empty()).collect();
+        if active.len() > 1 {
+            return Err(bad("edit.find", "the Markers scope searches for one text; give `text` or a single row"));
+        }
+        if active.iter().any(|r| r.op != FindOp::Contains) {
+            return Err(bad("edit.find", "the Markers scope finds markers whose name or comment contains the text; other operators are not supported"));
+        }
         let q = marker_query(&f)?;
         if q.text.is_empty() && q.color.is_none() && q.kind.is_none() {
             return Err(bad("edit.find", "enter text to find, or choose a marker colour or kind"));
@@ -650,8 +658,10 @@ fn find_next(s: &mut Session, _: &Value) -> Result<Value> {
     let r = show_result(s, &f);
     if let Ok(v) = &r {
         f.index = v["index"].as_u64().unwrap_or(0) as usize;
-        s.state.find = Some(f);
     }
+    // A match that can't be shown (a clip's marker trimmed out of the clip) keeps its place too,
+    // so the next Find Next moves past it instead of failing on it again.
+    s.state.find = Some(f);
     r
 }
 

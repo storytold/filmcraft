@@ -140,7 +140,7 @@ fn defaults(app: &mut FilmcraftApp, cmd: &str, bin: Option<Option<u64>>) -> Resu
             let mut info = custom_columns(s);
             info["markerColors"] = json!(colors);
             (
-                json!({"scope": if timeline { "timeline" } else { "project" }, "rows": rows, "matchAll": true, "caseSensitive": false, "in": "all", "markerIn": "all", "markerColor": ""}),
+                json!({"scope": if timeline { "timeline" } else { "project" }, "rows": rows, "matchAll": true, "caseSensitive": false, "in": "all", "markerIn": "all", "markerColor": "", "markerKind": ""}),
                 info,
             )
         }
@@ -322,6 +322,15 @@ fn params_for(cmd: &str, info: &Value, fields: &DialogFields) -> Vec<Param> {
             let colors: Vec<(&str, &str)> =
                 info["markerColors"].as_array().into_iter().flatten().filter_map(|c| Some((c[0].as_str()?, c[1].as_str()?))).collect();
             rows.push(choice("markerColor", tl!("Color"), &colors, false).visible_when("scope", "markers"));
+            let kinds = [
+                ("", tl!("Any Kind")),
+                ("comment", tl!("Comment")),
+                ("chapter", tl!("Chapter")),
+                ("segmentation", tl!("Segmentation")),
+                ("webLink", tl!("Web Link")),
+                ("flashCue", tl!("Flash Cue")),
+            ];
+            rows.push(choice("markerKind", tl!("Kind"), &kinds, false).visible_when("scope", "markers"));
             rows.push(choice("match", tl!("Match"), &[("all", tl!("All")), ("any", tl!("Any"))], true).visible_when("scope", "project"));
             // Beside Match in the Project scope; on a line of its own in the Markers scope, where Match is hidden.
             rows.push(check("caseSensitive", tl!("Case Sensitive")).visible_when_in("scope", ["project", "markers"]).beside_previous());
@@ -430,11 +439,22 @@ fn params_for(cmd: &str, info: &Value, fields: &DialogFields) -> Vec<Param> {
 }
 
 /// The Find dialog's marker colour choices, as `[value, label]` pairs: any colour, the presets, then the custom colours
-/// of the project's palette.
+/// of the project's palette and of every marker in the project (a custom colour need not be saved to the palette), at
+/// most 64 custom colours.
 fn marker_colors(app: &FilmcraftApp) -> Vec<(String, String)> {
+    let mut customs = super::custom_colors::available(app);
+    let project = &app.session.project;
+    for c in filmcraft_project::find::markers::MarkerQuery::default().find(project).iter().filter_map(|h| h.marker.custom_color) {
+        if customs.len() >= 64 {
+            break;
+        }
+        if !customs.contains(&c) {
+            customs.push(c);
+        }
+    }
     let mut out: Vec<(String, String)> = vec![(String::new(), tl!("Any Color").into())];
     out.extend(Label::ALL.iter().map(|c| (c.name().to_string(), c.name().to_string())));
-    out.extend(super::custom_colors::available(app).into_iter().map(|c| (c.hex(), super::custom_colors::name(app, c))));
+    out.extend(customs.into_iter().map(|c| (c.hex(), super::custom_colors::name(app, c))));
     out
 }
 
@@ -489,6 +509,7 @@ impl FormOwner for MenuForm {
                     "rows": [{"text": fields.text("row.0.text").unwrap_or_default()}],
                     "in": fields.text("markerIn").unwrap_or("all"),
                     "color": fields.text("markerColor").unwrap_or_default(),
+                    "kind": fields.text("markerKind").unwrap_or_default(),
                     "caseSensitive": fields.bool("caseSensitive").unwrap_or(false),
                 })
             } else {
