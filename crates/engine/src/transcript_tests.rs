@@ -180,22 +180,43 @@ fn generate_without_a_transcriber() {
     assert!(r["items"].as_array().unwrap().len() >= 2, "{r}");
 }
 
-/// G19: the model Transcribe needs (Settings ▸ Speech model), and none once a host installed its
-/// own recogniser; `transcript.downloadModel` refuses without the download feature and names an
-/// unknown model.
+/// G19: the model Transcribe needs (Settings ▸ Speech model), disclosed with every licence its
+/// publishers state, and none once a host installed its own recogniser. Unknown models are
+/// refused, and so is a download in a build without downloads (whatever is on disk).
 #[test]
 fn the_selected_speech_model_and_download_refusals() {
     let mut s = Session::default();
     let (m, _) = crate::transcript::selected_model(&s).expect("the default model is in the catalogue");
     assert_eq!(m.id, filmcraft_speech::models::DEFAULT_MODEL);
-    assert!(m.size() > 0 && m.license.contains("MIT"));
+    assert!(m.size() > 0);
+    assert!(!m.licences.is_empty() && m.licences.iter().all(|l| !l.name.is_empty() && l.url.starts_with("https://")), "every licence links its terms");
     assert!(s.execute("transcript.downloadModel", json!({"model": "no-such-model"})).is_err());
+    assert!(s.execute("transcript.removeModel", json!({"model": "no-such-model"})).is_err());
     if !cfg!(feature = "speech-download") {
-        let installed = crate::transcript::selected_model(&s).is_some_and(|(_, i)| i);
-        let r = s.execute("transcript.downloadModel", json!({"wait": false}));
-        assert!(installed || r.is_err(), "{r:?}");
+        assert!(s.execute("transcript.downloadModel", json!({"wait": false})).is_err());
         assert!(s.jobs.is_empty(), "no job without downloads");
     }
     s.transcriber = Some(Arc::new(FixedTranscriber { transcript: Transcript::default(), id: "fixed".into() }));
     assert!(crate::transcript::selected_model(&s).is_none(), "an installed recogniser needs no model");
+}
+
+/// G19 (#2507 review): while a download of a model is running, or still stopping after Cancel, a
+/// second download of it is refused (it would write the same `.part` files), and so is removing
+/// it. Checked before the disk is looked at, so the result never depends on this computer.
+#[test]
+fn a_model_still_downloading_is_neither_fetched_again_nor_removed() {
+    let mut s = Session::default();
+    let id = "whisper-small";
+    let guard = crate::transcript::InFlight::start(id).expect("nothing else downloads in tests");
+    assert!(crate::transcript::InFlight::start(id).is_none());
+    assert!(crate::transcript::downloading(id));
+    if cfg!(feature = "speech-download") {
+        let e = s.execute("transcript.downloadModel", json!({"model": id, "wait": false})).unwrap_err();
+        assert!(e.to_string().contains("still stopping"), "{e}");
+        assert!(s.jobs.is_empty(), "no second job");
+    }
+    let e = s.execute("transcript.removeModel", json!({"model": id})).unwrap_err();
+    assert!(e.to_string().contains("still downloading"), "{e}");
+    drop(guard);
+    assert!(!crate::transcript::downloading(id), "the mark goes with the job");
 }

@@ -439,10 +439,49 @@ fn models(_: &mut Session, _: &Value) -> Result<Value> {
         "dir": dir.as_ref().map(|d| d.to_string_lossy().to_string()),
         "models": filmcraft_speech::models::catalogue().iter().map(|m| json!({
             "id": m.id, "name": m.name, "multilingual": m.multilingual, "description": m.description,
-            "license": m.license, "source": m.source, "size": m.size(),
+            "license": m.license, "licences": m.licences, "source": m.source, "size": m.size(),
             "installed": dir.as_ref().is_some_and(|d| filmcraft_speech::models::installed(d, m)),
         })).collect::<Vec<_>>(),
     }))
+}
+
+/// Catalogue models with a download job still running in this process, including one that was
+/// cancelled and is still stopping: a second download of the same model would write the same
+/// `.part` files.
+static DOWNLOADING: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+
+/// Whether a download of model `id` is still running (or still stopping after Cancel).
+pub fn downloading(id: &str) -> bool {
+    DOWNLOADING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&id)
+}
+
+/// Marks a model as downloading until dropped, so a panicking or cancelled worker frees it too.
+pub(crate) struct InFlight(&'static str);
+
+impl InFlight {
+    pub(crate) fn start(id: &'static str) -> Option<Self> {
+        let mut list = DOWNLOADING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if list.contains(&id) {
+            return None;
+        }
+        list.push(id);
+        Some(InFlight(id))
+    }
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        DOWNLOADING.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|id| *id != self.0);
+    }
+}
+
+/// Model `id`'s bytes on disk (files of the right size, not checksummed) and whether every file
+/// is there, for showing in Settings. None for an id outside the catalogue or without a data
+/// directory.
+pub fn model_status(id: &str) -> Option<(&'static filmcraft_speech::models::ModelInfo, u64, bool)> {
+    let m = filmcraft_speech::models::find(id)?;
+    let (bytes, complete) = filmcraft_speech::models::present(&models_dir()?, m);
+    Some((m, bytes, complete))
 }
 
 /// A catalogue speech model by id.
@@ -470,6 +509,10 @@ fn download_model(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "transcript.downloadModel";
     let id = str_p(p, "model").unwrap_or(filmcraft_speech::models::DEFAULT_MODEL);
     let m = filmcraft_speech::models::find(id).ok_or_else(|| speech_err(SpeechError::UnknownModel(id.into())))?;
+    // first, so a cancelled download that is still stopping is never joined by a second one
+    let Some(in_flight) = InFlight::start(m.id) else {
+        return Err(bad(cmd, format!("the previous download of {} is still stopping; try again in a moment", m.name)));
+    };
     let dir = models_dir().ok_or_else(|| EngineError::Other("no data directory for speech models".into()))?;
     if filmcraft_speech::models::installed(&dir, m) {
         return Ok(json!({"model": m.id, "job": null, "installed": true, "dir": filmcraft_speech::models::model_dir(&dir, m).to_string_lossy()}));
@@ -483,6 +526,7 @@ fn download_model(s: &mut Session, p: &Value) -> Result<Value> {
     let (prog, res) = (job.progress.clone(), job.result.clone());
     let target = filmcraft_speech::models::model_dir(&dir, m).to_string_lossy().to_string();
     let job_id = crate::narration::spawn(s, job, wait, "filmcraft-speech-download", move || {
+        let _in_flight = in_flight;
         let t0 = web_time::Instant::now();
         let r = fetch_model(&dir, m, &prog);
         crate::narration::finish(&prog, &res, r.map(|()| format!("{} installed", m.name)), t0);
@@ -496,6 +540,20 @@ fn download_model(s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(json!({"model": m.id, "job": job_id, "installed": true, "dir": target}));
     }
     Ok(json!({"model": m.id, "job": job_id, "installed": false, "dir": target}))
+}
+
+/// Delete a downloaded catalogue model (default: the one Settings ▸ Speech model names). Refused
+/// while it is downloading. Only the catalogue's own files go.
+fn remove_model(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "transcript.removeModel";
+    let id = str_p(p, "model").unwrap_or(&s.prefs.media_analysis.whisper_model).to_string();
+    let m = filmcraft_speech::models::find(&id).ok_or_else(|| speech_err(SpeechError::UnknownModel(id.clone())))?;
+    if downloading(m.id) {
+        return Err(bad(cmd, format!("{} is still downloading; cancel it and wait for it to stop first", m.name)));
+    }
+    let dir = models_dir().ok_or_else(|| EngineError::Other("no data directory for speech models".into()))?;
+    let bytes = filmcraft_speech::models::remove(&dir, m).map_err(|e| EngineError::Other(format!("could not remove {}: {e}", m.name)))?;
+    Ok(json!({"model": m.id, "bytes": bytes}))
 }
 
 #[cfg(feature = "speech-download")]
@@ -540,6 +598,7 @@ pub fn commands() -> Vec<CommandSpec> {
         spec("transcript.search", "Search Transcript", &[], r#"{"query":str}"#, always, search, false),
         spec("transcript.models", "List Speech Models", &[], "{}", always, models, false),
         spec("transcript.downloadModel", "Download Speech Model", &[], r#"{"model":"whisper-base"?,"wait":bool=true}"#, can_download, download_model, false),
+        spec("transcript.removeModel", "Remove Speech Model", &[], r#"{"model":"whisper-base"?}"#, always, remove_model, false),
         spec("transcript.select", "Mark Selected Text", &[], r#"{"from":word,"to":word?}"#, has_transcript, select, true),
         spec("transcript.extract", "Extract Selected Text", &[], r#"{"from":word,"to":word?}"#, has_transcript, |s, p| extract_or_lift(s, p, true), true),
         spec("transcript.lift", "Lift Selected Text", &[], r#"{"from":word,"to":word?}"#, has_transcript, |s, p| extract_or_lift(s, p, false), true),

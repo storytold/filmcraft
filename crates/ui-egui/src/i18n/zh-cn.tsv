@@ -3816,3 +3816,15 @@
 	Licence:	许可证：
 	Download and Transcribe	下载并转录
 	Try Again	重试
+	Transcribing a long recording keeps the editor busy until it finishes.	转录较长的录音时，编辑器会一直忙碌，直到完成。
+	Weights licence:	权重许可证：
+	Files licence:	文件许可证：
+	These are the terms each publisher states. Read them before you download.	以下是各发布方声明的条款。下载前请阅读。
+	The download failed. Check your connection and try again.	下载失败。请检查网络连接后重试。
+	Stopping the previous download…	正在停止上一次下载…
+	{model} is not downloaded. Transcribe asks before downloading it.	{model} 尚未下载。转录前会先询问是否下载。
+	{model} is downloaded ({size}).	{model} 已下载（{size}）。
+	Part of {model} is downloaded ({size}).	{model} 已部分下载（{size}）。
+	Downloaded speech model	已下载的语音模型
+	Removed {model} ({size}).	已删除 {model}（{size}）。
+	Downloading	正在下载

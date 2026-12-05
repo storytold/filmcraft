@@ -20,7 +20,11 @@ impl Driver {
         session.execute("file.openDemoProject", json!({})).expect("demo project");
         let (tx, rx) = channel();
         let app = FilmcraftApp::new(session).with_control(rx);
-        let harness = Harness::builder().with_size(egui::vec2(1600.0, 980.0)).with_step_dt(1.0 / 60.0).with_max_steps(10_000).build_eframe(move |_cc| app);
+        // the window hosts the craft runtime: install it headless, as the other UI tests do
+        let harness = Harness::builder().with_size(egui::vec2(1600.0, 980.0)).with_step_dt(1.0 / 60.0).with_max_steps(10_000).build_eframe(move |cc| {
+            filmcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
+            app
+        });
         let mut d = Driver { harness, tx };
         d.frames(4);
         d
@@ -75,7 +79,9 @@ fn the_download_dialog_names_the_model_licence_and_can_be_cancelled() {
         ..Default::default()
     });
     d.frames(3);
-    assert!(d.label("speechModel.license").contains("MIT"), "the licence is shown");
+    // both licences are disclosed, each linked to its terms: the weights' and the files'
+    assert!(!d.label("speechModel.license.weights").is_empty(), "the weights' licence is shown");
+    assert!(!d.label("speechModel.license.files").is_empty(), "the files' licence is shown");
     assert!(!d.label("speechModel.download").is_empty(), "Download and Transcribe is offered");
     // a build with downloads (the app's default features, unified into this test when built
     // together) would really download: only a build without them is checked here, offline

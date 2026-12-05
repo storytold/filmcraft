@@ -3806,3 +3806,15 @@
 	Licence:	ライセンス:
 	Download and Transcribe	ダウンロードして文字起こし
 	Try Again	再試行
+	Transcribing a long recording keeps the editor busy until it finishes.	長い録音の文字起こし中は、終わるまでエディターが操作できません。
+	Weights licence:	重みのライセンス:
+	Files licence:	ファイルのライセンス:
+	These are the terms each publisher states. Read them before you download.	各公開元が示している条件です。ダウンロードする前にお読みください。
+	The download failed. Check your connection and try again.	ダウンロードに失敗しました。接続を確認してもう一度お試しください。
+	Stopping the previous download…	前のダウンロードを停止しています…
+	{model} is not downloaded. Transcribe asks before downloading it.	{model} はダウンロードされていません。文字起こしの前に確認します。
+	{model} is downloaded ({size}).	{model} はダウンロード済みです ({size})。
+	Part of {model} is downloaded ({size}).	{model} の一部がダウンロード済みです ({size})。
+	Downloaded speech model	ダウンロード済みの音声モデル
+	Removed {model} ({size}).	{model} を削除しました ({size})。
+	Downloading	ダウンロード中

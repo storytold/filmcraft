@@ -614,8 +614,9 @@ pub struct UiState {
     /// Open guide dialog (Add Guide / Save Guides as Template / Manage Guides).
     #[serde(default)]
     pub guide_dialog: Option<GuideDialog>,
-    /// Open speech model download dialog (Transcribe without the model, G19).
-    #[serde(default)]
+    /// Open speech model download dialog (Transcribe without the model, G19). Never saved: its
+    /// job lives only in this run.
+    #[serde(skip)]
     pub speech_download: Option<SpeechDownload>,
     /// Open Text Properties dialog (the wrench in the Properties panel's Text section).
     #[serde(default)]

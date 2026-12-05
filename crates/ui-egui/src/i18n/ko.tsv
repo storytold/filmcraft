@@ -3750,3 +3750,15 @@
 	Licence:	라이선스:
 	Download and Transcribe	다운로드 후 전사
 	Try Again	다시 시도
+	Transcribing a long recording keeps the editor busy until it finishes.	긴 녹음을 전사하는 동안에는 끝날 때까지 편집기를 사용할 수 없습니다.
+	Weights licence:	가중치 라이선스:
+	Files licence:	파일 라이선스:
+	These are the terms each publisher states. Read them before you download.	각 게시자가 밝힌 조건입니다. 다운로드하기 전에 읽어 보세요.
+	The download failed. Check your connection and try again.	다운로드에 실패했습니다. 연결을 확인하고 다시 시도하세요.
+	Stopping the previous download…	이전 다운로드를 중지하는 중…
+	{model} is not downloaded. Transcribe asks before downloading it.	{model}이(가) 다운로드되지 않았습니다. 전사하기 전에 다운로드할지 묻습니다.
+	{model} is downloaded ({size}).	{model}이(가) 다운로드되었습니다 ({size}).
+	Part of {model} is downloaded ({size}).	{model}의 일부가 다운로드되었습니다 ({size}).
+	Downloaded speech model	다운로드한 음성 모델
+	Removed {model} ({size}).	{model}을(를) 제거했습니다 ({size}).
+	Downloading	다운로드 중

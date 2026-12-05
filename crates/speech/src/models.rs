@@ -5,9 +5,15 @@
 //! FilmCraft or committed to the repository. Every file is pinned to a Hugging Face revision of
 //! OpenAI's own repositories and checked against its SHA-256 before it is used.
 //!
-//! Licence: OpenAI released the Whisper code and model weights under the MIT licence
-//! (<https://github.com/openai/whisper/blob/main/LICENSE>); the safetensors conversions OpenAI
-//! publishes at `huggingface.co/openai/whisper-*` are labelled Apache-2.0. Both are permissive.
+//! Licences are disclosed, not cleared: each model lists the terms its publishers state, with
+//! links ([`ModelInfo::licences`]). OpenAI states MIT for the Whisper code and weights
+//! (<https://github.com/openai/whisper/blob/main/LICENSE>); the safetensors files in OpenAI's
+//! Hugging Face repositories are labelled Apache-2.0. The person reads them and decides.
+//!
+//! shortcut: this catalogue is app-private and hard-codes model ids and addresses. The upgrade is
+//! the shared AI layer (storytold/craft-ai-integrations): a person picks a speech model once under
+//! the `audio.transcribe` capability, the downloader goes through its guarded resolver, and model
+//! folders are shared between Craft apps. That layer cannot run speech yet.
 
 use std::path::{Path, PathBuf};
 
@@ -23,6 +29,19 @@ pub struct ModelFile {
     pub size: u64,
 }
 
+/// A licence a publisher states for part of a model, shown as disclosure with a link.
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct LicenceLabel {
+    /// What it covers: `"weights"` or `"files"`.
+    pub covers: &'static str,
+    /// The licence as the publisher names it.
+    pub name: &'static str,
+    /// Who states it.
+    pub stated_by: &'static str,
+    /// The terms.
+    pub url: &'static str,
+}
+
 /// A downloadable speech model.
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct ModelInfo {
@@ -31,8 +50,11 @@ pub struct ModelInfo {
     /// Recognises languages other than English (and detects the language).
     pub multilingual: bool,
     pub description: &'static str,
+    /// A one-line summary of [`Self::licences`].
     pub license: &'static str,
     pub license_url: &'static str,
+    /// Every licence its publishers state, each with its terms.
+    pub licences: &'static [LicenceLabel],
     pub author: &'static str,
     /// Human-readable source page.
     pub source: &'static str,
@@ -48,6 +70,10 @@ impl ModelInfo {
 const LICENSE: &str = "MIT (OpenAI Whisper weights); Hugging Face conversion: Apache-2.0";
 const LICENSE_URL: &str = "https://github.com/openai/whisper/blob/main/LICENSE";
 const AUTHOR: &str = "OpenAI";
+static WHISPER_LICENCES: &[LicenceLabel] = &[
+    LicenceLabel { covers: "weights", name: "MIT", stated_by: "OpenAI", url: LICENSE_URL },
+    LicenceLabel { covers: "files", name: "Apache-2.0", stated_by: "Hugging Face (OpenAI's model pages)", url: "https://www.apache.org/licenses/LICENSE-2.0" },
+];
 
 macro_rules! hf {
     ($repo:literal, $rev:literal, $name:literal, $sha:literal, $size:expr) => {
@@ -65,6 +91,7 @@ static CATALOGUE: &[ModelInfo] = &[
         description: "39 M parameters. Fastest; fine for clear speech, rough on noisy audio.",
         license: LICENSE,
         license_url: LICENSE_URL,
+        licences: WHISPER_LICENCES,
         author: AUTHOR,
         source: "https://huggingface.co/openai/whisper-tiny",
         files: &[
@@ -105,6 +132,7 @@ static CATALOGUE: &[ModelInfo] = &[
         description: "74 M parameters. The default: a good balance of speed and accuracy.",
         license: LICENSE,
         license_url: LICENSE_URL,
+        licences: WHISPER_LICENCES,
         author: AUTHOR,
         source: "https://huggingface.co/openai/whisper-base",
         files: &[
@@ -145,6 +173,7 @@ static CATALOGUE: &[ModelInfo] = &[
         description: "244 M parameters. Most accurate here; about 4× slower than base.",
         license: LICENSE,
         license_url: LICENSE_URL,
+        licences: WHISPER_LICENCES,
         author: AUTHOR,
         source: "https://huggingface.co/openai/whisper-small",
         files: &[
@@ -226,6 +255,39 @@ pub fn installed(models_dir: &Path, m: &ModelInfo) -> bool {
 pub fn missing_bytes(models_dir: &Path, m: &ModelInfo) -> u64 {
     let d = model_dir(models_dir, m);
     m.files.iter().filter(|f| !valid_file(&d.join(f.name), f)).map(|f| f.size).sum()
+}
+
+/// Bytes of `m` on disk, counting only files of the expected size (no checksum, so it is cheap
+/// enough to show in a dialog), and whether every file is there.
+pub fn present(models_dir: &Path, m: &ModelInfo) -> (u64, bool) {
+    let d = model_dir(models_dir, m);
+    let sizes: Vec<Option<u64>> = m
+        .files
+        .iter()
+        .map(|f| std::fs::metadata(d.join(f.name)).ok().filter(|md| md.is_file() && md.len() == f.size && valid_name(f.name)).map(|md| md.len()))
+        .collect();
+    (sizes.iter().flatten().sum(), sizes.iter().all(Option::is_some))
+}
+
+/// Delete the downloaded files of `m` (and any `.part` left by a stopped download), then its
+/// folder when nothing else is in it. Only the catalogue's own file names are touched, never the
+/// folder as a whole. Returns the bytes freed.
+pub fn remove(models_dir: &Path, m: &ModelInfo) -> std::io::Result<u64> {
+    let d = model_dir(models_dir, m);
+    let mut freed = 0;
+    for f in m.files.iter().filter(|f| valid_name(f.name)) {
+        for path in [d.join(f.name), d.join(format!("{}.part", f.name))] {
+            if let Ok(md) = std::fs::symlink_metadata(&path)
+                && md.is_file()
+            {
+                std::fs::remove_file(&path)?;
+                freed += md.len();
+            }
+        }
+    }
+    // only succeeds when empty: anything the person put there stays
+    let _ = std::fs::remove_dir(&d);
+    Ok(freed)
 }
 
 /// The tokenizer shared by the multilingual models has one checksum.
@@ -355,6 +417,36 @@ mod tests {
     }
 
     #[test]
+    fn remove_deletes_only_the_models_own_files() {
+        static FILES: &[ModelFile] = &[ModelFile { name: "tiny.bin", url: "https://example.invalid/tiny.bin", sha256: "", size: 3 }];
+        let model = ModelInfo {
+            id: "remove-test",
+            name: "remove test",
+            multilingual: false,
+            description: "",
+            license: "",
+            license_url: "",
+            licences: &[],
+            author: "",
+            source: "",
+            files: FILES,
+        };
+        let root = tempfile::tempdir().unwrap();
+        let directory = model_dir(root.path(), &model);
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("tiny.bin"), b"abc").unwrap();
+        std::fs::write(directory.join("tiny.bin.part"), b"ab").unwrap();
+        std::fs::write(directory.join("notes.txt"), b"mine").unwrap();
+        assert_eq!(present(root.path(), &model), (3, true));
+        assert_eq!(remove(root.path(), &model).unwrap(), 5);
+        assert_eq!(present(root.path(), &model), (0, false));
+        assert!(directory.join("notes.txt").exists(), "a file the person added stays, and so does its folder");
+        std::fs::remove_file(directory.join("notes.txt")).unwrap();
+        assert_eq!(remove(root.path(), &model).unwrap(), 0);
+        assert!(!directory.exists(), "an empty folder goes");
+    }
+
+    #[test]
     fn same_length_corruption_is_not_installed() {
         static FILES: &[ModelFile] = &[ModelFile {
             name: "tiny.bin",
@@ -369,6 +461,7 @@ mod tests {
             description: "",
             license: "",
             license_url: "",
+            licences: &[],
             author: "",
             source: "",
             files: FILES,

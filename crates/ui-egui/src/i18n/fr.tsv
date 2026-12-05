@@ -3787,3 +3787,15 @@
 	Licence:	Licence :
 	Download and Transcribe	Télécharger et transcrire
 	Try Again	Réessayer
+	Transcribing a long recording keeps the editor busy until it finishes.	La transcription d'un long enregistrement occupe l'éditeur jusqu'à la fin.
+	Weights licence:	Licence des poids :
+	Files licence:	Licence des fichiers :
+	These are the terms each publisher states. Read them before you download.	Voici les conditions indiquées par chaque éditeur. Lisez-les avant de télécharger.
+	The download failed. Check your connection and try again.	Le téléchargement a échoué. Vérifiez la connexion et réessayez.
+	Stopping the previous download…	Arrêt du téléchargement précédent…
+	{model} is not downloaded. Transcribe asks before downloading it.	{model} n'est pas téléchargé. Transcrire demande avant de le télécharger.
+	{model} is downloaded ({size}).	{model} est téléchargé ({size}).
+	Part of {model} is downloaded ({size}).	Une partie de {model} est téléchargée ({size}).
+	Downloaded speech model	Modèle vocal téléchargé
+	Removed {model} ({size}).	{model} supprimé ({size}).
+	Downloading	Téléchargement

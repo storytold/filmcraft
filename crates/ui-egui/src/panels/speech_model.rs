@@ -3,8 +3,11 @@
 //! background (progress, Cancel) and transcribes. Nothing is bundled with FilmCraft; the audio
 //! never leaves the computer.
 //!
-//! Automation ids: `speechModel.download`, `speechModel.cancel`, `speechModel.license`,
-//! `speechModel.progress`.
+//! Licences are shown as disclosure: every licence the publishers state, each linked to its
+//! terms, for the person to read and decide.
+//!
+//! Automation ids: `speechModel.download`, `speechModel.cancel`, `speechModel.license.<covers>`
+//! (`weights`, `files`), `speechModel.progress`, `speechModel.stopping`.
 
 use serde_json::{Value, json};
 
@@ -40,6 +43,10 @@ pub fn dialog(app: &mut FilmcraftApp, ctx: &egui::Context) {
     };
     // the running download: how far, and whether it finished
     let job = d.job.and_then(|id| app.session.jobs.iter().find(|j| j.id == id));
+    if job.is_none() {
+        // the job is gone (cleared from the list): offer Download again instead of waiting forever
+        d.job = None;
+    }
     let progress = job.map(|j| {
         use std::sync::atomic::Ordering;
         let p = &j.progress;
@@ -65,7 +72,9 @@ pub fn dialog(app: &mut FilmcraftApp, ctx: &egui::Context) {
             }
         }
     }
-    if d.job.is_some() {
+    // a cancelled download of this model still stopping: a second one would write the same files
+    let stopping = d.job.is_none() && filmcraft_engine::transcript::downloading(m.id);
+    if d.job.is_some() || stopping {
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
     let mut keep = true;
@@ -87,16 +96,26 @@ pub fn dialog(app: &mut FilmcraftApp, ctx: &egui::Context) {
             ));
             ui.add_space(4.0);
             ui.label(tl!("The audio is not sent anywhere."));
+            ui.add_space(4.0);
+            ui.label(tl!("Transcribing a long recording keeps the editor busy until it finishes."));
             ui.add_space(8.0);
             egui::Grid::new("speech-model-facts").num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
                 ui.label(tl!("Source:"));
                 ui.label(format!("{} ({})", m.author, m.source));
                 ui.end_row();
-                ui.label(tl!("Licence:"));
-                let l = ui.hyperlink_to(m.license, m.license_url);
-                elems.push(("speechModel.license".into(), l.rect, m.license.to_string()));
-                ui.end_row();
+                for l in m.licences {
+                    ui.label(match l.covers {
+                        "weights" => tl!("Weights licence:"),
+                        "files" => tl!("Files licence:"),
+                        _ => tl!("Licence:"),
+                    });
+                    let r = ui.hyperlink_to(format!("{} ({})", l.name, l.stated_by), l.url);
+                    elems.push((format!("speechModel.license.{}", l.covers), r.rect, l.name.to_string()));
+                    ui.end_row();
+                }
             });
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new(tl!("These are the terms each publisher states. Read them before you download.")).color(app.tokens.text_dim));
             ui.add_space(8.0);
             if let Some((done, total, ..)) = &progress {
                 let f = if *total > 0 { (*done as f32 / *total as f32).clamp(0.0, 1.0) } else { 0.0 };
@@ -104,7 +123,12 @@ pub fn dialog(app: &mut FilmcraftApp, ctx: &egui::Context) {
                 elems.push(("speechModel.progress".into(), bar.rect, format!("{f:.2}")));
             }
             if !d.error.is_empty() {
-                ui.colored_label(app.tokens.danger, &d.error);
+                // the engine's text names the file and address: keep it for the tooltip
+                ui.colored_label(app.tokens.danger, tl!("The download failed. Check your connection and try again.")).on_hover_text(&d.error);
+            }
+            if stopping {
+                let r = ui.label(egui::RichText::new(tl!("Stopping the previous download…")).color(app.tokens.text_dim));
+                elems.push(("speechModel.stopping".into(), r.rect, "Stopping".into()));
             }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
@@ -113,7 +137,7 @@ pub fn dialog(app: &mut FilmcraftApp, ctx: &egui::Context) {
                 if c.clicked() {
                     cancel = true;
                 }
-                if d.job.is_none() {
+                if d.job.is_none() && !stopping {
                     let label = if d.error.is_empty() { tl!("Download and Transcribe") } else { tl!("Try Again") };
                     let o = ui.add(egui::Button::new(egui::RichText::new(label).color(egui::Color32::WHITE)).fill(app.tokens.accent));
                     elems.push(("speechModel.download".into(), o.rect, label.to_string()));

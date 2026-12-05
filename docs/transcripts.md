@@ -76,16 +76,25 @@ install any recogniser in `Session::transcriber`, which enables transcription in
 
 Weights are **never** bundled or committed. In the app, Transcribe (Text panel, or Sequence ▸
 Transcribe Sequence…) without the chosen model asks first: a dialog names the model, its download
-size, its source and its licence (with a link), and says the audio stays on the computer.
+size, its source and every licence its publishers state (each linked to its terms), says the audio
+stays on the computer, and warns that a long recording keeps the editor busy while it transcribes.
 Download and Transcribe runs `transcript.downloadModel {"wait": false}` as a background job (a
-progress bar; Cancel stops it, and a file only counts once it is complete and its SHA-256 checks out), then transcribes. Agents call
-`transcript.models` and `transcript.downloadModel` themselves (`wait` defaults to true).
+progress bar; Cancel stops it, and a file only counts once it is complete and its SHA-256 checks out), then transcribes. A second download
+of the same model is refused until a cancelled one has stopped. Settings ▸ Media Analysis &
+Transcription shows whether the chosen model is downloaded, and **Remove** deletes its files
+(`transcript.removeModel`). Agents call `transcript.models`, `transcript.downloadModel` and
+`transcript.removeModel` themselves (`wait` defaults to true).
 
-**Licence check (G19).** OpenAI released the Whisper code and weights under the MIT licence; the
-safetensors conversions in OpenAI's own Hugging Face repositories are labelled Apache-2.0. Both
-allow downloading and using them in FilmCraft without conditions beyond keeping the notice, which
-`transcript.models` and the dialog show. The inference code is ours on candle (MIT OR Apache-2.0),
-so no GPL code is involved, and nothing model-derived is shipped in the app.
+**Licences (G19).** FilmCraft discloses the terms each publisher states and links them; the
+person reads them and decides. OpenAI states MIT for the Whisper code and weights; the safetensors
+files in OpenAI's Hugging Face repositories are labelled Apache-2.0. The dialog and
+`transcript.models` (`licences`) list both. The inference code is ours on candle (MIT OR
+Apache-2.0), and nothing model-derived is shipped in the app.
+
+This is an interim, app-private catalogue (a `shortcut:` in `crates/speech/src/models.rs`). The
+upgrade is the shared AI layer in storytold/craft-ai-integrations: a person chooses a speech model
+once under `audio.transcribe`, downloads go through its guarded resolver, and model folders are
+shared between Craft apps.
 
 Models are downloaded into
 `<data dir>/models/<id>/` (see `filmcraft_engine::autosave::default_data_dir`), each file pinned to a
@@ -93,9 +102,9 @@ revision of OpenAI's Hugging Face repositories and checked against its SHA-256:
 
 | Id | Languages | Licence |
 |---|---|---|
-| `whisper-tiny` | multilingual | MIT (OpenAI); HF conversion Apache-2.0 |
-| `whisper-base` (default) | multilingual | MIT (OpenAI); HF conversion Apache-2.0 |
-| `whisper-small` | multilingual | MIT (OpenAI); HF conversion Apache-2.0 |
+| `whisper-tiny` | multilingual | Weights: MIT (stated by OpenAI); files: Apache-2.0 (as labelled on Hugging Face) |
+| `whisper-base` (default) | multilingual | Weights: MIT (stated by OpenAI); files: Apache-2.0 (as labelled on Hugging Face) |
+| `whisper-small` | multilingual | Weights: MIT (stated by OpenAI); files: Apache-2.0 (as labelled on Hugging Face) |
 
 ### Testing
 

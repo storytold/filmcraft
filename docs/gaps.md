@@ -352,13 +352,16 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 
 - **Done:** `whisper` is a default feature of the `filmcraft` and `filmcraft-cli` apps, so
   release builds transcribe. Transcribe without the model asks first (size, source, licence, the
-  audio stays local), downloads it as a cancellable background job and then transcribes. The
-  licence check is in [transcripts.md](transcripts.md#models).
+  audio stays local), downloads it as a cancellable background job and then transcribes. Settings
+  ▸ Media Analysis & Transcription removes a downloaded model. The licences are disclosed, not
+  cleared: see [transcripts.md](transcripts.md#models).
 - **Limits:** the release configuration was only built on macOS arm64 (riscv64, FreeBSD and
   Windows-ARM now compile candle too). Measured on an Apple M1 Ultra (clean
   `cargo build --release -p filmcraft -p filmcraft-cli`, #2507): Whisper adds about 7 s (4%) to
   the build, 2.8 MB (5.5%) to `filmcraft` and 2.8 MB (7.5%) to `filmcraft-cli`. The
-  transcription itself runs on the UI thread until the background-job change (#2517) lands.
+  transcription itself runs on the UI thread until the background-job change (#2517) lands. The
+  catalogue is app-private until the shared AI layer can run speech, and downloads do not yet
+  go through its guarded resolver (a follow-up).
 - **Estimate:** 0 h.
 
 ## G20. The web app shell
