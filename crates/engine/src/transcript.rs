@@ -166,10 +166,12 @@ fn transcript_cache(s: &Session) -> Option<std::path::PathBuf> {
     (s.prefs.media_analysis.cache_results == "mediaCache").then(|| s.media_cache_dir()).flatten()
 }
 
-/// What a cached transcript of `item` must match: the file's identity as it is now (read from
-/// the file, not the one recorded at import, which may be stale), the item's duration, the model
-/// and the options. None for items without a readable file (generators, offline or missing media).
-fn cache_key(s: &Session, item: ItemId, model: &str, opts: &Options) -> Option<crate::transcript_cache::Key> {
+/// The identity of `item`'s file as it is now, if it is the one recorded on the item. The record
+/// is made when the file is imported, linked or reopened after a change (`media_watch`), when the
+/// media pool opens the source the audio is decoded from; a file that changed since then would be
+/// transcribed from the source of the old file. None also for items without a readable file
+/// (generators, offline or missing media) and items from older projects, which have no record.
+fn current_identity(s: &Session, item: ItemId) -> Option<filmcraft_project::MediaIdentity> {
     let ItemKind::Media(m) = &s.project.item(item)?.kind else { return None };
     let filmcraft_project::MediaRef::File { path } = &m.media else { return None };
     if m.offline {
@@ -177,6 +179,21 @@ fn cache_key(s: &Session, item: ItemId, model: &str, opts: &Options) -> Option<c
     }
     let file = s.media.follow(path).ok()?;
     let identity = crate::relink::identity_of(&*s.services, &file).ok()?;
+    (m.identity == Some(identity)).then_some(identity)
+}
+
+/// Whether a transcript made now may be stored: not when its audio may come from a proxy, which
+/// can sound different from the file the entry is keyed by (reading entries made from the
+/// original is fine).
+fn may_store(s: &Session, item: ItemId) -> bool {
+    !(s.media.use_proxies() && s.project.item(item).and_then(|it| it.as_media()).is_some_and(|m| m.proxy.is_some()))
+}
+
+/// What a cached transcript of `item` must match: the file's identity ([`current_identity`]), the
+/// item's duration, the model and the options.
+fn cache_key(s: &Session, item: ItemId, model: &str, opts: &Options) -> Option<crate::transcript_cache::Key> {
+    let identity = current_identity(s, item)?;
+    let ItemKind::Media(m) = &s.project.item(item)?.kind else { return None };
     Some(crate::transcript_cache::Key {
         identity,
         duration: m.duration().0,
@@ -229,7 +246,11 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
         };
         let mut tr = rec.transcribe(&audio, &opts, &mut |_, _| true).map_err(speech_err)?;
         tr.normalize();
+        // Stored only if the file still is what the key says after decoding (a cheap guard: the
+        // fingerprint covers the size and both ends, not every byte).
         if let (Some(dir), Some(key)) = (&cache, &key)
+            && may_store(s, item)
+            && current_identity(s, item) == Some(key.identity)
             && let Err(e) = crate::transcript_cache::store(dir, key, &tr)
         {
             // The transcript is still used; only the next project has to transcribe it again.

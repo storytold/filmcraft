@@ -164,7 +164,10 @@ fn a_damaged_entry_is_transcribed_again_and_delete_clears_the_cache() {
     bad_word["transcript"]["words"][0]["text"] = json!("");
     let mut other_version = serde_json::from_slice::<Value>(&sound).unwrap();
     other_version["version"] = json!(99);
-    for damaged in [truncated, serde_json::to_vec(&bad_word).unwrap(), serde_json::to_vec(&other_version).unwrap()] {
+    // Transcript fields have serde defaults; a cache entry without its words is still a miss.
+    let mut no_words = serde_json::from_slice::<Value>(&sound).unwrap();
+    no_words["transcript"].as_object_mut().unwrap().remove("words");
+    for damaged in [truncated, serde_json::to_vec(&bad_word).unwrap(), serde_json::to_vec(&other_version).unwrap(), serde_json::to_vec(&no_words).unwrap()] {
         std::fs::write(&entry, damaged).unwrap();
         assert_eq!(fresh_runs().1, 1, "a damaged entry was used");
         assert_eq!(fresh_runs().1, 0, "the damaged entry was not replaced");
@@ -179,5 +182,53 @@ fn a_damaged_entry_is_transcribed_again_and_delete_clears_the_cache() {
     let r = s.execute("mediaCache.clean", json!({})).unwrap();
     assert!(entries(&cache).is_empty(), "{r}");
     assert_eq!(fresh_runs().1, 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A file that changed on disk after the project opened it is transcribed from the source the
+/// project still holds, so nothing is cached under the new file's identity until the change is
+/// picked up (`media.refreshChanged`, as the app does on its own).
+#[test]
+fn a_changed_file_is_cached_only_once_the_project_reopens_it() {
+    let dir = tmp_dir("transcript-cache-changed");
+    let cache = dir.join("cache");
+    let file = write_wav(&dir.join("Take.wav"), 440.0);
+    let (mut s, rec) = project(&cache, "whisper-base");
+    let item = import(&mut s, &file);
+    s.execute("media.refreshChanged", json!({})).unwrap();
+    // Same name and size, other sound; a newer modification time.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    write_wav(&dir.join("Take.wav"), 660.0);
+    let r = generate(&mut s, item, json!({}));
+    assert_eq!((rec.runs.load(Ordering::SeqCst), r["cached"].clone()), (1, json!([])));
+    assert!(entries(&cache).is_empty(), "cached under an identity the audio did not come from");
+    let r = s.execute("media.refreshChanged", json!({})).unwrap();
+    assert_eq!(r["refreshed"], json!([item.0]));
+    generate(&mut s, item, json!({}));
+    assert_eq!(entries(&cache).len(), 1, "the reopened file is cached");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Audio from an attached proxy may differ from the original, so a transcript made with proxies
+/// on is not stored under the original's key; with them off it is.
+#[test]
+fn a_transcript_made_from_proxy_audio_is_not_cached() {
+    use filmcraft_media::DemoScene;
+    let dir = tmp_dir("transcript-cache-proxy");
+    let cache = dir.join("cache");
+    let original = dir.join("a.mov");
+    crate::media_test_util::make_movie(&original, DemoScene::Aurora, 64, 36, 48);
+    let proxy = dir.join("a-proxy.mov");
+    crate::media_test_util::make_movie(&proxy, DemoScene::Plasma, 32, 18, 48);
+    let (mut s, rec) = project(&cache, "whisper-base");
+    let item = import(&mut s, &original.to_string_lossy());
+    s.execute("media.attachProxies", json!({"item": item.0, "path": proxy.to_string_lossy()})).unwrap();
+    s.execute("media.toggleProxies", json!({"enabled": true})).unwrap();
+    generate(&mut s, item, json!({}));
+    assert_eq!(rec.runs.load(Ordering::SeqCst), 1);
+    assert!(entries(&cache).is_empty(), "a proxy's transcript went into the cache");
+    s.execute("media.toggleProxies", json!({"enabled": false})).unwrap();
+    generate(&mut s, item, json!({}));
+    assert_eq!(entries(&cache).len(), 1);
     let _ = std::fs::remove_dir_all(&dir);
 }

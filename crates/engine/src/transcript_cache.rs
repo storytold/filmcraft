@@ -13,7 +13,7 @@
 //!   language or option never reuses an entry, even if two keys share a file name.
 //! - **Safety.** Entries are written to a temporary file and renamed into place. A read stops at
 //!   [`MAX_ENTRY_BYTES`]; an entry that is too large, cannot be parsed, has another version or key,
-//!   or is not a normalized, well-formed transcript ([`Transcript::normalize`],
+//!   lacks a transcript field, or is not a normalized, well-formed transcript ([`Transcript::normalize`],
 //!   [`Transcript::check`]) is a miss and is written again after transcribing.
 //! - **Cleaning.** The folder is part of the media cache, so Media Cache ▸ Delete… and the
 //!   automatic deletion policy remove its entries like any other cache file.
@@ -22,7 +22,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use filmcraft_project::{MediaIdentity, Transcript};
+use filmcraft_project::{MediaIdentity, Speaker, Transcript, Word};
 use serde::{Deserialize, Serialize};
 
 /// The media cache subfolder that holds transcripts.
@@ -52,11 +52,28 @@ pub struct Key {
     pub max_speakers: usize,
 }
 
-#[derive(Serialize, Deserialize)]
-struct Entry {
+#[derive(Serialize)]
+struct Entry<'a> {
+    version: u32,
+    key: &'a Key,
+    transcript: &'a Transcript,
+}
+
+/// An entry as read back. Unlike [`Transcript`], whose fields all have defaults, every field
+/// [`store`] writes is required, so an entry that lost one is a miss, not an empty transcript.
+#[derive(Deserialize)]
+struct StoredEntry {
     version: u32,
     key: Key,
-    transcript: Transcript,
+    transcript: StoredTranscript,
+}
+
+#[derive(Deserialize)]
+struct StoredTranscript {
+    language: String,
+    source: String,
+    speakers: Vec<Speaker>,
+    words: Vec<Word>,
 }
 
 /// `<media cache>/Transcripts`.
@@ -97,12 +114,13 @@ pub fn load(cache: &Path, key: &Key) -> Option<Transcript> {
     if bytes.len() as u64 > MAX_ENTRY_BYTES {
         return None;
     }
-    let entry: Entry = serde_json::from_slice(&bytes).ok()?;
+    let entry: StoredEntry = serde_json::from_slice(&bytes).ok()?;
     if entry.version != VERSION || entry.key != *key {
         return None;
     }
+    let StoredTranscript { language, source, speakers, words } = entry.transcript;
+    let t = Transcript { language, source, speakers, words };
     // Entries are stored normalized; one that normalizing would change was altered or damaged.
-    let t = entry.transcript;
     let mut normal = t.clone();
     normal.normalize();
     (normal == t && t.check().is_ok()).then_some(t)
@@ -117,7 +135,7 @@ pub fn store(cache: &Path, key: &Key, t: &Transcript) -> std::io::Result<()> {
         return Err(std::io::Error::other(format!("{} is not a folder", dir.display())));
     }
     let name = file_name(key).ok_or_else(|| std::io::Error::other("the cache key cannot be encoded"))?;
-    let entry = Entry { version: VERSION, key: key.clone(), transcript: t.clone() };
+    let entry = Entry { version: VERSION, key, transcript: t };
     let bytes = serde_json::to_vec(&entry).map_err(std::io::Error::other)?;
     let tmp = dir.join(format!(".{name}.{}-{}.tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     let written = std::fs::File::create_new(&tmp).and_then(|mut f| f.write_all(&bytes)).and_then(|()| std::fs::rename(&tmp, dir.join(&name)));

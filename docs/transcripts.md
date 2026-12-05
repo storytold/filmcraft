@@ -25,7 +25,12 @@ the control channel and MCP agents can do the same.
   items in `cached`. An entry is reused only for the same file (its size and content fingerprint,
   read from the file when transcribing, as relinking uses), the same item duration, the same model,
   the same requested language (auto-detect is its own key) and the same speaker labelling and
-  speaker limit. A damaged, unreadable or oversized entry is a miss and is written again. The
+  speaker limit. The cache is used only when the file is the one the project last opened (its
+  identity matches the item's record, which is updated when the file is imported, linked or
+  reopened after a change), so a file changed on disk is cached once the project reopens it; items
+  from projects older than identity records are not cached. A transcript made with proxies on is
+  not stored, since a proxy's audio may differ from the original. A damaged, unreadable, incomplete
+  or oversized entry is a miss and is written again. The
   folder is part of the media cache, so Media Cache ▸ Delete… and the automatic deletion policy
   remove its entries. **In the project** keeps transcripts in the `.fcproj` only: nothing is read
   from or written to the cache. Transcripts brought with `transcript.set` and later edits (renamed
