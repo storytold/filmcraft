@@ -1,22 +1,6 @@
 # Inventory ids the Le Everything session does not cover yet. Task 11 removes each id as a lesson covers it.
 
 [[excluded]]
-id = "cmd:clip.createMulticam"
-reason = "pending Le Everything lesson (Task 11)"
-
-[[excluded]]
-id = "cmd:clip.multicamEnable"
-reason = "pending Le Everything lesson (Task 11)"
-
-[[excluded]]
-id = "cmd:clip.multicamFlatten"
-reason = "pending Le Everything lesson (Task 11)"
-
-[[excluded]]
-id = "panel:Learn"
-reason = "pending Le Everything lesson (Task 11)"
-
-[[excluded]]
 id = "ui:app.language.bosnian"
 reason = "language picker entry: Edit > Language lists each interface language in its own name; picking one is a setting, not a skill to teach"
 
@@ -83,52 +67,3 @@ reason = "language picker entry: Edit > Language lists each interface language i
 [[excluded]]
 id = "ui:app.language.ukrainian"
 reason = "language picker entry: Edit > Language lists each interface language in its own name; picking one is a setting, not a skill to teach"
-
-[[excluded]]
-id = "ui:learn.continue"
-reason = "pending Le Everything lesson (Task 11)"
-
-[[excluded]]
-id = "ui:learn.dismissNotice"
-reason = "pending Le Everything lesson (Task 11)"
-
-[[excluded]]
-id = "ui:learn.exit"
-reason = "pending Le Everything lesson (Task 11)"
-
-[[excluded]]
-id = "ui:learn.resetDemo"
-reason = "pending Le Everything lesson (Task 11)"
-
-[[excluded]]
-id = "ui:learn.restart"
-reason = "pending Le Everything lesson (Task 11)"
-
-[[excluded]]
-id = "ui:learn.start"
-reason = "pending Le Everything lesson (Task 11)"
-
-[[excluded]]
-id = "ui:multicam.editCamerasDialog"
-reason = "pending Le Everything lesson (Task 11)"
-
-[[excluded]]
-id = "ui:multicam.recordToggle"
-reason = "pending Le Everything lesson (Task 11)"
-
-[[excluded]]
-id = "ui:multicam.toggleView"
-reason = "pending Le Everything lesson (Task 11)"
-
-
-[[excluded]]
-id = "ui:view.display.multicam"
-reason = "pending Le Everything lesson (Task 11)"
-
-[[excluded]]
-id = "ui:window.workspace.allpanels"
-reason = "pending Le Everything lesson (Task 11)"
-
-[[excluded]]
-id = "ui:window.workspace.learning"
-reason = "pending Le Everything lesson (Task 11)"

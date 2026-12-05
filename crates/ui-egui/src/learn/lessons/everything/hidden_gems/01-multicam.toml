@@ -1,0 +1,36 @@
+id = "everything.hiddenGems.multicam"
+session = "everything"
+order = 130
+title = "Hidden gems: multi-camera editing"
+workspace = "Editing"
+checkpoint = "everything/full"
+covers = [
+    "cmd:clip.createMulticam",
+    "cmd:clip.multicamEnable",
+    "cmd:clip.multicamFlatten",
+    "ui:multicam.toggleView",
+    "ui:view.display.multicam",
+    "ui:multicam.recordToggle",
+    "ui:multicam.editCamerasDialog",
+]
+
+[[step]]
+target = "panel.Project"
+reveal = { panel = "Project" }
+text = "Shot one scene with several cameras? Select the clips in Project and choose Clip > Create Multi-Camera Source Sequence. It lines them up by In or Out points, timecode, a marker, or their sound."
+done = "next"
+
+[[step]]
+target = "panel.Program"
+text = "Put the multi-camera clip in a sequence and press Shift+0, or choose View > Display Mode > Multi-Camera. The Program monitor shows every angle in a grid beside the program picture."
+done = "next"
+
+[[step]]
+target = "panel.Program"
+text = "Press 0 to turn Multi-Camera Record on, then play. Click an angle, or press 1 to 9, to cut to it as it plays. When stopped, clicking an angle switches the clip under the playhead."
+done = "next"
+
+[[step]]
+target = "panel.Program"
+text = "Edit Cameras, in the Program monitor's settings menu, renames angles and turns each one on or off. Clip > Multi-Camera > Enable turns the switching on or off for a clip, and Flatten replaces the multi-camera clips with the angles they show."
+done = "next"

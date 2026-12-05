@@ -1,0 +1,34 @@
+id = "everything.hiddenGems.learning"
+session = "everything"
+order = 131
+title = "Hidden gems: All Panels, Learning and the Learn panel"
+checkpoint = "everything/full"
+covers = [
+    "ui:window.workspace.learning",
+    "ui:learn.start",
+    "ui:learn.continue",
+    "ui:learn.restart",
+    "ui:learn.resetDemo",
+    "ui:learn.exit",
+    "ui:learn.dismissNotice",
+]
+
+[[step]]
+text = "Looking for a panel you have never seen? Choose Window > Workspaces > All Panels: it opens every panel at once, in tabs."
+done = { command = "window.workspace.allpanels" }
+
+[[step]]
+text = "The Learning workspace (Alt+Shift+7) is the plain editing layout these tours use. The Learn panel joins it only while a tour runs; your saved workspaces are never changed."
+done = "next"
+
+[[step]]
+target = "panel.Learn"
+reveal = { panel = "Learn" }
+text = "The Learn panel lists every lesson. Start one, Continue where you stopped, or Restart it. Reset Demo Project puts the practice project back as it was. Help > Learn opens this panel at any time."
+done = "next"
+
+[[step]]
+target = "panel.Learn"
+reveal = { panel = "Learn" }
+text = "Exit Tour ends a lesson and brings back your own project and workspace. The first-launch notice can be turned off for good: choose Don't Show the Learn Notice Again. That is the whole tour: well done."
+done = "next"
