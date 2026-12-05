@@ -554,8 +554,7 @@ pub(crate) fn h264_factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &
 /// 4:2:0, length-prefixed / OBU samples with `av1C` in the sample entry.
 struct Av1Encoder {
     enc: craft_video::av1::Encoder,
-    w: u32,
-    h: u32,
+    entry: SampleEntry,
     rate: FrameRate,
     y: Vec<u8>,
     u: Vec<u8>,
@@ -575,10 +574,7 @@ impl Av1Encoder {
 
 impl VideoEncoder for Av1Encoder {
     fn sample_entry(&self) -> SampleEntry {
-        let av1c = filmcraft_isobmff::Av1Config::parse(&self.enc.av1c()).unwrap_or_default();
-        let mut e = SampleEntry::av1(av1c, self.w as u16, self.h as u16);
-        self.signal.apply_to(&mut e, false);
-        e
+        self.entry.clone()
     }
     fn timescale(&self) -> u32 {
         self.rate.num.max(1) as u32
@@ -617,6 +613,9 @@ pub(crate) fn av1_factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &E
     let mut cfg = craft_video::av1::EncoderConfig::new(w, h, fps_num, fps_den);
     let keyint = s.keyframe_distance.filter(|k| *k > 0).unwrap_or_else(|| ((rate.num as f64 / rate.den.max(1) as f64) * 2.0).round().max(1.0) as u32);
     cfg.keyint = keyint.max(1);
+    cfg.color_primaries = s.signal.primaries;
+    cfg.transfer_characteristics = s.signal.transfer;
+    cfg.matrix_coefficients = s.signal.matrix;
     let kbps = s.bitrate_kbps.max(100);
     cfg.rate = match s.bitrate_mode {
         BitrateMode::Cbr => craft_video::av1::RateControl::Bitrate { kbps },
@@ -627,25 +626,25 @@ pub(crate) fn av1_factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &E
         }
         _ => craft_video::av1::RateControl::Bitrate { kbps },
     };
-    Some(
-        craft_video::av1::Encoder::new(cfg)
-            .map(|enc| {
-                Box::new(Av1Encoder {
-                    enc,
-                    w,
-                    h,
-                    rate,
-                    y: Vec::new(),
-                    u: Vec::new(),
-                    v: Vec::new(),
-                    y16: Vec::new(),
-                    u16: Vec::new(),
-                    v16: Vec::new(),
-                    signal: s.signal,
-                }) as Box<dyn VideoEncoder>
-            })
-            .map_err(|e| ExportError::Encode(e.to_string())),
-    )
+    let create = || -> Result<Box<dyn VideoEncoder>> {
+        let enc = craft_video::av1::Encoder::new(cfg).map_err(|err| ExportError::Encode(err.to_string()))?;
+        let av1c = filmcraft_isobmff::Av1Config::parse(&enc.av1c()).map_err(|err| ExportError::Encode(format!("invalid software AV1 configuration: {err}")))?;
+        let mut entry = SampleEntry::av1(av1c, w as u16, h as u16);
+        s.signal.apply_to(&mut entry, false);
+        Ok(Box::new(Av1Encoder {
+            enc,
+            entry,
+            rate,
+            y: Vec::new(),
+            u: Vec::new(),
+            v: Vec::new(),
+            y16: Vec::new(),
+            u16: Vec::new(),
+            v16: Vec::new(),
+            signal: s.signal,
+        }))
+    };
+    Some(create())
 }
 
 #[cfg(test)]
