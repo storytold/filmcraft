@@ -28,7 +28,7 @@ pub const CHECKPOINTS: [&str; 8] =
 pub const SCRIPT: [&str; 3] = ["Welcome to FilmCraft.", "In this lesson you will cut, mix and caption a short video.", "Let's make something great together."];
 
 /// Seconds of quiet before the narration starts (the Cutting lesson removes it).
-const LEAD_IN: f64 = 2.0;
+pub const LEAD_IN: f64 = 2.0;
 /// Quiet between sentences, in seconds.
 const GAP: f64 = 0.4;
 const CLIP_SECONDS: f64 = 20.0;
@@ -151,9 +151,19 @@ impl Builder<'_> {
         let paths: Vec<String> = [&m.narration, &m.music, &m.whoosh, &m.pop, &m.ding, &m.overlay].iter().map(|p| p.to_string_lossy().into_owned()).collect();
         let r = self.run("file.import", json!({ "paths": paths }))?;
         let ids: Vec<ItemId> = r["items"].as_array().map(|a| a.iter().filter_map(Value::as_u64).map(ItemId).collect()).unwrap_or_default();
-        let [narration, music, whoosh, pop, ding, overlay] = ids[..] else {
-            return Err(format!("file.import did not import every demo file: {r}"));
+        // each file's item, found by its name (the import may order or skip files)
+        let by_name = |path: &Path| -> Result<ItemId, String> {
+            let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            ids.iter()
+                .copied()
+                .find(|id| {
+                    self.s.project.item(*id).is_some_and(|i| i.name == stem || Path::new(&i.name).file_stem().is_some_and(|n| n.to_string_lossy() == stem))
+                })
+                .ok_or_else(|| format!("file.import did not import {}: {r}", path.display()))
         };
+        let m = &self.media;
+        let (narration, music, whoosh, pop, ding, overlay) =
+            (by_name(&m.narration)?, by_name(&m.music)?, by_name(&m.whoosh)?, by_name(&m.pop)?, by_name(&m.ding)?, by_name(&m.overlay)?);
         // the speaking clip's picture: a procedural scene, added the way Import ▸ Demo Footage does
         let rate = self.s.sequence_rate();
         let pool = self.s.media.clone();
@@ -222,7 +232,8 @@ impl Builder<'_> {
     fn sequence_end_on_video(&self) -> Tick {
         self.s
             .active_sequence()
-            .and_then(|q| q.video_tracks.first())
+            // the track the talk was placed on ("V1"), found by its clip rather than by index
+            .and_then(|q| q.video_tracks.iter().find(|t| t.items.iter().any(|i| i.item == self.items.video)))
             .map(|t| t.items.iter().map(|i| i.start + i.duration).max().unwrap_or(Tick::ZERO))
             .unwrap_or(Tick::ZERO)
     }
@@ -255,7 +266,10 @@ fn write_media(dir: &Path) -> Result<Media, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let write = |name: &str, bytes: &[u8]| -> Result<PathBuf, String> {
         let p = dir.join(name);
-        std::fs::write(&p, bytes).map_err(|e| format!("{}: {e}", p.display()))?;
+        // a file that already holds these bytes is left alone (it may be open in a running lesson)
+        if std::fs::read(&p).ok().as_deref() != Some(bytes) {
+            std::fs::write(&p, bytes).map_err(|e| format!("{}: {e}", p.display()))?;
+        }
         Ok(p)
     };
     let Narration { samples: speech, sentences, .. } = narration();

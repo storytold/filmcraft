@@ -42,7 +42,13 @@ fn captions_checkpoint_has_speech_track() {
     let speech = speech.expect("the narration is on an audio track");
     let caps = &seq.caption_tracks.first().expect("a caption track").captions;
     assert!(caps.len() >= 2, "one caption per spoken sentence");
-    assert!(crate::learn_demo::speech_available(), "the built-in voice speaks the narration");
+    if crate::learn_demo::speech_available() {
+        let samples = std::fs::read(dir.path().join("learn/demo/basic/captions/Narration.wav")).unwrap();
+        assert!(samples[44..].iter().any(|b| *b != 0), "the narration is not silent");
+    }
+    // with speech or without (the fallback), the captions say the written script
+    let texts: Vec<&str> = caps.iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(texts, crate::learn_demo::SCRIPT.to_vec());
     for c in caps {
         assert!(c.start >= speech.start && c.start < speech.start + speech.duration, "captions fall inside the speech");
     }
@@ -83,7 +89,53 @@ fn demo_files_live_under_learn_dir() {
 #[test]
 fn checkpoint_is_deterministic() {
     let dir = tempfile::tempdir().unwrap();
-    let a = filmcraft_format::encode(&build(dir.path(), "everything/full"), true);
-    let b = filmcraft_format::encode(&build(dir.path(), "everything/full"), true);
-    assert!(a == b, "the same checkpoint gives the same project");
+    let files = |p: &Project| -> Vec<(String, Vec<u8>)> {
+        p.items
+            .values()
+            .filter_map(|i| match &i.kind {
+                ItemKind::Media(m) => match &m.media {
+                    MediaRef::File { path } => Some((path.clone(), std::fs::read(path).unwrap())),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect()
+    };
+    let pa = build(dir.path(), "everything/full");
+    let fa = files(&pa);
+    let other = tempfile::tempdir().unwrap();
+    let pb = build(other.path(), "everything/full");
+    let fb = files(&pb);
+    assert!(
+        filmcraft_format::encode(&pa, true) == filmcraft_format::encode(&build(dir.path(), "everything/full"), true),
+        "the same checkpoint gives the same project"
+    );
+    assert!(!fa.is_empty() && fa.len() == fb.len());
+    for ((na, a), (nb, b)) in fa.iter().zip(&fb) {
+        assert!(a == b, "{na} and {nb} differ between builds");
+    }
+}
+
+#[test]
+fn cut_removes_the_lead_in_from_every_track() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = build(dir.path(), "basic/cut");
+    let seq = seq_of(&p).unwrap();
+    let lead_in = filmcraft_time::Tick::from_seconds_f64(crate::learn_demo::LEAD_IN);
+    let clips: Vec<_> = seq.all_tracks().flat_map(|t| &t.items).collect();
+    assert!(clips.len() >= 2, "the picture and the narration");
+    for c in clips {
+        assert!(c.source_in >= lead_in, "{} still shows the lead-in", c.name);
+    }
+}
+
+#[test]
+fn slow_motion_shot_follows_the_talk_on_v1() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = build(dir.path(), "basic/speed");
+    let seq = seq_of(&p).unwrap();
+    let v1 = seq.video_tracks.first().unwrap();
+    assert_eq!(v1.name, "Video 1");
+    let slow = v1.items.iter().find(|c| c.speed < 1.0).expect("a slowed clip on V1");
+    assert!(v1.items.iter().filter(|c| c.speed >= 1.0).all(|c| c.start + c.duration <= slow.start), "it comes after the talk");
 }
