@@ -1542,3 +1542,23 @@ fn negative_place_and_marker_times_are_refused() {
     s.execute("markers.add", json!({"frame": 0, "name": "start"})).unwrap();
     assert!(s.active_sequence().unwrap().markers.iter().any(|m| m.start == Tick::ZERO && m.name == "start"));
 }
+
+/// `executed` sees every top-level success, journaled or not, drops failures, keeps only the newest
+/// entries and is emptied by `take_executed`.
+#[test]
+fn executed_records_successes_bounded_and_drains() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", serde_json::json!({"width": 160, "height": 90})).unwrap();
+    s.execute("file.autoSaveStatus", serde_json::json!({})).unwrap();
+    assert!(s.execute("no.suchCommand", serde_json::json!({})).is_err());
+    let ids: Vec<_> = s.take_executed().into_iter().map(|(id, _)| id).collect();
+    assert_eq!(ids, ["file.newSequence", "file.autoSaveStatus"], "journaled and report-only successes, no failure");
+    assert!(s.journal.len() < ids.len(), "the journal leaves the report-only command out");
+    assert!(s.take_executed().is_empty(), "drained");
+    for i in 0..EXECUTED_MAX + 10 {
+        s.execute("file.autoSaveStatus", serde_json::json!({"n": i})).unwrap();
+    }
+    let kept = s.take_executed();
+    assert!(kept.len() <= EXECUTED_MAX);
+    assert_eq!(kept.last().map(|(_, p)| p["n"].clone()), Some(serde_json::json!(EXECUTED_MAX + 9)), "the newest is kept");
+}

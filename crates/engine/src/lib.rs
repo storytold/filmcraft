@@ -525,6 +525,9 @@ pub enum Event {
     RevealInProject(ItemId),
 }
 
+/// The most entries [`Session::executed`] keeps.
+pub const EXECUTED_MAX: usize = 256;
+
 pub struct Session {
     pub project: Arc<Project>,
     /// Runtime identity of the opened project, stable across edits/undo and renewed on replacement.
@@ -543,6 +546,9 @@ pub struct Session {
     pub events: Vec<Event>,
     /// Commands executed (for macros/debugging): (id, params).
     pub journal: Vec<(String, Value)>,
+    /// Every top-level command that succeeded since the last [`Session::take_executed`], journaled
+    /// or not, newest last (the Learn tour watches it). Bounded at [`EXECUTED_MAX`] entries.
+    pub executed: Vec<(String, Value)>,
     /// Background jobs (exports, render previews…).
     pub jobs: Vec<Job>,
     /// Export job → the offline items it drew the slate for, filled when the export finishes
@@ -675,6 +681,7 @@ impl Session {
             services,
             events: Vec::new(),
             journal: Vec::new(),
+            executed: Vec::new(),
             jobs: Vec::new(),
             export_offline: Default::default(),
             prefs: Default::default(),
@@ -941,6 +948,9 @@ impl Session {
         self.sync_persistence();
         // playback reads the newest snapshot (mixer moves, mutes… are heard while playing)
         self.previews.live.publish_project(self.project.clone());
+        if r.is_ok() && self.exec_depth == 0 {
+            self.note_executed(id, params.clone());
+        }
         if r.is_ok() && journal {
             self.journal.push((id.to_string(), params));
             if self.journal.len() > 10_000 {
@@ -948,6 +958,21 @@ impl Session {
             }
         }
         r
+    }
+
+    /// Record a command that ran outside [`Session::execute`] (a UI command run by a menu or a
+    /// shortcut) in [`Session::executed`], keeping the newest [`EXECUTED_MAX`].
+    pub fn note_executed(&mut self, id: &str, params: Value) {
+        self.executed.push((id.to_string(), params));
+        if self.executed.len() > EXECUTED_MAX {
+            let extra = self.executed.len() - EXECUTED_MAX;
+            self.executed.drain(..extra);
+        }
+    }
+
+    /// Drain [`Session::executed`]: the commands that succeeded since the last call, oldest first.
+    pub fn take_executed(&mut self) -> Vec<(String, Value)> {
+        std::mem::take(&mut self.executed)
     }
 
     /// Another command arrives while trim-mode playback runs: a dynamic trim is committed first

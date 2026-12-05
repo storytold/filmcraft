@@ -375,6 +375,8 @@ pub struct FilmcraftApp {
     /// A plain notice the host posts (Nightly session health), shown above the status bar
     /// until dismissed (see [`notices`]). Not a modal: a Launcher start has nobody to dismiss one.
     pub notice: Option<notices::Notice>,
+    /// The Learn tour running, if any (drawn over the panels each pass).
+    pub learn: Option<learn::Tour>,
     /// Fault injection for robustness tests: the next UI pass panics.
     #[doc(hidden)]
     pub panic_next_frame: bool,

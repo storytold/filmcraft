@@ -258,8 +258,20 @@ fn export_preview_command<'a>(app: &FilmcraftApp, id: &'a str, params: &Value) -
     }
 }
 
-/// Execute a UI or engine command by id.
-pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut params: Value) -> Result<Value, String> {
+/// Execute a UI or engine command by id. A UI command that succeeds is noted in
+/// `Session::executed` beside the engine's own commands, so observers (the Learn tour) see both.
+pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: Value) -> Result<Value, String> {
+    let noted = filmcraft_engine::commands::find(id).is_none().then(|| params.clone());
+    let r = run_command(app, ctx, id, params);
+    if r.is_ok()
+        && let Some(params) = noted
+    {
+        app.session.note_executed(id, params);
+    }
+    r
+}
+
+fn run_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut params: Value) -> Result<Value, String> {
     app.ui.script.sync_project(&app.session.project_instance, &app.session.state.script_tabs);
     if let Some(command) = export_preview_command(app, id, &params) {
         return crate::panels::export_mode::preview_command(app, command, &params);

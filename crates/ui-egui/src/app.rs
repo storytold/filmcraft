@@ -92,6 +92,7 @@ impl FilmcraftApp {
             ui_clock: 0.0,
             ui_clock_offset: None,
             notice: None,
+            learn: None,
             #[cfg(test)]
             test_now: None,
             value_press: None,
@@ -437,6 +438,15 @@ impl FilmcraftApp {
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| graphics_notice::show(self, ui.ctx()))).is_err() {
             // a broken notice must not take the session down: drop it
             self.graphics_notice = None;
+        }
+        // The tour draws last, after the panels registered this pass's automation elements.
+        if let Some(mut tour) = self.learn.take() {
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| tour.frame(ui.ctx(), self))) {
+                Ok(learn::TourEvent::None | learn::TourEvent::StepDone) => self.learn = Some(tour),
+                Ok(learn::TourEvent::LessonDone | learn::TourEvent::Exited) => {}
+                // a broken tour must not take the session down: it ends
+                Err(_) => log::warn!("the Learn tour panicked and was closed"),
+            }
         }
         self.last_ui_time = self.now();
         if !self.synthetic.is_empty() || self.synthetic_pending_step.is_some() {

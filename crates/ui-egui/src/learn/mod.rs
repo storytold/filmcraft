@@ -2,11 +2,16 @@
 //! `include_str!`, so they load the same way on the desktop and on the web.
 
 pub mod lesson;
+mod overlay;
+pub mod tour;
 
 pub use lesson::{Done, Lesson, Reveal, Session, Step, load_all};
+pub use tour::{Tour, TourEvent};
 
 /// Every bundled lesson: (file name, TOML source).
 pub const LESSONS: &[(&str, &str)] = &[("basic/welcome.toml", include_str!("lessons/basic/welcome.toml"))];
 
 #[cfg(test)]
 mod lesson_tests;
+#[cfg(test)]
+mod tour_tests;
