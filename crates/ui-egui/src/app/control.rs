@@ -7,6 +7,9 @@ use crate::control;
 
 /// The reason every waiting reply gets when the app quits.
 const QUITTING: &str = "the app is quitting";
+/// The reason the waiting replies of the agent link's channel get when its server stops or restarts.
+#[cfg(not(target_arch = "wasm32"))]
+const AGENTS_STOPPED: &str = "the agent connection closed: the ArtCraft Launcher's switch or Settings › AI Integrations changed";
 
 impl FilmcraftApp {
     // ---------------------------------------------------------------- control channel
@@ -31,6 +34,20 @@ impl FilmcraftApp {
     /// again runs it again. A request reads the layout of the pass that ran last; the input it
     /// injects is handed to the next frame's first pass, since this pass already took its input.
     pub(super) fn drain_control(&mut self, ctx: &egui::Context) {
+        // While the ArtCraft Launcher's switch lets agents in, the agent link's server is the control channel
+        // (`LinkUpdate::requests`); when it stops or restarts, the old channel's waiting replies get an error. Under
+        // `--control` the link never starts (`Agents::managed_by_launch`) and the launch's channel stays.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let update = self.agents.sync(&self.session.prefs.integrations, ctx);
+            if update.stopped || update.requests.is_some() {
+                self.cancel_control_with(AGENTS_STOPPED);
+                self.control = None;
+            }
+            if let Some(requests) = update.requests {
+                self.control = Some(craft::automation::ControlChannel::new(requests));
+            }
+        }
         let Some(mut channel) = self.control.take() else { return };
         let host = WindowHost::of(ctx);
         // The access tree is what `ui.click {id}`, `ui.elements` and the screenshot regions read.
@@ -77,10 +94,15 @@ impl FilmcraftApp {
     /// The app is exiting: every waiting screenshot and input reply gets an error now, rather
     /// than a timeout once the transport gives up.
     pub(super) fn cancel_control(&mut self) {
+        self.cancel_control_with(QUITTING);
+    }
+
+    /// Every waiting screenshot and input reply of the control channel gets `reason` now.
+    fn cancel_control_with(&mut self, reason: &str) {
         let Some(channel) = self.control.as_mut() else { return };
-        let finished = channel.captures.cancel_all(QUITTING);
+        let finished = channel.captures.cancel_all(reason);
         channel.finish_captures(finished, &mut write_png);
-        channel.input_cancelled(QUITTING);
+        channel.input_cancelled(reason);
     }
 }
 

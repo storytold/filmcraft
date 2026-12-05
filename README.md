@@ -401,6 +401,8 @@ emerge --ask media-video/filmcraft-bin
 
 ### FreeBSD
 
+Current prebuilt FreeBSD downloads require FreeBSD 15.1 or later; they are not compatible with FreeBSD 14.x.
+
 | Build | File |
 |---|---|
 | x86_64 | `filmcraft-<ver>-freebsd-x86_64.tar.gz` |

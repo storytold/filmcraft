@@ -9,6 +9,7 @@ use std::sync::Arc;
 use crate::support::{Drive, Launch, builder, demo_session, driver, start, with_shots};
 use craft::host::ScriptedFiles;
 use craft::window::system::NoWindows;
+use egui_kittest::kittest::Queryable;
 use filmcraft_ui_egui::{
     FilmcraftApp,
     control::ControlRequest,
@@ -320,4 +321,25 @@ fn label_color_presets() {
     assert_eq!(d.pref("labels.preset"), "Team");
     assert_eq!(d.pref("labels.colors.rose.color"), "#102030");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The window itself notices control input: Reset Section clicked by an agent on AI Integrations, then OK clicked by
+/// the person, keeps the saved values and the window open (production #5460).
+#[test]
+fn reset_by_control_input_is_not_saved_by_the_persons_ok() {
+    let mut d = Driver::demo();
+    let mut agents = d.harness.state().session.prefs.integrations.clone();
+    agents.read_root = "/mine".into();
+    d.harness.state_mut().session.set_agent_settings(agents).unwrap();
+    d.menu("app.settings.integrations");
+    d.click("settings.reset");
+    assert_ne!(d.draft()["values"]["integrations"]["readRoot"], "/mine", "reset in the draft");
+    // The person's OK: the harness's own click, not control input.
+    d.harness.get_by_label("OK").click();
+    d.frames(3);
+    assert_eq!(d.harness.state().session.prefs.integrations.read_root, "/mine");
+    let draft = d.draft();
+    assert!(!draft.is_null(), "the window stays open");
+    assert_eq!(draft["values"]["integrations"]["readRoot"], "/mine", "put back");
+    assert!(!draft["message"].as_str().unwrap_or_default().is_empty(), "and says why: {draft}");
 }
