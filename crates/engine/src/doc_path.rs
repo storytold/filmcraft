@@ -373,8 +373,8 @@ mod tests {
     /// path from being used.
     #[test]
     fn absolutize_skips_a_folder_where_the_media_file_was() {
-        let dir = std::env::temp_dir().join(format!("fc-doc-path-folder-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
         let copy = dir.join("copy");
         std::fs::create_dir_all(copy.join("media").join("a.mp4")).unwrap();
         let original = dir.join("templates").join("a.mp4");
@@ -411,7 +411,6 @@ mod tests {
         absolutize(&mut p, copy.join("cut.fcproj").to_str(), FindMedia::RelativeFirst);
         assert_eq!(p.item(id).and_then(|i| i.as_media()).map(|m| &m.media), Some(&MediaRef::File { path: original }));
         assert!(p.saved_media_paths.is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Save writes the absolute path beside each relative one, and only beside relative ones.
