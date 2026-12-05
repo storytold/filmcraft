@@ -108,20 +108,129 @@ fn targets(s: &Session, p: &Value) -> Vec<ItemId> {
     out
 }
 
-/// Mono 16 kHz audio of a media item (None: no audio).
-fn item_audio(s: &Session, item: ItemId) -> Option<Vec<f32>> {
-    let dur = match &s.project.item(item)?.kind {
-        ItemKind::Media(m) => m.duration(),
-        _ => return None,
+/// Which audio of the primary stream `transcript.generate` hears (`channel`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Channel {
+    /// Every channel mixed down to mono (the default).
+    Mix,
+    /// One channel (0 = the first), for example the lavalier of a file that has a boom on another.
+    One(usize),
+}
+
+fn channel_p(p: &Value) -> Result<Channel> {
+    match p.get("channel") {
+        None | Some(Value::Null) => Ok(Channel::Mix),
+        Some(Value::String(v)) if v == "mix" => Ok(Channel::Mix),
+        Some(v) => {
+            v.as_u64().map(|n| Channel::One(n as usize)).ok_or_else(|| bad("transcript.generate", "`channel` is a channel index (0 = the first) or \"mix\""))
+        }
+    }
+}
+
+/// Which part of each item `transcript.generate` transcribes.
+#[derive(Clone, Copy, Debug)]
+enum Span {
+    /// The whole item.
+    Whole,
+    /// A media-time range (`range`), clamped to each item.
+    Media(TimeRange),
+    /// The active sequence's In to Out (`inOut`), mapped to the media of the clips inside it.
+    InOut(TimeRange),
+}
+
+fn span_p(s: &Session, p: &Value) -> Result<Span> {
+    let cmd = "transcript.generate";
+    let range = p.get("range").filter(|v| !v.is_null());
+    let in_out = bool_p(p, "inOut").unwrap_or(false);
+    match (range, in_out) {
+        (Some(_), true) => Err(bad(cmd, "pass `range` or `inOut`, not both")),
+        (Some(r), false) => {
+            let tick = |k: &str| r.get(k).and_then(Value::as_i64).map(Tick);
+            let (Some(a), Some(b)) = (tick("start"), tick("end")) else {
+                return Err(bad(cmd, "`range` needs `start` and `end` (media time, ticks)"));
+            };
+            if a < Tick::ZERO || b <= a {
+                return Err(bad(cmd, "`range` must start at 0 or later and end after it starts"));
+            }
+            Ok(Span::Media(TimeRange::from_bounds(a, b)))
+        }
+        (None, true) => {
+            let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
+            if q.mark_in.is_none() && q.mark_out.is_none() {
+                return Err(bad(cmd, "the sequence has no In or Out point"));
+            }
+            Ok(Span::InOut(crate::commands::in_out_range(s)?))
+        }
+        (None, false) => Ok(Span::Whole),
+    }
+}
+
+/// The active sequence's clips that `transcript.generate` reads through In to Out: enabled audio
+/// clips that play forward, as (media item, the clip's sequence range inside In to Out, the clip).
+fn in_out_clips(s: &Session, seq: TimeRange) -> Vec<(ItemId, TimeRange, &filmcraft_project::TrackItem)> {
+    let Some(q) = s.active_sequence() else { return Vec::new() };
+    q.audio_tracks
+        .iter()
+        .flat_map(|t| t.items.iter())
+        .filter(|it| it.enabled && !it.reverse && it.frame_hold.is_none() && it.speed > 0.0)
+        .filter_map(|it| Some((media_item(s, it.item)?, it.range().intersect(&seq)?, it)))
+        .collect()
+}
+
+/// Sorted, merged media ranges of `item` to transcribe for `span` (empty: nothing to transcribe).
+fn media_ranges(s: &Session, item: ItemId, span: Span) -> Vec<TimeRange> {
+    let Some(ItemKind::Media(m)) = s.project.item(item).map(|i| &i.kind) else { return Vec::new() };
+    let whole = TimeRange::from_bounds(Tick::ZERO, m.duration());
+    let mut out: Vec<TimeRange> = match span {
+        Span::Whole => vec![whole],
+        Span::Media(r) => r.intersect(&whole).into_iter().collect(),
+        Span::InOut(seq) => in_out_clips(s, seq)
+            .into_iter()
+            .filter(|(media, _, _)| *media == item)
+            .filter_map(|(_, r, it)| {
+                let to_media = |t: Tick| it.source_in + Tick(((t - it.start).0 as f64 * it.speed).round() as i64);
+                TimeRange::from_bounds(to_media(r.start), to_media(r.end())).intersect(&whole)
+            })
+            .collect(),
     };
-    let src = s.source(item)?;
+    out.sort_by_key(|r| r.start);
+    let mut merged: Vec<TimeRange> = Vec::new();
+    for r in out {
+        match merged.last_mut() {
+            Some(last) if r.start <= last.end() => *last = TimeRange::from_bounds(last.start, last.end().max(r.end())),
+            _ => merged.push(r),
+        }
+    }
+    merged
+}
+
+/// The mono signal of `channel` from a decoded buffer (None: no such channel).
+fn pick_channel(channels: &[Vec<f32>], channel: Channel) -> Option<Vec<f32>> {
+    match channel {
+        Channel::Mix => Some(filmcraft_speech::downmix(channels)),
+        Channel::One(i) => channels.get(i).cloned(),
+    }
+}
+
+/// Mono 16 kHz audio of the media range `range` of an item, and the media time of its first
+/// sample. `Ok(None)`: the item has no audio; an error: it has no channel `channel`.
+fn item_audio(s: &Session, item: ItemId, range: TimeRange, channel: Channel) -> Result<Option<(Vec<f32>, Tick)>> {
+    if !matches!(s.project.item(item).map(|i| &i.kind), Some(ItemKind::Media(_))) {
+        return Ok(None);
+    }
+    let Some(src) = s.source(item) else { return Ok(None) };
     if !src.info().has_audio() {
-        return None;
+        return Ok(None);
     }
     let sr = filmcraft_speech::SAMPLE_RATE;
-    let len = dur.to_units_floor(sr as i64).max(0) as usize;
-    let buf = src.audio(0, len, sr).ok()?;
-    Some(filmcraft_speech::downmix(&buf.channels))
+    let first = range.start.to_units_floor(sr as i64).max(0);
+    let len = (range.end().to_units_floor(sr as i64) - first).max(0) as usize;
+    let Ok(buf) = src.audio(first, len, sr) else { return Ok(None) };
+    let mono = pick_channel(&buf.channels, channel).ok_or_else(|| {
+        let n = buf.channels.len();
+        bad("transcript.generate", format!("item {} has {n} audio channel{} (channels count from 0)", item.0, if n == 1 { "" } else { "s" }))
+    })?;
+    Ok(Some((mono, Tick::from_units(first, sr as i64))))
 }
 
 fn speech_err(e: SpeechError) -> EngineError {
@@ -146,7 +255,24 @@ fn transcriber(s: &Session, p: &Value) -> Result<Arc<dyn Transcriber>> {
 }
 
 fn generate(s: &mut Session, p: &Value) -> Result<Value> {
-    let items = targets(s, p);
+    let channel = channel_p(p)?;
+    let span = span_p(s, p)?;
+    let merge = bool_p(p, "merge").unwrap_or(false);
+    let explicit = p.get("items").is_some() || p.get("item").is_some();
+    let items = match span {
+        // In to Out reads the sequence, so without `items` it takes the media of the clips there
+        // rather than the Project panel selection.
+        Span::InOut(seq) if !explicit => {
+            let mut v: Vec<ItemId> = Vec::new();
+            for (m, _, _) in in_out_clips(s, seq) {
+                if !v.contains(&m) {
+                    v.push(m);
+                }
+            }
+            v
+        }
+        _ => targets(s, p),
+    };
     if items.is_empty() {
         return Err(bad("transcript.generate", "nothing to transcribe (pass `items`, select clips, or open a sequence with audio)"));
     }
@@ -162,24 +288,54 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
         diarize: bool_p(p, "diarize").unwrap_or(ma.speaker_labeling != "off"),
         max_speakers: u64_p(p, "maxSpeakers").map(|n| n.clamp(1, 32) as usize).unwrap_or(Options::default().max_speakers),
     };
-    let mut done: Vec<(ItemId, Transcript)> = Vec::new();
+    let mut done: Vec<(ItemId, Transcript, Vec<TimeRange>)> = Vec::new();
     let mut skipped = Vec::new();
-    for item in items {
-        let Some(audio) = item_audio(s, item) else {
+    'items: for item in items {
+        let ranges = media_ranges(s, item, span);
+        // Without `merge` the result replaces the transcript; with it, the words outside the
+        // transcribed ranges stay.
+        let mut out = if merge { s.project.transcripts.get(&item).map(|t| (**t).clone()).unwrap_or_default() } else { Transcript::default() };
+        let mut heard = false;
+        for &range in &ranges {
+            let Some((audio, offset)) = item_audio(s, item, range, channel)? else {
+                skipped.push(item.0);
+                continue 'items;
+            };
+            let mut tr = t.transcribe(&audio, &opts, &mut |_, _| true).map_err(speech_err)?;
+            tr.normalize();
+            if matches!(span, Span::Whole) && !merge {
+                out = tr;
+            } else {
+                for w in &mut tr.words {
+                    w.start += offset;
+                    w.end += offset;
+                }
+                out.splice(range, &tr);
+            }
+            heard = true;
+        }
+        if heard {
+            done.push((item, out, ranges));
+        } else {
             skipped.push(item.0);
-            continue;
-        };
-        let mut tr = t.transcribe(&audio, &opts, &mut |_, _| true).map_err(speech_err)?;
-        tr.normalize();
-        done.push((item, tr));
+        }
     }
     if done.is_empty() {
-        return Err(EngineError::Other("none of the clips has audio to transcribe".into()));
+        let msg =
+            if matches!(span, Span::Whole) { "none of the clips has audio to transcribe" } else { "none of the clips has audio in the range to transcribe" };
+        return Err(EngineError::Other(msg.into()));
     }
     let report: Vec<Value> = done
         .iter()
-        .map(|(i, t)| json!({"item": i.0, "words": t.words.len(), "speakers": t.speakers.len(), "language": t.language, "source": t.source}))
+        .map(|(i, t, ranges)| {
+            let mut v = json!({"item": i.0, "words": t.words.len(), "speakers": t.speakers.len(), "language": t.language, "source": t.source});
+            if !matches!(span, Span::Whole) {
+                v["ranges"] = ranges.iter().map(|r| range_json(*r)).collect();
+            }
+            v
+        })
         .collect();
+    let done: Vec<(ItemId, Transcript)> = done.into_iter().map(|(i, t, _)| (i, t)).collect();
     s.edit("Transcribe", move |pr, _| {
         for (i, t) in done {
             pr.transcripts.insert(i, Arc::new(t));
@@ -469,7 +625,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "transcript.generate",
             "Transcribe…",
             &["Sequence", "Transcript"],
-            r#"{"items":[id]?,"model":"whisper-base"?,"language":"en|auto"?,"diarize":bool?,"maxSpeakers":n?}"#,
+            r#"{"items":[id]?,"model":"whisper-base"?,"language":"en|auto"?,"diarize":bool?,"maxSpeakers":n?,"channel":n|"mix"?,"range":{"start":tick,"end":tick}?,"inOut":bool?,"merge":bool?}"#,
             can_transcribe,
             generate,
             true,
