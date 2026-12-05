@@ -492,6 +492,10 @@ impl eframe::App for FilmcraftApp {
         // The Quit prompt that request opens stays clickable, or Quit could not be answered.
         if self.native_dialog_open() && self.ui.clip_dialog.as_ref().is_none_or(|d| d.command != "app.quit") {
             drop_native_input(raw_input);
+            // A synthetic step a hidden logic tick offered is carried in the integration's pending raw
+            // input, not in the event queue the app appends to. Dropping it would lose a control click
+            // for good (`synthetic_step_offered` stays set), so offer it again below, after the gate.
+            self.synthetic_step_offered = false;
         }
         if self.control_input_only || !self.synthetic.is_empty() || self.synthetic_pending_step.is_some() {
             // Native modifiers cannot replace those requested by a control gesture. A queued
