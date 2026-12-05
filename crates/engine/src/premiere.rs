@@ -197,6 +197,10 @@ const MAX_FOLDER_ENTRIES: usize = 100_000;
 /// Most names the folder listings of one import keep (tens of megabytes at most); past it, a
 /// further folder is read again for each lookup, as without a cache.
 const MAX_LISTED_NAMES: usize = 250_000;
+/// Most folder entries one import reads in all while looking for letter-case variants. Folders
+/// past [`MAX_LISTED_NAMES`] are read again for each lookup; this bounds that work, and once it is
+/// spent no further variant is offered (the media stays missing, to be linked by hand).
+const MAX_ENTRIES_READ: usize = 1_000_000;
 
 /// A folder's entries by lower-case name: the entry's own name, or None when several entries
 /// have that lower-case name (ambiguous).
@@ -213,13 +217,15 @@ struct FolderListings {
     entries: usize,
     /// Most names kept.
     limit: usize,
+    /// Entries this import may still read ([`MAX_ENTRIES_READ`]).
+    budget: usize,
 }
 
 impl FolderListings {
-    /// No listings yet; each folder is read up to `entries` entries, and at most `limit` names
-    /// will be kept.
-    fn new(entries: usize, limit: usize) -> Self {
-        Self { folders: std::collections::HashMap::new(), names: 0, entries, limit }
+    /// No listings yet; each folder is read up to `entries` entries, at most `limit` names will
+    /// be kept, and at most `budget` entries read in all.
+    fn new(entries: usize, limit: usize, budget: usize) -> Self {
+        Self { folders: std::collections::HashMap::new(), names: 0, entries, limit, budget }
     }
 
     /// The entries of `folder` whose name is `lower` (lower case) apart from letter case; no match
@@ -229,8 +235,19 @@ impl FolderListings {
         if let Some(listing) = self.folders.get(folder) {
             return lookup(listing.as_ref(), lower);
         }
-        let listing =
-            std::fs::read_dir(folder).ok().and_then(|entries| index_by_lower_case(entries.map(|entry| entry.map(|entry| entry.file_name())), self.entries));
+        if self.budget == 0 {
+            return CaseMatch::NoMatch;
+        }
+        // A folder longer than what is left of the budget is listed in part: it offers no match.
+        let mut read = 0usize;
+        let listing = std::fs::read_dir(folder).ok().and_then(|entries| {
+            let names = entries.map(|entry| {
+                read = read.saturating_add(1);
+                entry.map(|entry| entry.file_name())
+            });
+            index_by_lower_case(names, self.entries.min(self.budget))
+        });
+        self.budget = self.budget.saturating_sub(read);
         let found = lookup(listing.as_ref(), lower);
         let cost = listing.as_ref().map_or(0, CaseIndex::len).max(1);
         if let Some(names) = self.names.checked_add(cost).filter(|names| *names <= self.limit) {
@@ -539,7 +556,7 @@ pub(super) fn import_with_io(s: &mut Session, p: &Value, file_io: &FileIo) -> Re
     // The sources probes opened (a linked file, or a finished copy), by the path their items keep:
     // the media pool takes them instead of opening those files again.
     let mut opened = BTreeMap::<String, filmcraft_media::SharedSource>::new();
-    let mut listings = FolderListings::new(MAX_FOLDER_ENTRIES, MAX_LISTED_NAMES);
+    let mut listings = FolderListings::new(MAX_FOLDER_ENTRIES, MAX_LISTED_NAMES, MAX_ENTRIES_READ);
     let media_dir = destination.join("media");
     if mode == "copy" {
         std::fs::create_dir(&media_dir).map_err(io)?;
@@ -945,7 +962,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("Clip.MOV"), b"").unwrap();
         std::fs::write(dir.join("other.mov"), b"").unwrap();
-        let mut listings = FolderListings::new(MAX_FOLDER_ENTRIES, MAX_LISTED_NAMES);
+        let mut listings = FolderListings::new(MAX_FOLDER_ENTRIES, MAX_LISTED_NAMES, MAX_ENTRIES_READ);
         assert_eq!(listings.find(&dir, "clip.mov"), CaseMatch::One("Clip.MOV".into()));
         assert_eq!(listings.find(&dir, "missing.mov"), CaseMatch::NoMatch);
         // The folder was read once: a file added during the import is not listed.
@@ -953,10 +970,19 @@ mod tests {
         assert_eq!(listings.find(&dir, "late.mov"), CaseMatch::NoMatch);
         assert_eq!(listings.find(&dir.join("absent"), "clip.mov"), CaseMatch::NoMatch, "a folder that cannot be read has no match");
         // Past the limit a folder is read for every lookup, as without the cache.
-        let mut full = FolderListings::new(MAX_FOLDER_ENTRIES, 1);
+        let mut full = FolderListings::new(MAX_FOLDER_ENTRIES, 1, MAX_ENTRIES_READ);
         assert_eq!(full.find(&dir, "late.mov"), CaseMatch::One("Late.MOV".into()));
         std::fs::write(dir.join("Later.MOV"), b"").unwrap();
         assert_eq!(full.find(&dir, "later.mov"), CaseMatch::One("Later.MOV".into()));
+        // Those reads come out of one budget for the import: once it is spent, nothing more is
+        // read and no further variant is offered. The folder now holds four entries.
+        let mut spent = FolderListings::new(MAX_FOLDER_ENTRIES, 1, 8);
+        assert_eq!(spent.find(&dir, "late.mov"), CaseMatch::One("Late.MOV".into()));
+        assert_eq!(spent.find(&dir, "later.mov"), CaseMatch::One("Later.MOV".into()));
+        assert_eq!(spent.find(&dir, "clip.mov"), CaseMatch::NoMatch, "budget spent");
+        assert_eq!(spent.budget, 0);
+        // A folder longer than what is left of the budget is listed in part: no match.
+        assert_eq!(FolderListings::new(MAX_FOLDER_ENTRIES, 1, 3).find(&dir, "clip.mov"), CaseMatch::NoMatch);
         // Two entries whose names differ only in letter case are ambiguous: no match. Built from
         // names, as a case-insensitive disk cannot hold both files.
         let index = index_by_lower_case(names(&["Take.mov", "take.MOV", "b.png"]), MAX_FOLDER_ENTRIES).unwrap();
@@ -986,10 +1012,10 @@ mod tests {
         std::fs::write(dir.join("Clip.MOV"), b"").unwrap();
         std::fs::write(dir.join("other.mov"), b"").unwrap();
         for limit in [MAX_LISTED_NAMES, 0] {
-            let mut listings = FolderListings::new(1, limit);
+            let mut listings = FolderListings::new(1, limit, MAX_ENTRIES_READ);
             assert_eq!((listings.find(&dir, "clip.mov"), listings.find(&dir, "other.mov")), (CaseMatch::NoMatch, CaseMatch::NoMatch), "names limit {limit}");
         }
-        assert_eq!(FolderListings::new(2, MAX_LISTED_NAMES).find(&dir, "clip.mov"), CaseMatch::One("Clip.MOV".into()), "listed in full");
+        assert_eq!(FolderListings::new(2, MAX_LISTED_NAMES, MAX_ENTRIES_READ).find(&dir, "clip.mov"), CaseMatch::One("Clip.MOV".into()), "listed in full");
         std::fs::remove_dir_all(&dir).unwrap();
     }
     #[test]

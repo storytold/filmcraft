@@ -115,7 +115,9 @@ back to that relative path with a warning. A `RelativePath` that names a drive (
 is not used. When neither path exists, a file in the same folder whose name differs only in letter
 case (`clip.mov` stored, `clip.MOV` on a case-sensitive disk) is used, with a warning, if it is the
 only such file. A folder that cannot be listed in full (an entry that cannot be read, or more than
-100,000 entries) offers no such file, since an entry left unread could be a second one. Document
+100,000 entries) offers no such file, since an entry left unread could be a second one. One import
+reads at most 1,000,000 folder entries in all for this; past that, no further file is offered and the
+media stays missing. Document
 references, including that fallback, pass the
 existing document-path policy before canonicalization. Both the reference and resolved file must have a
 recognized media extension, and the registered media opener must accept the file before it is
