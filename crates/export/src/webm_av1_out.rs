@@ -153,12 +153,19 @@ pub(crate) fn export_webm_av1(job: WebmAv1Job<'_>) -> Result<(u64, u64)> {
 
         if let (Some(a), Some(enc)) = (audio_out.as_mut(), opus.as_mut()) {
             let video_end_ns = ((end - f0) as u128 * u128::from(frame_ns)) as u64;
-            let target_samples = (video_end_ns * u64::from(OPUS_RATE)) / 1_000_000_000;
-            let pulled_so_far = audio_samples_written + (pcm_buf.len() / ch) as u64;
-            let chunk = target_samples.saturating_sub(pulled_so_far).min(a.remaining());
-            if chunk > 0
-                && let Some(planar) = a.pull(a.out.saturating_add(chunk as i64), sources)
-            {
+            let target_samples = (u128::from(video_end_ns) * u128::from(OPUS_RATE) / 1_000_000_000) as u64;
+            loop {
+                if cancelled() {
+                    return Err(ExportError::Cancelled);
+                }
+                let pulled_so_far = audio_samples_written + (pcm_buf.len() / ch) as u64;
+                let chunk = target_samples.saturating_sub(pulled_so_far).min(a.remaining()).min((OPUS_FRAME_SAMPLES * 4) as u64);
+                if chunk == 0 {
+                    break;
+                }
+                let Some(planar) = a.pull(a.out.saturating_add(chunk as i64), sources) else {
+                    break;
+                };
                 let mixed = interleave(&planar);
                 pcm_buf.extend_from_slice(&mixed);
                 let frame_floats = OPUS_FRAME_SAMPLES * ch;
