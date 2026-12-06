@@ -197,8 +197,9 @@ fn from_channels(channels: shared::AudioChannels) -> film::AudioChannels {
         shared::AudioChannels::Stereo => film::AudioChannels::Stereo,
         shared::AudioChannels::Surround51 => film::AudioChannels::Surround51,
         // FilmCraft has no 7.1 track: production main (1c2616fa) has none, although craft-fcproj-format's schema 22
-        // already allows one in a project file. An adaptive track holds any number of channels, so the eight keep their
-        // order. Carry production's 7.1 track kind here when it lands.
+        // already allows one in a project file. The track becomes an adaptive one, whose bus is two channels: the
+        // import says so ([`report_surround71`]), as only the first two channels play. Carry production's 7.1 track
+        // kind here when it lands.
         shared::AudioChannels::Surround71 | shared::AudioChannels::Adaptive => film::AudioChannels::Adaptive,
     }
 }
@@ -562,6 +563,26 @@ fn to_project(project: &film::Project, root: film::ItemId) -> Result<shared::Pro
     }
     Ok(out)
 }
+/// Warns about the 7.1 audio tracks of `project`: FilmCraft has no 7.1 track, so each becomes an adaptive track,
+/// which mixes on a two-channel bus.
+fn report_surround71(project: &shared::Project, report: &mut crate::Report) {
+    let tracks = project
+        .items
+        .values()
+        .filter_map(|item| match &item.kind {
+            shared::ItemKind::Sequence(seq) => Some(seq.audio_tracks.iter().filter(|t| t.channels == shared::AudioChannels::Surround71).count()),
+            _ => None,
+        })
+        .fold(0usize, usize::saturating_add);
+    if tracks > 0 {
+        report.push_n(
+            crate::Level::Warning,
+            "FilmCraft has no 7.1 audio track: a 7.1 track was imported as an adaptive track, which plays only the first two of its eight channels.",
+            u32::try_from(tracks).unwrap_or(u32::MAX),
+        );
+    }
+}
+
 fn from_project(project: &shared::Project) -> Result<film::Project, serde_json::Error> {
     let mut builder = crate::common::Builder::new(&project.name);
     let mut out = film::Project::new(&project.name);
@@ -752,6 +773,7 @@ pub(crate) fn import_otio(text: &str, opts: &crate::ImportOptions, report: &mut 
     merge_report(report, shared_report);
     let imported = result.map_err(convert_error)?;
     let mut project = from_project(&imported.project).map_err(|e| crate::Error::Other(e.to_string()))?;
+    report_surround71(&imported.project, report);
     for id in &imported.sequences {
         merge_otio_palette(&mut project, imported.project.items.get(id).and_then(|item| legacy_or_ext(&item.ext)).as_ref(), report);
     }
@@ -794,6 +816,7 @@ fn import_shared(text: &str, opts: &crate::ImportOptions, report: &mut crate::Re
     merge_report(report, shared_report);
     let imported = result.map_err(convert_error)?;
     let project = from_project(&imported.project).map_err(|e| crate::Error::Other(e.to_string()))?;
+    report_surround71(&imported.project, report);
     Ok(crate::Imported { project, sequences: imported.sequences.into_iter().map(|id| film::ItemId(id.0)).collect() })
 }
 
@@ -1094,6 +1117,35 @@ pub(crate) fn export_fcp7(project: &film::Project, seq: film::ItemId, opts: &cra
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A 7.1 track becomes an adaptive one, which plays two channels: the import warns once per track,
+    /// and says nothing about the other layouts.
+    #[test]
+    fn surround71_tracks_are_reported() {
+        let mut project = shared::Project::new("p");
+        let mut seq = shared::Sequence::new(shared::SequenceSettings::default());
+        for (n, channels) in [shared::AudioChannels::Surround71, shared::AudioChannels::Surround51, shared::AudioChannels::Surround71].into_iter().enumerate() {
+            let mut track = shared::Track::new(shared::TrackId(n as u64 + 1), shared::TrackKind::Audio, format!("A{}", n + 1));
+            track.channels = channels;
+            seq.audio_tracks.push(track);
+        }
+        project.add_item("s", shared::Label::Iris, shared::ItemKind::Sequence(Box::new(seq)), None);
+        let mut report = crate::Report::default();
+        report_surround71(&project, &mut report);
+        let warnings: Vec<_> = report.warnings().map(|w| (w.message.contains("7.1"), w.count)).collect();
+        assert_eq!(warnings, [(true, 2)], "{report}");
+        let converted = from_project(&project).unwrap();
+        let tracks: Vec<_> = converted.items.values().filter_map(|i| i.as_sequence()).flat_map(|q| q.audio_tracks.iter().map(|t| t.channels)).collect();
+        assert_eq!(tracks, [film::AudioChannels::Adaptive, film::AudioChannels::Surround51, film::AudioChannels::Adaptive]);
+
+        let mut stereo = shared::Project::new("p");
+        let mut seq = shared::Sequence::new(shared::SequenceSettings::default());
+        seq.audio_tracks.push(shared::Track::new(shared::TrackId(1), shared::TrackKind::Audio, "A1".into()));
+        stereo.add_item("s", shared::Label::Iris, shared::ItemKind::Sequence(Box::new(seq)), None);
+        let mut quiet = crate::Report::default();
+        report_surround71(&stereo, &mut quiet);
+        assert!(quiet.is_empty(), "{quiet}");
+    }
 
     #[test]
     fn unusable_fcpxml_lanes_are_reported() {
