@@ -11,6 +11,11 @@ workspace = true
 
 [dependencies]
 craft-ui = { workspace = true }
+craft-behavior = { workspace = true }
+craft-host = { workspace = true }
+craft-window = { workspace = true }
+craft-keymap = { workspace = true }
+craft-theme = { workspace = true }
 filmcraft-time = { workspace = true }
 filmcraft-geom = { workspace = true }
 filmcraft-color = { workspace = true }
@@ -55,10 +60,13 @@ filmcraft-codecs = { workspace = true }
 # itself stays OS-independent and web-portable)
 filmcraft-platform = { workspace = true }
 filmcraft-interchange = { workspace = true }
+filmcraft-testkit = { workspace = true }
 # A dependency's dev-dependencies do not propagate through egui_kittest: name the fonts this
 # test root needs explicitly so glyph and accessibility assertions run against the bundled faces.
 egui = { workspace = true, features = ["default_fonts", "monochrome_emoji_fonts"] }
 egui_kittest = { workspace = true, features = ["eframe", "wgpu"] }
+# synthetic DNG footage for the Source Settings dialog test
+filmcraft-dng = { workspace = true, features = ["writer"] }
 tempfile = "3"
 
 # build.rs bakes contributors/contributors.json into the binary (About ▸ Contributors).
@@ -68,3 +76,6 @@ toml = "1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 craft-update = { workspace = true }
+# Agents in the open window: the agent link (control server, token, connection file), the launcher's
+# switch and the Agents page of Settings (desktop only; the web build has no control server).
+craft-automation = { workspace = true, features = ["ui", "agents"] }

@@ -161,7 +161,6 @@
 	Go to Previous Caption Segment	Gå till föregående undertextsegment
 	Go to Previous Marker	Gå till föregående markör
 	Go to Split	Gå till delat snitt
-	Graphics and Titles	Grafik och titlar
 	Graphics…	Grafik…
 	Green	Grön
 	Group	Gruppera
@@ -3621,6 +3620,7 @@
 	Open a sequence to search its graphics	Öppna en sekvens för att söka i dess grafik
 	No text graphics in this sequence. Add text with the Type tool.	Det finns ingen textgrafik i den här sekvensen. Lägg till text med textverktyget.
 	No matching text.	Ingen text matchar.
+	Set Playhead	Ställ in spelmarkören
 	H.265 (HEVC) needs a hardware encoder (NVENC on NVIDIA GPUs, VideoToolbox on macOS); none was found on this machine, and FilmCraft has no software H.265 encoder yet. Choose H.264 or ProRes instead.	H.265 (HEVC) kräver en hårdvarukodare (NVENC på NVIDIA-grafikkort, VideoToolbox på macOS). Ingen hittades på den här datorn, och FilmCraft har ännu ingen programvarukodare för H.265. Välj H.264 eller ProRes i stället.
 	AV1 needs a hardware encoder; none was found on this machine, and FilmCraft has no software AV1 encoder yet.	AV1 kräver en hårdvarukodare. Ingen hittades på den här datorn, och FilmCraft har ännu ingen programvarukodare för AV1.
 	Checking for updates…	Söker efter uppdateringar…
@@ -3751,3 +3751,15 @@
 	Toggle Color Grading Section	Växla färggraderingsavsnitt
 	Color Grading Section	Färggraderingsavsnitt
 	Read Video Scopes	Läs av videoskop
+	AV1 1080p Full HD	AV1 1080p Full HD
+	AV1 2160p 4K Ultra HD	AV1 2160p 4K Ultra HD
+	AV1 1920×1080, VBR 1 pass, 14 Mbps target, AAC 320 kbps	AV1 1920×1080, VBR 1 pass, mål 14 Mbps, AAC 320 kbps
+	AV1 3840×2160, VBR 1 pass, 35 Mbps target, AAC 320 kbps	AV1 3840×2160, VBR 1 pass, mål 35 Mbps, AAC 320 kbps
+	CQP (constant quantizer)	CQP (konstant kvantiserare)
+	Quantizer (QP)	Kvantiserare (QP)
+	Multipass	Flerpass
+	Spatial AQ	Spatiell AQ
+	Lookahead	Framåtblick
+	Enable hardware two-pass / multipass rate control	Aktivera hårdvarubaserad tvåpass- / flerpasshastighetsstyrning
+	Enable spatial adaptive quantization	Aktivera spatiell adaptiv kvantisering
+	Enable lookahead frame analysis	Aktivera framåtblickande bildanalys
