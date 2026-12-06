@@ -147,9 +147,9 @@ impl OggSource {
                     let old = st.order.remove(0);
                     st.packets.remove(&old);
                 }
-                return Ok(p);
+                Ok(p)
             }
-            Err(_) => return Err(CodecError::Decode("failed to decode audio packet".into())),
+            Err(_) => Err(CodecError::Decode("failed to decode audio packet".into())),
         }
     }
 }
