@@ -137,15 +137,20 @@ impl OggSource {
         }
         let data = read(i)?;
         let r = st.decoder.as_mut().ok_or_else(|| CodecError::Decode("no audio decoder".into()))?.decode(&data, 0);
-        st.last_decoded = Some(i);
-        let p = Arc::new(r.unwrap_or_default());
-        st.packets.insert(i, p.clone());
-        st.order.push(i);
-        if st.order.len() > 2048 {
-            let old = st.order.remove(0);
-            st.packets.remove(&old);
+        match r {
+            Ok(samples) => {
+                st.last_decoded = Some(i);
+                let p = Arc::new(samples);
+                st.packets.insert(i, p.clone());
+                st.order.push(i);
+                if st.order.len() > 2048 {
+                    let old = st.order.remove(0);
+                    st.packets.remove(&old);
+                }
+                return Ok(p);
+            }
+            Err(_) => return Err(CodecError::Decode("failed to decode audio packet".into())),
         }
-        Ok(p)
     }
 }
 
