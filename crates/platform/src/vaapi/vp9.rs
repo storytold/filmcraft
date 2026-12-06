@@ -518,7 +518,9 @@ fn split_superframe(sample: &[u8]) -> Result<Vec<&[u8]>> {
     let bytes_per_len = ((last >> 3) & 0x3) as usize + 1;
     let count = (last & 0x7) as usize + 1;
     let index_sz = 2 + count * bytes_per_len;
-    let index_start = sample.len().checked_sub(index_sz).ok_or_else(|| decode_err("truncated VP9 superframe index"))?;
+    let Some(index_start) = sample.len().checked_sub(index_sz) else {
+        return Ok(vec![sample]);
+    };
     let index = &sample[index_start..];
     if index.first().copied() != Some(last) {
         return Ok(vec![sample]);
@@ -537,6 +539,9 @@ fn split_superframe(sample: &[u8]) -> Result<Vec<&[u8]>> {
         }
         frames.push(&sample[off..end]);
         off = end;
+    }
+    if off != index_start {
+        return Err(decode_err("VP9 superframe has unindexed payload"));
     }
     Ok(frames)
 }
@@ -662,5 +667,22 @@ mod tests {
         let fields = pack_vp9_pic_fields(&info);
         // bit 0 = intra_only = 1
         assert_eq!(fields & 1, 1, "intra_only flag should be set for key frame");
+    }
+
+    #[test]
+    fn vp9_split_superframe_short_single_frame_ending_with_marker_is_single_frame() {
+        let mut sample = vec![0x82; 20];
+        sample[19] = 0xDF;
+        let frames = split_superframe(&sample).expect("short single frame should not fail");
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0], sample.as_slice());
+    }
+
+    #[test]
+    fn vp9_split_superframe_rejects_unindexed_payload() {
+        // 2-frame superframe index (marker 0xC1: 1-byte lengths, 2 frames -> 4-byte index),
+        // frame sizes 2 and 2, plus 1 unindexed byte between frame 2 and index.
+        let sample = vec![0xAA, 0xAA, 0xBB, 0xBB, 0xCC, 0xC1, 2, 2, 0xC1];
+        assert!(split_superframe(&sample).is_err());
     }
 }
