@@ -76,7 +76,11 @@ impl FilmcraftApp {
                 if let Some(asked) = crate::panels::clip_dialogs::ask_before_open(app, &path) {
                     return asked;
                 }
-                app.session.execute("file.open", json!({"path": path})).map_err(|e| e.to_string())
+                let result = app.session.execute("file.open", json!({"path": path})).map_err(|e| e.to_string());
+                if app.ui.mode == crate::state::Mode::Projects {
+                    app.projects.action_error = result.as_ref().err().cloned();
+                }
+                result
             }),
             "graphics.newFromFile" => {
                 let exts: Vec<&str> = filmcraft_media::STILL_EXTENSIONS.iter().chain(filmcraft_media::VIDEO_EXTENSIONS).copied().collect();

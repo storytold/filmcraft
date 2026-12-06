@@ -51,6 +51,7 @@ impl FilmcraftApp {
             dialog: recovery.then_some(Dialog::Recovery),
             updates_rt: Default::default(),
             file_dialogs: Default::default(),
+            projects: Default::default(),
             native_dialog: None,
             overwrite_prompt: None,
             auto: Default::default(),
@@ -274,6 +275,7 @@ impl FilmcraftApp {
         self.frames.set_context(ctx);
         self.frames.pump(std::time::Duration::from_millis(if self.playback.playing { 24 } else { 40 }));
         self.session.poll_persistence();
+        panels::projects::tick(self, ctx, now);
         panels::trim_monitor::advance_at(self, now);
         if self.session.trim_play.active() {
             ctx.request_repaint();
@@ -540,6 +542,9 @@ impl eframe::App for FilmcraftApp {
         capture::cancel_all(self);
         for viewport in self.ime_viewports.drain(..) {
             self.ime_reset.end_viewport(viewport);
+        }
+        if !self.quit_confirmed {
+            let _ = self.session.flush_library_project();
         }
         // Flush the recovery journal and stop the auto-save worker; a session with nothing unsaved
         // removes its journal, one with unsaved changes keeps it for the next launch.

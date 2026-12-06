@@ -247,6 +247,20 @@ the sequence as it is), and for the export settings dialogs and file pickers of 
 project that already has a path to that path. Confirmations (`file.revert`, `file.recover`, Close
 Project and Quit with unsaved changes) still ask.
 
+## Desktop Projects
+
+`ui.set {mode: "projects"}` opens Projects after flushing edits to the current library file.
+The authenticated desktop control channel also supports these engine commands.
+
+| Command | Result |
+| --- | --- |
+| `projects.list {}` | The folder, projects sorted by modification time, external recent files, and any folder read error |
+| `projects.setFolder {path?}` | Select an existing folder. Omit `path` to restore the default. |
+| `projects.new {name?}` | Persist a new project under a unique filename and open it. An unsaved external project requires a save or an explicit discard. |
+
+Projects controls are registered under `projects.*` in `ui.elements`. Direct Projects commands
+require desktop control and are unavailable in headless sessions and through MCP.
+
 ## Panel docking commands
 
 `ui.menu.invoke` and `engine.execute` route these frontend commands:

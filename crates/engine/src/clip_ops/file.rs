@@ -228,6 +228,7 @@ pub(super) fn close_project(s: &mut Session, p: &Value) -> Result<Value> {
     if s.path.take().is_some() {
         s.previews.reset_temp();
     }
+    s.project_library.forget();
     s.revision += 1;
     s.saved_revision = s.revision;
     s.events.push(crate::Event::ProjectChanged { revision: s.revision });

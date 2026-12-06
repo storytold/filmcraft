@@ -233,7 +233,10 @@ impl FilmcraftMcp {
 
     /// Run an engine command on whichever backend.
     pub async fn run(&self, id: &str, params: Value) -> Result<Value, AutomationError> {
-        match &*self.backend {
+        if projects_command(id) {
+            return Err(AutomationError::Other("Projects library commands require direct desktop control.".into()));
+        }
+        let mut result = match &*self.backend {
             Backend::Headless(s) => {
                 let s = s.clone();
                 let id = id.to_string();
@@ -246,7 +249,13 @@ impl FilmcraftMcp {
                 .map_err(join_error)?
             }
             Backend::Bridge(b) => b.execute(id, params).await,
+        }?;
+        if id == "command.list"
+            && let Some(commands) = result.as_array_mut()
+        {
+            commands.retain(|command| !command["id"].as_str().is_some_and(projects_command));
         }
+        Ok(result)
     }
 
     /// The project tree plus the active sequence (null when there is none).
@@ -277,6 +286,11 @@ impl FilmcraftMcp {
     }
 
     async fn ui(&self, method: &str, params: Value) -> Result<CallToolResult, McpError> {
+        if matches!(method, "engine.execute" | "ui.menu.invoke") && (params["command"].as_str().or_else(|| params["id"].as_str())).is_some_and(projects_command)
+            || method == "ui.set" && params["mode"].as_str().is_some_and(|mode| mode.eq_ignore_ascii_case("projects"))
+        {
+            return Ok(fail("Projects library commands require direct desktop control."));
+        }
         match self.bridge_client() {
             Some(b) => wrap(b.call(method, params).await),
             None => Ok(fail(
@@ -284,6 +298,10 @@ impl FilmcraftMcp {
             )),
         }
     }
+}
+
+fn projects_command(id: &str) -> bool {
+    id.starts_with("projects.") || matches!(id, "mode.projects" | "app.projects.chooseFolder")
 }
 
 #[tool_router]

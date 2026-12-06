@@ -83,8 +83,11 @@ macro_rules! cmd {
     };
 }
 macro_rules! query {
+    ($id:literal, $label:literal, $params:literal, $enabled:expr, $run:expr) => {
+        CommandSpec { id: $id, label: $label, menu: &[], shortcut: None, params: $params, enabled: $enabled, run: $run, journal: false, named: NamedKeys::NONE }
+    };
     ($id:literal, $label:literal, $params:literal, $run:expr) => {
-        CommandSpec { id: $id, label: $label, menu: &[], shortcut: None, params: $params, enabled: always, run: $run, journal: false, named: NamedKeys::NONE }
+        query!($id, $label, $params, always, $run)
     };
 }
 
@@ -1625,6 +1628,7 @@ fn build() -> Vec<CommandSpec> {
             if s.path.take().is_some() {
                 s.previews.reset_temp();
             }
+            s.project_library.forget();
             s.revision += 1;
             s.saved_revision = s.revision;
             s.events.push(crate::Event::ProjectChanged { revision: s.revision });
@@ -1645,6 +1649,7 @@ fn build() -> Vec<CommandSpec> {
             if s.path.take().is_some() {
                 s.previews.reset_temp();
             }
+            s.project_library.forget();
             s.revision += 1;
             s.saved_revision = s.revision;
             s.events.push(crate::Event::ProjectChanged { revision: s.revision });
@@ -2027,6 +2032,18 @@ fn build() -> Vec<CommandSpec> {
             let path = str_p(p, "path").ok_or_else(|| bad("file.open", "need `path`"))?.to_string();
             open_project(s, &path)
         }),
+        query!("projects.list", "List Projects", "{}", library_available, |s, _| {
+            serde_json::to_value(crate::project_library::list(s)).map_err(|error| EngineError::Other(error.to_string()))
+        }),
+        cmd!("projects.setFolder", "Change Projects Folder", [], None, r#"{"path":str?}"#, library_available, |s, p| {
+            crate::project_library::set_folder(s, str_p(p, "path"))
+        }),
+        cmd!("projects.new", "New Project", [], None, r#"{"name":str?,"force":bool?}"#, library_available, |s, p| {
+            if s.is_dirty() && bool_p(p, "force") != Some(true) {
+                return Err(EngineError::Other("The current project has unsaved changes. Save it before creating another project.".into()));
+            }
+            crate::project_library::create(s, str_p(p, "name").unwrap_or("Untitled Project"))
+        }),
         cmd!("file.recover", "Recover Unsaved Changes…", ["File"], None, r#"{"id":str?}"#, has_recovery, |s, p| recover(s, str_p(p, "id"))),
         cmd!("file.discardRecovery", "Discard Unsaved Changes", [], None, r#"{"id":str?,"all":bool?}"#, has_recovery, |s, p| {
             let all = bool_p(p, "all").unwrap_or(false);
@@ -2087,8 +2104,13 @@ fn build() -> Vec<CommandSpec> {
             Ok(json!({"dir": dir, "files": files.iter().rev().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>()}))
         }),
         query!("prefs.get", "Get Preferences", r#"{"key":str?}"#, |s, p| match str_p(p, "key") {
+            Some(crate::project_library::FOLDER_PREF) => Err(bad("prefs.get", "use Projects to inspect the library folder")),
+            Some("general") => Ok(crate::project_library::automation_preferences(&s.prefs)["general"].clone()),
             Some(k) => s.prefs.get(k).ok_or_else(|| bad("prefs.get", format!("unknown preference `{k}`"))),
-            None => Ok(json!({"values": s.prefs.to_value(), "keys": s.prefs.keys()})),
+            None => Ok(json!({
+                "values": crate::project_library::automation_preferences(&s.prefs),
+                "keys": s.prefs.keys().into_iter().filter(|key| key != crate::project_library::FOLDER_PREF).collect::<Vec<_>>()
+            })),
         }),
         cmd!("prefs.set", "Set Preferences", [], None, r#"{"key":str,"value":any}|{"values":{key:value}}"#, always, |s, p| {
             let mut next = s.prefs.clone();
@@ -2101,7 +2123,7 @@ fn build() -> Vec<CommandSpec> {
                 }
             }
             s.set_prefs(next).map_err(|e| EngineError::Other(format!("saving preferences: {e}")))?;
-            Ok(s.prefs.to_value())
+            Ok(crate::project_library::automation_preferences(&s.prefs))
         }),
         cmd!("prefs.reset", "Reset Preferences", [], None, r#"{"category":str?}"#, always, |s, p| {
             let next = match str_p(p, "category") {
@@ -2110,10 +2132,14 @@ fn build() -> Vec<CommandSpec> {
                     n.reset_category(c).map_err(|e| bad("prefs.reset", e))?;
                     n
                 }
-                None => Default::default(),
+                None => {
+                    let mut prefs = crate::autosave::Preferences::default();
+                    prefs.general.project_library_folder = s.prefs.general.project_library_folder.clone();
+                    prefs
+                }
             };
             s.set_prefs(next).map_err(|e| EngineError::Other(format!("saving preferences: {e}")))?;
-            Ok(s.prefs.to_value())
+            Ok(crate::project_library::automation_preferences(&s.prefs))
         }),
         cmd!(
             "file.exportMedia",
@@ -5400,10 +5426,33 @@ fn name_project(p: &mut filmcraft_project::Project, name: String) {
     p.name = name;
 }
 
+fn library_available(s: &Session) -> std::result::Result<(), String> {
+    s.project_library.enabled().then_some(()).ok_or_else(|| "The Projects library is unavailable in this session.".into())
+}
+
 fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
     let t0 = web_time::Instant::now();
-    // Save As renames the project after its new file (not an edit: no undo step, not dirty).
-    let new_name = adopt.then(|| project_name_for(path)).flatten().filter(|name| *name != s.project.name);
+    let project_path = std::path::Path::new(path);
+    let expected = s.project_library.expected_at(path);
+    let managed = expected.is_some() && s.project_library.manages(s.path.as_deref())
+        || s.project_library.can_manage(s.prefs.general.project_library_folder.as_deref(), path);
+    // The CLI takes the same lock before it reads and keeps it until it saves. Desktop windows
+    // validate their last read or write while holding that lock, so a later window cannot silently
+    // replace the work saved by the first one.
+    let _lock = managed.then(|| crate::project_library::lock(path)).transpose().map_err(|error| crate::project_library::file_error(project_path, error))?;
+    if managed && let Some(expected) = expected {
+        let metadata = std::fs::symlink_metadata(project_path).map_err(|error| crate::project_library::file_error(project_path, error))?;
+        if !metadata.is_file() {
+            return Err(crate::project_library::file_error(project_path, "the project is no longer a regular file. Use Save As to keep your edits."));
+        }
+        let disk =
+            s.services.read_file_bounded(path, filmcraft_format::MAX_PROJECT_BYTES).map_err(|error| crate::project_library::file_error(project_path, error))?;
+        if Some(crate::project_library::fingerprint(&disk)) != expected {
+            return Err(crate::project_library::file_error(project_path, "the file changed or is no longer available. Use Save As to keep your edits."));
+        }
+    }
+    // Save As renames the project after its new file, once the save itself succeeds.
+    let new_name = adopt.then(|| project_name_for(path)).flatten().filter(|name| s.project.name != *name);
     // what is open (sequence tabs, how each is shown) goes into the file beside the project
     let view = s.project_view();
     // media paths are stored relative to the file when they can be (#3067): the session's project
@@ -5429,6 +5478,9 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
             name_project(std::sync::Arc::make_mut(&mut s.project), name);
         }
         s.path = Some(path.to_string());
+        if s.project_library.enabled() {
+            s.project_library.track(path, Some(crate::project_library::fingerprint(&bytes)), managed);
+        }
         s.previews_follow_path();
         s.note_recent_project();
         s.saved_revision = s.revision;
@@ -5447,6 +5499,7 @@ fn schema_backup_path(path: &str, schema: u32) -> String {
 
 /// Make `proj` the session's project (fresh history, media pool and editor state).
 pub(crate) fn install_project(s: &mut Session, mut proj: filmcraft_project::Project, path: Option<String>, clean: bool) {
+    s.project_library.forget();
     // Stored paths become the files they name at load; what cannot be followed keeps its stored
     // path and the pool refuses it (#3067).
     crate::doc_path::absolutize(&mut proj, path.as_deref());
@@ -5487,6 +5540,10 @@ fn open_project(s: &mut Session, path: &str) -> Result<Value> {
     let (from, migrated) = (loaded.schema_version, loaded.migrated());
     crate::masks::discard_jobs(s);
     install_project(s, loaded.project, Some(path.to_string()), true);
+    if s.project_library.enabled() {
+        let managed = s.project_library.can_manage(s.prefs.general.project_library_folder.as_deref(), path);
+        s.project_library.track(path, Some(crate::project_library::fingerprint(&bytes)), managed);
+    }
     if let Some(view) = loaded.view {
         s.restore_project_view(view);
     }
@@ -5514,6 +5571,13 @@ fn recover(s: &mut Session, id: Option<&str>) -> Result<Value> {
     let saved_at = per.local_time(c.meta.saved_unix);
     let loaded = crate::autosave::load_candidate(&c).map_err(EngineError::Other)?;
     install_project(s, loaded.project, c.meta.project_path.clone(), false);
+    if let Some(path) = s.path.as_deref()
+        && s.project_library.enabled()
+    {
+        // A recovery snapshot has no baseline for the current on-disk file.
+        let managed = s.project_library.can_manage(s.prefs.general.project_library_folder.as_deref(), path);
+        s.project_library.track(path, None, managed);
+    }
     if let Some(seq) = s.state.active_sequence {
         s.events.push(crate::Event::OpenSequence(seq));
     }

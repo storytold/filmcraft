@@ -38,6 +38,7 @@ pub mod presets;
 pub mod project;
 pub mod project_dialogs;
 pub mod project_views;
+pub mod projects;
 pub mod reference;
 pub mod remix;
 pub mod scopes;

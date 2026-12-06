@@ -1,5 +1,5 @@
-//! Import mode (header "Import", also Home): large browser cards for importing media and demo footage,
-//! and the recent projects.
+//! Import mode: browser cards for adding media and demo footage. In hosts without a native
+//! Projects library, it also acts as Home and shows recent projects.
 
 use egui::{Align2, Color32, Rect, Sense, pos2, vec2};
 use serde_json::json;
@@ -26,8 +26,9 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         (tl!("Bars and Tone"), "file.newBarsAndTone", tl!("SMPTE HD bars with 1 kHz reference tone")),
     ];
     let cw = 260.0;
-    for (i, (title, cmd, sub)) in cards.iter().enumerate() {
-        let r = Rect::from_min_size(rect.min + vec2(24.0 + i as f32 * (cw + 16.0), 90.0), vec2(cw, 150.0));
+    let library = app.session.project_library.enabled();
+    for (slot, (i, (title, cmd, sub))) in cards.iter().enumerate().filter(|(_, (_, cmd, _))| !library || *cmd != "file.openDemoProject").enumerate() {
+        let r = Rect::from_min_size(rect.min + vec2(24.0 + slot as f32 * (cw + 16.0), 90.0), vec2(cw, 150.0));
         let resp = ui.interact(r, egui::Id::unique(("imp", *cmd)), Sense::click());
         app.auto.add(&format!("import.{cmd}"), r, title);
         ui.painter().rect_filled(r, 8.0, if resp.hovered() { t.hover } else { t.tl_header_bg });
@@ -44,7 +45,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             app.ui.mode = crate::state::Mode::Edit;
         }
     }
-    let y = recent(app, ui, rect, 90.0 + 150.0 + 36.0);
+    let y = 90.0 + 150.0 + 36.0;
+    let y = if library { y } else { recent(app, ui, rect, y) };
     // Community and project links.
     // Botanical logo beside the section title.
     let logo = crate::brand::paint_logo(ui, rect.min + vec2(24.0, y), 20.0);

@@ -160,6 +160,8 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("tool.type", "Type Tool", [], Some("T")),
     uic!("tool.verticalType", "Vertical Type Tool", [], None),
     uic!("mode.import", "Import", [], None),
+    uic!("mode.projects", "Projects", [], None),
+    uic!("app.projects.chooseFolder", "Choose Projects Folder…", [], None),
     uic!("mode.edit", "Edit", [], None),
     uic!("mode.export", "Export", ["File", "Export"], Some("Cmd+M")),
     uic!("help.discord", "Join the ArtCraft Discord…", ["Help"], None),
@@ -621,6 +623,21 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
             app.ui.mode = Mode::Import;
             return Ok(Value::Null);
         }
+        "mode.projects" => {
+            if app.session.project_library.enabled() {
+                app.session.flush_library_project().map_err(|e| e.to_string())?;
+                app.enter_projects(app.ui.mode != Mode::Projects || app.projects.editor_available);
+            } else {
+                app.set_mode(Mode::Import);
+            }
+            return Ok(Value::Null);
+        }
+        "app.projects.chooseFolder" => {
+            if !app.session.project_library.enabled() {
+                return Err(tl!("The Projects library is unavailable in this session.").into());
+            }
+            return crate::panels::projects::choose_folder(app);
+        }
         "mode.edit" => {
             app.ui.mode = Mode::Edit;
             return Ok(Value::Null);
@@ -811,6 +828,12 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
         app.ui.status = e.clone();
     }
     if r.is_ok() {
+        if matches!(id, "file.closeProject" | "file.closeAllProjects") {
+            app.enter_projects(false);
+        }
+        if id == "projects.setFolder" && app.ui.mode == Mode::Projects {
+            crate::panels::projects::refresh(app);
+        }
         let path = save_path.or_else(|| app.session.path.clone());
         if let Some(path) = path {
             saved_status(app, id, &path);

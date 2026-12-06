@@ -5,7 +5,7 @@
 //! unknown option is an error (exit code 2), not a file to open.
 //!
 //! Without a project, `--demo` or `--empty`, Settings ▸ General ▸ At Startup decides: Show Home
-//! (the demo project), Open Most Recent, or an empty project.
+//! (Projects), Open Most Recent, or an empty project.
 //!
 //! `--control <port>` (or `FILMCRAFT_CONTROL_PORT`) starts a localhost JSON-lines control server;
 //! `FILMCRAFT_CONTROL_TOKEN` is required (see `docs/control-protocol.md`).
@@ -538,6 +538,8 @@ fn app_creator(
             }),
         );
         let mut session = Session::default();
+        let default_projects = session.services.home_dir().map(|home| std::path::PathBuf::from(home).join("Documents").join("Botanical Projects"));
+        session.project_library.enable(default_projects);
         if let Some(dir) = data_dir.clone().or_else(default_data_dir) {
             let mut cfg = AutosaveConfig::new(dir);
             cfg.local_offset = local_offset;
@@ -548,6 +550,7 @@ fn app_creator(
         // voice-over recording reads the microphone through cpal
         session.voiceover.input = Some(Box::new(audio_in::CpalIn::new(&session.prefs.audio_hardware.device_class)));
         let (project, media) = args::project_and_media(&files);
+        let show_projects = !startup_flag && files.is_empty() && session.prefs.general.at_startup == "showHome";
         if let Some(p) = project {
             if let Err(e) = session.execute("file.open", json!({"path": p})) {
                 log::error!("{e}");
@@ -566,12 +569,13 @@ fn app_creator(
                 }
             }
         } else if !startup_flag && session.prefs.general.at_startup == "emptyProject" {
-        } else if demo {
+        } else if demo && !show_projects {
             let _ = session.execute("file.openDemoProject", json!({}));
         }
         if !media.is_empty() {
             let _ = session.execute("file.import", json!({"paths": media}));
         }
+        let epoch = session.document_epoch;
         if recover == Some(true) && !session.recovery_candidates().is_empty() {
             let id = session.recovery_candidates()[0].id.clone();
             match session.execute("file.recover", json!({"id": id})) {
@@ -579,7 +583,11 @@ fn app_creator(
                 Err(e) => log::error!("recovery failed: {e}"),
             }
         }
+        let recovered = session.document_epoch != epoch;
         let mut app = FilmcraftApp::new(session);
+        if show_projects && !recovered {
+            app.enter_projects(false);
+        }
         app.disable_updates();
         if let Some(health) = session_notice
             && (health.previous_unclean || health.warning)

@@ -42,7 +42,11 @@ Botanical’s planned parallel editing workflow would let you keep cutting your 
 Install Rust 1.95 or newer and the [build prerequisites for your platform](docs/contributing.md#1-setup).
 
 ```sh
-cargo run --release -p botanical
+cargo run --release -p botanical                           # the desktop app, opens Projects by default
+cargo run --release -p botanical -- --demo                 # open the demo project
+cargo run --release -p botanical -- --control 9886         # plus the JSON-lines control server
+cargo run --release -p botanical-cli -- commands           # list every engine command
+cargo run --release -p botanical-cli -- mcp                # MCP server (headless)
 ```
 
 Botanical packages the desktop app and CLI for macOS. See the [local packaging guide](docs/releasing.md) to build a DMG and CLI ZIP. Linux and Windows source builds are still possible. See the [browser build guide](docs/web.md) to run the web editor locally. The Cargo packages are named `botanical` and `botanical-cli`.
