@@ -98,6 +98,10 @@ fn rows(app: &FilmcraftApp) -> Vec<Row> {
                 let name = prefs.labels.name(l);
                 Row::new(c.menu, c.id, translate(&name)).english(name.clone()).swatch(crate::panels::labels::rgba(&prefs.labels, l, None))
             }
+            // Clip ▸ Link says what Cmd+L will do, as the Timeline's clip menu does (#1103)
+            None if c.id == "clip.link" && filmcraft_engine::commands::link_unlinks(&app.session, &app.session.state.selection) => {
+                Row::new(c.menu, c.id, translate("Unlink")).english("Unlink")
+            }
             None => Row::new(c.menu, c.id, translate(c.label)).english(c.label),
         };
         rows.push(hint(row));
@@ -391,6 +395,28 @@ mod tests {
         let after = iris(&app);
         assert!(after.is_some_and(|s| s.is_some()) && after != before, "{before:?} -> {after:?}");
         assert!(build(&app).find(&CommandRef::new("edit.undo")).is_some_and(|it| it.swatch.is_none()));
+    }
+
+    /// Clip ▸ Link shows "Unlink" while any selected clip is linked (#1103), so the label says
+    /// what Cmd+L will do; an unlinked selection shows "Link" again.
+    #[test]
+    fn clip_link_menu_label_follows_the_selection() {
+        use serde_json::json;
+
+        let _english = crate::i18n::English::hold();
+        let mut app = default_app();
+        app.session.execute("file.openDemoProject", json!({})).unwrap();
+        let label = |app: &FilmcraftApp| build(app).find(&CommandRef::new("clip.link")).map(|it| it.label.clone()).unwrap_or_default();
+        assert_eq!(label(&app), "Link", "nothing selected yet");
+        let q = app.session.active_sequence().unwrap().clone();
+        let linked = q.all_tracks().flat_map(|t| &t.items).find(|i| i.link.is_some()).unwrap().id;
+        let unlinked = q.all_tracks().flat_map(|t| &t.items).find(|i| i.link.is_none()).unwrap().id;
+        app.session.execute("timeline.select", json!({"clips": [linked.0]})).unwrap();
+        assert_eq!(label(&app), "Unlink", "a linked selection unlinks");
+        app.session.execute("timeline.select", json!({"clips": [unlinked.0], "add": true})).unwrap();
+        assert_eq!(label(&app), "Unlink", "an unlinked clip among them still unlinks (#1103)");
+        app.session.execute("timeline.select", json!({"clips": [unlinked.0]})).unwrap();
+        assert_eq!(label(&app), "Link", "an unlinked selection links");
     }
 
     /// A-2: the catalog's revision is the cache key of the keymap and the menu.
