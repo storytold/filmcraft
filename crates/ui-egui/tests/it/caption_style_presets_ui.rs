@@ -68,3 +68,24 @@ fn caption_style_menu_copies_and_saves_reusable_styles() {
     d.frames(3);
     assert_eq!(d.size(track), 42.0, "saved style can be applied again");
 }
+
+/// The Save Caption Style Preset form belongs to its project: opening another project closes it unsaved.
+#[test]
+fn the_preset_form_closes_when_another_project_opens() {
+    let data = tempfile::tempdir().expect("temp data dir");
+    let mut d = Driver::demo(data.path());
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    d.ok("engine.execute", json!({"command": "captions.newTrack", "params": {"format": "Subtitle"}}));
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "text.tab.Captions"}));
+    d.frames(3);
+    d.ok("ui.click", json!({"id": "text.captions.style.menu"}));
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "text.captions.style.preset.openSave"}));
+    d.frames(2);
+    assert!(!d.ids("text.captions.style.preset.ok").is_empty(), "the form is open");
+    d.app().session.execute("file.openDemoProject", json!({})).expect("another project");
+    d.frames(3);
+    assert!(d.ids("text.captions.style.preset.ok").is_empty(), "the form closed with its project");
+    assert!(d.app().session.caption_style_presets.all().is_empty(), "nothing was saved");
+}
