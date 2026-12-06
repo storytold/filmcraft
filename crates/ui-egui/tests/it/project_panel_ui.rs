@@ -1077,24 +1077,32 @@ fn zoom_commit_and_cancel() {
     let (session, path) = session_saving_prefs("zoom-cancel", true);
     let mut d = Driver::with(session);
     d.ok("ui.panel.show", json!({"panel": "Project"}));
-    footage_in(&mut d, "icon");
+    let cards = footage_in(&mut d, "icon");
+    let (card, card_before) = cards.first().copied().expect("a card");
+    let card_key = format!("project.item.{card}");
     let before = d.app().session.prefs.project_panel.view.icon_size;
     let disk_before = std::fs::read(&path).ok();
     let r = d.rect("project.iconSize");
     let from = egui::pos2(r[0] + r[2] * 0.3, r[1] + r[3] / 2.0);
     let to = egui::pos2(r[0] + r[2] * 0.9, from.y);
     let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
-    for event in [
-        egui::Event::PointerMoved(from),
-        button(from, true),
-        egui::Event::PointerMoved(to),
-        egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() },
-        button(to, false),
-    ] {
-        d.harness.input_mut().events.push(event);
-        d.frames(1);
-    }
+    let send = |d: &mut Driver, events: Vec<egui::Event>| {
+        for event in events {
+            d.harness.input_mut().events.push(event);
+            d.frames(1);
+        }
+    };
+    send(&mut d, vec![egui::Event::PointerMoved(from), button(from, true), egui::Event::PointerMoved(to)]);
+    d.frames(2);
+    // the held drag previews the zoom: the cards grow before anything is committed
+    let held = d.rect(&card_key);
+    assert!(held[2] > card_before[2], "the held drag previews a larger card: {card_before:?} -> {held:?}");
+    send(
+        &mut d,
+        vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }, button(to, false)],
+    );
     d.frames(3);
+    assert_eq!(d.rect(&card_key)[2], card_before[2], "Escape restores the cards' size");
     assert_eq!(d.app().session.prefs.project_panel.view.icon_size, before, "cancel restores the zoom");
     assert_eq!(std::fs::read(&path).ok(), disk_before, "cancel does not write preferences");
     d.ok("ui.drag", json!({"from": {"x": from.x, "y": from.y}, "to": {"x": to.x, "y": to.y}}));
@@ -1501,15 +1509,23 @@ fn a_reopened_project_shows_its_freeform_cards_after_a_saved_arrangement() {
     d.key("Escape");
     d.exec("project.view.set", json!({"view": "list"}));
     d.exec("project.select", json!({"items": []}));
-    d.call("ui.menu.invoke", json!({"id": "window.workspace.restore"}));
+    d.ok("ui.menu.invoke", json!({"id": "window.workspace.restore"}));
+    d.frames(2);
+    assert!(d.app().ui.dock.contains(&filmcraft_ui_egui::dock::PanelKind::Project), "the restored workspace has the Project panel");
     d.call("ui.menu.invoke", json!({"id": "projectPanel.up"}));
     d.ok("ui.panel.show", json!({"panel": "Project"}));
     d.frames(2);
+    let first_project: Vec<u64> = d.app().session.project.items.keys().map(|i| i.0).collect();
     open(&mut d);
+    // an item only the reopened project has: its card cannot be one the view kept from the first project
+    d.exec("file.newBarsAndTone", json!({}));
+    let fresh = d.app().session.project.items.keys().map(|i| i.0).max().unwrap();
+    assert!(!first_project.contains(&fresh));
     d.exec("project.view.set", json!({"view": "freeform"}));
     d.frames(3);
     let shown: Vec<String> = d.ids("project").into_iter().filter(|id| !id.starts_with("project.menu") && !id.starts_with("projectPanel")).take(40).collect();
     assert!(d.has("project.item.5"), "the reopened project's cards show: {shown:?}");
+    assert!(d.has(&format!("project.item.{fresh}")), "the reopened project's own new card shows: {shown:?}");
 }
 
 /// #3774 review: Save Arrangement takes the bin of the canvas it was opened on; an unknown bin
@@ -1579,7 +1595,10 @@ fn a_bin_opened_in_a_window_leaves_key_focus_where_it_was() {
     let mut d = project_driver();
     let (footage, _) = d.footage();
     d.frames(2);
+    // a control of the Project panel has key focus
+    d.click("project.search");
     let before = d.ok("ui.inspect", json!({}))["keyboardFocus"]["widgetId"].clone();
+    assert!(!before.is_null(), "the search field has key focus");
     d.ok("ui.menu.invoke", json!({"id": "projectPanel.openBin", "params": {"bin": footage, "how": "newWindow"}}));
     d.frames(3);
     let panel = d.app().ui.dock.panels().into_iter().copied().find(|p| matches!(p, filmcraft_ui_egui::dock::PanelKind::Bin(_))).expect("floating bin panel");
