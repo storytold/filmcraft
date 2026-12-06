@@ -10,7 +10,14 @@
     "size.plot.editor": 260,
     "size.pane.gap": 4,
     "size.popover_max": 340,
-    "size.popup_min": 64
+    "size.popup_min": 64,
+    "size.dialog.message_button": 30,
+    "space.pad.message_x": 28,
+    "space.pad.message_y": 24,
+    "typography.message_body.size": 13.5,
+    "typography.message_body.line_height": 18,
+    "typography.message_title.size": 18,
+    "typography.message_title.line_height": 24
   },
   "compact": {
     "size.bar.title": 38,
