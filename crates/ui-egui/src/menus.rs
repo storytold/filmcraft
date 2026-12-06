@@ -6,6 +6,8 @@
 use craft::menu::{LanguageChoice, ThemeChoice};
 use serde_json::{Value, json};
 
+use filmcraft_project::ClipId;
+
 use crate::FilmcraftApp;
 use crate::dock::PanelKind;
 use crate::state::{Mode, Tool};
@@ -295,6 +297,54 @@ fn text_field_chord(id: &str) -> Option<craft::keymap::Chord> {
         "edit.copy" => Chord::new(Mods::CMD, Key::C),
         _ => return None,
     })
+}
+
+/// The selected clips, in selection order, each with its link before a `clip.link`.
+fn selected_links(app: &FilmcraftApp) -> Vec<(ClipId, Option<u64>)> {
+    let Some(seq) = app.session.active_sequence() else { return Vec::new() };
+    app.session.state.selection.iter().map(|c| (*c, seq.find_item(*c).and_then(|(_, i)| i.link))).collect()
+}
+
+/// Unlink from a menu or a shortcut (#220, #1296): the clips were selected together because they
+/// were linked, so after the unlink only the first selected clip of each link stays selected,
+/// with any unlinked clip that was selected too. That is the clip that was clicked (linked
+/// selection adds its partners after it), so the break shows and a drag moves it alone. The
+/// command itself leaves the selection alone, for scripts and agents (`engine.execute`).
+fn keep_one_clip_per_broken_link(app: &mut FilmcraftApp, before: &[(ClipId, Option<u64>)]) {
+    let (mut links, mut keep) = (Vec::new(), Vec::new());
+    for (clip, link) in before {
+        if let Some(l) = link {
+            if links.contains(l) {
+                continue;
+            }
+            links.push(*l);
+        }
+        keep.push(*clip);
+    }
+    select_clips_exactly(app, &keep);
+}
+
+/// After an Unlink, make `keep` the clip selection without linked selection (a partner that shares
+/// a group would come back) and without touching the selected captions (replacing the selection
+/// would clear them): deselect the other clips and add any of `keep` not yet selected.
+fn select_clips_exactly(app: &mut FilmcraftApp, keep: &[ClipId]) {
+    let ids = |v: Vec<ClipId>| v.into_iter().map(|c| c.0).collect::<Vec<_>>();
+    let selected = app.session.state.selection.clone();
+    let off = ids(selected.iter().copied().filter(|c| !keep.contains(c)).collect());
+    let on = ids(keep.iter().copied().filter(|c| !selected.contains(c)).collect());
+    let mut steps = Vec::new();
+    if !off.is_empty() {
+        steps.push(json!({"clips": off, "toggle": true, "linked": false}));
+    }
+    if !on.is_empty() {
+        steps.push(json!({"clips": on, "add": true, "linked": false}));
+    }
+    for p in steps {
+        if let Err(e) = app.session.execute("timeline.select", p) {
+            app.ui.status = e.to_string();
+            return;
+        }
+    }
 }
 
 /// Export owns the transport even if Source had focus before changing workspaces.
@@ -1173,7 +1223,13 @@ fn route(
         app.stop();
     }
     let save_path = params.get("path").and_then(Value::as_str).map(str::to_string);
+    let unlink_from = (menu && id == "clip.link" && params.get("clips").is_none() && params.get("clip").is_none()).then(|| selected_links(app));
     let r = app.session.execute(id, params).map_err(|e| e.to_string());
+    if let (Some(before), Ok(v)) = (unlink_from, &r)
+        && v["linked"] == json!(false)
+    {
+        keep_one_clip_per_broken_link(app, &before);
+    }
     if let Err(e) = &r {
         app.ui.status = e.clone();
     }
