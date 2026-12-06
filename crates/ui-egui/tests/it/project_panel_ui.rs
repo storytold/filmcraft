@@ -2416,6 +2416,30 @@ fn escape_discards_a_provisional_import_after_the_media_browser_closes() {
 }
 
 #[test]
+fn releasing_a_browser_drag_after_leaving_edit_discards_the_provisional_import() {
+    let dir = media_dir("drag-release-after-mode-change");
+    let mut d = Driver::with(demo_session());
+    d.ok("ui.set", json!({"workspace": "Editing"}));
+    d.ok("ui.panel.show", json!({"panel": "MediaBrowser"}));
+    d.exec("mediaBrowser.navigate", json!({"path": dir.to_string_lossy()}));
+    d.wait_for("mediaBrowser.entry.b-roll.wav");
+    let before = d.app().session.project.clone();
+    let [x, y, _, h] = d.rect("mediaBrowser.entry.b-roll.wav");
+    let start = egui::pos2(x + 40.0, y + h / 2.0);
+    let held = start + egui::vec2(20.0, 0.0);
+    project_drag_pointer(&mut d, start, Some(true));
+    project_drag_pointer(&mut d, held, None);
+    assert_eq!(d.app().session.project.items.len(), before.items.len() + 1);
+
+    d.ok("ui.menu.invoke", json!({"id": "mode.export"}));
+    project_drag_pointer(&mut d, held, Some(false));
+    d.frames(3);
+    assert_eq!(d.app().session.project, before);
+    assert!(!d.app().session.history.can_redo());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn escape_from_browser_drag_preserves_an_intervening_edit_at_the_undo_limit() {
     let dir = media_dir("drag-escape-full-history");
     let mut d = Driver::with(demo_session());

@@ -104,7 +104,6 @@ fn exec(app: &mut FilmcraftApp, ctx: &egui::Context, cmd: &str, p: Value) -> Opt
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let t = app.tokens;
     let ctx = ui.ctx().clone();
-    finish_drag(app, ui);
     let dir = mb::current_dir(&app.session);
     let prefs = app.session.prefs.media_browser.clone();
     // ---- toolbar: back, forward, up, path, file types, view, Ingest, Import as Image Sequence
@@ -494,7 +493,7 @@ fn start_file_drag(app: &mut FilmcraftApp, ui: &egui::Ui, e: &Entry) {
     crate::panels::start_drag_items(ui, drag);
     if !items.is_empty() && app.session.undo_mark() != before {
         let pos = ui.ctx().pointer_latest_pos().unwrap_or_default();
-        with_cache(ui.ctx(), |c| c.drag = Some((PendingImport::new(&app.session, items), pos)));
+        with_cache(ui.ctx(), |c| c.drag = Some((PendingImport::new(&mut app.session, items), pos)));
     }
 }
 
@@ -506,32 +505,55 @@ fn file_drag_items(known: &[ItemId], imported: &[u64]) -> Vec<ItemId> {
 /// Handle Escape even if the Browser closed after it imported the provisional files.
 pub(crate) fn cancel_pending_import(app: &mut FilmcraftApp, ctx: &egui::Context) -> bool {
     let Some((pending, _)) = with_cache(ctx, |cache| cache.drag.take()) else { return false };
+    ctx.request_repaint();
     pending.finish(&mut app.session, false)
 }
 
-/// After a file drag ends: keep the import when it landed on a panel that takes items.
-fn finish_drag(app: &mut FilmcraftApp, ui: &egui::Ui) {
-    let Some((pending, _)) = with_cache(ui.ctx(), |c| c.drag.clone()) else { return };
-    if !pending.belongs_to(&app.session) {
-        with_cache(ui.ctx(), |c| c.drag = None);
-        return;
-    }
-    if crate::panels::dragged_project_item(ui).is_some() {
-        if let Some(p) = ui.ctx().pointer_latest_pos() {
-            with_cache(ui.ctx(), |c| {
-                if let Some(d) = c.drag.as_mut() {
-                    d.1 = p;
-                }
-            });
+/// Keep the source files once a target accepts the drop, including a deferred placement dialog.
+pub(crate) fn keep_accepted_import(app: &FilmcraftApp, ctx: &egui::Context, items: &[ItemId]) {
+    let kept = with_cache(ctx, |cache| {
+        if cache.drag.as_ref().is_some_and(|(pending, _)| pending.accepted_by(&app.session, items)) {
+            return cache.drag.take().is_some();
         }
-        return;
+        false
+    });
+    if kept {
+        ctx.request_repaint();
     }
-    let pos = with_cache(ui.ctx(), |c| c.drag.take().map(|d| d.1)).unwrap_or_default();
+}
+
+/// After a file drag ends, keep the import when it landed on a panel that takes items.
+pub(crate) fn finish_drag(app: &mut FilmcraftApp, ui: &egui::Ui) {
+    let ctx = ui.ctx();
+    let cancelled = crate::panels::drag_cancelled(ui);
+    let held = ctx.input(|i| i.pointer.primary_down());
+    let position = ctx.pointer_latest_pos();
+    let Some((pending, last_position)) = with_cache(ctx, |cache| {
+        let (pending, last_position) = cache.drag.as_mut()?;
+        if held && !cancelled && pending.belongs_to(&app.session) {
+            if let Some(position) = position {
+                *last_position = position;
+            }
+            return None;
+        }
+        cache.drag.take()
+    }) else {
+        return;
+    };
+    let position = position.unwrap_or(last_position);
     let targets = ["panel.Project", "panel.Timeline", "panel.Source", "panel.Program"];
-    // a drag cancelled with Escape (#580) landed nowhere, wherever the pointer is
-    let landed = !crate::panels::drag_cancelled(ui)
-        && targets.iter().any(|t| app.auto.find(t).is_some_and(|e| Rect::from_min_size(pos2(e.rect[0], e.rect[1]), vec2(e.rect[2], e.rect[3])).contains(pos)));
+    // Use this frame's pointer and targets, including when a target already consumed the payload.
+    let landed = !cancelled
+        && app.auto.elements.iter().filter(|e| targets.contains(&e.id.as_str())).any(|e| {
+            let rect = Rect::from_min_size(pos2(e.rect[0], e.rect[1]), vec2(e.rect[2], e.rect[3]));
+            if e.viewport == ctx.viewport_id() {
+                rect.contains(position) && (e.id != "panel.Timeline" || app.timeline_drop_target(ctx, position))
+            } else {
+                ctx.input_for(e.viewport, |i| i.pointer.primary_released() && i.pointer.latest_pos().is_some_and(|p| rect.contains(p)))
+            }
+        });
     pending.finish(&mut app.session, landed);
+    ctx.request_repaint();
 }
 
 fn list(app: &mut FilmcraftApp, ui: &mut egui::Ui, r: Rect, entries: &[Entry], columns: &[String]) {

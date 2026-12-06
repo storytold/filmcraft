@@ -94,6 +94,9 @@ impl Session {
 
     /// Apply a finished look (`None` while there is none, or it is still running).
     pub fn poll_media_scan(&mut self) -> Option<Result<Value>> {
+        if self.background_edits_held() {
+            return None;
+        }
         let stamps = self.media_scan.as_ref()?.lock().unwrap_or_else(PoisonError::into_inner).take()?;
         self.media_scan = None;
         Some(self.apply_media_stamps(stamps))

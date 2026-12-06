@@ -1088,8 +1088,9 @@ fn drop_targets(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq: &Sequence, layou
                 params["video"] = json!(source.video);
                 params["audio"] = json!(source.audio);
             }
-            if let Err(e) = crate::panels::clip_mismatch::execute(app, "timeline.place", params) {
-                app.ui.status = e;
+            match crate::panels::clip_mismatch::execute(app, "timeline.place", params) {
+                Ok(_) => crate::panels::media_browser::keep_accepted_import(app, &ctx, &items),
+                Err(e) => app.ui.status = e,
             }
             crate::panels::clear_drag(ui);
         }

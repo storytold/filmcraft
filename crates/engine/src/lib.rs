@@ -67,7 +67,7 @@ pub mod transcript;
 pub mod trim;
 pub mod voiceover;
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use filmcraft_edit::EditCtx;
 use filmcraft_project::{ClipId, ItemId, Project, Sequence, TrackId, TrackKind};
@@ -584,6 +584,7 @@ pub struct Session {
     pub media_jobs: Vec<proxies::PendingJob>,
     /// Mask tracking jobs whose keyframes are still being written.
     pub mask_jobs: Vec<masks::PendingTrack>,
+    background_edit_hold: Option<(u64, Weak<()>)>,
     /// Scene Edit Detection jobs whose results are applied when they finish.
     pub scene_jobs: Vec<scene_detect::PendingScene>,
     /// Effect presets (built-in + the user's, persisted in the data directory).
@@ -699,6 +700,7 @@ impl Session {
             offline: Default::default(),
             media_jobs: Vec::new(),
             mask_jobs: Vec::new(),
+            background_edit_hold: None,
             scene_jobs: Vec::new(),
             presets: Default::default(),
             caption_style_presets: Default::default(),
@@ -795,12 +797,32 @@ impl Session {
         p.last_sent = Some(cur);
     }
 
+    /// Defer background project edits while an in-flight UI gesture owns a provisional undo entry.
+    /// Worker jobs keep running, and the next poll applies their results after the last holder drops.
+    pub fn hold_background_edits(&mut self) -> Arc<()> {
+        if let Some((epoch, hold)) = &self.background_edit_hold
+            && *epoch == self.document_epoch
+            && let Some(hold) = hold.upgrade()
+        {
+            return hold;
+        }
+        let hold = Arc::new(());
+        self.background_edit_hold = Some((self.document_epoch, Arc::downgrade(&hold)));
+        hold
+    }
+
+    fn background_edits_held(&self) -> bool {
+        self.background_edit_hold.as_ref().is_some_and(|(epoch, hold)| *epoch == self.document_epoch && hold.strong_count() > 0)
+    }
+
     /// Apply worker notifications (call regularly, e.g. once per UI frame). Also applies the
     /// results of finished proxy / ingest jobs.
     pub fn poll_persistence(&mut self) {
-        proxies::poll(self);
-        masks::poll(self);
-        scene_detect::poll(self);
+        if !self.background_edits_held() {
+            proxies::poll(self);
+            masks::poll(self);
+            scene_detect::poll(self);
+        }
         export_tools::pump_queue(self, false);
         panels::log_jobs(self);
         let Some(p) = self.persistence.as_mut() else { return };
@@ -888,7 +910,7 @@ impl Session {
         let spec = commands::find(id).ok_or_else(|| EngineError::UnknownCommand(id.to_string()))?;
         // headless sessions (CLI, MCP, control channel) have no UI frame loop calling
         // `poll_persistence`: apply background mask tracking before each command (#3302)
-        if self.exec_depth == 0 && !self.mask_jobs.is_empty() {
+        if self.exec_depth == 0 && !self.mask_jobs.is_empty() && !self.background_edits_held() {
             masks::poll(self);
         }
         let journal = spec.journal && !commands::reports_only(id, &params);

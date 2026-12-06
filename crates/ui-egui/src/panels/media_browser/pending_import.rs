@@ -11,21 +11,27 @@ pub(super) struct PendingImport {
     history_epoch: u64,
     mark: UndoMark,
     project: Arc<Project>,
+    _background_edits: Arc<()>,
 }
 
 impl PendingImport {
-    pub(super) fn new(session: &Session, items: Vec<u64>) -> Self {
+    pub(super) fn new(session: &mut Session, items: Vec<u64>) -> Self {
         Self {
             document_epoch: session.document_epoch,
             history_epoch: session.history_epoch,
             items,
             mark: session.undo_mark(),
             project: session.project.clone(),
+            _background_edits: session.hold_background_edits(),
         }
     }
 
     pub(super) fn belongs_to(&self, session: &Session) -> bool {
         self.document_epoch == session.document_epoch
+    }
+
+    pub(super) fn accepted_by(&self, session: &Session, dragged: &[ItemId]) -> bool {
+        self.belongs_to(session) && self.items.iter().all(|id| dragged.contains(&ItemId(*id)))
     }
 
     pub(super) fn finish(self, session: &mut Session, landed: bool) -> bool {

@@ -461,6 +461,46 @@ fn background_tracking_is_applied_without_a_ui_frame_loop() {
 }
 
 #[test]
+fn background_mask_updates_wait_for_a_provisional_edit() {
+    let (mut s, _) = tracking_session();
+    let c = truth(0.0).apply(filmcraft_geom::Vec2::ZERO);
+    s.execute("masks.add", json!({"effect": "opacity", "shape": "ellipse", "center": [c.x, c.y], "size": [90, 90]})).unwrap();
+
+    s.execute("masks.add", json!({"effect": "opacity", "shape": "ellipse", "center": [c.x, c.y], "size": [80, 80]})).unwrap();
+    let hold = s.hold_background_edits();
+    let result = s.execute("masks.track", json!({"mask": 0, "direction": "forward", "frames": 6})).unwrap();
+    let before = s.project.clone();
+    let mark = s.undo_mark();
+    let job = result["job"].as_u64().unwrap();
+    let progress = s.jobs.iter().find(|j| j.id == job).unwrap().progress.clone();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    while !progress.finished.load(std::sync::atomic::Ordering::Relaxed) && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(progress.finished.load(std::sync::atomic::Ordering::Relaxed));
+
+    s.execute("jobs.list", json!({})).unwrap();
+    s.poll_persistence();
+    assert!(std::sync::Arc::ptr_eq(&s.project, &before), "background completion replaced the provisional snapshot");
+    assert_eq!(s.undo_mark(), mark);
+    assert_eq!(s.mask_jobs.len(), 1);
+
+    s.execute("masks.track", json!({"mask": 1, "direction": "forward", "frames": 2, "wait": true})).unwrap();
+    assert_eq!(s.mask_jobs.len(), 1);
+    assert_eq!(s.mask_jobs[0].job, job);
+    let masks = s.execute("masks.list", json!({})).unwrap();
+    assert!(masks["masks"][0]["pathKeyframes"].as_array().unwrap().is_empty());
+    assert_eq!(masks["masks"][1]["pathKeyframes"].as_array().unwrap().len(), 3);
+
+    drop(hold);
+    s.poll_persistence();
+    let masks = s.execute("masks.list", json!({})).unwrap();
+    assert_eq!(masks["masks"][0]["pathKeyframes"].as_array().unwrap().len(), 7, "{masks}");
+    assert_ne!(s.undo_mark(), mark);
+    assert!(s.mask_jobs.is_empty());
+}
+
+#[test]
 fn replacing_the_project_drops_pending_tracking_jobs() {
     // a job started on the old project must not write into the new one
     let (mut s, _) = tracking_session();

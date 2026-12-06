@@ -434,6 +434,7 @@ impl FilmcraftApp {
                 self.script_practice = None;
             }
             self.cancel_value_drag(&ctx);
+            panels::media_browser::finish_drag(self, ui);
         }
         self.error_window(ui.ctx());
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| notices::show(self, ui.ctx()))).is_err() {
