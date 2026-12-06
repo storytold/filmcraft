@@ -216,6 +216,8 @@ fn reject_nightly_cli_overrides(nightly: bool, launch: &Launch) {
 }
 
 fn main() -> eframe::Result {
+    // Linux/glibc: start again with two malloc arenas, before any thread exists (see the module)
+    filmcraft_engine::malloc_arenas::limit_and_restart();
     let Some(arguments) = prepare_launch() else { return Ok(()) };
     let nightly = launch_profile::current().is_nightly();
     // Windows: the update helper is a copy of this program started with `--finish-update`. A
