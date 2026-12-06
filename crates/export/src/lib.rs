@@ -53,6 +53,7 @@ mod registry;
 mod run;
 mod stats;
 mod still_encode;
+mod webm_av1_out;
 
 pub use convert::{
     Matrix, Planes444, rgba_to_yuv420_8, rgba_to_yuv420_10, rgba_to_yuv422_10, rgbf_to_yuv420_8, rgbf_to_yuv420_10, rgbf_to_yuv422_10, to_yuv444_10,
