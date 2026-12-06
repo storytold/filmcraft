@@ -870,8 +870,8 @@ impl Session {
         let Some(p) = self.persistence.as_mut() else { return };
         for ev in p.drain_events() {
             match ev {
-                autosave::WorkerEvent::SavedProject { path, revision, view_epoch, .. }
-                    if self.path.as_deref() == Some(path.as_str())
+                autosave::WorkerEvent::SavedProject { path, revision, document_epoch, view_epoch, .. }
+                    if autosave::saved_project_matches_document(self.path.as_deref(), self.document_epoch, &path, document_epoch)
                         && revision <= self.revision
                         && (revision > self.saved_revision || view_epoch > self.saved_view_epoch) =>
                 {

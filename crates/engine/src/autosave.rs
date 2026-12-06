@@ -1038,6 +1038,22 @@ pub enum WorkerEvent {
     Error(String),
 }
 
+pub(crate) fn saved_project_matches_document(current_path: Option<&str>, current_epoch: u64, event_path: &str, event_epoch: u64) -> bool {
+    current_epoch == event_epoch && current_path == Some(event_path)
+}
+
+#[cfg(test)]
+mod saved_project_document_tests {
+    use super::saved_project_matches_document;
+
+    #[test]
+    fn saved_event_from_previous_document_does_not_match_reopened_same_path() {
+        assert!(!saved_project_matches_document(Some("same.fcproj"), 8, "same.fcproj", 7));
+        assert!(saved_project_matches_document(Some("same.fcproj"), 8, "same.fcproj", 8));
+        assert!(!saved_project_matches_document(Some("other.fcproj"), 8, "same.fcproj", 8));
+    }
+}
+
 const WORKER_STOPPED: &str =
     "Auto-save worker stopped; automatic saving and recovery journaling are unavailable. Use File > Save or Save As to save your changes.";
 
