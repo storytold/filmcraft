@@ -422,11 +422,16 @@ impl MediaPool {
         if m.offline {
             return Err(MediaError::Offline("audio source was made offline".into()));
         }
-        let MediaRef::File { path } = &m.media else {
-            return Err(MediaError::Unsupported("silence analysis requires file-backed audio".into()));
-        };
-        let file = self.follow_media(path)?;
-        self.open_file(&file, services)
+        match &m.media {
+            MediaRef::Generator(g) => {
+                let (w, h, r) = m.info.video.as_ref().map(|v| (v.width, v.height, v.frame_rate)).unwrap_or((1920, 1080, Default::default()));
+                Ok(Arc::new(GeneratorSource::new(g.clone(), w, h, r, m.info.duration)))
+            }
+            MediaRef::File { path } => {
+                let file = self.follow_media(path)?;
+                self.open_file(&file, services)
+            }
+        }
     }
 
     fn set_offline(&self, item: ItemId, reason: OfflineReason, path: &str, error: &str) {
