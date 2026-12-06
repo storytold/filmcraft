@@ -1102,3 +1102,28 @@ fn a_word_for_word_correction_across_a_cut_keeps_each_word_in_its_clip() {
     }
     s.project.transcripts[&item].check().unwrap();
 }
+
+/// Pasting before a word that starts more than half a frame past a frame goes to the frame at or
+/// before its start, where cutting that word would start: never a frame inside the word.
+#[test]
+fn pasting_before_a_word_that_starts_late_in_a_frame_does_not_split_it() {
+    let (mut s, item) = session();
+    let rate = s.sequence_rate();
+    let frame = rate.frame_duration();
+    // "Second" starts seven tenths of a frame past a frame
+    let v = inspect(&mut s);
+    let seq = Tick(v["words"][3]["start"].as_i64().unwrap());
+    let late = rate.snap(seq) + Tick(frame.0 * 7 / 10);
+    let mut t = (*s.project.transcripts[&item]).clone();
+    t.words[3].start += late - seq;
+    s.execute("transcript.set", json!({"item": item.0, "transcript": serde_json::to_value(&t).unwrap()})).unwrap();
+    let start = Tick(inspect(&mut s)["words"][3]["start"].as_i64().unwrap());
+    assert_eq!(start, late);
+    assert!(rate.snap_nearest(start) > start, "the nearest frame is inside the word");
+    s.execute("transcript.copy", json!({"from": 0})).unwrap();
+    let r = s.execute("transcript.paste", json!({"at": 3})).unwrap();
+    let at = Tick(r["start"].as_i64().unwrap());
+    assert_eq!(at, rate.snap(start), "the frame the word's own range starts on");
+    let v = inspect(&mut s);
+    assert!(v["words"].as_array().unwrap().iter().any(|w| w["text"] == "Second" && Tick(w["start"].as_i64().unwrap()) >= at), "{v}");
+}

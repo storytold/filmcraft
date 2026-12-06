@@ -462,10 +462,11 @@ fn paste(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// The frame words go to when they are put before word `i` (the word count: after the last
-/// word): the frame nearest its start, or after the last word the first frame at or after its end.
+/// word): the frame at or before its start, where the word's own range starts (the nearest frame
+/// can be inside the word), or after the last word the first frame at or after its end.
 fn before_word(words: &[SeqWord], i: usize, rate: filmcraft_time::FrameRate) -> Option<Tick> {
     match (words.get(i), words.last()) {
-        (Some(w), _) => Some(rate.snap_nearest(w.start)),
+        (Some(w), _) => Some(rate.snap(w.start)),
         (None, Some(last)) if i == words.len() => {
             let frame = rate.snap(last.end);
             Some(if frame < last.end { frame + rate.frame_duration() } else { frame })
