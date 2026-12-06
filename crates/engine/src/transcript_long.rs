@@ -155,8 +155,7 @@ pub(crate) fn merge_part(all: &mut Transcript, mut part: Transcript, start_sampl
     let speaker_offset = u32::try_from(all.speakers.len()).unwrap_or(u32::MAX);
     let local_count = u32::try_from(part.speakers.len()).unwrap_or(u32::MAX);
     for speaker in part.speakers {
-        let numbered = speaker.name.strip_prefix("Speaker ").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
-        let name = if numbered { format!("Speaker {}", all.speakers.len() + 1) } else { speaker.name };
+        let name = renumber_default_speaker(&speaker.name, all.speakers.len() + 1).unwrap_or(speaker.name);
         all.speakers.push(filmcraft_project::Speaker { name });
     }
     // one pass, so an index already moved is never moved again
@@ -172,6 +171,19 @@ pub(crate) fn merge_part(all: &mut Transcript, mut part: Transcript, start_sampl
         all.source = part.source;
     }
     all.words.extend(part.words);
+}
+
+fn renumber_default_speaker(name: &str, merged_number: usize) -> Option<String> {
+    let rest = name.strip_prefix("Speaker ")?;
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    if digits == 0 {
+        return None;
+    }
+    let suffix = rest.get(digits..)?;
+    if !suffix.is_empty() && !(suffix.starts_with(" (") && suffix.ends_with(')')) {
+        return None;
+    }
+    Some(format!("Speaker {merged_number}{suffix}"))
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -391,6 +403,22 @@ mod tests {
         merge_part(&mut all, second, 10 * RATE);
         assert_eq!(all.words.iter().map(|word| word.speaker).collect::<Vec<_>>(), [Some(0), Some(1)]);
         assert_eq!(all.speakers.iter().map(|speaker| speaker.name.as_str()).collect::<Vec<_>>(), ["Speaker 1", "Speaker 2"]);
+    }
+
+    #[test]
+    fn degraded_speaker_names_are_renumbered_with_their_explanation() {
+        let mut all = Transcript::default();
+        for start in [0, 10 * RATE] {
+            let mut degraded = part(&[("word", 0.0, 0.5)]);
+            degraded.speakers = vec![filmcraft_project::Speaker { name: "Speaker 1 (speaker labeling degraded: test fallback)".into() }];
+            degraded.words[0].speaker = Some(0);
+            merge_part(&mut all, degraded, start);
+        }
+        assert_eq!(
+            all.speakers.iter().map(|speaker| speaker.name.as_str()).collect::<Vec<_>>(),
+            ["Speaker 1 (speaker labeling degraded: test fallback)", "Speaker 2 (speaker labeling degraded: test fallback)"]
+        );
+        assert_eq!(all.words.iter().map(|word| word.speaker).collect::<Vec<_>>(), [Some(0), Some(1)]);
     }
 
     #[test]

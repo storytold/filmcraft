@@ -261,6 +261,12 @@ fn generate_uses_an_online_proxy_after_the_original_was_missing() {
     let proxy = s.source(item).unwrap();
     assert!(!proxy.is_offline_slate());
     assert!(s.media.offline_status(item).is_some(), "the original's previous missing status remains cached");
+    let first_identity = crate::transcript::test_item_source_identity(&s, item).unwrap().unwrap();
+    assert!(first_identity.starts_with("online-proxy.testproxy|"), "resume identity must name the source providing audio: {first_identity}");
+
+    Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap().proxy = Some(MediaRef::File { path: "replacement-proxy.testproxy".into() });
+    let second_identity = crate::transcript::test_item_source_identity(&s, item).unwrap().unwrap();
+    assert!(second_identity.starts_with("replacement-proxy.testproxy|"), "a replacement proxy must not reuse the previous parts: {second_identity}");
 
     let result = s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();
     assert_eq!(result["items"][0]["item"], item.0, "{result}");

@@ -222,7 +222,8 @@ fn item_source(s: &Session, item: ItemId) -> std::result::Result<Option<Transcri
         audio_chunk_frames(rate, source_rate, channels).ok_or_else(|| format!("{name}: invalid audio format ({source_rate} Hz, {channels} channels)"))?;
     let identity = match project_item.as_media().map(|media| &media.media) {
         Some(MediaRef::File { path }) => {
-            let path = s.media.follow(path).unwrap_or_else(|_| path.clone());
+            let read_path = s.media.proxy_audio_path(item, &src).unwrap_or_else(|| path.clone());
+            let path = s.media.follow(&read_path).unwrap_or(read_path);
             let meta = std::fs::metadata(&path).ok();
             let size = meta.as_ref().map_or(0, std::fs::Metadata::len);
             let modified = meta.and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
@@ -236,6 +237,11 @@ fn item_source(s: &Session, item: ItemId) -> std::result::Result<Option<Transcri
 
 fn generator_identity(generator: &filmcraft_media::Generator) -> String {
     format!("generator:{generator:?}")
+}
+
+#[cfg(test)]
+pub(crate) fn test_item_source_identity(s: &Session, item: ItemId) -> std::result::Result<Option<String>, String> {
+    item_source(s, item).map(|work| work.map(|work| work.identity))
 }
 
 /// The mono speech-rate samples `from..from + len` of `w`, read piece by piece and downmixed as
