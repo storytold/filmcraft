@@ -1,4 +1,4 @@
-use super::{FilmcraftApp, PanelKind, dock_ui, json};
+use super::{FilmcraftApp, json};
 
 impl FilmcraftApp {
     /// Import dropped files, on the main window and on dock panels in their own OS windows.
@@ -18,17 +18,62 @@ impl FilmcraftApp {
             let pointer = self.drop_pointer(ctx, egui::ViewportId::ROOT, None);
             self.import_dropped(ctx, &dropped, pointer.map(|p| (p, egui::ViewportId::ROOT)));
         }
-        for files in std::mem::take(&mut self.window_files) {
-            // Only the Timeline places files at the pointer; elsewhere they go to the bin.
-            let at_timeline = to_timeline && files.panel == PanelKind::Timeline;
-            let pointer = if at_timeline { self.drop_pointer(ctx, files.viewport, files.pos) } else { None };
-            if !files.hovered.is_empty() && self.file_drag_hover.is_none() && at_timeline {
-                ctx.request_repaint();
-                self.file_drag_hover = pointer.map(|p| (files.hovered.len(), p, files.viewport));
+        // Give each queued native point a paint pass of its own so it cannot overwrite
+        // a placement from an ordinary drop handled earlier in this pass.
+        if self.pending_timeline_drop.is_none()
+            && let Some(drop) = self.native_timeline_drops.pop_front()
+        {
+            self.import_paths(ctx, drop.paths, Some((drop.point, drop.viewport)));
+        }
+        if !self.native_timeline_drops.is_empty() {
+            ctx.request_repaint();
+        }
+        // The dock's window fallback reports drops not handled by the native Timeline's
+        // own target. It has no panel or pointer, so these imports go only to the bin.
+        let window_files: Vec<String> =
+            std::mem::take(&mut self.window_files).into_iter().filter_map(|file| file.path).map(|path| path.to_string_lossy().to_string()).collect();
+        if !window_files.is_empty() {
+            self.import_paths(ctx, window_files, None);
+        }
+    }
+
+    /// Take a drop over the Timeline while its own OS window is drawing. The dock's
+    /// window fallback receives only files no more-specific target took.
+    pub(crate) fn native_timeline_file_drop(&mut self, ui: &egui::Ui, rect: egui::Rect) {
+        use craft_behavior::DropOperation;
+        use craft_ui::runtime::drag::{DropMark, DropTarget, DropZone, OsFiles, zone_target};
+        use craft_ui::runtime::windows::WindowHost;
+
+        if !self.session.prefs.timeline.drop_import_to_timeline || !ui.is_enabled() {
+            return;
+        }
+        struct TimelineFiles(egui::Rect);
+        impl DropTarget<OsFiles> for TimelineFiles {
+            type Drop = (Vec<String>, egui::Pos2);
+
+            fn accept(&self, files: &OsFiles, at: egui::Pos2, _: DropOperation) -> Option<Self::Drop> {
+                let paths: Vec<_> = files.files.iter().filter_map(|file| file.path.as_ref()).map(|path| path.to_string_lossy().into_owned()).collect();
+                // Some platforms report only a type while hovering. Keep the zone registered
+                // so that its eventual payload can supply the paths.
+                (!files.files.is_empty()).then_some((paths, at))
             }
-            if !files.dropped.is_empty() {
-                self.import_dropped(ctx, &files.dropped, pointer.map(|p| (p, files.viewport)));
+
+            fn mark(&self, (_, at): &Self::Drop) -> DropMark {
+                DropMark::line(*at, egui::pos2(at.x, (at.y + 12.0).min(self.0.bottom())))
             }
+        }
+
+        let ctx = ui.ctx();
+        let viewport = ctx.viewport_id();
+        let hovering = ui.input(|input| input.raw.hovered_files.len());
+        if hovering > 0 {
+            let pointer = WindowHost::of(ctx).pointer_in(viewport).or_else(|| ui.input(|i| i.pointer.latest_pos()));
+            self.file_drag_hover = pointer.filter(|pos| rect.contains(*pos)).map(|pos| (hovering, pos, viewport));
+        }
+        if let Some((paths, pos)) = zone_target(ui, ui.scope_id().with("native-timeline-files"), DropZone::new(ui.layer_id(), rect), &TimelineFiles(rect)) {
+            self.file_drag_hover = None;
+            self.native_timeline_drops.push_back(crate::NativeTimelineDrop { paths, point: pos, viewport });
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
         }
     }
 
@@ -37,7 +82,13 @@ impl FilmcraftApp {
     /// timeline, queue the new items for the Timeline drawn in that viewport. A dropped project
     /// file opens instead, as File ▸ Open would (asking first about unsaved changes, #3843).
     fn import_dropped(&mut self, ctx: &egui::Context, dropped: &[egui::DroppedFileHandle], pointer: Option<(egui::Pos2, egui::ViewportId)>) {
-        let paths: Vec<String> = dropped.iter().map(|f| f.path()).filter(|p| p.exists()).map(|p| p.to_string_lossy().to_string()).collect();
+        let paths: Vec<String> = dropped.iter().map(|f| f.path().to_string_lossy().to_string()).collect();
+        self.import_paths(ctx, paths, pointer);
+    }
+
+    /// [`Self::import_dropped`] for the files at `paths`.
+    fn import_paths(&mut self, ctx: &egui::Context, paths: Vec<String>, pointer: Option<(egui::Pos2, egui::ViewportId)>) {
+        let paths: Vec<String> = paths.into_iter().filter(|p| std::path::Path::new(p).exists()).collect();
         if let Some(project) = paths.iter().find(|p| is_project_file(p)) {
             // one project is open at a time: the rest of the drop is not imported into either
             let _ = crate::menus::invoke(self, ctx, "file.open", json!({"path": project}));
@@ -83,24 +134,10 @@ impl FilmcraftApp {
     /// (winit, Windows), so ask it through the host hook, else use `last` (a native window's last
     /// pointer position), else the last pointer position egui saw in the main window.
     fn drop_pointer(&self, ctx: &egui::Context, viewport: egui::ViewportId, last: Option<egui::Pos2>) -> Option<egui::Pos2> {
-        let os_pointer = self
-            .hooks
-            .cursor_screen_position
-            .as_ref()
-            .and_then(|f| f())
-            .and_then(|px| ctx.input_for(viewport, |i| i.viewport().inner_rect.map(|r| screen_px_to_ui(px, i.pixels_per_point, r.min))));
+        let os_px = self.hooks.cursor_screen_position.as_ref().and_then(|f| f());
+        let (ppp, content_min) = ctx.input_for(viewport, |i| (i.pixels_per_point, i.viewport().inner_rect.map(|r| r.min)));
         let fallback = || if viewport == egui::ViewportId::ROOT { ctx.input(|i| i.pointer.hover_pos().or(i.pointer.latest_pos())) } else { None };
-        os_pointer.or(last).or_else(fallback)
-    }
-
-    /// Whether keyboard focus is on any dock divider or floating-window resize grip, as drawn last pass.
-    pub(super) fn divider_focused(&self, ctx: &egui::Context) -> bool {
-        use craft_ui::docking::{DockArea, Hit};
-        let Some(focused) = ctx.memory(|m| m.focused()) else { return false };
-        let area = dock_ui::area_id();
-        DockArea::<PanelKind>::hit_rects(ctx, area)
-            .iter()
-            .any(|(hit, _)| matches!(hit, Hit::Divider(_) | Hit::Resize(..)) && DockArea::hit_id(area, hit) == focused)
+        os_drop_pointer(os_px, self.hooks.cursor_in_points, ctx.zoom_factor(), ppp, content_min, last).or_else(fallback)
     }
 
     /// Remember the undo history as a mouse press begins, before any panel acts on it (a color
@@ -115,7 +152,7 @@ impl FilmcraftApp {
 
     /// Latch Escape during pass 0, where the key event is fresh.
     pub(super) fn latch_escape_cancel(&mut self, ctx: &egui::Context) {
-        if ctx.input(|i| i.pointer.any_down() && i.key_pressed(egui::Key::Escape)) {
+        if ctx.input(|i| i.pointer.any_down()) && (crate::framework::escape_pressed(ctx) || crate::framework::escape_arrived(ctx)) {
             self.escape_cancel = true;
         }
     }
@@ -142,6 +179,20 @@ fn is_project_file(path: &str) -> bool {
     std::path::Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("fcproj"))
 }
 
+/// The OS cursor `os_px` in the window's UI space, else `last`. OS points (macOS) are native points, and egui's
+/// UI points are those divided by the UI `zoom`; physical pixels are divided by `pixels_per_point`.
+fn os_drop_pointer(
+    os_px: Option<(i32, i32)>,
+    in_points: bool,
+    zoom: f32,
+    pixels_per_point: f32,
+    content_min: Option<egui::Pos2>,
+    last: Option<egui::Pos2>,
+) -> Option<egui::Pos2> {
+    let os = os_px.zip(content_min).map(|(px, min)| screen_px_to_ui(px, if in_points { zoom } else { pixels_per_point }, min));
+    os.or(last)
+}
+
 /// A physical-pixel screen position as a point in the window's UI space, given the window's content origin in points.
 ///
 /// Assumes the whole virtual screen uses the window's `pixels_per_point`: with monitors of mixed
@@ -153,14 +204,46 @@ fn screen_px_to_ui(px: (i32, i32), pixels_per_point: f32, content_min: egui::Pos
 
 #[cfg(test)]
 mod screen_px_tests {
-    use super::screen_px_to_ui;
+    use super::{os_drop_pointer, screen_px_to_ui};
 
+    /// macOS points are divided by the UI zoom, not the display scale (#4296 review).
+    #[test]
+    fn points_are_divided_by_the_ui_zoom_not_the_display_scale() {
+        let p = os_drop_pointer(Some((1300, 900)), true, 2.0, 3.0, Some(egui::pos2(100.0, 50.0)), None);
+        assert_eq!(p.map(|p| (p.x, p.y)), Some((550.0, 400.0)));
+    }
+
+    /// Physical pixels are divided by the display scale, not the UI zoom.
+    #[test]
+    fn pixels_are_divided_by_the_display_scale_not_the_ui_zoom() {
+        let p = os_drop_pointer(Some((1950, 1350)), false, 2.0, 3.0, Some(egui::pos2(100.0, 50.0)), None);
+        assert_eq!(p.map(|p| (p.x, p.y)), Some((550.0, 400.0)));
+    }
+
+    /// With no OS cursor (or no window origin) the drop uses `last`.
+    #[test]
+    fn no_os_cursor_falls_back_to_last() {
+        let last = Some(egui::pos2(7.0, 8.0));
+        assert_eq!(os_drop_pointer(None, true, 2.0, 3.0, Some(egui::pos2(100.0, 50.0)), last), last);
+        // Without the window's origin the OS cursor cannot be placed either.
+        assert_eq!(os_drop_pointer(Some((1, 2)), false, 1.0, 1.0, None, last), last);
+    }
+
+    /// A window on a display left of the main one has a negative origin (#4296 review).
+    #[test]
+    fn maps_a_window_left_of_the_main_display() {
+        let p = screen_px_to_ui((-1000, 300), 1.0, egui::pos2(-1440.0, 0.0));
+        assert_eq!((p.x, p.y), (440.0, 300.0));
+    }
+
+    /// Screen pixels map into the window relative to its content origin.
     #[test]
     fn maps_screen_pixels_into_the_window() {
         let p = screen_px_to_ui((1300, 900), 2.0, egui::pos2(100.0, 50.0));
         assert_eq!((p.x, p.y), (550.0, 400.0));
     }
 
+    /// A zero, negative or non-finite scale never yields a non-finite position.
     #[test]
     fn a_hostile_scale_does_not_divide_by_zero() {
         for ppp in [0.0, -1.0, f32::NAN, f32::INFINITY] {
