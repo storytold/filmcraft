@@ -49,6 +49,12 @@ impl Agents {
         status
     }
 
+    /// Whether this window can take agents at all: it runs the agent link, or `--control` serves
+    /// one. A Nightly launch has neither, so turning agents on would connect nothing.
+    pub fn can_take_agents(&self) -> bool {
+        self.link.is_some() || self.launch_flags.is_some()
+    }
+
     /// The suite's `AI-MCP` flag: the Agents page points to the launcher's switch.
     pub fn mcp_flag(&self) -> bool {
         self.switch.as_ref().is_some_and(AgentSwitch::mcp_flag)

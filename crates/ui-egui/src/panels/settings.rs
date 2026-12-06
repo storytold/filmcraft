@@ -844,7 +844,16 @@ fn agents_page(app: &mut FilmcraftApp, ui: &mut Ui, d: &mut SettingsDraft) {
     let t = app.tokens;
     let mcp_flag = app.agents.mcp_flag();
     let status = app.agents.status();
-    if !mcp_flag {
+    if !app.agents.can_take_agents() {
+        // A Nightly launch runs no agent link: offering the switch would connect nothing.
+        note(
+            ui,
+            &t,
+            tl!(
+                "This Nightly window can't take AI agents. Use the stable FilmCraft for them, or plain filmcraft-cli mcp --headless, which works without a window."
+            ),
+        );
+    } else if !mcp_flag {
         // Without the flag FilmCraft's own consent lets agents in (`integrations.connectAgents`, off by
         // default, as PhotoCraft's); the shared page below then shows Allow Agent Control and Control
         // Port. This checkbox, a line on what it does and where the link stands come first.

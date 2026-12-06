@@ -238,8 +238,9 @@ authenticates once with the challenge handshake (`auth.challenge {clientNonce}` 
 ## MCP
 `filmcraft-cli mcp` serves MCP on stdio; the MCP client starts it, registered by the CLI's absolute
 path (setup for both routes: [agents.md § Setting up an MCP client](agents.md#setting-up-an-mcp-client)).
-Plain `mcp` drives the open window while agents may use FilmCraft (above) and otherwise works
-headless; `--headless` (or `--demo` / `--project p.fcproj`) always runs an in-process session, not
+Plain `mcp` drives the open window while agents may use FilmCraft (above); while they may but
+FilmCraft is closed, When FilmCraft Is Closed (`--when-closed`) opens it, works headless or answers
+an error; while they may not, it works headless; `--headless` (or `--demo` / `--project p.fcproj`) always runs an in-process session, not
 confined to folders yet. `--bridge 127.0.0.1:9886` to an app started with `--control` still works
 for now; it is deprecated. Tools: `command_list`, `command_run`,
 `command_batch`, `doc_inspect`, `render_preview`, `project_inspect`, `sequence_inspect`, `media_import`,

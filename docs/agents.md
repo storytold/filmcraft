@@ -12,7 +12,7 @@ command, so you register the command and its arguments with the client once. It 
 
 | Mode | Command | What it drives |
 |---|---|---|
-| Live | `filmcraft-cli mcp` | the open FilmCraft window while agents are on in FilmCraft; otherwise a session without a window |
+| Live | `filmcraft-cli mcp` | the open FilmCraft window while agents are on in FilmCraft; while they are on and FilmCraft is closed, `--when-closed` opens it, works without a window or answers an error; while they are off, a session without a window |
 | Headless | `filmcraft-cli mcp --headless`, `--demo` or `--project p.fcproj` | an in-process engine session, no window |
 | Bridge (deprecated) | `filmcraft-cli mcp --bridge 127.0.0.1:9886` | the running desktop app started with `filmcraft --control 9886`; still works for now, prints a deprecation line |
 
@@ -36,8 +36,10 @@ commands with your shell's `PATH`.
 and no token.
 
 1. Turn on agents in FilmCraft: Settings › AI Integrations › *Let AI agents use this window* (off by
-   default; Allow Agent Control stays on). The open app then serves its agent link (below) at once,
-   without a restart, and the page says the port agents can connect on. Control Port picks the port;
+   default; Allow Agent Control stays on), then select **OK** to save it. The open app then serves
+   its agent link (below) at once, without a restart, and the page says the port agents can connect
+   on. With the suite's `AI-MCP` flag the ArtCraft Launcher's switch lets agents in instead
+   (below). A Nightly FilmCraft can't take agents in its window; use `mcp --headless` with it. Control Port picks the port;
    0 is any free one, published for `mcp` to find.
 2. Register the command with your MCP client, for example:
 
@@ -47,7 +49,10 @@ and no token.
 
 3. Use FilmCraft as usual. Each tool call finds the window by itself through
    `agent-connection.json`, so FilmCraft may start, quit or move to another port while the client
-   stays connected. What happens while FilmCraft is closed: `--when-closed` (below).
+   stays connected. What happens while FilmCraft is closed: `--when-closed` (below). A session that
+   went headless (FilmCraft closed and the closed-app choice set to work without a window, or agents
+   off) stays headless after the window opens: restart the MCP server in your client to reach the
+   window.
 
 `filmcraft --control 9886` with `mcp --bridge 127.0.0.1:9886` and the same `FILMCRAFT_CONTROL_TOKEN`
 on both sides ([control-protocol.md](control-protocol.md#desktop-control-channel)) still works for
@@ -68,8 +73,8 @@ those files.
 ### Agents in the open window
 
 - Who lets agents in: FilmCraft's own Settings › AI Integrations › *Let AI agents use this window*
-  (`integrations.connectAgents`, off by default; a preferences file with a Control Port saved and no
-  `connectAgents` loads with it on). Allow Agent Control off keeps agents out either way. With the
+  (`integrations.connectAgents`, off by default, also in a preferences file saved before it existed;
+  a saved Control Port alone doesn't turn it on). Allow Agent Control off keeps agents out either way. With the
   suite's `AI-MCP` flag, the ArtCraft Launcher's switch decides instead (its Settings › AI agents ›
   *Let AI agents use Craft apps*, which also writes the MCP client entries); the page then also
   shows the agent folders and the closed-app choice.
