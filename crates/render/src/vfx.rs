@@ -88,12 +88,12 @@ pub(crate) struct ItemEnv<'a> {
     pub tc: &'a str,
 }
 
-fn resize(img: Image, w: usize, h: usize) -> Image {
+fn resize(img: Image, w: usize, h: usize, offline_slate: bool) -> Image {
     if img.w == w && img.h == h {
         return img;
     }
     let m = Affine::scale(w as f64 / img.w.max(1) as f64, h as f64 / img.h.max(1) as f64);
-    img.transformed(w, h, &m)
+    if offline_slate { img.transform_slate(w, h, &m) } else { img.transformed(w, h, &m) }
 }
 
 /// Effects that read other frames (skipped when rendering another frame for one of them).
@@ -104,13 +104,14 @@ pub fn is_temporal(id: &str) -> bool {
 impl FxEnv for ItemEnv<'_> {
     fn frame(&self, dt: f64, upto: &EffectInstance) -> Option<Image> {
         let t2 = self.t + Tick::from_seconds_f64(dt);
-        let base = crate::base_layer(self.project, self.seq, self.item, t2, self.opts, self.sources, self.want)?;
-        let mut img = resize(base, self.layer_size.0, self.layer_size.1);
+        let (base, offline_slate) = crate::base_layer(self.project, self.seq, self.item, t2, self.opts, self.sources, self.want)?;
+        let mut img = resize(base, self.layer_size.0, self.layer_size.1, offline_slate);
         let src = crate::source_size(self.project, self.item.item).unwrap_or((1, 1));
+        let [sx, sy] = crate::placement_scale(&img, src, offline_slate);
         let cx = FxCtx {
             t: self.item.effect_time_at(t2),
-            px_scale: (img.w as f32 / src.0.max(1) as f32).min(crate::MAX_EFFECT_PX_SCALE),
-            mask_scale: img.w as f32 / src.0.max(1) as f32,
+            px_scale: sx.min(crate::MAX_EFFECT_PX_SCALE),
+            mask_scale: sx,
             seconds: (t2 - self.item.start).seconds(),
             timecode: self.tc,
             clip_name: &self.item.name,
@@ -124,14 +125,14 @@ impl FxEnv for ItemEnv<'_> {
                 break;
             }
             if e.def().is_some_and(|d| !d.intrinsic) && !filmcraft_project::graphic::is_layer(e) && !is_temporal(&e.effect) {
-                crate::mask::apply_effect(&mut img, e, &cx);
+                crate::mask::apply_effect_scaled(&mut img, e, &cx, [sx, sy]);
             }
         }
         Some(img)
     }
     fn source_frame(&self, dt: f64, scale: f32) -> Option<Image> {
         let t2 = self.t + Tick::from_seconds_f64(dt);
-        crate::base_layer(self.project, self.seq, self.item, t2, self.opts, self.sources, scale.clamp(1.0 / 64.0, 1.0))
+        crate::base_layer(self.project, self.seq, self.item, t2, self.opts, self.sources, scale.clamp(1.0 / 64.0, 1.0)).map(|(image, _)| image)
     }
     fn track(&self, index: usize) -> Option<Image> {
         if index >= self.seq.video_tracks.len() {

@@ -44,17 +44,22 @@ pub struct FlatMask {
 
 /// Flatten the active masks (mode ≠ None) at clip time `t`. `px_scale` = working pixels per clip pixel.
 pub fn prepare(masks: &[Mask], t: Tick, px_scale: f32) -> Vec<FlatMask> {
-    let s = px_scale as f64;
+    prepare_scaled(masks, t, [px_scale; 2])
+}
+
+fn prepare_scaled(masks: &[Mask], t: Tick, scale: [f32; 2]) -> Vec<FlatMask> {
+    let [sx, sy] = scale.map(f64::from);
     masks
         .iter()
         .filter(|m| m.mode != MaskMode::None)
         .map(|m| {
             let path = m.path_at(t);
-            let pts = path.flatten(FLATTEN_TOLERANCE / s.max(1e-6)).into_iter().map(|p| [(p.x * s) as f32, (p.y * s) as f32]).collect();
+            let pts = path.flatten(FLATTEN_TOLERANCE / sx.max(sy).max(1e-6)).into_iter().map(|p| [(p.x * sx) as f32, (p.y * sy) as f32]).collect();
             FlatMask {
                 pts,
-                feather: (m.feather.f64_at(t).max(0.0) * s) as f32,
-                expansion: (m.expansion.f64_at(t) * s) as f32,
+                // Feather and expansion are scalar distances in the working raster.
+                feather: (m.feather.f64_at(t).max(0.0) * sx) as f32,
+                expansion: (m.expansion.f64_at(t) * sx) as f32,
                 opacity: (m.opacity.f64_at(t) / 100.0).clamp(0.0, 1.0) as f32,
                 inverted: m.inverted,
                 mode: m.mode,
@@ -161,10 +166,14 @@ pub fn coverage(masks: &[FlatMask], w: usize, h: usize) -> Option<Vec<f32>> {
 
 /// Coverage of an effect's masks on a working image (`px_scale` working px per clip px).
 pub fn effect_coverage(masks: &[Mask], t: Tick, px_scale: f32, w: usize, h: usize) -> Option<Vec<f32>> {
+    scaled_coverage(masks, t, [px_scale; 2], w, h)
+}
+
+fn scaled_coverage(masks: &[Mask], t: Tick, scale: [f32; 2], w: usize, h: usize) -> Option<Vec<f32>> {
     if masks.is_empty() {
         return None;
     }
-    coverage(&prepare(masks, t, px_scale), w, h)
+    coverage(&prepare_scaled(masks, t, scale), w, h)
 }
 
 /// `img = lerp(original, img, cov)` on premultiplied pixels.
@@ -187,11 +196,15 @@ pub fn scale_by(img: &mut Image, cov: &[f32]) {
 
 /// Apply an effect limited to its masks (Premiere: a masked effect only applies inside the mask).
 pub fn apply_effect(img: &mut Image, e: &EffectInstance, cx: &crate::effects::FxCtx) {
+    apply_effect_scaled(img, e, cx, [cx.mask_scale; 2]);
+}
+
+pub(crate) fn apply_effect_scaled(img: &mut Image, e: &EffectInstance, cx: &crate::effects::FxCtx, scale: [f32; 2]) {
     if !e.enabled || e.masks.is_empty() {
         crate::effects::apply(img, e, cx);
         return;
     }
-    let Some(cov) = effect_coverage(&e.masks, cx.t, cx.mask_scale, img.w, img.h) else {
+    let Some(cov) = scaled_coverage(&e.masks, cx.t, scale, img.w, img.h) else {
         crate::effects::apply(img, e, cx);
         return;
     };
@@ -202,8 +215,12 @@ pub fn apply_effect(img: &mut Image, e: &EffectInstance, cx: &crate::effects::Fx
 
 /// Apply the masks of an item's Opacity effect to its layer (before Motion), if any.
 pub fn apply_opacity_masks(img: &mut Image, item: &filmcraft_project::TrackItem, t: Tick, px_scale: f32) {
+    apply_opacity_masks_scaled(img, item, t, [px_scale; 2]);
+}
+
+pub(crate) fn apply_opacity_masks_scaled(img: &mut Image, item: &filmcraft_project::TrackItem, t: Tick, scale: [f32; 2]) {
     let Some(op) = item.effect("opacity").filter(|e| e.enabled && !e.masks.is_empty()) else { return };
-    if let Some(cov) = effect_coverage(&op.masks, t, px_scale, img.w, img.h) {
+    if let Some(cov) = scaled_coverage(&op.masks, t, scale, img.w, img.h) {
         scale_by(img, &cov);
     }
 }
@@ -258,6 +275,16 @@ mod tests {
         assert_eq!(c[3 * 10 + 1], 0.0);
         assert!((c[3 * 10 + 6] - 0.5).abs() < 1e-6, "{}", c[3 * 10 + 6]);
         assert_eq!(c[8 * 10 + 3], 0.0);
+    }
+
+    #[test]
+    fn independently_scaled_mask_covers_the_same_fraction_of_each_axis() {
+        let m = mask(MaskPath::rect(4.0, 4.0, 12.0, 12.0), 0.0);
+        let c = scaled_coverage(&[m], Tick(0), [0.5, 0.25], 10, 5).unwrap();
+        assert_eq!(c[12], 1.0);
+        assert_eq!(c[24], 1.0);
+        assert_eq!(c[32], 0.0);
+        assert_eq!(c[11], 0.0);
     }
 
     #[test]

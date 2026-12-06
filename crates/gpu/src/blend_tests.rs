@@ -201,9 +201,26 @@ fn gpu_blend_modes_match_cpu() {
             layers: vec![
                 // opaque YUV on the left, a partially transparent ramp on the right; the top-right
                 // corner stays empty (destination alpha 0)
-                PlanLayer { frame: yuv_frame(640, 360), matrix: Affine::scale(0.35, 0.5), opacity: 1.0, blend: Blend::Normal, fx: None, input: None },
-                PlanLayer { frame: base.clone(), matrix: Affine::translate(200.0, 40.0), opacity: 0.9, blend: Blend::Normal, fx: None, input: None },
                 PlanLayer {
+                    offline_slate: false,
+                    frame: yuv_frame(640, 360),
+                    matrix: Affine::scale(0.35, 0.5),
+                    opacity: 1.0,
+                    blend: Blend::Normal,
+                    fx: None,
+                    input: None,
+                },
+                PlanLayer {
+                    offline_slate: false,
+                    frame: base.clone(),
+                    matrix: Affine::translate(200.0, 40.0),
+                    opacity: 0.9,
+                    blend: Blend::Normal,
+                    fx: None,
+                    input: None,
+                },
+                PlanLayer {
+                    offline_slate: false,
                     frame: top.clone(),
                     matrix: Affine::motion(Vec2::new(170.0, 95.0), Vec2::new(1.1, 1.1), 17.0, Vec2::new(80.0, 60.0)),
                     opacity: 0.8,
@@ -212,6 +229,7 @@ fn gpu_blend_modes_match_cpu() {
                     input: None,
                 },
                 PlanLayer {
+                    offline_slate: false,
                     frame: demo.clone(),
                     matrix: Affine::motion(Vec2::new(250.0, 70.0), Vec2::new(0.45, 0.45), -9.0, Vec2::new(160.0, 90.0)),
                     opacity: 0.6,
@@ -276,8 +294,16 @@ fn gpu_blend_edge_cases_match_cpu() {
                 width: n,
                 height: n,
                 layers: vec![
-                    PlanLayer { frame: back.clone(), matrix: Affine::IDENTITY, opacity: 1.0, blend: Blend::Normal, fx: None, input: None },
-                    PlanLayer { frame: src.clone(), matrix: Affine::IDENTITY, opacity, blend: mode, fx: None, input: None },
+                    PlanLayer {
+                        offline_slate: false,
+                        frame: back.clone(),
+                        matrix: Affine::IDENTITY,
+                        opacity: 1.0,
+                        blend: Blend::Normal,
+                        fx: None,
+                        input: None,
+                    },
+                    PlanLayer { offline_slate: false, frame: src.clone(), matrix: Affine::IDENTITY, opacity, blend: mode, fx: None, input: None },
                 ],
             };
             let cpu = execute_cpu(&plan);
@@ -317,8 +343,24 @@ fn gpu_dissolve_pattern_is_exact() {
             width: w,
             height: h,
             layers: vec![
-                PlanLayer { frame: red.clone(), matrix: Affine::scale(w as f64, h as f64), opacity: 1.0, blend: Blend::Normal, fx: None, input: None },
-                PlanLayer { frame: white.clone(), matrix: Affine::scale(w as f64, h as f64), opacity: op, blend: Blend::Dissolve, fx: None, input: None },
+                PlanLayer {
+                    offline_slate: false,
+                    frame: red.clone(),
+                    matrix: Affine::scale(w as f64, h as f64),
+                    opacity: 1.0,
+                    blend: Blend::Normal,
+                    fx: None,
+                    input: None,
+                },
+                PlanLayer {
+                    offline_slate: false,
+                    frame: white.clone(),
+                    matrix: Affine::scale(w as f64, h as f64),
+                    opacity: op,
+                    blend: Blend::Dissolve,
+                    fx: None,
+                    input: None,
+                },
             ],
         };
         let cpu = execute_cpu(&plan).over_black_rgba8();
@@ -344,7 +386,7 @@ fn normal_fast_path_and_blend_layers_off_output() {
     };
     let mut c = GpuCompositor::new(&dev, &q);
     let grey = Arc::new(VideoFrame::rgba_f32(4, 4, vec![0.2; 64]));
-    let layer = |m: Affine, blend: Blend| PlanLayer { frame: grey.clone(), matrix: m, opacity: 1.0, blend, fx: None, input: None };
+    let layer = |m: Affine, blend: Blend| PlanLayer { offline_slate: false, frame: grey.clone(), matrix: m, opacity: 1.0, blend, fx: None, input: None };
     let normal = FramePlan::Layers { width: 32, height: 16, layers: vec![layer(Affine::scale(8.0, 4.0), Blend::Normal)] };
     c.composite(&normal);
     assert!(c.backdrop.is_none());
@@ -371,6 +413,7 @@ fn normal_fast_path_and_blend_layers_off_output() {
 #[test]
 fn quad_bounds_clamps_and_handles_non_finite() {
     let l = |m: Affine| PlanLayer {
+        offline_slate: false,
         frame: Arc::new(VideoFrame::rgba_f32(10, 10, vec![0.0; 400])),
         matrix: m,
         opacity: 1.0,
