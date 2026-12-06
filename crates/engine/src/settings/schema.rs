@@ -528,6 +528,8 @@ pub(super) static CATEGORIES: &[Category] = &[
         title: "Playback",
         rows: &[
             f("playback.prerollSeconds", "Preroll", float(0.0, 60.0, 0, "seconds"), true),
+            f("playback.startWaitSeconds", "Wait for playback frames", float(0.1, 2.0, 1, "seconds"), true),
+            f("playback.linedScriptPrerollSeconds", "Lined Script Pre-Roll Playback", float(0.0, 5.0, 1, "seconds"), true),
             f("playback.postrollSeconds", "Postroll", float(0.0, 60.0, 0, "seconds"), true),
             f("playback.stepManyFrames", "Step forward/back many", int(1.0, 1000.0, "frames"), true),
             b("playback.pauseEncoderQueue", "Pause Media Encoder queue during playback", false),
@@ -593,6 +595,8 @@ pub(super) static CATEGORIES: &[Category] = &[
             b("trim.dynamicRippleUpdates", "Update timeline dynamically during ripple edits.", false),
         ],
     },
+    // The agent settings (`integrations.*`): drawn whole by the shared Agents page, set only there.
+    Category { id: "integrations", title: "AI Integrations", rows: &[Row::Custom("agents")] },
 ];
 
 /// Every field of every category (groups flattened), in dialog order.

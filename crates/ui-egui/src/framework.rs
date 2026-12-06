@@ -81,7 +81,11 @@ pub fn install_headless_with(ctx: &Context, system: Arc<dyn WindowSystem>) {
 pub fn before_input(ctx: &Context, app: &FilmcraftApp) {
     let mode = if app.ui.dark { Mode::Dark } else { Mode::Light };
     let direction = if app.ui.language.is_rtl() { craft_ui::runtime::env::Direction::Rtl } else { craft_ui::runtime::env::Direction::Ltr };
-    let root = RootEnv::new().mode(mode).scale(Scale::new(ctx.zoom_factor())).direction(direction);
+    let mut root = RootEnv::new().mode(mode).scale(Scale::new(ctx.zoom_factor())).direction(direction);
+    if let Some(theme) = crate::theme::craft_theme(&app.tokens) {
+        let accent = app.tokens.accent;
+        root = root.library_theme(theme).accent(Some(craft_theme::Rgba([accent.r(), accent.g(), accent.b(), 255])));
+    }
     let window_input = if app.control_input_only { WindowInput::Dropped } else { WindowInput::Live };
     embed::before_input(ctx, |_output| {
         FrameInput::new(root).commands(CommandInput::new().overrides(Arc::clone(&OVERRIDES))).host(Arc::clone(&HOST)).window_input(window_input)
