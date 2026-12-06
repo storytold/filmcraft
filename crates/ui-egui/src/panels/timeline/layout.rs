@@ -317,6 +317,7 @@ mod track_scroll_tests {
         let layout = Layout {
             content,
             ruler,
+            video_top: content.min.y,
             rows: vec![
                 Row {
                     track: sequence.video_tracks[0].id,

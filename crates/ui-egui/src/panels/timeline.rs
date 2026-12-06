@@ -1755,7 +1755,7 @@ mod new_track_tests {
             v_scroll: 0.0,
             a_scroll: 0.0,
         };
-        let at = |y| new_track_at(&seq, &layout, y, 50.0, 50.0);
+        let at = |y| new_track_at(&seq, &layout, pos2(400.0, y), 50.0, 50.0, None);
         assert_eq!(at(40.0), Some((TrackKind::Video, Rect::from_min_max(pos2(0.0, 100.0), pos2(800.0, 150.0)))));
         assert_eq!(at(300.0), Some((TrackKind::Audio, Rect::from_min_max(pos2(0.0, 255.0), pos2(800.0, 305.0)))));
         // the Mix row counts as "below the last audio track" now, with the same band
@@ -1771,8 +1771,8 @@ mod new_track_tests {
         let mut overflow = layout.clone();
         overflow.rows[0].rect = Rect::from_min_max(pos2(0.0, -20.0), pos2(800.0, 30.0));
         overflow.rows[1].rect = Rect::from_min_max(pos2(0.0, 470.0), pos2(800.0, 520.0));
-        assert_eq!(new_track_at(&seq, &overflow, -30.0, 50.0, 50.0), None, "video tracks can overflow above the pane");
-        assert_eq!(new_track_at(&seq, &overflow, 530.0, 50.0, 50.0), None, "audio tracks can overflow below the Mix row");
+        assert_eq!(new_track_at(&seq, &overflow, pos2(400.0, -30.0), 50.0, 50.0, None), None, "video tracks can overflow above the pane");
+        assert_eq!(new_track_at(&seq, &overflow, pos2(400.0, 530.0), 50.0, 50.0, None), None, "audio tracks can overflow below the Mix row");
     }
 
     #[test]
@@ -1852,7 +1852,7 @@ mod new_track_tests {
             v_scroll: 0.0,
             a_scroll: 0.0,
         };
-        let (kind, band) = new_track_at(&seq, &layout, 10.0, 50.0, 50.0).expect("a drop in the third of a track adds a video track");
+        let (kind, band) = new_track_at(&seq, &layout, pos2(400.0, 10.0), 50.0, 50.0, None).expect("a drop in the third of a track adds a video track");
         assert_eq!(kind, TrackKind::Video);
         assert!((band.min.y).abs() < 0.01, "{band:?}");
         assert!((band.max.y - 50.0 / 3.0).abs() < 0.01, "the band is the visible third, never a whole track: {band:?}");
