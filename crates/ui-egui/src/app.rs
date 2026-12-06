@@ -4,7 +4,7 @@ use super::audio::{AUDIO_RETRY_S, AUDIO_STALL_S};
 use super::gpu::{gpu_compositor_unsupported, plan_side};
 use super::*;
 
-mod control;
+pub(crate) mod control;
 mod files;
 mod frame;
 mod gpu;
@@ -55,6 +55,7 @@ impl FilmcraftApp {
             pending_import: false,
             offer_recovery,
             control: None,
+            resizes: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
             control_listener: None,
             #[cfg(not(target_arch = "wasm32"))]

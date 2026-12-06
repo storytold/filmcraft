@@ -27,7 +27,7 @@
 //! - `ui.playback {action: play|stop|toggle, speed?}`
 //! - `ui.screenshot {path?, panel? | id? | region?}`: PNG of the window (or a part of it)
 //! - `ui.pick {files | folder | save | cancel}`, `ui.fileDrag`, `ui.debug.job`, `ui.debug.injectPanic`
-//! - `ui.resize {width, height}` / `app.quit`
+//! - `ui.resize {width, height}` (answered once a frame at that size was presented, `app/control.rs`) / `app.quit`
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -683,12 +683,8 @@ pub fn handle(app: &mut FilmcraftApp, ctx: &egui::Context, req: &ControlRequest)
             crate::control_holds::inject_panic(app);
             ok(Value::Null)
         }
-        "ui.resize" => {
-            let w = p.get("width").and_then(Value::as_f64).unwrap_or(1600.0) as f32;
-            let h = p.get("height").and_then(Value::as_f64).unwrap_or(1000.0) as f32;
-            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w, h)));
-            ok(Value::Null)
-        }
+        // `ui.resize` holds its reply until the window has the size, so the app's control step answers it
+        // (`FilmcraftApp::start_resize`) and it never reaches this table.
         "app.quit" => {
             // scripted quits don't wait on the save prompt; unsaved changes stay in the recovery journal
             app.quit_confirmed = true;

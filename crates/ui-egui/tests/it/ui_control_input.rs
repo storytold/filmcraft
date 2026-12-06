@@ -198,3 +198,24 @@ fn valid_drag_steps_preserve_defaults_endpoints_and_release() {
     }
     assert!(moved_through[0] > moved_through[2], "the default drag moves through more points than a two-step one: {moved_through:?}");
 }
+
+crate::support::driver!(ResizeDriver);
+
+/// A `ui.click {id}` sent right after a `ui.resize` aims at the resized layout (look row 1839: the clip menu
+/// capture on a short window right-clicked where the clip had been in the tall one, below the short window, and no
+/// menu opened). The click resolves its target from the frame last presented, so `ui.resize` answers once the
+/// window has presented a frame at its size.
+#[test]
+fn a_click_right_after_a_resize_aims_at_the_resized_layout() {
+    use crate::support::{Drive, Launch, builder};
+    let mut d = ResizeDriver::open(demo_session(), builder().with_size(vec2(1440.0, 900.0)));
+    let first = d.app().session.active_sequence().expect("a sequence").video_tracks[0].items[0].id.0;
+    let clip = format!("timeline.clip.{first}");
+    let short = 480.0;
+    let tall = d.expect_rect(&clip);
+    assert!(tall[1] > short, "the clip starts below the short window's bottom: {tall:?}");
+    d.ok("ui.resize", json!({"width": 1280, "height": short}));
+    d.ok("ui.click", json!({"id": clip, "button": "right", "fy": 0.5}));
+    d.frames(3);
+    assert!(!d.ids("timeline.clipMenu.").is_empty(), "the right-click opened the clip menu");
+}

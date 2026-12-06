@@ -1,6 +1,9 @@
+use craft::automation::ControlRequest;
+use craft::automation::control::ReplySender;
 use craft::automation::screenshot::DocumentId;
 use craft::ui::runtime::motion;
 use craft::ui::runtime::windows::WindowHost;
+use serde_json::{Value, json};
 
 use super::FilmcraftApp;
 use crate::control;
@@ -52,9 +55,14 @@ impl FilmcraftApp {
         let host = WindowHost::of(ctx);
         // The access tree is what `ui.click {id}`, `ui.elements` and the screenshot regions read.
         host.keep_access_trees();
+        self.answer_resizes(ctx);
         while let Some(req) = channel.next_request() {
             if req.method.starts_with("ui.") {
                 self.raise_for_control(ctx);
+            }
+            if req.method == "ui.resize" {
+                self.start_resize(ctx, req);
+                continue;
             }
             let reply = control::handle(self, ctx, &req);
             channel.settle(req, reply, Some(self.control_document()), craft::automation::screenshot::settle_ms(ctx.global_style().animation_time));
@@ -86,6 +94,10 @@ impl FilmcraftApp {
         if ctx.will_discard() {
             return;
         }
+        let size = ctx.content_rect().size();
+        for wait in &mut self.resizes {
+            wait.drawn |= (size - wait.size).abs().max_elem() < RESIZE_SLACK;
+        }
         channel.captures.note_pass();
         let finished = channel.captures.issue(&host, motion::now(), document);
         channel.finish_captures(finished, &mut write_png);
@@ -99,11 +111,75 @@ impl FilmcraftApp {
 
     /// Every waiting screenshot and input reply of the control channel gets `reason` now.
     fn cancel_control_with(&mut self, reason: &str) {
+        for wait in self.resizes.drain(..) {
+            let _ = wait.reply.send(json!({"ok": false, "error": reason}));
+        }
         let Some(channel) = self.control.as_mut() else { return };
         let finished = channel.captures.cancel_all(reason);
         channel.finish_captures(finished, &mut write_png);
         channel.input_cancelled(reason);
     }
+
+    /// `ui.resize {width, height}`: asks the window for that inner size (points). The reply waits for
+    /// the window to present a frame at that size, so the next request reads the new layout:
+    /// `ui.click {id}`, `ui.elements` and screenshot regions read the access tree of the frame last
+    /// presented, and a click sent right after the resize would otherwise aim at where the target was
+    /// in the old window, which may lie outside the new one.
+    fn start_resize(&mut self, ctx: &egui::Context, req: ControlRequest) {
+        let dim = |key: &str, default: f32| req.params.get(key).and_then(Value::as_f64).map_or(default, |v| v as f32);
+        let size = egui::vec2(dim("width", 1600.0), dim("height", 1000.0));
+        if !(size.x.is_finite() && size.y.is_finite() && size.x >= 1.0 && size.y >= 1.0) {
+            let _ = req.reply.send(json!({"ok": false, "error": "ui.resize: `width` and `height` must be positive"}));
+            return;
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+        ctx.request_repaint();
+        self.resizes.push(ResizeWait { size, reply: req.reply, deadline: motion::now() + RESIZE_WAIT, drawn: false });
+    }
+
+    /// Answers the `ui.resize` requests whose size a presented frame has (the pass before this one, which
+    /// [`Self::control_after_pass`] judged), and with an error those the window has not reached within
+    /// [`RESIZE_WAIT`] (a window manager may refuse or clamp a size, and the web build cannot resize).
+    fn answer_resizes(&mut self, ctx: &egui::Context) {
+        if self.resizes.is_empty() {
+            return;
+        }
+        let now = motion::now();
+        let have = ctx.content_rect().size();
+        self.resizes.retain(|wait| {
+            let answer = if wait.drawn {
+                json!({"ok": true, "result": {"width": wait.size.x, "height": wait.size.y}})
+            } else if now >= wait.deadline {
+                let error = format!("ui.resize: the window is {}×{} points, not the {}×{} asked for", have.x.round(), have.y.round(), wait.size.x, wait.size.y);
+                json!({"ok": false, "error": error})
+            } else {
+                return true;
+            };
+            let _ = wait.reply.send(answer);
+            false
+        });
+        if !self.resizes.is_empty() {
+            // A window already at the size gets no resize event: the passes that judge and answer must still run.
+            WindowHost::of(ctx).paint_while_hidden();
+            ctx.request_repaint();
+        }
+    }
+}
+
+/// How far, in points, a window's size may lie from a `ui.resize` request's and still count as it:
+/// a fractional display scale rounds the inner size to whole pixels.
+const RESIZE_SLACK: f32 = 1.0;
+/// How long a `ui.resize` waits for the window to reach its size.
+const RESIZE_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// A `ui.resize` request waiting for a presented frame at its size.
+pub(crate) struct ResizeWait {
+    /// The inner size asked for, in points.
+    size: egui::Vec2,
+    reply: ReplySender,
+    deadline: motion::Instant,
+    /// A pass that egui presented ran at `size`; the next pass answers.
+    drawn: bool,
 }
 
 /// Writes a `ui.screenshot {path}` PNG: the desktop writes the file the request names.
