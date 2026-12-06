@@ -3,11 +3,12 @@
 use craft::behavior::{EditEvent, IconId};
 use craft::timeline::ui::KeyframeNavigator;
 use craft::ui::buttons::{Button, IconButton};
-use craft::ui::contract::{Bind, LabelScheme, Pad, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, clicked};
+use craft::ui::contract::{Bind, InspectorLabelColumn, LabelScheme, Pad, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, clicked};
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::patterns::panels::Inspector;
 use craft::ui::primitives::IconSpec;
+use craft::ui::runtime::env::with_env;
 use craft::ui::sections::Section;
 use craft::ui::text::{FieldLook, NumberField, NumberFit};
 use filmcraft_project::{ClipId, ParamValue, TrackItem, TrackKind};
@@ -207,6 +208,10 @@ fn section(
     }
 }
 
+/// The least width of the Properties label column: production's values start about 165 px into the docked panel
+/// whatever sections are open.
+const LABEL_COLUMN: f32 = 132.0;
+
 /// Shows the selected clip's Properties inspector.
 pub fn properties_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
     let clips = selected_clips(app);
@@ -225,52 +230,83 @@ pub fn properties_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::R
     Stack::new().pad(Pad::Regular).sizing(Sizing::Fill).show(&mut child, |ui, _| {
         Inspector::new(tl!("Properties")).target(clip.0).header(it.name.clone()).icon(icon.clone()).show(ui, |ui, _| {
             Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| {
-                // One label column for every section, so the values line up down the inspector.
-                FieldGroup::new(tl!("Properties")).labels(LabelScheme::Inspector).gap(craft::ui::contract::Gap::Section).show(ui, |ui, _| {
-                    if kind == TrackKind::Video {
-                        section(app, ui, "Transform", clip, &it, "motion", |app, ui| {
-                            for (label, param, unit, step, range, decimals) in [
-                                (tl!("Position"), "position", "", 1.0, (-100_000.0, 100_000.0), 0),
-                                (tl!("Anchor point"), "anchor", "", 1.0, (-100_000.0, 100_000.0), 0),
-                                (tl!("Scale"), "scale", " %", 0.5, (0.0, 10000.0), 0),
-                                (tl!("Rotation"), "rotation", " °", 0.5, (-36000.0, 36000.0), 1),
-                            ] {
-                                row(app, ui, clip, &it, mt, Prop { effect: "motion", param, label, range, step, decimals, unit }, true);
+                // One label column for every section, so the values line up down the inspector; it keeps production's
+                // width whatever sections are open, so a shut Transform leaves the values where they were.
+                with_env(
+                    ui,
+                    |overrides| {
+                        overrides.values.set(InspectorLabelColumn::at_least(LABEL_COLUMN));
+                    },
+                    |ui| {
+                        FieldGroup::new(tl!("Properties")).labels(LabelScheme::Inspector).gap(craft::ui::contract::Gap::Section).show(ui, |ui, _| {
+                            if kind == TrackKind::Video {
+                                section(app, ui, "Transform", clip, &it, "motion", |app, ui| {
+                                    for (label, param, unit, step, range, decimals) in [
+                                        (tl!("Position"), "position", "", 1.0, (-100_000.0, 100_000.0), 0),
+                                        (tl!("Anchor point"), "anchor", "", 1.0, (-100_000.0, 100_000.0), 0),
+                                        (tl!("Scale"), "scale", " %", 0.5, (0.0, 10000.0), 0),
+                                        (tl!("Rotation"), "rotation", " °", 0.5, (-36000.0, 36000.0), 1),
+                                    ] {
+                                        row(app, ui, clip, &it, mt, Prop { effect: "motion", param, label, range, step, decimals, unit }, true);
+                                    }
+                                    let opacity = Prop {
+                                        effect: "opacity",
+                                        param: "opacity",
+                                        label: tl!("Opacity"),
+                                        range: (0.0, 100.0),
+                                        step: 0.5,
+                                        decimals: 0,
+                                        unit: " %",
+                                    };
+                                    row(app, ui, clip, &it, mt, opacity, true);
+                                });
+                                section(app, ui, "Crop", clip, &it, "crop", |app, ui| {
+                                    for (label, param) in [(tl!("Left"), "left"), (tl!("Top"), "top"), (tl!("Right"), "right"), (tl!("Bottom"), "bottom")] {
+                                        row(
+                                            app,
+                                            ui,
+                                            clip,
+                                            &it,
+                                            mt,
+                                            Prop { effect: "crop", param, label, range: (0.0, 100.0), step: 0.2, decimals: 1, unit: " %" },
+                                            true,
+                                        );
+                                    }
+                                });
                             }
-                            let opacity =
-                                Prop { effect: "opacity", param: "opacity", label: tl!("Opacity"), range: (0.0, 100.0), step: 0.5, decimals: 0, unit: " %" };
-                            row(app, ui, clip, &it, mt, opacity, true);
-                        });
-                        section(app, ui, "Crop", clip, &it, "crop", |app, ui| {
-                            for (label, param) in [(tl!("Left"), "left"), (tl!("Top"), "top"), (tl!("Right"), "right"), (tl!("Bottom"), "bottom")] {
-                                row(
-                                    app,
-                                    ui,
-                                    clip,
-                                    &it,
-                                    mt,
-                                    Prop { effect: "crop", param, label, range: (0.0, 100.0), step: 0.2, decimals: 1, unit: " %" },
-                                    true,
-                                );
+                            if let Some((ac, audio, _)) = clips.iter().find(|c| c.2 == TrackKind::Audio) {
+                                let amt = effect_time_now(audio, ph);
+                                section(app, ui, "Audio", *ac, audio, "volume", |app, ui| {
+                                    let level = Prop {
+                                        effect: "volume",
+                                        param: "level",
+                                        label: tl!("Level"),
+                                        range: (-96.0, 15.0),
+                                        step: 0.1,
+                                        decimals: 1,
+                                        unit: " dB",
+                                    };
+                                    row(app, ui, *ac, audio, amt, level, true);
+                                    let pan = Prop {
+                                        effect: "panner",
+                                        param: "balance",
+                                        label: tl!("Pan"),
+                                        range: (-100.0, 100.0),
+                                        step: 0.5,
+                                        decimals: 0,
+                                        unit: "",
+                                    };
+                                    row(app, ui, *ac, audio, amt, pan, false);
+                                });
+                            }
+                            if clicked(&Button::new(tlf!("Speed {n}%", n = format!("{:.0}", it.speed * 100.0))).automation_key("properties.speed").show(ui))
+                                && let Err(error) = crate::menus::invoke(app, ui.ctx(), "clip.speedDuration", json!({}))
+                            {
+                                app.ui.status = error;
                             }
                         });
-                    }
-                    if let Some((ac, audio, _)) = clips.iter().find(|c| c.2 == TrackKind::Audio) {
-                        let amt = effect_time_now(audio, ph);
-                        section(app, ui, "Audio", *ac, audio, "volume", |app, ui| {
-                            let level =
-                                Prop { effect: "volume", param: "level", label: tl!("Level"), range: (-96.0, 15.0), step: 0.1, decimals: 1, unit: " dB" };
-                            row(app, ui, *ac, audio, amt, level, true);
-                            let pan = Prop { effect: "panner", param: "balance", label: tl!("Pan"), range: (-100.0, 100.0), step: 0.5, decimals: 0, unit: "" };
-                            row(app, ui, *ac, audio, amt, pan, false);
-                        });
-                    }
-                    if clicked(&Button::new(tlf!("Speed {n}%", n = format!("{:.0}", it.speed * 100.0))).automation_key("properties.speed").show(ui))
-                        && let Err(error) = crate::menus::invoke(app, ui.ctx(), "clip.speedDuration", json!({}))
-                    {
-                        app.ui.status = error;
-                    }
-                });
+                    },
+                );
             });
         });
     });
