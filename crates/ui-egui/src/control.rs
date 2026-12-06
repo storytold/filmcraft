@@ -130,6 +130,24 @@ fn keyed_rect(ctx: &egui::Context, key: &str) -> Result<egui::Rect, String> {
     }
 }
 
+/// The window that shows the one node keyed `key`, and its rect in that window's coordinates: the main window's,
+/// else a floating panel's own OS window (as `ui.elements` reports it with `window`).
+fn keyed_place(app: &FilmcraftApp, ctx: &egui::Context, key: &str) -> Result<(ViewportId, egui::Rect), String> {
+    let host = WindowHost::of(ctx);
+    let main = host.access_tree_view(ViewportId::ROOT).ok_or_else(|| craft::automation::access::NO_TREE.to_owned())?;
+    if !main.find_key(key).is_empty() {
+        return rect_in(&main, key).map(|rect| (ViewportId::ROOT, rect));
+    }
+    for (_, viewport) in &app.dock_windows {
+        if let Some(tree) = host.access_tree_view(*viewport)
+            && !tree.find_key(key).is_empty()
+        {
+            return rect_in(&tree, key).map(|rect| (*viewport, rect));
+        }
+    }
+    Err(format!("no element `{key}` (see ui.elements)"))
+}
+
 /// Resolve a point from `{id, fx?, fy?}` (a fraction of the keyed element's rect, its centre by
 /// default) or `{x, y}`.
 fn point(ctx: &egui::Context, p: &Value) -> Result<egui::Pos2, String> {
@@ -305,9 +323,10 @@ fn menu_rows(nodes: &[craft::menu::Node], path: &mut Vec<String>, rows: &mut Vec
     }
 }
 
-/// What a `ui.screenshot` captures: `path` and `region` as the framework reads them, or the
-/// region of the panel (`panel`) or keyed element (`id`) the request names.
-fn screenshot_params(ctx: &egui::Context, p: &Value) -> Result<ScreenshotParams, String> {
+/// What a `ui.screenshot` captures, and in which window: `path` and `region` as the framework reads them (of the
+/// main window), or the region of the panel (`panel`) or keyed element (`id`) the request names, in the window that
+/// shows it.
+fn screenshot_params(app: &FilmcraftApp, ctx: &egui::Context, p: &Value) -> Result<(ScreenshotParams, ViewportId), String> {
     let named = match (p.get("panel").and_then(Value::as_str), p.get("id").and_then(Value::as_str)) {
         (Some(_), Some(_)) => return Err("`panel` and `id` exclude each other".into()),
         (Some(panel), None) => {
@@ -321,6 +340,7 @@ fn screenshot_params(ctx: &egui::Context, p: &Value) -> Result<ScreenshotParams,
     rest.remove("panel");
     rest.remove("id");
     let mut params = ScreenshotParams::from_params(&Value::Object(rest))?;
+    let mut viewport = ViewportId::ROOT;
     if let Some(key) = named {
         if params.region.is_some() {
             return Err("`region` and `panel` or `id` exclude each other".into());
@@ -328,9 +348,11 @@ fn screenshot_params(ctx: &egui::Context, p: &Value) -> Result<ScreenshotParams,
         // `Reply::Screenshot` takes a rect, so a named part is placed from the access tree of the frame last
         // presented when the request runs; the framework re-checks it against the window at admission and the
         // capture is issued after the settle passes. A part that moves in between needs a symbolic region there.
-        params.region = Some(keyed_rect(ctx, &key)?);
+        let (shown_in, rect) = keyed_place(app, ctx, &key)?;
+        viewport = shown_in;
+        params.region = Some(rect);
     }
-    Ok(params)
+    Ok((params, viewport))
 }
 
 /// The `ui.set` keys this setter writes; the hold keys (`projectName`, `prefsSetError`,
@@ -667,8 +689,8 @@ pub fn handle(app: &mut FilmcraftApp, ctx: &egui::Context, req: &ControlRequest)
             }
             ok(json!({"playing": app.playback.playing, "playhead": app.session.playhead().0}))
         }
-        "ui.screenshot" => match screenshot_params(ctx, p) {
-            Ok(params) => Reply::screenshot(NEXT_SCREENSHOT.fetch_add(1, Ordering::Relaxed), params, ViewportId::ROOT),
+        "ui.screenshot" => match screenshot_params(app, ctx, p) {
+            Ok((params, viewport)) => Reply::screenshot(NEXT_SCREENSHOT.fetch_add(1, Ordering::Relaxed), params, viewport),
             Err(e) => err(e),
         },
         "ui.pick" => match craft::host::Host::try_of_ctx(ctx).and_then(|host| craft::automation::files::pick_method(host.files(), &req.method, p)) {
