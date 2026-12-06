@@ -565,7 +565,9 @@ pub fn invoke_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, mut
             return Ok(Value::Null);
         }
         "view.zoomToSequence" => {
-            app.ui.timeline.fit_pending = true;
+            let width = app.last_timeline_width;
+            let Some(sequence) = app.session.active_sequence() else { return Ok(Value::Null) };
+            crate::panels::timeline::fit_timeline_to_sequence(app, width, sequence.duration().seconds());
             return Ok(Value::Null);
         }
         // the whole interface back to Settings ▸ Appearance ▸ UI Scale, after Ctrl+Plus or a mouse
@@ -1429,8 +1431,8 @@ pub fn external_commands() -> Vec<filmcraft_engine::shortcuts::CommandInfo> {
         ("timeline.trackSliderMirror", "Track Sliders: Mirror", Some("Double Click")),
         ("timeline.trackSliderExplode", "Track Sliders: Explode", Some("Shift+Double Click")),
         ("timeline.trackSliderAlternate", "Track Sliders: Alternate Drag Speed", Some("Shift+Drag")),
-        ("timeline.adjustTrackHeight", "Track Sliders: Adjust Track Height", None),
-        ("timeline.fastScroll", "Timeline: Fast Scroll", Some("Shift+Scroll")),
+        ("timeline.adjustTrackHeight", "Track Sliders: Adjust Track Height", Some("Shift+Scroll")),
+        ("timeline.fastScroll", "Timeline: Fast Scroll", None),
         ("timeline.scrollTrackRows", "Track Sliders: Scroll Track Rows", Some("Cmd+Scroll")),
         ("timeline.zoomScroll", "Timeline: Zoom", Some("Alt+Scroll")),
     ] {
@@ -1750,6 +1752,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn track_height_and_fast_timeline_scroll_have_the_requested_shortcut_defaults() {
+        let app = FilmcraftApp::new(filmcraft_engine::Session::default());
+        assert_eq!(app.session.shortcuts.primary("timeline.adjustTrackHeight").as_deref(), Some("Shift+Scroll"));
+        assert_eq!(app.session.shortcuts.primary("timeline.fastScroll"), None);
+    }
+
+    #[test]
     fn a_pending_slider_setting_change_prompts_before_closing_the_project() {
         let mut session = filmcraft_engine::Session::default();
         session.execute("file.openDemoProject", json!({})).unwrap();
@@ -1809,6 +1818,30 @@ mod tests {
         let result = invoke_command(&mut app, &egui::Context::default(), "view.zoomIn", json!({}));
         assert!(result.is_ok());
         assert_eq!(app.ui.timeline.target_pps, 10_000.0);
+    }
+
+    #[test]
+    fn zoom_to_sequence_uses_the_same_full_timeline_fit_as_slider_explode() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        let duration = session.active_sequence().unwrap().duration().seconds();
+        let mut app = FilmcraftApp::new(session);
+        app.last_timeline_width = 1_000.0;
+        app.ui.timeline.pps = 120.0;
+        app.ui.timeline.target_pps = 120.0;
+        app.ui.timeline.scroll = 8.0;
+        app.ui.timeline.target_scroll = 8.0;
+        app.ui.timeline.fit_pending = true;
+        app.session.state.timeline_ui.smooth_animations = false;
+        let expected_pps = (1_000.0 / crate::panels::timeline::timeline_extent(duration))
+            .min(crate::panels::timeline::max_pps(1_000.0, app.session.state.timeline_ui.max_zoom_secs()));
+
+        invoke_command(&mut app, &egui::Context::default(), "view.zoomToSequence", json!({})).expect("the backslash command fits the sequence");
+
+        assert_eq!(app.ui.timeline.target_pps, expected_pps, "the command zooms all the way out to the entire Timeline");
+        assert_eq!(app.ui.timeline.pps, expected_pps, "with animations off, the result matches the slider's explode action immediately");
+        assert_eq!((app.ui.timeline.scroll, app.ui.timeline.target_scroll), (0.0, 0.0));
+        assert!(!app.ui.timeline.fit_pending, "a pending 94%-fit cannot override the full-timeline zoom");
     }
 
     /// A clipboard image is premultiplied inside `Color32`. The PNG writer expects straight
