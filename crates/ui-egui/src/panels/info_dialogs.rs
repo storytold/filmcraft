@@ -22,7 +22,11 @@ impl FormOwner for ReadOnly {
 fn open_read_only(app: &mut FilmcraftApp, ctx: &egui::Context, command: &str, rows: Vec<Param>) {
     let Some((title, key, ok)): Option<(&'static str, &'static str, &'static str)> = super::menu_dialogs::meta(command) else { return };
     let form = HostedParamDialog::new(ctx, key, DialogFields::new(), move |fields| {
-        ParamDialog::new(key, title, rows.clone()).read_only(true).ok_label(ok.into()).values(Bind::bound(fields))
+        ParamDialog::new(key, title, rows.clone())
+            .read_only(true)
+            .ok_label(ok.into())
+            .values(Bind::bound(fields))
+            .shaped(command_forms::width(command_forms::MENU_DIALOG))
     });
     if let Err(error) = command_forms::open(app, ctx, form, Box::new(ReadOnly)) {
         app.ui.status = error;
