@@ -160,7 +160,17 @@ fn hit_with_outer_edges(seq: &Sequence, layout: &Layout, pos: Pos2, allow_outer:
     if !layout.content.contains(pos) {
         return Hit::None;
     }
-    let Some(row) = layout.row_at(pos.y) else { return Hit::None };
+    let Some(row) = layout.row_at(pos.y) else {
+        // Caption tracks occupy the strip above the video pane. They have their own hit testing,
+        // but the public Timeline hit query still reports that strip as empty track space.
+        if pos.y < layout.video_top
+            && !seq.caption_tracks.is_empty()
+            && let Some(track) = seq.video_tracks.first()
+        {
+            return Hit::Empty { track: track.id };
+        }
+        return Hit::None;
+    };
     let Some(tr) = seq.track(row.track) else { return Hit::None };
     for trn in &tr.transitions {
         let x0 = layout.x_of(trn.start);
@@ -410,6 +420,7 @@ pub(crate) mod tests {
         let layout = Layout {
             content: row,
             ruler: Rect::from_min_max(pos2(0.0, 0.0), pos2(2000.0, 40.0)),
+            video_top: TOP,
             rows: vec![Row { track, kind: TrackKind::Video, index: 0, rect: row, lane: false }],
             pps: 100.0,
             scroll: 0.0,
