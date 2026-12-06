@@ -24,6 +24,7 @@ tempfile = "3"
 rayon = { workspace = true }
 
 [dev-dependencies]
+filmcraft-scopes = { workspace = true, features = ["gpu"] }
 pollster = "1"
 tempfile = "3"
 filmcraft-export = { workspace = true }

@@ -445,11 +445,16 @@ impl FilmcraftApp {
         child.set_clip_rect(body.intersect(ui.clip_rect()));
         // One request per bring-forward: a later pass does not take the stacking back.
         let focus = self.dock_focus.take();
+        // A hidden Program panel, a trim/slip view or the multicamera grid may draw no
+        // sequence picture at all on this pass.
+        self.program_shown = None;
         let mut panels = FilmPanels {
             app: self,
             seqs,
             seq_width,
             tokens: t,
+            deferred_scopes: Vec::new(),
+            program_visited: false,
             seq_actions: Vec::new(),
             menu: None,
             seq_menu_viewport: egui::ViewportId::ROOT,
@@ -466,6 +471,11 @@ impl FilmcraftApp {
             area = area.focus(panel);
         }
         let output = area.show(&mut child);
+        // Only root dock panels are deferred. Each child keeps its original ID, layer
+        // and clip. Native and floating bodies are drawn in their own window callbacks.
+        for (panel, mut child, rect) in std::mem::take(&mut panels.deferred_scopes) {
+            panels::show(panels.app, &mut child, panel, rect);
+        }
         let FilmPanels { seq_actions, mut menu, seq_menu_viewport, bodies, pressed, .. } = panels;
         self.dock_specs = specs;
         ctx.data_mut(|data| data.insert_temp(bodies_id(), bodies));
@@ -635,6 +645,8 @@ impl FilmcraftApp {
 
 /// FilmCraft's side of the dock area for one pass.
 struct FilmPanels<'a> {
+    deferred_scopes: Vec<(PanelKind, egui::Ui, Rect)>,
+    program_visited: bool,
     app: &'a mut FilmcraftApp,
     seqs: SeqTabs,
     /// The width the sequence tabs take in the Timeline's group header.
@@ -703,7 +715,22 @@ impl DockPanels<PanelKind> for FilmPanels<'_> {
                 self.app.native_timeline_file_drop(&child, rect);
             }
         }
-        panels::show(self.app, &mut child, *panel, rect);
+        if *panel == PanelKind::Program {
+            self.program_visited = true;
+        }
+        let scope_panel = *panel == PanelKind::LumetriScopes
+            || (*panel == PanelKind::ReferenceMonitor && self.app.ui.panels.reference.display == crate::panels::panel_state::RefDisplay::Scopes);
+        if scope_panel
+            && !self.program_visited
+            && viewport == egui::ViewportId::ROOT
+            && self.app.gpu.is_some()
+            && self.app.ui.dock.is_docked(*panel)
+            && self.app.ui.dock.is_visible(PanelKind::Program)
+        {
+            self.deferred_scopes.push((*panel, child, rect));
+        } else {
+            panels::show(self.app, &mut child, *panel, rect);
+        }
         // The end-of-pass IME check of the Program monitor's text editor in its own OS window.
         if *panel == PanelKind::Program && viewport != egui::ViewportId::ROOT {
             self.app.finish_ime_window(ui.ctx());

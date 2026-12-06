@@ -24,7 +24,19 @@ impl FilmcraftApp {
             Ok(compositor) if !broken.load(std::sync::atomic::Ordering::Relaxed) => {
                 let max_texture = rs.device.limits().max_texture_dimension_2d;
                 self.frames.set_raw_16bit(compositor.uploads_raw_16bit());
-                self.gpu = Some(GpuState { render_state: rs, compositor, texture: None, last_key: None, size: (0, 0), last_ms: 0.0, broken, max_texture });
+                self.gpu = Some(GpuState {
+                    scopes: Default::default(),
+                    presented_view: None,
+                    presented_epoch: self.session.document_epoch,
+                    render_state: rs,
+                    compositor,
+                    texture: None,
+                    last_key: None,
+                    size: (0, 0),
+                    last_ms: 0.0,
+                    broken,
+                    max_texture,
+                });
             }
             _ => log::error!("GPU compositor failed to initialise; compositing on the CPU"),
         }
@@ -34,11 +46,7 @@ impl FilmcraftApp {
     fn disable_gpu(&mut self, why: &str) {
         log::error!("GPU compositor disabled: {why}");
         self.frames.set_raw_16bit(false);
-        if let Some(g) = self.gpu.take()
-            && let Some(id) = g.texture
-        {
-            g.render_state.renderer.write().free_texture(&id);
-        }
+        self.gpu = None;
         self.ui.status = tl!("Graphics problem: switched to software compositing").into();
     }
 
@@ -50,6 +58,7 @@ impl FilmcraftApp {
         }
         let g = self.gpu.as_mut()?;
         if g.last_key == Some(key)
+            && g.presented_epoch == self.session.document_epoch
             && let Some(t) = g.texture
         {
             return Some((t, g.size));
@@ -78,6 +87,8 @@ impl FilmcraftApp {
             None => renderer.register_native_texture(&g.render_state.device, &view, eframe::wgpu::FilterMode::Linear),
         };
         g.texture = Some(id);
+        g.presented_view = Some(view);
+        g.presented_epoch = self.session.document_epoch;
         g.last_key = Some(key);
         g.size = size;
         Some((id, size))
