@@ -82,11 +82,14 @@ pub fn dialog(app: &mut FilmcraftApp, ctx: &egui::Context) {
         let error = p.error.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
         (p.done.load(Ordering::Relaxed), p.total.load(Ordering::Relaxed), finished, error, p.cancel.load(Ordering::Relaxed))
     });
+    // Escape in this frame closes the dialog even if the download finishes in it too
+    let dismissed = crate::widgets::escape_closes(ctx);
     if let Some((_, _, true, error, cancelled)) = &progress {
         d.job = None;
         match error {
-            // cancelled, even if the download finished as Cancel was pressed: nothing more runs
-            _ if *cancelled => {
+            // cancelled, even if the download finished as Cancel or Escape was pressed: nothing
+            // more runs
+            _ if *cancelled || dismissed => {
                 app.ui.speech_download = None;
                 return;
             }
@@ -192,7 +195,7 @@ pub fn dialog(app: &mut FilmcraftApp, ctx: &egui::Context) {
     for (id, r, l) in elems {
         app.auto.add(&id, r, &l);
     }
-    if cancel || crate::widgets::escape_closes(ctx) {
+    if cancel || dismissed {
         if let Some(j) = d.job.and_then(|id| app.session.jobs.iter().find(|j| j.id == id)) {
             j.progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         }

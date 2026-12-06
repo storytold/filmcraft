@@ -188,4 +188,25 @@ fn a_finished_download_transcribes_only_in_the_same_project() {
     assert!(d.app().ui.speech_download.is_none(), "the dialog closes");
     assert!(d.app().ui.status.is_empty(), "nothing was started: {}", d.app().ui.status);
     assert!(d.app().session.project.transcripts.is_empty(), "nothing was transcribed");
+    // success, read in the same frame as an Escape: the Escape wins, nothing runs
+    let id = job(&mut d, None);
+    d.app().ui.speech_download = Some(filmcraft_ui_egui::state::SpeechDownload {
+        model: model.id.into(),
+        job: Some(id),
+        then_command: "transcript.generate".into(),
+        then_params: json!({"items": [item]}),
+        epoch,
+        ..Default::default()
+    });
+    d.harness.input_mut().events.push(egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Default::default(),
+    });
+    d.frames(1);
+    assert!(d.app().ui.speech_download.is_none(), "the dialog closes");
+    assert!(d.app().ui.status.is_empty(), "nothing was started: {}", d.app().ui.status);
+    assert!(d.app().session.project.transcripts.is_empty(), "nothing was transcribed");
 }
