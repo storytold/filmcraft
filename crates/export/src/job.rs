@@ -63,7 +63,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use craft_media::matroska::{MkvWriter, MuxOptions, TrackKind, TrackSpec};
+use craft_media::matroska::{Color, MkvWriter, MuxOptions, TrackKind, TrackSpec};
 use filmcraft_isobmff::{Brand, Mp4Writer, PcmConfig, SampleEntry, TrackConfig, WriteSample, WriterOptions};
 use filmcraft_project::{ItemId, Project};
 use filmcraft_render::SourceProvider;
@@ -550,6 +550,24 @@ impl Exporter {
             let opts = MuxOptions { doc_type: "webm".into(), ..Default::default() };
             let mut video_track = TrackSpec::new(TrackKind::Video, "V_VP9");
             video_track.video_size = Some((self.pipe.w, self.pipe.h));
+            // Write the Matroska Colour element so PQ/HLG VP9 files are not misread as BT.709 (#2925).
+            let signal = self.settings.signal;
+            video_track.color = Some(Color {
+                bits_per_channel: Some(8),
+                chroma_subsampling_horz: Some(1),
+                chroma_subsampling_vert: Some(1),
+                cb_subsampling_horz: Some(1),
+                cb_subsampling_vert: Some(1),
+                primaries: Some(signal.primaries as u64),
+                transfer_characteristics: Some(signal.transfer as u64),
+                matrix_coefficients: Some(signal.matrix as u64),
+                mastering: None,
+                max_cll: None,
+                max_fall: None,
+                chroma_siting_horz: None,
+                chroma_siting_vert: None,
+                range: Some(1),
+            });
             let mut audio_track = TrackSpec::new(TrackKind::Audio, "A_OPUS");
             let mut audio_codec_private = Vec::new();
             let mut audio_seek_pre_roll_ns: i64 = 0;
