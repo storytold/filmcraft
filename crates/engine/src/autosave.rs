@@ -244,9 +244,9 @@ pub struct Integrations {
     pub agents: craft_control::agents::AgentSettings,
     /// Without the suite's `AI-MCP` flag, agents may connect: the desktop app serves its agent link
     /// on loopback for plain `filmcraft-cli mcp`, and starts or stops it at once when this changes.
-    /// Off by default; the `legacy` consent of `craft_control::agents::agents_allowed`. With the
-    /// flag the ArtCraft Launcher's switch decides instead. A file with a usable Control Port and no
-    /// `connectAgents` loads with it on ([`crate::settings::migrate`]).
+    /// Off by default, also in a file saved before it existed (a saved Control Port alone doesn't
+    /// turn it on); the `legacy` consent of `craft_control::agents::agents_allowed`. With the flag
+    /// the ArtCraft Launcher's switch decides instead.
     pub connect_agents: bool,
 }
 
