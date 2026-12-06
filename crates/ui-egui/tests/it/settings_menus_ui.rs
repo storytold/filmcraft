@@ -40,21 +40,10 @@ fn the_track_height_actions_set_both_heights_and_close_the_timeline_menu() {
         d.ok("ui.click", json!({"id": "timeline.toggle.settings"}));
         d.frames(2);
         assert!(d.has("timeline.settings.showThumbnails"), "the menu opened for {action}");
-        let before = d.harness.state().ui.timeline.video_track_h;
         d.harness.get_by_label(action).click();
-        d.wait_until("the track height action to settle", |d| {
-            let timeline = &d.harness.state().ui.timeline;
-            let both_changed = if action == "Expand All Tracks" { timeline.video_track_h > before } else { timeline.video_track_h < before };
-            both_changed && (timeline.video_track_h - timeline.audio_track_h).abs() < 0.1
-        });
+        d.frames(3);
         let timeline = &d.harness.state().ui.timeline;
-        if action == "Expand All Tracks" {
-            assert_eq!((timeline.video_track_h, timeline.audio_track_h), (64.0, 64.0), "{action}");
-        } else {
-            assert!(timeline.video_track_h >= 26.0 && timeline.video_track_h < 64.0, "video tracks reach their layout minimum: {}", timeline.video_track_h);
-            assert!(timeline.audio_track_h >= 26.0 && timeline.audio_track_h < 64.0, "audio tracks reach their layout minimum: {}", timeline.audio_track_h);
-            assert!((timeline.video_track_h - timeline.audio_track_h).abs() < 0.01, "both sides minimize together");
-        }
+        assert_eq!((timeline.video_track_h, timeline.audio_track_h), (height, height), "{action}");
         assert!(!d.has("timeline.settings.showThumbnails"), "{action} closes the menu");
     }
 }

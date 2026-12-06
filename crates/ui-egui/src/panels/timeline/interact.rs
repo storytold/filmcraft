@@ -949,22 +949,8 @@ fn drag_update(app: &mut FilmcraftApp, ui: &mut egui::Ui, resp: &egui::Response,
         if matches!(app.tl.drag, Some(Drag::Slip { .. })) {
             crate::panels::slip_monitor::paint_timeline_offset(app, ui.painter(), p);
         }
-        // auto-scroll when dragging a CLIP near the edges -- a marquee box or a trim/remix handle
-        // is anchored to the pointer and must never have the view slide out from under it. It runs
-        // every frame for as long as the pointer sits in an edge zone -- a stationary hand scrolls
-        // too, so the frame is asked for here (without it the view only moved whenever some other
-        // input happened to repaint). The ramp runs over a long stretch (80 pt at the right edge,
-        // 40 at the left), so it stays gentle well before the edge, and tops out at 9 pt per
-        // 1/60 s on it.
-        if resp.dragged()
-            && !matches!(app.tl.drag, Some(Drag::Pan { .. } | Drag::ZoomBar { .. } | Drag::Volume(_)))
-            && matches!(app.tl.drag, Some(Drag::Move { .. }))
-        {
-            let dt = f64::from(ui.input(|i| i.stable_dt).clamp(1.0 / 240.0, 1.0 / 15.0));
-            let base = 9.0 * dt * 60.0 / app.ui.timeline.pps.max(1e-9);
-            let (left_zone, right_zone) = auto_scroll_zone_widths(layout.content.width());
-            let over_right = if right_zone > 0.0 { ((p.x - (layout.content.max.x - right_zone)) / right_zone).clamp(0.0, 1.0) } else { 0.0 };
-            let over_left = if left_zone > 0.0 { (((layout.content.min.x + left_zone) - p.x) / left_zone).clamp(0.0, 1.0) } else { 0.0 };
+        // auto-scroll when dragging near the edges
+        if !matches!(app.tl.drag, Some(Drag::Pan { .. }) | Some(Drag::ZoomBar { .. }) | Some(Drag::Volume(_))) {
             let v = &mut app.ui.timeline;
             if over_right > 0.0 {
                 v.target_scroll += base * f64::from(over_right);

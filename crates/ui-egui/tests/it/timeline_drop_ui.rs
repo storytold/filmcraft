@@ -13,13 +13,9 @@ use super::support::step_repaint as step;
 use crate::support::demo_session;
 
 fn harness() -> Harness<'static, FilmcraftApp> {
-    harness_at_scale(1.0)
-}
-
-fn harness_at_scale(scale: f32) -> Harness<'static, FilmcraftApp> {
     let mut s = demo_session();
     s.execute("file.newSequence", json!({"name":"Drop test","width":1280,"height":720,"fps":24})).unwrap();
-    let mut h = Harness::builder().with_size(egui::vec2(1600.0, 980.0)).with_pixels_per_point(scale).build_eframe(move |cc| {
+    let mut h = Harness::builder().with_size(egui::vec2(1600.0, 980.0)).build_eframe(move |cc| {
         filmcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
         FilmcraftApp::new(s)
     });
