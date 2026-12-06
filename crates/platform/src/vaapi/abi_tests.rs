@@ -350,28 +350,24 @@ fn av1_constants_match_the_header() {
 
 #[test]
 fn vapictureparameterbufferav1_layout_matches_the_header() {
-    assert_eq!((size_of::<VAPictureParameterBufferAV1>(), align_of::<VAPictureParameterBufferAV1>()), (276, 4), "VAPictureParameterBufferAV1");
-    assert_eq!(offset_of!(VAPictureParameterBufferAV1, CurrPic), 0, "AV1 CurrPic");
-    assert_eq!(offset_of!(VAPictureParameterBufferAV1, ReferenceFrames), 28, "AV1 ReferenceFrames");
-    assert_eq!(offset_of!(VAPictureParameterBufferAV1, pic_width_in_luma_samples), 252, "AV1 pic_width_in_luma_samples");
-    assert_eq!(offset_of!(VAPictureParameterBufferAV1, pic_height_in_luma_samples), 254, "AV1 pic_height_in_luma_samples");
-    assert_eq!(offset_of!(VAPictureParameterBufferAV1, profile), 256, "AV1 profile");
-    assert_eq!(offset_of!(VAPictureParameterBufferAV1, still_picture), 257, "AV1 still_picture");
-    assert_eq!(offset_of!(VAPictureParameterBufferAV1, seq_fields), 260, "AV1 seq_fields");
-    assert_eq!(offset_of!(VAPictureParameterBufferAV1, pic_fields), 264, "AV1 pic_fields");
-    assert_eq!(offset_of!(VAPictureParameterBufferAV1, bit_depth_luma_minus8), 268, "AV1 bit_depth_luma_minus8");
-    assert_eq!(offset_of!(VAPictureParameterBufferAV1, bit_depth_chroma_minus8), 269, "AV1 bit_depth_chroma_minus8");
-    assert_eq!(offset_of!(VAPictureParameterBufferAV1, init_qp), 270, "AV1 init_qp");
-    assert_eq!(offset_of!(VAPictureParameterBufferAV1, va_reserved), 271, "AV1 va_reserved");
-}
-
-#[test]
-fn vapictureav1_layout_matches_the_header() {
-    assert_eq!((size_of::<VAPictureAV1>(), align_of::<VAPictureAV1>()), (28, 4), "VAPictureAV1");
-    assert_eq!(offset_of!(VAPictureAV1, picture_id), 0, "AV1 picture_id");
-    assert_eq!(offset_of!(VAPictureAV1, frame_order_cnt), 4, "AV1 frame_order_cnt");
-    assert_eq!(offset_of!(VAPictureAV1, flags), 8, "AV1 flags");
-    assert_eq!(offset_of!(VAPictureAV1, va_reserved), 12, "AV1 va_reserved");
+    assert_eq!(offset_of!(VADecPictureParameterBufferAV1, profile), 0, "AV1 profile");
+    assert_eq!(offset_of!(VADecPictureParameterBufferAV1, order_hint_bits_minus_1), 1, "AV1 order_hint_bits_minus_1");
+    assert_eq!(offset_of!(VADecPictureParameterBufferAV1, bit_depth_idx), 2, "AV1 bit_depth_idx");
+    assert_eq!(offset_of!(VADecPictureParameterBufferAV1, matrix_coefficients), 3, "AV1 matrix_coefficients");
+    assert_eq!(offset_of!(VADecPictureParameterBufferAV1, seq_info_fields), 4, "AV1 seq_info_fields");
+    assert_eq!(offset_of!(VADecPictureParameterBufferAV1, current_frame), 8, "AV1 current_frame");
+    assert_eq!(offset_of!(VADecPictureParameterBufferAV1, current_display_picture), 12, "AV1 current_display_picture");
+    assert_eq!(offset_of!(VADecPictureParameterBufferAV1, anchor_frames_num), 16, "AV1 anchor_frames_num");
+    #[cfg(target_pointer_width = "64")]
+    {
+        assert_eq!(offset_of!(VADecPictureParameterBufferAV1, anchor_frames_list), 24, "AV1 anchor_frames_list");
+        assert_eq!(offset_of!(VADecPictureParameterBufferAV1, frame_width_minus1), 32, "AV1 frame_width_minus1");
+        assert_eq!(offset_of!(VADecPictureParameterBufferAV1, ref_frame_map), 40, "AV1 ref_frame_map");
+        assert_eq!(offset_of!(VADecPictureParameterBufferAV1, seg_info), 84, "AV1 seg_info");
+    }
+    assert_eq!(size_of::<VASegmentationStructAV1>(), 156, "VASegmentationStructAV1");
+    assert_eq!(size_of::<VAFilmGrainStructAV1>(), 176, "VAFilmGrainStructAV1");
+    assert_eq!(size_of::<VAWarpedMotionParamsAV1>(), 56, "VAWarpedMotionParamsAV1");
 }
 
 #[test]

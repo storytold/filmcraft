@@ -423,40 +423,165 @@ pub struct VAIQMatrixBufferHEVC {
     pub va_reserved: [u32; VA_PADDING_LOW],
 }
 
-/// AV1 Picture Parameter Buffer (VA-API 1.19+, VAProfileAV1Profile0).
-/// Based on va/va_dec_av1.h.
+/// libva 2.23.0 `va_dec_av1.h`: `VASegmentationStructAV1`.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct VAPictureAV1 {
-    pub picture_id: VASurfaceID,
-    pub frame_order_cnt: u32,
-    pub flags: u32,
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VASegmentationStructAV1 {
+    pub segment_info_fields: u32,
+    pub feature_data: [[i16; 8]; 8],
+    pub feature_mask: [u8; 8],
     pub va_reserved: [u32; VA_PADDING_LOW],
 }
 
-impl VAPictureAV1 {
-    /// An unused entry.
-    pub const INVALID: Self = Self { picture_id: VA_INVALID_SURFACE, frame_order_cnt: 0, flags: 0, va_reserved: [0; VA_PADDING_LOW] };
-}
-
-/// `VAPictureParameterBufferAV1` - AV1 picture parameters (VA-API 1.19+).
-/// Based on va/va_dec_av1.h: VAPictureParameterBufferAV1.
+/// libva 2.23.0 `va_dec_av1.h`: `VAFilmGrainStructAV1`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
-pub struct VAPictureParameterBufferAV1 {
-    pub CurrPic: VAPictureAV1,
-    pub ReferenceFrames: [VAPictureAV1; 8],
-    pub pic_width_in_luma_samples: u16,
-    pub pic_height_in_luma_samples: u16,
-    pub profile: u8,
-    pub still_picture: u8,
-    pub seq_fields: u32,
-    pub pic_fields: u32,
-    pub bit_depth_luma_minus8: u8,
-    pub bit_depth_chroma_minus8: u8,
-    pub init_qp: u8,
-    pub va_reserved: [u8; 3],
+pub struct VAFilmGrainStructAV1 {
+    pub film_grain_info_fields: u32,
+    pub grain_seed: u16,
+    pub num_y_points: u8,
+    pub point_y_value: [u8; 14],
+    pub point_y_scaling: [u8; 14],
+    pub num_cb_points: u8,
+    pub point_cb_value: [u8; 10],
+    pub point_cb_scaling: [u8; 10],
+    pub num_cr_points: u8,
+    pub point_cr_value: [u8; 10],
+    pub point_cr_scaling: [u8; 10],
+    pub ar_coeffs_y: [i8; 24],
+    pub ar_coeffs_cb: [i8; 25],
+    pub ar_coeffs_cr: [i8; 25],
+    pub cb_mult: u8,
+    pub cb_luma_mult: u8,
+    pub cb_offset: u16,
+    pub cr_mult: u8,
+    pub cr_luma_mult: u8,
+    pub cr_offset: u16,
+    pub va_reserved: [u32; VA_PADDING_LOW],
 }
+
+/// libva 2.23.0 `va_dec_av1.h`: `VAWarpedMotionParamsAV1`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VAWarpedMotionParamsAV1 {
+    pub wmtype: u32,
+    pub wmmat: [i32; 8],
+    pub invalid: u8,
+    pub va_reserved: [u32; VA_PADDING_LOW],
+}
+
+/// libva 2.23.0 `va_dec_av1.h`: `VADecPictureParameterBufferAV1`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct VADecPictureParameterBufferAV1 {
+    pub profile: u8,
+    pub order_hint_bits_minus_1: u8,
+    pub bit_depth_idx: u8,
+    pub matrix_coefficients: u8,
+    pub seq_info_fields: u32,
+    pub current_frame: VASurfaceID,
+    pub current_display_picture: VASurfaceID,
+    pub anchor_frames_num: u8,
+    pub anchor_frames_list: *mut VASurfaceID,
+    pub frame_width_minus1: u16,
+    pub frame_height_minus1: u16,
+    pub output_frame_width_in_tiles_minus_1: u16,
+    pub output_frame_height_in_tiles_minus_1: u16,
+    pub ref_frame_map: [VASurfaceID; 8],
+    pub ref_frame_idx: [u8; 7],
+    pub primary_ref_frame: u8,
+    pub order_hint: u8,
+    pub seg_info: VASegmentationStructAV1,
+    pub film_grain_info: VAFilmGrainStructAV1,
+    pub tile_cols: u8,
+    pub tile_rows: u8,
+    pub width_in_sbs_minus_1: [u16; 63],
+    pub height_in_sbs_minus_1: [u16; 63],
+    pub tile_count_minus_1: u16,
+    pub context_update_tile_id: u16,
+    pub pic_info_fields: u32,
+    pub superres_scale_denominator: u8,
+    pub interp_filter: u8,
+    pub filter_level: [u8; 2],
+    pub filter_level_u: u8,
+    pub filter_level_v: u8,
+    pub loop_filter_info_fields: u8,
+    pub ref_deltas: [i8; 8],
+    pub mode_deltas: [i8; 2],
+    pub base_qindex: u8,
+    pub y_dc_delta_q: i8,
+    pub u_dc_delta_q: i8,
+    pub u_ac_delta_q: i8,
+    pub v_dc_delta_q: i8,
+    pub v_ac_delta_q: i8,
+    pub qmatrix_fields: u16,
+    pub mode_control_fields: u32,
+    pub cdef_damping_minus_3: u8,
+    pub cdef_bits: u8,
+    pub cdef_y_strengths: [u8; 8],
+    pub cdef_uv_strengths: [u8; 8],
+    pub loop_restoration_fields: u16,
+    pub wm: [VAWarpedMotionParamsAV1; 7],
+    pub va_reserved: [u32; VA_PADDING_MEDIUM],
+}
+
+impl Default for VADecPictureParameterBufferAV1 {
+    fn default() -> Self {
+        Self {
+            profile: 0,
+            order_hint_bits_minus_1: 0,
+            bit_depth_idx: 0,
+            matrix_coefficients: 0,
+            seq_info_fields: 0,
+            current_frame: VA_INVALID_SURFACE,
+            current_display_picture: VA_INVALID_SURFACE,
+            anchor_frames_num: 0,
+            anchor_frames_list: std::ptr::null_mut(),
+            frame_width_minus1: 0,
+            frame_height_minus1: 0,
+            output_frame_width_in_tiles_minus_1: 0,
+            output_frame_height_in_tiles_minus_1: 0,
+            ref_frame_map: [VA_INVALID_SURFACE; 8],
+            ref_frame_idx: [0; 7],
+            primary_ref_frame: 7,
+            order_hint: 0,
+            seg_info: VASegmentationStructAV1::default(),
+            film_grain_info: VAFilmGrainStructAV1::default(),
+            tile_cols: 0,
+            tile_rows: 0,
+            width_in_sbs_minus_1: [0; 63],
+            height_in_sbs_minus_1: [0; 63],
+            tile_count_minus_1: 0,
+            context_update_tile_id: 0,
+            pic_info_fields: 0,
+            superres_scale_denominator: 8,
+            interp_filter: 0,
+            filter_level: [0; 2],
+            filter_level_u: 0,
+            filter_level_v: 0,
+            loop_filter_info_fields: 0,
+            ref_deltas: [0; 8],
+            mode_deltas: [0; 2],
+            base_qindex: 0,
+            y_dc_delta_q: 0,
+            u_dc_delta_q: 0,
+            u_ac_delta_q: 0,
+            v_dc_delta_q: 0,
+            v_ac_delta_q: 0,
+            qmatrix_fields: 0,
+            mode_control_fields: 0,
+            cdef_damping_minus_3: 0,
+            cdef_bits: 0,
+            cdef_y_strengths: [0; 8],
+            cdef_uv_strengths: [0; 8],
+            loop_restoration_fields: 0,
+            wm: [VAWarpedMotionParamsAV1::default(); 7],
+            va_reserved: [0; VA_PADDING_MEDIUM],
+        }
+    }
+}
+
+pub type VAPictureParameterBufferAV1 = VADecPictureParameterBufferAV1;
 
 /// `VASliceParameterBufferAV1` - AV1 slice/tile group parameters.
 /// Based on va/va_dec_av1.h: VASliceParameterBufferAV1.

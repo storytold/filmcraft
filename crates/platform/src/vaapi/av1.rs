@@ -5,29 +5,15 @@
 
 use std::collections::BTreeSet;
 
+use craft_video::av1::decode::SequenceHeader;
 use filmcraft_bitstream::BitReader;
 use filmcraft_codecs::{CodecError, DecodedFrame, Result};
 
 use super::Accel;
-use super::ffi::{self, VAPictureParameterBufferAV1, VASliceParameterBufferAV1, VASurfaceID};
+use super::ffi::{self, VADecPictureParameterBufferAV1, VASliceParameterBufferAV1, VASurfaceID};
 
 /// AV1 reference frame slots (spec 5.9): LAST, GOLDEN, BWDREF, ALTREF2, ALTREF and 3 more.
 const NUM_REFS: usize = 8;
-
-/// Parsed fields of an AV1 sequence header that VA-API needs.
-#[derive(Clone, Copy)]
-struct SeqInfo {
-    profile: u8,
-    bit_depth: u8,
-    width: u32,
-    height: u32,
-    still_picture: bool,
-    reduced_still_picture_header: bool,
-    use_128x128_superblock: bool,
-    enable_order_hint: bool,
-    enable_cdef: bool,
-    film_grain_params_present: bool,
-}
 
 /// Parsed fields of an AV1 frame header that VA-API needs.
 struct FrameInfo {
@@ -57,7 +43,7 @@ pub struct Front<A: Accel> {
     /// Coded size (luma samples) and bit depth the surfaces were made for.
     size: (u32, u32),
     bits: u32,
-    seq: Option<SeqInfo>,
+    seq: Option<SequenceHeader>,
     /// Reference slot -> surface index mapping (8 slots, VA_INVALID_SURFACE = empty).
     refs: [VASurfaceID; NUM_REFS],
     /// The last decoded frame's surface per slot (for show_existing_frame and DPB management).
@@ -73,25 +59,13 @@ fn unsupported(what: &str) -> CodecError {
     CodecError::Decode(format!("the hardware decoder does not take {what}"))
 }
 
-/// Parse an AV1 sequence header OBU. Returns profile, bit depth and max frame size.
-fn parse_sequence_header(data: &[u8]) -> Result<SeqInfo> {
-    let h = craft_video::av1::decode::SequenceHeader::parse(data).map_err(decode_err)?;
-    Ok(SeqInfo {
-        profile: h.profile,
-        bit_depth: h.color.bit_depth,
-        width: h.max_frame_width,
-        height: h.max_frame_height,
-        still_picture: h.still_picture,
-        reduced_still_picture_header: h.reduced_still_picture_header,
-        use_128x128_superblock: h.use_128x128_superblock,
-        enable_order_hint: h.enable_order_hint,
-        enable_cdef: h.enable_cdef,
-        film_grain_params_present: h.film_grain_params_present,
-    })
+/// Parse an AV1 sequence header OBU using the shared `craft-video` parser.
+fn parse_sequence_header(data: &[u8]) -> Result<SequenceHeader> {
+    SequenceHeader::parse(data).map_err(decode_err)
 }
 
 /// Parse an AV1 frame header OBU (spec 5.9). Returns the fields VA-API needs.
-fn parse_frame_header(data: &[u8], seq: Option<&SeqInfo>) -> Result<FrameInfo> {
+fn parse_frame_header(data: &[u8], seq: Option<&SequenceHeader>) -> Result<FrameInfo> {
     let mut r = BitReader::new(data);
     let reduced = seq.is_some_and(|s| s.reduced_still_picture_header);
     if reduced {
@@ -218,18 +192,25 @@ impl<A: Accel> Front<A> {
         // Find the sequence header (OBU type 1) if present and validate against the session.
         if let Some((_, p)) = obus.iter().find(|(t, _)| *t == 1) {
             let s = parse_sequence_header(p)?;
-            if s.profile != self.profile || u32::from(s.bit_depth) != self.bits || (s.width, s.height) != self.size || s.film_grain_params_present {
+            if s.profile != self.profile
+                || u32::from(s.color.bit_depth) != self.bits
+                || (s.max_frame_width, s.max_frame_height) != self.size
+                || s.film_grain_params_present
+            {
                 return Err(unsupported("AV1 sequence header format change"));
             }
             self.seq = Some(s);
         }
-        let seq_info = self.seq;
+        let seq_info = self.seq.as_ref();
 
-        // Find the frame header (OBU type 3 or 6) and tile group OBUs (type 4 or 6).
-        let frame_obus: Vec<&[u8]> = obus.iter().filter(|(t, _)| *t == 3 || *t == 4 || *t == 6).map(|(_, p)| p.as_slice()).collect();
+        // Reject multi-frame temporal units so HybridDecoder handles hidden/alt-ref chains in software.
+        let frame_header_count = obus.iter().filter(|(t, _)| *t == 3 || *t == 6).count();
+        if frame_header_count > 1 {
+            return Err(unsupported("multi-frame AV1 temporal unit"));
+        }
 
         let frame_info = if let Some((_, header_obu)) = obus.iter().find(|(t, _)| *t == 3 || *t == 6) {
-            parse_frame_header(header_obu, seq_info.as_ref())?
+            parse_frame_header(header_obu, seq_info)?
         } else {
             return Err(decode_err("no frame header OBU in sample"));
         };
@@ -251,64 +232,67 @@ impl<A: Accel> Front<A> {
         }
 
         // If the frame size differs from the session's, we cannot decode.
-        if seq_info.is_some_and(|s| (s.width, s.height) != self.size) {
+        if seq_info.is_some_and(|s| (s.max_frame_width, s.max_frame_height) != self.size) {
             return Err(unsupported("a picture size change"));
         }
 
         let target = self.free_surface().ok_or_else(|| decode_err("no free surface"))?;
+        let target_id = self.accel.surfaces()[target];
 
-        // Fill the picture parameters.
-        let seq_fields = pack_av1_seq_fields(seq_info.as_ref());
-        let pic_fields = pack_av1_pic_fields(&frame_info);
-
-        let mut pic = VAPictureParameterBufferAV1 {
-            CurrPic: ffi::VAPictureAV1 {
-                picture_id: self.accel.surfaces()[target],
-                frame_order_cnt: 0,
-                flags: if frame_info.frame_type == 0 { 1 } else { 0 }, // key frame flag
-                va_reserved: [0; ffi::VA_PADDING_LOW],
-            },
-            ReferenceFrames: [ffi::VAPictureAV1::INVALID; 8],
-            pic_width_in_luma_samples: u16::try_from(self.size.0).map_err(|_| decode_err("width too large"))?,
-            pic_height_in_luma_samples: u16::try_from(self.size.1).map_err(|_| decode_err("height too large"))?,
+        let bit_depth_idx = match self.bits {
+            8 => 0,
+            10 => 1,
+            12 => 2,
+            _ => return Err(decode_err("unsupported AV1 bit depth")),
+        };
+        let mut pic = VADecPictureParameterBufferAV1 {
             profile: self.profile,
-            still_picture: u8::from(seq_info.is_some_and(|s| s.still_picture)),
-            seq_fields,
-            pic_fields,
-            bit_depth_luma_minus8: u8::try_from(self.bits.saturating_sub(8)).unwrap_or(0),
-            bit_depth_chroma_minus8: u8::try_from(self.bits.saturating_sub(8)).unwrap_or(0),
-            init_qp: 0,
-            va_reserved: [0; 3],
+            order_hint_bits_minus_1: seq_info.map_or(0, |s| s.order_hint_bits.saturating_sub(1) as u8),
+            bit_depth_idx,
+            matrix_coefficients: seq_info.map_or(2, |s| s.color.matrix_coefficients),
+            seq_info_fields: pack_av1_seq_fields(seq_info),
+            current_frame: target_id,
+            current_display_picture: target_id,
+            frame_width_minus1: u16::try_from(self.size.0.saturating_sub(1)).map_err(|_| decode_err("width too large"))?,
+            frame_height_minus1: u16::try_from(self.size.1.saturating_sub(1)).map_err(|_| decode_err("height too large"))?,
+            ref_frame_map: self.refs,
+            tile_cols: 1,
+            tile_rows: 1,
+            pic_info_fields: pack_av1_pic_fields(&frame_info),
+            superres_scale_denominator: 8,
+            ..VADecPictureParameterBufferAV1::default()
         };
-        for (slot, &surf) in self.refs.iter().enumerate() {
-            pic.ReferenceFrames[slot] = ffi::VAPictureAV1 {
-                picture_id: surf,
-                frame_order_cnt: 0,
-                flags: if surf != ffi::VA_INVALID_SURFACE { 1 } else { 0 },
-                va_reserved: [0; ffi::VA_PADDING_LOW],
+        pic.loop_restoration_fields = 0;
+
+        // Collect tile group / frame OBUs and build per-tile slice parameters.
+        let tile_obus: Vec<(u8, &[u8])> = obus.iter().filter(|(t, _)| *t == 4 || *t == 6).map(|(t, p)| (*t, p.as_slice())).collect();
+        if tile_obus.is_empty() {
+            return Err(decode_err("no tile group OBU in sample"));
+        }
+        let mut slices = Vec::new();
+        for (obu_type, payload) in tile_obus {
+            let parsed = if obu_type == 4 {
+                parse_tile_group_slices(payload, 1, 1)?
+            } else {
+                vec![VASliceParameterBufferAV1 {
+                    slice_data_size: u32::try_from(payload.len()).map_err(|_| decode_err("slice too large"))?,
+                    slice_data_offset: 0,
+                    slice_data_flag: ffi::VA_SLICE_DATA_FLAG_ALL,
+                    tile_row: 0,
+                    tile_column: 0,
+                    tg_start: 0,
+                    tg_end: 0,
+                    anchor_frame_idx: 0,
+                    tile_idx_in_tile_list: 0,
+                    va_reserved: [0; ffi::VA_PADDING_LOW],
+                }]
             };
+            for s in parsed {
+                slices.push((s, payload.to_vec()));
+            }
         }
 
-        // Slice data: the frame OBU data (tile group data).
-        let mut slice_data = Vec::new();
-        for f in &frame_obus {
-            slice_data.extend_from_slice(f);
-        }
-
-        let slice = VASliceParameterBufferAV1 {
-            slice_data_size: u32::try_from(slice_data.len()).map_err(|_| decode_err("slice too large"))?,
-            slice_data_offset: 0,
-            slice_data_flag: ffi::VA_SLICE_DATA_FLAG_ALL,
-            tile_row: 0,
-            tile_column: 0,
-            tg_start: 0,
-            tg_end: 0,
-            anchor_frame_idx: 0,
-            tile_idx_in_tile_list: 0,
-            va_reserved: [0; ffi::VA_PADDING_LOW],
-        };
-
-        self.accel.decode_av1(target, &pic, &[(slice, slice_data)]).map_err(decode_err)?;
+        self.accel.decode_av1(target, &pic, &slices).map_err(decode_err)?;
 
         // Update reference slots based on refresh_frame_flags.
         for slot in 0..8 {
@@ -347,25 +331,86 @@ impl<A: Accel> Front<A> {
     }
 }
 
-/// Pack AV1 sequence header fields into `seq_fields` (low bit first, `va_dec_av1.h`).
-fn pack_av1_seq_fields(seq: Option<&SeqInfo>) -> u32 {
+/// Parse `OBU_TILE_GROUP` tile boundaries (`tile_start_and_end_present_flag`, `tg_start`, `tg_end`,
+/// byte alignment, and per-tile `tile_size_minus_1`) into `VASliceParameterBufferAV1` records.
+fn parse_tile_group_slices(data: &[u8], num_tiles: u16, tile_cols: u16) -> Result<Vec<VASliceParameterBufferAV1>> {
+    if data.is_empty() || num_tiles == 0 || tile_cols == 0 {
+        return Err(decode_err("empty AV1 tile group"));
+    }
+    let mut r = BitReader::new(data);
+    let mut tg_start = 0u16;
+    let mut tg_end = num_tiles - 1;
+    if num_tiles > 1 {
+        let tile_start_and_end_present = r.read_flag().map_err(decode_err)?;
+        if tile_start_and_end_present {
+            let tile_bits = (num_tiles as u32).next_power_of_two().trailing_zeros().max(1);
+            tg_start = r.read_bits(tile_bits).map_err(decode_err)? as u16;
+            tg_end = r.read_bits(tile_bits).map_err(decode_err)? as u16;
+            if tg_start > tg_end || tg_end >= num_tiles {
+                return Err(decode_err("AV1 tile group range out of bounds"));
+            }
+        }
+    }
+    // byte_alignment(): advance to next byte boundary
+    let bit_pos = r.position();
+    let rem = bit_pos % 8;
+    if rem != 0 {
+        let _ = r.read_bits((8 - rem) as u32).map_err(decode_err)?;
+    }
+    let mut offset = r.position() / 8;
+    let count = usize::from(tg_end - tg_start + 1);
+    let mut out = Vec::with_capacity(count);
+    for idx in 0..count {
+        let tile_num = tg_start + idx as u16;
+        let is_last = idx + 1 == count;
+        let tile_size = if is_last {
+            data.len().checked_sub(offset).ok_or_else(|| decode_err("AV1 tile offset out of bounds"))?
+        } else {
+            // Standard AV1 tile_size_minus_1 is 4 bytes (TileSizeBytes = 4 when omitted/default)
+            let hdr = data.get(offset..offset + 4).ok_or_else(|| decode_err("truncated AV1 tile size"))?;
+            offset += 4;
+            let sz = u32::from_le_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]) as usize + 1;
+            if offset + sz > data.len() {
+                return Err(decode_err("AV1 tile size exceeds OBU payload"));
+            }
+            sz
+        };
+        out.push(VASliceParameterBufferAV1 {
+            slice_data_size: u32::try_from(tile_size).map_err(|_| decode_err("slice too large"))?,
+            slice_data_offset: u32::try_from(offset).map_err(|_| decode_err("slice offset too large"))?,
+            slice_data_flag: ffi::VA_SLICE_DATA_FLAG_ALL,
+            tile_row: tile_num / tile_cols,
+            tile_column: tile_num % tile_cols,
+            tg_start,
+            tg_end,
+            anchor_frame_idx: 0,
+            tile_idx_in_tile_list: 0,
+            va_reserved: [0; ffi::VA_PADDING_LOW],
+        });
+        offset += tile_size;
+    }
+    Ok(out)
+}
+
+/// Pack AV1 sequence header fields into `seq_info_fields` (low bit first, `va_dec_av1.h`).
+fn pack_av1_seq_fields(seq: Option<&SequenceHeader>) -> u32 {
     let Some(s) = seq else { return 0 };
     ffi::pack_bits(&[
         (u32::from(s.still_picture), 1),
         (u32::from(s.use_128x128_superblock), 1),
-        (0, 1), // enable_filter_intra
-        (0, 1), // enable_intra_edge_filter
-        (0, 1), // enable_interintra_compound
-        (0, 1), // enable_masked_compound
-        (0, 1), // enable_dual_filter
+        (u32::from(s.enable_filter_intra), 1),
+        (u32::from(s.enable_intra_edge_filter), 1),
+        (u32::from(s.enable_interintra_compound), 1),
+        (u32::from(s.enable_masked_compound), 1),
+        (u32::from(s.enable_dual_filter), 1),
         (u32::from(s.enable_order_hint), 1),
-        (0, 1), // enable_jnt_comp
+        (u32::from(s.enable_jnt_comp), 1),
         (u32::from(s.enable_cdef), 1),
-        (0, 1), // mono_chrome
-        (0, 1), // color_range
-        (0, 1), // subsampling_x
-        (0, 1), // subsampling_y
-        (0, 2), // chroma_sample_position
+        (u32::from(s.color.mono_chrome), 1),
+        (u32::from(s.color.color_range), 1),
+        (u32::from(s.color.subsampling_x), 1),
+        (u32::from(s.color.subsampling_y), 1),
+        (0, 1), // chroma_sample_position (deprecated 1-bit field in va_dec_av1.h)
         (u32::from(s.film_grain_params_present), 1),
     ])
 }
@@ -427,22 +472,37 @@ mod tests {
     }
 
     #[test]
-    fn av1_pack_av1_seq_fields_sets_still_picture() {
-        let seq = SeqInfo {
-            profile: 0,
-            bit_depth: 8,
-            width: 320,
-            height: 184,
-            still_picture: true,
-            reduced_still_picture_header: false,
-            use_128x128_superblock: false,
-            enable_order_hint: false,
-            enable_cdef: false,
-            film_grain_params_present: false,
-        };
+    fn av1_pack_av1_seq_fields_sets_exact_libva_bits() {
+        let seq = SequenceHeader { still_picture: true, enable_order_hint: true, enable_cdef: true, film_grain_params_present: true, ..Default::default() };
         let fields = pack_av1_seq_fields(Some(&seq));
-        // bit 0 = still_picture = 1
-        assert_eq!(fields & 1, 1, "still_picture flag should be set");
+        assert_eq!(fields & (1 << 0), 1 << 0, "still_picture at bit 0");
+        assert_eq!(fields & (1 << 7), 1 << 7, "enable_order_hint at bit 7");
+        assert_eq!(fields & (1 << 9), 1 << 9, "enable_cdef at bit 9");
+        assert_eq!(fields & (1 << 15), 1 << 15, "film_grain_params_present at bit 15");
+    }
+
+    #[test]
+    fn av1_multi_frame_temporal_unit_is_rejected() {
+        let mut front = Front::new(Recorder::new(10), 0, (320, 184), 8, &[]).unwrap();
+        // Two OBU_FRAME_HEADER OBUs (type 3 -> header byte 0x1a, size 1, payload 0xB0)
+        let tu = [0x1a, 0x01, 0xB0, 0x1a, 0x01, 0xB0];
+        assert!(front.decode(&tu, 0).is_err());
+    }
+
+    #[test]
+    fn av1_tile_group_splits_single_and_multiple_tiles() {
+        let single = parse_tile_group_slices(&[0xaa, 0xbb, 0xcc], 1, 1).unwrap();
+        assert_eq!(single.len(), 1);
+        assert_eq!(single[0].slice_data_offset, 0);
+        assert_eq!(single[0].slice_data_size, 3);
+
+        // 2 tiles: tile_start_and_end_present=0 (1 bit -> byte aligned at byte 1),
+        // tile 0 size_minus_1 = 1 (2 bytes: 0x11, 0x22), tile 1 = remaining 2 bytes (0x33, 0x44)
+        let data = [0x00, 0x01, 0x00, 0x00, 0x00, 0x11, 0x22, 0x33, 0x44];
+        let two = parse_tile_group_slices(&data, 2, 2).unwrap();
+        assert_eq!(two.len(), 2);
+        assert_eq!((two[0].slice_data_offset, two[0].slice_data_size, two[0].tile_column), (5, 2, 0));
+        assert_eq!((two[1].slice_data_offset, two[1].slice_data_size, two[1].tile_column), (7, 2, 1));
     }
 
     #[test]
